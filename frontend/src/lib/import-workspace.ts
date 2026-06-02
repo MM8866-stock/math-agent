@@ -94,7 +94,22 @@ export async function walkFileSystemEntry(entry: FileSystemEntryLike, parentPath
   return []
 }
 
+type FileInputEventLike = {
+  target?: {
+    files?: FileList | File[] | null
+  }
+}
+
+function getTargetFiles(event: unknown) {
+  return (event as FileInputEventLike).target?.files
+}
+
 export async function getImportFilesFromEvent(event: unknown): Promise<File[]> {
+  const targetFiles = getTargetFiles(event)
+  if (targetFiles) {
+    return Array.from(targetFiles).filter(isSupportedImportFile)
+  }
+
   if (event instanceof DragEvent && event.dataTransfer?.items) {
     const items = Array.from(event.dataTransfer.items) as DataTransferItemWithEntry[]
     const entries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean) as FileSystemEntryLike[]
@@ -102,9 +117,6 @@ export async function getImportFilesFromEvent(event: unknown): Promise<File[]> {
       const walked = await Promise.all(entries.map((entry) => walkFileSystemEntry(entry)))
       return walked.flat().filter(isSupportedImportFile)
     }
-  }
-  if (event instanceof Event && event.target instanceof HTMLInputElement) {
-    return Array.from(event.target.files || []).filter(isSupportedImportFile)
   }
   if (event instanceof DragEvent) {
     return Array.from(event.dataTransfer?.files || []).filter(isSupportedImportFile)

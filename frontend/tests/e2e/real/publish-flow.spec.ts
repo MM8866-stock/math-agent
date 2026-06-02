@@ -5,26 +5,29 @@ import path from 'path'
 test.setTimeout(60000)
 
 test.describe('Real E2E Publish Flow', () => {
+  test.skip(process.env.RUN_REAL_E2E !== '1', '真实后端 E2E 仅在 RUN_REAL_E2E=1 时运行')
   test('upload, review, and publish a file', async ({ page }) => {
     // 1. Upload File
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: '题库 MVP' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '题库 MVP — 文件上传' })).toBeVisible()
     
     // Find the file input and set a real file
     const filePath = path.resolve(__dirname, '../../../../空间向量运算(学生版).pdf')
-    await page.locator('input[type="file"]').setInputFiles(filePath)
+    await page.locator('input[type="file"]').first().setInputFiles(filePath)
+    await expect(page.getByText(/空间向量运算/).first()).toBeVisible()
     
     // Start upload
-    await page.getByRole('button', { name: '上传' }).click()
+    await page.getByRole('button', { name: '上传', exact: true }).click()
     
-    // Wait for upload success and navigate to review page (click 进入审核 →)
-    await page.getByRole('link', { name: '进入审核 →' }).click({ timeout: 15000 })
+    // Wait for parser completion before navigating to review page.
+    await expect(page.getByText(/草稿 \d+ 题/)).toBeVisible({ timeout: 20000 })
+    await page.getByRole('link', { name: '审核', exact: true }).click()
     
     await expect(page.getByText('草稿审核')).toBeVisible()
 
     // Since our backend intercepts and mocks MinerU processing with a fake 1s delay
     // and celery eagerly processes it, the drafts should appear almost immediately.
-    // The E2E mock has 2 drafts (question 1 and 2)
+    // The E2E mock should produce at least one draft for review and publish.
     
     // Wait for drafts to load by checking the list item
     await expect(page.getByText('#1').first()).toBeVisible({ timeout: 10000 })
