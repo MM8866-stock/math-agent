@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { http, HttpResponse } from 'msw'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import QuestionsPage from '@/app/questions/page'
 import { getQuestionDetail, searchQuestions } from '@/lib/api'
+import { server } from '../msw/server'
 
 describe('Question browser integration', () => {
   it('loads the question list and enriches it with full database details', async () => {
@@ -43,4 +45,61 @@ describe('Question browser integration', () => {
     await user.click(screen.getByRole('button', { name: '搜索' }))
     await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
   })
+
+  it('escapes fallback stem highlights when API does not return highlighted HTML', async () => {
+    const maliciousStem = '<img src=x onerror=alert(1)>集合'
+    server.use(
+      http.get('http://localhost:8000/api/v1/questions/search', () => HttpResponse.json({
+        total: 1,
+        page: 1,
+        page_size: 20,
+        items: [{
+          question_id: 'q-xss',
+          question_type: 'choice',
+          stem_text: maliciousStem,
+          stem_highlight: null,
+          answer_text: 'A',
+          source_file_id: 'file-xss',
+          subject: 'math',
+          stage: 'high_school',
+          grade: '10',
+          license_type: 'cc-by-4.0',
+          created_at: '2024-01-01T00:00:00Z',
+        }],
+      })),
+      http.get('http://localhost:8000/api/v1/questions/q-xss', () => HttpResponse.json({
+        question_id: 'q-xss',
+        question_type: 'choice',
+        stem_text: maliciousStem,
+        stem_highlight: null,
+        answer_text: 'A',
+        source_file_id: 'file-xss',
+        subject: 'math',
+        stage: 'high_school',
+        grade: '10',
+        license_type: 'cc-by-4.0',
+        created_at: '2024-01-01T00:00:00Z',
+        updated_at: '2024-01-02T00:00:00Z',
+        options_json: {},
+        solution_text: '',
+        source_draft_id: 'draft-xss',
+        source_pages: [],
+        source_bbox: null,
+        figures: [],
+        formulas: [],
+        quality_status: 'published',
+        created_by: null,
+        approved_by: null,
+        approved_at: null,
+        version: 1,
+      })),
+    )
+
+    const { container } = render(<QuestionsPage />)
+
+    await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getAllByText(maliciousStem).length).toBeGreaterThan(0)
+  })
+
 })
