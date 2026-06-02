@@ -121,7 +121,7 @@ test.beforeEach(async ({ page }) => {
 test('home page exposes upload workflow', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '题库 MVP — 文件上传' })).toBeVisible()
-  await expect(page.getByText('拖拽文件到此处，或点击选择文件')).toBeVisible()
+  await expect(page.getByText(/拖拽文件\/文件夹到此处/)).toBeVisible()
 })
 
 test('review page loads drafts and can edit then publish', async ({ page }) => {

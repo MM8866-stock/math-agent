@@ -1,0 +1,315 @@
+import axios from 'axios'
+
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000/api/v1'
+
+export const api = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 30000,
+})
+
+export type PaginatedResponse<T> = {
+  total: number
+  page: number
+  page_size: number
+  items: T[]
+}
+
+export type UploadMetadata = {
+  subject?: string
+  stage?: string
+  grade?: string
+  source_name?: string
+  source_year?: number
+  source_region?: string
+  license_type?: string
+}
+
+export type UploadResponse = {
+  file_id: string
+  task_id: string
+  parse_status: string
+  polling_url: string
+}
+
+export type FileInfo = {
+  file_id: string
+  filename: string
+  file_type: string
+  parse_status: string
+  draft_count: number
+  low_confidence_count: number
+  created_at: string
+  updated_at: string
+}
+
+export type PageInfo = {
+  page_no: number
+  page_image_url?: string | null
+  markdown_url?: string | null
+  json_url?: string | null
+}
+
+export type FilePagesResponse = {
+  file_id: string
+  total_pages: number
+  pages: PageInfo[]
+}
+
+export type FileRetryRequest = {
+  retry_from?: 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
+  page_range?: number[]
+}
+
+export type RetryResponse = {
+  task_id: string
+  parse_status: string
+  polling_url: string
+}
+
+export type TaskStatus = {
+  task_id: string
+  stage?: string | null
+  progress?: number | null
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | string
+  message?: string | null
+}
+
+export type DraftSummary = {
+  draft_id: string
+  file_id: string
+  question_no?: number | null
+  stem_text: string
+  question_type: string
+  confidence?: number | null
+  binding_status?: string | null
+  need_llm_correction?: boolean | null
+  llm_status?: string | null
+  review_status: string
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export type DraftDetail = DraftSummary & {
+  raw_markdown?: string | null
+  options_json?: Record<string, string> | null
+  answer_text?: string | null
+  solution_text?: string | null
+  source_pages?: Array<Record<string, unknown>> | null
+  source_bbox?: Record<string, unknown> | null
+  figures?: string[] | null
+  formulas?: unknown[] | null
+  binding_score?: number | null
+  binding_detail?: Record<string, unknown> | null
+  llm_suggestions?: Record<string, string> | null
+  human_edited_fields?: string[] | null
+  review_comment?: string | null
+}
+
+export type DraftPatchRequest = Partial<Pick<DraftDetail, 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'question_type' | 'review_comment'>> & {
+  version: number
+}
+
+export type DraftPatchResponse = {
+  draft_id: string
+  version: number
+  review_status: string
+  updated_at: string
+}
+
+export type DraftSplitRequest = {
+  split_after_block_id?: string
+  split_after_line?: number
+}
+
+export type DraftSplitResponse = {
+  original_draft_id: string
+  original_status: string
+  new_drafts: Array<{ draft_id: string; question_no?: number | null; review_status: string; version: number }>
+}
+
+export type DraftMergeRequest = {
+  target_draft_id: string
+}
+
+export type DraftMergeResponse = {
+  merged_draft_id: string
+  source_status: string
+  target_status: string
+  new_draft: { draft_id: string; question_no?: number | null; review_status: string; version: number }
+}
+
+export type LlmCorrectResponse = {
+  task_id: string
+  llm_status: string
+  polling_url: string
+}
+
+export type PublishRequest = {
+  subject: string
+  stage?: string
+  grade?: string
+}
+
+export type PublishResponse = {
+  question_id: string
+  draft_id: string
+  quality_status: string
+}
+
+export type BatchPublishResponse = {
+  data: {
+    succeeded: Array<{ draft_id: string; question_id: string }>
+    failed: Array<{ draft_id: string; reason?: string }>
+  }
+  summary: {
+    total: number
+    success_count: number
+    failed_count: number
+  }
+}
+
+export type QuestionSummary = {
+  question_id: string
+  question_type: string
+  stem_text: string
+  stem_highlight?: string | null
+  answer_text?: string | null
+  source_file_id?: string | null
+  subject: string
+  stage?: string | null
+  grade?: string | null
+  license_type?: string | null
+  created_at: string
+}
+
+export type QuestionDetail = QuestionSummary & {
+  options_json?: Record<string, string> | null
+  solution_text?: string | null
+  source_draft_id?: string | null
+  source_pages?: Array<Record<string, unknown>> | null
+  source_bbox?: Record<string, unknown> | null
+  figures?: string[] | null
+  formulas?: unknown[] | null
+  quality_status: string
+  created_by?: string | null
+  approved_by?: string | null
+  approved_at?: string | null
+  version: number
+  updated_at: string
+}
+
+export type QuestionSearchParams = {
+  q?: string
+  subject?: string
+  stage?: string
+  grade?: string
+  question_type?: string
+  has_answer?: boolean
+  source_year?: number
+  source_region?: string
+  license_type?: string
+  created_after?: string
+  created_before?: string
+  page?: number
+  page_size?: number
+}
+
+function definedParams(params?: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== ''),
+  )
+}
+
+export async function uploadFile(file: File, metadata: UploadMetadata = {}) {
+  const form = new FormData()
+  form.append('file', file)
+  Object.entries(metadata).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') form.append(key, String(value))
+  })
+  const { data } = await api.post<UploadResponse>('/files/upload', form)
+  return data
+}
+
+export async function getFileInfo(fileId: string) {
+  const { data } = await api.get<FileInfo>(`/files/${fileId}`)
+  return data
+}
+
+export async function getFilePages(fileId: string, pageNo?: number) {
+  const { data } = await api.get<FilePagesResponse>(`/files/${fileId}/pages`, {
+    params: definedParams({ page_no: pageNo }),
+  })
+  return data
+}
+
+export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
+  const { data } = await api.post<RetryResponse>(`/files/${fileId}/retry`, body)
+  return data
+}
+
+export async function getTaskStatus(taskId: string) {
+  const { data } = await api.get<TaskStatus>(`/tasks/${taskId}`)
+  return data
+}
+
+export async function listDrafts(fileId: string, params: { page?: number; page_size?: number } = {}) {
+  const { data } = await api.get<PaginatedResponse<DraftSummary>>('/question-drafts', {
+    params: definedParams({ file_id: fileId, ...params }),
+  })
+  return data
+}
+
+export async function getDraftDetail(draftId: string) {
+  const { data } = await api.get<DraftDetail>(`/question-drafts/${draftId}`)
+  return data
+}
+
+export async function patchDraft(draftId: string, body: DraftPatchRequest) {
+  const { data } = await api.patch<DraftPatchResponse>(`/question-drafts/${draftId}`, body)
+  return data
+}
+
+export async function llmCorrectDraft(draftId: string) {
+  const { data } = await api.post<LlmCorrectResponse>(`/question-drafts/${draftId}/llm-correct`)
+  return data
+}
+
+export async function splitDraft(draftId: string, body: DraftSplitRequest) {
+  const { data } = await api.post<DraftSplitResponse>(`/question-drafts/${draftId}/split`, body)
+  return data
+}
+
+export async function mergeDraft(draftId: string, body: DraftMergeRequest) {
+  const { data } = await api.post<DraftMergeResponse>(`/question-drafts/${draftId}/merge`, body)
+  return data
+}
+
+export async function publishDraft(draftId: string, body: PublishRequest) {
+  const { data } = await api.post<PublishResponse>(`/question-drafts/${draftId}/publish`, body)
+  return data
+}
+
+export async function batchPublishDrafts(draftIds: string[], body: PublishRequest) {
+  const { data } = await api.post<BatchPublishResponse>('/question-drafts/batch-publish', {
+    draft_ids: draftIds,
+    ...body,
+  })
+  return data
+}
+
+export async function deleteDraft(draftId: string) {
+  await api.delete(`/question-drafts/${draftId}`)
+}
+
+export async function searchQuestions(params: QuestionSearchParams = {}) {
+  const { data } = await api.get<PaginatedResponse<QuestionSummary>>('/questions/search', {
+    params: definedParams({ page: 1, page_size: 20, ...params }),
+  })
+  return data
+}
+
+export async function getQuestionDetail(questionId: string) {
+  const { data } = await api.get<QuestionDetail>(`/questions/${questionId}`)
+  return data
+}

@@ -85,6 +85,23 @@ export const mockQuestions = [
   },
 ]
 
+export const mockQuestionDetail = {
+  ...mockQuestions[0],
+  options_json: { A: '{2,3}', B: '{1,2}', C: '{3,4}', D: '{1,4}' },
+  solution_text: '$A \\cap B = \\{2,3\\}$，故选 A。',
+  source_draft_id: 'draft-001',
+  source_pages: [{ page_no: 1, bbox: { x0: 0, y0: 0, x1: 500, y1: 200 } }],
+  source_bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+  figures: ['figure-001.png'],
+  formulas: [{ latex: 'A \\cap B' }],
+  quality_status: 'published',
+  created_by: null,
+  approved_by: null,
+  approved_at: null,
+  version: 3,
+  updated_at: '2024-01-02T00:00:00Z',
+}
+
 // --- Default handlers ---
 
 export const handlers = [
@@ -122,6 +139,32 @@ export const handlers = [
     })
   }),
 
+
+  // File pages
+  http.get(`${BASE}/files/:fileId/pages`, () => {
+    return HttpResponse.json({
+      file_id: 'file-001',
+      total_pages: 1,
+      pages: [
+        {
+          page_no: 1,
+          page_image_url: '/storage/pages/file-001/page_1.png',
+          markdown_url: '/storage/pages/file-001/page_1.md',
+          json_url: '/storage/pages/file-001/page_1.json',
+        },
+      ],
+    })
+  }),
+
+  // Retry file
+  http.post(`${BASE}/files/:fileId/retry`, () => {
+    return HttpResponse.json({
+      task_id: 'task-retry-001',
+      parse_status: 'parsing',
+      polling_url: '/api/v1/tasks/task-retry-001',
+    })
+  }),
+
   // List drafts
   http.get(`${BASE}/question-drafts`, () => {
     return HttpResponse.json({
@@ -150,6 +193,38 @@ export const handlers = [
       version: ((body.version as number) || 1) + 1,
       review_status: 'corrected',
       updated_at: '2024-01-02T00:00:00Z',
+    })
+  }),
+
+
+  // LLM correct draft
+  http.post(`${BASE}/question-drafts/:draftId/llm-correct`, () => {
+    return HttpResponse.json({
+      task_id: 'task-llm-001',
+      llm_status: 'correcting',
+      polling_url: '/api/v1/tasks/task-llm-001',
+    })
+  }),
+
+  // Split draft
+  http.post(`${BASE}/question-drafts/:draftId/split`, () => {
+    return HttpResponse.json({
+      original_draft_id: 'draft-001',
+      original_status: 'split',
+      new_drafts: [
+        { draft_id: 'draft-001-a', question_no: 1, review_status: 'pending', version: 1 },
+        { draft_id: 'draft-001-b', question_no: 2, review_status: 'pending', version: 1 },
+      ],
+    })
+  }),
+
+  // Merge draft
+  http.post(`${BASE}/question-drafts/:draftId/merge`, () => {
+    return HttpResponse.json({
+      merged_draft_id: 'draft-merged-001',
+      source_status: 'merged',
+      target_status: 'merged',
+      new_draft: { draft_id: 'draft-merged-new', question_no: 1, review_status: 'pending', version: 1 },
     })
   }),
 
@@ -194,5 +269,11 @@ export const handlers = [
       page_size: 20,
       items: mockQuestions,
     })
+  }),
+
+  // Get question detail
+  http.get(`${BASE}/questions/:questionId`, ({ params }) => {
+    if (params.questionId !== mockQuestionDetail.question_id) return new HttpResponse(null, { status: 404 })
+    return HttpResponse.json(mockQuestionDetail)
   }),
 ]

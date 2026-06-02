@@ -5,10 +5,11 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_, select, func, text
+from sqlalchemy import or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
+from app.models.file import File
 from app.models.question import Question, QualityStatus
 from app.models.question_lineage import QuestionLineage, LineageAction
 from app.schemas.common import PaginatedResponse
@@ -31,7 +32,11 @@ async def search_questions(
     grade: Optional[str] = Query(None),
     question_type: Optional[str] = Query(None),
     has_answer: Optional[bool] = Query(None),
+    source_year: Optional[int] = Query(None),
+    source_region: Optional[str] = Query(None),
     license_type: Optional[str] = Query(None),
+    created_after: Optional[datetime] = Query(None),
+    created_before: Optional[datetime] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_async_session),
@@ -61,9 +66,21 @@ async def search_questions(
     if question_type:
         query = query.where(Question.question_type == question_type)
     if has_answer is True:
-        query = query.where(Question.answer_text.isnot(None))
+        query = query.where(Question.answer_text.isnot(None), Question.answer_text != "")
+    elif has_answer is False:
+        query = query.where(or_(Question.answer_text.is_(None), Question.answer_text == ""))
+    if source_year is not None or source_region:
+        query = query.join(File, Question.source_file_id == File.id)
+    if source_year is not None:
+        query = query.where(File.source_year == source_year)
+    if source_region:
+        query = query.where(File.source_region == source_region)
     if license_type:
         query = query.where(Question.license_type == license_type)
+    if created_after:
+        query = query.where(Question.created_at >= created_after)
+    if created_before:
+        query = query.where(Question.created_at <= created_before)
 
     # Count
     count_q = select(func.count()).select_from(query.subquery())

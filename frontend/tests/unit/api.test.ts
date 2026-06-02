@@ -10,6 +10,12 @@ import {
   batchPublishDrafts,
   deleteDraft,
   searchQuestions,
+  getQuestionDetail,
+  getFilePages,
+  retryFile,
+  llmCorrectDraft,
+  splitDraft,
+  mergeDraft,
 } from '@/lib/api'
 
 // Tests rely on MSW to mock HTTP responses (configured in tests/setup.ts)
@@ -34,6 +40,19 @@ describe('API client', () => {
     expect(info.filename).toBe('test.pdf')
     expect(info.parse_status).toBe('review_pending')
     expect(info.draft_count).toBe(3)
+  })
+
+  it('getFilePages returns page image and OCR asset URLs', async () => {
+    const result = await getFilePages('file-001')
+    expect(result.file_id).toBe('file-001')
+    expect(result.pages[0].page_no).toBe(1)
+    expect(result.pages[0].page_image_url).toContain('page_1.png')
+  })
+
+  it('retryFile starts a retry task', async () => {
+    const result = await retryFile('file-001', { retry_from: 'parsing', page_range: [1] })
+    expect(result.task_id).toBe('task-retry-001')
+    expect(result.parse_status).toBe('parsing')
   })
 
   // --- Task status ---
@@ -72,6 +91,21 @@ describe('API client', () => {
     expect(result.review_status).toBe('corrected')
   })
 
+  it('llmCorrectDraft starts manual LLM correction', async () => {
+    const result = await llmCorrectDraft('draft-001')
+    expect(result.task_id).toBe('task-llm-001')
+    expect(result.llm_status).toBe('correcting')
+  })
+
+  it('splitDraft and mergeDraft return new draft metadata', async () => {
+    const split = await splitDraft('draft-001', { split_after_line: 12 })
+    expect(split.original_status).toBe('split')
+    expect(split.new_drafts).toHaveLength(2)
+
+    const merged = await mergeDraft('draft-001-a', { target_draft_id: 'draft-001-b' })
+    expect(merged.new_draft.draft_id).toBe('draft-merged-new')
+  })
+
   // --- Publish ---
 
   it('publishDraft publishes a single draft', async () => {
@@ -105,5 +139,15 @@ describe('API client', () => {
     expect(result.items).toHaveLength(1)
     expect(result.items[0].question_id).toBe('q-001')
     expect(result.items[0].subject).toBe('math')
+  })
+
+  it('getQuestionDetail returns complete question database fields', async () => {
+    const detail = await getQuestionDetail('q-001')
+    expect(detail.question_id).toBe('q-001')
+    expect(detail.options_json!['A']).toBe('{2,3}')
+    expect(detail.solution_text).toContain('故选 A')
+    expect(detail.source_draft_id).toBe('draft-001')
+    expect(detail.quality_status).toBe('published')
+    expect(detail.version).toBe(3)
   })
 })
