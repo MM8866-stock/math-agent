@@ -40,6 +40,30 @@ export type FileInfo = {
   updated_at: string
 }
 
+export type PageInfo = {
+  page_no: number
+  page_image_url?: string | null
+  markdown_url?: string | null
+  json_url?: string | null
+}
+
+export type FilePagesResponse = {
+  file_id: string
+  total_pages: number
+  pages: PageInfo[]
+}
+
+export type FileRetryRequest = {
+  retry_from?: 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
+  page_range?: number[]
+}
+
+export type RetryResponse = {
+  task_id: string
+  parse_status: string
+  polling_url: string
+}
+
 export type TaskStatus = {
   task_id: string
   stage?: string | null
@@ -89,6 +113,34 @@ export type DraftPatchResponse = {
   version: number
   review_status: string
   updated_at: string
+}
+
+export type DraftSplitRequest = {
+  split_after_block_id?: string
+  split_after_line?: number
+}
+
+export type DraftSplitResponse = {
+  original_draft_id: string
+  original_status: string
+  new_drafts: Array<{ draft_id: string; question_no?: number | null; review_status: string; version: number }>
+}
+
+export type DraftMergeRequest = {
+  target_draft_id: string
+}
+
+export type DraftMergeResponse = {
+  merged_draft_id: string
+  source_status: string
+  target_status: string
+  new_draft: { draft_id: string; question_no?: number | null; review_status: string; version: number }
+}
+
+export type LlmCorrectResponse = {
+  task_id: string
+  llm_status: string
+  polling_url: string
 }
 
 export type PublishRequest = {
@@ -178,6 +230,18 @@ export async function getFileInfo(fileId: string) {
   return data
 }
 
+export async function getFilePages(fileId: string, pageNo?: number) {
+  const { data } = await api.get<FilePagesResponse>(`/files/${fileId}/pages`, {
+    params: definedParams({ page_no: pageNo }),
+  })
+  return data
+}
+
+export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
+  const { data } = await api.post<RetryResponse>(`/files/${fileId}/retry`, body)
+  return data
+}
+
 export async function getTaskStatus(taskId: string) {
   const { data } = await api.get<TaskStatus>(`/tasks/${taskId}`)
   return data
@@ -197,6 +261,21 @@ export async function getDraftDetail(draftId: string) {
 
 export async function patchDraft(draftId: string, body: DraftPatchRequest) {
   const { data } = await api.patch<DraftPatchResponse>(`/question-drafts/${draftId}`, body)
+  return data
+}
+
+export async function llmCorrectDraft(draftId: string) {
+  const { data } = await api.post<LlmCorrectResponse>(`/question-drafts/${draftId}/llm-correct`)
+  return data
+}
+
+export async function splitDraft(draftId: string, body: DraftSplitRequest) {
+  const { data } = await api.post<DraftSplitResponse>(`/question-drafts/${draftId}/split`, body)
+  return data
+}
+
+export async function mergeDraft(draftId: string, body: DraftMergeRequest) {
+  const { data } = await api.post<DraftMergeResponse>(`/question-drafts/${draftId}/merge`, body)
   return data
 }
 
