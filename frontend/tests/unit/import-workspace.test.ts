@@ -3,6 +3,7 @@ import {
   MAX_IMPORT_FILE_SIZE,
   buildImportTree,
   formatFileSize,
+  getImportFilesFromEvent,
   isSupportedImportFile,
   pathForFile,
   walkFileSystemEntry,
@@ -72,6 +73,17 @@ describe('import workspace helpers', () => {
       'root/nested/deep.docx',
       'root/top.pdf',
     ])
+  })
+
+
+  it('reads files from file input-like events without depending on Event instanceof checks', async () => {
+    const files = await getImportFilesFromEvent({
+      target: {
+        files: [makeFile('input.pdf'), makeFile('ignore.txt', 10, 'text/plain')],
+      },
+    })
+
+    expect(files.map((file) => file.name)).toEqual(['input.pdf'])
   })
 
   it('builds a foldable tree from imported file paths without duplicating shared folders', () => {

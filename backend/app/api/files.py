@@ -9,7 +9,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
-from app.models.file import File as FileModel, FileType, ParseStatus
+from app.models.file import File as FileModel, FileType, LicenseType, ParseStatus
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.models.question_draft import QuestionDraft
 from app.schemas.file import (
@@ -55,6 +55,16 @@ async def upload_file(
     except ValueError:
         raise BusinessError(ErrorCode.UNSUPPORTED_FORMAT, f"Unsupported type: {ext}")
 
+    license_enum = None
+    if license_type:
+        try:
+            license_enum = LicenseType(license_type)
+        except ValueError:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Unsupported license_type: {license_type}",
+            )
+
     # Save to disk
     storage_path = save_upload(file_bytes, original_name)
 
@@ -76,6 +86,7 @@ async def upload_file(
         source_name=source_name,
         source_year=source_year,
         source_region=source_region,
+        license_type=license_enum,
     )
     db.add(file_record)
     await db.flush()
