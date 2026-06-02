@@ -1,16 +1,18 @@
-import { execSync, spawn } from 'child_process'
+import { type ChildProcess, spawn } from 'child_process'
 import path from 'path'
+
+type E2EGlobal = typeof globalThis & {
+  __BACKEND_PROCESS__?: ChildProcess
+}
 
 export default async function globalSetup() {
   console.log('Starting global setup for E2E tests...')
-  
+
   const backendDir = path.resolve(__dirname, '../../../../backend')
-  
+
   process.env.E2E_TEST = '1'
   process.env.DATABASE_URL_ASYNC = 'postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank_e2e'
   process.env.DATABASE_URL_SYNC = 'postgresql://postgres:postgres@localhost:5432/questionbank_e2e'
-
-
 
   // Start the FastAPI backend
   console.log('Starting FastAPI backend for E2E...')
@@ -22,13 +24,13 @@ export default async function globalSetup() {
   // Wait for backend to be ready
   await new Promise<void>((resolve, reject) => {
     let output = ''
-    backendProcess.stdout.on('data', (data) => {
+    backendProcess.stdout?.on('data', (data) => {
       output += data.toString()
       if (output.includes('Application startup complete.')) {
         resolve()
       }
     })
-    backendProcess.stderr.on('data', (data) => {
+    backendProcess.stderr?.on('data', (data) => {
       output += data.toString()
       if (output.includes('Application startup complete.')) {
         resolve()
@@ -40,7 +42,7 @@ export default async function globalSetup() {
         reject(new Error(`Backend exited with code ${code}. Output:\n${output}`))
       }
     })
-    
+
     // Timeout
     setTimeout(() => {
       reject(new Error('Timed out waiting for backend to start'))
@@ -48,7 +50,6 @@ export default async function globalSetup() {
   })
 
   // Store process to be killed in teardown
-  // Using global object is a common way in Playwright global setup
-  ;(global as any).__BACKEND_PROCESS__ = backendProcess
+  ;(globalThis as E2EGlobal).__BACKEND_PROCESS__ = backendProcess
   console.log('Backend started successfully on port 8000.')
 }
