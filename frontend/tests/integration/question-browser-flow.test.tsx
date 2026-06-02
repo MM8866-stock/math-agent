@@ -1,8 +1,10 @@
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import QuestionsPage from '@/app/questions/page'
 import { getQuestionDetail, searchQuestions } from '@/lib/api'
+import { server } from '../msw/server'
 
 describe('Question browser integration', () => {
   it('loads the question list and enriches it with full database details', async () => {
@@ -14,6 +16,62 @@ describe('Question browser integration', () => {
     expect(detail.solution_text).toContain('故选 A')
     expect(detail.source_pages?.[0]).toMatchObject({ page_no: 1 })
     expect(detail.version).toBe(3)
+  })
+
+
+
+  it('escapes fallback stem text while rendering search highlights', async () => {
+    server.use(
+      http.get('http://localhost:8000/api/v1/questions/search', () => HttpResponse.json({
+        total: 1,
+        page: 1,
+        page_size: 20,
+        items: [
+          {
+            question_id: 'q-xss',
+            question_type: 'choice',
+            stem_text: '<img onerror=alert(1)>集合',
+            stem_highlight: null,
+            answer_text: 'A',
+            source_file_id: 'file-xss',
+            subject: 'math',
+            stage: 'high_school',
+            grade: '10',
+            license_type: 'self',
+            created_at: '2024-01-01T00:00:00Z',
+          },
+        ],
+      })),
+      http.get('http://localhost:8000/api/v1/questions/:questionId', () => HttpResponse.json({
+        question_id: 'q-xss',
+        question_type: 'choice',
+        stem_text: '<img onerror=alert(1)>集合',
+        answer_text: 'A',
+        source_file_id: 'file-xss',
+        subject: 'math',
+        stage: 'high_school',
+        grade: '10',
+        license_type: 'self',
+        options_json: {},
+        figures: [],
+        formulas: [],
+        quality_status: 'published',
+        version: 1,
+        created_at: '2024-01-01T00:00:00Z',
+        updated_at: '2024-01-02T00:00:00Z',
+      })),
+    )
+
+    const user = userEvent.setup()
+    const { container } = render(<QuestionsPage />)
+
+    await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
+    await user.type(screen.getByPlaceholderText('搜索关键词...'), '集合')
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+
+    expect(await screen.findByText('<img onerror=alert(1)>')).toBeInTheDocument()
+    expect(screen.getByText('集合', { selector: 'mark' })).toBeInTheDocument()
+    expect(container.querySelector('img')).toBeNull()
   })
 
   it('renders filters, card/table switching, expandable metadata, and sticky detail content', async () => {

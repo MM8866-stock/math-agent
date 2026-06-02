@@ -14,10 +14,21 @@ const TYPE_LABEL: Record<string, string> = {
   proof: '证明题',
 }
 
-function highlightText(text: string, keyword: string) {
-  if (!keyword.trim()) return text
-  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return text.replace(new RegExp(`(${escaped})`, 'gi'), '<mark class="rounded bg-yellow-200 px-1">$1</mark>')
+function renderHighlightedText(text: string, keyword: string) {
+  const trimmedKeyword = keyword.trim()
+  if (!trimmedKeyword) return text
+
+  const escapedKeyword = trimmedKeyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const keywordPattern = new RegExp(`(${escapedKeyword})`, 'gi')
+  const parts = text.split(keywordPattern)
+
+  return parts.map((part, index) => {
+    if (part.toLocaleLowerCase() !== trimmedKeyword.toLocaleLowerCase()) {
+      return <React.Fragment key={`${part}-${index}`}>{part}</React.Fragment>
+    }
+
+    return <mark key={`${part}-${index}`} className="rounded bg-yellow-200 px-1">{part}</mark>
+  })
 }
 
 function FieldBlock({ label, children }: { label: string; children: React.ReactNode }) {
@@ -115,7 +126,7 @@ export default function QuestionsPage() {
               const isExpanded = expanded.has(q.question_id)
               return <article key={q.question_id} className={`rounded-2xl border bg-white p-5 shadow-sm transition hover:shadow-md ${selectedId === q.question_id ? 'ring-2 ring-blue-400' : ''}`}>
                 <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex flex-wrap gap-2"><span className="rounded-full bg-blue-100 px-2 py-1 text-xs text-blue-800">{TYPE_LABEL[q.question_type] || q.question_type}</span><span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-600">{q.subject}</span>{detail?.quality_status && <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs text-emerald-700">{detail.quality_status}</span>}</div><button onClick={() => setSelectedId(q.question_id)} className="text-sm text-blue-700 hover:underline">查看完整详情</button></div>
-                <div className="mt-3 text-slate-900">{q.stem_highlight ? <span dangerouslySetInnerHTML={{ __html: q.stem_highlight }} /> : <span dangerouslySetInnerHTML={{ __html: highlightText(q.stem_text, query) }} />}</div>
+                <div className="mt-3 text-slate-900">{renderHighlightedText(q.stem_text, query)}</div>
                 {q.answer_text && <div className="mt-3 text-sm text-slate-600"><span className="font-medium">答案: </span><LatexRenderer text={q.answer_text} /></div>}
                 <button onClick={() => toggleExpanded(q.question_id)} className="mt-3 text-sm text-blue-700 hover:underline">{isExpanded ? '收起扩展信息' : '展开选项/解析/来源'}</button>
                 {isExpanded && <div className="mt-4 grid gap-3 md:grid-cols-2"><FieldBlock label="选项">{detail?.options_json ? Object.entries(detail.options_json).map(([key, value]) => <p key={key}>{key}. {value}</p>) : '-'}</FieldBlock><FieldBlock label="解析">{detail?.solution_text ? <LatexRenderer text={detail.solution_text} /> : '-'}</FieldBlock><FieldBlock label="来源">文件 {q.source_file_id || '-'}<br />草稿 {detail?.source_draft_id || '-'}</FieldBlock><FieldBlock label="审计">版本 {detail?.version ?? '-'}<br />更新 {detail?.updated_at ? new Date(detail.updated_at).toLocaleString() : '-'}</FieldBlock></div>}
