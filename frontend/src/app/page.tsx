@@ -137,7 +137,7 @@ export default function UploadPage() {
     if (!entry) return
     patchEntry(id, { uploadState: 'uploading', error: undefined })
     try {
-      const result = await uploadFile(entry.file, { source_path: entry.path })
+      const result = await uploadFile(entry.file)
       patchEntry(id, { uploadState: 'polling', taskId: result.task_id, fileInfo: { file_id: result.file_id, filename: entry.file.name, file_type: '', parse_status: result.parse_status, draft_count: 0, low_confidence_count: 0, created_at: '', updated_at: '' } })
       startPolling(id, result.task_id, result.file_id)
     } catch (err) {

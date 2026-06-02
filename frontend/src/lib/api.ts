@@ -18,8 +18,10 @@ export type UploadMetadata = {
   subject?: string
   stage?: string
   grade?: string
+  source_name?: string
+  source_year?: number
+  source_region?: string
   license_type?: string
-  source_path?: string
 }
 
 export type UploadResponse = {
@@ -204,7 +206,11 @@ export type QuestionSearchParams = {
   grade?: string
   question_type?: string
   has_answer?: boolean
+  source_year?: number
+  source_region?: string
   license_type?: string
+  created_after?: string
+  created_before?: string
   page?: number
   page_size?: number
 }
@@ -219,7 +225,7 @@ export async function uploadFile(file: File, metadata: UploadMetadata = {}) {
   const form = new FormData()
   form.append('file', file)
   Object.entries(metadata).forEach(([key, value]) => {
-    if (value) form.append(key, value)
+    if (value !== undefined && value !== null && value !== '') form.append(key, String(value))
   })
   const { data } = await api.post<UploadResponse>('/files/upload', form)
   return data

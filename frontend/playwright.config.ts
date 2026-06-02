@@ -1,5 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
 
+const shouldStartBackend = process.env.E2E_START_BACKEND === '1'
+
 export default defineConfig({
   testDir: './tests/e2e',
   timeout: 30_000,
@@ -8,8 +10,8 @@ export default defineConfig({
   },
   fullyParallel: false,
   reporter: [['list']],
-  globalSetup: undefined,
-  globalTeardown: undefined,
+  globalSetup: shouldStartBackend ? './tests/e2e/global-setup.ts' : undefined,
+  globalTeardown: shouldStartBackend ? './tests/e2e/global-teardown.ts' : undefined,
   use: {
     baseURL: 'http://localhost:3000',
     trace: 'on-first-retry',

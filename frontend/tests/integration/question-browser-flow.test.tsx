@@ -1,8 +1,12 @@
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import QuestionsPage from '@/app/questions/page'
 import { getQuestionDetail, searchQuestions } from '@/lib/api'
+import { server } from '../msw/server'
+
+const API_BASE = 'http://localhost:8000/api/v1'
 
 describe('Question browser integration', () => {
   it('loads the question list and enriches it with full database details', async () => {
@@ -43,4 +47,35 @@ describe('Question browser integration', () => {
     await user.click(screen.getByRole('button', { name: '搜索' }))
     await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
   })
+
+  it('ignores untrusted backend highlight HTML and renders safe text only', async () => {
+    server.use(
+      http.get(`${API_BASE}/questions/search`, () => HttpResponse.json({
+        total: 1,
+        page: 1,
+        page_size: 20,
+        items: [
+          {
+            question_id: 'q-001',
+            question_type: 'choice',
+            stem_text: '安全题干：集合交集',
+            stem_highlight: '<img src=x alt="xss-probe" />集合交集',
+            answer_text: 'A',
+            source_file_id: 'file-001',
+            subject: 'math',
+            stage: 'high_school',
+            grade: '10',
+            license_type: 'self',
+            created_at: '2024-01-01T00:00:00Z',
+          },
+        ],
+      })),
+    )
+
+    render(<QuestionsPage />)
+
+    expect(await screen.findByText(/安全题干/)).toBeInTheDocument()
+    expect(screen.queryByAltText('xss-probe')).not.toBeInTheDocument()
+  })
+
 })
