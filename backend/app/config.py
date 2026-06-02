@@ -1,0 +1,47 @@
+"""Application configuration loaded from environment variables."""
+
+from pathlib import Path
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    # --- Database (async for FastAPI, sync for Celery) ---
+    DATABASE_URL_ASYNC: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank"
+    DATABASE_URL_SYNC: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank"
+
+    # --- Redis ---
+    REDIS_URL: str = "redis://localhost:6379/0"
+
+    # --- MinerU API ---
+    MINERU_BASE_URL: str = "https://mineru.net"
+    MINERU_TOKEN: str = ""
+    MINERU_MODEL_VERSION: str = "vlm"
+    MINERU_POLL_INTERVAL: int = 10  # seconds
+    MINERU_POLL_TIMEOUT: int = 300  # 5 minutes per file
+
+    # --- File storage ---
+    STORAGE_ROOT: Path = Path("storage")
+    MAX_FILE_SIZE_MB: int = 100
+    MAX_PAGES: int = 200
+
+    # --- LLM ---
+    LLM_API_URL: str = ""
+    LLM_API_KEY: str = ""
+    LLM_MODEL: str = "qwen-plus"
+    LLM_TEMPERATURE: float = 0.1
+    LLM_TIMEOUT: int = 30
+    LLM_MAX_TOKENS: int = 2048
+
+    # --- Auth (MVP: simple JWT) ---
+    JWT_SECRET: str = "dev-secret-change-in-production"
+    JWT_ALGORITHM: str = "HS256"
+
+    # --- App ---
+    APP_NAME: str = "QuestionBank MVP"
+    DEBUG: bool = True
+    CORS_ORIGINS: list[str] = ["http://localhost:3000"]  # Next.js dev
+
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+
+
+settings = Settings()

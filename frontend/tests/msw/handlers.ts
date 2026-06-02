@@ -1,0 +1,198 @@
+import { http, HttpResponse } from 'msw'
+
+const BASE = 'http://localhost:8000/api/v1'
+
+// --- Mock data ---
+
+export const mockDrafts = [
+  {
+    draft_id: 'draft-001',
+    file_id: 'file-001',
+    question_no: 1,
+    stem_text: '已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$。',
+    question_type: 'choice',
+    confidence: 0.92,
+    binding_status: 'success',
+    need_llm_correction: false,
+    llm_status: 'completed',
+    review_status: 'pending',
+    version: 1,
+    created_at: '2024-01-01T00:00:00Z',
+    updated_at: '2024-01-01T00:00:00Z',
+  },
+  {
+    draft_id: 'draft-002',
+    file_id: 'file-001',
+    question_no: 2,
+    stem_text: '函数 $f(x)=x^2+2x+1$ 的最小值为 ___。',
+    question_type: 'fill_blank',
+    confidence: 0.55,
+    binding_status: 'low_confidence',
+    need_llm_correction: true,
+    llm_status: 'completed',
+    review_status: 'pending',
+    version: 1,
+    created_at: '2024-01-01T00:00:00Z',
+    updated_at: '2024-01-01T00:00:00Z',
+  },
+  {
+    draft_id: 'draft-003',
+    file_id: 'file-001',
+    question_no: 3,
+    stem_text: '证明：若 $a > b > 0$，则 $a^2 > b^2$。',
+    question_type: 'proof',
+    confidence: 0.78,
+    binding_status: 'success',
+    need_llm_correction: false,
+    llm_status: 'pending',
+    review_status: 'pending',
+    version: 1,
+    created_at: '2024-01-01T00:00:00Z',
+    updated_at: '2024-01-01T00:00:00Z',
+  },
+]
+
+export const mockDraftDetail = {
+  ...mockDrafts[0],
+  raw_markdown: '1. 已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$。',
+  options_json: { A: '{2,3}', B: '{1,2}', C: '{3,4}', D: '{1,4}' },
+  answer_text: 'A',
+  solution_text: '$A \\cap B = \\{2,3\\}$，故选 A。',
+  source_pages: [{ page_no: 1, bbox: { x0: 0, y0: 0, x1: 500, y1: 200 } }],
+  source_bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+  figures: [],
+  formulas: [],
+  binding_score: 0.92,
+  binding_detail: { text_sim: 0.95, token_overlap: 0.90, order_prox: 0.88, pos_prior: 0.95 },
+  llm_suggestions: {},
+  human_edited_fields: [],
+  review_comment: null,
+}
+
+export const mockQuestions = [
+  {
+    question_id: 'q-001',
+    question_type: 'choice',
+    stem_text: '已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$。',
+    stem_highlight: null,
+    answer_text: 'A',
+    source_file_id: 'file-001',
+    subject: 'math',
+    stage: 'high_school',
+    grade: '10',
+    license_type: 'cc-by-4.0',
+    created_at: '2024-01-01T00:00:00Z',
+  },
+]
+
+// --- Default handlers ---
+
+export const handlers = [
+  // Upload
+  http.post(`${BASE}/files/upload`, async () => {
+    return HttpResponse.json({
+      file_id: 'file-001',
+      task_id: 'task-001',
+      parse_status: 'uploaded',
+      polling_url: '/api/v1/tasks/task-001',
+    })
+  }),
+
+  // Task status
+  http.get(`${BASE}/tasks/:taskId`, () => {
+    return HttpResponse.json({
+      task_id: 'task-001',
+      stage: 'normalizing',
+      progress: 0.5,
+      status: 'running',
+    })
+  }),
+
+  // File info
+  http.get(`${BASE}/files/:fileId`, () => {
+    return HttpResponse.json({
+      file_id: 'file-001',
+      filename: 'test.pdf',
+      file_type: 'pdf',
+      parse_status: 'review_pending',
+      draft_count: 3,
+      low_confidence_count: 1,
+      created_at: '2024-01-01T00:00:00Z',
+      updated_at: '2024-01-01T00:00:00Z',
+    })
+  }),
+
+  // List drafts
+  http.get(`${BASE}/question-drafts`, () => {
+    return HttpResponse.json({
+      total: mockDrafts.length,
+      page: 1,
+      page_size: 20,
+      items: mockDrafts,
+    })
+  }),
+
+  // Get draft detail
+  http.get(`${BASE}/question-drafts/:draftId`, ({ params }) => {
+    const draft = mockDrafts.find((d) => d.draft_id === params.draftId)
+    if (!draft) return new HttpResponse(null, { status: 404 })
+    return HttpResponse.json({
+      ...mockDraftDetail,
+      ...draft,
+    })
+  }),
+
+  // Patch draft
+  http.patch(`${BASE}/question-drafts/:draftId`, async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>
+    return HttpResponse.json({
+      draft_id: 'draft-001',
+      version: ((body.version as number) || 1) + 1,
+      review_status: 'corrected',
+      updated_at: '2024-01-02T00:00:00Z',
+    })
+  }),
+
+  // Publish draft
+  http.post(`${BASE}/question-drafts/:draftId/publish`, () => {
+    return HttpResponse.json({
+      question_id: 'q-001',
+      draft_id: 'draft-001',
+      quality_status: 'published',
+    })
+  }),
+
+  // Batch publish
+  http.post(`${BASE}/question-drafts/batch-publish`, async ({ request }) => {
+    const body = (await request.json()) as { draft_ids: string[] }
+    return HttpResponse.json({
+      data: {
+        succeeded: body.draft_ids.map((id) => ({
+          draft_id: id,
+          question_id: `q-${id}`,
+        })),
+        failed: [],
+      },
+      summary: {
+        total: body.draft_ids.length,
+        success_count: body.draft_ids.length,
+        failed_count: 0,
+      },
+    })
+  }),
+
+  // Delete draft
+  http.delete(`${BASE}/question-drafts/:draftId`, () => {
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  // Search questions
+  http.get(`${BASE}/questions/search`, () => {
+    return HttpResponse.json({
+      total: mockQuestions.length,
+      page: 1,
+      page_size: 20,
+      items: mockQuestions,
+    })
+  }),
+]

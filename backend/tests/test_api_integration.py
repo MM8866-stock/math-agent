@@ -1,0 +1,325 @@
+"""
+API integration tests: upload → review → publish → search → edit → delete.
+
+Requires PostgreSQL (provided by CI). Tests are auto-skipped if DB is unreachable.
+"""
+
+import uuid
+import pytest
+import pytest_asyncio
+from httpx import AsyncClient
+
+
+@pytest.mark.asyncio
+class TestHealthCheck:
+    async def test_health(self, client: AsyncClient):
+        resp = await client.get("/api/v1/health")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+class TestFileAPI:
+    async def test_get_file_info(self, client: AsyncClient, seed_file: uuid.UUID):
+        resp = await client.get(f"/api/v1/files/{seed_file}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["file_id"] == str(seed_file)
+        assert data["filename"] == "test_exam.pdf"
+        assert data["parse_status"] == "review_pending"
+
+    async def test_get_file_not_found(self, client: AsyncClient):
+        fake_id = uuid.uuid4()
+        resp = await client.get(f"/api/v1/files/{fake_id}")
+        assert resp.status_code == 404
+
+    async def test_delete_file(self, client: AsyncClient, seed_file: uuid.UUID):
+        resp = await client.delete(f"/api/v1/files/{seed_file}")
+        assert resp.status_code == 204
+
+
+@pytest.mark.asyncio
+class TestTaskAPI:
+    async def test_get_task_not_found(self, client: AsyncClient):
+        fake_id = uuid.uuid4()
+        resp = await client.get(f"/api/v1/tasks/{fake_id}")
+        assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+class TestDraftListAPI:
+    async def test_list_drafts(
+        self, client: AsyncClient, seed_file: uuid.UUID, seed_drafts: list[uuid.UUID]
+    ):
+        resp = await client.get(
+            "/api/v1/question-drafts", params={"file_id": str(seed_file)}
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 3
+        assert len(data["items"]) == 3
+
+    async def test_list_drafts_requires_file_id(self, client: AsyncClient):
+        resp = await client.get("/api/v1/question-drafts")
+        assert resp.status_code == 422  # missing required query param
+
+    async def test_list_drafts_empty_file(self, client: AsyncClient):
+        fake_id = uuid.uuid4()
+        resp = await client.get(
+            "/api/v1/question-drafts", params={"file_id": str(fake_id)}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+class TestDraftDetailAPI:
+    async def test_get_draft_detail(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[0]
+        resp = await client.get(f"/api/v1/question-drafts/{draft_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["draft_id"] == str(draft_id)
+        assert "集合" in data["stem_text"]
+        assert data["options_json"] is not None
+        assert data["answer_text"] == "A"
+        assert data["confidence"] == 0.92
+
+    async def test_get_draft_not_found(self, client: AsyncClient):
+        fake_id = uuid.uuid4()
+        resp = await client.get(f"/api/v1/question-drafts/{fake_id}")
+        assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+class TestDraftPatchAPI:
+    async def test_patch_draft(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[0]
+        resp = await client.patch(
+            f"/api/v1/question-drafts/{draft_id}",
+            json={
+                "version": 1,
+                "stem_text": "Updated: 已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$ 和 $A \\cup B$。",
+                "answer_text": "A, B",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["version"] == 2
+        assert data["review_status"] == "corrected"
+
+    async def test_patch_version_conflict(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[0]
+        # First patch succeeds
+        await client.patch(
+            f"/api/v1/question-drafts/{draft_id}",
+            json={"version": 1, "stem_text": "v2 stem"},
+        )
+        # Second patch with old version should fail
+        resp = await client.patch(
+            f"/api/v1/question-drafts/{draft_id}",
+            json={"version": 1, "stem_text": "conflict"},
+        )
+        assert resp.status_code == 409
+
+    async def test_patch_tracks_human_edited_fields(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[0]
+        resp = await client.patch(
+            f"/api/v1/question-drafts/{draft_id}",
+            json={"version": 1, "stem_text": "edited stem", "answer_text": "B"},
+        )
+        assert resp.status_code == 200
+
+        # Verify human_edited_fields was updated
+        detail_resp = await client.get(f"/api/v1/question-drafts/{draft_id}")
+        detail = detail_resp.json()
+        assert "stem_text" in detail["human_edited_fields"]
+        assert "answer_text" in detail["human_edited_fields"]
+
+
+@pytest.mark.asyncio
+class TestPublishAPI:
+    async def test_publish_single_draft(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[0]
+        resp = await client.post(
+            f"/api/v1/question-drafts/{draft_id}/publish",
+            json={"subject": "math", "stage": "high_school", "grade": "10"},
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert "question_id" in data
+        assert data["draft_id"] == str(draft_id)
+
+    async def test_publish_empty_stem_fails(
+        self, client: AsyncClient, db_session, seed_file: uuid.UUID
+    ):
+        """Create a draft with empty stem and verify it can't be published."""
+        from app.models.question_draft import (
+            QuestionDraft, QuestionType, ReviewStatus, BindingStatus, LlmStatus,
+        )
+
+        draft_id = uuid.uuid4()
+        draft = QuestionDraft(
+            id=draft_id,
+            tenant_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+            file_id=seed_file,
+            stem_text="",
+            question_type=QuestionType.choice,
+            confidence=0.5,
+            binding_status=BindingStatus.failed,
+            llm_status=LlmStatus.pending,
+            review_status=ReviewStatus.pending,
+        )
+        db_session.add(draft)
+        await db_session.flush()
+
+        resp = await client.post(
+            f"/api/v1/question-drafts/{draft_id}/publish",
+            json={"subject": "math"},
+        )
+        assert resp.status_code == 422
+
+    async def test_batch_publish(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        resp = await client.post(
+            "/api/v1/question-drafts/batch-publish",
+            json={
+                "draft_ids": [str(seed_drafts[0]), str(seed_drafts[2])],
+                "subject": "math",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["summary"]["total"] == 2
+        assert data["summary"]["success_count"] == 2
+        assert data["summary"]["failed_count"] == 0
+        assert len(data["data"]["succeeded"]) == 2
+
+    async def test_publish_already_published_fails(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[0]
+        # First publish
+        await client.post(
+            f"/api/v1/question-drafts/{draft_id}/publish",
+            json={"subject": "math"},
+        )
+        # Second publish should fail
+        resp = await client.post(
+            f"/api/v1/question-drafts/{draft_id}/publish",
+            json={"subject": "math"},
+        )
+        assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+class TestSearchAPI:
+    async def test_search_after_publish(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        # Publish a draft first
+        await client.post(
+            f"/api/v1/question-drafts/{seed_drafts[0]}/publish",
+            json={"subject": "math"},
+        )
+
+        # Search for it
+        resp = await client.get("/api/v1/questions/search", params={"q": "集合"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] >= 1
+        assert any("集合" in item["stem_text"] for item in data["items"])
+
+    async def test_search_with_filter(self, client: AsyncClient):
+        resp = await client.get(
+            "/api/v1/questions/search",
+            params={"subject": "math", "question_type": "choice"},
+        )
+        assert resp.status_code == 200
+
+    async def test_search_empty_query(self, client: AsyncClient):
+        resp = await client.get("/api/v1/questions/search")
+        assert resp.status_code == 200
+        # Returns all non-deleted questions
+
+
+@pytest.mark.asyncio
+class TestQuestionAPI:
+    async def test_get_question_after_publish(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        # Publish first
+        pub_resp = await client.post(
+            f"/api/v1/question-drafts/{seed_drafts[0]}/publish",
+            json={"subject": "math"},
+        )
+        question_id = pub_resp.json()["question_id"]
+
+        # Get the question
+        resp = await client.get(f"/api/v1/questions/{question_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["question_id"] == question_id
+        assert "集合" in data["stem_text"]
+
+    async def test_patch_question_with_lineage(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        # Publish first
+        pub_resp = await client.post(
+            f"/api/v1/question-drafts/{seed_drafts[0]}/publish",
+            json={"subject": "math"},
+        )
+        question_id = pub_resp.json()["question_id"]
+
+        # Edit the question
+        resp = await client.patch(
+            f"/api/v1/questions/{question_id}",
+            json={"version": 1, "stem_text": "Edited stem", "subject": "physics"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["version"] == 2
+
+    async def test_delete_question(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        # Publish first
+        pub_resp = await client.post(
+            f"/api/v1/question-drafts/{seed_drafts[0]}/publish",
+            json={"subject": "math"},
+        )
+        question_id = pub_resp.json()["question_id"]
+
+        # Delete
+        resp = await client.delete(f"/api/v1/questions/{question_id}")
+        assert resp.status_code == 204
+
+        # Verify it's soft-deleted (not found in get)
+        resp2 = await client.get(f"/api/v1/questions/{question_id}")
+        assert resp2.status_code == 404
+
+
+@pytest.mark.asyncio
+class TestDeleteDraftAPI:
+    async def test_delete_draft(
+        self, client: AsyncClient, seed_drafts: list[uuid.UUID]
+    ):
+        draft_id = seed_drafts[1]
+        resp = await client.delete(f"/api/v1/question-drafts/{draft_id}")
+        assert resp.status_code == 204
+
+    async def test_delete_nonexistent_draft(self, client: AsyncClient):
+        fake_id = uuid.uuid4()
+        resp = await client.delete(f"/api/v1/question-drafts/{fake_id}")
+        assert resp.status_code == 404

@@ -1,0 +1,213 @@
+"""Formal question search, edit, delete endpoints."""
+
+import uuid
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import or_, select, func, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_async_session
+from app.models.question import Question, QualityStatus
+from app.models.question_lineage import QuestionLineage, LineageAction
+from app.schemas.common import PaginatedResponse
+from app.schemas.question import (
+    QuestionDetail,
+    QuestionPatchRequest,
+    QuestionPatchResponse,
+    QuestionSummary,
+)
+from app.utils.errors import BusinessError, ErrorCode
+
+router = APIRouter(prefix="/questions", tags=["questions"])
+
+
+@router.get("/search", response_model=PaginatedResponse[QuestionSummary])
+async def search_questions(
+    q: Optional[str] = Query(None, description="Search keyword"),
+    subject: Optional[str] = Query(None),
+    stage: Optional[str] = Query(None),
+    grade: Optional[str] = Query(None),
+    question_type: Optional[str] = Query(None),
+    has_answer: Optional[bool] = Query(None),
+    license_type: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Full-text search on formal questions."""
+    query = select(Question).where(Question.quality_status != QualityStatus.deleted)
+
+    # Text search using tsvector
+    if q:
+        ts_query = func.plainto_tsquery("simple", q)
+        like_query = f"%{q}%"
+        query = query.where(
+            or_(
+                Question.stem_tsv.op("@@")(ts_query),
+                Question.stem_text.ilike(like_query),
+                Question.answer_text.ilike(like_query),
+            )
+        )
+
+    # Filters
+    if subject:
+        query = query.where(Question.subject == subject)
+    if stage:
+        query = query.where(Question.stage == stage)
+    if grade:
+        query = query.where(Question.grade == grade)
+    if question_type:
+        query = query.where(Question.question_type == question_type)
+    if has_answer is True:
+        query = query.where(Question.answer_text.isnot(None))
+    if license_type:
+        query = query.where(Question.license_type == license_type)
+
+    # Count
+    count_q = select(func.count()).select_from(query.subquery())
+    total = (await db.execute(count_q)).scalar() or 0
+
+    # Paginate
+    query = query.order_by(Question.created_at.desc())
+    query = query.offset((page - 1) * page_size).limit(page_size)
+    result = await db.execute(query)
+    questions = result.scalars().all()
+
+    items = [
+        QuestionSummary(
+            question_id=q_.id,
+            question_type=q_.question_type.value,
+            stem_text=q_.stem_text,
+            stem_highlight=None,  # TODO: highlight matching terms
+            answer_text=q_.answer_text,
+            source_file_id=q_.source_file_id,
+            subject=q_.subject,
+            stage=q_.stage,
+            grade=q_.grade,
+            license_type=q_.license_type.value if q_.license_type else None,
+            created_at=q_.created_at,
+        )
+        for q_ in questions
+    ]
+
+    return PaginatedResponse(total=total, page=page, page_size=page_size, items=items)
+
+
+@router.get("/{question_id}", response_model=QuestionDetail)
+async def get_question(
+    question_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Get formal question detail."""
+    result = await db.execute(
+        select(Question).where(Question.id == question_id)
+    )
+    q = result.scalar_one_or_none()
+    if not q or q.quality_status == QualityStatus.deleted:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+
+    return QuestionDetail(
+        question_id=q.id,
+        question_type=q.question_type.value,
+        stem_text=q.stem_text,
+        answer_text=q.answer_text,
+        source_file_id=q.source_file_id,
+        subject=q.subject,
+        stage=q.stage,
+        grade=q.grade,
+        license_type=q.license_type.value if q.license_type else None,
+        created_at=q.created_at,
+        options_json=q.options_json,
+        solution_text=q.solution_text,
+        source_draft_id=q.source_draft_id,
+        source_pages=q.source_pages,
+        source_bbox=q.source_bbox,
+        figures=q.figures,
+        formulas=q.formulas,
+        quality_status=q.quality_status.value,
+        created_by=q.created_by,
+        approved_by=q.approved_by,
+        approved_at=q.approved_at,
+        version=q.version,
+        updated_at=q.updated_at,
+    )
+
+
+@router.patch("/{question_id}", response_model=QuestionPatchResponse)
+async def patch_question(
+    question_id: uuid.UUID,
+    body: QuestionPatchRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Edit a formal question (writes lineage)."""
+    result = await db.execute(
+        select(Question).where(Question.id == question_id)
+    )
+    q = result.scalar_one_or_none()
+    if not q or q.quality_status == QualityStatus.deleted:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+
+    if q.version != body.version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            f"Question version conflict, current version is {q.version}",
+        )
+
+    # Track changes for lineage
+    changes = {}
+    editable = [
+        "subject", "stage", "grade", "question_type",
+        "stem_text", "options_json", "answer_text", "solution_text",
+    ]
+    for field_name in editable:
+        new_val = getattr(body, field_name, None)
+        if new_val is not None:
+            old_val = getattr(q, field_name)
+            if old_val != new_val:
+                changes[field_name] = {"before": str(old_val), "after": str(new_val)}
+                setattr(q, field_name, new_val)
+
+    q.version += 1
+
+    # Write lineage
+    if changes:
+        lineage = QuestionLineage(
+            question_id=q.id,
+            action=LineageAction.edited,
+            changes=changes,
+        )
+        db.add(lineage)
+
+    await db.flush()
+    await db.refresh(q)
+
+    return QuestionPatchResponse(
+        question_id=q.id,
+        version=q.version,
+        updated_at=q.updated_at,
+    )
+
+
+@router.delete("/{question_id}", status_code=204)
+async def delete_question(
+    question_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Soft-delete a formal question."""
+    result = await db.execute(
+        select(Question).where(Question.id == question_id)
+    )
+    q = result.scalar_one_or_none()
+    if not q or q.quality_status == QualityStatus.deleted:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+
+    q.quality_status = QualityStatus.deleted
+
+    # Write lineage
+    lineage = QuestionLineage(
+        question_id=q.id,
+        action=LineageAction.deleted,
+    )
+    db.add(lineage)

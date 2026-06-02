@@ -1,0 +1,92 @@
+"""files table — uploaded file metadata and parse status."""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Enum,
+    Index,
+    SmallInteger,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class FileType(str, enum.Enum):
+    pdf = "pdf"
+    docx = "docx"
+    png = "png"
+    jpg = "jpg"
+    jpeg = "jpeg"
+    webp = "webp"
+
+
+class ParseStatus(str, enum.Enum):
+    pending = "pending"
+    uploaded = "uploaded"
+    preprocessing = "preprocessing"
+    parsing = "parsing"
+    normalizing = "normalizing"
+    splitting = "splitting"
+    llm_correcting = "llm_correcting"
+    review_pending = "review_pending"
+    published = "published"
+    failed = "failed"
+    partially_failed = "partially_failed"
+
+
+class LicenseType(str, enum.Enum):
+    self = "self"
+    adapted = "adapted"
+    reference = "reference"
+
+
+class File(Base):
+    __tablename__ = "files"
+    __table_args__ = (
+        Index("idx_files_tenant_status", "tenant_id", "parse_status"),
+        Index("idx_files_user", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_type: Mapped[FileType] = mapped_column(
+        Enum(FileType, name="file_type_enum"), nullable=False
+    )
+    storage_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(64))
+    stage: Mapped[str | None] = mapped_column(String(64))
+    grade: Mapped[str | None] = mapped_column(String(64))
+    total_pages: Mapped[int | None] = mapped_column()
+    parse_status: Mapped[ParseStatus] = mapped_column(
+        Enum(ParseStatus, name="parse_status_enum"),
+        nullable=False,
+        default=ParseStatus.pending,
+    )
+    source_name: Mapped[str | None] = mapped_column(String(256))
+    source_year: Mapped[int | None] = mapped_column(SmallInteger)
+    source_region: Mapped[str | None] = mapped_column(String(64))
+    license_type: Mapped[LicenseType | None] = mapped_column(
+        Enum(LicenseType, name="license_type_enum")
+    )
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    failed_pages: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )

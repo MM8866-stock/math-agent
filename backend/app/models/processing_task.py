@@ -1,0 +1,79 @@
+"""processing_tasks table — async task persistence for frontend polling."""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class TaskType(str, enum.Enum):
+    parse_file = "parse_file"
+    retry_file = "retry_file"
+    llm_correct = "llm_correct"
+
+
+class TaskStatus(str, enum.Enum):
+    queued = "queued"
+    running = "running"
+    succeeded = "succeeded"
+    failed = "failed"
+    canceled = "canceled"
+
+
+class TaskStage(str, enum.Enum):
+    preprocessing = "preprocessing"
+    mineru_submitting = "mineru_submitting"
+    mineru_polling = "mineru_polling"
+    normalizing = "normalizing"
+    splitting = "splitting"
+    binding = "binding"
+    llm_correcting = "llm_correcting"
+
+
+class ProcessingTask(Base):
+    __tablename__ = "processing_tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    file_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("files.id"), nullable=False
+    )
+    task_type: Mapped[TaskType] = mapped_column(
+        Enum(TaskType, name="task_type_enum"), nullable=False
+    )
+    status: Mapped[TaskStatus] = mapped_column(
+        Enum(TaskStatus, name="task_status_enum"),
+        nullable=False,
+        default=TaskStatus.queued,
+    )
+    current_stage: Mapped[TaskStage | None] = mapped_column(
+        Enum(TaskStage, name="task_stage_enum")
+    )
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    retry_from: Mapped[str | None] = mapped_column(String(64))
+    page_range: Mapped[dict | None] = mapped_column(JSON)  # reserved for MVP+
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    celery_task_id: Mapped[str | None] = mapped_column(String(256))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

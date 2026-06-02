@@ -1,0 +1,75 @@
+"""File-related request/response schemas."""
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+# --- Request ---
+
+class FileUploadMeta(BaseModel):
+    """Metadata sent alongside the file upload (form fields)."""
+    subject: str | None = None
+    stage: str | None = None
+    grade: str | None = None
+    source_name: str | None = None
+    source_year: int | None = None
+    source_region: str | None = None
+    license_type: str | None = None  # self / adapted / reference
+
+
+class FileRetryRequest(BaseModel):
+    """POST /files/{file_id}/retry"""
+    retry_from: str | None = None  # preprocessing / parsing / normalizing / ...
+    page_range: list[int] | None = None  # MVP: reserved, not used
+
+
+# --- Response ---
+
+class FileUploadResponse(BaseModel):
+    """202 Accepted after upload."""
+    file_id: UUID
+    task_id: UUID
+    parse_status: str
+    polling_url: str
+
+
+class FileInfo(BaseModel):
+    """GET /files/{file_id}"""
+    file_id: UUID
+    filename: str
+    file_type: str
+    subject: str | None = None
+    stage: str | None = None
+    grade: str | None = None
+    total_pages: int | None = None
+    parse_status: str
+    draft_count: int = 0
+    low_confidence_count: int = 0
+    error: dict[str, Any] | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PageInfo(BaseModel):
+    """Single page summary."""
+    page_no: int
+    page_image_url: str | None = None
+    markdown_url: str | None = None
+    json_url: str | None = None
+
+
+class FilePagesResponse(BaseModel):
+    """GET /files/{file_id}/pages"""
+    file_id: UUID
+    total_pages: int
+    pages: list[PageInfo]
+
+
+class RetryResponse(BaseModel):
+    """202 Accepted after retry request."""
+    task_id: UUID
+    parse_status: str
+    polling_url: str

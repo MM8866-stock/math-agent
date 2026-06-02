@@ -1,0 +1,43 @@
+"""question_lineage table — tracks all changes to published questions."""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class LineageAction(str, enum.Enum):
+    created = "created"
+    edited = "edited"
+    split_from = "split_from"
+    merged_from = "merged_from"
+    deleted = "deleted"
+
+
+class QuestionLineage(Base):
+    __tablename__ = "question_lineage"
+    __table_args__ = (
+        Index("idx_lineage_question", "question_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("questions.id"), nullable=False
+    )
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    action: Mapped[LineageAction] = mapped_column(
+        Enum(LineageAction, name="lineage_action_enum"), nullable=False
+    )
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    changes: Mapped[dict | None] = mapped_column(JSONB)  # field-level before/after diff
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

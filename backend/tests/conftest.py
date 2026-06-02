@@ -1,0 +1,188 @@
+"""
+Shared fixtures for backend integration tests.
+
+Requires PostgreSQL — the CI pipeline provides this via docker-compose.
+Set env vars: DATABASE_URL_ASYNC, DATABASE_URL_SYNC
+Tests are skipped if PostgreSQL is not reachable.
+"""
+
+import uuid
+import asyncio
+from typing import AsyncGenerator
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.pool import NullPool
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from app.config import settings
+from app.database import Base, get_async_session
+import app.models  # noqa: F401 - register ORM models on Base.metadata
+
+# Use a separate test database to avoid polluting dev data.
+# NullPool prevents asyncpg connections created in one pytest event loop from
+# being reused in another loop.
+TEST_DB_URL = settings.DATABASE_URL_ASYNC.replace("/questionbank", "/questionbank_test")
+
+engine = create_async_engine(TEST_DB_URL, echo=False, poolclass=NullPool)
+TestSessionLocal = async_sessionmaker(
+    bind=engine, class_=AsyncSession, expire_on_commit=False
+)
+
+
+@pytest.fixture(scope="session")
+def event_loop():
+    """Create a session-scoped event loop."""
+    loop = asyncio.new_event_loop()
+    yield loop
+    loop.close()
+
+
+@pytest_asyncio.fixture(scope="session")
+async def setup_database():
+    """Create all tables before tests and drop them after.
+    Only used by integration tests that explicitly depend on this fixture.
+    """
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    except Exception as e:
+        pytest.skip(f"PostgreSQL not available: {e}")
+    yield
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def db_session(setup_database) -> AsyncGenerator[AsyncSession, None]:
+    """Provide a transactional async session for each test."""
+    async with TestSessionLocal() as session:
+        yield session
+        await session.rollback()
+
+
+@pytest_asyncio.fixture
+async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """Provide an httpx AsyncClient with DB session override."""
+    from app.main import app
+
+    async def override_get_session():
+        try:
+            yield db_session
+            await db_session.commit()
+        except Exception:
+            await db_session.rollback()
+            raise
+
+    app.dependency_overrides[get_async_session] = override_get_session
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+
+
+# --- Seed data fixtures ---
+
+TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+@pytest_asyncio.fixture
+async def seed_file(db_session: AsyncSession) -> uuid.UUID:
+    """Create a test file record and return its ID."""
+    from app.models.file import File, FileType, ParseStatus
+
+    file_id = uuid.uuid4()
+    f = File(
+        id=file_id,
+        tenant_id=TENANT_ID,
+        user_id=USER_ID,
+        filename="test_exam.pdf",
+        file_type=FileType.pdf,
+        storage_path="/tmp/test_exam.pdf",
+        subject="math",
+        stage="high_school",
+        grade="10",
+        parse_status=ParseStatus.review_pending,
+    )
+    db_session.add(f)
+    await db_session.flush()
+    return file_id
+
+
+@pytest_asyncio.fixture
+async def seed_drafts(db_session: AsyncSession, seed_file: uuid.UUID) -> list[uuid.UUID]:
+    """Create 3 test draft records and return their IDs."""
+    from app.models.question_draft import (
+        QuestionDraft,
+        QuestionType,
+        BindingStatus,
+        LlmStatus,
+        ReviewStatus,
+    )
+
+    draft_ids = []
+    drafts_data = [
+        {
+            "stem_text": "已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$。",
+            "question_type": QuestionType.choice,
+            "options_json": {"A": "{2,3}", "B": "{1,2}", "C": "{3,4}", "D": "{1,4}"},
+            "answer_text": "A",
+            "solution_text": "$A \\cap B = \\{2,3\\}$，故选 A。",
+            "confidence": 0.92,
+            "binding_status": BindingStatus.success,
+            "question_no": 1,
+        },
+        {
+            "stem_text": "函数 $f(x)=x^2+2x+1$ 的最小值为 ___。",
+            "question_type": QuestionType.fill_blank,
+            "options_json": None,
+            "answer_text": "0",
+            "solution_text": "$f(x)=(x+1)^2 \\geq 0$",
+            "confidence": 0.55,
+            "binding_status": BindingStatus.low_confidence,
+            "need_llm_correction": True,
+            "question_no": 2,
+        },
+        {
+            "stem_text": "证明：若 $a > b > 0$，则 $a^2 > b^2$。",
+            "question_type": QuestionType.proof,
+            "options_json": None,
+            "answer_text": None,
+            "solution_text": "因为 $a > b > 0$，两边同乘 $a$ 得 $a^2 > ab$，同乘 $b$ 得 $ab > b^2$，故 $a^2 > b^2$。",
+            "confidence": 0.78,
+            "binding_status": BindingStatus.success,
+            "question_no": 3,
+        },
+    ]
+
+    for d in drafts_data:
+        draft_id = uuid.uuid4()
+        draft = QuestionDraft(
+            id=draft_id,
+            tenant_id=TENANT_ID,
+            file_id=seed_file,
+            question_no=d["question_no"],
+            stem_text=d["stem_text"],
+            question_type=d["question_type"],
+            options_json=d["options_json"],
+            answer_text=d["answer_text"],
+            solution_text=d["solution_text"],
+            confidence=d["confidence"],
+            binding_status=d["binding_status"],
+            llm_status=LlmStatus.corrected,
+            review_status=ReviewStatus.pending,
+            need_llm_correction=d.get("need_llm_correction", False),
+        )
+        db_session.add(draft)
+        draft_ids.append(draft_id)
+
+    await db_session.flush()
+    return draft_ids
