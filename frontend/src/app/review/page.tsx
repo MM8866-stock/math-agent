@@ -345,7 +345,7 @@ function ReviewContent() {
                 {/* Binding info */}
                 <div className="text-sm text-gray-500">
                   <span>绑定: {selectedDraft.binding_status || '-'}</span>
-                  {selectedDraft.binding_score !== undefined && (
+                  {selectedDraft.binding_score != null && (
                     <span className="ml-2">
                       分数: {(selectedDraft.binding_score * 100).toFixed(0)}%
                     </span>

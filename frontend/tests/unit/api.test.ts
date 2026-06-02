@@ -10,6 +10,7 @@ import {
   batchPublishDrafts,
   deleteDraft,
   searchQuestions,
+  getQuestionDetail,
 } from '@/lib/api'
 
 // Tests rely on MSW to mock HTTP responses (configured in tests/setup.ts)
@@ -105,5 +106,15 @@ describe('API client', () => {
     expect(result.items).toHaveLength(1)
     expect(result.items[0].question_id).toBe('q-001')
     expect(result.items[0].subject).toBe('math')
+  })
+
+  it('getQuestionDetail returns complete question database fields', async () => {
+    const detail = await getQuestionDetail('q-001')
+    expect(detail.question_id).toBe('q-001')
+    expect(detail.options_json!['A']).toBe('{2,3}')
+    expect(detail.solution_text).toContain('故选 A')
+    expect(detail.source_draft_id).toBe('draft-001')
+    expect(detail.quality_status).toBe('published')
+    expect(detail.version).toBe(3)
   })
 })
