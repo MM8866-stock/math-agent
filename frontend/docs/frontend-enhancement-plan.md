@@ -296,14 +296,14 @@ GET /api/v1/questions/search
 - `grade`
 - `question_type`
 - `has_answer`
+- `source_year`
+- `source_region`
 - `license_type`
 - `page`
 - `page_size`
 
 高级筛选后续支持：
 
-- `source_year`
-- `source_region`
 - `created_after`
 - `created_before`
 
@@ -440,3 +440,26 @@ npm run build
 - 虚拟列表优化万级题库浏览。
 - 正式题详情编辑抽屉并写入 lineage。
 - 后端批量详情接口，降低题库详情 N+1 请求。
+
+## 14. 2026-06 功能复核与方案修订
+
+本轮复核针对“返回后上传记录丢失、题库检索过简、切题多切/少切”三个问题，形成以下修订要求：
+
+### 14.1 上传工作台恢复能力
+
+- 已上传并拿到 `file_id` 的记录必须写入本机 `localStorage`，保存字段包括 `file_id`、文件名、相对路径、大小、任务状态、草稿数、低置信题数和更新时间。
+- 浏览器不能恢复原始 `File` 对象，因此恢复记录只允许“进入审核/查看状态”，不得展示“重新上传”动作；如需重传，必须提示用户重新选择原文件。
+- 上传页禁止使用“审批”描述解析完成动作，统一使用“标记初审/标记完成”；正式入库仍只能发生在审核页的 publish/batch-publish 流程。
+- 批量上传必须过滤恢复记录，仅对仍持有 `File` 对象且处于 `idle/error` 的记录发起上传。
+
+### 14.2 题库浏览筛选与即时查询
+
+- 基础筛选扩展为：`q`、`subject`、`stage`、`grade`、`question_type`、`has_answer`、`source_year`、`source_region`、`license_type`、`page`、`page_size`。
+- 前端快捷筛选（例如“只看缺答案”）不得依赖 React state 异步更新后的旧值，必须把本次覆盖值直接传入查询函数。
+- 重置筛选必须同时重置查询参数和分页大小，并使用重置后的表单快照发起请求。
+- 当前 MVP 可以在列表页补齐本页详情用于展示完整元数据；当真实数据量增加后，应切换到“选中/展开时按需加载详情”的性能策略。
+
+### 14.3 可视化验收
+
+- 只要修改上传页、审核页或题库页布局，具备浏览器二进制的环境必须补充截图。
+- 若环境缺少 Playwright 浏览器，应在交付说明中记录限制，并在 CI 或本地执行 `npx playwright install` 后补跑截图/E2E。

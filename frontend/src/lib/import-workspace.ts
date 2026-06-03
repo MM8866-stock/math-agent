@@ -2,7 +2,7 @@ export type UploadState = 'idle' | 'uploading' | 'polling' | 'done' | 'approved'
 
 export type ImportEntryBase = {
   id: string
-  file: File
+  file?: File
   path: string
   uploadState: UploadState
 }
