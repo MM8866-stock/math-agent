@@ -3,13 +3,13 @@
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select, func, update
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
-from app.models.question_draft import QuestionDraft, ReviewStatus, LlmStatus
-from app.models.question import Question, QualityStatus
+from app.models.question_draft import QuestionDraft, ReviewStatus
+from app.models.question import Question
 from app.models.question_lineage import QuestionLineage, LineageAction
 from app.models.file import File
 from app.schemas.common import PaginatedResponse
@@ -17,12 +17,9 @@ from app.schemas.draft import (
     BatchPublishRequest,
     BatchPublishResponse,
     DraftDetail,
-    DraftMergeRequest,
     DraftPatchRequest,
     DraftPatchResponse,
-    DraftSplitRequest,
     DraftSummary,
-    LlmCorrectResponse,
     PublishRequest,
     PublishResponse,
 )
@@ -188,7 +185,6 @@ async def publish_draft(
     db: AsyncSession = Depends(get_async_session),
 ):
     """Publish a draft to formal questions (single transaction)."""
-    from datetime import datetime, timezone
 
     result = await db.execute(
         select(QuestionDraft).where(QuestionDraft.id == draft_id)

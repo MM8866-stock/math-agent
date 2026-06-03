@@ -7,7 +7,6 @@ Based on implementation spec § 7:
 """
 
 import logging
-from typing import Any
 
 logger = logging.getLogger(__name__)
 

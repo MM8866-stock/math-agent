@@ -1,6 +1,6 @@
 """MinerU remote API client — submit files and poll for parse results.
 
-API flow (from test_mineru_api.py + Task 0 spike):
+API flow:
   1. POST /api/v4/file-urls/batch  →  batch_id + upload URL
   2. PUT file to upload URL
   3. Poll GET /api/v4/extract-results/batch/{batch_id}  until state == 'done'
@@ -9,7 +9,6 @@ API flow (from test_mineru_api.py + Task 0 spike):
 
 import logging
 import os
-import shutil
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
