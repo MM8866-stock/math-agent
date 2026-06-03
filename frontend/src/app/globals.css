@@ -24,3 +24,14 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+.inline-latex {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+
+.block-latex {
+  max-width: 100%;
+  overflow-x: auto;
+}

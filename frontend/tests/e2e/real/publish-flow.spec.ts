@@ -20,7 +20,7 @@ test.describe('Real E2E Publish Flow', () => {
     await page.getByRole('button', { name: '上传', exact: true }).click()
     
     // Wait for parser completion before navigating to review page.
-    await expect(page.getByText(/草稿 \d+ 题/)).toBeVisible({ timeout: 20000 })
+    await expect(page.getByText(/草稿 [1-9]\d* 题/)).toBeVisible({ timeout: 45000 })
     await page.getByRole('link', { name: '审核', exact: true }).click()
     
     await expect(page.getByText('草稿审核')).toBeVisible()

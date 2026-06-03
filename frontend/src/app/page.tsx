@@ -167,7 +167,7 @@ export default function UploadPage() {
             <h1 className="text-3xl font-bold text-slate-950">题库 MVP — 文件上传</h1>
             <p className="mt-2 text-slate-600">支持多文件、文件夹以及文件夹内嵌文件夹的循环导入，导入后以可折叠目录树预览。</p>
           </div>
-          <nav className="flex gap-3 text-sm"><Link href="/questions" className="rounded-full border bg-white px-4 py-2 text-blue-700 hover:bg-blue-50">浏览题库</Link><Link href="/review?file_id=file-001" className="rounded-full border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">审核示例</Link></nav>
+          <nav className="flex gap-3 text-sm"><Link href="/questions" className="rounded-full border bg-white px-4 py-2 text-blue-700 hover:bg-blue-50">浏览题库</Link><Link href="/review" className="rounded-full border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">审核页</Link></nav>
         </header>
 
         <section className="grid gap-4 md:grid-cols-4">

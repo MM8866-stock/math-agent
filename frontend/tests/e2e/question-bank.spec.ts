@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const BASE = 'http://localhost:8000/api/v1'
+const FILE_ID = '00000000-0000-0000-0000-000000000001'
 
 const drafts = [
   {
     draft_id: 'draft-001',
-    file_id: 'file-001',
+    file_id: FILE_ID,
     question_no: 1,
     stem_text: '已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$。',
     question_type: 'choice',
@@ -20,7 +21,7 @@ const drafts = [
   },
   {
     draft_id: 'draft-002',
-    file_id: 'file-001',
+    file_id: FILE_ID,
     question_no: 2,
     stem_text: '函数 $f(x)=x^2+2x+1$ 的最小值为 ___。',
     question_type: 'fill_blank',
@@ -101,7 +102,7 @@ async function mockApi(page: Page) {
             stem_text: drafts[0].stem_text,
             stem_highlight: null,
             answer_text: 'A',
-            source_file_id: 'file-001',
+            source_file_id: FILE_ID,
             subject: 'math',
             stage: 'high_school',
             grade: '10',
@@ -130,7 +131,7 @@ test('review page loads drafts and can edit then publish', async ({ page }) => {
     await dialog.accept()
   })
 
-  await page.goto('/review?file_id=file-001')
+  await page.goto(`/review?file_id=${FILE_ID}`)
   await expect(page.getByText('草稿审核')).toBeVisible()
   await expect(page.getByTestId('draft-card-draft-002')).toBeVisible()
 

@@ -8,6 +8,7 @@ celery_app = Celery(
     "questionbank",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
+    include=["app.tasks.parse_tasks"],
 )
 
 celery_app.conf.update(
@@ -21,6 +22,3 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
 )
-
-# Auto-discover tasks
-celery_app.autodiscover_tasks(["app.tasks"])

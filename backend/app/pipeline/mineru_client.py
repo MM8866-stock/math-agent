@@ -99,12 +99,12 @@ class MinerUClient:
 
             # Step 2: PUT file to presigned URL
             upload_url = file_urls[0]
-            with open(file_path, "rb") as fh:
-                put_resp = await client.put(
-                    upload_url,
-                    content=fh,
-                    headers={},  # no Content-Type for presigned URL
-                )
+            file_bytes = file_path.read_bytes()
+            put_resp = await client.put(
+                upload_url,
+                content=file_bytes,
+                headers={},  # no Content-Type for presigned URL
+            )
             if put_resp.status_code != 200:
                 raise BusinessError(
                     ErrorCode.OCR_SERVICE_UNAVAILABLE,
@@ -247,8 +247,9 @@ class MinerUClient:
         if md_files:
             result.full_md = md_files[0].read_text(encoding="utf-8")
 
-        # content_list_v2.json
-        cl_files = list(output_dir.rglob("content_list_v2.json"))
+        # MinerU prefixes output JSON names with the uploaded document id, e.g.
+        # ``<uuid>_content_list_v2.json``.
+        cl_files = list(output_dir.rglob("*content_list_v2.json"))
         if cl_files:
             result.content_list_v2 = json.loads(
                 cl_files[0].read_text(encoding="utf-8")
@@ -256,7 +257,7 @@ class MinerUClient:
             result.total_pages = len(result.content_list_v2)
 
         # model.json
-        mj_files = list(output_dir.rglob("model.json"))
+        mj_files = list(output_dir.rglob("*model.json"))
         if mj_files:
             result.model_json = json.loads(
                 mj_files[0].read_text(encoding="utf-8")

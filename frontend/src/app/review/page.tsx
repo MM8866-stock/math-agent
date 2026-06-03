@@ -23,6 +23,8 @@ type ApiErrorResponse = {
   }
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export default function ReviewPage() {
   return (
     <Suspense fallback={<div className="p-8 text-center text-gray-400">加载中...</div>}>
@@ -34,6 +36,7 @@ export default function ReviewPage() {
 function ReviewContent() {
   const searchParams = useSearchParams()
   const fileId = searchParams.get('file_id') || ''
+  const isValidFileId = !fileId || UUID_PATTERN.test(fileId)
 
   const [drafts, setDrafts] = useState<DraftSummary[]>([])
   const [total, setTotal] = useState(0)
@@ -48,7 +51,7 @@ function ReviewContent() {
 
   // Load drafts
   const loadDrafts = useCallback(async () => {
-    if (!fileId) return
+    if (!fileId || !isValidFileId) return
     try {
       const res = await listDrafts(fileId, { page_size: 100 })
       // Sort by confidence ascending (low confidence first)
@@ -60,7 +63,7 @@ function ReviewContent() {
     } catch (err) {
       console.error('Failed to load drafts:', err)
     }
-  }, [fileId])
+  }, [fileId, isValidFileId])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -228,16 +231,22 @@ function ReviewContent() {
         <div className="flex flex-1 overflow-hidden">
           {/* Draft list */}
           <div className="w-1/2 overflow-auto p-4 space-y-2">
-            {drafts.map((draft) => (
-              <DraftCard
-                key={draft.draft_id}
-                draft={draft}
-                isSelected={selectedDraft?.draft_id === draft.draft_id}
-                isChecked={selected.has(draft.draft_id)}
-                onSelect={handleSelect}
-                onToggleCheck={toggleSelect}
-              />
-            ))}
+            {!isValidFileId ? (
+              <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                当前审核链接的 file_id 无效，请从上传完成后的“审核”按钮进入。
+              </div>
+            ) : (
+              drafts.map((draft) => (
+                <DraftCard
+                  key={draft.draft_id}
+                  draft={draft}
+                  isSelected={selectedDraft?.draft_id === draft.draft_id}
+                  isChecked={selected.has(draft.draft_id)}
+                  onSelect={handleSelect}
+                  onToggleCheck={toggleSelect}
+                />
+              ))
+            )}
           </div>
 
           {/* Draft detail */}

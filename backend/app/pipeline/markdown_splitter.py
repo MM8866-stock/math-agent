@@ -103,6 +103,20 @@ _SOLUTION_MARKERS = [
     "证明：", "【解析】", "【解答】", "【分析】",
 ]
 
+_QUESTION_CUE_PATTERN = re.compile(
+    r"(已知|求证|证明|求|计算|判断|选择|若|则|如图|下列|其中|"
+    r"值为|坐标|取值范围|正确|错误|的是|是\(|是（|填空|设\s*[$A-Za-z\\])"
+)
+
+_SECTION_HEADING_PATTERN = re.compile(
+    r"^#+\s*(?:"
+    r"[一二三四五六七八九十]+[、.．]|"
+    r"\d+\s*[.．、]\s*|"
+    r"\(\d+\)|"
+    r"学习目标|知识总结|经典例题|巩固练习|变式训练|课堂练习|课后练习"
+    r")"
+)
+
 
 def _is_false_positive(line: str, num: int) -> bool:
     """Check if a line that matches a number pattern is actually a false positive."""
@@ -226,6 +240,20 @@ def _extract_answer_solution(
     return answer_text, solution_text, stem_lines
 
 
+def _normalize_display_text(text: str | None) -> str | None:
+    """Normalize Markdown escapes that should be visible as plain question text."""
+    if text is None:
+        return None
+    # MinerU escapes fill-in-blank underscores as \_\_\_\_; users should see ____.
+    return text.replace(r"\_", "_")
+
+
+def _normalize_options(options: dict[str, str] | None) -> dict[str, str] | None:
+    if options is None:
+        return None
+    return {key: _normalize_display_text(value) or "" for key, value in options.items()}
+
+
 def _infer_question_type(
     options: dict[str, str] | None,
     stem: str,
@@ -243,6 +271,45 @@ def _infer_question_type(
     if stem.strip():
         return "subjective"
     return "unknown"
+
+
+def _is_section_heading(line: str) -> bool:
+    """Return whether a Markdown line starts a non-question teaching section."""
+    stripped = line.strip()
+    if not stripped.startswith("#"):
+        return False
+    return bool(_SECTION_HEADING_PATTERN.match(stripped))
+
+
+def _find_section_cutoff(lines: list[str]) -> int:
+    """Find where a candidate starts swallowing the next teaching section."""
+    for idx, line in enumerate(lines[1:], start=1):
+        if _is_section_heading(line):
+            return idx
+    return len(lines)
+
+
+def _is_non_question_candidate(candidate: QuestionCandidate) -> bool:
+    """Filter learning objectives and pure teaching outline items."""
+    stem = re.sub(r"\s+", "", candidate.stem_text or "")
+    raw = re.sub(r"\s+", "", candidate.raw_markdown or "")
+    text = stem or raw
+    if not text:
+        return True
+
+    learning_prefixes = (
+        "理解", "掌握", "了解", "认识", "会用", "能够", "熟悉",
+    )
+    if len(text) <= 80 and text.startswith(learning_prefixes):
+        return True
+
+    if text.startswith(("学习目标", "知识总结")):
+        return True
+
+    if _QUESTION_CUE_PATTERN.search(text):
+        return False
+
+    return False
 
 
 # ============================================================================
@@ -333,13 +400,26 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
         if not question_lines:
             continue
 
-        raw_md = "\n".join(question_lines)
+        cutoff = _find_section_cutoff(question_lines)
+        question_lines = question_lines[:cutoff]
+
+        while question_lines and not question_lines[-1].strip():
+            question_lines.pop()
+
+        if not question_lines:
+            continue
+
+        raw_md = _normalize_display_text("\n".join(question_lines)) or ""
 
         # Extract fields
         options, remaining = _extract_options(question_lines)
         answer_text, solution_text, stem_lines = _extract_answer_solution(remaining)
 
-        stem_text = "\n".join(stem_lines).strip()
+        options = _normalize_options(options)
+        answer_text = _normalize_display_text(answer_text)
+        solution_text = _normalize_display_text(solution_text)
+
+        stem_text = (_normalize_display_text("\n".join(stem_lines)) or "").strip()
         if not stem_text:
             stem_text = raw_md  # fallback
 
@@ -354,8 +434,10 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
             solution_text=solution_text,
             question_type=q_type,
             source_line_start=start_idx,
-            source_line_end=end_idx - 1,
+            source_line_end=start_idx + len(question_lines) - 1,
         )
+        if _is_non_question_candidate(candidate):
+            continue
         candidates.append(candidate)
 
     logger.info("Split markdown into %d question candidates", len(candidates))

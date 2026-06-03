@@ -33,6 +33,19 @@ _BLOCK_TYPE_MAP: dict[str, BlockType] = {
 }
 
 
+def _inline_parts_to_text(items: list[dict[str, Any]]) -> str:
+    """Render MinerU inline content parts to plain Markdown-ish text."""
+    parts: list[str] = []
+    for item in items:
+        item_type = item.get("type", "text")
+        content = item.get("content", "")
+        if item_type == "equation_inline":
+            parts.append(f"${content}$")
+        else:
+            parts.append(str(content))
+    return "".join(parts)
+
+
 def _extract_text_from_block(block: dict[str, Any]) -> tuple[str | None, str | None]:
     """Extract plain text and markdown text from a content_list_v2 block.
 
@@ -40,67 +53,89 @@ def _extract_text_from_block(block: dict[str, Any]) -> tuple[str | None, str | N
     """
     block_type = block.get("type", "unknown")
 
+    content_obj = block.get("content")
+
     if block_type == "title":
-        text = block.get("content", "")
-        level = block.get("level", 1)
+        if isinstance(content_obj, dict):
+            text = _inline_parts_to_text(content_obj.get("title_content", []))
+            level = content_obj.get("level", block.get("level", 1))
+        else:
+            text = str(content_obj or "")
+            level = block.get("level", 1)
         md = f"{'#' * level} {text}" if text else ""
         return text, md
 
     if block_type == "paragraph":
-        parts: list[str] = []
-        for item in block.get("paragraph_content", []):
-            item_type = item.get("type", "text")
-            content = item.get("content", "")
-            if item_type == "equation_inline":
-                parts.append(f"${content}$")
-            else:
-                parts.append(content)
-        text = "".join(parts)
+        items = (
+            content_obj.get("paragraph_content", [])
+            if isinstance(content_obj, dict)
+            else block.get("paragraph_content", [])
+        )
+        text = _inline_parts_to_text(items)
         return text, text
 
     if block_type == "list":
         items_text: list[str] = []
-        for li in block.get("list_items", []):
-            li_parts: list[str] = []
-            for item in li.get("paragraph_content", []):
-                item_type = item.get("type", "text")
-                content = item.get("content", "")
-                if item_type == "equation_inline":
-                    li_parts.append(f"${content}$")
-                else:
-                    li_parts.append(content)
-            items_text.append("".join(li_parts))
+        list_items = (
+            content_obj.get("list_items", [])
+            if isinstance(content_obj, dict)
+            else block.get("list_items", [])
+        )
+        for li in list_items:
+            li_content = li.get("item_content", li.get("paragraph_content", []))
+            items_text.append(_inline_parts_to_text(li_content))
         text = "\n".join(items_text)
         md = "\n".join(f"- {t}" for t in items_text)
         return text, md
 
     if block_type == "equation_interline":
-        math_content = block.get("math_content", "")
+        if isinstance(content_obj, dict):
+            math_content = content_obj.get("math_content", "")
+        else:
+            math_content = block.get("math_content", "")
         text = math_content
         md = f"$${math_content}$$"
         return text, md
 
     if block_type == "image":
-        img_src = block.get("image_source", {})
+        img_src = (
+            content_obj.get("image_source", {})
+            if isinstance(content_obj, dict)
+            else block.get("image_source", {})
+        )
         path = img_src.get("path", "")
         text = f"[image: {path}]"
         md = f"![]({path})"
         return text, md
 
-    # page_number or unknown
+    if block_type == "page_number" and isinstance(content_obj, dict):
+        text = _inline_parts_to_text(content_obj.get("page_number_content", []))
+        return text, text
+
+    # header/footer or unknown
     text = block.get("content", "")
+    if isinstance(text, dict):
+        text = _inline_parts_to_text(
+            text.get("paragraph_content", [])
+            or text.get("title_content", [])
+            or text.get("page_number_content", [])
+        )
+    elif text is not None:
+        text = str(text)
     return text, text
 
 
 def _extract_asset_path(block: dict[str, Any]) -> str | None:
     """Extract image/formula asset path from block."""
+    content = block.get("content", {})
+    if not isinstance(content, dict):
+        content = {}
+
     if block.get("type") == "image":
-        return block.get("image_source", {}).get("path")
+        return content.get("image_source", block.get("image_source", {})).get("path")
     if block.get("type") == "equation_interline":
         # equation_interline has both LaTeX and screenshot
-        content = block.get("content", {})
-        if isinstance(content, dict):
-            return content.get("image_source", {}).get("path")
+        return content.get("image_source", {}).get("path")
     return None
 
 

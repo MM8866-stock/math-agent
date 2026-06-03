@@ -149,6 +149,14 @@ class TestEdgeCases:
         assert len(result) == 1
         assert result[0].stem_text
 
+    def test_unescapes_fill_blank_underscores(self):
+        md = r"1. 不论 $m$ 取何值，直线 $(m-1)x-y+2m+1=0$ 恒过定点 \_\_\_\_。"
+        result = split_markdown(md)
+        assert len(result) == 1
+        assert r"\_" not in result[0].stem_text
+        assert "____" in result[0].stem_text
+        assert result[0].question_type == "fill_blank"
+
     def test_details_block_stripped(self):
         md = "1. 题目内容\n<details><summary>text_image</summary>noise text</details>\n2. 下一题"
         result = split_markdown(md)
