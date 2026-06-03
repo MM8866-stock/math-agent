@@ -13,23 +13,19 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.models.file import LicenseType
 from app.models.question_draft import QuestionType
 
 
 class QualityStatus(str, enum.Enum):
     published = "published"
     deleted = "deleted"
-
-
-# Re-use LicenseType from file model
-from app.models.file import LicenseType
 
 
 class Question(Base):

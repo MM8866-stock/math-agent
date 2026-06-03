@@ -14,7 +14,6 @@ Status thresholds:
 
 import logging
 import re
-import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,7 +61,6 @@ def _text_similarity(a: str, b: str) -> float:
     if not na or not nb:
         return 0.0
     # Use longest common subsequence ratio approximation
-    shorter = min(len(na), len(nb))
     longer = max(len(na), len(nb))
     if longer == 0:
         return 0.0
@@ -175,11 +173,6 @@ def _bind_single(
     """Bind a single candidate to the best matching blocks."""
     candidate_text = candidate.raw_markdown
     candidate_lines = (candidate.source_line_start, candidate.source_line_end)
-
-    best_score = 0.0
-    best_block_ids: list[str] = []
-    best_bboxes: list[dict] = []
-    best_detail: dict[str, Any] = {}
 
     # Score each block against the candidate
     scored_blocks: list[tuple[float, dict]] = []
