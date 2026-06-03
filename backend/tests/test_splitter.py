@@ -215,3 +215,33 @@ B. $2<1$
         result = split_markdown(md)
         assert [item.question_no for item in result] == [1, 2]
         assert "先移项" in result[0].solution_text
+
+    def test_formula_stem_with_following_options_is_boundary(self):
+        md = """
+1. $1+1=$（ ）
+A. 1
+B. 2
+C. 3
+D. 4
+"""
+        result = split_markdown(md)
+        assert len(result) == 1
+        assert result[0].question_no == 1
+        assert result[0].question_type == "choice"
+        assert result[0].options_json == {"A": "1", "B": "2", "C": "3", "D": "4"}
+
+    def test_multiple_formula_option_questions_split_by_option_sequences(self):
+        md = """
+1. $1+1=$（ ）
+A. 1
+B. 2
+2. $2+2=$（ ）
+A. 3
+B. 4
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2]
+        assert [item.options_json for item in result] == [
+            {"A": "1", "B": "2"},
+            {"A": "3", "B": "4"},
+        ]
