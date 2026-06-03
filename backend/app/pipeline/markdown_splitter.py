@@ -162,6 +162,37 @@ def _strip_question_number(line: str) -> str:
     return stripped
 
 
+def _has_following_option_sequence(next_lines: list[str]) -> bool:
+    """Return True when nearby following lines clearly start a choice option list."""
+    expected_options = ["A", "B", "C", "D", "E", "F"]
+    matched_count = 0
+
+    for line in next_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if any(
+            stripped.startswith(marker) for marker in _ANSWER_MARKERS + _SOLUTION_MARKERS
+        ):
+            break
+        if _detect_question_number(stripped) is not None:
+            break
+
+        option_match = _OPTION_PATTERN.match(stripped)
+        if not option_match:
+            continue
+
+        option_key = option_match.group(1)
+        if option_key != expected_options[matched_count]:
+            break
+
+        matched_count += 1
+        if matched_count >= 2:
+            return True
+
+    return False
+
+
 def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
     """Decide whether a detected number is likely a real question boundary.
 
@@ -186,10 +217,11 @@ def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
         return False
     if _BOUNDARY_CUE_PATTERN.search(rest):
         return True
-    # 数字题号（含 1. / 1、 / 1 求...）必须在当前行呈现题目语义。
-    # 不再仅凭 `$` / `=` 认定为边界，避免把解析中的 "1. x=2"、答案表编号误切成新题。
+    # 数字题号（含 1. / 1、 / 1 求...）优先要求当前行呈现题目语义。
+    # 对以公式、留空等弱题干开头的选择题，允许通过后续 A/B 选项序列确认边界。
+    # 仍不再仅凭 `$` / `=` 认定为边界，避免把解析中的 "1. x=2"、答案表编号误切成新题。
     if _NUMBERED_Q_NO_PATTERN.match(stripped):
-        return False
+        return _has_following_option_sequence(next_lines)
     return False
 
 
