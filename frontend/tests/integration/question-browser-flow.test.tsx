@@ -1,6 +1,5 @@
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { http, HttpResponse } from 'msw'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import QuestionsPage from '@/app/questions/page'
@@ -159,4 +158,62 @@ describe('Question browser integration', () => {
     expect(screen.getAllByText(maliciousStem).length).toBeGreaterThan(0)
   })
 
+  it('uses the latest quick filter values when searching immediately', async () => {
+    const requestedParams: URLSearchParams[] = []
+    server.use(
+      http.get('http://localhost:8000/api/v1/questions/search', ({ request }) => {
+        requestedParams.push(new URL(request.url).searchParams)
+        return HttpResponse.json({
+          total: 1,
+          page: 1,
+          page_size: 20,
+          items: [mockQuestionSummaryForQuickFilter],
+        })
+      }),
+      http.get('http://localhost:8000/api/v1/questions/:questionId', () =>
+        HttpResponse.json(mockQuestionDetailForQuickFilter),
+      ),
+    )
+
+    render(<QuestionsPage />)
+    await waitFor(() => expect(requestedParams.length).toBeGreaterThan(0))
+
+    await userEvent.click(screen.getByRole('button', { name: '只看缺答案' }))
+
+    await waitFor(() => {
+      expect(requestedParams.at(-1)?.get('has_answer')).toBe('false')
+    })
+  })
+
 })
+
+const mockQuestionSummaryForQuickFilter = {
+  question_id: 'q-no-answer',
+  question_type: 'subjective',
+  stem_text: '求证命题成立。',
+  stem_highlight: null,
+  answer_text: null,
+  source_file_id: 'file-filter',
+  subject: 'math',
+  stage: 'senior',
+  grade: '高一',
+  license_type: 'self',
+  created_at: '2024-01-03T00:00:00Z',
+}
+
+const mockQuestionDetailForQuickFilter = {
+  ...mockQuestionSummaryForQuickFilter,
+  options_json: {},
+  solution_text: '',
+  source_draft_id: 'draft-filter',
+  source_pages: [],
+  source_bbox: null,
+  figures: [],
+  formulas: [],
+  quality_status: 'published',
+  created_by: null,
+  approved_by: null,
+  approved_at: null,
+  version: 1,
+  updated_at: '2024-01-03T00:00:00Z',
+}

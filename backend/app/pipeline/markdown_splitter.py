@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 # Data class for output
 # ============================================================================
 
+
 @dataclass
 class QuestionCandidate:
     """A single question extracted from the markdown."""
+
     candidate_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     question_no: int | None = None
     raw_markdown: str = ""
@@ -39,6 +41,7 @@ class QuestionCandidate:
 # ============================================================================
 # Cleaning layer
 # ============================================================================
+
 
 def clean_markdown(text: str) -> str:
     """Normalize line endings, punctuation, and strip noise blocks."""
@@ -62,15 +65,17 @@ def clean_markdown(text: str) -> str:
 # Question number detection
 # ============================================================================
 
-# 4 patterns for question number detection
+# 题号检测优先使用“强标记”，减少把选项、答案编号或章节号误切成题目。
 _Q_NO_PATTERNS = [
-    # Pattern 1: "1." / "1、" / "1)" at start of line
-    re.compile(r"^(\d{1,3})[.、)\s．]\s*"),
-    # Pattern 2: "第1题" / "第 1 题"
+    # Pattern 1: "1." / "1、" / "1)" / "1．" at start of line
+    re.compile(r"^(\d{1,3})[.、)．]\s*"),
+    # Pattern 2: "1 求..."，仅作为弱标记，后续还会结合上下文校验
+    re.compile(r"^(\d{1,3})\s+(?=\S)"),
+    # Pattern 3: "第1题" / "第 1 题"
     re.compile(r"^第\s*(\d{1,3})\s*题[.、\s]?\s*"),
-    # Pattern 3: "例1" / "例 1" / "例题1"
+    # Pattern 4: "例1" / "例 1" / "例题1"
     re.compile(r"^(?:例|例题)\s*(\d{1,3})[.、\s]?\s*"),
-    # Pattern 4: "变式1" / "变式 1" / "变式训练1"
+    # Pattern 5: "变式1" / "变式 1" / "变式训练1"
     re.compile(r"^(?:变式|变式训练)\s*(\d{1,3})[.、\s]?\s*"),
 ]
 
@@ -89,18 +94,39 @@ _FALSE_POSITIVE_PATTERNS = [
 ]
 
 # Option detection: "A." / "A、" / "A)" / "A "
-_OPTION_PATTERN = re.compile(r"^([A-F])[.、)\s．]\s*(.*)", re.DOTALL)
+_OPTION_PATTERN = re.compile(r"^([A-F])[.、)．\s]\s*(.*)", re.DOTALL)
+
+_STRUCTURED_Q_NO_PATTERN = re.compile(
+    r"^(?:第\s*\d{1,3}\s*题|例题?\s*\d{1,3}|变式(?:训练)?\s*\d{1,3})"
+)
+_NUMBERED_Q_NO_PATTERN = re.compile(r"^\d{1,3}[.、)．]")
+_STANDALONE_ANSWER_HEADING = re.compile(r"^(?:参考答案|答案)[:：]?$")
+_BOUNDARY_CUE_PATTERN = re.compile(
+    r"(求|计算|证明|已知|若|设|如图|下列|选择|填空|解答|判断|化简|方程|函数|向量|概率|面积|周长|题|问题|值|的是|为\s*\(|为（)"
+)
 
 # Answer section markers
 _ANSWER_MARKERS = [
-    "答案：", "答案:", "参考答案：", "参考答案:",
-    "故答案为", "答案是", "答案选",
+    "答案：",
+    "答案:",
+    "参考答案：",
+    "参考答案:",
+    "故答案为",
+    "答案是",
+    "答案选",
 ]
 
 # Solution section markers
 _SOLUTION_MARKERS = [
-    "解析：", "解析:", "解：", "详解：", "解答：",
-    "证明：", "【解析】", "【解答】", "【分析】",
+    "解析：",
+    "解析:",
+    "解：",
+    "详解：",
+    "解答：",
+    "证明：",
+    "【解析】",
+    "【解答】",
+    "【分析】",
 ]
 
 
@@ -114,6 +140,101 @@ def _is_false_positive(line: str, num: int) -> bool:
     if num > 500:
         return True
     return False
+
+
+def _looks_like_global_answer_heading(line: str) -> bool:
+    """Return True for document-level answer keys, not per-question answers."""
+    stripped = line.strip()
+    if _STANDALONE_ANSWER_HEADING.match(stripped):
+        return True
+    if stripped.startswith(("答案：", "答案:", "参考答案：", "参考答案:")):
+        return len(re.findall(r"\d{1,3}\s*[.、)]", stripped)) >= 2
+    return False
+
+
+def _strip_question_number(line: str) -> str:
+    """Remove a detected question number prefix from one line."""
+    stripped = line.strip()
+    for pat in _Q_NO_PATTERNS:
+        m = pat.match(stripped)
+        if m:
+            return stripped[m.end() :].strip()
+    return stripped
+
+
+def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
+    """Decide whether a detected number is likely a real question boundary.
+
+     OCR markdown often contains numbered answer keys, option continuations, page
+     numbers, and subsection labels. A boundary is accepted when it has a strong
+    题号 marker or nearby content contains common math-question cues/options.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _OPTION_PATTERN.match(stripped):
+        return False
+    if any(
+        stripped.startswith(marker) for marker in _ANSWER_MARKERS + _SOLUTION_MARKERS
+    ):
+        return False
+    if _STRUCTURED_Q_NO_PATTERN.match(stripped):
+        return True
+
+    rest = _strip_question_number(stripped)
+    if len(rest) < 2:
+        return False
+    if _BOUNDARY_CUE_PATTERN.search(rest):
+        return True
+    # 数字题号（含 1. / 1、 / 1 求...）必须在当前行呈现题目语义。
+    # 不再仅凭 `$` / `=` 认定为边界，避免把解析中的 "1. x=2"、答案表编号误切成新题。
+    if _NUMBERED_Q_NO_PATTERN.match(stripped):
+        return False
+    return False
+
+
+def _validate_boundaries(
+    boundaries: list[tuple[int, int]],
+    lines: list[str],
+) -> list[tuple[int, int]]:
+    """Filter noisy boundaries with content and sequence checks."""
+    if len(boundaries) <= 1:
+        return boundaries
+
+    validated: list[tuple[int, int]] = []
+    for i, (line_idx, qno) in enumerate(boundaries):
+        prev_qno = boundaries[i - 1][1] if i > 0 else None
+        next_qno = boundaries[i + 1][1] if i + 1 < len(boundaries) else None
+        prev_line = boundaries[i - 1][0] if i > 0 else None
+        next_line = boundaries[i + 1][0] if i + 1 < len(boundaries) else None
+
+        sequential_neighbor = (
+            (prev_qno is not None and 0 < qno - prev_qno <= 3)
+            or (next_qno is not None and 0 < next_qno - qno <= 3)
+            or (prev_qno is not None and qno == 1 and prev_qno > qno)
+            or (next_qno is not None and qno == 1 and next_qno > qno)
+        )
+        enough_body = (
+            (next_line - line_idx >= 1)
+            if next_line is not None
+            else (len(lines) - line_idx >= 1)
+        )
+        not_too_dense = (
+            prev_line is None or line_idx - prev_line > 1 or sequential_neighbor
+        )
+        if (
+            enough_body
+            and not_too_dense
+            and (
+                _looks_like_question_boundary(
+                    lines[line_idx], lines[line_idx + 1 : line_idx + 4]
+                )
+                or sequential_neighbor
+            )
+        ):
+            validated.append((line_idx, qno))
+
+    return validated
 
 
 def _detect_question_number(line: str) -> int | None:
@@ -138,6 +259,7 @@ def _detect_question_number(line: str) -> int | None:
 # Field extraction
 # ============================================================================
 
+
 def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]]:
     """Extract A/B/C/D options from lines.
 
@@ -156,8 +278,13 @@ def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]
                 options[key] = value
                 current_key = key
                 continue
-        elif current_key and line.strip() and not any(
-            line.strip().startswith(marker) for marker in _ANSWER_MARKERS + _SOLUTION_MARKERS
+        elif (
+            current_key
+            and line.strip()
+            and not any(
+                line.strip().startswith(marker)
+                for marker in _ANSWER_MARKERS + _SOLUTION_MARKERS
+            )
         ):
             # Continuation of previous option
             options[current_key] += " " + line.strip()
@@ -194,18 +321,20 @@ def _extract_answer_solution(
             # Remove the marker prefix
             for marker in _ANSWER_MARKERS:
                 if stripped.startswith(marker):
-                    rest = stripped[len(marker):].strip()
+                    rest = stripped[len(marker) :].strip()
                     if rest:
                         answer_lines.append(rest)
                     break
             continue
 
         # Check for solution marker
-        if mode in ("stem", "answer") and any(stripped.startswith(m) for m in _SOLUTION_MARKERS):
+        if mode in ("stem", "answer") and any(
+            stripped.startswith(m) for m in _SOLUTION_MARKERS
+        ):
             mode = "solution"
             for marker in _SOLUTION_MARKERS:
                 if stripped.startswith(marker):
-                    rest = stripped[len(marker):].strip()
+                    rest = stripped[len(marker) :].strip()
                     if rest:
                         solution_lines.append(rest)
                     break
@@ -249,6 +378,7 @@ def _infer_question_type(
 # Main splitter
 # ============================================================================
 
+
 def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
     """Split a full markdown document into individual question candidates.
 
@@ -261,50 +391,32 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
     cleaned = clean_markdown(markdown_text)
     lines = cleaned.split("\n")
 
-    # Phase 0: Find document-level answer/solution section boundary.
-    # Lines after this boundary are NOT treated as new questions.
-    doc_answer_line = len(lines)  # default: no answer section found
+    # Phase 0: Find document-level answer section boundary.
+    # Only standalone headings ("答案" / "参考答案") end the question area;
+    # inline "答案：..." / "解析：..." belongs to the current question and must not stop splitting.
+    doc_answer_line = len(lines)
     for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if any(stripped.startswith(m) for m in _ANSWER_MARKERS):
+        if _looks_like_global_answer_heading(line):
             doc_answer_line = idx
-            break
-        if stripped in ("答案", "参考答案") or stripped.startswith("答案：") or stripped.startswith("参考答案："):
-            doc_answer_line = idx
-            break
-    # Also check for a solution section that starts before any answer section
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped == "解析：" or stripped == "解析" or stripped.startswith("解析："):
-            if idx < doc_answer_line:
-                doc_answer_line = idx
             break
 
-    # Phase 1: Find question boundaries (only in question area, before answers)
+    # Phase 1: Find question boundaries (only in question area, before global answers)
     question_area = lines[:doc_answer_line]
     boundaries: list[tuple[int, int]] = []  # (line_idx, question_no)
 
     for idx, line in enumerate(question_area):
         qno = _detect_question_number(line)
-        if qno is not None:
+        if qno is not None and _looks_like_question_boundary(
+            line, question_area[idx + 1 : idx + 4]
+        ):
             boundaries.append((idx, qno))
 
     if not boundaries:
         logger.warning("No question boundaries detected in markdown")
         return []
 
-    # Phase 2: Continuity validation — filter out isolated single detections
-    validated: list[tuple[int, int]] = []
-    for i, (line_idx, qno) in enumerate(boundaries):
-        # Keep if: first/last boundary, or has consecutive neighbors
-        if i == 0 or i == len(boundaries) - 1:
-            validated.append((line_idx, qno))
-            continue
-        prev_qno = boundaries[i - 1][1]
-        next_qno = boundaries[i + 1][1]
-        # Keep if within ±3 of a neighbor
-        if abs(qno - prev_qno) <= 3 or abs(qno - next_qno) <= 3:
-            validated.append((line_idx, qno))
+    # Phase 2: Continuity validation — filter out isolated/dense false detections
+    validated = _validate_boundaries(boundaries, lines)
 
     if not validated:
         logger.warning("All question boundaries filtered out by continuity check")
@@ -314,17 +426,11 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
     candidates: list[QuestionCandidate] = []
 
     for i, (start_idx, qno) in enumerate(validated):
-        end_idx = validated[i + 1][0] if i + 1 < len(validated) else len(lines)
+        end_idx = validated[i + 1][0] if i + 1 < len(validated) else doc_answer_line
         question_lines = lines[start_idx:end_idx]
 
         # Strip the question number prefix from the first line
-        first_line = question_lines[0].strip()
-        for pat in _Q_NO_PATTERNS:
-            m = pat.match(first_line)
-            if m:
-                first_line = first_line[m.end():].strip()
-                break
-        question_lines[0] = first_line
+        question_lines[0] = _strip_question_number(question_lines[0])
 
         # Remove trailing blank lines
         while question_lines and not question_lines[-1].strip():
