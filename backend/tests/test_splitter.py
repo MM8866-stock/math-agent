@@ -22,6 +22,7 @@ def _load_fixture(name: str) -> str:
 # Cleaning tests
 # ========================================================================
 
+
 class TestCleanMarkdown:
     def test_normalize_crlf(self):
         assert clean_markdown("a\r\nb\r\nc") == "a\nb\nc"
@@ -42,6 +43,7 @@ class TestCleanMarkdown:
 # ========================================================================
 # Splitter tests — basic_choice_fill.md
 # ========================================================================
+
 
 class TestBasicChoiceFill:
     @pytest.fixture(autouse=True)
@@ -94,6 +96,7 @@ class TestBasicChoiceFill:
 # Splitter tests — false_positive_noise.md
 # ========================================================================
 
+
 class TestFalsePositiveNoise:
     @pytest.fixture(autouse=True)
     def setup(self):
@@ -129,6 +132,7 @@ class TestFalsePositiveNoise:
 # Edge cases
 # ========================================================================
 
+
 class TestEdgeCases:
     def test_empty_markdown(self):
         assert split_markdown("") == []
@@ -163,3 +167,89 @@ class TestEdgeCases:
         assert len(result) == 2
         for c in result:
             assert "noise text" not in c.raw_markdown
+
+
+class TestSplitterRobustness:
+    def test_inline_answer_does_not_stop_following_questions(self):
+        md = """
+1. 计算 $1+1$。
+答案：2
+解析：直接相加。
+2. 已知 $x+3=5$，求 $x$。
+答案：2
+3. 下列说法正确的是（ ）
+A. 对
+B. 错
+答案：A
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2, 3]
+        assert result[0].answer_text == "2"
+        assert result[2].options_json == {"A": "对", "B": "错"}
+
+    def test_global_answer_key_is_not_split_into_extra_questions(self):
+        md = """
+1. 求 $a+b$ 的值。
+2. 证明三角形全等。
+答案
+1. 5
+2. 略
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2]
+        assert "5" not in result[-1].stem_text
+
+    def test_weak_number_requires_question_context(self):
+        md = """
+1 求 $x+1=3$ 的解。
+2 计算 $3+4$。
+2024年高考模拟
+1 2 3 4
+3. 下列选项正确的是（ ）
+A. $1<2$
+B. $2<1$
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2, 3]
+
+    def test_numbered_solution_steps_are_not_split_as_questions(self):
+        md = """
+1. 求方程 $x+1=3$ 的解。
+解析：
+1. 先移项得到 $x=2$。
+2. 所以答案为 2。
+2. 已知 $a>b$，求证 $a+1>b+1$。
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2]
+        assert "先移项" in result[0].solution_text
+
+    def test_formula_stem_with_following_options_is_boundary(self):
+        md = """
+1. $1+1=$（ ）
+A. 1
+B. 2
+C. 3
+D. 4
+"""
+        result = split_markdown(md)
+        assert len(result) == 1
+        assert result[0].question_no == 1
+        assert result[0].question_type == "choice"
+        assert result[0].options_json == {"A": "1", "B": "2", "C": "3", "D": "4"}
+
+    def test_multiple_formula_option_questions_split_by_option_sequences(self):
+        md = """
+1. $1+1=$（ ）
+A. 1
+B. 2
+2. $2+2=$（ ）
+A. 3
+B. 4
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2]
+        assert [item.options_json for item in result] == [
+            {"A": "1", "B": "2"},
+            {"A": "3", "B": "4"},
+        ]

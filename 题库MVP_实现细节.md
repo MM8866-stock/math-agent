@@ -20,13 +20,30 @@
 | 并发控制 | 草稿 `PATCH` 必须携带 `version`；版本不一致返回 `409 CONFLICT`。 |
 | 分页 | `page`、`page_size`；默认 `page_size=20`，最大 100；响应返回 `total`、`page`、`page_size`、`items`。 |
 | 排序 | `order_by` + `sort`（asc/desc）；默认 `created_at desc`；字段白名单，禁止任意 SQL 字段透传。 |
-| 速率限制 | 上传 10 req/min；LLM 校正 30 req/min；搜索 60 req/min；超限返回 `429`。 |
+| 速率限制 | 上传 10 req/min；LLM 切题/校正 30 req/min；搜索 60 req/min；超限返回 `429`。 |
 
 ---
 
-## 2. 核心数据模型
+## 2. 版本化数据契约
 
-### 2.1 files
+为保证切题器、坐标绑定器和 LLM prompt 可迭代，所有自动产物必须显式记录版本和输入摘要：
+
+| 契约项 | 适用对象 | 规则 |
+|--------|----------|------|
+| `pipeline_version` | `files`、任务日志 | 标识整体流水线版本，格式如 `mvp-2026-06-02` |
+| `splitter_version` | `question_drafts`、回归报告 | LLM 切题 prompt、分块策略或规则锚点变更必须升级版本 |
+| `binder_version` | `question_drafts`、绑定日志 | bbox/资产归属规则变更必须升级版本 |
+| `prompt_version` | LLM 审计记录 | 切题/校正 prompt 或输出 schema 变化必须升级版本 |
+| `input_hash` | 各阶段审计记录 | 对阶段输入（含 rule_anchors、上下文窗口）做 SHA-256，用于幂等、缓存和问题复现 |
+
+**兼容规则：**
+- 新版本切题/校正规则与 prompt 可以读取旧版本产物，但不得静默覆盖；重跑时写入新的版本字段和 lineage。
+- 回归测试报告按版本对比准确率、漏切率、误切率、绑定成功率。
+- API 默认返回当前字段；如历史字段无法满足新 schema，返回 `compat_warnings` 供前端提示。
+
+## 3. 核心数据模型
+
+### 3.1 files
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
@@ -40,7 +57,7 @@
 | stage | VARCHAR(64) | | 学段（可选） |
 | grade | VARCHAR(64) | | 年级（可选） |
 | total_pages | INT | | 总页数 |
-| parse_status | ENUM | NOT NULL DEFAULT 'pending' | 见 § 3 状态机 |
+| parse_status | ENUM | NOT NULL DEFAULT 'pending' | 见 § 4 状态机 |
 | source_name | VARCHAR(256) | | 来源名称（如“2023上海中考卷一”） |
 | source_year | SMALLINT | | 来源年份 |
 | source_region | VARCHAR(64) | | 来源地区 |
@@ -48,14 +65,17 @@
 | error_code | VARCHAR(64) | | 最后错误码（可空） |
 | error_message | TEXT | | 最后错误信息（可空） |
 | failed_pages | JSONB | | 失败页码列表，如 `[23, 45]` |
+| pipeline_version | VARCHAR(64) | NOT NULL DEFAULT 'mvp-1' | 流水线版本 |
+| file_hash | CHAR(64) | | 原始文件 SHA-256，用于去重和幂等 |
 | created_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | |
 | updated_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | |
 
 **索引：**
 - `idx_files_tenant_status` — `(tenant_id, parse_status)` 加速按租户+状态查询
 - `idx_files_user` — `(user_id, created_at DESC)` 加速用户文件列表
+- `idx_files_hash` — `(tenant_id, file_hash)` 支持租户内文件去重和上传幂等
 
-### 2.2 parsed_pages
+### 3.2 parsed_pages
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
@@ -71,7 +91,7 @@
 
 **唯一约束：** `(file_id, page_no)`
 
-### 2.3 ocr_blocks
+### 3.3 ocr_blocks
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
@@ -90,7 +110,7 @@
 **索引：**
 - `idx_ocr_blocks_file_page` — `(file_id, page_no, reading_order)` 加速按文件+页查询
 
-### 2.4 question_drafts
+### 3.4 question_drafts
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
@@ -100,7 +120,7 @@
 | question_no | INT | | 题号 |
 | raw_markdown | TEXT | | 切出的原始 Markdown 片段 |
 | stem_text | TEXT | | 题干 |
-| options_json | JSONB | | 见 § 2.7 options_json schema |
+| options_json | JSONB | | 见 § 3.7 options_json schema |
 | answer_text | TEXT | | 答案 |
 | solution_text | TEXT | | 解析 |
 | question_type | ENUM | | choice / fill_blank / subjective / proof / unknown |
@@ -109,11 +129,15 @@
 | source_block_ids | JSONB | | 关联的 ocr_block ID 列表 |
 | figures | JSONB | | 关联的题图路径列表 |
 | formulas | JSONB | | 关联的公式 block 列表 |
-| confidence | FLOAT | | 综合置信度 [0, 1]，见 § 7 置信度算法 |
+| confidence | FLOAT | | 综合置信度 [0, 1]，见 § 9 置信度算法 |
+| splitter_status | ENUM | DEFAULT 'llm_success' | llm_success / llm_failed_rule_fallback / validation_conflict |
+| splitter_version | VARCHAR(64) | | LLM 切题器版本（含 prompt/分块/锚点策略） |
+| binder_version | VARCHAR(64) | | 坐标绑定器版本 |
+| input_hash | CHAR(64) | | 切题输入摘要（含上下文窗口和 rule_anchors），用于复现和幂等 |
 | binding_status | ENUM | DEFAULT 'success' | success / failed / partial；见架构方案 § 5.2 模糊匹配规则 |
 | need_llm_correction | BOOL | DEFAULT false | 是否需要 LLM 校正 |
 | llm_status | ENUM | DEFAULT 'pending' | pending / correcting / corrected / failed / skipped |
-| review_status | ENUM | NOT NULL DEFAULT 'pending' | 见 § 3 状态机 |
+| review_status | ENUM | NOT NULL DEFAULT 'pending' | 见 § 4 状态机 |
 | review_comment | TEXT | | 审核备注 |
 | version | INT | NOT NULL DEFAULT 1 | 乐观锁版本号 |
 | created_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | |
@@ -124,7 +148,7 @@
 - `idx_drafts_tenant` — `(tenant_id, created_at DESC)` 加速租户级列表
 - `idx_drafts_confidence` — `(file_id, confidence ASC)` 加速低置信度优先排序
 
-### 2.5 questions（正式题）
+### 3.5 questions（正式题）
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
@@ -146,6 +170,9 @@
 | formulas | JSONB | | 公式 |
 | quality_status | ENUM | NOT NULL DEFAULT 'published' | published / deleted |
 | license_type | ENUM | | self / adapted / reference（冗余自 files，避免检索时 join） |
+| source_name | VARCHAR(256) | | 来源名称（冗余自 files，便于检索展示） |
+| source_year | SMALLINT | | 来源年份（支持检索筛选） |
+| source_region | VARCHAR(64) | | 来源地区（支持检索筛选） |
 | created_by | UUID | | 上传者 |
 | approved_by | UUID | | 审核人 |
 | approved_at | TIMESTAMPTZ | | 审核时间 |
@@ -155,10 +182,11 @@
 
 **索引：**
 - `idx_questions_tenant_subject` — `(tenant_id, subject, question_type)` 加速筛选
+- `idx_questions_source` — `(tenant_id, source_year, source_region)` 加速来源筛选
 - `idx_questions_tsv` — GIN on `stem_tsv` 全文检索
 - `idx_questions_trgm` — GIN on `stem_text gin_trgm_ops` 模糊搜索
 
-### 2.6 question_lineage
+### 3.6 question_lineage
 
 追踪正式题的完整变更历史：
 
@@ -175,7 +203,7 @@
 **索引：**
 - `idx_lineage_question` — `(question_id, created_at DESC)` 加速查看变更历史
 
-### 2.7 options_json schema
+### 3.7 options_json schema
 
 ```json
 // 选择题（最多 A~F，6 个选项）
@@ -185,7 +213,7 @@
 // key 必须为大写字母，按字母序排列
 ```
 
-### 2.8 全文检索索引
+### 3.8 全文检索索引
 
 MVP 阶段使用 PostgreSQL 内置方案：
 
@@ -207,9 +235,9 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 
 ---
 
-## 3. 状态机
+## 4. 状态机
 
-### 3.1 parse_status（文件级解析状态）
+### 4.1 parse_status（文件级解析状态）
 
 **状态值：** `pending | uploaded | preprocessing | parsing | normalizing | splitting | llm_correcting | review_pending | published | failed | partially_failed`
 
@@ -280,7 +308,7 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 | published | （终态） |
 | failed | 任何先前阶段（通过 retry） |
 
-### 3.2 review_status（题目级审核状态）
+### 4.2 review_status（题目级审核状态）
 
 **状态值：** `pending | corrected | rejected | published | split | merged | deleted`
 
@@ -322,7 +350,7 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 | merged | （终态，原 draft 不再操作） |
 | deleted | （终态） |
 
-### 3.3 文件级与题目级状态联动规则
+### 4.3 文件级与题目级状态联动规则
 
 | 规则 | 触发条件 |
 |------|---------|
@@ -332,9 +360,9 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 
 ---
 
-## 4. 错误响应规范
+## 5. 错误响应规范
 
-### 4.1 错误响应格式
+### 5.1 错误响应格式
 
 ```json
 {
@@ -347,7 +375,7 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 }
 ```
 
-### 4.2 HTTP 状态码
+### 5.2 HTTP 状态码
 
 | 状态码 | 业务含义 |
 |--------|---------|
@@ -364,7 +392,7 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 | 503 | OCR/LLM 服务不可用 |
 | 504 | 请求超时 |
 
-### 4.3 错误码枚举
+### 5.3 错误码枚举
 
 | 错误码 | HTTP | 场景 |
 |--------|------|------|
@@ -393,9 +421,9 @@ CREATE INDEX idx_questions_trgm ON questions USING GIN (stem_text gin_trgm_ops);
 
 ---
 
-## 5. API 接口详细规范
+## 6. API 接口详细规范
 
-### 5.1 文件与任务接口
+### 6.1 文件与任务接口
 
 #### POST /api/v1/files/upload
 
@@ -517,7 +545,7 @@ Body: multipart/form-data
 }
 ```
 
-### 5.2 草稿题接口
+### 6.2 草稿题接口
 
 #### GET /api/v1/question-drafts
 
@@ -726,7 +754,7 @@ Headers: Idempotency-Key
 204 No Content
 ```
 
-### 5.3 正式题库接口
+### 6.3 正式题库接口
 
 #### GET /api/v1/questions/search
 
@@ -793,23 +821,48 @@ GET /api/v1/questions/search?q=二次函数&subject=math&question_type=choice&cr
 
 ---
 
-## 6. LLM 调用规则
+## 7. 后台任务与重试规范
 
-### 6.1 触发条件
+| 队列 | 任务 | 默认并发 | 超时 | 重试策略 |
+|------|------|----------|------|----------|
+| `parse` | 文件预处理、MinerU 解析 | 每 worker 1~2 | 10 min / 50 页 | 指数退避 3 次；页级失败进入 `partially_failed` |
+| `default` | 标准化、规则锚点提取、坐标绑定 | CPU 核数 | 5 min | 可安全重跑；失败保留上游产物 |
+| `llm` | LLM 语义切题、自动/手动 LLM 校正 | 2~4 | 切题 60s/窗口；校正 30s/草稿 | schema 失败重试 1 次；服务失败最多 2 次，切题失败走规则降级草稿 |
+| `maintenance` | 指标聚合、清理临时文件、生成修正规则报告 | 1 | 30 min | 失败告警，不影响主链路 |
 
-- `confidence < 0.65`
-- 关键字段缺失（题干为空、选择题缺选项等）
-- 规则切题结果存在冲突（题号不连续且无合理解释）
-- 人工点击"重新 LLM 校正"
+**任务幂等要求：**
+- Worker 启动时先读取当前 `parse_status`、版本字段和阶段产物，确认是否需要继续执行。
+- 写数据库与写文件采用“先临时路径、校验成功后 rename/commit”的方式，避免半成品被下游读取。
+- 外部调用（MinerU/LLM）必须记录请求摘要、响应摘要、耗时、错误码；日志不得包含 token 或完整敏感文件内容。
+- `retry_from` 只能选择已经存在上游产物的阶段；否则返回 `422 INVALID_RETRY_STAGE`。
 
-**高置信题（≥ 0.85）默认不调用 LLM。**
+## 8. LLM 切题与校正规则
 
-### 6.2 输入规范
+### 8.1 触发条件
+
+LLM 在两个场景中使用：
+
+| 场景 | 触发方式 | 说明 |
+|------|----------|------|
+| 语义切题 | 自动触发，作为默认切题主路径 | 对 Markdown 窗口输出题目边界、字段和来源 block 范围；规则锚点只作为输入和校验。 |
+| 字段校正 | `confidence < 0.65`、关键字段缺失、LLM 切题后校验冲突、人工点击“重新 LLM 校正” | 对单道草稿补校字段和完整性判断，不新增原文没有的内容。 |
+
+**说明**：高置信题（≥ 0.85）默认不再做二次字段校正，但其首次切题仍由 LLM 完成。
+
+### 8.2 输入规范
 
 ```
-输入内容:
-├── raw_markdown        切出的原始 Markdown 片段
-├── rule_result         规则切题结果（JSON）
+语义切题输入:
+├── markdown_window     当前 1~3 页或 4k~8k tokens 文本窗口
+├── normalized_blocks   当前窗口 OCR block 摘要（block_id/page_no/text/bbox）
+├── rule_anchors        规则层提取的候选题号、选项、答案/解析标题、页码锚点
+├── prev_context        上一窗口最后一题摘要（≤ 200 字）
+└── next_context        下一窗口开头片段（≤ 200 字）
+
+字段校正输入:
+├── raw_markdown        单题原始 Markdown 片段
+├── draft_result        当前草稿字段（JSON）
+├── validation_errors   schema/锚点/block 绑定校验错误
 ├── prev_context        前一题的题干摘要（≤ 200 字）
 ├── next_context        后一题的题干摘要（≤ 200 字）
 └── source_block_ids    关联的 OCR block ID 列表
@@ -820,7 +873,32 @@ GET /api/v1/questions/search?q=二次函数&subject=math&question_type=choice&cr
 - 使用 `===DATA_START===` / `===DATA_END===` 分隔符隔离用户数据和指令
 - 输出必须通过 JSON schema 校验
 
-### 6.3 输出 schema
+### 8.3 输出 schema
+
+语义切题输出：
+
+```json
+{
+  "questions": [
+    {
+      "question_no": "",
+      "stem_text": "",
+      "options_json": { "A": "", "B": "", "C": "", "D": "" },
+      "answer_text": "",
+      "solution_text": "",
+      "question_type": "choice | fill_blank | subjective | proof | unknown",
+      "source_block_ids": [],
+      "source_pages": [{ "page_no": 1, "bbox": null }],
+      "is_complete": true,
+      "problems": [],
+      "confidence": 0.0
+    }
+  ],
+  "window_problems": []
+}
+```
+
+字段校正输出：
 
 ```json
 {
@@ -840,67 +918,69 @@ GET /api/v1/questions/search?q=二次函数&subject=math&question_type=choice&cr
 - 不得补写原文没有的答案/解析
 - 缺失字段置空字符串或 null
 - 疑似不完整时 `is_complete=false` 并说明 `problems`
+- 语义切题输出的 `source_block_ids` 必须来自输入 block 列表，不得编造 block_id
 
-### 6.4 模型参数
+### 8.4 模型参数
 
 | 参数 | 值 |
 |------|------|
 | temperature | 0 ~ 0.2 |
-| timeout | 30s |
-| max_tokens | 2048 |
+| timeout | 切题 60s/窗口；校正 30s/题 |
+| max_tokens | 切题 4096；校正 2048 |
 | schema 校验失败重试 | 最多 1 次 |
 
-### 6.5 审计字段
+### 8.5 审计字段
 
 每次 LLM 调用必须记录：
 
 | 字段 | 说明 |
 |------|------|
+| llm_task_type | split / correct |
 | llm_model | 模型标识 |
-| prompt_version | prompt 模板版本 |
+| prompt_version | 切题或校正 prompt 模板版本 |
 | input_hash | 输入内容的 SHA-256 |
 | output_json | LLM 原始输出 |
 | latency_ms | 调用耗时 |
 | error_code | 错误码（成功为空） |
 
-### 6.6 失败策略
+### 8.6 失败策略
 
-- LLM 失败**不阻断人工审核**
-- 草稿标记 `llm_status=failed`
-- 前端展示原规则切题结果，并提示"LLM 校正失败，请人工审核"
+- LLM 切题失败**不阻断人工审核**：使用规则锚点生成降级草稿，标记 `splitter_status=llm_failed_rule_fallback`，置信度最高 0.50
+- LLM 校正失败时草稿标记 `llm_status=failed`
+- 前端展示原草稿结果，并提示“LLM 处理失败，请人工审核”
 
-### 6.7 安全限制
+### 8.7 安全限制
 
 - LLM **只能更新 `question_drafts`**，不直接写 `questions`
 - 发布必须由人工动作或明确的审核规则触发
 
 ---
 
-## 7. 置信度评分算法
+## 9. 置信度评分算法
 
-### 7.1 加分项
+### 9.1 加分项
 
 | 评分项 | 分值 | 条件 |
 |--------|------|------|
-| 题号识别成功 | +0.20 | 题号正则匹配且连续性校验通过 |
+| LLM 语义切题通过 | +0.20 | LLM 输出通过 schema 校验，且题目边界与上下文一致 |
 | 题干长度合理 | +0.20 | 20 ~ 500 字 |
 | 选择题选项完整 | +0.15 | A~D 均非空（非选择题此项不适用，直接给满分） |
 | 答案字段识别成功 | +0.15 | 答案非空 |
 | 解析字段识别成功 | +0.10 | 解析非空 |
 | block 坐标绑定成功 | +0.10 | source_bbox 非空 |
-| LLM 判断完整 | +0.10 | `is_complete=true`（未调用 LLM 时此项不适用，直接给满分） |
+| LLM 判断完整 | +0.10 | `is_complete=true` 且无高危 `problems` |
 
-### 7.2 惩罚项
+### 9.2 惩罚项
 
 | 评分项 | 分值 | 条件 |
 |--------|------|------|
-| 题号不连续 | -0.15 | 跳号 > 3 且无"第 N 题"等强标识 |
+| LLM 与规则锚点冲突 | -0.15 | LLM 边界/题号与 rule_anchors 明显冲突且无法解释 |
 | 跨页题 | -0.05 | 题目跨越 2 页或以上 |
-| bbox 绑定失败 | -0.10 | source_bbox 为空 |
+| bbox 绑定失败 | -0.10 | source_bbox 为空或 LLM 返回的 source_block_ids 覆盖率不足 |
 | 题干过短或过长 | -0.10 | < 10 字或 > 1000 字 |
 | 选项存在重复或空值 | -0.10 | 选择题选项有空值或内容重复 |
 
-### 7.3 计算公式
+### 9.3 计算公式
 
 ```
 confidence = max(0.0, min(1.0, base + sum(bonuses) + sum(penalties)))
@@ -908,7 +988,7 @@ confidence = max(0.0, min(1.0, base + sum(bonuses) + sum(penalties)))
 
 其中 `base = 0.0`，所有加减分项叠加后 clamp 到 [0, 1]。
 
-### 7.4 审核策略
+### 9.4 审核策略
 
 | 置信度区间 | 处理策略 |
 |------------|----------|
@@ -917,14 +997,25 @@ confidence = max(0.0, min(1.0, base + sum(bonuses) + sum(penalties)))
 | 0.40 ~ 0.65 | 低可信，前端标红，建议 LLM 校正。 |
 | < 0.40 | 疑似失败，整题或整页重点复核。 |
 
-### 7.5 自动 LLM 触发条件
+### 9.5 自动 LLM 触发条件
 
 ```
 need_llm_correction = (
     confidence < 0.65
     or stem_text is empty
     or (question_type == 'choice' and any option is empty)
-    or question_no discontinuity > 3
+    or llm_split_result conflicts with rule_anchors
+    or source_block_ids coverage is insufficient
     or manual_trigger
 )
 ```
+
+### 8.8 规则降级切题器补充约束（2026-06）
+
+当 LLM 切题失败并进入规则降级时，规则切题器应遵循以下实现细节：
+
+- 全局答案区只由独立 `答案/参考答案` 标题，或包含多个题号答案的集中答案行触发；单题内联 `答案：`、`解析：` 属于当前题字段。
+- 数字题号分为结构化题号和普通题号。普通题号需要题目语义词命中，不能只凭 LaTeX、等号或括号判断为新题。
+- 选项行、答案行、解析行、年份、日期、章节号、单独页码必须先进入 false-positive 过滤。
+- 规则降级输出必须带 `splitter_version` 和 `input_hash`；若人工发现误切/漏切，应把原 Markdown 片段加入 `tests/test_splitter.py` 或专门回归样本集。
+- 降级草稿最高置信度仍不得超过 0.50，前端审核页必须明显提示需要人工确认。
