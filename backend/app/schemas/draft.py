@@ -18,6 +18,15 @@ class DraftPatchRequest(BaseModel):
     solution_text: str | None = None
     question_type: str | None = None
     review_comment: str | None = None
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = Field(default=None, ge=1, le=3)
+    difficulty_score: int | None = Field(default=None, ge=0, le=100)
+    difficulty_label: str | None = None
+    difficulty_meta: dict[str, Any] | None = None
+    difficulty_rubric_id: UUID | None = None
+    classification_status: str | None = None
+    classification_confidence: float | None = None
 
 
 class DraftSplitRequest(BaseModel):
@@ -90,6 +99,16 @@ class DraftDetail(DraftSummary):
     llm_suggestions: dict[str, Any] | None = None
     human_edited_fields: list[str] | None = None
     review_comment: str | None = None
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = None
+    difficulty_score: int | None = None
+    difficulty_label: str | None = None
+    difficulty_meta: dict[str, Any] | None = None
+    difficulty_rubric_id: UUID | None = None
+    classification_status: str = "pending"
+    classification_confidence: float | None = None
+    classification_error: str | None = None
 
 
 class DraftPatchResponse(BaseModel):
@@ -141,3 +160,16 @@ class LlmCorrectResponse(BaseModel):
     task_id: UUID
     llm_status: str
     polling_url: str
+
+
+class DraftClassifyResponse(BaseModel):
+    """200 OK after manual classification."""
+    draft_id: UUID
+    classification_status: str
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = None
+    difficulty_score: int | None = None
+    difficulty_label: str | None = None
+    difficulty_meta: dict[str, Any] | None = None
+    classification_error: str | None = None

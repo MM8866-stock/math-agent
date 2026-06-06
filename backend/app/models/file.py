@@ -36,6 +36,7 @@ class ParseStatus(str, enum.Enum):
     parsing = "parsing"
     normalizing = "normalizing"
     splitting = "splitting"
+    classifying = "classifying"
     llm_correcting = "llm_correcting"
     review_pending = "review_pending"
     published = "published"

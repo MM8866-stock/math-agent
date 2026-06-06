@@ -16,6 +16,10 @@ class QuestionSearchQuery(BaseModel):
     stage: str | None = None
     grade: str | None = None
     question_type: str | None = None
+    topic_id: UUID | None = None
+    difficulty: int | None = None
+    min_difficulty_score: int | None = None
+    max_difficulty_score: int | None = None
     has_answer: bool | None = None
     source_year: int | None = None
     source_region: str | None = None
@@ -37,6 +41,14 @@ class QuestionPatchRequest(BaseModel):
     options_json: dict[str, str] | None = None
     answer_text: str | None = None
     solution_text: str | None = None
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = Field(default=None, ge=1, le=3)
+    difficulty_score: int | None = Field(default=None, ge=0, le=100)
+    difficulty_label: str | None = None
+    difficulty_meta: dict[str, Any] | None = None
+    difficulty_rubric_id: UUID | None = None
+    classification_status: str | None = None
 
 
 # --- Response ---
@@ -53,6 +65,11 @@ class QuestionSummary(BaseModel):
     stage: str | None = None
     grade: str | None = None
     license_type: str | None = None
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = None
+    difficulty_score: int | None = None
+    difficulty_label: str | None = None
     created_at: datetime
 
 
@@ -71,6 +88,10 @@ class QuestionDetail(QuestionSummary):
     approved_at: datetime | None = None
     version: int
     updated_at: datetime
+    difficulty_meta: dict[str, Any] | None = None
+    difficulty_rubric_id: UUID | None = None
+    classification_status: str | None = None
+    classification_confidence: float | None = None
 
 
 class QuestionPatchResponse(BaseModel):

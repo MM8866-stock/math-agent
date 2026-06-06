@@ -64,6 +64,24 @@ const UPLOAD_STATE_LABEL: Record<UploadState, string> = {
   error: "失败",
 };
 
+const STAGE_LABEL: Record<string, string> = {
+  preprocessing: "预处理中",
+  mineru_submitting: "提交解析中",
+  mineru_polling: "等待解析结果",
+  normalizing: "规整中",
+  splitting: "切题中",
+  binding: "溯源绑定中",
+  classifying: "知识点与难度分类中",
+  llm_correcting: "LLM 校正中",
+  review_pending: "待审核",
+  failed: "失败",
+};
+
+function stageLabel(value?: string | null) {
+  if (!value) return "-";
+  return STAGE_LABEL[value] || value;
+}
+
 function toPersistedEntry(entry: UploadEntry): PersistedUploadEntry | null {
   if (!entry.fileInfo?.file_id && entry.uploadState === "idle") return null;
   return {
@@ -107,6 +125,7 @@ function TreeView({
   onToggle,
   onUpload,
   onApprove,
+  onRemove,
 }: {
   node: ImportTreeNode<UploadEntry>;
   level?: number;
@@ -114,6 +133,7 @@ function TreeView({
   onToggle: (path: string) => void;
   onUpload: (id: string) => void;
   onApprove: (id: string) => void;
+  onRemove: (id: string) => void;
 }) {
   if (node.type === "file" && node.entry) {
     const entry = node.entry;
@@ -148,6 +168,18 @@ function TreeView({
                 上传
               </button>
             )}
+            {(entry.uploadState === "idle" || entry.uploadState === "error") &&
+              !entry.taskId && (
+                <button
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRemove(entry.id);
+                  }}
+                  className="rounded-lg border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50"
+                >
+                  取消
+                </button>
+              )}
             {entry.uploadState === "done" && (
               <button
                 onClick={() => onApprove(entry.id)}
@@ -179,7 +211,7 @@ function TreeView({
             </div>
             <p className="mt-1 text-xs text-gray-500">
               阶段：
-              {entry.taskStatus?.stage || entry.fileInfo?.parse_status || "-"} ·
+              {stageLabel(entry.taskStatus?.stage || entry.fileInfo?.parse_status)} ·
               进度：{progress}%
             </p>
           </div>
@@ -223,6 +255,7 @@ function TreeView({
             onToggle={onToggle}
             onUpload={onUpload}
             onApprove={onApprove}
+            onRemove={onRemove}
           />
         ))}
     </div>
@@ -230,7 +263,8 @@ function TreeView({
 }
 
 export default function UploadPage() {
-  const [files, setFiles] = useState<UploadEntry[]>(loadPersistedWorkspace);
+  const [files, setFiles] = useState<UploadEntry[]>([]);
+  const [workspaceRestored, setWorkspaceRestored] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState("");
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -283,13 +317,14 @@ export default function UploadPage() {
   );
   const tree = useMemo(() => buildImportTree(files), [files]);
 
-  const patchEntry = (id: string, patch: Partial<UploadEntry>) =>
+  const patchEntry = useCallback((id: string, patch: Partial<UploadEntry>) =>
     setFiles((prev) =>
       prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
-    );
+    ), []);
 
   const startPolling = useCallback(
     (id: string, taskId: string, fileId: string) => {
+      if (pollRefs.current.has(taskId)) return;
       const interval = setInterval(async () => {
         try {
           const status = await getTaskStatus(taskId);
@@ -310,7 +345,7 @@ export default function UploadPage() {
       }, 3000);
       pollRefs.current.set(taskId, interval);
     },
-    [],
+    [patchEntry],
   );
 
   const handleUpload = useCallback(
@@ -351,7 +386,7 @@ export default function UploadPage() {
         });
       }
     },
-    [files, startPolling],
+    [files, patchEntry, startPolling],
   );
 
   const uploadAll = () =>
@@ -364,6 +399,9 @@ export default function UploadPage() {
       .forEach((entry) => void handleUpload(entry.id));
   const approveEntry = (id: string) =>
     patchEntry(id, { uploadState: "approved" });
+  const removeEntry = (id: string) => {
+    setFiles((prev) => prev.filter((entry) => entry.id !== id));
+  };
   const approveAll = () => {
     setFiles((prev) =>
       prev.map((entry) =>
@@ -376,6 +414,51 @@ export default function UploadPage() {
   };
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const restored = loadPersistedWorkspace();
+      setFiles(restored);
+      setWorkspaceRestored(true);
+
+      restored.forEach((entry) => {
+        const fileId = entry.fileInfo?.file_id;
+        const taskId = entry.taskId;
+        if (!fileId) return;
+
+        if (taskId && ["uploading", "polling"].includes(entry.uploadState)) {
+          void (async () => {
+            try {
+              const status = await getTaskStatus(taskId);
+              patchEntry(entry.id, { taskStatus: status, uploadState: "polling" });
+              if (status.status === "succeeded" || status.status === "failed") {
+                const info = await getFileInfo(fileId);
+                patchEntry(entry.id, {
+                  uploadState: status.status === "failed" ? "error" : "done",
+                  fileInfo: info,
+                  error: status.status === "failed" ? "解析任务失败" : undefined,
+                });
+              } else {
+                startPolling(entry.id, taskId, fileId);
+              }
+            } catch {
+              startPolling(entry.id, taskId, fileId);
+            }
+          })();
+          return;
+        }
+
+        if (entry.uploadState === "done" || entry.uploadState === "approved") {
+          void getFileInfo(fileId)
+            .then((info) => patchEntry(entry.id, { fileInfo: info }))
+            .catch(() => undefined);
+        }
+      });
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [patchEntry, startPolling]);
+
+  useEffect(() => {
+    if (!workspaceRestored) return;
     const persisted = files
       .map(toPersistedEntry)
       .filter((entry): entry is PersistedUploadEntry => Boolean(entry));
@@ -387,7 +470,7 @@ export default function UploadPage() {
       WORKSPACE_STORAGE_KEY,
       JSON.stringify(persisted.slice(-30)),
     );
-  }, [files]);
+  }, [files, workspaceRestored]);
 
   useEffect(() => {
     const pollIntervals = pollRefs.current;
@@ -573,6 +656,7 @@ export default function UploadPage() {
               }
               onUpload={handleUpload}
               onApprove={approveEntry}
+              onRemove={removeEntry}
             />
           </section>
         )}

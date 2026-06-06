@@ -16,6 +16,7 @@ from app.schemas.common import PaginatedResponse
 from app.schemas.draft import (
     BatchPublishRequest,
     BatchPublishResponse,
+    DraftClassifyResponse,
     DraftDetail,
     DraftPatchRequest,
     DraftPatchResponse,
@@ -24,6 +25,9 @@ from app.schemas.draft import (
     PublishResponse,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.database import SyncSessionLocal
+from app.models.question_draft import ClassificationStatus
+from app.services.classification_service import apply_classification_to_draft
 
 router = APIRouter(prefix="/question-drafts", tags=["drafts"])
 
@@ -120,6 +124,16 @@ async def get_draft(
         llm_suggestions=d.llm_suggestions,
         human_edited_fields=d.human_edited_fields,
         review_comment=d.review_comment,
+        primary_topic_id=d.primary_topic_id,
+        knowledge_points=d.knowledge_points,
+        difficulty=d.difficulty,
+        difficulty_score=d.difficulty_score,
+        difficulty_label=d.difficulty_label,
+        difficulty_meta=d.difficulty_meta,
+        difficulty_rubric_id=d.difficulty_rubric_id,
+        classification_status=d.classification_status.value if d.classification_status else "pending",
+        classification_confidence=d.classification_confidence,
+        classification_error=d.classification_error,
     )
 
 
@@ -151,10 +165,16 @@ async def patch_draft(
     editable_fields = [
         "stem_text", "options_json", "answer_text",
         "solution_text", "question_type", "review_comment",
+        "primary_topic_id", "knowledge_points", "difficulty",
+        "difficulty_score", "difficulty_label", "difficulty_meta",
+        "difficulty_rubric_id", "classification_status",
+        "classification_confidence",
     ]
     for field_name in editable_fields:
         value = getattr(body, field_name, None)
         if value is not None:
+            if field_name == "classification_status":
+                value = ClassificationStatus(value)
             setattr(draft, field_name, value)
             if field_name not in edited and field_name != "review_comment":
                 edited.append(field_name)
@@ -175,6 +195,53 @@ async def patch_draft(
         version=draft.version,
         review_status=draft.review_status.value,
         updated_at=draft.updated_at,
+    )
+
+
+@router.post("/{draft_id}/classify", response_model=DraftClassifyResponse)
+async def classify_draft(
+    draft_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Manually rerun topic and difficulty classification for one draft."""
+    with SyncSessionLocal() as sync_session:
+        draft = sync_session.get(QuestionDraft, draft_id)
+        if not draft:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
+        apply_classification_to_draft(
+            sync_session,
+            draft,
+            file_id=draft.file_id,
+            task_id=None,
+            force_llm=False,
+        )
+        sync_session.commit()
+        return DraftClassifyResponse(
+            draft_id=draft.id,
+            classification_status=draft.classification_status.value,
+            primary_topic_id=draft.primary_topic_id,
+            knowledge_points=draft.knowledge_points,
+            difficulty=draft.difficulty,
+            difficulty_score=draft.difficulty_score,
+            difficulty_label=draft.difficulty_label,
+            difficulty_meta=draft.difficulty_meta,
+            classification_error=draft.classification_error,
+        )
+
+
+def _ensure_publishable_classification(draft: QuestionDraft, subject: str):
+    if subject != "math":
+        return
+    if draft.classification_status in (ClassificationStatus.confirmed, ClassificationStatus.skipped):
+        return
+    raise BusinessError(
+        ErrorCode.DRAFT_NOT_PUBLISHABLE,
+        "math draft classification must be confirmed or skipped before publish",
+        {
+            "classification_status": draft.classification_status.value
+            if draft.classification_status
+            else "pending"
+        },
     )
 
 
@@ -202,6 +269,7 @@ async def publish_draft(
         ReviewStatus.pending, ReviewStatus.corrected, ReviewStatus.rejected,
     ):
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, f"review_status is {draft.review_status.value}")
+    _ensure_publishable_classification(draft, body.subject)
 
     # Get source file for license_type
     file_result = await db.execute(select(File).where(File.id == draft.file_id))
@@ -224,6 +292,15 @@ async def publish_draft(
         source_bbox=draft.source_bbox,
         figures=draft.figures,
         formulas=draft.formulas,
+        primary_topic_id=draft.primary_topic_id,
+        knowledge_points=draft.knowledge_points,
+        difficulty=draft.difficulty,
+        difficulty_score=draft.difficulty_score,
+        difficulty_label=draft.difficulty_label,
+        difficulty_meta=draft.difficulty_meta,
+        difficulty_rubric_id=draft.difficulty_rubric_id,
+        classification_status=draft.classification_status.value if draft.classification_status else None,
+        classification_confidence=draft.classification_confidence,
         license_type=source_file.license_type if source_file else None,
     )
     db.add(question)
@@ -297,6 +374,15 @@ async def batch_publish(
                     "message": f"review_status is {draft.review_status.value}",
                 })
                 continue
+            try:
+                _ensure_publishable_classification(draft, body.subject)
+            except BusinessError as exc:
+                failed.append({
+                    "draft_id": str(draft_id),
+                    "error_code": exc.code.value,
+                    "message": exc.message,
+                })
+                continue
 
             file_result = await db.execute(select(File).where(File.id == draft.file_id))
             source_file = file_result.scalar_one_or_none()
@@ -317,6 +403,15 @@ async def batch_publish(
                 source_bbox=draft.source_bbox,
                 figures=draft.figures,
                 formulas=draft.formulas,
+                primary_topic_id=draft.primary_topic_id,
+                knowledge_points=draft.knowledge_points,
+                difficulty=draft.difficulty,
+                difficulty_score=draft.difficulty_score,
+                difficulty_label=draft.difficulty_label,
+                difficulty_meta=draft.difficulty_meta,
+                difficulty_rubric_id=draft.difficulty_rubric_id,
+                classification_status=draft.classification_status.value if draft.classification_status else None,
+                classification_confidence=draft.classification_confidence,
                 license_type=source_file.license_type if source_file else None,
             )
             db.add(question)

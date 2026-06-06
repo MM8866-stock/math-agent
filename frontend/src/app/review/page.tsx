@@ -13,8 +13,11 @@ import {
   publishDraft,
   batchPublishDrafts,
   deleteDraft,
+  listTopics,
+  classifyDraft,
   type DraftSummary,
   type DraftDetail,
+  type TopicItem,
 } from '@/lib/api'
 
 type ApiErrorResponse = {
@@ -48,6 +51,10 @@ function ReviewContent() {
   const [saving, setSaving] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [subject, setSubject] = useState('math')
+  const [topics, setTopics] = useState<TopicItem[]>([])
+  const [editTopicId, setEditTopicId] = useState('')
+  const [editDifficulty, setEditDifficulty] = useState('1')
+  const [classifying, setClassifying] = useState(false)
 
   // Load drafts
   const loadDrafts = useCallback(async () => {
@@ -73,6 +80,12 @@ function ReviewContent() {
     return () => window.clearTimeout(timer)
   }, [loadDrafts])
 
+  useEffect(() => {
+    void listTopics(subject)
+      .then((res) => setTopics(res.chapters.flatMap((chapter) => chapter.topics)))
+      .catch((err) => console.error('Failed to load topics:', err))
+  }, [subject])
+
   // Select a draft
   const handleSelect = async (draftId: string) => {
     try {
@@ -81,9 +94,73 @@ function ReviewContent() {
       setEditStem(detail.stem_text || '')
       setEditAnswer(detail.answer_text || '')
       setEditSolution(detail.solution_text || '')
+      setEditTopicId(detail.primary_topic_id || '')
+      setEditDifficulty(String(detail.difficulty || 1))
       setEditing(false)
     } catch (err) {
       console.error('Failed to load draft detail:', err)
+    }
+  }
+
+  const handleConfirmClassification = async () => {
+    if (!selectedDraft) return
+    const topic = topics.find((item) => item.id === editTopicId)
+    setSaving(true)
+    try {
+      const result = await patchDraft(selectedDraft.draft_id, {
+        version: selectedDraft.version,
+        primary_topic_id: editTopicId || undefined,
+        knowledge_points: topic
+          ? [{ topic_id: topic.id, name: topic.name, chapter: topic.chapter, role: 'primary', confidence: 1 }]
+          : selectedDraft.knowledge_points || undefined,
+        difficulty: Number(editDifficulty),
+        difficulty_label: ({ 1: '基础', 2: '中等', 3: '拔高' } as Record<number, string>)[Number(editDifficulty)],
+        classification_status: 'confirmed',
+      })
+      setSelectedDraft({
+        ...selectedDraft,
+        version: result.version,
+        review_status: result.review_status,
+        primary_topic_id: editTopicId || selectedDraft.primary_topic_id,
+        knowledge_points: topic
+          ? [{ topic_id: topic.id, name: topic.name, chapter: topic.chapter, role: 'primary', confidence: 1 }]
+          : selectedDraft.knowledge_points,
+        difficulty: Number(editDifficulty),
+        difficulty_label: ({ 1: '基础', 2: '中等', 3: '拔高' } as Record<number, string>)[Number(editDifficulty)],
+        classification_status: 'confirmed',
+      })
+      void loadDrafts()
+    } catch (err) {
+      const error = err as AxiosError<ApiErrorResponse>
+      alert('分类保存失败: ' + (error.response?.data?.error?.message || error.message))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleReclassify = async () => {
+    if (!selectedDraft) return
+    setClassifying(true)
+    try {
+      const result = await classifyDraft(selectedDraft.draft_id)
+      setSelectedDraft({
+        ...selectedDraft,
+        classification_status: result.classification_status,
+        primary_topic_id: result.primary_topic_id || null,
+        knowledge_points: result.knowledge_points || null,
+        difficulty: result.difficulty || null,
+        difficulty_score: result.difficulty_score || null,
+        difficulty_label: result.difficulty_label || null,
+        difficulty_meta: result.difficulty_meta || null,
+        classification_error: result.classification_error || null,
+      })
+      setEditTopicId(result.primary_topic_id || '')
+      setEditDifficulty(String(result.difficulty || 1))
+    } catch (err) {
+      const error = err as AxiosError<ApiErrorResponse>
+      alert('重新分类失败: ' + (error.response?.data?.error?.message || error.message))
+    } finally {
+      setClassifying(false)
     }
   }
 
@@ -359,6 +436,72 @@ function ReviewContent() {
                       分数: {(selectedDraft.binding_score * 100).toFixed(0)}%
                     </span>
                   )}
+                </div>
+
+                {/* Classification */}
+                <div className="rounded border bg-slate-50 p-3 text-sm">
+                  <div className="mb-2 flex items-center justify-between">
+                    <p className="font-medium text-slate-700">知识点与难度</p>
+                    <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
+                      {selectedDraft.classification_status || 'pending'}
+                    </span>
+                  </div>
+                  <div className="grid gap-2 md:grid-cols-2">
+                    <label>
+                      <span className="block text-xs text-slate-500">知识点</span>
+                      <select
+                        value={editTopicId}
+                        onChange={(e) => setEditTopicId(e.target.value)}
+                        className="mt-1 w-full rounded border px-2 py-1"
+                      >
+                        <option value="">未选择</option>
+                        {topics.map((topic) => (
+                          <option key={topic.id} value={topic.id}>
+                            {topic.chapter} · {topic.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span className="block text-xs text-slate-500">难度</span>
+                      <select
+                        value={editDifficulty}
+                        onChange={(e) => setEditDifficulty(e.target.value)}
+                        className="mt-1 w-full rounded border px-2 py-1"
+                      >
+                        <option value="1">基础</option>
+                        <option value="2">中等</option>
+                        <option value="3">拔高</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="mt-2 text-xs text-slate-500">
+                    建议：
+                    {selectedDraft.knowledge_points?.map((item) => item.name).join('、') || '无'} ·
+                    {selectedDraft.difficulty_label || '-'}
+                    {selectedDraft.difficulty_score != null ? ` · ${selectedDraft.difficulty_score}分` : ''}
+                  </div>
+                  {selectedDraft.classification_error && (
+                    <div className="mt-2 rounded bg-red-50 p-2 text-xs text-red-700">
+                      {selectedDraft.classification_error}
+                    </div>
+                  )}
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      onClick={handleConfirmClassification}
+                      disabled={saving}
+                      className="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      确认分类
+                    </button>
+                    <button
+                      onClick={handleReclassify}
+                      disabled={classifying}
+                      className="rounded bg-white px-3 py-1 text-blue-700 ring-1 ring-blue-200 hover:bg-blue-50 disabled:opacity-50"
+                    >
+                      {classifying ? '分类中...' : '重新分类'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* LLM suggestions */}

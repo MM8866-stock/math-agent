@@ -7,12 +7,14 @@ Each stage updates processing_tasks.current_stage + progress + files.parse_statu
 import asyncio
 import logging
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import settings
 from app.database import SyncSessionLocal
 from app.models.file import File, ParseStatus
+from app.models.llm_call_log import LlmCallLog
 from app.models.processing_task import ProcessingTask, TaskStage, TaskStatus
 from app.models.question_draft import (
     BindingStatus,
@@ -21,8 +23,9 @@ from app.models.question_draft import (
 )
 from app.pipeline.block_binder import bind_questions
 from app.pipeline.confidence import compute_confidence, should_trigger_llm
-from app.pipeline.markdown_splitter import split_markdown
+from app.pipeline.llm_splitter import split_pages_with_llm
 from app.pipeline.normalizer import normalize_content_list, persist_blocks, persist_parsed_pages
+from app.services.classification_service import apply_classification_to_draft
 from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -134,7 +137,66 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         # --- Stage 4: Split ---
         _update_stage(session, task, file, TaskStage.splitting, 0.65, ParseStatus.splitting)
 
-        candidates = split_markdown(result.full_md)
+        page_blocks: dict[int, list[tuple[int, str]]] = defaultdict(list)
+        for block in blocks:
+            if block.block_type.value in {"header", "footer"}:
+                continue
+            block_text = block.markdown_text or block.text or ""
+            if block_text.strip():
+                page_blocks[block.page_no].append((block.reading_order, block_text.strip()))
+        page_markdowns = [
+            "\n\n".join(text for _, text in sorted(page_blocks[page_no], key=lambda item: item[0]))
+            for page_no in sorted(page_blocks)
+        ]
+
+        def _split_progress(done_pages: int, total_pages: int):
+            if total_pages <= 0:
+                return
+            _update_stage(
+                session,
+                task,
+                file,
+                TaskStage.splitting,
+                0.65 + 0.10 * (done_pages / total_pages),
+                ParseStatus.splitting,
+            )
+
+        def _record_llm_call(metrics: dict):
+            try:
+                session.add(
+                    LlmCallLog(
+                        file_id=file_uuid,
+                        task_id=task_uuid,
+                        page_no=metrics.get("page_no"),
+                        stage=metrics["stage"],
+                        model=metrics.get("model"),
+                        prompt_version=metrics.get("prompt_version"),
+                        provider_request_id=metrics.get("provider_request_id"),
+                        prompt_hash=metrics.get("prompt_hash"),
+                        prompt_chars=metrics.get("prompt_chars"),
+                        status_code=metrics.get("status_code"),
+                        duration_ms=metrics.get("duration_ms"),
+                        prompt_tokens=metrics.get("prompt_tokens"),
+                        completion_tokens=metrics.get("completion_tokens"),
+                        total_tokens=metrics.get("total_tokens"),
+                        cached_tokens=metrics.get("cached_tokens"),
+                        usage_json=metrics.get("usage_json"),
+                        error_message=metrics.get("error_message"),
+                    )
+                )
+                session.commit()
+            except Exception:
+                session.rollback()
+                logger.exception("Failed to record LLM call usage for file %s", file_id)
+
+        candidates = asyncio.run(
+            split_pages_with_llm(
+                page_markdowns,
+                result.full_md,
+                on_page_done=_split_progress,
+                on_llm_call=_record_llm_call,
+            )
+        )
         logger.info("Split into %d candidates for file %s", len(candidates), file_id)
 
         # --- Stage 5: Bind ---
@@ -156,8 +218,9 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         binding_results = bind_questions(candidates, block_dicts, total_pages=file.total_pages or 1)
 
         # --- Stage 6: Create drafts with confidence ---
-        _update_stage(session, task, file, TaskStage.llm_correcting, 0.85, ParseStatus.llm_correcting)
+        _update_stage(session, task, file, TaskStage.classifying, 0.85, ParseStatus.classifying)
 
+        created_drafts: list[QuestionDraft] = []
         for candidate, bind_result in zip(candidates, binding_results):
             # Compute confidence
             conf = compute_confidence(
@@ -210,17 +273,27 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 need_llm_correction=need_llm,
             )
             session.add(draft)
+            created_drafts.append(draft)
 
         session.commit()
 
-        # --- Stage 7: LLM correction (skipped in MVP if no API key) ---
-        # For MVP, LLM correction is only triggered manually via API
-        # Auto-correction can be enabled later when LLM_API_URL is configured
+        # --- Stage 7: Knowledge classification + difficulty scoring ---
+        total_drafts = max(len(created_drafts), 1)
+        for index, draft in enumerate(created_drafts, start=1):
+            apply_classification_to_draft(
+                session,
+                draft,
+                file_id=file_uuid,
+                task_id=task_uuid,
+                force_llm=False,
+            )
+            task.progress = 0.85 + 0.10 * (index / total_drafts)
+            session.commit()
 
         # --- Finalize ---
         file.parse_status = ParseStatus.review_pending
         task.status = TaskStatus.succeeded
-        task.current_stage = TaskStage.llm_correcting
+        task.current_stage = TaskStage.classifying
         task.progress = 1.0
         task.finished_at = datetime.now(timezone.utc)
         session.commit()

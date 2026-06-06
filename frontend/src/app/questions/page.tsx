@@ -12,8 +12,10 @@ import LatexRenderer from "@/components/LatexRenderer";
 import {
   searchQuestions,
   getQuestionDetail,
+  listTopics,
   type QuestionDetail,
   type QuestionSummary,
+  type TopicItem,
 } from "@/lib/api";
 
 type ViewMode = "cards" | "table";
@@ -28,6 +30,8 @@ type SearchFormState = {
   sourceYear: string;
   sourceRegion: string;
   licenseType: string;
+  topicId: string;
+  difficulty: string;
   sortMode: string;
   pageSize: number;
 };
@@ -42,6 +46,8 @@ const EMPTY_SEARCH_FORM: SearchFormState = {
   sourceYear: "",
   sourceRegion: "",
   licenseType: "",
+  topicId: "",
+  difficulty: "",
   sortMode: "newest",
   pageSize: 100,
 };
@@ -101,7 +107,10 @@ export default function QuestionsPage() {
   const [sourceYear, setSourceYear] = useState("");
   const [sourceRegion, setSourceRegion] = useState("");
   const [licenseType, setLicenseType] = useState("");
+  const [topicId, setTopicId] = useState("");
+  const [difficulty, setDifficulty] = useState("");
   const [sortMode, setSortMode] = useState("newest");
+  const [topics, setTopics] = useState<TopicItem[]>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(100);
   const [total, setTotal] = useState(0);
@@ -126,6 +135,8 @@ export default function QuestionsPage() {
         sourceYear,
         sourceRegion,
         licenseType,
+        topicId,
+        difficulty,
         sortMode,
         pageSize,
         ...overrides,
@@ -145,6 +156,8 @@ export default function QuestionsPage() {
           source_year: form.sourceYear ? Number(form.sourceYear) : undefined,
           source_region: form.sourceRegion,
           license_type: form.licenseType,
+          topic_id: form.topicId,
+          difficulty: form.difficulty ? Number(form.difficulty) : undefined,
           page: nextPage,
           page_size: form.pageSize,
         });
@@ -202,8 +215,16 @@ export default function QuestionsPage() {
       sourceYear,
       stage,
       subject,
+      topicId,
+      difficulty,
     ],
   );
+
+  useEffect(() => {
+    void listTopics("math")
+      .then((res) => setTopics(res.chapters.flatMap((chapter) => chapter.topics)))
+      .catch((err) => console.error("Failed to load topics:", err));
+  }, []);
 
   useEffect(() => {
     if (didInitialSearch.current) return;
@@ -239,6 +260,8 @@ export default function QuestionsPage() {
     setSourceYear(EMPTY_SEARCH_FORM.sourceYear);
     setSourceRegion(EMPTY_SEARCH_FORM.sourceRegion);
     setLicenseType(EMPTY_SEARCH_FORM.licenseType);
+    setTopicId(EMPTY_SEARCH_FORM.topicId);
+    setDifficulty(EMPTY_SEARCH_FORM.difficulty);
     setSortMode(EMPTY_SEARCH_FORM.sortMode);
     setPageSize(EMPTY_SEARCH_FORM.pageSize);
     void doSearch(1, EMPTY_SEARCH_FORM);
@@ -354,6 +377,28 @@ export default function QuestionsPage() {
           </div>
           <div className="mt-3 grid gap-3 lg:grid-cols-[repeat(6,minmax(120px,1fr))]">
             <select
+              value={topicId}
+              onChange={(e) => setTopicId(e.target.value)}
+              className="rounded-xl border px-3 py-2"
+            >
+              <option value="">全部知识点</option>
+              {topics.map((topic) => (
+                <option key={topic.id} value={topic.id}>
+                  {topic.chapter} · {topic.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={difficulty}
+              onChange={(e) => setDifficulty(e.target.value)}
+              className="rounded-xl border px-3 py-2"
+            >
+              <option value="">全部难度</option>
+              <option value="1">基础</option>
+              <option value="2">中等</option>
+              <option value="3">拔高</option>
+            </select>
+            <select
               value={hasAnswer}
               onChange={(e) => setHasAnswer(e.target.value)}
               className="rounded-xl border px-3 py-2"
@@ -391,6 +436,8 @@ export default function QuestionsPage() {
               <option value="oldest">最早优先</option>
               <option value="answer_first">有答案优先</option>
             </select>
+          </div>
+          <div className="mt-3 grid gap-3 lg:grid-cols-[repeat(3,minmax(120px,1fr))]">
             <select
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value))}
@@ -509,6 +556,12 @@ export default function QuestionsPage() {
                             {detail.quality_status}
                           </span>
                         )}
+                        {(q.knowledge_points?.[0] || q.difficulty_label) && (
+                          <span className="rounded-full bg-violet-100 px-2 py-1 text-xs text-violet-700">
+                            {q.knowledge_points?.[0]?.name || "未分类"} · {q.difficulty_label || "-"}
+                            {q.difficulty_score != null ? ` ${q.difficulty_score}分` : ""}
+                          </span>
+                        )}
                       </div>
                       <button
                         onClick={() => setSelectedId(q.question_id)}
@@ -564,6 +617,16 @@ export default function QuestionsPage() {
                           {detail?.updated_at
                             ? new Date(detail.updated_at).toLocaleString()
                             : "-"}
+                        </FieldBlock>
+                        <FieldBlock label="知识点与难度">
+                          {(detail?.knowledge_points || [])
+                            .map((item) => item.name)
+                            .join("、") || "-"}
+                          <br />
+                          {detail?.difficulty_label || "-"}
+                          {detail?.difficulty_score != null
+                            ? ` · ${detail.difficulty_score}分`
+                            : ""}
                         </FieldBlock>
                       </div>
                     )}
@@ -631,6 +694,12 @@ export default function QuestionsPage() {
                         source_bbox: selected.source_bbox,
                         figures: selected.figures,
                         formulas: selected.formulas,
+                        knowledge_points: selected.knowledge_points,
+                        difficulty: selected.difficulty,
+                        difficulty_score: selected.difficulty_score,
+                        difficulty_label: selected.difficulty_label,
+                        difficulty_meta: selected.difficulty_meta,
+                        classification_status: selected.classification_status,
                         version: selected.version,
                         created_at: selected.created_at,
                         updated_at: selected.updated_at,

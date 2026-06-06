@@ -6,6 +6,7 @@ from app.models.parsed_page import ParsedPage
 from app.models.ocr_block import BlockType, OcrBlock
 from app.models.question_draft import (
     BindingStatus,
+    ClassificationStatus,
     LlmStatus,
     QuestionDraft,
     QuestionType,
@@ -13,6 +14,14 @@ from app.models.question_draft import (
 )
 from app.models.question import QualityStatus, Question
 from app.models.question_lineage import LineageAction, QuestionLineage
+from app.models.llm_call_log import LlmCallLog
+from app.models.topic import Topic
+from app.models.difficulty import (
+    DifficultyDimension,
+    DifficultyGradeMapping,
+    DifficultyLevel,
+    DifficultyRubric,
+)
 
 __all__ = [
     # Models
@@ -23,6 +32,12 @@ __all__ = [
     "QuestionDraft",
     "Question",
     "QuestionLineage",
+    "LlmCallLog",
+    "Topic",
+    "DifficultyRubric",
+    "DifficultyDimension",
+    "DifficultyLevel",
+    "DifficultyGradeMapping",
     # Enums
     "FileType",
     "ParseStatus",
@@ -35,6 +50,7 @@ __all__ = [
     "BindingStatus",
     "LlmStatus",
     "ReviewStatus",
+    "ClassificationStatus",
     "QualityStatus",
     "LineageAction",
 ]

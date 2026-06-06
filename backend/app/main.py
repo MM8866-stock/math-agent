@@ -40,10 +40,21 @@ async def health_check():
     return {"status": "ok"}
 
 
+# --- Default taxonomy seed ---
+@app.on_event("startup")
+def seed_default_taxonomy():
+    from app.database import SyncSessionLocal
+    from app.services.classification_service import ensure_default_taxonomy
+
+    with SyncSessionLocal() as session:
+        ensure_default_taxonomy(session)
+
+
 # --- Mount routers ---
-from app.api import files, tasks, drafts, questions  # noqa: E402
+from app.api import files, tasks, drafts, questions, topics  # noqa: E402
 
 app.include_router(files.router, prefix="/api/v1")
 app.include_router(tasks.router, prefix="/api/v1")
 app.include_router(drafts.router, prefix="/api/v1")
 app.include_router(questions.router, prefix="/api/v1")
+app.include_router(topics.router, prefix="/api/v1")

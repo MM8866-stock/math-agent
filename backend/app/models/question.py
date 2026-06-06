@@ -8,6 +8,7 @@ from sqlalchemy import (
     Computed,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -70,6 +71,21 @@ class Question(Base):
     source_bbox: Mapped[dict | None] = mapped_column(JSONB)
     figures: Mapped[dict | None] = mapped_column(JSONB)
     formulas: Mapped[dict | None] = mapped_column(JSONB)
+
+    # --- Knowledge classification & difficulty ---
+    primary_topic_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("topics.id")
+    )
+    knowledge_points: Mapped[dict | None] = mapped_column(JSONB)
+    difficulty: Mapped[int | None] = mapped_column(Integer)
+    difficulty_score: Mapped[int | None] = mapped_column(Integer)
+    difficulty_label: Mapped[str | None] = mapped_column(String(64))
+    difficulty_meta: Mapped[dict | None] = mapped_column(JSONB)
+    difficulty_rubric_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("difficulty_rubrics.id")
+    )
+    classification_status: Mapped[str | None] = mapped_column(String(32))
+    classification_confidence: Mapped[float | None] = mapped_column(Float)
 
     # --- Quality & license ---
     quality_status: Mapped[QualityStatus] = mapped_column(

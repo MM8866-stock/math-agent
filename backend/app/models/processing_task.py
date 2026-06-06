@@ -41,6 +41,7 @@ class TaskStage(str, enum.Enum):
     normalizing = "normalizing"
     splitting = "splitting"
     binding = "binding"
+    classifying = "classifying"
     llm_correcting = "llm_correcting"
 
 

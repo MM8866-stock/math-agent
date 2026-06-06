@@ -27,10 +27,10 @@ class Settings(BaseSettings):
     # --- LLM ---
     LLM_API_URL: str = ""
     LLM_API_KEY: str = ""
-    LLM_MODEL: str = "qwen-plus"
+    LLM_MODEL: str = "gpt-5.5"
     LLM_TEMPERATURE: float = 0.1
-    LLM_TIMEOUT: int = 30
-    LLM_MAX_TOKENS: int = 2048
+    LLM_TIMEOUT: int = 120
+    LLM_MAX_TOKENS: int = 12000
 
     # --- Auth (MVP: simple JWT) ---
     JWT_SECRET: str = "dev-secret-change-in-production"

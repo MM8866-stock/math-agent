@@ -74,6 +74,26 @@ export type TaskStatus = {
   message?: string | null
 }
 
+export type TopicItem = {
+  id: string
+  subject: string
+  chapter: string
+  name: string
+  sort_order: number
+}
+
+export type TopicListResponse = {
+  chapters: Array<{ chapter: string; topics: TopicItem[] }>
+}
+
+export type KnowledgePoint = {
+  topic_id: string
+  name: string
+  chapter?: string
+  role?: string
+  confidence?: number | null
+}
+
 export type DraftSummary = {
   draft_id: string
   file_id: string
@@ -104,9 +124,19 @@ export type DraftDetail = DraftSummary & {
   llm_suggestions?: Record<string, string> | null
   human_edited_fields?: string[] | null
   review_comment?: string | null
+  primary_topic_id?: string | null
+  knowledge_points?: KnowledgePoint[] | null
+  difficulty?: number | null
+  difficulty_score?: number | null
+  difficulty_label?: string | null
+  difficulty_meta?: Record<string, unknown> | null
+  difficulty_rubric_id?: string | null
+  classification_status?: string
+  classification_confidence?: number | null
+  classification_error?: string | null
 }
 
-export type DraftPatchRequest = Partial<Pick<DraftDetail, 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'question_type' | 'review_comment'>> & {
+export type DraftPatchRequest = Partial<Pick<DraftDetail, 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'question_type' | 'review_comment' | 'primary_topic_id' | 'knowledge_points' | 'difficulty' | 'difficulty_score' | 'difficulty_label' | 'difficulty_meta' | 'difficulty_rubric_id' | 'classification_status' | 'classification_confidence'>> & {
   version: number
 }
 
@@ -145,6 +175,18 @@ export type LlmCorrectResponse = {
   polling_url: string
 }
 
+export type DraftClassifyResponse = {
+  draft_id: string
+  classification_status: string
+  primary_topic_id?: string | null
+  knowledge_points?: KnowledgePoint[] | null
+  difficulty?: number | null
+  difficulty_score?: number | null
+  difficulty_label?: string | null
+  difficulty_meta?: Record<string, unknown> | null
+  classification_error?: string | null
+}
+
 export type PublishRequest = {
   subject: string
   stage?: string
@@ -180,6 +222,11 @@ export type QuestionSummary = {
   stage?: string | null
   grade?: string | null
   license_type?: string | null
+  primary_topic_id?: string | null
+  knowledge_points?: KnowledgePoint[] | null
+  difficulty?: number | null
+  difficulty_score?: number | null
+  difficulty_label?: string | null
   created_at: string
 }
 
@@ -197,6 +244,10 @@ export type QuestionDetail = QuestionSummary & {
   approved_at?: string | null
   version: number
   updated_at: string
+  difficulty_meta?: Record<string, unknown> | null
+  difficulty_rubric_id?: string | null
+  classification_status?: string | null
+  classification_confidence?: number | null
 }
 
 export type QuestionSearchParams = {
@@ -205,6 +256,10 @@ export type QuestionSearchParams = {
   stage?: string
   grade?: string
   question_type?: string
+  topic_id?: string
+  difficulty?: number
+  min_difficulty_score?: number
+  max_difficulty_score?: number
   has_answer?: boolean
   source_year?: number
   source_region?: string
@@ -253,6 +308,13 @@ export async function getTaskStatus(taskId: string) {
   return data
 }
 
+export async function listTopics(subject = 'math') {
+  const { data } = await api.get<TopicListResponse>('/topics', {
+    params: definedParams({ subject }),
+  })
+  return data
+}
+
 export async function listDrafts(fileId: string, params: { page?: number; page_size?: number } = {}) {
   const { data } = await api.get<PaginatedResponse<DraftSummary>>('/question-drafts', {
     params: definedParams({ file_id: fileId, ...params }),
@@ -272,6 +334,11 @@ export async function patchDraft(draftId: string, body: DraftPatchRequest) {
 
 export async function llmCorrectDraft(draftId: string) {
   const { data } = await api.post<LlmCorrectResponse>(`/question-drafts/${draftId}/llm-correct`)
+  return data
+}
+
+export async function classifyDraft(draftId: string) {
+  const { data } = await api.post<DraftClassifyResponse>(`/question-drafts/${draftId}/classify`)
   return data
 }
 

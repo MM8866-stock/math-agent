@@ -31,6 +31,10 @@ async def search_questions(
     stage: Optional[str] = Query(None),
     grade: Optional[str] = Query(None),
     question_type: Optional[str] = Query(None),
+    topic_id: Optional[uuid.UUID] = Query(None),
+    difficulty: Optional[int] = Query(None),
+    min_difficulty_score: Optional[int] = Query(None),
+    max_difficulty_score: Optional[int] = Query(None),
     has_answer: Optional[bool] = Query(None),
     source_year: Optional[int] = Query(None),
     source_region: Optional[str] = Query(None),
@@ -65,6 +69,14 @@ async def search_questions(
         query = query.where(Question.grade == grade)
     if question_type:
         query = query.where(Question.question_type == question_type)
+    if topic_id:
+        query = query.where(Question.primary_topic_id == topic_id)
+    if difficulty:
+        query = query.where(Question.difficulty == difficulty)
+    if min_difficulty_score is not None:
+        query = query.where(Question.difficulty_score >= min_difficulty_score)
+    if max_difficulty_score is not None:
+        query = query.where(Question.difficulty_score <= max_difficulty_score)
     if has_answer is True:
         query = query.where(Question.answer_text.isnot(None), Question.answer_text != "")
     elif has_answer is False:
@@ -104,6 +116,11 @@ async def search_questions(
             stage=q_.stage,
             grade=q_.grade,
             license_type=q_.license_type.value if q_.license_type else None,
+            primary_topic_id=q_.primary_topic_id,
+            knowledge_points=q_.knowledge_points,
+            difficulty=q_.difficulty,
+            difficulty_score=q_.difficulty_score,
+            difficulty_label=q_.difficulty_label,
             created_at=q_.created_at,
         )
         for q_ in questions
@@ -143,6 +160,15 @@ async def get_question(
         source_bbox=q.source_bbox,
         figures=q.figures,
         formulas=q.formulas,
+        primary_topic_id=q.primary_topic_id,
+        knowledge_points=q.knowledge_points,
+        difficulty=q.difficulty,
+        difficulty_score=q.difficulty_score,
+        difficulty_label=q.difficulty_label,
+        difficulty_meta=q.difficulty_meta,
+        difficulty_rubric_id=q.difficulty_rubric_id,
+        classification_status=q.classification_status,
+        classification_confidence=q.classification_confidence,
         quality_status=q.quality_status.value,
         created_by=q.created_by,
         approved_by=q.approved_by,
@@ -177,6 +203,9 @@ async def patch_question(
     editable = [
         "subject", "stage", "grade", "question_type",
         "stem_text", "options_json", "answer_text", "solution_text",
+        "primary_topic_id", "knowledge_points", "difficulty",
+        "difficulty_score", "difficulty_label", "difficulty_meta",
+        "difficulty_rubric_id", "classification_status",
     ]
     for field_name in editable:
         new_val = getattr(body, field_name, None)

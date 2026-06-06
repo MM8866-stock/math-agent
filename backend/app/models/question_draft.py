@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    String,
     Text,
     func,
 )
@@ -53,6 +54,14 @@ class ReviewStatus(str, enum.Enum):
     deleted = "deleted"
 
 
+class ClassificationStatus(str, enum.Enum):
+    pending = "pending"
+    suggested = "suggested"
+    confirmed = "confirmed"
+    skipped = "skipped"
+    failed = "failed"
+
+
 class QuestionDraft(Base):
     __tablename__ = "question_drafts"
     __table_args__ = (
@@ -86,6 +95,26 @@ class QuestionDraft(Base):
     source_block_ids: Mapped[dict | None] = mapped_column(JSONB)  # list of ocr_block UUIDs
     figures: Mapped[dict | None] = mapped_column(JSONB)  # image paths
     formulas: Mapped[dict | None] = mapped_column(JSONB)  # formula block refs
+
+    # --- Knowledge classification & difficulty ---
+    primary_topic_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("topics.id")
+    )
+    knowledge_points: Mapped[dict | None] = mapped_column(JSONB)
+    difficulty: Mapped[int | None] = mapped_column(Integer)
+    difficulty_score: Mapped[int | None] = mapped_column(Integer)
+    difficulty_label: Mapped[str | None] = mapped_column(String(64))
+    difficulty_meta: Mapped[dict | None] = mapped_column(JSONB)
+    difficulty_rubric_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("difficulty_rubrics.id")
+    )
+    classification_status: Mapped[ClassificationStatus] = mapped_column(
+        Enum(ClassificationStatus, name="classification_status_enum"),
+        nullable=False,
+        default=ClassificationStatus.pending,
+    )
+    classification_confidence: Mapped[float | None] = mapped_column(Float)
+    classification_error: Mapped[str | None] = mapped_column(Text)
 
     # --- Confidence & binding ---
     confidence: Mapped[float | None] = mapped_column(Float)
