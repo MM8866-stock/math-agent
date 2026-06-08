@@ -18,7 +18,9 @@ from app.services.classification_service import (
     ensure_default_taxonomy,
     load_active_rubric,
     score_difficulty,
+    select_candidate_topics,
 )
+from app.services.ingestion_quality import evaluate_content_quality
 
 
 def _fake_classification_output(prompt, *, file_id=None, task_id=None, session):
@@ -241,3 +243,72 @@ async def test_normal_publish_allows_failed_metadata(client, db_session, seed_dr
     detail = await client.get(f"/api/v1/questions/{res.json()['question_id']}")
     assert detail.status_code == 200
     assert detail.json()["metadata_status"] == "failed"
+    assert "metadata_status=failed" in res.json()["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_content_quality_flags_incomplete_choice(db_session, seed_drafts):
+    draft = await db_session.get(QuestionDraft, seed_drafts[0])
+    draft.options_json = {"A": "1"}
+    status, issues = evaluate_content_quality(draft)
+    assert status == ContentStatus.needs_review
+    assert any(item["issue_type"] == "choice_options_missing" for item in issues)
+
+
+@pytest.mark.asyncio
+async def test_candidate_topic_recall_uses_question_text(db_session, seed_drafts):
+    await db_session.run_sync(ensure_default_taxonomy)
+    draft = await db_session.get(QuestionDraft, seed_drafts[0])
+
+    def run(sync_session):
+        sync_draft = sync_session.get(QuestionDraft, draft.id)
+        topics = classification_service.load_topics(sync_session, "math")
+        return [topic.name for topic in select_candidate_topics(sync_draft, topics, limit=10)]
+
+    names = await db_session.run_sync(run)
+    assert any("集合" in name for name in names)
+
+
+@pytest.mark.asyncio
+async def test_accept_suggestion_and_publish_links_suggestion(client, db_session, seed_drafts):
+    await db_session.run_sync(ensure_default_taxonomy)
+    topic = (
+        await db_session.execute(select(Topic).where(Topic.subject == "math").limit(1))
+    ).scalar_one()
+    suggestion = QuestionMetadataSuggestion(
+        draft_id=seed_drafts[0],
+        source="llm",
+        model="test-model",
+        prompt_version="test",
+        primary_topic_id=topic.id,
+        knowledge_points=[
+            {
+                "topic_id": str(topic.id),
+                "name": topic.name,
+                "chapter": topic.chapter,
+                "role": "primary",
+            }
+        ],
+        difficulty=1,
+        difficulty_score=10,
+        difficulty_label="入门",
+        confidence=0.88,
+        status=MetadataSuggestionStatus.active,
+    )
+    db_session.add(suggestion)
+    await db_session.flush()
+
+    accepted = await client.post(
+        f"/api/v1/question-drafts/{seed_drafts[0]}/metadata-suggestions/{suggestion.id}/accept"
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["metadata_status"] == "confirmed"
+
+    published = await client.post(
+        f"/api/v1/question-drafts/{seed_drafts[0]}/publish",
+        json={"subject": "math", "mode": "strict"},
+    )
+    assert published.status_code == 201
+    question_id = published.json()["question_id"]
+    await db_session.refresh(suggestion)
+    assert str(suggestion.question_id) == question_id

@@ -22,8 +22,11 @@ from app.models.question_metadata_suggestion import (
     MetadataSuggestionStatus,
     QuestionMetadataSuggestion,
 )
+from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.schemas.common import PaginatedResponse
 from app.schemas.draft import (
+    BatchDraftStatusRequest,
+    BatchDraftStatusResponse,
     BatchPublishRequest,
     BatchPublishResponse,
     DraftClassifyResponse,
@@ -31,6 +34,7 @@ from app.schemas.draft import (
     DraftPatchRequest,
     DraftPatchResponse,
     DraftSummary,
+    IngestionIssueResponse,
     MetadataStatusResponse,
     MetadataSuggestionResponse,
     PublishRequest,
@@ -41,6 +45,7 @@ from app.database import SyncSessionLocal
 from app.services.classification_service import (
     apply_classification_to_draft,
 )
+from app.services.ingestion_quality import apply_content_quality
 
 router = APIRouter(prefix="/question-drafts", tags=["drafts"])
 
@@ -76,6 +81,24 @@ def _validate_publishable(draft: QuestionDraft, *, subject: str, mode: str) -> N
                 ErrorCode.DRAFT_NOT_PUBLISHABLE,
                 f"strict mode requires metadata_status=confirmed, current is {draft.metadata_status.value}",
             )
+
+
+def _publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[str]:
+    warnings: list[str] = []
+    if draft.content_status == ContentStatus.needs_review:
+        warnings.append("content_status=needs_review")
+    if subject == "math" and draft.metadata_status not in (
+        MetadataStatus.confirmed,
+        MetadataStatus.skipped,
+    ):
+        warnings.append(f"metadata_status={draft.metadata_status.value}")
+    if subject == "math" and draft.difficulty_score is None:
+        warnings.append("difficulty_score is null")
+    if draft.classification_error:
+        warnings.append(f"classification_error: {draft.classification_error}")
+    if mode == "quick":
+        warnings.append("published in quick mode")
+    return warnings
 
 
 def _build_question_from_draft(
@@ -114,12 +137,29 @@ def _build_question_from_draft(
     )
 
 
+async def _link_metadata_suggestions(
+    db: AsyncSession,
+    *,
+    draft_id: uuid.UUID,
+    question_id: uuid.UUID,
+) -> None:
+    result = await db.execute(
+        select(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.draft_id == draft_id,
+        )
+    )
+    for suggestion in result.scalars().all():
+        suggestion.question_id = question_id
+
+
 @router.get("", response_model=PaginatedResponse[DraftSummary])
 async def list_drafts(
     file_id: uuid.UUID = Query(...),
     review_status: Optional[str] = Query(None),
     min_confidence: Optional[float] = Query(None),
     need_llm_correction: Optional[bool] = Query(None),
+    content_status: Optional[str] = Query(None),
+    metadata_status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_async_session),
@@ -133,6 +173,10 @@ async def list_drafts(
         query = query.where(QuestionDraft.confidence >= min_confidence)
     if need_llm_correction is not None:
         query = query.where(QuestionDraft.need_llm_correction == need_llm_correction)
+    if content_status:
+        query = query.where(QuestionDraft.content_status == content_status)
+    if metadata_status:
+        query = query.where(QuestionDraft.metadata_status == metadata_status)
 
     # Count total
     count_q = select(func.count()).select_from(query.subquery())
@@ -255,6 +299,7 @@ async def patch_draft(
 
     # Track which fields are being edited
     edited = list(draft.human_edited_fields or [])
+    current_edited_fields: list[str] = []
     editable_fields = [
         "stem_text", "options_json", "answer_text",
         "solution_text", "question_type", "review_comment",
@@ -275,6 +320,7 @@ async def patch_draft(
                 value = MetadataStatus(value)
                 draft.classification_status = ClassificationStatus(value.value)
             setattr(draft, field_name, value)
+            current_edited_fields.append(field_name)
             if field_name not in edited and field_name != "review_comment":
                 edited.append(field_name)
 
@@ -285,11 +331,15 @@ async def patch_draft(
     # Auto-transition to corrected if was pending
     if draft.review_status == ReviewStatus.pending:
         draft.review_status = ReviewStatus.corrected
-    if any(
-        field in edited
+    content_was_edited = any(
+        field in current_edited_fields
         for field in ("stem_text", "options_json", "answer_text", "solution_text", "question_type")
-    ) and draft.content_status == ContentStatus.pending:
-        draft.content_status = ContentStatus.needs_review
+    )
+    if content_was_edited and draft.content_status not in (
+        ContentStatus.rejected,
+        ContentStatus.published,
+    ):
+        apply_content_quality(draft)
 
     await db.flush()
     await db.refresh(draft)
@@ -371,6 +421,34 @@ async def list_metadata_suggestions(
     ]
 
 
+@router.get("/{draft_id}/ingestion-issues", response_model=list[IngestionIssueResponse])
+async def list_ingestion_issues(
+    draft_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """List detected ingestion issues for one draft."""
+    result = await db.execute(
+        select(QuestionIngestionIssue)
+        .where(QuestionIngestionIssue.draft_id == draft_id)
+        .order_by(QuestionIngestionIssue.created_at.desc())
+    )
+    return [
+        IngestionIssueResponse(
+            issue_id=item.id,
+            file_id=item.file_id,
+            draft_id=item.draft_id,
+            stage=item.stage,
+            issue_type=item.issue_type,
+            severity=item.severity.value,
+            message=item.message,
+            details=item.details,
+            status=item.status.value,
+            created_at=item.created_at,
+        )
+        for item in result.scalars().all()
+    ]
+
+
 @router.post("/{draft_id}/metadata/confirm", response_model=MetadataStatusResponse)
 async def confirm_metadata(
     draft_id: uuid.UUID,
@@ -441,6 +519,106 @@ async def skip_metadata(
     )
 
 
+@router.post(
+    "/{draft_id}/metadata-suggestions/{suggestion_id}/accept",
+    response_model=MetadataStatusResponse,
+)
+async def accept_metadata_suggestion(
+    draft_id: uuid.UUID,
+    suggestion_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Accept one metadata suggestion and copy it to the draft."""
+    result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
+    draft = result.scalar_one_or_none()
+    if not draft:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
+
+    suggestion_result = await db.execute(
+        select(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.id == suggestion_id,
+            QuestionMetadataSuggestion.draft_id == draft_id,
+        )
+    )
+    suggestion = suggestion_result.scalar_one_or_none()
+    if not suggestion:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Metadata suggestion not found")
+
+    active_result = await db.execute(
+        select(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.draft_id == draft_id,
+            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+            QuestionMetadataSuggestion.id != suggestion_id,
+        )
+    )
+    for active in active_result.scalars().all():
+        active.status = MetadataSuggestionStatus.superseded
+
+    draft.primary_topic_id = suggestion.primary_topic_id
+    draft.knowledge_points = suggestion.knowledge_points
+    draft.difficulty = suggestion.difficulty
+    draft.difficulty_score = suggestion.difficulty_score
+    draft.difficulty_label = suggestion.difficulty_label
+    draft.difficulty_meta = suggestion.difficulty_meta
+    draft.difficulty_rubric_id = suggestion.difficulty_rubric_id
+    draft.classification_confidence = suggestion.confidence
+    draft.metadata_status = MetadataStatus.confirmed
+    draft.classification_status = ClassificationStatus.confirmed
+    draft.classification_error = None
+    draft.version += 1
+    suggestion.status = MetadataSuggestionStatus.accepted
+
+    await db.flush()
+    await db.refresh(draft)
+    return MetadataStatusResponse(
+        draft_id=draft.id,
+        metadata_status=draft.metadata_status.value,
+        classification_status=draft.classification_status.value,
+        version=draft.version,
+    )
+
+
+@router.post(
+    "/{draft_id}/metadata-suggestions/{suggestion_id}/reject",
+    response_model=MetadataStatusResponse,
+)
+async def reject_metadata_suggestion(
+    draft_id: uuid.UUID,
+    suggestion_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Reject one metadata suggestion."""
+    result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
+    draft = result.scalar_one_or_none()
+    if not draft:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
+
+    suggestion_result = await db.execute(
+        select(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.id == suggestion_id,
+            QuestionMetadataSuggestion.draft_id == draft_id,
+        )
+    )
+    suggestion = suggestion_result.scalar_one_or_none()
+    if not suggestion:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Metadata suggestion not found")
+
+    was_active = suggestion.status == MetadataSuggestionStatus.active
+    suggestion.status = MetadataSuggestionStatus.rejected
+    if was_active and draft.metadata_status == MetadataStatus.suggested:
+        draft.metadata_status = MetadataStatus.pending
+        draft.classification_status = ClassificationStatus.pending
+    draft.version += 1
+    await db.flush()
+    await db.refresh(draft)
+    return MetadataStatusResponse(
+        draft_id=draft.id,
+        metadata_status=draft.metadata_status.value,
+        classification_status=draft.classification_status.value,
+        version=draft.version,
+    )
+
+
 @router.post("/{draft_id}/publish", response_model=PublishResponse, status_code=201)
 async def publish_draft(
     draft_id: uuid.UUID,
@@ -465,6 +643,8 @@ async def publish_draft(
     question = _build_question_from_draft(draft, body, source_file)
     db.add(question)
     await db.flush()
+    await _link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+    warnings = _publish_warnings(draft, subject=body.subject, mode=body.mode)
 
     # Update draft status
     draft.review_status = ReviewStatus.published
@@ -484,6 +664,7 @@ async def publish_draft(
         question_id=question.id,
         draft_id=draft.id,
         quality_status="published",
+        warnings=warnings,
     )
 
 
@@ -524,6 +705,8 @@ async def batch_publish(
             question = _build_question_from_draft(draft, body, source_file)
             db.add(question)
             await db.flush()
+            await _link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+            warnings = _publish_warnings(draft, subject=body.subject, mode=body.mode)
 
             draft.review_status = ReviewStatus.published
             draft.content_status = ContentStatus.published
@@ -539,6 +722,7 @@ async def batch_publish(
             succeeded.append({
                 "draft_id": str(draft_id),
                 "question_id": str(question.id),
+                "warnings": warnings,
             })
 
         except Exception as exc:
@@ -549,6 +733,80 @@ async def batch_publish(
             })
 
     return BatchPublishResponse(
+        data={"succeeded": succeeded, "failed": failed},
+        summary={
+            "total": len(body.draft_ids),
+            "success_count": len(succeeded),
+            "failed_count": len(failed),
+        },
+    )
+
+
+@router.post("/batch-metadata/skip", response_model=BatchDraftStatusResponse)
+async def batch_skip_metadata(
+    body: BatchDraftStatusRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Skip metadata for multiple drafts."""
+    succeeded = []
+    failed = []
+    for draft_id in body.draft_ids:
+        result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
+        draft = result.scalar_one_or_none()
+        if not draft:
+            failed.append({"draft_id": str(draft_id), "message": "Draft not found"})
+            continue
+        active_result = await db.execute(
+            select(QuestionMetadataSuggestion).where(
+                QuestionMetadataSuggestion.draft_id == draft.id,
+                QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+            )
+        )
+        for suggestion in active_result.scalars().all():
+            suggestion.status = MetadataSuggestionStatus.rejected
+        draft.metadata_status = MetadataStatus.skipped
+        draft.classification_status = ClassificationStatus.skipped
+        draft.classification_error = None
+        draft.version += 1
+        succeeded.append({"draft_id": str(draft_id)})
+
+    return BatchDraftStatusResponse(
+        data={"succeeded": succeeded, "failed": failed},
+        summary={
+            "total": len(body.draft_ids),
+            "success_count": len(succeeded),
+            "failed_count": len(failed),
+        },
+    )
+
+
+@router.post("/batch-content/ready", response_model=BatchDraftStatusResponse)
+async def batch_mark_content_ready(
+    body: BatchDraftStatusRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Mark content as ready for multiple drafts after human review."""
+    succeeded = []
+    failed = []
+    for draft_id in body.draft_ids:
+        result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
+        draft = result.scalar_one_or_none()
+        if not draft:
+            failed.append({"draft_id": str(draft_id), "message": "Draft not found"})
+            continue
+        if draft.content_status in (ContentStatus.published, ContentStatus.rejected):
+            failed.append(
+                {
+                    "draft_id": str(draft_id),
+                    "message": f"content_status is {draft.content_status.value}",
+                }
+            )
+            continue
+        draft.content_status = ContentStatus.ready
+        draft.version += 1
+        succeeded.append({"draft_id": str(draft_id)})
+
+    return BatchDraftStatusResponse(
         data={"succeeded": succeeded, "failed": failed},
         summary={
             "total": len(body.draft_ids),

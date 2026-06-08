@@ -18,7 +18,6 @@ from app.models.llm_call_log import LlmCallLog
 from app.models.processing_task import ProcessingTask, TaskStage, TaskStatus
 from app.models.question_draft import (
     BindingStatus,
-    ContentStatus,
     QuestionDraft,
     QuestionType,
 )
@@ -27,6 +26,7 @@ from app.pipeline.confidence import compute_confidence, should_trigger_llm
 from app.pipeline.llm_splitter import split_pages_with_llm
 from app.pipeline.normalizer import normalize_content_list, persist_blocks, persist_parsed_pages
 from app.services.classification_service import apply_classification_to_draft
+from app.services.ingestion_quality import apply_content_quality, record_ingestion_issues
 from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -222,6 +222,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         _update_stage(session, task, file, TaskStage.classifying, 0.85, ParseStatus.classifying)
 
         created_drafts: list[QuestionDraft] = []
+        draft_issues: list[tuple[QuestionDraft, list[dict]]] = []
         for candidate, bind_result in zip(candidates, binding_results):
             # Compute confidence
             conf = compute_confidence(
@@ -272,15 +273,15 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 binding_score=bind_result.binding_score,
                 binding_detail=bind_result.binding_detail,
                 need_llm_correction=need_llm,
-                content_status=(
-                    ContentStatus.ready
-                    if conf >= 0.80 and b_status == BindingStatus.success and q_type != QuestionType.unknown
-                    else ContentStatus.needs_review
-                ),
             )
+            issues = apply_content_quality(draft)
             session.add(draft)
             created_drafts.append(draft)
+            draft_issues.append((draft, issues))
 
+        session.flush()
+        for draft, issues in draft_issues:
+            record_ingestion_issues(session, draft, issues, stage="content")
         session.commit()
 
         # --- Stage 7: Knowledge classification + difficulty scoring ---

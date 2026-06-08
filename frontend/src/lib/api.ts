@@ -203,11 +203,12 @@ export type PublishResponse = {
   question_id: string
   draft_id: string
   quality_status: string
+  warnings?: string[]
 }
 
 export type BatchPublishResponse = {
   data: {
-    succeeded: Array<{ draft_id: string; question_id: string }>
+    succeeded: Array<{ draft_id: string; question_id: string; warnings?: string[] }>
     failed: Array<{ draft_id: string; reason?: string }>
   }
   summary: {
@@ -347,6 +348,31 @@ export type MetadataStatusResponse = {
   version: number
 }
 
+export type BatchDraftStatusResponse = {
+  data: {
+    succeeded: Array<{ draft_id: string }>
+    failed: Array<{ draft_id: string; message?: string }>
+  }
+  summary: {
+    total: number
+    success_count: number
+    failed_count: number
+  }
+}
+
+export type IngestionIssue = {
+  issue_id: string
+  file_id: string
+  draft_id?: string | null
+  stage: string
+  issue_type: string
+  severity: string
+  message: string
+  details?: Record<string, unknown> | null
+  status: string
+  created_at: string
+}
+
 export async function listTopics(subject = 'math') {
   const { data } = await api.get<TopicListResponse>('/topics', {
     params: definedParams({ subject }),
@@ -354,7 +380,7 @@ export async function listTopics(subject = 'math') {
   return data
 }
 
-export async function listDrafts(fileId: string, params: { page?: number; page_size?: number } = {}) {
+export async function listDrafts(fileId: string, params: { page?: number; page_size?: number; content_status?: string; metadata_status?: string } = {}) {
   const { data } = await api.get<PaginatedResponse<DraftSummary>>('/question-drafts', {
     params: definedParams({ file_id: fileId, ...params }),
   })
@@ -386,6 +412,11 @@ export async function listMetadataSuggestions(draftId: string) {
   return data
 }
 
+export async function listIngestionIssues(draftId: string) {
+  const { data } = await api.get<IngestionIssue[]>(`/question-drafts/${draftId}/ingestion-issues`)
+  return data
+}
+
 export async function confirmDraftMetadata(draftId: string) {
   const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata/confirm`)
   return data
@@ -393,6 +424,30 @@ export async function confirmDraftMetadata(draftId: string) {
 
 export async function skipDraftMetadata(draftId: string) {
   const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata/skip`)
+  return data
+}
+
+export async function acceptMetadataSuggestion(draftId: string, suggestionId: string) {
+  const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata-suggestions/${suggestionId}/accept`)
+  return data
+}
+
+export async function rejectMetadataSuggestion(draftId: string, suggestionId: string) {
+  const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata-suggestions/${suggestionId}/reject`)
+  return data
+}
+
+export async function batchSkipMetadata(draftIds: string[]) {
+  const { data } = await api.post<BatchDraftStatusResponse>('/question-drafts/batch-metadata/skip', {
+    draft_ids: draftIds,
+  })
+  return data
+}
+
+export async function batchMarkContentReady(draftIds: string[]) {
+  const { data } = await api.post<BatchDraftStatusResponse>('/question-drafts/batch-content/ready', {
+    draft_ids: draftIds,
+  })
   return data
 }
 

@@ -16,8 +16,16 @@ import {
   listTopics,
   classifyDraft,
   skipDraftMetadata,
+  listMetadataSuggestions,
+  listIngestionIssues,
+  acceptMetadataSuggestion,
+  rejectMetadataSuggestion,
+  batchSkipMetadata,
+  batchMarkContentReady,
   type DraftSummary,
   type DraftDetail,
+  type IngestionIssue,
+  type MetadataSuggestion,
   type TopicItem,
 } from '@/lib/api'
 
@@ -56,12 +64,20 @@ function ReviewContent() {
   const [editTopicId, setEditTopicId] = useState('')
   const [editDifficulty, setEditDifficulty] = useState('1')
   const [classifying, setClassifying] = useState(false)
+  const [contentFilter, setContentFilter] = useState('')
+  const [metadataFilter, setMetadataFilter] = useState('')
+  const [metadataSuggestions, setMetadataSuggestions] = useState<MetadataSuggestion[]>([])
+  const [ingestionIssues, setIngestionIssues] = useState<IngestionIssue[]>([])
 
   // Load drafts
   const loadDrafts = useCallback(async () => {
     if (!fileId || !isValidFileId) return
     try {
-      const res = await listDrafts(fileId, { page_size: 100 })
+      const res = await listDrafts(fileId, {
+        page_size: 100,
+        content_status: contentFilter || undefined,
+        metadata_status: metadataFilter || undefined,
+      })
       // Sort by confidence ascending (low confidence first)
       const sorted = [...res.items].sort(
         (a, b) => (a.confidence ?? 1) - (b.confidence ?? 1),
@@ -71,7 +87,7 @@ function ReviewContent() {
     } catch (err) {
       console.error('Failed to load drafts:', err)
     }
-  }, [fileId, isValidFileId])
+  }, [contentFilter, fileId, isValidFileId, metadataFilter])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -90,8 +106,14 @@ function ReviewContent() {
   // Select a draft
   const handleSelect = async (draftId: string) => {
     try {
-      const detail = await getDraftDetail(draftId)
+      const [detail, suggestions, issues] = await Promise.all([
+        getDraftDetail(draftId),
+        listMetadataSuggestions(draftId),
+        listIngestionIssues(draftId),
+      ])
       setSelectedDraft(detail)
+      setMetadataSuggestions(suggestions)
+      setIngestionIssues(issues)
       setEditStem(detail.stem_text || '')
       setEditAnswer(detail.answer_text || '')
       setEditSolution(detail.solution_text || '')
@@ -160,11 +182,57 @@ function ReviewContent() {
       })
       setEditTopicId(result.primary_topic_id || '')
       setEditDifficulty(String(result.difficulty || 1))
+      setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
     } catch (err) {
       const error = err as AxiosError<ApiErrorResponse>
       alert('重新分类失败: ' + (error.response?.data?.error?.message || error.message))
     } finally {
       setClassifying(false)
+    }
+  }
+
+  const handleAcceptSuggestion = async (suggestionId: string) => {
+    if (!selectedDraft) return
+    setSaving(true)
+    try {
+      const result = await acceptMetadataSuggestion(selectedDraft.draft_id, suggestionId)
+      const detail = await getDraftDetail(selectedDraft.draft_id)
+      setSelectedDraft({
+        ...detail,
+        version: result.version,
+        metadata_status: result.metadata_status,
+        classification_status: result.classification_status,
+      })
+      setEditTopicId(detail.primary_topic_id || '')
+      setEditDifficulty(String(detail.difficulty || 1))
+      setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
+      void loadDrafts()
+    } catch (err) {
+      const error = err as AxiosError<ApiErrorResponse>
+      alert('接受建议失败: ' + (error.response?.data?.error?.message || error.message))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleRejectSuggestion = async (suggestionId: string) => {
+    if (!selectedDraft) return
+    setSaving(true)
+    try {
+      const result = await rejectMetadataSuggestion(selectedDraft.draft_id, suggestionId)
+      setSelectedDraft({
+        ...selectedDraft,
+        version: result.version,
+        metadata_status: result.metadata_status,
+        classification_status: result.classification_status,
+      })
+      setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
+      void loadDrafts()
+    } catch (err) {
+      const error = err as AxiosError<ApiErrorResponse>
+      alert('拒绝建议失败: ' + (error.response?.data?.error?.message || error.message))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -180,6 +248,7 @@ function ReviewContent() {
         classification_status: result.classification_status,
         classification_error: null,
       })
+      setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
       void loadDrafts()
     } catch (err) {
       const error = err as AxiosError<ApiErrorResponse>
@@ -187,6 +256,24 @@ function ReviewContent() {
     } finally {
       setSaving(false)
     }
+  }
+
+  const handleBatchSkipMetadata = async () => {
+    const ids = Array.from(selected)
+    if (ids.length === 0) return
+    const result = await batchSkipMetadata(ids)
+    alert(`批量跳过元数据: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}`)
+    setSelected(new Set())
+    void loadDrafts()
+  }
+
+  const handleBatchMarkReady = async () => {
+    const ids = Array.from(selected)
+    if (ids.length === 0) return
+    const result = await batchMarkContentReady(ids)
+    alert(`批量标记内容可入库: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}`)
+    setSelected(new Set())
+    void loadDrafts()
   }
 
   // Save draft edits
@@ -215,8 +302,12 @@ function ReviewContent() {
   const handlePublish = async () => {
     if (!selectedDraft) return
     try {
-      await publishDraft(selectedDraft.draft_id, { subject })
-      alert('发布成功!')
+      const result = await publishDraft(selectedDraft.draft_id, { subject })
+      alert(
+        result.warnings?.length
+          ? `发布成功，但有提示:\n${result.warnings.join('\n')}`
+          : '发布成功!',
+      )
       setSelectedDraft(null)
       loadDrafts()
     } catch (err) {
@@ -231,8 +322,12 @@ function ReviewContent() {
     if (ids.length === 0) return
     try {
       const result = await batchPublishDrafts(ids, { subject })
+      const warningCount = result.data.succeeded.reduce(
+        (count, item) => count + (item.warnings?.length || 0),
+        0,
+      )
       alert(
-        `批量发布完成: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}`,
+        `批量发布完成: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}, 提示 ${warningCount}`,
       )
       setSelected(new Set())
       loadDrafts()
@@ -311,6 +406,35 @@ function ReviewContent() {
               <option value="chemistry">化学</option>
             </select>
           </label>
+          <label className="text-sm">
+            内容:
+            <select
+              value={contentFilter}
+              onChange={(e) => setContentFilter(e.target.value)}
+              className="ml-1 border rounded px-2 py-1"
+            >
+              <option value="">全部</option>
+              <option value="ready">可入库</option>
+              <option value="needs_review">需修题</option>
+              <option value="pending">待判定</option>
+              <option value="published">已发布</option>
+            </select>
+          </label>
+          <label className="text-sm">
+            元数据:
+            <select
+              value={metadataFilter}
+              onChange={(e) => setMetadataFilter(e.target.value)}
+              className="ml-1 border rounded px-2 py-1"
+            >
+              <option value="">全部</option>
+              <option value="suggested">有建议</option>
+              <option value="confirmed">已确认</option>
+              <option value="failed">失败</option>
+              <option value="skipped">已跳过</option>
+              <option value="pending">待处理</option>
+            </select>
+          </label>
           <button
             onClick={selectAll}
             className="text-sm text-blue-600 hover:underline"
@@ -318,12 +442,26 @@ function ReviewContent() {
             {selected.size === drafts.length ? '取消全选' : '全选'}
           </button>
           {selected.size > 0 && (
-            <button
-              onClick={handleBatchPublish}
-              className="bg-green-600 text-white px-3 py-1 rounded text-sm hover:bg-green-700"
-            >
-              批量发布 ({selected.size})
-            </button>
+            <>
+              <button
+                onClick={handleBatchMarkReady}
+                className="bg-white text-slate-700 px-3 py-1 rounded text-sm ring-1 ring-slate-200 hover:bg-slate-50"
+              >
+                内容可入库
+              </button>
+              <button
+                onClick={handleBatchSkipMetadata}
+                className="bg-white text-slate-700 px-3 py-1 rounded text-sm ring-1 ring-slate-200 hover:bg-slate-50"
+              >
+                跳过元数据
+              </button>
+              <button
+                onClick={handleBatchPublish}
+                className="bg-green-600 text-white px-3 py-1 rounded text-sm hover:bg-green-700"
+              >
+                批量发布 ({selected.size})
+              </button>
+            </>
           )}
           <Link href="/" className="ml-auto text-sm text-blue-600 hover:underline">
             ← 返回上传页
@@ -463,6 +601,19 @@ function ReviewContent() {
                   )}
                 </div>
 
+                {ingestionIssues.length > 0 && (
+                  <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm">
+                    <p className="font-medium text-amber-900">入库风险</p>
+                    <div className="mt-2 space-y-1">
+                      {ingestionIssues.slice(0, 5).map((issue) => (
+                        <div key={issue.issue_id} className="text-xs text-amber-800">
+                          {issue.severity} · {issue.message}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Classification */}
                 <div className="rounded border bg-slate-50 p-3 text-sm">
                   <div className="mb-2 flex items-center justify-between">
@@ -540,6 +691,46 @@ function ReviewContent() {
                     </button>
                   </div>
                 </div>
+
+                {metadataSuggestions.length > 0 && (
+                  <div className="rounded border bg-white p-3 text-sm">
+                    <p className="font-medium text-slate-700">元数据建议历史</p>
+                    <div className="mt-2 space-y-2">
+                      {metadataSuggestions.slice(0, 4).map((suggestion) => (
+                        <div key={suggestion.suggestion_id} className="rounded border p-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-slate-500">{suggestion.status}</span>
+                            <span className="text-xs text-slate-500">
+                              {suggestion.difficulty_label || '-'}
+                              {suggestion.difficulty_score != null ? ` · ${suggestion.difficulty_score}分` : ''}
+                            </span>
+                            {suggestion.status === 'active' && (
+                              <div className="ml-auto flex gap-2">
+                                <button
+                                  onClick={() => void handleAcceptSuggestion(suggestion.suggestion_id)}
+                                  disabled={saving}
+                                  className="text-xs text-blue-700 hover:underline disabled:opacity-50"
+                                >
+                                  接受
+                                </button>
+                                <button
+                                  onClick={() => void handleRejectSuggestion(suggestion.suggestion_id)}
+                                  disabled={saving}
+                                  className="text-xs text-red-600 hover:underline disabled:opacity-50"
+                                >
+                                  拒绝
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="mt-1 text-xs text-slate-600">
+                            {suggestion.knowledge_points?.map((item) => item.name).join('、') || '未给出知识点'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* LLM suggestions */}
                 {selectedDraft.llm_suggestions && Object.keys(selectedDraft.llm_suggestions).length > 0 && (

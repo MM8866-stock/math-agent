@@ -32,6 +32,7 @@ from app.services.classification_seed import DEFAULT_DIFFICULTY_RUBRIC, TOPIC_SE
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "classification-v1"
+CANDIDATE_TOPIC_LIMIT = 20
 
 
 class ClassificationError(ValueError):
@@ -259,6 +260,49 @@ def build_classification_prompt(
 }, ensure_ascii=False)}"""
 
 
+def select_candidate_topics(
+    draft: QuestionDraft,
+    topics: list[Topic],
+    *,
+    limit: int = CANDIDATE_TOPIC_LIMIT,
+) -> list[Topic]:
+    """Recall a compact candidate topic list before asking the LLM to choose."""
+    text = "\n".join(
+        str(part or "")
+        for part in (
+            draft.stem_text,
+            json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
+            draft.answer_text,
+            draft.solution_text,
+        )
+    ).lower()
+    scored: list[tuple[int, int, Topic]] = []
+    for topic in topics:
+        score = 0
+        name = topic.name.lower()
+        chapter = topic.chapter.lower()
+        if name and name in text:
+            score += 10
+        for token in re.split(r"[、，,/\s（）()]+", name):
+            if len(token) >= 2 and token in text:
+                score += 3
+        if chapter and chapter in text:
+            score += 2
+        if score > 0:
+            scored.append((score, -topic.sort_order, topic))
+
+    if scored:
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        candidates = [item[2] for item in scored[:limit]]
+        if len(candidates) < min(limit, len(topics)):
+            existing = {topic.id for topic in candidates}
+            candidates.extend(
+                topic for topic in topics if topic.id not in existing
+            )
+        return candidates[:limit]
+    return topics[:limit]
+
+
 def _parse_json_object(raw: str) -> dict[str, Any]:
     cleaned = re.sub(r"```json\s*", "", raw)
     cleaned = re.sub(r"```\s*", "", cleaned).strip()
@@ -467,9 +511,10 @@ def apply_classification_to_draft(
 ) -> QuestionDraft:
     topics = load_topics(session, "math")
     rubric = load_active_rubric(session, "math")
-    topic_by_name = {topic.name: topic for topic in topics}
+    candidate_topics = select_candidate_topics(draft, topics)
+    topic_by_name = {topic.name: topic for topic in candidate_topics}
     try:
-        prompt = build_classification_prompt(draft, topics, rubric)
+        prompt = build_classification_prompt(draft, candidate_topics, rubric)
         features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
 
         primary_name = str(features.get("primary_topic") or "").strip()
@@ -506,10 +551,17 @@ def apply_classification_to_draft(
             ]
 
         scored = score_difficulty(features, rubric)
+        raw_output = {
+            **features,
+            "candidate_topics": [
+                {"topic_id": str(topic.id), "name": topic.name, "chapter": topic.chapter}
+                for topic in candidate_topics
+            ],
+        }
         _create_metadata_suggestion(
             session,
             draft,
-            raw_output=features,
+            raw_output=raw_output,
             primary_topic_id=primary_topic.id,
             knowledge_points=knowledge_points,
             scored=scored,

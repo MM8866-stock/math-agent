@@ -65,8 +65,15 @@ class DraftListQuery(BaseModel):
     review_status: str | None = None
     min_confidence: float | None = None
     need_llm_correction: bool | None = None
+    content_status: str | None = None
+    metadata_status: str | None = None
     page: int = Field(1, ge=1)
     page_size: int = Field(20, ge=1, le=100)
+
+
+class BatchDraftStatusRequest(BaseModel):
+    """Batch status mutation request."""
+    draft_ids: list[UUID] = Field(..., min_length=1)
 
 
 # --- Response ---
@@ -145,6 +152,7 @@ class PublishResponse(BaseModel):
     question_id: UUID
     draft_id: UUID
     quality_status: str
+    warnings: list[str] = Field(default_factory=list)
 
 
 class BatchPublishItem(BaseModel):
@@ -153,12 +161,19 @@ class BatchPublishItem(BaseModel):
     question_id: UUID | None = None
     error_code: str | None = None
     message: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class BatchPublishResponse(BaseModel):
     """200 OK for batch-publish (not 207)."""
     data: dict[str, list[dict[str, Any]]]  # succeeded / failed
     summary: dict[str, int]  # total / success_count / failed_count
+
+
+class BatchDraftStatusResponse(BaseModel):
+    """Batch status mutation response."""
+    data: dict[str, list[dict[str, Any]]]
+    summary: dict[str, int]
 
 
 class LlmCorrectResponse(BaseModel):
@@ -211,3 +226,17 @@ class MetadataStatusResponse(BaseModel):
     metadata_status: str
     classification_status: str
     version: int
+
+
+class IngestionIssueResponse(BaseModel):
+    """Detected ingestion issue."""
+    issue_id: UUID
+    file_id: UUID
+    draft_id: UUID | None = None
+    stage: str
+    issue_type: str
+    severity: str
+    message: str
+    details: dict[str, Any] | None = None
+    status: str
+    created_at: datetime

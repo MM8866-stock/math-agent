@@ -19,6 +19,11 @@ from app.models.question_metadata_suggestion import (
     MetadataSuggestionStatus,
     QuestionMetadataSuggestion,
 )
+from app.models.question_ingestion_issue import (
+    IngestionIssueSeverity,
+    IngestionIssueStatus,
+    QuestionIngestionIssue,
+)
 from app.models.question_lineage import LineageAction, QuestionLineage
 from app.models.llm_call_log import LlmCallLog
 from app.models.topic import Topic
@@ -38,6 +43,7 @@ __all__ = [
     "QuestionDraft",
     "Question",
     "QuestionMetadataSuggestion",
+    "QuestionIngestionIssue",
     "QuestionLineage",
     "LlmCallLog",
     "Topic",
@@ -62,5 +68,7 @@ __all__ = [
     "MetadataStatus",
     "QualityStatus",
     "MetadataSuggestionStatus",
+    "IngestionIssueSeverity",
+    "IngestionIssueStatus",
     "LineageAction",
 ]
