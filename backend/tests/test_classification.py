@@ -1,6 +1,7 @@
 import pytest
 from sqlalchemy import select
 
+from app.models.llm_call_log import LlmCallLog
 from app.models.question_draft import (
     ClassificationStatus,
     ContentStatus,
@@ -138,7 +139,7 @@ async def test_math_publish_keeps_unconfirmed_classification_status(client, db_s
 
 
 @pytest.mark.asyncio
-async def test_classification_without_llm_does_not_write_fake_topic(db_session, seed_drafts, monkeypatch):
+async def test_classification_without_llm_uses_rule_fallback(db_session, seed_drafts, monkeypatch):
     await db_session.run_sync(ensure_default_taxonomy)
     draft = await db_session.get(QuestionDraft, seed_drafts[2])
 
@@ -155,9 +156,135 @@ async def test_classification_without_llm_does_not_write_fake_topic(db_session, 
         }
 
     result = await db_session.run_sync(run)
-    assert result["status"] == "failed"
-    assert result["primary_topic_id"] is None
-    assert result["knowledge_points"] is None
+    assert result["status"] == "suggested"
+    assert result["primary_topic_id"] is not None
+    assert result["knowledge_points"]
+
+
+@pytest.mark.asyncio
+async def test_llm_failure_uses_rule_fallback(db_session, seed_drafts, monkeypatch):
+    await db_session.run_sync(ensure_default_taxonomy)
+    draft = await db_session.get(QuestionDraft, seed_drafts[2])
+    draft.stem_text = "已知向量 $\\vec a$ 与 $\\vec b$ 的夹角为 $60^\\circ$，求数量积。"
+    await db_session.flush()
+
+    def fail_llm(*args, **kwargs):
+        raise classification_service.ClassificationError("502 Bad Gateway")
+
+    monkeypatch.setattr(classification_service, "_call_llm", fail_llm)
+
+    def run(sync_session):
+        sync_draft = sync_session.get(QuestionDraft, draft.id)
+        apply_classification_to_draft(sync_session, sync_draft)
+        suggestion = sync_session.execute(
+            select(QuestionMetadataSuggestion).where(
+                QuestionMetadataSuggestion.draft_id == draft.id,
+                QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+            )
+        ).scalar_one()
+        return {
+            "classification_status": sync_draft.classification_status.value,
+            "metadata_status": sync_draft.metadata_status.value,
+            "knowledge_points": sync_draft.knowledge_points,
+            "source": suggestion.source,
+            "raw_output": suggestion.raw_output,
+        }
+
+    result = await db_session.run_sync(run)
+    assert result["classification_status"] == "suggested"
+    assert result["metadata_status"] == "suggested"
+    assert result["source"] == "rule_fallback"
+    assert result["knowledge_points"]
+    assert "fallback_reason" in result["raw_output"]
+
+
+@pytest.mark.asyncio
+async def test_source_label_classification_does_not_require_llm(db_session, seed_drafts, monkeypatch):
+    await db_session.run_sync(ensure_default_taxonomy)
+    topic = (
+        await db_session.execute(select(Topic).where(Topic.subject == "math").limit(1))
+    ).scalar_one()
+    draft = await db_session.get(QuestionDraft, seed_drafts[0])
+    draft.raw_markdown = f"已知集合 A。\\n【标注】【知识点】{topic.name}\\n【难度】中等"
+    draft.solution_text = "因为条件可直接代入，所以得到答案。"
+    await db_session.flush()
+
+    def fail_llm(*args, **kwargs):
+        raise AssertionError("LLM should not be called for source labels")
+
+    monkeypatch.setattr(classification_service, "_call_llm", fail_llm)
+
+    def run(sync_session):
+        sync_draft = sync_session.get(QuestionDraft, draft.id)
+        apply_classification_to_draft(sync_session, sync_draft)
+        suggestion = sync_session.execute(
+            select(QuestionMetadataSuggestion).where(
+                QuestionMetadataSuggestion.draft_id == draft.id,
+                QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+            )
+        ).scalar_one()
+        return {
+            "classification_status": sync_draft.classification_status.value,
+            "metadata_status": sync_draft.metadata_status.value,
+            "topic_id": sync_draft.primary_topic_id,
+            "difficulty": sync_draft.difficulty,
+            "difficulty_score": sync_draft.difficulty_score,
+            "suggestion_source": suggestion.source,
+        }
+
+    result = await db_session.run_sync(run)
+    assert result["classification_status"] == "suggested"
+    assert result["metadata_status"] == "suggested"
+    assert result["topic_id"] == topic.id
+    assert result["difficulty"] in {1, 2, 3}
+    assert result["difficulty_score"] is not None
+    assert result["suggestion_source"] == "source_label"
+
+
+@pytest.mark.asyncio
+async def test_source_label_alias_maps_short_topic_label(db_session, seed_drafts, monkeypatch):
+    await db_session.run_sync(ensure_default_taxonomy)
+    draft = await db_session.get(QuestionDraft, seed_drafts[1])
+    draft.raw_markdown = "选择题。\\n【知识点】零向量"
+    await db_session.flush()
+
+    def fail_llm(*args, **kwargs):
+        raise AssertionError("LLM should not be called for source label aliases")
+
+    monkeypatch.setattr(classification_service, "_call_llm", fail_llm)
+
+    def run(sync_session):
+        sync_draft = sync_session.get(QuestionDraft, draft.id)
+        apply_classification_to_draft(sync_session, sync_draft)
+        return {
+            "status": sync_draft.classification_status.value,
+            "knowledge_points": sync_draft.knowledge_points,
+        }
+
+    result = await db_session.run_sync(run)
+    assert result["status"] == "suggested"
+    assert result["knowledge_points"][0]["name"] == "向量概念与线性运算"
+
+
+@pytest.mark.asyncio
+async def test_source_label_alias_does_not_match_chapter_only(db_session, seed_drafts, monkeypatch):
+    await db_session.run_sync(ensure_default_taxonomy)
+    draft = await db_session.get(QuestionDraft, seed_drafts[2])
+    draft.raw_markdown = "选择题。\\n【标注】【知识点】平面向量概念辨析问题"
+    await db_session.flush()
+
+    def fail_llm(*args, **kwargs):
+        raise AssertionError("LLM should not be called for source label aliases")
+
+    monkeypatch.setattr(classification_service, "_call_llm", fail_llm)
+
+    def run(sync_session):
+        sync_draft = sync_session.get(QuestionDraft, draft.id)
+        apply_classification_to_draft(sync_session, sync_draft)
+        return sync_draft.knowledge_points
+
+    knowledge_points = await db_session.run_sync(run)
+    assert knowledge_points[0]["name"] == "向量概念与线性运算"
 
 
 @pytest.mark.asyncio
@@ -267,6 +394,86 @@ async def test_candidate_topic_recall_uses_question_text(db_session, seed_drafts
 
     names = await db_session.run_sync(run)
     assert any("集合" in name for name in names)
+
+
+@pytest.mark.asyncio
+async def test_candidate_topic_recall_uses_source_knowledge_label(db_session, seed_drafts):
+    await db_session.run_sync(ensure_default_taxonomy)
+    draft = await db_session.get(QuestionDraft, seed_drafts[0])
+    draft.stem_text = "下列命题中正确的个数是（）"
+    draft.raw_markdown = "【标注】【知识点】平面向量概念辨析问题"
+    await db_session.flush()
+
+    def run(sync_session):
+        sync_draft = sync_session.get(QuestionDraft, draft.id)
+        topics = classification_service.load_topics(sync_session, "math")
+        return [topic.name for topic in select_candidate_topics(sync_draft, topics, limit=5)]
+
+    names = await db_session.run_sync(run)
+    assert names[0] == "向量概念与线性运算"
+    assert "命题真假与否定" not in names[:3]
+
+
+@pytest.mark.asyncio
+async def test_call_llm_retries_transient_proxy_error(db_session, monkeypatch):
+    await db_session.run_sync(ensure_default_taxonomy)
+    monkeypatch.setattr(classification_service.settings, "LLM_API_URL", "http://test.local/v1/chat/completions")
+    monkeypatch.setattr(classification_service.settings, "LLM_API_KEY", "test-key")
+    monkeypatch.setattr(classification_service.settings, "LLM_TIMEOUT", 1)
+    monkeypatch.setattr(classification_service, "LLM_RETRY_DELAYS_SECONDS", (0.0, 0.0))
+
+    calls = {"count": 0}
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = classification_service.json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def post(self, *args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return FakeResponse(502, {"error": {"message": "auth_unavailable"}})
+            return FakeResponse(
+                200,
+                {
+                    "id": "resp_test",
+                    "choices": [{"message": {"content": '{"ok": true}'}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+                },
+            )
+
+    monkeypatch.setattr(classification_service.httpx, "Client", FakeClient)
+
+    def run(sync_session):
+        result = classification_service._call_llm(
+            "prompt",
+            file_id=None,
+            task_id=None,
+            session=sync_session,
+        )
+        log = sync_session.execute(select(LlmCallLog).order_by(LlmCallLog.created_at.desc())).scalar()
+        return result, log.status_code, log.total_tokens, log.error_message
+
+    result, status_code, total_tokens, error_message = await db_session.run_sync(run)
+    assert result == {"ok": True}
+    assert calls["count"] == 2
+    assert status_code == 200
+    assert total_tokens == 3
+    assert error_message is None
 
 
 @pytest.mark.asyncio

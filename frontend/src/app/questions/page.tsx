@@ -17,6 +17,12 @@ import {
   type QuestionSummary,
   type TopicItem,
 } from "@/lib/api";
+import {
+  getContentStatusTone,
+  getMetadataStatusTone,
+  getQualityStatusTone,
+  getStatusLabel,
+} from "@/lib/status-labels";
 
 type ViewMode = "cards" | "table";
 
@@ -32,6 +38,8 @@ type SearchFormState = {
   licenseType: string;
   topicId: string;
   difficulty: string;
+  contentStatus: string;
+  metadataStatus: string;
   sortMode: string;
   pageSize: number;
 };
@@ -48,6 +56,8 @@ const EMPTY_SEARCH_FORM: SearchFormState = {
   licenseType: "",
   topicId: "",
   difficulty: "",
+  contentStatus: "",
+  metadataStatus: "",
   sortMode: "newest",
   pageSize: 100,
 };
@@ -58,6 +68,45 @@ const TYPE_LABEL: Record<string, string> = {
   subjective: "解答题",
   proof: "证明题",
 };
+
+const SUBJECT_LABEL: Record<string, string> = {
+  math: "数学",
+  physics: "物理",
+  chemistry: "化学",
+};
+
+function getSubjectLabel(subject?: string | null) {
+  if (!subject) return "-";
+  return SUBJECT_LABEL[subject] || subject;
+}
+
+function getAnswerPreview(answer?: string | null) {
+  if (!answer) return "缺答案";
+  return answer.length > 80 ? `${answer.slice(0, 80)}...` : answer;
+}
+
+function getTopicText(item: Pick<QuestionSummary, "knowledge_points" | "difficulty_label" | "difficulty_score">) {
+  const topic = item.knowledge_points?.[0]?.name || "未分类";
+  const difficulty = item.difficulty_label || "未定难度";
+  const score = item.difficulty_score != null ? ` · ${item.difficulty_score}分` : "";
+  return `${topic} · ${difficulty}${score}`;
+}
+
+function getMetadataHint(status?: string | null) {
+  if (status === "confirmed") return "知识点和难度已人工确认。";
+  if (status === "suggested") return "当前是系统建议，建议在审核页确认后再用于组卷。";
+  if (status === "failed") return "自动分类失败，需要人工补充知识点和难度。";
+  if (status === "skipped") return "本题已跳过元数据确认，筛选和组卷命中可能不稳定。";
+  return "尚未完成知识点和难度处理。";
+}
+
+function getContentHint(status?: string | null) {
+  if (status === "published") return "题目已经发布到正式题库。";
+  if (status === "ready") return "内容已标记为可入库。";
+  if (status === "needs_review") return "题干、答案或解析仍建议复核。";
+  if (status === "rejected") return "内容已拒绝入库。";
+  return "内容状态尚未判定。";
+}
 
 function renderHighlightedText(text: string, keyword: string) {
   const trimmedKeyword = keyword.trim();
@@ -109,6 +158,8 @@ export default function QuestionsPage() {
   const [licenseType, setLicenseType] = useState("");
   const [topicId, setTopicId] = useState("");
   const [difficulty, setDifficulty] = useState("");
+  const [contentStatus, setContentStatus] = useState("");
+  const [metadataStatus, setMetadataStatus] = useState("");
   const [sortMode, setSortMode] = useState("newest");
   const [topics, setTopics] = useState<TopicItem[]>([]);
   const [page, setPage] = useState(1);
@@ -137,6 +188,8 @@ export default function QuestionsPage() {
         licenseType,
         topicId,
         difficulty,
+        contentStatus,
+        metadataStatus,
         sortMode,
         pageSize,
         ...overrides,
@@ -158,6 +211,8 @@ export default function QuestionsPage() {
           license_type: form.licenseType,
           topic_id: form.topicId,
           difficulty: form.difficulty ? Number(form.difficulty) : undefined,
+          content_status: form.contentStatus,
+          metadata_status: form.metadataStatus,
           page: nextPage,
           page_size: form.pageSize,
         });
@@ -217,6 +272,8 @@ export default function QuestionsPage() {
       subject,
       topicId,
       difficulty,
+      contentStatus,
+      metadataStatus,
     ],
   );
 
@@ -262,6 +319,8 @@ export default function QuestionsPage() {
     setLicenseType(EMPTY_SEARCH_FORM.licenseType);
     setTopicId(EMPTY_SEARCH_FORM.topicId);
     setDifficulty(EMPTY_SEARCH_FORM.difficulty);
+    setContentStatus(EMPTY_SEARCH_FORM.contentStatus);
+    setMetadataStatus(EMPTY_SEARCH_FORM.metadataStatus);
     setSortMode(EMPTY_SEARCH_FORM.sortMode);
     setPageSize(EMPTY_SEARCH_FORM.pageSize);
     void doSearch(1, EMPTY_SEARCH_FORM);
@@ -285,7 +344,7 @@ export default function QuestionsPage() {
             </p>
             <h1 className="text-3xl font-bold text-slate-950">题库浏览</h1>
             <p className="mt-2 text-slate-600">
-              支持关键词、学段年级、题型、答案完整度、来源年份/地区/授权等组合筛选，并在右侧固定详情面板展示可审计元数据。
+              检查正式入库题目的题干、答案、知识点、难度和来源信息；优先处理缺答案、未确认元数据和需复核内容。
             </p>
           </div>
           <Link
@@ -317,7 +376,7 @@ export default function QuestionsPage() {
             <p className="text-sm text-slate-500">学科分布</p>
             <p className="mt-2 text-sm text-slate-700">
               {Array.from(facets.bySubject)
-                .map(([k, v]) => `${k} ${v}`)
+                .map(([k, v]) => `${getSubjectLabel(k)} ${v}`)
                 .join(" · ") || "-"}
             </p>
           </div>
@@ -397,6 +456,28 @@ export default function QuestionsPage() {
               <option value="1">基础</option>
               <option value="2">中等</option>
               <option value="3">拔高</option>
+            </select>
+            <select
+              value={contentStatus}
+              onChange={(e) => setContentStatus(e.target.value)}
+              className="rounded-xl border px-3 py-2"
+            >
+              <option value="">全部内容状态</option>
+              <option value="published">已发布</option>
+              <option value="ready">可入库</option>
+              <option value="needs_review">需修题</option>
+            </select>
+            <select
+              value={metadataStatus}
+              onChange={(e) => setMetadataStatus(e.target.value)}
+              className="rounded-xl border px-3 py-2"
+            >
+              <option value="">全部元数据状态</option>
+              <option value="confirmed">已确认</option>
+              <option value="suggested">有建议</option>
+              <option value="failed">失败</option>
+              <option value="skipped">已跳过</option>
+              <option value="pending">待处理</option>
             </select>
             <select
               value={hasAnswer}
@@ -524,8 +605,19 @@ export default function QuestionsPage() {
                         </td>
                         <td className="p-3">
                           <LatexRenderer text={q.stem_text} />
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(q.content_status)}`}>
+                              内容 {getStatusLabel("content", q.content_status)}
+                            </span>
+                            <span className={`rounded-full px-2 py-1 text-xs ${getMetadataStatusTone(q.metadata_status)}`}>
+                              元数据 {getStatusLabel("metadata", q.metadata_status)}
+                            </span>
+                            <span className="rounded-full bg-violet-100 px-2 py-1 text-xs text-violet-700">
+                              {getTopicText(q)}
+                            </span>
+                          </div>
                         </td>
-                        <td className="p-3">{q.answer_text || "-"}</td>
+                        <td className="p-3">{getAnswerPreview(q.answer_text)}</td>
                         <td className="p-3">
                           {details[q.question_id]?.version ?? "-"}
                         </td>
@@ -549,17 +641,26 @@ export default function QuestionsPage() {
                           {TYPE_LABEL[q.question_type] || q.question_type}
                         </span>
                         <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-600">
-                          {q.subject}
+                          {getSubjectLabel(q.subject)}
                         </span>
                         {detail?.quality_status && (
-                          <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs text-emerald-700">
-                            {detail.quality_status}
+                          <span className={`rounded-full px-2 py-1 text-xs ${getQualityStatusTone(detail.quality_status)}`}>
+                            {getStatusLabel("quality", detail.quality_status)}
+                          </span>
+                        )}
+                        {q.content_status && (
+                          <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(q.content_status)}`}>
+                            内容 {getStatusLabel("content", q.content_status)}
+                          </span>
+                        )}
+                        {q.metadata_status && (
+                          <span className={`rounded-full px-2 py-1 text-xs ${getMetadataStatusTone(q.metadata_status)}`}>
+                            元数据 {getStatusLabel("metadata", q.metadata_status)}
                           </span>
                         )}
                         {(q.knowledge_points?.[0] || q.difficulty_label) && (
                           <span className="rounded-full bg-violet-100 px-2 py-1 text-xs text-violet-700">
-                            {q.knowledge_points?.[0]?.name || "未分类"} · {q.difficulty_label || "-"}
-                            {q.difficulty_score != null ? ` ${q.difficulty_score}分` : ""}
+                            {getTopicText(q)}
                           </span>
                         )}
                       </div>
@@ -611,6 +712,10 @@ export default function QuestionsPage() {
                           草稿 {detail?.source_draft_id || "-"}
                         </FieldBlock>
                         <FieldBlock label="审计">
+                          内容 {getStatusLabel("content", detail?.content_status)}
+                          <br />
+                          元数据 {getStatusLabel("metadata", detail?.metadata_status)}
+                          <br />
                           版本 {detail?.version ?? "-"}
                           <br />
                           更新{" "}
@@ -627,6 +732,8 @@ export default function QuestionsPage() {
                           {detail?.difficulty_score != null
                             ? ` · ${detail.difficulty_score}分`
                             : ""}
+                          <br />
+                          {getMetadataHint(detail?.metadata_status)}
                         </FieldBlock>
                       </div>
                     )}
@@ -659,6 +766,17 @@ export default function QuestionsPage() {
             <h2 className="text-xl font-semibold">完整详情面板</h2>
             {selected ? (
               <div className="mt-4 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <span className={`rounded-full px-2 py-1 text-xs ${getQualityStatusTone(selected.quality_status)}`}>
+                    {getStatusLabel("quality", selected.quality_status)}
+                  </span>
+                  <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(selected.content_status)}`}>
+                    内容 {getStatusLabel("content", selected.content_status)}
+                  </span>
+                  <span className={`rounded-full px-2 py-1 text-xs ${getMetadataStatusTone(selected.metadata_status)}`}>
+                    元数据 {getStatusLabel("metadata", selected.metadata_status)}
+                  </span>
+                </div>
                 <FieldBlock label="题干">
                   <LatexRenderer text={selected.stem_text} />
                 </FieldBlock>
@@ -676,38 +794,63 @@ export default function QuestionsPage() {
                     "-"
                   )}
                 </FieldBlock>
-                <FieldBlock label="选项 JSON">
-                  <pre className="overflow-auto text-xs">
-                    {JSON.stringify(selected.options_json || {}, null, 2)}
-                  </pre>
+                <FieldBlock label="选项">
+                  {selected.options_json && Object.keys(selected.options_json).length > 0
+                    ? Object.entries(selected.options_json).map(([key, value]) => (
+                        <p key={key} className="mb-1">
+                          <span className="font-medium">{key}. </span>
+                          {value}
+                        </p>
+                      ))
+                    : "-"}
                 </FieldBlock>
-                <FieldBlock label="元数据">
-                  <pre className="overflow-auto text-xs">
-                    {JSON.stringify(
-                      {
-                        question_id: selected.question_id,
-                        subject: selected.subject,
-                        stage: selected.stage,
-                        grade: selected.grade,
-                        license_type: selected.license_type,
-                        source_pages: selected.source_pages,
-                        source_bbox: selected.source_bbox,
-                        figures: selected.figures,
-                        formulas: selected.formulas,
-                        knowledge_points: selected.knowledge_points,
-                        difficulty: selected.difficulty,
-                        difficulty_score: selected.difficulty_score,
-                        difficulty_label: selected.difficulty_label,
-                        difficulty_meta: selected.difficulty_meta,
-                        classification_status: selected.classification_status,
-                        version: selected.version,
-                        created_at: selected.created_at,
-                        updated_at: selected.updated_at,
-                      },
-                      null,
-                      2,
-                    )}
-                  </pre>
+                <FieldBlock label="知识点与难度">
+                  <p>{getTopicText(selected)}</p>
+                  {selected.knowledge_points && selected.knowledge_points.length > 1 && (
+                    <p className="mt-2 text-xs text-slate-500">
+                      关联知识点：
+                      {selected.knowledge_points.map((item) => item.name).join("、")}
+                    </p>
+                  )}
+                  {selected.difficulty_meta && (
+                    <div className="mt-2 rounded bg-slate-50 p-2 text-xs text-slate-600">
+                      {Object.entries(selected.difficulty_meta)
+                        .slice(0, 6)
+                        .map(([key, value]) => (
+                          <p key={key}>
+                            {key}: {String(value)}
+                          </p>
+                        ))}
+                    </div>
+                  )}
+                  <p className="mt-2 text-xs text-slate-500">
+                    {getMetadataHint(selected.metadata_status)}
+                  </p>
+                </FieldBlock>
+                <FieldBlock label="入库状态">
+                  <p>{getContentHint(selected.content_status)}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    分类状态：{getStatusLabel("classification", selected.classification_status)}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    题目版本：{selected.version}；更新时间：
+                    {selected.updated_at ? new Date(selected.updated_at).toLocaleString() : "-"}
+                  </p>
+                </FieldBlock>
+                <FieldBlock label="来源">
+                  <p>文件：{selected.source_file_id || "-"}</p>
+                  <p>草稿：{selected.source_draft_id || "-"}</p>
+                  <p>学科：{getSubjectLabel(selected.subject)}</p>
+                  <p>
+                    学段/年级：
+                    {[selected.stage, selected.grade].filter(Boolean).join(" · ") || "-"}
+                  </p>
+                  <p>授权：{selected.license_type || "-"}</p>
+                  {selected.source_pages && selected.source_pages.length > 0 && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      页码信息：{JSON.stringify(selected.source_pages)}
+                    </p>
+                  )}
                 </FieldBlock>
               </div>
             ) : (

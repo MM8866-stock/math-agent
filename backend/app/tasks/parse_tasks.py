@@ -24,12 +24,27 @@ from app.models.question_draft import (
 from app.pipeline.block_binder import bind_questions
 from app.pipeline.confidence import compute_confidence, should_trigger_llm
 from app.pipeline.llm_splitter import split_pages_with_llm
-from app.pipeline.normalizer import normalize_content_list, persist_blocks, persist_parsed_pages
+from app.pipeline.normalizer import (
+    clear_file_parse_artifacts,
+    normalize_content_list,
+    persist_blocks,
+    persist_parsed_pages,
+)
 from app.services.classification_service import apply_classification_to_draft
 from app.services.ingestion_quality import apply_content_quality, record_ingestion_issues
 from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+
+class PipelineCanceled(Exception):
+    pass
+
+
+def _raise_if_canceled(session, task: ProcessingTask) -> None:
+    session.refresh(task)
+    if task.status == TaskStatus.canceled:
+        raise PipelineCanceled("用户取消导入")
 
 
 def _update_stage(
@@ -41,6 +56,7 @@ def _update_stage(
     parse_status: ParseStatus | None = None,
 ):
     """Update processing task stage and optionally file parse_status."""
+    _raise_if_canceled(session, task)
     task.current_stage = stage
     task.progress = progress
     if parse_status:
@@ -84,6 +100,9 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         if not file or not task:
             logger.error("File %s or Task %s not found", file_id, task_id)
             return
+        if task.status == TaskStatus.canceled:
+            logger.info("Pipeline canceled before start for file %s", file_id)
+            return
 
         task.status = TaskStatus.running
         task.started_at = datetime.now(timezone.utc)
@@ -121,6 +140,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             )
         finally:
             loop.close()
+        _raise_if_canceled(session, task)
 
         file.total_pages = result.total_pages or len(result.content_list_v2)
         session.commit()
@@ -129,6 +149,8 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         _update_stage(session, task, file, TaskStage.normalizing, 0.50, ParseStatus.normalizing)
 
         blocks = normalize_content_list(result.content_list_v2, file_uuid)
+        _raise_if_canceled(session, task)
+        clear_file_parse_artifacts(session, file_uuid)
         persist_blocks(session, blocks)
         persist_parsed_pages(
             session, file_uuid, result.content_list_v2,
@@ -198,6 +220,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 on_llm_call=_record_llm_call,
             )
         )
+        _raise_if_canceled(session, task)
         logger.info("Split into %d candidates for file %s", len(candidates), file_id)
 
         # --- Stage 5: Bind ---
@@ -224,6 +247,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         created_drafts: list[QuestionDraft] = []
         draft_issues: list[tuple[QuestionDraft, list[dict]]] = []
         for candidate, bind_result in zip(candidates, binding_results):
+            _raise_if_canceled(session, task)
             # Compute confidence
             conf = compute_confidence(
                 question_no_detected=candidate.question_no is not None,
@@ -287,6 +311,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         # --- Stage 7: Knowledge classification + difficulty scoring ---
         total_drafts = max(len(created_drafts), 1)
         for index, draft in enumerate(created_drafts, start=1):
+            _raise_if_canceled(session, task)
             apply_classification_to_draft(
                 session,
                 draft,
@@ -307,6 +332,24 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
 
         logger.info("Pipeline completed for file %s: %d drafts created", file_id, len(candidates))
 
+    except PipelineCanceled:
+        logger.info("Pipeline canceled for file %s", file_id)
+        try:
+            session.rollback()
+            task = session.get(ProcessingTask, task_uuid)
+            file = session.get(File, file_uuid)
+            if task:
+                task.status = TaskStatus.canceled
+                task.error_code = "CANCELED"
+                task.error_message = "用户取消导入"
+                task.finished_at = datetime.now(timezone.utc)
+            if file:
+                file.parse_status = ParseStatus.failed
+                file.error_code = "CANCELED"
+                file.error_message = "用户取消导入"
+            session.commit()
+        except Exception:
+            session.rollback()
     except Exception as exc:
         logger.exception("Pipeline failed for file %s", file_id)
         try:

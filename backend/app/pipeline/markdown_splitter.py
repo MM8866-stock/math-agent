@@ -35,6 +35,8 @@ class QuestionCandidate:
     question_type: str = "unknown"  # choice / fill_blank / subjective / proof / unknown
     source_line_start: int = 0
     source_line_end: int = 0
+    source_page_start: int | None = None
+    source_page_end: int | None = None
 
 
 # ============================================================================
@@ -106,10 +108,13 @@ _BOUNDARY_CUE_PATTERN = re.compile(
 
 # Answer section markers
 _ANSWER_MARKERS = [
+    "【答案】",
     "答案：",
     "答案:",
+    "答案】",
     "参考答案：",
     "参考答案:",
+    "【参考答案】",
     "故答案为",
     "答案是",
     "答案选",

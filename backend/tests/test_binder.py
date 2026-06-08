@@ -151,3 +151,42 @@ class TestBindQuestions:
         r = results[0]
         if r.binding_status != "failed":
             assert len(r.source_block_ids) > 0
+
+    def test_page_constrained_binding_ignores_similar_blocks_on_other_pages(self):
+        candidates = [
+            QuestionCandidate(
+                candidate_id="c1",
+                question_no=1,
+                raw_markdown="下列说法正确的是（）零向量 单位向量",
+                stem_text="下列说法正确的是（）",
+                question_type="choice",
+                source_page_start=3,
+                source_page_end=3,
+            ),
+        ]
+        blocks = [
+            {
+                "id": "p8_similar",
+                "page_no": 8,
+                "text": "下列说法正确的是（）零向量 单位向量",
+                "bbox": {"x1": 1, "y1": 1, "x2": 10, "y2": 10},
+                "reading_order": 0,
+                "block_type": "text",
+                "asset_path": None,
+            },
+            {
+                "id": "p3_target",
+                "page_no": 3,
+                "text": "下列说法正确的是（）零向量",
+                "bbox": {"x1": 2, "y1": 2, "x2": 20, "y2": 20},
+                "reading_order": 0,
+                "block_type": "text",
+                "asset_path": None,
+            },
+        ]
+
+        result = bind_questions(candidates, blocks, total_pages=10)[0]
+
+        assert result.binding_status == "success"
+        assert result.source_pages == [{"page_no": 3, "bbox": {"x1": 2, "y1": 2, "x2": 20, "y2": 20}}]
+        assert result.binding_detail["page_constrained"] is True

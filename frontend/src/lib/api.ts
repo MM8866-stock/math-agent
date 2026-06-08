@@ -70,6 +70,10 @@ export type TaskStatus = {
   task_id: string
   stage?: string | null
   progress?: number | null
+  current_item?: number | null
+  total_items?: number | null
+  item_label?: string | null
+  detail_message?: string | null
   status: 'pending' | 'running' | 'succeeded' | 'failed' | string
   message?: string | null
 }
@@ -312,6 +316,10 @@ export async function getFilePages(fileId: string, pageNo?: number) {
 export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
   const { data } = await api.post<RetryResponse>(`/files/${fileId}/retry`, body)
   return data
+}
+
+export async function cancelFile(fileId: string) {
+  await api.delete(`/files/${fileId}`)
 }
 
 export async function getTaskStatus(taskId: string) {

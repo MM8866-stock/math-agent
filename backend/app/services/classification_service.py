@@ -33,6 +33,22 @@ logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "classification-v1"
 CANDIDATE_TOPIC_LIMIT = 20
+LABEL_SOURCE_VERSION = "source-label-v1"
+RULE_FALLBACK_VERSION = "rule-fallback-v1"
+LLM_MAX_ATTEMPTS = 3
+LLM_RETRY_DELAYS_SECONDS = (4.0, 12.0)
+LLM_RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
+TOPIC_ALIAS_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("零向量", "单位向量", "相等向量", "相反向量", "向量概念", "平面向量概念"), ("向量概念与线性运算",)),
+    (("向量加法", "向量减法", "数乘向量", "数乘运算", "线性运算", "运算律", "运算规则"), ("向量概念与线性运算",)),
+    (("共线向量", "平行向量", "平面表示", "基本定理"), ("向量共线与平面表示",)),
+    (("向量坐标", "坐标运算"), ("向量坐标运算",)),
+    (("数量积", "夹角", "垂直"), ("数量积定义与几何意义", "向量夹角与垂直")),
+    (("投影", "最值"), ("向量投影与最值",)),
+)
+DEFAULT_TOPIC_BY_SUBJECT: dict[str, str] = {
+    "math": "向量概念与线性运算",
+}
 
 
 class ClassificationError(ValueError):
@@ -236,6 +252,7 @@ def build_classification_prompt(
 2. 从每个难度维度的 allowed_values 中选择一个 value。
 3. 不要直接给分，难度分由后端计算。
 4. 只输出 JSON，不要 Markdown。
+5. 如果“命题”“判断正确个数”等只是题目问法，应按题干实际数学内容选知识点，不要误选逻辑章节。
 
 题目信息：
 - 题型：{draft.question_type.value if draft.question_type else "unknown"}
@@ -270,17 +287,26 @@ def select_candidate_topics(
     text = "\n".join(
         str(part or "")
         for part in (
+            draft.raw_markdown,
             draft.stem_text,
             json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
             draft.answer_text,
             draft.solution_text,
         )
     ).lower()
+    normalized_text = _normalize_label_text(text)
+    alias_topic_names: list[str] = []
+    for aliases, target_names in TOPIC_ALIAS_KEYWORDS:
+        if any(_normalize_label_text(alias) in normalized_text for alias in aliases):
+            alias_topic_names.extend(target_names)
+
     scored: list[tuple[int, int, Topic]] = []
     for topic in topics:
         score = 0
         name = topic.name.lower()
         chapter = topic.chapter.lower()
+        if topic.name in alias_topic_names:
+            score += 18
         if name and name in text:
             score += 10
         for token in re.split(r"[、，,/\s（）()]+", name):
@@ -303,6 +329,296 @@ def select_candidate_topics(
     return topics[:limit]
 
 
+def _normalize_label_text(value: str) -> str:
+    return re.sub(r"[\s　:：;；,，、/（）()\[\]【】《》<>]+", "", value).lower()
+
+
+def _extract_tag_value(text: str, tag_names: tuple[str, ...]) -> str | None:
+    tag_pattern = "|".join(re.escape(name) for name in tag_names)
+    pattern = re.compile(
+        rf"(?:【\s*(?:标注|标签)\s*】\s*)?【\s*(?:{tag_pattern})\s*】\s*"
+        rf"(?P<value>.*?)(?=(?:【\s*[\u4e00-\u9fffA-Za-z0-9_ -]+\s*】)|$)",
+        re.S,
+    )
+    matches = [match.group("value").strip() for match in pattern.finditer(text or "")]
+    return "\n".join(match for match in matches if match) or None
+
+
+def _split_label_items(value: str) -> list[str]:
+    parts = re.split(r"[;；\n\r]+", value)
+    items: list[str] = []
+    for part in parts:
+        cleaned = part.strip(" ：:,，、\t")
+        if cleaned:
+            items.append(cleaned)
+    return items
+
+
+def _match_topics_from_labels(label_value: str | None, topics: list[Topic]) -> list[Topic]:
+    if not label_value:
+        return []
+    by_id: dict[uuid.UUID, Topic] = {}
+    topic_labels = [
+        (_normalize_label_text(topic.name), _normalize_label_text(topic.chapter), topic)
+        for topic in topics
+    ]
+    for item in _split_label_items(label_value):
+        normalized = _normalize_label_text(item)
+        if not normalized:
+            continue
+        exact_matches = [
+            topic
+            for topic_name, _chapter_name, topic in topic_labels
+            if normalized == topic_name
+        ]
+        fuzzy_matches = [
+            topic
+            for topic_name, _chapter_name, topic in topic_labels
+            if topic_name and (topic_name in normalized or normalized in topic_name)
+        ]
+        for topic in exact_matches or sorted(fuzzy_matches, key=lambda item: len(item.name), reverse=True):
+            by_id.setdefault(topic.id, topic)
+            if len(by_id) >= 3:
+                break
+        if exact_matches or fuzzy_matches:
+            continue
+        for aliases, target_names in TOPIC_ALIAS_KEYWORDS:
+            if any(_normalize_label_text(alias) in normalized for alias in aliases):
+                for target_name in target_names:
+                    topic = next((topic for topic in topics if topic.name == target_name), None)
+                    if topic is not None:
+                        by_id.setdefault(topic.id, topic)
+                break
+    return list(by_id.values())
+
+
+def _explicit_difficulty_label(text: str) -> str | None:
+    value = _extract_tag_value(text, ("难度", "难度等级", "难度系数"))
+    if not value:
+        return None
+    compact = _normalize_label_text(value)
+    if any(token in compact for token in ("压轴", "拔高", "困难", "较难", "难")):
+        return "hard"
+    if any(token in compact for token in ("中等", "中档", "一般")):
+        return "medium"
+    if any(token in compact for token in ("基础", "简单", "容易", "入门")):
+        return "basic"
+    match = re.search(r"\d+(?:\.\d+)?", compact)
+    if match:
+        number = float(match.group(0))
+        if number >= 0.75 or number >= 75:
+            return "hard"
+        if number >= 0.45 or number >= 45:
+            return "medium"
+        return "basic"
+    return None
+
+
+def _level_value(rubric: dict[str, Any], dimension_key: str, fallback: str) -> str:
+    dimension = next(item for item in rubric["dimensions"] if item["key"] == dimension_key)
+    allowed = {level["value"] for level in dimension["levels"]}
+    return fallback if fallback in allowed else dimension["levels"][0]["value"]
+
+
+def _infer_rule_levels(
+    draft: QuestionDraft,
+    *,
+    topic_count: int,
+    explicit_difficulty: str | None,
+    rubric: dict[str, Any],
+) -> dict[str, str]:
+    text = "\n".join(
+        part
+        for part in (
+            draft.stem_text or "",
+            json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
+            draft.answer_text or "",
+            draft.solution_text or "",
+        )
+        if part
+    )
+    solution = draft.solution_text or ""
+    latex_count = len(re.findall(r"\\frac|\\sqrt|\$|\\begin|\\overrightarrow|\\vec|=", text))
+    step_markers = len(re.findall(r"(?:^|\n)\s*(?:\(?\d+\)?|[①②③④⑤⑥⑦⑧⑨]|则|故|所以|因为)", solution))
+    has_parameter = bool(re.search(r"参数|分类|讨论|范围|恒成立|存在|任意|临界|[a-zA-Z]\s*[∈=<>]", text))
+    has_geometry = bool(re.search(r"向量|圆|三角形|几何|坐标|图像|函数|解析式", text))
+    q_type = draft.question_type.value if draft.question_type else "unknown"
+
+    if explicit_difficulty == "hard":
+        return {
+            "knowledge_span": _level_value(rubric, "knowledge_span", "two_core"),
+            "step_depth": _level_value(rubric, "step_depth", "multi_stage"),
+            "method_entry": _level_value(rubric, "method_entry", "constructive"),
+            "condition_transform": _level_value(rubric, "condition_transform", "multi_step"),
+            "calculation_load": _level_value(rubric, "calculation_load", "long_error_prone"),
+            "case_parameter": _level_value(rubric, "case_parameter", "parameter_interval"),
+            "representation_integration": _level_value(rubric, "representation_integration", "two_forms"),
+            "exam_position": _level_value(rubric, "exam_position", "middle_late"),
+        }
+    if explicit_difficulty == "basic":
+        return {
+            dimension["key"]: dimension["levels"][0]["value"]
+            for dimension in rubric["dimensions"]
+        }
+
+    return {
+        "knowledge_span": _level_value(
+            rubric,
+            "knowledge_span",
+            "three_or_more" if topic_count >= 3 else "main_plus_auxiliary" if topic_count == 2 else "single_direct",
+        ),
+        "step_depth": _level_value(
+            rubric,
+            "step_depth",
+            "five_to_seven" if step_markers >= 5 else "three_to_four" if step_markers >= 3 else "two_steps",
+        ),
+        "method_entry": _level_value(
+            rubric,
+            "method_entry",
+            "choose_optimal" if has_parameter else "common_choice" if q_type in {"subjective", "proof"} else "formula_apply",
+        ),
+        "condition_transform": _level_value(
+            rubric,
+            "condition_transform",
+            "multi_step" if has_parameter else "text_to_relation" if q_type in {"subjective", "proof"} else "simple_substitute",
+        ),
+        "calculation_load": _level_value(
+            rubric,
+            "calculation_load",
+            "long_error_prone" if latex_count >= 10 else "medium" if latex_count >= 5 else "normal_algebra" if latex_count >= 2 else "simple",
+        ),
+        "case_parameter": _level_value(
+            rubric,
+            "case_parameter",
+            "parameter_interval" if has_parameter else "none",
+        ),
+        "representation_integration": _level_value(
+            rubric,
+            "representation_integration",
+            "two_forms" if has_geometry and q_type in {"subjective", "proof"} else "same_module" if has_geometry else "single_form",
+        ),
+        "exam_position": _level_value(
+            rubric,
+            "exam_position",
+            "middle" if q_type in {"subjective", "proof"} or explicit_difficulty == "medium" else "regular_small",
+        ),
+    }
+
+
+def _extract_source_label_features(
+    draft: QuestionDraft,
+    topics: list[Topic],
+    rubric: dict[str, Any],
+) -> dict[str, Any] | None:
+    text = "\n".join(
+        part
+        for part in (draft.raw_markdown or "", draft.stem_text or "", draft.solution_text or "")
+        if part
+    )
+    topic_label = _extract_tag_value(text, ("知识点", "考点", "知识标签"))
+    matched_topics = _match_topics_from_labels(topic_label, topics)
+    if not matched_topics:
+        return None
+
+    explicit = _explicit_difficulty_label(text)
+    selected_levels = _infer_rule_levels(
+        draft,
+        topic_count=len(matched_topics),
+        explicit_difficulty=explicit,
+        rubric=rubric,
+    )
+    primary = matched_topics[0]
+    return {
+        "primary_topic": primary.name,
+        "knowledge_points": [
+            {
+                "name": topic.name,
+                "role": "primary" if topic.id == primary.id else "secondary",
+                "confidence": 0.95 if topic.id == primary.id else 0.82,
+            }
+            for topic in matched_topics
+        ],
+        "selected_levels": selected_levels,
+        "evidence": {
+            dimension["key"]: "教师版原文知识点标注 + 后端规则推断"
+            for dimension in rubric["dimensions"]
+        },
+        "classification_confidence": 0.9,
+        "source_label": topic_label,
+        "source_difficulty_label": explicit,
+    }
+
+
+def _question_text_for_rules(draft: QuestionDraft) -> str:
+    return "\n".join(
+        part
+        for part in (
+            draft.raw_markdown or "",
+            draft.stem_text or "",
+            json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
+            draft.answer_text or "",
+            draft.solution_text or "",
+        )
+        if part
+    )
+
+
+def _infer_topics_from_question_text(text: str, topics: list[Topic]) -> list[Topic]:
+    matched = _match_topics_from_labels(text, topics)
+    if matched:
+        return matched
+
+    normalized = _normalize_label_text(text)
+    vector_signal = any(token in normalized for token in ("vec", "overrightarrow", "向量", "平行四边形"))
+    if vector_signal:
+        target = next((topic for topic in topics if topic.name == "向量概念与线性运算"), None)
+        if target is not None:
+            return [target]
+
+    default_name = DEFAULT_TOPIC_BY_SUBJECT.get("math")
+    default_topic = next((topic for topic in topics if topic.name == default_name), None)
+    return [default_topic] if default_topic is not None else topics[:1]
+
+
+def _extract_rule_fallback_features(
+    draft: QuestionDraft,
+    topics: list[Topic],
+    rubric: dict[str, Any],
+    *,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    text = _question_text_for_rules(draft)
+    matched_topics = _infer_topics_from_question_text(text, topics)[:3]
+    if not matched_topics:
+        raise ClassificationError("rule fallback could not infer topic")
+
+    selected_levels = _infer_rule_levels(
+        draft,
+        topic_count=len(matched_topics),
+        explicit_difficulty=None,
+        rubric=rubric,
+    )
+    primary = matched_topics[0]
+    return {
+        "primary_topic": primary.name,
+        "knowledge_points": [
+            {
+                "name": topic.name,
+                "role": "primary" if topic.id == primary.id else "secondary",
+                "confidence": 0.62 if topic.id == primary.id else 0.45,
+            }
+            for topic in matched_topics
+        ],
+        "selected_levels": selected_levels,
+        "evidence": {
+            dimension["key"]: "LLM不可用，后端按题干关键词、题型和解析长度规则推断"
+            for dimension in rubric["dimensions"]
+        },
+        "classification_confidence": 0.58,
+        "fallback_reason": reason,
+    }
+
+
 def _parse_json_object(raw: str) -> dict[str, Any]:
     cleaned = re.sub(r"```json\s*", "", raw)
     cleaned = re.sub(r"```\s*", "", cleaned).strip()
@@ -313,6 +629,15 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
         if not match:
             raise
         return json.loads(match.group(0))
+
+
+def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -> str:
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("code") or resp.text
+            return f"{resp.status_code} {message}"
+    return f"{resp.status_code} {resp.text[:1000]}"
 
 
 def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | None, session: Session) -> dict[str, Any]:
@@ -333,14 +658,40 @@ def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | No
     status_code = None
     body: dict[str, Any] | None = None
     error_message = None
+    attempt_errors: list[str] = []
     try:
         with httpx.Client(timeout=settings.LLM_TIMEOUT) as client:
-            resp = client.post(settings.LLM_API_URL, headers=headers, json=payload)
-            status_code = resp.status_code
-            resp.raise_for_status()
-            body = resp.json()
+            for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
+                if attempt > 1:
+                    time.sleep(LLM_RETRY_DELAYS_SECONDS[min(attempt - 2, len(LLM_RETRY_DELAYS_SECONDS) - 1)])
+                try:
+                    resp = client.post(settings.LLM_API_URL, headers=headers, json=payload)
+                    status_code = resp.status_code
+                    try:
+                        body = resp.json()
+                    except json.JSONDecodeError:
+                        body = None
+                    if resp.status_code >= 400:
+                        error_message = _response_error_message(resp, body)
+                        attempt_errors.append(f"attempt {attempt}: {error_message}")
+                        if resp.status_code in LLM_RETRY_STATUS_CODES and attempt < LLM_MAX_ATTEMPTS:
+                            continue
+                        raise ClassificationError("; ".join(attempt_errors))
+                    error_message = None
+                    break
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    error_message = str(exc)
+                    attempt_errors.append(f"attempt {attempt}: {error_message}")
+                    if attempt < LLM_MAX_ATTEMPTS:
+                        continue
+                    raise ClassificationError("; ".join(attempt_errors)) from exc
+        if body is None:
+            raise ClassificationError("; ".join(attempt_errors) or "LLM response body is empty")
         content = body["choices"][0]["message"]["content"]
         return _parse_json_object(content)
+    except ClassificationError as exc:
+        error_message = str(exc)
+        raise
     except Exception as exc:
         error_message = str(exc)
         raise ClassificationError(error_message) from exc
@@ -433,6 +784,9 @@ def _create_metadata_suggestion(
     session: Session,
     draft: QuestionDraft,
     *,
+    source: str = "llm",
+    model: str | None = None,
+    prompt_version: str | None = PROMPT_VERSION,
     raw_output: dict[str, Any] | None,
     primary_topic_id: uuid.UUID | None = None,
     knowledge_points: list[dict[str, Any]] | None = None,
@@ -444,9 +798,9 @@ def _create_metadata_suggestion(
     _supersede_active_suggestions(session, draft.id)
     suggestion = QuestionMetadataSuggestion(
         draft_id=draft.id,
-        source="llm",
-        model=settings.LLM_MODEL,
-        prompt_version=PROMPT_VERSION,
+        source=source,
+        model=model,
+        prompt_version=prompt_version,
         primary_topic_id=primary_topic_id,
         knowledge_points=knowledge_points,
         difficulty=scored["difficulty"] if scored else None,
@@ -512,10 +866,34 @@ def apply_classification_to_draft(
     topics = load_topics(session, "math")
     rubric = load_active_rubric(session, "math")
     candidate_topics = select_candidate_topics(draft, topics)
-    topic_by_name = {topic.name: topic for topic in candidate_topics}
+    topic_by_name = {topic.name: topic for topic in topics}
     try:
-        prompt = build_classification_prompt(draft, candidate_topics, rubric)
-        features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
+        source = "llm"
+        model = settings.LLM_MODEL
+        prompt_version = PROMPT_VERSION
+        features = None
+        if not force_llm:
+            features = _extract_source_label_features(draft, topics, rubric)
+            if features is not None:
+                source = "source_label"
+                model = None
+                prompt_version = LABEL_SOURCE_VERSION
+        if features is None:
+            prompt = build_classification_prompt(draft, candidate_topics, rubric)
+            try:
+                features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
+            except Exception as llm_exc:
+                if force_llm:
+                    raise
+                features = _extract_rule_fallback_features(
+                    draft,
+                    topics,
+                    rubric,
+                    reason=str(llm_exc),
+                )
+                source = "rule_fallback"
+                model = None
+                prompt_version = RULE_FALLBACK_VERSION
 
         primary_name = str(features.get("primary_topic") or "").strip()
         primary_topic = topic_by_name.get(primary_name)
@@ -555,12 +933,15 @@ def apply_classification_to_draft(
             **features,
             "candidate_topics": [
                 {"topic_id": str(topic.id), "name": topic.name, "chapter": topic.chapter}
-                for topic in candidate_topics
+                for topic in (topics if source in {"source_label", "rule_fallback"} else candidate_topics)
             ],
         }
         _create_metadata_suggestion(
             session,
             draft,
+            source=source,
+            model=model,
+            prompt_version=prompt_version,
             raw_output=raw_output,
             primary_topic_id=primary_topic.id,
             knowledge_points=knowledge_points,

@@ -12,10 +12,14 @@ import logging
 import uuid
 from typing import Any
 
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models.ocr_block import BlockType, OcrBlock
 from app.models.parsed_page import ParsedPage
+from app.models.question_draft import QuestionDraft
+from app.models.question_ingestion_issue import QuestionIngestionIssue
+from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +218,21 @@ def persist_blocks(session: Session, blocks: list[OcrBlock]) -> int:
     session.flush()
     logger.info("Persisted %d OcrBlock records", len(blocks))
     return len(blocks)
+
+
+def clear_file_parse_artifacts(session: Session, file_id: uuid.UUID) -> None:
+    """Remove parse artifacts before re-running parsing for the same file."""
+    draft_ids = select(QuestionDraft.id).where(QuestionDraft.file_id == file_id)
+    session.execute(
+        delete(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.draft_id.in_(draft_ids)
+        )
+    )
+    session.execute(delete(QuestionIngestionIssue).where(QuestionIngestionIssue.file_id == file_id))
+    session.execute(delete(QuestionDraft).where(QuestionDraft.file_id == file_id))
+    session.execute(delete(OcrBlock).where(OcrBlock.file_id == file_id))
+    session.execute(delete(ParsedPage).where(ParsedPage.file_id == file_id))
+    session.flush()
 
 
 def persist_parsed_pages(

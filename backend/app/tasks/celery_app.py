@@ -1,6 +1,7 @@
 """Celery application configuration."""
 
 from celery import Celery
+from celery.signals import worker_ready
 
 from app.config import settings
 
@@ -22,3 +23,12 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
 )
+
+
+@worker_ready.connect
+def recover_interrupted_tasks(**kwargs):
+    from app.database import SyncSessionLocal
+    from app.services.task_recovery_service import mark_interrupted_processing_tasks
+
+    with SyncSessionLocal() as session:
+        mark_interrupted_processing_tasks(session)

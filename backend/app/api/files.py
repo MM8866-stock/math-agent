@@ -1,17 +1,27 @@
 """File upload, query, retry, and delete endpoints."""
 
+import shutil
 import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File as FastAPIFile, Form, Request, UploadFile
 import sqlalchemy
-from sqlalchemy import select, func
+from sqlalchemy import delete, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_async_session
 from app.models.file import File as FileModel, FileType, LicenseType, ParseStatus
+from app.models.llm_call_log import LlmCallLog
+from app.models.ocr_block import OcrBlock
+from app.models.parsed_page import ParsedPage
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+from app.models.question import Question
 from app.models.question_draft import QuestionDraft
+from app.models.question_ingestion_issue import QuestionIngestionIssue
+from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.schemas.file import (
     FileInfo,
     FilePagesResponse,
@@ -25,6 +35,50 @@ from app.utils.security import sanitize_filename, validate_file
 from app.utils.storage import save_upload
 
 router = APIRouter(prefix="/files", tags=["files"])
+
+
+def _safe_remove_path(path: Path) -> None:
+    storage_root = settings.STORAGE_ROOT.resolve()
+    try:
+        resolved = path.resolve()
+    except FileNotFoundError:
+        return
+    if resolved != storage_root and storage_root not in resolved.parents:
+        return
+    if resolved.is_dir():
+        shutil.rmtree(resolved, ignore_errors=True)
+    elif resolved.exists():
+        resolved.unlink()
+
+
+def _resolve_storage_path(raw_path: str) -> Path:
+    path = Path(raw_path)
+    if path.is_absolute():
+        return path
+    storage_root_name = settings.STORAGE_ROOT.name
+    if path.parts and path.parts[0] == storage_root_name:
+        return path
+    return settings.STORAGE_ROOT / path
+
+
+async def _cleanup_file_artifacts(db: AsyncSession, file_rec: FileModel) -> None:
+    draft_ids = select(QuestionDraft.id).where(QuestionDraft.file_id == file_rec.id)
+    await db.execute(
+        delete(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.draft_id.in_(draft_ids)
+        )
+    )
+    await db.execute(delete(QuestionIngestionIssue).where(QuestionIngestionIssue.file_id == file_rec.id))
+    await db.execute(delete(QuestionDraft).where(QuestionDraft.file_id == file_rec.id))
+    await db.execute(delete(OcrBlock).where(OcrBlock.file_id == file_rec.id))
+    await db.execute(delete(ParsedPage).where(ParsedPage.file_id == file_rec.id))
+
+    # Keep LLM usage logs for audit unless the row is not linked to a published question.
+    await db.execute(delete(LlmCallLog).where(LlmCallLog.file_id == file_rec.id))
+
+    storage_path = _resolve_storage_path(file_rec.storage_path)
+    _safe_remove_path(storage_path)
+    _safe_remove_path(settings.STORAGE_ROOT / str(file_rec.id))
 
 
 @router.post("/upload", response_model=FileUploadResponse, status_code=202)
@@ -268,28 +322,45 @@ async def delete_file(
     file_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
 ):
-    """Soft-delete a file and mark drafts as deleted."""
-    from app.models.question_draft import ReviewStatus
-
+    """Cancel an import and remove temporary artifacts."""
     result = await db.execute(select(FileModel).where(FileModel.id == file_id))
     file_rec = result.scalar_one_or_none()
     if not file_rec:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
 
-    # Mark file as deleted (using failed status as soft-delete marker for MVP)
-    file_rec.parse_status = ParseStatus.failed
-    file_rec.error_code = "DELETED"
-    file_rec.error_message = "Soft deleted by user"
+    published_count = await db.scalar(
+        select(func.count()).select_from(Question).where(Question.source_file_id == file_id)
+    )
+    if published_count:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "已发布到正式题库的文件不能取消导入，请在题库中单独处理题目。",
+        )
 
-    # Mark all non-terminal drafts as deleted
-    drafts_result = await db.execute(
-        select(QuestionDraft).where(
-            QuestionDraft.file_id == file_id,
-            QuestionDraft.review_status.notin_([
-                ReviewStatus.published, ReviewStatus.deleted,
-                ReviewStatus.split, ReviewStatus.merged,
-            ]),
+    task_result = await db.execute(
+        select(ProcessingTask).where(
+            ProcessingTask.file_id == file_id,
+            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
         )
     )
-    for draft in drafts_result.scalars():
-        draft.review_status = ReviewStatus.deleted
+    active_tasks = list(task_result.scalars())
+    for task in active_tasks:
+        task.status = TaskStatus.canceled
+        task.error_code = "CANCELED"
+        task.error_message = "用户取消导入"
+        task.finished_at = datetime.now(timezone.utc)
+        if task.celery_task_id:
+            try:
+                from app.tasks.celery_app import celery_app
+
+                celery_app.control.revoke(task.celery_task_id, terminate=True)
+            except Exception:
+                pass
+
+    await _cleanup_file_artifacts(db, file_rec)
+
+    file_rec.parse_status = ParseStatus.failed
+    file_rec.error_code = "CANCELED"
+    file_rec.error_message = "用户取消导入，临时文件已清理"
+    file_rec.failed_pages = None
+    file_rec.total_pages = None

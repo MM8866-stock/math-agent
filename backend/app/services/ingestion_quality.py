@@ -68,7 +68,11 @@ def evaluate_content_quality(draft: QuestionDraft) -> tuple[ContentStatus, list[
             }
         )
 
-    if draft.binding_status in (BindingStatus.failed, BindingStatus.low_confidence):
+    binding_detail = draft.binding_detail or {}
+    page_constrained_binding = bool(binding_detail.get("page_constrained"))
+    if draft.binding_status == BindingStatus.failed or (
+        draft.binding_status == BindingStatus.low_confidence and not page_constrained_binding
+    ):
         issues.append(
             {
                 "issue_type": "binding_low_confidence",
@@ -98,7 +102,10 @@ def evaluate_content_quality(draft: QuestionDraft) -> tuple[ContentStatus, list[
             for item in pages
             if isinstance(item, dict) and item.get("page_no") is not None
         }
-        if len(page_numbers) > 1:
+        if len(page_numbers) > 1 and (
+            not page_constrained_binding
+            or max(page_numbers) - min(page_numbers) + 1 == len(page_numbers)
+        ):
             issues.append(
                 {
                     "issue_type": "multi_page_question",

@@ -11,6 +11,7 @@ import Link from "next/link";
 import { useDropzone } from "react-dropzone";
 import type { AxiosError } from "axios";
 import {
+  cancelFile,
   uploadFile,
   getTaskStatus,
   getFileInfo,
@@ -75,11 +76,29 @@ const STAGE_LABEL: Record<string, string> = {
   llm_correcting: "LLM 校正中",
   review_pending: "待审核",
   failed: "失败",
+  canceled: "已取消",
 };
+
+const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "canceled"]);
 
 function stageLabel(value?: string | null) {
   if (!value) return "-";
   return STAGE_LABEL[value] || value;
+}
+
+function taskDetail(status?: TaskStatus) {
+  if (!status?.detail_message) return "";
+  return ` · ${status.detail_message}`;
+}
+
+function taskHint(status?: TaskStatus) {
+  if (status?.stage === "splitting" && status.status === "running") {
+    return "逐页 LLM 切题耗时较长，页数会持续推进。";
+  }
+  if (status?.stage === "classifying" && status.status === "running") {
+    return "正在为草稿题自动关联知识点和难度。";
+  }
+  return "";
 }
 
 function toPersistedEntry(entry: UploadEntry): PersistedUploadEntry | null {
@@ -126,6 +145,7 @@ function TreeView({
   onUpload,
   onApprove,
   onRemove,
+  onCancel,
 }: {
   node: ImportTreeNode<UploadEntry>;
   level?: number;
@@ -134,6 +154,7 @@ function TreeView({
   onUpload: (id: string) => void;
   onApprove: (id: string) => void;
   onRemove: (id: string) => void;
+  onCancel: (id: string) => void;
 }) {
   if (node.type === "file" && node.entry) {
     const entry = node.entry;
@@ -180,6 +201,17 @@ function TreeView({
                   取消
                 </button>
               )}
+            {entry.fileInfo?.file_id && entry.uploadState !== "approved" && (
+              <button
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCancel(entry.id);
+                }}
+                className="rounded-lg border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50"
+              >
+                取消
+              </button>
+            )}
             {entry.uploadState === "done" && (
               <button
                 onClick={() => onApprove(entry.id)}
@@ -212,8 +244,13 @@ function TreeView({
             <p className="mt-1 text-xs text-gray-500">
               阶段：
               {stageLabel(entry.taskStatus?.stage || entry.fileInfo?.parse_status)} ·
-              进度：{progress}%
+              进度：{progress}%{taskDetail(entry.taskStatus)}
             </p>
+            {taskHint(entry.taskStatus) && (
+              <p className="mt-1 text-xs text-blue-600">
+                {taskHint(entry.taskStatus)}
+              </p>
+            )}
           </div>
         )}
         {entry.fileInfo && (
@@ -256,6 +293,7 @@ function TreeView({
             onUpload={onUpload}
             onApprove={onApprove}
             onRemove={onRemove}
+            onCancel={onCancel}
           />
         ))}
     </div>
@@ -329,9 +367,13 @@ export default function UploadPage() {
         try {
           const status = await getTaskStatus(taskId);
           patchEntry(id, { taskStatus: status });
-          if (status.status === "succeeded" || status.status === "failed") {
+          if (TERMINAL_TASK_STATUSES.has(status.status)) {
             clearInterval(interval);
             pollRefs.current.delete(taskId);
+            if (status.status === "canceled") {
+              setFiles((prev) => prev.filter((entry) => entry.id !== id));
+              return;
+            }
             const info = await getFileInfo(fileId);
             patchEntry(id, {
               uploadState: status.status === "failed" ? "error" : "done",
@@ -399,9 +441,38 @@ export default function UploadPage() {
       .forEach((entry) => void handleUpload(entry.id));
   const approveEntry = (id: string) =>
     patchEntry(id, { uploadState: "approved" });
-  const removeEntry = (id: string) => {
+  const removeEntry = useCallback((id: string) => {
     setFiles((prev) => prev.filter((entry) => entry.id !== id));
-  };
+  }, []);
+  const cancelEntry = useCallback(
+    async (id: string) => {
+      const entry = files.find((item) => item.id === id);
+      if (!entry) return;
+      if (entry.taskId) {
+        const interval = pollRefs.current.get(entry.taskId);
+        if (interval) {
+          clearInterval(interval);
+          pollRefs.current.delete(entry.taskId);
+        }
+      }
+      if (!entry.fileInfo?.file_id) {
+        removeEntry(id);
+        return;
+      }
+      patchEntry(id, { error: "正在取消并清理临时文件..." });
+      try {
+        await cancelFile(entry.fileInfo.file_id);
+        setFiles((prev) => prev.filter((item) => item.id !== id));
+        setToast("已取消导入，并清理上传文件与解析中间结果。");
+      } catch (err) {
+        const error = err as AxiosError<ApiErrorResponse>;
+        patchEntry(id, {
+          error: error.response?.data?.error?.message || error.message,
+        });
+      }
+    },
+    [files, patchEntry, removeEntry],
+  );
   const approveAll = () => {
     setFiles((prev) =>
       prev.map((entry) =>
@@ -429,7 +500,11 @@ export default function UploadPage() {
             try {
               const status = await getTaskStatus(taskId);
               patchEntry(entry.id, { taskStatus: status, uploadState: "polling" });
-              if (status.status === "succeeded" || status.status === "failed") {
+              if (TERMINAL_TASK_STATUSES.has(status.status)) {
+                if (status.status === "canceled") {
+                  setFiles((prev) => prev.filter((item) => item.id !== entry.id));
+                  return;
+                }
                 const info = await getFileInfo(fileId);
                 patchEntry(entry.id, {
                   uploadState: status.status === "failed" ? "error" : "done",
@@ -657,6 +732,7 @@ export default function UploadPage() {
               onUpload={handleUpload}
               onApprove={approveEntry}
               onRemove={removeEntry}
+              onCancel={cancelEntry}
             />
           </section>
         )}

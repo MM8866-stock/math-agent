@@ -10,6 +10,10 @@ Status thresholds:
   >= 0.85  → success
   0.60~0.85 → low_confidence
   < 0.60   → failed
+
+When a candidate carries page metadata from page-by-page LLM splitting, binding
+is constrained to that page range. This prevents repeated question patterns from
+matching unrelated OCR blocks across the whole PDF.
 """
 
 import logging
@@ -115,6 +119,15 @@ def _page_position_prior(page_no: int, total_pages: int) -> float:
     return max(0.0, 1.0 - abs(normalized - 0.5) * 1.5)
 
 
+def _candidate_page_window(candidate: QuestionCandidate, total_pages: int) -> set[int] | None:
+    if candidate.source_page_start is None:
+        return None
+    start = max(1, candidate.source_page_start)
+    end = candidate.source_page_end if candidate.source_page_end is not None else start
+    end = min(max(start, end), max(total_pages, start))
+    return set(range(start, end + 1))
+
+
 # ============================================================================
 # Main binder
 # ============================================================================
@@ -173,10 +186,19 @@ def _bind_single(
     """Bind a single candidate to the best matching blocks."""
     candidate_text = candidate.raw_markdown
     candidate_lines = (candidate.source_line_start, candidate.source_line_end)
+    page_window = _candidate_page_window(candidate, total_pages)
+    candidate_blocks = (
+        [block for block in blocks if block.get("page_no") in page_window]
+        if page_window
+        else blocks
+    )
+    if not candidate_blocks:
+        candidate_blocks = blocks
+    local_total_blocks = len(candidate_blocks)
 
     # Score each block against the candidate
     scored_blocks: list[tuple[float, dict]] = []
-    for block in blocks:
+    for block in candidate_blocks:
         block_text = block.get("text", "") or block.get("markdown_text", "") or ""
 
         text_sim = _text_similarity(candidate_text, block_text)
@@ -184,9 +206,9 @@ def _bind_single(
         order_prox = _reading_order_proximity(
             candidate_lines,
             block.get("reading_order", 0),
-            total_blocks,
+            local_total_blocks,
         )
-        pos_prior = _page_position_prior(block.get("page_no", 1), total_pages)
+        pos_prior = 1.0 if page_window else _page_position_prior(block.get("page_no", 1), total_pages)
 
         composite = (
             0.40 * text_sim
@@ -214,17 +236,19 @@ def _bind_single(
         )
 
     # Aggregate results from matching blocks
-    block_ids = [str(b.get("id", "")) for _, b in matching_blocks[:5]]  # top 5
-    bboxes = [b.get("bbox") for _, b in matching_blocks[:5] if b.get("bbox")]
+    top_limit = 8 if page_window else 5
+    block_ids = [str(b.get("id", "")) for _, b in matching_blocks[:top_limit]]
+    bboxes = [b.get("bbox") for _, b in matching_blocks[:top_limit] if b.get("bbox")]
 
     # Compute aggregated score (average of top blocks)
-    top_scores = [s for s, _ in matching_blocks[:5]]
-    avg_score = sum(top_scores) / len(top_scores) if top_scores else 0.0
+    top_scores = [s for s, _ in matching_blocks[:top_limit]]
+    avg_score = sum(top_scores[:5]) / min(len(top_scores), 5) if top_scores else 0.0
+    best_score = top_scores[0] if top_scores else 0.0
 
     # Collect figures and formulas
     figures = []
     formulas = []
-    for _, b in matching_blocks[:5]:
+    for _, b in matching_blocks[:top_limit]:
         bt = b.get("block_type", "")
         if bt == "image" and b.get("asset_path"):
             figures.append(b["asset_path"])
@@ -240,7 +264,7 @@ def _bind_single(
 
     # Build source_pages
     pages_seen: dict[int, dict] = {}
-    for _, b in matching_blocks[:5]:
+    for _, b in matching_blocks[:top_limit]:
         pn = b.get("page_no", 1)
         if pn not in pages_seen:
             pages_seen[pn] = {"page_no": pn, "bbox": b.get("bbox")}
@@ -248,9 +272,12 @@ def _bind_single(
 
     # Detail for debugging
     detail = {
-        "top_score": top_scores[0] if top_scores else 0.0,
+        "top_score": best_score,
         "avg_score": avg_score,
         "num_matching_blocks": len(matching_blocks),
+        "page_constrained": bool(page_window),
+        "candidate_page_start": candidate.source_page_start,
+        "candidate_page_end": candidate.source_page_end,
         "text_similarity": _text_similarity(
             candidate_text, matching_blocks[0][1].get("text", "")
         ) if matching_blocks else 0.0,
@@ -260,12 +287,23 @@ def _bind_single(
     }
 
     # Determine status
-    if avg_score >= 0.85:
-        status = "success"
-    elif avg_score >= 0.60:
-        status = "low_confidence"
+    if page_window:
+        # Page-constrained binding is primarily used for source localization.
+        # A moderate best block score is enough to retain the page/bbox without
+        # treating repeated math wording as a global binding failure.
+        if best_score >= 0.35 or avg_score >= 0.30:
+            status = "success"
+        elif best_score >= 0.18 or matching_blocks:
+            status = "low_confidence"
+        else:
+            status = "failed"
     else:
-        status = "failed"
+        if avg_score >= 0.85:
+            status = "success"
+        elif avg_score >= 0.60:
+            status = "low_confidence"
+        else:
+            status = "failed"
 
     return BindingResult(
         candidate_id=candidate.candidate_id,
@@ -274,7 +312,7 @@ def _bind_single(
         source_pages=source_pages,
         figures=figures,
         formulas=formulas,
-        binding_score=round(avg_score, 4),
+        binding_score=round(best_score if page_window else avg_score, 4),
         binding_status=status,
         binding_detail=detail,
     )

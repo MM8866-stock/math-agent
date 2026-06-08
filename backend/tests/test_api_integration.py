@@ -45,6 +45,116 @@ class TestTaskAPI:
         resp = await client.get(f"/api/v1/tasks/{fake_id}")
         assert resp.status_code == 404
 
+    async def test_get_task_status_includes_splitting_detail(
+        self, client: AsyncClient, db_session, seed_file: uuid.UUID
+    ):
+        from tests.conftest import TENANT_ID, USER_ID
+        from app.models.file import File
+        from app.models.llm_call_log import LlmCallLog
+        from app.models.processing_task import (
+            ProcessingTask,
+            TaskStage,
+            TaskStatus,
+            TaskType,
+        )
+
+        file = await db_session.get(File, seed_file)
+        file.total_pages = 5
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=seed_file,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.running,
+            current_stage=TaskStage.splitting,
+            progress=0.69,
+        )
+        db_session.add(task)
+        await db_session.flush()
+        db_session.add_all(
+            [
+                LlmCallLog(file_id=seed_file, task_id=task.id, stage="splitting", page_no=1),
+                LlmCallLog(file_id=seed_file, task_id=task.id, stage="splitting", page_no=2),
+            ]
+        )
+        await db_session.flush()
+
+        resp = await client.get(f"/api/v1/tasks/{task.id}")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["current_item"] == 2
+        assert body["total_items"] == 5
+        assert body["item_label"] == "页"
+        assert body["detail_message"] == "已处理 2/5 页"
+        task.status = TaskStatus.failed
+        await db_session.flush()
+
+    async def test_recovery_marks_interrupted_running_task_failed(
+        self, db_session, seed_file: uuid.UUID
+    ):
+        from tests.conftest import TENANT_ID, USER_ID
+        from app.models.file import File, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.services.task_recovery_service import (
+            INTERRUPTED_ERROR_CODE,
+            mark_interrupted_processing_tasks,
+        )
+
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=seed_file,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.running,
+            progress=0.65,
+        )
+        db_session.add(task)
+        file = await db_session.get(File, seed_file)
+        file.parse_status = ParseStatus.splitting
+        await db_session.flush()
+
+        def run(sync_session):
+            return mark_interrupted_processing_tasks(sync_session)
+
+        recovered = await db_session.run_sync(run)
+        await db_session.refresh(task)
+        await db_session.refresh(file)
+
+        assert recovered >= 1
+        assert task.status == TaskStatus.failed
+        assert task.error_code == INTERRUPTED_ERROR_CODE
+        assert task.finished_at is not None
+        assert file.parse_status == ParseStatus.failed
+
+    async def test_recovery_keeps_queued_task(
+        self, db_session, seed_file: uuid.UUID
+    ):
+        from tests.conftest import TENANT_ID, USER_ID
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.services.task_recovery_service import mark_interrupted_processing_tasks
+
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=seed_file,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.queued,
+            progress=0,
+        )
+        db_session.add(task)
+        await db_session.flush()
+
+        def run(sync_session):
+            return mark_interrupted_processing_tasks(sync_session)
+
+        recovered = await db_session.run_sync(run)
+        await db_session.refresh(task)
+
+        assert recovered == 0
+        assert task.status == TaskStatus.queued
+        assert task.finished_at is None
+
 
 @pytest.mark.asyncio
 class TestDraftListAPI:

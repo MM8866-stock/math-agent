@@ -28,6 +28,12 @@ import {
   type MetadataSuggestion,
   type TopicItem,
 } from '@/lib/api'
+import {
+  formatPublishWarning,
+  getContentStatusTone,
+  getMetadataStatusTone,
+  getStatusLabel,
+} from '@/lib/status-labels'
 
 type ApiErrorResponse = {
   error?: {
@@ -35,7 +41,19 @@ type ApiErrorResponse = {
   }
 }
 
+type Notice = {
+  type: 'success' | 'warning' | 'error' | 'info'
+  title: string
+  message?: string
+  details?: string[]
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function getApiErrorMessage(err: unknown, fallback: string) {
+  const error = err as AxiosError<ApiErrorResponse>
+  return error.response?.data?.error?.message || error.message || fallback
+}
 
 export default function ReviewPage() {
   return (
@@ -66,8 +84,11 @@ function ReviewContent() {
   const [classifying, setClassifying] = useState(false)
   const [contentFilter, setContentFilter] = useState('')
   const [metadataFilter, setMetadataFilter] = useState('')
+  const [publishMode, setPublishMode] = useState<'strict' | 'normal' | 'quick'>('normal')
   const [metadataSuggestions, setMetadataSuggestions] = useState<MetadataSuggestion[]>([])
   const [ingestionIssues, setIngestionIssues] = useState<IngestionIssue[]>([])
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
 
   // Load drafts
   const loadDrafts = useCallback(async () => {
@@ -156,8 +177,11 @@ function ReviewContent() {
       })
       void loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('分类保存失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '分类保存失败',
+        message: getApiErrorMessage(err, '分类保存失败'),
+      })
     } finally {
       setSaving(false)
     }
@@ -184,8 +208,11 @@ function ReviewContent() {
       setEditDifficulty(String(result.difficulty || 1))
       setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('重新分类失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '重新分类失败',
+        message: getApiErrorMessage(err, '重新分类失败'),
+      })
     } finally {
       setClassifying(false)
     }
@@ -208,8 +235,11 @@ function ReviewContent() {
       setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
       void loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('接受建议失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '接受建议失败',
+        message: getApiErrorMessage(err, '接受建议失败'),
+      })
     } finally {
       setSaving(false)
     }
@@ -229,8 +259,11 @@ function ReviewContent() {
       setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
       void loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('拒绝建议失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '拒绝建议失败',
+        message: getApiErrorMessage(err, '拒绝建议失败'),
+      })
     } finally {
       setSaving(false)
     }
@@ -251,8 +284,11 @@ function ReviewContent() {
       setMetadataSuggestions(await listMetadataSuggestions(selectedDraft.draft_id))
       void loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('跳过元数据失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '跳过元数据失败',
+        message: getApiErrorMessage(err, '跳过元数据失败'),
+      })
     } finally {
       setSaving(false)
     }
@@ -261,19 +297,45 @@ function ReviewContent() {
   const handleBatchSkipMetadata = async () => {
     const ids = Array.from(selected)
     if (ids.length === 0) return
-    const result = await batchSkipMetadata(ids)
-    alert(`批量跳过元数据: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}`)
-    setSelected(new Set())
-    void loadDrafts()
+    try {
+      const result = await batchSkipMetadata(ids)
+      setNotice({
+        type: result.summary.failed_count ? 'warning' : 'success',
+        title: '批量跳过元数据完成',
+        message: `成功 ${result.summary.success_count} 题，失败 ${result.summary.failed_count} 题。`,
+        details: result.data.failed.map((item) => item.message || item.draft_id).slice(0, 8),
+      })
+      setSelected(new Set())
+      void loadDrafts()
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        title: '批量跳过元数据失败',
+        message: getApiErrorMessage(err, '批量跳过元数据失败'),
+      })
+    }
   }
 
   const handleBatchMarkReady = async () => {
     const ids = Array.from(selected)
     if (ids.length === 0) return
-    const result = await batchMarkContentReady(ids)
-    alert(`批量标记内容可入库: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}`)
-    setSelected(new Set())
-    void loadDrafts()
+    try {
+      const result = await batchMarkContentReady(ids)
+      setNotice({
+        type: result.summary.failed_count ? 'warning' : 'success',
+        title: '批量标记内容可入库完成',
+        message: `成功 ${result.summary.success_count} 题，失败 ${result.summary.failed_count} 题。`,
+        details: result.data.failed.map((item) => item.message || item.draft_id).slice(0, 8),
+      })
+      setSelected(new Set())
+      void loadDrafts()
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        title: '批量标记内容可入库失败',
+        message: getApiErrorMessage(err, '批量标记内容可入库失败'),
+      })
+    }
   }
 
   // Save draft edits
@@ -291,8 +353,11 @@ function ReviewContent() {
       setEditing(false)
       loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('保存失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '保存失败',
+        message: getApiErrorMessage(err, '保存失败'),
+      })
     } finally {
       setSaving(false)
     }
@@ -302,17 +367,24 @@ function ReviewContent() {
   const handlePublish = async () => {
     if (!selectedDraft) return
     try {
-      const result = await publishDraft(selectedDraft.draft_id, { subject })
-      alert(
-        result.warnings?.length
-          ? `发布成功，但有提示:\n${result.warnings.join('\n')}`
-          : '发布成功!',
-      )
+      const result = await publishDraft(selectedDraft.draft_id, { subject, mode: publishMode })
+      const warnings = result.warnings?.map(formatPublishWarning) || []
+      setNotice({
+        type: warnings.length ? 'warning' : 'success',
+        title: warnings.length ? '已发布，但仍有入库提示' : '发布成功',
+        message: warnings.length
+          ? '题目已进入正式题库，下面这些项建议后续复核。'
+          : '题目已进入正式题库。',
+        details: warnings,
+      })
       setSelectedDraft(null)
       loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('发布失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '发布失败',
+        message: getApiErrorMessage(err, '发布失败'),
+      })
     }
   }
 
@@ -321,31 +393,57 @@ function ReviewContent() {
     const ids = Array.from(selected)
     if (ids.length === 0) return
     try {
-      const result = await batchPublishDrafts(ids, { subject })
+      const result = await batchPublishDrafts(ids, { subject, mode: publishMode })
       const warningCount = result.data.succeeded.reduce(
         (count, item) => count + (item.warnings?.length || 0),
         0,
       )
-      alert(
-        `批量发布完成: 成功 ${result.summary.success_count}, 失败 ${result.summary.failed_count}, 提示 ${warningCount}`,
-      )
+      const warningDetails = result.data.succeeded
+        .flatMap((item) => (item.warnings || []).map(formatPublishWarning))
+        .slice(0, 8)
+      const failedDetails = result.data.failed
+        .map((item) => item.reason || item.draft_id)
+        .slice(0, 8)
+      setNotice({
+        type: result.summary.failed_count || warningCount ? 'warning' : 'success',
+        title: '批量发布完成',
+        message: `成功 ${result.summary.success_count} 题，失败 ${result.summary.failed_count} 题，入库提示 ${warningCount} 条。`,
+        details: [...failedDetails, ...warningDetails],
+      })
       setSelected(new Set())
       loadDrafts()
     } catch (err) {
-      const error = err as AxiosError<ApiErrorResponse>
-      alert('批量发布失败: ' + (error.response?.data?.error?.message || error.message))
+      setNotice({
+        type: 'error',
+        title: '批量发布失败',
+        message: getApiErrorMessage(err, '批量发布失败'),
+      })
     }
   }
 
   // Delete draft
   const handleDelete = async (draftId: string) => {
-    if (!confirm('确定删除此草稿?')) return
+    if (pendingDeleteId !== draftId) {
+      setPendingDeleteId(draftId)
+      setNotice({
+        type: 'warning',
+        title: '再次点击删除以确认',
+        message: '这只会删除当前草稿，不会影响已经发布到题库的题目。',
+      })
+      return
+    }
     try {
       await deleteDraft(draftId)
       if (selectedDraft?.draft_id === draftId) setSelectedDraft(null)
+      setPendingDeleteId(null)
+      setNotice({ type: 'success', title: '草稿已删除' })
       loadDrafts()
-    } catch {
-      alert('删除失败')
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        title: '删除失败',
+        message: getApiErrorMessage(err, '删除失败'),
+      })
     }
   }
 
@@ -375,6 +473,20 @@ function ReviewContent() {
       </div>
     )
   }
+
+  const readyCount = drafts.filter((item) => item.content_status === 'ready').length
+  const needsReviewCount = drafts.filter((item) => item.content_status === 'needs_review').length
+  const metadataPendingCount = drafts.filter(
+    (item) => !['confirmed', 'skipped'].includes(item.metadata_status || ''),
+  ).length
+  const noticeClass = notice
+    ? ({
+        success: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+        warning: 'border-amber-200 bg-amber-50 text-amber-900',
+        error: 'border-red-200 bg-red-50 text-red-900',
+        info: 'border-blue-200 bg-blue-50 text-blue-900',
+      } as Record<Notice['type'], string>)[notice.type]
+    : ''
 
   return (
     <div className="flex h-screen">
@@ -435,6 +547,21 @@ function ReviewContent() {
               <option value="pending">待处理</option>
             </select>
           </label>
+          <label className="text-sm">
+            发布:
+            <select
+              value={publishMode}
+              onChange={(e) => setPublishMode(e.target.value as 'strict' | 'normal' | 'quick')}
+              className="ml-1 border rounded px-2 py-1"
+            >
+              <option value="normal">普通</option>
+              <option value="strict">严格</option>
+              <option value="quick">快速</option>
+            </select>
+          </label>
+          <span className="text-xs text-slate-500">
+            可入库 {readyCount} · 需修题 {needsReviewCount} · 元数据待处理 {metadataPendingCount}
+          </span>
           <button
             onClick={selectAll}
             className="text-sm text-blue-600 hover:underline"
@@ -467,6 +594,30 @@ function ReviewContent() {
             ← 返回上传页
           </Link>
         </div>
+        {notice && (
+          <div className={`border-b px-4 py-3 text-sm ${noticeClass}`}>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="font-medium">{notice.title}</p>
+                {notice.message && <p className="mt-1">{notice.message}</p>}
+                {notice.details && notice.details.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+                    {notice.details.map((detail, index) => (
+                      <li key={`${detail}-${index}`}>{detail}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="rounded bg-white/70 px-2 py-1 text-xs text-slate-600 ring-1 ring-black/5 hover:bg-white"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-1 overflow-hidden">
           {/* Draft list */}
@@ -593,7 +744,7 @@ function ReviewContent() {
 
                 {/* Binding info */}
                 <div className="text-sm text-gray-500">
-                  <span>绑定: {selectedDraft.binding_status || '-'}</span>
+                  <span>溯源定位: {selectedDraft.binding_status === 'success' ? '已定位' : '低置信'}</span>
                   {selectedDraft.binding_score != null && (
                     <span className="ml-2">
                       分数: {(selectedDraft.binding_score * 100).toFixed(0)}%
@@ -619,11 +770,11 @@ function ReviewContent() {
                   <div className="mb-2 flex items-center justify-between">
                     <p className="font-medium text-slate-700">知识点与难度</p>
                     <div className="flex gap-1">
-                      <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
-                        内容 {selectedDraft.content_status || 'pending'}
+                      <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(selectedDraft.content_status)}`}>
+                        内容 {getStatusLabel('content', selectedDraft.content_status)}
                       </span>
-                      <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
-                        元数据 {selectedDraft.metadata_status || selectedDraft.classification_status || 'pending'}
+                      <span className={`rounded-full px-2 py-1 text-xs ${getMetadataStatusTone(selectedDraft.metadata_status || selectedDraft.classification_status)}`}>
+                        元数据 {getStatusLabel('metadata', selectedDraft.metadata_status || selectedDraft.classification_status)}
                       </span>
                     </div>
                   </div>
@@ -750,9 +901,13 @@ function ReviewContent() {
                   </button>
                   <button
                     onClick={() => handleDelete(selectedDraft.draft_id)}
-                    className="bg-red-100 text-red-600 px-4 py-2 rounded hover:bg-red-200"
+                    className={`px-4 py-2 rounded ${
+                      pendingDeleteId === selectedDraft.draft_id
+                        ? 'bg-red-600 text-white hover:bg-red-700'
+                        : 'bg-red-100 text-red-600 hover:bg-red-200'
+                    }`}
                   >
-                    删除
+                    {pendingDeleteId === selectedDraft.draft_id ? '确认删除' : '删除'}
                   </button>
                 </div>
               </div>

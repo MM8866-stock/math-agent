@@ -2,6 +2,11 @@
 
 import React from 'react'
 import type { DraftSummary } from '@/lib/api'
+import {
+  getContentStatusTone,
+  getMetadataStatusTone,
+  getStatusLabel,
+} from '@/lib/status-labels'
 
 interface DraftCardProps {
   draft: DraftSummary
@@ -54,17 +59,17 @@ export default function DraftCard({
         <span className="text-xs text-gray-500">
           {draft.question_type || 'unknown'}
         </span>
-        <span className="rounded bg-sky-50 px-1.5 py-0.5 text-xs text-sky-700">
-          内容 {draft.content_status || 'pending'}
+        <span className={`rounded px-1.5 py-0.5 text-xs ${getContentStatusTone(draft.content_status)}`}>
+          内容 {getStatusLabel('content', draft.content_status)}
         </span>
-        <span className="rounded bg-violet-50 px-1.5 py-0.5 text-xs text-violet-700">
-          元数据 {draft.metadata_status || draft.classification_status || 'pending'}
+        <span className={`rounded px-1.5 py-0.5 text-xs ${getMetadataStatusTone(draft.metadata_status || draft.classification_status)}`}>
+          元数据 {getStatusLabel('metadata', draft.metadata_status || draft.classification_status)}
         </span>
         <span
           data-testid="review-status"
           className="text-xs text-gray-400 ml-auto"
         >
-          {draft.review_status}
+          {getStatusLabel('review', draft.review_status)}
         </span>
       </div>
       <p className="text-sm text-gray-600 mt-1 line-clamp-2">

@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import time
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
@@ -29,6 +30,9 @@ from app.pipeline.markdown_splitter import (
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "llm-split-v1"
+LLM_MAX_ATTEMPTS = 3
+LLM_RETRY_DELAYS_SECONDS = (4.0, 12.0)
+LLM_RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,15 @@ def _extract_cached_tokens(usage: dict[str, Any]) -> int | None:
     return None
 
 
+def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -> str:
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("code") or resp.text
+            return f"{resp.status_code} {message}"
+    return f"{resp.status_code} {resp.text[:1000]}"
+
+
 def _build_metrics(
     *,
     prompt: str,
@@ -254,11 +267,32 @@ async def _call_llm_split(prompt: str) -> tuple[dict[str, Any], LlmCallMetrics]:
     request_id: str | None = None
     try:
         async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT) as client:
-            resp = await client.post(settings.LLM_API_URL, headers=headers, json=payload)
-            status_code = resp.status_code
-            resp.raise_for_status()
-            body = resp.json()
-            request_id = _extract_request_id(resp, body)
+            attempt_errors: list[str] = []
+            for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
+                if attempt > 1:
+                    await asyncio.sleep(LLM_RETRY_DELAYS_SECONDS[min(attempt - 2, len(LLM_RETRY_DELAYS_SECONDS) - 1)])
+                try:
+                    resp = await client.post(settings.LLM_API_URL, headers=headers, json=payload)
+                    status_code = resp.status_code
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = None
+                    if resp.status_code >= 400:
+                        error_message = _response_error_message(resp, body)
+                        attempt_errors.append(f"attempt {attempt}: {error_message}")
+                        if resp.status_code in LLM_RETRY_STATUS_CODES and attempt < LLM_MAX_ATTEMPTS:
+                            continue
+                        raise RuntimeError("; ".join(attempt_errors))
+                    request_id = _extract_request_id(resp, body or {})
+                    break
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    attempt_errors.append(f"attempt {attempt}: {exc}")
+                    if attempt < LLM_MAX_ATTEMPTS:
+                        continue
+                    raise RuntimeError("; ".join(attempt_errors)) from exc
+            if body is None:
+                raise RuntimeError("; ".join(attempt_errors) or "LLM response body is empty")
 
         content = body["choices"][0]["message"]["content"]
         data = json.loads(_strip_code_fence(content))
@@ -325,6 +359,61 @@ def _text_or_none(value: Any) -> str | None:
     return text or None
 
 
+_INLINE_ANSWER_PATTERN = re.compile(
+    r"(?:【\s*(?:参考答案|答案)\s*】|(?:参考答案|答案)\s*[:：])\s*(?P<answer>.*?)(?=(?:\n\s*(?:【\s*(?:解析|标注|知识点)\s*】|解析\s*[:：]))|\Z)",
+    re.S,
+)
+_INLINE_SOLUTION_PATTERN = re.compile(
+    r"(?:【\s*解析\s*】|解析\s*[:：])\s*(?P<solution>.*?)(?=(?:\n\s*【\s*(?:标注|知识点)\s*】)|\Z)",
+    re.S,
+)
+
+
+def _clean_extracted_section(text: str | None) -> str | None:
+    if not text:
+        return None
+    cleaned = re.sub(r"\n\s*#?\s*【\s*(?:标注|知识点)\s*】.*\Z", "", text, flags=re.S)
+    return _text_or_none(cleaned)
+
+
+def _repair_answer_solution_fields(
+    *,
+    raw_markdown: str,
+    stem_text: str,
+    answer_text: str | None,
+    solution_text: str | None,
+) -> tuple[str, str | None, str | None]:
+    """Move inline teacher-edition answer/solution markers out of the stem."""
+    repaired_stem = stem_text
+    repaired_answer = answer_text
+    repaired_solution = solution_text
+    sources = [stem_text]
+    if raw_markdown and raw_markdown != stem_text:
+        sources.append(raw_markdown)
+
+    if not repaired_answer:
+        for source in sources:
+            answer_match = _INLINE_ANSWER_PATTERN.search(source)
+            if answer_match:
+                repaired_answer = _clean_extracted_section(answer_match.group("answer"))
+                if repaired_answer:
+                    break
+
+    if not repaired_solution:
+        for source in sources:
+            solution_match = _INLINE_SOLUTION_PATTERN.search(source)
+            if solution_match:
+                repaired_solution = _clean_extracted_section(solution_match.group("solution"))
+                if repaired_solution:
+                    break
+
+    # Remove answer/solution blocks only from the displayed stem. raw_markdown keeps traceability.
+    repaired_stem = _INLINE_SOLUTION_PATTERN.sub("", repaired_stem)
+    repaired_stem = _INLINE_ANSWER_PATTERN.sub("", repaired_stem)
+    repaired_stem = _text_or_none(repaired_stem) or stem_text
+    return repaired_stem, repaired_answer, repaired_solution
+
+
 def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> QuestionCandidate | None:
     raw_markdown = _text_or_none(item.get("raw_markdown"))
     stem_text = _text_or_none(item.get("stem_text")) or raw_markdown
@@ -339,6 +428,12 @@ def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> 
         question_type = _infer_question_type(options, stem_text)
 
     raw_markdown = raw_markdown or stem_text
+    stem_text, answer_text, solution_text = _repair_answer_solution_fields(
+        raw_markdown=raw_markdown,
+        stem_text=stem_text,
+        answer_text=answer_text,
+        solution_text=solution_text,
+    )
     line_count = max(1, raw_markdown.count("\n") + 1)
     return QuestionCandidate(
         question_no=_coerce_question_no(item.get("question_no")) or index,
@@ -469,6 +564,8 @@ async def split_pages_with_llm(
             local_end = candidate.source_line_end
             candidate.source_line_start = line_offset + local_start
             candidate.source_line_end = line_offset + local_end
+            candidate.source_page_start = page_index
+            candidate.source_page_end = min(page_index + 1, len(page_markdowns))
             all_candidates.append(candidate)
 
         line_offset += page_text.count("\n") + 1
