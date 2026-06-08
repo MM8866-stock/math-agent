@@ -105,6 +105,15 @@ export type DraftSummary = {
   need_llm_correction?: boolean | null
   llm_status?: string | null
   review_status: string
+  primary_topic_id?: string | null
+  knowledge_points?: KnowledgePoint[] | null
+  difficulty?: number | null
+  difficulty_score?: number | null
+  difficulty_label?: string | null
+  classification_status?: string
+  classification_confidence?: number | null
+  content_status?: string
+  metadata_status?: string
   version: number
   created_at: string
   updated_at: string
@@ -124,20 +133,15 @@ export type DraftDetail = DraftSummary & {
   llm_suggestions?: Record<string, string> | null
   human_edited_fields?: string[] | null
   review_comment?: string | null
-  primary_topic_id?: string | null
-  knowledge_points?: KnowledgePoint[] | null
-  difficulty?: number | null
-  difficulty_score?: number | null
-  difficulty_label?: string | null
   difficulty_meta?: Record<string, unknown> | null
   difficulty_rubric_id?: string | null
-  classification_status?: string
-  classification_confidence?: number | null
   classification_error?: string | null
 }
 
 export type DraftPatchRequest = Partial<Pick<DraftDetail, 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'question_type' | 'review_comment' | 'primary_topic_id' | 'knowledge_points' | 'difficulty' | 'difficulty_score' | 'difficulty_label' | 'difficulty_meta' | 'difficulty_rubric_id' | 'classification_status' | 'classification_confidence'>> & {
   version: number
+  content_status?: string
+  metadata_status?: string
 }
 
 export type DraftPatchResponse = {
@@ -178,6 +182,7 @@ export type LlmCorrectResponse = {
 export type DraftClassifyResponse = {
   draft_id: string
   classification_status: string
+  metadata_status?: string
   primary_topic_id?: string | null
   knowledge_points?: KnowledgePoint[] | null
   difficulty?: number | null
@@ -191,6 +196,7 @@ export type PublishRequest = {
   subject: string
   stage?: string
   grade?: string
+  mode?: 'strict' | 'normal' | 'quick'
 }
 
 export type PublishResponse = {
@@ -227,6 +233,8 @@ export type QuestionSummary = {
   difficulty?: number | null
   difficulty_score?: number | null
   difficulty_label?: string | null
+  metadata_status?: string | null
+  content_status?: string | null
   created_at: string
 }
 
@@ -260,6 +268,8 @@ export type QuestionSearchParams = {
   difficulty?: number
   min_difficulty_score?: number
   max_difficulty_score?: number
+  metadata_status?: string
+  content_status?: string
   has_answer?: boolean
   source_year?: number
   source_region?: string
@@ -308,6 +318,35 @@ export async function getTaskStatus(taskId: string) {
   return data
 }
 
+export type MetadataSuggestion = {
+  suggestion_id: string
+  draft_id?: string | null
+  question_id?: string | null
+  source: string
+  model?: string | null
+  prompt_version?: string | null
+  primary_topic_id?: string | null
+  knowledge_points?: KnowledgePoint[] | null
+  difficulty?: number | null
+  difficulty_score?: number | null
+  difficulty_label?: string | null
+  difficulty_meta?: Record<string, unknown> | null
+  difficulty_rubric_id?: string | null
+  confidence?: number | null
+  evidence?: Record<string, unknown> | null
+  raw_output?: Record<string, unknown> | null
+  error_message?: string | null
+  status: string
+  created_at: string
+}
+
+export type MetadataStatusResponse = {
+  draft_id: string
+  metadata_status: string
+  classification_status: string
+  version: number
+}
+
 export async function listTopics(subject = 'math') {
   const { data } = await api.get<TopicListResponse>('/topics', {
     params: definedParams({ subject }),
@@ -339,6 +378,21 @@ export async function llmCorrectDraft(draftId: string) {
 
 export async function classifyDraft(draftId: string) {
   const { data } = await api.post<DraftClassifyResponse>(`/question-drafts/${draftId}/classify`)
+  return data
+}
+
+export async function listMetadataSuggestions(draftId: string) {
+  const { data } = await api.get<MetadataSuggestion[]>(`/question-drafts/${draftId}/metadata-suggestions`)
+  return data
+}
+
+export async function confirmDraftMetadata(draftId: string) {
+  const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata/confirm`)
+  return data
+}
+
+export async function skipDraftMetadata(draftId: string) {
+  const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata/skip`)
   return data
 }
 

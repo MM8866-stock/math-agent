@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_async_session
 from app.models.file import File
 from app.models.question import Question, QualityStatus
+from app.models.question_draft import ContentStatus, MetadataStatus
 from app.models.question_lineage import QuestionLineage, LineageAction
 from app.schemas.common import PaginatedResponse
 from app.schemas.question import (
@@ -35,6 +36,8 @@ async def search_questions(
     difficulty: Optional[int] = Query(None),
     min_difficulty_score: Optional[int] = Query(None),
     max_difficulty_score: Optional[int] = Query(None),
+    metadata_status: Optional[str] = Query(None),
+    content_status: Optional[str] = Query(None),
     has_answer: Optional[bool] = Query(None),
     source_year: Optional[int] = Query(None),
     source_region: Optional[str] = Query(None),
@@ -77,6 +80,10 @@ async def search_questions(
         query = query.where(Question.difficulty_score >= min_difficulty_score)
     if max_difficulty_score is not None:
         query = query.where(Question.difficulty_score <= max_difficulty_score)
+    if metadata_status:
+        query = query.where(Question.metadata_status == metadata_status)
+    if content_status:
+        query = query.where(Question.content_status == content_status)
     if has_answer is True:
         query = query.where(Question.answer_text.isnot(None), Question.answer_text != "")
     elif has_answer is False:
@@ -121,6 +128,8 @@ async def search_questions(
             difficulty=q_.difficulty,
             difficulty_score=q_.difficulty_score,
             difficulty_label=q_.difficulty_label,
+            metadata_status=q_.metadata_status.value if q_.metadata_status else None,
+            content_status=q_.content_status.value if q_.content_status else None,
             created_at=q_.created_at,
         )
         for q_ in questions
@@ -169,6 +178,8 @@ async def get_question(
         difficulty_rubric_id=q.difficulty_rubric_id,
         classification_status=q.classification_status,
         classification_confidence=q.classification_confidence,
+        metadata_status=q.metadata_status.value if q.metadata_status else None,
+        content_status=q.content_status.value if q.content_status else None,
         quality_status=q.quality_status.value,
         created_by=q.created_by,
         approved_by=q.approved_by,
@@ -206,10 +217,15 @@ async def patch_question(
         "primary_topic_id", "knowledge_points", "difficulty",
         "difficulty_score", "difficulty_label", "difficulty_meta",
         "difficulty_rubric_id", "classification_status",
+        "metadata_status", "content_status",
     ]
     for field_name in editable:
         new_val = getattr(body, field_name, None)
         if new_val is not None:
+            if field_name == "metadata_status":
+                new_val = MetadataStatus(new_val)
+            elif field_name == "content_status":
+                new_val = ContentStatus(new_val)
             old_val = getattr(q, field_name)
             if old_val != new_val:
                 changes[field_name] = {"before": str(old_val), "after": str(new_val)}

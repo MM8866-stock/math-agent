@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 from app.models.file import LicenseType
-from app.models.question_draft import QuestionType
+from app.models.question_draft import ContentStatus, MetadataStatus, QuestionType
 
 
 class QualityStatus(str, enum.Enum):
@@ -86,12 +86,18 @@ class Question(Base):
     )
     classification_status: Mapped[str | None] = mapped_column(String(32))
     classification_confidence: Mapped[float | None] = mapped_column(Float)
+    metadata_status: Mapped[MetadataStatus | None] = mapped_column(
+        Enum(MetadataStatus, name="metadata_status_enum", create_type=False)
+    )
 
     # --- Quality & license ---
     quality_status: Mapped[QualityStatus] = mapped_column(
         Enum(QualityStatus, name="quality_status_enum"),
         nullable=False,
         default=QualityStatus.published,
+    )
+    content_status: Mapped[ContentStatus | None] = mapped_column(
+        Enum(ContentStatus, name="content_status_enum", create_type=False)
     )
     license_type: Mapped[LicenseType | None] = mapped_column(
         Enum(LicenseType, name="license_type_enum", create_type=False)

@@ -7,12 +7,18 @@ from app.models.ocr_block import BlockType, OcrBlock
 from app.models.question_draft import (
     BindingStatus,
     ClassificationStatus,
+    ContentStatus,
     LlmStatus,
+    MetadataStatus,
     QuestionDraft,
     QuestionType,
     ReviewStatus,
 )
 from app.models.question import QualityStatus, Question
+from app.models.question_metadata_suggestion import (
+    MetadataSuggestionStatus,
+    QuestionMetadataSuggestion,
+)
 from app.models.question_lineage import LineageAction, QuestionLineage
 from app.models.llm_call_log import LlmCallLog
 from app.models.topic import Topic
@@ -31,6 +37,7 @@ __all__ = [
     "OcrBlock",
     "QuestionDraft",
     "Question",
+    "QuestionMetadataSuggestion",
     "QuestionLineage",
     "LlmCallLog",
     "Topic",
@@ -51,6 +58,9 @@ __all__ = [
     "LlmStatus",
     "ReviewStatus",
     "ClassificationStatus",
+    "ContentStatus",
+    "MetadataStatus",
     "QualityStatus",
+    "MetadataSuggestionStatus",
     "LineageAction",
 ]

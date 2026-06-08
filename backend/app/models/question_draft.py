@@ -62,6 +62,22 @@ class ClassificationStatus(str, enum.Enum):
     failed = "failed"
 
 
+class ContentStatus(str, enum.Enum):
+    pending = "pending"
+    needs_review = "needs_review"
+    ready = "ready"
+    rejected = "rejected"
+    published = "published"
+
+
+class MetadataStatus(str, enum.Enum):
+    pending = "pending"
+    suggested = "suggested"
+    confirmed = "confirmed"
+    skipped = "skipped"
+    failed = "failed"
+
+
 class QuestionDraft(Base):
     __tablename__ = "question_drafts"
     __table_args__ = (
@@ -113,6 +129,11 @@ class QuestionDraft(Base):
         nullable=False,
         default=ClassificationStatus.pending,
     )
+    metadata_status: Mapped[MetadataStatus] = mapped_column(
+        Enum(MetadataStatus, name="metadata_status_enum"),
+        nullable=False,
+        default=MetadataStatus.pending,
+    )
     classification_confidence: Mapped[float | None] = mapped_column(Float)
     classification_error: Mapped[str | None] = mapped_column(Text)
 
@@ -142,6 +163,11 @@ class QuestionDraft(Base):
         Enum(ReviewStatus, name="review_status_enum"),
         nullable=False,
         default=ReviewStatus.pending,
+    )
+    content_status: Mapped[ContentStatus] = mapped_column(
+        Enum(ContentStatus, name="content_status_enum"),
+        nullable=False,
+        default=ContentStatus.pending,
     )
     review_comment: Mapped[str | None] = mapped_column(Text)
 

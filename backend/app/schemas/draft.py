@@ -27,6 +27,8 @@ class DraftPatchRequest(BaseModel):
     difficulty_rubric_id: UUID | None = None
     classification_status: str | None = None
     classification_confidence: float | None = None
+    content_status: str | None = None
+    metadata_status: str | None = None
 
 
 class DraftSplitRequest(BaseModel):
@@ -45,6 +47,7 @@ class PublishRequest(BaseModel):
     subject: str = Field(..., min_length=1)
     stage: str | None = None
     grade: str | None = None
+    mode: str = Field("normal", pattern="^(strict|normal|quick)$")
 
 
 class BatchPublishRequest(BaseModel):
@@ -53,6 +56,7 @@ class BatchPublishRequest(BaseModel):
     subject: str = Field(..., min_length=1)
     stage: str | None = None
     grade: str | None = None
+    mode: str = Field("normal", pattern="^(strict|normal|quick)$")
 
 
 class DraftListQuery(BaseModel):
@@ -79,6 +83,15 @@ class DraftSummary(BaseModel):
     need_llm_correction: bool = False
     llm_status: str = "pending"
     review_status: str
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = None
+    difficulty_score: int | None = None
+    difficulty_label: str | None = None
+    classification_status: str = "pending"
+    classification_confidence: float | None = None
+    content_status: str = "pending"
+    metadata_status: str = "pending"
     version: int
     created_at: datetime
     updated_at: datetime
@@ -99,15 +112,8 @@ class DraftDetail(DraftSummary):
     llm_suggestions: dict[str, Any] | None = None
     human_edited_fields: list[str] | None = None
     review_comment: str | None = None
-    primary_topic_id: UUID | None = None
-    knowledge_points: list[dict[str, Any]] | None = None
-    difficulty: int | None = None
-    difficulty_score: int | None = None
-    difficulty_label: str | None = None
     difficulty_meta: dict[str, Any] | None = None
     difficulty_rubric_id: UUID | None = None
-    classification_status: str = "pending"
-    classification_confidence: float | None = None
     classification_error: str | None = None
 
 
@@ -173,3 +179,35 @@ class DraftClassifyResponse(BaseModel):
     difficulty_label: str | None = None
     difficulty_meta: dict[str, Any] | None = None
     classification_error: str | None = None
+    metadata_status: str = "pending"
+
+
+class MetadataSuggestionResponse(BaseModel):
+    """Metadata suggestion history item."""
+    suggestion_id: UUID
+    draft_id: UUID | None = None
+    question_id: UUID | None = None
+    source: str
+    model: str | None = None
+    prompt_version: str | None = None
+    primary_topic_id: UUID | None = None
+    knowledge_points: list[dict[str, Any]] | None = None
+    difficulty: int | None = None
+    difficulty_score: int | None = None
+    difficulty_label: str | None = None
+    difficulty_meta: dict[str, Any] | None = None
+    difficulty_rubric_id: UUID | None = None
+    confidence: float | None = None
+    evidence: dict[str, Any] | None = None
+    raw_output: dict[str, Any] | None = None
+    error_message: str | None = None
+    status: str
+    created_at: datetime
+
+
+class MetadataStatusResponse(BaseModel):
+    """Metadata status mutation response."""
+    draft_id: UUID
+    metadata_status: str
+    classification_status: str
+    version: int

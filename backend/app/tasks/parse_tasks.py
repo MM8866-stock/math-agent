@@ -18,6 +18,7 @@ from app.models.llm_call_log import LlmCallLog
 from app.models.processing_task import ProcessingTask, TaskStage, TaskStatus
 from app.models.question_draft import (
     BindingStatus,
+    ContentStatus,
     QuestionDraft,
     QuestionType,
 )
@@ -271,6 +272,11 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 binding_score=bind_result.binding_score,
                 binding_detail=bind_result.binding_detail,
                 need_llm_correction=need_llm,
+                content_status=(
+                    ContentStatus.ready
+                    if conf >= 0.80 and b_status == BindingStatus.success and q_type != QuestionType.unknown
+                    else ContentStatus.needs_review
+                ),
             )
             session.add(draft)
             created_drafts.append(draft)

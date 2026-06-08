@@ -127,6 +127,8 @@ async def seed_drafts(db_session: AsyncSession, seed_file: uuid.UUID) -> list[uu
         LlmStatus,
         ReviewStatus,
         ClassificationStatus,
+        ContentStatus,
+        MetadataStatus,
     )
 
     draft_ids = []
@@ -182,6 +184,8 @@ async def seed_drafts(db_session: AsyncSession, seed_file: uuid.UUID) -> list[uu
             review_status=ReviewStatus.pending,
             need_llm_correction=d.get("need_llm_correction", False),
             classification_status=ClassificationStatus.confirmed,
+            content_status=ContentStatus.ready,
+            metadata_status=MetadataStatus.confirmed,
         )
         db_session.add(draft)
         draft_ids.append(draft_id)

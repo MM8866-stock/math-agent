@@ -15,6 +15,7 @@ import {
   deleteDraft,
   listTopics,
   classifyDraft,
+  skipDraftMetadata,
   type DraftSummary,
   type DraftDetail,
   type TopicItem,
@@ -116,6 +117,7 @@ function ReviewContent() {
         difficulty: Number(editDifficulty),
         difficulty_label: ({ 1: '基础', 2: '中等', 3: '拔高' } as Record<number, string>)[Number(editDifficulty)],
         classification_status: 'confirmed',
+        metadata_status: 'confirmed',
       })
       setSelectedDraft({
         ...selectedDraft,
@@ -128,6 +130,7 @@ function ReviewContent() {
         difficulty: Number(editDifficulty),
         difficulty_label: ({ 1: '基础', 2: '中等', 3: '拔高' } as Record<number, string>)[Number(editDifficulty)],
         classification_status: 'confirmed',
+        metadata_status: 'confirmed',
       })
       void loadDrafts()
     } catch (err) {
@@ -146,6 +149,7 @@ function ReviewContent() {
       setSelectedDraft({
         ...selectedDraft,
         classification_status: result.classification_status,
+        metadata_status: result.metadata_status || result.classification_status,
         primary_topic_id: result.primary_topic_id || null,
         knowledge_points: result.knowledge_points || null,
         difficulty: result.difficulty || null,
@@ -161,6 +165,27 @@ function ReviewContent() {
       alert('重新分类失败: ' + (error.response?.data?.error?.message || error.message))
     } finally {
       setClassifying(false)
+    }
+  }
+
+  const handleSkipMetadata = async () => {
+    if (!selectedDraft) return
+    setSaving(true)
+    try {
+      const result = await skipDraftMetadata(selectedDraft.draft_id)
+      setSelectedDraft({
+        ...selectedDraft,
+        version: result.version,
+        metadata_status: result.metadata_status,
+        classification_status: result.classification_status,
+        classification_error: null,
+      })
+      void loadDrafts()
+    } catch (err) {
+      const error = err as AxiosError<ApiErrorResponse>
+      alert('跳过元数据失败: ' + (error.response?.data?.error?.message || error.message))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -442,9 +467,14 @@ function ReviewContent() {
                 <div className="rounded border bg-slate-50 p-3 text-sm">
                   <div className="mb-2 flex items-center justify-between">
                     <p className="font-medium text-slate-700">知识点与难度</p>
-                    <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
-                      {selectedDraft.classification_status || 'pending'}
-                    </span>
+                    <div className="flex gap-1">
+                      <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
+                        内容 {selectedDraft.content_status || 'pending'}
+                      </span>
+                      <span className="rounded-full bg-white px-2 py-1 text-xs text-slate-500">
+                        元数据 {selectedDraft.metadata_status || selectedDraft.classification_status || 'pending'}
+                      </span>
+                    </div>
                   </div>
                   <div className="grid gap-2 md:grid-cols-2">
                     <label>
@@ -500,6 +530,13 @@ function ReviewContent() {
                       className="rounded bg-white px-3 py-1 text-blue-700 ring-1 ring-blue-200 hover:bg-blue-50 disabled:opacity-50"
                     >
                       {classifying ? '分类中...' : '重新分类'}
+                    </button>
+                    <button
+                      onClick={handleSkipMetadata}
+                      disabled={saving}
+                      className="rounded bg-white px-3 py-1 text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      跳过元数据
                     </button>
                   </div>
                 </div>

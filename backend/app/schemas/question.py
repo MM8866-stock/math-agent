@@ -20,6 +20,8 @@ class QuestionSearchQuery(BaseModel):
     difficulty: int | None = None
     min_difficulty_score: int | None = None
     max_difficulty_score: int | None = None
+    metadata_status: str | None = None
+    content_status: str | None = None
     has_answer: bool | None = None
     source_year: int | None = None
     source_region: str | None = None
@@ -49,6 +51,8 @@ class QuestionPatchRequest(BaseModel):
     difficulty_meta: dict[str, Any] | None = None
     difficulty_rubric_id: UUID | None = None
     classification_status: str | None = None
+    metadata_status: str | None = None
+    content_status: str | None = None
 
 
 # --- Response ---
@@ -70,6 +74,8 @@ class QuestionSummary(BaseModel):
     difficulty: int | None = None
     difficulty_score: int | None = None
     difficulty_label: str | None = None
+    metadata_status: str | None = None
+    content_status: str | None = None
     created_at: datetime
 
 

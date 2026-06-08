@@ -21,7 +21,11 @@ from app.models.difficulty import (
     DifficultyRubric,
 )
 from app.models.llm_call_log import LlmCallLog
-from app.models.question_draft import ClassificationStatus, QuestionDraft
+from app.models.question_draft import ClassificationStatus, MetadataStatus, QuestionDraft
+from app.models.question_metadata_suggestion import (
+    MetadataSuggestionStatus,
+    QuestionMetadataSuggestion,
+)
 from app.models.topic import Topic
 from app.services.classification_seed import DEFAULT_DIFFICULTY_RUBRIC, TOPIC_SEED
 
@@ -323,24 +327,6 @@ def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | No
         session.flush()
 
 
-def _fallback_features(draft: QuestionDraft, topics: list[Topic], rubric: dict[str, Any]) -> dict[str, Any]:
-    text = f"{draft.stem_text or ''}\n{draft.solution_text or ''}"
-    matched = None
-    for topic in topics:
-        if any(part and part in text for part in (topic.name, topic.name[:2], topic.chapter)):
-            matched = topic
-            break
-    matched = matched or topics[0]
-    selected = {dimension["key"]: dimension["levels"][0]["value"] for dimension in rubric["dimensions"]}
-    return {
-        "primary_topic": matched.name,
-        "knowledge_points": [{"name": matched.name, "role": "primary", "confidence": 0.35}],
-        "selected_levels": selected,
-        "evidence": {dimension["key"]: "LLM 未配置，使用保守默认档位。" for dimension in rubric["dimensions"]},
-        "classification_confidence": 0.35,
-    }
-
-
 def score_difficulty(features: dict[str, Any], rubric: dict[str, Any]) -> dict[str, Any]:
     selected = features.get("selected_levels")
     evidence = features.get("evidence") or {}
@@ -388,6 +374,89 @@ def score_difficulty(features: dict[str, Any], rubric: dict[str, Any]) -> dict[s
     }
 
 
+def _supersede_active_suggestions(session: Session, draft_id: uuid.UUID) -> None:
+    active_suggestions = session.execute(
+        select(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.draft_id == draft_id,
+            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+        )
+    ).scalars()
+    for suggestion in active_suggestions:
+        suggestion.status = MetadataSuggestionStatus.superseded
+
+
+def _create_metadata_suggestion(
+    session: Session,
+    draft: QuestionDraft,
+    *,
+    raw_output: dict[str, Any] | None,
+    primary_topic_id: uuid.UUID | None = None,
+    knowledge_points: list[dict[str, Any]] | None = None,
+    scored: dict[str, Any] | None = None,
+    confidence: float | None = None,
+    error_message: str | None = None,
+    status: MetadataSuggestionStatus = MetadataSuggestionStatus.active,
+) -> QuestionMetadataSuggestion:
+    _supersede_active_suggestions(session, draft.id)
+    suggestion = QuestionMetadataSuggestion(
+        draft_id=draft.id,
+        source="llm",
+        model=settings.LLM_MODEL,
+        prompt_version=PROMPT_VERSION,
+        primary_topic_id=primary_topic_id,
+        knowledge_points=knowledge_points,
+        difficulty=scored["difficulty"] if scored else None,
+        difficulty_score=scored["score"] if scored else None,
+        difficulty_label=scored["fine_label"] if scored else None,
+        difficulty_meta=scored,
+        difficulty_rubric_id=uuid.UUID(scored["rubric_id"]) if scored else None,
+        confidence=confidence,
+        evidence=scored.get("evidence") if scored else None,
+        raw_output=raw_output,
+        error_message=error_message,
+        status=status,
+    )
+    session.add(suggestion)
+    return suggestion
+
+
+def accept_metadata_for_draft(session: Session, draft: QuestionDraft) -> QuestionDraft:
+    """Mark the draft's current metadata as human-confirmed."""
+    active = session.execute(
+        select(QuestionMetadataSuggestion)
+        .where(
+            QuestionMetadataSuggestion.draft_id == draft.id,
+            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+        )
+        .order_by(QuestionMetadataSuggestion.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if active:
+        active.status = MetadataSuggestionStatus.accepted
+    draft.metadata_status = MetadataStatus.confirmed
+    draft.classification_status = ClassificationStatus.confirmed
+    draft.classification_error = None
+    session.flush()
+    return draft
+
+
+def skip_metadata_for_draft(session: Session, draft: QuestionDraft) -> QuestionDraft:
+    """Allow publishing without topic/difficulty metadata after human decision."""
+    active_suggestions = session.execute(
+        select(QuestionMetadataSuggestion).where(
+            QuestionMetadataSuggestion.draft_id == draft.id,
+            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
+        )
+    ).scalars()
+    for suggestion in active_suggestions:
+        suggestion.status = MetadataSuggestionStatus.rejected
+    draft.metadata_status = MetadataStatus.skipped
+    draft.classification_status = ClassificationStatus.skipped
+    draft.classification_error = None
+    session.flush()
+    return draft
+
+
 def apply_classification_to_draft(
     session: Session,
     draft: QuestionDraft,
@@ -401,13 +470,7 @@ def apply_classification_to_draft(
     topic_by_name = {topic.name: topic for topic in topics}
     try:
         prompt = build_classification_prompt(draft, topics, rubric)
-        if force_llm:
-            features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
-        else:
-            try:
-                features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
-            except ClassificationError:
-                features = _fallback_features(draft, topics, rubric)
+        features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
 
         primary_name = str(features.get("primary_topic") or "").strip()
         primary_topic = topic_by_name.get(primary_name)
@@ -443,6 +506,15 @@ def apply_classification_to_draft(
             ]
 
         scored = score_difficulty(features, rubric)
+        _create_metadata_suggestion(
+            session,
+            draft,
+            raw_output=features,
+            primary_topic_id=primary_topic.id,
+            knowledge_points=knowledge_points,
+            scored=scored,
+            confidence=features.get("classification_confidence"),
+        )
         draft.primary_topic_id = primary_topic.id
         draft.knowledge_points = knowledge_points
         draft.difficulty = scored["difficulty"]
@@ -451,10 +523,19 @@ def apply_classification_to_draft(
         draft.difficulty_meta = scored
         draft.difficulty_rubric_id = rubric["id"]
         draft.classification_status = ClassificationStatus.suggested
+        draft.metadata_status = MetadataStatus.suggested
         draft.classification_confidence = features.get("classification_confidence")
         draft.classification_error = None
     except Exception as exc:
+        _create_metadata_suggestion(
+            session,
+            draft,
+            raw_output=None,
+            error_message=str(exc),
+            status=MetadataSuggestionStatus.rejected,
+        )
         draft.classification_status = ClassificationStatus.failed
+        draft.metadata_status = MetadataStatus.failed
         draft.classification_error = str(exc)
         logger.warning("Classification failed for draft %s: %s", draft.id, exc)
     session.flush()
