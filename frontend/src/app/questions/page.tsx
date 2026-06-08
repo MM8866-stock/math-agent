@@ -108,6 +108,17 @@ function getContentHint(status?: string | null) {
   return "内容状态尚未判定。";
 }
 
+function getDifficultyEvidence(meta?: Record<string, unknown> | null) {
+  const evidence = meta?.evidence;
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
+    return [];
+  }
+
+  return Object.entries(evidence as Record<string, unknown>)
+    .map(([key, value]) => [key, String(value || "").trim()] as const)
+    .filter(([, value]) => value.length > 0);
+}
+
 function renderHighlightedText(text: string, keyword: string) {
   const trimmedKeyword = keyword.trim();
   if (!trimmedKeyword) return text;
@@ -808,15 +819,25 @@ export default function QuestionsPage() {
                       {selected.knowledge_points.map((item) => item.name).join("、")}
                     </p>
                   )}
-                  {selected.difficulty_meta && (
+                  {(selected.difficulty_score != null || selected.difficulty || selected.difficulty_meta) && (
                     <div className="mt-2 rounded bg-slate-50 p-2 text-xs text-slate-600">
-                      {Object.entries(selected.difficulty_meta)
-                        .slice(0, 6)
-                        .map(([key, value]) => (
-                          <p key={key}>
-                            {key}: {String(value)}
-                          </p>
+                      <p>
+                        难度等级：{selected.difficulty_label || "-"}
+                        {selected.difficulty != null ? `（${selected.difficulty}级）` : ""}
+                      </p>
+                      {selected.difficulty_score != null && <p>难度分：{selected.difficulty_score}</p>}
+                    </div>
+                  )}
+                  {getDifficultyEvidence(selected.difficulty_meta).length > 0 && (
+                    <div className="mt-2 text-xs text-slate-500">
+                      评分依据：
+                      <ul className="mt-1 list-disc space-y-1 pl-5">
+                        {getDifficultyEvidence(selected.difficulty_meta).map(([key, value]) => (
+                          <li key={key}>
+                            {key}: {value}
+                          </li>
                         ))}
+                      </ul>
                     </div>
                   )}
                   <p className="mt-2 text-xs text-slate-500">
