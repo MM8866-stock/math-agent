@@ -75,6 +75,17 @@ const SUBJECT_LABEL: Record<string, string> = {
   chemistry: "化学",
 };
 
+const DIFFICULTY_EVIDENCE_LABEL: Record<string, string> = {
+  step_depth: "步骤层级",
+  method_entry: "方法入口",
+  exam_position: "考查位置",
+  case_parameter: "分类与参数",
+  knowledge_span: "知识跨度",
+  calculation_load: "计算量",
+  condition_transform: "条件转化",
+  representation_integration: "表征整合",
+};
+
 function getSubjectLabel(subject?: string | null) {
   if (!subject) return "-";
   return SUBJECT_LABEL[subject] || subject;
@@ -119,21 +130,74 @@ function getDifficultyEvidence(meta?: Record<string, unknown> | null) {
     .filter(([, value]) => value.length > 0);
 }
 
-function renderHighlightedText(text: string, keyword: string) {
-  const trimmedKeyword = keyword.trim();
-  if (!trimmedKeyword) return text;
+function getDifficultyEvidenceLabel(key: string) {
+  return DIFFICULTY_EVIDENCE_LABEL[key] || key;
+}
 
+function formatSourcePages(pages?: Array<Record<string, unknown>> | null) {
+  if (!pages || pages.length === 0) return "-";
+
+  return pages
+    .map((page) => {
+      const pageNo = page.page_no;
+      return typeof pageNo === "number" ? `第 ${pageNo} 页` : null;
+    })
+    .filter(Boolean)
+    .join("、") || `${pages.length} 处来源`;
+}
+
+function renderHighlightedText(text: string, keyword: string): React.ReactNode {
+  const trimmedKeyword = keyword.trim();
+  if (!trimmedKeyword) return <LatexRenderer text={text} />;
+
+  const parts: React.ReactNode[] = [];
+  const latexPattern = /\$\$[\s\S]*?\$\$|\$[^$\n]+?\$/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = latexPattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(
+        renderHighlightedPlainText(
+          text.slice(lastIndex, match.index),
+          trimmedKeyword,
+          `text-${lastIndex}`,
+        ),
+      );
+    }
+    parts.push(<LatexRenderer key={`latex-${match.index}`} text={match[0]} />);
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(
+      renderHighlightedPlainText(
+        text.slice(lastIndex),
+        trimmedKeyword,
+        `text-${lastIndex}`,
+      ),
+    );
+  }
+
+  return parts.length > 0 ? parts : <LatexRenderer text={text} />;
+}
+
+function renderHighlightedPlainText(
+  text: string,
+  trimmedKeyword: string,
+  keyPrefix: string,
+) {
   const escapedKeyword = trimmedKeyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const keywordPattern = new RegExp(`(${escapedKeyword})`, "gi");
   const parts = text.split(keywordPattern);
 
   return parts.map((part, index) => {
     if (part.toLocaleLowerCase() !== trimmedKeyword.toLocaleLowerCase()) {
-      return <React.Fragment key={`${part}-${index}`}>{part}</React.Fragment>;
+      return <React.Fragment key={`${keyPrefix}-${index}`}>{part}</React.Fragment>;
     }
 
     return (
-      <mark key={`${part}-${index}`} className="rounded bg-yellow-200 px-1">
+      <mark key={`${keyPrefix}-${index}`} className="rounded bg-yellow-200 px-1">
         {part}
       </mark>
     );
@@ -224,23 +288,11 @@ export default function QuestionsPage() {
           difficulty: form.difficulty ? Number(form.difficulty) : undefined,
           content_status: form.contentStatus,
           metadata_status: form.metadataStatus,
+          sort: form.sortMode,
           page: nextPage,
           page_size: form.pageSize,
         });
-        const sortedItems = [...res.items].sort((a, b) => {
-          if (form.sortMode === "oldest")
-            return (
-              new Date(a.created_at).getTime() -
-              new Date(b.created_at).getTime()
-            );
-          if (form.sortMode === "answer_first")
-            return (
-              Number(Boolean(b.answer_text)) - Number(Boolean(a.answer_text))
-            );
-          return (
-            new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-          );
-        });
+        const sortedItems = res.items;
         setResults(sortedItems);
         setTotal(res.total);
         setPage(res.page);
@@ -351,7 +403,7 @@ export default function QuestionsPage() {
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-sm font-semibold text-blue-600">
-              Question Bank Explorer
+              题库工作台
             </p>
             <h1 className="text-3xl font-bold text-slate-950">题库浏览</h1>
             <p className="mt-2 text-slate-600">
@@ -513,12 +565,16 @@ export default function QuestionsPage() {
               placeholder="来源地区"
               className="rounded-xl border px-3 py-2"
             />
-            <input
+            <select
               value={licenseType}
               onChange={(e) => setLicenseType(e.target.value)}
-              placeholder="授权类型"
               className="rounded-xl border px-3 py-2"
-            />
+            >
+              <option value="">全部授权</option>
+              <option value="self">自有</option>
+              <option value="adapted">改编</option>
+              <option value="reference">引用</option>
+            </select>
             <select
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value)}
@@ -681,6 +737,15 @@ export default function QuestionsPage() {
                     <div className="mt-3 text-slate-900">
                       {renderHighlightedText(q.stem_text, query)}
                     </div>
+                    {q.question_type === "choice" && detail?.options_json && (
+                      <div className="mt-3 grid gap-1 text-sm text-slate-700 sm:grid-cols-2">
+                        {Object.entries(detail.options_json).map(([key, value]) => (
+                          <div key={key} className="rounded bg-slate-50 px-2 py-1">
+                            <LatexRenderer text={`${key}. ${value}`} />
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {q.answer_text && (
                       <div className="mt-3 text-sm text-slate-600">
                         <span className="font-medium">答案: </span>
@@ -834,7 +899,7 @@ export default function QuestionsPage() {
                       <ul className="mt-1 list-disc space-y-1 pl-5">
                         {getDifficultyEvidence(selected.difficulty_meta).map(([key, value]) => (
                           <li key={key}>
-                            {key}: {value}
+                            {getDifficultyEvidenceLabel(key)}：{value}
                           </li>
                         ))}
                       </ul>
@@ -865,7 +930,7 @@ export default function QuestionsPage() {
                   <p>授权：{selected.license_type || "-"}</p>
                   {selected.source_pages && selected.source_pages.length > 0 && (
                     <p className="mt-1 text-xs text-slate-500">
-                      页码信息：{JSON.stringify(selected.source_pages)}
+                      页码信息：{formatSourcePages(selected.source_pages)}
                     </p>
                   )}
                 </FieldBlock>

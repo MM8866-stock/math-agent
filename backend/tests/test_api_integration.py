@@ -363,6 +363,97 @@ class TestSearchAPI:
         assert resp.status_code == 200
         # Returns all non-deleted questions
 
+    async def test_search_pending_metadata_includes_legacy_null(
+        self, client: AsyncClient, db_session, seed_file: uuid.UUID
+    ):
+        from tests.conftest import TENANT_ID, USER_ID
+        from app.models.question import Question, QuestionType, QualityStatus
+        from app.models.question_draft import ContentStatus
+
+        legacy_question = Question(
+            tenant_id=TENANT_ID,
+            subject="math",
+            question_type=QuestionType.choice,
+            stem_text="历史空元数据题",
+            answer_text="A",
+            source_file_id=seed_file,
+            quality_status=QualityStatus.published,
+            content_status=ContentStatus.published,
+            metadata_status=None,
+            created_by=USER_ID,
+        )
+        db_session.add(legacy_question)
+        await db_session.flush()
+
+        resp = await client.get(
+            "/api/v1/questions/search",
+            params={"metadata_status": "pending", "q": "历史空元数据题"},
+        )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 1
+        assert data["items"][0]["question_id"] == str(legacy_question.id)
+
+    async def test_search_invalid_license_type_returns_empty(self, client: AsyncClient):
+        resp = await client.get(
+            "/api/v1/questions/search",
+            params={"license_type": "__invalid__"},
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 0
+
+    async def test_search_sort_applies_before_pagination(
+        self, client: AsyncClient, db_session, seed_file: uuid.UUID
+    ):
+        from datetime import datetime, timezone
+
+        from tests.conftest import TENANT_ID, USER_ID
+        from app.models.question import Question, QuestionType, QualityStatus
+        from app.models.question_draft import ContentStatus
+
+        older = Question(
+            tenant_id=TENANT_ID,
+            subject="math",
+            question_type=QuestionType.choice,
+            stem_text="排序旧题",
+            answer_text=None,
+            source_file_id=seed_file,
+            quality_status=QualityStatus.published,
+            content_status=ContentStatus.published,
+            created_by=USER_ID,
+            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        )
+        newer = Question(
+            tenant_id=TENANT_ID,
+            subject="math",
+            question_type=QuestionType.choice,
+            stem_text="排序新题",
+            answer_text="A",
+            source_file_id=seed_file,
+            quality_status=QualityStatus.published,
+            content_status=ContentStatus.published,
+            created_by=USER_ID,
+            created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        )
+        db_session.add_all([older, newer])
+        await db_session.flush()
+
+        oldest = await client.get(
+            "/api/v1/questions/search",
+            params={"q": "排序", "sort": "oldest", "page_size": 1},
+        )
+        answer_first = await client.get(
+            "/api/v1/questions/search",
+            params={"q": "排序", "sort": "answer_first", "page_size": 1},
+        )
+
+        assert oldest.status_code == 200
+        assert oldest.json()["items"][0]["question_id"] == str(older.id)
+        assert answer_first.status_code == 200
+        assert answer_first.json()["items"][0]["question_id"] == str(newer.id)
+
 
 @pytest.mark.asyncio
 class TestQuestionAPI:

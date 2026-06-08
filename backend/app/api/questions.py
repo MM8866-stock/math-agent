@@ -5,11 +5,11 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_, select, func
+from sqlalchemy import case, or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
-from app.models.file import File
+from app.models.file import File, LicenseType
 from app.models.question import Question, QualityStatus
 from app.models.question_draft import ContentStatus, MetadataStatus
 from app.models.question_lineage import QuestionLineage, LineageAction
@@ -44,6 +44,7 @@ async def search_questions(
     license_type: Optional[str] = Query(None),
     created_after: Optional[datetime] = Query(None),
     created_before: Optional[datetime] = Query(None),
+    sort: str = Query("newest"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_async_session),
@@ -81,9 +82,25 @@ async def search_questions(
     if max_difficulty_score is not None:
         query = query.where(Question.difficulty_score <= max_difficulty_score)
     if metadata_status:
-        query = query.where(Question.metadata_status == metadata_status)
+        if metadata_status == MetadataStatus.pending.value:
+            query = query.where(
+                or_(
+                    Question.metadata_status == MetadataStatus.pending,
+                    Question.metadata_status.is_(None),
+                )
+            )
+        else:
+            query = query.where(Question.metadata_status == metadata_status)
     if content_status:
-        query = query.where(Question.content_status == content_status)
+        if content_status == ContentStatus.pending.value:
+            query = query.where(
+                or_(
+                    Question.content_status == ContentStatus.pending,
+                    Question.content_status.is_(None),
+                )
+            )
+        else:
+            query = query.where(Question.content_status == content_status)
     if has_answer is True:
         query = query.where(Question.answer_text.isnot(None), Question.answer_text != "")
     elif has_answer is False:
@@ -95,7 +112,12 @@ async def search_questions(
     if source_region:
         query = query.where(File.source_region == source_region)
     if license_type:
-        query = query.where(Question.license_type == license_type)
+        try:
+            license_enum = LicenseType(license_type)
+        except ValueError:
+            query = query.where(False)
+        else:
+            query = query.where(Question.license_type == license_enum)
     if created_after:
         query = query.where(Question.created_at >= created_after)
     if created_before:
@@ -105,8 +127,19 @@ async def search_questions(
     count_q = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_q)).scalar() or 0
 
+    # Sort before pagination so page boundaries match the selected order.
+    if sort == "oldest":
+        query = query.order_by(Question.created_at.asc(), Question.id.asc())
+    elif sort == "answer_first":
+        missing_answer_rank = case(
+            (or_(Question.answer_text.is_(None), Question.answer_text == ""), 1),
+            else_=0,
+        )
+        query = query.order_by(missing_answer_rank.asc(), Question.created_at.desc())
+    else:
+        query = query.order_by(Question.created_at.desc(), Question.id.desc())
+
     # Paginate
-    query = query.order_by(Question.created_at.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     questions = result.scalars().all()

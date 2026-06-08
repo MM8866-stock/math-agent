@@ -281,6 +281,7 @@ export type QuestionSearchParams = {
   license_type?: string
   created_after?: string
   created_before?: string
+  sort?: string
   page?: number
   page_size?: number
 }
