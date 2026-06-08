@@ -57,7 +57,7 @@ export default function DraftCard({
           {confPercent}%
         </span>
         <span className="text-xs text-gray-500">
-          {draft.question_type || 'unknown'}
+          {getStatusLabel('questionType', draft.question_type || 'unknown')}
         </span>
         <span className={`rounded px-1.5 py-0.5 text-xs ${getContentStatusTone(draft.content_status)}`}>
           内容 {getStatusLabel('content', draft.content_status)}

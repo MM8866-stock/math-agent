@@ -3,7 +3,8 @@ type StatusKind =
   | "content"
   | "metadata"
   | "quality"
-  | "review";
+  | "review"
+  | "questionType";
 
 const STATUS_LABELS: Record<StatusKind, Record<string, string>> = {
   classification: {
@@ -39,6 +40,13 @@ const STATUS_LABELS: Record<StatusKind, Record<string, string>> = {
     rejected: "已拒绝",
     merged: "已合并",
     split: "已拆分",
+    published: "已发布",
+  },
+  questionType: {
+    choice: "选择题",
+    fill_blank: "填空题",
+    subjective: "解答题",
+    proof: "证明题",
   },
 };
 

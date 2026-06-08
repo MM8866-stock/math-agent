@@ -648,16 +648,12 @@ export default function QuestionsPage() {
                             {getStatusLabel("quality", detail.quality_status)}
                           </span>
                         )}
-                        {q.content_status && (
-                          <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(q.content_status)}`}>
-                            内容 {getStatusLabel("content", q.content_status)}
-                          </span>
-                        )}
-                        {q.metadata_status && (
-                          <span className={`rounded-full px-2 py-1 text-xs ${getMetadataStatusTone(q.metadata_status)}`}>
-                            元数据 {getStatusLabel("metadata", q.metadata_status)}
-                          </span>
-                        )}
+                        <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(q.content_status)}`}>
+                          内容 {getStatusLabel("content", q.content_status)}
+                        </span>
+                        <span className={`rounded-full px-2 py-1 text-xs ${getMetadataStatusTone(q.metadata_status)}`}>
+                          元数据 {getStatusLabel("metadata", q.metadata_status)}
+                        </span>
                         {(q.knowledge_points?.[0] || q.difficulty_label) && (
                           <span className="rounded-full bg-violet-100 px-2 py-1 text-xs text-violet-700">
                             {getTopicText(q)}
