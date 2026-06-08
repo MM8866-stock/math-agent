@@ -24,6 +24,7 @@ from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.schemas.file import (
     FileInfo,
+    FilePatchRequest,
     FilePagesResponse,
     FileRetryRequest,
     FileUploadResponse,
@@ -238,6 +239,65 @@ async def get_file(
     )
 
 
+@router.patch("/{file_id}", response_model=FileInfo)
+async def patch_file(
+    file_id: uuid.UUID,
+    body: FilePatchRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Manually correct file metadata and parse status."""
+    result = await db.execute(select(FileModel).where(FileModel.id == file_id))
+    file_rec = result.scalar_one_or_none()
+    if not file_rec:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
+
+    if body.parse_status is not None:
+        try:
+            file_rec.parse_status = ParseStatus(body.parse_status)
+        except ValueError:
+            allowed = ", ".join(status.value for status in ParseStatus)
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Unsupported parse_status: {body.parse_status}. Allowed: {allowed}",
+            )
+
+    if body.license_type is not None:
+        if body.license_type == "":
+            file_rec.license_type = None
+        else:
+            try:
+                file_rec.license_type = LicenseType(body.license_type)
+            except ValueError:
+                allowed = ", ".join(item.value for item in LicenseType)
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"Unsupported license_type: {body.license_type}. Allowed: {allowed}",
+                )
+
+    for field_name in (
+        "subject",
+        "stage",
+        "grade",
+        "source_name",
+        "source_year",
+        "source_region",
+        "error_code",
+        "error_message",
+    ):
+        value = getattr(body, field_name)
+        if value is not None:
+            setattr(file_rec, field_name, value)
+
+    if body.parse_status is not None and file_rec.parse_status != ParseStatus.failed:
+        file_rec.error_code = None
+        file_rec.error_message = None
+    elif file_rec.parse_status == ParseStatus.failed and file_rec.error_message:
+        file_rec.error_code = file_rec.error_code or "MANUAL_STATUS"
+
+    await db.commit()
+    return await get_file(file_id, db)
+
+
 @router.get("/{file_id}/pages", response_model=FilePagesResponse)
 async def get_file_pages(
     file_id: uuid.UUID,
@@ -364,3 +424,4 @@ async def delete_file(
     file_rec.error_message = "用户取消导入，临时文件已清理"
     file_rec.failed_pages = None
     file_rec.total_pages = None
+    await db.commit()

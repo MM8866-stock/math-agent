@@ -12,11 +12,13 @@ import { useDropzone } from "react-dropzone";
 import type { AxiosError } from "axios";
 import {
   cancelFile,
+  updateFile,
   uploadFile,
   getTaskStatus,
   getFileInfo,
   type FileInfo,
   type TaskStatus,
+  type UploadMetadata,
 } from "@/lib/api";
 import {
   ACCEPTED_DROPZONE_TYPES,
@@ -65,6 +67,35 @@ const UPLOAD_STATE_LABEL: Record<UploadState, string> = {
   error: "失败",
 };
 
+const PARSE_STATUS_LABEL: Record<string, string> = {
+  pending: "待处理",
+  uploaded: "已上传",
+  preprocessing: "预处理中",
+  parsing: "解析中",
+  normalizing: "规整中",
+  splitting: "切题中",
+  classifying: "分类中",
+  llm_correcting: "校正中",
+  review_pending: "待审核",
+  published: "已入库",
+  failed: "失败",
+  partially_failed: "部分失败",
+};
+
+const MANUAL_PARSE_STATUS_OPTIONS = [
+  "pending",
+  "uploaded",
+  "preprocessing",
+  "parsing",
+  "normalizing",
+  "splitting",
+  "classifying",
+  "review_pending",
+  "published",
+  "failed",
+  "partially_failed",
+];
+
 const STAGE_LABEL: Record<string, string> = {
   preprocessing: "预处理中",
   mineru_submitting: "提交解析中",
@@ -73,7 +104,7 @@ const STAGE_LABEL: Record<string, string> = {
   splitting: "切题中",
   binding: "溯源绑定中",
   classifying: "知识点与难度分类中",
-  llm_correcting: "LLM 校正中",
+  llm_correcting: "校正中",
   review_pending: "待审核",
   failed: "失败",
   canceled: "已取消",
@@ -83,7 +114,19 @@ const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "canceled"]);
 
 function stageLabel(value?: string | null) {
   if (!value) return "-";
-  return STAGE_LABEL[value] || value;
+  return STAGE_LABEL[value] || PARSE_STATUS_LABEL[value] || value;
+}
+
+function parseStatusLabel(value?: string | null) {
+  if (!value) return "待处理";
+  return PARSE_STATUS_LABEL[value] || value;
+}
+
+function uploadStateFromParseStatus(status?: string | null): UploadState {
+  if (status === "failed" || status === "partially_failed") return "error";
+  if (status === "review_pending" || status === "published") return "done";
+  if (!status || status === "pending") return "idle";
+  return "polling";
 }
 
 function taskDetail(status?: TaskStatus) {
@@ -93,7 +136,7 @@ function taskDetail(status?: TaskStatus) {
 
 function taskHint(status?: TaskStatus) {
   if (status?.stage === "splitting" && status.status === "running") {
-    return "逐页 LLM 切题耗时较长，页数会持续推进。";
+    return "正在逐页切题，页数会持续推进。";
   }
   if (status?.stage === "classifying" && status.status === "running") {
     return "正在为草稿题自动关联知识点和难度。";
@@ -146,6 +189,10 @@ function TreeView({
   onApprove,
   onRemove,
   onCancel,
+  manualStatuses,
+  savingStatusIds,
+  onManualStatusChange,
+  onSaveManualStatus,
 }: {
   node: ImportTreeNode<UploadEntry>;
   level?: number;
@@ -155,9 +202,15 @@ function TreeView({
   onApprove: (id: string) => void;
   onRemove: (id: string) => void;
   onCancel: (id: string) => void;
+  manualStatuses: Record<string, string>;
+  savingStatusIds: Set<string>;
+  onManualStatusChange: (id: string, status: string) => void;
+  onSaveManualStatus: (id: string) => void;
 }) {
   if (node.type === "file" && node.entry) {
     const entry = node.entry;
+    const selectedStatus =
+      manualStatuses[entry.id] ?? entry.fileInfo?.parse_status ?? "pending";
     const progress = Math.round(
       (entry.taskStatus?.progress ??
         (entry.uploadState === "done" || entry.uploadState === "approved"
@@ -166,12 +219,12 @@ function TreeView({
     );
     return (
       <div
-        className="rounded-xl border bg-white p-3 shadow-sm"
+        className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
         style={{ marginLeft: level * 16 }}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="truncate font-medium text-gray-900">📄 {node.name}</p>
+            <p className="truncate font-medium text-gray-900">{node.name}</p>
             <p className="truncate text-xs text-gray-500">
               {entry.path} · {formatFileSize(entry.size)}
               {entry.restored ? " · 已从本地工作台恢复" : ""}
@@ -198,7 +251,7 @@ function TreeView({
                   }}
                   className="rounded-lg border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50"
                 >
-                  取消
+                  移除
                 </button>
               )}
             {entry.fileInfo?.file_id && entry.uploadState !== "approved" && (
@@ -209,7 +262,7 @@ function TreeView({
                 }}
                 className="rounded-lg border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50"
               >
-                取消
+                取消导入
               </button>
             )}
             {entry.uploadState === "done" && (
@@ -254,9 +307,50 @@ function TreeView({
           </div>
         )}
         {entry.fileInfo && (
-          <p className="mt-2 text-xs text-gray-500">
-            草稿 {entry.fileInfo.draft_count} 题，低置信{" "}
-            {entry.fileInfo.low_confidence_count} 题
+          <div className="mt-3 grid gap-3 border-t border-slate-100 pt-3 md:grid-cols-[1fr_auto]">
+            <div className="grid gap-2 text-xs text-gray-500 sm:grid-cols-2 lg:grid-cols-4">
+              <span>文件状态：{parseStatusLabel(entry.fileInfo.parse_status)}</span>
+              <span>草稿：{entry.fileInfo.draft_count} 题</span>
+              <span>低置信：{entry.fileInfo.low_confidence_count} 题</span>
+              <span className="truncate">ID：{entry.fileInfo.file_id}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                className="text-xs text-slate-500"
+                htmlFor={`status-${entry.id}`}
+              >
+                人工状态
+              </label>
+              <select
+                id={`status-${entry.id}`}
+                value={selectedStatus}
+                onChange={(event) =>
+                  onManualStatusChange(entry.id, event.target.value)
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-800"
+              >
+                {MANUAL_PARSE_STATUS_OPTIONS.map((status) => (
+                  <option key={status} value={status}>
+                    {parseStatusLabel(status)}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => onSaveManualStatus(entry.id)}
+                disabled={
+                  savingStatusIds.has(entry.id) ||
+                  selectedStatus === entry.fileInfo.parse_status
+                }
+                className="rounded-lg border px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                {savingStatusIds.has(entry.id) ? "保存中" : "保存状态"}
+              </button>
+            </div>
+          </div>
+        )}
+        {entry.fileInfo?.error?.message && (
+          <p className="mt-2 text-sm text-red-600">
+            {entry.fileInfo.error.message}
           </p>
         )}
         {entry.error && (
@@ -275,7 +369,7 @@ function TreeView({
           className="flex w-full items-center justify-between rounded-xl bg-slate-100 px-3 py-2 text-left font-medium text-slate-800 hover:bg-slate-200"
         >
           <span>
-            {isCollapsed ? "▶" : "▼"} 📁 {node.name}
+            {isCollapsed ? "展开" : "收起"} · {node.name}
           </span>
           <span className="text-xs text-slate-500">
             {node.children.length} 项
@@ -294,6 +388,10 @@ function TreeView({
             onApprove={onApprove}
             onRemove={onRemove}
             onCancel={onCancel}
+            manualStatuses={manualStatuses}
+            savingStatusIds={savingStatusIds}
+            onManualStatusChange={onManualStatusChange}
+            onSaveManualStatus={onSaveManualStatus}
           />
         ))}
     </div>
@@ -304,6 +402,17 @@ export default function UploadPage() {
   const [files, setFiles] = useState<UploadEntry[]>([]);
   const [workspaceRestored, setWorkspaceRestored] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [uploadMeta, setUploadMeta] = useState<UploadMetadata>({
+    subject: "math",
+    stage: "high_school",
+    license_type: "self",
+  });
+  const [manualStatuses, setManualStatuses] = useState<Record<string, string>>(
+    {},
+  );
+  const [savingStatusIds, setSavingStatusIds] = useState<Set<string>>(
+    new Set(),
+  );
   const [toast, setToast] = useState("");
   const folderInputRef = useRef<HTMLInputElement>(null);
   const pollRefs = useRef<Map<string, NodeJS.Timeout>>(new Map());
@@ -360,6 +469,21 @@ export default function UploadPage() {
       prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
     ), []);
 
+  const updateUploadMeta = useCallback(
+    (field: keyof UploadMetadata, value: string) => {
+      setUploadMeta((prev) => ({
+        ...prev,
+        [field]:
+          field === "source_year"
+            ? value
+              ? Number(value)
+              : undefined
+            : value || undefined,
+      }));
+    },
+    [],
+  );
+
   const startPolling = useCallback(
     (id: string, taskId: string, fileId: string) => {
       if (pollRefs.current.has(taskId)) return;
@@ -404,7 +528,7 @@ export default function UploadPage() {
         return;
       }
       try {
-        const result = await uploadFile(entry.file);
+        const result = await uploadFile(entry.file, uploadMeta);
         patchEntry(id, {
           uploadState: "polling",
           taskId: result.task_id,
@@ -412,6 +536,9 @@ export default function UploadPage() {
             file_id: result.file_id,
             filename: entry.name,
             file_type: "",
+            subject: uploadMeta.subject,
+            stage: uploadMeta.stage,
+            grade: uploadMeta.grade,
             parse_status: result.parse_status,
             draft_count: 0,
             low_confidence_count: 0,
@@ -428,7 +555,7 @@ export default function UploadPage() {
         });
       }
     },
-    [files, patchEntry, startPolling],
+    [files, patchEntry, startPolling, uploadMeta],
   );
 
   const uploadAll = () =>
@@ -472,6 +599,48 @@ export default function UploadPage() {
       }
     },
     [files, patchEntry, removeEntry],
+  );
+  const handleManualStatusChange = useCallback((id: string, status: string) => {
+    setManualStatuses((prev) => ({ ...prev, [id]: status }));
+  }, []);
+  const saveManualStatus = useCallback(
+    async (id: string) => {
+      const entry = files.find((item) => item.id === id);
+      const fileId = entry?.fileInfo?.file_id;
+      const status = manualStatuses[id] ?? entry?.fileInfo?.parse_status;
+      if (!entry || !fileId || !status) return;
+
+      setSavingStatusIds((prev) => new Set(prev).add(id));
+      try {
+        const fileInfo = await updateFile(fileId, { parse_status: status });
+        patchEntry(id, {
+          fileInfo,
+          uploadState:
+            entry.uploadState === "approved"
+              ? "approved"
+              : uploadStateFromParseStatus(fileInfo.parse_status),
+          error: undefined,
+        });
+        setManualStatuses((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setToast(`已将 ${entry.name} 标记为${parseStatusLabel(status)}。`);
+      } catch (err) {
+        const error = err as AxiosError<ApiErrorResponse>;
+        patchEntry(id, {
+          error: error.response?.data?.error?.message || error.message,
+        });
+      } finally {
+        setSavingStatusIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+    },
+    [files, manualStatuses, patchEntry],
   );
   const approveAll = () => {
     setFiles((prev) =>
@@ -553,36 +722,31 @@ export default function UploadPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-blue-50 p-8">
-      <div className="mx-auto max-w-7xl space-y-8">
+    <main className="min-h-screen bg-slate-50 p-6">
+      <div className="mx-auto max-w-7xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-sm font-semibold text-blue-600">
-              Frontend Enhancement Lab
-            </p>
-            <h1 className="text-3xl font-bold text-slate-950">
-              题库 MVP — 文件上传
-            </h1>
-            <p className="mt-2 text-slate-600">
-              支持递归导入、解析进度追踪、本地工作台恢复和审核入口保留；返回上传页后仍能找到已上传文件继续审核。
+            <h1 className="text-2xl font-semibold text-slate-950">文件导入</h1>
+            <p className="mt-1 text-sm text-slate-600">
+              上传试卷或图片，跟踪解析进度，完成后进入审核。
             </p>
           </div>
           <nav className="flex gap-3 text-sm">
             <Link
               href="/questions"
-              className="rounded-full border bg-white px-4 py-2 text-blue-700 hover:bg-blue-50"
+              className="rounded-lg border bg-white px-4 py-2 text-blue-700 hover:bg-blue-50"
             >
               浏览题库
             </Link>
             <Link
               href="/review"
-              className="rounded-full border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
             >
               审核页
             </Link>
             <a
               href="#workspace"
-              className="rounded-full border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
             >
               导入工作台
             </a>
@@ -598,7 +762,7 @@ export default function UploadPage() {
           ].map(([label, value]) => (
             <div
               key={label}
-              className="rounded-2xl border bg-white p-5 shadow-sm"
+              className="rounded-lg border bg-white p-4 shadow-sm"
             >
               <p className="text-sm text-slate-500">{label}</p>
               <p className="mt-2 text-2xl font-bold text-slate-900">{value}</p>
@@ -607,29 +771,28 @@ export default function UploadPage() {
         </section>
 
         <section className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-          <div className="rounded-3xl border bg-white p-6 shadow-sm">
+          <div className="rounded-lg border bg-white p-5 shadow-sm">
             <div
               {...getRootProps()}
-              className={`cursor-pointer rounded-3xl border-2 border-dashed p-12 text-center transition ${isDragActive ? "border-blue-500 bg-blue-50" : "border-slate-300 hover:border-blue-400 hover:bg-blue-50/40"}`}
+              className={`cursor-pointer rounded-lg border-2 border-dashed p-10 text-center transition ${isDragActive ? "border-blue-500 bg-blue-50" : "border-slate-300 hover:border-blue-400 hover:bg-blue-50/40"}`}
             >
               <input {...getInputProps()} />
-              <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-100 text-3xl">
-                📚
+              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-blue-100 text-sm font-semibold text-blue-700">
+                文件
               </div>
               <p className="text-lg font-semibold text-slate-900">
                 拖拽文件/文件夹到此处，或点击选择文件
               </p>
               <p className="mt-2 text-sm text-slate-500">
-                支持 PDF, DOCX, PNG, JPG, WebP（最大
-                100MB）；拖拽目录时会递归读取所有子文件夹。
+                支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB。
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
               <button
                 onClick={() => folderInputRef.current?.click()}
-                className="rounded-xl border px-4 py-2 text-sm font-medium hover:bg-slate-50"
+                className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
               >
-                选择整个文件夹
+                选择文件夹
               </button>
               <button
                 onClick={uploadAll}
@@ -640,20 +803,20 @@ export default function UploadPage() {
                       (f.uploadState === "idle" || f.uploadState === "error"),
                   )
                 }
-                className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
               >
-                一键上传待处理
+                上传待处理
               </button>
               <button
                 onClick={approveAll}
                 disabled={!files.some((f) => f.uploadState === "done")}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
               >
-                一键标记初审完成
+                标记完成
               </button>
               <button
                 onClick={() => setFiles([])}
-                className="rounded-xl border px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
+                className="rounded-lg border px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
               >
                 清空
               </button>
@@ -670,45 +833,123 @@ export default function UploadPage() {
               />
             </div>
             {fileRejections.length > 0 && (
-              <div className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+              <div className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
                 {fileRejections.length} 个文件因类型或大小限制被拒绝。
               </div>
             )}
             {toast && (
-              <div className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-700">
+              <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">
                 {toast}
               </div>
             )}
           </div>
 
-          <aside className="rounded-3xl border bg-slate-950 p-6 text-white shadow-sm">
-            <h2 className="text-xl font-semibold">交互增强</h2>
-            <ul className="mt-4 space-y-3 text-sm text-slate-200">
-              <li>✅ 递归目录导入：支持文件夹里的文件夹。</li>
-              <li>✅ 折叠式目录预览：按真实路径还原层级。</li>
-              <li>✅ 批量动作：一键上传、标记初审、快速进入草稿审核。</li>
-              <li>
-                ✅ 工作台持久化：已上传 file_id 会写入
-                localStorage，返回后无需重传即可继续审核。
-              </li>
-              <li>✅ 任务进度联动：轮询解析状态并展示低置信题量。</li>
-            </ul>
+          <aside className="rounded-lg border bg-white p-5 shadow-sm">
+            <h2 className="text-lg font-semibold text-slate-900">上传设置</h2>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <label className="text-sm text-slate-600">
+                学科
+                <select
+                  value={uploadMeta.subject || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("subject", event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                >
+                  <option value="math">数学</option>
+                  <option value="">未设置</option>
+                </select>
+              </label>
+              <label className="text-sm text-slate-600">
+                学段
+                <select
+                  value={uploadMeta.stage || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("stage", event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                >
+                  <option value="high_school">高中</option>
+                  <option value="middle_school">初中</option>
+                  <option value="">未设置</option>
+                </select>
+              </label>
+              <label className="text-sm text-slate-600">
+                年级
+                <input
+                  value={uploadMeta.grade || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("grade", event.target.value)
+                  }
+                  placeholder="例如 10"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                />
+              </label>
+              <label className="text-sm text-slate-600">
+                授权
+                <select
+                  value={uploadMeta.license_type || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("license_type", event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                >
+                  <option value="self">自有</option>
+                  <option value="adapted">改编</option>
+                  <option value="reference">引用</option>
+                  <option value="">未设置</option>
+                </select>
+              </label>
+              <label className="text-sm text-slate-600 sm:col-span-2">
+                来源
+                <input
+                  value={uploadMeta.source_name || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("source_name", event.target.value)
+                  }
+                  placeholder="试卷、讲义或资料名称"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                />
+              </label>
+              <label className="text-sm text-slate-600">
+                年份
+                <input
+                  value={uploadMeta.source_year || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("source_year", event.target.value)
+                  }
+                  inputMode="numeric"
+                  placeholder="例如 2026"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                />
+              </label>
+              <label className="text-sm text-slate-600">
+                地区
+                <input
+                  value={uploadMeta.source_region || ""}
+                  onChange={(event) =>
+                    updateUploadMeta("source_region", event.target.value)
+                  }
+                  placeholder="例如 上海"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                />
+              </label>
+            </div>
           </aside>
         </section>
 
         {files.length > 0 && (
           <section
             id="workspace"
-            className="rounded-3xl border bg-white p-6 shadow-sm"
+            className="rounded-lg border bg-white p-5 shadow-sm"
           >
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-xl font-semibold text-slate-900">
+                <h2 className="text-lg font-semibold text-slate-900">
                   导入工作台
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  已上传记录会自动保存到本机浏览器，返回本页后仍可通过 file_id
-                  进入审核。
+                  已上传文件会保留审核入口；需要时可人工校正文件状态。
                 </p>
               </div>
               <button
@@ -733,6 +974,10 @@ export default function UploadPage() {
               onApprove={approveEntry}
               onRemove={removeEntry}
               onCancel={cancelEntry}
+              manualStatuses={manualStatuses}
+              savingStatusIds={savingStatusIds}
+              onManualStatusChange={handleManualStatusChange}
+              onSaveManualStatus={saveManualStatus}
             />
           </section>
         )}

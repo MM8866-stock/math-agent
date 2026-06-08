@@ -26,6 +26,20 @@ class FileRetryRequest(BaseModel):
     page_range: list[int] | None = None  # MVP: reserved, not used
 
 
+class FilePatchRequest(BaseModel):
+    """PATCH /files/{file_id} for manual metadata/status correction."""
+    subject: str | None = None
+    stage: str | None = None
+    grade: str | None = None
+    parse_status: str | None = None
+    source_name: str | None = None
+    source_year: int | None = None
+    source_region: str | None = None
+    license_type: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
 # --- Response ---
 
 class FileUploadResponse(BaseModel):

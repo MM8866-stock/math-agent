@@ -37,6 +37,25 @@ class TestFileAPI:
         resp = await client.delete(f"/api/v1/files/{seed_file}")
         assert resp.status_code == 204
 
+    async def test_patch_file_status(self, client: AsyncClient, seed_file: uuid.UUID):
+        resp = await client.patch(
+            f"/api/v1/files/{seed_file}",
+            json={"parse_status": "failed", "error_message": "人工标记失败"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["parse_status"] == "failed"
+        assert data["error"]["message"] == "人工标记失败"
+
+    async def test_patch_file_rejects_invalid_status(
+        self, client: AsyncClient, seed_file: uuid.UUID
+    ):
+        resp = await client.patch(
+            f"/api/v1/files/{seed_file}",
+            json={"parse_status": "__invalid__"},
+        )
+        assert resp.status_code == 400
+
 
 @pytest.mark.asyncio
 class TestTaskAPI:

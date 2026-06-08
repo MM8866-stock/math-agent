@@ -35,12 +35,30 @@ export type FileInfo = {
   file_id: string
   filename: string
   file_type: string
+  subject?: string | null
+  stage?: string | null
+  grade?: string | null
+  total_pages?: number | null
   parse_status: string
   draft_count: number
   low_confidence_count: number
+  error?: { code?: string | null; message?: string | null } | null
   created_at: string
   updated_at: string
 }
+
+export type FilePatchRequest = Partial<{
+  subject: string
+  stage: string
+  grade: string
+  parse_status: string
+  source_name: string
+  source_year: number
+  source_region: string
+  license_type: string
+  error_code: string
+  error_message: string
+}>
 
 export type PageInfo = {
   page_no: number
@@ -304,6 +322,11 @@ export async function uploadFile(file: File, metadata: UploadMetadata = {}) {
 
 export async function getFileInfo(fileId: string) {
   const { data } = await api.get<FileInfo>(`/files/${fileId}`)
+  return data
+}
+
+export async function updateFile(fileId: string, body: FilePatchRequest) {
+  const { data } = await api.patch<FileInfo>(`/files/${fileId}`, body)
   return data
 }
 
