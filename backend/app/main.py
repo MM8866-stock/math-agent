@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.utils.errors import BusinessError, error_response
@@ -12,6 +13,9 @@ app = FastAPI(
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
 )
+
+# --- Mount Static Files for images ---
+app.mount("/api/v1/storage", StaticFiles(directory="storage"), name="storage")
 
 # --- CORS ---
 app.add_middleware(

@@ -690,7 +690,7 @@ export default function QuestionsPage() {
                           {TYPE_LABEL[q.question_type] || q.question_type}
                         </td>
                         <td className="p-3">
-                          <LatexRenderer text={q.stem_text} />
+                          <LatexRenderer text={q.stem_text} fileId={q.source_file_id} />
                           <div className="mt-2 flex flex-wrap gap-2">
                             <span className={`rounded-full px-2 py-1 text-xs ${getContentStatusTone(q.content_status)}`}>
                               内容 {getStatusLabel("content", q.content_status)}
@@ -728,7 +728,8 @@ export default function QuestionsPage() {
                 return (
                   <article
                     key={q.question_id}
-                    className={`rounded-2xl border bg-white p-5 shadow-sm transition hover:shadow-md ${selectedId === q.question_id ? "ring-2 ring-blue-400" : ""}`}
+                    onClick={() => setSelectedId(q.question_id)}
+                    className={`cursor-pointer rounded-2xl border bg-white p-5 shadow-sm transition hover:shadow-md ${selectedId === q.question_id ? "ring-2 ring-blue-400" : ""}`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex flex-wrap gap-2">
@@ -801,7 +802,7 @@ export default function QuestionsPage() {
                         </FieldBlock>
                         <FieldBlock label="解析">
                           {detail?.solution_text ? (
-                            <LatexRenderer text={detail.solution_text} />
+                            <LatexRenderer text={detail.solution_text} fileId={q.source_file_id} />
                           ) : (
                             "-"
                           )}
@@ -879,18 +880,18 @@ export default function QuestionsPage() {
                   </span>
                 </div>
                 <FieldBlock label="题干">
-                  <LatexRenderer text={selected.stem_text} />
+                  <LatexRenderer text={selected.stem_text} fileId={selected.source_file_id} />
                 </FieldBlock>
                 <FieldBlock label="答案">
                   {selected.answer_text ? (
-                    <LatexRenderer text={selected.answer_text} />
+                    <LatexRenderer text={selected.answer_text} fileId={selected.source_file_id} />
                   ) : (
                     "-"
                   )}
                 </FieldBlock>
                 <FieldBlock label="解析">
                   {selected.solution_text ? (
-                    <LatexRenderer text={selected.solution_text} />
+                    <LatexRenderer text={selected.solution_text} fileId={selected.source_file_id} />
                   ) : (
                     "-"
                   )}
