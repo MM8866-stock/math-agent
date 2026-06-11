@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import Link from "next/link";
+import { Skeleton } from "@/components/Skeleton";
 import LatexRenderer from "@/components/LatexRenderer";
 import {
   searchQuestions,
@@ -665,7 +666,21 @@ export default function QuestionsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {results.map((q) => (
+                    {loading ? (
+                      Array.from({ length: 5 }).map((_, i) => (
+                        <tr key={`sk-tbl-${i}`} className="border-t">
+                          <td className="p-3"><Skeleton className="h-5 w-16" /></td>
+                          <td className="p-3"><Skeleton className="h-5 w-full" /></td>
+                          <td className="p-3"><Skeleton className="h-5 w-32" /></td>
+                          <td className="p-3"><Skeleton className="h-5 w-8" /></td>
+                        </tr>
+                      ))
+                    ) : results.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="p-8 text-center text-slate-500">暂无题目</td>
+                      </tr>
+                    ) : (
+                      results.map((q) => (
                       <tr
                         key={q.question_id}
                         onClick={() => setSelectedId(q.question_id)}
@@ -693,12 +708,21 @@ export default function QuestionsPage() {
                           {details[q.question_id]?.version ?? "-"}
                         </td>
                       </tr>
-                    ))}
+                    )))}
                   </tbody>
                 </table>
               </div>
+            ) : loading ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={`sk-crd-${i}`} className="h-[200px] w-full" />
+                ))}
+              </div>
+            ) : results.length === 0 ? (
+              <div className="p-8 text-center text-slate-500 border rounded-2xl bg-white/50">暂无题目</div>
             ) : (
-              results.map((q) => {
+              <div className="grid gap-4 sm:grid-cols-2">
+                {results.map((q) => {
                 const detail = details[q.question_id];
                 const isExpanded = expanded.has(q.question_id);
                 return (
@@ -815,7 +839,8 @@ export default function QuestionsPage() {
                     )}
                   </article>
                 );
-              })
+              })}
+              </div>
             )}
             {total > pageSize && (
               <div className="flex justify-center gap-2 pt-4">

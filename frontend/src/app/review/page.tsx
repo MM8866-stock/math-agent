@@ -6,6 +6,9 @@ import { useSearchParams } from 'next/navigation'
 import type { AxiosError } from 'axios'
 import LatexRenderer from '@/components/LatexRenderer'
 import DraftCard from '@/components/DraftCard'
+import { toast } from 'sonner'
+import { Skeleton } from '@/components/Skeleton'
+import { Modal } from '@/components/Modal'
 import {
   listDrafts,
   getDraftDetail,
@@ -88,7 +91,9 @@ function ReviewContent() {
   const [metadataSuggestions, setMetadataSuggestions] = useState<MetadataSuggestion[]>([])
   const [ingestionIssues, setIngestionIssues] = useState<IngestionIssue[]>([])
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const [loadingDetail, setLoadingDetail] = useState(false)
+  const [deleteDraftId, setDeleteDraftId] = useState<string | null>(null)
+  const [batchPublishModalOpen, setBatchPublishModalOpen] = useState(false)
 
   // Load drafts
   const loadDrafts = useCallback(async () => {
@@ -126,6 +131,7 @@ function ReviewContent() {
 
   // Select a draft
   const handleSelect = async (draftId: string) => {
+    setLoadingDetail(true)
     try {
       const [detail, suggestions, issues] = await Promise.all([
         getDraftDetail(draftId),
@@ -142,7 +148,10 @@ function ReviewContent() {
       setEditDifficulty(String(detail.difficulty || 1))
       setEditing(false)
     } catch (err) {
+      toast.error('获取草稿详情失败')
       console.error('Failed to load draft detail:', err)
+    } finally {
+      setLoadingDetail(false)
     }
   }
 
@@ -369,27 +378,31 @@ function ReviewContent() {
     try {
       const result = await publishDraft(selectedDraft.draft_id, { subject, mode: publishMode })
       const warnings = result.warnings?.map(formatPublishWarning) || []
-      setNotice({
-        type: warnings.length ? 'warning' : 'success',
-        title: warnings.length ? '已发布，但仍有入库提示' : '发布成功',
-        message: warnings.length
-          ? '题目已进入正式题库，下面这些项建议后续复核。'
-          : '题目已进入正式题库。',
-        details: warnings,
-      })
+      if (warnings.length > 0) {
+        setNotice({
+          type: 'warning',
+          title: '已发布，但仍有入库提示',
+          message: '题目已进入正式题库，下面这些项建议后续复核。',
+          details: warnings,
+        })
+      } else {
+        toast.success('发布成功')
+      }
       setSelectedDraft(null)
       loadDrafts()
     } catch (err) {
-      setNotice({
-        type: 'error',
-        title: '发布失败',
-        message: getApiErrorMessage(err, '发布失败'),
-      })
+      toast.error(getApiErrorMessage(err, '发布失败'))
     }
   }
 
   // Batch publish
-  const handleBatchPublish = async () => {
+  const handleBatchPublish = () => {
+    if (selected.size === 0) return
+    setBatchPublishModalOpen(true)
+  }
+
+  const confirmBatchPublish = async () => {
+    setBatchPublishModalOpen(false)
     const ids = Array.from(selected)
     if (ids.length === 0) return
     try {
@@ -404,46 +417,42 @@ function ReviewContent() {
       const failedDetails = result.data.failed
         .map((item) => item.reason || item.draft_id)
         .slice(0, 8)
-      setNotice({
-        type: result.summary.failed_count || warningCount ? 'warning' : 'success',
-        title: '批量发布完成',
-        message: `成功 ${result.summary.success_count} 题，失败 ${result.summary.failed_count} 题，入库提示 ${warningCount} 条。`,
-        details: [...failedDetails, ...warningDetails],
-      })
+      if (result.summary.failed_count > 0 || warningCount > 0) {
+        setNotice({
+          type: 'warning',
+          title: '批量发布完成',
+          message: `成功 ${result.summary.success_count} 题，失败 ${result.summary.failed_count} 题，入库提示 ${warningCount} 条。`,
+          details: [
+            ...warningDetails.map((w) => `提示: ${w}`),
+            ...failedDetails.map((w) => `失败: ${w}`),
+          ],
+        })
+      } else {
+        toast.success(`成功批量发布 ${result.summary.success_count} 题`)
+      }
       setSelected(new Set())
       loadDrafts()
     } catch (err) {
-      setNotice({
-        type: 'error',
-        title: '批量发布失败',
-        message: getApiErrorMessage(err, '批量发布失败'),
-      })
+      toast.error(getApiErrorMessage(err, '批量发布请求失败'))
     }
   }
 
   // Delete draft
-  const handleDelete = async (draftId: string) => {
-    if (pendingDeleteId !== draftId) {
-      setPendingDeleteId(draftId)
-      setNotice({
-        type: 'warning',
-        title: '再次点击删除以确认',
-        message: '这只会删除当前草稿，不会影响已经发布到题库的题目。',
-      })
-      return
-    }
+  const handleDelete = (draftId: string) => {
+    setDeleteDraftId(draftId)
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteDraftId) return
     try {
-      await deleteDraft(draftId)
-      if (selectedDraft?.draft_id === draftId) setSelectedDraft(null)
-      setPendingDeleteId(null)
-      setNotice({ type: 'success', title: '草稿已删除' })
+      await deleteDraft(deleteDraftId)
+      if (selectedDraft?.draft_id === deleteDraftId) setSelectedDraft(null)
+      toast.success('草稿已删除')
       loadDrafts()
     } catch (err) {
-      setNotice({
-        type: 'error',
-        title: '删除失败',
-        message: getApiErrorMessage(err, '删除失败'),
-      })
+      toast.error(getApiErrorMessage(err, '删除失败'))
+    } finally {
+      setDeleteDraftId(null)
     }
   }
 
@@ -645,7 +654,14 @@ function ReviewContent() {
 
           {/* Draft detail */}
           <div className="w-1/2 overflow-auto p-6 border-l border-slate-200/60 bg-white/40 backdrop-blur-sm">
-            {selectedDraft ? (
+            {loadingDetail ? (
+              <div className="space-y-6">
+                <Skeleton className="h-8 w-1/3" />
+                <Skeleton className="h-40 w-full" />
+                <Skeleton className="h-20 w-full" />
+                <Skeleton className="h-20 w-full" />
+              </div>
+            ) : selectedDraft ? (
               <div className="space-y-6">
                 <div className="flex items-center justify-between">
                   <h3 className="text-lg font-semibold">
@@ -922,6 +938,23 @@ function ReviewContent() {
           </div>
         </div>
       </div>
+      <Modal
+        isOpen={!!deleteDraftId}
+        onClose={() => setDeleteDraftId(null)}
+        onConfirm={confirmDelete}
+        title="确认删除草稿"
+        description="此操作只会删除当前草稿，不会影响已经发布到题库的题目。此操作不可恢复。"
+        variant="danger"
+        confirmText="删除"
+      />
+      <Modal
+        isOpen={batchPublishModalOpen}
+        onClose={() => setBatchPublishModalOpen(false)}
+        onConfirm={confirmBatchPublish}
+        title="确认批量发布"
+        description={`您选中了 ${selected.size} 个草稿。即将以 "${publishMode}" 模式发布入库，请确认继续。`}
+        confirmText="批量发布"
+      />
     </div>
   )
 }

@@ -1,6 +1,9 @@
 "use client";
 
 import React, {
+"use client";
+
+import React, {
   useState,
   useCallback,
   useEffect,
@@ -9,6 +12,7 @@ import React, {
 } from "react";
 import Link from "next/link";
 import { useDropzone } from "react-dropzone";
+import { toast } from "sonner";
 import type { AxiosError } from "axios";
 import {
   cancelFile,
@@ -413,7 +417,7 @@ export default function UploadPage() {
   const [savingStatusIds, setSavingStatusIds] = useState<Set<string>>(
     new Set(),
   );
-  const [toast, setToast] = useState("");
+  const [fileRejections, setFileRejections] = useState<File[]>([]);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const pollRefs = useRef<Map<string, NodeJS.Timeout>>(new Map());
 
@@ -442,13 +446,14 @@ export default function UploadPage() {
     (acceptedFiles: File[]) => addFiles(acceptedFiles),
     [addFiles],
   );
-  const { getRootProps, getInputProps, isDragActive, fileRejections } =
+  const { getRootProps, getInputProps, isDragActive } =
     useDropzone({
       onDrop,
       getFilesFromEvent: getImportFilesFromEvent,
       accept: ACCEPTED_DROPZONE_TYPES,
       maxSize: MAX_IMPORT_FILE_SIZE,
       noClick: false,
+      onDropRejected: (rejections) => setFileRejections(rejections.map(r => r.file)),
     });
 
   const stats = useMemo(
@@ -468,6 +473,10 @@ export default function UploadPage() {
     setFiles((prev) =>
       prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
     ), []);
+
+  const deleteEntry = useCallback((id: string) => {
+    setFiles((prev) => prev.filter((entry) => entry.id !== id));
+  }, []);
 
   const updateUploadMeta = useCallback(
     (field: keyof UploadMetadata, value: string) => {
@@ -495,7 +504,7 @@ export default function UploadPage() {
             clearInterval(interval);
             pollRefs.current.delete(taskId);
             if (status.status === "canceled") {
-              setFiles((prev) => prev.filter((entry) => entry.id !== id));
+              deleteEntry(id);
               return;
             }
             const info = await getFileInfo(fileId);
@@ -511,7 +520,7 @@ export default function UploadPage() {
       }, 3000);
       pollRefs.current.set(taskId, interval);
     },
-    [patchEntry],
+    [patchEntry, deleteEntry],
   );
 
   const handleUpload = useCallback(
@@ -569,8 +578,8 @@ export default function UploadPage() {
   const approveEntry = (id: string) =>
     patchEntry(id, { uploadState: "approved" });
   const removeEntry = useCallback((id: string) => {
-    setFiles((prev) => prev.filter((entry) => entry.id !== id));
-  }, []);
+    deleteEntry(id);
+  }, [deleteEntry]);
   const cancelEntry = useCallback(
     async (id: string) => {
       const entry = files.find((item) => item.id === id);
@@ -583,14 +592,14 @@ export default function UploadPage() {
         }
       }
       if (!entry.fileInfo?.file_id) {
-        removeEntry(id);
+        deleteEntry(id);
         return;
       }
       patchEntry(id, { error: "正在取消并清理临时文件..." });
       try {
         await cancelFile(entry.fileInfo.file_id);
-        setFiles((prev) => prev.filter((item) => item.id !== id));
-        setToast("已取消导入，并清理上传文件与解析中间结果。");
+        deleteEntry(id);
+        toast.success("已取消导入，并清理上传文件与解析中间结果。");
       } catch (err) {
         const error = err as AxiosError<ApiErrorResponse>;
         patchEntry(id, {
@@ -598,7 +607,7 @@ export default function UploadPage() {
         });
       }
     },
-    [files, patchEntry, removeEntry],
+    [files, patchEntry, deleteEntry],
   );
   const handleManualStatusChange = useCallback((id: string, status: string) => {
     setManualStatuses((prev) => ({ ...prev, [id]: status }));
@@ -626,7 +635,7 @@ export default function UploadPage() {
           delete next[id];
           return next;
         });
-        setToast(`已将 ${entry.name} 标记为${parseStatusLabel(status)}。`);
+        toast.success(`已将 ${entry.name} 标记为${parseStatusLabel(status)}。`);
       } catch (err) {
         const error = err as AxiosError<ApiErrorResponse>;
         patchEntry(id, {
@@ -650,7 +659,7 @@ export default function UploadPage() {
           : entry,
       ),
     );
-    setToast("已一键标记所有解析完成文件，可继续进入草稿审核进行精修。");
+    toast.success("已一键标记所有解析完成文件，可继续进入草稿审核进行精修。");
   };
 
   useEffect(() => {
@@ -848,11 +857,6 @@ export default function UploadPage() {
             {fileRejections.length > 0 && (
               <div className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
                 {fileRejections.length} 个文件因类型或大小限制被拒绝。
-              </div>
-            )}
-            {toast && (
-              <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">
-                {toast}
               </div>
             )}
           </div>
