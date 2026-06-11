@@ -76,11 +76,13 @@ export const mockQuestions = [
     stem_text: '已知集合 $A=\\{1,2,3\\}$，$B=\\{2,3,4\\}$，求 $A \\cap B$。',
     stem_highlight: null,
     answer_text: 'A',
+    options_json: { A: '{2,3}', B: '{1,2}', C: '{3,4}', D: '{1,4}' },
     source_file_id: 'file-001',
     subject: 'math',
     stage: 'high_school',
     grade: '10',
     license_type: 'cc-by-4.0',
+    version: 3,
     created_at: '2024-01-01T00:00:00Z',
   },
 ]

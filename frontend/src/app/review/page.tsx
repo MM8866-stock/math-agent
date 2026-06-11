@@ -415,7 +415,7 @@ function ReviewContent() {
         .flatMap((item) => (item.warnings || []).map(formatPublishWarning))
         .slice(0, 8)
       const failedDetails = result.data.failed
-        .map((item) => item.reason || item.draft_id)
+        .map((item) => item.message || item.error_code || item.draft_id)
         .slice(0, 8)
       if (result.summary.failed_count > 0 || warningCount > 0) {
         setNotice({
@@ -921,12 +921,12 @@ function ReviewContent() {
                   <button
                     onClick={() => handleDelete(selectedDraft.draft_id)}
                     className={`px-4 py-2 rounded ${
-                      pendingDeleteId === selectedDraft.draft_id
+                      deleteDraftId === selectedDraft.draft_id
                         ? 'bg-red-600 text-white hover:bg-red-700'
                         : 'bg-red-100 text-red-600 hover:bg-red-200'
                     }`}
                   >
-                    {pendingDeleteId === selectedDraft.draft_id ? '确认删除' : '删除'}
+                    {deleteDraftId === selectedDraft.draft_id ? '确认删除' : '删除'}
                   </button>
                 </div>
               </div>

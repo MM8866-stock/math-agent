@@ -65,7 +65,7 @@ describe('Question browser integration', () => {
     const user = userEvent.setup()
     const { container } = render(<QuestionsPage />)
 
-    await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('共 1 条结果')).toBeInTheDocument())
     await user.type(screen.getByPlaceholderText('搜索关键词...'), '集合')
     await user.click(screen.getByRole('button', { name: '搜索' }))
 
@@ -79,13 +79,14 @@ describe('Question browser integration', () => {
     render(<QuestionsPage />)
 
     expect(await screen.findByText('题库浏览')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('共 1 条结果')).toBeInTheDocument())
 
     expect(screen.getByText('当前结果')).toBeInTheDocument()
     expect(screen.getByText('题型分布')).toBeInTheDocument()
     expect(screen.getByText('完整详情面板')).toBeInTheDocument()
-    expect(screen.getAllByText('选项').length).toBeGreaterThan(0)
+    expect(await screen.findByText('选项')).toBeInTheDocument()
     expect(screen.getByText('{2,3}')).toBeInTheDocument()
+    expect(await screen.findByText(/figure-001\.png/)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '展开选项/解析/来源' }))
     expect(screen.getByText('审计')).toBeInTheDocument()
@@ -99,7 +100,7 @@ describe('Question browser integration', () => {
     await user.type(screen.getByPlaceholderText('搜索关键词...'), '集合')
     await user.selectOptions(screen.getByDisplayValue('全部题型'), 'choice')
     await user.click(screen.getByRole('button', { name: '搜索' }))
-    await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('共 1 条结果')).toBeInTheDocument())
   })
 
   it('escapes fallback stem highlights when API does not return highlighted HTML', async () => {
@@ -153,7 +154,7 @@ describe('Question browser integration', () => {
 
     const { container } = render(<QuestionsPage />)
 
-    await waitFor(() => expect(screen.getByText('共 1 条结果；已加载 1 条详情')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('共 1 条结果')).toBeInTheDocument())
     expect(container.querySelector('img')).toBeNull()
     expect(screen.getAllByText(maliciousStem).length).toBeGreaterThan(0)
   })

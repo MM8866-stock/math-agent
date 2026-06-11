@@ -6,7 +6,7 @@ import katex from 'katex'
 interface LatexRendererProps {
   text: string
   className?: string
-  fileId?: string
+  fileId?: string | null
 }
 
 /**
@@ -32,11 +32,18 @@ export default function LatexRenderer({ text, className = '', fileId }: LatexRen
           return <BlockLatex key={i} latex={part.content} />
         }
         if (part.type === 'image') {
-          let src = part.content
-          if (src.startsWith('images/') && fileId) {
-            const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
-            src = `${apiBase}/api/v1/storage/${fileId}/mineru_output/${src}`
+          // Image paths come from OCR/LLM-produced markdown (untrusted).
+          // Only MinerU-relative `images/...` paths are allowed; anything
+          // else (external URLs etc.) is never used as an img src.
+          if (!part.content.startsWith('images/') || !fileId) {
+            return (
+              <span key={i} className="text-xs text-slate-400" title={part.content}>
+                [图片不可用]
+              </span>
+            )
           }
+          const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
+          const src = `${apiBase}/api/v1/storage/${fileId}/mineru_output/${part.content}`
           return (
             <span key={i} className="block my-2 text-center">
               <img src={src} alt={part.alt || ''} className="max-w-full rounded-md border shadow-sm mx-auto" />
@@ -145,21 +152,23 @@ function BlockLatex({ latex }: { latex: string }) {
     html = null
   }
 
+  // span + display:block — the renderer's root is a <span>, and a <div>
+  // inside it is invalid HTML that breaks SSR hydration.
   if (html !== null) {
     return (
-      <div
-        className="block-latex my-2 text-center"
+      <span
+        className="block-latex block my-2 text-center"
         dangerouslySetInnerHTML={{ __html: html }}
       />
     )
   }
 
   return (
-    <div
+    <span
       className="block bg-red-100 text-red-800 p-2 rounded font-mono text-xs my-2"
       title="LaTeX render error"
     >
       $${latex}$$
-    </div>
+    </span>
   )
 }

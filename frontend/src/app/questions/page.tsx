@@ -147,9 +147,13 @@ function formatSourcePages(pages?: Array<Record<string, unknown>> | null) {
     .join("、") || `${pages.length} 处来源`;
 }
 
-function renderHighlightedText(text: string, keyword: string): React.ReactNode {
+function renderHighlightedText(
+  text: string,
+  keyword: string,
+  fileId?: string | null,
+): React.ReactNode {
   const trimmedKeyword = keyword.trim();
-  if (!trimmedKeyword) return <LatexRenderer text={text} />;
+  if (!trimmedKeyword) return <LatexRenderer text={text} fileId={fileId ?? undefined} />;
 
   const parts: React.ReactNode[] = [];
   const latexPattern = /\$\$[\s\S]*?\$\$|\$[^$\n]+?\$/g;
@@ -166,7 +170,9 @@ function renderHighlightedText(text: string, keyword: string): React.ReactNode {
         ),
       );
     }
-    parts.push(<LatexRenderer key={`latex-${match.index}`} text={match[0]} />);
+    parts.push(
+      <LatexRenderer key={`latex-${match.index}`} text={match[0]} fileId={fileId ?? undefined} />,
+    );
     lastIndex = match.index + match[0].length;
   }
 
@@ -180,7 +186,7 @@ function renderHighlightedText(text: string, keyword: string): React.ReactNode {
     );
   }
 
-  return parts.length > 0 ? parts : <LatexRenderer text={text} />;
+  return parts.length > 0 ? parts : <LatexRenderer text={text} fileId={fileId ?? undefined} />;
 }
 
 function renderHighlightedPlainText(
@@ -249,6 +255,24 @@ export default function QuestionsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const didInitialSearch = useRef(false);
+  // Mirror of `details` for synchronous cache checks; details are fetched
+  // lazily (selection/expand) instead of one request per search result.
+  const detailsRef = useRef<Record<string, QuestionDetail>>({});
+  const inflightDetails = useRef<Set<string>>(new Set());
+
+  const ensureDetail = useCallback(async (id: string | null) => {
+    if (!id || detailsRef.current[id] || inflightDetails.current.has(id)) return;
+    inflightDetails.current.add(id);
+    try {
+      const detail = await getQuestionDetail(id);
+      detailsRef.current = { ...detailsRef.current, [id]: detail };
+      setDetails(detailsRef.current);
+    } catch (err) {
+      console.error("Failed to load question detail:", err);
+    } finally {
+      inflightDetails.current.delete(id);
+    }
+  }, []);
 
   const doSearch = useCallback(
     async (nextPage = page, overrides: Partial<SearchFormState> = {}) => {
@@ -297,21 +321,10 @@ export default function QuestionsPage() {
         setResults(sortedItems);
         setTotal(res.total);
         setPage(res.page);
-        const detailPairs = await Promise.allSettled(
-          sortedItems.map(
-            async (item) =>
-              [
-                item.question_id,
-                await getQuestionDetail(item.question_id),
-              ] as const,
-          ),
-        );
-        const detailMap: Record<string, QuestionDetail> = {};
-        detailPairs.forEach((pair) => {
-          if (pair.status === "fulfilled")
-            detailMap[pair.value[0]] = pair.value[1];
-        });
-        setDetails(detailMap);
+        detailsRef.current = {};
+        inflightDetails.current.clear();
+        setDetails({});
+        setExpanded(new Set());
         setSelectedId(sortedItems[0]?.question_id ?? null);
       } catch (err) {
         setError(
@@ -356,6 +369,10 @@ export default function QuestionsPage() {
     return () => window.clearTimeout(timer);
   }, [doSearch]); // initial full database browse
 
+  useEffect(() => {
+    void ensureDetail(selectedId);
+  }, [selectedId, ensureDetail]);
+
   const selected = selectedId ? details[selectedId] : null;
   const facets = useMemo(() => {
     const byType = new Map<string, number>();
@@ -390,13 +407,15 @@ export default function QuestionsPage() {
     void doSearch(1, EMPTY_SEARCH_FORM);
   };
 
-  const toggleExpanded = (id: string) =>
+  const toggleExpanded = (id: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    void ensureDetail(id);
+  };
 
   return (
     <main className="min-h-screen bg-slate-50/50 p-8 relative overflow-hidden">
@@ -650,9 +669,7 @@ export default function QuestionsPage() {
         <div className="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
           <section className="space-y-4">
             <div className="text-sm text-slate-500">
-              {loading
-                ? "加载数据库内容中..."
-                : `共 ${total} 条结果；已加载 ${Object.keys(details).length} 条详情`}
+              {loading ? "加载数据库内容中..." : `共 ${total} 条结果`}
             </div>
             {viewMode === "table" ? (
               <div className="overflow-hidden rounded-2xl border bg-white">
@@ -704,9 +721,7 @@ export default function QuestionsPage() {
                           </div>
                         </td>
                         <td className="p-3">{getAnswerPreview(q.answer_text)}</td>
-                        <td className="p-3">
-                          {details[q.question_id]?.version ?? "-"}
-                        </td>
+                        <td className="p-3">{q.version}</td>
                       </tr>
                     )))}
                   </tbody>
@@ -757,20 +772,23 @@ export default function QuestionsPage() {
                         )}
                       </div>
                       <button
-                        onClick={() => setSelectedId(q.question_id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedId(q.question_id);
+                        }}
                         className="text-sm text-blue-700 hover:underline"
                       >
                         查看完整详情
                       </button>
                     </div>
                     <div className="mt-3 text-slate-900">
-                      {renderHighlightedText(q.stem_text, query)}
+                      {renderHighlightedText(q.stem_text, query, q.source_file_id)}
                     </div>
-                    {q.question_type === "choice" && detail?.options_json && (
+                    {q.question_type === "choice" && q.options_json && (
                       <div className="mt-3 grid gap-1 text-sm text-slate-700 sm:grid-cols-2">
-                        {Object.entries(detail.options_json).map(([key, value]) => (
+                        {Object.entries(q.options_json).map(([key, value]) => (
                           <div key={key} className="rounded bg-slate-50 px-2 py-1">
-                            <LatexRenderer text={`${key}. ${value}`} />
+                            <LatexRenderer text={`${key}. ${value}`} fileId={q.source_file_id ?? undefined} />
                           </div>
                         ))}
                       </div>
@@ -778,11 +796,14 @@ export default function QuestionsPage() {
                     {q.answer_text && (
                       <div className="mt-3 text-sm text-slate-600">
                         <span className="font-medium">答案: </span>
-                        <LatexRenderer text={q.answer_text} />
+                        <LatexRenderer text={q.answer_text} fileId={q.source_file_id ?? undefined} />
                       </div>
                     )}
                     <button
-                      onClick={() => toggleExpanded(q.question_id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleExpanded(q.question_id);
+                      }}
                       className="mt-3 text-sm text-blue-700 hover:underline"
                     >
                       {isExpanded ? "收起扩展信息" : "展开选项/解析/来源"}
@@ -790,8 +811,8 @@ export default function QuestionsPage() {
                     {isExpanded && (
                       <div className="mt-4 grid gap-3 md:grid-cols-2">
                         <FieldBlock label="选项">
-                          {detail?.options_json
-                            ? Object.entries(detail.options_json).map(
+                          {q.options_json
+                            ? Object.entries(q.options_json).map(
                                 ([key, value]) => (
                                   <p key={key}>
                                     {key}. {value}
@@ -802,9 +823,11 @@ export default function QuestionsPage() {
                         </FieldBlock>
                         <FieldBlock label="解析">
                           {detail?.solution_text ? (
-                            <LatexRenderer text={detail.solution_text} fileId={q.source_file_id} />
-                          ) : (
+                            <LatexRenderer text={detail.solution_text} fileId={q.source_file_id ?? undefined} />
+                          ) : detail ? (
                             "-"
+                          ) : (
+                            "详情加载中..."
                           )}
                         </FieldBlock>
                         <FieldBlock label="来源">
@@ -813,11 +836,11 @@ export default function QuestionsPage() {
                           草稿 {detail?.source_draft_id || "-"}
                         </FieldBlock>
                         <FieldBlock label="审计">
-                          内容 {getStatusLabel("content", detail?.content_status)}
+                          内容 {getStatusLabel("content", q.content_status)}
                           <br />
-                          元数据 {getStatusLabel("metadata", detail?.metadata_status)}
+                          元数据 {getStatusLabel("metadata", q.metadata_status)}
                           <br />
-                          版本 {detail?.version ?? "-"}
+                          版本 {q.version}
                           <br />
                           更新{" "}
                           {detail?.updated_at
@@ -963,8 +986,15 @@ export default function QuestionsPage() {
                       页码信息：{formatSourcePages(selected.source_pages)}
                     </p>
                   )}
+                  {selected.figures && selected.figures.length > 0 && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      附图：{selected.figures.join("、")}
+                    </p>
+                  )}
                 </FieldBlock>
               </div>
+            ) : selectedId ? (
+              <p className="mt-4 text-sm text-slate-500">详情加载中...</p>
             ) : (
               <p className="mt-4 text-sm text-slate-500">
                 请选择一道题查看数据库完整内容。

@@ -120,7 +120,7 @@ export type DraftSummary = {
   draft_id: string
   file_id: string
   question_no?: number | null
-  stem_text: string
+  stem_text?: string | null
   question_type: string
   confidence?: number | null
   binding_status?: string | null
@@ -231,7 +231,7 @@ export type PublishResponse = {
 export type BatchPublishResponse = {
   data: {
     succeeded: Array<{ draft_id: string; question_id: string; warnings?: string[] }>
-    failed: Array<{ draft_id: string; reason?: string }>
+    failed: Array<{ draft_id: string; error_code?: string; message?: string }>
   }
   summary: {
     total: number
@@ -246,6 +246,7 @@ export type QuestionSummary = {
   stem_text: string
   stem_highlight?: string | null
   answer_text?: string | null
+  options_json?: Record<string, string> | null
   source_file_id?: string | null
   subject: string
   stage?: string | null
@@ -258,11 +259,11 @@ export type QuestionSummary = {
   difficulty_label?: string | null
   metadata_status?: string | null
   content_status?: string | null
+  version: number
   created_at: string
 }
 
 export type QuestionDetail = QuestionSummary & {
-  options_json?: Record<string, string> | null
   solution_text?: string | null
   source_draft_id?: string | null
   source_pages?: Array<Record<string, unknown>> | null
@@ -273,7 +274,6 @@ export type QuestionDetail = QuestionSummary & {
   created_by?: string | null
   approved_by?: string | null
   approved_at?: string | null
-  version: number
   updated_at: string
   difficulty_meta?: Record<string, unknown> | null
   difficulty_rubric_id?: string | null
