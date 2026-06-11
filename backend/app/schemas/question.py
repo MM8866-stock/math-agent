@@ -64,6 +64,7 @@ class QuestionSummary(BaseModel):
     stem_text: str
     stem_highlight: str | None = None
     answer_text: str | None = None
+    options_json: dict[str, str] | None = None
     source_file_id: UUID | None = None
     subject: str
     stage: str | None = None
@@ -76,12 +77,12 @@ class QuestionSummary(BaseModel):
     difficulty_label: str | None = None
     metadata_status: str | None = None
     content_status: str | None = None
+    version: int
     created_at: datetime
 
 
 class QuestionDetail(QuestionSummary):
     """GET /questions/{question_id} — full info."""
-    options_json: dict[str, str] | None = None
     solution_text: str | None = None
     source_draft_id: UUID | None = None
     source_pages: list[dict[str, Any]] | None = None
@@ -92,7 +93,6 @@ class QuestionDetail(QuestionSummary):
     created_by: UUID | None = None
     approved_by: UUID | None = None
     approved_at: datetime | None = None
-    version: int
     updated_at: datetime
     difficulty_meta: dict[str, Any] | None = None
     difficulty_rubric_id: UUID | None = None

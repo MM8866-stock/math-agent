@@ -496,12 +496,17 @@ async def split_markdown_with_llm(markdown_text: str) -> list[QuestionCandidate]
 
 
 async def split_pages_with_llm(
-    page_markdowns: list[str],
+    pages: list[tuple[int, str]],
     fallback_markdown: str,
     on_page_done: Callable[[int, int], None] | None = None,
     on_llm_call: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[QuestionCandidate]:
-    """Split page-by-page with LLM to avoid oversized prompts."""
+    """Split page-by-page with LLM to avoid oversized prompts.
+
+    `pages` carries real document page numbers as (page_no, markdown) pairs —
+    pages without text blocks may be absent, so list position must never be
+    used as a page number.
+    """
     if os.environ.get("E2E_TEST") or not settings.LLM_API_URL:
         return split_markdown(fallback_markdown)
 
@@ -509,17 +514,21 @@ async def split_pages_with_llm(
     line_offset = 0
     failed_pages = 0
 
-    for page_index, page_markdown in enumerate(page_markdowns, start=1):
+    for position, (page_no, page_markdown) in enumerate(pages):
         page_text = page_markdown.strip()
         if not page_text:
             if on_page_done:
-                on_page_done(page_index, len(page_markdowns))
+                on_page_done(position + 1, len(pages))
             continue
 
         rule_candidates = split_markdown(page_text)
-        next_page = page_markdowns[page_index].strip() if page_index < len(page_markdowns) else ""
+        next_page_no: int | None = None
+        next_page = ""
+        if position + 1 < len(pages):
+            next_page_no = pages[position + 1][0]
+            next_page = pages[position + 1][1].strip()
         prompt = _build_page_prompt(
-            page_no=page_index,
+            page_no=page_no,
             current_page=page_text,
             next_page=next_page,
             rule_candidates=rule_candidates,
@@ -532,22 +541,22 @@ async def split_pages_with_llm(
                 started_at,
             )
             if on_llm_call:
-                on_llm_call(metrics.to_log_dict(stage="splitting", page_no=page_index))
+                on_llm_call(metrics.to_log_dict(stage="splitting", page_no=page_no))
             page_candidates = _parse_llm_questions(data)
             logger.info(
                 "LLM page split page=%d produced %d candidates (rule had %d)",
-                page_index,
+                page_no,
                 len(page_candidates),
                 len(rule_candidates),
             )
         except LlmSplitCallError as exc:
             failed_pages += 1
             if on_llm_call:
-                on_llm_call(exc.metrics.to_log_dict(stage="splitting", page_no=page_index))
+                on_llm_call(exc.metrics.to_log_dict(stage="splitting", page_no=page_no))
             page_candidates = rule_candidates
             logger.warning(
                 "LLM page split failed page=%d, falling back to page rules: %r",
-                page_index,
+                page_no,
                 exc.original,
             )
         except Exception as exc:
@@ -555,7 +564,7 @@ async def split_pages_with_llm(
             page_candidates = rule_candidates
             logger.warning(
                 "LLM page split failed page=%d, falling back to page rules: %r",
-                page_index,
+                page_no,
                 exc,
             )
 
@@ -564,13 +573,15 @@ async def split_pages_with_llm(
             local_end = candidate.source_line_end
             candidate.source_line_start = line_offset + local_start
             candidate.source_line_end = line_offset + local_end
-            candidate.source_page_start = page_index
-            candidate.source_page_end = min(page_index + 1, len(page_markdowns))
+            candidate.source_page_start = page_no
+            # Cross-page continuations are merged from the next text page's
+            # context, so the binding window must cover that real page number.
+            candidate.source_page_end = next_page_no if next_page_no is not None else page_no
             all_candidates.append(candidate)
 
         line_offset += page_text.count("\n") + 1
         if on_page_done:
-            on_page_done(page_index, len(page_markdowns))
+            on_page_done(position + 1, len(pages))
 
     if all_candidates:
         logger.info(

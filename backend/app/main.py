@@ -1,11 +1,13 @@
 """FastAPI application entry point."""
 
+import uuid
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 from app.config import settings
-from app.utils.errors import BusinessError, error_response
+from app.utils.errors import BusinessError, ErrorCode, error_response
 
 app = FastAPI(
     title=settings.APP_NAME,
@@ -13,9 +15,6 @@ app = FastAPI(
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
 )
-
-# --- Mount Static Files for images ---
-app.mount("/api/v1/storage", StaticFiles(directory="storage"), name="storage")
 
 # --- CORS ---
 app.add_middleware(
@@ -42,6 +41,25 @@ async def business_error_handler(request: Request, exc: BusinessError):
 @app.get("/api/v1/health")
 async def health_check():
     return {"status": "ok"}
+
+
+# --- Parsed question images ---
+# Deliberately narrow: only MinerU-extracted images are public. Mounting the
+# whole storage dir would also expose uploaded source documents.
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+@app.get("/api/v1/storage/{file_id}/mineru_output/images/{image_name}")
+async def get_parse_image(file_id: uuid.UUID, image_name: str):
+    images_dir = (settings.STORAGE_ROOT / str(file_id) / "mineru_output" / "images").resolve()
+    target = (images_dir / image_name).resolve()
+    if (
+        target.parent != images_dir
+        or target.suffix.lower() not in _IMAGE_SUFFIXES
+        or not target.is_file()
+    ):
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Image not found")
+    return FileResponse(target)
 
 
 # --- Default taxonomy seed ---

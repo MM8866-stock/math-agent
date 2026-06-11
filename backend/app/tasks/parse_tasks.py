@@ -18,9 +18,11 @@ from app.models.llm_call_log import LlmCallLog
 from app.models.processing_task import ProcessingTask, TaskStage, TaskStatus
 from app.models.question_draft import (
     BindingStatus,
+    ContentStatus,
     QuestionDraft,
     QuestionType,
 )
+from app.models.question_ingestion_issue import IngestionIssueSeverity
 from app.pipeline.block_binder import bind_questions
 from app.pipeline.confidence import compute_confidence, should_trigger_llm
 from app.pipeline.llm_splitter import split_pages_with_llm
@@ -39,6 +41,29 @@ logger = logging.getLogger(__name__)
 
 class PipelineCanceled(Exception):
     pass
+
+
+def _question_no_continuity(candidates) -> list[bool]:
+    """Flag candidates whose question_no breaks the detected sequence.
+
+    A gap, repeat, or backward jump usually means a question was missed or
+    merged during splitting, so both neighbours of the break are flagged.
+    Restarting at 1 is treated as a new numbered section (例题/变式/分卷),
+    not a break.
+    """
+    flags = [True] * len(candidates)
+    prev_no: int | None = None
+    prev_idx: int | None = None
+    for idx, candidate in enumerate(candidates):
+        no = candidate.question_no
+        if no is None:
+            continue
+        if prev_no is not None and no != prev_no + 1 and no != 1:
+            flags[idx] = False
+            if prev_idx is not None:
+                flags[prev_idx] = False
+        prev_no, prev_idx = no, idx
+    return flags
 
 
 def _raise_if_canceled(session, task: ProcessingTask) -> None:
@@ -116,10 +141,14 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
 
         file_path = Path(file.storage_path)
         if file.file_type.value == "docx":
-            # Convert Word to PDF using docx2pdf or similar
-            logger.info("Converting DOCX to PDF (placeholder)")
-            # For MVP, we assume the file is already a PDF or image
-            pass
+            # Word conversion is not implemented; failing fast beats a confusing
+            # MinerU error on a format it cannot parse.
+            _fail_task(
+                session, task, file,
+                "UNSUPPORTED_FORMAT",
+                "暂不支持 Word 文档解析，请先转换为 PDF 后重新上传",
+            )
+            return
 
         # --- Stage 2: MinerU submit + poll ---
         _update_stage(session, task, file, TaskStage.mineru_submitting, 0.10, ParseStatus.parsing)
@@ -167,8 +196,14 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             block_text = block.markdown_text or block.text or ""
             if block_text.strip():
                 page_blocks[block.page_no].append((block.reading_order, block_text.strip()))
-        page_markdowns = [
-            "\n\n".join(text for _, text in sorted(page_blocks[page_no], key=lambda item: item[0]))
+        # Keep real page numbers paired with their markdown: pages without text
+        # blocks (pure-figure pages etc.) are absent, so positional indexing
+        # would shift every later question's source page.
+        page_payloads = [
+            (
+                page_no,
+                "\n\n".join(text for _, text in sorted(page_blocks[page_no], key=lambda item: item[0])),
+            )
             for page_no in sorted(page_blocks)
         ]
 
@@ -214,7 +249,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
 
         candidates = asyncio.run(
             split_pages_with_llm(
-                page_markdowns,
+                page_payloads,
                 result.full_md,
                 on_page_done=_split_progress,
                 on_llm_call=_record_llm_call,
@@ -246,17 +281,27 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
 
         created_drafts: list[QuestionDraft] = []
         draft_issues: list[tuple[QuestionDraft, list[dict]]] = []
-        for candidate, bind_result in zip(candidates, binding_results):
+        continuity_flags = _question_no_continuity(candidates)
+        for candidate, bind_result, question_no_continuous in zip(
+            candidates, binding_results, continuity_flags
+        ):
             _raise_if_canceled(session, task)
+            source_page_numbers = {
+                item.get("page_no")
+                for item in (bind_result.source_pages or [])
+                if isinstance(item, dict) and item.get("page_no") is not None
+            }
             # Compute confidence
             conf = compute_confidence(
                 question_no_detected=candidate.question_no is not None,
+                question_no_continuous=question_no_continuous,
                 stem_text=candidate.stem_text,
                 question_type=candidate.question_type,
                 options_json=candidate.options_json,
                 answer_text=candidate.answer_text,
                 solution_text=candidate.solution_text,
                 source_bbox=bind_result.source_bbox,
+                cross_page=len(source_page_numbers) > 1,
             )
 
             # Map question type string to enum
@@ -274,7 +319,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             # Determine if LLM needed
             need_llm = should_trigger_llm(
                 conf, candidate.stem_text, candidate.question_type,
-                candidate.options_json, True,
+                candidate.options_json, question_no_continuous,
             )
 
             draft = QuestionDraft(
@@ -299,6 +344,17 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 need_llm_correction=need_llm,
             )
             issues = apply_content_quality(draft)
+            if not question_no_continuous:
+                issues.append(
+                    {
+                        "issue_type": "question_no_discontinuous",
+                        "severity": IngestionIssueSeverity.warning,
+                        "message": "题号不连续，可能存在漏题或并题",
+                        "details": {"question_no": candidate.question_no},
+                    }
+                )
+                if draft.content_status == ContentStatus.ready:
+                    draft.content_status = ContentStatus.needs_review
             session.add(draft)
             created_drafts.append(draft)
             draft_issues.append((draft, issues))
@@ -391,16 +447,39 @@ def llm_correct_draft(self, draft_id: str, task_id: str):
         finally:
             loop.close()
 
-        # Apply auto-apply fields
+        # Apply auto-apply fields. Field names come from LLM output (whose
+        # input is untrusted document text), so only content fields may be
+        # written — never workflow/state columns.
         from app.models.question_draft import LlmStatus
 
+        correctable_fields = {
+            "stem_text", "options_json", "answer_text", "solution_text", "question_type",
+        }
         for field_name, value in result.get("auto_apply", {}).items():
-            if hasattr(draft, field_name):
-                setattr(draft, field_name, value)
+            if field_name not in correctable_fields:
+                logger.warning(
+                    "Ignoring non-correctable field %r in LLM auto_apply for draft %s",
+                    field_name, draft_id,
+                )
+                continue
+            if field_name == "question_type":
+                try:
+                    value = QuestionType(value)
+                except ValueError:
+                    logger.warning(
+                        "Ignoring invalid question_type %r from LLM for draft %s",
+                        value, draft_id,
+                    )
+                    continue
+            setattr(draft, field_name, value)
 
         # Store suggestions
         draft.llm_suggestions = result.get("suggestions", {})
         draft.llm_status = LlmStatus.corrected
+
+        # Content changed — re-derive quality status and record fresh issues.
+        issues = apply_content_quality(draft)
+        record_ingestion_issues(session, draft, issues, stage="llm_correction")
 
         task.status = TaskStatus.succeeded
         task.finished_at = datetime.now(timezone.utc)

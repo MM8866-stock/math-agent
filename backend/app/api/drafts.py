@@ -1,10 +1,12 @@
 """Draft CRUD, publish, split, merge endpoints."""
 
+import asyncio
 import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
@@ -13,6 +15,7 @@ from app.models.question_draft import (
     ContentStatus,
     MetadataStatus,
     QuestionDraft,
+    QuestionType,
     ReviewStatus,
 )
 from app.models.question import Question
@@ -40,7 +43,7 @@ from app.schemas.draft import (
     PublishRequest,
     PublishResponse,
 )
-from app.utils.errors import BusinessError, ErrorCode
+from app.utils.errors import BusinessError, ErrorCode, coerce_enum as _coerce_enum
 from app.database import SyncSessionLocal
 from app.services.classification_service import (
     apply_classification_to_draft,
@@ -308,21 +311,35 @@ async def patch_draft(
         "difficulty_rubric_id", "classification_status",
         "classification_confidence", "content_status", "metadata_status",
     ]
+    # Nullable content fields that an explicit null may clear (e.g. wiping a
+    # mis-recognized answer). Workflow fields and stem stay non-clearable.
+    clearable_fields = {
+        "options_json", "answer_text", "solution_text", "review_comment",
+        "primary_topic_id", "knowledge_points", "difficulty",
+        "difficulty_score", "difficulty_label", "difficulty_meta",
+        "difficulty_rubric_id", "classification_confidence",
+    }
     for field_name in editable_fields:
-        value = getattr(body, field_name, None)
+        if field_name not in body.model_fields_set:
+            continue
+        value = getattr(body, field_name)
+        if value is None and field_name not in clearable_fields:
+            continue
         if value is not None:
-            if field_name == "classification_status":
-                value = ClassificationStatus(value)
+            if field_name == "question_type":
+                value = _coerce_enum(QuestionType, value, "question_type")
+            elif field_name == "classification_status":
+                value = _coerce_enum(ClassificationStatus, value, "classification_status")
                 draft.metadata_status = _metadata_status_from_classification(value)
             elif field_name == "content_status":
-                value = ContentStatus(value)
+                value = _coerce_enum(ContentStatus, value, "content_status")
             elif field_name == "metadata_status":
-                value = MetadataStatus(value)
+                value = _coerce_enum(MetadataStatus, value, "metadata_status")
                 draft.classification_status = ClassificationStatus(value.value)
-            setattr(draft, field_name, value)
-            current_edited_fields.append(field_name)
-            if field_name not in edited and field_name != "review_comment":
-                edited.append(field_name)
+        setattr(draft, field_name, value)
+        current_edited_fields.append(field_name)
+        if field_name not in edited and field_name != "review_comment":
+            edited.append(field_name)
 
     draft.human_edited_fields = edited
     draft.last_human_edited_at = datetime.now(timezone.utc)
@@ -358,30 +375,36 @@ async def classify_draft(
     db: AsyncSession = Depends(get_async_session),
 ):
     """Manually rerun topic and difficulty classification for one draft."""
-    with SyncSessionLocal() as sync_session:
-        draft = sync_session.get(QuestionDraft, draft_id)
-        if not draft:
-            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-        apply_classification_to_draft(
-            sync_session,
-            draft,
-            file_id=draft.file_id,
-            task_id=None,
-            force_llm=False,
-        )
-        sync_session.commit()
-        return DraftClassifyResponse(
-            draft_id=draft.id,
-            classification_status=draft.classification_status.value,
-            metadata_status=draft.metadata_status.value,
-            primary_topic_id=draft.primary_topic_id,
-            knowledge_points=draft.knowledge_points,
-            difficulty=draft.difficulty,
-            difficulty_score=draft.difficulty_score,
-            difficulty_label=draft.difficulty_label,
-            difficulty_meta=draft.difficulty_meta,
-            classification_error=draft.classification_error,
-        )
+
+    def _classify_sync() -> DraftClassifyResponse:
+        # Sync session + sync LLM client with retry/backoff — must run in a
+        # worker thread so it cannot stall the event loop.
+        with SyncSessionLocal() as sync_session:
+            draft = sync_session.get(QuestionDraft, draft_id)
+            if not draft:
+                raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
+            apply_classification_to_draft(
+                sync_session,
+                draft,
+                file_id=draft.file_id,
+                task_id=None,
+                force_llm=False,
+            )
+            sync_session.commit()
+            return DraftClassifyResponse(
+                draft_id=draft.id,
+                classification_status=draft.classification_status.value,
+                metadata_status=draft.metadata_status.value,
+                primary_topic_id=draft.primary_topic_id,
+                knowledge_points=draft.knowledge_points,
+                difficulty=draft.difficulty,
+                difficulty_score=draft.difficulty_score,
+                difficulty_label=draft.difficulty_label,
+                difficulty_meta=draft.difficulty_meta,
+                classification_error=draft.classification_error,
+            )
+
+    return await asyncio.to_thread(_classify_sync)
 
 
 @router.get("/{draft_id}/metadata-suggestions", response_model=list[MetadataSuggestionResponse])
@@ -642,7 +665,12 @@ async def publish_draft(
 
     question = _build_question_from_draft(draft, body, source_file)
     db.add(question)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Partial unique index on questions.source_draft_id — concurrent or
+        # repeated publish of the same draft.
+        raise BusinessError(ErrorCode.DUPLICATE_PUBLISH, "Draft already published")
     await _link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
     warnings = _publish_warnings(draft, subject=body.subject, mode=body.mode)
 
@@ -699,25 +727,29 @@ async def batch_publish(
                     "message": exc.message,
                 })
                 continue
-            file_result = await db.execute(select(File).where(File.id == draft.file_id))
-            source_file = file_result.scalar_one_or_none()
+            # Savepoint per draft: one failed flush must not poison the
+            # session (and roll back already-succeeded drafts) for the rest
+            # of the batch.
+            async with db.begin_nested():
+                file_result = await db.execute(select(File).where(File.id == draft.file_id))
+                source_file = file_result.scalar_one_or_none()
 
-            question = _build_question_from_draft(draft, body, source_file)
-            db.add(question)
-            await db.flush()
-            await _link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
-            warnings = _publish_warnings(draft, subject=body.subject, mode=body.mode)
+                question = _build_question_from_draft(draft, body, source_file)
+                db.add(question)
+                await db.flush()
+                await _link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+                warnings = _publish_warnings(draft, subject=body.subject, mode=body.mode)
 
-            draft.review_status = ReviewStatus.published
-            draft.content_status = ContentStatus.published
+                draft.review_status = ReviewStatus.published
+                draft.content_status = ContentStatus.published
 
-            lineage = QuestionLineage(
-                question_id=question.id,
-                draft_id=draft.id,
-                action=LineageAction.created,
-                changes={"source": "batch_publish"},
-            )
-            db.add(lineage)
+                lineage = QuestionLineage(
+                    question_id=question.id,
+                    draft_id=draft.id,
+                    action=LineageAction.created,
+                    changes={"source": "batch_publish"},
+                )
+                db.add(lineage)
 
             succeeded.append({
                 "draft_id": str(draft_id),
@@ -725,6 +757,12 @@ async def batch_publish(
                 "warnings": warnings,
             })
 
+        except IntegrityError:
+            failed.append({
+                "draft_id": str(draft_id),
+                "error_code": ErrorCode.DUPLICATE_PUBLISH.value,
+                "message": "Draft already published",
+            })
         except Exception as exc:
             failed.append({
                 "draft_id": str(draft_id),
