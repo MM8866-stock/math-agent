@@ -398,46 +398,50 @@ export default function QuestionsPage() {
     });
 
   return (
-    <main className="min-h-screen bg-slate-50 p-8">
-      <div className="mx-auto max-w-7xl space-y-6">
-        <header className="flex flex-wrap items-end justify-between gap-4">
+    <main className="min-h-screen bg-slate-50/50 p-8 relative overflow-hidden">
+      {/* Background ambient blobs */}
+      <div className="absolute top-[-10%] right-[-5%] w-[40%] h-[40%] rounded-full bg-[var(--color-gemini-blue)] opacity-[0.03] blur-[100px] pointer-events-none" />
+      <div className="absolute top-[30%] left-[-10%] w-[30%] h-[40%] rounded-full bg-[var(--color-gemini-purple)] opacity-[0.03] blur-[100px] pointer-events-none" />
+
+      <div className="mx-auto max-w-7xl space-y-8 relative z-10">
+        <header className="flex flex-wrap items-end justify-between gap-4 py-4">
           <div>
-            <p className="text-sm font-semibold text-blue-600">
+            <p className="text-sm font-semibold text-[var(--color-gemini-blue)] tracking-wider uppercase mb-1">
               题库工作台
             </p>
-            <h1 className="text-3xl font-bold text-slate-950">题库浏览</h1>
-            <p className="mt-2 text-slate-600">
+            <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-[var(--color-gemini-blue)] to-[var(--color-gemini-purple)] animate-gradient inline-block">题库浏览</h1>
+            <p className="mt-2 text-slate-500 font-medium">
               检查正式入库题目的题干、答案、知识点、难度和来源信息；优先处理缺答案、未确认元数据和需复核内容。
             </p>
           </div>
           <Link
             href="/"
-            className="rounded-full border bg-white px-4 py-2 text-sm text-blue-700 hover:bg-blue-50"
+            className="rounded-full border border-slate-200 bg-white/70 backdrop-blur-md px-6 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-blue-600 transition-colors shadow-sm hover:shadow-md"
           >
             ← 返回上传页
           </Link>
         </header>
 
         <section className="grid gap-4 md:grid-cols-4">
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">当前结果</p>
-            <p className="mt-2 text-2xl font-bold">{total}</p>
+          <div className="rounded-3xl bg-white/70 backdrop-blur-xl border border-slate-100 p-6 shadow-sm hover:shadow-md transition-shadow">
+            <p className="text-sm font-medium text-slate-500">当前结果</p>
+            <p className="mt-2 text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-br from-slate-800 to-slate-500">{total}</p>
           </div>
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">本页有答案</p>
-            <p className="mt-2 text-2xl font-bold">{facets.withAnswer}</p>
+          <div className="rounded-3xl bg-white/70 backdrop-blur-xl border border-slate-100 p-6 shadow-sm hover:shadow-md transition-shadow">
+            <p className="text-sm font-medium text-slate-500">本页有答案</p>
+            <p className="mt-2 text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-br from-slate-800 to-slate-500">{facets.withAnswer}</p>
           </div>
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">题型分布</p>
-            <p className="mt-2 text-sm text-slate-700">
+          <div className="rounded-3xl bg-white/70 backdrop-blur-xl border border-slate-100 p-6 shadow-sm hover:shadow-md transition-shadow">
+            <p className="text-sm font-medium text-slate-500">题型分布</p>
+            <p className="mt-3 text-sm font-medium text-slate-600 leading-relaxed">
               {Array.from(facets.byType)
                 .map(([k, v]) => `${TYPE_LABEL[k] || k} ${v}`)
                 .join(" · ") || "-"}
             </p>
           </div>
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">学科分布</p>
-            <p className="mt-2 text-sm text-slate-700">
+          <div className="rounded-3xl bg-white/70 backdrop-blur-xl border border-slate-100 p-6 shadow-sm hover:shadow-md transition-shadow">
+            <p className="text-sm font-medium text-slate-500">学科分布</p>
+            <p className="mt-3 text-sm font-medium text-slate-600 leading-relaxed">
               {Array.from(facets.bySubject)
                 .map(([k, v]) => `${getSubjectLabel(k)} ${v}`)
                 .join(" · ") || "-"}
@@ -450,7 +454,7 @@ export default function QuestionsPage() {
             e.preventDefault();
             void doSearch(1);
           }}
-          className="rounded-3xl border bg-white p-5 shadow-sm"
+          className="rounded-[2rem] border border-slate-100 bg-white/80 backdrop-blur-md p-6 shadow-sm"
         >
           <div className="grid gap-3 lg:grid-cols-[1.5fr_repeat(4,minmax(120px,1fr))]">
             <input

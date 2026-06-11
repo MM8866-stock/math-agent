@@ -489,22 +489,25 @@ function ReviewContent() {
     : ''
 
   return (
-    <div className="flex h-screen">
+    <div className="flex h-screen bg-slate-50/50">
       {/* Left: Page Preview placeholder */}
-      <div className="w-1/3 border-r bg-gray-50 p-4 overflow-auto">
-        <h2 className="text-lg font-semibold mb-4">页面预览</h2>
-        <div className="text-sm text-gray-400 text-center mt-20">
+      <div className="w-1/3 border-r border-slate-200/60 bg-white/60 backdrop-blur-xl p-6 overflow-auto shadow-[4px_0_24px_rgba(0,0,0,0.02)] z-10">
+        <h2 className="text-xl font-semibold mb-4 bg-clip-text text-transparent bg-gradient-to-r from-[var(--color-gemini-blue)] to-[var(--color-gemini-purple)]">页面预览</h2>
+        <div className="text-sm text-slate-400 text-center mt-20 p-8 rounded-3xl border-2 border-dashed border-slate-200">
           页面图预览（bbox 高亮联动）<br />
           需要后端提供页面图 URL
         </div>
       </div>
 
       {/* Right: Draft list + detail */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden relative">
+        {/* Background ambient blobs */}
+        <div className="absolute top-[20%] right-[10%] w-[50%] h-[50%] rounded-full bg-[var(--color-gemini-purple)] opacity-[0.02] blur-[120px] pointer-events-none" />
+        
         {/* Toolbar */}
-        <div className="border-b p-4 flex items-center gap-4">
-          <h2 className="text-lg font-semibold">
-            草稿审核 <span className="text-sm text-gray-500">({total} 题)</span>
+        <div className="border-b border-slate-200/60 p-4 px-6 flex items-center gap-4 bg-white/60 backdrop-blur-xl z-10">
+          <h2 className="text-xl font-bold text-slate-800">
+            草稿审核 <span className="text-sm font-normal text-slate-500">({total} 题)</span>
           </h2>
           <label className="text-sm">
             学科:
@@ -619,11 +622,11 @@ function ReviewContent() {
           </div>
         )}
 
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex flex-1 overflow-hidden relative z-10">
           {/* Draft list */}
-          <div className="w-1/2 overflow-auto p-4 space-y-2">
+          <div className="w-1/2 overflow-auto p-6 space-y-3 bg-slate-50/30">
             {!isValidFileId ? (
-              <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 shadow-sm">
                 当前审核链接的 file_id 无效，请从上传完成后的“审核”按钮进入。
               </div>
             ) : (
@@ -641,9 +644,9 @@ function ReviewContent() {
           </div>
 
           {/* Draft detail */}
-          <div className="w-1/2 overflow-auto p-4 border-l">
+          <div className="w-1/2 overflow-auto p-6 border-l border-slate-200/60 bg-white/40 backdrop-blur-sm">
             {selectedDraft ? (
-              <div className="space-y-4">
+              <div className="space-y-6">
                 <div className="flex items-center justify-between">
                   <h3 className="text-lg font-semibold">
                     题目 #{selectedDraft.question_no || '?'}

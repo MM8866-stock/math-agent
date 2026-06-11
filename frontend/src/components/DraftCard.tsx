@@ -37,8 +37,10 @@ export default function DraftCard({
     <div
       data-testid={`draft-card-${draft.draft_id}`}
       onClick={() => onSelect(draft.draft_id)}
-      className={`p-3 border rounded cursor-pointer transition-colors ${
-        isSelected ? 'border-blue-500 bg-blue-50' : 'hover:bg-gray-50'
+      className={`p-4 rounded-2xl cursor-pointer transition-all duration-300 ease-in-out border ${
+        isSelected
+          ? 'border-[var(--color-gemini-blue)] bg-blue-50/50 shadow-md ring-1 ring-[var(--color-gemini-blue)] scale-[1.01]'
+          : 'border-slate-100 bg-white shadow-sm hover:shadow-md hover:border-slate-200 hover:-translate-y-0.5'
       }`}
     >
       <div className="flex items-center gap-2">

@@ -219,7 +219,7 @@ function TreeView({
     );
     return (
       <div
-        className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+        className="rounded-2xl border border-slate-100 bg-white shadow-sm hover:shadow-md transition-shadow p-5"
         style={{ marginLeft: level * 16 }}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -722,12 +722,18 @@ export default function UploadPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-7xl space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-4">
+    <main className="min-h-screen bg-slate-50/50 p-6 relative overflow-hidden">
+      {/* Background ambient blobs */}
+      <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-[var(--color-gemini-blue)] opacity-[0.03] blur-[100px] pointer-events-none" />
+      <div className="absolute top-[20%] right-[-5%] w-[30%] h-[40%] rounded-full bg-[var(--color-gemini-purple)] opacity-[0.03] blur-[100px] pointer-events-none" />
+      
+      <div className="mx-auto max-w-7xl space-y-8 relative z-10">
+        <header className="flex flex-wrap items-center justify-between gap-4 py-4">
           <div>
-            <h1 className="text-2xl font-semibold text-slate-950">文件导入</h1>
-            <p className="mt-1 text-sm text-slate-600">
+            <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-[var(--color-gemini-blue)] to-[var(--color-gemini-purple)] animate-gradient inline-block">
+              题库 MVP
+            </h1>
+            <p className="mt-2 text-sm font-medium text-slate-500">
               上传试卷或图片，跟踪解析进度，完成后进入审核。
             </p>
           </div>
@@ -771,19 +777,26 @@ export default function UploadPage() {
         </section>
 
         <section className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-          <div className="rounded-lg border bg-white p-5 shadow-sm">
+          <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
             <div
               {...getRootProps()}
-              className={`cursor-pointer rounded-lg border-2 border-dashed p-10 text-center transition ${isDragActive ? "border-blue-500 bg-blue-50" : "border-slate-300 hover:border-blue-400 hover:bg-blue-50/40"}`}
+              className={`relative overflow-hidden rounded-2xl cursor-pointer p-12 text-center transition-all duration-300 ease-in-out border-2 ${
+                isDragActive 
+                  ? "border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]" 
+                  : "border-slate-200 hover:border-[var(--color-gemini-purple)] hover:shadow-[0_8px_30px_rgba(138,43,226,0.08)] hover:-translate-y-1 bg-slate-50/30"
+              }`}
             >
+              <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[rgba(255,255,255,0.4)] to-transparent pointer-events-none opacity-0 group-hover:animate-gradient" />
               <input {...getInputProps()} />
-              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-blue-100 text-sm font-semibold text-blue-700">
-                文件
+              <div className={`mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-full transition-colors duration-300 ${isDragActive ? 'bg-blue-100 text-blue-600' : 'bg-white shadow-sm text-blue-600'}`}>
+                <svg className={`w-8 h-8 ${isDragActive ? 'animate-bounce' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                </svg>
               </div>
-              <p className="text-lg font-semibold text-slate-900">
+              <p className="text-xl font-medium text-slate-700">
                 拖拽文件/文件夹到此处，或点击选择文件
               </p>
-              <p className="mt-2 text-sm text-slate-500">
+              <p className="mt-3 text-sm font-medium text-slate-400">
                 支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB。
               </p>
             </div>
