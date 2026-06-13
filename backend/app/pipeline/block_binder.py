@@ -293,7 +293,7 @@ def _bind_single(
         # treating repeated math wording as a global binding failure.
         if best_score >= 0.35 or avg_score >= 0.30:
             status = "success"
-        elif best_score >= 0.18 or matching_blocks:
+        elif best_score >= 0.18:
             status = "low_confidence"
         else:
             status = "failed"

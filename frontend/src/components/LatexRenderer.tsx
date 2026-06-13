@@ -6,6 +6,7 @@ import katex from 'katex'
 interface LatexRendererProps {
   text: string
   className?: string
+  fileId?: string | null
 }
 
 /**
@@ -13,7 +14,7 @@ interface LatexRendererProps {
  * - throwOnError=false: invalid LaTeX shows red background + source
  * - No dangerouslySetInnerHTML with untrusted content
  */
-export default function LatexRenderer({ text, className = '' }: LatexRendererProps) {
+export default function LatexRenderer({ text, className = '', fileId }: LatexRendererProps) {
   const parts = useMemo(() => parseLatexText(text || ''), [text])
 
   if (!text) return null
@@ -30,6 +31,25 @@ export default function LatexRenderer({ text, className = '' }: LatexRendererPro
         if (part.type === 'block') {
           return <BlockLatex key={i} latex={part.content} />
         }
+        if (part.type === 'image') {
+          // Image paths come from OCR/LLM-produced markdown (untrusted).
+          // Only MinerU-relative `images/...` paths are allowed; anything
+          // else (external URLs etc.) is never used as an img src.
+          if (!part.content.startsWith('images/') || !fileId) {
+            return (
+              <span key={i} className="text-xs text-slate-400" title={part.content}>
+                [图片不可用]
+              </span>
+            )
+          }
+          const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
+          const src = `${apiBase}/api/v1/storage/${fileId}/mineru_output/${part.content}`
+          return (
+            <span key={i} className="block my-2 text-center">
+              <img src={src} alt={part.alt || ''} className="max-w-full rounded-md border shadow-sm mx-auto" />
+            </span>
+          )
+        }
         return null
       })}
     </span>
@@ -37,14 +57,26 @@ export default function LatexRenderer({ text, className = '' }: LatexRendererPro
 }
 
 interface Part {
-  type: 'text' | 'inline' | 'block'
+  type: 'text' | 'inline' | 'block' | 'image'
   content: string
+  alt?: string
+}
+
+function preprocessRawLatex(text: string): string {
+  if (!text) return text
+  // Wrap common raw LaTeX commands that MinerU might miss $ for.
+  // Negative lookbehind (?<!\$) and lookahead (?!\$) avoid double wrapping.
+  let processed = text.replace(/(?<!\$)\\overrightarrow{[^}]+}(?!\$)/g, (m) => `$${m}$`)
+  processed = processed.replace(/(?<!\$)\\triangle\s*[A-Z0-9]+(?!\$)/g, (m) => `$${m}$`)
+  processed = processed.replace(/(?<!\$)\\angle\s*[A-Z0-9]+(?!\$)/g, (m) => `$${m}$`)
+  return processed
 }
 
 function parseLatexText(text: string): Part[] {
   const parts: Part[] = []
-  // Match $$...$$ (block) and $...$ (inline)
-  const regex = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g
+  text = preprocessRawLatex(text)
+  // Match $$...$$ (block), $...$ (inline), or ![](...) (image)
+  const regex = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$|!\[([^\]]*)\]\(([^)]+)\)/g
   let lastIndex = 0
   let match
 
@@ -60,6 +92,9 @@ function parseLatexText(text: string): Part[] {
     } else if (match[2] !== undefined) {
       // Inline formula $...$
       parts.push({ type: 'inline', content: match[2].trim() })
+    } else if (match[4] !== undefined) {
+      // Markdown image ![](...)
+      parts.push({ type: 'image', alt: match[3], content: match[4] })
     }
 
     lastIndex = match.index + match[0].length
@@ -117,21 +152,23 @@ function BlockLatex({ latex }: { latex: string }) {
     html = null
   }
 
+  // span + display:block — the renderer's root is a <span>, and a <div>
+  // inside it is invalid HTML that breaks SSR hydration.
   if (html !== null) {
     return (
-      <div
-        className="block-latex my-2 text-center"
+      <span
+        className="block-latex block my-2 text-center"
         dangerouslySetInnerHTML={{ __html: html }}
       />
     )
   }
 
   return (
-    <div
+    <span
       className="block bg-red-100 text-red-800 p-2 rounded font-mono text-xs my-2"
       title="LaTeX render error"
     >
       $${latex}$$
-    </div>
+    </span>
   )
 }

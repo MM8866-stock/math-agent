@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_async_session
 from app.models.file import File, LicenseType
 from app.models.question import Question, QualityStatus
-from app.models.question_draft import ContentStatus, MetadataStatus
+from app.models.question_draft import (
+    ClassificationStatus,
+    ContentStatus,
+    MetadataStatus,
+    QuestionType,
+)
 from app.models.question_lineage import QuestionLineage, LineageAction
 from app.schemas.common import PaginatedResponse
 from app.schemas.question import (
@@ -20,7 +25,7 @@ from app.schemas.question import (
     QuestionPatchResponse,
     QuestionSummary,
 )
-from app.utils.errors import BusinessError, ErrorCode
+from app.utils.errors import BusinessError, ErrorCode, coerce_enum as _coerce_enum
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -55,12 +60,13 @@ async def search_questions(
     # Text search using tsvector
     if q:
         ts_query = func.plainto_tsquery("simple", q)
-        like_query = f"%{q}%"
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_query = f"%{escaped}%"
         query = query.where(
             or_(
                 Question.stem_tsv.op("@@")(ts_query),
-                Question.stem_text.ilike(like_query),
-                Question.answer_text.ilike(like_query),
+                Question.stem_text.ilike(like_query, escape="\\"),
+                Question.answer_text.ilike(like_query, escape="\\"),
             )
         )
 
@@ -151,6 +157,7 @@ async def search_questions(
             stem_text=q_.stem_text,
             stem_highlight=None,  # TODO: highlight matching terms
             answer_text=q_.answer_text,
+            options_json=q_.options_json,
             source_file_id=q_.source_file_id,
             subject=q_.subject,
             stage=q_.stage,
@@ -163,6 +170,7 @@ async def search_questions(
             difficulty_label=q_.difficulty_label,
             metadata_status=q_.metadata_status.value if q_.metadata_status else None,
             content_status=q_.content_status.value if q_.content_status else None,
+            version=q_.version,
             created_at=q_.created_at,
         )
         for q_ in questions
@@ -252,17 +260,36 @@ async def patch_question(
         "difficulty_rubric_id", "classification_status",
         "metadata_status", "content_status",
     ]
+    # Nullable fields an explicit null may clear; required columns
+    # (subject/stem_text/question_type) and workflow statuses stay non-clearable.
+    clearable = {
+        "stage", "grade", "options_json", "answer_text", "solution_text",
+        "primary_topic_id", "knowledge_points", "difficulty",
+        "difficulty_score", "difficulty_label", "difficulty_meta",
+        "difficulty_rubric_id",
+    }
     for field_name in editable:
-        new_val = getattr(body, field_name, None)
+        if field_name not in body.model_fields_set:
+            continue
+        new_val = getattr(body, field_name)
+        if new_val is None and field_name not in clearable:
+            continue
         if new_val is not None:
-            if field_name == "metadata_status":
-                new_val = MetadataStatus(new_val)
+            if field_name == "question_type":
+                new_val = _coerce_enum(QuestionType, new_val, "question_type")
+            elif field_name == "metadata_status":
+                new_val = _coerce_enum(MetadataStatus, new_val, "metadata_status")
             elif field_name == "content_status":
-                new_val = ContentStatus(new_val)
-            old_val = getattr(q, field_name)
-            if old_val != new_val:
-                changes[field_name] = {"before": str(old_val), "after": str(new_val)}
-                setattr(q, field_name, new_val)
+                new_val = _coerce_enum(ContentStatus, new_val, "content_status")
+            elif field_name == "classification_status":
+                # Stored as plain string on Question; validate values anyway.
+                new_val = _coerce_enum(
+                    ClassificationStatus, new_val, "classification_status"
+                ).value
+        old_val = getattr(q, field_name)
+        if old_val != new_val:
+            changes[field_name] = {"before": str(old_val), "after": str(new_val)}
+            setattr(q, field_name, new_val)
 
     q.version += 1
 

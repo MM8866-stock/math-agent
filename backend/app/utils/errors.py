@@ -104,6 +104,17 @@ class BusinessError(Exception):
         super().__init__(message)
 
 
+def coerce_enum(enum_cls, value, field_name: str):
+    """Convert a raw request string to an enum member, raising 400 not 500."""
+    try:
+        return enum_cls(value)
+    except ValueError:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Invalid {field_name}: {value!r}",
+        )
+
+
 def error_response(
     request: Request | None,
     code: ErrorCode,
