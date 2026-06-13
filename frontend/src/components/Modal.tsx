@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 
 interface ModalProps {
   isOpen: boolean
@@ -23,10 +23,7 @@ export function Modal({
   cancelText = '取消',
   variant = 'primary',
 }: ModalProps) {
-  const [mounted, setMounted] = useState(false)
-
   useEffect(() => {
-    setMounted(true)
     if (isOpen) {
       document.body.style.overflow = 'hidden'
     } else {
@@ -37,7 +34,6 @@ export function Modal({
     }
   }, [isOpen])
 
-  if (!mounted) return null
   if (!isOpen) return null
 
   return (

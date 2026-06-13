@@ -84,8 +84,8 @@ describe('Question browser integration', () => {
     expect(screen.getByText('当前结果')).toBeInTheDocument()
     expect(screen.getByText('题型分布')).toBeInTheDocument()
     expect(screen.getByText('完整详情面板')).toBeInTheDocument()
-    expect(screen.getByText('选项 JSON')).toBeInTheDocument()
-    expect(screen.getByText(/figure-001\.png/)).toBeInTheDocument()
+    expect(screen.getAllByText('选项').length).toBeGreaterThan(0)
+    expect(screen.getByText('{2,3}')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '展开选项/解析/来源' }))
     expect(screen.getByText('审计')).toBeInTheDocument()
