@@ -37,8 +37,8 @@ describe('DraftCard', () => {
   it('renders question number, type, and review status', () => {
     render(<DraftCard {...defaultProps} />)
     expect(screen.getByText('#5')).toBeInTheDocument()
-    expect(screen.getByText('choice')).toBeInTheDocument()
-    expect(screen.getByTestId('review-status')).toHaveTextContent('pending')
+    expect(screen.getByText('选择题')).toBeInTheDocument()
+    expect(screen.getByTestId('review-status')).toHaveTextContent('待审核')
   })
 
   it('renders stem text truncated to 100 chars', () => {
@@ -88,14 +88,14 @@ describe('DraftCard', () => {
   it('applies selected style when isSelected=true', () => {
     render(<DraftCard {...defaultProps} isSelected={true} />)
     const card = screen.getByTestId('draft-card-d-001')
-    expect(card.className).toContain('border-blue-500')
-    expect(card.className).toContain('bg-blue-50')
+    expect(card.className).toContain('border-[var(--color-gemini-blue)]')
+    expect(card.className).toContain('bg-blue-50/50')
   })
 
   it('does not apply selected style when isSelected=false', () => {
     render(<DraftCard {...defaultProps} isSelected={false} />)
     const card = screen.getByTestId('draft-card-d-001')
-    expect(card.className).not.toContain('border-blue-500')
+    expect(card.className).not.toContain('border-[var(--color-gemini-blue)]')
   })
 
   // --- Checkbox ---

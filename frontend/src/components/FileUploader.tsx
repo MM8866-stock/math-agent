@@ -2,6 +2,7 @@
 
 import React, { useCallback } from 'react'
 import { useDropzone } from 'react-dropzone'
+import { UploadCloud } from 'lucide-react'
 
 const ACCEPTED_TYPES = {
   'application/pdf': ['.pdf'],
@@ -40,25 +41,33 @@ export default function FileUploader({ onFilesAccepted, disabled }: FileUploader
       <div
         {...getRootProps()}
         data-testid="dropzone"
-        className={`border-2 border-dashed rounded-lg p-12 text-center cursor-pointer transition-colors ${
+        className={`relative overflow-hidden rounded-3xl p-16 text-center cursor-pointer transition-all duration-300 ease-in-out border-2 ${
           isDragActive
-            ? 'border-blue-500 bg-blue-50'
-            : 'border-gray-300 hover:border-gray-400'
-        } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+            ? 'border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]'
+            : 'border-slate-200 bg-white/50 hover:border-[var(--color-gemini-purple)] hover:shadow-[0_8px_30px_rgba(138,43,226,0.08)] hover:-translate-y-1'
+        } ${disabled ? 'opacity-50 cursor-not-allowed hover:transform-none hover:shadow-none' : ''}`}
       >
+        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[rgba(255,255,255,0.4)] to-transparent pointer-events-none opacity-0 group-hover:animate-gradient" />
         <input {...getInputProps()} data-testid="file-input" />
-        {isDragActive ? (
-          <p className="text-lg text-blue-600">松开鼠标上传文件...</p>
-        ) : (
-          <div>
-            <p className="text-lg mb-2">
-              拖拽文件到此处，或点击选择文件
-            </p>
-            <p className="text-sm text-gray-500">
-              支持 PDF, DOCX, PNG, JPG, WebP（最大 100MB）
-            </p>
+        
+        <div className="flex flex-col items-center justify-center space-y-4">
+          <div className={`p-4 rounded-full transition-colors duration-300 ${isDragActive ? 'bg-blue-100 text-blue-600' : 'bg-slate-100 text-slate-400'}`}>
+            <UploadCloud size={40} className={isDragActive ? 'animate-bounce' : ''} />
           </div>
-        )}
+          
+          {isDragActive ? (
+            <p className="text-xl font-medium text-[var(--color-gemini-blue)]">松开鼠标上传文件...</p>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xl font-medium text-slate-700">
+                拖拽文件到此处，或点击选择文件
+              </p>
+              <p className="text-sm font-medium text-slate-400">
+                支持 PDF, DOCX, PNG, JPG, WebP（最大 100MB）
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       {fileRejections.length > 0 && (

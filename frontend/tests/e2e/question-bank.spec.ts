@@ -89,6 +89,14 @@ async function mockApi(page: Page) {
     })
   })
 
+  await page.route(`${BASE}/question-drafts/*/metadata-suggestions`, async (route) => {
+    await route.fulfill({ json: [] })
+  })
+
+  await page.route(`${BASE}/question-drafts/*/ingestion-issues`, async (route) => {
+    await route.fulfill({ json: [] })
+  })
+
   await page.route(`${BASE}/questions/search?**`, async (route) => {
     await route.fulfill({
       json: {
@@ -121,7 +129,7 @@ test.beforeEach(async ({ page }) => {
 
 test('home page exposes upload workflow', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: '题库 MVP — 文件上传' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '题库 MVP' })).toBeVisible()
   await expect(page.getByText(/拖拽文件\/文件夹到此处/)).toBeVisible()
 })
 
