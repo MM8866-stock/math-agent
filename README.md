@@ -1,6 +1,6 @@
 # Math Agent 题库 MVP
 
-Math Agent 是一个面向数学资料的题库导入、解析、审核与检索工作台。项目当前聚焦 MVP：将 PDF / DOCX / Markdown 等资料上传到后端，经 MinerU 解析、题目切分、版面块绑定与置信度评估后生成题目草稿；审核人员可在前端进行校对、拆分、合并、发布，并在题库页检索正式题目。
+Math Agent 是一个面向数学资料的题库导入、解析、审核与检索工作台。项目当前聚焦 MVP：将 PDF / DOCX / 图片等资料上传到后端，经 MinerU 解析、题目切分、版面块绑定与置信度评估后生成题目草稿；DOCX 默认走 MinerU 原生解析，格式转换失败时可兜底转 PDF 重试。审核人员可在前端进行校对、拆分、合并、发布，并在题库页检索正式题目。
 
 ## 核心能力
 
@@ -37,6 +37,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 - PostgreSQL 16+
 - Redis 7+
 - MinerU API Token（真实解析时需要）
+- LibreOffice（DOCX 原生解析失败后的 PDF 兜底转换需要；也可通过 `LIBREOFFICE_PATH` 指定 `soffice` 路径）
 
 ## 后端本地启动
 
@@ -56,6 +57,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
    DATABASE_URL_SYNC=postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank
    REDIS_URL=redis://localhost:6379/0
    MINERU_TOKEN=你的 MinerU Token
+   LIBREOFFICE_PATH=C:\Program Files\LibreOffice\program\soffice.exe
    CORS_ORIGINS=["http://localhost:3000"]
    ```
 

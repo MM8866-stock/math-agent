@@ -46,6 +46,7 @@ describe('import workspace helpers', () => {
   it('accepts supported import file extensions and rejects unsupported or oversized files', () => {
     expect(isSupportedImportFile(makeFile('paper.PDF'))).toBe(true)
     expect(isSupportedImportFile(makeFile('diagram.webp'))).toBe(true)
+    expect(isSupportedImportFile(makeFile('worksheet.docx'))).toBe(true)
     expect(isSupportedImportFile(makeFile('notes.txt', 10, 'text/plain'))).toBe(false)
     expect(isSupportedImportFile(makeFile('huge.pdf', MAX_IMPORT_FILE_SIZE + 1))).toBe(false)
   })
@@ -79,11 +80,11 @@ describe('import workspace helpers', () => {
   it('reads files from file input-like events without depending on Event instanceof checks', async () => {
     const files = await getImportFilesFromEvent({
       target: {
-        files: [makeFile('input.pdf'), makeFile('ignore.txt', 10, 'text/plain')],
+        files: [makeFile('input.pdf'), makeFile('input.docx'), makeFile('ignore.txt', 10, 'text/plain')],
       },
     })
 
-    expect(files.map((file) => file.name)).toEqual(['input.pdf'])
+    expect(files.map((file) => file.name)).toEqual(['input.pdf', 'input.docx'])
   })
 
   it('builds a foldable tree from imported file paths without duplicating shared folders', () => {
