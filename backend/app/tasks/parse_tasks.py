@@ -25,6 +25,7 @@ from app.models.question_draft import (
 from app.models.question_ingestion_issue import IngestionIssueSeverity
 from app.pipeline.block_binder import bind_questions
 from app.pipeline.confidence import compute_confidence, should_trigger_llm
+from app.pipeline.docx_converter import DocxConversionError, convert_docx_to_pdf
 from app.pipeline.llm_splitter import split_pages_with_llm
 from app.pipeline.normalizer import (
     clear_file_parse_artifacts,
@@ -35,6 +36,7 @@ from app.pipeline.normalizer import (
 from app.services.classification_service import apply_classification_to_draft
 from app.services.ingestion_quality import apply_content_quality, record_ingestion_issues
 from app.tasks.celery_app import celery_app
+from app.utils.errors import BusinessError, ErrorCode
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +103,68 @@ def _fail_task(session, task: ProcessingTask, file: File, error_code: str, messa
     session.commit()
 
 
+def _should_retry_docx_as_pdf(exc: BusinessError) -> bool:
+    """Return whether a MinerU DOCX failure is likely recoverable by PDF fallback."""
+    if exc.code != ErrorCode.OCR_SERVICE_UNAVAILABLE:
+        return False
+    message = str(getattr(exc, "message", exc)).lower()
+    if any(token in message for token in ("auth", "token", "unauthorized", "forbidden", "401", "403")):
+        return False
+    return any(
+        token in message
+        for token in (
+            "doc",
+            "docx",
+            "format",
+            "unsupported",
+            "convert",
+            "conversion",
+            "文件格式",
+            "不支持",
+            "转换",
+        )
+    )
+
+
+def _run_mineru_parse(
+    session,
+    task: ProcessingTask,
+    file: File,
+    file_path: Path,
+    output_dir: Path,
+    *,
+    submit_progress: float = 0.10,
+    poll_progress: float = 0.20,
+):
+    """Submit one file to MinerU and download the parsed result."""
+    _update_stage(
+        session,
+        task,
+        file,
+        TaskStage.mineru_submitting,
+        submit_progress,
+        ParseStatus.parsing,
+    )
+
+    loop = asyncio.new_event_loop()
+    try:
+        from app.pipeline.mineru_client import MinerUClient
+
+        client = MinerUClient()
+        batch_id = loop.run_until_complete(client.submit_file(file_path))
+
+        _update_stage(session, task, file, TaskStage.mineru_polling, poll_progress)
+        return loop.run_until_complete(client.poll_result(batch_id, output_dir))
+    finally:
+        loop.close()
+
+
 @celery_app.task(bind=True, name="app.tasks.parse_file_pipeline")
 def parse_file_pipeline(self, file_id: str, task_id: str):
     """Full parsing pipeline for a single file.
 
     Steps:
-      1. preprocessing (Word → PDF if needed)
+      1. preprocessing (DOCX uses MinerU native parse first, PDF fallback when needed)
       2. MinerU submit + poll
       3. normalize (content_list_v2 → ocr_blocks)
       4. split (full.md → question candidates)
@@ -139,36 +197,35 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         # --- Stage 1: Preprocessing ---
         _update_stage(session, task, file, TaskStage.preprocessing, 0.05, ParseStatus.preprocessing)
 
-        file_path = Path(file.storage_path)
-        if file.file_type.value == "docx":
-            # Word conversion is not implemented; failing fast beats a confusing
-            # MinerU error on a format it cannot parse.
-            _fail_task(
-                session, task, file,
-                "UNSUPPORTED_FORMAT",
-                "暂不支持 Word 文档解析，请先转换为 PDF 后重新上传",
-            )
-            return
-
         # --- Stage 2: MinerU submit + poll ---
-        _update_stage(session, task, file, TaskStage.mineru_submitting, 0.10, ParseStatus.parsing)
-
-        # Use async MinerU client in a new event loop (since we're in sync Celery)
-        loop = asyncio.new_event_loop()
+        file_path = Path(file.storage_path)
+        output_dir = storage_root / "mineru_output"
         try:
-            from app.pipeline.mineru_client import MinerUClient
-
-            client = MinerUClient()
-            batch_id = loop.run_until_complete(client.submit_file(file_path))
-
-            _update_stage(session, task, file, TaskStage.mineru_polling, 0.20)
-
-            output_dir = storage_root / "mineru_output"
-            result = loop.run_until_complete(
-                client.poll_result(batch_id, output_dir)
+            result = _run_mineru_parse(session, task, file, file_path, output_dir)
+        except BusinessError as exc:
+            if file.file_type.value != "docx" or not _should_retry_docx_as_pdf(exc):
+                raise
+            logger.warning(
+                "MinerU native DOCX parse failed for file %s, retrying as converted PDF: %s",
+                file_id,
+                exc.message,
             )
-        finally:
-            loop.close()
+            _update_stage(session, task, file, TaskStage.preprocessing, 0.15, ParseStatus.preprocessing)
+            try:
+                fallback_path = convert_docx_to_pdf(file_path, storage_root / "preprocessed")
+            except DocxConversionError as convert_exc:
+                _fail_task(session, task, file, "DOCX_CONVERSION_FAILED", str(convert_exc))
+                return
+            output_dir = storage_root / "mineru_output_pdf_fallback"
+            result = _run_mineru_parse(
+                session,
+                task,
+                file,
+                fallback_path,
+                output_dir,
+                submit_progress=0.18,
+                poll_progress=0.25,
+            )
         _raise_if_canceled(session, task)
 
         file.total_pages = result.total_pages or len(result.content_list_v2)

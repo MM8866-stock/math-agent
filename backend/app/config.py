@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     MAX_FILE_SIZE_MB: int = 100
     MAX_PAGES: int = 200
 
+    # --- Document conversion ---
+    LIBREOFFICE_PATH: str = ""
+    DOCX_CONVERSION_TIMEOUT: int = 120
+
     # --- LLM ---
     LLM_API_URL: str = ""
     LLM_API_KEY: str = ""

@@ -12,7 +12,7 @@
 
 | 类别 | 范围 |
 |------|------|
-| 必须实现 | 上传 PDF / 图片 / Word；解析为 Markdown + JSON；自动切题；保存草稿；前端审核；确认入库；关键词检索。 |
+| 必须实现 | 上传 PDF / 图片 / Word；DOCX 优先走 MinerU 原生解析，失败时可转 PDF 兜底；解析为 Markdown + JSON；自动切题；保存草稿；前端审核；确认入库；关键词检索。 |
 | 暂不实现 | 自动组卷、个性化讲义、学生画像、知识图谱、复杂 Agent、多学科完整标签体系。 |
 | 质量原则 | 自动化负责初步处理，人工审核兜底；每次人工修正沉淀为规则优化和训练数据。 |
 
@@ -33,7 +33,7 @@
 ## 2. 端到端数据流
 
 ```
-文件上传 → 文件预处理(类型校验/Word转PDF)
+文件上传 → 文件预处理(类型校验/DOCX兜底转PDF)
   → MinerU API 解析
   → full.md + content_list_v2.json + model.json
   → OCRResultNormalizer → LLMQuestionSplitter（规则仅做候选锚点/校验）
@@ -102,7 +102,7 @@
 | 数据库 | PostgreSQL 15+ | 使用 `tsvector` + `pg_trgm` 做全文检索（MVP 阶段不引入 ES）。 |
 | 文件存储 | MinIO 或本地文件系统 | 保存原始文件、页面图、Markdown、JSON、题图。 |
 | 解析引擎 | **MinerU 远程 API** | 原生输出 `full.md` + `content_list_v2.json` + `model.json`；数学公式 LaTeX 准确率高。 |
-| PDF / Word | PyMuPDF、python-docx、LibreOffice headless | PDF 拆页转图；Word 原生解析或转 PDF。 |
+| PDF / 图片 / Word | MinerU、PyMuPDF、LibreOffice headless | PDF / 图片 / Word 优先由 MinerU 解析为 Markdown、结构化 block 与页面资产；DOCX 原生解析失败时转 PDF 后重试。 |
 | LLM | 本地 Qwen/DeepSeek 或外部 API | 主导语义切题与字段校正；必须严格按 schema 输出，不做凭空生成。 |
 | 前端 | Next.js / React | 上传、审核、题库展示与检索。 |
 
@@ -135,7 +135,7 @@
 |----------|----------|----------------|
 | PDF | **直传 MinerU API**（MinerU 内部处理页面渲染，无需本地转图）。 | full.md、content_list_v2.json、model.json。 |
 | 图片 | 直传 MinerU API。 | full.md、content_list_v2.json、model.json。 |
-| Word | 结构规整时用 python-docx 提取；公式/版式复杂时**转 PDF 后传 MinerU**。 | 内部 Markdown，或转 PDF 后的 MinerU 输出。 |
+| Word | 优先使用 MinerU DOCX 原生解析；当 MinerU 返回格式/转换类失败时，后端用 LibreOffice headless 转 PDF 后重试。 | MinerU 原生输出，或转换后的 PDF 输出。 |
 
 ### 4.3 统一 NormalizedBlock 设计
 

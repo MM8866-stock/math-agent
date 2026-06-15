@@ -803,7 +803,7 @@ export default function UploadPage() {
                 拖拽文件/文件夹到此处，或点击选择文件
               </p>
               <p className="mt-3 text-sm font-medium text-slate-400">
-                支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB。
+                支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB；DOCX 优先由 MinerU 原生解析。
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
