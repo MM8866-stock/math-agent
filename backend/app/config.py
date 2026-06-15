@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     # --- Redis ---
     REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_DISPATCH_TIMEOUT: float = 3.0
 
     # --- MinerU API ---
     MINERU_BASE_URL: str = "https://mineru.net"

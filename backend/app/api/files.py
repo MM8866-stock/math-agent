@@ -1,5 +1,6 @@
 """File upload, query, retry, and delete endpoints."""
 
+import asyncio
 import logging
 import shutil
 import uuid
@@ -119,6 +120,16 @@ async def _mark_dispatch_failed(
     await db.commit()
 
 
+async def _dispatch_parse_task(file_id: uuid.UUID, task_id: uuid.UUID) -> str:
+    from app.tasks.parse_tasks import parse_file_pipeline
+
+    celery_result = await asyncio.wait_for(
+        asyncio.to_thread(parse_file_pipeline.delay, str(file_id), str(task_id)),
+        timeout=settings.CELERY_DISPATCH_TIMEOUT,
+    )
+    return str(celery_result.id)
+
+
 async def _save_upload_stream(file: UploadFile, original_name: str) -> tuple[Path, str]:
     ext = validate_file_extension(original_name)
     dest_dir = settings.STORAGE_ROOT / "uploads"
@@ -227,19 +238,19 @@ async def upload_file(
     try:
         await db.commit()
         import os
-        from app.tasks.parse_tasks import parse_file_pipeline
         
         if os.environ.get("E2E_TEST"):
-            import asyncio
+            from app.tasks.parse_tasks import parse_file_pipeline
+
             # Run in a separate thread to avoid blocking the API loop and allow its own nested loop
             asyncio.create_task(asyncio.to_thread(parse_file_pipeline, str(file_id), str(task_id)))
         else:
-            celery_result = parse_file_pipeline.delay(str(file_id), str(task_id))
+            celery_task_id = await _dispatch_parse_task(file_id, task_id)
             # safely update celery_task_id without triggering lazy load on task
             await db.execute(
                 sqlalchemy.update(ProcessingTask)
                 .where(ProcessingTask.id == task_id)
-                .values(celery_task_id=celery_result.id)
+                .values(celery_task_id=celery_task_id)
             )
             await db.commit()
     except Exception as exc:
@@ -428,9 +439,7 @@ async def retry_file(
 
     # Trigger Celery
     try:
-        from app.tasks.parse_tasks import parse_file_pipeline
-        celery_result = parse_file_pipeline.delay(str(file_id), str(task.id))
-        task.celery_task_id = celery_result.id
+        task.celery_task_id = await _dispatch_parse_task(file_id, task.id)
         await db.flush()
     except Exception as exc:
         message = "重试任务投递失败，请确认 Redis/Celery Worker 可用。"

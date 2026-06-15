@@ -5,6 +5,7 @@ Requires PostgreSQL (provided by CI). Tests are auto-skipped if DB is unreachabl
 """
 
 import uuid
+import time
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
@@ -100,6 +101,27 @@ class TestFileAPI:
         assert task.status == TaskStatus.failed
         assert task.error_code == "TASK_DISPATCH_FAILED"
         assert task.finished_at is not None
+
+    async def test_upload_times_out_quickly_when_celery_dispatch_hangs(
+        self, client: AsyncClient, monkeypatch
+    ):
+        from app.api import files as files_api
+        from app.tasks.parse_tasks import parse_file_pipeline
+
+        monkeypatch.setattr(files_api.settings, "CELERY_DISPATCH_TIMEOUT", 0.05)
+
+        def slow_dispatch(*args, **kwargs):
+            time.sleep(0.5)
+
+        monkeypatch.setattr(parse_file_pipeline, "delay", slow_dispatch)
+
+        resp = await client.post(
+            "/api/v1/files/upload",
+            files={"file": ("slow-dispatch.pdf", b"%PDF-1.4\n", "application/pdf")},
+        )
+
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "OCR_SERVICE_UNAVAILABLE"
 
     async def test_get_file_info(self, client: AsyncClient, seed_file: uuid.UUID):
         resp = await client.get(f"/api/v1/files/{seed_file}")
