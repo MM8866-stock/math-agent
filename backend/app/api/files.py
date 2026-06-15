@@ -1,5 +1,6 @@
 """File upload, query, retry, and delete endpoints."""
 
+import logging
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -32,10 +33,16 @@ from app.schemas.file import (
     RetryResponse,
 )
 from app.utils.errors import BusinessError, ErrorCode
-from app.utils.security import sanitize_filename, validate_file
-from app.utils.storage import save_upload
+from app.utils.security import (
+    sanitize_filename,
+    validate_file_extension,
+    validate_file_metadata,
+)
 
 router = APIRouter(prefix="/files", tags=["files"])
+logger = logging.getLogger(__name__)
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+UPLOAD_HEADER_BYTES = 16
 
 
 def _safe_remove_path(path: Path) -> None:
@@ -82,6 +89,67 @@ async def _cleanup_file_artifacts(db: AsyncSession, file_rec: FileModel) -> None
     _safe_remove_path(settings.STORAGE_ROOT / str(file_rec.id))
 
 
+async def _mark_dispatch_failed(
+    db: AsyncSession,
+    *,
+    file_id: uuid.UUID,
+    task_id: uuid.UUID,
+    message: str,
+) -> None:
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        sqlalchemy.update(ProcessingTask)
+        .where(ProcessingTask.id == task_id)
+        .values(
+            status=TaskStatus.failed,
+            error_code="TASK_DISPATCH_FAILED",
+            error_message=message,
+            finished_at=now,
+        )
+    )
+    await db.execute(
+        sqlalchemy.update(FileModel)
+        .where(FileModel.id == file_id)
+        .values(
+            parse_status=ParseStatus.failed,
+            error_code="TASK_DISPATCH_FAILED",
+            error_message=message,
+        )
+    )
+    await db.commit()
+
+
+async def _save_upload_stream(file: UploadFile, original_name: str) -> tuple[Path, str]:
+    ext = validate_file_extension(original_name)
+    dest_dir = settings.STORAGE_ROOT / "uploads"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / f"{uuid.uuid4()}{ext}"
+    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    total_size = 0
+    header = bytearray()
+
+    try:
+        with dest_path.open("wb") as dest:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > max_bytes:
+                    raise BusinessError(
+                        ErrorCode.FILE_TOO_LARGE,
+                        f"File exceeds {settings.MAX_FILE_SIZE_MB}MB limit",
+                    )
+                if len(header) < UPLOAD_HEADER_BYTES:
+                    header.extend(chunk[: UPLOAD_HEADER_BYTES - len(header)])
+                dest.write(chunk)
+        ext = validate_file_metadata(total_size, original_name, bytes(header))
+    except Exception:
+        _safe_remove_path(dest_path)
+        raise
+    return dest_path, ext
+
+
 @router.post("/upload", response_model=FileUploadResponse, status_code=202)
 async def upload_file(
     request: Request,
@@ -96,12 +164,10 @@ async def upload_file(
     db: AsyncSession = Depends(get_async_session),
 ):
     """Upload a file and trigger async parsing."""
-    # Read file content
-    file_bytes = await file.read()
     original_name = sanitize_filename(file.filename or "unnamed")
 
-    # Validate
-    ext = validate_file(file_bytes, original_name)
+    # Stream to disk while enforcing size and type checks.
+    storage_path, ext = await _save_upload_stream(file, original_name)
 
     # Determine file type
     ext_no_dot = ext.lstrip(".")
@@ -119,9 +185,6 @@ async def upload_file(
                 ErrorCode.VALIDATION_ERROR,
                 f"Unsupported license_type: {license_type}",
             )
-
-    # Save to disk
-    storage_path = save_upload(file_bytes, original_name)
 
     # Generate IDs
     tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # MVP placeholder
@@ -179,9 +242,11 @@ async def upload_file(
                 .values(celery_task_id=celery_result.id)
             )
             await db.commit()
-    except Exception:
-        # If Celery is not available, task stays queued
-        pass
+    except Exception as exc:
+        message = "解析任务投递失败，请确认 Redis/Celery Worker 可用。"
+        logger.exception("Failed to dispatch parse task %s for file %s", task_id, file_id)
+        await _mark_dispatch_failed(db, file_id=file_id, task_id=task_id, message=message)
+        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
 
     return FileUploadResponse(
         file_id=file_id,
@@ -367,8 +432,11 @@ async def retry_file(
         celery_result = parse_file_pipeline.delay(str(file_id), str(task.id))
         task.celery_task_id = celery_result.id
         await db.flush()
-    except Exception:
-        pass
+    except Exception as exc:
+        message = "重试任务投递失败，请确认 Redis/Celery Worker 可用。"
+        logger.exception("Failed to dispatch retry task %s for file %s", task.id, file_id)
+        await _mark_dispatch_failed(db, file_id=file_id, task_id=task.id, message=message)
+        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
 
     return RetryResponse(
         task_id=task.id,

@@ -61,6 +61,26 @@ export function formatFileSize(size: number) {
   return `${(size / 1024 / 1024).toFixed(2)} MB`
 }
 
+export async function runLimitedConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+) {
+  if (items.length === 0 || limit <= 0) return
+
+  let nextIndex = 0
+  const workerCount = Math.min(limit, items.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const item = items[nextIndex]
+        nextIndex += 1
+        await worker(item)
+      }
+    }),
+  )
+}
+
 function readDirectoryEntries(reader: FileSystemDirectoryReaderLike): Promise<FileSystemEntryLike[]> {
   return new Promise((resolve, reject) => {
     const entries: FileSystemEntryLike[] = []

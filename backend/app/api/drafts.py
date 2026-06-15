@@ -51,6 +51,7 @@ from app.services.classification_service import (
 from app.services.ingestion_quality import apply_content_quality
 
 router = APIRouter(prefix="/question-drafts", tags=["drafts"])
+BATCH_PUBLISH_METADATA_CONFIDENCE_THRESHOLD = 0.7
 
 
 def _metadata_status_from_classification(status: ClassificationStatus) -> MetadataStatus:
@@ -84,6 +85,25 @@ def _validate_publishable(draft: QuestionDraft, *, subject: str, mode: str) -> N
                 ErrorCode.DRAFT_NOT_PUBLISHABLE,
                 f"strict mode requires metadata_status=confirmed, current is {draft.metadata_status.value}",
             )
+
+
+def _validate_batch_publishable(draft: QuestionDraft, *, subject: str, mode: str) -> None:
+    _validate_publishable(draft, subject=subject, mode=mode)
+    if mode != "normal" or subject != "math":
+        return
+    if draft.metadata_status in (MetadataStatus.confirmed, MetadataStatus.skipped):
+        return
+    confidence = draft.classification_confidence or 0
+    if confidence < BATCH_PUBLISH_METADATA_CONFIDENCE_THRESHOLD:
+        raise BusinessError(
+            ErrorCode.DRAFT_NOT_PUBLISHABLE,
+            (
+                "batch publish requires metadata_status=confirmed/skipped "
+                f"or classification_confidence>={BATCH_PUBLISH_METADATA_CONFIDENCE_THRESHOLD:.1f}, "
+                f"current metadata_status={draft.metadata_status.value}, "
+                f"classification_confidence={confidence:.2f}"
+            ),
+        )
 
 
 def _publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[str]:
@@ -719,7 +739,7 @@ async def batch_publish(
                 })
                 continue
             try:
-                _validate_publishable(draft, subject=body.subject, mode=body.mode)
+                _validate_batch_publishable(draft, subject=body.subject, mode=body.mode)
             except BusinessError as exc:
                 failed.append({
                     "draft_id": str(draft_id),

@@ -374,6 +374,29 @@ async def test_normal_publish_allows_failed_metadata(client, db_session, seed_dr
 
 
 @pytest.mark.asyncio
+async def test_batch_publish_blocks_low_confidence_metadata(client, db_session, seed_drafts):
+    draft = await db_session.get(QuestionDraft, seed_drafts[0])
+    draft.content_status = ContentStatus.ready
+    draft.metadata_status = MetadataStatus.suggested
+    draft.classification_status = ClassificationStatus.suggested
+    draft.classification_confidence = 0.58
+    await db_session.flush()
+
+    res = await client.post(
+        "/api/v1/question-drafts/batch-publish",
+        json={"draft_ids": [str(seed_drafts[0])], "subject": "math"},
+    )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["summary"]["success_count"] == 0
+    assert body["summary"]["failed_count"] == 1
+    failed = body["data"]["failed"][0]
+    assert failed["error_code"] == "DRAFT_NOT_PUBLISHABLE"
+    assert "classification_confidence>=0.7" in failed["message"]
+
+
+@pytest.mark.asyncio
 async def test_content_quality_flags_incomplete_choice(db_session, seed_drafts):
     draft = await db_session.get(QuestionDraft, seed_drafts[0])
     draft.options_json = {"A": "1"}

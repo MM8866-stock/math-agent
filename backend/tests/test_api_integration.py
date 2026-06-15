@@ -8,6 +8,7 @@ import uuid
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
+from sqlalchemy import select
 
 
 @pytest.mark.asyncio
@@ -20,6 +21,86 @@ class TestHealthCheck:
 
 @pytest.mark.asyncio
 class TestFileAPI:
+    async def test_upload_marks_file_failed_when_task_dispatch_fails(
+        self, client: AsyncClient, db_session, monkeypatch
+    ):
+        from app.models.file import File, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.tasks.parse_tasks import parse_file_pipeline
+
+        def fail_dispatch(*args, **kwargs):
+            raise RuntimeError("redis unavailable")
+
+        monkeypatch.setattr(parse_file_pipeline, "delay", fail_dispatch)
+
+        resp = await client.post(
+            "/api/v1/files/upload",
+            files={"file": ("dispatch-failure.pdf", b"%PDF-1.4\n", "application/pdf")},
+        )
+
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "OCR_SERVICE_UNAVAILABLE"
+
+        file_rec = (
+            await db_session.execute(
+                select(File).where(File.filename == "dispatch-failure.pdf")
+            )
+        ).scalar_one()
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.file_id == file_rec.id,
+                    ProcessingTask.task_type == TaskType.parse_file,
+                )
+            )
+        ).scalar_one()
+
+        assert file_rec.parse_status == ParseStatus.failed
+        assert file_rec.error_code == "TASK_DISPATCH_FAILED"
+        assert task.status == TaskStatus.failed
+        assert task.error_code == "TASK_DISPATCH_FAILED"
+        assert task.finished_at is not None
+
+    async def test_retry_marks_file_failed_when_task_dispatch_fails(
+        self, client: AsyncClient, db_session, seed_file: uuid.UUID, monkeypatch
+    ):
+        from app.models.file import File, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.tasks.parse_tasks import parse_file_pipeline
+
+        file_rec = await db_session.get(File, seed_file)
+        file_rec.parse_status = ParseStatus.failed
+        await db_session.flush()
+
+        def fail_dispatch(*args, **kwargs):
+            raise RuntimeError("redis unavailable")
+
+        monkeypatch.setattr(parse_file_pipeline, "delay", fail_dispatch)
+
+        resp = await client.post(
+            f"/api/v1/files/{seed_file}/retry",
+            json={"retry_from": "preprocessing"},
+        )
+
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "OCR_SERVICE_UNAVAILABLE"
+
+        await db_session.refresh(file_rec)
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.file_id == seed_file,
+                    ProcessingTask.task_type == TaskType.retry_file,
+                )
+            )
+        ).scalar_one()
+
+        assert file_rec.parse_status == ParseStatus.failed
+        assert file_rec.error_code == "TASK_DISPATCH_FAILED"
+        assert task.status == TaskStatus.failed
+        assert task.error_code == "TASK_DISPATCH_FAILED"
+        assert task.finished_at is not None
+
     async def test_get_file_info(self, client: AsyncClient, seed_file: uuid.UUID):
         resp = await client.get(f"/api/v1/files/{seed_file}")
         assert resp.status_code == 200

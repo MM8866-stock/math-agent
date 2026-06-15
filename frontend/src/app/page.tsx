@@ -29,6 +29,7 @@ import {
   getImportFilesFromEvent,
   isSupportedImportFile,
   pathForFile,
+  runLimitedConcurrency,
   type ImportTreeNode,
   type UploadState,
 } from "@/lib/import-workspace";
@@ -58,6 +59,7 @@ type PersistedUploadEntry = Omit<UploadEntry, "file" | "taskStatus"> & {
 };
 
 const WORKSPACE_STORAGE_KEY = "math-agent.import-workspace.v2";
+const MAX_CONCURRENT_UPLOADS = 3;
 
 const UPLOAD_STATE_LABEL: Record<UploadState, string> = {
   idle: "待上传",
@@ -564,14 +566,21 @@ export default function UploadPage() {
     [files, patchEntry, startPolling, uploadMeta],
   );
 
-  const uploadAll = () =>
-    files
+  const uploadAll = useCallback(() => {
+    const pendingIds = files
       .filter(
         (entry) =>
           Boolean(entry.file) &&
           (entry.uploadState === "idle" || entry.uploadState === "error"),
       )
-      .forEach((entry) => void handleUpload(entry.id));
+      .map((entry) => entry.id);
+
+    void runLimitedConcurrency(
+      pendingIds,
+      MAX_CONCURRENT_UPLOADS,
+      handleUpload,
+    );
+  }, [files, handleUpload]);
   const approveEntry = (id: string) =>
     patchEntry(id, { uploadState: "approved" });
   const removeEntry = useCallback((id: string) => {

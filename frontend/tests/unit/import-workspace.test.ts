@@ -6,6 +6,7 @@ import {
   getImportFilesFromEvent,
   isSupportedImportFile,
   pathForFile,
+  runLimitedConcurrency,
   walkFileSystemEntry,
   type FileSystemEntryLike,
   type ImportEntryBase,
@@ -109,5 +110,22 @@ describe('import workspace helpers', () => {
   it('formats byte sizes for the upload statistics cards', () => {
     expect(formatFileSize(512)).toBe('0.5 KB')
     expect(formatFileSize(2 * 1024 * 1024)).toBe('2.00 MB')
+  })
+
+  it('runs upload work with a concurrency limit', async () => {
+    let activeCount = 0
+    let maxActiveCount = 0
+    const completed: number[] = []
+
+    await runLimitedConcurrency([1, 2, 3, 4, 5], 2, async (item) => {
+      activeCount += 1
+      maxActiveCount = Math.max(maxActiveCount, activeCount)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      completed.push(item)
+      activeCount -= 1
+    })
+
+    expect(maxActiveCount).toBeLessThanOrEqual(2)
+    expect(completed.sort()).toEqual([1, 2, 3, 4, 5])
   })
 })
