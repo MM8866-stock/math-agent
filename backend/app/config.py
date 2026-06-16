@@ -28,13 +28,34 @@ class Settings(BaseSettings):
     LIBREOFFICE_PATH: str = ""
     DOCX_CONVERSION_TIMEOUT: int = 120
 
-    # --- LLM ---
+    # --- LLM: shared defaults (used by any role that has no own endpoint) ---
     LLM_API_URL: str = ""
     LLM_API_KEY: str = ""
     LLM_MODEL: str = "gpt-5.5"
     LLM_TEMPERATURE: float = 0.1
     LLM_TIMEOUT: int = 120
     LLM_MAX_TOKENS: int = 12000
+    LLM_MAX_ATTEMPTS: int = 3
+
+    # --- LLM role: analyzer (deepseek-v4-pro, 首轮结构化分析) ---
+    # Leave LLM_ANALYZER_API_URL empty to fall back to the shared LLM_* config.
+    # Numeric overrides left as None inherit the shared value.
+    LLM_ANALYZER_API_URL: str = ""
+    LLM_ANALYZER_API_KEY: str = ""
+    LLM_ANALYZER_MODEL: str = ""
+    LLM_ANALYZER_TEMPERATURE: float | None = None
+    LLM_ANALYZER_MAX_TOKENS: int | None = None
+    LLM_ANALYZER_TIMEOUT: int | None = None
+    LLM_ANALYZER_MAX_ATTEMPTS: int | None = None
+
+    # --- LLM role: auditor (gpt 本地反代, 复核 / 冲突检测) ---
+    LLM_AUDITOR_API_URL: str = ""
+    LLM_AUDITOR_API_KEY: str = ""
+    LLM_AUDITOR_MODEL: str = ""
+    LLM_AUDITOR_TEMPERATURE: float | None = None
+    LLM_AUDITOR_MAX_TOKENS: int | None = None
+    LLM_AUDITOR_TIMEOUT: int | None = None
+    LLM_AUDITOR_MAX_ATTEMPTS: int | None = None
 
     # --- Auth (MVP: simple JWT) ---
     JWT_SECRET: str = "dev-secret-change-in-production"
