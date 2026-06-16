@@ -29,7 +29,6 @@ import {
   getImportFilesFromEvent,
   isSupportedImportFile,
   pathForFile,
-  runLimitedConcurrency,
   type ImportTreeNode,
   type UploadState,
 } from "@/lib/import-workspace";
@@ -59,7 +58,6 @@ type PersistedUploadEntry = Omit<UploadEntry, "file" | "taskStatus"> & {
 };
 
 const WORKSPACE_STORAGE_KEY = "math-agent.import-workspace.v2";
-const MAX_CONCURRENT_UPLOADS = 3;
 
 const UPLOAD_STATE_LABEL: Record<UploadState, string> = {
   idle: "待上传",
@@ -566,21 +564,14 @@ export default function UploadPage() {
     [files, patchEntry, startPolling, uploadMeta],
   );
 
-  const uploadAll = useCallback(() => {
-    const pendingIds = files
+  const uploadAll = () =>
+    files
       .filter(
         (entry) =>
           Boolean(entry.file) &&
           (entry.uploadState === "idle" || entry.uploadState === "error"),
       )
-      .map((entry) => entry.id);
-
-    void runLimitedConcurrency(
-      pendingIds,
-      MAX_CONCURRENT_UPLOADS,
-      handleUpload,
-    );
-  }, [files, handleUpload]);
+      .forEach((entry) => void handleUpload(entry.id));
   const approveEntry = (id: string) =>
     patchEntry(id, { uploadState: "approved" });
   const removeEntry = useCallback((id: string) => {
@@ -812,7 +803,7 @@ export default function UploadPage() {
                 拖拽文件/文件夹到此处，或点击选择文件
               </p>
               <p className="mt-3 text-sm font-medium text-slate-400">
-                支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB；DOCX 优先由 MinerU 原生解析。
+                支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB。
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
