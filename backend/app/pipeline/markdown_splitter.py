@@ -170,6 +170,26 @@ def _looks_like_global_answer_heading(line: str) -> bool:
     return False
 
 
+def _looks_like_option_continuation(line: str) -> bool:
+    """Heuristically allow only real option continuations."""
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if stripped.startswith(tuple(_ANSWER_MARKERS + _SOLUTION_MARKERS)):
+        return False
+    if _OPTION_PATTERN.match(stripped):
+        return False
+    if _detect_question_number(stripped) is not None:
+        return False
+    if stripped.startswith(("（", "(", "注：", "注:", "说明：", "说明:")):
+        return len(stripped) <= 40
+    return (
+        len(stripped) <= 80
+        and not stripped.endswith(("。", "？", "！"))
+        and not re.match(r"^[A-Z]\.", stripped)
+    )
+
+
 def _strip_question_number(line: str) -> str:
     """Remove a detected question number prefix from one line."""
     stripped = line.strip()
@@ -211,6 +231,30 @@ def _has_following_option_sequence(next_lines: list[str]) -> bool:
     return False
 
 
+def _line_starts_with_marker(line: str, markers: list[str]) -> bool:
+    stripped = line.strip()
+    return any(stripped.startswith(marker) for marker in markers)
+
+
+def _inside_answer_or_solution_block(lines: list[str], line_idx: int) -> bool:
+    """Return True when a numbered line is inside a nearby answer/solution block."""
+    for prev_line in reversed(lines[max(0, line_idx - 8) : line_idx]):
+        stripped = prev_line.strip()
+        if not stripped:
+            continue
+        if _line_starts_with_marker(stripped, _SOLUTION_MARKERS + _ANSWER_MARKERS):
+            return True
+        if _STRUCTURED_Q_NO_PATTERN.match(stripped):
+            return False
+        if _looks_like_global_answer_heading(stripped):
+            return True
+        if _detect_question_number(stripped) is not None and _BOUNDARY_CUE_PATTERN.search(
+            _strip_question_number(stripped)
+        ):
+            return False
+    return False
+
+
 def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
     """Decide whether a detected number is likely a real question boundary.
 
@@ -223,9 +267,7 @@ def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
         return False
     if _OPTION_PATTERN.match(stripped):
         return False
-    if any(
-        stripped.startswith(marker) for marker in _ANSWER_MARKERS + _SOLUTION_MARKERS
-    ):
+    if _line_starts_with_marker(stripped, _ANSWER_MARKERS + _SOLUTION_MARKERS):
         return False
     if _STRUCTURED_Q_NO_PATTERN.match(stripped):
         return True
@@ -272,15 +314,18 @@ def _validate_boundaries(
         not_too_dense = (
             prev_line is None or line_idx - prev_line > 1 or sequential_neighbor
         )
+        looks_like_boundary = _looks_like_question_boundary(
+            lines[line_idx], lines[line_idx + 1 : line_idx + 4]
+        )
         if (
             enough_body
             and not_too_dense
-            and (
-                _looks_like_question_boundary(
-                    lines[line_idx], lines[line_idx + 1 : line_idx + 4]
-                )
-                or sequential_neighbor
+            and not (
+                not _STRUCTURED_Q_NO_PATTERN.match(lines[line_idx])
+                and _inside_answer_or_solution_block(lines, line_idx)
+                and not looks_like_boundary
             )
+            and (looks_like_boundary or sequential_neighbor)
         ):
             validated.append((line_idx, qno))
 
@@ -331,10 +376,7 @@ def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]
         elif (
             current_key
             and line.strip()
-            and not any(
-                line.strip().startswith(marker)
-                for marker in _ANSWER_MARKERS + _SOLUTION_MARKERS
-            )
+            and _looks_like_option_continuation(line)
         ):
             # Continuation of previous option
             options[current_key] += " " + line.strip()

@@ -42,6 +42,7 @@ export type FileInfo = {
   parse_status: string
   draft_count: number
   low_confidence_count: number
+  quality_warnings?: string[]
   error?: { code?: string | null; message?: string | null } | null
   created_at: string
   updated_at: string

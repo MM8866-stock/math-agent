@@ -354,6 +354,13 @@ function TreeView({
             {entry.fileInfo.error.message}
           </p>
         )}
+        {entry.fileInfo?.quality_warnings?.length ? (
+          <div className="mt-3 space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            {entry.fileInfo.quality_warnings.map((warning) => (
+              <p key={warning}>{warning}</p>
+            ))}
+          </div>
+        ) : null}
         {entry.error && (
           <p className="mt-2 text-sm text-red-600">{entry.error}</p>
         )}

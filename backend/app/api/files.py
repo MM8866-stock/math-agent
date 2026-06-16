@@ -20,7 +20,7 @@ from app.models.ocr_block import OcrBlock
 from app.models.parsed_page import ParsedPage
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.models.question import Question
-from app.models.question_draft import QuestionDraft
+from app.models.question_draft import BindingStatus, QuestionDraft
 from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.schemas.file import (
@@ -283,6 +283,20 @@ async def get_file(
     )
     low_conf_count = low_conf_result.scalar() or 0
 
+    failed_binding_result = await db.execute(
+        select(func.count()).select_from(QuestionDraft).where(
+            QuestionDraft.file_id == file_id,
+            QuestionDraft.binding_status == BindingStatus.failed,
+        )
+    )
+    failed_binding_count = failed_binding_result.scalar() or 0
+
+    quality_warnings: list[str] = []
+    if draft_count and failed_binding_count / draft_count > 0.5:
+        quality_warnings.append(
+            f"{failed_binding_count}/{draft_count} 题溯源绑定失败，原文定位可靠性偏低，请优先抽查题干、答案和解析。"
+        )
+
     error = None
     if file_rec.error_code:
         error = {"code": file_rec.error_code, "message": file_rec.error_message}
@@ -298,6 +312,7 @@ async def get_file(
         parse_status=file_rec.parse_status.value,
         draft_count=draft_count,
         low_confidence_count=low_conf_count,
+        quality_warnings=quality_warnings,
         error=error,
         created_at=file_rec.created_at,
         updated_at=file_rec.updated_at,

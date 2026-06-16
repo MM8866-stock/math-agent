@@ -35,7 +35,7 @@ export default function LatexRenderer({ text, className = '', fileId }: LatexRen
           // Image paths come from OCR/LLM-produced markdown (untrusted).
           // Only MinerU-relative `images/...` paths are allowed; anything
           // else (external URLs etc.) is never used as an img src.
-          if (!part.content.startsWith('images/') || !fileId) {
+          if (!isSafeMinerUImagePath(part.content) || !fileId) {
             return (
               <span key={i} className="text-xs text-slate-400" title={part.content}>
                 [图片不可用]
@@ -108,12 +108,31 @@ function parseLatexText(text: string): Part[] {
   return parts
 }
 
+function isSafeMinerUImagePath(path: string): boolean {
+  const normalized = path.trim().replaceAll('\\', '/')
+  let decoded = normalized
+  try {
+    decoded = decodeURIComponent(normalized)
+  } catch {
+    return false
+  }
+
+  return (
+    decoded.startsWith('images/') &&
+    !decoded.includes('..') &&
+    !decoded.startsWith('/') &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(decoded)
+  )
+}
+
 function InlineLatex({ latex }: { latex: string }) {
   let html: string | null = null
 
   try {
     html = katex.renderToString(latex, {
       throwOnError: false,
+      strict: 'warn',
+      trust: false,
       output: 'html',
     })
   } catch {
@@ -146,6 +165,8 @@ function BlockLatex({ latex }: { latex: string }) {
     html = katex.renderToString(latex, {
       throwOnError: false,
       displayMode: true,
+      strict: 'warn',
+      trust: false,
       output: 'html',
     })
   } catch {

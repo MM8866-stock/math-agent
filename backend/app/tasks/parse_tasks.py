@@ -313,6 +313,16 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             )
         )
         _raise_if_canceled(session, task)
+        if not candidates:
+            _fail_task(
+                session,
+                task,
+                file,
+                "SPLIT_FAILED",
+                "未能从文档中提取到题目，请检查文件格式或内容",
+            )
+            logger.error("Split returned 0 candidates for file %s", file_id)
+            return
         logger.info("Split into %d candidates for file %s", len(candidates), file_id)
 
         # --- Stage 5: Bind ---
@@ -332,6 +342,14 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             for b in blocks
         ]
         binding_results = bind_questions(candidates, block_dicts, total_pages=file.total_pages or 1)
+        failed_bindings = sum(1 for item in binding_results if item.binding_status == "failed")
+        if binding_results and failed_bindings / len(binding_results) > 0.5:
+            logger.warning(
+                "File %s: %d/%d questions failed binding",
+                file_id,
+                failed_bindings,
+                len(binding_results),
+            )
 
         # --- Stage 6: Create drafts with confidence ---
         _update_stage(session, task, file, TaskStage.classifying, 0.85, ParseStatus.classifying)

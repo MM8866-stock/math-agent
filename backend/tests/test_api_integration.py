@@ -109,6 +109,26 @@ class TestFileAPI:
         assert data["filename"] == "test_exam.pdf"
         assert data["parse_status"] == "review_pending"
 
+    async def test_get_file_info_includes_binding_quality_warning(
+        self,
+        client: AsyncClient,
+        db_session,
+        seed_file: uuid.UUID,
+        seed_drafts: list[uuid.UUID],
+    ):
+        from app.models.question_draft import BindingStatus, QuestionDraft
+
+        for draft_id in seed_drafts[:2]:
+            draft = await db_session.get(QuestionDraft, draft_id)
+            draft.binding_status = BindingStatus.failed
+        await db_session.flush()
+
+        resp = await client.get(f"/api/v1/files/{seed_file}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["quality_warnings"]
+        assert "溯源绑定失败" in data["quality_warnings"][0]
+
     async def test_get_file_not_found(self, client: AsyncClient):
         fake_id = uuid.uuid4()
         resp = await client.get(f"/api/v1/files/{fake_id}")

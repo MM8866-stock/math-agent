@@ -224,6 +224,18 @@ B. $2<1$
         assert [item.question_no for item in result] == [1, 2]
         assert "先移项" in result[0].solution_text
 
+    def test_parenthesized_solution_steps_are_not_split_as_questions(self):
+        md = """
+1. 求方程 $x+1=3$ 的解。
+解析：
+1) 先移项得到 $x=2$。
+2) 所以答案为 2。
+2. 已知 $a>b$，求证 $a+1>b+1$。
+"""
+        result = split_markdown(md)
+        assert [item.question_no for item in result] == [1, 2]
+        assert "先移项" in result[0].solution_text
+
     def test_formula_stem_with_following_options_is_boundary(self):
         md = """
 1. $1+1=$（ ）
@@ -253,3 +265,24 @@ B. 4
             {"A": "1", "B": "2"},
             {"A": "3", "B": "4"},
         ]
+
+    def test_option_extraction_does_not_swallow_long_note(self):
+        md = """
+1. 下列说法正确的是（ ）
+A. 选项A
+B. 选项B
+
+（注：以下为配图说明，图中所有点均在同一直线上，该说明不属于选项内容。）
+
+C. 选项C
+D. 选项D
+"""
+        result = split_markdown(md)
+        assert len(result) == 1
+        assert result[0].options_json == {
+            "A": "选项A",
+            "B": "选项B",
+            "C": "选项C",
+            "D": "选项D",
+        }
+        assert "配图说明" in result[0].stem_text
