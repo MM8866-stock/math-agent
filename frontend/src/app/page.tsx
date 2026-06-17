@@ -524,6 +524,14 @@ export default function UploadPage() {
   const openFilePicker = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
+  const handleDropzoneClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement;
+      if (target.closest("button")) return;
+      openFilePicker();
+    },
+    [openFilePicker],
+  );
   const { getRootProps, getInputProps, isDragActive } =
     useDropzone({
       onDrop,
@@ -945,7 +953,7 @@ export default function UploadPage() {
           <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
             <div
               {...getRootProps()}
-              onClick={openFilePicker}
+              onClick={handleDropzoneClick}
               className={`relative overflow-hidden rounded-2xl cursor-pointer p-12 text-center transition-all duration-300 ease-in-out border-2 ${
                 isDragActive 
                   ? "border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]" 
@@ -973,18 +981,27 @@ export default function UploadPage() {
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
               <button
-                onClick={openFilePicker}
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openFilePicker();
+                }}
                 className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
               >
                 选择文件
               </button>
               <button
-                onClick={() => folderInputRef.current?.click()}
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  folderInputRef.current?.click();
+                }}
                 className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
               >
                 选择文件夹
               </button>
               <button
+                type="button"
                 onClick={uploadAll}
                 disabled={
                   !files.some(
@@ -998,6 +1015,7 @@ export default function UploadPage() {
                 上传待处理
               </button>
               <button
+                type="button"
                 onClick={approveAll}
                 disabled={!files.some((f) => f.uploadState === "done")}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
@@ -1005,6 +1023,7 @@ export default function UploadPage() {
                 标记完成
               </button>
               <button
+                type="button"
                 onClick={() => setFiles([])}
                 className="rounded-lg border px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
               >
