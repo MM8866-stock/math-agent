@@ -1,7 +1,14 @@
 """ORM models — import all here so Alembic and app can discover them."""
 
 from app.models.file import File, FileType, LicenseType, ParseStatus
-from app.models.processing_task import ProcessingTask, TaskStage, TaskStatus, TaskType
+from app.models.processing_task import (
+    PipelineStep,
+    ProcessingTask,
+    TaskStage,
+    TaskStatus,
+    TaskType,
+    coarse_step,
+)
 from app.models.parsed_page import ParsedPage
 from app.models.ocr_block import BlockType, OcrBlock
 from app.models.question_draft import (
@@ -58,6 +65,7 @@ __all__ = [
     "TaskType",
     "TaskStatus",
     "TaskStage",
+    "PipelineStep",
     "BlockType",
     "QuestionType",
     "BindingStatus",
@@ -71,4 +79,5 @@ __all__ = [
     "IngestionIssueSeverity",
     "IngestionIssueStatus",
     "LineageAction",
+    "coarse_step",
 ]
