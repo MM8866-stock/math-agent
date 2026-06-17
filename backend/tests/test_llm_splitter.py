@@ -128,6 +128,45 @@ async def test_page_split_fails_when_whole_document_has_no_questions(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_page_split_falls_back_to_rule_split_when_chunk_llm_returns_empty(monkeypatch):
+    def make_metrics():
+        return llm_splitter.LlmCallMetrics(
+            model="test-model",
+            prompt_version=llm_splitter.PROMPT_VERSION,
+            prompt_hash="hash",
+            prompt_chars=10,
+            status_code=200,
+            duration_ms=1.0,
+        )
+
+    async def fake_call(prompt: str, *args, **kwargs):
+        if "是否包含高中数学题" in prompt:
+            return (
+                {
+                    "has_questions": True,
+                    "risk_level": "high",
+                    "likely_cross_page": False,
+                    "image_dense": False,
+                    "reason": "force chunk",
+                },
+                make_metrics(),
+            )
+        return ({"questions": []}, make_metrics())
+
+    monkeypatch.setattr(llm_splitter.settings, "LLM_API_URL", "http://test/v1/chat/completions")
+    monkeypatch.setattr(llm_splitter, "_call_llm_split", fake_call)
+
+    result = await llm_splitter.split_pages_with_llm(
+        [(9, "1. 求 $1+1$。")],
+        fallback_markdown="1. 求 $1+1$。",
+    )
+
+    assert len(result) == 1
+    assert result[0].question_no == 1
+    assert result[0].source_page_start == 9
+
+
+@pytest.mark.asyncio
 async def test_split_chunks_merge_normal_pages_and_isolate_image_dense(monkeypatch):
     monkeypatch.setattr(llm_splitter.settings, "LLM_SPLIT_ROUTER_ENABLED", False)
 
@@ -145,6 +184,19 @@ async def test_split_chunks_merge_normal_pages_and_isolate_image_dense(monkeypat
         (3, 3, "high_risk"),
         (4, 4, "normal"),
     ]
+
+
+def test_route_decision_does_not_upgrade_cross_page_low_risk_to_high_risk():
+    decision = llm_splitter.SplitRouteDecision(
+        page_no=1,
+        has_questions=True,
+        risk_level="low",
+        likely_cross_page=True,
+        image_dense=False,
+        reason="cross-page only",
+    )
+
+    assert decision.route == "normal"
 
 
 @pytest.mark.asyncio

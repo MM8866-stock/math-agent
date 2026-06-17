@@ -92,7 +92,7 @@ class SplitRouteDecision:
     def route(self) -> str:
         if not self.has_questions:
             return "skip_non_question"
-        if self.risk_level == "high" or self.likely_cross_page or self.image_dense:
+        if self.risk_level == "high" or self.image_dense:
             return "high_risk"
         return "normal"
 
@@ -824,7 +824,20 @@ async def split_pages_with_llm(
                 on_llm_call(metrics.to_log_dict(stage="splitting", page_no=chunk.page_start))
             chunk_candidates = _parse_llm_questions(data, allow_empty=True)
             if not chunk_candidates:
-                raise ValueError("LLM split output contains no usable questions")
+                chunk_candidates = split_markdown(chunk.markdown)
+                if not chunk_candidates:
+                    logger.info(
+                        "LLM chunk split returned no questions pages=%s-%s, skipping chunk",
+                        chunk.page_start,
+                        chunk.page_end,
+                    )
+                    continue
+                logger.warning(
+                    "LLM chunk split returned no questions pages=%s-%s, falling back to rule split with %d candidates",
+                    chunk.page_start,
+                    chunk.page_end,
+                    len(chunk_candidates),
+                )
             logger.info(
                 "LLM chunk split pages=%s-%s produced %d candidates (rule had %d)",
                 chunk.page_start,
