@@ -913,7 +913,51 @@ def _load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
     ]
 
 
-def _queue_next_stage(
+def _resolve_dispatch_step(
+    session,
+    task: ProcessingTask,
+    file_uuid: uuid.UUID,
+) -> PipelineStep | None:
+    stages = _ensure_stages(task)
+    retry_from = (task.retry_from or "").strip().lower()
+
+    if retry_from == PipelineStep.classify.value:
+        if str((stages.get(PipelineStep.classify.value) or {}).get("status")) == TaskStatus.succeeded.value:
+            return None
+        if _load_draft_ids(session, file_uuid):
+            return PipelineStep.classify
+        if _has_mineru_artifacts(session, file_uuid):
+            return PipelineStep.split
+        return PipelineStep.mineru
+
+    if retry_from == PipelineStep.split.value:
+        if str((stages.get(PipelineStep.split.value) or {}).get("status")) == TaskStatus.succeeded.value:
+            return PipelineStep.classify
+        if _has_mineru_artifacts(session, file_uuid):
+            return PipelineStep.split
+        return PipelineStep.mineru
+
+    if str((stages.get(PipelineStep.mineru.value) or {}).get("status")) != TaskStatus.succeeded.value:
+        return PipelineStep.mineru
+    if str((stages.get(PipelineStep.split.value) or {}).get("status")) != TaskStatus.succeeded.value:
+        return PipelineStep.split
+    if str((stages.get(PipelineStep.classify.value) or {}).get("status")) != TaskStatus.succeeded.value:
+        return PipelineStep.classify
+    return None
+
+
+def _mark_dispatcher_active(
+    session,
+    task: ProcessingTask,
+    *,
+    celery_task_id: str | None = None,
+) -> None:
+    task.started_at = task.started_at or datetime.now(timezone.utc)
+    task.celery_task_id = celery_task_id or task.celery_task_id
+    session.commit()
+
+
+def _queue_stage_task(
     session,
     task: ProcessingTask,
     *,
@@ -921,7 +965,9 @@ def _queue_next_stage(
     file_id: str,
     task_id: str,
 ):
-    if step == PipelineStep.split:
+    if step == PipelineStep.mineru:
+        result = parse_mineru_task.delay(file_id, task_id)
+    elif step == PipelineStep.split:
         result = split_questions_task.delay(file_id, task_id)
     elif step == PipelineStep.classify:
         result = classify_drafts_task.delay(file_id, task_id)
@@ -935,6 +981,19 @@ def _queue_next_stage(
         status=TaskStatus.queued,
         celery_task_id=result.id,
     )
+    session.commit()
+    return result
+
+
+def _queue_dispatcher(
+    session,
+    task: ProcessingTask,
+    *,
+    file_id: str,
+    task_id: str,
+):
+    result = dispatch_import_pipeline.delay(file_id, task_id)
+    task.celery_task_id = result.id
     session.commit()
     return result
 
@@ -1028,6 +1087,68 @@ def _run_pipeline_compat(file_id: str, task_id: str) -> None:
         session.close()
 
 
+@celery_app.task(bind=True, name="app.tasks.dispatch_import_pipeline")
+def dispatch_import_pipeline(self, file_id: str, task_id: str):
+    file_uuid = uuid.UUID(file_id)
+    task_uuid = uuid.UUID(task_id)
+
+    session = SyncSessionLocal()
+    try:
+        file = session.get(File, file_uuid)
+        task = session.get(ProcessingTask, task_uuid)
+        if not file or not task:
+            logger.error("File %s or Task %s not found", file_id, task_id)
+            return
+        if task.status == TaskStatus.canceled:
+            logger.info("Dispatcher canceled before start for file %s", file_id)
+            return
+
+        current_celery_id = getattr(self.request, "id", None)
+        _mark_dispatcher_active(session, task, celery_task_id=current_celery_id)
+        _raise_if_canceled(session, task)
+
+        next_step = _resolve_dispatch_step(session, task, file_uuid)
+        if next_step is None:
+            logger.info("Dispatcher found no remaining steps for file %s", file_id)
+            return
+
+        _queue_stage_task(
+            session,
+            task,
+            step=next_step,
+            file_id=file_id,
+            task_id=task_id,
+        )
+    except PipelineCanceled:
+        logger.info("Dispatcher canceled for file %s", file_id)
+        try:
+            session.rollback()
+            task = session.get(ProcessingTask, task_uuid)
+            file = session.get(File, file_uuid)
+            if task:
+                task.status = TaskStatus.canceled
+                task.error_code = "CANCELED"
+                task.error_message = "用户取消导入"
+                task.finished_at = datetime.now(timezone.utc)
+            if file:
+                file.parse_status = ParseStatus.failed
+                file.error_code = "CANCELED"
+                file.error_message = "用户取消导入"
+            session.commit()
+        except Exception:
+            session.rollback()
+    except Exception as exc:
+        logger.exception("Dispatcher failed for file %s", file_id)
+        try:
+            message = str(exc) or type(exc).__name__
+            _fail_task(session, task, file, "DISPATCH_FAILED", message)
+        except Exception:
+            session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 @celery_app.task(bind=True, name="app.tasks.parse_mineru_task")
 def parse_mineru_task(self, file_id: str, task_id: str):
     file_uuid = uuid.UUID(file_id)
@@ -1052,34 +1173,12 @@ def parse_mineru_task(self, file_id: str, task_id: str):
             celery_task_id=current_celery_id,
         )
 
-        retry_from = (task.retry_from or "").strip().lower()
-        if retry_from in {"split", "classify"} and _has_mineru_artifacts(session, file_uuid):
-            _set_stage(
-                session,
-                task,
-                PipelineStep.mineru,
-                status=TaskStatus.succeeded,
-                progress=1.0,
-                celery_task_id=current_celery_id,
-            )
-            session.commit()
-            next_step = PipelineStep.classify if retry_from == "classify" and _load_draft_ids(session, file_uuid) else PipelineStep.split
-            _queue_next_stage(
-                session,
-                task,
-                step=next_step,
-                file_id=file_id,
-                task_id=task_id,
-            )
-            return
-
         _run_mineru_stage(session, file_uuid=file_uuid, task=task, file=file)
         if task.status in {TaskStatus.failed, TaskStatus.canceled}:
             return
-        _queue_next_stage(
+        _queue_dispatcher(
             session,
             task,
-            step=PipelineStep.split,
             file_id=file_id,
             task_id=task_id,
         )
@@ -1153,10 +1252,9 @@ def split_questions_task(self, file_id: str, task_id: str):
         )
         if task.status in {TaskStatus.failed, TaskStatus.canceled}:
             return
-        _queue_next_stage(
+        _queue_dispatcher(
             session,
             task,
-            step=PipelineStep.classify,
             file_id=file_id,
             task_id=task_id,
         )

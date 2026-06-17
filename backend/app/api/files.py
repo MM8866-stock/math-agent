@@ -331,14 +331,14 @@ async def upload_file(
     try:
         await db.commit()
         import os
-        from app.tasks.parse_tasks import parse_file_pipeline, parse_mineru_task
+        from app.tasks.parse_tasks import dispatch_import_pipeline, parse_file_pipeline
         
         if os.environ.get("E2E_TEST"):
             import asyncio
             # Run in a separate thread to avoid blocking the API loop and allow its own nested loop
             asyncio.create_task(asyncio.to_thread(parse_file_pipeline, str(file_id), str(task_id)))
         else:
-            celery_result = parse_mineru_task.delay(str(file_id), str(task_id))
+            celery_result = dispatch_import_pipeline.delay(str(file_id), str(task_id))
             # safely update celery_task_id without triggering lazy load on task
             await db.execute(
                 sqlalchemy.update(ProcessingTask)
@@ -564,8 +564,8 @@ async def retry_file(
 
     # Trigger Celery
     try:
-        from app.tasks.parse_tasks import parse_mineru_task
-        celery_result = parse_mineru_task.delay(str(file_id), str(task.id))
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+        celery_result = dispatch_import_pipeline.delay(str(file_id), str(task.id))
         task.celery_task_id = celery_result.id
         await db.flush()
     except Exception as exc:
