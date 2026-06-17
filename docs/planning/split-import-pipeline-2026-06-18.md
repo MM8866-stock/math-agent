@@ -4,13 +4,13 @@
 - **分支**: `codex/split-import-pipeline`（从 `codex/import-resilience-fixes` 切出）
 - **状态**: 🔄 计划中，待实施
 - **优先级**: P1
-- **决策来源**: 与用户确认 —— 全链路拆分（含 DB/API/前端）+ 显式 `.delay()` 串联 + 基于 `retry_from` 的阶段重试
+- **决策来源**: 与用户确认 —— 全链路拆分（含 DB/API/前端）+ 显式 dispatcher + `.delay()` 串联 + 基于 `retry_from` 的阶段重试
 
 ---
 
 ## 1. 背景与现状（已探索确认）
 
-当前导入链路是**单个巨型 Celery 任务** `parse_file_pipeline(file_id, task_id)`
+当前导入链路当前仍是**单个巨型 Celery 任务** `parse_file_pipeline(file_id, task_id)`
 （`backend/app/tasks/parse_tasks.py:256`），在一个任务里串行跑完 7 个细粒度阶段：
 
 ```
@@ -25,6 +25,11 @@ preprocessing → mineru_submitting → mineru_polling → normalizing
 - `ProcessingTask.retry_from` 字段已预留但**从未被任务逻辑读取**（`files.py:528` 存了值，`parse_tasks.py` 忽略它）。
 - 取消靠 `revoke(task.celery_task_id, terminate=True)`（`files.py:587`）+ 任务内协作式 `_raise_if_canceled`。
 - `TaskStage` / `ParseStatus` 枚举已覆盖所有细粒度状态（无需新增枚举值）。
+
+本次目标不是只把大任务拆成三个 worker，而是进一步拆成两层：
+
+1. **dispatcher（调度层）**：决定本次从哪一阶段开始、是否跳过前置阶段、下一阶段投递给谁。
+2. **stage worker（执行层）**：`parse_mineru_task` / `split_questions_task` / `classify_drafts_task`，每个只执行单个阶段。
 
 **关键文件位置**（本次都会改到）：
 
@@ -113,7 +118,7 @@ preprocessing → mineru_submitting → mineru_polling → normalizing
 
 ### 3.3 Celery 任务拆分 — `backend/app/tasks/parse_tasks.py`
 
-保留 `llm_correct_draft`（:675）不动；**用三个新任务替换** `parse_file_pipeline`（:256-672）。
+保留 `llm_correct_draft`（:675）不动；**用一个 dispatcher + 三个阶段 worker 替换** `parse_file_pipeline`（:256-672）。
 保留并复用现有 helper：`_classify_draft_batch_thread`、`_run_parallel_classification`、
 `_question_no_continuity`、`_raise_if_canceled`、`_update_stage`、`_fail_task`、
 `_should_retry_docx_as_pdf`、`_run_mineru_parse`。
@@ -143,18 +148,34 @@ def _set_stage(session, task, step, *, status, progress=None, error=None, celery
     """更新 task.stages[step] 并刷新 umbrella。"""
 ```
 
+#### 新增 dispatcher：`dispatch_import_pipeline(self, file_id, task_id)`
+
+dispatcher 只做“决定下一步”，不做 MinerU / 切题 / 分类的重活：
+
+- 读取 `task.retry_from`、`task.stages`、当前 DB 产物，决定入口步骤。
+- 判断是否可以跳过前置阶段：
+  - `retry_from='split'` 且 MinerU 产物完整 -> 直接投递 `split_questions_task`
+  - `retry_from='classify'` 且 drafts 已存在 -> 直接投递 `classify_drafts_task`
+  - 否则回退到更早步骤
+- 在每个阶段完成后，由 dispatcher 决定下一阶段是否可投递，而不是让阶段 worker 自己 `.delay()` 下一个任务。
+- 更新 `task.celery_task_id` 为当前活跃 celery 任务 id，保证 cancel 命中。
+
+可补一个 helper：
+
+```python
+def _resolve_dispatch_step(session, task: ProcessingTask, file_uuid: uuid.UUID) -> PipelineStep:
+    """根据 retry_from / 已有产物 / 当前 stages 决定下一入口阶段。"""
+```
+
 #### 任务 1：`parse_mineru_task(self, file_id, task_id)`
 
 对应旧 `parse_file_pipeline` 的 **Stage 1–3**（preprocessing / mineru / normalize）。
 - 入口：开 `SyncSessionLocal`；校验 file/task 存在、未被取消。
-- **幂等跳过**：若 `task.retry_from in (PipelineStep.split, PipelineStep.classify)` 且
-  `OcrBlock`/`ParsedPage` 已存在（`select(func.count()).where(file_id=...)` > 0），
-  则**跳过 MinerU**，直接 `split_questions_task.delay(file_id, task_id)` 后 return。
 - 否则：DOCX 预处理（`_should_retry_docx_as_pdf` 回退 PDF）→ `_run_mineru_parse` →
   `normalize_content_list` / `clear_file_parse_artifacts` / `persist_blocks` /
   `persist_parsed_pages`（迁移旧 :325-338 逻辑，不动）。
 - 进度：mineru 步骤内部 0–1（submit=0.1, poll done=0.7, normalize done=1.0），写进 `task.stages.mineru`。
-- 成功末尾：`_set_stage(mineru, succeeded, progress=1.0)` 后 `split_questions_task.delay(...)`。
+- 成功末尾：`_set_stage(mineru, succeeded, progress=1.0)`；不直接串下游，由 dispatcher 再决定是否投递 split。
 - 失败：`_fail_task(error_code="MINERU_FAILED", ...)` + `_set_stage(mineru, failed, error=...)`，`raise`。
 
 #### 任务 2：`split_questions_task(self, file_id, task_id)`
@@ -179,7 +200,7 @@ def _set_stage(session, task, step, *, status, progress=None, error=None, celery
   ```
 - `split_pages_with_llm(...)`（带 `_split_progress` / `_record_llm_call` 回调，进度写 `task.stages.split`）。
 - `bind_questions` + 建 draft（confidence/quality/去重/ingestion issues）—— 迁移旧 :425-584 逻辑。
-- 成功末尾：`classify_drafts_task.delay(...)`。
+- 成功末尾：`_set_stage(split, succeeded, progress=1.0)`；不直接串下游，由 dispatcher 再决定是否投递 classify。
 - 失败 `error_code="SPLIT_FAILED"`。
 
 #### 任务 3：`classify_drafts_task(self, file_id, task_id)`
@@ -200,20 +221,19 @@ def _set_stage(session, task, step, *, status, progress=None, error=None, celery
 #### 取消传播
 
 - 每阶段入口 + 关键节点调 `_raise_if_canceled`。
-- revoke 杀掉当前阶段后，下一阶段不会被 chain（当前任务被杀前不会执行到 `.delay()`）。
+- revoke 杀掉当前阶段后，dispatcher 不应再投递后续阶段。
 - 即使被竞态 queue 进来，入口 `_raise_if_canceled` 立即退出。
 
 #### E2E 派发兼容
 
 `files.py:321-324` 的 `E2E_TEST` 分支用 `asyncio.to_thread(parse_file_pipeline, ...)`，
-改为 `parse_mineru_task`（串行 in-process，内部仍会 `.delay` —— E2E 下需让 `.delay` 回退到同步调用，
-或保持旧 `parse_file_pipeline` 作为 E2E 专用入口不动，仅生产路径走新任务）。
-**建议**：保留 `parse_file_pipeline` 函数体作为 E2E 专用（标注 deprecated），生产路径用新三任务。
+不直接改为某个 stage worker；否则 E2E 要同时模拟 dispatcher 和异步链路。
+**建议**：保留 `parse_file_pipeline` 函数体作为 E2E 专用（标注 deprecated），生产路径用 dispatcher + 三个 stage worker。
 
 ### 3.4 API 层
 
 #### `backend/app/api/files.py`
-- **upload**（:316-338）：`parse_file_pipeline.delay` → `parse_mineru_task.delay`；
+- **upload**（:316-338）：`parse_file_pipeline.delay` → `dispatch_import_pipeline.delay`；
   新建 task 时 `stages=_init_stages()`（即 import 并调用新 helper）。
 - **retry**（:503-550）：`retry_from` 接受新值 `mineru`/`split`/`classify`，保留旧别名兼容：
   ```python
@@ -225,7 +245,7 @@ def _set_stage(session, task, step, *, status, progress=None, error=None, celery
   retry_from = RETRY_FROM_ALIASES.get(body.retry_from, body.retry_from)
   ```
   重置 `task.stages`：目标步骤及之后置 `queued`/`progress=0`/清 error，之前的保持 `succeeded`。
-  派发 `parse_mineru_task.delay`（由其幂等跳过决定是否真正重跑 mineru）。
+  派发 `dispatch_import_pipeline.delay`（由 dispatcher 决定是否真正重跑 mineru / split / classify）。
 - **delete**（:553-600）：无需改，`revoke(task.celery_task_id)` 仍命中当前阶段。
 
 #### `backend/app/api/tasks.py` — `GET /tasks/{task_id}`
@@ -277,13 +297,13 @@ class TaskStatusResponse(BaseModel):
 
 - **新增** `backend/tests/test_pipeline_stages.py`：
   1. 正常三段串联 → umbrella succeeded + 三条 stage 都 succeeded。
-  2. mineru 失败 → umbrella failed，`stages.split`/`classify` 仍 queued。
-  3. split 失败 + `retry_from='split'` → mineru 跳过（OcrBlock 已在），重切。
-  4. classify 失败 + `retry_from='classify'` → mineru+split 跳过，仅重分类。
+  2. dispatcher 根据 `retry_from='split'` + MinerU 产物存在，直接投递 split。
+  3. split 失败 + `retry_from='split'` → dispatcher 重新从 split 入口恢复。
+  4. classify 失败 + `retry_from='classify'` → dispatcher 直接从 classify 入口恢复。
 - **更新** `backend/tests/test_api_integration.py`：上传后断言三条 stage 记录。
 - **更新** `backend/tests/test_llm_splitter.py`：若直接调 `parse_file_pipeline`，改为调
   `split_questions_task` 或抽出的纯函数；E2E 路径仍走保留的 `parse_file_pipeline`。
-- mock 各阶段独立失败以验证 `retry_from` 跳过。
+- mock dispatcher 的阶段选择与下游投递，验证 `retry_from` 跳过和回退。
 
 ---
 
@@ -304,7 +324,8 @@ class TaskStatusResponse(BaseModel):
 | 竞态取消 | 阶段入口 `_raise_if_canceled` + `task.celery_task_id` 始终指向当前阶段，双重保障 |
 | 幂等重切的脏数据 | split 任务重跑前显式删该 file 的 drafts/suggestions/issues（**不删** OcrBlock/ParsedPage） |
 | 进度映射回归 | umbrella `progress` 改为步骤加权聚合，仍是 0–1 单调，前端旧读法不受影响 |
-| E2E 派发 | 保留 `parse_file_pipeline` 作 E2E 专用，生产路径走新三任务 |
+| dispatcher/worker 职责重新耦合 | 约束 worker 不直接 `.delay()` 下游，统一由 dispatcher 决定下一跳 |
+| E2E 派发 | 保留 `parse_file_pipeline` 作 E2E 专用，生产路径走 dispatcher + 三阶段 worker |
 | `stages` JSON 并发写 | 每个阶段任务用独立 `SyncSessionLocal`，写前 `refresh(task)`，仅本阶段写自己的 key |
 
 ---
@@ -313,7 +334,7 @@ class TaskStatusResponse(BaseModel):
 
 1. ✅ 建分支 `codex/split-import-pipeline`（已完成）
 2. 数据模型 + 迁移（3.1, 3.2）—— 独立可测，先合
-3. Celery 三任务 + helper（3.3）—— 核心，最大工作量
+3. dispatcher + Celery 三阶段 worker + helper（3.3）—— 核心，最大工作量
 4. API 层（3.4）—— 适配新任务派发与响应
 5. 前端（3.5）—— 展示三步进度 + 阶段重试
 6. 测试（3.6）—— 覆盖串联与阶段重试
