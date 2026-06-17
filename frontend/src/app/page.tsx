@@ -526,7 +526,7 @@ export default function UploadPage() {
       getFilesFromEvent: getImportFilesFromEvent,
       accept: ACCEPTED_DROPZONE_TYPES,
       maxSize: MAX_IMPORT_FILE_SIZE,
-      noClick: false,
+      noClick: true,
       onDropRejected: (rejections) => setFileRejections(rejections.map(r => r.file)),
     });
 
@@ -939,8 +939,10 @@ export default function UploadPage() {
 
         <section className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
           <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
-            <div
-              {...getRootProps()}
+            <label
+              htmlFor="import-file-input"
+              {...getRootProps({
+              })}
               className={`relative overflow-hidden rounded-2xl cursor-pointer p-12 text-center transition-all duration-300 ease-in-out border-2 ${
                 isDragActive 
                   ? "border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]" 
@@ -948,7 +950,12 @@ export default function UploadPage() {
               }`}
             >
               <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[rgba(255,255,255,0.4)] to-transparent pointer-events-none opacity-0 group-hover:animate-gradient" />
-              <input {...getInputProps()} />
+              <input
+                {...getInputProps({
+                  onClick: (event) => event.stopPropagation(),
+                })}
+                id="import-file-input"
+              />
               <div className={`mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-full transition-colors duration-300 ${isDragActive ? 'bg-blue-100 text-blue-600' : 'bg-white shadow-sm text-blue-600'}`}>
                 <svg className={`w-8 h-8 ${isDragActive ? 'animate-bounce' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
@@ -960,8 +967,14 @@ export default function UploadPage() {
               <p className="mt-3 text-sm font-medium text-slate-400">
                 支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB。
               </p>
-            </div>
+            </label>
             <div className="mt-4 flex flex-wrap gap-3">
+              <button
+                onClick={() => document.getElementById("import-file-input")?.click()}
+                className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
+              >
+                选择文件
+              </button>
               <button
                 onClick={() => folderInputRef.current?.click()}
                 className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
