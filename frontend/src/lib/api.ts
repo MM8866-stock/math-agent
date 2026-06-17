@@ -61,6 +61,14 @@ export type FilePatchRequest = Partial<{
   error_message: string
 }>
 
+export type FileSearchParams = {
+  q?: string
+  status?: string
+  subject?: string
+  page?: number
+  page_size?: number
+}
+
 export type PageInfo = {
   page_no: number
   page_image_url?: string | null
@@ -326,6 +334,13 @@ export async function getFileInfo(fileId: string) {
   return data
 }
 
+export async function listFiles(params: FileSearchParams = {}) {
+  const { data } = await api.get<PaginatedResponse<FileInfo>>('/files', {
+    params: definedParams({ page: 1, page_size: 20, ...params }),
+  })
+  return data
+}
+
 export async function updateFile(fileId: string, body: FilePatchRequest) {
   const { data } = await api.patch<FileInfo>(`/files/${fileId}`, body)
   return data
@@ -345,6 +360,10 @@ export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
 
 export async function cancelFile(fileId: string) {
   await api.delete(`/files/${fileId}`)
+}
+
+export async function archiveFile(fileId: string) {
+  await api.post(`/files/${fileId}/archive`)
 }
 
 export async function getTaskStatus(taskId: string) {

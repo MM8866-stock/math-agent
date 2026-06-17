@@ -11,11 +11,14 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.config import settings
 from app.database import SyncSessionLocal
 from app.models.file import File, ParseStatus
 from app.models.llm_call_log import LlmCallLog
 from app.models.processing_task import ProcessingTask, TaskStage, TaskStatus
+from app.models.question import Question
 from app.models.question_draft import (
     BindingStatus,
     ContentStatus,
@@ -33,7 +36,8 @@ from app.pipeline.normalizer import (
     persist_blocks,
     persist_parsed_pages,
 )
-from app.services.classification_service import apply_classification_to_draft
+from app.services.content_hash import question_content_hash, question_stem_hash
+from app.services.classification_service import apply_classification_batch
 from app.services.ingestion_quality import apply_content_quality, record_ingestion_issues
 from app.tasks.celery_app import celery_app
 from app.utils.errors import BusinessError, ErrorCode
@@ -43,6 +47,96 @@ logger = logging.getLogger(__name__)
 
 class PipelineCanceled(Exception):
     pass
+
+
+class LlmSplitPipelineError(RuntimeError):
+    pass
+
+
+class LlmClassificationPipelineError(RuntimeError):
+    pass
+
+
+def _classify_draft_batch_thread(
+    draft_ids: list[str],
+    *,
+    file_id: str,
+    task_id: str,
+) -> tuple[int, list[tuple[str, str]]]:
+    """Classify one draft batch in an isolated sync session for parallel calls."""
+    session = SyncSessionLocal()
+    try:
+        task = session.get(ProcessingTask, uuid.UUID(task_id))
+        if task and task.status == TaskStatus.canceled:
+            return 0, [(draft_id, "用户取消导入") for draft_id in draft_ids]
+        drafts = [
+            draft
+            for draft_id in draft_ids
+            if (draft := session.get(QuestionDraft, uuid.UUID(draft_id))) is not None
+        ]
+        succeeded, failed = apply_classification_batch(
+            session,
+            drafts,
+            file_id=uuid.UUID(file_id),
+            task_id=uuid.UUID(task_id),
+            force_llm=False,
+        )
+        session.commit()
+        return succeeded, [(str(draft_id), message) for draft_id, message in failed]
+    except Exception as exc:
+        session.rollback()
+        message = str(exc) or type(exc).__name__
+        try:
+            for draft_id in draft_ids:
+                draft = session.get(QuestionDraft, uuid.UUID(draft_id))
+                if draft:
+                    from app.models.question_draft import ClassificationStatus, MetadataStatus
+
+                    draft.classification_status = ClassificationStatus.failed
+                    draft.metadata_status = MetadataStatus.failed
+                    draft.classification_error = message
+            session.commit()
+        except Exception:
+            session.rollback()
+        return 0, [(draft_id, message) for draft_id in draft_ids]
+    finally:
+        session.close()
+
+
+async def _run_parallel_classification(
+    draft_ids: list[str],
+    *,
+    file_id: str,
+    task_id: str,
+    on_batch_done,
+) -> tuple[int, list[tuple[str, str]]]:
+    batch_size = max(1, min(5, settings.LLM_CLASSIFICATION_BATCH_SIZE or 4))
+    max_concurrency = max(1, settings.LLM_CLASSIFICATION_MAX_CONCURRENCY or 3)
+    batches = [draft_ids[index:index + batch_size] for index in range(0, len(draft_ids), batch_size)]
+    semaphore = asyncio.Semaphore(max_concurrency)
+    completed = 0
+    lock = asyncio.Lock()
+
+    async def run_one(batch: list[str]) -> tuple[int, list[tuple[str, str]]]:
+        nonlocal completed
+        async with semaphore:
+            result = await asyncio.to_thread(
+                _classify_draft_batch_thread,
+                batch,
+                file_id=file_id,
+                task_id=task_id,
+            )
+            async with lock:
+                completed += len(batch)
+                on_batch_done(completed, len(draft_ids))
+            return result
+
+    results = await asyncio.gather(*(run_one(batch) for batch in batches))
+    succeeded = sum(item[0] for item in results)
+    failed: list[tuple[str, str]] = []
+    for _success, batch_failed in results:
+        failed.extend(batch_failed)
+    return succeeded, failed
 
 
 def _question_no_continuity(candidates) -> list[bool]:
@@ -272,7 +366,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 task,
                 file,
                 TaskStage.splitting,
-                0.65 + 0.10 * (done_pages / total_pages),
+                0.65 + 0.20 * (done_pages / total_pages),
                 ParseStatus.splitting,
             )
 
@@ -304,14 +398,17 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 session.rollback()
                 logger.exception("Failed to record LLM call usage for file %s", file_id)
 
-        candidates = asyncio.run(
-            split_pages_with_llm(
-                page_payloads,
-                result.full_md,
-                on_page_done=_split_progress,
-                on_llm_call=_record_llm_call,
+        try:
+            candidates = asyncio.run(
+                split_pages_with_llm(
+                    page_payloads,
+                    result.full_md,
+                    on_page_done=_split_progress,
+                    on_llm_call=_record_llm_call,
+                )
             )
-        )
+        except Exception as exc:
+            raise LlmSplitPipelineError(f"LLM切题失败：{str(exc) or type(exc).__name__}") from exc
         _raise_if_canceled(session, task)
         if not candidates:
             _fail_task(
@@ -326,7 +423,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         logger.info("Split into %d candidates for file %s", len(candidates), file_id)
 
         # --- Stage 5: Bind ---
-        _update_stage(session, task, file, TaskStage.binding, 0.75)
+        _update_stage(session, task, file, TaskStage.binding, 0.85)
 
         block_dicts = [
             {
@@ -352,7 +449,7 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             )
 
         # --- Stage 6: Create drafts with confidence ---
-        _update_stage(session, task, file, TaskStage.classifying, 0.85, ParseStatus.classifying)
+        _update_stage(session, task, file, TaskStage.classifying, 0.95, ParseStatus.classifying)
 
         created_drafts: list[QuestionDraft] = []
         draft_issues: list[tuple[QuestionDraft, list[dict]]] = []
@@ -391,6 +488,14 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             except ValueError:
                 b_status = BindingStatus.failed
 
+            stem_hash = question_stem_hash(candidate.stem_text)
+            content_hash = question_content_hash(
+                stem_text=candidate.stem_text,
+                options_json=candidate.options_json,
+                answer_text=candidate.answer_text,
+                question_type=q_type.value,
+            )
+
             # Determine if LLM needed
             need_llm = should_trigger_llm(
                 conf, candidate.stem_text, candidate.question_type,
@@ -407,6 +512,8 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 answer_text=candidate.answer_text,
                 solution_text=candidate.solution_text,
                 question_type=q_type,
+                stem_hash=stem_hash,
+                content_hash=content_hash,
                 source_pages=bind_result.source_pages or None,
                 source_bbox=bind_result.source_bbox,
                 source_block_ids=bind_result.source_block_ids or None,
@@ -419,6 +526,43 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
                 need_llm_correction=need_llm,
             )
             issues = apply_content_quality(draft)
+            exact_duplicate_id = session.execute(
+                select(Question.id).where(
+                    Question.tenant_id == file.tenant_id,
+                    Question.content_hash == content_hash,
+                    Question.quality_status == "published",
+                ).limit(1)
+            ).scalar_one_or_none()
+            if exact_duplicate_id:
+                issues.append(
+                    {
+                        "issue_type": "duplicate_question_exact",
+                        "severity": IngestionIssueSeverity.warning,
+                        "message": "题干、选项、答案和题型与正式题库中已有题目一致，发布时会阻止重复入库。",
+                        "details": {"question_id": str(exact_duplicate_id), "content_hash": content_hash},
+                    }
+                )
+                if draft.content_status == ContentStatus.ready:
+                    draft.content_status = ContentStatus.needs_review
+            same_stem_different = session.execute(
+                select(Question.id).where(
+                    Question.tenant_id == file.tenant_id,
+                    Question.stem_hash == stem_hash,
+                    Question.content_hash != content_hash,
+                    Question.quality_status == "published",
+                ).limit(1)
+            ).scalar_one_or_none()
+            if same_stem_different:
+                issues.append(
+                    {
+                        "issue_type": "same_stem_different_question",
+                        "severity": IngestionIssueSeverity.warning,
+                        "message": "题干与正式题库中已有题目一致，但选项、答案或题型不同，请确认是否为变式或 OCR 差异。",
+                        "details": {"question_id": str(same_stem_different), "stem_hash": stem_hash},
+                    }
+                )
+                if draft.content_status == ContentStatus.ready:
+                    draft.content_status = ContentStatus.needs_review
             if not question_no_continuous:
                 issues.append(
                     {
@@ -440,18 +584,39 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
         session.commit()
 
         # --- Stage 7: Knowledge classification + difficulty scoring ---
-        total_drafts = max(len(created_drafts), 1)
-        for index, draft in enumerate(created_drafts, start=1):
+        draft_ids = [str(draft.id) for draft in created_drafts]
+
+        def _classification_progress(done_items: int, total_items: int):
+            if total_items <= 0:
+                return
             _raise_if_canceled(session, task)
-            apply_classification_to_draft(
-                session,
-                draft,
-                file_id=file_uuid,
-                task_id=task_uuid,
-                force_llm=False,
-            )
-            task.progress = 0.85 + 0.10 * (index / total_drafts)
+            task.current_stage = TaskStage.classifying
+            task.progress = 0.95 + 0.05 * (done_items / total_items)
             session.commit()
+
+        if draft_ids:
+            _raise_if_canceled(session, task)
+            succeeded_count, failed_classifications = asyncio.run(
+                _run_parallel_classification(
+                    draft_ids,
+                    file_id=str(file_uuid),
+                    task_id=str(task_uuid),
+                    on_batch_done=_classification_progress,
+                )
+            )
+            if failed_classifications:
+                logger.warning(
+                    "File %s classification finished with %d/%d failures",
+                    file_id,
+                    len(failed_classifications),
+                    len(draft_ids),
+                )
+            logger.info(
+                "File %s classification finished: %d succeeded, %d failed",
+                file_id,
+                succeeded_count,
+                len(failed_classifications),
+            )
 
         # --- Finalize ---
         file.parse_status = ParseStatus.review_pending
@@ -481,10 +646,25 @@ def parse_file_pipeline(self, file_id: str, task_id: str):
             session.commit()
         except Exception:
             session.rollback()
+    except LlmSplitPipelineError as exc:
+        logger.exception("Pipeline failed during LLM splitting for file %s", file_id)
+        try:
+            _fail_task(session, task, file, "LLM_SPLIT_FAILED", str(exc) or type(exc).__name__)
+        except Exception:
+            session.rollback()
+        raise
+    except LlmClassificationPipelineError as exc:
+        logger.exception("Pipeline failed during LLM classification for file %s", file_id)
+        try:
+            _fail_task(session, task, file, "LLM_CLASSIFICATION_FAILED", str(exc) or type(exc).__name__)
+        except Exception:
+            session.rollback()
+        raise
     except Exception as exc:
         logger.exception("Pipeline failed for file %s", file_id)
         try:
-            _fail_task(session, task, file, "PIPELINE_ERROR", str(exc))
+            message = str(exc) or type(exc).__name__
+            _fail_task(session, task, file, "PIPELINE_ERROR", message)
         except Exception:
             session.rollback()
         raise
@@ -553,6 +733,13 @@ def llm_correct_draft(self, draft_id: str, task_id: str):
         draft.llm_status = LlmStatus.corrected
 
         # Content changed — re-derive quality status and record fresh issues.
+        draft.stem_hash = question_stem_hash(draft.stem_text)
+        draft.content_hash = question_content_hash(
+            stem_text=draft.stem_text,
+            options_json=draft.options_json,
+            answer_text=draft.answer_text,
+            question_type=draft.question_type.value if draft.question_type else None,
+        )
         issues = apply_content_quality(draft)
         record_ingestion_issues(session, draft, issues, stage="llm_correction")
 

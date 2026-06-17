@@ -2,6 +2,7 @@
 
 import React from 'react'
 import type { DraftSummary } from '@/lib/api'
+import LatexRenderer from '@/components/LatexRenderer'
 import {
   getContentStatusTone,
   getMetadataStatusTone,
@@ -37,13 +38,13 @@ export default function DraftCard({
     <div
       data-testid={`draft-card-${draft.draft_id}`}
       onClick={() => onSelect(draft.draft_id)}
-      className={`p-4 rounded-2xl cursor-pointer transition-all duration-300 ease-in-out border ${
+      className={`p-3 rounded-xl cursor-pointer transition-all duration-200 ease-in-out border ${
         isSelected
-          ? 'border-[var(--color-gemini-blue)] bg-blue-50/50 shadow-md ring-1 ring-[var(--color-gemini-blue)] scale-[1.01]'
+          ? 'border-[var(--color-gemini-blue)] bg-blue-50/60 shadow-sm ring-1 ring-[var(--color-gemini-blue)]'
           : 'border-slate-100 bg-white shadow-sm hover:shadow-md hover:border-slate-200 hover:-translate-y-0.5'
       }`}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 overflow-hidden">
         <input
           type="checkbox"
           data-testid="draft-checkbox"
@@ -51,32 +52,32 @@ export default function DraftCard({
           onChange={() => onToggleCheck(draft.draft_id)}
           onClick={(e) => e.stopPropagation()}
         />
-        <span className="font-medium text-sm">#{draft.question_no || '?'}</span>
+        <span className="shrink-0 font-medium text-sm">#{draft.question_no || '?'}</span>
         <span
           data-testid="confidence-badge"
-          className={`text-xs px-1.5 py-0.5 rounded ${badgeClass}`}
+          className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${badgeClass}`}
         >
           {confPercent}%
         </span>
-        <span className="text-xs text-gray-500">
+        <span className="shrink-0 text-xs text-gray-500">
           {getStatusLabel('questionType', draft.question_type || 'unknown')}
         </span>
-        <span className={`rounded px-1.5 py-0.5 text-xs ${getContentStatusTone(draft.content_status)}`}>
+        <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${getContentStatusTone(draft.content_status)}`}>
           内容 {getStatusLabel('content', draft.content_status)}
         </span>
-        <span className={`rounded px-1.5 py-0.5 text-xs ${getMetadataStatusTone(draft.metadata_status || draft.classification_status)}`}>
+        <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${getMetadataStatusTone(draft.metadata_status || draft.classification_status)}`}>
           元数据 {getStatusLabel('metadata', draft.metadata_status || draft.classification_status)}
         </span>
         <span
           data-testid="review-status"
-          className="text-xs text-gray-400 ml-auto"
+          className="shrink-0 text-xs text-gray-400 ml-auto"
         >
           {getStatusLabel('review', draft.review_status)}
         </span>
       </div>
-      <p className="text-sm text-gray-600 mt-1 line-clamp-2">
-        {draft.stem_text?.slice(0, 100) || '(无题干)'}
-      </p>
+      <div className="mt-2 line-clamp-2 text-sm leading-6 text-gray-700">
+        <LatexRenderer text={draft.stem_text || '(无题干)'} fileId={draft.file_id} />
+      </div>
       <p className="mt-1 text-xs text-gray-500">
         {draft.knowledge_points?.[0]?.name || '未分类'} · {draft.difficulty_label || '-'}
         {draft.difficulty_score != null ? ` · ${draft.difficulty_score}分` : ''}

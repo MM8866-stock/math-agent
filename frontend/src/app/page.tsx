@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import type { AxiosError } from "axios";
 import {
   cancelFile,
+  archiveFile,
   updateFile,
   uploadFile,
   getTaskStatus,
@@ -73,9 +74,9 @@ const PARSE_STATUS_LABEL: Record<string, string> = {
   uploaded: "已上传",
   preprocessing: "预处理中",
   parsing: "解析中",
-  normalizing: "规整中",
-  splitting: "切题中",
-  classifying: "分类中",
+  normalizing: "分析页内容",
+  splitting: "识别题目范围",
+  classifying: "分类知识点与难度",
   llm_correcting: "校正中",
   review_pending: "待审核",
   published: "已入库",
@@ -101,10 +102,10 @@ const STAGE_LABEL: Record<string, string> = {
   preprocessing: "预处理中",
   mineru_submitting: "提交解析中",
   mineru_polling: "等待解析结果",
-  normalizing: "规整中",
-  splitting: "切题中",
-  binding: "溯源绑定中",
-  classifying: "知识点与难度分类中",
+  normalizing: "分析页内容",
+  splitting: "识别题目范围 / 切分题目",
+  binding: "绑定原文",
+  classifying: "分类知识点与难度",
   llm_correcting: "校正中",
   review_pending: "待审核",
   failed: "失败",
@@ -112,6 +113,11 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "canceled"]);
+const LIBRARY_FILE_STATUSES = new Set(["published", "archived"]);
+
+function isLibraryFileStatus(status?: string | null) {
+  return Boolean(status && LIBRARY_FILE_STATUSES.has(status));
+}
 
 function stageLabel(value?: string | null) {
   if (!value) return "-";
@@ -137,16 +143,17 @@ function taskDetail(status?: TaskStatus) {
 
 function taskHint(status?: TaskStatus) {
   if (status?.stage === "splitting" && status.status === "running") {
-    return "正在逐页切题，页数会持续推进。";
+    return "正在识别题目范围并切分题目，页数会持续推进。";
   }
   if (status?.stage === "classifying" && status.status === "running") {
-    return "正在为草稿题自动关联知识点和难度。";
+    return "正在为草稿题自动关联知识点和难度，题目数会批量推进。";
   }
   return "";
 }
 
 function toPersistedEntry(entry: UploadEntry): PersistedUploadEntry | null {
   if (!entry.fileInfo?.file_id && entry.uploadState === "idle") return null;
+  if (isLibraryFileStatus(entry.fileInfo?.parse_status)) return null;
   return {
     id: entry.id,
     path: entry.path,
@@ -168,14 +175,16 @@ function loadPersistedWorkspace(): UploadEntry[] {
     const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as PersistedUploadEntry[];
-    return parsed.map((entry) => ({
-      ...entry,
-      restored: true,
-      error:
-        entry.uploadState === "idle"
-          ? "浏览器无法恢复未上传文件，请重新选择后上传。"
-          : entry.error,
-    }));
+    return parsed
+      .filter((entry) => !isLibraryFileStatus(entry.fileInfo?.parse_status))
+      .map((entry) => ({
+        ...entry,
+        restored: true,
+        error:
+          entry.uploadState === "idle"
+            ? "浏览器无法恢复未上传文件，请重新选择后上传。"
+            : entry.error,
+      }));
   } catch {
     return [];
   }
@@ -190,6 +199,7 @@ function TreeView({
   onApprove,
   onRemove,
   onCancel,
+  onArchive,
   manualStatuses,
   savingStatusIds,
   onManualStatusChange,
@@ -203,6 +213,7 @@ function TreeView({
   onApprove: (id: string) => void;
   onRemove: (id: string) => void;
   onCancel: (id: string) => void;
+  onArchive: (id: string) => void;
   manualStatuses: Record<string, string>;
   savingStatusIds: Set<string>;
   onManualStatusChange: (id: string, status: string) => void;
@@ -275,12 +286,20 @@ function TreeView({
               </button>
             )}
             {entry.fileInfo?.file_id && (
-              <Link
-                href={`/review?file_id=${entry.fileInfo.file_id}`}
-                className="rounded-lg border px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50"
-              >
-                进入审核
-              </Link>
+              <>
+                <Link
+                  href={`/review?file_id=${entry.fileInfo.file_id}`}
+                  className="rounded-lg border px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50"
+                >
+                  进入审核
+                </Link>
+                <button
+                  onClick={() => onArchive(entry.id)}
+                  className="rounded-lg border px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50"
+                >
+                  归档
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -396,6 +415,7 @@ function TreeView({
             onApprove={onApprove}
             onRemove={onRemove}
             onCancel={onCancel}
+            onArchive={onArchive}
             manualStatuses={manualStatuses}
             savingStatusIds={savingStatusIds}
             onManualStatusChange={onManualStatusChange}
@@ -512,6 +532,11 @@ export default function UploadPage() {
               return;
             }
             const info = await getFileInfo(fileId);
+            if (isLibraryFileStatus(info.parse_status)) {
+              deleteEntry(id);
+              toast.success("文件已入库，可在文件库中查看。");
+              return;
+            }
             patchEntry(id, {
               uploadState: status.status === "failed" ? "error" : "done",
               fileInfo: info,
@@ -613,6 +638,22 @@ export default function UploadPage() {
     },
     [files, patchEntry, deleteEntry],
   );
+  const archiveEntry = useCallback(
+    async (id: string) => {
+      const entry = files.find((item) => item.id === id);
+      if (!entry?.fileInfo?.file_id) return;
+
+      try {
+        await archiveFile(entry.fileInfo.file_id);
+        deleteEntry(id);
+        toast.success("文件已归档");
+      } catch (err) {
+        const error = err as AxiosError<ApiErrorResponse>;
+        toast.error(error.response?.data?.error?.message || error.message || "归档失败");
+      }
+    },
+    [files, deleteEntry],
+  );
   const handleManualStatusChange = useCallback((id: string, status: string) => {
     setManualStatuses((prev) => ({ ...prev, [id]: status }));
   }, []);
@@ -626,6 +667,16 @@ export default function UploadPage() {
       setSavingStatusIds((prev) => new Set(prev).add(id));
       try {
         const fileInfo = await updateFile(fileId, { parse_status: status });
+        if (isLibraryFileStatus(fileInfo.parse_status)) {
+          deleteEntry(id);
+          setManualStatuses((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          toast.success(`已将 ${entry.name} 移到文件库。`);
+          return;
+        }
         patchEntry(id, {
           fileInfo,
           uploadState:
@@ -653,7 +704,7 @@ export default function UploadPage() {
         });
       }
     },
-    [files, manualStatuses, patchEntry],
+    [deleteEntry, files, manualStatuses, patchEntry],
   );
   const approveAll = () => {
     setFiles((prev) =>
@@ -688,6 +739,10 @@ export default function UploadPage() {
                   return;
                 }
                 const info = await getFileInfo(fileId);
+                if (isLibraryFileStatus(info.parse_status)) {
+                  setFiles((prev) => prev.filter((item) => item.id !== entry.id));
+                  return;
+                }
                 patchEntry(entry.id, {
                   uploadState: status.status === "failed" ? "error" : "done",
                   fileInfo: info,
@@ -705,7 +760,13 @@ export default function UploadPage() {
 
         if (entry.uploadState === "done" || entry.uploadState === "approved") {
           void getFileInfo(fileId)
-            .then((info) => patchEntry(entry.id, { fileInfo: info }))
+            .then((info) => {
+              if (isLibraryFileStatus(info.parse_status)) {
+                setFiles((prev) => prev.filter((item) => item.id !== entry.id));
+                return;
+              }
+              patchEntry(entry.id, { fileInfo: info });
+            })
             .catch(() => undefined);
         }
       });
@@ -756,6 +817,12 @@ export default function UploadPage() {
               className="rounded-lg border bg-white px-4 py-2 text-blue-700 hover:bg-blue-50"
             >
               浏览题库
+            </Link>
+            <Link
+              href="/files"
+              className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
+            >
+              文件库
             </Link>
             <Link
               href="/review"
@@ -995,6 +1062,7 @@ export default function UploadPage() {
               onApprove={approveEntry}
               onRemove={removeEntry}
               onCancel={cancelEntry}
+              onArchive={archiveEntry}
               manualStatuses={manualStatuses}
               savingStatusIds={savingStatusIds}
               onManualStatusChange={handleManualStatusChange}

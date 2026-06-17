@@ -26,8 +26,20 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 │   ├── src/components/      # 上传器、草稿卡片、LaTeX 渲染等组件
 │   ├── src/lib/             # API 封装与导入工作台工具
 │   └── tests/               # Vitest / Testing Library / Playwright 测试
-├── 题库MVP_架构方案.md       # 架构设计文档
-└── 题库MVP_实现细节.md       # MVP 实现细节文档
+├── docs/                    # 📚 项目文档中心
+│   ├── architecture/        # 架构设计文档（注：原有架构方案文档已迁移或移除）
+│   ├── design/             # 详细设计文档
+│   ├── planning/           # 功能规划和迭代计划
+│   ├── reviews/            # 代码审查报告
+│   ├── decisions/          # 架构决策记录（ADR）
+│   ├── reports/            # 分析报告和迁移报告
+│   ├── guides/             # 使用指南和最佳实践
+│   ├── DOCUMENTATION_GUIDE.md    # 文档管理指南
+│   ├── MEMORY_SYSTEM_GUIDE.md    # 记忆系统使用指南
+│   └── README.md           # 文档中心导航
+└── .claude/                # Claude Code 配置和记忆系统
+    ├── memory/             # 持久化记忆（项目知识、决策上下文）
+    └── MEMORY.md           # 记忆索引
 ```
 
 ## 环境要求
@@ -122,6 +134,41 @@ npm run test:e2e
 - `POST /api/v1/question-drafts/{draft_id}/publish`：发布草稿为正式题目。
 - `GET /api/v1/questions/search`：检索正式题库。
 
+## 📚 文档与 AI 协作
+
+### 文档中心
+
+所有项目文档位于 [docs/](./docs/) 目录：
+- **架构设计**: `docs/architecture/` - 系统架构文档
+- **详细设计**: `docs/design/` - 模块设计文档
+- **功能规划**: `docs/planning/` - 迭代计划和功能规划
+- **代码审查**: `docs/reviews/` - 审查报告和修复记录
+- **架构决策**: `docs/decisions/` - 重大技术决策（ADR）
+- **使用指南**: `docs/guides/` - 开发指南和最佳实践
+
+📖 查看 [文档中心导航](./docs/README.md) 了解完整的文档结构。
+
+### 记忆系统
+
+项目使用 [claude-mem](https://github.com/anthropics/claude-mem) 记忆系统，持久化项目知识：
+- **位置**: `.claude/memory/` - 记忆文件
+- **索引**: `.claude/MEMORY.md` - 记忆清单（每个会话自动加载）
+- **用途**: 记录架构决策原因、代码约定、测试策略等不易从代码推断的上下文
+
+🧠 查看 [记忆系统使用指南](./docs/MEMORY_SYSTEM_GUIDE.md) 了解如何使用。
+
+### AI 协作指南
+
+本项目支持与 Claude Code 高效协作开发：
+- 使用 `/make-plan` 生成实施计划
+- 使用 `/code-review` 进行代码审查
+- 使用 `/mem-search` 检索历史知识
+- 使用 `/verify` 验证功能实现
+
+🤝 查看 [AI 协作指南](./docs/guides/ai-collaboration.md) 了解最佳实践。
+
 ## 清理说明
 
 本仓库保留项目运行、测试、设计与示例数据所需内容；已移除早期一次性 MinerU 调试脚本、硬编码本地路径 / Token 的试验脚本、Next.js 模板 README、默认 SVG 资产和与当前协作规范无关的工具入口文件，避免误用和噪音。
+
+文档已重组到 `docs/` 目录，按类型分类存放（架构/设计/规划/审查/报告/指南）。

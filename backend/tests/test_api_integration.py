@@ -5,10 +5,14 @@ Requires PostgreSQL (provided by CI). Tests are auto-skipped if DB is unreachabl
 """
 
 import uuid
+import hashlib
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
+
+TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 @pytest.mark.asyncio
@@ -108,6 +112,85 @@ class TestFileAPI:
         assert data["file_id"] == str(seed_file)
         assert data["filename"] == "test_exam.pdf"
         assert data["parse_status"] == "review_pending"
+
+    async def test_list_files_filters_by_status(
+        self,
+        client: AsyncClient,
+        db_session,
+        seed_file: uuid.UUID,
+    ):
+        from app.models.file import File, FileType, ParseStatus
+
+        archived_id = uuid.uuid4()
+        archived_filename = f"archived_exam_{archived_id}.pdf"
+        db_session.add(
+            File(
+                id=archived_id,
+                tenant_id=TENANT_ID,
+                user_id=USER_ID,
+                filename=archived_filename,
+                file_type=FileType.pdf,
+                storage_path=f"/tmp/{archived_filename}",
+                subject="math",
+                parse_status=ParseStatus.archived,
+            )
+        )
+        await db_session.flush()
+
+        resp = await client.get(
+            "/api/v1/files",
+            params={"status": "archived", "q": archived_filename},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        assert body["items"][0]["file_id"] == str(archived_id)
+
+    async def test_upload_duplicate_archived_file_returns_existing_without_dispatch(
+        self, client: AsyncClient, db_session, monkeypatch
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus
+        from app.tasks.parse_tasks import parse_file_pipeline
+
+        payload = b"%PDF-1.4\n"
+        archived_id = uuid.uuid4()
+        db_session.add(
+            File(
+                id=archived_id,
+                tenant_id=TENANT_ID,
+                user_id=USER_ID,
+                filename="archived_exam.pdf",
+                file_type=FileType.pdf,
+                storage_path="/tmp/archived_exam.pdf",
+                content_hash=hashlib.sha256(payload).hexdigest(),
+                subject="math",
+                parse_status=ParseStatus.archived,
+            )
+        )
+        await db_session.flush()
+
+        def fail_if_dispatched(*args, **kwargs):
+            raise AssertionError("duplicate archived file should not be parsed again")
+
+        monkeypatch.setattr(parse_file_pipeline, "delay", fail_if_dispatched)
+
+        resp = await client.post(
+            "/api/v1/files/upload",
+            files={"file": ("archived_exam.pdf", payload, "application/pdf")},
+        )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["file_id"] == str(archived_id)
+        assert body["parse_status"] == "archived"
+
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(ProcessingTask.file_id == archived_id)
+            )
+        ).scalar_one()
+        assert task.status == TaskStatus.succeeded
 
     async def test_get_file_info_includes_binding_quality_warning(
         self,

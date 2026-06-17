@@ -84,6 +84,7 @@ class QuestionDraft(Base):
         Index("idx_drafts_file_status", "file_id", "review_status"),
         Index("idx_drafts_tenant", "tenant_id", "created_at"),
         Index("idx_drafts_confidence", "file_id", "confidence"),
+        Index("idx_drafts_hashes", "tenant_id", "stem_hash", "content_hash"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -104,6 +105,8 @@ class QuestionDraft(Base):
     question_type: Mapped[QuestionType | None] = mapped_column(
         Enum(QuestionType, name="question_type_enum")
     )
+    stem_hash: Mapped[str | None] = mapped_column(String(64))
+    content_hash: Mapped[str | None] = mapped_column(String(64))
 
     # --- Source tracing ---
     source_pages: Mapped[dict | None] = mapped_column(JSONB)  # [{"page_no":1,"bbox":{...}}]

@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     LLM_TIMEOUT: int = 120
     LLM_MAX_TOKENS: int = 12000
     LLM_MAX_ATTEMPTS: int = 3
+    LLM_SPLIT_ROUTER_MODEL: str = "gpt-5.4-mini"
+    LLM_SPLIT_MODEL: str = "gpt-5.4"
+    LLM_CLASSIFICATION_MODEL: str = "gpt-5.5"
+    LLM_SPLIT_ROUTER_ENABLED: bool = True
+    LLM_CLASSIFICATION_BATCH_SIZE: int = 4
+    LLM_CLASSIFICATION_MAX_CONCURRENCY: int = 3
+    LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS: int = 24000
 
     # --- LLM role: analyzer (deepseek-v4-pro, 首轮结构化分析) ---
     # Leave LLM_ANALYZER_API_URL empty to fall back to the shared LLM_* config.

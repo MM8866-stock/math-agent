@@ -1,8 +1,8 @@
 """LLM-backed question splitter for MinerU Markdown.
 
-The rule splitter is still used as a fallback and as context for the LLM. The
-LLM output becomes the final draft source only when it returns a valid question
-array.
+The rule splitter is used only as prompt context for the LLM in production.
+If the LLM call fails, parsing fails instead of silently creating low-quality
+rule-split drafts.
 """
 
 import json
@@ -33,6 +33,7 @@ PROMPT_VERSION = "llm-split-v1"
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_DELAYS_SECONDS = (4.0, 12.0)
 LLM_RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
+LLM_FAST_FAIL_STATUS_CODES = {429}
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,46 @@ class LlmSplitCallError(RuntimeError):
         self.original = original
         self.metrics = metrics
 
+
+@dataclass(frozen=True)
+class SplitRouteDecision:
+    page_no: int
+    has_questions: bool
+    risk_level: str
+    likely_cross_page: bool
+    image_dense: bool
+    reason: str
+
+    @property
+    def route(self) -> str:
+        if not self.has_questions:
+            return "skip_non_question"
+        if self.risk_level == "high" or self.likely_cross_page or self.image_dense:
+            return "high_risk"
+        return "normal"
+
+
+@dataclass(frozen=True)
+class SplitChunk:
+    pages: list[tuple[int, str]]
+    route: str
+
+    @property
+    def page_start(self) -> int:
+        return self.pages[0][0]
+
+    @property
+    def page_end(self) -> int:
+        return self.pages[-1][0]
+
+    @property
+    def markdown(self) -> str:
+        return "\n\n".join(
+            f"<!-- page:{page_no} -->\n{page_text.strip()}"
+            for page_no, page_text in self.pages
+            if page_text.strip()
+        )
+
 _SYSTEM_PROMPT = """你是数学 OCR 文档切题专家。请把 MinerU 输出的 Markdown 切分为独立数学题。
 
 必须遵守：
@@ -101,6 +142,18 @@ _SYSTEM_PROMPT = """你是数学 OCR 文档切题专家。请把 MinerU 输出�
       "question_type": "choice | fill_blank | subjective | proof | unknown"
     }
   ]
+}
+"""
+
+_ROUTER_SYSTEM_PROMPT = """你是高中数学资料页面路由器。请判断页面是否需要进入高精度切题。
+
+只输出 JSON，不要解释。输出格式：
+{
+  "has_questions": true,
+  "risk_level": "low | high",
+  "likely_cross_page": false,
+  "image_dense": false,
+  "reason": "一句话原因"
 }
 """
 
@@ -164,6 +217,47 @@ def _build_page_prompt(
 请严格按系统消息的 JSON 格式输出。"""
 
 
+def _build_router_prompt(*, page_no: int, current_page: str, next_page: str) -> str:
+    next_part = next_page.strip()[:1200] or "（无下一页）"
+    return f"""请判断第 {page_no} 页是否包含高中数学题，以及切题风险。
+
+判断标准：
+1. 教学目标、知识总结、目录、页眉页脚、纯讲义说明不是题目。
+2. 有题号、例题、变式、选择/填空/解答题，视为包含题目。
+3. 如果本页题目延续到下一页，likely_cross_page=true。
+4. 图片/表格占主要信息、OCR 明显乱码、题号混乱，risk_level=high。
+
+===CURRENT_PAGE_START===
+{current_page}
+===CURRENT_PAGE_END===
+
+===NEXT_PAGE_CONTEXT_START===
+{next_part}
+===NEXT_PAGE_CONTEXT_END===
+
+请输出严格 JSON。"""
+
+
+def _build_chunk_prompt(chunk: SplitChunk, rule_candidates: list[QuestionCandidate]) -> str:
+    page_numbers = [page_no for page_no, _ in chunk.pages]
+    return f"""请对页码范围 {page_numbers} 做高精度切题。
+
+关键要求：
+1. 只输出题目起点在这些页内的题。
+2. 如果题目跨页，请合并完整题干、选项、答案和解析。
+3. 不要输出学习目标、章节标题、页眉页脚、知识总结等非题目内容。
+4. 保留 Markdown 图片和 LaTeX 原文。
+
+规则切题参考如下，可能有错：
+{_rule_summary(rule_candidates)}
+
+===CHUNK_MARKDOWN_START===
+{chunk.markdown}
+===CHUNK_MARKDOWN_END===
+
+请严格按系统消息的 JSON 格式输出。"""
+
+
 def _strip_code_fence(content: str) -> str:
     content = content.strip()
     if not content.startswith("```"):
@@ -200,19 +294,30 @@ def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -
     return f"{resp.status_code} {resp.text[:1000]}"
 
 
+def _should_retry_llm_status(status_code: int) -> bool:
+    if status_code in LLM_FAST_FAIL_STATUS_CODES:
+        return False
+    return status_code in LLM_RETRY_STATUS_CODES
+
+
 def _build_metrics(
     *,
     prompt: str,
+    model: str,
     started_at: float,
     status_code: int | None,
     body: dict[str, Any] | None = None,
     request_id: str | None = None,
     error_message: str | None = None,
+    usage_extra: dict[str, Any] | None = None,
 ) -> LlmCallMetrics:
     usage = body.get("usage") if isinstance(body, dict) else None
-    usage_json = usage if isinstance(usage, dict) else None
+    usage_json = dict(usage) if isinstance(usage, dict) else None
+    if usage_extra:
+        usage_json = usage_json or {}
+        usage_json.update(usage_extra)
     return LlmCallMetrics(
-        model=settings.LLM_MODEL,
+        model=model,
         prompt_version=PROMPT_VERSION,
         prompt_hash=sha256(prompt.encode("utf-8")).hexdigest(),
         prompt_chars=len(prompt),
@@ -237,24 +342,36 @@ def _unpack_llm_call_result(
         data, metrics = result
         if isinstance(metrics, LlmCallMetrics):
             return data, metrics
-    return result, _build_metrics(prompt=prompt, started_at=started_at, status_code=None)
+    return result, _build_metrics(
+        prompt=prompt,
+        model=settings.LLM_SPLIT_MODEL or settings.LLM_MODEL,
+        started_at=started_at,
+        status_code=None,
+    )
 
 
-async def _call_llm_split(prompt: str) -> tuple[dict[str, Any], LlmCallMetrics]:
+async def _call_llm_split(
+    prompt: str,
+    *,
+    model: str | None = None,
+    system_prompt: str = _SYSTEM_PROMPT,
+    usage_extra: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], LlmCallMetrics]:
     if os.environ.get("E2E_TEST"):
         raise RuntimeError("E2E_TEST skips LLM splitter")
 
     if not settings.LLM_API_URL:
         raise RuntimeError("LLM_API_URL not configured")
 
+    resolved_model = model or settings.LLM_SPLIT_MODEL or settings.LLM_MODEL
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {settings.LLM_API_KEY}",
     }
     payload = {
-        "model": settings.LLM_MODEL,
+        "model": resolved_model,
         "messages": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt},
         ],
         "temperature": settings.LLM_TEMPERATURE,
@@ -281,7 +398,7 @@ async def _call_llm_split(prompt: str) -> tuple[dict[str, Any], LlmCallMetrics]:
                     if resp.status_code >= 400:
                         error_message = _response_error_message(resp, body)
                         attempt_errors.append(f"attempt {attempt}: {error_message}")
-                        if resp.status_code in LLM_RETRY_STATUS_CODES and attempt < LLM_MAX_ATTEMPTS:
+                        if _should_retry_llm_status(resp.status_code) and attempt < LLM_MAX_ATTEMPTS:
                             continue
                         raise RuntimeError("; ".join(attempt_errors))
                     request_id = _extract_request_id(resp, body or {})
@@ -298,10 +415,12 @@ async def _call_llm_split(prompt: str) -> tuple[dict[str, Any], LlmCallMetrics]:
         data = json.loads(_strip_code_fence(content))
         metrics = _build_metrics(
             prompt=prompt,
+            model=resolved_model,
             started_at=started_at,
             status_code=status_code,
             body=body,
             request_id=request_id,
+            usage_extra=usage_extra,
         )
         logger.info(
             "LLM split usage model=%s total_tokens=%s prompt_tokens=%s completion_tokens=%s cached_tokens=%s duration_ms=%.0f",
@@ -321,11 +440,13 @@ async def _call_llm_split(prompt: str) -> tuple[dict[str, Any], LlmCallMetrics]:
                 body = None
         metrics = _build_metrics(
             prompt=prompt,
+            model=resolved_model,
             started_at=started_at,
             status_code=resp.status_code if resp is not None else None,
             body=body,
             request_id=_extract_request_id(resp, body) if resp is not None and body else request_id,
             error_message=str(exc),
+            usage_extra=usage_extra,
         )
         raise LlmSplitCallError(exc, metrics) from exc
 
@@ -414,16 +535,30 @@ def _repair_answer_solution_fields(
     return repaired_stem, repaired_answer, repaired_solution
 
 
+def _first_present(item: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        value = item.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> QuestionCandidate | None:
-    raw_markdown = _text_or_none(item.get("raw_markdown"))
-    stem_text = _text_or_none(item.get("stem_text")) or raw_markdown
+    raw_markdown = _text_or_none(
+        _first_present(item, ("raw_markdown", "rawMarkdown", "markdown", "raw", "content"))
+    )
+    stem_text = _text_or_none(
+        _first_present(item, ("stem_text", "stemText", "stem", "question", "question_text", "questionText"))
+    ) or raw_markdown
     if not stem_text:
         return None
 
-    options = _coerce_options(item.get("options_json"))
-    answer_text = _text_or_none(item.get("answer_text"))
-    solution_text = _text_or_none(item.get("solution_text"))
-    question_type = str(item.get("question_type") or "").strip()
+    options = _coerce_options(_first_present(item, ("options_json", "optionsJson", "options", "choices")))
+    answer_text = _text_or_none(_first_present(item, ("answer_text", "answerText", "answer")))
+    solution_text = _text_or_none(
+        _first_present(item, ("solution_text", "solutionText", "solution", "analysis", "explanation"))
+    )
+    question_type = str(_first_present(item, ("question_type", "questionType", "type")) or "").strip()
     if question_type not in {"choice", "fill_blank", "subjective", "proof", "unknown"}:
         question_type = _infer_question_type(options, stem_text)
 
@@ -436,7 +571,7 @@ def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> 
     )
     line_count = max(1, raw_markdown.count("\n") + 1)
     return QuestionCandidate(
-        question_no=_coerce_question_no(item.get("question_no")) or index,
+        question_no=_coerce_question_no(_first_present(item, ("question_no", "questionNo", "no", "number"))) or index,
         raw_markdown=raw_markdown,
         stem_text=stem_text,
         options_json=options,
@@ -448,8 +583,15 @@ def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> 
     )
 
 
-def _parse_llm_questions(data: Any) -> list[QuestionCandidate]:
-    items = data if isinstance(data, list) else data.get("questions") if isinstance(data, dict) else None
+def _parse_llm_questions(data: Any, *, allow_empty: bool = False) -> list[QuestionCandidate]:
+    items = None
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        for key in ("questions", "items", "data", "results"):
+            if isinstance(data.get(key), list):
+                items = data.get(key)
+                break
     if not isinstance(items, list):
         raise ValueError("LLM split output missing questions array")
 
@@ -464,35 +606,171 @@ def _parse_llm_questions(data: Any) -> list[QuestionCandidate]:
         candidates.append(candidate)
         line_cursor = candidate.source_line_end + 1
 
-    if not candidates:
+    if not candidates and not allow_empty:
         raise ValueError("LLM split output contains no usable questions")
     return candidates
 
 
+def _parse_route_decision(data: Any, *, page_no: int) -> SplitRouteDecision:
+    if not isinstance(data, dict):
+        raise ValueError("LLM route output must be an object")
+    risk = str(data.get("risk_level") or "high").strip().lower()
+    if risk not in {"low", "high"}:
+        risk = "high"
+    return SplitRouteDecision(
+        page_no=page_no,
+        has_questions=bool(data.get("has_questions")),
+        risk_level=risk,
+        likely_cross_page=bool(data.get("likely_cross_page")),
+        image_dense=bool(data.get("image_dense")),
+        reason=str(data.get("reason") or "").strip(),
+    )
+
+
+def _rule_route_decision(page_no: int, page_text: str, next_page: str) -> SplitRouteDecision:
+    rule_candidates = split_markdown(page_text)
+    image_count = len(re.findall(r"!\[[^\]]*\]\(", page_text))
+    has_question_signal = bool(
+        rule_candidates
+        or re.search(r"(?:^|\n)\s*(?:\d{1,3}[.、．)]|例\s*\d*|变式\s*\d*)", page_text)
+        or re.search(r"（\s*）|\(\s*\)|____|求证|证明|解答", page_text)
+    )
+    likely_cross_page = bool(
+        has_question_signal
+        and next_page
+        and not re.search(r"(?:【\s*答案\s*】|答案\s*[:：]|【\s*解析\s*】|解析\s*[:：])", page_text)
+        and re.search(r"(?:^|\n)\s*(?:【\s*答案\s*】|答案\s*[:：]|【\s*解析\s*】|解析\s*[:：])", next_page)
+    )
+    risk = "high" if image_count >= 3 or likely_cross_page else "low"
+    return SplitRouteDecision(
+        page_no=page_no,
+        has_questions=has_question_signal,
+        risk_level=risk,
+        likely_cross_page=likely_cross_page,
+        image_dense=image_count >= 3,
+        reason="rule_router",
+    )
+
+
+async def _route_page(
+    *,
+    page_no: int,
+    page_text: str,
+    next_page: str,
+) -> tuple[SplitRouteDecision, LlmCallMetrics | None]:
+    if not settings.LLM_SPLIT_ROUTER_ENABLED:
+        return _rule_route_decision(page_no, page_text, next_page), None
+    prompt = _build_router_prompt(page_no=page_no, current_page=page_text, next_page=next_page)
+    usage_extra = {"route_stage": "router", "page_no": page_no}
+    data, metrics = await _call_llm_split(
+        prompt,
+        model=settings.LLM_SPLIT_ROUTER_MODEL or settings.LLM_MODEL,
+        system_prompt=_ROUTER_SYSTEM_PROMPT,
+        usage_extra=usage_extra,
+    )
+    decision = _parse_route_decision(data, page_no=page_no)
+    metrics_usage = dict(metrics.usage_json or {})
+    metrics_usage.update(
+        {
+            "route_decision": decision.route,
+            "risk_level": decision.risk_level,
+            "likely_cross_page": decision.likely_cross_page,
+            "image_dense": decision.image_dense,
+            "route_reason": decision.reason,
+        }
+    )
+    metrics = LlmCallMetrics(**{**metrics.__dict__, "usage_json": metrics_usage})
+    return decision, metrics
+
+
+async def _build_split_chunks(
+    pages: list[tuple[int, str]],
+    on_llm_call: Callable[[dict[str, Any]], None] | None = None,
+    on_page_done: Callable[[int, int], None] | None = None,
+) -> list[SplitChunk]:
+    decisions: list[tuple[tuple[int, str], SplitRouteDecision]] = []
+    for position, (page_no, page_text_raw) in enumerate(pages):
+        page_text = page_text_raw.strip()
+        if not page_text:
+            if on_page_done:
+                on_page_done(position + 1, len(pages))
+            continue
+        next_page = pages[position + 1][1].strip() if position + 1 < len(pages) else ""
+        try:
+            decision, metrics = await _route_page(
+                page_no=page_no,
+                page_text=page_text,
+                next_page=next_page,
+            )
+        except LlmSplitCallError as exc:
+            if on_llm_call:
+                on_llm_call(exc.metrics.to_log_dict(stage="split_routing", page_no=page_no))
+            raise RuntimeError(f"LLM split routing failed page={page_no}: {exc.original}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"LLM split routing failed page={page_no}: {exc}") from exc
+        if metrics and on_llm_call:
+            on_llm_call(metrics.to_log_dict(stage="split_routing", page_no=page_no))
+        if decision.route == "skip_non_question":
+            if on_page_done:
+                on_page_done(position + 1, len(pages))
+            continue
+        decisions.append(((page_no, page_text), decision))
+        if on_page_done:
+            on_page_done(position + 1, len(pages))
+
+    if not decisions:
+        return []
+    if len(decisions) <= 3 and all(decision.route == "normal" for _, decision in decisions):
+        return [SplitChunk([page for page, _ in decisions], "normal")]
+
+    chunks: list[SplitChunk] = []
+    normal_buffer: list[tuple[int, str]] = []
+
+    def flush_normal() -> None:
+        nonlocal normal_buffer
+        while normal_buffer:
+            chunk_pages = normal_buffer[:2]
+            chunks.append(SplitChunk(chunk_pages, "normal"))
+            normal_buffer = normal_buffer[2:]
+
+    for page, decision in decisions:
+        if decision.route == "normal":
+            normal_buffer.append(page)
+            if len(normal_buffer) >= 2:
+                flush_normal()
+            continue
+        flush_normal()
+        chunks.append(SplitChunk([page], decision.route))
+    flush_normal()
+    return chunks
+
+
 async def split_markdown_with_llm(markdown_text: str) -> list[QuestionCandidate]:
-    """Split markdown with LLM when configured, otherwise fall back to rules."""
+    """Split markdown with LLM.
+
+    In production, LLM availability is required. Tests may still bypass the LLM
+    with ``E2E_TEST`` to keep integration fixtures deterministic.
+    """
     rule_candidates = split_markdown(markdown_text)
-    if os.environ.get("E2E_TEST") or not settings.LLM_API_URL:
+    if os.environ.get("E2E_TEST"):
         return rule_candidates
+    if not settings.LLM_API_URL:
+        raise RuntimeError("LLM_API_URL not configured")
 
     prompt = _build_prompt(markdown_text, rule_candidates)
-    try:
-        started_at = time.perf_counter()
-        data, _metrics = _unpack_llm_call_result(
-            await _call_llm_split(prompt),
-            prompt,
-            started_at,
-        )
-        candidates = _parse_llm_questions(data)
-        logger.info(
-            "LLM split produced %d candidates (rule fallback had %d)",
-            len(candidates),
-            len(rule_candidates),
-        )
-        return candidates
-    except Exception as exc:
-        logger.warning("LLM split failed, falling back to rules: %r", exc)
-        return rule_candidates
+    started_at = time.perf_counter()
+    data, _metrics = _unpack_llm_call_result(
+        await _call_llm_split(prompt),
+        prompt,
+        started_at,
+    )
+    candidates = _parse_llm_questions(data)
+    logger.info(
+        "LLM split produced %d candidates (rule context had %d)",
+        len(candidates),
+        len(rule_candidates),
+    )
+    return candidates
 
 
 async def split_pages_with_llm(
@@ -507,88 +785,85 @@ async def split_pages_with_llm(
     pages without text blocks may be absent, so list position must never be
     used as a page number.
     """
-    if os.environ.get("E2E_TEST") or not settings.LLM_API_URL:
+    if os.environ.get("E2E_TEST"):
         return split_markdown(fallback_markdown)
+    if not settings.LLM_API_URL:
+        raise RuntimeError("LLM_API_URL not configured")
 
     all_candidates: list[QuestionCandidate] = []
-    line_offset = 0
-    failed_pages = 0
+    failed_chunks = 0
+    chunks = await _build_split_chunks(
+        pages,
+        on_llm_call=on_llm_call,
+        on_page_done=on_page_done,
+    )
 
-    for position, (page_no, page_markdown) in enumerate(pages):
-        page_text = page_markdown.strip()
-        if not page_text:
-            if on_page_done:
-                on_page_done(position + 1, len(pages))
-            continue
-
-        rule_candidates = split_markdown(page_text)
-        next_page_no: int | None = None
-        next_page = ""
-        if position + 1 < len(pages):
-            next_page_no = pages[position + 1][0]
-            next_page = pages[position + 1][1].strip()
-        prompt = _build_page_prompt(
-            page_no=page_no,
-            current_page=page_text,
-            next_page=next_page,
-            rule_candidates=rule_candidates,
-        )
+    for chunk_index, chunk in enumerate(chunks, start=1):
+        rule_candidates = split_markdown(chunk.markdown)
+        prompt = _build_chunk_prompt(chunk, rule_candidates)
+        usage_extra = {
+            "route_decision": chunk.route,
+            "chunk_page_start": chunk.page_start,
+            "chunk_page_end": chunk.page_end,
+            "chunk_size_pages": len(chunk.pages),
+            "chunk_index": chunk_index,
+            "chunk_count": len(chunks),
+        }
         try:
             started_at = time.perf_counter()
             data, metrics = _unpack_llm_call_result(
-                await _call_llm_split(prompt),
+                await _call_llm_split(
+                    prompt,
+                    model=settings.LLM_SPLIT_MODEL or settings.LLM_MODEL,
+                    usage_extra=usage_extra,
+                ),
                 prompt,
                 started_at,
             )
             if on_llm_call:
-                on_llm_call(metrics.to_log_dict(stage="splitting", page_no=page_no))
-            page_candidates = _parse_llm_questions(data)
+                on_llm_call(metrics.to_log_dict(stage="splitting", page_no=chunk.page_start))
+            chunk_candidates = _parse_llm_questions(data, allow_empty=True)
+            if not chunk_candidates:
+                raise ValueError("LLM split output contains no usable questions")
             logger.info(
-                "LLM page split page=%d produced %d candidates (rule had %d)",
-                page_no,
-                len(page_candidates),
+                "LLM chunk split pages=%s-%s produced %d candidates (rule had %d)",
+                chunk.page_start,
+                chunk.page_end,
+                len(chunk_candidates),
                 len(rule_candidates),
             )
         except LlmSplitCallError as exc:
-            failed_pages += 1
+            failed_chunks += 1
             if on_llm_call:
-                on_llm_call(exc.metrics.to_log_dict(stage="splitting", page_no=page_no))
-            page_candidates = rule_candidates
-            logger.warning(
-                "LLM page split failed page=%d, falling back to page rules: %r",
-                page_no,
-                exc.original,
-            )
+                on_llm_call(exc.metrics.to_log_dict(stage="splitting", page_no=chunk.page_start))
+            raise RuntimeError(
+                f"LLM chunk split failed pages={chunk.page_start}-{chunk.page_end}: {exc.original}"
+            ) from exc
         except Exception as exc:
-            failed_pages += 1
-            page_candidates = rule_candidates
-            logger.warning(
-                "LLM page split failed page=%d, falling back to page rules: %r",
-                page_no,
-                exc,
-            )
+            failed_chunks += 1
+            raise RuntimeError(
+                f"LLM chunk split failed pages={chunk.page_start}-{chunk.page_end}: {exc}"
+            ) from exc
 
-        for candidate in page_candidates:
+        line_offset = sum(
+            page_text.strip().count("\n") + 1
+            for page_no, page_text in pages
+            if page_no < chunk.page_start and page_text.strip()
+        )
+        for candidate in chunk_candidates:
             local_start = candidate.source_line_start
             local_end = candidate.source_line_end
             candidate.source_line_start = line_offset + local_start
             candidate.source_line_end = line_offset + local_end
-            candidate.source_page_start = page_no
-            # Cross-page continuations are merged from the next text page's
-            # context, so the binding window must cover that real page number.
-            candidate.source_page_end = next_page_no if next_page_no is not None else page_no
+            candidate.source_page_start = chunk.page_start
+            candidate.source_page_end = chunk.page_end
             all_candidates.append(candidate)
 
-        line_offset += page_text.count("\n") + 1
-        if on_page_done:
-            on_page_done(position + 1, len(pages))
-
-    if all_candidates:
-        logger.info(
-            "LLM page split produced %d total candidates (%d failed pages)",
-            len(all_candidates),
-            failed_pages,
-        )
-        return all_candidates
-
-    return split_markdown(fallback_markdown)
+    logger.info(
+        "LLM chunk split produced %d total candidates (%d failed chunks)",
+        len(all_candidates),
+        failed_chunks,
+    )
+    if not all_candidates:
+        raise RuntimeError("LLM page split produced no questions in the whole document")
+    return all_candidates

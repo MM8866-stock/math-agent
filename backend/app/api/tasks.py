@@ -44,7 +44,7 @@ async def get_task_status(
             await db.scalar(
                 select(func.count(func.distinct(LlmCallLog.page_no))).where(
                     LlmCallLog.task_id == task.id,
-                    LlmCallLog.stage == "splitting",
+                    LlmCallLog.stage.in_(["split_routing", "splitting"]),
                     LlmCallLog.page_no.is_not(None),
                 )
             )
@@ -63,7 +63,7 @@ async def get_task_status(
         ) or None
         if total_items:
             current_item = int(
-                max(0, min(total_items, round((task.progress - 0.85) / 0.10 * total_items)))
+                max(0, min(total_items, round((task.progress - 0.95) / 0.05 * total_items)))
             )
         item_label = "题"
     if current_item is not None and total_items:

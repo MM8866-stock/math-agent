@@ -32,12 +32,13 @@ from app.services.classification_seed import DEFAULT_DIFFICULTY_RUBRIC, TOPIC_SE
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "classification-v1"
+BATCH_PROMPT_VERSION = "classification-batch-v1"
 CANDIDATE_TOPIC_LIMIT = 20
 LABEL_SOURCE_VERSION = "source-label-v1"
-RULE_FALLBACK_VERSION = "rule-fallback-v1"
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_DELAYS_SECONDS = (4.0, 12.0)
 LLM_RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
+LLM_FAST_FAIL_STATUS_CODES = {429}
 TOPIC_ALIAS_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("零向量", "单位向量", "相等向量", "相反向量", "向量概念", "平面向量概念"), ("向量概念与线性运算",)),
     (("向量加法", "向量减法", "数乘向量", "数乘运算", "线性运算", "运算律", "运算规则"), ("向量概念与线性运算",)),
@@ -46,10 +47,6 @@ TOPIC_ALIAS_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("数量积", "夹角", "垂直"), ("数量积定义与几何意义", "向量夹角与垂直")),
     (("投影", "最值"), ("向量投影与最值",)),
 )
-DEFAULT_TOPIC_BY_SUBJECT: dict[str, str] = {
-    "math": "向量概念与线性运算",
-}
-
 
 class ClassificationError(ValueError):
     pass
@@ -549,76 +546,6 @@ def _extract_source_label_features(
     }
 
 
-def _question_text_for_rules(draft: QuestionDraft) -> str:
-    return "\n".join(
-        part
-        for part in (
-            draft.raw_markdown or "",
-            draft.stem_text or "",
-            json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
-            draft.answer_text or "",
-            draft.solution_text or "",
-        )
-        if part
-    )
-
-
-def _infer_topics_from_question_text(text: str, topics: list[Topic]) -> list[Topic]:
-    matched = _match_topics_from_labels(text, topics)
-    if matched:
-        return matched
-
-    normalized = _normalize_label_text(text)
-    vector_signal = any(token in normalized for token in ("vec", "overrightarrow", "向量", "平行四边形"))
-    if vector_signal:
-        target = next((topic for topic in topics if topic.name == "向量概念与线性运算"), None)
-        if target is not None:
-            return [target]
-
-    default_name = DEFAULT_TOPIC_BY_SUBJECT.get("math")
-    default_topic = next((topic for topic in topics if topic.name == default_name), None)
-    return [default_topic] if default_topic is not None else topics[:1]
-
-
-def _extract_rule_fallback_features(
-    draft: QuestionDraft,
-    topics: list[Topic],
-    rubric: dict[str, Any],
-    *,
-    reason: str | None = None,
-) -> dict[str, Any]:
-    text = _question_text_for_rules(draft)
-    matched_topics = _infer_topics_from_question_text(text, topics)[:3]
-    if not matched_topics:
-        raise ClassificationError("rule fallback could not infer topic")
-
-    selected_levels = _infer_rule_levels(
-        draft,
-        topic_count=len(matched_topics),
-        explicit_difficulty=None,
-        rubric=rubric,
-    )
-    primary = matched_topics[0]
-    return {
-        "primary_topic": primary.name,
-        "knowledge_points": [
-            {
-                "name": topic.name,
-                "role": "primary" if topic.id == primary.id else "secondary",
-                "confidence": 0.62 if topic.id == primary.id else 0.45,
-            }
-            for topic in matched_topics
-        ],
-        "selected_levels": selected_levels,
-        "evidence": {
-            dimension["key"]: "LLM不可用，后端按题干关键词、题型和解析长度规则推断"
-            for dimension in rubric["dimensions"]
-        },
-        "classification_confidence": 0.58,
-        "fallback_reason": reason,
-    }
-
-
 def _parse_json_object(raw: str) -> dict[str, Any]:
     cleaned = re.sub(r"```json\s*", "", raw)
     cleaned = re.sub(r"```\s*", "", cleaned).strip()
@@ -640,12 +567,28 @@ def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -
     return f"{resp.status_code} {resp.text[:1000]}"
 
 
-def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | None, session: Session) -> dict[str, Any]:
+def _should_retry_llm_status(status_code: int) -> bool:
+    if status_code in LLM_FAST_FAIL_STATUS_CODES:
+        return False
+    return status_code in LLM_RETRY_STATUS_CODES
+
+
+def _call_llm(
+    prompt: str,
+    *,
+    file_id: uuid.UUID | None,
+    task_id: uuid.UUID | None,
+    session: Session,
+    model: str | None = None,
+    prompt_version: str = PROMPT_VERSION,
+    usage_extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if os.environ.get("E2E_TEST") or not settings.LLM_API_URL:
         raise ClassificationError("LLM classification is not configured")
 
+    resolved_model = model or settings.LLM_CLASSIFICATION_MODEL or settings.LLM_MODEL
     payload = {
-        "model": settings.LLM_MODEL,
+        "model": resolved_model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
         "max_tokens": min(settings.LLM_MAX_TOKENS, 3000),
@@ -674,7 +617,7 @@ def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | No
                     if resp.status_code >= 400:
                         error_message = _response_error_message(resp, body)
                         attempt_errors.append(f"attempt {attempt}: {error_message}")
-                        if resp.status_code in LLM_RETRY_STATUS_CODES and attempt < LLM_MAX_ATTEMPTS:
+                        if _should_retry_llm_status(resp.status_code) and attempt < LLM_MAX_ATTEMPTS:
                             continue
                         raise ClassificationError("; ".join(attempt_errors))
                     error_message = None
@@ -697,15 +640,18 @@ def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | No
         raise ClassificationError(error_message) from exc
     finally:
         usage = body.get("usage") if isinstance(body, dict) else None
-        usage_json = usage if isinstance(usage, dict) else None
+        usage_json = dict(usage) if isinstance(usage, dict) else None
+        if usage_extra:
+            usage_json = usage_json or {}
+            usage_json.update(usage_extra)
         details = usage_json.get("prompt_tokens_details") if usage_json else None
         session.add(
             LlmCallLog(
                 file_id=file_id,
                 task_id=task_id,
                 stage="classification",
-                model=settings.LLM_MODEL,
-                prompt_version=PROMPT_VERSION,
+                model=resolved_model,
+                prompt_version=prompt_version,
                 provider_request_id=(body or {}).get("id"),
                 prompt_hash=sha256(prompt.encode("utf-8")).hexdigest(),
                 prompt_chars=len(prompt),
@@ -722,7 +668,143 @@ def _call_llm(prompt: str, *, file_id: uuid.UUID | None, task_id: uuid.UUID | No
         session.flush()
 
 
-def score_difficulty(features: dict[str, Any], rubric: dict[str, Any]) -> dict[str, Any]:
+def _question_text_for_calibration(draft: QuestionDraft | None) -> str:
+    if draft is None:
+        return ""
+    return "\n".join(
+        str(part or "")
+        for part in (
+            draft.stem_text,
+            json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
+            draft.answer_text,
+            draft.solution_text,
+        )
+    )
+
+
+def _calibration_signal_counts(
+    selected_levels: dict[str, str],
+    draft: QuestionDraft | None,
+) -> tuple[int, int]:
+    hard_values = {
+        "two_core",
+        "three_or_more",
+        "cross_module",
+        "five_to_seven",
+        "multi_stage",
+        "long_chain",
+        "choose_optimal",
+        "constructive",
+        "hidden_entry",
+        "multi_step",
+        "hidden_key",
+        "long_error_prone",
+        "heavy_symbolic",
+        "parameter_interval",
+        "multiple_critical",
+        "hidden_cases",
+        "two_forms",
+        "multi_switch",
+        "complex_interlocked",
+        "middle_late",
+        "last_parts",
+        "final_challenge",
+    }
+    easy_values = {
+        "single_direct",
+        "one_step",
+        "direct_hint",
+        "formula_apply",
+        "direct_use",
+        "simple_substitute",
+        "none",
+        "simple",
+        "single_form",
+        "textbook_basic",
+        "regular_small",
+    }
+    hard_count = sum(1 for value in selected_levels.values() if value in hard_values)
+    easy_count = sum(1 for value in selected_levels.values() if value in easy_values)
+
+    text = _question_text_for_calibration(draft)
+    if re.search(r"恒成立|存在|任意|参数|范围|最值|证明|分类讨论|临界|切线|零点", text):
+        hard_count += 1
+    if len(re.findall(r"\\frac|\\sqrt|\\begin|=|>|<|\\le|\\ge", text)) >= 8:
+        hard_count += 1
+    if draft and draft.question_type and draft.question_type.value in {"proof", "subjective"}:
+        hard_count += 1
+    return hard_count, easy_count
+
+
+def _calibrate_difficulty_score(
+    raw_score: int,
+    *,
+    selected_levels: dict[str, str],
+    dimension_scores: dict[str, int],
+    draft: QuestionDraft | None = None,
+) -> tuple[int, list[str]]:
+    if draft is None:
+        return raw_score, []
+
+    score = raw_score
+    reasons: list[str] = []
+    hard_count, easy_count = _calibration_signal_counts(selected_levels, draft)
+    text = _question_text_for_calibration(draft)
+    q_type = draft.question_type.value if draft.question_type else "unknown"
+    formula_count = len(re.findall(r"\\frac|\\sqrt|\\begin|\\overrightarrow|\\vec|\$|=|>|<", text))
+    has_answer_or_solution = bool((draft.answer_text or "").strip() or (draft.solution_text or "").strip())
+    is_small_routine = q_type in {"choice", "fill_blank"} and hard_count <= 1
+
+    if score < 20 and has_answer_or_solution and (formula_count >= 2 or q_type in {"choice", "fill_blank"}):
+        score = 22 if easy_count >= 6 else 26
+        reasons.append("routine_small_question_floor")
+
+    if is_small_routine and score > 58:
+        score = 58
+        reasons.append("routine_small_question_cap")
+
+    if score >= 75 and hard_count < 4:
+        score = 64 if hard_count >= 2 else 56
+        reasons.append("high_score_requires_multiple_hard_signals")
+    elif score >= 65 and hard_count < 3:
+        score = 58
+        reasons.append("medium_high_requires_hard_signals")
+
+    if score <= 34 and hard_count >= 3:
+        score = 45
+        reasons.append("hard_signals_lift_low_score")
+
+    if selected_levels.get("exam_position") == "textbook_basic" and hard_count <= 1:
+        score = min(score, 34)
+        reasons.append("textbook_basic_cap")
+
+    if dimension_scores.get("case_parameter", 0) >= 6 and dimension_scores.get("condition_transform", 0) >= 9:
+        score = max(score, 65)
+        reasons.append("parameter_transform_floor")
+
+    return max(0, min(100, score)), reasons
+
+
+def _grade_mapping_for_score(score: int, rubric: dict[str, Any]) -> dict[str, Any]:
+    mapping = next(
+        (
+            item
+            for item in rubric["grade_mapping"]
+            if item["min_score"] <= score <= item["max_score"]
+        ),
+        None,
+    )
+    if mapping is None:
+        raise ClassificationError(f"difficulty score {score} missed grade mapping")
+    return mapping
+
+
+def score_difficulty(
+    features: dict[str, Any],
+    rubric: dict[str, Any],
+    *,
+    draft: QuestionDraft | None = None,
+) -> dict[str, Any]:
     selected = features.get("selected_levels")
     evidence = features.get("evidence") or {}
     if not isinstance(selected, dict):
@@ -744,21 +826,21 @@ def score_difficulty(features: dict[str, Any], rubric: dict[str, Any]) -> dict[s
         dimension_labels[key] = level["label"]
         total_score += int(level["score"])
 
-    mapping = next(
-        (
-            item
-            for item in rubric["grade_mapping"]
-            if item["min_score"] <= total_score <= item["max_score"]
-        ),
-        None,
+    calibrated_score, calibration_reasons = _calibrate_difficulty_score(
+        total_score,
+        selected_levels=selected_levels,
+        dimension_scores=dimension_scores,
+        draft=draft,
     )
-    if mapping is None:
-        raise ClassificationError(f"difficulty score {total_score} missed grade mapping")
+    mapping = _grade_mapping_for_score(calibrated_score, rubric)
 
-    return {
+    result = {
         "rubric_id": str(rubric["id"]),
         "rubric_version": rubric["version"],
-        "score": total_score,
+        "score": calibrated_score,
+        "raw_score": total_score,
+        "calibrated_score": calibrated_score,
+        "calibration_reasons": calibration_reasons,
         "difficulty": int(mapping["difficulty"]),
         "label": mapping["label"],
         "fine_label": mapping["fine_label"],
@@ -767,6 +849,7 @@ def score_difficulty(features: dict[str, Any], rubric: dict[str, Any]) -> dict[s
         "dimension_labels": dimension_labels,
         "evidence": {dimension["key"]: str(evidence.get(dimension["key"], "")) for dimension in rubric["dimensions"]},
     }
+    return result
 
 
 def _supersede_active_suggestions(session: Session, draft_id: uuid.UUID) -> None:
@@ -855,6 +938,325 @@ def skip_metadata_for_draft(session: Session, draft: QuestionDraft) -> QuestionD
     return draft
 
 
+def build_batch_classification_prompt(
+    drafts: list[QuestionDraft],
+    topics_by_draft_id: dict[uuid.UUID, list[Topic]],
+    rubric: dict[str, Any],
+) -> str:
+    items = []
+    for draft in drafts:
+        items.append(
+            {
+                "draft_id": str(draft.id),
+                "question_type": draft.question_type.value if draft.question_type else "unknown",
+                "stem": draft.stem_text or "",
+                "options": draft.options_json or {},
+                "answer": draft.answer_text or "",
+                "solution": draft.solution_text or "",
+                "candidate_topics": [topic.name for topic in topics_by_draft_id[draft.id]],
+            }
+        )
+    selected_example = {dimension["key"]: "<allowed_value>" for dimension in rubric["dimensions"]}
+    evidence_example = {dimension["key"]: "<一句话题干依据>" for dimension in rubric["dimensions"]}
+    return f"""你是高中数学题目知识点与难度特征提取器。请对多道题分别分类。
+
+任务：
+1. 每道题从该题 candidate_topics 中选择最相关的 1-3 个知识点，必须使用原列表名称。
+2. 每道题从每个难度维度 allowed_values 中选择一个 value。
+3. 不要直接给分，难度分由后端计算。
+4. 输出必须包含每个输入 draft_id，不能遗漏、不能新增。
+5. 只输出 JSON，不要 Markdown。
+
+题目数组：
+{json.dumps(items, ensure_ascii=False)}
+
+难度规则枚举：
+{json.dumps(_rubric_for_prompt(rubric), ensure_ascii=False)}
+
+必须输出严格 JSON：
+{json.dumps({
+    "items": [
+        {
+            "draft_id": "<原 draft_id>",
+            "primary_topic": "<知识点名称>",
+            "knowledge_points": [{"name": "<知识点名称>", "role": "primary|secondary", "confidence": 0.0}],
+            "selected_levels": selected_example,
+            "evidence": evidence_example,
+            "classification_confidence": 0.0,
+        }
+    ]
+}, ensure_ascii=False)}"""
+
+
+def _parse_batch_features(data: Any, expected_ids: set[str]) -> dict[str, dict[str, Any]]:
+    if len(expected_ids) == 1 and isinstance(data, dict) and "primary_topic" in data:
+        draft_id = next(iter(expected_ids))
+        return {draft_id: {**data, "draft_id": draft_id}}
+    items = None
+    if isinstance(data, dict):
+        for key in ("items", "results", "data"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+    elif isinstance(data, list):
+        items = data
+    if not isinstance(items, list):
+        raise ClassificationError("batch classification output missing items array")
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        draft_id = str(item.get("draft_id") or "").strip()
+        if draft_id not in expected_ids:
+            raise ClassificationError(f"batch classification returned unknown draft_id: {draft_id}")
+        if draft_id in by_id:
+            raise ClassificationError(f"batch classification returned duplicate draft_id: {draft_id}")
+        by_id[draft_id] = item
+    missing = expected_ids - set(by_id)
+    if missing:
+        raise ClassificationError(f"batch classification missing draft_id: {', '.join(sorted(missing))}")
+    return by_id
+
+
+def _call_classification_llm(
+    prompt: str,
+    *,
+    file_id: uuid.UUID | None,
+    task_id: uuid.UUID | None,
+    session: Session,
+    model: str | None,
+    prompt_version: str,
+    usage_extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    try:
+        return _call_llm(
+            prompt,
+            file_id=file_id,
+            task_id=task_id,
+            session=session,
+            model=model,
+            prompt_version=prompt_version,
+            usage_extra=usage_extra,
+        )
+    except TypeError as exc:
+        if "unexpected keyword" not in str(exc):
+            raise
+        return _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
+
+
+def _apply_features_to_draft(
+    session: Session,
+    draft: QuestionDraft,
+    *,
+    features: dict[str, Any],
+    topics: list[Topic],
+    candidate_topics: list[Topic],
+    rubric: dict[str, Any],
+    source: str,
+    model: str | None,
+    prompt_version: str,
+) -> QuestionDraft:
+    topic_by_name = {topic.name: topic for topic in topics}
+    primary_name = str(features.get("primary_topic") or "").strip()
+    primary_topic = topic_by_name.get(primary_name)
+    if primary_topic is None:
+        raise ClassificationError(f"unknown primary topic: {primary_name}")
+
+    knowledge_points = []
+    for item in features.get("knowledge_points") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        topic = topic_by_name.get(name)
+        if topic is None:
+            raise ClassificationError(f"unknown topic: {name}")
+        knowledge_points.append(
+            {
+                "topic_id": str(topic.id),
+                "name": topic.name,
+                "chapter": topic.chapter,
+                "role": item.get("role") or ("primary" if topic.id == primary_topic.id else "secondary"),
+                "confidence": item.get("confidence"),
+            }
+        )
+    if not knowledge_points:
+        knowledge_points = [
+            {
+                "topic_id": str(primary_topic.id),
+                "name": primary_topic.name,
+                "chapter": primary_topic.chapter,
+                "role": "primary",
+                "confidence": features.get("classification_confidence"),
+            }
+        ]
+
+    scored = score_difficulty(features, rubric, draft=draft)
+    raw_output = {
+        **features,
+        "candidate_topics": [
+            {"topic_id": str(topic.id), "name": topic.name, "chapter": topic.chapter}
+            for topic in (topics if source == "source_label" else candidate_topics)
+        ],
+    }
+    _create_metadata_suggestion(
+        session,
+        draft,
+        source=source,
+        model=model,
+        prompt_version=prompt_version,
+        raw_output=raw_output,
+        primary_topic_id=primary_topic.id,
+        knowledge_points=knowledge_points,
+        scored=scored,
+        confidence=features.get("classification_confidence"),
+    )
+    draft.primary_topic_id = primary_topic.id
+    draft.knowledge_points = knowledge_points
+    draft.difficulty = scored["difficulty"]
+    draft.difficulty_score = scored["score"]
+    draft.difficulty_label = scored["fine_label"]
+    draft.difficulty_meta = scored
+    draft.difficulty_rubric_id = rubric["id"]
+    draft.classification_status = ClassificationStatus.suggested
+    draft.metadata_status = MetadataStatus.suggested
+    draft.classification_confidence = features.get("classification_confidence")
+    draft.classification_error = None
+    return draft
+
+
+def _mark_classification_failed(
+    session: Session,
+    draft: QuestionDraft,
+    error_message: str,
+) -> None:
+    _create_metadata_suggestion(
+        session,
+        draft,
+        raw_output=None,
+        error_message=error_message,
+        status=MetadataSuggestionStatus.rejected,
+    )
+    draft.classification_status = ClassificationStatus.failed
+    draft.metadata_status = MetadataStatus.failed
+    draft.classification_error = error_message
+
+
+def _dynamic_classification_batches(drafts: list[QuestionDraft]) -> list[list[QuestionDraft]]:
+    max_batch_size = max(1, min(5, settings.LLM_CLASSIFICATION_BATCH_SIZE or 4))
+    max_chars = max(6000, settings.LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS)
+    batches: list[list[QuestionDraft]] = []
+    current: list[QuestionDraft] = []
+    current_chars = 0
+    for draft in drafts:
+        text_chars = len(
+            "\n".join(
+                str(part or "")
+                for part in (
+                    draft.stem_text,
+                    json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
+                    draft.answer_text,
+                    draft.solution_text,
+                )
+            )
+        )
+        if current and (len(current) >= max_batch_size or current_chars + text_chars > max_chars):
+            batches.append(current)
+            current = []
+            current_chars = 0
+        current.append(draft)
+        current_chars += text_chars
+    if current:
+        batches.append(current)
+    return batches
+
+
+def apply_classification_batch(
+    session: Session,
+    drafts: list[QuestionDraft],
+    *,
+    file_id: uuid.UUID | None = None,
+    task_id: uuid.UUID | None = None,
+    force_llm: bool = False,
+) -> tuple[int, list[tuple[uuid.UUID, str]]]:
+    if not drafts:
+        return 0, []
+    topics = load_topics(session, "math")
+    rubric = load_active_rubric(session, "math")
+    candidate_topics_by_id = {draft.id: select_candidate_topics(draft, topics) for draft in drafts}
+    succeeded = 0
+    failed: list[tuple[uuid.UUID, str]] = []
+    llm_drafts: list[QuestionDraft] = []
+    llm_features_by_id: dict[str, dict[str, Any]] = {}
+
+    for draft in drafts:
+        features = None if force_llm else _extract_source_label_features(draft, topics, rubric)
+        if features is None:
+            llm_drafts.append(draft)
+            continue
+        try:
+            _apply_features_to_draft(
+                session,
+                draft,
+                features=features,
+                topics=topics,
+                candidate_topics=candidate_topics_by_id[draft.id],
+                rubric=rubric,
+                source="source_label",
+                model=None,
+                prompt_version=LABEL_SOURCE_VERSION,
+            )
+            succeeded += 1
+        except Exception as exc:
+            message = str(exc) or type(exc).__name__
+            _mark_classification_failed(session, draft, message)
+            failed.append((draft.id, message))
+
+    for batch in _dynamic_classification_batches(llm_drafts):
+        expected_ids = {str(draft.id) for draft in batch}
+        try:
+            prompt = build_batch_classification_prompt(batch, candidate_topics_by_id, rubric)
+            features_data = _call_classification_llm(
+                prompt,
+                file_id=file_id,
+                task_id=task_id,
+                session=session,
+                model=settings.LLM_CLASSIFICATION_MODEL or settings.LLM_MODEL,
+                prompt_version=BATCH_PROMPT_VERSION,
+                usage_extra={
+                    "batch_size": len(batch),
+                    "draft_ids": [str(draft.id) for draft in batch],
+                },
+            )
+            llm_features_by_id = _parse_batch_features(features_data, expected_ids)
+        except Exception as exc:
+            message = str(exc) or type(exc).__name__
+            for draft in batch:
+                _mark_classification_failed(session, draft, message)
+                failed.append((draft.id, message))
+            continue
+
+        for draft in batch:
+            try:
+                _apply_features_to_draft(
+                    session,
+                    draft,
+                    features=llm_features_by_id[str(draft.id)],
+                    topics=topics,
+                    candidate_topics=candidate_topics_by_id[draft.id],
+                    rubric=rubric,
+                    source="llm",
+                    model=settings.LLM_CLASSIFICATION_MODEL or settings.LLM_MODEL,
+                    prompt_version=BATCH_PROMPT_VERSION,
+                )
+                succeeded += 1
+            except Exception as exc:
+                message = str(exc) or type(exc).__name__
+                _mark_classification_failed(session, draft, message)
+                failed.append((draft.id, message))
+    session.flush()
+    return succeeded, failed
+
+
 def apply_classification_to_draft(
     session: Session,
     draft: QuestionDraft,
@@ -863,113 +1265,18 @@ def apply_classification_to_draft(
     task_id: uuid.UUID | None = None,
     force_llm: bool = False,
 ) -> QuestionDraft:
-    topics = load_topics(session, "math")
-    rubric = load_active_rubric(session, "math")
-    candidate_topics = select_candidate_topics(draft, topics)
-    topic_by_name = {topic.name: topic for topic in topics}
-    try:
-        source = "llm"
-        model = settings.LLM_MODEL
-        prompt_version = PROMPT_VERSION
-        features = None
-        if not force_llm:
-            features = _extract_source_label_features(draft, topics, rubric)
-            if features is not None:
-                source = "source_label"
-                model = None
-                prompt_version = LABEL_SOURCE_VERSION
-        if features is None:
-            prompt = build_classification_prompt(draft, candidate_topics, rubric)
-            try:
-                features = _call_llm(prompt, file_id=file_id, task_id=task_id, session=session)
-            except Exception as llm_exc:
-                if force_llm:
-                    raise
-                features = _extract_rule_fallback_features(
-                    draft,
-                    topics,
-                    rubric,
-                    reason=str(llm_exc),
-                )
-                source = "rule_fallback"
-                model = None
-                prompt_version = RULE_FALLBACK_VERSION
-
-        primary_name = str(features.get("primary_topic") or "").strip()
-        primary_topic = topic_by_name.get(primary_name)
-        if primary_topic is None:
-            raise ClassificationError(f"unknown primary topic: {primary_name}")
-
-        knowledge_points = []
-        for item in features.get("knowledge_points") or []:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("name") or "").strip()
-            topic = topic_by_name.get(name)
-            if topic is None:
-                raise ClassificationError(f"unknown topic: {name}")
-            knowledge_points.append(
-                {
-                    "topic_id": str(topic.id),
-                    "name": topic.name,
-                    "chapter": topic.chapter,
-                    "role": item.get("role") or ("primary" if topic.id == primary_topic.id else "secondary"),
-                    "confidence": item.get("confidence"),
-                }
-            )
-        if not knowledge_points:
-            knowledge_points = [
-                {
-                    "topic_id": str(primary_topic.id),
-                    "name": primary_topic.name,
-                    "chapter": primary_topic.chapter,
-                    "role": "primary",
-                    "confidence": features.get("classification_confidence"),
-                }
-            ]
-
-        scored = score_difficulty(features, rubric)
-        raw_output = {
-            **features,
-            "candidate_topics": [
-                {"topic_id": str(topic.id), "name": topic.name, "chapter": topic.chapter}
-                for topic in (topics if source in {"source_label", "rule_fallback"} else candidate_topics)
-            ],
-        }
-        _create_metadata_suggestion(
-            session,
-            draft,
-            source=source,
-            model=model,
-            prompt_version=prompt_version,
-            raw_output=raw_output,
-            primary_topic_id=primary_topic.id,
-            knowledge_points=knowledge_points,
-            scored=scored,
-            confidence=features.get("classification_confidence"),
-        )
-        draft.primary_topic_id = primary_topic.id
-        draft.knowledge_points = knowledge_points
-        draft.difficulty = scored["difficulty"]
-        draft.difficulty_score = scored["score"]
-        draft.difficulty_label = scored["fine_label"]
-        draft.difficulty_meta = scored
-        draft.difficulty_rubric_id = rubric["id"]
-        draft.classification_status = ClassificationStatus.suggested
-        draft.metadata_status = MetadataStatus.suggested
-        draft.classification_confidence = features.get("classification_confidence")
-        draft.classification_error = None
-    except Exception as exc:
-        _create_metadata_suggestion(
-            session,
-            draft,
-            raw_output=None,
-            error_message=str(exc),
-            status=MetadataSuggestionStatus.rejected,
-        )
-        draft.classification_status = ClassificationStatus.failed
-        draft.metadata_status = MetadataStatus.failed
-        draft.classification_error = str(exc)
-        logger.warning("Classification failed for draft %s: %s", draft.id, exc)
+    succeeded, failed = apply_classification_batch(
+        session,
+        [draft],
+        file_id=file_id,
+        task_id=task_id,
+        force_llm=force_llm,
+    )
+    if failed:
+        message = failed[0][1]
+        logger.warning("Classification failed for draft %s: %s", draft.id, message)
+        raise ClassificationError(message)
+    if succeeded != 1:
+        raise ClassificationError("classification did not update draft")
     session.flush()
     return draft
