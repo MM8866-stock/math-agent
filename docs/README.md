@@ -30,6 +30,7 @@
 - [记忆系统迁移](./reports/memory-migration/)
   - [记忆迁移报告 (2026-06-17)](./reports/memory-migration/memory-migration-2026-06-17.md)
   - [Mem0 导出记录](./reports/memory-migration/mem0-export.md)
+- [前端上传交互排障记录 (2026-06-18)](./reports/frontend-upload-debug-2026-06-18.md)
 
 ### 📖 [指南](./guides/)
 使用指南和最佳实践
