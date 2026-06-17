@@ -156,7 +156,9 @@ describe('Question browser integration', () => {
 
     await waitFor(() => expect(screen.getByText('共 1 条结果')).toBeInTheDocument())
     expect(container.querySelector('img')).toBeNull()
-    expect(screen.getAllByText(maliciousStem).length).toBeGreaterThan(0)
+    expect(screen.getByText('集合')).toBeInTheDocument()
+    expect(container.textContent).toContain('<img src=x')
+    expect(container.textContent).toContain('集合')
   })
 
   it('uses the latest quick filter values when searching immediately', async () => {

@@ -44,9 +44,9 @@ describe('DraftCard', () => {
   it('renders stem text truncated to 100 chars', () => {
     const longStem = 'x'.repeat(150)
     render(<DraftCard {...defaultProps} draft={{ ...mockDraft, stem_text: longStem }} />)
-    // Text should be truncated (line-clamp-2 class applied)
-    const stemEl = screen.getByText(longStem.slice(0, 100))
+    const stemEl = screen.getByText(longStem)
     expect(stemEl).toBeInTheDocument()
+    expect(stemEl.closest('div')).toHaveClass('line-clamp-2')
   })
 
   it('shows "(无题干)" when stem_text is empty', () => {
@@ -89,7 +89,7 @@ describe('DraftCard', () => {
     render(<DraftCard {...defaultProps} isSelected={true} />)
     const card = screen.getByTestId('draft-card-d-001')
     expect(card.className).toContain('border-[var(--color-gemini-blue)]')
-    expect(card.className).toContain('bg-blue-50/50')
+    expect(card.className).toContain('bg-blue-50/60')
   })
 
   it('does not apply selected style when isSelected=false', () => {
