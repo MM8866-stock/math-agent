@@ -18,11 +18,19 @@ import { useDropzone } from "react-dropzone";
 import {
   ACCEPTED_DROPZONE_TYPES,
   MAX_IMPORT_FILE_SIZE,
+  formatFileSize,
   getImportFilesFromEvent,
   isSupportedImportFile,
+  pathForFile,
 } from "@/lib/import-workspace";
 
 type ApiErrorResponse = { error?: { message?: string } };
+type PendingImportFile = {
+  id: string;
+  file: File;
+  path: string;
+  size: number;
+};
 
 function getApiErrorMessage(err: unknown, fallback: string) {
   const error = err as AxiosError<ApiErrorResponse>;
@@ -40,6 +48,7 @@ function isFinalizedFile(file: FileInfo) {
 export function ImportStagePage({ step }: { step: ImportStep }) {
   const meta = IMPORT_STEP_META[step];
   const [files, setFiles] = useState<FileInfo[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PendingImportFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyRunIds, setBusyRunIds] = useState<Set<string>>(new Set());
   const [busyPauseIds, setBusyPauseIds] = useState<Set<string>>(new Set());
@@ -87,40 +96,63 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  const uploadAcceptedFiles = useCallback(
-    async (acceptedFiles: File[]) => {
-      if (step !== "mineru" || acceptedFiles.length === 0) return;
-      const supportedFiles = acceptedFiles.filter(isSupportedImportFile);
-      if (supportedFiles.length === 0) {
-        toast.error("没有可导入的受支持文件。");
-        return;
-      }
+  const queueAcceptedFiles = useCallback((acceptedFiles: File[]) => {
+    if (step !== "mineru" || acceptedFiles.length === 0) return;
+    const supportedFiles = acceptedFiles.filter(isSupportedImportFile);
+    if (supportedFiles.length === 0) {
+      toast.error("没有可导入的受支持文件。");
+      return;
+    }
 
-      setUploading(true);
-      try {
-        for (const file of supportedFiles) {
-          await uploadFile(file, {
-            subject: "math",
-            stage: "high_school",
-            license_type: "self",
-          });
-        }
-        toast.success(`已加入 ${supportedFiles.length} 个文件，开始 MinerU 解析`);
-        void load();
-      } catch (err) {
-        toast.error(getApiErrorMessage(err, "上传文件失败"));
-      } finally {
-        setUploading(false);
+    setPendingFiles((prev) => {
+      const seen = new Set(prev.map((item) => item.id));
+      const additions = supportedFiles
+        .map((file) => {
+          const path = pathForFile(file);
+          return {
+            id: `${path}-${file.size}-${file.lastModified}`,
+            file,
+            path,
+            size: file.size,
+          };
+        })
+        .filter((item) => !seen.has(item.id));
+      return [...prev, ...additions];
+    });
+  }, [step]);
+
+  const uploadPendingFiles = useCallback(async () => {
+    if (step !== "mineru" || pendingFiles.length === 0) return;
+
+    setUploading(true);
+    const uploadedIds = new Set<string>();
+    try {
+      for (const item of pendingFiles) {
+        await uploadFile(item.file, {
+          subject: "math",
+          stage: "high_school",
+          license_type: "self",
+        });
+        uploadedIds.add(item.id);
       }
-    },
-    [load, step],
-  );
+      setPendingFiles((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
+      toast.success(`已加入 ${uploadedIds.size} 个文件，开始 MinerU 解析`);
+      void load();
+    } catch (err) {
+      if (uploadedIds.size > 0) {
+        setPendingFiles((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
+      }
+      toast.error(getApiErrorMessage(err, "上传文件失败"));
+    } finally {
+      setUploading(false);
+    }
+  }, [load, pendingFiles, step]);
 
   const onDrop = useCallback(
     async (acceptedFiles: File[]) => {
-      await uploadAcceptedFiles(acceptedFiles);
+      queueAcceptedFiles(acceptedFiles);
     },
-    [uploadAcceptedFiles],
+    [queueAcceptedFiles],
   );
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
@@ -135,10 +167,10 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const handleFolderSelection = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
       const selectedFiles = await getImportFilesFromEvent(event);
-      await uploadAcceptedFiles(selectedFiles);
+      queueAcceptedFiles(selectedFiles);
       event.target.value = "";
     },
-    [uploadAcceptedFiles],
+    [queueAcceptedFiles],
   );
 
   const handleRun = useCallback(
@@ -277,6 +309,28 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               >
                 {uploading ? "上传中" : "选择文件夹"}
               </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void uploadPendingFiles();
+                }}
+                disabled={uploading || pendingFiles.length === 0}
+                className="ml-3 mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+              >
+                {uploading ? "上传中" : "上传待处理"}
+              </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPendingFiles([]);
+                }}
+                disabled={uploading || pendingFiles.length === 0}
+                className="ml-3 mt-4 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
+              >
+                清空
+              </button>
               <input
                 ref={folderInputRef}
                 type="file"
@@ -287,6 +341,44 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   void handleFolderSelection(event);
                 }}
               />
+            </div>
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm font-medium text-slate-700">
+                  待上传队列 {pendingFiles.length} 个文件
+                </p>
+                <p className="text-xs text-slate-500">
+                  选择后可继续追加，点击“上传待处理”统一提交。
+                </p>
+              </div>
+              {pendingFiles.length === 0 ? (
+                <p className="mt-3 text-sm text-slate-500">当前还没有待上传文件。</p>
+              ) : (
+                <div className="mt-3 max-h-56 space-y-2 overflow-y-auto">
+                  {pendingFiles.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-slate-800">{item.path}</p>
+                        <p className="text-xs text-slate-500">{formatFileSize(item.size)}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setPendingFiles((prev) => prev.filter((pending) => pending.id !== item.id));
+                        }}
+                        disabled={uploading}
+                        className="rounded-lg border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         )}
