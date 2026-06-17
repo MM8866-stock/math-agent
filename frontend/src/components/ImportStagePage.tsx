@@ -50,7 +50,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listFiles({ status: "", page_size: 200 });
+      const res = await listFiles({ status: "", page_size: 100 });
       setFiles(
         res.items.filter((file) => {
           if (isFinalizedFile(file)) return false;
