@@ -492,7 +492,6 @@ export default function UploadPage() {
     new Set(),
   );
   const [fileRejections, setFileRejections] = useState<File[]>([]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const pollRefs = useRef<Map<string, NodeJS.Timeout>>(new Map());
 
@@ -521,24 +520,14 @@ export default function UploadPage() {
     (acceptedFiles: File[]) => addFiles(acceptedFiles),
     [addFiles],
   );
-  const openFilePicker = useCallback(() => {
-    fileInputRef.current?.click();
-  }, []);
-  const handleDropzoneClick = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      const target = event.target as HTMLElement;
-      if (target.closest("button")) return;
-      openFilePicker();
-    },
-    [openFilePicker],
-  );
-  const { getRootProps, getInputProps, isDragActive } =
+  const { getRootProps, getInputProps, isDragActive, open } =
     useDropzone({
       onDrop,
       getFilesFromEvent: getImportFilesFromEvent,
       accept: ACCEPTED_DROPZONE_TYPES,
       maxSize: MAX_IMPORT_FILE_SIZE,
       noClick: true,
+      noKeyboard: true,
       onDropRejected: (rejections) => setFileRejections(rejections.map(r => r.file)),
     });
 
@@ -953,7 +942,11 @@ export default function UploadPage() {
           <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
             <div
               {...getRootProps()}
-              onClick={handleDropzoneClick}
+              onClick={(event) => {
+                const target = event.target as HTMLElement;
+                if (target.closest("button")) return;
+                open();
+              }}
               className={`relative overflow-hidden rounded-2xl cursor-pointer p-12 text-center transition-all duration-300 ease-in-out border-2 ${
                 isDragActive 
                   ? "border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]" 
@@ -964,8 +957,9 @@ export default function UploadPage() {
               <input
                 {...getInputProps({
                   onClick: (event) => event.stopPropagation(),
+                  className: "hidden",
+                  tabIndex: -1,
                 })}
-                ref={fileInputRef}
               />
               <div className={`mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-full transition-colors duration-300 ${isDragActive ? 'bg-blue-100 text-blue-600' : 'bg-white shadow-sm text-blue-600'}`}>
                 <svg className={`w-8 h-8 ${isDragActive ? 'animate-bounce' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -984,7 +978,7 @@ export default function UploadPage() {
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  openFilePicker();
+                  open();
                 }}
                 className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
               >
