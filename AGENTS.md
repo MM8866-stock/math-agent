@@ -12,3 +12,13 @@
 - 除非用户明确要求暂不提交、合并多个小任务后再提交，或当前工作仍处于不可验证的中间态，否则不要把多个小任务累计到一次提交中。
 - 提交信息应清晰说明本次小任务的变更目的；如无其他要求，默认使用简体中文。
 - 本规范对在本仓库中工作的所有 agent、子 agent 和并行 agent 均生效。
+
+## 开发服务启动约定
+
+- 需要启动本仓库本地开发服务时，默认优先使用项目根目录脚本：`.\scripts\start-dev-services.ps1`
+- 该脚本会检查 PostgreSQL (`5432`) 和 Redis (`6379`) 是否已就绪，执行 `alembic upgrade head`，并按需启动或复用：
+  - FastAPI 后端：`http://127.0.0.1:8000/api/v1/health`
+  - Celery worker
+  - Next.js 前端：`http://127.0.0.1:3000`
+- 除非用户明确要求手动分步启动或需要特殊启动参数，否则 agent 不应再分别手工启动后端、worker、前端。
+- 运行摘要默认写入：`C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json`

@@ -51,6 +51,22 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 - MinerU API Token（真实解析时需要）
 - LibreOffice（DOCX 原生解析失败后的 PDF 兜底转换需要；也可通过 `LIBREOFFICE_PATH` 指定 `soffice` 路径）
 
+## 一键启动
+
+Windows / PowerShell 环境下可直接运行：
+
+```powershell
+.\scripts\start-dev-services.ps1
+```
+
+脚本会先检查 PostgreSQL(5432) 和 Redis(6379) 是否已就绪，然后自动执行 `alembic upgrade head`，并按需启动或复用：
+
+- FastAPI 后端：`http://127.0.0.1:8000/api/v1/health`
+- Celery worker
+- Next.js 前端：`http://127.0.0.1:3000`
+
+运行日志和摘要会写到系统临时目录下的 `math-agent-dev-services`。
+
 ## 后端本地启动
 
 1. 安装依赖：
