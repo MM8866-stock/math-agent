@@ -45,6 +45,16 @@ router = APIRouter(prefix="/files", tags=["files"])
 logger = logging.getLogger(__name__)
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 UPLOAD_HEADER_BYTES = 16
+RETRY_FROM_ALIASES = {
+    "splitting": "split",
+    "classifying": "classify",
+    "parsing": "mineru",
+    "normalizing": "mineru",
+    "preprocessing": "mineru",
+    "mineru": "mineru",
+    "split": "split",
+    "classify": "classify",
+}
 
 
 def _safe_remove_path(path: Path) -> None:
@@ -305,6 +315,11 @@ async def upload_file(
         file_id=file_record.id,
         task_type=TaskType.parse_file,
         status=TaskStatus.queued,
+        stages={
+            "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        },
     )
     db.add(task)
     await db.flush()
@@ -316,14 +331,14 @@ async def upload_file(
     try:
         await db.commit()
         import os
-        from app.tasks.parse_tasks import parse_file_pipeline
+        from app.tasks.parse_tasks import parse_file_pipeline, parse_mineru_task
         
         if os.environ.get("E2E_TEST"):
             import asyncio
             # Run in a separate thread to avoid blocking the API loop and allow its own nested loop
             asyncio.create_task(asyncio.to_thread(parse_file_pipeline, str(file_id), str(task_id)))
         else:
-            celery_result = parse_file_pipeline.delay(str(file_id), str(task_id))
+            celery_result = parse_mineru_task.delay(str(file_id), str(task_id))
             # safely update celery_task_id without triggering lazy load on task
             await db.execute(
                 sqlalchemy.update(ProcessingTask)
@@ -518,6 +533,21 @@ async def retry_file(
             f"File status '{file_rec.parse_status.value}' does not allow retry",
         )
 
+    retry_from = None
+    if body.retry_from:
+        retry_from = RETRY_FROM_ALIASES.get(body.retry_from, body.retry_from)
+
+    stages = {
+        "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+    }
+    if retry_from == "split":
+        stages["mineru"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
+    elif retry_from == "classify":
+        stages["mineru"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
+        stages["split"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
+
     # Create new processing task
     task = ProcessingTask(
         tenant_id=file_rec.tenant_id,
@@ -525,7 +555,8 @@ async def retry_file(
         file_id=file_id,
         task_type=TaskType.retry_file,
         status=TaskStatus.queued,
-        retry_from=body.retry_from,
+        retry_from=retry_from,
+        stages=stages,
     )
     db.add(task)
     file_rec.parse_status = ParseStatus.uploaded
@@ -533,8 +564,8 @@ async def retry_file(
 
     # Trigger Celery
     try:
-        from app.tasks.parse_tasks import parse_file_pipeline
-        celery_result = parse_file_pipeline.delay(str(file_id), str(task.id))
+        from app.tasks.parse_tasks import parse_mineru_task
+        celery_result = parse_mineru_task.delay(str(file_id), str(task.id))
         task.celery_task_id = celery_result.id
         await db.flush()
     except Exception as exc:

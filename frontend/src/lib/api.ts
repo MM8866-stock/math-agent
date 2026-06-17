@@ -83,7 +83,7 @@ export type FilePagesResponse = {
 }
 
 export type FileRetryRequest = {
-  retry_from?: 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
+  retry_from?: 'mineru' | 'split' | 'classify' | 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
   page_range?: number[]
 }
 
@@ -96,6 +96,8 @@ export type RetryResponse = {
 export type TaskStatus = {
   task_id: string
   stage?: string | null
+  current_step?: 'mineru' | 'split' | 'classify' | null
+  steps?: Array<{ step: string; status: string; progress?: number | null; error?: string | null }>
   progress?: number | null
   current_item?: number | null
   total_items?: number | null

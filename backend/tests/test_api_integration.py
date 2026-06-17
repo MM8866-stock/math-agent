@@ -30,12 +30,12 @@ class TestFileAPI:
     ):
         from app.models.file import File, ParseStatus
         from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
-        from app.tasks.parse_tasks import parse_file_pipeline
+        from app.tasks.parse_tasks import parse_mineru_task
 
         def fail_dispatch(*args, **kwargs):
             raise RuntimeError("redis unavailable")
 
-        monkeypatch.setattr(parse_file_pipeline, "delay", fail_dispatch)
+        monkeypatch.setattr(parse_mineru_task, "delay", fail_dispatch)
 
         resp = await client.post(
             "/api/v1/files/upload",
@@ -70,7 +70,7 @@ class TestFileAPI:
     ):
         from app.models.file import File, ParseStatus
         from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
-        from app.tasks.parse_tasks import parse_file_pipeline
+        from app.tasks.parse_tasks import parse_mineru_task
 
         file_rec = await db_session.get(File, seed_file)
         file_rec.parse_status = ParseStatus.failed
@@ -79,7 +79,7 @@ class TestFileAPI:
         def fail_dispatch(*args, **kwargs):
             raise RuntimeError("redis unavailable")
 
-        monkeypatch.setattr(parse_file_pipeline, "delay", fail_dispatch)
+        monkeypatch.setattr(parse_mineru_task, "delay", fail_dispatch)
 
         resp = await client.post(
             f"/api/v1/files/{seed_file}/retry",
@@ -151,7 +151,7 @@ class TestFileAPI:
     ):
         from app.models.file import File, FileType, ParseStatus
         from app.models.processing_task import ProcessingTask, TaskStatus
-        from app.tasks.parse_tasks import parse_file_pipeline
+        from app.tasks.parse_tasks import parse_mineru_task
 
         payload = b"%PDF-1.4\n"
         archived_id = uuid.uuid4()
@@ -173,7 +173,7 @@ class TestFileAPI:
         def fail_if_dispatched(*args, **kwargs):
             raise AssertionError("duplicate archived file should not be parsed again")
 
-        monkeypatch.setattr(parse_file_pipeline, "delay", fail_if_dispatched)
+        monkeypatch.setattr(parse_mineru_task, "delay", fail_if_dispatched)
 
         resp = await client.post(
             "/api/v1/files/upload",

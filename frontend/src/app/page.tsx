@@ -14,6 +14,7 @@ import type { AxiosError } from "axios";
 import {
   cancelFile,
   archiveFile,
+  retryFile,
   updateFile,
   uploadFile,
   getTaskStatus,
@@ -99,6 +100,9 @@ const MANUAL_PARSE_STATUS_OPTIONS = [
 ];
 
 const STAGE_LABEL: Record<string, string> = {
+  mineru: "MinerU 解析",
+  split: "切题",
+  classify: "分类",
   preprocessing: "预处理中",
   mineru_submitting: "提交解析中",
   mineru_polling: "等待解析结果",
@@ -151,6 +155,14 @@ function taskHint(status?: TaskStatus) {
   return "";
 }
 
+function stageStatusLabel(status?: string) {
+  if (status === "running") return "进行中";
+  if (status === "succeeded") return "已完成";
+  if (status === "failed") return "失败";
+  if (status === "canceled") return "已取消";
+  return "待处理";
+}
+
 function toPersistedEntry(entry: UploadEntry): PersistedUploadEntry | null {
   if (!entry.fileInfo?.file_id && entry.uploadState === "idle") return null;
   if (isLibraryFileStatus(entry.fileInfo?.parse_status)) return null;
@@ -200,6 +212,7 @@ function TreeView({
   onRemove,
   onCancel,
   onArchive,
+  onRetryStage,
   manualStatuses,
   savingStatusIds,
   onManualStatusChange,
@@ -214,6 +227,7 @@ function TreeView({
   onRemove: (id: string) => void;
   onCancel: (id: string) => void;
   onArchive: (id: string) => void;
+  onRetryStage: (id: string, mode: "mineru" | "split" | "classify") => void;
   manualStatuses: Record<string, string>;
   savingStatusIds: Set<string>;
   onManualStatusChange: (id: string, status: string) => void;
@@ -324,6 +338,10 @@ function TreeView({
                 {taskHint(entry.taskStatus)}
               </p>
             )}
+            <PipelineStages
+              status={entry.taskStatus}
+              onRetry={(mode) => onRetryStage(entry.id, mode)}
+            />
           </div>
         )}
         {entry.fileInfo && (
@@ -416,12 +434,44 @@ function TreeView({
             onRemove={onRemove}
             onCancel={onCancel}
             onArchive={onArchive}
+            onRetryStage={onRetryStage}
             manualStatuses={manualStatuses}
             savingStatusIds={savingStatusIds}
             onManualStatusChange={onManualStatusChange}
             onSaveManualStatus={onSaveManualStatus}
           />
         ))}
+    </div>
+  );
+}
+
+function PipelineStages({ status, onRetry }: { status?: TaskStatus; onRetry?: (mode: "mineru" | "split" | "classify") => void }) {
+  if (!status?.steps?.length) return null;
+  return (
+    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+      {status.steps.map((step) => (
+        <div key={step.step} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-slate-700">{stageLabel(step.step)}</span>
+            <span className="text-slate-500">{stageStatusLabel(step.status)}</span>
+          </div>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
+            <div className="h-full rounded-full bg-blue-600" style={{ width: `${Math.round((step.progress ?? 0) * 100)}%` }} />
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{Math.round((step.progress ?? 0) * 100)}%</span>
+            {step.status === "failed" && onRetry ? (
+              <button
+                className="text-blue-700 hover:underline"
+                onClick={() => onRetry(step.step as "mineru" | "split" | "classify")}
+              >
+                重试
+              </button>
+            ) : null}
+          </div>
+          {step.error ? <p className="mt-1 text-[11px] text-red-600">{step.error}</p> : null}
+        </div>
+      ))}
     </div>
   );
 }
@@ -653,6 +703,37 @@ export default function UploadPage() {
       }
     },
     [files, deleteEntry],
+  );
+  const retryEntryStage = useCallback(
+    async (id: string, mode: "mineru" | "split" | "classify") => {
+      const entry = files.find((item) => item.id === id);
+      const fileId = entry?.fileInfo?.file_id;
+      if (!fileId) return;
+      patchEntry(id, {
+        uploadState: "polling",
+        error: undefined,
+      });
+      try {
+        const result = await retryFile(fileId, { retry_from: mode });
+        patchEntry(id, {
+          taskId: result.task_id,
+          taskStatus: {
+            task_id: result.task_id,
+            status: "running",
+            current_step: mode,
+            progress: 0,
+          },
+        });
+        startPolling(id, result.task_id, fileId);
+      } catch (err) {
+        const error = err as AxiosError<ApiErrorResponse>;
+        patchEntry(id, {
+          uploadState: "error",
+          error: error.response?.data?.error?.message || error.message,
+        });
+      }
+    },
+    [files, patchEntry, startPolling],
   );
   const handleManualStatusChange = useCallback((id: string, status: string) => {
     setManualStatuses((prev) => ({ ...prev, [id]: status }));
@@ -1063,6 +1144,7 @@ export default function UploadPage() {
               onRemove={removeEntry}
               onCancel={cancelEntry}
               onArchive={archiveEntry}
+              onRetryStage={retryEntryStage}
               manualStatuses={manualStatuses}
               savingStatusIds={savingStatusIds}
               onManualStatusChange={handleManualStatusChange}
