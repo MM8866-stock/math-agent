@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-const BASE = 'http://localhost:8000/api/v1'
+const BASE = 'http://127.0.0.1:8000/api/v1'
 const FILE_ID = '00000000-0000-0000-0000-000000000001'
 
 const drafts = [
@@ -129,16 +129,12 @@ test.beforeEach(async ({ page }) => {
 
 test('home page exposes upload workflow', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: '题库 MVP' })).toBeVisible()
-  await expect(page.getByText(/拖拽文件\/文件夹到此处/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: '题库导入与审核中心' })).toBeVisible()
+  await expect(page.getByRole('link', { name: '进入 MinerU 解析' })).toBeVisible()
+  await expect(page.getByRole('link', { name: '进入审核页' })).toBeVisible()
 })
 
 test('review page loads drafts and can edit then publish', async ({ page }) => {
-  page.on('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('发布成功')
-    await dialog.accept()
-  })
-
   await page.goto(`/review?file_id=${FILE_ID}`)
   await expect(page.getByText('草稿审核')).toBeVisible()
   await expect(page.getByTestId('draft-card-draft-002')).toBeVisible()
@@ -152,7 +148,7 @@ test('review page loads drafts and can edit then publish', async ({ page }) => {
   await expect(page.getByRole('button', { name: '编辑' })).toBeVisible()
 
   await page.getByRole('button', { name: '确认入库' }).click()
-  await expect(page.getByText('点击左侧草稿查看详细内容')).toBeVisible()
+  await expect(page.getByText('发布成功')).toBeVisible()
 })
 
 test('questions page searches and renders results', async ({ page }) => {

@@ -298,6 +298,60 @@ class TestPipelineStages:
         assert task.celery_task_id == "dispatcher-next-id"
         assert task.stages["mineru"]["status"] == "succeeded"
 
+    async def test_parse_mineru_task_stops_when_target_step_is_mineru(
+        self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory
+    ):
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.tasks import parse_tasks
+
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=seed_file,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.queued,
+            retry_from="mineru",
+            target_step="mineru",
+            stages={
+                "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+                "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+                "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            },
+        )
+        db_session.add(task)
+        await db_session.flush()
+
+        def fake_run_mineru_stage(session, *, file_uuid, task, file):
+            parse_tasks._set_stage(
+                session,
+                task,
+                parse_tasks.PipelineStep.mineru,
+                status=parse_tasks.TaskStatus.succeeded,
+                progress=1.0,
+            )
+            session.commit()
+
+        dispatcher_calls: list[tuple[str, str]] = []
+
+        monkeypatch.setattr(parse_tasks, "_run_mineru_stage", fake_run_mineru_stage)
+        monkeypatch.setattr(
+            parse_tasks.dispatch_import_pipeline,
+            "delay",
+            lambda *args, **kwargs: dispatcher_calls.append((args[0], args[1])),
+        )
+        monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_test_session_factory)
+        monkeypatch.setattr(
+            parse_tasks,
+            "_mark_task_running",
+            lambda session, task, *, step, celery_task_id=None: None,
+        )
+        await db_session.commit()
+        parse_tasks.parse_mineru_task.run(str(seed_file), str(task.id))
+
+        await db_session.refresh(task)
+        assert task.stages["mineru"]["status"] == "succeeded"
+        assert dispatcher_calls == []
+
     async def test_dispatcher_queues_classify_for_retry_from_classify_when_drafts_exist(
         self, db_session, seed_file: uuid.UUID, seed_drafts: list[uuid.UUID], monkeypatch, sync_test_session_factory
     ):
@@ -410,6 +464,61 @@ class TestPipelineStages:
         await db_session.refresh(task)
         assert task.stages["split"]["status"] == "succeeded"
         assert task.celery_task_id == "dispatcher-next-id"
+
+    async def test_split_questions_task_stops_when_target_step_is_split(
+        self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory
+    ):
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.tasks import parse_tasks
+
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=seed_file,
+            task_type=TaskType.retry_file,
+            status=TaskStatus.queued,
+            retry_from="split",
+            target_step="split",
+            stages={
+                "mineru": {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None},
+                "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+                "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            },
+        )
+        db_session.add(task)
+        await db_session.flush()
+
+        def fake_run_split_stage(session, *, file_uuid, task_uuid, task, file):
+            parse_tasks._set_stage(
+                session,
+                task,
+                parse_tasks.PipelineStep.split,
+                status=parse_tasks.TaskStatus.succeeded,
+                progress=1.0,
+            )
+            session.commit()
+            return []
+
+        dispatcher_calls: list[tuple[str, str]] = []
+
+        monkeypatch.setattr(parse_tasks, "_run_split_stage", fake_run_split_stage)
+        monkeypatch.setattr(
+            parse_tasks.dispatch_import_pipeline,
+            "delay",
+            lambda *args, **kwargs: dispatcher_calls.append((args[0], args[1])),
+        )
+        monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_test_session_factory)
+        monkeypatch.setattr(
+            parse_tasks,
+            "_mark_task_running",
+            lambda session, task, *, step, celery_task_id=None: None,
+        )
+        await db_session.commit()
+        parse_tasks.split_questions_task.run(str(seed_file), str(task.id))
+
+        await db_session.refresh(task)
+        assert task.stages["split"]["status"] == "succeeded"
+        assert dispatcher_calls == []
 
     async def test_classify_drafts_task_finishes_umbrella_success(
         self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory

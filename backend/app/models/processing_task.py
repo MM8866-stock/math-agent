@@ -99,6 +99,7 @@ class ProcessingTask(Base):
     )
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     retry_from: Mapped[str | None] = mapped_column(String(64))
+    target_step: Mapped[str | None] = mapped_column(String(64))
     stages: Mapped[dict | None] = mapped_column(JSON)
     page_range: Mapped[dict | None] = mapped_column(JSON)  # reserved for MVP+
     error_code: Mapped[str | None] = mapped_column(String(64))

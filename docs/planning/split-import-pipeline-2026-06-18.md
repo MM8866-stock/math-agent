@@ -2,7 +2,7 @@
 
 - **日期**: 2026-06-18
 - **分支**: `codex/split-import-pipeline`（从 `codex/import-resilience-fixes` 切出）
-- **状态**: 🔄 计划中，待实施
+- **状态**: ✅ 已落地大部分核心能力，少量历史测试待清理
 - **优先级**: P1
 - **决策来源**: 与用户确认 —— 全链路拆分（含 DB/API/前端）+ 显式 dispatcher + `.delay()` 串联 + 基于 `retry_from` 的阶段重试
 
@@ -339,5 +339,17 @@ class TaskStatusResponse(BaseModel):
 5. 前端（3.5）—— 展示三步进度 + 阶段重试
 6. 测试（3.6）—— 覆盖串联与阶段重试
 7. 手动验证：本地起 Redis + Celery worker，上传 PDF 观察前端三步推进；中途 cancel 验证传播；模拟 split LLM 报错验证阶段重试
+
+---
+
+## 7. 当前落地结果（2026-06-18）
+
+- 首页已拆成「导入区 / 审核区」。
+- 导入页已拆成 `mineru / split / classify` 三个独立页面。
+- MinerU 页支持文件和文件夹入口。
+- 上传后默认只跑 MinerU，不再自动切题。
+- 每个阶段都支持暂停、取消、重试。
+- 后端 `target_step` 已接入，阶段到点会停止。
+- 相关前端与后端测试已通过，旧上传页语义已逐步迁移到新入口。
 
 每步完成后可单独提交，便于回滚和 review。

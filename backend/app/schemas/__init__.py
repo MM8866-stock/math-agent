@@ -3,8 +3,10 @@
 from app.schemas.common import PaginatedResponse, PaginationParams
 from app.schemas.file import (
     FileInfo,
+    FileLatestTaskInfo,
     FilePagesResponse,
     FileRetryRequest,
+    FileTaskStageInfo,
     FileUploadMeta,
     FileUploadResponse,
     PageInfo,
@@ -39,8 +41,10 @@ __all__ = [
     "PaginatedResponse",
     "PaginationParams",
     "FileInfo",
+    "FileLatestTaskInfo",
     "FilePagesResponse",
     "FileRetryRequest",
+    "FileTaskStageInfo",
     "FileUploadMeta",
     "FileUploadResponse",
     "PageInfo",

@@ -1,0 +1,121 @@
+"use client";
+
+import Link from "next/link";
+import { type FileInfo } from "@/lib/api";
+import { type ImportStep } from "@/lib/import-stages";
+
+function progressForStep(file: FileInfo, step: ImportStep) {
+  const entry = file.latest_task?.steps?.find((item) => item.step === step);
+  return Math.round((entry?.progress ?? 0) * 100);
+}
+
+function statusForStep(file: FileInfo, step: ImportStep) {
+  return file.latest_task?.steps?.find((item) => item.step === step)?.status ?? "queued";
+}
+
+function statusLabel(value: string) {
+  if (value === "running") return "进行中";
+  if (value === "succeeded") return "已完成";
+  if (value === "failed") return "失败";
+  if (value === "canceled") return "已暂停";
+  return "待处理";
+}
+
+function actionLabel(status: string) {
+  if (status === "failed" || status === "canceled") return "重试本阶段";
+  if (status === "succeeded") return "重新运行本阶段";
+  return "运行本阶段";
+}
+
+export function StageFileCard({
+  file,
+  step,
+  onRun,
+  onPause,
+  onCancelImport,
+  running,
+  pausing,
+  canceling,
+}: {
+  file: FileInfo;
+  step: ImportStep;
+  onRun: (file: FileInfo) => void;
+  onPause: (file: FileInfo) => void;
+  onCancelImport: (file: FileInfo) => void;
+  running?: boolean;
+  pausing?: boolean;
+  canceling?: boolean;
+}) {
+  const progress = progressForStep(file, step);
+  const status = statusForStep(file, step);
+  const taskStatus = file.latest_task?.status;
+  const canPause = taskStatus === "running" && status === "running";
+  const canRun = status !== "running";
+
+  return (
+    <article className="rounded-2xl border bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h3 className="truncate text-lg font-semibold text-slate-900">
+            {file.filename}
+          </h3>
+          <p className="mt-1 text-sm text-slate-500">
+            {file.file_id} · 草稿 {file.draft_count} 题 · 低置信 {file.low_confidence_count} 题
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-600">
+            {statusLabel(status)}
+          </span>
+          <button
+            type="button"
+            onClick={() => onRun(file)}
+            disabled={!canRun || running}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+          >
+            {running ? "启动中" : actionLabel(status)}
+          </button>
+          <button
+            type="button"
+            onClick={() => onPause(file)}
+            disabled={!canPause || pausing}
+            className="rounded-lg border px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+          >
+            {pausing ? "暂停中" : "暂停"}
+          </button>
+          <button
+            type="button"
+            onClick={() => onCancelImport(file)}
+            disabled={canceling}
+            className="rounded-lg border border-red-200 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
+          >
+            {canceling ? "取消中" : "取消导入"}
+          </button>
+          {file.parse_status === "review_pending" && (
+            <Link
+              href={`/review?file_id=${file.file_id}`}
+              className="rounded-lg border px-4 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50"
+            >
+              进入审核
+            </Link>
+          )}
+        </div>
+      </div>
+      <div className="mt-4">
+        <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+          <div
+            className="h-full rounded-full bg-blue-600 transition-all"
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+        <div className="mt-2 flex items-center justify-between text-sm text-slate-500">
+          <span>本阶段进度 {progress}%</span>
+          <span>{statusLabel(status)}</span>
+        </div>
+        {file.error?.message && (
+          <p className="mt-2 text-sm text-red-600">{file.error.message}</p>
+        )}
+      </div>
+    </article>
+  );
+}

@@ -449,11 +449,11 @@ export default function QuestionsPage() {
             </p>
           </div>
           <Link
-            href="/"
-            className="rounded-full border border-slate-200 bg-white/70 backdrop-blur-md px-6 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-blue-600 transition-colors shadow-sm hover:shadow-md"
-          >
-            ← 返回上传页
-          </Link>
+          href="/"
+          className="rounded-full border border-slate-200 bg-white/70 backdrop-blur-md px-6 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-blue-600 transition-colors shadow-sm hover:shadow-md"
+        >
+          ← 返回首页
+        </Link>
         </header>
 
         <section className="grid gap-4 md:grid-cols-4">

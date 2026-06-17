@@ -913,6 +913,17 @@ def _load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
     ]
 
 
+def _target_step_reached(task: ProcessingTask, step: PipelineStep) -> bool:
+    target_raw = (task.target_step or "").strip().lower()
+    if not target_raw:
+        return False
+    try:
+        target = PipelineStep(target_raw)
+    except ValueError:
+        return False
+    return STAGE_ORDER.index(step) >= STAGE_ORDER.index(target)
+
+
 def _resolve_dispatch_step(
     session,
     task: ProcessingTask,
@@ -1176,6 +1187,15 @@ def parse_mineru_task(self, file_id: str, task_id: str):
         _run_mineru_stage(session, file_uuid=file_uuid, task=task, file=file)
         if task.status in {TaskStatus.failed, TaskStatus.canceled}:
             return
+        if _target_step_reached(task, PipelineStep.mineru):
+            logger.info("MinerU target reached for file %s", file_id)
+            file.parse_status = ParseStatus.uploaded
+            file.error_code = None
+            file.error_message = None
+            task.status = TaskStatus.succeeded
+            task.finished_at = datetime.now(timezone.utc)
+            session.commit()
+            return
         _queue_dispatcher(
             session,
             task,
@@ -1251,6 +1271,15 @@ def split_questions_task(self, file_id: str, task_id: str):
             file=file,
         )
         if task.status in {TaskStatus.failed, TaskStatus.canceled}:
+            return
+        if _target_step_reached(task, PipelineStep.split):
+            logger.info("Split target reached for file %s", file_id)
+            file.parse_status = ParseStatus.uploaded
+            file.error_code = None
+            file.error_message = None
+            task.status = TaskStatus.succeeded
+            task.finished_at = datetime.now(timezone.utc)
+            session.commit()
             return
         _queue_dispatcher(
             session,

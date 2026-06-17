@@ -44,6 +44,14 @@ export type FileInfo = {
   low_confidence_count: number
   quality_warnings?: string[]
   error?: { code?: string | null; message?: string | null } | null
+  latest_task?: {
+    task_id: string
+    status: string
+    current_step?: 'mineru' | 'split' | 'classify' | null
+    steps: Array<{ step: string; status: string; progress?: number | null; error?: string | null }>
+    started_at?: string | null
+    finished_at?: string | null
+  } | null
   created_at: string
   updated_at: string
 }
@@ -83,6 +91,7 @@ export type FilePagesResponse = {
 }
 
 export type FileRetryRequest = {
+  target_step?: 'mineru' | 'split' | 'classify' | string
   retry_from?: 'mineru' | 'split' | 'classify' | 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
   page_range?: number[]
 }
@@ -97,6 +106,7 @@ export type TaskStatus = {
   task_id: string
   stage?: string | null
   current_step?: 'mineru' | 'split' | 'classify' | null
+  target_step?: 'mineru' | 'split' | 'classify' | null
   steps?: Array<{ step: string; status: string; progress?: number | null; error?: string | null }>
   progress?: number | null
   current_item?: number | null
@@ -362,6 +372,11 @@ export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
 
 export async function cancelFile(fileId: string) {
   await api.delete(`/files/${fileId}`)
+}
+
+export async function pauseFileStage(fileId: string) {
+  const { data } = await api.post<FileInfo>(`/files/${fileId}/pause`)
+  return data
 }
 
 export async function archiveFile(fileId: string) {

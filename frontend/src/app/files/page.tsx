@@ -127,7 +127,7 @@ export default function FilesPage() {
           </div>
           <nav className="flex flex-wrap gap-3 text-sm">
             <Link href="/" className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">
-              上传页
+              首页
             </Link>
             <Link href="/questions" className="rounded-lg border bg-white px-4 py-2 text-blue-700 hover:bg-blue-50">
               题库浏览

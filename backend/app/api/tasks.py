@@ -100,6 +100,7 @@ async def get_task_status(
         task_id=task.id,
         stage=stage,
         current_step=current_step,
+        target_step=task.target_step,
         steps=steps,
         progress=task.progress,
         current_item=current_item,

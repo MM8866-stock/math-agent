@@ -477,8 +477,8 @@ function ReviewContent() {
   if (!fileId) {
     return (
       <div className="p-8 text-center">
-        <p className="text-gray-500">请从上传页上传文件后，通过链接进入审核页</p>
-        <Link href="/" className="text-blue-600 hover:underline">← 返回上传页</Link>
+        <p className="text-gray-500">请从导入中心完成分类后，再从文件卡片进入审核页</p>
+        <Link href="/" className="text-blue-600 hover:underline">← 返回首页</Link>
       </div>
     )
   }
@@ -593,7 +593,7 @@ function ReviewContent() {
             </>
           )}
           <Link href="/" className="ml-auto text-sm text-blue-600 hover:underline">
-            ← 返回上传页
+            ← 返回首页
           </Link>
         </div>
         {notice && (

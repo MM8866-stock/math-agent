@@ -19,6 +19,7 @@ class TaskStatusResponse(BaseModel):
     task_id: UUID
     stage: str | None = None
     current_step: str | None = None
+    target_step: str | None = None
     steps: list[TaskStageInfo] | None = None
     progress: float = 0.0
     current_item: int | None = None

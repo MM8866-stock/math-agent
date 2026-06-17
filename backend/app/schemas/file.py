@@ -23,6 +23,7 @@ class FileUploadMeta(BaseModel):
 class FileRetryRequest(BaseModel):
     """POST /files/{file_id}/retry"""
     retry_from: str | None = None  # preprocessing / parsing / normalizing / ...
+    target_step: str | None = None
     page_range: list[int] | None = None  # MVP: reserved, not used
 
 
@@ -50,6 +51,22 @@ class FileUploadResponse(BaseModel):
     polling_url: str
 
 
+class FileTaskStageInfo(BaseModel):
+    step: str
+    status: str
+    progress: float | None = None
+    error: str | None = None
+
+
+class FileLatestTaskInfo(BaseModel):
+    task_id: UUID
+    status: str
+    current_step: str | None = None
+    steps: list[FileTaskStageInfo] = Field(default_factory=list)
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
 class FileInfo(BaseModel):
     """GET /files/{file_id}"""
     file_id: UUID
@@ -64,6 +81,7 @@ class FileInfo(BaseModel):
     low_confidence_count: int = 0
     quality_warnings: list[str] = Field(default_factory=list)
     error: dict[str, Any] | None = None
+    latest_task: FileLatestTaskInfo | None = None
     created_at: datetime
     updated_at: datetime
 

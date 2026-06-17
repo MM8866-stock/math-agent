@@ -1,25 +1,19 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { render, screen } from '@testing-library/react'
 import UploadPage from '@/app/page'
 
 describe('UploadPage', () => {
-  it('renders a dedicated file picker trigger', () => {
+  it('renders import and review entrances', () => {
     render(<UploadPage />)
 
-    expect(screen.getByRole('button', { name: '选择文件' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '选择文件夹' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '进入 MinerU 解析' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '进入审核页' })).toBeInTheDocument()
   })
 
-  it('clicking file button triggers file input exactly once', () => {
-    const clickSpy = vi
-      .spyOn(HTMLInputElement.prototype, 'click')
-      .mockImplementation(() => {})
-
+  it('renders stage entrances', () => {
     render(<UploadPage />)
 
-    fireEvent.click(screen.getByRole('button', { name: '选择文件' }))
-
-    expect(clickSpy).toHaveBeenCalledTimes(1)
-    clickSpy.mockRestore()
+    expect(screen.getByRole('link', { name: '进入切题阶段' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '进入分类阶段' })).toBeInTheDocument()
   })
 })

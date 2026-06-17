@@ -18,16 +18,18 @@ from app.models.file import File as FileModel, FileType, LicenseType, ParseStatu
 from app.models.llm_call_log import LlmCallLog
 from app.models.ocr_block import OcrBlock
 from app.models.parsed_page import ParsedPage
-from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+from app.models.processing_task import ProcessingTask, TaskStatus, TaskType, STAGE_ORDER
 from app.models.question import Question
 from app.models.question_draft import BindingStatus, QuestionDraft
 from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.schemas.file import (
     FileInfo,
+    FileLatestTaskInfo,
     FilePatchRequest,
     FilePagesResponse,
     FileRetryRequest,
+    FileTaskStageInfo,
     FileUploadResponse,
     PageInfo,
     RetryResponse,
@@ -101,6 +103,50 @@ async def _cleanup_file_artifacts(db: AsyncSession, file_rec: FileModel) -> None
     _safe_remove_path(settings.STORAGE_ROOT / str(file_rec.id))
 
 
+def _serialize_latest_task(task: ProcessingTask | None) -> FileLatestTaskInfo | None:
+    if task is None:
+        return None
+    stage_payload = task.stages or {}
+    steps: list[FileTaskStageInfo] = []
+    current_step = None
+    for step_enum in STAGE_ORDER:
+        entry = stage_payload.get(step_enum.value) or {}
+        status = entry.get("status") or "queued"
+        if status == TaskStatus.running.value and current_step is None:
+            current_step = step_enum.value
+        steps.append(
+            FileTaskStageInfo(
+                step=step_enum.value,
+                status=status,
+                progress=entry.get("progress"),
+                error=entry.get("error"),
+            )
+        )
+    if current_step is None:
+        for step in reversed(steps):
+            if step.status in {"running", "failed", "canceled", "succeeded"}:
+                current_step = step.step
+                break
+    return FileLatestTaskInfo(
+        task_id=task.id,
+        status=task.status.value,
+        current_step=current_step,
+        steps=steps,
+        started_at=task.started_at,
+        finished_at=task.finished_at,
+    )
+
+
+async def _latest_task_for_file(db: AsyncSession, file_id: uuid.UUID) -> ProcessingTask | None:
+    result = await db.execute(
+        select(ProcessingTask)
+        .where(ProcessingTask.file_id == file_id)
+        .order_by(ProcessingTask.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 async def _build_file_info(db: AsyncSession, file_rec: FileModel) -> FileInfo:
     count_result = await db.execute(
         select(func.count()).select_from(QuestionDraft).where(
@@ -135,6 +181,8 @@ async def _build_file_info(db: AsyncSession, file_rec: FileModel) -> FileInfo:
     if file_rec.error_code:
         error = {"code": file_rec.error_code, "message": file_rec.error_message}
 
+    latest_task = await _latest_task_for_file(db, file_rec.id)
+
     return FileInfo(
         file_id=file_rec.id,
         filename=file_rec.filename,
@@ -148,6 +196,7 @@ async def _build_file_info(db: AsyncSession, file_rec: FileModel) -> FileInfo:
         low_confidence_count=low_conf_count,
         quality_warnings=quality_warnings,
         error=error,
+        latest_task=_serialize_latest_task(latest_task),
         created_at=file_rec.created_at,
         updated_at=file_rec.updated_at,
     )
@@ -315,6 +364,8 @@ async def upload_file(
         file_id=file_record.id,
         task_type=TaskType.parse_file,
         status=TaskStatus.queued,
+        retry_from="mineru",
+        target_step="mineru",
         stages={
             "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
             "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
@@ -527,7 +578,12 @@ async def retry_file(
     if not file_rec:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
 
-    if file_rec.parse_status not in (ParseStatus.failed, ParseStatus.partially_failed):
+    if file_rec.parse_status not in (
+        ParseStatus.failed,
+        ParseStatus.partially_failed,
+        ParseStatus.uploaded,
+        ParseStatus.review_pending,
+    ):
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE,
             f"File status '{file_rec.parse_status.value}' does not allow retry",
@@ -536,6 +592,7 @@ async def retry_file(
     retry_from = None
     if body.retry_from:
         retry_from = RETRY_FROM_ALIASES.get(body.retry_from, body.retry_from)
+    target_step = body.target_step or retry_from or "classify"
 
     stages = {
         "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
@@ -556,6 +613,7 @@ async def retry_file(
         task_type=TaskType.retry_file,
         status=TaskStatus.queued,
         retry_from=retry_from,
+        target_step=target_step,
         stages=stages,
     )
     db.add(task)
@@ -579,6 +637,60 @@ async def retry_file(
         parse_status="uploaded",
         polling_url=f"/api/v1/tasks/{task.id}",
     )
+
+
+@router.post("/{file_id}/pause", response_model=FileInfo)
+async def pause_file_stage(
+    file_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Pause current stage but keep completed artifacts for later resume."""
+    file_rec = await db.get(FileModel, file_id)
+    if not file_rec:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
+
+    task_result = await db.execute(
+        select(ProcessingTask)
+        .where(
+            ProcessingTask.file_id == file_id,
+            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
+        )
+        .order_by(ProcessingTask.created_at.desc())
+    )
+    task = task_result.scalars().first()
+    if task is None:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "当前没有可暂停的阶段任务。")
+
+    task.status = TaskStatus.canceled
+    task.error_code = "PAUSED"
+    task.error_message = "用户暂停阶段执行"
+    task.finished_at = datetime.now(timezone.utc)
+    if task.celery_task_id:
+        try:
+            from app.tasks.celery_app import celery_app
+
+            celery_app.control.revoke(task.celery_task_id, terminate=True)
+        except Exception:
+            pass
+
+    stage_payload = dict(task.stages or {})
+    for step_name, entry in stage_payload.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("status") == TaskStatus.running.value:
+            entry["status"] = TaskStatus.canceled.value
+            entry["error"] = "用户暂停阶段执行"
+            entry["finished_at"] = datetime.now(timezone.utc).isoformat()
+            stage_payload[step_name] = entry
+            break
+    task.stages = stage_payload
+
+    file_rec.parse_status = ParseStatus.uploaded
+    file_rec.error_code = "PAUSED"
+    file_rec.error_message = "阶段已暂停，可稍后继续执行。"
+
+    await db.commit()
+    return await get_file(file_id, db)
 
 
 @router.delete("/{file_id}", status_code=204)
