@@ -8,10 +8,12 @@
 |------|------|------|------|--------|--------|
 | 2026-06-16 | 前端增强计划 | [frontend-enhancement-plan-2026-06-16.md](./frontend-enhancement-plan-2026-06-16.md) | ✅ 已完成 | P1 | AI + 团队 |
 | 2026-06-18 | 导入流程三段式拆分 | [split-import-pipeline-2026-06-18.md](./split-import-pipeline-2026-06-18.md) | 🔄 计划中 | P1 | AI + 团队 |
+| 2026-06-18 | 本地开发与远端部署分离 | [remote-local-dev-deployment-plan-2026-06-18.md](./remote-local-dev-deployment-plan-2026-06-18.md) | 🔄 计划中 | P1 | AI + 团队 |
 
 ## 进行中的计划
 
 - 🔄 [导入流程三段式拆分](./split-import-pipeline-2026-06-18.md)（2026-06-18）：把单任务 `parse_file_pipeline` 拆成 MinerU 解析 / 切题 / 分类三个独立 Celery 任务，支持阶段重试。
+- 🔄 [本地开发与远端部署分离](./remote-local-dev-deployment-plan-2026-06-18.md)（2026-06-18）：把源码开发与服务器运行态拆开，统一数据库、Redis 和中间产物到服务器侧。
 
 ## 计划中的功能
 
