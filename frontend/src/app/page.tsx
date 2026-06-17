@@ -492,6 +492,7 @@ export default function UploadPage() {
     new Set(),
   );
   const [fileRejections, setFileRejections] = useState<File[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const pollRefs = useRef<Map<string, NodeJS.Timeout>>(new Map());
 
@@ -520,6 +521,9 @@ export default function UploadPage() {
     (acceptedFiles: File[]) => addFiles(acceptedFiles),
     [addFiles],
   );
+  const openFilePicker = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
   const { getRootProps, getInputProps, isDragActive } =
     useDropzone({
       onDrop,
@@ -939,10 +943,9 @@ export default function UploadPage() {
 
         <section className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
           <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
-            <label
-              htmlFor="import-file-input"
-              {...getRootProps({
-              })}
+            <div
+              {...getRootProps()}
+              onClick={openFilePicker}
               className={`relative overflow-hidden rounded-2xl cursor-pointer p-12 text-center transition-all duration-300 ease-in-out border-2 ${
                 isDragActive 
                   ? "border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]" 
@@ -954,7 +957,7 @@ export default function UploadPage() {
                 {...getInputProps({
                   onClick: (event) => event.stopPropagation(),
                 })}
-                id="import-file-input"
+                ref={fileInputRef}
               />
               <div className={`mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-full transition-colors duration-300 ${isDragActive ? 'bg-blue-100 text-blue-600' : 'bg-white shadow-sm text-blue-600'}`}>
                 <svg className={`w-8 h-8 ${isDragActive ? 'animate-bounce' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -967,10 +970,10 @@ export default function UploadPage() {
               <p className="mt-3 text-sm font-medium text-slate-400">
                 支持 PDF、DOCX、PNG、JPG、WebP，单文件最大 100MB。
               </p>
-            </label>
+            </div>
             <div className="mt-4 flex flex-wrap gap-3">
               <button
-                onClick={() => document.getElementById("import-file-input")?.click()}
+                onClick={openFilePicker}
                 className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
               >
                 选择文件
