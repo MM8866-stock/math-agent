@@ -249,6 +249,7 @@ export default function QuestionsPage() {
   const [total, setTotal] = useState(0);
   const [results, setResults] = useState<QuestionSummary[]>([]);
   const [details, setDetails] = useState<Record<string, QuestionDetail>>({});
+  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -259,6 +260,42 @@ export default function QuestionsPage() {
   // lazily (selection/expand) instead of one request per search result.
   const detailsRef = useRef<Record<string, QuestionDetail>>({});
   const inflightDetails = useRef<Set<string>>(new Set());
+  const searchForm = useMemo<SearchFormState>(
+    () => ({
+      query,
+      subject,
+      questionType,
+      hasAnswer,
+      stage,
+      grade,
+      sourceYear,
+      sourceRegion,
+      licenseType,
+      topicId,
+      difficulty,
+      contentStatus,
+      metadataStatus,
+      sortMode,
+      pageSize,
+    }),
+    [
+      contentStatus,
+      difficulty,
+      grade,
+      hasAnswer,
+      licenseType,
+      metadataStatus,
+      pageSize,
+      query,
+      questionType,
+      sortMode,
+      sourceRegion,
+      sourceYear,
+      stage,
+      subject,
+      topicId,
+    ],
+  );
 
   const ensureDetail = useCallback(async (id: string | null) => {
     if (!id || detailsRef.current[id] || inflightDetails.current.has(id)) return;
@@ -267,8 +304,18 @@ export default function QuestionsPage() {
       const detail = await getQuestionDetail(id);
       detailsRef.current = { ...detailsRef.current, [id]: detail };
       setDetails(detailsRef.current);
+      setDetailErrors((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     } catch (err) {
       console.error("Failed to load question detail:", err);
+      setDetailErrors((prev) => ({
+        ...prev,
+        [id]: err instanceof Error ? err.message : "详情加载失败，请稍后重试",
+      }));
     } finally {
       inflightDetails.current.delete(id);
     }
@@ -276,24 +323,7 @@ export default function QuestionsPage() {
 
   const doSearch = useCallback(
     async (nextPage = page, overrides: Partial<SearchFormState> = {}) => {
-      const form: SearchFormState = {
-        query,
-        subject,
-        questionType,
-        hasAnswer,
-        stage,
-        grade,
-        sourceYear,
-        sourceRegion,
-        licenseType,
-        topicId,
-        difficulty,
-        contentStatus,
-        metadataStatus,
-        sortMode,
-        pageSize,
-        ...overrides,
-      };
+      const form: SearchFormState = { ...searchForm, ...overrides };
 
       setLoading(true);
       try {
@@ -326,6 +356,7 @@ export default function QuestionsPage() {
         setDetails({});
         setExpanded(new Set());
         setSelectedId(sortedItems[0]?.question_id ?? null);
+        setDetailErrors({});
       } catch (err) {
         setError(
           err instanceof Error ? err.message : "题库查询失败，请稍后重试",
@@ -334,24 +365,7 @@ export default function QuestionsPage() {
         setLoading(false);
       }
     },
-    [
-      grade,
-      hasAnswer,
-      licenseType,
-      page,
-      pageSize,
-      query,
-      questionType,
-      sortMode,
-      sourceRegion,
-      sourceYear,
-      stage,
-      subject,
-      topicId,
-      difficulty,
-      contentStatus,
-      metadataStatus,
-    ],
+    [page, searchForm],
   );
 
   useEffect(() => {
@@ -739,6 +753,7 @@ export default function QuestionsPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 {results.map((q) => {
                 const detail = details[q.question_id];
+                const detailError = detailErrors[q.question_id];
                 const isExpanded = expanded.has(q.question_id);
                 return (
                   <article
@@ -822,7 +837,11 @@ export default function QuestionsPage() {
                             : "-"}
                         </FieldBlock>
                         <FieldBlock label="解析">
-                          {detail?.solution_text ? (
+                          {detailError ? (
+                            <span className="text-red-600">
+                              详情加载失败：{detailError}
+                            </span>
+                          ) : detail?.solution_text ? (
                             <LatexRenderer text={detail.solution_text} fileId={q.source_file_id ?? undefined} />
                           ) : detail ? (
                             "-"
@@ -993,6 +1012,8 @@ export default function QuestionsPage() {
                   )}
                 </FieldBlock>
               </div>
+            ) : selectedId && detailErrors[selectedId] ? (
+              <p className="mt-4 text-sm text-red-600">详情加载失败：{detailErrors[selectedId]}</p>
             ) : selectedId ? (
               <p className="mt-4 text-sm text-slate-500">详情加载中...</p>
             ) : (

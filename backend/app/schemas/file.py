@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 # --- Request ---
@@ -62,6 +62,7 @@ class FileInfo(BaseModel):
     parse_status: str
     draft_count: int = 0
     low_confidence_count: int = 0
+    quality_warnings: list[str] = Field(default_factory=list)
     error: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime

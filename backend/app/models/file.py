@@ -42,6 +42,7 @@ class ParseStatus(str, enum.Enum):
     published = "published"
     failed = "failed"
     partially_failed = "partially_failed"
+    archived = "archived"
 
 
 class LicenseType(str, enum.Enum):
@@ -55,6 +56,7 @@ class File(Base):
     __table_args__ = (
         Index("idx_files_tenant_status", "tenant_id", "parse_status"),
         Index("idx_files_user", "user_id", "created_at"),
+        Index("idx_files_content_hash", "tenant_id", "content_hash"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -67,6 +69,7 @@ class File(Base):
         Enum(FileType, name="file_type_enum"), nullable=False
     )
     storage_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    content_hash: Mapped[str | None] = mapped_column(String(64))
     subject: Mapped[str | None] = mapped_column(String(64))
     stage: Mapped[str | None] = mapped_column(String(64))
     grade: Mapped[str | None] = mapped_column(String(64))

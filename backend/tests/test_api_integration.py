@@ -5,9 +5,14 @@ Requires PostgreSQL (provided by CI). Tests are auto-skipped if DB is unreachabl
 """
 
 import uuid
+import hashlib
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
+from sqlalchemy import select
+
+TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 @pytest.mark.asyncio
@@ -20,6 +25,86 @@ class TestHealthCheck:
 
 @pytest.mark.asyncio
 class TestFileAPI:
+    async def test_upload_marks_file_failed_when_task_dispatch_fails(
+        self, client: AsyncClient, db_session, monkeypatch
+    ):
+        from app.models.file import File, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        def fail_dispatch(*args, **kwargs):
+            raise RuntimeError("redis unavailable")
+
+        monkeypatch.setattr(dispatch_import_pipeline, "delay", fail_dispatch)
+
+        resp = await client.post(
+            "/api/v1/files/upload",
+            files={"file": ("dispatch-failure.pdf", b"%PDF-1.4\n", "application/pdf")},
+        )
+
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "OCR_SERVICE_UNAVAILABLE"
+
+        file_rec = (
+            await db_session.execute(
+                select(File).where(File.filename == "dispatch-failure.pdf")
+            )
+        ).scalar_one()
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.file_id == file_rec.id,
+                    ProcessingTask.task_type == TaskType.parse_file,
+                )
+            )
+        ).scalar_one()
+
+        assert file_rec.parse_status == ParseStatus.failed
+        assert file_rec.error_code == "TASK_DISPATCH_FAILED"
+        assert task.status == TaskStatus.failed
+        assert task.error_code == "TASK_DISPATCH_FAILED"
+        assert task.finished_at is not None
+
+    async def test_retry_marks_file_failed_when_task_dispatch_fails(
+        self, client: AsyncClient, db_session, seed_file: uuid.UUID, monkeypatch
+    ):
+        from app.models.file import File, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        file_rec = await db_session.get(File, seed_file)
+        file_rec.parse_status = ParseStatus.failed
+        await db_session.flush()
+
+        def fail_dispatch(*args, **kwargs):
+            raise RuntimeError("redis unavailable")
+
+        monkeypatch.setattr(dispatch_import_pipeline, "delay", fail_dispatch)
+
+        resp = await client.post(
+            f"/api/v1/files/{seed_file}/retry",
+            json={"retry_from": "preprocessing"},
+        )
+
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "OCR_SERVICE_UNAVAILABLE"
+
+        await db_session.refresh(file_rec)
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.file_id == seed_file,
+                    ProcessingTask.task_type == TaskType.retry_file,
+                )
+            )
+        ).scalar_one()
+
+        assert file_rec.parse_status == ParseStatus.failed
+        assert file_rec.error_code == "TASK_DISPATCH_FAILED"
+        assert task.status == TaskStatus.failed
+        assert task.error_code == "TASK_DISPATCH_FAILED"
+        assert task.finished_at is not None
+
     async def test_get_file_info(self, client: AsyncClient, seed_file: uuid.UUID):
         resp = await client.get(f"/api/v1/files/{seed_file}")
         assert resp.status_code == 200
@@ -27,6 +112,105 @@ class TestFileAPI:
         assert data["file_id"] == str(seed_file)
         assert data["filename"] == "test_exam.pdf"
         assert data["parse_status"] == "review_pending"
+
+    async def test_list_files_filters_by_status(
+        self,
+        client: AsyncClient,
+        db_session,
+        seed_file: uuid.UUID,
+    ):
+        from app.models.file import File, FileType, ParseStatus
+
+        archived_id = uuid.uuid4()
+        archived_filename = f"archived_exam_{archived_id}.pdf"
+        db_session.add(
+            File(
+                id=archived_id,
+                tenant_id=TENANT_ID,
+                user_id=USER_ID,
+                filename=archived_filename,
+                file_type=FileType.pdf,
+                storage_path=f"/tmp/{archived_filename}",
+                subject="math",
+                parse_status=ParseStatus.archived,
+            )
+        )
+        await db_session.flush()
+
+        resp = await client.get(
+            "/api/v1/files",
+            params={"status": "archived", "q": archived_filename},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        assert body["items"][0]["file_id"] == str(archived_id)
+
+    async def test_upload_duplicate_archived_file_returns_existing_without_dispatch(
+        self, client: AsyncClient, db_session, monkeypatch
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskStatus
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        payload = b"%PDF-1.4\n"
+        archived_id = uuid.uuid4()
+        db_session.add(
+            File(
+                id=archived_id,
+                tenant_id=TENANT_ID,
+                user_id=USER_ID,
+                filename="archived_exam.pdf",
+                file_type=FileType.pdf,
+                storage_path="/tmp/archived_exam.pdf",
+                content_hash=hashlib.sha256(payload).hexdigest(),
+                subject="math",
+                parse_status=ParseStatus.archived,
+            )
+        )
+        await db_session.flush()
+
+        def fail_if_dispatched(*args, **kwargs):
+            raise AssertionError("duplicate archived file should not be parsed again")
+
+        monkeypatch.setattr(dispatch_import_pipeline, "delay", fail_if_dispatched)
+
+        resp = await client.post(
+            "/api/v1/files/upload",
+            files={"file": ("archived_exam.pdf", payload, "application/pdf")},
+        )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["file_id"] == str(archived_id)
+        assert body["parse_status"] == "archived"
+
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(ProcessingTask.file_id == archived_id)
+            )
+        ).scalar_one()
+        assert task.status == TaskStatus.succeeded
+
+    async def test_get_file_info_includes_binding_quality_warning(
+        self,
+        client: AsyncClient,
+        db_session,
+        seed_file: uuid.UUID,
+        seed_drafts: list[uuid.UUID],
+    ):
+        from app.models.question_draft import BindingStatus, QuestionDraft
+
+        for draft_id in seed_drafts[:2]:
+            draft = await db_session.get(QuestionDraft, draft_id)
+            draft.binding_status = BindingStatus.failed
+        await db_session.flush()
+
+        resp = await client.get(f"/api/v1/files/{seed_file}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["quality_warnings"]
+        assert "溯源绑定失败" in data["quality_warnings"][0]
 
     async def test_get_file_not_found(self, client: AsyncClient):
         fake_id = uuid.uuid4()

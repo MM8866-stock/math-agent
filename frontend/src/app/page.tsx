@@ -13,6 +13,8 @@ import { toast } from "sonner";
 import type { AxiosError } from "axios";
 import {
   cancelFile,
+  archiveFile,
+  retryFile,
   updateFile,
   uploadFile,
   getTaskStatus,
@@ -73,9 +75,9 @@ const PARSE_STATUS_LABEL: Record<string, string> = {
   uploaded: "已上传",
   preprocessing: "预处理中",
   parsing: "解析中",
-  normalizing: "规整中",
-  splitting: "切题中",
-  classifying: "分类中",
+  normalizing: "分析页内容",
+  splitting: "识别题目范围",
+  classifying: "分类知识点与难度",
   llm_correcting: "校正中",
   review_pending: "待审核",
   published: "已入库",
@@ -98,13 +100,16 @@ const MANUAL_PARSE_STATUS_OPTIONS = [
 ];
 
 const STAGE_LABEL: Record<string, string> = {
+  mineru: "MinerU 解析",
+  split: "切题",
+  classify: "分类",
   preprocessing: "预处理中",
   mineru_submitting: "提交解析中",
   mineru_polling: "等待解析结果",
-  normalizing: "规整中",
-  splitting: "切题中",
-  binding: "溯源绑定中",
-  classifying: "知识点与难度分类中",
+  normalizing: "分析页内容",
+  splitting: "识别题目范围 / 切分题目",
+  binding: "绑定原文",
+  classifying: "分类知识点与难度",
   llm_correcting: "校正中",
   review_pending: "待审核",
   failed: "失败",
@@ -112,6 +117,11 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "canceled"]);
+const LIBRARY_FILE_STATUSES = new Set(["published", "archived"]);
+
+function isLibraryFileStatus(status?: string | null) {
+  return Boolean(status && LIBRARY_FILE_STATUSES.has(status));
+}
 
 function stageLabel(value?: string | null) {
   if (!value) return "-";
@@ -137,16 +147,25 @@ function taskDetail(status?: TaskStatus) {
 
 function taskHint(status?: TaskStatus) {
   if (status?.stage === "splitting" && status.status === "running") {
-    return "正在逐页切题，页数会持续推进。";
+    return "正在识别题目范围并切分题目，页数会持续推进。";
   }
   if (status?.stage === "classifying" && status.status === "running") {
-    return "正在为草稿题自动关联知识点和难度。";
+    return "正在为草稿题自动关联知识点和难度，题目数会批量推进。";
   }
   return "";
 }
 
+function stageStatusLabel(status?: string) {
+  if (status === "running") return "进行中";
+  if (status === "succeeded") return "已完成";
+  if (status === "failed") return "失败";
+  if (status === "canceled") return "已取消";
+  return "待处理";
+}
+
 function toPersistedEntry(entry: UploadEntry): PersistedUploadEntry | null {
   if (!entry.fileInfo?.file_id && entry.uploadState === "idle") return null;
+  if (isLibraryFileStatus(entry.fileInfo?.parse_status)) return null;
   return {
     id: entry.id,
     path: entry.path,
@@ -168,14 +187,16 @@ function loadPersistedWorkspace(): UploadEntry[] {
     const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as PersistedUploadEntry[];
-    return parsed.map((entry) => ({
-      ...entry,
-      restored: true,
-      error:
-        entry.uploadState === "idle"
-          ? "浏览器无法恢复未上传文件，请重新选择后上传。"
-          : entry.error,
-    }));
+    return parsed
+      .filter((entry) => !isLibraryFileStatus(entry.fileInfo?.parse_status))
+      .map((entry) => ({
+        ...entry,
+        restored: true,
+        error:
+          entry.uploadState === "idle"
+            ? "浏览器无法恢复未上传文件，请重新选择后上传。"
+            : entry.error,
+      }));
   } catch {
     return [];
   }
@@ -190,6 +211,8 @@ function TreeView({
   onApprove,
   onRemove,
   onCancel,
+  onArchive,
+  onRetryStage,
   manualStatuses,
   savingStatusIds,
   onManualStatusChange,
@@ -203,6 +226,8 @@ function TreeView({
   onApprove: (id: string) => void;
   onRemove: (id: string) => void;
   onCancel: (id: string) => void;
+  onArchive: (id: string) => void;
+  onRetryStage: (id: string, mode: "mineru" | "split" | "classify") => void;
   manualStatuses: Record<string, string>;
   savingStatusIds: Set<string>;
   onManualStatusChange: (id: string, status: string) => void;
@@ -275,12 +300,20 @@ function TreeView({
               </button>
             )}
             {entry.fileInfo?.file_id && (
-              <Link
-                href={`/review?file_id=${entry.fileInfo.file_id}`}
-                className="rounded-lg border px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50"
-              >
-                进入审核
-              </Link>
+              <>
+                <Link
+                  href={`/review?file_id=${entry.fileInfo.file_id}`}
+                  className="rounded-lg border px-3 py-1.5 text-sm text-blue-700 hover:bg-blue-50"
+                >
+                  进入审核
+                </Link>
+                <button
+                  onClick={() => onArchive(entry.id)}
+                  className="rounded-lg border px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50"
+                >
+                  归档
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -305,6 +338,10 @@ function TreeView({
                 {taskHint(entry.taskStatus)}
               </p>
             )}
+            <PipelineStages
+              status={entry.taskStatus}
+              onRetry={(mode) => onRetryStage(entry.id, mode)}
+            />
           </div>
         )}
         {entry.fileInfo && (
@@ -354,6 +391,13 @@ function TreeView({
             {entry.fileInfo.error.message}
           </p>
         )}
+        {entry.fileInfo?.quality_warnings?.length ? (
+          <div className="mt-3 space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            {entry.fileInfo.quality_warnings.map((warning) => (
+              <p key={warning}>{warning}</p>
+            ))}
+          </div>
+        ) : null}
         {entry.error && (
           <p className="mt-2 text-sm text-red-600">{entry.error}</p>
         )}
@@ -389,12 +433,45 @@ function TreeView({
             onApprove={onApprove}
             onRemove={onRemove}
             onCancel={onCancel}
+            onArchive={onArchive}
+            onRetryStage={onRetryStage}
             manualStatuses={manualStatuses}
             savingStatusIds={savingStatusIds}
             onManualStatusChange={onManualStatusChange}
             onSaveManualStatus={onSaveManualStatus}
           />
         ))}
+    </div>
+  );
+}
+
+function PipelineStages({ status, onRetry }: { status?: TaskStatus; onRetry?: (mode: "mineru" | "split" | "classify") => void }) {
+  if (!status?.steps?.length) return null;
+  return (
+    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+      {status.steps.map((step) => (
+        <div key={step.step} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-slate-700">{stageLabel(step.step)}</span>
+            <span className="text-slate-500">{stageStatusLabel(step.status)}</span>
+          </div>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
+            <div className="h-full rounded-full bg-blue-600" style={{ width: `${Math.round((step.progress ?? 0) * 100)}%` }} />
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{Math.round((step.progress ?? 0) * 100)}%</span>
+            {step.status === "failed" && onRetry ? (
+              <button
+                className="text-blue-700 hover:underline"
+                onClick={() => onRetry(step.step as "mineru" | "split" | "classify")}
+              >
+                重试
+              </button>
+            ) : null}
+          </div>
+          {step.error ? <p className="mt-1 text-[11px] text-red-600">{step.error}</p> : null}
+        </div>
+      ))}
     </div>
   );
 }
@@ -443,13 +520,14 @@ export default function UploadPage() {
     (acceptedFiles: File[]) => addFiles(acceptedFiles),
     [addFiles],
   );
-  const { getRootProps, getInputProps, isDragActive } =
+  const { getRootProps, getInputProps, isDragActive, open } =
     useDropzone({
       onDrop,
       getFilesFromEvent: getImportFilesFromEvent,
       accept: ACCEPTED_DROPZONE_TYPES,
       maxSize: MAX_IMPORT_FILE_SIZE,
-      noClick: false,
+      noClick: true,
+      noKeyboard: true,
       onDropRejected: (rejections) => setFileRejections(rejections.map(r => r.file)),
     });
 
@@ -505,6 +583,11 @@ export default function UploadPage() {
               return;
             }
             const info = await getFileInfo(fileId);
+            if (isLibraryFileStatus(info.parse_status)) {
+              deleteEntry(id);
+              toast.success("文件已入库，可在文件库中查看。");
+              return;
+            }
             patchEntry(id, {
               uploadState: status.status === "failed" ? "error" : "done",
               fileInfo: info,
@@ -606,6 +689,53 @@ export default function UploadPage() {
     },
     [files, patchEntry, deleteEntry],
   );
+  const archiveEntry = useCallback(
+    async (id: string) => {
+      const entry = files.find((item) => item.id === id);
+      if (!entry?.fileInfo?.file_id) return;
+
+      try {
+        await archiveFile(entry.fileInfo.file_id);
+        deleteEntry(id);
+        toast.success("文件已归档");
+      } catch (err) {
+        const error = err as AxiosError<ApiErrorResponse>;
+        toast.error(error.response?.data?.error?.message || error.message || "归档失败");
+      }
+    },
+    [files, deleteEntry],
+  );
+  const retryEntryStage = useCallback(
+    async (id: string, mode: "mineru" | "split" | "classify") => {
+      const entry = files.find((item) => item.id === id);
+      const fileId = entry?.fileInfo?.file_id;
+      if (!fileId) return;
+      patchEntry(id, {
+        uploadState: "polling",
+        error: undefined,
+      });
+      try {
+        const result = await retryFile(fileId, { retry_from: mode });
+        patchEntry(id, {
+          taskId: result.task_id,
+          taskStatus: {
+            task_id: result.task_id,
+            status: "running",
+            current_step: mode,
+            progress: 0,
+          },
+        });
+        startPolling(id, result.task_id, fileId);
+      } catch (err) {
+        const error = err as AxiosError<ApiErrorResponse>;
+        patchEntry(id, {
+          uploadState: "error",
+          error: error.response?.data?.error?.message || error.message,
+        });
+      }
+    },
+    [files, patchEntry, startPolling],
+  );
   const handleManualStatusChange = useCallback((id: string, status: string) => {
     setManualStatuses((prev) => ({ ...prev, [id]: status }));
   }, []);
@@ -619,6 +749,16 @@ export default function UploadPage() {
       setSavingStatusIds((prev) => new Set(prev).add(id));
       try {
         const fileInfo = await updateFile(fileId, { parse_status: status });
+        if (isLibraryFileStatus(fileInfo.parse_status)) {
+          deleteEntry(id);
+          setManualStatuses((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          toast.success(`已将 ${entry.name} 移到文件库。`);
+          return;
+        }
         patchEntry(id, {
           fileInfo,
           uploadState:
@@ -646,7 +786,7 @@ export default function UploadPage() {
         });
       }
     },
-    [files, manualStatuses, patchEntry],
+    [deleteEntry, files, manualStatuses, patchEntry],
   );
   const approveAll = () => {
     setFiles((prev) =>
@@ -681,6 +821,10 @@ export default function UploadPage() {
                   return;
                 }
                 const info = await getFileInfo(fileId);
+                if (isLibraryFileStatus(info.parse_status)) {
+                  setFiles((prev) => prev.filter((item) => item.id !== entry.id));
+                  return;
+                }
                 patchEntry(entry.id, {
                   uploadState: status.status === "failed" ? "error" : "done",
                   fileInfo: info,
@@ -698,7 +842,13 @@ export default function UploadPage() {
 
         if (entry.uploadState === "done" || entry.uploadState === "approved") {
           void getFileInfo(fileId)
-            .then((info) => patchEntry(entry.id, { fileInfo: info }))
+            .then((info) => {
+              if (isLibraryFileStatus(info.parse_status)) {
+                setFiles((prev) => prev.filter((item) => item.id !== entry.id));
+                return;
+              }
+              patchEntry(entry.id, { fileInfo: info });
+            })
             .catch(() => undefined);
         }
       });
@@ -751,6 +901,12 @@ export default function UploadPage() {
               浏览题库
             </Link>
             <Link
+              href="/files"
+              className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
+            >
+              文件库
+            </Link>
+            <Link
               href="/review"
               className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50"
             >
@@ -786,6 +942,11 @@ export default function UploadPage() {
           <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-sm">
             <div
               {...getRootProps()}
+              onClick={(event) => {
+                const target = event.target as HTMLElement;
+                if (target.closest("button")) return;
+                open();
+              }}
               className={`relative overflow-hidden rounded-2xl cursor-pointer p-12 text-center transition-all duration-300 ease-in-out border-2 ${
                 isDragActive 
                   ? "border-[var(--color-gemini-blue)] bg-blue-50/50 scale-[1.02] shadow-[0_0_30px_rgba(66,133,244,0.15)]" 
@@ -793,7 +954,13 @@ export default function UploadPage() {
               }`}
             >
               <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[rgba(255,255,255,0.4)] to-transparent pointer-events-none opacity-0 group-hover:animate-gradient" />
-              <input {...getInputProps()} />
+              <input
+                {...getInputProps({
+                  onClick: (event) => event.stopPropagation(),
+                  className: "hidden",
+                  tabIndex: -1,
+                })}
+              />
               <div className={`mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-full transition-colors duration-300 ${isDragActive ? 'bg-blue-100 text-blue-600' : 'bg-white shadow-sm text-blue-600'}`}>
                 <svg className={`w-8 h-8 ${isDragActive ? 'animate-bounce' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
@@ -808,12 +975,27 @@ export default function UploadPage() {
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
               <button
-                onClick={() => folderInputRef.current?.click()}
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  open();
+                }}
+                className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
+              >
+                选择文件
+              </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  folderInputRef.current?.click();
+                }}
                 className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-slate-50"
               >
                 选择文件夹
               </button>
               <button
+                type="button"
                 onClick={uploadAll}
                 disabled={
                   !files.some(
@@ -827,6 +1009,7 @@ export default function UploadPage() {
                 上传待处理
               </button>
               <button
+                type="button"
                 onClick={approveAll}
                 disabled={!files.some((f) => f.uploadState === "done")}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
@@ -834,6 +1017,7 @@ export default function UploadPage() {
                 标记完成
               </button>
               <button
+                type="button"
                 onClick={() => setFiles([])}
                 className="rounded-lg border px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
               >
@@ -988,6 +1172,8 @@ export default function UploadPage() {
               onApprove={approveEntry}
               onRemove={removeEntry}
               onCancel={cancelEntry}
+              onArchive={archiveEntry}
+              onRetryStage={retryEntryStage}
               manualStatuses={manualStatuses}
               savingStatusIds={savingStatusIds}
               onManualStatusChange={handleManualStatusChange}

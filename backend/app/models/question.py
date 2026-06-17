@@ -33,6 +33,7 @@ class Question(Base):
     __tablename__ = "questions"
     __table_args__ = (
         Index("idx_questions_tenant_subject", "tenant_id", "subject", "question_type"),
+        Index("idx_questions_hashes", "tenant_id", "stem_hash", "content_hash"),
         Index(
             "idx_questions_stem_tsv",
             "stem_tsv",
@@ -55,6 +56,8 @@ class Question(Base):
         Enum(QuestionType, name="question_type_enum", create_type=False),
         nullable=False,
     )
+    stem_hash: Mapped[str | None] = mapped_column(String(64))
+    content_hash: Mapped[str | None] = mapped_column(String(64))
 
     # --- Content ---
     stem_text: Mapped[str] = mapped_column(Text, nullable=False)

@@ -1,6 +1,6 @@
 # Math Agent 题库 MVP
 
-Math Agent 是一个面向数学资料的题库导入、解析、审核与检索工作台。项目当前聚焦 MVP：将 PDF / DOCX / Markdown 等资料上传到后端，经 MinerU 解析、题目切分、版面块绑定与置信度评估后生成题目草稿；审核人员可在前端进行校对、拆分、合并、发布，并在题库页检索正式题目。
+Math Agent 是一个面向数学资料的题库导入、解析、审核与检索工作台。项目当前聚焦 MVP：将 PDF / DOCX / 图片等资料上传到后端，经 MinerU 解析、题目切分、版面块绑定与置信度评估后生成题目草稿；DOCX 默认走 MinerU 原生解析，格式转换失败时可兜底转 PDF 重试。审核人员可在前端进行校对、拆分、合并、发布，并在题库页检索正式题目。
 
 ## 核心能力
 
@@ -26,8 +26,20 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 │   ├── src/components/      # 上传器、草稿卡片、LaTeX 渲染等组件
 │   ├── src/lib/             # API 封装与导入工作台工具
 │   └── tests/               # Vitest / Testing Library / Playwright 测试
-├── 题库MVP_架构方案.md       # 架构设计文档
-└── 题库MVP_实现细节.md       # MVP 实现细节文档
+├── docs/                    # 📚 项目文档中心
+│   ├── architecture/        # 架构设计文档（注：原有架构方案文档已迁移或移除）
+│   ├── design/             # 详细设计文档
+│   ├── planning/           # 功能规划和迭代计划
+│   ├── reviews/            # 代码审查报告
+│   ├── decisions/          # 架构决策记录（ADR）
+│   ├── reports/            # 分析报告和迁移报告
+│   ├── guides/             # 使用指南和最佳实践
+│   ├── DOCUMENTATION_GUIDE.md    # 文档管理指南
+│   ├── MEMORY_SYSTEM_GUIDE.md    # 记忆系统使用指南
+│   └── README.md           # 文档中心导航
+└── .claude/                # Claude Code 配置和记忆系统
+    ├── memory/             # 持久化记忆（项目知识、决策上下文）
+    └── MEMORY.md           # 记忆索引
 ```
 
 ## 环境要求
@@ -37,6 +49,23 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 - PostgreSQL 16+
 - Redis 7+
 - MinerU API Token（真实解析时需要）
+- LibreOffice（DOCX 原生解析失败后的 PDF 兜底转换需要；也可通过 `LIBREOFFICE_PATH` 指定 `soffice` 路径）
+
+## 一键启动
+
+Windows / PowerShell 环境下可直接运行：
+
+```powershell
+.\scripts\start-dev-services.ps1
+```
+
+脚本会先检查 PostgreSQL(5432) 和 Redis(6379) 是否已就绪，然后自动执行 `alembic upgrade head`，并按需启动或复用：
+
+- FastAPI 后端：`http://127.0.0.1:8000/api/v1/health`
+- Celery worker
+- Next.js 前端：`http://127.0.0.1:3000`
+
+运行日志和摘要会写到系统临时目录下的 `math-agent-dev-services`。
 
 ## 后端本地启动
 
@@ -56,6 +85,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
    DATABASE_URL_SYNC=postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank
    REDIS_URL=redis://localhost:6379/0
    MINERU_TOKEN=你的 MinerU Token
+   LIBREOFFICE_PATH=C:\Program Files\LibreOffice\program\soffice.exe
    CORS_ORIGINS=["http://localhost:3000"]
    ```
 
@@ -120,6 +150,41 @@ npm run test:e2e
 - `POST /api/v1/question-drafts/{draft_id}/publish`：发布草稿为正式题目。
 - `GET /api/v1/questions/search`：检索正式题库。
 
+## 📚 文档与 AI 协作
+
+### 文档中心
+
+所有项目文档位于 [docs/](./docs/) 目录：
+- **架构设计**: `docs/architecture/` - 系统架构文档
+- **详细设计**: `docs/design/` - 模块设计文档
+- **功能规划**: `docs/planning/` - 迭代计划和功能规划
+- **代码审查**: `docs/reviews/` - 审查报告和修复记录
+- **架构决策**: `docs/decisions/` - 重大技术决策（ADR）
+- **使用指南**: `docs/guides/` - 开发指南和最佳实践
+
+📖 查看 [文档中心导航](./docs/README.md) 了解完整的文档结构。
+
+### 记忆系统
+
+项目使用 [claude-mem](https://github.com/anthropics/claude-mem) 记忆系统，持久化项目知识：
+- **位置**: `.claude/memory/` - 记忆文件
+- **索引**: `.claude/MEMORY.md` - 记忆清单（每个会话自动加载）
+- **用途**: 记录架构决策原因、代码约定、测试策略等不易从代码推断的上下文
+
+🧠 查看 [记忆系统使用指南](./docs/MEMORY_SYSTEM_GUIDE.md) 了解如何使用。
+
+### AI 协作指南
+
+本项目支持与 Claude Code 高效协作开发：
+- 使用 `/make-plan` 生成实施计划
+- 使用 `/code-review` 进行代码审查
+- 使用 `/mem-search` 检索历史知识
+- 使用 `/verify` 验证功能实现
+
+🤝 查看 [AI 协作指南](./docs/guides/ai-collaboration.md) 了解最佳实践。
+
 ## 清理说明
 
 本仓库保留项目运行、测试、设计与示例数据所需内容；已移除早期一次性 MinerU 调试脚本、硬编码本地路径 / Token 的试验脚本、Next.js 模板 README、默认 SVG 资产和与当前协作规范无关的工具入口文件，避免误用和噪音。
+
+文档已重组到 `docs/` 目录，按类型分类存放（架构/设计/规划/审查/报告/指南）。

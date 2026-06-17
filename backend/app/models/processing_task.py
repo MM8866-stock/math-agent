@@ -45,6 +45,36 @@ class TaskStage(str, enum.Enum):
     llm_correcting = "llm_correcting"
 
 
+class PipelineStep(str, enum.Enum):
+    mineru = "mineru"
+    split = "split"
+    classify = "classify"
+
+
+STAGE_ORDER = [
+    PipelineStep.mineru,
+    PipelineStep.split,
+    PipelineStep.classify,
+]
+
+STEP_BY_STAGE = {
+    TaskStage.preprocessing: PipelineStep.mineru,
+    TaskStage.mineru_submitting: PipelineStep.mineru,
+    TaskStage.mineru_polling: PipelineStep.mineru,
+    TaskStage.normalizing: PipelineStep.mineru,
+    TaskStage.splitting: PipelineStep.split,
+    TaskStage.binding: PipelineStep.split,
+    TaskStage.classifying: PipelineStep.classify,
+    TaskStage.llm_correcting: PipelineStep.classify,
+}
+
+
+def coarse_step(stage: TaskStage | None) -> PipelineStep | None:
+    if stage is None:
+        return None
+    return STEP_BY_STAGE.get(stage)
+
+
 class ProcessingTask(Base):
     __tablename__ = "processing_tasks"
 
@@ -69,6 +99,7 @@ class ProcessingTask(Base):
     )
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     retry_from: Mapped[str | None] = mapped_column(String(64))
+    stages: Mapped[dict | None] = mapped_column(JSON)
     page_range: Mapped[dict | None] = mapped_column(JSON)  # reserved for MVP+
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)

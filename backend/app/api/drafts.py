@@ -20,7 +20,7 @@ from app.models.question_draft import (
 )
 from app.models.question import Question
 from app.models.question_lineage import QuestionLineage, LineageAction
-from app.models.file import File
+from app.models.file import File, ParseStatus
 from app.models.question_metadata_suggestion import (
     MetadataSuggestionStatus,
     QuestionMetadataSuggestion,
@@ -46,11 +46,14 @@ from app.schemas.draft import (
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum as _coerce_enum
 from app.database import SyncSessionLocal
 from app.services.classification_service import (
+    ClassificationError,
     apply_classification_to_draft,
 )
+from app.services.content_hash import question_content_hash, question_stem_hash
 from app.services.ingestion_quality import apply_content_quality
 
 router = APIRouter(prefix="/question-drafts", tags=["drafts"])
+BATCH_PUBLISH_METADATA_CONFIDENCE_THRESHOLD = 0.7
 
 
 def _metadata_status_from_classification(status: ClassificationStatus) -> MetadataStatus:
@@ -86,6 +89,25 @@ def _validate_publishable(draft: QuestionDraft, *, subject: str, mode: str) -> N
             )
 
 
+def _validate_batch_publishable(draft: QuestionDraft, *, subject: str, mode: str) -> None:
+    _validate_publishable(draft, subject=subject, mode=mode)
+    if mode != "normal" or subject != "math":
+        return
+    if draft.metadata_status in (MetadataStatus.confirmed, MetadataStatus.skipped):
+        return
+    confidence = draft.classification_confidence or 0
+    if confidence < BATCH_PUBLISH_METADATA_CONFIDENCE_THRESHOLD:
+        raise BusinessError(
+            ErrorCode.DRAFT_NOT_PUBLISHABLE,
+            (
+                "batch publish requires metadata_status=confirmed/skipped "
+                f"or classification_confidence>={BATCH_PUBLISH_METADATA_CONFIDENCE_THRESHOLD:.1f}, "
+                f"current metadata_status={draft.metadata_status.value}, "
+                f"classification_confidence={confidence:.2f}"
+            ),
+        )
+
+
 def _publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[str]:
     warnings: list[str] = []
     if draft.content_status == ContentStatus.needs_review:
@@ -104,6 +126,25 @@ def _publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[
     return warnings
 
 
+async def _raise_if_exact_duplicate_question(db: AsyncSession, draft: QuestionDraft) -> None:
+    content_hash = draft.content_hash
+    if not content_hash:
+        return
+    duplicate = await db.scalar(
+        select(Question.id).where(
+            Question.tenant_id == draft.tenant_id,
+            Question.content_hash == content_hash,
+            Question.quality_status == "published",
+            Question.source_draft_id != draft.id,
+        ).limit(1)
+    )
+    if duplicate:
+        raise BusinessError(
+            ErrorCode.DUPLICATE_PUBLISH,
+            f"题干、选项、答案和题型完全一致的题目已存在：{duplicate}",
+        )
+
+
 def _build_question_from_draft(
     draft: QuestionDraft,
     body: PublishRequest | BatchPublishRequest,
@@ -115,6 +156,13 @@ def _build_question_from_draft(
         stage=body.stage,
         grade=body.grade,
         question_type=draft.question_type,
+        stem_hash=draft.stem_hash or question_stem_hash(draft.stem_text),
+        content_hash=draft.content_hash or question_content_hash(
+            stem_text=draft.stem_text,
+            options_json=draft.options_json,
+            answer_text=draft.answer_text,
+            question_type=draft.question_type.value if draft.question_type else None,
+        ),
         stem_text=draft.stem_text,
         options_json=draft.options_json,
         answer_text=draft.answer_text,
@@ -153,6 +201,22 @@ async def _link_metadata_suggestions(
     )
     for suggestion in result.scalars().all():
         suggestion.question_id = question_id
+
+
+async def _refresh_source_file_status(db: AsyncSession, file_id: uuid.UUID) -> None:
+    result = await db.execute(
+        select(QuestionDraft.id).where(
+            QuestionDraft.file_id == file_id,
+            QuestionDraft.content_status != ContentStatus.published,
+        )
+    )
+    if result.first() is not None:
+        return
+
+    file_result = await db.execute(select(File).where(File.id == file_id))
+    source_file = file_result.scalar_one_or_none()
+    if source_file and source_file.parse_status not in (ParseStatus.published, ParseStatus.archived):
+        source_file.parse_status = ParseStatus.published
 
 
 @router.get("", response_model=PaginatedResponse[DraftSummary])
@@ -356,6 +420,13 @@ async def patch_draft(
         ContentStatus.rejected,
         ContentStatus.published,
     ):
+        draft.stem_hash = question_stem_hash(draft.stem_text)
+        draft.content_hash = question_content_hash(
+            stem_text=draft.stem_text,
+            options_json=draft.options_json,
+            answer_text=draft.answer_text,
+            question_type=draft.question_type.value if draft.question_type else None,
+        )
         apply_content_quality(draft)
 
     await db.flush()
@@ -383,13 +454,20 @@ async def classify_draft(
             draft = sync_session.get(QuestionDraft, draft_id)
             if not draft:
                 raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-            apply_classification_to_draft(
-                sync_session,
-                draft,
-                file_id=draft.file_id,
-                task_id=None,
-                force_llm=False,
-            )
+            try:
+                apply_classification_to_draft(
+                    sync_session,
+                    draft,
+                    file_id=draft.file_id,
+                    task_id=None,
+                    force_llm=False,
+                )
+            except ClassificationError as exc:
+                sync_session.commit()
+                raise BusinessError(
+                    ErrorCode.LLM_SERVICE_UNAVAILABLE,
+                    f"LLM classification failed: {str(exc) or type(exc).__name__}",
+                ) from exc
             sync_session.commit()
             return DraftClassifyResponse(
                 draft_id=draft.id,
@@ -658,6 +736,7 @@ async def publish_draft(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
 
     _validate_publishable(draft, subject=body.subject, mode=body.mode)
+    await _raise_if_exact_duplicate_question(db, draft)
 
     # Get source file for license_type
     file_result = await db.execute(select(File).where(File.id == draft.file_id))
@@ -687,6 +766,7 @@ async def publish_draft(
     )
     db.add(lineage)
     await db.flush()
+    await _refresh_source_file_status(db, draft.file_id)
 
     return PublishResponse(
         question_id=question.id,
@@ -719,7 +799,8 @@ async def batch_publish(
                 })
                 continue
             try:
-                _validate_publishable(draft, subject=body.subject, mode=body.mode)
+                _validate_batch_publishable(draft, subject=body.subject, mode=body.mode)
+                await _raise_if_exact_duplicate_question(db, draft)
             except BusinessError as exc:
                 failed.append({
                     "draft_id": str(draft_id),
@@ -750,6 +831,7 @@ async def batch_publish(
                     changes={"source": "batch_publish"},
                 )
                 db.add(lineage)
+                await _refresh_source_file_status(db, draft.file_id)
 
             succeeded.append({
                 "draft_id": str(draft_id),

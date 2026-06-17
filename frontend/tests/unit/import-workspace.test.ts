@@ -6,6 +6,7 @@ import {
   getImportFilesFromEvent,
   isSupportedImportFile,
   pathForFile,
+  runLimitedConcurrency,
   walkFileSystemEntry,
   type FileSystemEntryLike,
   type ImportEntryBase,
@@ -46,6 +47,7 @@ describe('import workspace helpers', () => {
   it('accepts supported import file extensions and rejects unsupported or oversized files', () => {
     expect(isSupportedImportFile(makeFile('paper.PDF'))).toBe(true)
     expect(isSupportedImportFile(makeFile('diagram.webp'))).toBe(true)
+    expect(isSupportedImportFile(makeFile('worksheet.docx'))).toBe(true)
     expect(isSupportedImportFile(makeFile('notes.txt', 10, 'text/plain'))).toBe(false)
     expect(isSupportedImportFile(makeFile('huge.pdf', MAX_IMPORT_FILE_SIZE + 1))).toBe(false)
   })
@@ -79,11 +81,11 @@ describe('import workspace helpers', () => {
   it('reads files from file input-like events without depending on Event instanceof checks', async () => {
     const files = await getImportFilesFromEvent({
       target: {
-        files: [makeFile('input.pdf'), makeFile('ignore.txt', 10, 'text/plain')],
+        files: [makeFile('input.pdf'), makeFile('input.docx'), makeFile('ignore.txt', 10, 'text/plain')],
       },
     })
 
-    expect(files.map((file) => file.name)).toEqual(['input.pdf'])
+    expect(files.map((file) => file.name)).toEqual(['input.pdf', 'input.docx'])
   })
 
   it('builds a foldable tree from imported file paths without duplicating shared folders', () => {
@@ -108,5 +110,22 @@ describe('import workspace helpers', () => {
   it('formats byte sizes for the upload statistics cards', () => {
     expect(formatFileSize(512)).toBe('0.5 KB')
     expect(formatFileSize(2 * 1024 * 1024)).toBe('2.00 MB')
+  })
+
+  it('runs upload work with a concurrency limit', async () => {
+    let activeCount = 0
+    let maxActiveCount = 0
+    const completed: number[] = []
+
+    await runLimitedConcurrency([1, 2, 3, 4, 5], 2, async (item) => {
+      activeCount += 1
+      maxActiveCount = Math.max(maxActiveCount, activeCount)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      completed.push(item)
+      activeCount -= 1
+    })
+
+    expect(maxActiveCount).toBeLessThanOrEqual(2)
+    expect(completed.sort()).toEqual([1, 2, 3, 4, 5])
   })
 })

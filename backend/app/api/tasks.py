@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_async_session
 from app.models.file import File
 from app.models.llm_call_log import LlmCallLog
-from app.models.processing_task import ProcessingTask
+from app.models.processing_task import ProcessingTask, STAGE_ORDER
 from app.models.question_draft import QuestionDraft
-from app.schemas.task import TaskStatusResponse
+from app.schemas.task import TaskStageInfo, TaskStatusResponse
 from app.utils.errors import BusinessError, ErrorCode
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -39,12 +39,35 @@ async def get_task_status(
     item_label = None
     detail_message = None
     stage = task.current_stage.value if task.current_stage else None
+    stage_payload = task.stages or {}
+    steps: list[TaskStageInfo] = []
+    current_step = None
+    for step_enum in STAGE_ORDER:
+        entry = stage_payload.get(step_enum.value) or {}
+        status = entry.get("status") or "queued"
+        progress = entry.get("progress")
+        error_message = entry.get("error")
+        if status == "running" and current_step is None:
+            current_step = step_enum.value
+        steps.append(
+            TaskStageInfo(
+                step=step_enum.value,
+                status=status,
+                progress=progress,
+                error=error_message,
+            )
+        )
+    if current_step is None:
+        for step in reversed(steps):
+            if step.status in {"failed", "canceled", "succeeded"}:
+                current_step = step.step
+                break
     if stage == "splitting":
         current_item = (
             await db.scalar(
                 select(func.count(func.distinct(LlmCallLog.page_no))).where(
                     LlmCallLog.task_id == task.id,
-                    LlmCallLog.stage == "splitting",
+                    LlmCallLog.stage.in_(["split_routing", "splitting"]),
                     LlmCallLog.page_no.is_not(None),
                 )
             )
@@ -62,9 +85,13 @@ async def get_task_status(
             )
         ) or None
         if total_items:
-            current_item = int(
-                max(0, min(total_items, round((task.progress - 0.85) / 0.10 * total_items)))
-            )
+            classify_progress = 0.0
+            classify_entry = stage_payload.get("classify") or {}
+            try:
+                classify_progress = float(classify_entry.get("progress") or 0.0)
+            except (TypeError, ValueError):
+                classify_progress = 0.0
+            current_item = int(max(0, min(total_items, round(classify_progress * total_items))))
         item_label = "题"
     if current_item is not None and total_items:
         detail_message = f"已处理 {current_item}/{total_items} {item_label}"
@@ -72,6 +99,8 @@ async def get_task_status(
     return TaskStatusResponse(
         task_id=task.id,
         stage=stage,
+        current_step=current_step,
+        steps=steps,
         progress=task.progress,
         current_item=current_item,
         total_items=total_items,

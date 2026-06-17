@@ -42,6 +42,7 @@ export type FileInfo = {
   parse_status: string
   draft_count: number
   low_confidence_count: number
+  quality_warnings?: string[]
   error?: { code?: string | null; message?: string | null } | null
   created_at: string
   updated_at: string
@@ -60,6 +61,14 @@ export type FilePatchRequest = Partial<{
   error_message: string
 }>
 
+export type FileSearchParams = {
+  q?: string
+  status?: string
+  subject?: string
+  page?: number
+  page_size?: number
+}
+
 export type PageInfo = {
   page_no: number
   page_image_url?: string | null
@@ -74,7 +83,7 @@ export type FilePagesResponse = {
 }
 
 export type FileRetryRequest = {
-  retry_from?: 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
+  retry_from?: 'mineru' | 'split' | 'classify' | 'parsing' | 'normalizing' | 'splitting' | 'llm_correcting' | string
   page_range?: number[]
 }
 
@@ -87,6 +96,8 @@ export type RetryResponse = {
 export type TaskStatus = {
   task_id: string
   stage?: string | null
+  current_step?: 'mineru' | 'split' | 'classify' | null
+  steps?: Array<{ step: string; status: string; progress?: number | null; error?: string | null }>
   progress?: number | null
   current_item?: number | null
   total_items?: number | null
@@ -325,6 +336,13 @@ export async function getFileInfo(fileId: string) {
   return data
 }
 
+export async function listFiles(params: FileSearchParams = {}) {
+  const { data } = await api.get<PaginatedResponse<FileInfo>>('/files', {
+    params: definedParams({ page: 1, page_size: 20, ...params }),
+  })
+  return data
+}
+
 export async function updateFile(fileId: string, body: FilePatchRequest) {
   const { data } = await api.patch<FileInfo>(`/files/${fileId}`, body)
   return data
@@ -344,6 +362,10 @@ export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
 
 export async function cancelFile(fileId: string) {
   await api.delete(`/files/${fileId}`)
+}
+
+export async function archiveFile(fileId: string) {
+  await api.post(`/files/${fileId}/archive`)
 }
 
 export async function getTaskStatus(taskId: string) {

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import katex from 'katex'
 
 interface LatexRendererProps {
@@ -35,20 +35,16 @@ export default function LatexRenderer({ text, className = '', fileId }: LatexRen
           // Image paths come from OCR/LLM-produced markdown (untrusted).
           // Only MinerU-relative `images/...` paths are allowed; anything
           // else (external URLs etc.) is never used as an img src.
-          if (!part.content.startsWith('images/') || !fileId) {
+          const imagePath = normalizeMinerUImagePath(part.content)
+          if (!imagePath || !fileId) {
             return (
               <span key={i} className="text-xs text-slate-400" title={part.content}>
                 [图片不可用]
               </span>
             )
           }
-          const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
-          const src = `${apiBase}/api/v1/storage/${fileId}/mineru_output/${part.content}`
-          return (
-            <span key={i} className="block my-2 text-center">
-              <img src={src} alt={part.alt || ''} className="max-w-full rounded-md border shadow-sm mx-auto" />
-            </span>
-          )
+          const src = `${getApiOrigin()}/api/v1/storage/${fileId}/mineru_output/${imagePath}`
+          return <InlineImage key={i} src={src} alt={part.alt || ''} sourcePath={part.content} />
         }
         return null
       })}
@@ -64,12 +60,36 @@ interface Part {
 
 function preprocessRawLatex(text: string): string {
   if (!text) return text
-  // Wrap common raw LaTeX commands that MinerU might miss $ for.
-  // Negative lookbehind (?<!\$) and lookahead (?!\$) avoid double wrapping.
-  let processed = text.replace(/(?<!\$)\\overrightarrow{[^}]+}(?!\$)/g, (m) => `$${m}$`)
-  processed = processed.replace(/(?<!\$)\\triangle\s*[A-Z0-9]+(?!\$)/g, (m) => `$${m}$`)
-  processed = processed.replace(/(?<!\$)\\angle\s*[A-Z0-9]+(?!\$)/g, (m) => `$${m}$`)
+  const normalized = text
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_match, latex) => `$${latex}$`)
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, latex) => `$$${latex}$$`)
+
+  const protectedPattern = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$|!\[([^\]]*)\]\(([^)]+)\)/g
+  let lastIndex = 0
+  let processed = ''
+  let match: RegExpExecArray | null
+
+  while ((match = protectedPattern.exec(normalized)) !== null) {
+    processed += wrapBareLatex(normalized.slice(lastIndex, match.index))
+    processed += match[0]
+    lastIndex = match.index + match[0].length
+  }
+
+  processed += wrapBareLatex(normalized.slice(lastIndex))
   return processed
+}
+
+function wrapBareLatex(text: string): string {
+  const commandPattern =
+    /((?:\\(?:left|right|frac|sqrt|leqslant|geqslant|leq|geq|subseteq|subsetneqq|subset|supseteq|cup|cap|complement|mathbf|mathbb|varnothing|emptyset|mid|quad|cdots|ldots|overrightarrow|vec|in|notin|times|angle|triangle|because|therefore|[{}])|[A-Za-z]\s*[=<>≤≥])[^，。；;\n]*)/g
+
+  return text.replace(commandPattern, (match) => {
+    const trimmed = match.trim()
+    if (!trimmed || trimmed.startsWith('$') || trimmed.endsWith('$')) return match
+    const leading = match.match(/^\s*/)?.[0] || ''
+    const trailing = match.match(/\s*$/)?.[0] || ''
+    return `${leading}$${trimmed}$${trailing}`
+  })
 }
 
 function parseLatexText(text: string): Part[] {
@@ -108,12 +128,86 @@ function parseLatexText(text: string): Part[] {
   return parts
 }
 
+function normalizeMinerUImagePath(path: string): string | null {
+  const normalized = path.trim().replaceAll('\\', '/')
+  let decoded = normalized
+  try {
+    decoded = decodeURIComponent(normalized)
+  } catch {
+    return null
+  }
+
+  decoded = decoded.replace(/^\.\//, '')
+  decoded = decoded.replace(/^mineru_output\//, '')
+  if (decoded.startsWith('/')) decoded = decoded.slice(1)
+
+  if (
+    !decoded.startsWith('images/') ||
+    decoded.includes('..') ||
+    /^[a-z][a-z0-9+.-]*:/i.test(decoded)
+  ) {
+    return null
+  }
+  return decoded
+}
+
+function getApiOrigin() {
+  const configured = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
+  return configured.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '')
+}
+
+function normalizeLatexSource(latex: string) {
+  const stripped = latex
+    .trim()
+    .replace(/\\\(|\\\)|\\\[|\\\]/g, '')
+  const textCommandPattern = /\\text\{[^}]*\}/g
+  let lastIndex = 0
+  let normalized = ''
+  let match: RegExpExecArray | null
+
+  while ((match = textCommandPattern.exec(stripped)) !== null) {
+    normalized += stripped
+      .slice(lastIndex, match.index)
+      .replace(/([\u4e00-\u9fff]+)/g, '\\text{$1}')
+    normalized += match[0]
+    lastIndex = match.index + match[0].length
+  }
+
+  normalized += stripped.slice(lastIndex).replace(/([\u4e00-\u9fff]+)/g, '\\text{$1}')
+  return normalized
+}
+
+function InlineImage({ src, alt, sourcePath }: { src: string; alt: string; sourcePath: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <span className="text-xs text-slate-400" title={sourcePath}>
+        [图片不可用]
+      </span>
+    )
+  }
+  return (
+    <span className="block my-2 text-center">
+      {/* eslint-disable-next-line @next/next/no-img-element -- MinerU image host/path is dynamic and already validated above. */}
+      <img
+        src={src}
+        alt={alt}
+        onError={() => setFailed(true)}
+        className="max-w-full rounded-md border shadow-sm mx-auto"
+      />
+    </span>
+  )
+}
+
 function InlineLatex({ latex }: { latex: string }) {
   let html: string | null = null
+  const normalized = normalizeLatexSource(latex)
 
   try {
-    html = katex.renderToString(latex, {
+    html = katex.renderToString(normalized, {
       throwOnError: false,
+      strict: 'warn',
+      trust: false,
       output: 'html',
     })
   } catch {
@@ -134,18 +228,21 @@ function InlineLatex({ latex }: { latex: string }) {
       className="inline-block bg-red-100 text-red-800 px-1 rounded font-mono text-xs"
       title="LaTeX render error"
     >
-      ${latex}$
+      ${normalized}$
     </span>
   )
 }
 
 function BlockLatex({ latex }: { latex: string }) {
   let html: string | null = null
+  const normalized = normalizeLatexSource(latex)
 
   try {
-    html = katex.renderToString(latex, {
+    html = katex.renderToString(normalized, {
       throwOnError: false,
       displayMode: true,
+      strict: 'warn',
+      trust: false,
       output: 'html',
     })
   } catch {
@@ -168,7 +265,7 @@ function BlockLatex({ latex }: { latex: string }) {
       className="block bg-red-100 text-red-800 p-2 rounded font-mono text-xs my-2"
       title="LaTeX render error"
     >
-      $${latex}$$
+      $${normalized}$$
     </span>
   )
 }

@@ -1,3 +1,5 @@
+# .gitignore 规则说明
+
 # Python
 __pycache__/
 *.py[cod]
@@ -28,10 +30,17 @@ ENV/
 
 # Project specific
 backend/storage/
+backend/logs/
+backend/*.db
+backend/*.sqlite
+backend/*.sqlite3
+backend/dump.rdb
+storage/
 mineru_extracted/
 playwright-report/
 test-results/
 blob_storage/
+*.log
 *.zip
 *.node
 *.sst
@@ -42,3 +51,27 @@ blob_storage/
 .idea/
 .DS_Store
 .qoder/
+
+# 临时文档和草稿（不纳入版本控制）
+docs/**/*draft*.md
+docs/**/*temp*.md
+docs/**/*WIP*.md
+
+# 敏感报告（包含密钥、密码等）
+docs/reviews/*sensitive*.md
+docs/reports/*sensitive*.md
+
+# 大型媒体文件（考虑使用 Git LFS）
+docs/**/*.mp4
+docs/**/*.mov
+docs/**/*.avi
+
+# 记忆系统的私有数据（已在 .claude/ 项目级配置）
+# .claude/memory/ 应纳入版本控制
+# 但个人会话缓存不应纳入
+.claude/sessions/
+.claude/cache/
+.claude/settings.local.json
+
+# Mem0 遗留文件（已迁移到 claude-mem）
+mem0_storage.json

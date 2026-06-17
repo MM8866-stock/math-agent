@@ -1,12 +1,13 @@
 """File upload, query, retry, and delete endpoints."""
 
+import logging
 import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File as FastAPIFile, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File as FastAPIFile, Form, Query, Request, UploadFile
 import sqlalchemy
 from sqlalchemy import delete, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +20,7 @@ from app.models.ocr_block import OcrBlock
 from app.models.parsed_page import ParsedPage
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.models.question import Question
-from app.models.question_draft import QuestionDraft
+from app.models.question_draft import BindingStatus, QuestionDraft
 from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.schemas.file import (
@@ -31,11 +32,29 @@ from app.schemas.file import (
     PageInfo,
     RetryResponse,
 )
+from app.schemas.common import PaginatedResponse
+from app.services.content_hash import sha256_file
 from app.utils.errors import BusinessError, ErrorCode
-from app.utils.security import sanitize_filename, validate_file
-from app.utils.storage import save_upload
+from app.utils.security import (
+    sanitize_filename,
+    validate_file_extension,
+    validate_file_metadata,
+)
 
 router = APIRouter(prefix="/files", tags=["files"])
+logger = logging.getLogger(__name__)
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+UPLOAD_HEADER_BYTES = 16
+RETRY_FROM_ALIASES = {
+    "splitting": "split",
+    "classifying": "classify",
+    "parsing": "mineru",
+    "normalizing": "mineru",
+    "preprocessing": "mineru",
+    "mineru": "mineru",
+    "split": "split",
+    "classify": "classify",
+}
 
 
 def _safe_remove_path(path: Path) -> None:
@@ -82,6 +101,119 @@ async def _cleanup_file_artifacts(db: AsyncSession, file_rec: FileModel) -> None
     _safe_remove_path(settings.STORAGE_ROOT / str(file_rec.id))
 
 
+async def _build_file_info(db: AsyncSession, file_rec: FileModel) -> FileInfo:
+    count_result = await db.execute(
+        select(func.count()).select_from(QuestionDraft).where(
+            QuestionDraft.file_id == file_rec.id
+        )
+    )
+    draft_count = count_result.scalar() or 0
+
+    low_conf_result = await db.execute(
+        select(func.count()).select_from(QuestionDraft).where(
+            QuestionDraft.file_id == file_rec.id,
+            QuestionDraft.confidence < 0.65,
+        )
+    )
+    low_conf_count = low_conf_result.scalar() or 0
+
+    failed_binding_result = await db.execute(
+        select(func.count()).select_from(QuestionDraft).where(
+            QuestionDraft.file_id == file_rec.id,
+            QuestionDraft.binding_status == BindingStatus.failed,
+        )
+    )
+    failed_binding_count = failed_binding_result.scalar() or 0
+
+    quality_warnings: list[str] = []
+    if draft_count and failed_binding_count / draft_count > 0.5:
+        quality_warnings.append(
+            f"{failed_binding_count}/{draft_count} 题溯源绑定失败，原文定位可靠性偏低，请优先抽查题干、答案和解析。"
+        )
+
+    error = None
+    if file_rec.error_code:
+        error = {"code": file_rec.error_code, "message": file_rec.error_message}
+
+    return FileInfo(
+        file_id=file_rec.id,
+        filename=file_rec.filename,
+        file_type=file_rec.file_type.value,
+        subject=file_rec.subject,
+        stage=file_rec.stage,
+        grade=file_rec.grade,
+        total_pages=file_rec.total_pages,
+        parse_status=file_rec.parse_status.value,
+        draft_count=draft_count,
+        low_confidence_count=low_conf_count,
+        quality_warnings=quality_warnings,
+        error=error,
+        created_at=file_rec.created_at,
+        updated_at=file_rec.updated_at,
+    )
+
+
+async def _mark_dispatch_failed(
+    db: AsyncSession,
+    *,
+    file_id: uuid.UUID,
+    task_id: uuid.UUID,
+    message: str,
+) -> None:
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        sqlalchemy.update(ProcessingTask)
+        .where(ProcessingTask.id == task_id)
+        .values(
+            status=TaskStatus.failed,
+            error_code="TASK_DISPATCH_FAILED",
+            error_message=message,
+            finished_at=now,
+        )
+    )
+    await db.execute(
+        sqlalchemy.update(FileModel)
+        .where(FileModel.id == file_id)
+        .values(
+            parse_status=ParseStatus.failed,
+            error_code="TASK_DISPATCH_FAILED",
+            error_message=message,
+        )
+    )
+    await db.commit()
+
+
+async def _save_upload_stream(file: UploadFile, original_name: str) -> tuple[Path, str, str]:
+    ext = validate_file_extension(original_name)
+    dest_dir = settings.STORAGE_ROOT / "uploads"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / f"{uuid.uuid4()}{ext}"
+    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    total_size = 0
+    header = bytearray()
+
+    try:
+        with dest_path.open("wb") as dest:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > max_bytes:
+                    raise BusinessError(
+                        ErrorCode.FILE_TOO_LARGE,
+                        f"File exceeds {settings.MAX_FILE_SIZE_MB}MB limit",
+                    )
+                if len(header) < UPLOAD_HEADER_BYTES:
+                    header.extend(chunk[: UPLOAD_HEADER_BYTES - len(header)])
+                dest.write(chunk)
+        ext = validate_file_metadata(total_size, original_name, bytes(header))
+    except Exception:
+        _safe_remove_path(dest_path)
+        raise
+    return dest_path, ext, sha256_file(dest_path)
+
+
 @router.post("/upload", response_model=FileUploadResponse, status_code=202)
 async def upload_file(
     request: Request,
@@ -96,12 +228,10 @@ async def upload_file(
     db: AsyncSession = Depends(get_async_session),
 ):
     """Upload a file and trigger async parsing."""
-    # Read file content
-    file_bytes = await file.read()
     original_name = sanitize_filename(file.filename or "unnamed")
 
-    # Validate
-    ext = validate_file(file_bytes, original_name)
+    # Stream to disk while enforcing size and type checks.
+    storage_path, ext, content_hash = await _save_upload_stream(file, original_name)
 
     # Determine file type
     ext_no_dot = ext.lstrip(".")
@@ -120,12 +250,43 @@ async def upload_file(
                 f"Unsupported license_type: {license_type}",
             )
 
-    # Save to disk
-    storage_path = save_upload(file_bytes, original_name)
-
-    # Generate IDs
     tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # MVP placeholder
     user_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # MVP placeholder
+
+    duplicate_result = await db.execute(
+        select(FileModel).where(
+            FileModel.tenant_id == tenant_id,
+            FileModel.content_hash == content_hash,
+            FileModel.parse_status.in_(
+                [ParseStatus.archived, ParseStatus.published, ParseStatus.review_pending]
+            ),
+        ).order_by(FileModel.updated_at.desc())
+    )
+    duplicate_file = duplicate_result.scalars().first()
+    if duplicate_file is not None:
+        _safe_remove_path(storage_path)
+        duplicate_file_id = duplicate_file.id
+        duplicate_status = duplicate_file.parse_status.value
+        task = ProcessingTask(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            file_id=duplicate_file_id,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.succeeded,
+            progress=1.0,
+            started_at=datetime.now(timezone.utc),
+            finished_at=datetime.now(timezone.utc),
+        )
+        db.add(task)
+        await db.flush()
+        task_id = task.id
+        await db.commit()
+        return FileUploadResponse(
+            file_id=duplicate_file_id,
+            task_id=task_id,
+            parse_status=duplicate_status,
+            polling_url=f"/api/v1/tasks/{task_id}",
+        )
 
     # Create File record
     file_record = FileModel(
@@ -134,6 +295,7 @@ async def upload_file(
         filename=original_name,
         file_type=ft,
         storage_path=str(storage_path),
+        content_hash=content_hash,
         subject=subject,
         stage=stage,
         grade=grade,
@@ -153,6 +315,11 @@ async def upload_file(
         file_id=file_record.id,
         task_type=TaskType.parse_file,
         status=TaskStatus.queued,
+        stages={
+            "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        },
     )
     db.add(task)
     await db.flush()
@@ -164,14 +331,14 @@ async def upload_file(
     try:
         await db.commit()
         import os
-        from app.tasks.parse_tasks import parse_file_pipeline
+        from app.tasks.parse_tasks import dispatch_import_pipeline, parse_file_pipeline
         
         if os.environ.get("E2E_TEST"):
             import asyncio
             # Run in a separate thread to avoid blocking the API loop and allow its own nested loop
             asyncio.create_task(asyncio.to_thread(parse_file_pipeline, str(file_id), str(task_id)))
         else:
-            celery_result = parse_file_pipeline.delay(str(file_id), str(task_id))
+            celery_result = dispatch_import_pipeline.delay(str(file_id), str(task_id))
             # safely update celery_task_id without triggering lazy load on task
             await db.execute(
                 sqlalchemy.update(ProcessingTask)
@@ -179,9 +346,11 @@ async def upload_file(
                 .values(celery_task_id=celery_result.id)
             )
             await db.commit()
-    except Exception:
-        # If Celery is not available, task stays queued
-        pass
+    except Exception as exc:
+        message = "解析任务投递失败，请确认 Redis/Celery Worker 可用。"
+        logger.exception("Failed to dispatch parse task %s for file %s", task_id, file_id)
+        await _mark_dispatch_failed(db, file_id=file_id, task_id=task_id, message=message)
+        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
 
     return FileUploadResponse(
         file_id=file_id,
@@ -189,6 +358,41 @@ async def upload_file(
         parse_status="uploaded",
         polling_url=f"/api/v1/tasks/{task_id}",
     )
+
+
+@router.get("", response_model=PaginatedResponse[FileInfo])
+async def list_files(
+    q: str | None = Query(None, description="Filename keyword"),
+    status: str | None = Query(None, description="Comma-separated parse statuses"),
+    subject: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """List imported files for archive/review views."""
+    query = select(FileModel)
+    if q:
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(FileModel.filename.ilike(f"%{escaped}%", escape="\\"))
+    if subject:
+        query = query.where(FileModel.subject == subject)
+    if status:
+        statuses = [item.strip() for item in status.split(",") if item.strip()]
+        if statuses:
+            invalid = [item for item in statuses if item not in {status.value for status in ParseStatus}]
+            if invalid:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"Unsupported parse_status: {', '.join(invalid)}",
+                )
+            query = query.where(FileModel.parse_status.in_(statuses))
+
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    query = query.order_by(FileModel.updated_at.desc(), FileModel.created_at.desc())
+    query = query.offset((page - 1) * page_size).limit(page_size)
+    result = await db.execute(query)
+    items = [await _build_file_info(db, file_rec) for file_rec in result.scalars().all()]
+    return PaginatedResponse(total=total or 0, page=page, page_size=page_size, items=items)
 
 
 @router.get("/{file_id}", response_model=FileInfo)
@@ -201,42 +405,7 @@ async def get_file(
     file_rec = result.scalar_one_or_none()
     if not file_rec:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
-
-    # Count drafts
-    count_result = await db.execute(
-        select(func.count()).select_from(QuestionDraft).where(
-            QuestionDraft.file_id == file_id
-        )
-    )
-    draft_count = count_result.scalar() or 0
-
-    low_conf_result = await db.execute(
-        select(func.count()).select_from(QuestionDraft).where(
-            QuestionDraft.file_id == file_id,
-            QuestionDraft.confidence < 0.65,
-        )
-    )
-    low_conf_count = low_conf_result.scalar() or 0
-
-    error = None
-    if file_rec.error_code:
-        error = {"code": file_rec.error_code, "message": file_rec.error_message}
-
-    return FileInfo(
-        file_id=file_rec.id,
-        filename=file_rec.filename,
-        file_type=file_rec.file_type.value,
-        subject=file_rec.subject,
-        stage=file_rec.stage,
-        grade=file_rec.grade,
-        total_pages=file_rec.total_pages,
-        parse_status=file_rec.parse_status.value,
-        draft_count=draft_count,
-        low_confidence_count=low_conf_count,
-        error=error,
-        created_at=file_rec.created_at,
-        updated_at=file_rec.updated_at,
-    )
+    return await _build_file_info(db, file_rec)
 
 
 @router.patch("/{file_id}", response_model=FileInfo)
@@ -298,6 +467,22 @@ async def patch_file(
     return await get_file(file_id, db)
 
 
+@router.post("/{file_id}/archive")
+async def archive_file(
+    file_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Archive a file (soft delete). Archived files are hidden from the main list."""
+    file_rec = await db.get(FileModel, file_id)
+    if not file_rec:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "File not found")
+
+    file_rec.parse_status = ParseStatus.archived
+    await db.commit()
+
+    return {"file_id": str(file_id), "parse_status": "archived"}
+
+
 @router.get("/{file_id}/pages", response_model=FilePagesResponse)
 async def get_file_pages(
     file_id: uuid.UUID,
@@ -348,6 +533,21 @@ async def retry_file(
             f"File status '{file_rec.parse_status.value}' does not allow retry",
         )
 
+    retry_from = None
+    if body.retry_from:
+        retry_from = RETRY_FROM_ALIASES.get(body.retry_from, body.retry_from)
+
+    stages = {
+        "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+    }
+    if retry_from == "split":
+        stages["mineru"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
+    elif retry_from == "classify":
+        stages["mineru"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
+        stages["split"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
+
     # Create new processing task
     task = ProcessingTask(
         tenant_id=file_rec.tenant_id,
@@ -355,7 +555,8 @@ async def retry_file(
         file_id=file_id,
         task_type=TaskType.retry_file,
         status=TaskStatus.queued,
-        retry_from=body.retry_from,
+        retry_from=retry_from,
+        stages=stages,
     )
     db.add(task)
     file_rec.parse_status = ParseStatus.uploaded
@@ -363,12 +564,15 @@ async def retry_file(
 
     # Trigger Celery
     try:
-        from app.tasks.parse_tasks import parse_file_pipeline
-        celery_result = parse_file_pipeline.delay(str(file_id), str(task.id))
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+        celery_result = dispatch_import_pipeline.delay(str(file_id), str(task.id))
         task.celery_task_id = celery_result.id
         await db.flush()
-    except Exception:
-        pass
+    except Exception as exc:
+        message = "重试任务投递失败，请确认 Redis/Celery Worker 可用。"
+        logger.exception("Failed to dispatch retry task %s for file %s", task.id, file_id)
+        await _mark_dispatch_failed(db, file_id=file_id, task_id=task.id, message=message)
+        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
 
     return RetryResponse(
         task_id=task.id,

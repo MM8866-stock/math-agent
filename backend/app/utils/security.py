@@ -29,6 +29,46 @@ _MAGIC_BYTES = {
 }
 
 
+def validate_file_extension(filename: str) -> str:
+    """Validate the upload filename extension and return the normalized extension."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    ext = f".{ext}"
+    if ext not in ALLOWED_EXTENSIONS:
+        raise BusinessError(
+            ErrorCode.UNSUPPORTED_FORMAT,
+            f"File type '{ext}' is not supported",
+            details={"allowed_types": list(ALLOWED_EXTENSIONS)},
+        )
+    return ext
+
+
+def validate_file_metadata(file_size: int, filename: str, file_header: bytes) -> str:
+    """Validate upload size, extension, and MIME magic bytes from streaming metadata."""
+    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    if file_size > max_bytes:
+        raise BusinessError(
+            ErrorCode.FILE_TOO_LARGE,
+            f"File exceeds {settings.MAX_FILE_SIZE_MB}MB limit",
+        )
+
+    ext = validate_file_extension(filename)
+    detected_ext = None
+    for magic, m_ext in _MAGIC_BYTES.items():
+        if file_header[:len(magic)] == magic:
+            detected_ext = m_ext
+            break
+
+    if detected_ext and detected_ext != ext:
+        # Allow .jpeg and .jpg interchangeably
+        if not ({detected_ext, ext} <= {".jpg", ".jpeg"}):
+            raise BusinessError(
+                ErrorCode.MIME_MISMATCH,
+                f"File extension '{ext}' does not match detected MIME type '{detected_ext}'",
+            )
+
+    return ext
+
+
 def sanitize_filename(name: str) -> str:
     """Clean up a filename: remove path separators, null bytes, etc."""
     # Remove directory components
@@ -51,40 +91,7 @@ def validate_file(file_bytes: bytes, filename: str) -> str:
     Raises:
         BusinessError on validation failure.
     """
-    # Size check
-    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
-    if len(file_bytes) > max_bytes:
-        raise BusinessError(
-            ErrorCode.FILE_TOO_LARGE,
-            f"File exceeds {settings.MAX_FILE_SIZE_MB}MB limit",
-        )
-
-    # Extension check
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    ext = f".{ext}"
-    if ext not in ALLOWED_EXTENSIONS:
-        raise BusinessError(
-            ErrorCode.UNSUPPORTED_FORMAT,
-            f"File type '{ext}' is not supported",
-            details={"allowed_types": list(ALLOWED_EXTENSIONS)},
-        )
-
-    # Magic bytes check
-    detected_ext = None
-    for magic, m_ext in _MAGIC_BYTES.items():
-        if file_bytes[:len(magic)] == magic:
-            detected_ext = m_ext
-            break
-
-    if detected_ext and detected_ext != ext:
-        # Allow .jpeg and .jpg interchangeably
-        if not ({detected_ext, ext} <= {".jpg", ".jpeg"}):
-            raise BusinessError(
-                ErrorCode.MIME_MISMATCH,
-                f"File extension '{ext}' does not match detected MIME type '{detected_ext}'",
-            )
-
-    return ext
+    return validate_file_metadata(len(file_bytes), filename, file_bytes)
 
 
 def create_jwt_token(

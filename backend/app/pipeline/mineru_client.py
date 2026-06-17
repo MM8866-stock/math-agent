@@ -9,11 +9,16 @@ API flow:
 
 import logging
 import os
+import shutil
+import socket
+import subprocess
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -223,13 +228,30 @@ class MinerUClient:
             logger.warning("MinerU: no full_zip_url in result")
             return result
 
-        async with httpx.AsyncClient(timeout=120) as client:
-            zip_resp = await client.get(full_zip_url)
-            zip_resp.raise_for_status()
+        zip_host = urlparse(full_zip_url).netloc or "unknown-host"
+        logger.info("MinerU: downloading result zip from %s", zip_host)
+        try:
+            zip_content = await self._download_result_zip(full_zip_url, trust_env=True)
+        except (httpx.ConnectError, httpx.ProxyError, httpx.TimeoutException) as first_exc:
+            logger.warning(
+                "MinerU result download failed via environment network settings "
+                "(host=%s, error=%s); retrying with trust_env=False",
+                zip_host,
+                type(first_exc).__name__,
+            )
+            try:
+                zip_content = await self._download_result_zip(full_zip_url, trust_env=False)
+            except httpx.HTTPError as exc:
+                zip_content = await self._download_result_zip_with_doh(full_zip_url, zip_host, exc)
+        except httpx.HTTPError as exc:
+            raise BusinessError(
+                ErrorCode.OCR_SERVICE_UNAVAILABLE,
+                f"MinerU result download failed from {zip_host}: {type(exc).__name__}",
+            ) from exc
 
         # Write zip to temp file and extract
         with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            tmp.write(zip_resp.content)
+            tmp.write(zip_content)
             tmp_path = Path(tmp.name)
 
         try:
@@ -268,3 +290,127 @@ class MinerUClient:
             len(list((output_dir / "images").glob("*"))) if (output_dir / "images").exists() else 0,
         )
         return result
+
+    async def _download_result_zip(self, full_zip_url: str, *, trust_env: bool) -> bytes:
+        async with httpx.AsyncClient(timeout=120, trust_env=trust_env) as client:
+            response = await client.get(full_zip_url)
+            response.raise_for_status()
+            return response.content
+
+    async def _download_result_zip_with_doh(
+        self,
+        full_zip_url: str,
+        host: str,
+        original_exc: httpx.HTTPError,
+    ) -> bytes:
+        ips = await self._resolve_a_records_via_doh(host)
+        if not ips:
+            raise BusinessError(
+                ErrorCode.OCR_SERVICE_UNAVAILABLE,
+                f"MinerU result download failed from {host}: {type(original_exc).__name__}",
+            ) from original_exc
+
+        logger.warning("MinerU: retrying result zip download with DoH-resolved IPs for %s: %s", host, ips)
+        try:
+            with _force_dns_resolution(host, ips):
+                return await self._download_result_zip(full_zip_url, trust_env=False)
+        except httpx.HTTPError as exc:
+            curl_content = self._download_result_zip_with_curl(full_zip_url, host, ips)
+            if curl_content is not None:
+                return curl_content
+            raise BusinessError(
+                ErrorCode.OCR_SERVICE_UNAVAILABLE,
+                f"MinerU result download failed from {host}: {type(exc).__name__}",
+            ) from exc
+
+    def _download_result_zip_with_curl(
+        self,
+        full_zip_url: str,
+        host: str,
+        ips: list[str],
+    ) -> bytes | None:
+        curl = shutil.which("curl.exe") or shutil.which("curl")
+        if not curl:
+            logger.warning("MinerU: curl fallback unavailable")
+            return None
+
+        for ip in ips:
+            with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            try:
+                command = [
+                    curl,
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--max-time",
+                    "120",
+                    "--resolve",
+                    f"{host}:443:{ip}",
+                    "--output",
+                    str(tmp_path),
+                    full_zip_url,
+                ]
+                logger.warning("MinerU: retrying result zip download with curl --resolve %s:443:%s", host, ip)
+                completed = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=130,
+                    check=False,
+                )
+                if completed.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                    return tmp_path.read_bytes()
+                logger.warning(
+                    "MinerU: curl fallback failed for %s (%s): %s",
+                    ip,
+                    completed.returncode,
+                    (completed.stderr or completed.stdout).strip(),
+                )
+            except Exception as exc:
+                logger.warning("MinerU: curl fallback errored for %s: %s", ip, type(exc).__name__)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        return None
+
+    async def _resolve_a_records_via_doh(self, host: str) -> list[str]:
+        try:
+            async with httpx.AsyncClient(timeout=10, trust_env=True) as client:
+                response = await client.get(
+                    "https://dns.alidns.com/resolve",
+                    params={"name": host, "type": "A"},
+                )
+                response.raise_for_status()
+                body = response.json()
+        except Exception as exc:
+            logger.warning("MinerU: DoH resolve failed for %s: %s", host, type(exc).__name__)
+            return []
+
+        ips: list[str] = []
+        for item in body.get("Answer", []) or []:
+            if item.get("type") == 1:
+                ip = item.get("data")
+                if isinstance(ip, str) and ip not in ips:
+                    ips.append(ip)
+        return ips
+
+
+@contextmanager
+def _force_dns_resolution(host: str, ips: list[str]):
+    """Temporarily resolve one host to explicit A records while preserving SNI."""
+    original_getaddrinfo = socket.getaddrinfo
+
+    def patched_getaddrinfo(request_host, port, family=0, type=0, proto=0, flags=0):
+        if request_host == host:
+            results = []
+            for ip in ips:
+                results.extend(original_getaddrinfo(ip, port, family, type, proto, flags))
+            return results
+        return original_getaddrinfo(request_host, port, family, type, proto, flags)
+
+    socket.getaddrinfo = patched_getaddrinfo
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = original_getaddrinfo
