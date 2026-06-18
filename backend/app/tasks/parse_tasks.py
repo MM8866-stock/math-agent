@@ -880,6 +880,8 @@ def _run_classify_stage(
         )
 
     file.parse_status = ParseStatus.review_pending
+    file.error_code = None
+    file.error_message = None
     _set_stage(
         session,
         task,
@@ -1193,6 +1195,7 @@ def parse_mineru_task(self, file_id: str, task_id: str):
             file.error_code = None
             file.error_message = None
             task.status = TaskStatus.succeeded
+            task.progress = 1.0
             task.finished_at = datetime.now(timezone.utc)
             session.commit()
             return
@@ -1278,6 +1281,7 @@ def split_questions_task(self, file_id: str, task_id: str):
             file.error_code = None
             file.error_message = None
             task.status = TaskStatus.succeeded
+            task.progress = 1.0
             task.finished_at = datetime.now(timezone.utc)
             session.commit()
             return

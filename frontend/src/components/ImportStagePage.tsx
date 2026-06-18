@@ -41,12 +41,49 @@ function getStepStatus(file: FileInfo, step: ImportStep) {
   return file.latest_task?.steps?.find((item) => item.step === step)?.status;
 }
 
-function isFinalizedFile(file: FileInfo) {
+function isImportComplete(file: FileInfo) {
   return (
+    file.parse_status === "review_pending" ||
     file.parse_status === "published" ||
     file.parse_status === "archived" ||
     (file.error?.code === "CANCELED" && file.parse_status === "failed")
   );
+}
+
+function hasMineruArtifacts(file: FileInfo) {
+  return getStepStatus(file, "mineru") === "succeeded" || Boolean(file.total_pages);
+}
+
+function hasSplitArtifacts(file: FileInfo) {
+  return getStepStatus(file, "split") === "succeeded" || file.draft_count > 0;
+}
+
+function shouldShowInMineruStage(file: FileInfo) {
+  if (isImportComplete(file)) return false;
+  if (hasMineruArtifacts(file) || hasSplitArtifacts(file)) return false;
+  return (
+    file.parse_status === "uploaded" ||
+    file.parse_status === "preprocessing" ||
+    file.parse_status === "parsing" ||
+    file.parse_status === "normalizing" ||
+    file.error?.code === "MINERU_FAILED" ||
+    file.error?.code === "PIPELINE_ERROR" ||
+    file.error?.code === "TASK_DISPATCH_FAILED"
+  );
+}
+
+function shouldShowInSplitStage(file: FileInfo) {
+  if (isImportComplete(file) || hasSplitArtifacts(file)) return false;
+  return (
+    hasMineruArtifacts(file) ||
+    file.parse_status === "normalizing" ||
+    file.error?.code === "LLM_SPLIT_FAILED"
+  );
+}
+
+function shouldShowInClassifyStage(file: FileInfo) {
+  if (isImportComplete(file)) return false;
+  return hasSplitArtifacts(file) || file.parse_status === "classifying";
 }
 
 export function ImportStagePage({ step }: { step: ImportStep }) {
@@ -66,15 +103,9 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
       const res = await listFiles({ status: "", page_size: 100 });
       setFiles(
         res.items.filter((file) => {
-          if (isFinalizedFile(file)) return false;
-          if (step === "mineru") return true;
-          const mineruDone = getStepStatus(file, "mineru") === "succeeded";
-          const splitDone = getStepStatus(file, "split") === "succeeded";
-          const classifyDone = getStepStatus(file, "classify") === "succeeded";
-          if (step === "split") {
-            return mineruDone && !classifyDone;
-          }
-          return splitDone;
+          if (step === "mineru") return shouldShowInMineruStage(file);
+          if (step === "split") return shouldShowInSplitStage(file);
+          return shouldShowInClassifyStage(file);
         }),
       );
     } catch (err) {

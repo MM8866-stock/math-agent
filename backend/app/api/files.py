@@ -582,6 +582,9 @@ async def retry_file(
         ParseStatus.failed,
         ParseStatus.partially_failed,
         ParseStatus.uploaded,
+        ParseStatus.normalizing,
+        ParseStatus.splitting,
+        ParseStatus.classifying,
         ParseStatus.review_pending,
     ):
         raise BusinessError(

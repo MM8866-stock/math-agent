@@ -153,6 +153,46 @@ class TestPipelineStages:
         assert task.stages["split"]["progress"] == 1.0
         assert task.stages["classify"]["status"] == "queued"
 
+    async def test_retry_allows_resuming_from_intermediate_parse_status(
+        self, client, db_session, seed_file: uuid.UUID, monkeypatch
+    ):
+        from app.models.file import File, ParseStatus
+        from app.models.processing_task import ProcessingTask, TaskType
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        file_rec = await db_session.get(File, seed_file)
+        file_rec.parse_status = ParseStatus.splitting
+        await db_session.flush()
+
+        class DummyResult:
+            id = "celery-retry-intermediate"
+
+        def fake_delay(*args, **kwargs):
+            return DummyResult()
+
+        monkeypatch.setattr(dispatch_import_pipeline, "delay", fake_delay)
+
+        resp = await client.post(
+            f"/api/v1/files/{seed_file}/retry",
+            json={"retry_from": "classify", "target_step": "classify"},
+        )
+
+        assert resp.status_code == 202
+
+        task = (
+            await db_session.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.file_id == seed_file,
+                    ProcessingTask.task_type == TaskType.retry_file,
+                )
+            )
+        ).scalar_one()
+        assert task.retry_from == "classify"
+        assert task.target_step == "classify"
+        assert task.stages["mineru"]["status"] == "succeeded"
+        assert task.stages["split"]["status"] == "succeeded"
+        assert task.stages["classify"]["status"] == "queued"
+
     async def test_dispatcher_queues_mineru_for_fresh_task(
         self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory
     ):
@@ -518,6 +558,7 @@ class TestPipelineStages:
 
         await db_session.refresh(task)
         assert task.stages["split"]["status"] == "succeeded"
+        assert task.progress == 1.0
         assert dispatcher_calls == []
 
     async def test_classify_drafts_task_finishes_umbrella_success(
@@ -528,6 +569,8 @@ class TestPipelineStages:
         from app.tasks import parse_tasks
 
         file_rec = await db_session.get(File, seed_file)
+        file_rec.error_code = "PAUSED"
+        file_rec.error_message = "阶段已暂停，可稍后继续执行。"
         task = ProcessingTask(
             tenant_id=TENANT_ID,
             user_id=USER_ID,
@@ -548,6 +591,8 @@ class TestPipelineStages:
         def fake_run_classify_stage(session, *, file_uuid, task_uuid, task, file, draft_ids):
             assert draft_ids == ["d1", "d2"]
             file.parse_status = ParseStatus.review_pending
+            file.error_code = None
+            file.error_message = None
             parse_tasks._set_stage(
                 session,
                 task,
@@ -576,3 +621,5 @@ class TestPipelineStages:
         assert task.progress == 1.0
         assert task.stages["classify"]["status"] == "succeeded"
         assert file_rec.parse_status == ParseStatus.review_pending
+        assert file_rec.error_code is None
+        assert file_rec.error_message is None
