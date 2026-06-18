@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import type { AxiosError } from "axios";
@@ -17,6 +17,7 @@ import { StageFileCard } from "@/components/StageFileCard";
 import { useDropzone } from "react-dropzone";
 import {
   ACCEPTED_DROPZONE_TYPES,
+  ACCEPTED_EXTENSIONS,
   MAX_IMPORT_FILE_SIZE,
   formatFileSize,
   getImportFilesFromEvent,
@@ -86,8 +87,13 @@ function shouldShowInClassifyStage(file: FileInfo) {
   return hasSplitArtifacts(file) || file.parse_status === "classifying";
 }
 
+function filesFromInput(input: HTMLInputElement) {
+  return Array.from(input.files || []).filter(isSupportedImportFile);
+}
+
 export function ImportStagePage({ step }: { step: ImportStep }) {
   const meta = IMPORT_STEP_META[step];
+  const fileInputId = useId();
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [pendingFiles, setPendingFiles] = useState<PendingImportFile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -95,6 +101,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const [busyPauseIds, setBusyPauseIds] = useState<Set<string>>(new Set());
   const [busyCancelIds, setBusyCancelIds] = useState<Set<string>>(new Set());
   const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
@@ -190,7 +197,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     [queueAcceptedFiles],
   );
 
-  const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     getFilesFromEvent: getImportFilesFromEvent,
     accept: ACCEPTED_DROPZONE_TYPES,
@@ -199,11 +206,40 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     noClick: true,
   });
 
-  const handleFolderSelection = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const selectedFiles = await getImportFilesFromEvent(event);
+  const clearPendingFiles = useCallback(() => {
+    setPendingFiles([]);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    if (folderInputRef.current) {
+      folderInputRef.current.value = "";
+    }
+  }, []);
+
+  const handleFileSelection = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const selectedFiles = filesFromInput(event.currentTarget);
       queueAcceptedFiles(selectedFiles);
-      event.target.value = "";
+    },
+    [queueAcceptedFiles],
+  );
+
+  useEffect(() => {
+    if (step !== "mineru") return;
+    const timer = window.setInterval(() => {
+      const input = fileInputRef.current;
+      if (input?.files?.length) {
+        queueAcceptedFiles(filesFromInput(input));
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [queueAcceptedFiles, step]);
+
+  const handleFolderSelection = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const selectedFiles = filesFromInput(event.currentTarget);
+      queueAcceptedFiles(selectedFiles);
+      event.currentTarget.value = "";
     },
     [queueAcceptedFiles],
   );
@@ -311,7 +347,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
             <div
               {...getRootProps()}
               data-testid="import-dropzone"
-              onClick={() => open()}
+              onClick={() => fileInputRef.current?.click()}
               className={`rounded-2xl border-2 border-dashed p-8 text-center transition ${
                 isDragActive ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-slate-50"
               }`}
@@ -325,17 +361,15 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  open();
-                }}
-                disabled={uploading}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+              <label
+                htmlFor={uploading ? undefined : fileInputId}
+                role="button"
+                tabIndex={uploading ? -1 : 0}
+                aria-disabled={uploading}
+                className="cursor-pointer rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 aria-disabled:pointer-events-none aria-disabled:opacity-40"
               >
                 {uploading ? "上传中" : "选择文件"}
-              </button>
+              </label>
               <button
                 type="button"
                 onClick={(event) => {
@@ -362,13 +396,28 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  setPendingFiles([]);
+                  clearPendingFiles();
                 }}
                 disabled={uploading || pendingFiles.length === 0}
+                data-testid="clear-pending-files"
                 className="rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
               >
                 清空
               </button>
+              <input
+                ref={fileInputRef}
+                id={fileInputId}
+                data-testid="file-input"
+                type="file"
+                multiple
+                accept={ACCEPTED_EXTENSIONS.join(",")}
+                tabIndex={-1}
+                aria-hidden="true"
+                className="sr-only"
+                onChange={(event) => {
+                  handleFileSelection(event);
+                }}
+              />
               <input
                 ref={folderInputRef}
                 data-testid="folder-input"
