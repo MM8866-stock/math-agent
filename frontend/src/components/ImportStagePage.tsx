@@ -279,6 +279,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
           <section className="rounded-2xl border bg-white p-6 shadow-sm">
             <div
               {...getRootProps()}
+              data-testid="import-dropzone"
               onClick={() => open()}
               className={`rounded-2xl border-2 border-dashed p-8 text-center transition ${
                 isDragActive ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-slate-50"
@@ -291,6 +292,8 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               <p className="mt-2 text-sm text-slate-500">
                 上传后默认只执行 MinerU 解析，不会自动切题。
               </p>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-3">
               <button
                 type="button"
                 onClick={(event) => {
@@ -298,7 +301,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   open();
                 }}
                 disabled={uploading}
-                className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
               >
                 {uploading ? "上传中" : "选择文件"}
               </button>
@@ -309,7 +312,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   folderInputRef.current?.click();
                 }}
                 disabled={uploading}
-                className="ml-3 mt-4 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
               >
                 {uploading ? "上传中" : "选择文件夹"}
               </button>
@@ -320,7 +323,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   void uploadPendingFiles();
                 }}
                 disabled={uploading || pendingFiles.length === 0}
-                className="ml-3 mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 {uploading ? "上传中" : "上传待处理"}
               </button>
@@ -331,12 +334,13 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   setPendingFiles([]);
                 }}
                 disabled={uploading || pendingFiles.length === 0}
-                className="ml-3 mt-4 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
+                className="rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
               >
                 清空
               </button>
               <input
                 ref={folderInputRef}
+                data-testid="folder-input"
                 type="file"
                 multiple
                 className="hidden"
