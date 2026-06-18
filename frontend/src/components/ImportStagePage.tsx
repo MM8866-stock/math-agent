@@ -42,7 +42,11 @@ function getStepStatus(file: FileInfo, step: ImportStep) {
 }
 
 function isFinalizedFile(file: FileInfo) {
-  return file.parse_status === "published" || file.parse_status === "archived";
+  return (
+    file.parse_status === "published" ||
+    file.parse_status === "archived" ||
+    (file.error?.code === "CANCELED" && file.parse_status === "failed")
+  );
 }
 
 export function ImportStagePage({ step }: { step: ImportStep }) {
