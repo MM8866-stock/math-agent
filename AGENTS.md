@@ -22,3 +22,4 @@
   - Next.js 前端：`http://127.0.0.1:3000`
 - 除非用户明确要求手动分步启动或需要特殊启动参数，否则 agent 不应再分别手工启动后端、worker、前端。
 - 运行摘要默认写入：`C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json`
+- 做前后端联调、导入三阶段实测、上传控件或任务状态排查时，必须参考：`docs/guides/frontend-backend-integration-testing.md`
