@@ -30,6 +30,14 @@ test('mineru stage keeps the folder picker separate from the dropzone file input
   await expect(page.getByTestId('import-dropzone').locator('input[webkitdirectory]')).toHaveCount(0)
 })
 
+test('mineru stage folder button opens the native folder picker input', async ({ page }) => {
+  await page.goto('/import/mineru')
+  const chooserPromise = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '选择文件夹', exact: true }).click()
+  const chooser = await chooserPromise
+  expect(chooser.isMultiple()).toBe(true)
+})
+
 test('mineru stage clear button resets the pending upload picker', async ({ page }) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'math-agent-import-'))
   const pdfBuffer = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n')

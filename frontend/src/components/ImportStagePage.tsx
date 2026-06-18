@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import type { AxiosError } from "axios";
@@ -93,7 +93,6 @@ function filesFromInput(input: HTMLInputElement) {
 
 export function ImportStagePage({ step }: { step: ImportStep }) {
   const meta = IMPORT_STEP_META[step];
-  const fileInputId = useId();
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [pendingFiles, setPendingFiles] = useState<PendingImportFile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -361,26 +360,52 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               </p>
             </div>
             <div className="mt-4 flex flex-wrap gap-3">
-              <label
-                htmlFor={uploading ? undefined : fileInputId}
+              <span
                 role="button"
+                aria-label="选择文件"
                 tabIndex={uploading ? -1 : 0}
                 aria-disabled={uploading}
-                className="cursor-pointer rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 aria-disabled:pointer-events-none aria-disabled:opacity-40"
+                className="relative inline-flex cursor-pointer overflow-hidden rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 aria-disabled:pointer-events-none aria-disabled:opacity-40"
               >
-                {uploading ? "上传中" : "选择文件"}
-              </label>
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  folderInputRef.current?.click();
-                }}
-                disabled={uploading}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                <span>{uploading ? "上传中" : "选择文件"}</span>
+                <input
+                  ref={fileInputRef}
+                  data-testid="file-input"
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_EXTENSIONS.join(",")}
+                  disabled={uploading}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  onChange={(event) => {
+                    handleFileSelection(event);
+                  }}
+                />
+              </span>
+              <span
+                role="button"
+                aria-label="选择文件夹"
+                tabIndex={uploading ? -1 : 0}
+                aria-disabled={uploading}
+                className="relative inline-flex cursor-pointer overflow-hidden rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 aria-disabled:pointer-events-none aria-disabled:opacity-40"
               >
-                {uploading ? "上传中" : "选择文件夹"}
-              </button>
+                <span>{uploading ? "上传中" : "选择文件夹"}</span>
+                <input
+                  ref={folderInputRef}
+                  data-testid="folder-input"
+                  type="file"
+                  multiple
+                  disabled={uploading}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                  onChange={(event) => {
+                    handleFolderSelection(event);
+                  }}
+                />
+              </span>
               <button
                 type="button"
                 onClick={(event) => {
@@ -404,31 +429,6 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               >
                 清空
               </button>
-              <input
-                ref={fileInputRef}
-                id={fileInputId}
-                data-testid="file-input"
-                type="file"
-                multiple
-                accept={ACCEPTED_EXTENSIONS.join(",")}
-                tabIndex={-1}
-                aria-hidden="true"
-                className="sr-only"
-                onChange={(event) => {
-                  handleFileSelection(event);
-                }}
-              />
-              <input
-                ref={folderInputRef}
-                data-testid="folder-input"
-                type="file"
-                multiple
-                className="hidden"
-                {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
-                onChange={(event) => {
-                  void handleFolderSelection(event);
-                }}
-              />
             </div>
             <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
               <div className="flex items-center justify-between gap-3">
