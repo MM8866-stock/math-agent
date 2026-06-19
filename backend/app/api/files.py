@@ -736,6 +736,48 @@ async def delete_file(
             except Exception:
                 pass
 
+
+
+@router.delete("/{file_id}", status_code=204)
+async def delete_file(
+    file_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Cancel an import and remove temporary artifacts."""
+    result = await db.execute(select(FileModel).where(FileModel.id == file_id))
+    file_rec = result.scalar_one_or_none()
+    if not file_rec:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
+
+    published_count = await db.scalar(
+        select(func.count()).select_from(Question).where(Question.source_file_id == file_id)
+    )
+    if published_count:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "已发布到正式题库的文件不能取消导入，请在题库中单独处理题目。",
+        )
+
+    task_result = await db.execute(
+        select(ProcessingTask).where(
+            ProcessingTask.file_id == file_id,
+            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
+        )
+    )
+    active_tasks = list(task_result.scalars())
+    for task in active_tasks:
+        task.status = TaskStatus.canceled
+        task.error_code = "CANCELED"
+        task.error_message = "用户取消导入"
+        task.finished_at = datetime.now(timezone.utc)
+        if task.celery_task_id:
+            try:
+                from app.tasks.celery_app import celery_app
+
+                celery_app.control.revoke(task.celery_task_id, terminate=True)
+            except Exception:
+                pass
+
     await _cleanup_file_artifacts(db, file_rec)
 
     file_rec.parse_status = ParseStatus.failed
@@ -743,4 +785,60 @@ async def delete_file(
     file_rec.error_message = "用户取消导入，临时文件已清理"
     file_rec.failed_pages = None
     file_rec.total_pages = None
+    await db.commit()
+
+
+@router.post("/clear-all", status_code=204)
+async def clear_all_files(
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Cancel all active imports and remove temporary artifacts."""
+    result = await db.execute(
+        select(FileModel).where(
+            FileModel.parse_status.notin_([
+                ParseStatus.review_pending,
+                ParseStatus.published,
+                ParseStatus.archived
+            ]),
+            sqlalchemy.or_(FileModel.error_code != "CANCELED", FileModel.error_code.is_(None))
+        )
+    )
+    files = list(result.scalars())
+
+    for file_rec in files:
+        # Check if published_count exists (safety check)
+        published_count = await db.scalar(
+            select(func.count()).select_from(Question).where(Question.source_file_id == file_rec.id)
+        )
+        if published_count:
+            continue  # skip files that already have published questions
+
+        # Find and cancel active tasks
+        task_result = await db.execute(
+            select(ProcessingTask).where(
+                ProcessingTask.file_id == file_rec.id,
+                ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
+            )
+        )
+        active_tasks = list(task_result.scalars())
+        for task in active_tasks:
+            task.status = TaskStatus.canceled
+            task.error_code = "CANCELED"
+            task.error_message = "用户取消导入"
+            task.finished_at = datetime.now(timezone.utc)
+            if task.celery_task_id:
+                try:
+                    from app.tasks.celery_app import celery_app
+                    celery_app.control.revoke(task.celery_task_id, terminate=True)
+                except Exception:
+                    pass
+
+        # Cleanup artifacts and update status
+        await _cleanup_file_artifacts(db, file_rec)
+        file_rec.parse_status = ParseStatus.failed
+        file_rec.error_code = "CANCELED"
+        file_rec.error_message = "用户取消导入，临时文件已清理"
+        file_rec.failed_pages = None
+        file_rec.total_pages = None
+
     await db.commit()
