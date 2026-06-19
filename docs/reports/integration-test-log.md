@@ -73,3 +73,51 @@
 - `d061c47` 优化 Celery 启动参数解决 Windows 环境卡死问题
 - `e94f1c9` 添加完整的三阶段真实端到端联调测试脚本 (`real-integration.spec.ts`)
 - `5c210d4` 追加本次前后端联调测试报告
+
+---
+
+## 4. 2026-06-20 导入工作台真实浏览器联调
+
+- **测试日期**: 2026-06-20
+- **测试环境**: 本地开发环境，使用 `.\scripts\start-dev-services.ps1` 启动并在发现旧进程复用后硬重启后端、Celery Worker、Next.js。
+- **测试方式**: in-app browser 与真实 Chromium/Playwright 混合验证，访问真实前端 `http://127.0.0.1:3000`，接口打真实后端 `http://127.0.0.1:8000`，不使用 mock。
+- **测试批次**: `codex-browser-integration-e4c8254a`
+- **批次 ID**: `3f2b4305-1125-490c-a4f0-2757ca821a2d`
+- **测试结论**: **通过，但记录两个重要排障点**。
+
+### 4.1 服务重启排障
+
+首次联调时，启动脚本复用了旧后端进程。浏览器点击 MinerU 暂停后，文件级状态已变为 `PAUSED`，但 `latest_task.steps.mineru.status` 仍显示 `running`。这说明当日代码修复未被运行中的服务加载。
+
+处理方式：
+
+- 按 `service-summary.json` 中的 pid 停止 backend、celery、frontend。
+- 重新执行 `.\scripts\start-dev-services.ps1`。
+- 新进程为：backend `5968`，celery `32192`，frontend `11732`。
+
+复测后，`latest_task.steps.mineru.status` 正确持久化为 `canceled`。
+
+### 4.2 页面点击与后端状态核对
+
+| 页面 | 操作 | 页面展示 | 后端状态 | 结论 |
+| --- | --- | --- | --- | --- |
+| `/import/mineru` | 选择批次，点击 `codex-mineru-running-2.pdf` 的 `暂停` | 从 `解析中 / 进行中` 变为 `已上传 / 已暂停`，显示“阶段已暂停，可稍后继续执行。” | `parse_status=uploaded`，`error.code=PAUSED`，`steps.mineru.status=canceled` | 通过 |
+| `/import/split` | 点击 `codex-split-running-2.pdf` 的 `暂停` | 从 `切题中 / 进行中` 变为 `已上传 / 已暂停` | `steps.split.status=canceled` | 通过 |
+| `/import/split` | 点击 `codex-split-ready-2.pdf` 的 `运行` | 从 `待处理` 变为 `进行中`，随后进入分类页可见 | `steps.split.status=succeeded`，`draft_count=1` | 通过 |
+| `/import/classify` | 点击 `codex-classify-running-2.pdf` 的 `暂停` | 从 `分类中 / 进行中` 变为 `已上传 / 已暂停` | `steps.classify.status=canceled` | 通过 |
+| `/import/classify` | 点击 `codex-classify-ready-2.pdf` 的 `运行` | 从 `待处理` 变为 `进行中`，完成后从分类页移出 | `parse_status=review_pending`，`steps.classify.status=succeeded` | 通过 |
+| `/review?file_id=4e590c4a-36e0-4ed5-89ea-4d8cef2059b6` | 打开审核页 | 显示 `草稿审核 (2 题)`，可见 `Test question 1/2` | 审核页能读取分类完成文件草稿 | 通过 |
+
+### 4.3 上传控件检查
+
+在 `/import/mineru` 中确认：
+
+- `选择文件` 控件存在且内部 input 为 `type=file`。
+- `选择文件夹` 控件存在且内部 input 带 `webkitdirectory`。
+- 当前 in-app browser 未暴露原生文件选择器的 `setFiles` 能力，因此本轮未通过 in-app browser 直接选择本地文件；文件上传/选择控件的完整自动化仍以 Playwright e2e 覆盖。
+
+### 4.4 重要发现
+
+1. **断点续跑依赖真实阶段产物**：如果测试数据只有 `total_pages` 或阶段状态，但缺少 `ParsedPage/OcrBlock` 等 MinerU 产物，点击切题页 `运行` 时 dispatcher 会判断 MinerU 产物不存在并回退到 MinerU。本轮补齐 MinerU 产物后，切题续跑正确进入 `split`。
+2. **联调必须重启服务验证新代码**：只运行测试或只刷新页面不足以证明修复已生效；如果后端/worker 被复用，页面会继续表现为旧 bug。
+3. **前端展示验证有效**：暂停、运行、跨阶段移动、审核页进入均已在真实页面上验证，控制台未出现 error/warn。
