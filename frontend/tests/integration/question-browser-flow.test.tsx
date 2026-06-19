@@ -22,7 +22,7 @@ describe('Question browser integration', () => {
 
   it('escapes fallback stem text while rendering search highlights', async () => {
     server.use(
-      http.get('http://localhost:8000/api/v1/questions/search', () => HttpResponse.json({
+      http.get('http://127.0.0.1:8000/api/v1/questions/search', () => HttpResponse.json({
         total: 1,
         page: 1,
         page_size: 20,
@@ -42,7 +42,7 @@ describe('Question browser integration', () => {
           },
         ],
       })),
-      http.get('http://localhost:8000/api/v1/questions/:questionId', () => HttpResponse.json({
+      http.get('http://127.0.0.1:8000/api/v1/questions/:questionId', () => HttpResponse.json({
         question_id: 'q-xss',
         question_type: 'choice',
         stem_text: '<img onerror=alert(1)>集合',
@@ -106,7 +106,7 @@ describe('Question browser integration', () => {
   it('escapes fallback stem highlights when API does not return highlighted HTML', async () => {
     const maliciousStem = '<img src=x onerror=alert(1)>集合'
     server.use(
-      http.get('http://localhost:8000/api/v1/questions/search', () => HttpResponse.json({
+      http.get('http://127.0.0.1:8000/api/v1/questions/search', () => HttpResponse.json({
         total: 1,
         page: 1,
         page_size: 20,
@@ -124,7 +124,7 @@ describe('Question browser integration', () => {
           created_at: '2024-01-01T00:00:00Z',
         }],
       })),
-      http.get('http://localhost:8000/api/v1/questions/q-xss', () => HttpResponse.json({
+      http.get('http://127.0.0.1:8000/api/v1/questions/q-xss', () => HttpResponse.json({
         question_id: 'q-xss',
         question_type: 'choice',
         stem_text: maliciousStem,
@@ -164,7 +164,7 @@ describe('Question browser integration', () => {
   it('uses the latest quick filter values when searching immediately', async () => {
     const requestedParams: URLSearchParams[] = []
     server.use(
-      http.get('http://localhost:8000/api/v1/questions/search', ({ request }) => {
+      http.get('http://127.0.0.1:8000/api/v1/questions/search', ({ request }) => {
         requestedParams.push(new URL(request.url).searchParams)
         return HttpResponse.json({
           total: 1,
@@ -173,7 +173,7 @@ describe('Question browser integration', () => {
           items: [mockQuestionSummaryForQuickFilter],
         })
       }),
-      http.get('http://localhost:8000/api/v1/questions/:questionId', () =>
+      http.get('http://127.0.0.1:8000/api/v1/questions/:questionId', () =>
         HttpResponse.json(mockQuestionDetailForQuickFilter),
       ),
     )

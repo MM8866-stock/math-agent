@@ -20,7 +20,7 @@ import {
 } from '@/lib/api'
 import { server } from '../msw/server'
 
-const BASE = 'http://localhost:8000/api/v1'
+const BASE = 'http://127.0.0.1:8000/api/v1'
 
 describe('Review flow integration', () => {
   beforeEach(() => {
