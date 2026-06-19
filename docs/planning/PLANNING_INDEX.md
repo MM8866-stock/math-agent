@@ -9,11 +9,13 @@
 | 2026-06-16 | 前端增强计划 | [frontend-enhancement-plan-2026-06-16.md](./frontend-enhancement-plan-2026-06-16.md) | ✅ 已完成 | P1 | AI + 团队 |
 | 2026-06-18 | 导入流程三段式拆分 | [split-import-pipeline-2026-06-18.md](./split-import-pipeline-2026-06-18.md) | 🔄 计划中 | P1 | AI + 团队 |
 | 2026-06-18 | 本地开发与远端部署分离 | [remote-local-dev-deployment-plan-2026-06-18.md](./remote-local-dev-deployment-plan-2026-06-18.md) | 🔄 计划中 | P1 | AI + 团队 |
+| 2026-06-19 | 批量导入工作台与断点续跑 | [batch-import-workbench-plan-2026-06-19.md](./batch-import-workbench-plan-2026-06-19.md) | 🟡 规划中 | P0 | AI + 团队 |
 
 ## 进行中的计划
 
 - 🔄 [导入流程三段式拆分](./split-import-pipeline-2026-06-18.md)（2026-06-18）：把单任务 `parse_file_pipeline` 拆成 MinerU 解析 / 切题 / 分类三个独立 Celery 任务，支持阶段重试。
 - 🔄 [本地开发与远端部署分离](./remote-local-dev-deployment-plan-2026-06-18.md)（2026-06-18）：把源码开发与服务器运行态拆开，统一数据库、Redis 和中间产物到服务器侧。
+- 🟡 [批量导入工作台与断点续跑](./batch-import-workbench-plan-2026-06-19.md)（2026-06-19）：把导入页升级为批次化工作台，支持 100 文件批量操作、状态保持和断点续跑。
 
 ## 计划中的功能
 
@@ -38,4 +40,4 @@
 
 ---
 
-**最后更新**: 2026-06-18
+**最后更新**: 2026-06-19
