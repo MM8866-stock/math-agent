@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import type { AxiosError } from "axios";
 import {
   cancelFile,
+  clearAllFiles,
   listFiles,
   pauseFileStage,
   retryFile,
@@ -102,6 +103,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -306,6 +308,22 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     [load],
   );
 
+  const handleClearAll = useCallback(async () => {
+    if (!window.confirm("确定要取消当前所有正在导入的任务并清理临时文件吗？此操作不可逆。")) {
+      return;
+    }
+    setClearingAll(true);
+    try {
+      await clearAllFiles();
+      toast.success("已清空所有导入任务");
+      void load();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "清空导入任务失败"));
+    } finally {
+      setClearingAll(false);
+    }
+  }, [load]);
+
   return (
     <main className="min-h-screen bg-slate-50 p-6">
       <div className="mx-auto max-w-7xl space-y-6">
@@ -315,6 +333,16 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
             <p className="mt-2 text-sm text-slate-500">{meta.description}</p>
           </div>
           <nav className="flex flex-wrap gap-3 text-sm">
+            {files.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearAll}
+                disabled={clearingAll}
+                className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-red-700 hover:bg-red-100 disabled:opacity-40"
+              >
+                {clearingAll ? "清空中..." : "清空所有任务"}
+              </button>
+            )}
             <Link href="/review" className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">
               审核区
             </Link>
