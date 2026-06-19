@@ -106,3 +106,40 @@ test('full import workflow', async ({ page }) => {
   await expect(page.locator('h3', { hasText: '题目 #' })).toBeVisible({ timeout: 5_000 })
   console.log('Successfully navigated to review page and verified draft loading')
 })
+
+test('bulk clear import tasks', async ({ page }) => {
+  // 1. 打开 MinerU 页面
+  await page.goto('/import/mineru')
+  await expect(page.getByRole('heading', { name: '导入中心' })).toBeVisible()
+
+  // 2. 上传一个 PDF 文件制造任务卡片
+  const testPdfPath = path.resolve(__dirname, '../fixtures/test.pdf')
+  
+  const chooserPromise = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '选择文件', exact: true }).click()
+  const chooser = await chooserPromise
+  await chooser.setFiles(testPdfPath)
+  await expect(page.getByText('待上传队列 1 个文件')).toBeVisible()
+  await page.getByRole('button', { name: '上传待处理' }).click()
+  
+  // 等待卡片出现
+  const cardLocator = page.locator('article', { hasText: 'test.pdf' }).first()
+  await expect(cardLocator).toBeVisible({ timeout: 25_000 })
+
+  // 3. 检查“清空所有任务”按钮是否可见并点击
+  const clearAllButton = page.getByRole('button', { name: '清空所有任务' })
+  await expect(clearAllButton).toBeVisible()
+
+  // 4. 确认弹窗
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('确定要取消当前所有正在导入的任务')
+    await dialog.accept()
+  })
+  
+  await clearAllButton.click()
+
+  // 5. 验证卡片隐藏，按钮也隐藏
+  await expect(cardLocator).toBeHidden({ timeout: 15_000 })
+  await expect(clearAllButton).toBeHidden()
+  console.log('Successfully verified bulk clear functionality in E2E')
+})
