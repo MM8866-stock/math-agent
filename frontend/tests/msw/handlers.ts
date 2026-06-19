@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw'
 
-const BASE = 'http://localhost:8000/api/v1'
+const BASE = 'http://127.0.0.1:8000/api/v1'
 
 // --- Mock data ---
 
