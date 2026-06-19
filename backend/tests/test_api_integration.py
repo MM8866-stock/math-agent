@@ -339,6 +339,180 @@ class TestFileAPI:
         assert canceled.error_code == "CANCELED"
         assert untouched.parse_status == ParseStatus.uploaded
 
+    async def test_list_files_filters_by_import_batch(
+        self, client: AsyncClient, db_session
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.import_batch import ImportBatch
+
+        batch_a = ImportBatch(tenant_id=TENANT_ID, user_id=USER_ID, name="批次 A")
+        batch_b = ImportBatch(tenant_id=TENANT_ID, user_id=USER_ID, name="批次 B")
+        db_session.add_all([batch_a, batch_b])
+        await db_session.flush()
+
+        file_a = uuid.uuid4()
+        file_b = uuid.uuid4()
+        db_session.add_all(
+            [
+                File(
+                    id=file_a,
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch_a.id,
+                    filename="batch-a.pdf",
+                    file_type=FileType.pdf,
+                    storage_path="/tmp/batch-a.pdf",
+                    parse_status=ParseStatus.uploaded,
+                ),
+                File(
+                    id=file_b,
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch_b.id,
+                    filename="batch-b.pdf",
+                    file_type=FileType.pdf,
+                    storage_path="/tmp/batch-b.pdf",
+                    parse_status=ParseStatus.uploaded,
+                ),
+            ]
+        )
+        await db_session.flush()
+
+        resp = await client.get(
+            "/api/v1/files",
+            params={"batch_id": str(batch_a.id), "page_size": 100},
+        )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        assert body["items"][0]["file_id"] == str(file_a)
+        assert body["items"][0]["batch_name"] == "批次 A"
+
+    async def test_bulk_pause_selected_files_cancels_active_tasks_only(
+        self, client: AsyncClient, db_session
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.import_batch import ImportBatch
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+
+        batch = ImportBatch(tenant_id=TENANT_ID, user_id=USER_ID, name="批量暂停")
+        db_session.add(batch)
+        await db_session.flush()
+
+        pause_id = uuid.uuid4()
+        untouched_id = uuid.uuid4()
+        db_session.add_all(
+            [
+                File(
+                    id=pause_id,
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch.id,
+                    filename="pause-me.pdf",
+                    file_type=FileType.pdf,
+                    storage_path="/tmp/pause-me.pdf",
+                    parse_status=ParseStatus.splitting,
+                ),
+                File(
+                    id=untouched_id,
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch.id,
+                    filename="keep-running.pdf",
+                    file_type=FileType.pdf,
+                    storage_path="/tmp/keep-running.pdf",
+                    parse_status=ParseStatus.splitting,
+                ),
+            ]
+        )
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=pause_id,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.running,
+            stages={
+                "mineru": {"status": "succeeded", "progress": 1.0},
+                "split": {"status": "running", "progress": 0.35},
+                "classify": {"status": "queued", "progress": 0.0},
+            },
+        )
+        db_session.add(task)
+        await db_session.flush()
+
+        resp = await client.post(
+            "/api/v1/files/bulk/pause",
+            json={"file_ids": [str(pause_id)]},
+        )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["success_count"] == 1
+        assert body["failed_count"] == 0
+
+        paused = await db_session.get(File, pause_id)
+        untouched = await db_session.get(File, untouched_id)
+        await db_session.refresh(task)
+
+        assert paused.parse_status == ParseStatus.uploaded
+        assert paused.error_code == "PAUSED"
+        assert task.status == TaskStatus.canceled
+        assert task.error_code == "PAUSED"
+        assert task.stages["split"]["status"] == "canceled"
+        assert untouched.parse_status == ParseStatus.splitting
+
+    async def test_import_batch_summary_separates_failed_paused_and_canceled(
+        self, client: AsyncClient, db_session
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.import_batch import ImportBatch
+
+        batch = ImportBatch(tenant_id=TENANT_ID, user_id=USER_ID, name="状态统计批次")
+        db_session.add(batch)
+        await db_session.flush()
+
+        rows = [
+            ("waiting.pdf", ParseStatus.uploaded, None),
+            ("paused.pdf", ParseStatus.uploaded, "PAUSED"),
+            ("real-failed.pdf", ParseStatus.failed, "LLM_SPLIT_FAILED"),
+            ("canceled.pdf", ParseStatus.failed, "CANCELED"),
+            ("running.pdf", ParseStatus.splitting, None),
+            ("review.pdf", ParseStatus.review_pending, None),
+            ("published.pdf", ParseStatus.published, None),
+        ]
+        db_session.add_all(
+            [
+                File(
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch.id,
+                    filename=filename,
+                    file_type=FileType.pdf,
+                    storage_path=f"/tmp/{filename}",
+                    parse_status=status,
+                    error_code=error_code,
+                )
+                for filename, status, error_code in rows
+            ]
+        )
+        await db_session.flush()
+
+        resp = await client.get("/api/v1/files/batches")
+
+        assert resp.status_code == 200
+        summary = next(
+            item for item in resp.json() if item["batch_id"] == str(batch.id)
+        )
+        assert summary["total_count"] == 7
+        assert summary["uploaded_count"] == 1
+        assert summary["paused_count"] == 1
+        assert summary["failed_count"] == 1
+        assert summary["canceled_count"] == 1
+        assert summary["running_count"] == 1
+        assert summary["review_pending_count"] == 1
+        assert summary["published_count"] == 1
+
     async def test_get_file_info_includes_binding_quality_warning(
         self,
         client: AsyncClient,

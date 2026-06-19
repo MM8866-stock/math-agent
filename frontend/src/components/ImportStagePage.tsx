@@ -170,7 +170,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [batches, setBatches] = useState<ImportBatchSummary[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<BatchChoice>("all");
-  const [batchName, setBatchName] = useState(() => {
+  const [batchName, setBatchNameValue] = useState(() => {
     const now = new Date();
     const date = now.toISOString().slice(0, 10);
     return `${date} 讲义导入`;
@@ -185,7 +185,16 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const batchNameInputRef = useRef<HTMLInputElement | null>(null);
   const initializedBatchRef = useRef(false);
+  const batchNameRef = useRef(batchName);
+  const setBatchName = useCallback((value: string) => {
+    batchNameRef.current = value;
+    if (batchNameInputRef.current && batchNameInputRef.current.value !== value) {
+      batchNameInputRef.current.value = value;
+    }
+    setBatchNameValue(value);
+  }, []);
 
   const selectedBatch = useMemo(
     () => batches.find((item) => item.batch_id === selectedBatchId) || null,
@@ -213,13 +222,13 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     );
   }, [step]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (batchOverride?: BatchChoice) => {
     setLoading(true);
     try {
       const items = await listImportBatches();
       setBatches(items);
 
-      let batchToLoad = selectedBatchId;
+      let batchToLoad = batchOverride || selectedBatchId;
       if (!initializedBatchRef.current) {
         initializedBatchRef.current = true;
         if (items[0]) {
@@ -235,7 +244,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     } finally {
       setLoading(false);
     }
-  }, [loadFilesForBatch, selectedBatchId]);
+  }, [loadFilesForBatch, selectedBatchId, setBatchName]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -284,6 +293,10 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     setUploading(true);
     const uploadedIds = new Set<string>();
     let nextBatchId: string | null = selectedBatchId === "all" ? null : selectedBatchId;
+    const uploadBatchName = (
+      batchNameInputRef.current?.value ||
+      batchNameRef.current
+    ).trim();
     try {
       for (const item of pendingFiles) {
         const response = await uploadFile(item.file, {
@@ -291,7 +304,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
           stage: "high_school",
           license_type: "self",
           batch_id: nextBatchId || undefined,
-          batch_name: nextBatchId ? undefined : batchName,
+          batch_name: nextBatchId ? undefined : uploadBatchName,
         });
         if (response.batch_id && !nextBatchId) {
           nextBatchId = response.batch_id;
@@ -303,7 +316,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
       }
       setPendingFiles((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
       toast.success(`已加入 ${uploadedIds.size} 个文件到导入批次`);
-      await refresh();
+      await refresh(nextBatchId || selectedBatchId);
     } catch (err) {
       if (uploadedIds.size > 0) {
         setPendingFiles((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
@@ -313,7 +326,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     } finally {
       setUploading(false);
     }
-  }, [batchName, pendingFiles, refresh, selectedBatchId, step]);
+  }, [pendingFiles, refresh, selectedBatchId, step]);
 
   const onDrop = useCallback(
     async (acceptedFiles: File[]) => {
@@ -369,7 +382,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     const batch = batches.find((item) => item.batch_id === value);
     if (batch) setBatchName(batch.name);
     setSelectedIds(new Set());
-  }, [batches]);
+  }, [batches, setBatchName]);
 
   const toggleAllVisible = useCallback(() => {
     setSelectedIds((prev) => {
@@ -583,8 +596,9 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               </select>
               {step === "mineru" && (
                 <input
+                  ref={batchNameInputRef}
                   type="text"
-                  value={batchName}
+                  defaultValue={batchName}
                   onChange={(event) => setBatchName(event.currentTarget.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-800"
                   placeholder="新批次名称"

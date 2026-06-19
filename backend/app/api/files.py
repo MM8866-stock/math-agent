@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File as FastAPIFile, Form, Query, Reques
 import sqlalchemy
 from sqlalchemy import delete, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
 from app.database import get_async_session
@@ -480,17 +481,19 @@ async def _pause_file_import(db: AsyncSession, file_rec: FileModel) -> None:
     task.finished_at = datetime.now(timezone.utc)
     _revoke_task_if_needed(task)
 
-    stage_payload = dict(task.stages or {})
-    for step_name, entry in stage_payload.items():
+    stage_payload: dict[str, object] = {}
+    for step_name, entry in (task.stages or {}).items():
         if not isinstance(entry, dict):
-            continue
-        if entry.get("status") == TaskStatus.running.value:
-            entry["status"] = TaskStatus.canceled.value
-            entry["error"] = "用户暂停阶段执行"
-            entry["finished_at"] = datetime.now(timezone.utc).isoformat()
             stage_payload[step_name] = entry
-            break
+            continue
+        next_entry = dict(entry)
+        if entry.get("status") == TaskStatus.running.value:
+            next_entry["status"] = TaskStatus.canceled.value
+            next_entry["error"] = "用户暂停阶段执行"
+            next_entry["finished_at"] = datetime.now(timezone.utc).isoformat()
+        stage_payload[step_name] = next_entry
     task.stages = stage_payload
+    flag_modified(task, "stages")
 
     file_rec.parse_status = ParseStatus.uploaded
     file_rec.error_code = "PAUSED"
@@ -801,13 +804,19 @@ async def list_import_batches(
                 description=batch.description,
                 total_count=len(files),
                 uploaded_count=sum(
-                    1 for item in files if item.parse_status == ParseStatus.uploaded
+                    1
+                    for item in files
+                    if item.parse_status == ParseStatus.uploaded
+                    and item.error_code != "PAUSED"
                 ),
                 running_count=sum(
                     1 for item in files if item.parse_status in running_statuses
                 ),
                 failed_count=sum(
-                    1 for item in files if item.parse_status == ParseStatus.failed
+                    1
+                    for item in files
+                    if item.parse_status == ParseStatus.failed
+                    and item.error_code != "CANCELED"
                 ),
                 paused_count=sum(1 for item in files if item.error_code == "PAUSED"),
                 canceled_count=sum(1 for item in files if item.error_code == "CANCELED"),
