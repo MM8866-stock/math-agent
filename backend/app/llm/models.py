@@ -6,7 +6,7 @@ endpoint (deepseek, local codex proxy, etc. all expose this shape).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 # Named model roles in the metadata pipeline. A role maps to one model config

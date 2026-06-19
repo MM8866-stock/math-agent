@@ -99,5 +99,5 @@ def validate_model_config(config: ModelConfig) -> None:
         )
     if problems:
         raise ValueError(
-            f"LLM configuration invalid:\n  " + "\n  ".join(problems)
+            "LLM configuration invalid:\n  " + "\n  ".join(problems)
         )

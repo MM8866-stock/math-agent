@@ -249,7 +249,6 @@ def _update_umbrella(session, task: ProcessingTask) -> None:
     """Recompute umbrella status/current_stage/progress from task.stages."""
     stages = _ensure_stages(task)
     total_progress = 0.0
-    running_step: PipelineStep | None = None
     failed_step: PipelineStep | None = None
     canceled_step: PipelineStep | None = None
     latest_succeeded: PipelineStep | None = None
@@ -271,7 +270,6 @@ def _update_umbrella(session, task: ProcessingTask) -> None:
         all_succeeded = False
         if status == TaskStatus.running.value:
             total_progress += span * step_progress
-            running_step = step
             any_running = True
         elif status == TaskStatus.failed.value:
             total_progress += span * step_progress
@@ -1266,7 +1264,7 @@ def split_questions_task(self, file_id: str, task_id: str):
             celery_task_id=current_celery_id,
         )
 
-        drafts = _run_split_stage(
+        _run_split_stage(
             session,
             file_uuid=file_uuid,
             task_uuid=task_uuid,
