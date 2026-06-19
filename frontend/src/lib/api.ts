@@ -374,6 +374,10 @@ export async function cancelFile(fileId: string) {
   await api.delete(`/files/${fileId}`)
 }
 
+export async function clearAllFiles() {
+  await api.post('/files/clear-all')
+}
+
 export async function pauseFileStage(fileId: string) {
   const { data } = await api.post<FileInfo>(`/files/${fileId}/pause`)
   return data
