@@ -1,5 +1,6 @@
 """ORM models — import all here so Alembic and app can discover them."""
 
+from app.models.import_batch import ImportBatch
 from app.models.file import File, FileType, LicenseType, ParseStatus
 from app.models.processing_task import (
     PipelineStep,
@@ -43,6 +44,7 @@ from app.models.difficulty import (
 
 __all__ = [
     # Models
+    "ImportBatch",
     "File",
     "ProcessingTask",
     "ParsedPage",

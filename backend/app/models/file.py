@@ -8,6 +8,7 @@ from sqlalchemy import (
     JSON,
     DateTime,
     Enum,
+    ForeignKey,
     Index,
     SmallInteger,
     String,
@@ -57,6 +58,7 @@ class File(Base):
         Index("idx_files_tenant_status", "tenant_id", "parse_status"),
         Index("idx_files_user", "user_id", "created_at"),
         Index("idx_files_content_hash", "tenant_id", "content_hash"),
+        Index("idx_files_import_batch", "import_batch_id", "updated_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -64,6 +66,9 @@ class File(Base):
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     user_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    import_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("import_batches.id")
+    )
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
     file_type: Mapped[FileType] = mapped_column(
         Enum(FileType, name="file_type_enum"), nullable=False

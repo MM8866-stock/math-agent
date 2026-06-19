@@ -27,6 +27,14 @@ class FileRetryRequest(BaseModel):
     page_range: list[int] | None = None  # MVP: reserved, not used
 
 
+class FileBulkActionRequest(BaseModel):
+    """POST /files/bulk/*"""
+    file_ids: list[UUID] | None = None
+    batch_id: UUID | None = None
+    retry_from: str | None = None
+    target_step: str | None = None
+
+
 class FilePatchRequest(BaseModel):
     """PATCH /files/{file_id} for manual metadata/status correction."""
     subject: str | None = None
@@ -49,6 +57,8 @@ class FileUploadResponse(BaseModel):
     task_id: UUID
     parse_status: str
     polling_url: str
+    batch_id: UUID | None = None
+    batch_name: str | None = None
 
 
 class FileTaskStageInfo(BaseModel):
@@ -70,6 +80,8 @@ class FileLatestTaskInfo(BaseModel):
 class FileInfo(BaseModel):
     """GET /files/{file_id}"""
     file_id: UUID
+    batch_id: UUID | None = None
+    batch_name: str | None = None
     filename: str
     file_type: str
     subject: str | None = None
@@ -106,3 +118,34 @@ class RetryResponse(BaseModel):
     task_id: UUID
     parse_status: str
     polling_url: str
+
+
+class ImportBatchSummary(BaseModel):
+    batch_id: UUID
+    name: str
+    description: str | None = None
+    total_count: int = 0
+    uploaded_count: int = 0
+    running_count: int = 0
+    failed_count: int = 0
+    paused_count: int = 0
+    canceled_count: int = 0
+    review_pending_count: int = 0
+    published_count: int = 0
+    archived_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class FileBulkActionItemResult(BaseModel):
+    file_id: UUID
+    ok: bool
+    task_id: UUID | None = None
+    message: str | None = None
+
+
+class FileBulkActionResponse(BaseModel):
+    total: int
+    success_count: int
+    failed_count: int
+    items: list[FileBulkActionItemResult] = Field(default_factory=list)

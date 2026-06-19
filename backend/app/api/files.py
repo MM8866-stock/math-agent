@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_async_session
 from app.models.file import File as FileModel, FileType, LicenseType, ParseStatus
+from app.models.import_batch import ImportBatch
 from app.models.llm_call_log import LlmCallLog
 from app.models.ocr_block import OcrBlock
 from app.models.parsed_page import ParsedPage
@@ -24,6 +25,9 @@ from app.models.question_draft import BindingStatus, QuestionDraft
 from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.schemas.file import (
+    FileBulkActionItemResult,
+    FileBulkActionRequest,
+    FileBulkActionResponse,
     FileInfo,
     FileLatestTaskInfo,
     FilePatchRequest,
@@ -31,6 +35,7 @@ from app.schemas.file import (
     FileRetryRequest,
     FileTaskStageInfo,
     FileUploadResponse,
+    ImportBatchSummary,
     PageInfo,
     RetryResponse,
 )
@@ -57,6 +62,54 @@ RETRY_FROM_ALIASES = {
     "split": "split",
     "classify": "classify",
 }
+DEFAULT_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+DEFAULT_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+FINAL_PARSE_STATUSES = {
+    ParseStatus.review_pending,
+    ParseStatus.published,
+    ParseStatus.archived,
+}
+RETRYABLE_PARSE_STATUSES = {
+    ParseStatus.failed,
+    ParseStatus.partially_failed,
+    ParseStatus.uploaded,
+    ParseStatus.normalizing,
+    ParseStatus.splitting,
+    ParseStatus.classifying,
+    ParseStatus.review_pending,
+}
+
+
+def _stage_template() -> dict[str, dict[str, object]]:
+    return {
+        "mineru": {
+            "status": "queued",
+            "progress": 0.0,
+            "celery_task_id": None,
+            "finished_at": None,
+            "error": None,
+        },
+        "split": {
+            "status": "queued",
+            "progress": 0.0,
+            "celery_task_id": None,
+            "finished_at": None,
+            "error": None,
+        },
+        "classify": {
+            "status": "queued",
+            "progress": 0.0,
+            "celery_task_id": None,
+            "finished_at": None,
+            "error": None,
+        },
+    }
+
+
+def _normalize_retry_from(retry_from: str | None) -> str | None:
+    if not retry_from:
+        return None
+    return RETRY_FROM_ALIASES.get(retry_from, retry_from)
 
 
 def _safe_remove_path(path: Path) -> None:
@@ -90,7 +143,9 @@ async def _cleanup_file_artifacts(db: AsyncSession, file_rec: FileModel) -> None
             QuestionMetadataSuggestion.draft_id.in_(draft_ids)
         )
     )
-    await db.execute(delete(QuestionIngestionIssue).where(QuestionIngestionIssue.file_id == file_rec.id))
+    await db.execute(
+        delete(QuestionIngestionIssue).where(QuestionIngestionIssue.file_id == file_rec.id)
+    )
     await db.execute(delete(QuestionDraft).where(QuestionDraft.file_id == file_rec.id))
     await db.execute(delete(OcrBlock).where(OcrBlock.file_id == file_rec.id))
     await db.execute(delete(ParsedPage).where(ParsedPage.file_id == file_rec.id))
@@ -147,6 +202,46 @@ async def _latest_task_for_file(db: AsyncSession, file_id: uuid.UUID) -> Process
     return result.scalar_one_or_none()
 
 
+async def _get_or_create_import_batch(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    batch_id: uuid.UUID | None,
+    batch_name: str | None,
+) -> ImportBatch | None:
+    normalized_name = batch_name.strip() if batch_name else None
+    if batch_id:
+        batch = await db.get(ImportBatch, batch_id)
+        if not batch or batch.tenant_id != tenant_id or batch.user_id != user_id:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"Import batch {batch_id} not found")
+        if normalized_name and normalized_name != batch.name:
+            batch.name = normalized_name
+        return batch
+
+    if not normalized_name:
+        return None
+
+    result = await db.execute(
+        select(ImportBatch)
+        .where(
+            ImportBatch.tenant_id == tenant_id,
+            ImportBatch.user_id == user_id,
+            ImportBatch.name == normalized_name,
+        )
+        .order_by(ImportBatch.updated_at.desc())
+        .limit(1)
+    )
+    batch = result.scalar_one_or_none()
+    if batch:
+        return batch
+
+    batch = ImportBatch(tenant_id=tenant_id, user_id=user_id, name=normalized_name)
+    db.add(batch)
+    await db.flush()
+    return batch
+
+
 async def _build_file_info(db: AsyncSession, file_rec: FileModel) -> FileInfo:
     count_result = await db.execute(
         select(func.count()).select_from(QuestionDraft).where(
@@ -182,9 +277,15 @@ async def _build_file_info(db: AsyncSession, file_rec: FileModel) -> FileInfo:
         error = {"code": file_rec.error_code, "message": file_rec.error_message}
 
     latest_task = await _latest_task_for_file(db, file_rec.id)
+    batch_name = None
+    if file_rec.import_batch_id:
+        batch = await db.get(ImportBatch, file_rec.import_batch_id)
+        batch_name = batch.name if batch else None
 
     return FileInfo(
         file_id=file_rec.id,
+        batch_id=file_rec.import_batch_id,
+        batch_name=batch_name,
         filename=file_rec.filename,
         file_type=file_rec.file_type.value,
         subject=file_rec.subject,
@@ -263,6 +364,205 @@ async def _save_upload_stream(file: UploadFile, original_name: str) -> tuple[Pat
     return dest_path, ext, sha256_file(dest_path)
 
 
+def _build_retry_stages(retry_from: str | None) -> dict[str, dict[str, object]]:
+    stages = _stage_template()
+    if retry_from == "split":
+        stages["mineru"] = {
+            "status": "succeeded",
+            "progress": 1.0,
+            "celery_task_id": None,
+            "finished_at": None,
+            "error": None,
+        }
+    elif retry_from == "classify":
+        stages["mineru"] = {
+            "status": "succeeded",
+            "progress": 1.0,
+            "celery_task_id": None,
+            "finished_at": None,
+            "error": None,
+        }
+        stages["split"] = {
+            "status": "succeeded",
+            "progress": 1.0,
+            "celery_task_id": None,
+            "finished_at": None,
+            "error": None,
+        }
+    return stages
+
+
+async def _create_retry_task(
+    db: AsyncSession,
+    file_rec: FileModel,
+    *,
+    retry_from_raw: str | None,
+    target_step_raw: str | None,
+) -> ProcessingTask:
+    if file_rec.parse_status not in RETRYABLE_PARSE_STATUSES:
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            f"File status '{file_rec.parse_status.value}' does not allow retry",
+        )
+
+    retry_from = _normalize_retry_from(retry_from_raw)
+    target_step = target_step_raw or retry_from or "classify"
+
+    task = ProcessingTask(
+        tenant_id=file_rec.tenant_id,
+        user_id=file_rec.user_id,
+        file_id=file_rec.id,
+        task_type=TaskType.retry_file,
+        status=TaskStatus.queued,
+        retry_from=retry_from,
+        target_step=target_step,
+        stages=_build_retry_stages(retry_from),
+    )
+    db.add(task)
+    file_rec.parse_status = ParseStatus.uploaded
+    file_rec.error_code = None
+    file_rec.error_message = None
+    if file_rec.import_batch_id:
+        batch = await db.get(ImportBatch, file_rec.import_batch_id)
+        if batch:
+            batch.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    await db.commit()
+
+    try:
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        celery_result = dispatch_import_pipeline.delay(str(file_rec.id), str(task.id))
+        task.celery_task_id = celery_result.id
+        await db.flush()
+        await db.commit()
+    except Exception as exc:
+        message = "重试任务投递失败，请确认 Redis/Celery Worker 可用。"
+        logger.exception("Failed to dispatch retry task %s for file %s", task.id, file_rec.id)
+        await _mark_dispatch_failed(db, file_id=file_rec.id, task_id=task.id, message=message)
+        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
+
+    return task
+
+
+async def _active_tasks_for_file(db: AsyncSession, file_id: uuid.UUID) -> list[ProcessingTask]:
+    task_result = await db.execute(
+        select(ProcessingTask)
+        .where(
+            ProcessingTask.file_id == file_id,
+            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
+        )
+        .order_by(ProcessingTask.created_at.desc())
+    )
+    return list(task_result.scalars())
+
+
+def _revoke_task_if_needed(task: ProcessingTask) -> None:
+    if not task.celery_task_id:
+        return
+    try:
+        from app.tasks.celery_app import celery_app
+
+        celery_app.control.revoke(task.celery_task_id, terminate=True)
+    except Exception:
+        logger.warning("Failed to revoke celery task %s", task.celery_task_id, exc_info=True)
+
+
+async def _pause_file_import(db: AsyncSession, file_rec: FileModel) -> None:
+    active_tasks = await _active_tasks_for_file(db, file_rec.id)
+    if not active_tasks:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "当前没有可暂停的阶段任务。")
+
+    task = active_tasks[0]
+    task.status = TaskStatus.canceled
+    task.error_code = "PAUSED"
+    task.error_message = "用户暂停阶段执行"
+    task.finished_at = datetime.now(timezone.utc)
+    _revoke_task_if_needed(task)
+
+    stage_payload = dict(task.stages or {})
+    for step_name, entry in stage_payload.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("status") == TaskStatus.running.value:
+            entry["status"] = TaskStatus.canceled.value
+            entry["error"] = "用户暂停阶段执行"
+            entry["finished_at"] = datetime.now(timezone.utc).isoformat()
+            stage_payload[step_name] = entry
+            break
+    task.stages = stage_payload
+
+    file_rec.parse_status = ParseStatus.uploaded
+    file_rec.error_code = "PAUSED"
+    file_rec.error_message = "阶段已暂停，可稍后继续执行。"
+    if file_rec.import_batch_id:
+        batch = await db.get(ImportBatch, file_rec.import_batch_id)
+        if batch:
+            batch.updated_at = datetime.now(timezone.utc)
+
+
+async def _cancel_file_import(db: AsyncSession, file_rec: FileModel) -> None:
+    published_count = await db.scalar(
+        select(func.count()).select_from(Question).where(Question.source_file_id == file_rec.id)
+    )
+    if published_count:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "已发布到正式题库的文件不能取消导入，请在题库中单独处理题目。",
+        )
+
+    for task in await _active_tasks_for_file(db, file_rec.id):
+        task.status = TaskStatus.canceled
+        task.error_code = "CANCELED"
+        task.error_message = "用户取消导入"
+        task.finished_at = datetime.now(timezone.utc)
+        _revoke_task_if_needed(task)
+
+    await _cleanup_file_artifacts(db, file_rec)
+
+    file_rec.parse_status = ParseStatus.failed
+    file_rec.error_code = "CANCELED"
+    file_rec.error_message = "用户取消导入，临时文件已清理"
+    file_rec.failed_pages = None
+    file_rec.total_pages = None
+    if file_rec.import_batch_id:
+        batch = await db.get(ImportBatch, file_rec.import_batch_id)
+        if batch:
+            batch.updated_at = datetime.now(timezone.utc)
+
+
+async def _resolve_bulk_files(
+    db: AsyncSession,
+    body: FileBulkActionRequest,
+) -> list[FileModel]:
+    if not body.file_ids and not body.batch_id:
+        raise BusinessError(ErrorCode.MISSING_FIELD, "必须提供 file_ids 或 batch_id")
+
+    query = select(FileModel)
+    if body.file_ids:
+        query = query.where(FileModel.id.in_(body.file_ids))
+    elif body.batch_id:
+        query = query.where(FileModel.import_batch_id == body.batch_id)
+
+    result = await db.execute(query.order_by(FileModel.updated_at.desc()))
+    return list(result.scalars())
+
+
+def _bulk_result(
+    file_rec: FileModel,
+    *,
+    ok: bool,
+    task_id: uuid.UUID | None = None,
+    message: str | None = None,
+) -> FileBulkActionItemResult:
+    return FileBulkActionItemResult(
+        file_id=file_rec.id,
+        ok=ok,
+        task_id=task_id,
+        message=message,
+    )
+
+
 @router.post("/upload", response_model=FileUploadResponse, status_code=202)
 async def upload_file(
     request: Request,
@@ -274,6 +574,8 @@ async def upload_file(
     source_year: Optional[int] = Form(None),
     source_region: Optional[str] = Form(None),
     license_type: Optional[str] = Form(None),
+    batch_id: Optional[uuid.UUID] = Form(None),
+    batch_name: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_async_session),
 ):
     """Upload a file and trigger async parsing."""
@@ -299,8 +601,15 @@ async def upload_file(
                 f"Unsupported license_type: {license_type}",
             )
 
-    tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # MVP placeholder
-    user_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # MVP placeholder
+    tenant_id = DEFAULT_TENANT_ID  # MVP placeholder
+    user_id = DEFAULT_USER_ID  # MVP placeholder
+    import_batch = await _get_or_create_import_batch(
+        db,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        batch_id=batch_id,
+        batch_name=batch_name,
+    )
 
     duplicate_result = await db.execute(
         select(FileModel).where(
@@ -316,6 +625,10 @@ async def upload_file(
         _safe_remove_path(storage_path)
         duplicate_file_id = duplicate_file.id
         duplicate_status = duplicate_file.parse_status.value
+        duplicate_batch_name = None
+        if duplicate_file.import_batch_id:
+            duplicate_batch = await db.get(ImportBatch, duplicate_file.import_batch_id)
+            duplicate_batch_name = duplicate_batch.name if duplicate_batch else None
         task = ProcessingTask(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -335,12 +648,15 @@ async def upload_file(
             task_id=task_id,
             parse_status=duplicate_status,
             polling_url=f"/api/v1/tasks/{task_id}",
+            batch_id=duplicate_file.import_batch_id,
+            batch_name=duplicate_batch_name,
         )
 
     # Create File record
     file_record = FileModel(
         tenant_id=tenant_id,
         user_id=user_id,
+        import_batch_id=import_batch.id if import_batch else None,
         filename=original_name,
         file_type=ft,
         storage_path=str(storage_path),
@@ -366,11 +682,7 @@ async def upload_file(
         status=TaskStatus.queued,
         retry_from="mineru",
         target_step="mineru",
-        stages={
-            "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
-            "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
-            "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
-        },
+        stages=_stage_template(),
     )
     db.add(task)
     await db.flush()
@@ -408,6 +720,8 @@ async def upload_file(
         task_id=task_id,
         parse_status="uploaded",
         polling_url=f"/api/v1/tasks/{task_id}",
+        batch_id=import_batch.id if import_batch else None,
+        batch_name=import_batch.name if import_batch else None,
     )
 
 
@@ -416,6 +730,7 @@ async def list_files(
     q: str | None = Query(None, description="Filename keyword"),
     status: str | None = Query(None, description="Comma-separated parse statuses"),
     subject: str | None = Query(None),
+    batch_id: uuid.UUID | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_async_session),
@@ -427,10 +742,13 @@ async def list_files(
         query = query.where(FileModel.filename.ilike(f"%{escaped}%", escape="\\"))
     if subject:
         query = query.where(FileModel.subject == subject)
+    if batch_id:
+        query = query.where(FileModel.import_batch_id == batch_id)
     if status:
         statuses = [item.strip() for item in status.split(",") if item.strip()]
         if statuses:
-            invalid = [item for item in statuses if item not in {status.value for status in ParseStatus}]
+            valid_statuses = {status.value for status in ParseStatus}
+            invalid = [item for item in statuses if item not in valid_statuses]
             if invalid:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
@@ -446,6 +764,171 @@ async def list_files(
     return PaginatedResponse(total=total or 0, page=page, page_size=page_size, items=items)
 
 
+@router.get("/batches", response_model=list[ImportBatchSummary])
+async def list_import_batches(
+    page_size: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """List import batches with status counts for resume dashboards."""
+    result = await db.execute(
+        select(ImportBatch)
+        .where(
+            ImportBatch.tenant_id == DEFAULT_TENANT_ID,
+            ImportBatch.user_id == DEFAULT_USER_ID,
+        )
+        .order_by(ImportBatch.updated_at.desc(), ImportBatch.created_at.desc())
+        .limit(page_size)
+    )
+    batches = list(result.scalars())
+    summaries: list[ImportBatchSummary] = []
+    for batch in batches:
+        files_result = await db.execute(
+            select(FileModel).where(FileModel.import_batch_id == batch.id)
+        )
+        files = list(files_result.scalars())
+        running_statuses = {
+            ParseStatus.preprocessing,
+            ParseStatus.parsing,
+            ParseStatus.normalizing,
+            ParseStatus.splitting,
+            ParseStatus.classifying,
+            ParseStatus.llm_correcting,
+        }
+        summaries.append(
+            ImportBatchSummary(
+                batch_id=batch.id,
+                name=batch.name,
+                description=batch.description,
+                total_count=len(files),
+                uploaded_count=sum(
+                    1 for item in files if item.parse_status == ParseStatus.uploaded
+                ),
+                running_count=sum(
+                    1 for item in files if item.parse_status in running_statuses
+                ),
+                failed_count=sum(
+                    1 for item in files if item.parse_status == ParseStatus.failed
+                ),
+                paused_count=sum(1 for item in files if item.error_code == "PAUSED"),
+                canceled_count=sum(1 for item in files if item.error_code == "CANCELED"),
+                review_pending_count=sum(
+                    1 for item in files if item.parse_status == ParseStatus.review_pending
+                ),
+                published_count=sum(
+                    1 for item in files if item.parse_status == ParseStatus.published
+                ),
+                archived_count=sum(
+                    1 for item in files if item.parse_status == ParseStatus.archived
+                ),
+                created_at=batch.created_at,
+                updated_at=batch.updated_at,
+            )
+        )
+    return summaries
+
+
+@router.get("/batches/{batch_id}", response_model=PaginatedResponse[FileInfo])
+async def get_import_batch_files(
+    batch_id: uuid.UUID,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(100, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """List files inside one import batch."""
+    batch = await db.get(ImportBatch, batch_id)
+    if not batch:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"Import batch {batch_id} not found")
+
+    query = select(FileModel).where(FileModel.import_batch_id == batch_id)
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    result = await db.execute(
+        query.order_by(FileModel.updated_at.desc(), FileModel.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    items = [await _build_file_info(db, file_rec) for file_rec in result.scalars().all()]
+    return PaginatedResponse(total=total or 0, page=page, page_size=page_size, items=items)
+
+
+@router.post("/bulk/retry", response_model=FileBulkActionResponse, status_code=202)
+async def retry_files_bulk(
+    body: FileBulkActionRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Retry selected files or every file in a batch."""
+    files = await _resolve_bulk_files(db, body)
+    results: list[FileBulkActionItemResult] = []
+    for file_rec in files:
+        try:
+            task = await _create_retry_task(
+                db,
+                file_rec,
+                retry_from_raw=body.retry_from,
+                target_step_raw=body.target_step,
+            )
+            results.append(_bulk_result(file_rec, ok=True, task_id=task.id))
+        except BusinessError as exc:
+            results.append(_bulk_result(file_rec, ok=False, message=exc.message))
+
+    success_count = sum(1 for item in results if item.ok)
+    return FileBulkActionResponse(
+        total=len(results),
+        success_count=success_count,
+        failed_count=len(results) - success_count,
+        items=results,
+    )
+
+
+@router.post("/bulk/pause", response_model=FileBulkActionResponse)
+async def pause_files_bulk(
+    body: FileBulkActionRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Pause selected active imports while keeping completed artifacts."""
+    files = await _resolve_bulk_files(db, body)
+    results: list[FileBulkActionItemResult] = []
+    for file_rec in files:
+        try:
+            await _pause_file_import(db, file_rec)
+            results.append(_bulk_result(file_rec, ok=True))
+        except BusinessError as exc:
+            results.append(_bulk_result(file_rec, ok=False, message=exc.message))
+
+    await db.commit()
+    success_count = sum(1 for item in results if item.ok)
+    return FileBulkActionResponse(
+        total=len(results),
+        success_count=success_count,
+        failed_count=len(results) - success_count,
+        items=results,
+    )
+
+
+@router.post("/bulk/cancel", response_model=FileBulkActionResponse)
+async def cancel_files_bulk(
+    body: FileBulkActionRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Cancel selected imports and remove temporary artifacts."""
+    files = await _resolve_bulk_files(db, body)
+    results: list[FileBulkActionItemResult] = []
+    for file_rec in files:
+        try:
+            await _cancel_file_import(db, file_rec)
+            results.append(_bulk_result(file_rec, ok=True))
+        except BusinessError as exc:
+            results.append(_bulk_result(file_rec, ok=False, message=exc.message))
+
+    await db.commit()
+    success_count = sum(1 for item in results if item.ok)
+    return FileBulkActionResponse(
+        total=len(results),
+        success_count=success_count,
+        failed_count=len(results) - success_count,
+        items=results,
+    )
+
+
 @router.post("/clear-all", status_code=204)
 async def clear_all_files(
     db: AsyncSession = Depends(get_async_session),
@@ -453,11 +936,7 @@ async def clear_all_files(
     """Cancel all active imports and remove temporary artifacts."""
     result = await db.execute(
         select(FileModel).where(
-            FileModel.parse_status.notin_([
-                ParseStatus.review_pending,
-                ParseStatus.published,
-                ParseStatus.archived
-            ]),
+            FileModel.parse_status.notin_(FINAL_PARSE_STATUSES),
             sqlalchemy.or_(FileModel.error_code != "CANCELED", FileModel.error_code.is_(None))
         )
     )
@@ -634,62 +1113,12 @@ async def retry_file(
     if not file_rec:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
 
-    if file_rec.parse_status not in (
-        ParseStatus.failed,
-        ParseStatus.partially_failed,
-        ParseStatus.uploaded,
-        ParseStatus.normalizing,
-        ParseStatus.splitting,
-        ParseStatus.classifying,
-        ParseStatus.review_pending,
-    ):
-        raise BusinessError(
-            ErrorCode.TASK_NOT_RETRYABLE,
-            f"File status '{file_rec.parse_status.value}' does not allow retry",
-        )
-
-    retry_from = None
-    if body.retry_from:
-        retry_from = RETRY_FROM_ALIASES.get(body.retry_from, body.retry_from)
-    target_step = body.target_step or retry_from or "classify"
-
-    stages = {
-        "mineru": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
-        "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
-        "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
-    }
-    if retry_from == "split":
-        stages["mineru"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
-    elif retry_from == "classify":
-        stages["mineru"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
-        stages["split"] = {"status": "succeeded", "progress": 1.0, "celery_task_id": None, "finished_at": None, "error": None}
-
-    # Create new processing task
-    task = ProcessingTask(
-        tenant_id=file_rec.tenant_id,
-        user_id=file_rec.user_id,
-        file_id=file_id,
-        task_type=TaskType.retry_file,
-        status=TaskStatus.queued,
-        retry_from=retry_from,
-        target_step=target_step,
-        stages=stages,
+    task = await _create_retry_task(
+        db,
+        file_rec,
+        retry_from_raw=body.retry_from,
+        target_step_raw=body.target_step,
     )
-    db.add(task)
-    file_rec.parse_status = ParseStatus.uploaded
-    await db.flush()
-
-    # Trigger Celery
-    try:
-        from app.tasks.parse_tasks import dispatch_import_pipeline
-        celery_result = dispatch_import_pipeline.delay(str(file_id), str(task.id))
-        task.celery_task_id = celery_result.id
-        await db.flush()
-    except Exception as exc:
-        message = "重试任务投递失败，请确认 Redis/Celery Worker 可用。"
-        logger.exception("Failed to dispatch retry task %s for file %s", task.id, file_id)
-        await _mark_dispatch_failed(db, file_id=file_id, task_id=task.id, message=message)
-        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
 
     return RetryResponse(
         task_id=task.id,
@@ -708,46 +1137,7 @@ async def pause_file_stage(
     if not file_rec:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
 
-    task_result = await db.execute(
-        select(ProcessingTask)
-        .where(
-            ProcessingTask.file_id == file_id,
-            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
-        )
-        .order_by(ProcessingTask.created_at.desc())
-    )
-    task = task_result.scalars().first()
-    if task is None:
-        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "当前没有可暂停的阶段任务。")
-
-    task.status = TaskStatus.canceled
-    task.error_code = "PAUSED"
-    task.error_message = "用户暂停阶段执行"
-    task.finished_at = datetime.now(timezone.utc)
-    if task.celery_task_id:
-        try:
-            from app.tasks.celery_app import celery_app
-
-            celery_app.control.revoke(task.celery_task_id, terminate=True)
-        except Exception:
-            pass
-
-    stage_payload = dict(task.stages or {})
-    for step_name, entry in stage_payload.items():
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("status") == TaskStatus.running.value:
-            entry["status"] = TaskStatus.canceled.value
-            entry["error"] = "用户暂停阶段执行"
-            entry["finished_at"] = datetime.now(timezone.utc).isoformat()
-            stage_payload[step_name] = entry
-            break
-    task.stages = stage_payload
-
-    file_rec.parse_status = ParseStatus.uploaded
-    file_rec.error_code = "PAUSED"
-    file_rec.error_message = "阶段已暂停，可稍后继续执行。"
-
+    await _pause_file_import(db, file_rec)
     await db.commit()
     return await get_file(file_id, db)
 
@@ -763,83 +1153,6 @@ async def delete_file(
     if not file_rec:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
 
-    published_count = await db.scalar(
-        select(func.count()).select_from(Question).where(Question.source_file_id == file_id)
-    )
-    if published_count:
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "已发布到正式题库的文件不能取消导入，请在题库中单独处理题目。",
-        )
-
-    task_result = await db.execute(
-        select(ProcessingTask).where(
-            ProcessingTask.file_id == file_id,
-            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
-        )
-    )
-    active_tasks = list(task_result.scalars())
-    for task in active_tasks:
-        task.status = TaskStatus.canceled
-        task.error_code = "CANCELED"
-        task.error_message = "用户取消导入"
-        task.finished_at = datetime.now(timezone.utc)
-        if task.celery_task_id:
-            try:
-                from app.tasks.celery_app import celery_app
-
-                celery_app.control.revoke(task.celery_task_id, terminate=True)
-            except Exception:
-                pass
-
-
-
-@router.delete("/{file_id}", status_code=204)
-async def delete_file(
-    file_id: uuid.UUID,
-    db: AsyncSession = Depends(get_async_session),
-):
-    """Cancel an import and remove temporary artifacts."""
-    result = await db.execute(select(FileModel).where(FileModel.id == file_id))
-    file_rec = result.scalar_one_or_none()
-    if not file_rec:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, f"File {file_id} not found")
-
-    published_count = await db.scalar(
-        select(func.count()).select_from(Question).where(Question.source_file_id == file_id)
-    )
-    if published_count:
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "已发布到正式题库的文件不能取消导入，请在题库中单独处理题目。",
-        )
-
-    task_result = await db.execute(
-        select(ProcessingTask).where(
-            ProcessingTask.file_id == file_id,
-            ProcessingTask.status.in_([TaskStatus.queued, TaskStatus.running]),
-        )
-    )
-    active_tasks = list(task_result.scalars())
-    for task in active_tasks:
-        task.status = TaskStatus.canceled
-        task.error_code = "CANCELED"
-        task.error_message = "用户取消导入"
-        task.finished_at = datetime.now(timezone.utc)
-        if task.celery_task_id:
-            try:
-                from app.tasks.celery_app import celery_app
-
-                celery_app.control.revoke(task.celery_task_id, terminate=True)
-            except Exception:
-                pass
-
-    await _cleanup_file_artifacts(db, file_rec)
-
-    file_rec.parse_status = ParseStatus.failed
-    file_rec.error_code = "CANCELED"
-    file_rec.error_message = "用户取消导入，临时文件已清理"
-    file_rec.failed_pages = None
-    file_rec.total_pages = None
+    await _cancel_file_import(db, file_rec)
     await db.commit()
 

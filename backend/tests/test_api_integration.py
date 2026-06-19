@@ -192,6 +192,153 @@ class TestFileAPI:
         ).scalar_one()
         assert task.status == TaskStatus.succeeded
 
+    async def test_upload_can_attach_file_to_import_batch(
+        self, client: AsyncClient, monkeypatch
+    ):
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        class DummyResult:
+            id = "batch-upload-celery"
+
+        monkeypatch.setattr(
+            dispatch_import_pipeline,
+            "delay",
+            lambda *args, **kwargs: DummyResult(),
+        )
+
+        resp = await client.post(
+            "/api/v1/files/upload",
+            data={"batch_name": "2026-06-20 讲义导入", "subject": "math"},
+            files={
+                "file": (
+                    "batch_exam.pdf",
+                    f"%PDF-1.4\n{uuid.uuid4()}".encode("utf-8"),
+                    "application/pdf",
+                )
+            },
+        )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["batch_id"]
+        assert body["batch_name"] == "2026-06-20 讲义导入"
+
+        batches_resp = await client.get("/api/v1/files/batches")
+        assert batches_resp.status_code == 200
+        batches = batches_resp.json()
+        batch = next(item for item in batches if item["batch_id"] == body["batch_id"])
+        assert batch["total_count"] == 1
+        assert batch["uploaded_count"] == 1
+
+        files_resp = await client.get(f"/api/v1/files/batches/{body['batch_id']}")
+        assert files_resp.status_code == 200
+        files_body = files_resp.json()
+        assert files_body["total"] == 1
+        assert files_body["items"][0]["batch_name"] == "2026-06-20 讲义导入"
+
+    async def test_bulk_retry_batch_creates_stage_tasks(
+        self, client: AsyncClient, db_session, monkeypatch
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.import_batch import ImportBatch
+        from app.models.processing_task import ProcessingTask, TaskType
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        batch = ImportBatch(tenant_id=TENANT_ID, user_id=USER_ID, name="批量重试")
+        db_session.add(batch)
+        await db_session.flush()
+        file_ids = [uuid.uuid4(), uuid.uuid4()]
+        for index, file_id in enumerate(file_ids):
+            db_session.add(
+                File(
+                    id=file_id,
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch.id,
+                    filename=f"retry_{index}.pdf",
+                    file_type=FileType.pdf,
+                    storage_path=f"/tmp/retry_{index}.pdf",
+                    subject="math",
+                    parse_status=ParseStatus.failed,
+                )
+            )
+        await db_session.flush()
+
+        class DummyResult:
+            id = "bulk-retry-celery"
+
+        monkeypatch.setattr(
+            dispatch_import_pipeline,
+            "delay",
+            lambda *args, **kwargs: DummyResult(),
+        )
+
+        resp = await client.post(
+            "/api/v1/files/bulk/retry",
+            json={
+                "batch_id": str(batch.id),
+                "retry_from": "split",
+                "target_step": "split",
+            },
+        )
+
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["success_count"] == 2
+        tasks = (
+            await db_session.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.file_id.in_(file_ids),
+                    ProcessingTask.task_type == TaskType.retry_file,
+                )
+            )
+        ).scalars().all()
+        assert len(tasks) == 2
+        assert all(task.retry_from == "split" for task in tasks)
+        assert all(task.target_step == "split" for task in tasks)
+        assert all(task.stages["mineru"]["status"] == "succeeded" for task in tasks)
+        assert all(task.stages["split"]["status"] == "queued" for task in tasks)
+
+    async def test_bulk_cancel_selected_files_marks_them_canceled(
+        self, client: AsyncClient, db_session
+    ):
+        from app.models.file import File, FileType, ParseStatus
+        from app.models.import_batch import ImportBatch
+
+        batch = ImportBatch(tenant_id=TENANT_ID, user_id=USER_ID, name="批量取消")
+        db_session.add(batch)
+        await db_session.flush()
+        file_ids = [uuid.uuid4(), uuid.uuid4()]
+        for index, file_id in enumerate(file_ids):
+            db_session.add(
+                File(
+                    id=file_id,
+                    tenant_id=TENANT_ID,
+                    user_id=USER_ID,
+                    import_batch_id=batch.id,
+                    filename=f"cancel_{index}.pdf",
+                    file_type=FileType.pdf,
+                    storage_path=f"/tmp/cancel_{index}.pdf",
+                    parse_status=ParseStatus.uploaded,
+                )
+            )
+        await db_session.flush()
+
+        resp = await client.post(
+            "/api/v1/files/bulk/cancel",
+            json={"file_ids": [str(file_ids[0])]},
+        )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["success_count"] == 1
+
+        canceled = await db_session.get(File, file_ids[0])
+        untouched = await db_session.get(File, file_ids[1])
+        assert canceled.parse_status == ParseStatus.failed
+        assert canceled.error_code == "CANCELED"
+        assert untouched.parse_status == ParseStatus.uploaded
+
     async def test_get_file_info_includes_binding_quality_warning(
         self,
         client: AsyncClient,
