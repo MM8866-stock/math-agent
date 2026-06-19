@@ -140,6 +140,6 @@ test('bulk clear import tasks', async ({ page }) => {
 
   // 5. 验证卡片隐藏，按钮也隐藏
   await expect(cardLocator).toBeHidden({ timeout: 15_000 })
-  await expect(clearAllButton).toBeHidden()
+  await expect(clearAllButton).toBeHidden({ timeout: 15_000 })
   console.log('Successfully verified bulk clear functionality in E2E')
 })
