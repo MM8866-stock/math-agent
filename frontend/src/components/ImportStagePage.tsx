@@ -4,17 +4,23 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import Link from "next/link";
 import { toast } from "sonner";
 import type { AxiosError } from "axios";
+import { FolderOpen, Pause, Play, RefreshCw, Upload, XCircle } from "lucide-react";
 import {
   cancelFile,
-  clearAllFiles,
+  cancelFilesBulk,
+  getImportBatchFiles,
   listFiles,
+  listImportBatches,
   pauseFileStage,
+  pauseFilesBulk,
   retryFile,
+  retryFilesBulk,
   uploadFile,
+  type FileBulkActionResponse,
   type FileInfo,
+  type ImportBatchSummary,
 } from "@/lib/api";
 import { IMPORT_STEP_META, IMPORT_STEP_ORDER, type ImportStep } from "@/lib/import-stages";
-import { StageFileCard } from "@/components/StageFileCard";
 import { useDropzone } from "react-dropzone";
 import {
   ACCEPTED_DROPZONE_TYPES,
@@ -34,6 +40,8 @@ type PendingImportFile = {
   size: number;
 };
 
+type BatchChoice = "all" | string;
+
 function getApiErrorMessage(err: unknown, fallback: string) {
   const error = err as AxiosError<ApiErrorResponse>;
   return error.response?.data?.error?.message || error.message || fallback;
@@ -41,6 +49,38 @@ function getApiErrorMessage(err: unknown, fallback: string) {
 
 function getStepStatus(file: FileInfo, step: ImportStep) {
   return file.latest_task?.steps?.find((item) => item.step === step)?.status;
+}
+
+function getStepProgress(file: FileInfo, step: ImportStep) {
+  const entry = file.latest_task?.steps?.find((item) => item.step === step);
+  return Math.round((entry?.progress ?? 0) * 100);
+}
+
+function statusLabel(value?: string | null) {
+  if (value === "running") return "进行中";
+  if (value === "succeeded") return "已完成";
+  if (value === "failed") return "失败";
+  if (value === "canceled") return "已暂停";
+  if (value === "review_pending") return "待审核";
+  if (value === "published") return "已发布";
+  if (value === "archived") return "已归档";
+  return "待处理";
+}
+
+function parseStatusLabel(value: string) {
+  const map: Record<string, string> = {
+    uploaded: "已上传",
+    preprocessing: "预处理",
+    parsing: "解析中",
+    normalizing: "整理中",
+    splitting: "切题中",
+    classifying: "分类中",
+    review_pending: "待审核",
+    published: "已发布",
+    failed: "失败",
+    archived: "已归档",
+  };
+  return map[value] || value;
 }
 
 function isImportComplete(file: FileInfo) {
@@ -92,36 +132,117 @@ function filesFromInput(input: HTMLInputElement) {
   return Array.from(input.files || []).filter(isSupportedImportFile);
 }
 
+function batchTotals(batch: ImportBatchSummary | null, batches: ImportBatchSummary[]) {
+  if (batch) return batch;
+  return batches.reduce(
+    (acc, item) => ({
+      ...acc,
+      total_count: acc.total_count + item.total_count,
+      uploaded_count: acc.uploaded_count + item.uploaded_count,
+      running_count: acc.running_count + item.running_count,
+      failed_count: acc.failed_count + item.failed_count,
+      paused_count: acc.paused_count + item.paused_count,
+      canceled_count: acc.canceled_count + item.canceled_count,
+      review_pending_count: acc.review_pending_count + item.review_pending_count,
+      published_count: acc.published_count + item.published_count,
+      archived_count: acc.archived_count + item.archived_count,
+    }),
+    {
+      batch_id: "all",
+      name: "全部批次",
+      total_count: 0,
+      uploaded_count: 0,
+      running_count: 0,
+      failed_count: 0,
+      paused_count: 0,
+      canceled_count: 0,
+      review_pending_count: 0,
+      published_count: 0,
+      archived_count: 0,
+      created_at: "",
+      updated_at: "",
+    },
+  );
+}
+
 export function ImportStagePage({ step }: { step: ImportStep }) {
   const meta = IMPORT_STEP_META[step];
   const [files, setFiles] = useState<FileInfo[]>([]);
+  const [batches, setBatches] = useState<ImportBatchSummary[]>([]);
+  const [selectedBatchId, setSelectedBatchId] = useState<BatchChoice>("all");
+  const [batchName, setBatchName] = useState(() => {
+    const now = new Date();
+    const date = now.toISOString().slice(0, 10);
+    return `${date} 讲义导入`;
+  });
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pendingFiles, setPendingFiles] = useState<PendingImportFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyRunIds, setBusyRunIds] = useState<Set<string>>(new Set());
   const [busyPauseIds, setBusyPauseIds] = useState<Set<string>>(new Set());
   const [busyCancelIds, setBusyCancelIds] = useState<Set<string>>(new Set());
+  const [bulkAction, setBulkAction] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
-  const [clearingAll, setClearingAll] = useState(false);
+  const initializedBatchRef = useRef(false);
 
-  const load = useCallback(async () => {
+  const selectedBatch = useMemo(
+    () => batches.find((item) => item.batch_id === selectedBatchId) || null,
+    [batches, selectedBatchId],
+  );
+  const totals = useMemo(() => batchTotals(selectedBatch, batches), [batches, selectedBatch]);
+  const visibleFileIds = useMemo(() => files.map((file) => file.file_id), [files]);
+  const selectedVisibleIds = useMemo(
+    () => visibleFileIds.filter((fileId) => selectedIds.has(fileId)),
+    [selectedIds, visibleFileIds],
+  );
+  const allVisibleSelected = files.length > 0 && selectedVisibleIds.length === files.length;
+
+  const loadFilesForBatch = useCallback(async (batchId: BatchChoice) => {
+    const res =
+      batchId === "all"
+        ? await listFiles({ status: "", page_size: 100 })
+        : await getImportBatchFiles(batchId, { page_size: 100 });
+    setFiles(
+      res.items.filter((file) => {
+        if (step === "mineru") return shouldShowInMineruStage(file);
+        if (step === "split") return shouldShowInSplitStage(file);
+        return shouldShowInClassifyStage(file);
+      }),
+    );
+  }, [step]);
+
+  const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listFiles({ status: "", page_size: 100 });
-      setFiles(
-        res.items.filter((file) => {
-          if (step === "mineru") return shouldShowInMineruStage(file);
-          if (step === "split") return shouldShowInSplitStage(file);
-          return shouldShowInClassifyStage(file);
-        }),
-      );
+      const items = await listImportBatches();
+      setBatches(items);
+
+      let batchToLoad = selectedBatchId;
+      if (!initializedBatchRef.current) {
+        initializedBatchRef.current = true;
+        if (items[0]) {
+          batchToLoad = items[0].batch_id;
+          setSelectedBatchId(items[0].batch_id);
+          setBatchName(items[0].name);
+        }
+      }
+
+      await loadFilesForBatch(batchToLoad);
     } catch (err) {
-      toast.error(getApiErrorMessage(err, "加载阶段文件失败"));
+      toast.error(getApiErrorMessage(err, "加载导入批次失败"));
     } finally {
       setLoading(false);
     }
-  }, [step]);
+  }, [loadFilesForBatch, selectedBatchId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refresh();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [refresh]);
 
   const nav = useMemo(
     () =>
@@ -131,13 +252,6 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
       })),
     [step],
   );
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void load();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [load]);
 
   const queueAcceptedFiles = useCallback((acceptedFiles: File[]) => {
     if (step !== "mineru" || acceptedFiles.length === 0) return;
@@ -169,27 +283,37 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
 
     setUploading(true);
     const uploadedIds = new Set<string>();
+    let nextBatchId: string | null = selectedBatchId === "all" ? null : selectedBatchId;
     try {
       for (const item of pendingFiles) {
-        await uploadFile(item.file, {
+        const response = await uploadFile(item.file, {
           subject: "math",
           stage: "high_school",
           license_type: "self",
+          batch_id: nextBatchId || undefined,
+          batch_name: nextBatchId ? undefined : batchName,
         });
+        if (response.batch_id && !nextBatchId) {
+          nextBatchId = response.batch_id;
+        }
         uploadedIds.add(item.id);
       }
+      if (nextBatchId) {
+        setSelectedBatchId(nextBatchId);
+      }
       setPendingFiles((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
-      toast.success(`已加入 ${uploadedIds.size} 个文件，开始 MinerU 解析`);
-      void load();
+      toast.success(`已加入 ${uploadedIds.size} 个文件到导入批次`);
+      await refresh();
     } catch (err) {
       if (uploadedIds.size > 0) {
         setPendingFiles((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
       }
       toast.error(getApiErrorMessage(err, "上传文件失败"));
+      await refresh();
     } finally {
       setUploading(false);
     }
-  }, [load, pendingFiles, step]);
+  }, [batchName, pendingFiles, refresh, selectedBatchId, step]);
 
   const onDrop = useCallback(
     async (acceptedFiles: File[]) => {
@@ -209,18 +333,13 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
 
   const clearPendingFiles = useCallback(() => {
     setPendingFiles([]);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-    if (folderInputRef.current) {
-      folderInputRef.current.value = "";
-    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (folderInputRef.current) folderInputRef.current.value = "";
   }, []);
 
   const handleFileSelection = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
-      const selectedFiles = filesFromInput(event.currentTarget);
-      queueAcceptedFiles(selectedFiles);
+      queueAcceptedFiles(filesFromInput(event.currentTarget));
     },
     [queueAcceptedFiles],
   );
@@ -238,12 +357,111 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
 
   const handleFolderSelection = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
-      const selectedFiles = filesFromInput(event.currentTarget);
-      queueAcceptedFiles(selectedFiles);
+      queueAcceptedFiles(filesFromInput(event.currentTarget));
       event.currentTarget.value = "";
     },
     [queueAcceptedFiles],
   );
+
+  const handleBatchChange = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
+    const value = event.currentTarget.value as BatchChoice;
+    setSelectedBatchId(value);
+    const batch = batches.find((item) => item.batch_id === value);
+    if (batch) setBatchName(batch.name);
+    setSelectedIds(new Set());
+  }, [batches]);
+
+  const toggleAllVisible = useCallback(() => {
+    setSelectedIds((prev) => {
+      if (allVisibleSelected) {
+        return new Set(Array.from(prev).filter((fileId) => !visibleFileIds.includes(fileId)));
+      }
+      return new Set([...Array.from(prev), ...visibleFileIds]);
+    });
+  }, [allVisibleSelected, visibleFileIds]);
+
+  const toggleSelected = useCallback((fileId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileId)) next.delete(fileId);
+      else next.add(fileId);
+      return next;
+    });
+  }, []);
+
+  const summarizeBulk = useCallback((result: FileBulkActionResponse, successText: string) => {
+    if (result.failed_count > 0) {
+      toast.warning(`${successText}：成功 ${result.success_count} 个，失败 ${result.failed_count} 个`);
+      return;
+    }
+    toast.success(`${successText}：${result.success_count} 个文件`);
+  }, []);
+
+  const runBulkForSelected = useCallback(async () => {
+    if (selectedVisibleIds.length === 0) return;
+    setBulkAction("run-selected");
+    try {
+      const result = await retryFilesBulk({
+        file_ids: selectedVisibleIds,
+        retry_from: meta.retryFrom,
+        target_step: meta.targetStep,
+      });
+      summarizeBulk(result, `已启动${meta.label}`);
+      await refresh();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, `批量启动${meta.label}失败`));
+    } finally {
+      setBulkAction(null);
+    }
+  }, [meta.label, meta.retryFrom, meta.targetStep, refresh, selectedVisibleIds, summarizeBulk]);
+
+  const runCurrentBatch = useCallback(async () => {
+    if (selectedBatchId === "all") return;
+    setBulkAction("run-batch");
+    try {
+      const result = await retryFilesBulk({
+        batch_id: selectedBatchId,
+        retry_from: meta.retryFrom,
+        target_step: meta.targetStep,
+      });
+      summarizeBulk(result, `当前批次已启动${meta.label}`);
+      await refresh();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, `启动当前批次${meta.label}失败`));
+    } finally {
+      setBulkAction(null);
+    }
+  }, [meta.label, meta.retryFrom, meta.targetStep, refresh, selectedBatchId, summarizeBulk]);
+
+  const pauseBulkForSelected = useCallback(async () => {
+    if (selectedVisibleIds.length === 0) return;
+    setBulkAction("pause-selected");
+    try {
+      const result = await pauseFilesBulk({ file_ids: selectedVisibleIds });
+      summarizeBulk(result, "已暂停选中文件");
+      await refresh();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "批量暂停失败"));
+    } finally {
+      setBulkAction(null);
+    }
+  }, [refresh, selectedVisibleIds, summarizeBulk]);
+
+  const cancelBulkForSelected = useCallback(async () => {
+    if (selectedVisibleIds.length === 0) return;
+    if (!window.confirm(`确定取消选中的 ${selectedVisibleIds.length} 个导入任务吗？`)) return;
+    setBulkAction("cancel-selected");
+    try {
+      const result = await cancelFilesBulk({ file_ids: selectedVisibleIds });
+      summarizeBulk(result, "已取消选中文件");
+      setSelectedIds(new Set());
+      await refresh();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "批量取消失败"));
+    } finally {
+      setBulkAction(null);
+    }
+  }, [refresh, selectedVisibleIds, summarizeBulk]);
 
   const handleRun = useCallback(
     async (file: FileInfo) => {
@@ -254,7 +472,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
           target_step: meta.targetStep,
         });
         toast.success(`已启动${meta.label}`);
-        void load();
+        await refresh();
       } catch (err) {
         toast.error(getApiErrorMessage(err, `启动${meta.label}失败`));
       } finally {
@@ -265,7 +483,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
         });
       }
     },
-    [load, meta.label, meta.retryFrom, meta.targetStep],
+    [meta.label, meta.retryFrom, meta.targetStep, refresh],
   );
 
   const handlePause = useCallback(
@@ -274,7 +492,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
       try {
         await pauseFileStage(file.file_id);
         toast.success("阶段已暂停");
-        void load();
+        await refresh();
       } catch (err) {
         toast.error(getApiErrorMessage(err, "暂停阶段失败"));
       } finally {
@@ -285,16 +503,17 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
         });
       }
     },
-    [load],
+    [refresh],
   );
 
   const handleCancelImport = useCallback(
     async (file: FileInfo) => {
+      if (!window.confirm(`确定取消导入 ${file.filename} 吗？`)) return;
       setBusyCancelIds((prev) => new Set(prev).add(file.file_id));
       try {
         await cancelFile(file.file_id);
         toast.success("导入已取消");
-        void load();
+        await refresh();
       } catch (err) {
         toast.error(getApiErrorMessage(err, "取消导入失败"));
       } finally {
@@ -305,48 +524,22 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
         });
       }
     },
-    [load],
+    [refresh],
   );
-
-  const handleClearAll = useCallback(async () => {
-    if (!window.confirm("确定要取消当前所有正在导入的任务并清理临时文件吗？此操作不可逆。")) {
-      return;
-    }
-    setClearingAll(true);
-    try {
-      await clearAllFiles();
-      toast.success("已清空所有导入任务");
-      void load();
-    } catch (err) {
-      toast.error(getApiErrorMessage(err, "清空导入任务失败"));
-    } finally {
-      setClearingAll(false);
-    }
-  }, [load]);
 
   return (
     <main className="min-h-screen bg-slate-50 p-6">
-      <div className="mx-auto max-w-7xl space-y-6">
+      <div className="mx-auto max-w-7xl space-y-5">
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold text-slate-900">导入中心</h1>
             <p className="mt-2 text-sm text-slate-500">{meta.description}</p>
           </div>
           <nav className="flex flex-wrap gap-3 text-sm">
-            {files.length > 0 && (
-              <button
-                type="button"
-                onClick={handleClearAll}
-                disabled={clearingAll}
-                className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-red-700 hover:bg-red-100 disabled:opacity-40"
-              >
-                {clearingAll ? "清空中..." : "清空所有任务"}
-              </button>
-            )}
-            <Link href="/review" className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">
+            <Link href="/review" className="rounded-md border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">
               审核区
             </Link>
-            <Link href="/files" className="rounded-lg border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">
+            <Link href="/files" className="rounded-md border bg-white px-4 py-2 text-slate-700 hover:bg-slate-50">
               文件库
             </Link>
           </nav>
@@ -357,7 +550,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
             <Link
               key={item.route}
               href={item.route}
-              className={`rounded-xl border px-4 py-4 ${
+              className={`rounded-md border px-4 py-4 ${
                 item.active
                   ? "border-blue-600 bg-blue-50 text-blue-800"
                   : "bg-white text-slate-700 hover:bg-slate-50"
@@ -369,13 +562,67 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
           ))}
         </section>
 
+        <section className="rounded-md border bg-white p-4 shadow-sm">
+          <div className="grid gap-4 lg:grid-cols-[minmax(260px,360px)_1fr]">
+            <div className="space-y-3">
+              <label className="block text-sm font-medium text-slate-700" htmlFor="import-batch-select">
+                导入批次
+              </label>
+              <select
+                id="import-batch-select"
+                value={selectedBatchId}
+                onChange={handleBatchChange}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              >
+                <option value="all">全部批次</option>
+                {batches.map((batch) => (
+                  <option key={batch.batch_id} value={batch.batch_id}>
+                    {batch.name}（{batch.total_count}）
+                  </option>
+                ))}
+              </select>
+              {step === "mineru" && (
+                <input
+                  type="text"
+                  value={batchName}
+                  onChange={(event) => setBatchName(event.currentTarget.value)}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-800"
+                  placeholder="新批次名称"
+                />
+              )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div className="rounded-md border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">总文件</p>
+                <p className="mt-1 text-2xl font-semibold text-slate-900">{totals.total_count}</p>
+              </div>
+              <div className="rounded-md border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">运行中</p>
+                <p className="mt-1 text-2xl font-semibold text-blue-700">{totals.running_count}</p>
+              </div>
+              <div className="rounded-md border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">失败/暂停</p>
+                <p className="mt-1 text-2xl font-semibold text-amber-700">
+                  {totals.failed_count + totals.paused_count}
+                </p>
+              </div>
+              <div className="rounded-md border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">待审核</p>
+                <p className="mt-1 text-2xl font-semibold text-emerald-700">
+                  {totals.review_pending_count}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {step === "mineru" && (
-          <section className="rounded-2xl border bg-white p-6 shadow-sm">
+          <section className="rounded-md border bg-white p-5 shadow-sm">
             <div
               {...getRootProps()}
               data-testid="import-dropzone"
               onClick={() => fileInputRef.current?.click()}
-              className={`rounded-2xl border-2 border-dashed p-8 text-center transition ${
+              className={`rounded-md border-2 border-dashed p-6 text-center transition ${
                 isDragActive ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-slate-50"
               }`}
             >
@@ -393,9 +640,10 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                 aria-label="选择文件"
                 tabIndex={uploading ? -1 : 0}
                 aria-disabled={uploading}
-                className="relative inline-flex cursor-pointer overflow-hidden rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 aria-disabled:pointer-events-none aria-disabled:opacity-40"
+                className="relative inline-flex cursor-pointer items-center gap-2 overflow-hidden rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 aria-disabled:pointer-events-none aria-disabled:opacity-40"
               >
-                <span>{uploading ? "上传中" : "选择文件"}</span>
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                {uploading ? "上传中" : "选择文件"}
                 <input
                   ref={fileInputRef}
                   data-testid="file-input"
@@ -406,9 +654,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   tabIndex={-1}
                   aria-hidden="true"
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  onChange={(event) => {
-                    handleFileSelection(event);
-                  }}
+                  onChange={handleFileSelection}
                 />
               </span>
               <span
@@ -416,9 +662,10 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                 aria-label="选择文件夹"
                 tabIndex={uploading ? -1 : 0}
                 aria-disabled={uploading}
-                className="relative inline-flex cursor-pointer overflow-hidden rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 aria-disabled:pointer-events-none aria-disabled:opacity-40"
+                className="relative inline-flex cursor-pointer items-center gap-2 overflow-hidden rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 aria-disabled:pointer-events-none aria-disabled:opacity-40"
               >
-                <span>{uploading ? "上传中" : "选择文件夹"}</span>
+                <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                {uploading ? "上传中" : "选择文件夹"}
                 <input
                   ref={folderInputRef}
                   data-testid="folder-input"
@@ -429,101 +676,235 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                   aria-hidden="true"
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
-                  onChange={(event) => {
-                    handleFolderSelection(event);
-                  }}
+                  onChange={handleFolderSelection}
                 />
               </span>
               <button
                 type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void uploadPendingFiles();
-                }}
-                disabled={uploading || pendingFiles.length === 0}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+                onClick={() => void uploadPendingFiles()}
+                disabled={uploading || pendingFiles.length === 0 || batchName.trim() === ""}
+                className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
               >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 {uploading ? "上传中" : "上传待处理"}
               </button>
               <button
                 type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  clearPendingFiles();
-                }}
+                onClick={clearPendingFiles}
                 disabled={uploading || pendingFiles.length === 0}
                 data-testid="clear-pending-files"
-                className="rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
+                className="rounded-md border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
               >
                 清空
               </button>
             </div>
-            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-medium text-slate-700">
                   待上传队列 {pendingFiles.length} 个文件
                 </p>
-                <p className="text-xs text-slate-500">
-                  选择后可继续追加，点击“上传待处理”统一提交。
-                </p>
+                <p className="text-xs text-slate-500">上传时会归入当前批次或上方新批次名称。</p>
               </div>
               {pendingFiles.length === 0 ? (
                 <p className="mt-3 text-sm text-slate-500">当前还没有待上传文件。</p>
               ) : (
-                <div className="mt-3 max-h-56 space-y-2 overflow-y-auto">
-                  {pendingFiles.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-slate-800">{item.path}</p>
-                        <p className="text-xs text-slate-500">{formatFileSize(item.size)}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setPendingFiles((prev) => prev.filter((pending) => pending.id !== item.id));
-                        }}
-                        disabled={uploading}
-                        className="rounded-lg border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-                      >
-                        移除
-                      </button>
-                    </div>
-                  ))}
+                <div className="mt-3 max-h-56 overflow-y-auto">
+                  <table className="w-full table-fixed text-left text-sm">
+                    <tbody className="divide-y divide-slate-200">
+                      {pendingFiles.map((item) => (
+                        <tr key={item.id} className="bg-white">
+                          <td className="truncate px-3 py-2 font-medium text-slate-800">{item.path}</td>
+                          <td className="w-28 px-3 py-2 text-xs text-slate-500">
+                            {formatFileSize(item.size)}
+                          </td>
+                          <td className="w-20 px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingFiles((prev) =>
+                                  prev.filter((pending) => pending.id !== item.id),
+                                )
+                              }
+                              disabled={uploading}
+                              className="rounded-md border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                            >
+                              移除
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
           </section>
         )}
 
-        {loading ? (
-          <section className="rounded-2xl border bg-white p-8 text-sm text-slate-500 shadow-sm">
-            正在加载阶段文件...
-          </section>
-        ) : files.length === 0 ? (
-          <section className="rounded-2xl border bg-white p-8 text-sm text-slate-500 shadow-sm">
-            当前阶段没有可处理文件。
-          </section>
-        ) : (
-          <section className="space-y-4">
-            {files.map((file) => (
-              <StageFileCard
-                key={file.file_id}
-                file={file}
-                step={step}
-                onRun={handleRun}
-                onPause={handlePause}
-                onCancelImport={handleCancelImport}
-                running={busyRunIds.has(file.file_id)}
-                pausing={busyPauseIds.has(file.file_id)}
-                canceling={busyCancelIds.has(file.file_id)}
-              />
-            ))}
-          </section>
-        )}
+        <section className="rounded-md border bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">{meta.label}任务</p>
+              <p className="mt-1 text-xs text-slate-500">
+                当前列表 {files.length} 个，已选 {selectedVisibleIds.length} 个
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void runBulkForSelected()}
+                disabled={selectedVisibleIds.length === 0 || bulkAction !== null}
+                className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+              >
+                <Play className="h-4 w-4" aria-hidden="true" />
+                运行选中
+              </button>
+              <button
+                type="button"
+                onClick={() => void runCurrentBatch()}
+                disabled={selectedBatchId === "all" || bulkAction !== null}
+                className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-40"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                继续当前批次
+              </button>
+              <button
+                type="button"
+                onClick={() => void pauseBulkForSelected()}
+                disabled={selectedVisibleIds.length === 0 || bulkAction !== null}
+                className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Pause className="h-4 w-4" aria-hidden="true" />
+                暂停选中
+              </button>
+              <button
+                type="button"
+                onClick={() => void cancelBulkForSelected()}
+                disabled={selectedVisibleIds.length === 0 || bulkAction !== null}
+                className="inline-flex items-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
+              >
+                <XCircle className="h-4 w-4" aria-hidden="true" />
+                取消选中
+              </button>
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="p-8 text-sm text-slate-500">正在加载阶段文件...</div>
+          ) : files.length === 0 ? (
+            <div className="p-8 text-sm text-slate-500">当前阶段没有可处理文件。</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="min-w-full table-fixed text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="w-12 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label="选择当前页全部文件"
+                        checked={allVisibleSelected}
+                        onChange={toggleAllVisible}
+                        className="h-4 w-4 rounded border-slate-300"
+                      />
+                    </th>
+                    <th className="w-[34%] px-4 py-3">文件</th>
+                    <th className="w-28 px-4 py-3">状态</th>
+                    <th className="w-36 px-4 py-3">本阶段</th>
+                    <th className="w-28 px-4 py-3">草稿</th>
+                    <th className="w-52 px-4 py-3">错误</th>
+                    <th className="w-64 px-4 py-3 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {files.map((file) => {
+                    const stepStatus = getStepStatus(file, step) || "queued";
+                    const progress = getStepProgress(file, step);
+                    const canPause = file.latest_task?.status === "running" && stepStatus === "running";
+                    const canRun = stepStatus !== "running";
+                    return (
+                      <tr key={file.file_id} className="bg-white hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <input
+                            type="checkbox"
+                            aria-label={`选择 ${file.filename}`}
+                            checked={selectedIds.has(file.file_id)}
+                            onChange={() => toggleSelected(file.file_id)}
+                            className="h-4 w-4 rounded border-slate-300"
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="truncate font-medium text-slate-900">{file.filename}</p>
+                          <p className="mt-1 truncate text-xs text-slate-500">
+                            {file.batch_name || "未归入批次"} · {file.file_id}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">
+                          {parseStatusLabel(file.parse_status)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className="h-full rounded-full bg-blue-600"
+                              style={{ width: `${progress}%` }}
+                            />
+                          </div>
+                          <p className="mt-1 text-xs text-slate-500">{statusLabel(stepStatus)}</p>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">
+                          {file.draft_count} 题
+                          {file.low_confidence_count > 0 && (
+                            <span className="ml-1 text-amber-700">
+                              / {file.low_confidence_count} 低置信
+                            </span>
+                          )}
+                        </td>
+                        <td className="truncate px-4 py-3 text-red-600">
+                          {file.error?.message || "-"}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleRun(file)}
+                              disabled={!canRun || busyRunIds.has(file.file_id)}
+                              className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                            >
+                              {busyRunIds.has(file.file_id) ? "启动中" : "运行"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePause(file)}
+                              disabled={!canPause || busyPauseIds.has(file.file_id)}
+                              className="rounded-md border px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                            >
+                              {busyPauseIds.has(file.file_id) ? "暂停中" : "暂停"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleCancelImport(file)}
+                              disabled={busyCancelIds.has(file.file_id)}
+                              className="rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-40"
+                            >
+                              {busyCancelIds.has(file.file_id) ? "取消中" : "取消"}
+                            </button>
+                            {file.parse_status === "review_pending" && (
+                              <Link
+                                href={`/review?file_id=${file.file_id}`}
+                                className="rounded-md border px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                              >
+                                审核
+                              </Link>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       </div>
     </main>
   );

@@ -22,6 +22,8 @@ export type UploadMetadata = {
   source_year?: number
   source_region?: string
   license_type?: string
+  batch_id?: string
+  batch_name?: string
 }
 
 export type UploadResponse = {
@@ -29,10 +31,14 @@ export type UploadResponse = {
   task_id: string
   parse_status: string
   polling_url: string
+  batch_id?: string | null
+  batch_name?: string | null
 }
 
 export type FileInfo = {
   file_id: string
+  batch_id?: string | null
+  batch_name?: string | null
   filename: string
   file_type: string
   subject?: string | null
@@ -73,6 +79,7 @@ export type FileSearchParams = {
   q?: string
   status?: string
   subject?: string
+  batch_id?: string
   page?: number
   page_size?: number
 }
@@ -100,6 +107,37 @@ export type RetryResponse = {
   task_id: string
   parse_status: string
   polling_url: string
+}
+
+export type ImportBatchSummary = {
+  batch_id: string
+  name: string
+  description?: string | null
+  total_count: number
+  uploaded_count: number
+  running_count: number
+  failed_count: number
+  paused_count: number
+  canceled_count: number
+  review_pending_count: number
+  published_count: number
+  archived_count: number
+  created_at: string
+  updated_at: string
+}
+
+export type FileBulkActionRequest = {
+  file_ids?: string[]
+  batch_id?: string
+  retry_from?: string
+  target_step?: string
+}
+
+export type FileBulkActionResponse = {
+  total: number
+  success_count: number
+  failed_count: number
+  items: Array<{ file_id: string; ok: boolean; task_id?: string | null; message?: string | null }>
 }
 
 export type TaskStatus = {
@@ -353,6 +391,18 @@ export async function listFiles(params: FileSearchParams = {}) {
   return data
 }
 
+export async function listImportBatches() {
+  const { data } = await api.get<ImportBatchSummary[]>('/files/batches')
+  return data
+}
+
+export async function getImportBatchFiles(batchId: string, params: { page?: number; page_size?: number } = {}) {
+  const { data } = await api.get<PaginatedResponse<FileInfo>>(`/files/batches/${batchId}`, {
+    params: definedParams({ page: 1, page_size: 100, ...params }),
+  })
+  return data
+}
+
 export async function updateFile(fileId: string, body: FilePatchRequest) {
   const { data } = await api.patch<FileInfo>(`/files/${fileId}`, body)
   return data
@@ -367,6 +417,21 @@ export async function getFilePages(fileId: string, pageNo?: number) {
 
 export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
   const { data } = await api.post<RetryResponse>(`/files/${fileId}/retry`, body)
+  return data
+}
+
+export async function retryFilesBulk(body: FileBulkActionRequest) {
+  const { data } = await api.post<FileBulkActionResponse>('/files/bulk/retry', body)
+  return data
+}
+
+export async function pauseFilesBulk(body: FileBulkActionRequest) {
+  const { data } = await api.post<FileBulkActionResponse>('/files/bulk/pause', body)
+  return data
+}
+
+export async function cancelFilesBulk(body: FileBulkActionRequest) {
+  const { data } = await api.post<FileBulkActionResponse>('/files/bulk/cancel', body)
   return data
 }
 

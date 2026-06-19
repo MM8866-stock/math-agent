@@ -59,3 +59,99 @@ test('mineru stage clear button resets the pending upload picker', async ({ page
   await (await chooserPromise).setFiles(pdfPath)
   await expect(page.getByText('待上传队列 1 个文件')).toBeVisible()
 })
+
+test('stage workstation supports batch selection and bulk run payload', async ({ page }) => {
+  const bulkRequests: unknown[] = []
+
+  await page.route('**/api/v1/files/batches/batch-1**', async (route) => {
+    await route.fulfill({
+      json: {
+        total: 1,
+        page: 1,
+        page_size: 100,
+        items: [
+          {
+            file_id: 'file-ready-split',
+            batch_id: 'batch-1',
+            batch_name: '昨天未完成批次',
+            filename: 'split-ready.pdf',
+            file_type: 'pdf',
+            subject: 'math',
+            stage: 'high_school',
+            grade: null,
+            total_pages: 3,
+            parse_status: 'uploaded',
+            draft_count: 0,
+            low_confidence_count: 0,
+            quality_warnings: [],
+            error: null,
+            latest_task: {
+              task_id: 'task-mineru',
+              status: 'succeeded',
+              current_step: 'mineru',
+              steps: [
+                { step: 'mineru', status: 'succeeded', progress: 1 },
+                { step: 'split', status: 'queued', progress: 0 },
+                { step: 'classify', status: 'queued', progress: 0 },
+              ],
+              started_at: null,
+              finished_at: null,
+            },
+            created_at: '2026-06-19T00:00:00Z',
+            updated_at: '2026-06-19T00:00:00Z',
+          },
+        ],
+      },
+    })
+  })
+
+  await page.route('**/api/v1/files/batches', async (route) => {
+    await route.fulfill({
+      json: [
+        {
+          batch_id: 'batch-1',
+          name: '昨天未完成批次',
+          description: null,
+          total_count: 1,
+          uploaded_count: 1,
+          running_count: 0,
+          failed_count: 0,
+          paused_count: 0,
+          canceled_count: 0,
+          review_pending_count: 0,
+          published_count: 0,
+          archived_count: 0,
+          created_at: '2026-06-19T00:00:00Z',
+          updated_at: '2026-06-19T00:00:00Z',
+        },
+      ],
+    })
+  })
+
+  await page.route('**/api/v1/files/bulk/retry', async (route) => {
+    bulkRequests.push(route.request().postDataJSON())
+    await route.fulfill({
+      status: 202,
+      json: {
+        total: 1,
+        success_count: 1,
+        failed_count: 0,
+        items: [{ file_id: 'file-ready-split', ok: true, task_id: 'task-split' }],
+      },
+    })
+  })
+
+  await page.goto('/import/split')
+  await expect(page.getByLabel('导入批次')).toHaveValue('batch-1')
+  await expect(page.getByText('split-ready.pdf')).toBeVisible()
+
+  await page.getByLabel('选择 split-ready.pdf').check()
+  await page.getByRole('button', { name: '运行选中' }).click()
+
+  await expect.poll(() => bulkRequests.length).toBe(1)
+  expect(bulkRequests[0]).toEqual({
+    file_ids: ['file-ready-split'],
+    retry_from: 'split',
+    target_step: 'split',
+  })
+})
