@@ -228,7 +228,7 @@ if (-not $SkipWorker) {
         $workerErr = Join-Path $runtimeRoot "celery-stderr.log"
         $workerStarted = Start-BackgroundProcess `
             -FilePath $pythonCommand `
-            -ArgumentList @("-m", "celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=solo") `
+            -ArgumentList @("-m", "celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=solo", "--without-gossip", "--without-mingle", "--without-heartbeat") `
             -WorkingDirectory $backendDir `
             -StdoutLog $workerOut `
             -StderrLog $workerErr
