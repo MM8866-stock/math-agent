@@ -137,6 +137,8 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
 - 页面最终展示是否一致
 - 控制台或网络是否有异常
 
+**记录归档位置（强制）**：联调记录不要只留在会话或终端里，必须落库到 `docs/reports/` 下的联调记录文件（如 `docs/reports/integration-test-log.md`，没有就新建并在 `docs/reports/` 索引里登记）。每次真实联调至少追加一条，包含上面字段加测试日期和结论（通过 / 失败 / 部分通过）。否则换会话或换 agent 后记录全部丢失，无法证明交付质量。
+
 ### 5.4 展示环境专项测试
 
 导入页至少要测这些展示场景：
@@ -346,7 +348,103 @@ for ($i=0; $i -lt 120; $i++) {
 - 审核区能打开该文件的草稿列表
 - 导入页刷新后不应再次出现该文件
 
-## 9. Celery 队列检查
+## 9. 交付质量验收（最重要，且最容易被漏掉）
+
+前面 1-8 节验证的是**管道在流动**：状态会流转、页面会刷新、按钮会变。但用户真正交付的是**题库内容**，不是流程。`draft_count > 0` 只证明切出了东西，不证明切对了。以下情况会让 1-8 节全绿，却交付失败：
+
+- 一道题被切成两道，或两道题被合并成一道（串题 / 漏题）。
+- 题干完整但答案张冠李戴（A 题的答案绑到 B 题）。
+- 公式渲染成乱码、图片丢失或绑错题。
+- 选择题选项缺失或顺序错乱。
+- 分类把代数题判成几何题，难度明显不合理。
+- 跨页题目只切到前半页。
+
+**判定原则**：交付质量验收不看 `draft_count` 这种计数，只看**抽样出来的具体题目内容对不对**。任何一条质量验收不做，本次联调结论不能写“通过”，最多写“流程通过，内容未验收”。
+
+### 9.1 内容质量必检项（逐题抽样）
+
+每个真实文件，按 `draft_count` 抽样：少于 20 题全检，20-100 题抽 20%（且不少于 10 题），超过 100 题抽至少 20 题且覆盖首尾。抽样必须包含低置信项。
+
+逐题核对（对照原始 PDF/DOCX 的同一道题）：
+
+| 维度 | 检查内容 | 对应字段 |
+| --- | --- | --- |
+| 题干完整 | 题干无截断、无串入上/下一题内容 | `stem_text` |
+| 边界正确 | 一道题不被切成多道，多道不被并成一道 | `question_no` 连续性、相邻 draft |
+| 题型正确 | 选择/填空/解答/证明判定与原题一致 | `question_type` |
+| 选项齐全 | 选择题选项数量、字母、内容正确 | `options_json` |
+| 答案对应 | 答案确实属于这道题，不是隔壁题的 | `answer_text` |
+| 解析对应 | 解析与题目匹配，无错位 | `solution_text` |
+| 公式正确 | 公式渲染正确，不是乱码或丢失 | `formulas`、`raw_markdown` |
+| 图片正确 | 图片存在且绑到正确题目 | `figures` |
+| 来源可追 | 来源页码与原文一致，跨页题完整 | `source_pages` |
+
+抽样取 draft 详情：
+
+```powershell
+$draftId = '<draft_id>'
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/question-drafts/$draftId" -Method Get | ConvertTo-Json -Depth 8
+```
+
+按文件列出所有 draft 概要（用于核对题号连续性、题型分布）：
+
+```powershell
+$fileId = '<file_id>'
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/question-drafts?file_id=$fileId&page_size=100" -Method Get |
+  Select-Object -ExpandProperty items |
+  Select-Object question_no, question_type, content_status, confidence, binding_status |
+  Format-Table
+```
+
+### 9.2 利用系统已有的质量信号（先看机器判定，再人工抽样）
+
+后端在切题阶段已经跑了内容质量检查，结果落在 `ingestion-issues` 和每个 draft 的状态字段上。不要绕过它们重新发明检查，先把这些信号读出来，定位“系统自己都觉得有问题”的题，优先人工核对：
+
+```powershell
+$draftId = '<draft_id>'
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/question-drafts/$draftId/ingestion-issues" -Method Get |
+  Select-Object stage, issue_type, severity, message | Format-Table
+```
+
+需要重点关注的信号：
+
+- `content_status = needs_review`：系统已判定该题内容有问题（空题干、题型未识别、选项不足等），必须人工核对。
+- `binding_status = low_confidence` 或 `failed`：题目与 OCR 块绑定不可靠，常见于公式题、跨页题。
+- `confidence < 0.65`：解析置信度偏低。
+- issue 里出现 `empty_stem` / `short_stem` / `unknown_question_type` / `choice_options_missing` / `missing_answer` / `multi_page_question`：逐条对照原文确认。
+
+验收要求：**所有 `severity = error` 的 issue 必须在审核区可见且能被处理；不能出现机器判定有问题、但页面把它当正常待审题展示。** 这是第 9 节和第 5 节的交叉点——质量问题也必须在前端如实暴露。
+
+### 9.3 分类与难度验收
+
+分类阶段成功（`classify.status = succeeded`）不等于分类正确。抽样核对：
+
+1. `primary_topic_id` 对应的知识点与题目实际考点一致（不是张冠李戴）。
+2. `knowledge_points` 不为空且合理。
+3. `difficulty` / `difficulty_label` 与题目实际难度大致相符，没有明显离谱（简单计算题被判最高难度）。
+4. `classification_status = failed` 的题，`classification_error` 有可解释原因，且审核页能看到。
+
+```powershell
+$fileId = '<file_id>'
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/question-drafts?file_id=$fileId&page_size=100" -Method Get |
+  Select-Object -ExpandProperty items |
+  Select-Object question_no, primary_topic_id, difficulty, difficulty_label, classification_status, classification_confidence |
+  Format-Table
+```
+
+### 9.4 交付门槛（满足才算“可交付”）
+
+一个文件走完三阶段后，只有同时满足以下条件，本次联调才能写“可交付”：
+
+1. 抽样题目的题干、边界、题型、答案、解析、公式、图片全部正确（9.1）。
+2. 所有 `error` 级 ingestion issue 已在审核区暴露，没有被伪装成正常题（9.2）。
+3. 分类与难度抽样核对无明显错误（9.3）。
+4. 题号连续，无凭空多出或丢失的题（核对总题数与原文）。
+5. 审核员仅凭审核页就能完成审核，不需要回去翻原始 PDF 才能发现错切。
+
+任一条不满足，结论写“流程通过，内容不可交付”，并在联调记录里列出具体错题的 `draft_id` 和问题类型。
+
+## 10. Celery 队列检查
 
 真实联调前先确认没有历史任务阻塞：
 
@@ -359,7 +457,7 @@ Pop-Location
 
 如果发现历史积压任务影响测试，不要直接删除业务数据。先记录任务和文件 ID，再按测试目标决定是否暂停、取消或清理队列。
 
-## 10. 常见问题排查
+## 11. 常见问题排查
 
 ### 页面没变化
 
@@ -404,7 +502,7 @@ Pop-Location
 5. 检查按钮是否仍处于 `启动中` / `上传中` 等临时状态。
 6. 检查控制台是否有渲染错误导致局部组件未更新。
 
-## 11. 提交前检查清单
+## 12. 提交前检查清单
 
 提交前至少完成：
 
@@ -418,4 +516,6 @@ Pop-Location
 - [ ] 已检查控制台错误和关键网络请求
 - [ ] 已验证成功、失败、运行中至少一种页面状态
 - [ ] 已确认服务实际 PID 和页面 DOM，不只看脚本输出
+- [ ] 涉及切题/分类/解析逻辑改动，已按第 9 节做交付质量抽样（不能只看 `draft_count`）
+- [ ] 本次联调记录已追加到 `docs/reports/` 下的联调记录文件
 - [ ] 每个独立小任务已提交本地 commit
