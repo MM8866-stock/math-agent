@@ -185,4 +185,45 @@
 1. 后端 `current_step` 序列化逻辑需要在 queued 任务中指向下一个待执行阶段，而不是因为倒序扫描 `succeeded` 阶段而显示成 `mineru`。
 2. 前端 `isStageActive` 需要把当前阶段的 queued step 视为活跃状态，展示为 `排队中`。
 3. 前端分类页过滤条件需要收紧：只有 `draft_count > 0` 或真实 `classifying` 的文件才进入分类页。
-4. 启动脚本或服务管理需要提供可追溯的 backend/celery/frontend 日志文件，避免后续排查只能依赖临时 API/DB 查询。
+4. 启动脚本或服务管理需要提供可追溯的 backend/celery/frontend 日志文件，避免后续排查只能依赖临时 API/DB 查询。该项已在后续小任务中补充，见 5.5。
+
+### 5.4 用户点击取消后的状态复核
+
+用户询问“我取消了任务，你取消成立吗”后，追加查询批次状态与文件状态：
+
+- `/api/v1/files/batches` 中 `codex-browser-integration-e4c8254a` 仍显示：
+  - `running_count = 1`
+  - `uploaded_count = 11`
+  - `canceled_count = 5`
+  - `updated_at = 2026-06-20T00:53:27.792256Z`
+- 当前文件列表仍有 1 个文件处于运行相关状态：
+  - `b2aa1ffd-81fd-4fe4-8629-6015fb045794`: `parse_status=splitting`，`latest_task.status=queued`，`steps.split=queued`
+- 多个新建任务仍处于 queued：
+  - `f9db1977-a780-4a4f-a929-f19a9a1825c0`: `parse_status=uploaded`，`draft_count=27`，`latest_task.status=queued`
+  - `98519e28-c5ea-4b08-92ad-1844687c8dbe`: `parse_status=uploaded`，`draft_count=49`，`latest_task.status=queued`
+
+**复核结论**：不能判定为取消成功。批次层面仍有运行/排队任务，且没有新的 `canceled_count` 或 `updated_at` 变化证明取消请求已经完整落库。后续修复必须同时验证前端确认框、批量取消接口、Celery revoke/协作式取消、页面刷新展示四个环节。
+
+### 5.5 日志系统补充
+
+本次排查暴露出一个基础设施问题：服务被复用时 `service-summary.json` 的 `log` 字段为 `-`，且固定的 `celery-stdout.log` / `celery-stderr.log` 为空，无法形成完整原始日志链。
+
+已补充 `scripts/start-dev-services.ps1`：
+
+- 每次执行脚本都会生成唯一 `run_id` 和 `runs/<run-id>/` 日志目录。
+- `service-summary.json` 增加 `app_log`、`stdout_log`、`stderr_log`、`event_log`、`run_id`、`run_dir`、`command_line`、`log_note`。
+- 新启动的服务会写 `<service>-state.json`，后续复用同一 PID 时可以恢复原日志路径。
+- Celery 新启动时同时写 `--logfile` 应用日志和 stdout/stderr 进程流日志。
+- `service-events.jsonl` 会追加记录每次脚本执行的启动/复用事件、PID、命令行和日志路径。
+- 如果复用的是脚本无法追踪的旧进程，summary 会明确写出 `historical stdout/stderr cannot be captured`，后续排查必须先重启服务再复现。
+
+对应操作规范已补充到 `docs/guides/frontend-backend-integration-testing.md` 第 2.1 节。
+
+验证结果：
+
+- 执行 `.\scripts\start-dev-services.ps1` 成功。
+- 本次脚本复用了当前进程：backend `5968`，celery `32192`，frontend `4704`。
+- `service-summary.json` 已生成新增字段：`event_log`、`run_id`、`run_dir`、`command_line`、`log_note`。
+- `service-events.jsonl` 已追加本次 `run_started`、`backend reused`、`celery reused`、`frontend reused` 事件。
+- 因当前三个进程均不是新版本脚本 state 可追踪方式启动，`log_note` 正确标记为 `historical stdout/stderr cannot be captured`。这说明历史原始日志不能补回；如需完整原始日志，必须先重启服务再复现。
+- PowerShell 语法解析通过：`[System.Management.Automation.Language.Parser]::ParseFile(...)` 无错误。

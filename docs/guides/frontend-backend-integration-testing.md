@@ -35,6 +35,26 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/v1/health' -Method Get
 Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:3000/import/mineru' -TimeoutSec 10 | Select-Object StatusCode,RawContentLength
 ```
 
+### 2.1 服务日志与事件记录
+
+启动脚本会在 `C:\WINDOWS\TEMP\math-agent-dev-services` 下写入可追溯记录：
+
+- `service-summary.json`：本次启动/复用的服务摘要，包含 `pid`、`command_line`、`run_id`、`run_dir`、`app_log`、`stdout_log`、`stderr_log`、`event_log`、`log_note`。
+- `service-events.jsonl`：每次执行脚本的事件流，记录启动、复用、进程 PID、命令行和日志路径。
+- `runs\<run-id>\`：本次脚本新启动服务的日志目录。
+- `<service>-state.json`：脚本启动过的服务状态；后续复用同一个 PID 时，summary 会恢复原日志路径。
+
+排查任务卡住、取消无效、按钮点击后无变化时，必须先保存这些信息到联调记录：
+
+```powershell
+$summaryPath = 'C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json'
+$eventsPath = 'C:\WINDOWS\TEMP\math-agent-dev-services\service-events.jsonl'
+Get-Content -LiteralPath $summaryPath -Encoding UTF8
+Get-Content -LiteralPath $eventsPath -Encoding UTF8 -Tail 30
+```
+
+如果 `service-summary.json` 的 `log_note` 显示 `historical stdout/stderr cannot be captured`，说明当前进程不是脚本可追踪状态启动的，历史 stdout/stderr 无法补回。此时不要继续凭感觉排查；先按第 3 节硬重启相关服务，再复现一次，让脚本生成完整日志。
+
 ## 3. 硬重启前端
 
 Next.js dev server 有时会留下旧进程或旧 `.next` 缓存。遇到前端改动“看起来完全没生效”时，必须硬重启。
