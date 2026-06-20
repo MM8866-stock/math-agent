@@ -254,6 +254,46 @@ async def test_call_llm_split_retries_transient_proxy_error(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_call_llm_split_reports_read_timeout_details(monkeypatch):
+    monkeypatch.setattr(llm_splitter.settings, "LLM_API_URL", "http://test/v1/chat/completions")
+    monkeypatch.setattr(llm_splitter.settings, "LLM_API_KEY", "test-key")
+    monkeypatch.setattr(llm_splitter.settings, "LLM_SPLIT_MODEL", "test-split-model")
+    monkeypatch.setattr(llm_splitter.settings, "LLM_TIMEOUT", 1)
+    monkeypatch.setattr(llm_splitter, "LLM_RETRY_DELAYS_SECONDS", (0.0, 0.0))
+
+    calls = {"count": 0}
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, *args, **kwargs):
+            calls["count"] += 1
+            raise llm_splitter.httpx.ReadTimeout("")
+
+    monkeypatch.setattr(llm_splitter.httpx, "AsyncClient", FakeAsyncClient)
+
+    with pytest.raises(llm_splitter.LlmSplitCallError) as exc_info:
+        await llm_splitter._call_llm_split("prompt")
+
+    message = str(exc_info.value)
+    assert calls["count"] == 3
+    assert "attempt 1: ReadTimeout" in message
+    assert "attempt 2: ReadTimeout" in message
+    assert "attempt 3: ReadTimeout" in message
+    assert "timeout=1s" in message
+    assert "model=test-split-model" in message
+    assert "api_url=http://test/v1/chat/completions" in message
+    assert exc_info.value.metrics.error_message == message
+
+
+@pytest.mark.asyncio
 async def test_call_llm_split_does_not_retry_rate_limit(monkeypatch):
     monkeypatch.setattr(llm_splitter.settings, "LLM_API_URL", "http://test/v1/chat/completions")
     monkeypatch.setattr(llm_splitter.settings, "LLM_API_KEY", "test-key")

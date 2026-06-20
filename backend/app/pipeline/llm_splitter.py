@@ -294,6 +294,20 @@ def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -
     return f"{resp.status_code} {resp.text[:1000]}"
 
 
+def _exception_message(exc: Exception) -> str:
+    return str(exc).strip() or type(exc).__name__
+
+
+def _transport_error_message(
+    exc: httpx.TimeoutException | httpx.TransportError,
+    *,
+    model: str,
+    api_url: str,
+    timeout: float,
+) -> str:
+    return f"{_exception_message(exc)} (timeout={timeout}s, model={model}, api_url={api_url})"
+
+
 def _should_retry_llm_status(status_code: int) -> bool:
     if status_code in LLM_FAST_FAIL_STATUS_CODES:
         return False
@@ -404,7 +418,13 @@ async def _call_llm_split(
                     request_id = _extract_request_id(resp, body or {})
                     break
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    attempt_errors.append(f"attempt {attempt}: {exc}")
+                    error_message = _transport_error_message(
+                        exc,
+                        model=resolved_model,
+                        api_url=settings.LLM_API_URL,
+                        timeout=settings.LLM_TIMEOUT,
+                    )
+                    attempt_errors.append(f"attempt {attempt}: {error_message}")
                     if attempt < LLM_MAX_ATTEMPTS:
                         continue
                     raise RuntimeError("; ".join(attempt_errors)) from exc
@@ -445,7 +465,7 @@ async def _call_llm_split(
             status_code=resp.status_code if resp is not None else None,
             body=body,
             request_id=_extract_request_id(resp, body) if resp is not None and body else request_id,
-            error_message=str(exc),
+            error_message=_exception_message(exc),
             usage_extra=usage_extra,
         )
         raise LlmSplitCallError(exc, metrics) from exc

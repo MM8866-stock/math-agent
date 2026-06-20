@@ -340,3 +340,62 @@
 - Celery app log 中出现 `LLM chunk split pages=... produced ... candidates`，说明已进入真实 LLM 切题阶段，不是仅停留在排队或状态写入。
 
 本次结论：服务已重启并由脚本完整接管日志；旧任务已取消并清理 broker 队列；当前 3 个目标任务已重新投递，第一个正在执行，后两个等待串行执行。
+
+---
+
+## 7. 2026-06-21 LLM 切题超时错误定位与修复
+
+- **现象**: 前端显示 `LLM切题失败：LLM chunk split failed pages=5-6: attempt 1: ; attempt 2: ; attempt 3:`，三次 attempt 后面没有具体错误。
+- **失败文件**: `1A 高一寒假（2021级）教案：集合逻辑与不等式-教师版.pdf`
+- **失败文件 ID**: `a4656309-9df9-4071-9a6d-9a9ea55a1437`
+- **失败 task ID**: `5ac13cb9-144b-49a3-b847-bc4c95561890`
+- **错误码**: `LLM_SPLIT_FAILED`
+
+### 7.1 根因
+
+本次不是前端上传或任务状态刷新问题，也不是 `split_routing` 路由阶段失败。日志显示 1-26 页路由阶段已成功，失败发生在后续高风险 chunk 切题阶段：
+
+- 失败 chunk: `pages=5-6`
+- Celery 真实异常: `httpx.ReadTimeout` / `httpcore.ReadTimeout`
+- 触发位置: `backend/app/pipeline/llm_splitter.py` 的 LLM HTTP 调用重试逻辑
+
+前端和 DB 里看起来像空错误，是因为原代码用 `str(exc)` 记录 `httpx.ReadTimeout`，但该异常在无 message 时字符串为空，最终拼成：
+
+```text
+attempt 1: ; attempt 2: ; attempt 3:
+```
+
+### 7.2 修复
+
+已修复 LLM transport/timeout 异常包装：
+
+- `ReadTimeout` 等异常即使 `str(exc)` 为空，也会显示异常类型。
+- 错误信息会附带 `timeout`、`model`、`api_url`，便于直接判断是模型服务超时、哪个模型和哪个接口。
+- 写入 `llm_call_logs.error_message` 的最终错误也改为使用稳定格式化结果，避免 DB 继续记录空白错误。
+
+修复后同类错误会类似显示为：
+
+```text
+attempt 1: ReadTimeout (timeout=300s, model=gpt-5.4, api_url=http://...);
+attempt 2: ReadTimeout (...);
+attempt 3: ReadTimeout (...)
+```
+
+### 7.3 验证
+
+已补充单测模拟 `httpx.ReadTimeout("")` 三次重试失败，确认错误信息不再为空，并包含异常类型、超时时间、模型和 API 地址。
+
+验证命令：
+
+```powershell
+Push-Location .\backend; python -m pytest tests/test_llm_splitter.py -q; $exitCode = $LASTEXITCODE; Pop-Location; exit $exitCode
+Push-Location .\backend; python -m pytest tests/test_pipeline_stages.py -q; $exitCode = $LASTEXITCODE; Pop-Location; exit $exitCode
+Push-Location .\backend; python -m pytest tests/; $exitCode = $LASTEXITCODE; Pop-Location; exit $exitCode
+```
+
+验证结果：
+
+- `tests/test_llm_splitter.py`: 11 passed
+- `tests/test_pipeline_stages.py`: 12 passed, 3 warnings
+- `tests/`: 168 passed, 3 warnings
+- `ruff check app/`: 当前本机环境缺少 `ruff` 可执行文件，`python -m ruff` 也提示 `No module named ruff`，本项未能执行。
