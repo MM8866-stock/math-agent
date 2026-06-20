@@ -21,6 +21,8 @@ from app.models.question_draft import (
 from app.models.question import Question
 from app.models.question_lineage import QuestionLineage, LineageAction
 from app.models.file import File, ParseStatus
+from app.models.ocr_block import OcrBlock
+from app.models.parsed_page import ParsedPage
 from app.models.question_metadata_suggestion import (
     MetadataSuggestionStatus,
     QuestionMetadataSuggestion,
@@ -36,6 +38,9 @@ from app.schemas.draft import (
     DraftDetail,
     DraftPatchRequest,
     DraftPatchResponse,
+    DraftSourceBlock,
+    DraftSourcePage,
+    DraftSourceResponse,
     DraftSummary,
     IngestionIssueResponse,
     MetadataStatusResponse,
@@ -124,6 +129,33 @@ def _publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[
     if mode == "quick":
         warnings.append("published in quick mode")
     return warnings
+
+
+def _list_json_dicts(value: object) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _source_block_ids(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item]
+
+
+def _public_mineru_asset_url(file_id: uuid.UUID, raw_path: str | None) -> str | None:
+    if not raw_path:
+        return None
+    normalized = raw_path.replace("\\", "/")
+    marker = "/mineru_output/"
+    relative = normalized.split(marker, 1)[1] if marker in normalized else normalized
+    relative = relative.lstrip("/")
+    if relative.startswith("mineru_output/"):
+        relative = relative[len("mineru_output/"):]
+    parts = relative.split("/")
+    if len(parts) != 2 or parts[0] not in {"images", "pages"}:
+        return None
+    return f"/api/v1/storage/{file_id}/mineru_output/{parts[0]}/{parts[1]}"
 
 
 async def _raise_if_exact_duplicate_question(db: AsyncSession, draft: QuestionDraft) -> None:
@@ -338,6 +370,121 @@ async def get_draft(
         classification_error=d.classification_error,
         content_status=d.content_status.value if d.content_status else "pending",
         metadata_status=d.metadata_status.value if d.metadata_status else "pending",
+    )
+
+
+@router.get("/{draft_id}/source", response_model=DraftSourceResponse)
+async def get_draft_source(
+    draft_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """Return source file/page/OCR blocks for review tracing."""
+    result = await db.execute(
+        select(QuestionDraft).where(QuestionDraft.id == draft_id)
+    )
+    draft = result.scalar_one_or_none()
+    if not draft:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
+
+    source_file = await db.get(File, draft.file_id)
+    if not source_file:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Source file not found")
+
+    source_pages = _list_json_dicts(draft.source_pages)
+    source_page_numbers: set[int] = set()
+    page_bbox: dict[int, dict] = {}
+    for item in source_pages:
+        try:
+            page_no = int(item.get("page_no"))
+        except (TypeError, ValueError):
+            continue
+        source_page_numbers.add(page_no)
+        if isinstance(item.get("bbox"), dict) and page_no not in page_bbox:
+            page_bbox[page_no] = item["bbox"]
+
+    linked_block_ids = _source_block_ids(draft.source_block_ids)
+    linked_uuid_ids: list[uuid.UUID] = []
+    for block_id in linked_block_ids:
+        try:
+            linked_uuid_ids.append(uuid.UUID(block_id))
+        except ValueError:
+            continue
+
+    linked_blocks: list[OcrBlock] = []
+    if linked_uuid_ids:
+        linked_result = await db.execute(
+            select(OcrBlock).where(
+                OcrBlock.file_id == draft.file_id,
+                OcrBlock.id.in_(linked_uuid_ids),
+            )
+        )
+        linked_blocks = list(linked_result.scalars().all())
+        source_page_numbers.update(block.page_no for block in linked_blocks)
+
+    page_blocks: list[OcrBlock] = []
+    if source_page_numbers:
+        blocks_result = await db.execute(
+            select(OcrBlock)
+            .where(
+                OcrBlock.file_id == draft.file_id,
+                OcrBlock.page_no.in_(source_page_numbers),
+            )
+            .order_by(OcrBlock.page_no, OcrBlock.reading_order)
+        )
+        page_blocks = list(blocks_result.scalars().all())
+    elif linked_blocks:
+        page_blocks = linked_blocks
+
+    pages_result = await db.execute(
+        select(ParsedPage).where(
+            ParsedPage.file_id == draft.file_id,
+            ParsedPage.page_no.in_(source_page_numbers),
+        )
+    ) if source_page_numbers else None
+    parsed_pages = {
+        page.page_no: page
+        for page in (pages_result.scalars().all() if pages_result is not None else [])
+    }
+
+    linked_id_set = {str(block_id) for block_id in linked_uuid_ids}
+    blocks_by_page: dict[int, list[DraftSourceBlock]] = {}
+    for block in page_blocks:
+        blocks_by_page.setdefault(block.page_no, []).append(
+            DraftSourceBlock(
+                block_id=block.id,
+                source_block_id=block.source_block_id,
+                page_no=block.page_no,
+                reading_order=block.reading_order,
+                block_type=block.block_type.value,
+                text=block.text,
+                markdown_text=block.markdown_text,
+                bbox=block.bbox,
+                asset_url=_public_mineru_asset_url(draft.file_id, block.asset_path),
+                linked=str(block.id) in linked_id_set,
+            )
+        )
+
+    source_pages_payload = [
+        DraftSourcePage(
+            page_no=page_no,
+            bbox=page_bbox.get(page_no),
+            page_image_url=_public_mineru_asset_url(
+                draft.file_id,
+                parsed_pages.get(page_no).page_image_path if page_no in parsed_pages else None,
+            ),
+            blocks=blocks_by_page.get(page_no, []),
+        )
+        for page_no in sorted(source_page_numbers)
+    ]
+
+    return DraftSourceResponse(
+        draft_id=draft.id,
+        file_id=draft.file_id,
+        filename=source_file.filename,
+        source_pages=source_pages,
+        source_bbox=draft.source_bbox,
+        source_block_ids=linked_block_ids,
+        pages=source_pages_payload,
     )
 
 

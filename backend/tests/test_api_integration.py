@@ -721,6 +721,74 @@ class TestDraftDetailAPI:
         assert data["answer_text"] == "A"
         assert data["confidence"] == 0.92
 
+    async def test_get_draft_source_returns_bound_ocr_blocks(
+        self,
+        client: AsyncClient,
+        db_session,
+        seed_file: uuid.UUID,
+        seed_drafts: list[uuid.UUID],
+    ):
+        from app.models.ocr_block import BlockType, OcrBlock
+        from app.models.parsed_page import ParsedPage
+        from app.models.question_draft import QuestionDraft
+
+        draft_id = seed_drafts[0]
+        linked_block_id = uuid.uuid4()
+        context_block_id = uuid.uuid4()
+        linked_bbox = {"x0": 10, "y0": 20, "x1": 400, "y1": 140}
+
+        db_session.add(
+            ParsedPage(
+                file_id=seed_file,
+                page_no=1,
+                page_image_path=f"C:/tmp/{seed_file}/mineru_output/pages/page_1.png",
+                markdown_path=f"C:/tmp/{seed_file}/mineru_output/full.md",
+            )
+        )
+        db_session.add_all(
+            [
+                OcrBlock(
+                    id=linked_block_id,
+                    file_id=seed_file,
+                    page_no=1,
+                    block_type=BlockType.text,
+                    text="已知集合 A，求交集。",
+                    markdown_text="已知集合 $A$，求交集。",
+                    bbox=linked_bbox,
+                    reading_order=1,
+                ),
+                OcrBlock(
+                    id=context_block_id,
+                    file_id=seed_file,
+                    page_no=1,
+                    block_type=BlockType.text,
+                    text="下一题内容。",
+                    markdown_text="下一题内容。",
+                    reading_order=2,
+                ),
+            ]
+        )
+        draft = await db_session.get(QuestionDraft, draft_id)
+        draft.source_pages = [{"page_no": 1, "bbox": linked_bbox}]
+        draft.source_bbox = linked_bbox
+        draft.source_block_ids = [str(linked_block_id)]
+        await db_session.flush()
+
+        resp = await client.get(f"/api/v1/question-drafts/{draft_id}/source")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["draft_id"] == str(draft_id)
+        assert data["file_id"] == str(seed_file)
+        assert data["filename"] == "test_exam.pdf"
+        assert data["source_block_ids"] == [str(linked_block_id)]
+        assert data["pages"][0]["page_no"] == 1
+        assert data["pages"][0]["page_image_url"].endswith("/mineru_output/pages/page_1.png")
+        assert len(data["pages"][0]["blocks"]) == 2
+        linked = [block for block in data["pages"][0]["blocks"] if block["linked"]]
+        assert len(linked) == 1
+        assert linked[0]["block_id"] == str(linked_block_id)
+        assert "已知集合" in linked[0]["markdown_text"]
+
     async def test_get_draft_not_found(self, client: AsyncClient):
         fake_id = uuid.uuid4()
         resp = await client.get(f"/api/v1/question-drafts/{fake_id}")

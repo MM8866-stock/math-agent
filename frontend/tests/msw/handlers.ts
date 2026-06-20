@@ -69,6 +69,48 @@ export const mockDraftDetail = {
   review_comment: null,
 }
 
+export const mockDraftSource = {
+  draft_id: 'draft-001',
+  file_id: 'file-001',
+  filename: 'test.pdf',
+  source_pages: [{ page_no: 1, bbox: { x0: 0, y0: 0, x1: 500, y1: 200 } }],
+  source_bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+  source_block_ids: ['block-001'],
+  pages: [
+    {
+      page_no: 1,
+      bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+      page_image_url: '/api/v1/storage/file-001/mineru_output/pages/page_1.png',
+      blocks: [
+        {
+          block_id: 'block-001',
+          source_block_id: 'p1_b1',
+          page_no: 1,
+          reading_order: 1,
+          block_type: 'text',
+          text: '已知集合 A，求交集。',
+          markdown_text: '已知集合 $A$，求交集。',
+          bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+          asset_url: null,
+          linked: true,
+        },
+        {
+          block_id: 'block-002',
+          source_block_id: 'p1_b2',
+          page_no: 1,
+          reading_order: 2,
+          block_type: 'text',
+          text: '下一题内容。',
+          markdown_text: '下一题内容。',
+          bbox: null,
+          asset_url: null,
+          linked: false,
+        },
+      ],
+    },
+  ],
+}
+
 export const mockQuestions = [
   {
     question_id: 'q-001',
@@ -185,6 +227,12 @@ export const handlers = [
       ...mockDraftDetail,
       ...draft,
     })
+  }),
+
+  // Get draft source trace
+  http.get(`${BASE}/question-drafts/:draftId/source`, ({ params }) => {
+    if (params.draftId !== 'draft-001') return new HttpResponse(null, { status: 404 })
+    return HttpResponse.json(mockDraftSource)
   }),
 
   // Patch draft

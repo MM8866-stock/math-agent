@@ -124,6 +124,39 @@ class DraftDetail(DraftSummary):
     classification_error: str | None = None
 
 
+class DraftSourceBlock(BaseModel):
+    """OCR block used for source tracing."""
+    block_id: UUID
+    source_block_id: str | None = None
+    page_no: int
+    reading_order: int | None = None
+    block_type: str
+    text: str | None = None
+    markdown_text: str | None = None
+    bbox: dict[str, Any] | None = None
+    asset_url: str | None = None
+    linked: bool = False
+
+
+class DraftSourcePage(BaseModel):
+    """One source page with OCR blocks for review tracing."""
+    page_no: int
+    bbox: dict[str, Any] | None = None
+    page_image_url: str | None = None
+    blocks: list[DraftSourceBlock] = Field(default_factory=list)
+
+
+class DraftSourceResponse(BaseModel):
+    """GET /question-drafts/{draft_id}/source."""
+    draft_id: UUID
+    file_id: UUID
+    filename: str
+    source_pages: list[dict[str, Any]] = Field(default_factory=list)
+    source_bbox: dict[str, Any] | None = None
+    source_block_ids: list[str] = Field(default_factory=list)
+    pages: list[DraftSourcePage] = Field(default_factory=list)
+
+
 class DraftPatchResponse(BaseModel):
     """200 OK after PATCH."""
     draft_id: UUID

@@ -5,6 +5,7 @@ import {
   getTaskStatus,
   listDrafts,
   getDraftDetail,
+  getDraftSource,
   patchDraft,
   publishDraft,
   batchPublishDrafts,
@@ -79,6 +80,14 @@ describe('API client', () => {
     expect(detail.answer_text).toBe('A')
     expect(detail.options_json).toBeDefined()
     expect(detail.binding_score).toBe(0.92)
+  })
+
+  it('getDraftSource returns source pages and linked OCR blocks', async () => {
+    const source = await getDraftSource('draft-001')
+    expect(source.filename).toBe('test.pdf')
+    expect(source.pages[0].page_no).toBe(1)
+    expect(source.pages[0].blocks[0].linked).toBe(true)
+    expect(source.pages[0].blocks[0].markdown_text).toContain('已知集合')
   })
 
   it('patchDraft sends version and returns updated version', async () => {

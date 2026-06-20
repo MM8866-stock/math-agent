@@ -62,6 +62,19 @@ async def get_parse_image(file_id: uuid.UUID, image_name: str):
     return FileResponse(target)
 
 
+@app.get("/api/v1/storage/{file_id}/mineru_output/pages/{image_name}")
+async def get_parse_page_image(file_id: uuid.UUID, image_name: str):
+    pages_dir = (settings.STORAGE_ROOT / str(file_id) / "mineru_output" / "pages").resolve()
+    target = (pages_dir / image_name).resolve()
+    if (
+        target.parent != pages_dir
+        or target.suffix.lower() not in _IMAGE_SUFFIXES
+        or not target.is_file()
+    ):
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Page image not found")
+    return FileResponse(target)
+
+
 # --- Default taxonomy seed ---
 @app.on_event("startup")
 def seed_default_taxonomy():

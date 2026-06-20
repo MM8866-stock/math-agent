@@ -219,6 +219,36 @@ export type DraftDetail = DraftSummary & {
   classification_error?: string | null
 }
 
+export type DraftSourceBlock = {
+  block_id: string
+  source_block_id?: string | null
+  page_no: number
+  reading_order?: number | null
+  block_type: string
+  text?: string | null
+  markdown_text?: string | null
+  bbox?: Record<string, unknown> | null
+  asset_url?: string | null
+  linked: boolean
+}
+
+export type DraftSourcePage = {
+  page_no: number
+  bbox?: Record<string, unknown> | null
+  page_image_url?: string | null
+  blocks: DraftSourceBlock[]
+}
+
+export type DraftSource = {
+  draft_id: string
+  file_id: string
+  filename: string
+  source_pages: Array<Record<string, unknown>>
+  source_bbox?: Record<string, unknown> | null
+  source_block_ids: string[]
+  pages: DraftSourcePage[]
+}
+
 export type DraftPatchRequest = Partial<Pick<DraftDetail, 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'question_type' | 'review_comment' | 'primary_topic_id' | 'knowledge_points' | 'difficulty' | 'difficulty_score' | 'difficulty_label' | 'difficulty_meta' | 'difficulty_rubric_id' | 'classification_status' | 'classification_confidence'>> & {
   version: number
   content_status?: string
@@ -527,6 +557,11 @@ export async function listDrafts(fileId: string, params: { page?: number; page_s
 
 export async function getDraftDetail(draftId: string) {
   const { data } = await api.get<DraftDetail>(`/question-drafts/${draftId}`)
+  return data
+}
+
+export async function getDraftSource(draftId: string) {
+  const { data } = await api.get<DraftSource>(`/question-drafts/${draftId}/source`)
   return data
 }
 

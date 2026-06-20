@@ -43,6 +43,40 @@ async function mockApi(page: Page) {
     })
   })
 
+  await page.route(`${BASE}/question-drafts/*/source`, async (route) => {
+    await route.fulfill({
+      json: {
+        draft_id: 'draft-001',
+        file_id: FILE_ID,
+        filename: 'test.pdf',
+        source_pages: [{ page_no: 1, bbox: { x0: 0, y0: 0, x1: 500, y1: 200 } }],
+        source_bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+        source_block_ids: ['block-001'],
+        pages: [
+          {
+            page_no: 1,
+            bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+            page_image_url: null,
+            blocks: [
+              {
+                block_id: 'block-001',
+                source_block_id: 'p1_b1',
+                page_no: 1,
+                reading_order: 1,
+                block_type: 'text',
+                text: '已知集合 A，求交集。',
+                markdown_text: '已知集合 $A$，求交集。',
+                bbox: { x0: 0, y0: 0, x1: 500, y1: 200 },
+                asset_url: null,
+                linked: true,
+              },
+            ],
+          },
+        ],
+      },
+    })
+  })
+
   await page.route(`${BASE}/question-drafts/*`, async (route) => {
     const method = route.request().method()
     if (method === 'GET') {
@@ -141,6 +175,12 @@ test('review page loads drafts and can edit then publish', async ({ page }) => {
 
   await page.getByTestId('draft-card-draft-001').click()
   await expect(page.getByRole('heading', { name: '题目 #1' })).toBeVisible()
+
+  await page.getByRole('button', { name: '查看源文档' }).click()
+  await expect(page.getByTestId('source-trace-panel')).toBeVisible()
+  await expect(page.getByText('源文档定位')).toBeVisible()
+  await expect(page.getByText('test.pdf')).toBeVisible()
+  await expect(page.getByTestId('source-linked-block')).toContainText('已知集合')
 
   await page.getByRole('button', { name: '编辑' }).click()
   await page.locator('textarea').first().fill('Updated stem')
