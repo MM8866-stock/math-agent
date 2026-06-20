@@ -41,6 +41,10 @@ type PendingImportFile = {
 };
 
 type BatchChoice = "all" | string;
+type RefreshOptions = { silent?: boolean };
+
+const ACTIVE_TASK_STATUSES = new Set(["queued", "running"]);
+const ACTIVE_STEP_STATUSES = new Set(["queued", "running"]);
 
 function getApiErrorMessage(err: unknown, fallback: string) {
   const error = err as AxiosError<ApiErrorResponse>;
@@ -57,10 +61,12 @@ function getStepProgress(file: FileInfo, step: ImportStep) {
 }
 
 function statusLabel(value?: string | null) {
+  if (value === "queued") return "排队中";
   if (value === "running") return "进行中";
   if (value === "succeeded") return "已完成";
   if (value === "failed") return "失败";
   if (value === "canceled") return "已暂停";
+  if (value === "pending") return "待处理";
   if (value === "review_pending") return "待审核";
   if (value === "published") return "已发布";
   if (value === "archived") return "已归档";
@@ -98,6 +104,45 @@ function hasMineruArtifacts(file: FileInfo) {
 
 function hasSplitArtifacts(file: FileInfo) {
   return getStepStatus(file, "split") === "succeeded" || file.draft_count > 0;
+}
+
+function stepFromParseStatus(value: string): ImportStep | null {
+  if (value === "preprocessing" || value === "parsing" || value === "normalizing") {
+    return "mineru";
+  }
+  if (value === "splitting") return "split";
+  if (value === "classifying") return "classify";
+  return null;
+}
+
+function isStageActive(file: FileInfo, step: ImportStep) {
+  const taskStatus = file.latest_task?.status || "";
+  const stepStatus = getStepStatus(file, step) || "";
+  if (!ACTIVE_TASK_STATUSES.has(taskStatus) || !ACTIVE_STEP_STATUSES.has(stepStatus)) {
+    return false;
+  }
+  return file.latest_task?.current_step === step || stepFromParseStatus(file.parse_status) === step;
+}
+
+function isPausedAtCurrentStep(file: FileInfo, step: ImportStep) {
+  return file.error?.code === "PAUSED" && getStepStatus(file, step) === "canceled";
+}
+
+function canRunCurrentStep(file: FileInfo, step: ImportStep) {
+  if (isStageActive(file, step)) return false;
+  return getStepStatus(file, step) !== "succeeded";
+}
+
+function canPauseCurrentStep(file: FileInfo, step: ImportStep) {
+  return isStageActive(file, step);
+}
+
+function getDisplayStepStatus(file: FileInfo, step: ImportStep) {
+  const stepStatus = getStepStatus(file, step);
+  if (isStageActive(file, step)) return stepStatus || "running";
+  if (isPausedAtCurrentStep(file, step)) return "canceled";
+  if (stepStatus === "failed" || stepStatus === "succeeded") return stepStatus;
+  return "pending";
 }
 
 function shouldShowInMineruStage(file: FileInfo) {
@@ -187,6 +232,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const batchNameInputRef = useRef<HTMLInputElement | null>(null);
   const initializedBatchRef = useRef(false);
+  const refreshingRef = useRef(false);
   const batchNameRef = useRef(batchName);
   const setBatchName = useCallback((value: string) => {
     batchNameRef.current = value;
@@ -206,7 +252,31 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     () => visibleFileIds.filter((fileId) => selectedIds.has(fileId)),
     [selectedIds, visibleFileIds],
   );
+  const runnableVisibleIds = useMemo(
+    () => files.filter((file) => canRunCurrentStep(file, step)).map((file) => file.file_id),
+    [files, step],
+  );
+  const pausableVisibleIds = useMemo(
+    () => files.filter((file) => canPauseCurrentStep(file, step)).map((file) => file.file_id),
+    [files, step],
+  );
+  const pausedStageFileIds = useMemo(
+    () => files.filter((file) => isPausedAtCurrentStep(file, step)).map((file) => file.file_id),
+    [files, step],
+  );
+  const selectedRunnableIds = useMemo(
+    () => runnableVisibleIds.filter((fileId) => selectedIds.has(fileId)),
+    [runnableVisibleIds, selectedIds],
+  );
+  const selectedPausableIds = useMemo(
+    () => pausableVisibleIds.filter((fileId) => selectedIds.has(fileId)),
+    [pausableVisibleIds, selectedIds],
+  );
   const allVisibleSelected = files.length > 0 && selectedVisibleIds.length === files.length;
+  const shouldAutoRefresh = useMemo(
+    () => totals.running_count > 0 || files.some((file) => isStageActive(file, step)),
+    [files, step, totals.running_count],
+  );
 
   const loadFilesForBatch = useCallback(async (batchId: BatchChoice) => {
     const res =
@@ -222,8 +292,10 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     );
   }, [step]);
 
-  const refresh = useCallback(async (batchOverride?: BatchChoice) => {
-    setLoading(true);
+  const refresh = useCallback(async (batchOverride?: BatchChoice, options: RefreshOptions = {}) => {
+    if (refreshingRef.current && options.silent) return;
+    refreshingRef.current = true;
+    if (!options.silent) setLoading(true);
     try {
       const items = await listImportBatches();
       setBatches(items);
@@ -242,7 +314,8 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     } catch (err) {
       toast.error(getApiErrorMessage(err, "加载导入批次失败"));
     } finally {
-      setLoading(false);
+      refreshingRef.current = false;
+      if (!options.silent) setLoading(false);
     }
   }, [loadFilesForBatch, selectedBatchId, setBatchName]);
 
@@ -252,6 +325,15 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!shouldAutoRefresh) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void refresh(undefined, { silent: true });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [refresh, shouldAutoRefresh]);
 
   const nav = useMemo(
     () =>
@@ -411,11 +493,11 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   }, []);
 
   const runBulkForSelected = useCallback(async () => {
-    if (selectedVisibleIds.length === 0) return;
+    if (selectedRunnableIds.length === 0) return;
     setBulkAction("run-selected");
     try {
       const result = await retryFilesBulk({
-        file_ids: selectedVisibleIds,
+        file_ids: selectedRunnableIds,
         retry_from: meta.retryFrom,
         target_step: meta.targetStep,
       });
@@ -426,31 +508,32 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     } finally {
       setBulkAction(null);
     }
-  }, [meta.label, meta.retryFrom, meta.targetStep, refresh, selectedVisibleIds, summarizeBulk]);
+  }, [meta.label, meta.retryFrom, meta.targetStep, refresh, selectedRunnableIds, summarizeBulk]);
 
   const runCurrentBatch = useCallback(async () => {
     if (selectedBatchId === "all") return;
+    if (pausedStageFileIds.length === 0) return;
     setBulkAction("run-batch");
     try {
       const result = await retryFilesBulk({
-        batch_id: selectedBatchId,
+        file_ids: pausedStageFileIds,
         retry_from: meta.retryFrom,
         target_step: meta.targetStep,
       });
-      summarizeBulk(result, `当前批次已启动${meta.label}`);
+      summarizeBulk(result, `当前批次已继续${meta.label}`);
       await refresh();
     } catch (err) {
       toast.error(getApiErrorMessage(err, `启动当前批次${meta.label}失败`));
     } finally {
       setBulkAction(null);
     }
-  }, [meta.label, meta.retryFrom, meta.targetStep, refresh, selectedBatchId, summarizeBulk]);
+  }, [meta.label, meta.retryFrom, meta.targetStep, pausedStageFileIds, refresh, selectedBatchId, summarizeBulk]);
 
   const pauseBulkForSelected = useCallback(async () => {
-    if (selectedVisibleIds.length === 0) return;
+    if (selectedPausableIds.length === 0) return;
     setBulkAction("pause-selected");
     try {
-      const result = await pauseFilesBulk({ file_ids: selectedVisibleIds });
+      const result = await pauseFilesBulk({ file_ids: selectedPausableIds });
       summarizeBulk(result, "已暂停选中文件");
       await refresh();
     } catch (err) {
@@ -458,7 +541,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     } finally {
       setBulkAction(null);
     }
-  }, [refresh, selectedVisibleIds, summarizeBulk]);
+  }, [refresh, selectedPausableIds, summarizeBulk]);
 
   const cancelBulkForSelected = useCallback(async () => {
     if (selectedVisibleIds.length === 0) return;
@@ -767,7 +850,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               <button
                 type="button"
                 onClick={() => void runBulkForSelected()}
-                disabled={selectedVisibleIds.length === 0 || bulkAction !== null}
+                disabled={selectedRunnableIds.length === 0 || bulkAction !== null}
                 className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
@@ -776,7 +859,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               <button
                 type="button"
                 onClick={() => void runCurrentBatch()}
-                disabled={selectedBatchId === "all" || bulkAction !== null}
+                disabled={selectedBatchId === "all" || pausedStageFileIds.length === 0 || bulkAction !== null}
                 className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-40"
               >
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -785,7 +868,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
               <button
                 type="button"
                 onClick={() => void pauseBulkForSelected()}
-                disabled={selectedVisibleIds.length === 0 || bulkAction !== null}
+                disabled={selectedPausableIds.length === 0 || bulkAction !== null}
                 className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
                 <Pause className="h-4 w-4" aria-hidden="true" />
@@ -831,10 +914,10 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {files.map((file) => {
-                    const stepStatus = getStepStatus(file, step) || "queued";
+                    const displayStepStatus = getDisplayStepStatus(file, step);
                     const progress = getStepProgress(file, step);
-                    const canPause = file.latest_task?.status === "running" && stepStatus === "running";
-                    const canRun = stepStatus !== "running";
+                    const canPause = canPauseCurrentStep(file, step);
+                    const canRun = canRunCurrentStep(file, step);
                     return (
                       <tr key={file.file_id} className="bg-white hover:bg-slate-50">
                         <td className="px-4 py-3">
@@ -858,11 +941,18 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
                         <td className="px-4 py-3">
                           <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                             <div
+                              role="progressbar"
+                              aria-label={`${meta.label}进度 ${progress}%`}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-valuenow={progress}
                               className="h-full rounded-full bg-blue-600"
                               style={{ width: `${progress}%` }}
                             />
                           </div>
-                          <p className="mt-1 text-xs text-slate-500">{statusLabel(stepStatus)}</p>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {statusLabel(displayStepStatus)} · {progress}%
+                          </p>
                         </td>
                         <td className="px-4 py-3 text-slate-700">
                           {file.draft_count} 题

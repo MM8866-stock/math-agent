@@ -19,6 +19,7 @@ type WorkstationFile = {
     started_at: null
     finished_at: null
   }
+  error?: { code?: string; message?: string } | null
 }
 
 function splitReadyFile(overrides: Partial<WorkstationFile> = {}): WorkstationFile {
@@ -96,6 +97,48 @@ function classifyReadyFile(overrides: Partial<WorkstationFile> = {}): Workstatio
   }
 }
 
+function splitPausedFile(overrides: Partial<WorkstationFile> = {}): WorkstationFile {
+  return splitReadyFile({
+    file_id: 'file-paused-split',
+    filename: 'split-paused.pdf',
+    error: { code: 'PAUSED', message: '阶段已暂停，可稍后继续执行。' },
+    latest_task: {
+      task_id: 'task-paused-split',
+      status: 'canceled',
+      current_step: 'split',
+      steps: [
+        { step: 'mineru', status: 'succeeded', progress: 1 },
+        { step: 'split', status: 'canceled', progress: 0.42 },
+        { step: 'classify', status: 'queued', progress: 0 },
+      ],
+      started_at: null,
+      finished_at: null,
+    },
+    ...overrides,
+  })
+}
+
+function splitRunningFile(overrides: Partial<WorkstationFile> = {}): WorkstationFile {
+  return splitReadyFile({
+    file_id: 'file-running-split',
+    filename: 'split-running.pdf',
+    parse_status: 'splitting',
+    latest_task: {
+      task_id: 'task-running-split',
+      status: 'running',
+      current_step: 'split',
+      steps: [
+        { step: 'mineru', status: 'succeeded', progress: 1 },
+        { step: 'split', status: 'running', progress: 0.42 },
+        { step: 'classify', status: 'queued', progress: 0 },
+      ],
+      started_at: null,
+      finished_at: null,
+    },
+    ...overrides,
+  })
+}
+
 async function routeBatchWorkstation(
   page: Page,
   files: WorkstationFile[],
@@ -115,7 +158,7 @@ async function routeBatchWorkstation(
           grade: null,
           low_confidence_count: 0,
           quality_warnings: [],
-          error: null,
+          error: file.error ?? null,
           created_at: '2026-06-19T00:00:00Z',
           updated_at: '2026-06-19T00:00:00Z',
         })),
@@ -134,7 +177,7 @@ async function routeBatchWorkstation(
           uploaded_count: files.filter((file) => file.parse_status === 'uploaded').length,
           running_count: files.filter((file) => file.latest_task.status === 'running').length,
           failed_count: files.filter((file) => file.parse_status === 'failed').length,
-          paused_count: 0,
+          paused_count: files.filter((file) => file.error?.code === 'PAUSED').length,
           canceled_count: 0,
           review_pending_count: files.filter((file) => file.parse_status === 'review_pending').length,
           published_count: 0,
@@ -381,47 +424,61 @@ test('stage pages render files only in the correct pipeline phase', async ({ pag
 })
 
 test('stage workstation restores running display after browser refresh', async ({ page }) => {
-  await routeBatchWorkstation(page, [
-    splitReadyFile({
-      file_id: 'file-running-split',
-      filename: 'split-running.pdf',
-      parse_status: 'splitting',
-      latest_task: {
-        task_id: 'task-running-split',
-        status: 'running',
-        current_step: 'split',
-        steps: [
-          { step: 'mineru', status: 'succeeded', progress: 1 },
-          { step: 'split', status: 'running', progress: 0.42 },
-          { step: 'classify', status: 'queued', progress: 0 },
-        ],
-        started_at: null,
-        finished_at: null,
-      },
-    }),
-  ])
+  await routeBatchWorkstation(page, [splitRunningFile()])
 
   await page.goto('/import/split')
   await expect(page.getByLabel('导入批次')).toHaveValue('batch-1')
   await expect(page.getByText('split-running.pdf')).toBeVisible()
   await expect(page.getByText('切题中')).toBeVisible()
-  await expect(page.getByText('进行中')).toBeVisible()
+  await expect(page.getByText('进行中 · 42%')).toBeVisible()
   await expect(page.getByRole('button', { name: '运行', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeEnabled()
 
   await page.reload()
   await expect(page.getByLabel('导入批次')).toHaveValue('batch-1')
   await expect(page.getByText('split-running.pdf')).toBeVisible()
-  await expect(page.getByText('进行中')).toBeVisible()
+  await expect(page.getByText('进行中 · 42%')).toBeVisible()
   await expect(page.getByRole('button', { name: '运行', exact: true })).toBeDisabled()
 })
 
-test('stage workstation sends correct payloads for batch continue, pause, and cancel', async ({ page }) => {
+test('stage workstation polls running progress without blocking the page', async ({ page }) => {
+  const running = splitRunningFile()
+  await routeBatchWorkstation(page, [running])
+
+  await page.goto('/import/split')
+  await expect(page.getByText('split-running.pdf')).toBeVisible()
+  await expect(page.getByText('进行中 · 42%')).toBeVisible()
+
+  running.latest_task.steps = [
+    { step: 'mineru', status: 'succeeded', progress: 1 },
+    { step: 'split', status: 'running', progress: 0.72 },
+    { step: 'classify', status: 'queued', progress: 0 },
+  ]
+
+  await expect(page.getByText('进行中 · 72%')).toBeVisible({ timeout: 7000 })
+  await expect(page.getByText('正在加载阶段文件...')).toHaveCount(0)
+})
+
+test('stage workstation does not continue a batch when nothing is paused', async ({ page }) => {
+  const retryPayloads: unknown[] = []
+  await routeBatchWorkstation(page, [splitReadyFile()])
+  await page.route('**/api/v1/files/bulk/retry', async (route) => {
+    retryPayloads.push(route.request().postDataJSON())
+    await route.fulfill({ status: 202, json: { total: 0, success_count: 0, failed_count: 0, items: [] } })
+  })
+
+  await page.goto('/import/split')
+  await expect(page.getByText('split-ready.pdf')).toBeVisible()
+  await expect(page.getByRole('button', { name: '继续当前批次' })).toBeDisabled()
+  expect(retryPayloads).toHaveLength(0)
+})
+
+test('stage workstation sends correct payloads for paused continue, pause, and cancel', async ({ page }) => {
   const retryPayloads: unknown[] = []
   const pausePayloads: unknown[] = []
   const cancelPayloads: unknown[] = []
 
-  await routeBatchWorkstation(page, [splitReadyFile()])
+  await routeBatchWorkstation(page, [splitPausedFile(), splitRunningFile()])
 
   await page.route('**/api/v1/files/bulk/retry', async (route) => {
     retryPayloads.push(route.request().postDataJSON())
@@ -464,18 +521,19 @@ test('stage workstation sends correct payloads for batch continue, pause, and ca
   await page.getByRole('button', { name: '继续当前批次' }).click()
   await expect.poll(() => retryPayloads.length).toBe(1)
   expect(retryPayloads[0]).toEqual({
-    batch_id: 'batch-1',
+    file_ids: ['file-paused-split'],
     retry_from: 'split',
     target_step: 'split',
   })
 
-  await page.getByLabel('选择 split-ready.pdf').check()
+  await page.getByLabel('选择 split-running.pdf').check()
   await page.getByRole('button', { name: '暂停选中' }).click()
   await expect.poll(() => pausePayloads.length).toBe(1)
-  expect(pausePayloads[0]).toEqual({ file_ids: ['file-ready-split'] })
+  expect(pausePayloads[0]).toEqual({ file_ids: ['file-running-split'] })
 
-  await page.getByLabel('选择 split-ready.pdf').check()
+  await page.getByLabel('选择 split-running.pdf').uncheck()
+  await page.getByLabel('选择 split-paused.pdf').check()
   await page.getByRole('button', { name: '取消选中' }).click()
   await expect.poll(() => cancelPayloads.length).toBe(1)
-  expect(cancelPayloads[0]).toEqual({ file_ids: ['file-ready-split'] })
+  expect(cancelPayloads[0]).toEqual({ file_ids: ['file-paused-split'] })
 })
