@@ -227,3 +227,116 @@
 - `service-events.jsonl` 已追加本次 `run_started`、`backend reused`、`celery reused`、`frontend reused` 事件。
 - 因当前三个进程均不是新版本脚本 state 可追踪方式启动，`log_note` 正确标记为 `historical stdout/stderr cannot be captured`。这说明历史原始日志不能补回；如需完整原始日志，必须先重启服务再复现。
 - PowerShell 语法解析通过：`[System.Management.Automation.Language.Parser]::ParseFile(...)` 无错误。
+
+---
+
+## 6. 2026-06-20 控制重启、取消旧任务并投递当前切题任务
+
+- **操作日期**: 2026-06-20
+- **目标批次**: `codex-browser-integration-e4c8254a`
+- **批次 ID**: `3f2b4305-1125-490c-a4f0-2757ca821a2d`
+- **用户要求**: 重启服务；取消正在执行的任务；执行当前页面中的切题任务。
+
+### 6.1 操作前状态
+
+操作前 `service-summary.json` 显示服务仍为旧进程复用状态，历史 stdout/stderr 不可追溯：
+
+- backend: PID `5968`
+- celery: PID `32192`
+- frontend: PID `4704`
+
+当前批次存在任务积压：
+
+- `running_count = 1`
+- 存在一个真实运行中的旧切题任务：
+  - task ID: `a7b6eb55-45a9-458d-adc4-c179d9473308`
+  - file ID: `dfe7e8e5-2067-45b8-a9f7-291ef162199c`
+  - status: `running`
+  - current_stage: `splitting`
+- 同一批次存在大量历史重复 `queued` 任务。
+
+### 6.2 重启与队列清理
+
+已停止旧服务进程：
+
+- backend PID `5968`
+- celery PID `32192`
+- frontend PID `4704`
+
+随后执行 Celery 队列清理：
+
+- 命令：`python -m celery -A app.tasks.celery_app purge -f`
+- 结果：`Purged 75 messages from 1 known task queue.`
+
+### 6.3 任务级取消
+
+为避免 `/files/bulk/cancel` 清理文件产物，本次没有使用文件级取消接口，而是执行任务级取消：
+
+- 取消当前批次中所有 `queued` / `running` 的旧任务。
+- 保留文件、ParsedPage、OcrBlock 等 MinerU 产物。
+- 将截图中的目标文件恢复为 `uploaded` 且清空错误，允许重新执行切题。
+
+结果：
+
+- 标记取消旧任务数：`65`
+- 错误码：`CANCELED_FOR_RESTART`
+- 目标文件：
+  - `59d1b340-ad2e-4488-8661-2511790cebd0`
+  - `dfe7e8e5-2067-45b8-a9f7-291ef162199c`
+  - `5293bd88-d91f-4b85-a997-46b1eea8509e`
+
+### 6.4 服务重启结果
+
+重新执行 `.\scripts\start-dev-services.ps1` 后，服务由脚本新启动并接管日志：
+
+- run ID: `20260620-092335-pid47644`
+- run dir: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644`
+- backend:
+  - PID `36564`
+  - stdout log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\backend-stdout.log`
+  - stderr log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\backend-stderr.log`
+- celery:
+  - PID `47536`
+  - app log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\celery-app.log`
+  - stdout log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\celery-stdout.log`
+  - stderr log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\celery-stderr.log`
+- frontend:
+  - PID `26496`
+  - stdout log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\frontend-stdout.log`
+  - stderr log: `C:\WINDOWS\TEMP\math-agent-dev-services\runs\20260620-092335-pid47644\frontend-stderr.log`
+
+健康检查：
+
+- `http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`
+- `http://127.0.0.1:3000/import/split` 返回 HTTP 200
+
+### 6.5 重新投递当前任务
+
+通过 `/api/v1/files/bulk/retry` 重新投递 3 个切题任务：
+
+- retry_from: `split`
+- target_step: `split`
+
+投递结果：
+
+| 文件 ID | 新 task ID | 结果 |
+| --- | --- | --- |
+| `59d1b340-ad2e-4488-8661-2511790cebd0` | `7f521a82-29c0-4aa8-85c9-e33a87e431ac` | ok |
+| `dfe7e8e5-2067-45b8-a9f7-291ef162199c` | `8f3ff128-9fb3-4ace-a118-bd2f002f6a8a` | ok |
+| `5293bd88-d91f-4b85-a997-46b1eea8509e` | `ab508a36-dbac-4c2c-b90d-8ce6034ed487` | ok |
+
+### 6.6 投递后验证
+
+投递后当前批次 active 任务只剩上述 3 个新任务：
+
+- `7f521a82-29c0-4aa8-85c9-e33a87e431ac`: `running`，`stage=splitting`
+- `8f3ff128-9fb3-4ace-a118-bd2f002f6a8a`: `queued`
+- `ab508a36-dbac-4c2c-b90d-8ce6034ed487`: `queued`
+
+`7f521a82-29c0-4aa8-85c9-e33a87e431ac` 已确认真实推进：
+
+- `/api/v1/tasks/7f521a82-29c0-4aa8-85c9-e33a87e431ac` 曾显示 `current_item = 16`，`total_items = 16`，`split.progress = 0.95`。
+- Celery app log 中持续出现 `HTTP Request: POST http://localhost:56651/v1/chat/completions "HTTP/1.1 200 OK"`。
+- Celery app log 中出现 `LLM chunk split pages=... produced ... candidates`，说明已进入真实 LLM 切题阶段，不是仅停留在排队或状态写入。
+
+本次结论：服务已重启并由脚本完整接管日志；旧任务已取消并清理 broker 队列；当前 3 个目标任务已重新投递，第一个正在执行，后两个等待串行执行。
