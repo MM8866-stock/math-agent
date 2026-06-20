@@ -121,3 +121,68 @@
 1. **断点续跑依赖真实阶段产物**：如果测试数据只有 `total_pages` 或阶段状态，但缺少 `ParsedPage/OcrBlock` 等 MinerU 产物，点击切题页 `运行` 时 dispatcher 会判断 MinerU 产物不存在并回退到 MinerU。本轮补齐 MinerU 产物后，切题续跑正确进入 `split`。
 2. **联调必须重启服务验证新代码**：只运行测试或只刷新页面不足以证明修复已生效；如果后端/worker 被复用，页面会继续表现为旧 bug。
 3. **前端展示验证有效**：暂停、运行、跨阶段移动、审核页进入均已在真实页面上验证，控制台未出现 error/warn。
+
+---
+
+## 5. 2026-06-20 `运行选中` 未立即开始的排查记录
+
+- **排查日期**: 2026-06-20
+- **页面**: `http://127.0.0.1:3000/import/classify`
+- **用户现象**: 用户在导入阶段页点击 `运行选中` 后，页面提示已启动，但列表仍显示 `待处理 / 0%`，看起来没有开始运行。
+- **涉及批次**: `codex-browser-integration-e4c8254a`
+- **批次 ID**: `3f2b4305-1125-490c-a4f0-2757ca821a2d`
+- **日志完整性结论**: **不完整**。当前本地服务是脚本复用的既有进程，`service-summary.json` 中 backend / celery 日志路径为 `-`，`C:\WINDOWS\TEMP\math-agent-dev-services\celery-stdout.log` 与 `celery-stderr.log` 为空，因此没有完整连续的 Celery 原始运行日志。本节记录的是 API、DB、Celery inspect 和浏览器 DOM 的排查证据。
+
+### 5.1 已采集证据
+
+1. **服务摘要**
+   - backend: PID `5968`
+   - celery: PID `32192`
+   - frontend: PID `4704`
+   - 后端健康检查 `http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`
+
+2. **Celery inspect**
+   - `python -m celery -A app.tasks.celery_app inspect active`
+   - `python -m celery -A app.tasks.celery_app inspect reserved`
+   - 两个命令均返回 `Error: No nodes replied within time constraint`
+   - 解释：当前 worker 使用 `--pool=solo`，当它正在执行长任务时无法及时响应 inspect；这不能直接证明 worker 死亡，但说明不能依赖 inspect 获取完整队列状态。
+
+3. **批次状态**
+   - `/api/v1/files/batches` 显示 `codex-browser-integration-e4c8254a`：
+     - `total_count = 17`
+     - `uploaded_count = 11`
+     - `running_count = 1`
+     - `canceled_count = 5`
+
+4. **文件状态抽样**
+   - 多个文件最新任务仍为 `queued`，例如：
+     - `f9db1977-a780-4a4f-a929-f19a9a1825c0`: `parse_status=uploaded`，`draft_count=27`，`latest_task.status=queued`
+     - `98519e28-c5ea-4b08-92ad-1844687c8dbe`: `parse_status=uploaded`，`draft_count=49`，`latest_task.status=queued`
+   - 这些任务已经创建，说明前端点击和后端 `/files/bulk/retry` 接口不是完全失败；卡点在任务排队后未立即被 worker 消费。
+
+5. **当前占用 worker 的任务**
+   - task ID: `428ebae4-5793-4370-8925-fdce949ed657`
+   - API `/api/v1/tasks/428ebae4-5793-4370-8925-fdce949ed657` 返回：
+     - `status = running`
+     - `stage = splitting`
+     - `current_step = split`
+     - `target_step = split`
+     - `steps.split.status = running`
+     - `steps.split.progress = 0.95`
+     - `current_item = 14`
+     - `total_items = 14`
+   - `llm_call_logs` 中该 task 有 14 条成功调用记录，最近记录仍在排查时持续更新，说明该 worker 当时不是完全挂死，而是在执行长时间切题任务。
+
+### 5.2 初步结论
+
+1. `运行选中` 点击后并非完全没有提交；后端已经创建了新的 `queued` 任务。
+2. 用户看到“没有开始运行”的直接原因是：当前只有一个 solo Celery worker，已有一个切题任务正在运行，后续任务只能排队。
+3. 前端展示存在误导：queued 任务应显示 `排队中`，并禁用 `运行` 按钮、允许用户暂停/取消；当前页面仍显示 `待处理 / 0%`，用户自然会认为后端没有运行。
+4. 另一个展示风险：分类页不应展示 `draft_count = 0` 的文件；没有草稿的文件应留在切题阶段，否则点击分类/运行会进一步制造“点了没反应”的错觉。
+
+### 5.3 待修复项
+
+1. 后端 `current_step` 序列化逻辑需要在 queued 任务中指向下一个待执行阶段，而不是因为倒序扫描 `succeeded` 阶段而显示成 `mineru`。
+2. 前端 `isStageActive` 需要把当前阶段的 queued step 视为活跃状态，展示为 `排队中`。
+3. 前端分类页过滤条件需要收紧：只有 `draft_count > 0` 或真实 `classifying` 的文件才进入分类页。
+4. 启动脚本或服务管理需要提供可追溯的 backend/celery/frontend 日志文件，避免后续排查只能依赖临时 API/DB 查询。
