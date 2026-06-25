@@ -23,6 +23,12 @@ from app.database import Base
 
 
 class QuestionType(str, enum.Enum):
+    """草稿题型枚举。
+
+    用途:
+        描述切题和审核后的题型；unknown 表示仍需人工确认。
+    """
+
     # unknown 保留给 OCR/切题不确定的草稿，进入审核后再由人工或分类服务修正。
     choice = "choice"
     fill_blank = "fill_blank"
@@ -32,6 +38,12 @@ class QuestionType(str, enum.Enum):
 
 
 class BindingStatus(str, enum.Enum):
+    """草稿与 OCR 来源块的绑定质量。
+
+    用途:
+        决定来源定位可信度、低置信提示和审核优先级。
+    """
+
     # binding_status 描述草稿和 OCR 块的来源匹配质量，影响审核优先级和源定位可信度。
     success = "success"
     low_confidence = "low_confidence"
@@ -39,6 +51,12 @@ class BindingStatus(str, enum.Enum):
 
 
 class LlmStatus(str, enum.Enum):
+    """单题 LLM 纠错状态。
+
+    用途:
+        记录人工触发的建议式纠错任务是否已完成、失败或跳过。
+    """
+
     # LLM 纠错以建议模式运行，状态只记录纠错任务结果，不等同于人工审核状态。
     pending = "pending"
     correcting = "correcting"
@@ -48,6 +66,12 @@ class LlmStatus(str, enum.Enum):
 
 
 class ReviewStatus(str, enum.Enum):
+    """草稿审核生命周期状态。
+
+    用途:
+        控制草稿是否仍可编辑、是否已发布、是否被拆分/合并/删除。
+    """
+
     # review_status 是草稿生命周期：待审、已修、拒绝、发布、拆分、合并或删除。
     pending = "pending"
     corrected = "corrected"
@@ -59,6 +83,12 @@ class ReviewStatus(str, enum.Enum):
 
 
 class ClassificationStatus(str, enum.Enum):
+    """知识点和难度自动分类任务状态。
+
+    用途:
+        表示分类服务本身是否产出建议、被确认、跳过或失败。
+    """
+
     # classification_status 记录知识点/难度自动分类任务本身是否成功。
     pending = "pending"
     suggested = "suggested"
@@ -68,6 +98,12 @@ class ClassificationStatus(str, enum.Enum):
 
 
 class ContentStatus(str, enum.Enum):
+    """草稿内容质量状态。
+
+    用途:
+        表示题干、答案、解析等内容是否可发布入库。
+    """
+
     # content_status 表示题干、答案、解析是否可入库，是发布前的内容质量闸门。
     pending = "pending"
     needs_review = "needs_review"
@@ -77,6 +113,12 @@ class ContentStatus(str, enum.Enum):
 
 
 class MetadataStatus(str, enum.Enum):
+    """草稿元数据确认状态。
+
+    用途:
+        表示知识点和难度是否被人工确认，影响发布模式校验。
+    """
+
     # metadata_status 表示知识点和难度是否被人工确认，是发布模式校验的重要依据。
     pending = "pending"
     suggested = "suggested"
@@ -86,6 +128,17 @@ class MetadataStatus(str, enum.Enum):
 
 
 class QuestionDraft(Base):
+    """切题后、发布前的题目草稿。
+
+    字段说明:
+        file_id/tenant_id: 题目来源文件和租户归属。
+        stem/options/answer/solution/question_type: 可人工编辑的题目内容。
+        source_pages/source_block_ids: 从 OCR 块绑定得到的溯源信息。
+        classification_* / metadata_status: 自动分类和人工确认状态。
+        confidence/binding_*: 切题与来源定位质量信号。
+        version: 审核页乐观锁版本。
+    """
+
     __tablename__ = "question_drafts"
     __table_args__ = (
         Index("idx_drafts_file_status", "file_id", "review_status"),

@@ -1,4 +1,4 @@
-"""FastAPI application entry point."""
+"""FastAPI 应用入口和全局路由注册。"""
 
 import uuid
 
@@ -16,7 +16,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
-# --- CORS ---
+# 跨域配置：允许本地前端开发服务访问后端接口。
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -26,9 +26,18 @@ app.add_middleware(
 )
 
 
-# --- Global exception handler for BusinessError ---
+# 统一业务异常响应格式，避免各接口重复拼错误结构。
 @app.exception_handler(BusinessError)
 async def business_error_handler(request: Request, exc: BusinessError):
+    """把业务异常转换为统一 JSON 响应。
+
+    参数:
+    request: 当前 FastAPI 请求对象。
+    exc: 业务层抛出的异常，包含错误码、消息和详情。
+
+    返回:
+    前端统一处理的错误响应。
+    """
     return error_response(
         request=request,
         code=exc.code,
@@ -37,20 +46,34 @@ async def business_error_handler(request: Request, exc: BusinessError):
     )
 
 
-# --- Health check ---
 @app.get("/api/v1/health")
 async def health_check():
+    """提供服务健康检查接口。
+
+    返回:
+    表示后端已启动的简单状态对象。
+    """
     return {"status": "ok"}
 
 
-# --- Parsed question images ---
-# Deliberately narrow: only MinerU-extracted images are public. Mounting the
-# whole storage dir would also expose uploaded source documents.
+# 解析图片只开放 MinerU 产出的图片目录；不能把整个存储目录挂出去，避免泄露原始上传文件。
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 
 @app.get("/api/v1/storage/{file_id}/mineru_output/images/{image_name}")
 async def get_parse_image(file_id: uuid.UUID, image_name: str):
+    """读取 MinerU 提取出的题图资源。
+
+    参数:
+    file_id: 文件编号。
+    image_name: MinerU images 目录下的图片文件名。
+
+    返回:
+    图片文件响应。
+
+    异常:
+    BusinessError: 图片路径越界、扩展名不支持或文件不存在。
+    """
     images_dir = (settings.STORAGE_ROOT / str(file_id) / "mineru_output" / "images").resolve()
     target = (images_dir / image_name).resolve()
     if (
@@ -64,6 +87,18 @@ async def get_parse_image(file_id: uuid.UUID, image_name: str):
 
 @app.get("/api/v1/storage/{file_id}/mineru_output/pages/{image_name}")
 async def get_parse_page_image(file_id: uuid.UUID, image_name: str):
+    """读取 MinerU 生成的整页截图。
+
+    参数:
+    file_id: 文件编号。
+    image_name: MinerU pages 目录下的页面图片名。
+
+    返回:
+    页面图片文件响应。
+
+    异常:
+    BusinessError: 图片路径越界、扩展名不支持或文件不存在。
+    """
     pages_dir = (settings.STORAGE_ROOT / str(file_id) / "mineru_output" / "pages").resolve()
     target = (pages_dir / image_name).resolve()
     if (
@@ -75,9 +110,13 @@ async def get_parse_page_image(file_id: uuid.UUID, image_name: str):
     return FileResponse(target)
 
 
-# --- Default taxonomy seed ---
 @app.on_event("startup")
 def seed_default_taxonomy():
+    """启动时确保默认数学知识点和难度规则已初始化。
+
+    说明:
+    这里使用同步数据库会话，复用分类服务的种子数据逻辑。
+    """
     from app.database import SyncSessionLocal
     from app.services.classification_service import ensure_default_taxonomy
 
@@ -85,7 +124,7 @@ def seed_default_taxonomy():
         ensure_default_taxonomy(session)
 
 
-# --- Mount routers ---
+# 注册业务路由，统一挂到 /api/v1 前缀。
 from app.api import files, tasks, drafts, questions, topics  # noqa: E402
 
 app.include_router(files.router, prefix="/api/v1")

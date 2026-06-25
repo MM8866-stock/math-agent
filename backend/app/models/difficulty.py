@@ -11,6 +11,13 @@ from app.database import Base
 
 
 class DifficultyRubric(Base):
+    """某学科的一套难度评分规则。
+
+    字段说明:
+        subject/version/is_active: 选择当前可用规则。
+        total_score: 后端按维度 level 汇总后的满分。
+    """
+
     # 一套 rubric 定义某学科难度总分和维度，active 版本供分类服务默认使用。
     __tablename__ = "difficulty_rubrics"
     __table_args__ = (
@@ -36,6 +43,13 @@ class DifficultyRubric(Base):
 
 
 class DifficultyDimension(Base):
+    """难度评分维度。
+
+    字段说明:
+        rubric_id: 所属评分规则。
+        key/name/max_score: LLM 输出和后端计分使用的维度标识与上限。
+    """
+
     # 维度描述难度评分的组成项，例如步骤深度、方法入口、计算量等。
     __tablename__ = "difficulty_dimensions"
     __table_args__ = (
@@ -58,6 +72,13 @@ class DifficultyDimension(Base):
 
 
 class DifficultyLevel(Base):
+    """单个难度维度下可选择的 level。
+
+    字段说明:
+        dimension_id: 所属维度。
+        value/label/score: LLM 结构化输出值、用户标签和后端计分值。
+    """
+
     # 每个维度的 level 是 LLM 需要选择的结构化特征，后端按 score 汇总总分。
     __tablename__ = "difficulty_levels"
     __table_args__ = (
@@ -79,6 +100,13 @@ class DifficultyLevel(Base):
 
 
 class DifficultyGradeMapping(Base):
+    """难度总分到业务等级的映射。
+
+    字段说明:
+        min_score/max_score: 分数区间。
+        difficulty/label/fine_label: 面向题库筛选和展示的难度等级。
+    """
+
     # 总分区间映射为用户可理解的难度等级和标签。
     __tablename__ = "difficulty_grade_mapping"
     __table_args__ = (

@@ -11,6 +11,15 @@ export const metadata: Metadata = {
   description: '智能题库解析与入库',
 }
 
+/**
+ * 渲染应用根布局。
+ *
+ * 参数:
+ * children: 当前路由页面内容。
+ *
+ * 返回:
+ * 带全局字体、背景和消息提示容器的页面骨架。
+ */
 export default function RootLayout({
   children,
 }: Readonly<{

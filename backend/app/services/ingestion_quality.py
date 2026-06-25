@@ -1,4 +1,4 @@
-"""Content quality checks for question ingestion."""
+"""题目导入后的内容质量检查。"""
 
 from typing import Any
 
@@ -17,7 +17,14 @@ from app.models.question_ingestion_issue import (
 
 
 def evaluate_content_quality(draft: QuestionDraft) -> tuple[ContentStatus, list[dict[str, Any]]]:
-    """Return content status and issue descriptors for one draft."""
+    """评估单个草稿的内容质量状态。
+
+    参数:
+    draft: 待评估的题目草稿。
+
+    返回:
+    推导出的内容状态，以及可写入问题表的问题描述列表。
+    """
     # 内容质检只判断“是否需要人工复核”，不直接删除草稿；
     # 有 error/warning/info 都会进入问题表，供审核页和导入报告展示。
     issues: list[dict[str, Any]] = []
@@ -128,7 +135,15 @@ def evaluate_content_quality(draft: QuestionDraft) -> tuple[ContentStatus, list[
 
 
 def apply_content_quality(draft: QuestionDraft, *, force: bool = False) -> list[dict[str, Any]]:
-    """Apply derived content status unless the draft is already terminal."""
+    """把内容质量评估结果应用到草稿。
+
+    参数:
+    draft: 待更新的题目草稿。
+    force: 是否强制覆盖已拒绝或已发布等终态。
+
+    返回:
+    本次评估得到的问题描述列表。
+    """
     status, issues = evaluate_content_quality(draft)
     if force or draft.content_status not in (ContentStatus.rejected, ContentStatus.published):
         draft.content_status = status
@@ -142,7 +157,14 @@ def record_ingestion_issues(
     *,
     stage: str = "content",
 ) -> None:
-    """Persist detected issues for later quality analysis."""
+    """持久化导入质量问题。
+
+    参数:
+    session: 同步数据库会话。
+    draft: 问题所属草稿。
+    issues: evaluate_content_quality 产出的问题列表。
+    stage: 问题所属导入阶段。
+    """
     for item in issues:
         session.add(
             QuestionIngestionIssue(

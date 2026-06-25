@@ -12,6 +12,12 @@ from app.database import Base
 
 
 class LineageAction(str, enum.Enum):
+    """正式题变更动作类型。
+
+    用途:
+        描述题目创建、编辑、拆分、合并或删除等审计动作。
+    """
+
     # lineage 记录正式题从创建、编辑到拆合并/删除的业务动作。
     created = "created"
     edited = "edited"
@@ -21,6 +27,13 @@ class LineageAction(str, enum.Enum):
 
 
 class QuestionLineage(Base):
+    """正式题变更审计记录。
+
+    字段说明:
+        question_id/draft_id: 变更涉及的正式题和来源草稿。
+        action/changed_by/changes: 变更动作、操作者和字段级 diff。
+    """
+
     # 正式题变更审计表，保留来源草稿和字段级 before/after diff。
     __tablename__ = "question_lineage"
     __table_args__ = (

@@ -1,15 +1,11 @@
-"""Resolve a named model role into a concrete ModelConfig.
+"""把模型角色解析为实际调用配置。
 
-Fallback rule (important for configuration):
-  - If a role defines its own ``LLM_<ROLE>_API_URL``, the whole role uses its
-    own credentials/model. It never borrows the default API key, so the
-    analyzer's deepseek key is never sent to the auditor's local proxy.
-  - If the role has no API_URL, it falls back entirely to the shared
-    ``LLM_*`` settings. This lets a single-model setup work with zero
-    role-specific config — every role just uses LLM_API_URL.
+回退规则:
+    角色如果配置了自己的调用地址，就必须使用自己的密钥和模型配置，
+    不借用默认密钥，避免把 analyzer 的密钥发给 auditor 的本地代理。
+    角色如果没有配置调用地址，就整体回退到共享配置。
 
-Numeric overrides use None as "unset" so an explicit 0 (e.g. temperature=0.0)
-is not mistaken for "fall back to default".
+数值配置用 None 表示未设置，因此显式配置 0 不会被误判为需要回退。
 """
 
 from __future__ import annotations
@@ -24,16 +20,33 @@ _ROLE_PREFIXES = {
 
 
 def _coalesce(value, default):
+    """返回角色配置值或默认值。
+
+    参数:
+        value: 角色专属配置值；None 表示未配置。
+        default: 共享 LLM 配置中的默认值。
+
+    返回:
+        value 不为 None 时返回 value，否则返回 default。
+    """
+
     # 数值配置允许 0 作为有效值，只有 None 才回退到默认配置。
     return value if value is not None else default
 
 
 def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
-    """Build the ModelConfig for a role from settings."""
+    """从系统配置中解析指定模型角色。
+
+    参数:
+        role: 模型角色名称；为空时使用默认角色。
+
+    返回:
+        可供大模型客户端直接使用的模型配置。
+    """
     role = (role or DEFAULT).lower()
     prefix = _ROLE_PREFIXES.get(role)
 
-    # 未知角色或 default 角色统一使用共享 LLM_* 配置。
+    # 未知角色或默认角色统一使用共享大模型配置。
     if prefix is None:
         return ModelConfig(
             role=role,
@@ -60,7 +73,7 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
             max_attempts=settings.LLM_MAX_ATTEMPTS,
         )
 
-    # 角色有独立 endpoint 时，密钥也必须来自该角色；只允许非敏感数值参数回退。
+    # 角色有独立地址时，密钥也必须来自该角色；只允许非敏感数值参数回退。
     return ModelConfig(
         role=role,
         api_url=role_url,
@@ -82,7 +95,15 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
 
 
 def validate_model_config(config: ModelConfig) -> None:
-    """Cheap sanity checks for common .env mistakes. Raises on invalid config."""
+    """校验常见的大模型配置错误。
+
+    参数:
+        config: 待校验的模型配置。
+
+    异常:
+        ValueError: 地址和密钥疑似写反，或地址不是完整补全接口。
+    """
+
     # 启动后首次调用就拦截 URL/key 写反这类配置错误，避免真实请求把密钥发到错误位置。
     problems: list[str] = []
     if config.api_url.startswith("sk-") or config.api_url.startswith("agt_"):

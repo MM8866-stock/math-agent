@@ -1,9 +1,7 @@
-"""Confidence scoring algorithm for question candidates.
+"""候选题置信度评分规则。
 
-Based on implementation spec § 7:
-  - 7 bonus items (+)
-  - 5 penalty items (-)
-  - Final score clamped to [0, 1]
+评分包含 7 个加分项和 5 个扣分项，最终分数会限制在 0 到 1 之间。
+该分数用于审核排序和是否建议大模型纠错，不等同于模型概率。
 """
 
 import logging
@@ -25,77 +23,86 @@ def compute_confidence(
     llm_called: bool = False,
     cross_page: bool = False,
 ) -> float:
-    """Compute confidence score for a question candidate.
+    """计算候选题的业务置信度。
 
-    Returns:
-        Confidence score in [0.0, 1.0].
+    参数:
+    question_no_detected: 是否识别到题号。
+    question_no_continuous: 题号是否连续。
+    stem_text: 题干文本。
+    question_type: 题型。
+    options_json: 选择题选项。
+    answer_text: 答案文本。
+    solution_text: 解析文本。
+    source_bbox: 绑定到的原文区域。
+    is_complete: 大模型判断的题目完整性。
+    llm_called: 是否已经调用过大模型。
+    cross_page: 是否跨页。
+
+    返回:
+    0 到 1 之间的置信度分数。
     """
     # 置信度不是模型概率，而是给审核排序用的业务评分：题号、结构完整度和溯源都会影响分数。
     score = 0.0
 
-    # --- Bonuses ---
-
-    # 1. Question number detected (+0.20)
+    # 加分项 1：识别到题号。
     if question_no_detected:
         score += 0.20
 
-    # 2. Stem length reasonable (+0.20): 20~500 chars
+    # 加分项 2：题干长度在常见范围内。
     stem_len = len(stem_text.strip())
     if 20 <= stem_len <= 500:
         score += 0.20
 
-    # 3. Choice options complete (+0.15) or non-choice (auto full)
+    # 加分项 3：选择题选项完整；非选择题默认通过该项。
     if question_type == "choice":
         if options_json and all(
             options_json.get(k, "").strip() for k in ("A", "B", "C", "D")
         ):
             score += 0.15
     else:
-        score += 0.15  # non-choice gets full points here
+        score += 0.15  # 非选择题没有选项完整性要求。
 
-    # 4. Answer field present (+0.15)
+    # 加分项 4：识别到答案字段。
     if answer_text and answer_text.strip():
         score += 0.15
 
-    # 5. Solution field present (+0.10)
+    # 加分项 5：识别到解析字段。
     if solution_text and solution_text.strip():
         score += 0.10
 
-    # 6. Bbox binding success (+0.10)
+    # 加分项 6：成功绑定到原文区域。
     if source_bbox:
         score += 0.10
 
-    # 7. LLM complete (+0.10) or LLM not called (auto full)
+    # 加分项 7：大模型认为题目完整；未调用时不扣该项。
     if not llm_called:
         score += 0.10
     elif is_complete:
         score += 0.10
 
-    # --- Penalties ---
-
-    # 1. Question number discontinuous (-0.15)
+    # 扣分项 1：题号不连续。
     if not question_no_continuous:
         score -= 0.15
 
-    # 2. Cross-page question (-0.05)
+    # 扣分项 2：跨页题更容易切分不完整。
     if cross_page:
         score -= 0.05
 
-    # 3. Bbox binding failed (-0.10)
+    # 扣分项 3：未能绑定原文区域。
     if not source_bbox:
         score -= 0.10
 
-    # 4. Stem too short or too long (-0.10)
+    # 扣分项 4：题干过短或过长。
     if stem_len < 10 or stem_len > 1000:
         score -= 0.10
 
-    # 5. Options have duplicates or empty values (-0.10)
+    # 扣分项 5：选择题选项为空或重复。
     if question_type == "choice" and options_json:
         values = [v.strip() for v in options_json.values() if v]
         if any(not v for v in values) or len(values) != len(set(values)):
             score -= 0.10
 
-    # Clamp to [0, 1]
+    # 分数最终限制在 0 到 1，避免加减项叠加后越界。
     return max(0.0, min(1.0, score))
 
 
@@ -106,9 +113,17 @@ def should_trigger_llm(
     options_json: dict[str, str] | None,
     question_no_continuous: bool,
 ) -> bool:
-    """Determine if LLM correction should be auto-triggered.
+    """判断候选题是否建议进入大模型纠错。
 
-    Based on spec § 7.5.
+    参数:
+    confidence: 候选题业务置信度。
+    stem_text: 题干文本。
+    question_type: 题型。
+    options_json: 选择题选项。
+    question_no_continuous: 题号是否连续。
+
+    返回:
+    True 表示建议触发纠错，False 表示可以先进入普通人工审核。
     """
     # 当前字段只作为“建议校正”标记；真正是否调用单题校正由后续审核/任务入口决定。
     if confidence < 0.65:

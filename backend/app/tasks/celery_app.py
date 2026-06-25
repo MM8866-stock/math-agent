@@ -1,4 +1,4 @@
-"""Celery application configuration."""
+"""Celery 应用配置和后台任务进程启动恢复钩子。"""
 
 from celery import Celery
 from celery.signals import worker_ready
@@ -27,6 +27,11 @@ celery_app.conf.update(
 
 @worker_ready.connect
 def recover_interrupted_tasks(**kwargs):
+    """后台任务进程启动后恢复上一进程遗留的运行中任务。
+
+    参数:
+    kwargs: Celery 信号传入的上下文参数，本函数不直接使用。
+    """
     from app.database import SyncSessionLocal
     from app.services.task_recovery_service import mark_interrupted_processing_tasks
 

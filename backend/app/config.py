@@ -1,34 +1,46 @@
-"""Application configuration loaded from environment variables."""
+"""从环境变量和 .env 文件加载应用配置。"""
 
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    # --- Database (async for FastAPI, sync for Celery) ---
+    """应用运行所需的集中配置。
+
+    字段说明:
+    DATABASE_URL_ASYNC / DATABASE_URL_SYNC: FastAPI 和 Celery 分别使用的数据库连接。
+    REDIS_URL: Celery 消息队列和结果后端地址。
+    MINERU_*: OCR 解析服务地址、令牌、轮询间隔和超时配置。
+    STORAGE_ROOT: 上传文件和解析产物的本地存储根目录。
+    LLM_*: 默认大模型接口和各业务角色的模型参数。
+    JWT_*: 当前简化鉴权使用的令牌签名配置。
+    CORS_ORIGINS: 允许访问后端接口的前端来源。
+    """
+
+    # 数据库连接：FastAPI 使用异步连接，Celery 任务使用同步连接。
     DATABASE_URL_ASYNC: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank"
     DATABASE_URL_SYNC: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank"
 
-    # --- Redis ---
+    # Redis 用于 Celery 队列和任务状态通信。
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # --- MinerU API ---
+    # MinerU 负责把上传资料解析成 Markdown、页面图片和结构化块。
     MINERU_BASE_URL: str = "https://mineru.net"
     MINERU_TOKEN: str = ""
     MINERU_MODEL_VERSION: str = "vlm"
-    MINERU_POLL_INTERVAL: int = 10  # seconds
-    MINERU_POLL_TIMEOUT: int = 300  # 5 minutes per file
+    MINERU_POLL_INTERVAL: int = 10  # 轮询间隔，单位秒。
+    MINERU_POLL_TIMEOUT: int = 300  # 单文件轮询超时，默认 5 分钟。
 
-    # --- File storage ---
+    # 文件存储和上传限制。
     STORAGE_ROOT: Path = Path("storage")
     MAX_FILE_SIZE_MB: int = 100
     MAX_PAGES: int = 200
 
-    # --- Document conversion ---
+    # 文档转 PDF 配置，主要用于 DOCX 导入前置转换。
     LIBREOFFICE_PATH: str = ""
     DOCX_CONVERSION_TIMEOUT: int = 120
 
-    # --- LLM: shared defaults (used by any role that has no own endpoint) ---
+    # 大模型共享默认配置；没有单独配置的业务角色会继承这些值。
     LLM_API_URL: str = ""
     LLM_API_KEY: str = ""
     LLM_MODEL: str = "gpt-5.5"
@@ -44,9 +56,8 @@ class Settings(BaseSettings):
     LLM_CLASSIFICATION_MAX_CONCURRENCY: int = 3
     LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS: int = 24000
 
-    # --- LLM role: analyzer (deepseek-v4-pro, 首轮结构化分析) ---
-    # Leave LLM_ANALYZER_API_URL empty to fall back to the shared LLM_* config.
-    # Numeric overrides left as None inherit the shared value.
+    # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
+    # 数值类覆盖项为 None 时也继承共享配置。
     LLM_ANALYZER_API_URL: str = ""
     LLM_ANALYZER_API_KEY: str = ""
     LLM_ANALYZER_MODEL: str = ""
@@ -55,7 +66,7 @@ class Settings(BaseSettings):
     LLM_ANALYZER_TIMEOUT: int | None = None
     LLM_ANALYZER_MAX_ATTEMPTS: int | None = None
 
-    # --- LLM role: auditor (gpt 本地反代, 复核 / 冲突检测) ---
+    # 复核角色：用于分类复核和冲突检测。
     LLM_AUDITOR_API_URL: str = ""
     LLM_AUDITOR_API_KEY: str = ""
     LLM_AUDITOR_MODEL: str = ""
@@ -64,17 +75,17 @@ class Settings(BaseSettings):
     LLM_AUDITOR_TIMEOUT: int | None = None
     LLM_AUDITOR_MAX_ATTEMPTS: int | None = None
 
-    # --- Auth (MVP: simple JWT) ---
+    # 当前版本的简化令牌签名配置。
     JWT_SECRET: str = "dev-secret-change-in-production"
     JWT_ALGORITHM: str = "HS256"
 
-    # --- App ---
+    # 应用元信息和跨域来源。
     APP_NAME: str = "QuestionBank MVP"
     DEBUG: bool = True
     CORS_ORIGINS: list[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
-    ]  # Next.js dev
+    ]  # Next.js 本地开发地址。
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

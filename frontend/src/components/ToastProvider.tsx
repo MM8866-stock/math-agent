@@ -2,6 +2,12 @@
 
 import { Toaster } from 'sonner'
 
+/**
+ * 渲染全局消息提示容器。
+ *
+ * 返回:
+ * 统一定位和样式的 sonner 提示组件。
+ */
 export function ToastProvider() {
   return (
     <Toaster 

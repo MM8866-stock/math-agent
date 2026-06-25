@@ -1,4 +1,4 @@
-"""Formal question request/response schemas."""
+"""正式题库查询、编辑和详情相关的请求/响应结构。"""
 
 from datetime import datetime
 from typing import Any
@@ -7,10 +7,20 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 
-# --- Request ---
+# --- 请求结构 ---
 
 class QuestionSearchQuery(BaseModel):
-    """GET /questions/search query params."""
+    """正式题库搜索查询参数。
+
+    字段说明:
+        q: 题干或答案关键词。
+        subject/stage/grade/question_type: 基础分类筛选。
+        topic_id/difficulty_*: 知识点和难度筛选。
+        metadata_status/content_status/has_answer: 质量状态和答案完整性筛选。
+        source_* / created_*: 来源和创建时间筛选。
+        page/page_size: 分页参数。
+    """
+
     # 正式题库搜索支持内容、知识点、难度、来源和质量状态的组合筛选。
     q: str | None = None
     subject: str | None = None
@@ -34,9 +44,16 @@ class QuestionSearchQuery(BaseModel):
 
 
 class QuestionPatchRequest(BaseModel):
-    """PATCH /questions/{question_id} — must carry version."""
+    """正式题编辑请求。
+
+    字段说明:
+        version: 当前正式题版本，用于乐观锁。
+        stem_text/options_json/answer_text/solution_text: 可编辑的正式题内容。
+        knowledge_points/difficulty_*: 可编辑的知识点和难度信息。
+    """
+
     # 正式题后续编辑同样走乐观锁，避免覆盖其他审核人员的修改。
-    version: int = Field(..., description="Current version for optimistic lock")
+    version: int = Field(..., description="当前版本，用于乐观锁")
     subject: str | None = None
     stage: str | None = None
     grade: str | None = None
@@ -57,10 +74,18 @@ class QuestionPatchRequest(BaseModel):
     content_status: str | None = None
 
 
-# --- Response ---
+# --- 响应结构 ---
 
 class QuestionSummary(BaseModel):
-    """List item in search results."""
+    """正式题搜索结果摘要。
+
+    字段说明:
+        question_id/question_type/stem_text: 题目标识、题型和题干。
+        answer_text/options_json: 列表可直接展示的答案和选项。
+        knowledge_points/difficulty_*: 元数据筛选和展示字段。
+        metadata_status/content_status/version: 质量状态和编辑版本。
+    """
+
     # 搜索结果返回足够浏览和筛选的摘要，详情页再按需取来源和解析等重字段。
     question_id: UUID
     question_type: str
@@ -85,7 +110,14 @@ class QuestionSummary(BaseModel):
 
 
 class QuestionDetail(QuestionSummary):
-    """GET /questions/{question_id} — full info."""
+    """正式题详情响应。
+
+    字段说明:
+        solution_text: 解析内容。
+        source_*: 来源草稿、文件页码、定位框和附图信息。
+        quality_status/approved_*: 入库质量状态和审核审计信息。
+    """
+
     # 正式题详情保留审核来源、质量状态和难度证据，支持题库资产回溯。
     solution_text: str | None = None
     source_draft_id: UUID | None = None
@@ -105,7 +137,14 @@ class QuestionDetail(QuestionSummary):
 
 
 class QuestionPatchResponse(BaseModel):
-    """200 OK after PATCH."""
+    """正式题编辑成功响应。
+
+    字段说明:
+        question_id: 被编辑的正式题 id。
+        version: 编辑后的新版本。
+        updated_at: 更新时间。
+    """
+
     question_id: UUID
     version: int
     updated_at: datetime

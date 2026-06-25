@@ -1,4 +1,4 @@
-"""Topic endpoints."""
+"""知识点目录查询接口。"""
 
 from collections import OrderedDict
 
@@ -19,7 +19,15 @@ async def list_topics(
     subject: str = Query("math"),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """List active topics grouped by chapter."""
+    """按章节查询可用知识点。
+
+    参数:
+    subject: 学科标识，当前主要使用 math。
+    db: 异步数据库会话。
+
+    返回:
+    按章节分组且保持排序的知识点列表。
+    """
     # 数学知识点是审核页和分类服务共同依赖的基础数据；
     # 如果数据库还没初始化，这里做一次轻量 seed，避免前端空列表。
     if subject == "math":

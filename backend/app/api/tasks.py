@@ -1,4 +1,4 @@
-"""Task polling endpoint."""
+"""异步导入任务进度轮询接口。"""
 
 import uuid
 
@@ -22,9 +22,20 @@ async def get_task_status(
     task_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
 ):
-    """Poll async task progress."""
+    """查询异步导入任务的当前进度。
+
+    参数:
+    task_id: 处理任务编号。
+    db: 异步数据库会话。
+
+    返回:
+    总任务状态、当前阶段、三阶段进度和细粒度处理数量。
+
+    异常:
+    BusinessError: 任务不存在。
+    """
     # 前端所有导入阶段都通过 ProcessingTask 轮询进度；
-    # 这里把 umbrella task、三阶段 steps 和细粒度处理数量统一整理成一个响应。
+    # 这里把总调度任务、三阶段进度和细粒度处理数量统一整理成一个响应。
     result = await db.execute(
         select(ProcessingTask).where(ProcessingTask.id == task_id)
     )

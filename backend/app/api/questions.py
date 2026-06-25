@@ -1,4 +1,4 @@
-"""Formal question search, edit, delete endpoints."""
+"""正式题库搜索、详情、编辑和软删除接口。"""
 
 import uuid
 from datetime import datetime
@@ -54,11 +54,37 @@ async def search_questions(
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """Full-text search on formal questions."""
+    """按关键词和元数据筛选正式题库。
+
+    参数:
+    q: 题干或答案关键词。
+    subject: 学科筛选。
+    stage: 学段筛选。
+    grade: 年级筛选。
+    question_type: 题型筛选。
+    topic_id: 主知识点编号筛选。
+    difficulty: 难度等级筛选。
+    min_difficulty_score: 最低难度分筛选。
+    max_difficulty_score: 最高难度分筛选。
+    metadata_status: 元数据状态筛选。
+    content_status: 内容状态筛选。
+    has_answer: 是否有答案筛选。
+    source_year: 来源年份筛选。
+    source_region: 来源地区筛选。
+    license_type: 授权类型筛选。
+    created_after: 创建时间下界。
+    created_before: 创建时间上界。
+    sort: 排序方式。
+    page: 页码，从 1 开始。
+    page_size: 每页数量。
+    db: 异步数据库会话。
+
+    返回:
+    带分页信息的正式题摘要列表。
+    """
     # 正式题库只隐藏软删除题；其他内容/元数据状态都保留给筛选，让审核风险可追踪。
     query = select(Question).where(Question.quality_status != QualityStatus.deleted)
 
-    # Text search using tsvector
     if q:
         # PostgreSQL tsvector 用于正文检索，ilike 作为中文/符号场景的兜底模糊匹配。
         ts_query = func.plainto_tsquery("simple", q)
@@ -72,7 +98,7 @@ async def search_questions(
             )
         )
 
-    # Filters
+    # 各筛选项只在前端传入时生效，方便同一接口支撑题库检索和审核过滤。
     if subject:
         query = query.where(Question.subject == subject)
     if stage:
@@ -132,11 +158,10 @@ async def search_questions(
     if created_before:
         query = query.where(Question.created_at <= created_before)
 
-    # Count
+    # 先统计筛选后的总量，再应用排序和分页。
     count_q = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_q)).scalar() or 0
 
-    # Sort before pagination so page boundaries match the selected order.
     # 排序必须先于分页，否则同一条件翻页会出现重复或漏项。
     if sort == "oldest":
         query = query.order_by(Question.created_at.asc(), Question.id.asc())
@@ -149,7 +174,7 @@ async def search_questions(
     else:
         query = query.order_by(Question.created_at.desc(), Question.id.desc())
 
-    # Paginate
+    # 最后分页，保证每页边界和所选排序一致。
     query = query.offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     questions = result.scalars().all()
@@ -159,7 +184,7 @@ async def search_questions(
             question_id=q_.id,
             question_type=q_.question_type.value,
             stem_text=q_.stem_text,
-            stem_highlight=None,  # TODO: highlight matching terms
+            stem_highlight=None,  # 后续可在这里补关键词高亮片段。
             answer_text=q_.answer_text,
             options_json=q_.options_json,
             source_file_id=q_.source_file_id,
@@ -188,7 +213,18 @@ async def get_question(
     question_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
 ):
-    """Get formal question detail."""
+    """查询正式题详情。
+
+    参数:
+    question_id: 正式题编号。
+    db: 异步数据库会话。
+
+    返回:
+    供题库详情页展示和编辑的完整题目数据。
+
+    异常:
+    BusinessError: 题目不存在或已被软删除。
+    """
     result = await db.execute(
         select(Question).where(Question.id == question_id)
     )
@@ -240,7 +276,19 @@ async def patch_question(
     body: QuestionPatchRequest,
     db: AsyncSession = Depends(get_async_session),
 ):
-    """Edit a formal question (writes lineage)."""
+    """编辑正式题并写入血缘变更记录。
+
+    参数:
+    question_id: 正式题编号。
+    body: 带版本号的正式题编辑请求。
+    db: 异步数据库会话。
+
+    返回:
+    更新后的题目版本和更新时间。
+
+    异常:
+    BusinessError: 题目不存在、已删除或版本冲突。
+    """
     result = await db.execute(
         select(Question).where(Question.id == question_id)
     )
@@ -255,7 +303,7 @@ async def patch_question(
             f"Question version conflict, current version is {q.version}",
         )
 
-    # Track changes for lineage
+    # 收集字段变化，最后写入 lineage 供审计和追溯。
     changes = {}
     editable = [
         "subject", "stage", "grade", "question_type",
@@ -265,8 +313,7 @@ async def patch_question(
         "difficulty_rubric_id", "classification_status",
         "metadata_status", "content_status",
     ]
-    # Nullable fields an explicit null may clear; required columns
-    # (subject/stem_text/question_type) and workflow statuses stay non-clearable.
+    # 允许显式清空的可选字段；必填字段和流程状态不能被 null 覆盖。
     clearable = {
         "stage", "grade", "options_json", "answer_text", "solution_text",
         "primary_topic_id", "knowledge_points", "difficulty",
@@ -287,7 +334,7 @@ async def patch_question(
             elif field_name == "content_status":
                 new_val = _coerce_enum(ContentStatus, new_val, "content_status")
             elif field_name == "classification_status":
-                # Stored as plain string on Question; validate values anyway.
+                # 正式题表里该字段按字符串存储，但仍用枚举校验入参。
                 new_val = _coerce_enum(
                     ClassificationStatus, new_val, "classification_status"
                 ).value
@@ -298,7 +345,6 @@ async def patch_question(
 
     q.version += 1
 
-    # Write lineage
     if changes:
         # 正式题每次变更都写 lineage，题库内容可审计、可追溯。
         lineage = QuestionLineage(
@@ -323,7 +369,15 @@ async def delete_question(
     question_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
 ):
-    """Soft-delete a formal question."""
+    """软删除正式题。
+
+    参数:
+    question_id: 正式题编号。
+    db: 异步数据库会话。
+
+    异常:
+    BusinessError: 题目不存在或已被删除。
+    """
     result = await db.execute(
         select(Question).where(Question.id == question_id)
     )
@@ -333,7 +387,6 @@ async def delete_question(
 
     q.quality_status = QualityStatus.deleted
 
-    # Write lineage
     # 题库删除采用软删除，保留题目和来源关系，方便后续审计或恢复。
     lineage = QuestionLineage(
         question_id=q.id,

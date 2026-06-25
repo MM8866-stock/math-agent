@@ -11,6 +11,12 @@ from app.database import Base
 
 
 class BlockType(str, enum.Enum):
+    """归一化后的 OCR 块类型。
+
+    用途:
+        区分文本、公式、图片、表格等来源块，供切题绑定和审核展示使用。
+    """
+
     # MinerU block 类型归一化后进入这里，绑定和审核展示都按这些类型分支。
     text = "text"
     formula = "formula"
@@ -23,6 +29,13 @@ class BlockType(str, enum.Enum):
 
 
 class OcrBlock(Base):
+    """MinerU 内容块的归一化记录。
+
+    字段说明:
+        file_id/page_no/reading_order: 来源文件和页内阅读顺序。
+        text/markdown_text/bbox/asset_path: 绑定、渲染和源定位需要的原始信息。
+    """
+
     # OcrBlock 是草稿来源定位的最小单元，保留阅读顺序、bbox 和图片/公式路径。
     __tablename__ = "ocr_blocks"
     __table_args__ = (

@@ -12,6 +12,12 @@ from app.database import Base
 
 
 class MetadataSuggestionStatus(str, enum.Enum):
+    """元数据建议处理状态。
+
+    用途:
+        区分当前有效建议、已采纳建议、已拒绝建议和被新建议替代的历史建议。
+    """
+
     # 建议只允许一个业务结论：待处理、采纳、拒绝或被新建议替代。
     active = "active"
     accepted = "accepted"
@@ -20,6 +26,14 @@ class MetadataSuggestionStatus(str, enum.Enum):
 
 
 class QuestionMetadataSuggestion(Base):
+    """知识点和难度的自动分类建议。
+
+    字段说明:
+        draft_id/question_id: 建议归属，可以指向草稿或正式题。
+        primary_topic_id/knowledge_points/difficulty_*: 建议的元数据内容。
+        confidence/evidence/raw_output: 置信度、证据和模型原始输出。
+    """
+
     # 自动分类结果先作为建议落库，人工确认后再写回 draft/question 的元数据字段。
     __tablename__ = "question_metadata_suggestions"
     __table_args__ = (

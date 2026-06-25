@@ -22,6 +22,12 @@ from app.database import Base
 
 
 class FileType(str, enum.Enum):
+    """上传文件的业务类型。
+
+    用途:
+        控制后续进入 MinerU 文档解析、DOCX 转 PDF 兜底或图片解析分支。
+    """
+
     # 文件类型直接决定后续进入 PDF/DOCX 转换还是图片解析分支。
     pdf = "pdf"
     docx = "docx"
@@ -32,6 +38,12 @@ class FileType(str, enum.Enum):
 
 
 class ParseStatus(str, enum.Enum):
+    """文件导入主状态机。
+
+    用途:
+        给导入页、文件库和任务轮询接口展示文件从上传到审核/发布/失败的状态。
+    """
+
     # parse_status 是导入文件的主状态机，前端文件库和三阶段导入页都按它展示。
     pending = "pending"
     uploaded = "uploaded"
@@ -49,6 +61,12 @@ class ParseStatus(str, enum.Enum):
 
 
 class LicenseType(str, enum.Enum):
+    """题源授权类型。
+
+    用途:
+        发布正式题后继续保留授权边界，供题库使用和合规筛选参考。
+    """
+
     # 授权类型会随题目发布进入正式题库，用于后续使用范围判断。
     self = "self"
     adapted = "adapted"
@@ -56,6 +74,15 @@ class LicenseType(str, enum.Enum):
 
 
 class File(Base):
+    """上传文件记录。
+
+    字段说明:
+        tenant_id/user_id: 多租户和用户归属。
+        import_batch_id: 批量导入时所属批次。
+        storage_path/content_hash: 原文件存储路径和重复上传识别 hash。
+        parse_status/error_*: 文件级导入状态和最终错误原因。
+    """
+
     __tablename__ = "files"
     __table_args__ = (
         Index("idx_files_tenant_status", "tenant_id", "parse_status"),

@@ -1,4 +1,4 @@
-"""Business error codes and unified error response helpers."""
+"""业务错误码和统一错误响应辅助函数。"""
 
 import enum
 from typing import Any
@@ -8,7 +8,11 @@ from fastapi.responses import JSONResponse
 
 
 class ErrorCode(str, enum.Enum):
-    """22 business error codes mapped to HTTP status."""
+    """业务错误码枚举。
+
+    用途:
+        作为前后端稳定错误契约，再统一映射到 HTTP 状态码。
+    """
     # ErrorCode 是前后端稳定业务契约；HTTP 状态只表达大类，具体处理看 code。
 
     # 400
@@ -86,13 +90,26 @@ _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
 
 
 def http_status_for(code: ErrorCode) -> int:
-    """Return the default HTTP status code for a given error code."""
+    """返回业务错误码对应的默认 HTTP 状态码。
+
+    参数:
+        code: 业务错误码。
+
+    返回:
+        对应 HTTP 状态码；未登记时兜底 500。
+    """
     # 新增业务错误忘记登记时兜底 500，避免响应构造失败。
     return _ERROR_HTTP_STATUS.get(code, 500)
 
 
 class BusinessError(Exception):
-    """Raised by service layer; caught by global exception handler."""
+    """业务层主动抛出的异常。
+
+    字段说明:
+        code: 稳定业务错误码。
+        message: 面向前端展示或日志排查的错误说明。
+        details: 可选结构化详情。
+    """
 
     def __init__(
         self,
@@ -100,6 +117,14 @@ class BusinessError(Exception):
         message: str,
         details: Any | None = None,
     ) -> None:
+        """创建业务异常。
+
+        参数:
+            code: 业务错误码。
+            message: 错误说明。
+            details: 可选结构化详情。
+        """
+
         self.code = code
         self.message = message
         self.details = details
@@ -107,7 +132,19 @@ class BusinessError(Exception):
 
 
 def coerce_enum(enum_cls, value, field_name: str):
-    """Convert a raw request string to an enum member, raising 400 not 500."""
+    """把请求中的字符串转换为枚举值。
+
+    参数:
+        enum_cls: 目标枚举类型。
+        value: 请求传入的原始值。
+        field_name: 字段名，用于错误提示。
+
+    返回:
+        转换后的枚举成员。
+
+    异常:
+        BusinessError: 原始值不是合法枚举值。
+    """
     # 请求枚举值错误属于用户输入问题，转成 VALIDATION_ERROR 给前端展示。
     try:
         return enum_cls(value)
@@ -125,7 +162,18 @@ def error_response(
     details: Any | None = None,
     status_code: int | None = None,
 ) -> JSONResponse:
-    """Build a unified JSON error response."""
+    """构造统一 JSON 错误响应。
+
+    参数:
+        request: 当前请求对象，用于读取 request_id。
+        code: 业务错误码。
+        message: 错误说明。
+        details: 可选结构化详情。
+        status_code: 覆盖默认 HTTP 状态码。
+
+    返回:
+        FastAPI 可直接返回的 JSONResponse。
+    """
     # 每个错误响应都带 request_id，方便用户截图后按日志链路排查。
     request_id = getattr(request, "state", None) and getattr(
         request.state, "request_id", None

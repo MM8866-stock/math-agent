@@ -1,4 +1,4 @@
-"""Local file storage adapter — save/load/delete with UUID renaming."""
+"""本地文件存储适配器。"""
 
 import shutil
 import uuid
@@ -8,15 +8,15 @@ from app.config import settings
 
 
 def save_upload(file_content: bytes, original_name: str, subdir: str = "uploads") -> Path:
-    """Save uploaded file content to disk with UUID naming.
+    """把上传文件保存到本地存储目录。
 
-    Args:
-        file_content: Raw file bytes.
-        original_name: Original filename (for extension extraction).
-        subdir: Subdirectory under STORAGE_ROOT.
+    参数:
+        file_content: 上传文件的原始字节。
+        original_name: 原始文件名，用于提取扩展名。
+        subdir: 存储根目录下的子目录。
 
-    Returns:
-        Absolute path to the saved file.
+    返回:
+        保存后的绝对路径。
     """
     # 存储层使用 UUID 文件名，既避免同名覆盖，也不让原始文件名参与磁盘路径。
     ext = Path(original_name).suffix.lower()
@@ -29,18 +29,33 @@ def save_upload(file_content: bytes, original_name: str, subdir: str = "uploads"
 
 
 def get_file_path(relative_path: str) -> Path:
-    """Resolve a relative storage path to absolute."""
+    """把数据库中的相对存储路径解析为绝对路径。
+
+    参数:
+        relative_path: 相对 STORAGE_ROOT 的路径。
+
+    返回:
+        本机绝对路径。
+    """
     # 数据库只保存相对路径，读取时统一收敛到 STORAGE_ROOT。
     return settings.STORAGE_ROOT / relative_path
 
 
 def delete_file(file_path: Path) -> None:
-    """Delete a file from disk (safe, no error if missing)."""
+    """删除本地文件，文件不存在时不报错。
+
+    参数:
+        file_path: 要删除的本地文件路径。
+    """
     if file_path.exists():
         file_path.unlink()
 
 
 def delete_directory(dir_path: Path) -> None:
-    """Delete an entire directory tree."""
+    """删除本地目录树。
+
+    参数:
+        dir_path: 要删除的目录路径。
+    """
     if dir_path.exists():
         shutil.rmtree(dir_path, ignore_errors=True)

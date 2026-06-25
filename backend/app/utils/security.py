@@ -1,4 +1,4 @@
-"""Security utilities — MIME validation, filename sanitization, JWT helpers."""
+"""上传安全校验、文件名清理和令牌辅助函数。"""
 
 import re
 from datetime import datetime, timedelta, timezone
@@ -24,13 +24,24 @@ _MAGIC_BYTES = {
     b"%PDF": ".pdf",
     b"\x89PNG": ".png",
     b"\xff\xd8\xff": ".jpg",
-    b"RIFF": ".webp",  # WebP starts with RIFF...WEBP
-    b"PK\x03\x04": ".docx",  # ZIP-based (docx is a zip)
+    b"RIFF": ".webp",  # WebP 文件头以 RIFF 开始
+    b"PK\x03\x04": ".docx",  # DOCX 本质是 ZIP 容器
 }
 
 
 def validate_file_extension(filename: str) -> str:
-    """Validate the upload filename extension and return the normalized extension."""
+    """校验上传文件扩展名。
+
+    参数:
+        filename: 用户上传时携带的原始文件名。
+
+    返回:
+        归一化后的小写扩展名，例如 .pdf。
+
+    异常:
+        BusinessError: 扩展名不在题源格式白名单内。
+    """
+
     # 后端以扩展名决定解析管线，先归一化成小写点号形式，避免大小写绕过。
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     ext = f".{ext}"
@@ -44,7 +55,20 @@ def validate_file_extension(filename: str) -> str:
 
 
 def validate_file_metadata(file_size: int, filename: str, file_header: bytes) -> str:
-    """Validate upload size, extension, and MIME magic bytes from streaming metadata."""
+    """校验上传文件大小、扩展名和文件头。
+
+    参数:
+        file_size: 上传文件字节数。
+        filename: 原始文件名。
+        file_header: 流式上传时已读取的文件头字节。
+
+    返回:
+        校验通过后的扩展名。
+
+    异常:
+        BusinessError: 文件过大、格式不支持或扩展名与文件头不匹配。
+    """
+
     # 上传阶段先拦截超大文件，避免把不可处理的输入写入存储和任务队列。
     max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
     if file_size > max_bytes:
@@ -62,7 +86,7 @@ def validate_file_metadata(file_size: int, filename: str, file_header: bytes) ->
             break
 
     if detected_ext and detected_ext != ext:
-        # Allow .jpeg and .jpg interchangeably
+        # .jpeg 和 .jpg 属于同一种图片格式，允许互换。
         if not ({detected_ext, ext} <= {".jpg", ".jpeg"}):
             raise BusinessError(
                 ErrorCode.MIME_MISMATCH,
@@ -73,7 +97,15 @@ def validate_file_metadata(file_size: int, filename: str, file_header: bytes) ->
 
 
 def sanitize_filename(name: str) -> str:
-    """Clean up a filename: remove path separators, null bytes, etc."""
+    """清理用于展示的原始文件名。
+
+    参数:
+        name: 用户上传时携带的文件名。
+
+    返回:
+        去掉路径片段、控制字符并限制长度后的文件名。
+    """
+
     # 原始文件名只用于展示，必须去掉路径片段，防止用户上传带目录的名称污染展示或日志。
     name = name.replace("\\", "/").split("/")[-1]
     # 控制字符和空字节不参与业务展示，也避免写入数据库后造成前端渲染异常。
@@ -86,13 +118,17 @@ def sanitize_filename(name: str) -> str:
 
 
 def validate_file(file_bytes: bytes, filename: str) -> str:
-    """Validate file size, extension, and MIME magic bytes.
+    """校验完整文件内容。
 
-    Returns:
-        The validated extension (e.g., '.pdf').
+    参数:
+        file_bytes: 文件完整字节内容。
+        filename: 原始文件名。
 
-    Raises:
-        BusinessError on validation failure.
+    返回:
+        校验通过后的扩展名。
+
+    异常:
+        BusinessError: 文件大小或格式校验失败。
     """
     return validate_file_metadata(len(file_bytes), filename, file_bytes)
 
@@ -102,7 +138,17 @@ def create_jwt_token(
     user_id: str,
     expires_hours: int = 24,
 ) -> str:
-    """Create a JWT token for MVP authentication."""
+    """创建本地鉴权令牌。
+
+    参数:
+        tenant_id: 当前租户 id。
+        user_id: 当前用户 id。
+        expires_hours: 令牌有效小时数。
+
+    返回:
+        已签名的令牌字符串。
+    """
+
     payload = {
         "tenant_id": tenant_id,
         "user_id": user_id,
@@ -113,13 +159,16 @@ def create_jwt_token(
 
 
 def decode_jwt_token(token: str) -> dict:
-    """Decode and validate a JWT token.
+    """解析并校验鉴权令牌。
 
-    Returns:
-        Payload dict with tenant_id, user_id.
+    参数:
+        token: 前端或调用方传入的令牌。
 
-    Raises:
-        BusinessError if token is invalid or expired.
+    返回:
+        包含 tenant_id、user_id 等字段的载荷字典。
+
+    异常:
+        BusinessError: 令牌过期或无效。
     """
     try:
         return jwt.decode(

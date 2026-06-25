@@ -20,6 +20,16 @@ interface FileUploaderProps {
   disabled?: boolean
 }
 
+/**
+ * 渲染文件拖拽上传控件。
+ *
+ * 参数:
+ * onFilesAccepted: 文件通过前端格式和大小校验后的回调。
+ * disabled: 是否禁用上传入口。
+ *
+ * 返回:
+ * 支持拖拽、点击选择和错误提示的上传区域。
+ */
 export default function FileUploader({ onFilesAccepted, disabled }: FileUploaderProps) {
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {

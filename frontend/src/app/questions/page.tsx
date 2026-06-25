@@ -88,16 +88,43 @@ const DIFFICULTY_EVIDENCE_LABEL: Record<string, string> = {
   representation_integration: "表征整合",
 };
 
+/**
+ * 获取学科中文标签。
+ *
+ * 参数:
+ * subject: 后端学科标识。
+ *
+ * 返回:
+ * 中文学科名；未知值返回原值。
+ */
 function getSubjectLabel(subject?: string | null) {
   if (!subject) return "-";
   return SUBJECT_LABEL[subject] || subject;
 }
 
+/**
+ * 生成答案预览文本。
+ *
+ * 参数:
+ * answer: 正式题答案文本。
+ *
+ * 返回:
+ * 最多 80 字的答案摘要；无答案时返回缺答案。
+ */
 function getAnswerPreview(answer?: string | null) {
   if (!answer) return "缺答案";
   return answer.length > 80 ? `${answer.slice(0, 80)}...` : answer;
 }
 
+/**
+ * 生成题目知识点和难度摘要。
+ *
+ * 参数:
+ * item: 包含知识点、难度标签和难度分的题目摘要。
+ *
+ * 返回:
+ * 主知识点、难度标签和难度分拼接文本。
+ */
 function getTopicText(item: Pick<QuestionSummary, "knowledge_points" | "difficulty_label" | "difficulty_score">) {
   // 卡片上优先展示主知识点、难度标签和难度分，帮助快速判断题目定位。
   const topic = item.knowledge_points?.[0]?.name || "未分类";
@@ -106,6 +133,15 @@ function getTopicText(item: Pick<QuestionSummary, "knowledge_points" | "difficul
   return `${topic} · ${difficulty}${score}`;
 }
 
+/**
+ * 生成元数据状态说明。
+ *
+ * 参数:
+ * status: 元数据状态值。
+ *
+ * 返回:
+ * 告知题库使用风险的中文提示。
+ */
 function getMetadataHint(status?: string | null) {
   // 元数据提示告诉用户这道题能否稳定用于筛选、组卷和质量审计。
   if (status === "confirmed") return "知识点和难度已人工确认。";
@@ -115,6 +151,15 @@ function getMetadataHint(status?: string | null) {
   return "尚未完成知识点和难度处理。";
 }
 
+/**
+ * 生成内容状态说明。
+ *
+ * 参数:
+ * status: 内容状态值。
+ *
+ * 返回:
+ * 面向题库使用风险的中文提示。
+ */
 function getContentHint(status?: string | null) {
   // 内容状态提示面向题库使用风险，而不是重复展示后端状态值。
   if (status === "published") return "题目已经发布到正式题库。";
@@ -124,6 +169,15 @@ function getContentHint(status?: string | null) {
   return "内容状态尚未判定。";
 }
 
+/**
+ * 从难度元数据中提取可展示证据。
+ *
+ * 参数:
+ * meta: 正式题难度元数据。
+ *
+ * 返回:
+ * 非空维度证据键值列表。
+ */
 function getDifficultyEvidence(meta?: Record<string, unknown> | null) {
   // 难度评分 evidence 是结构化 JSON，页面只展示非空维度，避免噪声占屏。
   const evidence = meta?.evidence;
@@ -136,10 +190,28 @@ function getDifficultyEvidence(meta?: Record<string, unknown> | null) {
     .filter(([, value]) => value.length > 0);
 }
 
+/**
+ * 获取难度证据维度中文标签。
+ *
+ * 参数:
+ * key: 难度维度 key。
+ *
+ * 返回:
+ * 中文维度名；未知维度返回原 key。
+ */
 function getDifficultyEvidenceLabel(key: string) {
   return DIFFICULTY_EVIDENCE_LABEL[key] || key;
 }
 
+/**
+ * 格式化题目来源页码。
+ *
+ * 参数:
+ * pages: 题目来源页数组。
+ *
+ * 返回:
+ * 页码列表文本；没有来源时返回占位符。
+ */
 function formatSourcePages(pages?: Array<Record<string, unknown>> | null) {
   if (!pages || pages.length === 0) return "-";
 
@@ -152,6 +224,17 @@ function formatSourcePages(pages?: Array<Record<string, unknown>> | null) {
     .join("、") || `${pages.length} 处来源`;
 }
 
+/**
+ * 渲染带关键词高亮的题干文本。
+ *
+ * 参数:
+ * text: 原始题干文本。
+ * keyword: 搜索关键词。
+ * fileId: 题目来源文件编号，用于渲染 MinerU 图片。
+ *
+ * 返回:
+ * 保留公式结构并高亮普通文本命中的 React 节点。
+ */
 function renderHighlightedText(
   text: string,
   keyword: string,
@@ -195,6 +278,17 @@ function renderHighlightedText(
   return parts.length > 0 ? parts : <LatexRenderer text={text} fileId={fileId ?? undefined} />;
 }
 
+/**
+ * 高亮普通文本中的搜索关键词。
+ *
+ * 参数:
+ * text: 不包含公式的普通文本片段。
+ * trimmedKeyword: 已去首尾空白的关键词。
+ * keyPrefix: React key 前缀。
+ *
+ * 返回:
+ * 普通文本和 mark 节点数组。
+ */
 function renderHighlightedPlainText(
   text: string,
   trimmedKeyword: string,
@@ -218,6 +312,16 @@ function renderHighlightedPlainText(
   });
 }
 
+/**
+ * 渲染题目详情中的字段块。
+ *
+ * 参数:
+ * label: 字段标题。
+ * children: 字段内容。
+ *
+ * 返回:
+ * 带标题和内容的详情块。
+ */
 function FieldBlock({
   label,
   children,
@@ -235,6 +339,12 @@ function FieldBlock({
   );
 }
 
+/**
+ * 渲染正式题库搜索和详情页面。
+ *
+ * 返回:
+ * 题库筛选表单、卡片/表格列表、详情展开和难度证据展示。
+ */
 export default function QuestionsPage() {
   const [query, setQuery] = useState("");
   const [subject, setSubject] = useState("");

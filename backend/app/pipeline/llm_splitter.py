@@ -1,8 +1,7 @@
-"""LLM-backed question splitter for MinerU Markdown.
+"""基于大模型的 MinerU Markdown 切题器。
 
-The rule splitter is used only as prompt context for the LLM in production.
-If the LLM call fails, parsing fails instead of silently creating low-quality
-rule-split drafts.
+生产环境中规则切题只作为提示词上下文；如果大模型调用失败，导入流程会失败，
+避免静默生成低质量规则切题草稿。
 """
 
 import json
@@ -38,6 +37,24 @@ LLM_FAST_FAIL_STATUS_CODES = {429}
 
 @dataclass(frozen=True)
 class LlmCallMetrics:
+    """一次切题大模型调用的审计指标。
+
+    字段说明:
+    model: 实际调用的模型名。
+    prompt_version: 提示词版本。
+    prompt_hash: 提示词哈希，用于审计和去重。
+    prompt_chars: 提示词字符数。
+    status_code: 大模型接口响应状态码。
+    duration_ms: 调用耗时，单位毫秒。
+    provider_request_id: 服务商返回的请求编号。
+    prompt_tokens: 提示词消耗量。
+    completion_tokens: 输出消耗量。
+    total_tokens: 总消耗量。
+    cached_tokens: 命中的缓存消耗量。
+    usage_json: 服务商返回的原始用量信息。
+    error_message: 调用失败时的错误消息。
+    """
+
     model: str
     prompt_version: str
     prompt_hash: str
@@ -53,6 +70,15 @@ class LlmCallMetrics:
     error_message: str | None = None
 
     def to_log_dict(self, *, stage: str, page_no: int | None = None) -> dict[str, Any]:
+        """转换成 LLM 调用日志可直接保存的字典。
+
+        参数:
+        stage: 当前导入阶段，如 split_routing 或 splitting。
+        page_no: 当前页码；整段切题时可以为空。
+
+        返回:
+        包含模型、提示词、用量、耗时和错误信息的日志字典。
+        """
         return {
             "stage": stage,
             "page_no": page_no,
@@ -73,7 +99,15 @@ class LlmCallMetrics:
 
 
 class LlmSplitCallError(RuntimeError):
+    """封装切题大模型调用失败及其审计指标的异常。"""
+
     def __init__(self, original: Exception, metrics: LlmCallMetrics):
+        """保存原始异常和本次调用指标。
+
+        参数:
+        original: 大模型调用或解析过程中抛出的原始异常。
+        metrics: 失败调用对应的用量和错误指标。
+        """
         super().__init__(str(original))
         self.original = original
         self.metrics = metrics
@@ -81,6 +115,17 @@ class LlmSplitCallError(RuntimeError):
 
 @dataclass(frozen=True)
 class SplitRouteDecision:
+    """单页是否进入高精度切题的路由决策。
+
+    字段说明:
+    page_no: 页码。
+    has_questions: 页面是否包含题目。
+    risk_level: 切题风险等级。
+    likely_cross_page: 是否可能存在跨页题。
+    image_dense: 页面是否图片密集。
+    reason: 路由判断原因。
+    """
+
     page_no: int
     has_questions: bool
     risk_level: str
@@ -90,6 +135,11 @@ class SplitRouteDecision:
 
     @property
     def route(self) -> str:
+        """把路由判断折叠成调度分支名。
+
+        返回:
+        skip_non_question、high_risk 或 normal。
+        """
         if not self.has_questions:
             return "skip_non_question"
         if self.risk_level == "high" or self.image_dense:
@@ -99,19 +149,33 @@ class SplitRouteDecision:
 
 @dataclass(frozen=True)
 class SplitChunk:
+    """一次发送给切题模型的页面分块。
+
+    字段说明:
+    pages: 分块内的页码和 Markdown 文本。
+    route: 分块来源路由，通常为 normal 或 high_risk。
+    """
+
     pages: list[tuple[int, str]]
     route: str
 
     @property
     def page_start(self) -> int:
+        """返回分块起始页码。"""
         return self.pages[0][0]
 
     @property
     def page_end(self) -> int:
+        """返回分块结束页码。"""
         return self.pages[-1][0]
 
     @property
     def markdown(self) -> str:
+        """拼接分块内页面 Markdown。
+
+        返回:
+        带页码注释的 Markdown 文本，供大模型识别跨页边界。
+        """
         return "\n\n".join(
             f"<!-- page:{page_no} -->\n{page_text.strip()}"
             for page_no, page_text in self.pages
@@ -159,6 +223,14 @@ _ROUTER_SYSTEM_PROMPT = """你是高中数学资料页面路由器。请判断�
 
 
 def _rule_summary(candidates: list[QuestionCandidate]) -> str:
+    """把规则切题结果压缩为提示词参考摘要。
+
+    参数:
+    candidates: 规则切题产出的候选题列表。
+
+    返回:
+    JSON 字符串，包含候选序号、题号、题型和题干预览。
+    """
     rows = []
     for idx, candidate in enumerate(candidates[:80], start=1):
         stem = re.sub(r"\s+", " ", candidate.stem_text or candidate.raw_markdown)
@@ -174,6 +246,15 @@ def _rule_summary(candidates: list[QuestionCandidate]) -> str:
 
 
 def _build_prompt(markdown_text: str, rule_candidates: list[QuestionCandidate]) -> str:
+    """构造整篇 Markdown 切题提示词。
+
+    参数:
+    markdown_text: MinerU 产出的完整 Markdown。
+    rule_candidates: 规则切题候选结果，作为提示词参考。
+
+    返回:
+    发送给大模型的用户提示词。
+    """
     return f"""下面是 MinerU full.md 原文，请重新切题。
 
 规则切题的参考结果如下，可能有错，只能作为参考：
@@ -194,6 +275,17 @@ def _build_page_prompt(
     next_page: str,
     rule_candidates: list[QuestionCandidate],
 ) -> str:
+    """构造单页切题提示词。
+
+    参数:
+    page_no: 当前页码。
+    current_page: 当前页 Markdown。
+    next_page: 下一页 Markdown，用于判断跨页续题。
+    rule_candidates: 当前页规则切题候选结果。
+
+    返回:
+    只要求输出当前页起题的切题提示词。
+    """
     next_part = next_page.strip() or "（无下一页）"
     return f"""请对第 {page_no} 页切题。下一页内容只作为跨页续题上下文。
 
@@ -218,6 +310,16 @@ def _build_page_prompt(
 
 
 def _build_router_prompt(*, page_no: int, current_page: str, next_page: str) -> str:
+    """构造页级路由判断提示词。
+
+    参数:
+    page_no: 当前页码。
+    current_page: 当前页 Markdown。
+    next_page: 下一页 Markdown，用于判断跨页风险。
+
+    返回:
+    要求模型输出页面风险 JSON 的提示词。
+    """
     next_part = next_page.strip()[:1200] or "（无下一页）"
     return f"""请判断第 {page_no} 页是否包含高中数学题，以及切题风险。
 
@@ -239,6 +341,15 @@ def _build_router_prompt(*, page_no: int, current_page: str, next_page: str) -> 
 
 
 def _build_chunk_prompt(chunk: SplitChunk, rule_candidates: list[QuestionCandidate]) -> str:
+    """构造页面分块切题提示词。
+
+    参数:
+    chunk: 要切题的页面分块。
+    rule_candidates: 分块内规则切题候选结果。
+
+    返回:
+    要求模型输出分块内题目的提示词。
+    """
     page_numbers = [page_no for page_no, _ in chunk.pages]
     return f"""请对页码范围 {page_numbers} 做高精度切题。
 
@@ -259,6 +370,14 @@ def _build_chunk_prompt(chunk: SplitChunk, rule_candidates: list[QuestionCandida
 
 
 def _strip_code_fence(content: str) -> str:
+    """去掉模型输出外层代码块标记。
+
+    参数:
+    content: 模型返回的原始文本。
+
+    返回:
+    可继续按 JSON 解析的文本。
+    """
     content = content.strip()
     if not content.startswith("```"):
         return content
@@ -269,6 +388,15 @@ def _strip_code_fence(content: str) -> str:
 
 
 def _extract_request_id(resp: httpx.Response, body: dict[str, Any]) -> str | None:
+    """从响应头或响应体中提取服务商请求编号。
+
+    参数:
+    resp: 大模型接口响应。
+    body: 已解析的响应体。
+
+    返回:
+    请求编号；服务商未返回时为 None。
+    """
     return (
         resp.headers.get("x-request-id")
         or resp.headers.get("request-id")
@@ -278,6 +406,14 @@ def _extract_request_id(resp: httpx.Response, body: dict[str, Any]) -> str | Non
 
 
 def _extract_cached_tokens(usage: dict[str, Any]) -> int | None:
+    """从用量信息中提取缓存命中的提示词消耗量。
+
+    参数:
+    usage: 大模型接口返回的 usage 字段。
+
+    返回:
+    缓存消耗量；不存在或类型不符时返回 None。
+    """
     details = usage.get("prompt_tokens_details")
     if isinstance(details, dict):
         value = details.get("cached_tokens")
@@ -286,6 +422,15 @@ def _extract_cached_tokens(usage: dict[str, Any]) -> int | None:
 
 
 def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -> str:
+    """整理大模型 HTTP 错误为可读文本。
+
+    参数:
+    resp: 大模型接口响应。
+    body: 已解析的响应体；解析失败时为 None。
+
+    返回:
+    包含状态码和错误消息的文本。
+    """
     if isinstance(body, dict):
         error = body.get("error")
         if isinstance(error, dict):
@@ -295,6 +440,14 @@ def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -
 
 
 def _exception_message(exc: Exception) -> str:
+    """把异常转换成非空错误文本。
+
+    参数:
+    exc: 任意异常对象。
+
+    返回:
+    异常消息；消息为空时返回异常类名。
+    """
     return str(exc).strip() or type(exc).__name__
 
 
@@ -305,10 +458,29 @@ def _transport_error_message(
     api_url: str,
     timeout: float,
 ) -> str:
+    """整理网络层异常文本并附带调用上下文。
+
+    参数:
+    exc: 超时或传输异常。
+    model: 当前调用模型名。
+    api_url: 当前大模型接口地址。
+    timeout: 当前超时时间。
+
+    返回:
+    包含异常、超时、模型和接口地址的错误文本。
+    """
     return f"{_exception_message(exc)} (timeout={timeout}s, model={model}, api_url={api_url})"
 
 
 def _should_retry_llm_status(status_code: int) -> bool:
+    """判断大模型 HTTP 状态码是否应该重试。
+
+    参数:
+    status_code: 大模型响应状态码。
+
+    返回:
+    True 表示可以按退避策略重试。
+    """
     if status_code in LLM_FAST_FAIL_STATUS_CODES:
         return False
     return status_code in LLM_RETRY_STATUS_CODES
@@ -325,6 +497,21 @@ def _build_metrics(
     error_message: str | None = None,
     usage_extra: dict[str, Any] | None = None,
 ) -> LlmCallMetrics:
+    """根据响应信息构造大模型调用指标。
+
+    参数:
+    prompt: 本次调用提示词。
+    model: 实际调用模型。
+    started_at: 调用开始时的计时值。
+    status_code: 响应状态码。
+    body: 已解析响应体。
+    request_id: 服务商请求编号。
+    error_message: 失败时的错误消息。
+    usage_extra: 需要附加到用量字段的业务上下文。
+
+    返回:
+    可落库审计的调用指标对象。
+    """
     usage = body.get("usage") if isinstance(body, dict) else None
     usage_json = dict(usage) if isinstance(usage, dict) else None
     if usage_extra:
@@ -352,6 +539,16 @@ def _unpack_llm_call_result(
     prompt: str,
     started_at: float,
 ) -> tuple[dict[str, Any], LlmCallMetrics]:
+    """兼容测试桩和真实调用的返回结构。
+
+    参数:
+    result: 大模型调用返回值，可能是数据本身或数据加指标的二元组。
+    prompt: 本次调用提示词。
+    started_at: 调用开始时的计时值。
+
+    返回:
+    解析后的数据和调用指标。
+    """
     if isinstance(result, tuple) and len(result) == 2:
         data, metrics = result
         if isinstance(metrics, LlmCallMetrics):
@@ -371,6 +568,21 @@ async def _call_llm_split(
     system_prompt: str = _SYSTEM_PROMPT,
     usage_extra: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], LlmCallMetrics]:
+    """调用切题大模型并解析 JSON 响应。
+
+    参数:
+    prompt: 用户提示词。
+    model: 可选的覆盖模型名。
+    system_prompt: 系统提示词。
+    usage_extra: 要写入调用日志的业务上下文。
+
+    返回:
+    解析后的 JSON 对象和调用指标。
+
+    异常:
+    LlmSplitCallError: 请求、重试、响应解析或 JSON 解析失败。
+    RuntimeError: 测试环境跳过 LLM 或未配置接口地址。
+    """
     if os.environ.get("E2E_TEST"):
         raise RuntimeError("E2E_TEST skips LLM splitter")
 
@@ -472,6 +684,14 @@ async def _call_llm_split(
 
 
 def _coerce_question_no(value: Any) -> int | None:
+    """把模型输出的题号转换成整数。
+
+    参数:
+    value: 题号字段原始值。
+
+    返回:
+    可用题号；无法提取数字时返回 None。
+    """
     if value is None or value == "":
         return None
     try:
@@ -482,6 +702,14 @@ def _coerce_question_no(value: Any) -> int | None:
 
 
 def _coerce_options(value: Any) -> dict[str, str] | None:
+    """规范化模型输出的选择题选项。
+
+    参数:
+    value: 选项字段原始值。
+
+    返回:
+    至少包含两个有效选项的字典；不足时返回 None。
+    """
     if not isinstance(value, dict):
         return None
     options = {
@@ -494,6 +722,14 @@ def _coerce_options(value: Any) -> dict[str, str] | None:
 
 
 def _text_or_none(value: Any) -> str | None:
+    """把任意值转换成规范化文本。
+
+    参数:
+    value: 模型输出或规则切题得到的字段值。
+
+    返回:
+    去空白后的文本；空文本返回 None。
+    """
     if value is None:
         return None
     text = _normalize_display_text(str(value).strip())
@@ -511,6 +747,14 @@ _INLINE_SOLUTION_PATTERN = re.compile(
 
 
 def _clean_extracted_section(text: str | None) -> str | None:
+    """清理从题干中拆出的答案或解析片段。
+
+    参数:
+    text: 正则匹配到的答案或解析文本。
+
+    返回:
+    去掉后续标注块后的文本；无有效内容时返回 None。
+    """
     if not text:
         return None
     cleaned = re.sub(r"\n\s*#?\s*【\s*(?:标注|知识点)\s*】.*\Z", "", text, flags=re.S)
@@ -524,7 +768,17 @@ def _repair_answer_solution_fields(
     answer_text: str | None,
     solution_text: str | None,
 ) -> tuple[str, str | None, str | None]:
-    """Move inline teacher-edition answer/solution markers out of the stem."""
+    """把教师版内嵌答案和解析从题干中拆出。
+
+    参数:
+    raw_markdown: 原始题目 Markdown。
+    stem_text: 当前题干文本。
+    answer_text: 当前答案文本。
+    solution_text: 当前解析文本。
+
+    返回:
+    修复后的题干、答案和解析。
+    """
     repaired_stem = stem_text
     repaired_answer = answer_text
     repaired_solution = solution_text
@@ -548,7 +802,7 @@ def _repair_answer_solution_fields(
                 if repaired_solution:
                     break
 
-    # Remove answer/solution blocks only from the displayed stem. raw_markdown keeps traceability.
+    # 只从展示题干中移除答案/解析块，raw_markdown 继续保留完整溯源文本。
     repaired_stem = _INLINE_SOLUTION_PATTERN.sub("", repaired_stem)
     repaired_stem = _INLINE_ANSWER_PATTERN.sub("", repaired_stem)
     repaired_stem = _text_or_none(repaired_stem) or stem_text
@@ -556,6 +810,15 @@ def _repair_answer_solution_fields(
 
 
 def _first_present(item: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """按候选字段名顺序返回第一个非空值。
+
+    参数:
+    item: 模型输出的单题对象。
+    keys: 兼容的字段名列表。
+
+    返回:
+    第一个不是 None 的字段值；都不存在时返回 None。
+    """
     for key in keys:
         value = item.get(key)
         if value is not None:
@@ -564,6 +827,16 @@ def _first_present(item: dict[str, Any], keys: tuple[str, ...]) -> Any:
 
 
 def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> QuestionCandidate | None:
+    """把模型输出的单题对象转换成候选题。
+
+    参数:
+    item: 模型输出的题目字典。
+    index: 当前题目在输出数组中的序号。
+    line_cursor: 当前题目在合并 Markdown 中的起始行估计。
+
+    返回:
+    可进入后续绑定和入库流程的候选题；字段不足时返回 None。
+    """
     raw_markdown = _text_or_none(
         _first_present(item, ("raw_markdown", "rawMarkdown", "markdown", "raw", "content"))
     )
@@ -604,6 +877,18 @@ def _candidate_from_item(item: dict[str, Any], index: int, line_cursor: int) -> 
 
 
 def _parse_llm_questions(data: Any, *, allow_empty: bool = False) -> list[QuestionCandidate]:
+    """解析大模型切题 JSON 为候选题列表。
+
+    参数:
+    data: 大模型返回的 JSON 数据。
+    allow_empty: 是否允许没有可用题目。
+
+    返回:
+    候选题列表。
+
+    异常:
+    ValueError: 输出结构缺少题目数组，或不允许为空却没有可用题目。
+    """
     items = None
     if isinstance(data, list):
         items = data
@@ -632,6 +917,18 @@ def _parse_llm_questions(data: Any, *, allow_empty: bool = False) -> list[Questi
 
 
 def _parse_route_decision(data: Any, *, page_no: int) -> SplitRouteDecision:
+    """解析页面路由模型输出。
+
+    参数:
+    data: 大模型返回的路由 JSON。
+    page_no: 当前页码。
+
+    返回:
+    规范化后的页面路由决策。
+
+    异常:
+    ValueError: 输出不是对象。
+    """
     if not isinstance(data, dict):
         raise ValueError("LLM route output must be an object")
     risk = str(data.get("risk_level") or "high").strip().lower()
@@ -648,6 +945,16 @@ def _parse_route_decision(data: Any, *, page_no: int) -> SplitRouteDecision:
 
 
 def _rule_route_decision(page_no: int, page_text: str, next_page: str) -> SplitRouteDecision:
+    """用规则兜底判断页面切题路由。
+
+    参数:
+    page_no: 当前页码。
+    page_text: 当前页 Markdown。
+    next_page: 下一页 Markdown。
+
+    返回:
+    基于题号、题型信号、图片密度和跨页迹象的路由决策。
+    """
     rule_candidates = split_markdown(page_text)
     image_count = len(re.findall(r"!\[[^\]]*\]\(", page_text))
     has_question_signal = bool(
@@ -678,6 +985,16 @@ async def _route_page(
     page_text: str,
     next_page: str,
 ) -> tuple[SplitRouteDecision, LlmCallMetrics | None]:
+    """获取单页切题路由决策。
+
+    参数:
+    page_no: 当前页码。
+    page_text: 当前页 Markdown。
+    next_page: 下一页 Markdown。
+
+    返回:
+    路由决策和可选的大模型调用指标。
+    """
     if not settings.LLM_SPLIT_ROUTER_ENABLED:
         return _rule_route_decision(page_no, page_text, next_page), None
     prompt = _build_router_prompt(page_no=page_no, current_page=page_text, next_page=next_page)
@@ -708,6 +1025,16 @@ async def _build_split_chunks(
     on_llm_call: Callable[[dict[str, Any]], None] | None = None,
     on_page_done: Callable[[int, int], None] | None = None,
 ) -> list[SplitChunk]:
+    """按页路由结果构建切题分块。
+
+    参数:
+    pages: 页码和页面 Markdown 列表。
+    on_llm_call: 大模型路由调用日志回调。
+    on_page_done: 页级路由进度回调。
+
+    返回:
+    需要进入切题模型的页面分块列表。
+    """
     decisions: list[tuple[tuple[int, str], SplitRouteDecision]] = []
     for position, (page_no, page_text_raw) in enumerate(pages):
         # 先做页级路由：跳过非题页，把高风险/跨页/图片密集页拆成更小 chunk。
@@ -750,6 +1077,7 @@ async def _build_split_chunks(
     normal_buffer: list[tuple[int, str]] = []
 
     def flush_normal() -> None:
+        """把连续普通页缓冲区切成最多两页一组的分块。"""
         nonlocal normal_buffer
         while normal_buffer:
             chunk_pages = normal_buffer[:2]
@@ -769,10 +1097,16 @@ async def _build_split_chunks(
 
 
 async def split_markdown_with_llm(markdown_text: str) -> list[QuestionCandidate]:
-    """Split markdown with LLM.
+    """用大模型对整篇 Markdown 切题。
 
-    In production, LLM availability is required. Tests may still bypass the LLM
-    with ``E2E_TEST`` to keep integration fixtures deterministic.
+    参数:
+    markdown_text: MinerU 输出的完整 Markdown。
+
+    返回:
+    切题候选列表。
+
+    说明:
+    生产环境必须可调用大模型；测试环境可通过 E2E_TEST 使用规则切题保持结果稳定。
     """
     rule_candidates = split_markdown(markdown_text)
     if os.environ.get("E2E_TEST"):
@@ -802,11 +1136,19 @@ async def split_pages_with_llm(
     on_page_done: Callable[[int, int], None] | None = None,
     on_llm_call: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[QuestionCandidate]:
-    """Split page-by-page with LLM to avoid oversized prompts.
+    """按页面分块调用大模型切题，避免提示词过长。
 
-    `pages` carries real document page numbers as (page_no, markdown) pairs —
-    pages without text blocks may be absent, so list position must never be
-    used as a page number.
+    参数:
+    pages: 真实页码和页面 Markdown 组成的列表；没有文本块的页可能不存在。
+    fallback_markdown: 测试或兜底规则切题使用的完整 Markdown。
+    on_page_done: 页级路由完成回调，用于更新进度。
+    on_llm_call: 大模型调用日志回调，用于保存用量和错误。
+
+    返回:
+    带全局行号和页码范围的候选题列表。
+
+    说明:
+    页码必须使用 pages 中携带的真实页码，不能用列表下标替代。
     """
     if os.environ.get("E2E_TEST"):
         return split_markdown(fallback_markdown)

@@ -13,6 +13,22 @@ interface ModalProps {
   variant?: 'danger' | 'primary'
 }
 
+/**
+ * 渲染确认弹窗。
+ *
+ * 参数:
+ * isOpen: 是否显示弹窗。
+ * onClose: 关闭弹窗回调。
+ * onConfirm: 点击确认后的业务回调。
+ * title: 弹窗标题。
+ * description: 弹窗说明。
+ * confirmText: 确认按钮文案。
+ * cancelText: 取消按钮文案。
+ * variant: 弹窗按钮样式类型。
+ *
+ * 返回:
+ * 打开状态下的遮罩和弹窗内容；关闭时返回 null。
+ */
 export function Modal({
   isOpen,
   onClose,
@@ -38,13 +54,13 @@ export function Modal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Backdrop */}
+      {/* 点击遮罩关闭弹窗。 */}
       <div 
         className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm transition-opacity"
         onClick={onClose}
       />
       
-      {/* Modal Box */}
+      {/* 弹窗主体。 */}
       <div className="relative w-full max-w-md scale-100 transform overflow-hidden rounded-3xl bg-white/90 backdrop-blur-xl p-8 shadow-2xl transition-all border border-white/20">
         <h3 className="text-xl font-bold text-slate-800">{title}</h3>
         <p className="mt-3 text-slate-600 leading-relaxed">{description}</p>

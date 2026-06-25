@@ -1,11 +1,11 @@
-"""MarkdownQuestionSplitter — split full.md into individual question candidates.
+"""基于规则的 Markdown 切题器。
 
-Pipeline:
-  1. Clean: normalize line endings, punctuation, whitespace
-  2. Line-split: break into lines with line numbers
-  3. Detect question boundaries: 4 regex patterns + continuity validation
-  4. Extract fields: options, answer, solution
-  5. Output QuestionCandidate[]
+处理流程:
+1. 清理换行、空白和明显 OCR 噪声。
+2. 按行保留行号，便于后续溯源。
+3. 通过题号正则和连续性校验识别题目边界。
+4. 从题目片段中提取选项、答案和解析。
+5. 输出 QuestionCandidate 候选题列表。
 """
 
 import logging
@@ -16,14 +16,24 @@ from dataclasses import dataclass, field
 logger = logging.getLogger(__name__)
 
 
-# ============================================================================
-# Data class for output
-# ============================================================================
-
-
 @dataclass
 class QuestionCandidate:
-    """A single question extracted from the markdown."""
+    """从 Markdown 中切出的单道候选题。
+
+    字段说明:
+    candidate_id: 候选题临时编号。
+    question_no: 识别到的题号。
+    raw_markdown: 题目原始 Markdown 片段。
+    stem_text: 展示和入库用题干。
+    options_json: 选择题选项。
+    answer_text: 答案文本。
+    solution_text: 解析文本。
+    question_type: 题型，取 choice、fill_blank、subjective、proof 或 unknown。
+    source_line_start: 在全文 Markdown 中的起始行。
+    source_line_end: 在全文 Markdown 中的结束行。
+    source_page_start: 来源起始页。
+    source_page_end: 来源结束页。
+    """
 
     candidate_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     question_no: int | None = None
@@ -32,70 +42,68 @@ class QuestionCandidate:
     options_json: dict[str, str] | None = None
     answer_text: str | None = None
     solution_text: str | None = None
-    question_type: str = "unknown"  # choice / fill_blank / subjective / proof / unknown
+    question_type: str = "unknown"  # 题型枚举值。
     source_line_start: int = 0
     source_line_end: int = 0
     source_page_start: int | None = None
     source_page_end: int | None = None
 
 
-# ============================================================================
-# Cleaning layer
-# ============================================================================
-
-
 def clean_markdown(text: str) -> str:
-    """Normalize line endings, punctuation, and strip noise blocks."""
+    """清理 MinerU Markdown 中的基础噪声。
+
+    参数:
+    text: MinerU 输出的原始 Markdown。
+
+    返回:
+    统一换行、压缩空行并去掉明显噪声块后的 Markdown。
+    """
     # 规则切题前先去掉明显 OCR 噪声和多余空行，降低题号检测误判率。
-    # Normalize line endings
+    # 统一换行格式。
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    # Remove <details>...</details> blocks (OCR noise)
+    # 去掉 OCR 产生的 details 噪声块。
     text = re.sub(
         r"<details>.*?</details>",
         "",
         text,
         flags=re.DOTALL,
     )
-    # Collapse 3+ consecutive blank lines → 2
+    # 连续三个以上空行压缩为两个空行。
     text = re.sub(r"\n{3,}", "\n\n", text)
-    # Strip trailing whitespace per line
+    # 去掉每行尾部空白。
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return text.strip()
 
 
-# ============================================================================
-# Question number detection
-# ============================================================================
-
 # 题号检测优先使用“强标记”，减少把选项、答案编号或章节号误切成题目。
 _Q_NO_PATTERNS = [
-    # Pattern 1: "1." / "1、" / "1)" / "1．" at start of line
+    # 模式 1：行首的 “1.” / “1、” / “1)” / “1．”。
     re.compile(r"^(\d{1,3})[.、)．]\s*"),
-    # Pattern 2: "1 求..."，仅作为弱标记，后续还会结合上下文校验
+    # 模式 2：“1 求...”，仅作为弱标记，后续还会结合上下文校验。
     re.compile(r"^(\d{1,3})\s+(?=\S)"),
-    # Pattern 3: "第1题" / "第 1 题"
+    # 模式 3：“第1题” / “第 1 题”。
     re.compile(r"^第\s*(\d{1,3})\s*题[.、\s]?\s*"),
-    # Pattern 4: "例1" / "例 1" / "例题1"
+    # 模式 4：“例1” / “例 1” / “例题1”。
     re.compile(r"^(?:例|例题)\s*(\d{1,3})[.、\s]?\s*"),
-    # Pattern 5: "变式1" / "变式 1" / "变式训练1"
+    # 模式 5：“变式1” / “变式 1” / “变式训练1”。
     re.compile(r"^(?:变式|变式训练)\s*(\d{1,3})[.、\s]?\s*"),
 ]
 
-# False positive filters
+# 常见伪题号过滤规则。
 _FALSE_POSITIVE_PATTERNS = [
-    # Year: "2024年" / "2023 年"
+    # 年份：“2024年” / “2023 年”。
     re.compile(r"^(19|20)\d{2}\s*年"),
-    # Section number: "1.1" / "2.3.1"
+    # 小节编号：“1.1” / “2.3.1”。
     re.compile(r"^\d{1,2}\.\d{1,2}"),
-    # Page number line (just a number, nothing else or very short)
+    # 页码行：只有数字或极短内容。
     re.compile(r"^\d{1,3}\s*$"),
-    # Date-like: "2024.6" / "2023.12"
+    # 日期形式：“2024.6” / “2023.12”。
     re.compile(r"^(19|20)\d{2}\.\d{1,2}"),
-    # Chapter/table-of-contents number: "第一章" / "一、"
+    # 章节或目录编号：“第一章” / “一、”。
     re.compile(r"^[一二三四五六七八九十]+[、.章]"),
 ]
 
-# Option detection: "A." / "A、" / "A)" / "A "
+# 选项识别：“A.” / “A、” / “A)” / “A ”。
 _OPTION_PATTERN = re.compile(r"^([A-F])[.、)．\s]\s*(.*)", re.DOTALL)
 
 _STRUCTURED_Q_NO_PATTERN = re.compile(
@@ -107,7 +115,7 @@ _BOUNDARY_CUE_PATTERN = re.compile(
     r"(求|计算|证明|已知|若|设|如图|下列|选择|填空|解答|判断|化简|方程|函数|向量|概率|面积|周长|题|问题|值|的是|为\s*\(|为（)"
 )
 
-# Answer section markers
+# 答案区标记。
 _ANSWER_MARKERS = [
     "【答案】",
     "答案：",
@@ -121,7 +129,7 @@ _ANSWER_MARKERS = [
     "答案选",
 ]
 
-# Solution section markers
+# 解析区标记。
 _SOLUTION_MARKERS = [
     "解析：",
     "解析:",
@@ -150,20 +158,35 @@ _SECTION_HEADING_PATTERN = re.compile(
 
 
 def _is_false_positive(line: str, num: int) -> bool:
-    """Check if a line that matches a number pattern is actually a false positive."""
+    """判断题号候选行是否是伪题号。
+
+    参数:
+    line: 命中题号正则的原始行。
+    num: 正则提取出的数字。
+
+    返回:
+    True 表示该行更像年份、页码或章节号，不应作为题目边界。
+    """
     # 题号正则会命中年份、章节号、页码等，这里先做第一层业务过滤。
     stripped = line.strip()
     for pat in _FALSE_POSITIVE_PATTERNS:
         if pat.match(stripped):
             return True
-    # Filter: very large numbers unlikely to be question numbers
+    # 过大的数字通常不是题号。
     if num > 500:
         return True
     return False
 
 
 def _looks_like_global_answer_heading(line: str) -> bool:
-    """Return True for document-level answer keys, not per-question answers."""
+    """判断一行是否像整份文档的答案区标题。
+
+    参数:
+    line: 待判断行。
+
+    返回:
+    True 表示后续更可能是整卷答案，不再继续切题。
+    """
     stripped = line.strip()
     if _STANDALONE_ANSWER_HEADING.match(stripped):
         return True
@@ -173,7 +196,14 @@ def _looks_like_global_answer_heading(line: str) -> bool:
 
 
 def _looks_like_option_continuation(line: str) -> bool:
-    """Heuristically allow only real option continuations."""
+    """判断一行是否像上一选项的续写。
+
+    参数:
+    line: 待判断行。
+
+    返回:
+    True 表示可以并入上一选项文本。
+    """
     stripped = line.strip()
     if not stripped:
         return False
@@ -193,7 +223,14 @@ def _looks_like_option_continuation(line: str) -> bool:
 
 
 def _strip_question_number(line: str) -> str:
-    """Remove a detected question number prefix from one line."""
+    """移除行首题号前缀。
+
+    参数:
+    line: 可能带题号的行。
+
+    返回:
+    去掉题号后的剩余文本。
+    """
     stripped = line.strip()
     for pat in _Q_NO_PATTERNS:
         m = pat.match(stripped)
@@ -203,7 +240,14 @@ def _strip_question_number(line: str) -> str:
 
 
 def _has_following_option_sequence(next_lines: list[str]) -> bool:
-    """Return True when nearby following lines clearly start a choice option list."""
+    """判断后续行是否出现连续选项序列。
+
+    参数:
+    next_lines: 当前题号候选行之后的若干行。
+
+    返回:
+    True 表示后续至少有 A、B 连续选项，可增强题目边界可信度。
+    """
     expected_options = ["A", "B", "C", "D", "E", "F"]
     matched_count = 0
 
@@ -234,12 +278,29 @@ def _has_following_option_sequence(next_lines: list[str]) -> bool:
 
 
 def _line_starts_with_marker(line: str, markers: list[str]) -> bool:
+    """判断一行是否以任一指定标记开头。
+
+    参数:
+    line: 待判断行。
+    markers: 答案或解析等标记列表。
+
+    返回:
+    True 表示行首命中标记。
+    """
     stripped = line.strip()
     return any(stripped.startswith(marker) for marker in markers)
 
 
 def _inside_answer_or_solution_block(lines: list[str], line_idx: int) -> bool:
-    """Return True when a numbered line is inside a nearby answer/solution block."""
+    """判断带编号行是否落在答案或解析块内部。
+
+    参数:
+    lines: 全文行列表。
+    line_idx: 当前行下标。
+
+    返回:
+    True 表示该编号更可能属于答案/解析，不应作为新题。
+    """
     # 答案/解析里经常出现“1. x=2”这类编号，不能当作新题边界。
     for prev_line in reversed(lines[max(0, line_idx - 8) : line_idx]):
         stripped = prev_line.strip()
@@ -259,11 +320,14 @@ def _inside_answer_or_solution_block(lines: list[str], line_idx: int) -> bool:
 
 
 def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
-    """Decide whether a detected number is likely a real question boundary.
+    """判断题号候选是否像真实题目边界。
 
-     OCR markdown often contains numbered answer keys, option continuations, page
-     numbers, and subsection labels. A boundary is accepted when it has a strong
-    题号 marker or nearby content contains common math-question cues/options.
+    参数:
+    line: 当前题号候选行。
+    next_lines: 当前行之后的若干行。
+
+    返回:
+    True 表示有强题号标记、题目语义词或连续选项支撑。
     """
     # 题号只是候选信号，必须结合题目语义词或后续 A/B 选项序列确认。
     stripped = line.strip()
@@ -293,7 +357,15 @@ def _validate_boundaries(
     boundaries: list[tuple[int, int]],
     lines: list[str],
 ) -> list[tuple[int, int]]:
-    """Filter noisy boundaries with content and sequence checks."""
+    """用内容和题号连续性过滤噪声边界。
+
+    参数:
+    boundaries: 初步识别的边界列表，元素为行下标和题号。
+    lines: 全文行列表。
+
+    返回:
+    通过业务校验的题目边界列表。
+    """
     # 连续题号互相增强可信度；孤立、过密或落在答案区的边界会被过滤掉。
     if len(boundaries) <= 1:
         return boundaries
@@ -338,9 +410,13 @@ def _validate_boundaries(
 
 
 def _detect_question_number(line: str) -> int | None:
-    """Try to extract a question number from the start of a line.
+    """尝试从行首提取题号。
 
-    Returns the question number or None.
+    参数:
+    line: 待识别行。
+
+    返回:
+    题号数字；不是题号时返回 None。
     """
     stripped = line.strip()
     if not stripped:
@@ -355,15 +431,14 @@ def _detect_question_number(line: str) -> int | None:
     return None
 
 
-# ============================================================================
-# Field extraction
-# ============================================================================
-
-
 def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]]:
-    """Extract A/B/C/D options from lines.
+    """从题目行中提取选择题选项。
 
-    Returns (options_dict, remaining_lines_without_options).
+    参数:
+    lines: 单题片段行列表。
+
+    返回:
+    选项字典，以及移除选项后的剩余行。
     """
     # 选择题至少识别到两个选项才算 options；否则把这些文本留在题干里，交给人工复核。
     options: dict[str, str] = {}
@@ -384,7 +459,7 @@ def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]
             and line.strip()
             and _looks_like_option_continuation(line)
         ):
-            # Continuation of previous option
+            # 当前行看起来是上一选项的续写，合并到上一选项。
             options[current_key] += " " + line.strip()
             continue
 
@@ -397,9 +472,13 @@ def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]
 def _extract_answer_solution(
     lines: list[str],
 ) -> tuple[str | None, str | None, list[str]]:
-    """Extract answer and solution sections from lines.
+    """从题目行中提取答案和解析。
 
-    Returns (answer_text, solution_text, stem_lines).
+    参数:
+    lines: 单题片段行列表。
+
+    返回:
+    答案文本、解析文本，以及剩余题干行。
     """
     # 只按明确的“答案/解析/解答”标记拆分，避免凭内容猜测答案导致原文失真。
     answer_text: str | None = None
@@ -409,15 +488,15 @@ def _extract_answer_solution(
     answer_lines: list[str] = []
     solution_lines: list[str] = []
 
-    mode = "stem"  # stem → answer → solution
+    mode = "stem"  # 解析状态：题干 → 答案 → 解析。
 
     for line in lines:
         stripped = line.strip()
 
-        # Check for answer marker
+        # 命中答案标记后，后续内容先归入答案区。
         if mode in ("stem",) and any(stripped.startswith(m) for m in _ANSWER_MARKERS):
             mode = "answer"
-            # Remove the marker prefix
+            # 去掉标记本身，只保留标记后的正文。
             for marker in _ANSWER_MARKERS:
                 if stripped.startswith(marker):
                     rest = stripped[len(marker) :].strip()
@@ -426,7 +505,7 @@ def _extract_answer_solution(
                     break
             continue
 
-        # Check for solution marker
+        # 命中解析标记后，后续内容归入解析区。
         if mode in ("stem", "answer") and any(
             stripped.startswith(m) for m in _SOLUTION_MARKERS
         ):
@@ -455,14 +534,29 @@ def _extract_answer_solution(
 
 
 def _normalize_display_text(text: str | None) -> str | None:
-    """Normalize Markdown escapes that should be visible as plain question text."""
+    """把应直接展示的 Markdown 转义还原成普通题目文本。
+
+    参数:
+    text: 题干、选项、答案或解析文本。
+
+    返回:
+    还原填空线等转义后的文本。
+    """
     if text is None:
         return None
-    # MinerU escapes fill-in-blank underscores as \_\_\_\_; users should see ____.
+    # MinerU 会把填空线转义成 \_\_\_\_；审核时应看到 ____。
     return text.replace(r"\_", "_")
 
 
 def _normalize_options(options: dict[str, str] | None) -> dict[str, str] | None:
+    """规范化选择题选项展示文本。
+
+    参数:
+    options: 原始选项字典。
+
+    返回:
+    还原转义后的选项字典；无选项时返回 None。
+    """
     if options is None:
         return None
     return {key: _normalize_display_text(value) or "" for key, value in options.items()}
@@ -472,24 +566,39 @@ def _infer_question_type(
     options: dict[str, str] | None,
     stem: str,
 ) -> str:
-    """Infer question type from content."""
+    """根据选项和题干推断题型。
+
+    参数:
+    options: 已识别的选择题选项。
+    stem: 题干文本。
+
+    返回:
+    choice、proof、fill_blank、subjective 或 unknown。
+    """
     # 题型推断采用保守规则：有选项优先选择题，其次证明/填空，否则作为解答题草稿。
     if options:
         return "choice"
-    # Check for "证明" keyword
+    # 出现“证明”关键词时优先作为证明题。
     if "证明" in stem:
         return "proof"
-    # Check for fill-in-blank markers
+    # 填空线和填空提示词优先作为填空题。
     if "___" in stem or "填空" in stem or "（  ）" in stem or "(  )" in stem:
         return "fill_blank"
-    # Default to subjective if has content
+    # 有题干但无法进一步判断时，按解答题草稿处理。
     if stem.strip():
         return "subjective"
     return "unknown"
 
 
 def _is_section_heading(line: str) -> bool:
-    """Return whether a Markdown line starts a non-question teaching section."""
+    """判断一行是否是非题目教学小节标题。
+
+    参数:
+    line: 待判断 Markdown 行。
+
+    返回:
+    True 表示行首是学习目标、知识总结等小节标题。
+    """
     stripped = line.strip()
     if not stripped.startswith("#"):
         return False
@@ -497,7 +606,14 @@ def _is_section_heading(line: str) -> bool:
 
 
 def _find_section_cutoff(lines: list[str]) -> int:
-    """Find where a candidate starts swallowing the next teaching section."""
+    """查找候选题片段吞入下一教学小节的位置。
+
+    参数:
+    lines: 单题候选片段行列表。
+
+    返回:
+    应保留的截止行下标。
+    """
     for idx, line in enumerate(lines[1:], start=1):
         if _is_section_heading(line):
             return idx
@@ -505,7 +621,14 @@ def _find_section_cutoff(lines: list[str]) -> int:
 
 
 def _is_non_question_candidate(candidate: QuestionCandidate) -> bool:
-    """Filter learning objectives and pure teaching outline items."""
+    """判断候选题是否其实是教学目标或讲义提纲。
+
+    参数:
+    candidate: 待过滤候选题。
+
+    返回:
+    True 表示不应作为题目草稿入库。
+    """
     # 讲义里“学习目标/知识总结”常被题号规则扫到，这里做最后一道非题过滤。
     stem = re.sub(r"\s+", "", candidate.stem_text or "")
     raw = re.sub(r"\s+", "", candidate.raw_markdown or "")
@@ -528,36 +651,30 @@ def _is_non_question_candidate(candidate: QuestionCandidate) -> bool:
     return False
 
 
-# ============================================================================
-# Main splitter
-# ============================================================================
-
-
 def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
-    """Split a full markdown document into individual question candidates.
+    """把完整 Markdown 文档切成候选题列表。
 
-    Args:
-        markdown_text: Full markdown from MinerU (full.md).
+    参数:
+    markdown_text: MinerU 产出的 full.md 全文。
 
-    Returns:
-        List of QuestionCandidate instances.
+    返回:
+    规则切题得到的候选题列表。
     """
     # 规则切题主要用于测试和 LLM prompt 参考；生产结果仍以 LLM 页切题为主。
     cleaned = clean_markdown(markdown_text)
     lines = cleaned.split("\n")
 
-    # Phase 0: Find document-level answer section boundary.
-    # Only standalone headings ("答案" / "参考答案") end the question area;
-    # inline "答案：..." / "解析：..." belongs to the current question and must not stop splitting.
+    # 第 0 步：查找整份文档的答案区边界。
+    # 只有独立“答案/参考答案”标题会结束题目区；行内“答案：/解析：”仍属于当前题。
     doc_answer_line = len(lines)
     for idx, line in enumerate(lines):
         if _looks_like_global_answer_heading(line):
             doc_answer_line = idx
             break
 
-    # Phase 1: Find question boundaries (only in question area, before global answers)
+    # 第 1 步：只在题目区内识别题目边界。
     question_area = lines[:doc_answer_line]
-    boundaries: list[tuple[int, int]] = []  # (line_idx, question_no)
+    boundaries: list[tuple[int, int]] = []  # 元素为行下标和题号。
 
     for idx, line in enumerate(question_area):
         qno = _detect_question_number(line)
@@ -570,14 +687,14 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
         logger.warning("No question boundaries detected in markdown")
         return []
 
-    # Phase 2: Continuity validation — filter out isolated/dense false detections
+    # 第 2 步：用连续性校验过滤孤立或过密的误检边界。
     validated = _validate_boundaries(boundaries, lines)
 
     if not validated:
         logger.warning("All question boundaries filtered out by continuity check")
         return []
 
-    # Phase 3: Extract each question
+    # 第 3 步：按边界逐题提取字段。
     candidates: list[QuestionCandidate] = []
 
     for i, (start_idx, qno) in enumerate(validated):
@@ -585,10 +702,10 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
         end_idx = validated[i + 1][0] if i + 1 < len(validated) else doc_answer_line
         question_lines = lines[start_idx:end_idx]
 
-        # Strip the question number prefix from the first line
+        # 第一行去掉题号前缀，题干展示不再重复显示编号。
         question_lines[0] = _strip_question_number(question_lines[0])
 
-        # Remove trailing blank lines
+        # 去掉题目片段尾部空行。
         while question_lines and not question_lines[-1].strip():
             question_lines.pop()
 
@@ -606,7 +723,7 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
 
         raw_md = _normalize_display_text("\n".join(question_lines)) or ""
 
-        # Extract fields
+        # 从题目片段中提取选项、答案、解析和题干。
         options, remaining = _extract_options(question_lines)
         answer_text, solution_text, stem_lines = _extract_answer_solution(remaining)
 
@@ -616,7 +733,7 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
 
         stem_text = (_normalize_display_text("\n".join(stem_lines)) or "").strip()
         if not stem_text:
-            stem_text = raw_md  # fallback
+            stem_text = raw_md  # 题干拆分失败时回退到原始片段。
 
         q_type = _infer_question_type(options, stem_text)
 

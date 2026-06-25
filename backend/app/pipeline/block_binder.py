@@ -1,19 +1,13 @@
-"""JSONBlockBinder — bind question candidates to OCR blocks using composite scoring.
+"""把切题候选结果绑定到 MinerU OCR 块。
 
-Composite scoring formula:
-  binding_score = 0.40 * text_similarity
-               + 0.25 * token_overlap
-               + 0.20 * reading_order_proximity
-               + 0.15 * page_position_prior
+绑定分由文本相似度、词元重合度、阅读顺序接近度和页位置先验加权得到：
+binding_score = 0.40 * 文本相似度 + 0.25 * 词元重合度 + 0.20 * 阅读顺序接近度 + 0.15 * 页位置先验。
 
-Status thresholds:
-  >= 0.85  → success
-  0.60~0.85 → low_confidence
-  < 0.60   → failed
+全局绑定阈值:
+0.85 及以上为成功，0.60 到 0.85 为低置信度，低于 0.60 为失败。
 
-When a candidate carries page metadata from page-by-page LLM splitting, binding
-is constrained to that page range. This prevents repeated question patterns from
-matching unrelated OCR blocks across the whole PDF.
+如果候选题来自按页 LLM 切题并带有页码范围，则只在该页窗内找 OCR 块，
+避免重复题型或相似文字跨页误绑定。
 """
 
 import logging
@@ -28,7 +22,19 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class BindingResult:
-    """Result of binding a question candidate to OCR blocks."""
+    """单个候选题与 OCR 块的绑定结果。
+
+    字段说明:
+    candidate_id: 候选题编号。
+    source_block_ids: 命中的 OCR 块编号列表。
+    source_bbox: 主要来源区域。
+    source_pages: 来源页码和区域列表。
+    figures: 绑定到的图片资源路径。
+    formulas: 绑定到的公式块信息。
+    binding_score: 绑定综合分。
+    binding_status: 绑定状态，取 success、low_confidence 或 failed。
+    binding_detail: 调试和审核用的分数明细。
+    """
     candidate_id: str
     source_block_ids: list[str] = field(default_factory=list)
     source_bbox: dict[str, Any] | None = None
@@ -40,36 +46,59 @@ class BindingResult:
     binding_detail: dict[str, Any] = field(default_factory=dict)
 
 
-# ============================================================================
-# Text similarity functions
-# ============================================================================
-
 def _normalize_text(text: str) -> str:
-    """Normalize text for comparison: lowercase, strip whitespace and LaTeX."""
-    text = re.sub(r"\$[^$]*\$", "", text)  # remove LaTeX
+    """归一化用于相似度比较的文本。
+
+    参数:
+    text: OCR 块文本或候选题文本。
+
+    返回:
+    去掉 LaTeX 片段、压缩空白并统一大小写后的文本。
+    """
+    text = re.sub(r"\$[^$]*\$", "", text)  # 公式内容变化大，文本相似度里先忽略。
     text = re.sub(r"\s+", " ", text).strip().lower()
     return text
 
 
 def _tokenize(text: str) -> set[str]:
-    """Simple character-level tokenization for CJK + word-level for latin."""
+    """把中英文混合文本拆成用于重合度计算的词元。
+
+    参数:
+    text: 待拆分文本。
+
+    返回:
+    中文按字、英文和数字按词归并后的词元集合。
+    """
     normalized = _normalize_text(text)
-    # Split on spaces and punctuation
     tokens = set(re.findall(r"[\u4e00-\u9fff]|[a-z0-9]+", normalized))
     return tokens
 
 
 def _text_similarity(a: str, b: str) -> float:
-    """Normalized text similarity (0~1) using character overlap."""
+    """计算两个文本的字符二元组相似度。
+
+    参数:
+    a: 候选题文本。
+    b: OCR 块文本。
+
+    返回:
+    0 到 1 之间的相似度，越大表示文本越接近。
+    """
     na, nb = _normalize_text(a), _normalize_text(b)
     if not na or not nb:
         return 0.0
-    # Use longest common subsequence ratio approximation
     longer = max(len(na), len(nb))
     if longer == 0:
         return 0.0
-    # Simple Jaccard on character bigrams
     def bigrams(s):
+        """生成文本的字符二元组集合。
+
+        参数:
+        s: 已归一化文本。
+
+        返回:
+        相邻两个字符组成的集合。
+        """
         return set(s[i:i+2] for i in range(len(s) - 1))
     bg_a, bg_b = bigrams(na), bigrams(nb)
     if not bg_a or not bg_b:
@@ -80,7 +109,15 @@ def _text_similarity(a: str, b: str) -> float:
 
 
 def _token_overlap(a: str, b: str) -> float:
-    """Token overlap ratio (0~1)."""
+    """计算两个文本的词元重合比例。
+
+    参数:
+    a: 候选题文本。
+    b: OCR 块文本。
+
+    返回:
+    0 到 1 之间的重合比例。
+    """
     tokens_a = _tokenize(a)
     tokens_b = _tokenize(b)
     if not tokens_a or not tokens_b:
@@ -94,32 +131,53 @@ def _reading_order_proximity(
     block_order: int,
     total_blocks: int,
 ) -> float:
-    """Reading order proximity score (0~1).
+    """计算候选题位置与 OCR 块阅读顺序的接近度。
 
-    Higher when block's reading order is close to candidate's line range.
+    参数:
+    candidate_lines: 候选题在 Markdown 中的起止行。
+    block_order: OCR 块在页面中的阅读顺序。
+    total_blocks: 当前候选范围内的 OCR 块总数。
+
+    返回:
+    0 到 1 之间的接近度，越大表示顺序越接近。
     """
     if total_blocks <= 0:
         return 0.5
-    # Map candidate line range to approximate block order range
     mid_line = (candidate_lines[0] + candidate_lines[1]) / 2
-    # Normalize both to [0, 1]
+    # 把行位置和块顺序都归一到 0 到 1，便于比较距离。
     norm_block = block_order / total_blocks if total_blocks > 1 else 0.5
     norm_line = mid_line / (candidate_lines[1] + 1) if candidate_lines[1] > 0 else 0.5
-    # Score: 1 - abs difference (closer = higher)
     diff = abs(norm_block - norm_line)
     return max(0.0, 1.0 - diff * 2)
 
 
 def _page_position_prior(page_no: int, total_pages: int) -> float:
-    """Page position prior (0~1). Questions are more likely in the middle of docs."""
+    """计算页码位置先验分。
+
+    参数:
+    page_no: OCR 块所在页码。
+    total_pages: 文档总页数。
+
+    返回:
+    0 到 1 之间的位置先验分，中间页默认更可能包含正文题目。
+    """
     if total_pages <= 1:
         return 1.0
-    # Simple bell curve centered at 50% of the document
+    # 简化钟形曲线：越靠近文档中段，先验分越高。
     normalized = page_no / total_pages
     return max(0.0, 1.0 - abs(normalized - 0.5) * 1.5)
 
 
 def _candidate_page_window(candidate: QuestionCandidate, total_pages: int) -> set[int] | None:
+    """计算候选题允许匹配的页码窗口。
+
+    参数:
+    candidate: 切题阶段产出的候选题。
+    total_pages: 文档总页数。
+
+    返回:
+    候选题起止页组成的页码集合；没有页信息时返回 None。
+    """
     # LLM 页切题会带 source_page_start/end；有页信息时绑定只在该页窗内找块。
     if candidate.source_page_start is None:
         return None
@@ -129,30 +187,24 @@ def _candidate_page_window(candidate: QuestionCandidate, total_pages: int) -> se
     return set(range(start, end + 1))
 
 
-# ============================================================================
-# Main binder
-# ============================================================================
-
 def bind_questions(
     candidates: list[QuestionCandidate],
     ocr_blocks: list[dict[str, Any]],
     total_pages: int = 1,
 ) -> list[BindingResult]:
-    """Bind question candidates to OCR blocks.
+    """把一组候选题绑定到 OCR 块。
 
-    Args:
-        candidates: Questions from MarkdownQuestionSplitter.
-        ocr_blocks: List of OCR block dicts with keys:
-            id, page_no, text, markdown_text, bbox, reading_order, block_type,
-            asset_path.
-        total_pages: Total number of pages in the document.
+    参数:
+    candidates: Markdown 或 LLM 切题阶段产出的候选题列表。
+    ocr_blocks: MinerU 解析出的 OCR 块字典列表，包含编号、页码、文本、区域、顺序和资源路径。
+    total_pages: 文档总页数。
 
-    Returns:
-        List of BindingResult, one per candidate.
+    返回:
+    与候选题一一对应的绑定结果列表。
     """
     # 绑定失败不代表题目不可用，它主要影响源文档定位、置信度和审核优先级。
     if not ocr_blocks:
-        # No blocks to bind to — return failed for all
+        # 没有 OCR 块时无法定位来源，但仍返回每道候选题的失败结果，便于后续审核。
         return [
             BindingResult(
                 candidate_id=c.candidate_id,
@@ -185,7 +237,17 @@ def _bind_single(
     total_blocks: int,
     total_pages: int,
 ) -> BindingResult:
-    """Bind a single candidate to the best matching blocks."""
+    """把单个候选题绑定到最相关的 OCR 块。
+
+    参数:
+    candidate: 待绑定的候选题。
+    blocks: 可匹配的 OCR 块列表。
+    total_blocks: 全文 OCR 块数量。
+    total_pages: 文档总页数。
+
+    返回:
+    单题绑定结果，包含命中块、页码、区域和置信状态。
+    """
     # 单题绑定先按综合分找最相关 OCR 块，再聚合 bbox、页码、图片和公式来源。
     candidate_text = candidate.raw_markdown
     candidate_lines = (candidate.source_line_start, candidate.source_line_end)
@@ -199,7 +261,7 @@ def _bind_single(
         candidate_blocks = blocks
     local_total_blocks = len(candidate_blocks)
 
-    # Score each block against the candidate
+    # 对候选页窗内每个块打分，再按综合分挑选最相关来源。
     scored_blocks: list[tuple[float, dict]] = []
     for block in candidate_blocks:
         block_text = block.get("text", "") or block.get("markdown_text", "") or ""
@@ -221,10 +283,10 @@ def _bind_single(
         )
         scored_blocks.append((composite, block))
 
-    # Sort by score descending
+    # 高分块排在前面，后续聚合只取前若干个块。
     scored_blocks.sort(key=lambda x: x[0], reverse=True)
 
-    # Collect top blocks above threshold
+    # 只保留最低相关度以上的块，避免无关页眉页脚进入来源定位。
     matching_blocks = []
     for score, block in scored_blocks:
         # 低于 0.1 的块基本没有文本关系，继续纳入只会污染来源定位。
@@ -239,17 +301,17 @@ def _bind_single(
             binding_score=0.0,
         )
 
-    # Aggregate results from matching blocks
+    # 聚合命中块的编号、区域、图片和公式，供审核页展示。
     top_limit = 8 if page_window else 5
     block_ids = [str(b.get("id", "")) for _, b in matching_blocks[:top_limit]]
     bboxes = [b.get("bbox") for _, b in matching_blocks[:top_limit] if b.get("bbox")]
 
-    # Compute aggregated score (average of top blocks)
+    # 非页约束模式使用前几块均分，页约束模式更看重最佳命中块。
     top_scores = [s for s, _ in matching_blocks[:top_limit]]
     avg_score = sum(top_scores[:5]) / min(len(top_scores), 5) if top_scores else 0.0
     best_score = top_scores[0] if top_scores else 0.0
 
-    # Collect figures and formulas
+    # 题目中的图和公式块单独收集，正式题发布时会继承这些来源信息。
     figures = []
     formulas = []
     for _, b in matching_blocks[:top_limit]:
@@ -263,10 +325,10 @@ def _bind_single(
                 "asset_path": b.get("asset_path"),
             })
 
-    # Aggregate bbox (use the first matching block's bbox)
+    # 主区域用最高分块的区域，避免多个块合并后框过大。
     source_bbox = bboxes[0] if bboxes else None
 
-    # Build source_pages
+    # 来源页按页码去重，保留每页一个代表区域。
     pages_seen: dict[int, dict] = {}
     for _, b in matching_blocks[:top_limit]:
         pn = b.get("page_no", 1)
@@ -274,7 +336,7 @@ def _bind_single(
             pages_seen[pn] = {"page_no": pn, "bbox": b.get("bbox")}
     source_pages = list(pages_seen.values())
 
-    # Detail for debugging
+    # 分数明细用于排查绑定失败和审核页风险提示。
     detail = {
         "top_score": best_score,
         "avg_score": avg_score,
@@ -290,12 +352,9 @@ def _bind_single(
         ) if matching_blocks else 0.0,
     }
 
-    # Determine status
     if page_window:
         # 页约束绑定的目标是“定位在正确页附近”，阈值比全局绑定更宽松。
-        # Page-constrained binding is primarily used for source localization.
-        # A moderate best block score is enough to retain the page/bbox without
-        # treating repeated math wording as a global binding failure.
+        # 中等最佳块分数即可保留页码和区域，避免相似题干导致整体绑定失败。
         if best_score >= 0.35 or avg_score >= 0.30:
             status = "success"
         elif best_score >= 0.18:

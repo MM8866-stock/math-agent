@@ -11,6 +11,13 @@ from app.database import Base
 
 
 class Topic(Base):
+    """可复用知识点字典项。
+
+    字段说明:
+        subject/chapter/name: 学科、章节和知识点名称。
+        sort_order/is_active: 前端排序和是否参与分类/筛选。
+    """
+
     # Topic 是可复用知识点字典，分类服务和前端筛选共用同一套数据。
     __tablename__ = "topics"
     __table_args__ = (

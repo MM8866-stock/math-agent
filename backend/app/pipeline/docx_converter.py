@@ -1,7 +1,7 @@
-"""DOCX preprocessing for MinerU.
+"""DOCX 导入前置转换工具。
 
-MinerU does not accept DOCX directly, so DOCX uploads are converted to PDF
-with LibreOffice before the normal MinerU pipeline runs.
+MinerU 不能直接稳定处理 DOCX，因此 DOCX 上传后会先通过 LibreOffice 转成 PDF，
+再继续走普通 MinerU 解析流水线。
 """
 
 import shutil
@@ -12,10 +12,15 @@ from app.config import settings
 
 
 class DocxConversionError(RuntimeError):
-    """Raised when DOCX to PDF conversion cannot be completed."""
+    """DOCX 转 PDF 无法完成时抛出的异常。"""
 
 
 def _candidate_binaries() -> list[str]:
+    """收集可尝试的 LibreOffice 可执行文件路径。
+
+    返回:
+    按优先级去重后的 soffice 或 libreoffice 候选路径列表。
+    """
     # DOCX 兜底转换优先使用显式 LIBREOFFICE_PATH，其次尝试 PATH 和 Windows 常见安装路径。
     candidates: list[str] = []
     if settings.LIBREOFFICE_PATH:
@@ -37,6 +42,14 @@ def _candidate_binaries() -> list[str]:
 
 
 def _find_libreoffice() -> str:
+    """查找可用的 LibreOffice 可执行文件。
+
+    返回:
+    可直接传给 subprocess 的可执行文件路径或命令名。
+
+    异常:
+    DocxConversionError: 没有找到可用的 LibreOffice。
+    """
     for candidate in _candidate_binaries():
         path = Path(candidate)
         if path.exists() or shutil.which(candidate):
@@ -47,7 +60,18 @@ def _find_libreoffice() -> str:
 
 
 def convert_docx_to_pdf(source_path: Path, output_dir: Path) -> Path:
-    """Convert one DOCX file to PDF and return the generated PDF path."""
+    """把单个 DOCX 文件转换成 PDF。
+
+    参数:
+    source_path: 原始 DOCX 文件路径。
+    output_dir: 转换产物输出目录。
+
+    返回:
+    生成的 PDF 文件路径。
+
+    异常:
+    DocxConversionError: LibreOffice 不可用、转换超时、返回失败或未生成 PDF。
+    """
     # 只在 MinerU 原生 DOCX 解析疑似格式失败时调用；转换出的 PDF 会继续走同一套 MinerU 流水线。
     source_path = source_path.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)

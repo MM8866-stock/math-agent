@@ -1,10 +1,10 @@
-"""LLMQuestionCorrector — suggestion mode LLM correction.
+"""题目草稿的大模型纠错建议工具。
 
-Key design:
-  - LLM only auto-overwrites fields NOT yet human-edited.
-  - Fields in human_edited_fields → LLM output goes to llm_suggestions JSONB.
-  - Prompt uses data isolation (user data as `data` field, not in system prompt).
-  - Output validated against JSON schema; retry once on failure.
+核心设计:
+1. 大模型只自动覆盖尚未被人工编辑过的字段。
+2. 人工编辑过的字段只进入建议区，不直接覆盖草稿。
+3. 用户题面放在 data 区，系统提示词只写规则，降低提示词注入影响。
+4. 模型输出必须通过 JSON 结构校验，失败时最多重试一次。
 """
 
 import hashlib
@@ -64,7 +64,17 @@ _DATA_TEMPLATE = """===DATA_START===
 
 
 async def _call_llm(prompt: str) -> dict[str, Any]:
-    """Call the LLM API and return parsed JSON response."""
+    """调用纠错大模型并解析 JSON 响应。
+
+    参数:
+    prompt: 已包含原文、规则结果和前后文的用户提示词。
+
+    返回:
+    模型输出的结构化题目字典。
+
+    异常:
+    BusinessError: 未配置 LLM、响应结构不符合预期或输出不是合法 JSON。
+    """
     if os.environ.get("E2E_TEST"):
         # E2E 测试只验证纠错链路和字段落库，不依赖真实外部 LLM 服务。
         logger.info("E2E_TEST: Mocking LLM output")
@@ -120,7 +130,7 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
     # 部分模型会把 JSON 包进 Markdown code block，解析前先剥掉外层围栏。
     content = content.strip()
     if content.startswith("```"):
-        content = content.split("\n", 1)[-1]  # remove first line
+        content = content.split("\n", 1)[-1]  # 移除代码块第一行语言标记。
         if content.endswith("```"):
             content = content[:-3]
         content = content.strip()
@@ -135,7 +145,14 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
 
 
 def _validate_schema(data: dict[str, Any]) -> bool:
-    """Validate LLM output against expected schema."""
+    """校验纠错模型输出是否包含最小必需字段。
+
+    参数:
+    data: 模型解析后的输出字典。
+
+    返回:
+    True 表示具备题干、题型和完整性字段，且题型取值合法。
+    """
     # 只校验纠错流程必须依赖的最小 schema，避免模型补充字段导致整题失败。
     required_keys = {"stem_text", "question_type", "is_complete"}
     if not required_keys.issubset(data.keys()):
@@ -157,21 +174,17 @@ async def correct_question(
     next_context: str = "",
     human_edited_fields: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Run LLM correction for a question draft.
+    """对题目草稿运行大模型纠错。
 
-    Args:
-        raw_markdown: Original markdown snippet.
-        rule_result: Rule-based splitting result (JSON).
-        prev_context: Previous question stem summary (<=200 chars).
-        next_context: Next question stem summary (<=200 chars).
-        human_edited_fields: List of fields already edited by human.
+    参数:
+    raw_markdown: 原始 Markdown 题目片段。
+    rule_result: 规则切题得到的结构化结果。
+    prev_context: 前一题题干摘要，最多使用前 200 字符。
+    next_context: 后一题题干摘要，最多使用前 200 字符。
+    human_edited_fields: 已经被人工编辑过的字段名列表。
 
-    Returns:
-        Dict with keys:
-          - llm_output: Full LLM output dict
-          - auto_apply: Fields to auto-apply (not in human_edited_fields)
-          - suggestions: Fields to suggest (in human_edited_fields)
-          - audit: Audit metadata
+    返回:
+    包含模型完整输出、可自动应用字段、仅建议字段和审计信息的字典。
     """
     # prompt 同时带规则切题结果和前后题摘要，帮助模型判断边界但不允许它凭空补答案。
     prompt = _DATA_TEMPLATE.format(

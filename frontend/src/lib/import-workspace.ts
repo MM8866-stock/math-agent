@@ -48,22 +48,60 @@ export const ACCEPTED_DROPZONE_TYPES = {
 }
 export const MAX_IMPORT_FILE_SIZE = 100 * 1024 * 1024
 
+/**
+ * 获取文件在批量导入中的展示路径。
+ *
+ * 参数:
+ * file: 浏览器文件对象。
+ *
+ * 返回:
+ * 文件夹上传时的相对路径；没有相对路径时返回文件名。
+ */
 export function pathForFile(file: File) {
   // webkitRelativePath 保留用户拖入文件夹时的相对目录，用来构建批量导入树。
   return file.webkitRelativePath || file.name
 }
 
+/**
+ * 判断文件是否满足前端导入白名单。
+ *
+ * 参数:
+ * file: 待校验文件。
+ *
+ * 返回:
+ * True 表示扩展名和大小都允许进入上传队列。
+ */
 export function isSupportedImportFile(file: File) {
   // 文件类型和大小在前端先拦一层，避免批量导入时把无效文件排入上传队列。
   const lower = file.name.toLowerCase()
   return ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext)) && file.size <= MAX_IMPORT_FILE_SIZE
 }
 
+/**
+ * 格式化文件大小。
+ *
+ * 参数:
+ * size: 字节数。
+ *
+ * 返回:
+ * 以 KB 或 MB 展示的大小文本。
+ */
 export function formatFileSize(size: number) {
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${(size / 1024 / 1024).toFixed(2)} MB`
 }
 
+/**
+ * 按固定并发数执行异步任务队列。
+ *
+ * 参数:
+ * items: 待处理条目列表。
+ * limit: 最大并发数量。
+ * worker: 单个条目的异步处理函数。
+ *
+ * 返回:
+ * 所有条目处理完成后的 Promise。
+ */
 export async function runLimitedConcurrency<T>(
   items: T[],
   limit: number,
@@ -85,6 +123,15 @@ export async function runLimitedConcurrency<T>(
   )
 }
 
+/**
+ * 读取浏览器目录拖拽接口中的所有子项。
+ *
+ * 参数:
+ * reader: 目录读取器。
+ *
+ * 返回:
+ * 目录下的文件和子目录条目列表。
+ */
 function readDirectoryEntries(reader: FileSystemDirectoryReaderLike): Promise<FileSystemEntryLike[]> {
   return new Promise((resolve, reject) => {
     const entries: FileSystemEntryLike[] = []
@@ -102,6 +149,16 @@ function readDirectoryEntries(reader: FileSystemDirectoryReaderLike): Promise<Fi
   })
 }
 
+/**
+ * 递归展开拖拽进来的文件或目录条目。
+ *
+ * 参数:
+ * entry: 浏览器拖拽目录接口返回的文件或目录条目。
+ * parentPath: 当前条目所属父级路径。
+ *
+ * 返回:
+ * 带相对路径的文件列表。
+ */
 export async function walkFileSystemEntry(entry: FileSystemEntryLike, parentPath = ''): Promise<File[]> {
   const fullPath = parentPath ? `${parentPath}/${entry.name}` : entry.name
   if (entry.isFile) {
@@ -127,10 +184,28 @@ type FileInputEventLike = {
   }
 }
 
+/**
+ * 从普通上传事件中读取文件列表。
+ *
+ * 参数:
+ * event: input 或兼容对象触发的事件。
+ *
+ * 返回:
+ * 事件目标上的文件列表；不存在时为 undefined。
+ */
 function getTargetFiles(event: unknown) {
   return (event as FileInputEventLike).target?.files
 }
 
+/**
+ * 从上传或拖拽事件中提取可导入文件。
+ *
+ * 参数:
+ * event: input 变更事件或拖拽事件。
+ *
+ * 返回:
+ * 已按白名单过滤并保留目录路径的文件列表。
+ */
 export async function getImportFilesFromEvent(event: unknown): Promise<File[]> {
   const targetFiles = getTargetFiles(event)
   if (targetFiles) {
@@ -154,6 +229,15 @@ export async function getImportFilesFromEvent(event: unknown): Promise<File[]> {
   return []
 }
 
+/**
+ * 构建批量导入文件树。
+ *
+ * 参数:
+ * entries: 已进入导入队列的文件条目。
+ *
+ * 返回:
+ * 以“全部文件”为根节点的树形结构。
+ */
 export function buildImportTree<TEntry extends ImportEntryBase>(entries: TEntry[]): ImportTreeNode<TEntry> {
   // 导入树只是前端展示结构，叶子节点保留 entry，文件夹节点负责聚合路径层级。
   const root: ImportTreeNode<TEntry> = { name: '全部文件', path: '', type: 'folder', children: [] }

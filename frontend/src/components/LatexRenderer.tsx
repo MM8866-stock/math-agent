@@ -10,9 +10,15 @@ interface LatexRendererProps {
 }
 
 /**
- * Renders text with inline ($...$) and block ($$...$$) LaTeX via KaTeX.
- * - throwOnError=false: invalid LaTeX shows red background + source
- * - No dangerouslySetInnerHTML with untrusted content
+ * 渲染混合文本、公式和 MinerU 图片。
+ *
+ * 参数:
+ * text: 题干、答案或解析文本。
+ * className: 外层样式类名。
+ * fileId: 当前题目来源文件编号，用于拼接 MinerU 图片地址。
+ *
+ * 返回:
+ * 已按普通文本、行内公式、块公式和图片拆分后的渲染结果。
  */
 export default function LatexRenderer({ text, className = '', fileId }: LatexRendererProps) {
   const parts = useMemo(() => parseLatexText(text || ''), [text])
@@ -32,9 +38,8 @@ export default function LatexRenderer({ text, className = '', fileId }: LatexRen
           return <BlockLatex key={i} latex={part.content} />
         }
         if (part.type === 'image') {
-          // Image paths come from OCR/LLM-produced markdown (untrusted).
-          // Only MinerU-relative `images/...` paths are allowed; anything
-          // else (external URLs etc.) is never used as an img src.
+          // 图片路径来自 OCR 或大模型产出的 Markdown，必须只允许 MinerU images 相对路径。
+          // 外链、绝对路径和包含上级目录的路径都不能作为图片地址使用。
           const imagePath = normalizeMinerUImagePath(part.content)
           if (!imagePath || !fileId) {
             return (
@@ -58,6 +63,15 @@ interface Part {
   alt?: string
 }
 
+/**
+ * 预处理原始公式文本。
+ *
+ * 参数:
+ * text: 可能包含不同公式标记的原始文本。
+ *
+ * 返回:
+ * 统一为组件内部可解析语法后的文本。
+ */
 function preprocessRawLatex(text: string): string {
   if (!text) return text
   // OCR/LLM 可能混用 \( \)、\[ \] 和裸 LaTeX，先统一成组件内部可解析的 $ 语法。
@@ -81,6 +95,15 @@ function preprocessRawLatex(text: string): string {
   return processed
 }
 
+/**
+ * 给裸露公式片段补上行内公式标记。
+ *
+ * 参数:
+ * text: 普通文本片段。
+ *
+ * 返回:
+ * 常见数学命令和关系式已包裹的文本。
+ */
 function wrapBareLatex(text: string): string {
   // 部分 OCR 会输出 \frac 或 x=1 但缺少 $，这里保守地只包常见数学命令和关系式。
   const commandPattern =
@@ -95,6 +118,15 @@ function wrapBareLatex(text: string): string {
   })
 }
 
+/**
+ * 把混合文本拆分为可渲染片段。
+ *
+ * 参数:
+ * text: 待渲染文本。
+ *
+ * 返回:
+ * 普通文本、行内公式、块公式和图片片段列表。
+ */
 function parseLatexText(text: string): Part[] {
   const parts: Part[] = []
   text = preprocessRawLatex(text)
@@ -104,26 +136,26 @@ function parseLatexText(text: string): Part[] {
   let match
 
   while ((match = regex.exec(text)) !== null) {
-    // Text before the match
+    // 当前匹配前的普通文字原样保留。
     if (match.index > lastIndex) {
       parts.push({ type: 'text', content: text.slice(lastIndex, match.index) })
     }
 
     if (match[1] !== undefined) {
-      // Block formula $$...$$
+      // 块公式。
       parts.push({ type: 'block', content: match[1].trim() })
     } else if (match[2] !== undefined) {
-      // Inline formula $...$
+      // 行内公式。
       parts.push({ type: 'inline', content: match[2].trim() })
     } else if (match[4] !== undefined) {
-      // Markdown image ![](...)
+      // Markdown 图片。
       parts.push({ type: 'image', alt: match[3], content: match[4] })
     }
 
     lastIndex = match.index + match[0].length
   }
 
-  // Remaining text
+  // 最后一段普通文字。
   if (lastIndex < text.length) {
     parts.push({ type: 'text', content: text.slice(lastIndex) })
   }
@@ -131,6 +163,15 @@ function parseLatexText(text: string): Part[] {
   return parts
 }
 
+/**
+ * 校验并规范化 MinerU 图片相对路径。
+ *
+ * 参数:
+ * path: Markdown 图片中的原始路径。
+ *
+ * 返回:
+ * images 目录下的安全相对路径；不可信路径返回 null。
+ */
 function normalizeMinerUImagePath(path: string): string | null {
   // 图片路径来自 OCR Markdown，只允许 MinerU 输出目录下的 images/... 相对路径。
   const normalized = path.trim().replaceAll('\\', '/')
@@ -155,11 +196,26 @@ function normalizeMinerUImagePath(path: string): string | null {
   return decoded
 }
 
+/**
+ * 获取后端接口源地址。
+ *
+ * 返回:
+ * 去掉 /api/v1 后缀的后端源地址。
+ */
 function getApiOrigin() {
   const configured = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
   return configured.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '')
 }
 
+/**
+ * 规范化传给 KaTeX 的公式源码。
+ *
+ * 参数:
+ * latex: 原始公式片段。
+ *
+ * 返回:
+ * 去掉外层公式标记并包裹中文文本后的公式源码。
+ */
 function normalizeLatexSource(latex: string) {
   // KaTeX 对中文支持有限，把公式中的中文片段包进 \text{}，已存在的 \text{} 不重复处理。
   const stripped = latex
@@ -182,6 +238,17 @@ function normalizeLatexSource(latex: string) {
   return normalized
 }
 
+/**
+ * 渲染题目中的行内图片。
+ *
+ * 参数:
+ * src: 已校验并拼接好的图片地址。
+ * alt: 图片替代文本。
+ * sourcePath: 原始图片路径，用于失败占位提示。
+ *
+ * 返回:
+ * 图片元素或加载失败占位。
+ */
 function InlineImage({ src, alt, sourcePath }: { src: string; alt: string; sourcePath: string }) {
   const [failed, setFailed] = useState(false)
   if (failed) {
@@ -194,7 +261,7 @@ function InlineImage({ src, alt, sourcePath }: { src: string; alt: string; sourc
   }
   return (
     <span className="block my-2 text-center">
-      {/* eslint-disable-next-line @next/next/no-img-element -- MinerU image host/path is dynamic and already validated above. */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- MinerU 图片地址运行时生成，且上游已做路径校验。 */}
       <img
         src={src}
         alt={alt}
@@ -205,6 +272,15 @@ function InlineImage({ src, alt, sourcePath }: { src: string; alt: string; sourc
   )
 }
 
+/**
+ * 渲染行内公式。
+ *
+ * 参数:
+ * latex: 公式源码。
+ *
+ * 返回:
+ * KaTeX 渲染结果；失败时显示原公式文本。
+ */
 function InlineLatex({ latex }: { latex: string }) {
   let html: string | null = null
   const normalized = normalizeLatexSource(latex)
@@ -233,13 +309,22 @@ function InlineLatex({ latex }: { latex: string }) {
   return (
     <span
       className="inline-block bg-red-100 text-red-800 px-1 rounded font-mono text-xs"
-      title="LaTeX render error"
+      title="公式渲染失败"
     >
       ${normalized}$
     </span>
   )
 }
 
+/**
+ * 渲染块级公式。
+ *
+ * 参数:
+ * latex: 公式源码。
+ *
+ * 返回:
+ * 居中的块公式渲染结果；失败时显示原公式文本。
+ */
 function BlockLatex({ latex }: { latex: string }) {
   let html: string | null = null
   const normalized = normalizeLatexSource(latex)
@@ -257,8 +342,7 @@ function BlockLatex({ latex }: { latex: string }) {
     html = null
   }
 
-  // span + display:block — the renderer's root is a <span>, and a <div>
-  // inside it is invalid HTML that breaks SSR hydration.
+  // 外层渲染根节点是 span，内部不能放 div；用 span 加 block 样式避免服务端水合报错。
   if (html !== null) {
     return (
       <span
@@ -271,7 +355,7 @@ function BlockLatex({ latex }: { latex: string }) {
   return (
     <span
       className="block bg-red-100 text-red-800 p-2 rounded font-mono text-xs my-2"
-      title="LaTeX render error"
+      title="公式渲染失败"
     >
       $${normalized}$$
     </span>

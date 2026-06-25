@@ -51,11 +51,30 @@ const STATUS_LABELS: Record<StatusKind, Record<string, string>> = {
   },
 };
 
+/**
+ * 把后端状态值转换为中文标签。
+ *
+ * 参数:
+ * kind: 状态所属业务类型。
+ * status: 后端返回的状态值。
+ *
+ * 返回:
+ * 审核页和题库页展示用中文标签；未知状态返回原值。
+ */
 export function getStatusLabel(kind: StatusKind, status?: string | null) {
   if (!status) return "待处理";
   return STATUS_LABELS[kind][status] || status;
 }
 
+/**
+ * 获取元数据状态的样式色调。
+ *
+ * 参数:
+ * status: 元数据状态值。
+ *
+ * 返回:
+ * 用于状态徽标的样式类名。
+ */
 export function getMetadataStatusTone(status?: string | null) {
   // 元数据状态的颜色提示审核风险：确认用绿色，建议/失败用更醒目的提示色。
   if (status === "confirmed") return "bg-emerald-100 text-emerald-700";
@@ -65,6 +84,15 @@ export function getMetadataStatusTone(status?: string | null) {
   return "bg-slate-100 text-slate-600";
 }
 
+/**
+ * 获取内容状态的样式色调。
+ *
+ * 参数:
+ * status: 内容状态值。
+ *
+ * 返回:
+ * 用于状态徽标的样式类名。
+ */
 export function getContentStatusTone(status?: string | null) {
   // 内容状态直接影响能否发布，颜色用于在审核页和题库页快速识别风险。
   if (status === "published") return "bg-emerald-100 text-emerald-700";
@@ -74,12 +102,30 @@ export function getContentStatusTone(status?: string | null) {
   return "bg-slate-100 text-slate-600";
 }
 
+/**
+ * 获取正式题质量状态的样式色调。
+ *
+ * 参数:
+ * status: 正式题质量状态值。
+ *
+ * 返回:
+ * 用于状态徽标的样式类名。
+ */
 export function getQualityStatusTone(status?: string | null) {
   if (status === "published") return "bg-emerald-100 text-emerald-700";
   if (status === "deleted") return "bg-red-100 text-red-700";
   return "bg-slate-100 text-slate-600";
 }
 
+/**
+ * 把发布警告短码转换为中文可操作提示。
+ *
+ * 参数:
+ * warning: 后端返回的发布警告短码。
+ *
+ * 返回:
+ * 面向审核人员的中文提示文本。
+ */
 export function formatPublishWarning(warning: string) {
   // 后端发布警告是机器可比对的短码，前端负责转换成可操作的中文建议。
   if (warning === "content_status=needs_review") {

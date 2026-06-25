@@ -11,6 +11,13 @@ from app.database import Base
 
 
 class LlmCallLog(Base):
+    """LLM 调用审计和费用指标记录。
+
+    字段说明:
+        file_id/task_id/page_no/stage: 调用归属和业务阶段。
+        prompt_hash/usage_json/error_message: 复现、成本统计和失败排查信息。
+    """
+
     # 每次切题/分类 LLM 调用都落一行，便于按文件、页码和阶段追踪成本与失败。
     __tablename__ = "llm_call_logs"
     __table_args__ = (

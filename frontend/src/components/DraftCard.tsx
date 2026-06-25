@@ -17,6 +17,19 @@ interface DraftCardProps {
   onToggleCheck: (draftId: string) => void
 }
 
+/**
+ * 渲染审核列表中的题目草稿卡片。
+ *
+ * 参数:
+ * draft: 草稿摘要。
+ * isSelected: 是否为当前详情面板选中的草稿。
+ * isChecked: 是否被批量操作勾选。
+ * onSelect: 选中草稿回调。
+ * onToggleCheck: 切换批量勾选回调。
+ *
+ * 返回:
+ * 展示题号、置信度、状态、题干和分类摘要的卡片。
+ */
 export default function DraftCard({
   draft,
   isSelected,

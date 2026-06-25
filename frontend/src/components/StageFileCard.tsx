@@ -4,17 +4,46 @@ import Link from "next/link";
 import { type FileInfo } from "@/lib/api";
 import { type ImportStep } from "@/lib/import-stages";
 
+/**
+ * 读取文件在指定阶段的进度百分比。
+ *
+ * 参数:
+ * file: 文件信息。
+ * step: 导入阶段。
+ *
+ * 返回:
+ * 0 到 100 的整数进度。
+ */
 function progressForStep(file: FileInfo, step: ImportStep) {
   // 后端返回三阶段 steps；当前阶段卡片只读取自己的进度。
   const entry = file.latest_task?.steps?.find((item) => item.step === step);
   return Math.round((entry?.progress ?? 0) * 100);
 }
 
+/**
+ * 读取文件在指定阶段的状态。
+ *
+ * 参数:
+ * file: 文件信息。
+ * step: 导入阶段。
+ *
+ * 返回:
+ * 阶段状态；缺失时返回 queued。
+ */
 function statusForStep(file: FileInfo, step: ImportStep) {
   // 没有该阶段记录时默认 queued，表示此阶段尚未运行或等待上游完成。
   return file.latest_task?.steps?.find((item) => item.step === step)?.status ?? "queued";
 }
 
+/**
+ * 把阶段状态转换为中文标签。
+ *
+ * 参数:
+ * value: 阶段状态值。
+ *
+ * 返回:
+ * 卡片展示用状态文本。
+ */
 function statusLabel(value: string) {
   if (value === "running") return "进行中";
   if (value === "succeeded") return "已完成";
@@ -23,6 +52,15 @@ function statusLabel(value: string) {
   return "待处理";
 }
 
+/**
+ * 根据阶段状态生成主操作按钮文案。
+ *
+ * 参数:
+ * status: 阶段状态值。
+ *
+ * 返回:
+ * 运行、重试或重新运行文案。
+ */
 function actionLabel(status: string) {
   // 同一个按钮按阶段状态表达“首次运行/重试/重新运行”，减少导入页操作分叉。
   if (status === "failed" || status === "canceled") return "重试本阶段";
@@ -30,6 +68,22 @@ function actionLabel(status: string) {
   return "运行本阶段";
 }
 
+/**
+ * 渲染导入阶段中的单个文件卡片。
+ *
+ * 参数:
+ * file: 文件信息。
+ * step: 当前导入阶段。
+ * onRun: 运行或重试当前阶段的回调。
+ * onPause: 暂停当前阶段的回调。
+ * onCancelImport: 取消导入的回调。
+ * running: 是否正在触发运行。
+ * pausing: 是否正在触发暂停。
+ * canceling: 是否正在触发取消。
+ *
+ * 返回:
+ * 展示文件状态、阶段进度和操作按钮的卡片。
+ */
 export function StageFileCard({
   file,
   step,

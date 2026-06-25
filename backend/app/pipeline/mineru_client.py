@@ -1,10 +1,10 @@
-"""MinerU remote API client — submit files and poll for parse results.
+"""MinerU 远程解析服务客户端。
 
-API flow:
-  1. POST /api/v4/file-urls/batch  →  batch_id + upload URL
-  2. PUT file to upload URL
-  3. Poll GET /api/v4/extract-results/batch/{batch_id}  until state == 'done'
-  4. Download full_zip_url, extract assets
+接口流程:
+1. 通过 /api/v4/file-urls/batch 申请 batch_id 和上传地址。
+2. 把本地文件 PUT 到预签名上传地址。
+3. 轮询 /api/v4/extract-results/batch/{batch_id}，直到状态为 done。
+4. 下载 full_zip_url 并解压 full.md、结构化 JSON、页图和图片资源。
 """
 
 import logging
@@ -30,17 +30,26 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class MinerUResult:
-    """Parsed output from MinerU."""
+    """MinerU 解析产物。
+
+    字段说明:
+    batch_id: MinerU 批次编号。
+    full_md: MinerU 输出的完整 Markdown。
+    content_list_v2: 结构化 OCR 块列表。
+    model_json: MinerU 模型层面的原始结构。
+    asset_dir: 解压后的产物目录。
+    total_pages: 解析出的页数。
+    """
     batch_id: str
     full_md: str = ""
     content_list_v2: list[list[dict[str, Any]]] = field(default_factory=list)
     model_json: list[list[dict[str, Any]]] = field(default_factory=list)
-    asset_dir: Path | None = None  # extracted images/ directory
+    asset_dir: Path | None = None  # 解压后的图片和页面资源目录。
     total_pages: int = 0
 
 
 class MinerUClient:
-    """Async HTTP client for MinerU remote API."""
+    """MinerU 远程 API 的异步客户端。"""
 
     def __init__(
         self,
@@ -50,6 +59,15 @@ class MinerUClient:
         poll_interval: int | None = None,
         poll_timeout: int | None = None,
     ):
+        """初始化 MinerU 客户端。
+
+        参数:
+        base_url: MinerU 服务地址；为空时使用全局配置。
+        token: MinerU 访问令牌；为空时使用全局配置。
+        model_version: MinerU 解析模型版本。
+        poll_interval: 轮询间隔秒数。
+        poll_timeout: 单次解析轮询超时秒数。
+        """
         self.base_url = (base_url or settings.MINERU_BASE_URL).rstrip("/")
         self.token = token or settings.MINERU_TOKEN
         self.model_version = model_version or settings.MINERU_MODEL_VERSION
@@ -58,17 +76,30 @@ class MinerUClient:
         self._consecutive_timeouts = 0
 
     def _headers(self, *, content_type: bool = True) -> dict[str, str]:
+        """构造 MinerU 请求头。
+
+        参数:
+        content_type: 是否附带 JSON 内容类型。
+
+        返回:
+        包含授权令牌和可选内容类型的请求头。
+        """
         h = {"Authorization": f"Bearer {self.token}"}
         if content_type:
             h["Content-Type"] = "application/json"
         return h
 
     async def submit_file(self, file_path: Path) -> str:
-        """Submit a file to MinerU and return batch_id.
+        """提交文件到 MinerU 并返回批次编号。
 
-        Steps:
-          1. Get presigned upload URL via /api/v4/file-urls/batch
-          2. PUT the file to the upload URL
+        参数:
+        file_path: 本地待解析文件路径。
+
+        返回:
+        MinerU 返回的 batch_id。
+
+        异常:
+        BusinessError: 申请上传地址失败或上传到预签名地址失败。
         """
         # MinerU 远程 API 使用“先申请上传 URL，再 PUT 文件”的两段式流程。
         # 本地只保存 batch_id，后续轮询靠它查询解析状态。
@@ -78,7 +109,7 @@ class MinerUClient:
             
         file_name = file_path.name
         async with httpx.AsyncClient(timeout=60) as client:
-            # Step 1: get upload URL
+            # 第一步：向 MinerU 申请预签名上传地址。
             resp = await client.post(
                 f"{self.base_url}/api/v4/file-urls/batch",
                 headers=self._headers(),
@@ -103,13 +134,13 @@ class MinerUClient:
                     "MinerU returned no upload URLs",
                 )
 
-            # Step 2: PUT file to presigned URL
+            # 第二步：把文件内容上传到预签名地址。
             upload_url = file_urls[0]
             file_bytes = file_path.read_bytes()
             put_resp = await client.put(
                 upload_url,
                 content=file_bytes,
-                headers={},  # no Content-Type for presigned URL
+                headers={},  # 预签名地址不需要额外 Content-Type。
             )
             if put_resp.status_code != 200:
                 raise BusinessError(
@@ -126,21 +157,27 @@ class MinerUClient:
         output_dir: Path,
         max_retries: int = 2,
     ) -> MinerUResult:
-        """Poll MinerU until parsing is done, then download and extract results.
+        """轮询 MinerU 解析状态并下载解析产物。
 
-        Args:
-            batch_id: The batch ID from submit_file.
-            output_dir: Directory to extract assets into.
-            max_retries: Max retries on transient errors.
+        参数:
+        batch_id: submit_file 返回的批次编号。
+        output_dir: 解压 MinerU 产物的目标目录。
+        max_retries: 短暂 HTTP 错误的最大重试次数。
+
+        返回:
+        包含 Markdown、结构化块和资源目录的解析结果。
+
+        异常:
+        BusinessError: 解析失败、轮询超时或服务不可用。
         """
         # 轮询只负责等 MinerU 完成；解析结果真正落地在 _download_and_extract。
-        # 连续超时会触发简单熔断，避免 worker 长时间卡在不可用网络上。
+        # 连续超时会触发简单熔断，避免后台任务进程长时间卡在不可用网络上。
         import asyncio
         import json
 
         if os.environ.get("E2E_TEST"):
             logger.info("E2E_TEST: Mocking MinerU poll_result")
-            await asyncio.sleep(1) # Simulating slight delay
+            await asyncio.sleep(1)  # 模拟远程解析的短暂延迟。
             output_dir.mkdir(parents=True, exist_ok=True)
             
             result = MinerUResult(batch_id=batch_id, asset_dir=output_dir, total_pages=1)
@@ -164,7 +201,7 @@ class MinerUClient:
                     resp = await client.get(url, headers=poll_headers)
                     resp.raise_for_status()
                     body = resp.json()
-                    self._consecutive_timeouts = 0  # reset on success
+                    self._consecutive_timeouts = 0  # 请求成功后重置连续超时计数。
                 except httpx.TimeoutException:
                     self._consecutive_timeouts += 1
                     if self._consecutive_timeouts >= 3:
@@ -221,7 +258,15 @@ class MinerUClient:
         result_item: dict[str, Any],
         output_dir: Path,
     ) -> MinerUResult:
-        """Download full_zip_url and extract contents."""
+        """下载 MinerU 结果压缩包并解压关键产物。
+
+        参数:
+        result_item: MinerU 轮询接口返回的单个结果项。
+        output_dir: 解压目标目录。
+
+        返回:
+        填充了 full_md、content_list_v2、model_json 和资源目录的结果对象。
+        """
         import json
 
         full_zip_url = result_item.get("full_zip_url", "")
@@ -255,7 +300,7 @@ class MinerUClient:
                 f"MinerU result download failed from {zip_host}: {type(exc).__name__}",
             ) from exc
 
-        # Write zip to temp file and extract
+        # 先写入临时 ZIP，再用标准库解压到目标目录。
         with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
             tmp.write(zip_content)
             tmp_path = Path(tmp.name)
@@ -266,17 +311,14 @@ class MinerUClient:
         finally:
             tmp_path.unlink(missing_ok=True)
 
-        # Parse key files
         result.asset_dir = output_dir
 
-        # full.md
         # full.md 是切题阶段的兜底全文；content_list_v2 是归一化 OCR 块的主数据源。
         md_files = list(output_dir.rglob("full.md"))
         if md_files:
             result.full_md = md_files[0].read_text(encoding="utf-8")
 
-        # MinerU prefixes output JSON names with the uploaded document id, e.g.
-        # ``<uuid>_content_list_v2.json``.
+        # MinerU 会用上传文档编号作为 JSON 文件名前缀，所以这里用通配符查找。
         cl_files = list(output_dir.rglob("*content_list_v2.json"))
         if cl_files:
             result.content_list_v2 = json.loads(
@@ -284,7 +326,7 @@ class MinerUClient:
             )
             result.total_pages = len(result.content_list_v2)
 
-        # model.json
+        # model.json 保留模型原始结构，便于后续扩展或排查 OCR 问题。
         mj_files = list(output_dir.rglob("*model.json"))
         if mj_files:
             result.model_json = json.loads(
@@ -299,6 +341,18 @@ class MinerUClient:
         return result
 
     async def _download_result_zip(self, full_zip_url: str, *, trust_env: bool) -> bytes:
+        """下载 MinerU 结果 ZIP。
+
+        参数:
+        full_zip_url: MinerU 返回的结果压缩包地址。
+        trust_env: 是否使用系统代理和环境网络配置。
+
+        返回:
+        ZIP 文件字节内容。
+
+        异常:
+        httpx.HTTPError: 下载失败或响应状态码错误。
+        """
         async with httpx.AsyncClient(timeout=120, trust_env=trust_env) as client:
             response = await client.get(full_zip_url)
             response.raise_for_status()
@@ -310,6 +364,19 @@ class MinerUClient:
         host: str,
         original_exc: httpx.HTTPError,
     ) -> bytes:
+        """使用 DoH 解析结果域名后重试下载 ZIP。
+
+        参数:
+        full_zip_url: MinerU 返回的结果压缩包地址。
+        host: 结果压缩包域名。
+        original_exc: 触发兜底下载的原始 HTTP 异常。
+
+        返回:
+        ZIP 文件字节内容。
+
+        异常:
+        BusinessError: DoH 无法解析或兜底下载仍失败。
+        """
         # 某些网络环境 DNS 解析不稳定时，用 DoH 解析 A 记录后强制指定 IP 重试下载。
         ips = await self._resolve_a_records_via_doh(host)
         if not ips:
@@ -337,6 +404,16 @@ class MinerUClient:
         host: str,
         ips: list[str],
     ) -> bytes | None:
+        """用 curl 的域名解析覆盖能力兜底下载 ZIP。
+
+        参数:
+        full_zip_url: MinerU 返回的结果压缩包地址。
+        host: 结果压缩包域名。
+        ips: DoH 解析出的 IP 列表。
+
+        返回:
+        下载成功时返回 ZIP 字节；curl 不可用或全部失败时返回 None。
+        """
         # curl --resolve 是最后兜底：保持 HTTPS SNI，同时绕过本进程 DNS 问题。
         curl = shutil.which("curl.exe") or shutil.which("curl")
         if not curl:
@@ -384,6 +461,14 @@ class MinerUClient:
         return None
 
     async def _resolve_a_records_via_doh(self, host: str) -> list[str]:
+        """通过阿里 DNS over HTTPS 查询域名 A 记录。
+
+        参数:
+        host: 待解析域名。
+
+        返回:
+        去重后的 IPv4 地址列表；解析失败时返回空列表。
+        """
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=True) as client:
                 response = await client.get(
@@ -407,10 +492,31 @@ class MinerUClient:
 
 @contextmanager
 def _force_dns_resolution(host: str, ips: list[str]):
-    """Temporarily resolve one host to explicit A records while preserving SNI."""
+    """临时把指定域名解析到固定 IP 列表。
+
+    参数:
+    host: 需要覆盖解析的域名。
+    ips: 临时使用的 A 记录 IP 列表。
+
+    返回:
+    上下文管理器，退出后恢复原始 DNS 解析函数。
+    """
     original_getaddrinfo = socket.getaddrinfo
 
     def patched_getaddrinfo(request_host, port, family=0, type=0, proto=0, flags=0):
+        """替换 socket.getaddrinfo 的局部解析函数。
+
+        参数:
+        request_host: 本次请求要解析的域名。
+        port: 端口。
+        family: 地址族。
+        type: 套接字类型。
+        proto: 协议编号。
+        flags: 解析标志。
+
+        返回:
+        指定域名使用固定 IP 的解析结果，其他域名走原始解析。
+        """
         if request_host == host:
             results = []
             for ip in ips:

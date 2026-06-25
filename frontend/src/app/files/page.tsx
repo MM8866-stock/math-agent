@@ -36,10 +36,28 @@ const STATUS_LABEL: Record<string, string> = {
   partially_failed: "部分失败",
 };
 
+/**
+ * 把文件解析状态转换为文件库中文标签。
+ *
+ * 参数:
+ * status: 后端 parse_status 值。
+ *
+ * 返回:
+ * 文件库列表展示用状态文本。
+ */
 function statusLabel(status: string) {
   return STATUS_LABEL[status] || status;
 }
 
+/**
+ * 格式化文件更新时间。
+ *
+ * 参数:
+ * value: 后端返回的日期时间字符串。
+ *
+ * 返回:
+ * 月日时分格式文本；无值时返回占位符。
+ */
 function formatDate(value?: string | null) {
   if (!value) return "-";
   return new Intl.DateTimeFormat("zh-CN", {
@@ -50,6 +68,12 @@ function formatDate(value?: string | null) {
   }).format(new Date(value));
 }
 
+/**
+ * 渲染文件库页面。
+ *
+ * 返回:
+ * 支持状态筛选、文件名搜索、分页、审核跳转和归档操作的文件列表。
+ */
 export default function FilesPage() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("published");

@@ -25,12 +25,28 @@ from app.models.question_draft import ContentStatus, MetadataStatus, QuestionTyp
 
 
 class QualityStatus(str, enum.Enum):
+    """正式题质量状态。
+
+    用途:
+        questions 表只保存正式题资产，当前用 published/deleted 控制可用性。
+    """
+
     # 正式题库当前只保留“已发布/已删除”，草稿态不会进入 questions 表。
     published = "published"
     deleted = "deleted"
 
 
 class Question(Base):
+    """正式题库题目。
+
+    字段说明:
+        subject/stage/grade/question_type: 题库筛选和组卷基础分类。
+        stem/options/answer/solution: 正式题面内容。
+        source_*: 从草稿发布时固化的来源追踪信息。
+        knowledge_points/difficulty_*: 分类服务和人工确认后的元数据。
+        version: 后续正式题编辑的乐观锁版本。
+    """
+
     __tablename__ = "questions"
     __table_args__ = (
         Index("idx_questions_tenant_subject", "tenant_id", "subject", "question_type"),

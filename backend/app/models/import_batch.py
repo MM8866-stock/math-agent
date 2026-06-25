@@ -11,6 +11,13 @@ from app.database import Base
 
 
 class ImportBatch(Base):
+    """批量导入容器。
+
+    字段说明:
+        tenant_id/user_id: 批次所属租户和创建用户。
+        name/description: 前端导入中心展示的批次信息。
+    """
+
     # ImportBatch 是前端批量导入的容器，支持按批次暂停、重试和统计进度。
     __tablename__ = "import_batches"
     __table_args__ = (

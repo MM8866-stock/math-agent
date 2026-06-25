@@ -10,6 +10,13 @@ from app.database import Base
 
 
 class ParsedPage(Base):
+    """MinerU 页级解析产物索引。
+
+    字段说明:
+        file_id/page_no: 文件页号，页号从 1 开始。
+        page_image_path/markdown_path/json_path: 审核页读取源图和解析文件的路径。
+    """
+
     # ParsedPage 是文件页级索引，审核页通过它拿页图、Markdown 和 MinerU 原始 JSON。
     __tablename__ = "parsed_pages"
     __table_args__ = (UniqueConstraint("file_id", "page_no"),)

@@ -1,4 +1,4 @@
-"""Recover stale processing tasks after service or worker restart."""
+"""服务或后台任务进程重启后恢复遗留处理任务。"""
 
 from datetime import datetime, timezone
 
@@ -13,15 +13,20 @@ INTERRUPTED_ERROR_MESSAGE = "任务在服务重启期间中断，请重新上传
 
 
 def mark_interrupted_processing_tasks(session: Session) -> int:
-    """Fail running tasks left behind by a previous worker process.
+    """把上一进程遗留的运行中任务标记为失败。
 
-    The MVP runs local Celery workers without durable task re-attachment. When a
-    worker starts, any DB task still marked running was owned by a previous
-    worker process. Marking it failed avoids a permanently stuck progress bar.
-    Queued tasks are intentionally left alone because the new worker can still
-    consume them from Redis.
+    参数:
+    session: 同步数据库会话。
+
+    返回:
+    被标记为中断失败的任务数量。
+
+    说明:
+    当前版本的本地 Celery 后台任务进程不做持久化任务重新绑定。后台任务进程启动时，
+    数据库里仍处于 running 且未完成的任务属于上一进程；把它们标记为失败，
+    可以避免前端进度条永久卡住。queued 任务不处理，因为新的后台任务进程仍可能从 Redis 消费它们。
     """
-    # worker 启动时扫出“仍在 running 但没有完成时间”的任务，说明它们归属上一个进程。
+    # 后台任务进程启动时扫出“仍在 running 但没有完成时间”的任务，说明它们归属上一个进程。
     tasks = list(
         session.execute(
             select(ProcessingTask).where(

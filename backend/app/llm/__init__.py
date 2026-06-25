@@ -1,8 +1,7 @@
-"""LLM calling layer: role-based, OpenAI-compatible chat clients.
+"""大模型调用层统一出口。
 
-Public API:
-    from app.llm import LlmClient, SyncLlmClient, ANALYZER, AUDITOR
-    from app.llm import LlmCallError, LlmNotConfiguredError, LlmResponseError
+公开用法:
+    从这里导入大模型客户端、同步客户端、模型角色和异常类型。
 """
 
 from app.llm.client import LlmClient, SyncLlmClient

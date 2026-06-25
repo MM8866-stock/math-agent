@@ -12,6 +12,12 @@ from app.database import Base
 
 
 class IngestionIssueSeverity(str, enum.Enum):
+    """导入质检问题严重程度。
+
+    用途:
+        决定前端提示强度；warning/error 会引导人工优先复核。
+    """
+
     # severity 决定问题在导入页/审核页里的提示强度，不直接阻断入库。
     info = "info"
     warning = "warning"
@@ -19,6 +25,12 @@ class IngestionIssueSeverity(str, enum.Enum):
 
 
 class IngestionIssueStatus(str, enum.Enum):
+    """导入质检问题处理状态。
+
+    用途:
+        支持人工把问题标记为已解决或忽略，同时保留审计记录。
+    """
+
     # issue 可被人工处理为已解决或忽略，保留质量审计记录。
     open = "open"
     resolved = "resolved"
@@ -26,6 +38,13 @@ class IngestionIssueStatus(str, enum.Enum):
 
 
 class QuestionIngestionIssue(Base):
+    """题目导入过程发现的质量问题。
+
+    字段说明:
+        file_id/draft_id/stage: 问题归属和发现阶段。
+        issue_type/severity/message/details: 问题类型、提示级别和可展示细节。
+    """
+
     # 解析质量问题按文件和草稿记录，承接缺答案、低置信、分类失败等提示。
     __tablename__ = "question_ingestion_issues"
     __table_args__ = (

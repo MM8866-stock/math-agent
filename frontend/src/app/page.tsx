@@ -22,6 +22,12 @@ const sections = [
   },
 ];
 
+/**
+ * 渲染工作区首页。
+ *
+ * 返回:
+ * 导入区、审核区和题库入口导航。
+ */
 export default function HomePage() {
   return (
     <main className="min-h-screen bg-slate-50 p-6">

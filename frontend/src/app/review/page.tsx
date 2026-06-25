@@ -58,11 +58,30 @@ type Notice = {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/**
+ * 从接口异常中提取审核页提示文本。
+ *
+ * 参数:
+ * err: 捕获到的异常对象。
+ * fallback: 没有后端消息时使用的兜底文案。
+ *
+ * 返回:
+ * 可直接传给 toast 或错误面板的消息。
+ */
 function getApiErrorMessage(err: unknown, fallback: string) {
   const error = err as AxiosError<ApiErrorResponse>
   return error.response?.data?.error?.message || error.message || fallback
 }
 
+/**
+ * 把来源页数组格式化为页码标签。
+ *
+ * 参数:
+ * sourcePages: 草稿记录中的来源页数组。
+ *
+ * 返回:
+ * 逗号分隔的页码文本；没有来源时返回未定位。
+ */
 function sourcePagesLabel(sourcePages?: Array<Record<string, unknown>> | null) {
   const pages = (sourcePages || [])
     .map((item) => Number(item.page_no))
@@ -71,6 +90,15 @@ function sourcePagesLabel(sourcePages?: Array<Record<string, unknown>> | null) {
   return pages.length > 0 ? pages.join('、') : '未定位'
 }
 
+/**
+ * 把后端资源路径转换为浏览器可访问地址。
+ *
+ * 参数:
+ * path: 后端返回的资源路径，可以是完整地址或接口相对路径。
+ *
+ * 返回:
+ * 可用于图片组件的地址；无路径时返回 null。
+ */
 function backendAssetUrl(path?: string | null) {
   if (!path) return null
   if (/^https?:\/\//.test(path)) return path
@@ -82,10 +110,28 @@ function backendAssetUrl(path?: string | null) {
   }
 }
 
+/**
+ * 获取 OCR 块在溯源面板中的展示文本。
+ *
+ * 参数:
+ * block: 草稿来源 OCR 块。
+ *
+ * 返回:
+ * 优先使用 Markdown 文本，其次普通文本，图片块返回占位文本。
+ */
 function blockDisplayText(block: DraftSourceBlock) {
   return block.markdown_text || block.text || (block.block_type === 'image' ? '[图片]' : '')
 }
 
+/**
+ * 把来源区域坐标格式化为短标签。
+ *
+ * 参数:
+ * bbox: OCR 块或草稿来源区域。
+ *
+ * 返回:
+ * 最多四个坐标键值组成的文本；无区域时返回 null。
+ */
 function bboxLabel(bbox?: Record<string, unknown> | null) {
   if (!bbox) return null
   const entries = Object.entries(bbox)
@@ -94,6 +140,20 @@ function bboxLabel(bbox?: Record<string, unknown> | null) {
   return entries.length > 0 ? entries.map(([key, value]) => `${key}:${value}`).join(' ') : null
 }
 
+/**
+ * 渲染草稿原文溯源侧栏。
+ *
+ * 参数:
+ * source: 草稿来源文件、页图和 OCR 块数据。
+ * loading: 是否正在加载溯源数据。
+ * error: 加载失败消息。
+ * activePage: 当前查看的页码。
+ * onActivePageChange: 切换页码回调。
+ * onClose: 关闭侧栏回调。
+ *
+ * 返回:
+ * 支持页图预览、OCR 块列表和绑定标记的溯源面板。
+ */
 function SourceTracePanel({
   source,
   loading,
@@ -247,6 +307,12 @@ function SourceTracePanel({
   )
 }
 
+/**
+ * 渲染审核页外层入口。
+ *
+ * 返回:
+ * 带 Suspense 包装的审核内容，支持读取 URL 查询参数。
+ */
 export default function ReviewPage() {
   return (
     <Suspense fallback={<div className="p-8 text-center text-gray-400">加载中...</div>}>
@@ -255,6 +321,12 @@ export default function ReviewPage() {
   )
 }
 
+/**
+ * 渲染题目草稿审核主界面。
+ *
+ * 返回:
+ * 草稿列表、详情编辑、元数据建议、溯源面板和发布操作区域。
+ */
 function ReviewContent() {
   const searchParams = useSearchParams()
   const fileId = searchParams.get('file_id') || ''

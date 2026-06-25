@@ -1,11 +1,11 @@
-"""OCRResultNormalizer — convert MinerU content_list_v2.json into OcrBlock records.
+"""把 MinerU content_list_v2.json 归一化为 OcrBlock 记录。
 
-Based on Task 0 spike findings:
-  - content_list_v2: List[List[Block]], outer = pages, inner = blocks
-  - Block types: title, paragraph, list, image, equation_interline, page_number
-  - paragraph.paragraph_content may contain equation_inline (inline LaTeX)
-  - bbox = pixel coordinates [x1, y1, x2, y2]
-  - No explicit page_no — derived from outer array index (0-based → page_no = idx + 1)
+MinerU 结构约定:
+1. content_list_v2 外层是页，内层是块。
+2. 常见块类型包括 title、paragraph、list、image、equation_interline、page_number。
+3. paragraph_content 内可能包含 equation_inline 行内公式。
+4. bbox 是像素坐标 [x1, y1, x2, y2]。
+5. 原始块没有显式 page_no，页码由外层数组下标推导。
 """
 
 import logging
@@ -23,7 +23,7 @@ from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 
 logger = logging.getLogger(__name__)
 
-# Map MinerU content_list_v2 block types → our BlockType enum
+# MinerU 块类型到本系统块类型枚举的映射。
 _BLOCK_TYPE_MAP: dict[str, BlockType] = {
     "title": BlockType.title,
     "paragraph": BlockType.text,
@@ -38,7 +38,14 @@ _BLOCK_TYPE_MAP: dict[str, BlockType] = {
 
 
 def _inline_parts_to_text(items: list[dict[str, Any]]) -> str:
-    """Render MinerU inline content parts to plain Markdown-ish text."""
+    """把 MinerU 行内片段拼成接近 Markdown 的文本。
+
+    参数:
+    items: MinerU 的行内 text 或 equation_inline 片段列表。
+
+    返回:
+    可用于切题和展示的文本。
+    """
     # MinerU 把段落拆成 text/equation_inline 等片段；这里重新拼回可切题的 Markdown 文本。
     parts: list[str] = []
     for item in items:
@@ -52,9 +59,13 @@ def _inline_parts_to_text(items: list[dict[str, Any]]) -> str:
 
 
 def _extract_text_from_block(block: dict[str, Any]) -> tuple[str | None, str | None]:
-    """Extract plain text and markdown text from a content_list_v2 block.
+    """从 MinerU 块中提取纯文本和 Markdown 文本。
 
-    Returns (text, markdown_text).
+    参数:
+    block: content_list_v2 中的单个原始块。
+
+    返回:
+    纯文本和 Markdown 文本二元组。
     """
     # 每种 MinerU block 的 content 结构不同；统一转成 text + markdown_text，供绑定和审核展示。
     block_type = block.get("type", "unknown")
@@ -118,7 +129,7 @@ def _extract_text_from_block(block: dict[str, Any]) -> tuple[str | None, str | N
         text = _inline_parts_to_text(content_obj.get("page_number_content", []))
         return text, text
 
-    # header/footer or unknown
+    # 页眉页脚或未知类型尽量转成普通文本保留。
     text = block.get("content", "")
     if isinstance(text, dict):
         text = _inline_parts_to_text(
@@ -132,7 +143,14 @@ def _extract_text_from_block(block: dict[str, Any]) -> tuple[str | None, str | N
 
 
 def _extract_asset_path(block: dict[str, Any]) -> str | None:
-    """Extract image/formula asset path from block."""
+    """从图片或公式块中提取资源路径。
+
+    参数:
+    block: content_list_v2 中的单个原始块。
+
+    返回:
+    图片或公式截图路径；没有资源时返回 None。
+    """
     content = block.get("content", {})
     if not isinstance(content, dict):
         content = {}
@@ -140,13 +158,20 @@ def _extract_asset_path(block: dict[str, Any]) -> str | None:
     if block.get("type") == "image":
         return content.get("image_source", block.get("image_source", {})).get("path")
     if block.get("type") == "equation_interline":
-        # equation_interline has both LaTeX and screenshot
+        # 行间公式同时有 LaTeX 文本和截图资源。
         return content.get("image_source", {}).get("path")
     return None
 
 
 def _bbox_to_dict(bbox: Any) -> dict | None:
-    """Convert bbox array [x1,y1,x2,y2] to dict."""
+    """把 bbox 数组转换成命名坐标字典。
+
+    参数:
+    bbox: MinerU 输出的 [x1, y1, x2, y2] 数组。
+
+    返回:
+    包含 x1、y1、x2、y2 的字典；格式不合法时返回 None。
+    """
     if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
         return {
             "x1": int(bbox[0]),
@@ -161,14 +186,14 @@ def normalize_content_list(
     content_list: list[list[dict[str, Any]]],
     file_id: uuid.UUID,
 ) -> list[OcrBlock]:
-    """Convert content_list_v2 JSON into OcrBlock ORM instances.
+    """把 content_list_v2 转换成 OcrBlock ORM 对象。
 
-    Args:
-        content_list: Parsed content_list_v2.json data.
-        file_id: UUID of the file these blocks belong to.
+    参数:
+    content_list: 已解析的 content_list_v2.json 数据。
+    file_id: 这些 OCR 块所属文件编号。
 
-    Returns:
-        List of OcrBlock instances (not yet persisted).
+    返回:
+    尚未持久化的 OcrBlock 对象列表。
     """
     # content_list_v2 外层就是页序；这里把页号、阅读顺序、bbox、图片/公式路径固化成 OcrBlock。
     blocks: list[OcrBlock] = []
@@ -183,7 +208,7 @@ def normalize_content_list(
             bbox = _bbox_to_dict(raw_block.get("bbox"))
             asset_path = _extract_asset_path(raw_block)
 
-            # Generate a stable source_block_id from page + position
+            # 没有原始块 id 时，用页码和块顺序生成稳定来源编号。
             source_block_id = raw_block.get("id") or f"p{page_no}_b{order}"
 
             block = OcrBlock(
@@ -206,14 +231,14 @@ def normalize_content_list(
 
 
 def persist_blocks(session: Session, blocks: list[OcrBlock]) -> int:
-    """Bulk-insert OcrBlock records into the database.
+    """批量写入 OCR 块记录。
 
-    Args:
-        session: Sync SQLAlchemy session (for Celery worker).
-        blocks: List of OcrBlock instances.
+    参数:
+    session: Celery 任务使用的同步数据库会话。
+    blocks: 待写入的 OcrBlock 对象列表。
 
-    Returns:
-        Number of records inserted.
+    返回:
+    实际写入的记录数量。
     """
     if not blocks:
         return 0
@@ -224,7 +249,12 @@ def persist_blocks(session: Session, blocks: list[OcrBlock]) -> int:
 
 
 def clear_file_parse_artifacts(session: Session, file_id: uuid.UUID) -> None:
-    """Remove parse artifacts before re-running parsing for the same file."""
+    """重跑解析前清理指定文件的旧解析产物。
+
+    参数:
+    session: 同步数据库会话。
+    file_id: 要清理的文件编号。
+    """
     # 重跑 MinerU 前必须删除旧解析链路数据，避免旧草稿引用已过期的 OCR 块。
     draft_ids = select(QuestionDraft.id).where(QuestionDraft.file_id == file_id)
     session.execute(
@@ -246,17 +276,17 @@ def persist_parsed_pages(
     full_md: str,
     output_dir: str,
 ) -> int:
-    """Create ParsedPage records for each page.
+    """为每一页创建 ParsedPage 记录。
 
-    Args:
-        session: Sync SQLAlchemy session.
-        file_id: File UUID.
-        content_list: Parsed content_list_v2 data (for page count).
-        full_md: Raw markdown content.
-        output_dir: Path to extracted MinerU output.
+    参数:
+    session: 同步数据库会话。
+    file_id: 文件编号。
+    content_list: 已解析的 content_list_v2 数据，用于确定页数。
+    full_md: MinerU 输出的完整 Markdown。
+    output_dir: MinerU 解压产物目录。
 
-    Returns:
-        Number of ParsedPage records created.
+    返回:
+    创建的 ParsedPage 记录数量。
     """
     # ParsedPage 是审核页“源文档定位”的页级入口，页面图片和 full.md 路径都从这里返回。
     pages: list[ParsedPage] = []
@@ -272,7 +302,7 @@ def persist_parsed_pages(
             markdown_path=f"{output_dir}/full.md",
             json_path=f"{output_dir}/content_list_v2.json",
             model_json_path=f"{output_dir}/model.json",
-            raw_markdown=full_md if page_no == 1 else None,  # store full md once
+            raw_markdown=full_md if page_no == 1 else None,  # 完整 Markdown 只在第一页记录一次。
         )
         pages.append(page)
 
