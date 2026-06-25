@@ -710,6 +710,8 @@ async def _build_split_chunks(
 ) -> list[SplitChunk]:
     decisions: list[tuple[tuple[int, str], SplitRouteDecision]] = []
     for position, (page_no, page_text_raw) in enumerate(pages):
+        # 先做页级路由：跳过非题页，把高风险/跨页/图片密集页拆成更小 chunk。
+        # 这样可以降低模型把目录、知识总结或下一页题目误切进来的概率。
         page_text = page_text_raw.strip()
         if not page_text:
             if on_page_done:
@@ -741,6 +743,7 @@ async def _build_split_chunks(
     if not decisions:
         return []
     if len(decisions) <= 3 and all(decision.route == "normal" for _, decision in decisions):
+        # 少量连续普通页合并一次请求，减少 LLM 调用次数。
         return [SplitChunk([page for page, _ in decisions], "normal")]
 
     chunks: list[SplitChunk] = []
@@ -819,6 +822,8 @@ async def split_pages_with_llm(
     )
 
     for chunk_index, chunk in enumerate(chunks, start=1):
+        # 每个 chunk 都带规则切题结果作为参考，但最终以 LLM 输出为准；
+        # LLM 空结果时才退回规则切题，LLM 调用失败则让整个切题阶段失败。
         rule_candidates = split_markdown(chunk.markdown)
         prompt = _build_chunk_prompt(chunk, rule_candidates)
         usage_extra = {
@@ -879,6 +884,7 @@ async def split_pages_with_llm(
             ) from exc
 
         line_offset = sum(
+            # source_line_* 需要映射回整份文档的行号，便于后续绑定和人工排查。
             page_text.strip().count("\n") + 1
             for page_no, page_text in pages
             if page_no < chunk.page_start and page_text.strip()

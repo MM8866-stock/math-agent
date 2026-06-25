@@ -82,6 +82,7 @@ RETRYABLE_PARSE_STATUSES = {
 
 
 def _stage_template() -> dict[str, dict[str, object]]:
+    # 三阶段任务的前端展示数据源：每个文件上传/重试都会带一份独立进度快照。
     return {
         "mineru": {
             "status": "queued",
@@ -138,6 +139,8 @@ def _resolve_storage_path(raw_path: str) -> Path:
 
 
 async def _cleanup_file_artifacts(db: AsyncSession, file_rec: FileModel) -> None:
+    # 取消导入时需要清理“未入正式题库”的中间产物，避免下次重试读到旧草稿/OCR 块。
+    # LLM 调用日志也按文件清掉；正式题库本身不在这里删除。
     draft_ids = select(QuestionDraft.id).where(QuestionDraft.file_id == file_rec.id)
     await db.execute(
         delete(QuestionMetadataSuggestion).where(
@@ -335,6 +338,8 @@ async def _mark_dispatch_failed(
 
 
 async def _save_upload_stream(file: UploadFile, original_name: str) -> tuple[Path, str, str]:
+    # 上传文件可能很大，必须边读边写、边累计大小；不能一次性读入内存。
+    # header 只保留前几个字节，用于后续 magic bytes 校验。
     ext = validate_file_extension(original_name)
     dest_dir = settings.STORAGE_ROOT / "uploads"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -367,6 +372,8 @@ async def _save_upload_stream(file: UploadFile, original_name: str) -> tuple[Pat
 
 def _build_retry_stages(retry_from: str | None) -> dict[str, dict[str, object]]:
     stages = _stage_template()
+    # 从后置阶段重试时，前置阶段必须在进度模型里显式标记成功，
+    # 否则调度器和前端都会把文件误判为还需要重跑 MinerU。
     if retry_from == "split":
         stages["mineru"] = {
             "status": "succeeded",
@@ -400,6 +407,8 @@ async def _create_retry_task(
     retry_from_raw: str | None,
     target_step_raw: str | None,
 ) -> ProcessingTask:
+    # 重试任务复用同一个文件记录和已有产物，通过 retry_from/target_step 指定断点。
+    # 这里先落库再投递 Celery，保证投递失败时前端仍能看到明确失败状态。
     if file_rec.parse_status not in RETRYABLE_PARSE_STATUSES:
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE,
@@ -470,6 +479,8 @@ def _revoke_task_if_needed(task: ProcessingTask) -> None:
 
 
 async def _pause_file_import(db: AsyncSession, file_rec: FileModel) -> None:
+    # 暂停是“保留产物的取消”：撤销运行中的 Celery task，但不删 OCR/草稿，
+    # 后续可从当前阶段继续。
     active_tasks = await _active_tasks_for_file(db, file_rec.id)
     if not active_tasks:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "当前没有可暂停的阶段任务。")
@@ -505,6 +516,8 @@ async def _pause_file_import(db: AsyncSession, file_rec: FileModel) -> None:
 
 
 async def _cancel_file_import(db: AsyncSession, file_rec: FileModel) -> None:
+    # 取消是“放弃本次导入”：只有尚未产生正式题的文件允许清理。
+    # 已发布题目必须在题库里单独软删，避免从文件侧破坏题库审计链。
     published_count = await db.scalar(
         select(func.count()).select_from(Question).where(Question.source_file_id == file_rec.id)
     )
@@ -625,6 +638,8 @@ async def upload_file(
     )
     duplicate_file = duplicate_result.scalars().first()
     if duplicate_file is not None:
+        # 对已经完成审核/入库/归档的同内容文件直接复用历史结果。
+        # 返回一个“已成功”的任务记录，让前端轮询逻辑不用为去重分支写特殊流程。
         _safe_remove_path(storage_path)
         duplicate_file_id = duplicate_file.id
         duplicate_status = duplicate_file.parse_status.value
@@ -700,6 +715,7 @@ async def upload_file(
         from app.tasks.parse_tasks import dispatch_import_pipeline, parse_file_pipeline
         
         if os.environ.get("E2E_TEST"):
+            # E2E 测试没有真实 worker，用后台线程模拟完整流水线，保持 API 行为一致。
             import asyncio
             # Run in a separate thread to avoid blocking the API loop and allow its own nested loop
             asyncio.create_task(asyncio.to_thread(parse_file_pipeline, str(file_id), str(task_id)))

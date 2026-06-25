@@ -293,6 +293,7 @@ function ReviewContent() {
   const loadDrafts = useCallback(async () => {
     if (!fileId || !isValidFileId) return
     try {
+      // 审核列表始终低置信优先，让人工先处理最可能切错、漏答案或绑定失败的题。
       const res = await listDrafts(fileId, {
         page_size: 100,
         content_status: contentFilter || undefined,
@@ -327,6 +328,7 @@ function ReviewContent() {
   const handleSelect = async (draftId: string) => {
     setLoadingDetail(true)
     try {
+      // 详情、元数据建议和导入风险一起加载，确保右侧审核面板能一次性呈现“内容+风险+建议”。
       const [detail, suggestions, issues] = await Promise.all([
         getDraftDetail(draftId),
         listMetadataSuggestions(draftId),
@@ -376,6 +378,7 @@ function ReviewContent() {
     const topic = topics.find((item) => item.id === editTopicId)
     setSaving(true)
     try {
+      // 人工确认会同时写入知识点/难度和 confirmed 状态，发布严格模式依赖这两个状态。
       const result = await patchDraft(selectedDraft.draft_id, {
         version: selectedDraft.version,
         primary_topic_id: editTopicId || undefined,
@@ -416,6 +419,7 @@ function ReviewContent() {
     if (!selectedDraft) return
     setClassifying(true)
     try {
+      // 重新分类只重跑元数据建议，不改题干、答案和解析等人工内容字段。
       const result = await classifyDraft(selectedDraft.draft_id)
       setSelectedDraft({
         ...selectedDraft,
@@ -545,6 +549,7 @@ function ReviewContent() {
     const ids = Array.from(selected)
     if (ids.length === 0) return
     try {
+      // 批量标记 ready 是人工复核后的显式放行；已发布/已拒绝的草稿后端会拒绝修改。
       const result = await batchMarkContentReady(ids)
       setNotice({
         type: result.summary.failed_count ? 'warning' : 'success',
@@ -568,6 +573,7 @@ function ReviewContent() {
     if (!selectedDraft) return
     setSaving(true)
     try {
+      // 保存内容编辑会触发后端重新计算内容 hash 和质检状态，因此必须携带当前 version。
       const result = await patchDraft(selectedDraft.draft_id, {
         version: selectedDraft.version,
         stem_text: editStem,
@@ -592,6 +598,7 @@ function ReviewContent() {
   const handlePublish = async () => {
     if (!selectedDraft) return
     try {
+      // 发布模式决定后端校验强度；普通/快速模式可能成功但返回入库提示。
       const result = await publishDraft(selectedDraft.draft_id, { subject, mode: publishMode })
       const warnings = result.warnings?.map(formatPublishWarning) || []
       if (warnings.length > 0) {
@@ -622,6 +629,7 @@ function ReviewContent() {
     const ids = Array.from(selected)
     if (ids.length === 0) return
     try {
+      // 批量发布按题返回 succeeded/failed，前端汇总 warning 和失败原因给审核人员二次处理。
       const result = await batchPublishDrafts(ids, { subject, mode: publishMode })
       const warningCount = result.data.succeeded.reduce(
         (count, item) => count + (item.warnings?.length || 0),

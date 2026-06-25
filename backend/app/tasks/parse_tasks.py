@@ -54,6 +54,7 @@ from app.utils.errors import BusinessError, ErrorCode
 logger = logging.getLogger(__name__)
 
 _STEP_WEIGHT = {
+    # 前端总进度按业务阶段加权展示：MinerU 最耗时，切题次之，分类通常较短。
     PipelineStep.mineru: (0.0, 0.40),
     PipelineStep.split: (0.40, 0.80),
     PipelineStep.classify: (0.80, 1.0),
@@ -256,6 +257,7 @@ def _update_umbrella(session, task: ProcessingTask) -> None:
     any_running = False
 
     for step in STAGE_ORDER:
+        # umbrella task 是前端轮询入口，真实执行状态来自每个粗阶段的 stages payload。
         entry = stages[step.value]
         status = str(entry.get("status") or TaskStatus.queued.value)
         step_progress = max(0.0, min(1.0, float(entry.get("progress") or 0.0)))
@@ -515,6 +517,8 @@ def _run_mineru_stage(
     task: ProcessingTask,
     file: File,
 ) -> None:
+    # MinerU 阶段产出后续所有步骤的事实基础：OCR 块、页图、full.md。
+    # 因此重跑 MinerU 前必须清理旧解析产物，防止旧页块和新草稿交叉引用。
     storage_root = settings.STORAGE_ROOT / str(file_uuid)
     storage_root.mkdir(parents=True, exist_ok=True)
 
@@ -527,6 +531,8 @@ def _run_mineru_stage(
     except BusinessError as exc:
         if file.file_type.value != "docx" or not _should_retry_docx_as_pdf(exc):
             raise
+        # DOCX 原生解析失败时，只对“格式/转换类”错误兜底转 PDF；
+        # 鉴权、额度、服务不可用这类错误不能靠转 PDF 解决。
         logger.warning(
             "MinerU native DOCX parse failed for file %s, retrying as converted PDF: %s",
             file_uuid,
@@ -578,6 +584,8 @@ def _run_split_stage(
     task: ProcessingTask,
     file: File,
 ) -> list[QuestionDraft]:
+    # 切题阶段是“生成草稿”的唯一入口：重新切题会删除旧草稿、旧问题和旧元数据建议。
+    # 这样可以保证一个文件在一次切题结果中没有混杂的历史草稿。
     _update_stage(session, task, file, TaskStage.splitting, 0.65, ParseStatus.splitting)
     _clear_file_drafts(session, file_uuid)
     session.commit()
@@ -594,6 +602,7 @@ def _run_split_stage(
         if block_text.strip():
             page_blocks[block.page_no].append((block.reading_order, block_text.strip()))
     page_payloads = [
+        # LLM 按真实页号切题；页号不能用列表下标代替，因为无文本页可能被过滤掉。
         (
             page_no,
             "\n\n".join(text for _, text in sorted(page_blocks[page_no], key=lambda item: item[0])),
@@ -670,6 +679,7 @@ def _run_split_stage(
 
     _update_stage(session, task, file, TaskStage.binding, 0.85)
 
+    # 绑定只影响溯源定位和置信度，不阻止生成草稿；低绑定结果会进入质检问题。
     block_dicts = [
         {
             "id": str(b.id),
@@ -706,6 +716,7 @@ def _run_split_stage(
             if isinstance(item, dict) and item.get("page_no") is not None
         }
         conf = compute_confidence(
+            # 解析置信度是多信号合成值：题号连续、题干完整、答案/解析、溯源 bbox 都会影响审核优先级。
             question_no_detected=candidate.question_no is not None,
             question_no_continuous=question_no_continuous,
             stem_text=candidate.stem_text,
@@ -736,6 +747,7 @@ def _run_split_stage(
         )
 
         need_llm = should_trigger_llm(
+            # need_llm_correction 是审核提示位；当前生产流程不自动发起单题校正。
             conf,
             candidate.stem_text,
             candidate.question_type,
@@ -775,6 +787,7 @@ def _run_split_stage(
             ).limit(1)
         ).scalar_one_or_none()
         if exact_duplicate_id:
+            # 与正式题完全重复的草稿仍保留给人工查看，但发布时会被硬拦截。
             issues.append(
                 {
                     "issue_type": "duplicate_question_exact",
@@ -794,6 +807,7 @@ def _run_split_stage(
             ).limit(1)
         ).scalar_one_or_none()
         if same_stem_different:
+            # 题干相同但答案/选项/题型不同，可能是变式，也可能是 OCR 错位，需要人工复核。
             issues.append(
                 {
                     "issue_type": "same_stem_different_question",
@@ -837,6 +851,7 @@ def _run_classify_stage(
     file: File,
     draft_ids: list[str],
 ) -> None:
+    # 分类失败不阻断文件进入审核；失败信息会落到草稿元数据状态，交给审核页处理。
     if draft_ids:
         def _classification_progress(done_items: int, total_items: int):
             if total_items <= 0:
@@ -929,6 +944,8 @@ def _resolve_dispatch_step(
     task: ProcessingTask,
     file_uuid: uuid.UUID,
 ) -> PipelineStep | None:
+    # 调度器根据“用户想从哪一步开始”和“数据库里已有哪类产物”决定下一步。
+    # 这让暂停/重试可以安全地从 split 或 classify 继续，而不是盲目重跑全流程。
     stages = _ensure_stages(task)
     retry_from = (task.retry_from or "").strip().lower()
 

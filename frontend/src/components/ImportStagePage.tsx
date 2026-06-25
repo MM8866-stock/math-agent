@@ -146,6 +146,7 @@ function getDisplayStepStatus(file: FileInfo, step: ImportStep) {
 }
 
 function shouldShowInMineruStage(file: FileInfo) {
+  // MinerU 阶段只展示还没有解析产物的文件；已经有页数或草稿的文件交给后续阶段承接。
   if (isImportComplete(file)) return false;
   if (hasMineruArtifacts(file) || hasSplitArtifacts(file)) return false;
   return (
@@ -160,6 +161,7 @@ function shouldShowInMineruStage(file: FileInfo) {
 }
 
 function shouldShowInSplitStage(file: FileInfo) {
+  // 切题阶段要求已有 MinerU 产物，但不能已经生成草稿。
   if (isImportComplete(file) || hasSplitArtifacts(file)) return false;
   return (
     hasMineruArtifacts(file) ||
@@ -169,6 +171,7 @@ function shouldShowInSplitStage(file: FileInfo) {
 }
 
 function shouldShowInClassifyStage(file: FileInfo) {
+  // 分类阶段处理“已有草稿但尚未进入审核/入库终态”的文件。
   if (isImportComplete(file)) return false;
   return hasSplitArtifacts(file) || file.parse_status === "classifying";
 }
@@ -274,6 +277,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   );
   const allVisibleSelected = files.length > 0 && selectedVisibleIds.length === files.length;
   const shouldAutoRefresh = useMemo(
+    // 只有存在运行中任务时才自动轮询，避免导入中心空闲时持续请求后端。
     () => totals.running_count > 0 || files.some((file) => isStageActive(file, step)),
     [files, step, totals.running_count],
   );
@@ -345,6 +349,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
   );
 
   const queueAcceptedFiles = useCallback((acceptedFiles: File[]) => {
+    // 上传入口只开放在 MinerU 阶段；后续阶段只能基于已有文件继续执行。
     if (step !== "mineru" || acceptedFiles.length === 0) return;
     const supportedFiles = acceptedFiles.filter(isSupportedImportFile);
     if (supportedFiles.length === 0) {
@@ -381,6 +386,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     ).trim();
     try {
       for (const item of pendingFiles) {
+        // 第一个文件创建/确定批次，后续文件复用同一个 batch_id，保证一次上传队列归档到同一批次。
         const response = await uploadFile(item.file, {
           subject: "math",
           stage: "high_school",
@@ -496,6 +502,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     if (selectedRunnableIds.length === 0) return;
     setBulkAction("run-selected");
     try {
+      // “运行选中”本质是按当前阶段发起断点重试，而不是重新上传文件。
       const result = await retryFilesBulk({
         file_ids: selectedRunnableIds,
         retry_from: meta.retryFrom,
@@ -515,6 +522,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     if (pausedStageFileIds.length === 0) return;
     setBulkAction("run-batch");
     try {
+      // “继续当前批次”只恢复暂停在当前阶段的文件，避免误触已完成或未到本阶段的文件。
       const result = await retryFilesBulk({
         file_ids: pausedStageFileIds,
         retry_from: meta.retryFrom,
@@ -533,6 +541,7 @@ export function ImportStagePage({ step }: { step: ImportStep }) {
     if (selectedPausableIds.length === 0) return;
     setBulkAction("pause-selected");
     try {
+      // 暂停保留已完成产物，后端会撤销运行中的 Celery task 并把文件标记为可继续。
       const result = await pauseFilesBulk({ file_ids: selectedPausableIds });
       summarizeBulk(result, "已暂停选中文件");
       await refresh();

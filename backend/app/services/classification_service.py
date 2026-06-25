@@ -281,6 +281,7 @@ def select_candidate_topics(
     limit: int = CANDIDATE_TOPIC_LIMIT,
 ) -> list[Topic]:
     """Recall a compact candidate topic list before asking the LLM to choose."""
+    # 先用规则召回候选知识点，既能缩短 prompt，也能约束 LLM 只在合法知识点里选择。
     text = "\n".join(
         str(part or "")
         for part in (
@@ -507,6 +508,8 @@ def _extract_source_label_features(
     topics: list[Topic],
     rubric: dict[str, Any],
 ) -> dict[str, Any] | None:
+    # 教师版资料常带“知识点/考点/难度”标签；命中时直接走规则分类，
+    # 比 LLM 更稳定，也能节省批量导入时的调用成本。
     text = "\n".join(
         part
         for part in (draft.raw_markdown or "", draft.stem_text or "", draft.solution_text or "")
@@ -805,6 +808,8 @@ def score_difficulty(
     *,
     draft: QuestionDraft | None = None,
 ) -> dict[str, Any]:
+    # LLM 只负责选择各维度枚举，真正的 0-100 分和等级映射由后端固定 rubric 计算。
+    # 这样同一道题在不同模型/不同时间下仍能保持可解释、可复核的难度口径。
     selected = features.get("selected_levels")
     evidence = features.get("evidence") or {}
     if not isinstance(selected, dict):
@@ -878,6 +883,7 @@ def _create_metadata_suggestion(
     error_message: str | None = None,
     status: MetadataSuggestionStatus = MetadataSuggestionStatus.active,
 ) -> QuestionMetadataSuggestion:
+    # 每次生成新建议前先废弃旧 active 建议，审核页始终只有一个“当前建议”。
     _supersede_active_suggestions(session, draft.id)
     suggestion = QuestionMetadataSuggestion(
         draft_id=draft.id,
@@ -1056,6 +1062,8 @@ def _apply_features_to_draft(
     model: str | None,
     prompt_version: str,
 ) -> QuestionDraft:
+    # 将 LLM/规则输出落到草稿前，先用数据库里的知识点名称做白名单校验。
+    # 任何不存在的知识点都会失败，避免模型凭空造标签进入题库。
     topic_by_name = {topic.name: topic for topic in topics}
     primary_name = str(features.get("primary_topic") or "").strip()
     primary_topic = topic_by_name.get(primary_name)
@@ -1142,6 +1150,7 @@ def _mark_classification_failed(
 
 
 def _dynamic_classification_batches(drafts: list[QuestionDraft]) -> list[list[QuestionDraft]]:
+    # 批量分类同时受“题数”和“prompt 字符数”限制，防止长解析题把一次请求撑爆。
     max_batch_size = max(1, min(5, settings.LLM_CLASSIFICATION_BATCH_SIZE or 4))
     max_chars = max(6000, settings.LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS)
     batches: list[list[QuestionDraft]] = []
@@ -1189,6 +1198,7 @@ def apply_classification_batch(
     llm_features_by_id: dict[str, dict[str, Any]] = {}
 
     for draft in drafts:
+        # 第一优先级：信任原文标签；没有标签或规则无法匹配时再进入 LLM 批量分类。
         features = None if force_llm else _extract_source_label_features(draft, topics, rubric)
         if features is None:
             llm_drafts.append(draft)

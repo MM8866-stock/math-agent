@@ -66,6 +66,8 @@ def _metadata_status_from_classification(status: ClassificationStatus) -> Metada
 
 
 def _validate_publishable(draft: QuestionDraft, *, subject: str, mode: str) -> None:
+    # 单题发布的最低门槛：内容必须像一道题，且不能是已明确拒绝的草稿。
+    # strict 模式用于高质量入库，普通/快速模式允许带 warning 发布。
     if not draft.stem_text or not draft.stem_text.strip():
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "stem_text is empty")
     if not draft.question_type or draft.question_type.value == "unknown":
@@ -98,6 +100,8 @@ def _validate_batch_publishable(draft: QuestionDraft, *, subject: str, mode: str
     _validate_publishable(draft, subject=subject, mode=mode)
     if mode != "normal" or subject != "math":
         return
+    # 批量发布比单题普通发布更保守：没有人工确认/跳过元数据时，
+    # 只有分类置信度足够高的数学题才允许批量入库。
     if draft.metadata_status in (MetadataStatus.confirmed, MetadataStatus.skipped):
         return
     confidence = draft.classification_confidence or 0
@@ -114,6 +118,7 @@ def _validate_batch_publishable(draft: QuestionDraft, *, subject: str, mode: str
 
 
 def _publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[str]:
+    # warnings 不阻止入库，而是把“可发布但后续要复核”的风险带回前端。
     warnings: list[str] = []
     if draft.content_status == ContentStatus.needs_review:
         warnings.append("content_status=needs_review")
@@ -159,6 +164,7 @@ def _public_mineru_asset_url(file_id: uuid.UUID, raw_path: str | None) -> str | 
 
 
 async def _raise_if_exact_duplicate_question(db: AsyncSession, draft: QuestionDraft) -> None:
+    # content_hash 覆盖题干、选项、答案和题型；完全重复必须硬拦截，避免正式题库污染。
     content_hash = draft.content_hash
     if not content_hash:
         return
@@ -531,6 +537,7 @@ async def patch_draft(
         "difficulty_rubric_id", "classification_confidence",
     }
     for field_name in editable_fields:
+        # 只处理请求中显式出现的字段；未传字段保持原值，配合 version 做乐观锁。
         if field_name not in body.model_fields_set:
             continue
         value = getattr(body, field_name)
@@ -567,6 +574,7 @@ async def patch_draft(
         ContentStatus.rejected,
         ContentStatus.published,
     ):
+        # 内容被人工改动后，所有后续去重/发布判断都要基于新 hash 和新质检结果。
         draft.stem_hash = question_stem_hash(draft.stem_text)
         draft.content_hash = question_content_hash(
             stem_text=draft.stem_text,
@@ -800,6 +808,7 @@ async def accept_metadata_suggestion(
         )
     )
     for active in active_result.scalars().all():
+        # 同一草稿只保留一个被接受的建议，其余 active 建议全部失效，避免审核页状态歧义。
         active.status = MetadataSuggestionStatus.superseded
 
     draft.primary_topic_id = suggestion.primary_topic_id
@@ -901,6 +910,7 @@ async def publish_draft(
     warnings = _publish_warnings(draft, subject=body.subject, mode=body.mode)
 
     # Update draft status
+    # 发布是草稿的终态：正式题继承内容，草稿只保留审核/溯源用途。
     draft.review_status = ReviewStatus.published
     draft.content_status = ContentStatus.published
 
@@ -958,6 +968,7 @@ async def batch_publish(
             # Savepoint per draft: one failed flush must not poison the
             # session (and roll back already-succeeded drafts) for the rest
             # of the batch.
+            # 批量发布按题隔离事务：某一题重复或脏数据失败，不影响其他题入库。
             async with db.begin_nested():
                 file_result = await db.execute(select(File).where(File.id == draft.file_id))
                 source_file = file_result.scalar_one_or_none()

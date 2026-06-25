@@ -55,10 +55,12 @@ async def search_questions(
     db: AsyncSession = Depends(get_async_session),
 ):
     """Full-text search on formal questions."""
+    # 正式题库只隐藏软删除题；其他内容/元数据状态都保留给筛选，让审核风险可追踪。
     query = select(Question).where(Question.quality_status != QualityStatus.deleted)
 
     # Text search using tsvector
     if q:
+        # PostgreSQL tsvector 用于正文检索，ilike 作为中文/符号场景的兜底模糊匹配。
         ts_query = func.plainto_tsquery("simple", q)
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         like_query = f"%{escaped}%"
@@ -112,6 +114,7 @@ async def search_questions(
     elif has_answer is False:
         query = query.where(or_(Question.answer_text.is_(None), Question.answer_text == ""))
     if source_year is not None or source_region:
+        # 来源年份/地区存放在文件表，需要按需 join，避免普通搜索额外放大查询。
         query = query.join(File, Question.source_file_id == File.id)
     if source_year is not None:
         query = query.where(File.source_year == source_year)
@@ -134,6 +137,7 @@ async def search_questions(
     total = (await db.execute(count_q)).scalar() or 0
 
     # Sort before pagination so page boundaries match the selected order.
+    # 排序必须先于分页，否则同一条件翻页会出现重复或漏项。
     if sort == "oldest":
         query = query.order_by(Question.created_at.asc(), Question.id.asc())
     elif sort == "answer_first":
@@ -245,6 +249,7 @@ async def patch_question(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
 
     if q.version != body.version:
+        # 正式题编辑必须带 version，防止多人审核时后提交覆盖先提交。
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             f"Question version conflict, current version is {q.version}",
@@ -295,6 +300,7 @@ async def patch_question(
 
     # Write lineage
     if changes:
+        # 正式题每次变更都写 lineage，题库内容可审计、可追溯。
         lineage = QuestionLineage(
             question_id=q.id,
             action=LineageAction.edited,
@@ -328,6 +334,7 @@ async def delete_question(
     q.quality_status = QualityStatus.deleted
 
     # Write lineage
+    # 题库删除采用软删除，保留题目和来源关系，方便后续审计或恢复。
     lineage = QuestionLineage(
         question_id=q.id,
         action=LineageAction.deleted,

@@ -18,6 +18,8 @@ from app.models.question_ingestion_issue import (
 
 def evaluate_content_quality(draft: QuestionDraft) -> tuple[ContentStatus, list[dict[str, Any]]]:
     """Return content status and issue descriptors for one draft."""
+    # 内容质检只判断“是否需要人工复核”，不直接删除草稿；
+    # 有 error/warning/info 都会进入问题表，供审核页和导入报告展示。
     issues: list[dict[str, Any]] = []
 
     stem = (draft.stem_text or "").strip()
@@ -116,6 +118,8 @@ def evaluate_content_quality(draft: QuestionDraft) -> tuple[ContentStatus, list[
             )
 
     has_error = any(item["severity"] == IngestionIssueSeverity.error for item in issues)
+    # 当前业务口径很保守：只要存在任何问题，就不自动判为 ready。
+    # 后续可按 severity 细分，但现阶段优先降低误入库风险。
     if has_error:
         return ContentStatus.needs_review, issues
     if issues:
