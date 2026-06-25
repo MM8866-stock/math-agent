@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class ImportBatch(Base):
+    # ImportBatch 是前端批量导入的容器，支持按批次暂停、重试和统计进度。
     __tablename__ = "import_batches"
     __table_args__ = (
         Index("idx_import_batches_tenant_updated", "tenant_id", "updated_at"),

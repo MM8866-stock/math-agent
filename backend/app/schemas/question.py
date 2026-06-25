@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 class QuestionSearchQuery(BaseModel):
     """GET /questions/search query params."""
+    # 正式题库搜索支持内容、知识点、难度、来源和质量状态的组合筛选。
     q: str | None = None
     subject: str | None = None
     stage: str | None = None
@@ -34,6 +35,7 @@ class QuestionSearchQuery(BaseModel):
 
 class QuestionPatchRequest(BaseModel):
     """PATCH /questions/{question_id} — must carry version."""
+    # 正式题后续编辑同样走乐观锁，避免覆盖其他审核人员的修改。
     version: int = Field(..., description="Current version for optimistic lock")
     subject: str | None = None
     stage: str | None = None
@@ -59,6 +61,7 @@ class QuestionPatchRequest(BaseModel):
 
 class QuestionSummary(BaseModel):
     """List item in search results."""
+    # 搜索结果返回足够浏览和筛选的摘要，详情页再按需取来源和解析等重字段。
     question_id: UUID
     question_type: str
     stem_text: str
@@ -83,6 +86,7 @@ class QuestionSummary(BaseModel):
 
 class QuestionDetail(QuestionSummary):
     """GET /questions/{question_id} — full info."""
+    # 正式题详情保留审核来源、质量状态和难度证据，支持题库资产回溯。
     solution_text: str | None = None
     source_draft_id: UUID | None = None
     source_pages: list[dict[str, Any]] | None = None

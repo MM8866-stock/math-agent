@@ -60,6 +60,7 @@ interface Part {
 
 function preprocessRawLatex(text: string): string {
   if (!text) return text
+  // OCR/LLM 可能混用 \( \)、\[ \] 和裸 LaTeX，先统一成组件内部可解析的 $ 语法。
   const normalized = text
     .replace(/\\\(([\s\S]*?)\\\)/g, (_match, latex) => `$${latex}$`)
     .replace(/\\\[([\s\S]*?)\\\]/g, (_match, latex) => `$$${latex}$$`)
@@ -70,6 +71,7 @@ function preprocessRawLatex(text: string): string {
   let match: RegExpExecArray | null
 
   while ((match = protectedPattern.exec(normalized)) !== null) {
+    // 已经包好的公式和图片不能二次包裹，只处理普通文本片段里的裸公式。
     processed += wrapBareLatex(normalized.slice(lastIndex, match.index))
     processed += match[0]
     lastIndex = match.index + match[0].length
@@ -80,6 +82,7 @@ function preprocessRawLatex(text: string): string {
 }
 
 function wrapBareLatex(text: string): string {
+  // 部分 OCR 会输出 \frac 或 x=1 但缺少 $，这里保守地只包常见数学命令和关系式。
   const commandPattern =
     /((?:\\(?:left|right|frac|sqrt|leqslant|geqslant|leq|geq|subseteq|subsetneqq|subset|supseteq|cup|cap|complement|mathbf|mathbb|varnothing|emptyset|mid|quad|cdots|ldots|overrightarrow|vec|in|notin|times|angle|triangle|because|therefore|[{}])|[A-Za-z]\s*[=<>≤≥])[^，。；;\n]*)/g
 
@@ -95,7 +98,7 @@ function wrapBareLatex(text: string): string {
 function parseLatexText(text: string): Part[] {
   const parts: Part[] = []
   text = preprocessRawLatex(text)
-  // Match $$...$$ (block), $...$ (inline), or ![](...) (image)
+  // 同时拆分块公式、行内公式和 MinerU 图片，普通文字原样保留。
   const regex = /\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$|!\[([^\]]*)\]\(([^)]+)\)/g
   let lastIndex = 0
   let match
@@ -129,6 +132,7 @@ function parseLatexText(text: string): Part[] {
 }
 
 function normalizeMinerUImagePath(path: string): string | null {
+  // 图片路径来自 OCR Markdown，只允许 MinerU 输出目录下的 images/... 相对路径。
   const normalized = path.trim().replaceAll('\\', '/')
   let decoded = normalized
   try {
@@ -157,6 +161,7 @@ function getApiOrigin() {
 }
 
 function normalizeLatexSource(latex: string) {
+  // KaTeX 对中文支持有限，把公式中的中文片段包进 \text{}，已存在的 \text{} 不重复处理。
   const stripped = latex
     .trim()
     .replace(/\\\(|\\\)|\\\[|\\\]/g, '')
@@ -180,6 +185,7 @@ function normalizeLatexSource(latex: string) {
 function InlineImage({ src, alt, sourcePath }: { src: string; alt: string; sourcePath: string }) {
   const [failed, setFailed] = useState(false)
   if (failed) {
+    // 源图片缺失时保留占位，避免一道题因为附图加载失败而整块渲染异常。
     return (
       <span className="text-xs text-slate-400" title={sourcePath}>
         [图片不可用]
@@ -204,6 +210,7 @@ function InlineLatex({ latex }: { latex: string }) {
   const normalized = normalizeLatexSource(latex)
 
   try {
+    // trust=false 禁止 KaTeX 渲染潜在不安全命令；失败时回退显示原公式文本。
     html = katex.renderToString(normalized, {
       throwOnError: false,
       strict: 'warn',
@@ -238,6 +245,7 @@ function BlockLatex({ latex }: { latex: string }) {
   const normalized = normalizeLatexSource(latex)
 
   try {
+    // 块公式使用 displayMode，保持题干和解析里的独立公式排版。
     html = katex.renderToString(normalized, {
       throwOnError: false,
       displayMode: true,

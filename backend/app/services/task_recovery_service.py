@@ -21,6 +21,7 @@ def mark_interrupted_processing_tasks(session: Session) -> int:
     Queued tasks are intentionally left alone because the new worker can still
     consume them from Redis.
     """
+    # worker 启动时扫出“仍在 running 但没有完成时间”的任务，说明它们归属上一个进程。
     tasks = list(
         session.execute(
             select(ProcessingTask).where(
@@ -31,6 +32,7 @@ def mark_interrupted_processing_tasks(session: Session) -> int:
     )
     now = datetime.now(timezone.utc)
     for task in tasks:
+        # 统一落成 failed，让前端轮询能结束，并给用户明确的重试提示。
         task.status = TaskStatus.failed
         task.error_code = INTERRUPTED_ERROR_CODE
         task.error_message = INTERRUPTED_ERROR_MESSAGE
@@ -41,6 +43,7 @@ def mark_interrupted_processing_tasks(session: Session) -> int:
             ParseStatus.published,
             ParseStatus.failed,
         }:
+            # 已进入审核或已发布的文件不回退；其他中间态跟随任务标记为解析失败。
             file.parse_status = ParseStatus.failed
             file.error_code = INTERRUPTED_ERROR_CODE
             file.error_message = INTERRUPTED_ERROR_MESSAGE

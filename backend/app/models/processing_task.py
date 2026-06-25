@@ -21,12 +21,14 @@ from app.database import Base
 
 
 class TaskType(str, enum.Enum):
+    # task_type 区分首次解析、重试解析和单题纠错，便于前端展示任务来源。
     parse_file = "parse_file"
     retry_file = "retry_file"
     llm_correct = "llm_correct"
 
 
 class TaskStatus(str, enum.Enum):
+    # TaskStatus 是异步任务生命周期；文件状态会按任务结果同步推进。
     queued = "queued"
     running = "running"
     succeeded = "succeeded"
@@ -35,6 +37,7 @@ class TaskStatus(str, enum.Enum):
 
 
 class TaskStage(str, enum.Enum):
+    # 细粒度 stage 记录 worker 当前动作，API 会再折叠成三阶段导入进度。
     preprocessing = "preprocessing"
     mineru_submitting = "mineru_submitting"
     mineru_polling = "mineru_polling"
@@ -46,18 +49,21 @@ class TaskStage(str, enum.Enum):
 
 
 class PipelineStep(str, enum.Enum):
+    # 三阶段 step 是产品视角：MinerU 解析、切题、分类。
     mineru = "mineru"
     split = "split"
     classify = "classify"
 
 
 STAGE_ORDER = [
+    # 前端阶段页按这个顺序渲染进度条和重试入口。
     PipelineStep.mineru,
     PipelineStep.split,
     PipelineStep.classify,
 ]
 
 STEP_BY_STAGE = {
+    # 将 worker 内部 stage 映射到用户可理解的三阶段 step。
     TaskStage.preprocessing: PipelineStep.mineru,
     TaskStage.mineru_submitting: PipelineStep.mineru,
     TaskStage.mineru_polling: PipelineStep.mineru,
@@ -70,6 +76,7 @@ STEP_BY_STAGE = {
 
 
 def coarse_step(stage: TaskStage | None) -> PipelineStep | None:
+    # 任务详情接口使用粗粒度 step，避免前端理解过多 worker 内部状态。
     if stage is None:
         return None
     return STEP_BY_STAGE.get(stage)

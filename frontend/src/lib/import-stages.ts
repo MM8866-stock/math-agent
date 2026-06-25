@@ -2,6 +2,7 @@ export type ImportStep = 'mineru' | 'split' | 'classify'
 
 export const IMPORT_STEP_ORDER: ImportStep[] = ['mineru', 'split', 'classify']
 
+// 三阶段导入页共用这份元信息，保证路由、状态筛选和重试参数一处维护。
 export const IMPORT_STEP_META: Record<
   ImportStep,
   {

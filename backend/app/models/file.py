@@ -22,6 +22,7 @@ from app.database import Base
 
 
 class FileType(str, enum.Enum):
+    # 文件类型直接决定后续进入 PDF/DOCX 转换还是图片解析分支。
     pdf = "pdf"
     docx = "docx"
     png = "png"
@@ -31,6 +32,7 @@ class FileType(str, enum.Enum):
 
 
 class ParseStatus(str, enum.Enum):
+    # parse_status 是导入文件的主状态机，前端文件库和三阶段导入页都按它展示。
     pending = "pending"
     uploaded = "uploaded"
     preprocessing = "preprocessing"
@@ -47,6 +49,7 @@ class ParseStatus(str, enum.Enum):
 
 
 class LicenseType(str, enum.Enum):
+    # 授权类型会随题目发布进入正式题库，用于后续使用范围判断。
     self = "self"
     adapted = "adapted"
     reference = "reference"
@@ -74,6 +77,7 @@ class File(Base):
         Enum(FileType, name="file_type_enum"), nullable=False
     )
     storage_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    # content_hash 记录原文件 hash，用于重复上传识别，不参与题目内容去重。
     content_hash: Mapped[str | None] = mapped_column(String(64))
     subject: Mapped[str | None] = mapped_column(String(64))
     stage: Mapped[str | None] = mapped_column(String(64))
@@ -90,6 +94,7 @@ class File(Base):
     license_type: Mapped[LicenseType | None] = mapped_column(
         Enum(LicenseType, name="license_type_enum")
     )
+    # 错误字段是给文件库和导入页展示的最终失败原因，任务失败时同步写入。
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)
     failed_pages: Mapped[dict | None] = mapped_column(JSON)

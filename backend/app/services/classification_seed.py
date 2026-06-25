@@ -4,6 +4,7 @@ from typing import Any
 
 
 TOPIC_SEED: list[tuple[str, str, int]] = [
+    # 默认高中数学知识点树；数据库为空时由 seed 服务写入，供分类和题库筛选使用。
     ("集合与逻辑", "集合的概念与表示", 1),
     ("集合与逻辑", "集合间的基本关系", 2),
     ("集合与逻辑", "集合的交并补运算", 3),
@@ -109,6 +110,7 @@ TOPIC_SEED: list[tuple[str, str, int]] = [
 
 
 DEFAULT_DIFFICULTY_RUBRIC: dict[str, Any] = {
+    # AI 只产出维度 level/evidence，最终难度分由后端固定 rubric 计算，保证可解释和可复现。
     "name": "高中数学题目难度评分规则",
     "version": "2026-05-21",
     "description": "AI 只提取结构化特征，后端按固定规则计算 0-100 难度分。",

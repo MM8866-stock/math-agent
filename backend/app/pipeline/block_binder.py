@@ -120,6 +120,7 @@ def _page_position_prior(page_no: int, total_pages: int) -> float:
 
 
 def _candidate_page_window(candidate: QuestionCandidate, total_pages: int) -> set[int] | None:
+    # LLM 页切题会带 source_page_start/end；有页信息时绑定只在该页窗内找块。
     if candidate.source_page_start is None:
         return None
     start = max(1, candidate.source_page_start)
@@ -149,6 +150,7 @@ def bind_questions(
     Returns:
         List of BindingResult, one per candidate.
     """
+    # 绑定失败不代表题目不可用，它主要影响源文档定位、置信度和审核优先级。
     if not ocr_blocks:
         # No blocks to bind to — return failed for all
         return [
@@ -184,6 +186,7 @@ def _bind_single(
     total_pages: int,
 ) -> BindingResult:
     """Bind a single candidate to the best matching blocks."""
+    # 单题绑定先按综合分找最相关 OCR 块，再聚合 bbox、页码、图片和公式来源。
     candidate_text = candidate.raw_markdown
     candidate_lines = (candidate.source_line_start, candidate.source_line_end)
     page_window = _candidate_page_window(candidate, total_pages)
@@ -224,6 +227,7 @@ def _bind_single(
     # Collect top blocks above threshold
     matching_blocks = []
     for score, block in scored_blocks:
+        # 低于 0.1 的块基本没有文本关系，继续纳入只会污染来源定位。
         if score < 0.1:
             break
         matching_blocks.append((score, block))
@@ -288,6 +292,7 @@ def _bind_single(
 
     # Determine status
     if page_window:
+        # 页约束绑定的目标是“定位在正确页附近”，阈值比全局绑定更宽松。
         # Page-constrained binding is primarily used for source localization.
         # A moderate best block score is enough to retain the page/bbox without
         # treating repeated math wording as a global binding failure.

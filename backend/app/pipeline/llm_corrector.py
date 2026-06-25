@@ -66,6 +66,7 @@ _DATA_TEMPLATE = """===DATA_START===
 async def _call_llm(prompt: str) -> dict[str, Any]:
     """Call the LLM API and return parsed JSON response."""
     if os.environ.get("E2E_TEST"):
+        # E2E 测试只验证纠错链路和字段落库，不依赖真实外部 LLM 服务。
         logger.info("E2E_TEST: Mocking LLM output")
         return {
             "question_no": "1",
@@ -80,6 +81,7 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
         }
 
     if not settings.LLM_API_URL:
+        # 未配置 LLM 时显式返回业务错误，避免审核页误以为是题目本身不可纠。
         raise BusinessError(
             ErrorCode.LLM_SERVICE_UNAVAILABLE,
             "LLM_API_URL not configured",
@@ -91,6 +93,7 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
     }
 
     payload = {
+        # 用户题面只放在 user message 的 data 区，system prompt 只保留规则，降低 prompt 注入影响。
         "model": settings.LLM_MODEL,
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
@@ -105,7 +108,7 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
         resp.raise_for_status()
         body = resp.json()
 
-    # Extract content from OpenAI-compatible response
+    # 兼容 OpenAI 风格响应；缺少 content 说明供应商返回结构不满足纠错契约。
     try:
         content = body["choices"][0]["message"]["content"]
     except (KeyError, IndexError):
@@ -114,7 +117,7 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
             "LLM response missing choices[0].message.content",
         )
 
-    # Parse JSON from content (may have markdown code block wrapping)
+    # 部分模型会把 JSON 包进 Markdown code block，解析前先剥掉外层围栏。
     content = content.strip()
     if content.startswith("```"):
         content = content.split("\n", 1)[-1]  # remove first line
@@ -133,6 +136,7 @@ async def _call_llm(prompt: str) -> dict[str, Any]:
 
 def _validate_schema(data: dict[str, Any]) -> bool:
     """Validate LLM output against expected schema."""
+    # 只校验纠错流程必须依赖的最小 schema，避免模型补充字段导致整题失败。
     required_keys = {"stem_text", "question_type", "is_complete"}
     if not required_keys.issubset(data.keys()):
         return False
@@ -169,6 +173,7 @@ async def correct_question(
           - suggestions: Fields to suggest (in human_edited_fields)
           - audit: Audit metadata
     """
+    # prompt 同时带规则切题结果和前后题摘要，帮助模型判断边界但不允许它凭空补答案。
     prompt = _DATA_TEMPLATE.format(
         raw_markdown=raw_markdown,
         rule_result=json.dumps(rule_result or {}, ensure_ascii=False),
@@ -180,7 +185,7 @@ async def correct_question(
     start_time = time.time()
     error_code: str | None = None
 
-    # Call LLM with 1 retry on schema failure
+    # schema 不合格时最多重试一次；再失败就返回审计信息，让人工审核继续进行。
     llm_output: dict[str, Any] | None = None
     for attempt in range(2):
         try:
@@ -196,6 +201,7 @@ async def correct_question(
     latency_ms = int((time.time() - start_time) * 1000)
 
     if llm_output is None:
+        # 纠错失败不阻断草稿审核，前端可展示失败原因并保留原始规则切题结果。
         return {
             "llm_output": None,
             "auto_apply": {},
@@ -209,7 +215,7 @@ async def correct_question(
             },
         }
 
-    # Split output into auto_apply vs suggestions based on human_edited_fields
+    # 人工改过的字段只给 suggestions，未编辑字段才允许 auto_apply，避免覆盖老师/审核员判断。
     edited = set(human_edited_fields or [])
     editable_keys = [
         "stem_text", "options_json", "answer_text",

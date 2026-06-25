@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 
 class TopicItem(BaseModel):
+    # 单个知识点条目，供分类建议、审核确认和题库筛选共用。
     id: UUID
     subject: str
     chapter: str
@@ -19,4 +20,5 @@ class TopicChapter(BaseModel):
 
 
 class TopicListResponse(BaseModel):
+    # 知识点按章节分组返回，前端可以直接渲染分组下拉。
     chapters: list[TopicChapter]

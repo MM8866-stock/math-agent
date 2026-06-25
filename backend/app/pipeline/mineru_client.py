@@ -70,6 +70,8 @@ class MinerUClient:
           1. Get presigned upload URL via /api/v4/file-urls/batch
           2. PUT the file to the upload URL
         """
+        # MinerU 远程 API 使用“先申请上传 URL，再 PUT 文件”的两段式流程。
+        # 本地只保存 batch_id，后续轮询靠它查询解析状态。
         if os.environ.get("E2E_TEST"):
             logger.info("E2E_TEST: Mocking MinerU submit_file")
             return "e2e-mock-batch-id"
@@ -131,6 +133,8 @@ class MinerUClient:
             output_dir: Directory to extract assets into.
             max_retries: Max retries on transient errors.
         """
+        # 轮询只负责等 MinerU 完成；解析结果真正落地在 _download_and_extract。
+        # 连续超时会触发简单熔断，避免 worker 长时间卡在不可用网络上。
         import asyncio
         import json
 
@@ -196,6 +200,7 @@ class MinerUClient:
                 logger.info("MinerU poll [%d]: state=%s", attempt + 1, state)
 
                 if state == "done":
+                    # done 后下载完整 zip，里面包含 full.md、content_list_v2、页图和图片资源。
                     return await self._download_and_extract(item, output_dir)
 
                 if state == "failed":
@@ -231,6 +236,7 @@ class MinerUClient:
         zip_host = urlparse(full_zip_url).netloc or "unknown-host"
         logger.info("MinerU: downloading result zip from %s", zip_host)
         try:
+            # 先尊重系统代理/环境变量；失败后再直连，兼容本机和远程部署网络差异。
             zip_content = await self._download_result_zip(full_zip_url, trust_env=True)
         except (httpx.ConnectError, httpx.ProxyError, httpx.TimeoutException) as first_exc:
             logger.warning(
@@ -264,6 +270,7 @@ class MinerUClient:
         result.asset_dir = output_dir
 
         # full.md
+        # full.md 是切题阶段的兜底全文；content_list_v2 是归一化 OCR 块的主数据源。
         md_files = list(output_dir.rglob("full.md"))
         if md_files:
             result.full_md = md_files[0].read_text(encoding="utf-8")
@@ -303,6 +310,7 @@ class MinerUClient:
         host: str,
         original_exc: httpx.HTTPError,
     ) -> bytes:
+        # 某些网络环境 DNS 解析不稳定时，用 DoH 解析 A 记录后强制指定 IP 重试下载。
         ips = await self._resolve_a_records_via_doh(host)
         if not ips:
             raise BusinessError(
@@ -329,6 +337,7 @@ class MinerUClient:
         host: str,
         ips: list[str],
     ) -> bytes | None:
+        # curl --resolve 是最后兜底：保持 HTTPS SNI，同时绕过本进程 DNS 问题。
         curl = shutil.which("curl.exe") or shutil.which("curl")
         if not curl:
             logger.warning("MinerU: curl fallback unavailable")

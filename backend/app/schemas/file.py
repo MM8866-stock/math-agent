@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 class FileUploadMeta(BaseModel):
     """Metadata sent alongside the file upload (form fields)."""
+    # 上传时采集的来源信息会一路传到草稿和正式题，后续题库筛选会用到。
     subject: str | None = None
     stage: str | None = None
     grade: str | None = None
@@ -22,6 +23,7 @@ class FileUploadMeta(BaseModel):
 
 class FileRetryRequest(BaseModel):
     """POST /files/{file_id}/retry"""
+    # retry_from/target_step 支持三阶段断点重跑，page_range 预留给后续页级重试。
     retry_from: str | None = None  # preprocessing / parsing / normalizing / ...
     target_step: str | None = None
     page_range: list[int] | None = None  # MVP: reserved, not used
@@ -29,6 +31,7 @@ class FileRetryRequest(BaseModel):
 
 class FileBulkActionRequest(BaseModel):
     """POST /files/bulk/*"""
+    # 批量动作既可按勾选文件执行，也可直接按导入批次执行。
     file_ids: list[UUID] | None = None
     batch_id: UUID | None = None
     retry_from: str | None = None
@@ -79,6 +82,7 @@ class FileLatestTaskInfo(BaseModel):
 
 class FileInfo(BaseModel):
     """GET /files/{file_id}"""
+    # 文件库、导入阶段页和审核入口共用的文件摘要。
     file_id: UUID
     batch_id: UUID | None = None
     batch_name: str | None = None
@@ -121,6 +125,7 @@ class RetryResponse(BaseModel):
 
 
 class ImportBatchSummary(BaseModel):
+    # 批次统计给导入中心顶部看板和批量继续/暂停动作使用。
     batch_id: UUID
     name: str
     description: str | None = None

@@ -5,11 +5,13 @@ import { type FileInfo } from "@/lib/api";
 import { type ImportStep } from "@/lib/import-stages";
 
 function progressForStep(file: FileInfo, step: ImportStep) {
+  // 后端返回三阶段 steps；当前阶段卡片只读取自己的进度。
   const entry = file.latest_task?.steps?.find((item) => item.step === step);
   return Math.round((entry?.progress ?? 0) * 100);
 }
 
 function statusForStep(file: FileInfo, step: ImportStep) {
+  // 没有该阶段记录时默认 queued，表示此阶段尚未运行或等待上游完成。
   return file.latest_task?.steps?.find((item) => item.step === step)?.status ?? "queued";
 }
 
@@ -22,6 +24,7 @@ function statusLabel(value: string) {
 }
 
 function actionLabel(status: string) {
+  // 同一个按钮按阶段状态表达“首次运行/重试/重新运行”，减少导入页操作分叉。
   if (status === "failed" || status === "canceled") return "重试本阶段";
   if (status === "succeeded") return "重新运行本阶段";
   return "运行本阶段";
@@ -49,6 +52,7 @@ export function StageFileCard({
   const progress = progressForStep(file, step);
   const status = statusForStep(file, step);
   const taskStatus = file.latest_task?.status;
+  // 只有当前阶段真实 running 时才允许暂停；成功/失败/待处理阶段只能运行或重试。
   const canPause = taskStatus === "running" && status === "running";
   const canRun = status !== "running";
 

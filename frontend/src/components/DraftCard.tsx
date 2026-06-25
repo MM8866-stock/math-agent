@@ -27,6 +27,7 @@ export default function DraftCard({
   const confidence = draft.confidence ?? 1
   const confPercent = ((draft.confidence ?? 0) * 100).toFixed(0)
 
+  // 置信度颜色用于审核优先级提示：红色优先看，绿色可快速扫过。
   const badgeClass =
     confidence >= 0.85
       ? 'bg-green-100 text-green-800'
@@ -66,6 +67,7 @@ export default function DraftCard({
           内容 {getStatusLabel('content', draft.content_status)}
         </span>
         <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${getMetadataStatusTone(draft.metadata_status || draft.classification_status)}`}>
+          {/* 元数据状态优先看人工确认状态；老数据缺 metadata_status 时兼容分类状态。 */}
           元数据 {getStatusLabel('metadata', draft.metadata_status || draft.classification_status)}
         </span>
         <span
@@ -79,6 +81,7 @@ export default function DraftCard({
         <LatexRenderer text={draft.stem_text || '(无题干)'} fileId={draft.file_id} />
       </div>
       <p className="mt-1 text-xs text-gray-500">
+        {/* 卡片底部给审核员一个快速判断：主知识点、难度标签和难度分是否已经补齐。 */}
         {draft.knowledge_points?.[0]?.name || '未分类'} · {draft.difficulty_label || '-'}
         {draft.difficulty_score != null ? ` · ${draft.difficulty_score}分` : ''}
       </p>

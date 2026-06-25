@@ -12,6 +12,7 @@ from app.database import Base
 
 
 class LineageAction(str, enum.Enum):
+    # lineage 记录正式题从创建、编辑到拆合并/删除的业务动作。
     created = "created"
     edited = "edited"
     split_from = "split_from"
@@ -20,6 +21,7 @@ class LineageAction(str, enum.Enum):
 
 
 class QuestionLineage(Base):
+    # 正式题变更审计表，保留来源草稿和字段级 before/after diff。
     __tablename__ = "question_lineage"
     __table_args__ = (
         Index("idx_lineage_question", "question_id", "created_at"),

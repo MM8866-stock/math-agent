@@ -46,6 +46,7 @@ type SearchFormState = {
 };
 
 const EMPTY_SEARCH_FORM: SearchFormState = {
+  // 重置搜索时回到“浏览全库”的业务视角，页大小默认放大便于人工扫题。
   query: "",
   subject: "",
   questionType: "",
@@ -98,6 +99,7 @@ function getAnswerPreview(answer?: string | null) {
 }
 
 function getTopicText(item: Pick<QuestionSummary, "knowledge_points" | "difficulty_label" | "difficulty_score">) {
+  // 卡片上优先展示主知识点、难度标签和难度分，帮助快速判断题目定位。
   const topic = item.knowledge_points?.[0]?.name || "未分类";
   const difficulty = item.difficulty_label || "未定难度";
   const score = item.difficulty_score != null ? ` · ${item.difficulty_score}分` : "";
@@ -105,6 +107,7 @@ function getTopicText(item: Pick<QuestionSummary, "knowledge_points" | "difficul
 }
 
 function getMetadataHint(status?: string | null) {
+  // 元数据提示告诉用户这道题能否稳定用于筛选、组卷和质量审计。
   if (status === "confirmed") return "知识点和难度已人工确认。";
   if (status === "suggested") return "当前是系统建议，建议在审核页确认后再用于组卷。";
   if (status === "failed") return "自动分类失败，需要人工补充知识点和难度。";
@@ -113,6 +116,7 @@ function getMetadataHint(status?: string | null) {
 }
 
 function getContentHint(status?: string | null) {
+  // 内容状态提示面向题库使用风险，而不是重复展示后端状态值。
   if (status === "published") return "题目已经发布到正式题库。";
   if (status === "ready") return "内容已标记为可入库。";
   if (status === "needs_review") return "题干、答案或解析仍建议复核。";
@@ -121,6 +125,7 @@ function getContentHint(status?: string | null) {
 }
 
 function getDifficultyEvidence(meta?: Record<string, unknown> | null) {
+  // 难度评分 evidence 是结构化 JSON，页面只展示非空维度，避免噪声占屏。
   const evidence = meta?.evidence;
   if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
     return [];
@@ -152,6 +157,7 @@ function renderHighlightedText(
   keyword: string,
   fileId?: string | null,
 ): React.ReactNode {
+  // 关键词高亮只处理普通文本片段，公式交给 LatexRenderer，避免破坏 $...$ 结构。
   const trimmedKeyword = keyword.trim();
   if (!trimmedKeyword) return <LatexRenderer text={text} fileId={fileId ?? undefined} />;
 
@@ -194,6 +200,7 @@ function renderHighlightedPlainText(
   trimmedKeyword: string,
   keyPrefix: string,
 ) {
+  // 用户输入先转义再生成正则，防止特殊字符把搜索词当成正则语法。
   const escapedKeyword = trimmedKeyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const keywordPattern = new RegExp(`(${escapedKeyword})`, "gi");
   const parts = text.split(keywordPattern);
@@ -256,8 +263,7 @@ export default function QuestionsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const didInitialSearch = useRef(false);
-  // Mirror of `details` for synchronous cache checks; details are fetched
-  // lazily (selection/expand) instead of one request per search result.
+  // details 的同步镜像用于详情缓存判断；详情按选择/展开懒加载，避免每次搜索都请求全量详情。
   const detailsRef = useRef<Record<string, QuestionDetail>>({});
   const inflightDetails = useRef<Set<string>>(new Set());
   const searchForm = useMemo<SearchFormState>(
@@ -298,6 +304,7 @@ export default function QuestionsPage() {
   );
 
   const ensureDetail = useCallback(async (id: string | null) => {
+    // 同一道题详情只允许一个在途请求，防止快速点击/展开造成重复加载。
     if (!id || detailsRef.current[id] || inflightDetails.current.has(id)) return;
     inflightDetails.current.add(id);
     try {
@@ -323,6 +330,7 @@ export default function QuestionsPage() {
 
   const doSearch = useCallback(
     async (nextPage = page, overrides: Partial<SearchFormState> = {}) => {
+      // 组合筛选统一从 searchForm 派生，快捷按钮可通过 overrides 临时覆盖某些条件。
       const form: SearchFormState = { ...searchForm, ...overrides };
 
       setLoading(true);
@@ -351,6 +359,7 @@ export default function QuestionsPage() {
         setResults(sortedItems);
         setTotal(res.total);
         setPage(res.page);
+        // 新一轮搜索会替换结果集，旧详情缓存和展开状态必须清空，避免展示错题详情。
         detailsRef.current = {};
         inflightDetails.current.clear();
         setDetails({});
@@ -369,12 +378,14 @@ export default function QuestionsPage() {
   );
 
   useEffect(() => {
+    // 题库筛选默认加载数学知识点；其他学科扩展后可按 subject 参数复用接口。
     void listTopics("math")
       .then((res) => setTopics(res.chapters.flatMap((chapter) => chapter.topics)))
       .catch((err) => console.error("Failed to load topics:", err));
   }, []);
 
   useEffect(() => {
+    // React 严格模式下 effect 可能重复执行，用 ref 保证首次浏览只触发一次全库搜索。
     if (didInitialSearch.current) return;
     didInitialSearch.current = true;
     const timer = window.setTimeout(() => {
@@ -384,11 +395,13 @@ export default function QuestionsPage() {
   }, [doSearch]); // initial full database browse
 
   useEffect(() => {
+    // 右侧详情面板随选中题目懒加载，列表卡片仍保持轻量 summary。
     void ensureDetail(selectedId);
   }, [selectedId, ensureDetail]);
 
   const selected = selectedId ? details[selectedId] : null;
   const facets = useMemo(() => {
+    // facets 只统计当前页结果，作为人工扫题时的快速概览，不代表全库分布。
     const byType = new Map<string, number>();
     const bySubject = new Map<string, number>();
     results.forEach((item) => {
@@ -403,6 +416,7 @@ export default function QuestionsPage() {
   }, [results]);
 
   const resetSearch = () => {
+    // 重置不仅清空控件，还立即用默认表单重新查询，避免 UI 与结果集不一致。
     setQuery(EMPTY_SEARCH_FORM.query);
     setSubject(EMPTY_SEARCH_FORM.subject);
     setStage(EMPTY_SEARCH_FORM.stage);
@@ -422,6 +436,7 @@ export default function QuestionsPage() {
   };
 
   const toggleExpanded = (id: string) => {
+    // 展开卡片时顺手加载详情，选项/解析/来源都来自详情接口。
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);

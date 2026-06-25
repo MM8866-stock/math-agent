@@ -8,7 +8,7 @@ import jwt
 from app.config import settings
 from app.utils.errors import BusinessError, ErrorCode
 
-# Allowed MIME types and extensions
+# 上传入口只接受这些题源格式；后续 MinerU/图片解析链路也按这个白名单分流。
 ALLOWED_MIME_TYPES = {
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
@@ -19,7 +19,7 @@ ALLOWED_MIME_TYPES = {
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp"}
 
-# Magic bytes for common formats
+# 只相信浏览器 MIME 不够安全，流式读取文件头后再用 magic bytes 做一次业务格式校验。
 _MAGIC_BYTES = {
     b"%PDF": ".pdf",
     b"\x89PNG": ".png",
@@ -31,6 +31,7 @@ _MAGIC_BYTES = {
 
 def validate_file_extension(filename: str) -> str:
     """Validate the upload filename extension and return the normalized extension."""
+    # 后端以扩展名决定解析管线，先归一化成小写点号形式，避免大小写绕过。
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     ext = f".{ext}"
     if ext not in ALLOWED_EXTENSIONS:
@@ -44,6 +45,7 @@ def validate_file_extension(filename: str) -> str:
 
 def validate_file_metadata(file_size: int, filename: str, file_header: bytes) -> str:
     """Validate upload size, extension, and MIME magic bytes from streaming metadata."""
+    # 上传阶段先拦截超大文件，避免把不可处理的输入写入存储和任务队列。
     max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
     if file_size > max_bytes:
         raise BusinessError(
@@ -54,6 +56,7 @@ def validate_file_metadata(file_size: int, filename: str, file_header: bytes) ->
     ext = validate_file_extension(filename)
     detected_ext = None
     for magic, m_ext in _MAGIC_BYTES.items():
+        # 只读已缓存的文件头即可识别常见格式，适配流式上传场景。
         if file_header[:len(magic)] == magic:
             detected_ext = m_ext
             break
@@ -71,11 +74,11 @@ def validate_file_metadata(file_size: int, filename: str, file_header: bytes) ->
 
 def sanitize_filename(name: str) -> str:
     """Clean up a filename: remove path separators, null bytes, etc."""
-    # Remove directory components
+    # 原始文件名只用于展示，必须去掉路径片段，防止用户上传带目录的名称污染展示或日志。
     name = name.replace("\\", "/").split("/")[-1]
-    # Remove null bytes and control characters
+    # 控制字符和空字节不参与业务展示，也避免写入数据库后造成前端渲染异常。
     name = re.sub(r"[\x00-\x1f\x7f]", "", name)
-    # Limit length
+    # 文件名太长时保留扩展名，方便用户仍能判断题源类型。
     if len(name) > 255:
         ext = name.rsplit(".", 1)[-1] if "." in name else ""
         name = name[:240] + "." + ext

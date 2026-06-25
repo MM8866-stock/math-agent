@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class BlockType(str, enum.Enum):
+    # MinerU block 类型归一化后进入这里，绑定和审核展示都按这些类型分支。
     text = "text"
     formula = "formula"
     image = "image"
@@ -22,6 +23,7 @@ class BlockType(str, enum.Enum):
 
 
 class OcrBlock(Base):
+    # OcrBlock 是草稿来源定位的最小单元，保留阅读顺序、bbox 和图片/公式路径。
     __tablename__ = "ocr_blocks"
     __table_args__ = (
         Index("idx_ocr_blocks_file_page", "file_id", "page_no", "reading_order"),

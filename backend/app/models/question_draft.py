@@ -23,6 +23,7 @@ from app.database import Base
 
 
 class QuestionType(str, enum.Enum):
+    # unknown 保留给 OCR/切题不确定的草稿，进入审核后再由人工或分类服务修正。
     choice = "choice"
     fill_blank = "fill_blank"
     subjective = "subjective"
@@ -31,12 +32,14 @@ class QuestionType(str, enum.Enum):
 
 
 class BindingStatus(str, enum.Enum):
+    # binding_status 描述草稿和 OCR 块的来源匹配质量，影响审核优先级和源定位可信度。
     success = "success"
     low_confidence = "low_confidence"
     failed = "failed"
 
 
 class LlmStatus(str, enum.Enum):
+    # LLM 纠错以建议模式运行，状态只记录纠错任务结果，不等同于人工审核状态。
     pending = "pending"
     correcting = "correcting"
     corrected = "corrected"
@@ -45,6 +48,7 @@ class LlmStatus(str, enum.Enum):
 
 
 class ReviewStatus(str, enum.Enum):
+    # review_status 是草稿生命周期：待审、已修、拒绝、发布、拆分、合并或删除。
     pending = "pending"
     corrected = "corrected"
     rejected = "rejected"
@@ -55,6 +59,7 @@ class ReviewStatus(str, enum.Enum):
 
 
 class ClassificationStatus(str, enum.Enum):
+    # classification_status 记录知识点/难度自动分类任务本身是否成功。
     pending = "pending"
     suggested = "suggested"
     confirmed = "confirmed"
@@ -63,6 +68,7 @@ class ClassificationStatus(str, enum.Enum):
 
 
 class ContentStatus(str, enum.Enum):
+    # content_status 表示题干、答案、解析是否可入库，是发布前的内容质量闸门。
     pending = "pending"
     needs_review = "needs_review"
     ready = "ready"
@@ -71,6 +77,7 @@ class ContentStatus(str, enum.Enum):
 
 
 class MetadataStatus(str, enum.Enum):
+    # metadata_status 表示知识点和难度是否被人工确认，是发布模式校验的重要依据。
     pending = "pending"
     suggested = "suggested"
     confirmed = "confirmed"
@@ -95,7 +102,7 @@ class QuestionDraft(Base):
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
 
-    # --- Question content ---
+    # --- 题目内容：从切题生成，审核页可人工修订 ---
     question_no: Mapped[int | None] = mapped_column(Integer)
     raw_markdown: Mapped[str | None] = mapped_column(Text)
     stem_text: Mapped[str | None] = mapped_column(Text)
@@ -108,14 +115,14 @@ class QuestionDraft(Base):
     stem_hash: Mapped[str | None] = mapped_column(String(64))
     content_hash: Mapped[str | None] = mapped_column(String(64))
 
-    # --- Source tracing ---
+    # --- 来源追踪：绑定 OCR 块后回填，用于审核页查看原文和图片 ---
     source_pages: Mapped[dict | None] = mapped_column(JSONB)  # [{"page_no":1,"bbox":{...}}]
     source_bbox: Mapped[dict | None] = mapped_column(JSONB)
     source_block_ids: Mapped[dict | None] = mapped_column(JSONB)  # list of ocr_block UUIDs
     figures: Mapped[dict | None] = mapped_column(JSONB)  # image paths
     formulas: Mapped[dict | None] = mapped_column(JSONB)  # formula block refs
 
-    # --- Knowledge classification & difficulty ---
+    # --- 知识点与难度：自动建议先落草稿，发布时随题目一并入库 ---
     primary_topic_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("topics.id")
     )
@@ -140,7 +147,7 @@ class QuestionDraft(Base):
     classification_confidence: Mapped[float | None] = mapped_column(Float)
     classification_error: Mapped[str | None] = mapped_column(Text)
 
-    # --- Confidence & binding ---
+    # --- 置信度与绑定：决定是否需要优先复核或触发建议纠错 ---
     confidence: Mapped[float | None] = mapped_column(Float)
     binding_status: Mapped[BindingStatus | None] = mapped_column(
         Enum(BindingStatus, name="binding_status_enum"),
@@ -149,7 +156,7 @@ class QuestionDraft(Base):
     binding_score: Mapped[float | None] = mapped_column(Float)
     binding_detail: Mapped[dict | None] = mapped_column(JSONB)  # per-dimension scores
 
-    # --- LLM correction (suggestion mode) ---
+    # --- LLM 纠错（建议模式）：不覆盖人工已编辑字段 ---
     need_llm_correction: Mapped[bool] = mapped_column(Boolean, default=False)
     llm_status: Mapped[LlmStatus] = mapped_column(
         Enum(LlmStatus, name="llm_status_enum"),
@@ -157,11 +164,11 @@ class QuestionDraft(Base):
     )
     llm_suggestions: Mapped[dict | None] = mapped_column(JSONB)  # LLM output not applied
 
-    # --- Human editing tracking ---
+    # --- 人工编辑追踪：用于保护人工修改和审计版本变更 ---
     human_edited_fields: Mapped[dict | None] = mapped_column(JSONB)  # list of edited field names
     last_human_edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # --- Review ---
+    # --- 审核状态：控制草稿是否可发布、拒绝、拆分或合并 ---
     review_status: Mapped[ReviewStatus] = mapped_column(
         Enum(ReviewStatus, name="review_status_enum"),
         nullable=False,
@@ -174,7 +181,7 @@ class QuestionDraft(Base):
     )
     review_comment: Mapped[str | None] = mapped_column(Text)
 
-    # --- Optimistic lock ---
+    # --- 乐观锁：审核页 patch 时防止多人覆盖同一草稿 ---
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     created_at: Mapped[datetime] = mapped_column(

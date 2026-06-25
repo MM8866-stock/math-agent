@@ -13,6 +13,7 @@ import {
 type ApiErrorResponse = { error?: { message?: string } };
 
 const STATUS_FILTERS = [
+  // 文件库默认面向“已形成资产”的文件，同时保留待审/失败入口方便回溯导入问题。
   { value: "published", label: "已入库" },
   { value: "archived", label: "已归档" },
   { value: "review_pending", label: "待审核" },
@@ -21,6 +22,7 @@ const STATUS_FILTERS = [
 ];
 
 const STATUS_LABEL: Record<string, string> = {
+  // parse_status 是后端导入状态机，这里统一翻译成文件库可读标签。
   uploaded: "已上传",
   preprocessing: "预处理中",
   parsing: "解析中",
@@ -66,6 +68,7 @@ export default function FilesPage() {
 
   const load = useCallback(
     async (nextPage = page) => {
+      // 文件库查询按文件名、状态和分页组合，归档后复用同一入口刷新当前页。
       setLoading(true);
       setError("");
       try {
@@ -88,6 +91,7 @@ export default function FilesPage() {
   );
 
   useEffect(() => {
+    // 首屏立即加载默认“已入库”列表，保持与题库资产视角一致。
     const timer = window.setTimeout(() => {
       void load(1);
     }, 0);
@@ -96,6 +100,7 @@ export default function FilesPage() {
 
   const handleArchive = useCallback(
     async (fileId: string) => {
+      // 归档只隐藏文件资产，不删除已发布题目；成功后刷新列表让状态即时收敛。
       setArchivingIds((prev) => new Set(prev).add(fileId));
       try {
         await archiveFile(fileId);

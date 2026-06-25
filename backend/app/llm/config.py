@@ -24,6 +24,7 @@ _ROLE_PREFIXES = {
 
 
 def _coalesce(value, default):
+    # 数值配置允许 0 作为有效值，只有 None 才回退到默认配置。
     return value if value is not None else default
 
 
@@ -32,7 +33,7 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
     role = (role or DEFAULT).lower()
     prefix = _ROLE_PREFIXES.get(role)
 
-    # Unknown role or the explicit default → shared LLM_* config.
+    # 未知角色或 default 角色统一使用共享 LLM_* 配置。
     if prefix is None:
         return ModelConfig(
             role=role,
@@ -47,7 +48,7 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
 
     role_url = getattr(settings, f"{prefix}API_URL", "") or ""
     if not role_url:
-        # Role not configured — fall back to the shared default entirely.
+        # 角色未单独配置时整体回退到共享配置，避免混用某个角色的密钥。
         return ModelConfig(
             role=role,
             api_url=settings.LLM_API_URL,
@@ -59,8 +60,7 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
             max_attempts=settings.LLM_MAX_ATTEMPTS,
         )
 
-    # Role has its own endpoint: use its own credentials, fall back only on
-    # the non-secret numeric knobs.
+    # 角色有独立 endpoint 时，密钥也必须来自该角色；只允许非敏感数值参数回退。
     return ModelConfig(
         role=role,
         api_url=role_url,
@@ -83,6 +83,7 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
 
 def validate_model_config(config: ModelConfig) -> None:
     """Cheap sanity checks for common .env mistakes. Raises on invalid config."""
+    # 启动后首次调用就拦截 URL/key 写反这类配置错误，避免真实请求把密钥发到错误位置。
     problems: list[str] = []
     if config.api_url.startswith("sk-") or config.api_url.startswith("agt_"):
         problems.append(

@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class DifficultyRubric(Base):
+    # 一套 rubric 定义某学科难度总分和维度，active 版本供分类服务默认使用。
     __tablename__ = "difficulty_rubrics"
     __table_args__ = (
         UniqueConstraint("subject", "version", name="uq_difficulty_rubrics_subject_version"),
@@ -35,6 +36,7 @@ class DifficultyRubric(Base):
 
 
 class DifficultyDimension(Base):
+    # 维度描述难度评分的组成项，例如步骤深度、方法入口、计算量等。
     __tablename__ = "difficulty_dimensions"
     __table_args__ = (
         UniqueConstraint("rubric_id", "key", name="uq_difficulty_dimensions_rubric_key"),
@@ -56,6 +58,7 @@ class DifficultyDimension(Base):
 
 
 class DifficultyLevel(Base):
+    # 每个维度的 level 是 LLM 需要选择的结构化特征，后端按 score 汇总总分。
     __tablename__ = "difficulty_levels"
     __table_args__ = (
         UniqueConstraint("dimension_id", "value", name="uq_difficulty_levels_dimension_value"),
@@ -76,6 +79,7 @@ class DifficultyLevel(Base):
 
 
 class DifficultyGradeMapping(Base):
+    # 总分区间映射为用户可理解的难度等级和标签。
     __tablename__ = "difficulty_grade_mapping"
     __table_args__ = (
         Index("idx_difficulty_grade_mapping_rubric", "rubric_id", "sort_order"),

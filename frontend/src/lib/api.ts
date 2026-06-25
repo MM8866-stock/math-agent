@@ -394,12 +394,14 @@ export type QuestionSearchParams = {
 }
 
 function definedParams(params?: Record<string, unknown>) {
+  // 查询参数只传有业务含义的值，避免空字符串把后端筛选成“匹配空值”。
   return Object.fromEntries(
     Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== ''),
   )
 }
 
 export async function uploadFile(file: File, metadata: UploadMetadata = {}) {
+  // 上传接口同时创建文件记录和解析任务，metadata 会成为后续草稿/题目的来源信息。
   const form = new FormData()
   form.append('file', file)
   Object.entries(metadata).forEach(([key, value]) => {
@@ -415,6 +417,7 @@ export async function getFileInfo(fileId: string) {
 }
 
 export async function listFiles(params: FileSearchParams = {}) {
+  // 文件库和导入阶段页共用这个列表接口，通过 status/batch_id 区分不同业务视图。
   const { data } = await api.get<PaginatedResponse<FileInfo>>('/files', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
   })
@@ -446,11 +449,13 @@ export async function getFilePages(fileId: string, pageNo?: number) {
 }
 
 export async function retryFile(fileId: string, body: FileRetryRequest = {}) {
+  // 单文件重试可以从 mineru/split/classify 任一阶段回放，后端负责清理对应产物。
   const { data } = await api.post<RetryResponse>(`/files/${fileId}/retry`, body)
   return data
 }
 
 export async function retryFilesBulk(body: FileBulkActionRequest) {
+  // 批量动作允许按 file_ids 或 batch_id 执行，前端导入页用它做整批重试。
   const { data } = await api.post<FileBulkActionResponse>('/files/bulk/retry', body)
   return data
 }
@@ -483,6 +488,7 @@ export async function archiveFile(fileId: string) {
 }
 
 export async function getTaskStatus(taskId: string) {
+  // 任务轮询返回三阶段 steps 和细粒度 item 进度，是导入页进度条的数据源。
   const { data } = await api.get<TaskStatus>(`/tasks/${taskId}`)
   return data
 }
@@ -542,6 +548,7 @@ export type IngestionIssue = {
 }
 
 export async function listTopics(subject = 'math') {
+  // 知识点列表按章节分组，审核页、题库筛选和分类确认共用。
   const { data } = await api.get<TopicListResponse>('/topics', {
     params: definedParams({ subject }),
   })
@@ -566,11 +573,13 @@ export async function getDraftSource(draftId: string) {
 }
 
 export async function patchDraft(draftId: string, body: DraftPatchRequest) {
+  // 草稿修改必须带 version，由后端乐观锁防止多人审核时互相覆盖。
   const { data } = await api.patch<DraftPatchResponse>(`/question-drafts/${draftId}`, body)
   return data
 }
 
 export async function llmCorrectDraft(draftId: string) {
+  // 单题 LLM 纠错是建议模式，人工已编辑字段不会被后端自动覆盖。
   const { data } = await api.post<LlmCorrectResponse>(`/question-drafts/${draftId}/llm-correct`)
   return data
 }
@@ -591,6 +600,7 @@ export async function listIngestionIssues(draftId: string) {
 }
 
 export async function confirmDraftMetadata(draftId: string) {
+  // 元数据确认把自动建议转成人工认可状态，发布时严格模式会依赖这个状态。
   const { data } = await api.post<MetadataStatusResponse>(`/question-drafts/${draftId}/metadata/confirm`)
   return data
 }
@@ -625,6 +635,7 @@ export async function batchMarkContentReady(draftIds: string[]) {
 }
 
 export async function splitDraft(draftId: string, body: DraftSplitRequest) {
+  // 拆题/合题保留草稿 lineage，用户修正切题边界后再进入发布流程。
   const { data } = await api.post<DraftSplitResponse>(`/question-drafts/${draftId}/split`, body)
   return data
 }
@@ -635,6 +646,7 @@ export async function mergeDraft(draftId: string, body: DraftMergeRequest) {
 }
 
 export async function publishDraft(draftId: string, body: PublishRequest) {
+  // 发布会把已审核草稿固化成正式题目，并按 mode 执行不同严格程度的质量校验。
   const { data } = await api.post<PublishResponse>(`/question-drafts/${draftId}/publish`, body)
   return data
 }
@@ -652,6 +664,7 @@ export async function deleteDraft(draftId: string) {
 }
 
 export async function searchQuestions(params: QuestionSearchParams = {}) {
+  // 题库搜索组合关键词、知识点、难度、来源和质量状态，是正式题目的主入口。
   const { data } = await api.get<PaginatedResponse<QuestionSummary>>('/questions/search', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
   })

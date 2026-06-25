@@ -12,6 +12,7 @@ from app.database import Base
 
 
 class MetadataSuggestionStatus(str, enum.Enum):
+    # 建议只允许一个业务结论：待处理、采纳、拒绝或被新建议替代。
     active = "active"
     accepted = "accepted"
     rejected = "rejected"
@@ -19,6 +20,7 @@ class MetadataSuggestionStatus(str, enum.Enum):
 
 
 class QuestionMetadataSuggestion(Base):
+    # 自动分类结果先作为建议落库，人工确认后再写回 draft/question 的元数据字段。
     __tablename__ = "question_metadata_suggestions"
     __table_args__ = (
         Index("idx_metadata_suggestions_draft_status", "draft_id", "status"),

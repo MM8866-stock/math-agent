@@ -10,6 +10,7 @@ from app.database import Base
 
 
 class ParsedPage(Base):
+    # ParsedPage 是文件页级索引，审核页通过它拿页图、Markdown 和 MinerU 原始 JSON。
     __tablename__ = "parsed_pages"
     __table_args__ = (UniqueConstraint("file_id", "page_no"),)
 
@@ -19,6 +20,7 @@ class ParsedPage(Base):
     file_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("files.id"), nullable=False
     )
+    # 页码统一从 1 开始，和用户看到的文档页码保持一致。
     page_no: Mapped[int] = mapped_column(Integer, nullable=False)  # 1-based
     page_image_path: Mapped[str | None] = mapped_column(String(1024))
     markdown_path: Mapped[str | None] = mapped_column(String(1024))

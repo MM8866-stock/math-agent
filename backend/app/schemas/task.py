@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 
 class TaskStageInfo(BaseModel):
+    # 单个粗阶段的状态，直接对应前端三阶段导入进度条。
     step: str
     status: str
     progress: float | None = None
@@ -16,6 +17,7 @@ class TaskStageInfo(BaseModel):
 
 class TaskStatusResponse(BaseModel):
     """GET /tasks/{task_id}"""
+    # 任务轮询响应同时给出总进度、三阶段进度和当前处理页/题数。
     task_id: UUID
     stage: str | None = None
     current_step: str | None = None

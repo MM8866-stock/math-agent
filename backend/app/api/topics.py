@@ -20,6 +20,8 @@ async def list_topics(
     db: AsyncSession = Depends(get_async_session),
 ):
     """List active topics grouped by chapter."""
+    # 数学知识点是审核页和分类服务共同依赖的基础数据；
+    # 如果数据库还没初始化，这里做一次轻量 seed，避免前端空列表。
     if subject == "math":
         existing = await db.execute(select(Topic).where(Topic.subject == subject).limit(1))
         if existing.scalar_one_or_none() is None:
@@ -42,6 +44,7 @@ async def list_topics(
     )
     chapters: OrderedDict[str, list[TopicItem]] = OrderedDict()
     for topic in result.scalars():
+        # 前端按章节展示下拉选项，所以 API 在服务端完成分组并保持 sort_order 顺序。
         chapters.setdefault(topic.chapter, []).append(
             TopicItem(
                 id=topic.id,

@@ -23,6 +23,8 @@ async def get_task_status(
     db: AsyncSession = Depends(get_async_session),
 ):
     """Poll async task progress."""
+    # 前端所有导入阶段都通过 ProcessingTask 轮询进度；
+    # 这里把 umbrella task、三阶段 steps 和细粒度处理数量统一整理成一个响应。
     result = await db.execute(
         select(ProcessingTask).where(ProcessingTask.id == task_id)
     )
@@ -43,6 +45,7 @@ async def get_task_status(
     steps: list[TaskStageInfo] = []
     current_step = None
     for step_enum in STAGE_ORDER:
+        # steps 是三阶段导入页的进度条数据源，缺失阶段默认视为 queued。
         entry = stage_payload.get(step_enum.value) or {}
         status = entry.get("status") or "queued"
         progress = entry.get("progress")
@@ -63,6 +66,7 @@ async def get_task_status(
                 current_step = step.step
                 break
     if stage == "splitting":
+        # 切题阶段用 LLM 调用日志估算“已处理页数”，比单纯 task.progress 更直观。
         current_item = (
             await db.scalar(
                 select(func.count(func.distinct(LlmCallLog.page_no))).where(
@@ -77,6 +81,7 @@ async def get_task_status(
         )
         item_label = "页"
     elif stage == "classifying":
+        # 分类阶段按草稿总数和 classify step 进度估算“已处理题数”。
         total_items = (
             await db.scalar(
                 select(func.count(QuestionDraft.id)).where(

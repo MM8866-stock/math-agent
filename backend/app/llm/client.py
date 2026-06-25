@@ -44,13 +44,11 @@ from app.llm.models import (
 
 logger = logging.getLogger(__name__)
 
-# Transient statuses worth retrying. 403 is included because the local codex
-# proxy returns it while refreshing auth.
+# 临时性错误才重试；403 纳入重试是为了兼容本地代理刷新鉴权的短暂窗口。
 RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
 RETRY_DELAYS_SECONDS = (4.0, 12.0)
 
-# Remember which (role, url) configs we've already validated so re-creating
-# a client per question doesn't repeatedly check the same config.
+# 同一角色/地址只校验一次，避免按题创建 client 时重复做配置检查。
 _validated_configs: set[tuple[str, str]] = set()
 
 
@@ -70,6 +68,7 @@ def _validate_config_once(config: ModelConfig) -> None:
 
 def _prompt_repr(messages: list[Message]) -> str:
     """Stable string form of the messages, used for hashing and char counts."""
+    # prompt_hash 要能跨进程复现，所以用固定 JSON 序列化而不是 Python repr。
     return json.dumps(messages, ensure_ascii=False)
 
 
@@ -97,6 +96,7 @@ def _build_headers(config: ModelConfig) -> dict[str, str]:
 
 
 def _safe_json(resp: httpx.Response) -> dict[str, Any] | None:
+    # 供应商偶尔返回 HTML/纯文本错误页，解析失败时保留 None 让错误信息走兜底文本。
     try:
         body = resp.json()
     except (ValueError, json.JSONDecodeError):
@@ -105,6 +105,7 @@ def _safe_json(resp: httpx.Response) -> dict[str, Any] | None:
 
 
 def _extract_request_id(headers: Any, body: dict[str, Any]) -> str | None:
+    # 优先取响应头 request id，拿不到时用 OpenAI 风格 body.id，便于排查供应商日志。
     getter = getattr(headers, "get", None)
     if callable(getter):
         for key in ("x-request-id", "request-id", "x-openai-request-id"):
@@ -150,6 +151,7 @@ def _strip_code_fence(content: str) -> str:
 
 def _parse_json(content: str) -> Any:
     """Parse model output as JSON, tolerating code fences and surrounding prose."""
+    # 模型可能在 JSON 前后加解释文字，最后兜底抽取第一个 JSON 对象/数组。
     cleaned = _strip_code_fence(content)
     try:
         return json.loads(cleaned)
@@ -179,6 +181,7 @@ def _build_metrics(
     error_message: str | None,
     prompt_version: str | None,
 ) -> LlmCallMetrics:
+    # 无论成功还是失败都构造 metrics，保证 llm_call_logs 能记录费用、耗时和错误。
     usage = body.get("usage") if isinstance(body, dict) else None
     usage_json = usage if isinstance(usage, dict) else None
     return LlmCallMetrics(
@@ -265,6 +268,7 @@ class LlmClient:
     """Async OpenAI-compatible client bound to one model role."""
 
     def __init__(self, role: str = DEFAULT, *, config: ModelConfig | None = None):
+        # role 让切题/分类/复核可以使用不同模型配置，同时共享同一个调用封装。
         self.config = config or resolve_model_config(role)
         _validate_config_once(self.config)
 
@@ -279,6 +283,7 @@ class LlmClient:
     ) -> LlmCompletion:
         config = self.config
         if not config.configured:
+            # 未配置时抛专用错误，调用方可记录为“LLM 未启用”而不是普通网络失败。
             raise LlmNotConfiguredError(config.role)
 
         payload = _build_payload(config, messages, response_format)
@@ -294,6 +299,7 @@ class LlmClient:
         async with httpx.AsyncClient(timeout=config.timeout) as http:
             for attempt in range(1, config.max_attempts + 1):
                 if attempt > 1:
+                    # 重试间隔固定且较短，适合处理限流/代理刷新，不做长时间阻塞。
                     await asyncio.sleep(_retry_delay(attempt))
                 try:
                     resp = await http.post(config.api_url, headers=headers, json=payload)
@@ -310,6 +316,7 @@ class LlmClient:
                 status_code = resp.status_code
                 body = _safe_json(resp)
                 if status_code >= 400:
+                    # HTTP 失败也带 metrics 抛出，后续能按 prompt_hash/模型排查。
                     msg = _response_error_message(status_code, body, resp.text)
                     attempt_errors.append(f"attempt {attempt}: {msg}")
                     if _should_retry(status_code) and attempt < config.max_attempts:
@@ -355,6 +362,7 @@ class SyncLlmClient:
     """Synchronous twin of LlmClient for use inside Celery workers."""
 
     def __init__(self, role: str = DEFAULT, *, config: ModelConfig | None = None):
+        # Celery worker 里没有事件循环时使用同步 client，业务指标结构保持一致。
         self.config = config or resolve_model_config(role)
         _validate_config_once(self.config)
 
@@ -369,6 +377,7 @@ class SyncLlmClient:
     ) -> LlmCompletion:
         config = self.config
         if not config.configured:
+            # 与异步 client 保持同样的未配置语义，便于上层统一捕获。
             raise LlmNotConfiguredError(config.role)
 
         payload = _build_payload(config, messages, response_format)
@@ -384,6 +393,7 @@ class SyncLlmClient:
         with httpx.Client(timeout=config.timeout) as http:
             for attempt in range(1, config.max_attempts + 1):
                 if attempt > 1:
+                    # 同步 worker 重试会占用当前任务线程，因此只做有限次数。
                     time.sleep(_retry_delay(attempt))
                 try:
                     resp = http.post(config.api_url, headers=headers, json=payload)

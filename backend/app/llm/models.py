@@ -9,13 +9,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-# Named model roles in the metadata pipeline. A role maps to one model config
-# (see app.llm.config.resolve_model_config).
+# 元数据流水线按角色选模型：同一业务步骤固定使用同一类配置，便于审计和替换。
 DEFAULT = "default"
 ANALYZER = "analyzer"  # 首轮结构化分析(deepseek-v4-pro)
 AUDITOR = "auditor"    # 复核 / 冲突检测(gpt 本地反代)
 
-# An OpenAI-style chat message: {"role": "system"|"user"|"assistant", "content": "..."}
+# 统一采用 OpenAI chat message 形状，便于兼容 deepseek、本地代理等供应商。
 Message = dict[str, str]
 
 
@@ -34,6 +33,7 @@ class ModelConfig:
 
     @property
     def configured(self) -> bool:
+        # 业务上只要求 api_url 存在；api_key 可能为空，用于本地无鉴权代理。
         return bool(self.api_url)
 
 
@@ -61,8 +61,7 @@ class LlmCallMetrics:
     error_message: str | None = None
 
     def to_log_dict(self, *, stage: str, page_no: int | None = None) -> dict[str, Any]:
-        # `role` is intentionally not included — llm_call_logs has no role
-        # column; stage + model already distinguish analyzer vs auditor calls.
+        # llm_call_logs 不存 role；stage + model 已能区分 analyzer/auditor 调用。
         return {
             "stage": stage,
             "page_no": page_no,

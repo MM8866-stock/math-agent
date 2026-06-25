@@ -5,6 +5,7 @@ import { useDropzone } from 'react-dropzone'
 import { UploadCloud } from 'lucide-react'
 
 const ACCEPTED_TYPES = {
+  // 与后端上传白名单保持一致，先让 dropzone 拦截不可解析的题源文件。
   'application/pdf': ['.pdf'],
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
   'image/png': ['.png'],
@@ -22,6 +23,7 @@ interface FileUploaderProps {
 export default function FileUploader({ onFilesAccepted, disabled }: FileUploaderProps) {
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
+      // 只把 dropzone 已通过格式/大小校验的文件交给业务上传流程。
       if (acceptedFiles.length > 0) {
         onFilesAccepted(acceptedFiles)
       }
@@ -30,6 +32,7 @@ export default function FileUploader({ onFilesAccepted, disabled }: FileUploader
   )
 
   const { getRootProps, getInputProps, isDragActive, fileRejections } = useDropzone({
+    // dropzone 负责前端体验校验；真正的安全校验仍由后端 security 模块执行。
     onDrop,
     accept: ACCEPTED_TYPES,
     maxSize: MAX_SIZE,
@@ -77,6 +80,7 @@ export default function FileUploader({ onFilesAccepted, disabled }: FileUploader
               {rejection.file.name}:{' '}
               {rejection.errors
                 .map((e) =>
+                  // 把 dropzone 的技术错误码翻译成上传者能处理的中文提示。
                   e.code === 'file-too-large'
                     ? '文件超过 100MB'
                     : e.code === 'file-invalid-type'

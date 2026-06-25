@@ -25,6 +25,7 @@ from app.models.question_draft import ContentStatus, MetadataStatus, QuestionTyp
 
 
 class QualityStatus(str, enum.Enum):
+    # 正式题库当前只保留“已发布/已删除”，草稿态不会进入 questions 表。
     published = "published"
     deleted = "deleted"
 
@@ -39,8 +40,7 @@ class Question(Base):
             "stem_tsv",
             postgresql_using="gin",
         ),
-        # Partial unique index: prevent duplicate publish of same draft
-        # (handled via raw SQL in Alembic migration)
+        # 局部唯一索引在迁移里创建，用来阻止同一草稿重复发布成多道正式题。
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -48,7 +48,7 @@ class Question(Base):
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
 
-    # --- Classification ---
+    # --- 基础分类：题库检索、筛选和组卷的高频条件 ---
     subject: Mapped[str] = mapped_column(String(64), nullable=False)
     stage: Mapped[str | None] = mapped_column(String(64))
     grade: Mapped[str | None] = mapped_column(String(64))
@@ -59,13 +59,13 @@ class Question(Base):
     stem_hash: Mapped[str | None] = mapped_column(String(64))
     content_hash: Mapped[str | None] = mapped_column(String(64))
 
-    # --- Content ---
+    # --- 正式题面：从已审核草稿复制而来，作为题库展示和搜索主内容 ---
     stem_text: Mapped[str] = mapped_column(Text, nullable=False)
     options_json: Mapped[dict | None] = mapped_column(JSONB)
     answer_text: Mapped[str | None] = mapped_column(Text)
     solution_text: Mapped[str | None] = mapped_column(Text)
 
-    # --- Source tracing ---
+    # --- 来源追踪：保留原文件、草稿、页码和图片，便于回溯 OCR 依据 ---
     source_file_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("files.id")
     )
@@ -75,7 +75,7 @@ class Question(Base):
     figures: Mapped[dict | None] = mapped_column(JSONB)
     formulas: Mapped[dict | None] = mapped_column(JSONB)
 
-    # --- Knowledge classification & difficulty ---
+    # --- 知识点与难度：发布时固化，后续用于筛选、组卷和质量审计 ---
     primary_topic_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("topics.id")
     )
@@ -93,7 +93,7 @@ class Question(Base):
         Enum(MetadataStatus, name="metadata_status_enum", create_type=False)
     )
 
-    # --- Quality & license ---
+    # --- 质量与授权：控制正式题是否可用以及使用边界 ---
     quality_status: Mapped[QualityStatus] = mapped_column(
         Enum(QualityStatus, name="quality_status_enum"),
         nullable=False,
@@ -106,12 +106,12 @@ class Question(Base):
         Enum(LicenseType, name="license_type_enum", create_type=False)
     )
 
-    # --- Audit ---
+    # --- 审计字段：记录创建者、审核者和通过时间 ---
     created_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     approved_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # --- Full-text search: tsvector generated column ---
+    # --- 全文搜索：数据库生成列，覆盖题干和答案，供题库关键词检索 ---
     stem_tsv = mapped_column(
         TSVECTOR,
         Computed(
@@ -121,7 +121,7 @@ class Question(Base):
         ),
     )
 
-    # --- Optimistic lock ---
+    # --- 乐观锁：正式题后续编辑时避免覆盖并发修改 ---
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     created_at: Mapped[datetime] = mapped_column(

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 class DraftPatchRequest(BaseModel):
     """PATCH /question-drafts/{draft_id} — must carry version (optimistic lock)."""
+    # 审核页所有人工修改都走这个请求，version 用于防止并发覆盖。
     version: int = Field(..., description="Current version for optimistic lock")
     stem_text: str | None = None
     options_json: dict[str, str] | None = None
@@ -44,6 +45,7 @@ class DraftMergeRequest(BaseModel):
 
 class PublishRequest(BaseModel):
     """POST /question-drafts/{draft_id}/publish"""
+    # 发布模式决定质量闸门严格程度：strict 更强，quick 允许带警告入库。
     subject: str = Field(..., min_length=1)
     stage: str | None = None
     grade: str | None = None
@@ -80,6 +82,7 @@ class BatchDraftStatusRequest(BaseModel):
 
 class DraftSummary(BaseModel):
     """List item in paginated response."""
+    # 草稿列表只返回审核决策所需摘要，完整题面和来源在详情接口里懒加载。
     draft_id: UUID
     file_id: UUID
     question_no: int | None = None
@@ -106,6 +109,7 @@ class DraftSummary(BaseModel):
 
 class DraftDetail(DraftSummary):
     """GET /question-drafts/{draft_id} — full info."""
+    # 详情包含原始 Markdown、答案解析、来源定位和 LLM 建议，是审核编辑的主数据。
     raw_markdown: str | None = None
     options_json: dict[str, str] | None = None
     answer_text: str | None = None
@@ -148,6 +152,7 @@ class DraftSourcePage(BaseModel):
 
 class DraftSourceResponse(BaseModel):
     """GET /question-drafts/{draft_id}/source."""
+    # 来源响应把草稿绑定到页图和 OCR 块，供审核页核对原文。
     draft_id: UUID
     file_id: UUID
     filename: str
@@ -199,6 +204,7 @@ class BatchPublishItem(BaseModel):
 
 class BatchPublishResponse(BaseModel):
     """200 OK for batch-publish (not 207)."""
+    # 批量发布始终返回成功/失败分组，前端不依赖 HTTP 207 这类特殊状态。
     data: dict[str, list[dict[str, Any]]]  # succeeded / failed
     summary: dict[str, int]  # total / success_count / failed_count
 
@@ -232,6 +238,7 @@ class DraftClassifyResponse(BaseModel):
 
 class MetadataSuggestionResponse(BaseModel):
     """Metadata suggestion history item."""
+    # 自动分类建议保留模型、证据和原始输出，方便人工采纳/拒绝和后续审计。
     suggestion_id: UUID
     draft_id: UUID | None = None
     question_id: UUID | None = None
@@ -263,6 +270,7 @@ class MetadataStatusResponse(BaseModel):
 
 class IngestionIssueResponse(BaseModel):
     """Detected ingestion issue."""
+    # 导入质检问题是非阻断提示，前端按 severity 引导人工复核。
     issue_id: UUID
     file_id: UUID
     draft_id: UUID | None = None

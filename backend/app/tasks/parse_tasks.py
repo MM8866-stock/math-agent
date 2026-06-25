@@ -86,10 +86,12 @@ def _classify_draft_batch_thread(
     task_id: str,
 ) -> tuple[int, list[tuple[str, str]]]:
     """Classify one draft batch in an isolated sync session for parallel calls."""
+    # 每个分类批次在线程里使用独立 session，避免并发 LLM 调用共享 SQLAlchemy 状态。
     session = SyncSessionLocal()
     try:
         task = session.get(ProcessingTask, uuid.UUID(task_id))
         if task and task.status == TaskStatus.canceled:
+            # 批次开始前再次看任务状态，确保用户暂停/取消能尽快停止后续分类。
             return 0, [(draft_id, "用户取消导入") for draft_id in draft_ids]
         drafts = [
             draft
@@ -109,6 +111,7 @@ def _classify_draft_batch_thread(
         session.rollback()
         message = str(exc) or type(exc).__name__
         try:
+            # 批次级失败要落到每个草稿的元数据状态，否则审核页无法定位哪几题需要人工补。
             for draft_id in draft_ids:
                 draft = session.get(QuestionDraft, uuid.UUID(draft_id))
                 if draft:
@@ -132,6 +135,7 @@ async def _run_parallel_classification(
     task_id: str,
     on_batch_done,
 ) -> tuple[int, list[tuple[str, str]]]:
+    # 分类批大小和并发数来自配置，避免一次文件题量过大时把 LLM 服务打满。
     batch_size = max(1, min(5, settings.LLM_CLASSIFICATION_BATCH_SIZE or 4))
     max_concurrency = max(1, settings.LLM_CLASSIFICATION_MAX_CONCURRENCY or 3)
     batches = [draft_ids[index:index + batch_size] for index in range(0, len(draft_ids), batch_size)]
@@ -142,6 +146,7 @@ async def _run_parallel_classification(
     async def run_one(batch: list[str]) -> tuple[int, list[tuple[str, str]]]:
         nonlocal completed
         async with semaphore:
+            # 真实分类是同步数据库写入，所以放到线程池里跑，外层 asyncio 只负责并发编排。
             result = await asyncio.to_thread(
                 _classify_draft_batch_thread,
                 batch,
@@ -149,6 +154,7 @@ async def _run_parallel_classification(
                 task_id=task_id,
             )
             async with lock:
+                # 进度按批次完成数推进，供任务轮询接口估算“已处理题数”。
                 completed += len(batch)
                 on_batch_done(completed, len(draft_ids))
             return result
@@ -169,6 +175,7 @@ def _question_no_continuity(candidates) -> list[bool]:
     Restarting at 1 is treated as a new numbered section (例题/变式/分卷),
     not a break.
     """
+    # 题号连续性是切题质量信号：断号通常意味着漏切、并题或答案区误判。
     flags = [True] * len(candidates)
     prev_no: int | None = None
     prev_idx: int | None = None
@@ -185,6 +192,7 @@ def _question_no_continuity(candidates) -> list[bool]:
 
 
 def _raise_if_canceled(session, task: ProcessingTask) -> None:
+    # 长耗时阶段之间都刷新任务状态，保证用户取消后不会继续落库新产物。
     session.refresh(task)
     if task.status == TaskStatus.canceled:
         raise PipelineCanceled("用户取消导入")
@@ -192,6 +200,7 @@ def _raise_if_canceled(session, task: ProcessingTask) -> None:
 
 def _init_stages() -> dict[str, dict]:
     """Create the default three-step stage payload for an umbrella task."""
+    # umbrella task 的 stages 字段是前端三阶段进度条的唯一数据源。
     return {
         step.value: {
             "status": TaskStatus.queued.value,
@@ -209,6 +218,7 @@ def _stage_weight(step: PipelineStep) -> tuple[float, float]:
 
 
 def _ensure_stages(task: ProcessingTask) -> dict[str, dict]:
+    # 兼容旧任务或中途创建失败的任务，缺哪个阶段就补哪个阶段的默认 payload。
     stages = dict(task.stages or {})
     changed = False
     for step in STAGE_ORDER:
@@ -227,6 +237,7 @@ def _ensure_stages(task: ProcessingTask) -> dict[str, dict]:
 
 
 def _step_progress_from_stage(stage: TaskStage, progress: float) -> float:
+    # worker 内部 stage 进度要折算到当前三阶段 step 内，避免前端进度条跳跃。
     if stage == TaskStage.preprocessing:
         return 0.05 if progress <= 0.05 else 0.10
     if stage == TaskStage.mineru_submitting:
@@ -313,6 +324,7 @@ def _set_stage(
     celery_task_id: str | None = None,
 ):
     """Update a coarse stage entry and refresh the umbrella task view."""
+    # 每次更新粗阶段后都重算 umbrella task，让任务详情和批量列表保持同一套状态。
     stages = _ensure_stages(task)
     entry = dict(stages.get(step.value) or {})
     entry["status"] = status.value if isinstance(status, TaskStatus) else str(status)
@@ -324,6 +336,7 @@ def _set_stage(
         TaskStatus.failed.value,
         TaskStatus.canceled.value,
     }:
+        # 失败/取消阶段保留错误信息；重新 running 或 succeeded 时清掉旧错误。
         entry["error"] = error
     elif entry["status"] in {TaskStatus.running.value, TaskStatus.succeeded.value}:
         entry["error"] = None
@@ -349,6 +362,7 @@ def _update_stage(
     parse_status: ParseStatus | None = None,
 ):
     """Update processing task stage and optionally file parse_status."""
+    # 这里同时推进 task 和 file.parse_status，前端文件列表不用再推断 worker 内部状态。
     _raise_if_canceled(session, task)
     task.current_stage = stage
     task.progress = progress
@@ -369,6 +383,7 @@ def _update_stage(
 
 def _fail_task(session, task: ProcessingTask, file: File, error_code: str, message: str):
     """Mark task and file as failed."""
+    # 任何阶段失败都必须同步写 task 和 file，保证轮询页、文件库、批次统计看到同一个结论。
     step = coarse_step(task.current_stage)
     if step is not None:
         _set_stage(
@@ -390,6 +405,7 @@ def _fail_task(session, task: ProcessingTask, file: File, error_code: str, messa
 
 def _should_retry_docx_as_pdf(exc: BusinessError) -> bool:
     """Return whether a MinerU DOCX failure is likely recoverable by PDF fallback."""
+    # 只把“DOCX 格式/转换”类错误转入 PDF 兜底，鉴权和服务错误应原样失败。
     if exc.code != ErrorCode.OCR_SERVICE_UNAVAILABLE:
         return False
     message = str(getattr(exc, "message", exc)).lower()
@@ -417,6 +433,7 @@ def _read_full_markdown(
     file_id: uuid.UUID,
     storage_root: Path,
 ) -> str:
+    # LLM 切题优先使用 MinerU full.md；PDF 兜底目录和 ParsedPage 是重跑/兼容场景的后备。
     markdown_path = storage_root / "mineru_output" / "full.md"
     if markdown_path.exists():
         return markdown_path.read_text(encoding="utf-8")
@@ -439,6 +456,7 @@ def _read_full_markdown(
 
 
 def _clear_file_drafts(session, file_id: uuid.UUID) -> None:
+    # 重跑切题会重建草稿，因此先清理依赖草稿的建议和质量问题，防止悬挂引用。
     draft_ids = select(QuestionDraft.id).where(QuestionDraft.file_id == file_id)
     from sqlalchemy import delete
     from app.models.question_ingestion_issue import QuestionIngestionIssue
@@ -465,6 +483,7 @@ def _run_mineru_parse(
     poll_progress: float = 0.20,
 ):
     """Submit one file to MinerU and download the parsed result."""
+    # 一个 MinerU 解析动作包含提交、轮询、下载三步，外层阶段只关心最终产物。
     _update_stage(
         session,
         task,
@@ -494,6 +513,7 @@ def _mark_task_running(
     step: PipelineStep,
     celery_task_id: str | None = None,
 ) -> None:
+    # 单阶段任务启动时写入 celery_task_id，暂停/取消时才能定位正在运行的 Celery 任务。
     if not task.stages:
         task.stages = _init_stages()
     task.status = TaskStatus.running
@@ -563,6 +583,7 @@ def _run_mineru_stage(
 
     blocks = normalize_content_list(result.content_list_v2, file_uuid)
     _raise_if_canceled(session, task)
+    # 解析产物归一化后再清理旧数据，避免 MinerU 失败时误删已有可用产物。
     clear_file_parse_artifacts(session, file_uuid)
     persist_blocks(session, blocks)
     persist_parsed_pages(
@@ -626,6 +647,7 @@ def _run_split_stage(
         )
 
     def _record_llm_call(metrics: dict):
+        # 记录 LLM 调用成本和错误，后续可以按文件/页排查切题质量与费用。
         try:
             session.add(
                 LlmCallLog(
@@ -666,6 +688,7 @@ def _run_split_stage(
         raise LlmSplitPipelineError(f"LLM切题失败：{str(exc) or type(exc).__name__}") from exc
     _raise_if_canceled(session, task)
     if not candidates:
+        # 没切出任何候选题是硬失败，否则后续分类和审核没有可处理对象。
         _fail_task(
             session,
             task,
@@ -780,6 +803,7 @@ def _run_split_stage(
         )
         issues = apply_content_quality(draft)
         exact_duplicate_id = session.execute(
+            # exact duplicate 用完整内容 hash 判断，发布时会再次硬校验。
             select(Question.id).where(
                 Question.tenant_id == file.tenant_id,
                 Question.content_hash == content_hash,
@@ -799,6 +823,7 @@ def _run_split_stage(
             if draft.content_status == ContentStatus.ready:
                 draft.content_status = ContentStatus.needs_review
         same_stem_different = session.execute(
+            # same stem 只提示人工复核，允许真实变式继续进入审核。
             select(Question.id).where(
                 Question.tenant_id == file.tenant_id,
                 Question.stem_hash == stem_hash,
@@ -819,6 +844,7 @@ def _run_split_stage(
             if draft.content_status == ContentStatus.ready:
                 draft.content_status = ContentStatus.needs_review
         if not question_no_continuous:
+            # 题号断裂只降级为质量问题，不丢弃草稿，避免误删真实题。
             issues.append(
                 {
                     "issue_type": "question_no_discontinuous",
@@ -854,6 +880,7 @@ def _run_classify_stage(
     # 分类失败不阻断文件进入审核；失败信息会落到草稿元数据状态，交给审核页处理。
     if draft_ids:
         def _classification_progress(done_items: int, total_items: int):
+            # 分类阶段按题目数推进，和任务查询接口里的 current_item/total_items 对齐。
             if total_items <= 0:
                 return
             _raise_if_canceled(session, task)
@@ -910,6 +937,7 @@ def _run_classify_stage(
 
 
 def _has_mineru_artifacts(session, file_uuid: uuid.UUID) -> bool:
+    # 判断是否可从切题阶段继续：必须同时存在 OCR 块和页级 ParsedPage。
     block_count = session.execute(
         select(func.count(OcrBlock.id)).where(OcrBlock.file_id == file_uuid)
     ).scalar_one()
@@ -920,6 +948,7 @@ def _has_mineru_artifacts(session, file_uuid: uuid.UUID) -> bool:
 
 
 def _load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
+    # 分类阶段只需要草稿 id 列表，真正草稿内容由批次线程自己的 session 读取。
     return [
         str(draft_id)
         for draft_id in session.execute(
@@ -929,6 +958,7 @@ def _load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
 
 
 def _target_step_reached(task: ProcessingTask, step: PipelineStep) -> bool:
+    # target_step 让用户只跑到某一阶段停住，例如先完成 MinerU 再稍后切题。
     target_raw = (task.target_step or "").strip().lower()
     if not target_raw:
         return False
@@ -980,6 +1010,7 @@ def _mark_dispatcher_active(
     *,
     celery_task_id: str | None = None,
 ) -> None:
+    # dispatcher 本身不执行业务，只记录当前 Celery id 并决定下一阶段任务。
     task.started_at = task.started_at or datetime.now(timezone.utc)
     task.celery_task_id = celery_task_id or task.celery_task_id
     session.commit()
@@ -993,6 +1024,7 @@ def _queue_stage_task(
     file_id: str,
     task_id: str,
 ):
+    # 阶段任务单独入队，便于暂停/重试时只重跑当前阶段而非整条流水线。
     if step == PipelineStep.mineru:
         result = parse_mineru_task.delay(file_id, task_id)
     elif step == PipelineStep.split:
@@ -1020,6 +1052,7 @@ def _queue_dispatcher(
     file_id: str,
     task_id: str,
 ):
+    # dispatcher 用来串联三阶段；阶段任务完成后会再次入队 dispatcher 决定下一步。
     result = dispatch_import_pipeline.delay(file_id, task_id)
     task.celery_task_id = result.id
     session.commit()
@@ -1027,6 +1060,7 @@ def _queue_dispatcher(
 
 
 def _run_pipeline_compat(file_id: str, task_id: str) -> None:
+    # 兼容旧的顺序执行入口，E2E 和本地调试仍可一次跑完整链路。
     file_uuid = uuid.UUID(file_id)
     task_uuid = uuid.UUID(task_id)
 
@@ -1117,6 +1151,7 @@ def _run_pipeline_compat(file_id: str, task_id: str) -> None:
 
 @celery_app.task(bind=True, name="app.tasks.dispatch_import_pipeline")
 def dispatch_import_pipeline(self, file_id: str, task_id: str):
+    # 调度任务只做“下一步该跑什么”的决策，真正业务执行交给单阶段 Celery task。
     file_uuid = uuid.UUID(file_id)
     task_uuid = uuid.UUID(task_id)
 
@@ -1179,6 +1214,7 @@ def dispatch_import_pipeline(self, file_id: str, task_id: str):
 
 @celery_app.task(bind=True, name="app.tasks.parse_mineru_task")
 def parse_mineru_task(self, file_id: str, task_id: str):
+    # 单独运行 MinerU 阶段，完成后按 target_step 决定停住还是回到 dispatcher。
     file_uuid = uuid.UUID(file_id)
     task_uuid = uuid.UUID(task_id)
 
@@ -1205,6 +1241,7 @@ def parse_mineru_task(self, file_id: str, task_id: str):
         if task.status in {TaskStatus.failed, TaskStatus.canceled}:
             return
         if _target_step_reached(task, PipelineStep.mineru):
+            # 目标只到 MinerU 时，文件保持 uploaded，等待用户在切题阶段继续。
             logger.info("MinerU target reached for file %s", file_id)
             file.parse_status = ParseStatus.uploaded
             file.error_code = None
@@ -1259,6 +1296,7 @@ def parse_mineru_task(self, file_id: str, task_id: str):
 
 @celery_app.task(bind=True, name="app.tasks.split_questions_task")
 def split_questions_task(self, file_id: str, task_id: str):
+    # 单独运行切题阶段，要求数据库已有 MinerU 产物。
     file_uuid = uuid.UUID(file_id)
     task_uuid = uuid.UUID(task_id)
 
@@ -1291,6 +1329,7 @@ def split_questions_task(self, file_id: str, task_id: str):
         if task.status in {TaskStatus.failed, TaskStatus.canceled}:
             return
         if _target_step_reached(task, PipelineStep.split):
+            # 目标只到切题时，草稿已生成但还没分类，文件仍等待后续分类阶段。
             logger.info("Split target reached for file %s", file_id)
             file.parse_status = ParseStatus.uploaded
             file.error_code = None
@@ -1352,6 +1391,7 @@ def split_questions_task(self, file_id: str, task_id: str):
 
 @celery_app.task(bind=True, name="app.tasks.classify_drafts_task")
 def classify_drafts_task(self, file_id: str, task_id: str):
+    # 单独运行分类阶段，处理已有草稿并在完成后把文件推进到待审核。
     file_uuid = uuid.UUID(file_id)
     task_uuid = uuid.UUID(task_id)
 
@@ -1424,12 +1464,14 @@ def classify_drafts_task(self, file_id: str, task_id: str):
 @celery_app.task(bind=True, name="app.tasks.parse_file_pipeline")
 def parse_file_pipeline(self, file_id: str, task_id: str):
     """Deprecated sequential entry kept for E2E and local compatibility."""
+    # 旧入口保留给测试和本地兼容，新导入页默认走 dispatcher + 单阶段任务。
     _run_pipeline_compat(file_id, task_id)
 
 
 @celery_app.task(bind=True, name="app.tasks.llm_correct_draft")
 def llm_correct_draft(self, draft_id: str, task_id: str):
     """Run LLM correction on a single draft (triggered manually)."""
+    # 单题纠错是人工触发的后处理任务，不参与文件三阶段导入进度。
     draft_uuid = uuid.UUID(draft_id)
     task_uuid = uuid.UUID(task_id)
 
@@ -1444,7 +1486,7 @@ def llm_correct_draft(self, draft_id: str, task_id: str):
         task.started_at = datetime.now(timezone.utc)
         session.commit()
 
-        # Run LLM corrector
+        # 调用建议模式纠错器，返回 auto_apply 和 suggestions 两类字段。
         loop = asyncio.new_event_loop()
         try:
             from app.pipeline.llm_corrector import correct_question
@@ -1457,9 +1499,7 @@ def llm_correct_draft(self, draft_id: str, task_id: str):
         finally:
             loop.close()
 
-        # Apply auto-apply fields. Field names come from LLM output (whose
-        # input is untrusted document text), so only content fields may be
-        # written — never workflow/state columns.
+        # LLM 输出字段名来自不可信题面，只允许写题目内容字段，不能写 workflow/state 列。
         from app.models.question_draft import LlmStatus
 
         correctable_fields = {
@@ -1483,11 +1523,11 @@ def llm_correct_draft(self, draft_id: str, task_id: str):
                     continue
             setattr(draft, field_name, value)
 
-        # Store suggestions
+        # 人工已编辑字段只进入 llm_suggestions，审核员可手动采纳。
         draft.llm_suggestions = result.get("suggestions", {})
         draft.llm_status = LlmStatus.corrected
 
-        # Content changed — re-derive quality status and record fresh issues.
+        # 内容变化后重新计算 hash 和质检问题，避免纠错后仍沿用旧质量结论。
         draft.stem_hash = question_stem_hash(draft.stem_text)
         draft.content_hash = question_content_hash(
             stem_text=draft.stem_text,

@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 class ErrorCode(str, enum.Enum):
     """22 business error codes mapped to HTTP status."""
+    # ErrorCode 是前后端稳定业务契约；HTTP 状态只表达大类，具体处理看 code。
 
     # 400
     VALIDATION_ERROR = "VALIDATION_ERROR"
@@ -57,7 +58,7 @@ class ErrorCode(str, enum.Enum):
     PARSE_TIMEOUT = "PARSE_TIMEOUT"
 
 
-# Map error codes to default HTTP status codes
+# 统一映射让 service 层只抛业务 code，API 层保持一致的 HTTP 语义。
 _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.VALIDATION_ERROR: 400,
     ErrorCode.MISSING_FIELD: 400,
@@ -86,6 +87,7 @@ _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
 
 def http_status_for(code: ErrorCode) -> int:
     """Return the default HTTP status code for a given error code."""
+    # 新增业务错误忘记登记时兜底 500，避免响应构造失败。
     return _ERROR_HTTP_STATUS.get(code, 500)
 
 
@@ -106,6 +108,7 @@ class BusinessError(Exception):
 
 def coerce_enum(enum_cls, value, field_name: str):
     """Convert a raw request string to an enum member, raising 400 not 500."""
+    # 请求枚举值错误属于用户输入问题，转成 VALIDATION_ERROR 给前端展示。
     try:
         return enum_cls(value)
     except ValueError:
@@ -123,6 +126,7 @@ def error_response(
     status_code: int | None = None,
 ) -> JSONResponse:
     """Build a unified JSON error response."""
+    # 每个错误响应都带 request_id，方便用户截图后按日志链路排查。
     request_id = getattr(request, "state", None) and getattr(
         request.state, "request_id", None
     )

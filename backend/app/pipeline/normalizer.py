@@ -39,6 +39,7 @@ _BLOCK_TYPE_MAP: dict[str, BlockType] = {
 
 def _inline_parts_to_text(items: list[dict[str, Any]]) -> str:
     """Render MinerU inline content parts to plain Markdown-ish text."""
+    # MinerU 把段落拆成 text/equation_inline 等片段；这里重新拼回可切题的 Markdown 文本。
     parts: list[str] = []
     for item in items:
         item_type = item.get("type", "text")
@@ -55,6 +56,7 @@ def _extract_text_from_block(block: dict[str, Any]) -> tuple[str | None, str | N
 
     Returns (text, markdown_text).
     """
+    # 每种 MinerU block 的 content 结构不同；统一转成 text + markdown_text，供绑定和审核展示。
     block_type = block.get("type", "unknown")
 
     content_obj = block.get("content")
@@ -168,6 +170,7 @@ def normalize_content_list(
     Returns:
         List of OcrBlock instances (not yet persisted).
     """
+    # content_list_v2 外层就是页序；这里把页号、阅读顺序、bbox、图片/公式路径固化成 OcrBlock。
     blocks: list[OcrBlock] = []
 
     for page_idx, page_blocks in enumerate(content_list):
@@ -222,6 +225,7 @@ def persist_blocks(session: Session, blocks: list[OcrBlock]) -> int:
 
 def clear_file_parse_artifacts(session: Session, file_id: uuid.UUID) -> None:
     """Remove parse artifacts before re-running parsing for the same file."""
+    # 重跑 MinerU 前必须删除旧解析链路数据，避免旧草稿引用已过期的 OCR 块。
     draft_ids = select(QuestionDraft.id).where(QuestionDraft.file_id == file_id)
     session.execute(
         delete(QuestionMetadataSuggestion).where(
@@ -254,6 +258,7 @@ def persist_parsed_pages(
     Returns:
         Number of ParsedPage records created.
     """
+    # ParsedPage 是审核页“源文档定位”的页级入口，页面图片和 full.md 路径都从这里返回。
     pages: list[ParsedPage] = []
     total_pages = len(content_list)
 

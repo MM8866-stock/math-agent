@@ -46,6 +46,7 @@ class QuestionCandidate:
 
 def clean_markdown(text: str) -> str:
     """Normalize line endings, punctuation, and strip noise blocks."""
+    # 规则切题前先去掉明显 OCR 噪声和多余空行，降低题号检测误判率。
     # Normalize line endings
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     # Remove <details>...</details> blocks (OCR noise)
@@ -150,6 +151,7 @@ _SECTION_HEADING_PATTERN = re.compile(
 
 def _is_false_positive(line: str, num: int) -> bool:
     """Check if a line that matches a number pattern is actually a false positive."""
+    # 题号正则会命中年份、章节号、页码等，这里先做第一层业务过滤。
     stripped = line.strip()
     for pat in _FALSE_POSITIVE_PATTERNS:
         if pat.match(stripped):
@@ -238,6 +240,7 @@ def _line_starts_with_marker(line: str, markers: list[str]) -> bool:
 
 def _inside_answer_or_solution_block(lines: list[str], line_idx: int) -> bool:
     """Return True when a numbered line is inside a nearby answer/solution block."""
+    # 答案/解析里经常出现“1. x=2”这类编号，不能当作新题边界。
     for prev_line in reversed(lines[max(0, line_idx - 8) : line_idx]):
         stripped = prev_line.strip()
         if not stripped:
@@ -262,6 +265,7 @@ def _looks_like_question_boundary(line: str, next_lines: list[str]) -> bool:
      numbers, and subsection labels. A boundary is accepted when it has a strong
     题号 marker or nearby content contains common math-question cues/options.
     """
+    # 题号只是候选信号，必须结合题目语义词或后续 A/B 选项序列确认。
     stripped = line.strip()
     if not stripped:
         return False
@@ -290,6 +294,7 @@ def _validate_boundaries(
     lines: list[str],
 ) -> list[tuple[int, int]]:
     """Filter noisy boundaries with content and sequence checks."""
+    # 连续题号互相增强可信度；孤立、过密或落在答案区的边界会被过滤掉。
     if len(boundaries) <= 1:
         return boundaries
 
@@ -360,6 +365,7 @@ def _extract_options(lines: list[str]) -> tuple[dict[str, str] | None, list[str]
 
     Returns (options_dict, remaining_lines_without_options).
     """
+    # 选择题至少识别到两个选项才算 options；否则把这些文本留在题干里，交给人工复核。
     options: dict[str, str] = {}
     remaining: list[str] = []
     current_key: str | None = None
@@ -395,6 +401,7 @@ def _extract_answer_solution(
 
     Returns (answer_text, solution_text, stem_lines).
     """
+    # 只按明确的“答案/解析/解答”标记拆分，避免凭内容猜测答案导致原文失真。
     answer_text: str | None = None
     solution_text: str | None = None
     stem_lines: list[str] = []
@@ -466,6 +473,7 @@ def _infer_question_type(
     stem: str,
 ) -> str:
     """Infer question type from content."""
+    # 题型推断采用保守规则：有选项优先选择题，其次证明/填空，否则作为解答题草稿。
     if options:
         return "choice"
     # Check for "证明" keyword
@@ -498,6 +506,7 @@ def _find_section_cutoff(lines: list[str]) -> int:
 
 def _is_non_question_candidate(candidate: QuestionCandidate) -> bool:
     """Filter learning objectives and pure teaching outline items."""
+    # 讲义里“学习目标/知识总结”常被题号规则扫到，这里做最后一道非题过滤。
     stem = re.sub(r"\s+", "", candidate.stem_text or "")
     raw = re.sub(r"\s+", "", candidate.raw_markdown or "")
     text = stem or raw
@@ -533,6 +542,7 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
     Returns:
         List of QuestionCandidate instances.
     """
+    # 规则切题主要用于测试和 LLM prompt 参考；生产结果仍以 LLM 页切题为主。
     cleaned = clean_markdown(markdown_text)
     lines = cleaned.split("\n")
 
@@ -571,6 +581,7 @@ def split_markdown(markdown_text: str) -> list[QuestionCandidate]:
     candidates: list[QuestionCandidate] = []
 
     for i, (start_idx, qno) in enumerate(validated):
+        # 每个候选题的边界由当前题号到下一个题号；文档级答案区不参与切题。
         end_idx = validated[i + 1][0] if i + 1 < len(validated) else doc_answer_line
         question_lines = lines[start_idx:end_idx]
 

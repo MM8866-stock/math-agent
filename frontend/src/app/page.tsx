@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 const sections = [
+  // 首页不是营销页，而是把“导入流水线”和“审核入库”两个真实工作区分开。
   {
     title: "导入区",
     description: "按 MinerU 解析、切题、分类三步逐段推进，可随时停止并在后续继续。",

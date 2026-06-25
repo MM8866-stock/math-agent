@@ -7,6 +7,7 @@ type StatusKind =
   | "questionType";
 
 const STATUS_LABELS: Record<StatusKind, Record<string, string>> = {
+  // 后端状态值保持英文稳定，前端在这里集中翻译成审核人员能理解的中文标签。
   classification: {
     pending: "待分类",
     suggested: "系统建议",
@@ -56,6 +57,7 @@ export function getStatusLabel(kind: StatusKind, status?: string | null) {
 }
 
 export function getMetadataStatusTone(status?: string | null) {
+  // 元数据状态的颜色提示审核风险：确认用绿色，建议/失败用更醒目的提示色。
   if (status === "confirmed") return "bg-emerald-100 text-emerald-700";
   if (status === "suggested") return "bg-amber-100 text-amber-800";
   if (status === "failed") return "bg-red-100 text-red-700";
@@ -64,6 +66,7 @@ export function getMetadataStatusTone(status?: string | null) {
 }
 
 export function getContentStatusTone(status?: string | null) {
+  // 内容状态直接影响能否发布，颜色用于在审核页和题库页快速识别风险。
   if (status === "published") return "bg-emerald-100 text-emerald-700";
   if (status === "ready") return "bg-blue-100 text-blue-700";
   if (status === "needs_review") return "bg-amber-100 text-amber-800";
@@ -78,6 +81,7 @@ export function getQualityStatusTone(status?: string | null) {
 }
 
 export function formatPublishWarning(warning: string) {
+  // 后端发布警告是机器可比对的短码，前端负责转换成可操作的中文建议。
   if (warning === "content_status=needs_review") {
     return "内容仍标记为需修题，建议回到审核页确认题干、答案和解析。";
   }

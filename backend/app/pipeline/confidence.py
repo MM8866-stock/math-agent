@@ -30,6 +30,7 @@ def compute_confidence(
     Returns:
         Confidence score in [0.0, 1.0].
     """
+    # 置信度不是模型概率，而是给审核排序用的业务评分：题号、结构完整度和溯源都会影响分数。
     score = 0.0
 
     # --- Bonuses ---
@@ -109,6 +110,7 @@ def should_trigger_llm(
 
     Based on spec § 7.5.
     """
+    # 当前字段只作为“建议校正”标记；真正是否调用单题校正由后续审核/任务入口决定。
     if confidence < 0.65:
         return True
     if not stem_text or not stem_text.strip():

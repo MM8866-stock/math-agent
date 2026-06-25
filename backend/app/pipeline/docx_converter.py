@@ -16,6 +16,7 @@ class DocxConversionError(RuntimeError):
 
 
 def _candidate_binaries() -> list[str]:
+    # DOCX 兜底转换优先使用显式 LIBREOFFICE_PATH，其次尝试 PATH 和 Windows 常见安装路径。
     candidates: list[str] = []
     if settings.LIBREOFFICE_PATH:
         candidates.append(settings.LIBREOFFICE_PATH)
@@ -47,8 +48,10 @@ def _find_libreoffice() -> str:
 
 def convert_docx_to_pdf(source_path: Path, output_dir: Path) -> Path:
     """Convert one DOCX file to PDF and return the generated PDF path."""
+    # 只在 MinerU 原生 DOCX 解析疑似格式失败时调用；转换出的 PDF 会继续走同一套 MinerU 流水线。
     source_path = source_path.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    # 使用独立 LibreOffice profile，避免并发转换时共享用户配置导致锁冲突。
     profile_dir = output_dir / "lo-profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
 
@@ -82,6 +85,7 @@ def convert_docx_to_pdf(source_path: Path, output_dir: Path) -> Path:
         message = (result.stderr or result.stdout or "").strip()
         raise DocxConversionError(f"DOCX 转 PDF 失败：{message or result.returncode}")
 
+    # LibreOffice 通常按源文件名生成 PDF；若文件名被改写，则取输出目录最新 PDF 兜底。
     expected = output_dir / f"{source_path.stem}.pdf"
     if expected.exists():
         return expected

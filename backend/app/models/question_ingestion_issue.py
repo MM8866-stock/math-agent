@@ -12,18 +12,21 @@ from app.database import Base
 
 
 class IngestionIssueSeverity(str, enum.Enum):
+    # severity 决定问题在导入页/审核页里的提示强度，不直接阻断入库。
     info = "info"
     warning = "warning"
     error = "error"
 
 
 class IngestionIssueStatus(str, enum.Enum):
+    # issue 可被人工处理为已解决或忽略，保留质量审计记录。
     open = "open"
     resolved = "resolved"
     ignored = "ignored"
 
 
 class QuestionIngestionIssue(Base):
+    # 解析质量问题按文件和草稿记录，承接缺答案、低置信、分类失败等提示。
     __tablename__ = "question_ingestion_issues"
     __table_args__ = (
         Index("idx_ingestion_issues_file_stage", "file_id", "stage"),

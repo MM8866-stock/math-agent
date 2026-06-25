@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class Topic(Base):
+    # Topic 是可复用知识点字典，分类服务和前端筛选共用同一套数据。
     __tablename__ = "topics"
     __table_args__ = (
         UniqueConstraint("subject", "chapter", "name", name="uq_topics_subject_chapter_name"),
