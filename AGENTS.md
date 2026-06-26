@@ -23,3 +23,46 @@
 - 除非用户明确要求手动分步启动或需要特殊启动参数，否则 agent 不应再分别手工启动后端、worker、前端。
 - 运行摘要默认写入：`C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json`
 - 做前后端联调、导入三阶段实测、上传控件或任务状态排查时，必须参考：`docs/guides/frontend-backend-integration-testing.md`
+
+## 多 Agent 协作规范（跨工具共享规则）
+
+本节是 Claude Code（`.claude/`）和 Codex（`.codex/`）共同遵循的事实源。两个工具各自的 agent / hook 配置只是本节规则的落地实现，规则冲突时以本节为准。
+
+### 角色与权限边界（最重要）
+
+| 角色 | 权限 | 职责 |
+|------|------|------|
+| **Supervisor**（主会话 / 主 thread） | 调度 + 裁决 | 理解需求、拆任务、调度子 agent、汇总 evidence、**唯一**裁决任务是否完成 |
+| **explorer** | 只读 | 并行探索代码、调用链、数据流、风险点；不改任何文件 |
+| **implementer** | 读写 | **唯一**允许改代码的角色；改完必须自跑对应门禁 |
+| **test-runner** | 只读 + 执行 | 跑 pytest / vitest / playwright，解释失败；不改业务代码 |
+| **code-reviewer** | 只读 | 审 `git diff`，对照教训账本与代码风格 |
+| **security-reviewer** | 只读 | 查认证、权限、SQL 注入、文件上传、敏感信息泄露 |
+
+**铁律**：
+1. **写权限单点**——同一时刻只有 implementer 改代码。多个 agent 可并行*读*，但不能并行*写*。需并行改代码时用不同 git worktree 物理隔离。
+2. **裁决权单点**——子 agent 只提交局部结果和 evidence（diff / 测试输出 / review 意见），不能自己宣布"任务完成"。最终状态由 Supervisor 裁决。
+3. **只读角色物理无写权**——explorer / reviewer / security-reviewer 的工具白名单里不含 Edit/Write，靠配置而非口头约束。
+
+### 默认开发流程
+
+```text
+探索 → 计划 → 人工确认 → 实现 → 测试 → Review →（涉及敏感模块再）安全审查
+```
+
+- 改代码前先探索清楚再计划；非显式授权不要跳过"人工确认"直接动手。
+- 改完代码必须由 implementer 或 test-runner 跑对应质量门禁，全过才算交付候选。
+
+### 质量门禁（最终一致性靠工程事实，不靠 agent 互相说服）
+
+门禁命令与 `.github/workflows/ci.yml` 保持一致，避免两套标准：
+
+- 改 `backend/`：`ruff check app/` → `python -m pytest tests/`
+- 改模型 / 迁移：额外 `alembic upgrade head`
+- 改 `frontend/`：`npm run lint` → `npm test`（vitest run）→ `npm run build`
+- 联调 / 导入实测：按 `docs/guides/frontend-backend-integration-testing.md`，并遵守教训账本 L-0001（验交付内容而非管道流动）
+
+### 防重复与幂等
+
+- 同一 `task_key`（如 `implement:fix-xxx:<commit>`、`review:current-diff:<commit>`）视为同一任务，不重复派发。
+- 有副作用的操作（建 PR、发通知、部署、写库、插 middleware/配置）先 check-before-write，避免重复创建。
