@@ -31,6 +31,7 @@
 
 ### 📊 [报告](./reports/)
 各类分析报告和迁移报告
+- [代码结构优化阶段 0 基线与边界清单 (2026-06-26)](./reports/analysis/code-structure-optimization-stage0-baseline-2026-06-26.md)
 - [记忆系统迁移](./reports/memory-migration/)
   - [记忆迁移报告 (2026-06-17)](./reports/memory-migration/memory-migration-2026-06-17.md)
   - [Mem0 导出记录](./reports/memory-migration/mem0-export.md)
@@ -100,7 +101,7 @@ AI (Claude Code) 生成的文档会自动遵循以下规范：
 | 规划文档 | 5 | 2026-06-26 |
 | 代码审查 | 1 | 2026-06-16 |
 | 架构决策 | 0 | - |
-| 分析报告 | 2 | 2026-06-17 |
+| 分析报告 | 3 | 2026-06-26 |
 | 使用指南 | 2 | 2026-06-17 |
 
 ---
