@@ -13,7 +13,11 @@ from app.models.file import File as FileModel, ParseStatus
 from app.models.import_batch import ImportBatch
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.models.question import Question
-from app.schemas.file import FileBulkActionItemResult, FileBulkActionRequest
+from app.schemas.file import (
+    FileBulkActionItemResult,
+    FileBulkActionRequest,
+    FileBulkActionResponse,
+)
 from app.services.files.constants import RETRYABLE_PARSE_STATUSES
 from app.services.files.stage_state import build_retry_stages, normalize_retry_from
 from app.services.files.storage import cleanup_file_artifacts
@@ -313,4 +317,107 @@ def bulk_result(
         ok=ok,
         task_id=task_id,
         message=message,
+    )
+
+
+async def retry_files_bulk_action(
+    db: AsyncSession,
+    body: FileBulkActionRequest,
+) -> FileBulkActionResponse:
+    """批量重试指定文件或整个批次。
+
+    参数:
+        db: 异步数据库会话。
+        body: 批量操作请求，包含文件列表或批次编号以及重试起点。
+
+    返回:
+        每个文件的重试结果和汇总数量。
+    """
+
+    files = await resolve_bulk_files(db, body)
+    results: list[FileBulkActionItemResult] = []
+    for file_rec in files:
+        try:
+            task = await create_retry_task(
+                db,
+                file_rec,
+                retry_from_raw=body.retry_from,
+                target_step_raw=body.target_step,
+            )
+            results.append(bulk_result(file_rec, ok=True, task_id=task.id))
+        except BusinessError as exc:
+            results.append(bulk_result(file_rec, ok=False, message=exc.message))
+
+    success_count = sum(1 for item in results if item.ok)
+    return FileBulkActionResponse(
+        total=len(results),
+        success_count=success_count,
+        failed_count=len(results) - success_count,
+        items=results,
+    )
+
+
+async def pause_files_bulk_action(
+    db: AsyncSession,
+    body: FileBulkActionRequest,
+) -> FileBulkActionResponse:
+    """批量暂停正在运行的导入任务并保留产物。
+
+    参数:
+        db: 异步数据库会话。
+        body: 批量操作请求，包含文件列表或批次编号。
+
+    返回:
+        每个文件的暂停结果和汇总数量。
+    """
+
+    files = await resolve_bulk_files(db, body)
+    results: list[FileBulkActionItemResult] = []
+    for file_rec in files:
+        try:
+            await pause_file_import(db, file_rec)
+            results.append(bulk_result(file_rec, ok=True))
+        except BusinessError as exc:
+            results.append(bulk_result(file_rec, ok=False, message=exc.message))
+
+    await db.commit()
+    success_count = sum(1 for item in results if item.ok)
+    return FileBulkActionResponse(
+        total=len(results),
+        success_count=success_count,
+        failed_count=len(results) - success_count,
+        items=results,
+    )
+
+
+async def cancel_files_bulk_action(
+    db: AsyncSession,
+    body: FileBulkActionRequest,
+) -> FileBulkActionResponse:
+    """批量取消导入并删除未发布的临时产物。
+
+    参数:
+        db: 异步数据库会话。
+        body: 批量操作请求，包含文件列表或批次编号。
+
+    返回:
+        每个文件的取消结果和汇总数量。
+    """
+
+    files = await resolve_bulk_files(db, body)
+    results: list[FileBulkActionItemResult] = []
+    for file_rec in files:
+        try:
+            await cancel_file_import(db, file_rec)
+            results.append(bulk_result(file_rec, ok=True))
+        except BusinessError as exc:
+            results.append(bulk_result(file_rec, ok=False, message=exc.message))
+
+    await db.commit()
+    success_count = sum(1 for item in results if item.ok)
+    return FileBulkActionResponse(
+        total=len(results),
+        success_count=success_count,
+        failed_count=len(results) - success_count,
+        items=results,
     )
