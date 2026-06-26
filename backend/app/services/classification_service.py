@@ -14,12 +14,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.difficulty import (
-    DifficultyDimension,
-    DifficultyGradeMapping,
-    DifficultyLevel,
-    DifficultyRubric,
-)
 from app.models.llm_call_log import LlmCallLog
 from app.models.question_draft import ClassificationStatus, MetadataStatus, QuestionDraft
 from app.models.question_metadata_suggestion import (
@@ -27,373 +21,50 @@ from app.models.question_metadata_suggestion import (
     QuestionMetadataSuggestion,
 )
 from app.models.topic import Topic
-from app.services.classification_seed import DEFAULT_DIFFICULTY_RUBRIC, TOPIC_SEED
+from app.services.classification.errors import ClassificationError
+from app.services.classification.prompts import (
+    build_batch_classification_prompt,
+    build_classification_prompt,
+)
+from app.services.classification.response_parsing import (
+    parse_batch_features as _parse_batch_features,
+    parse_json_object as _parse_json_object,
+)
+from app.services.classification.taxonomy import (
+    ensure_default_taxonomy,
+    load_active_rubric,
+    load_topics,
+)
+from app.services.classification.topic_matching import (
+    match_topics_from_labels as _match_topics_from_labels,
+    normalize_label_text as _normalize_label_text,
+    select_candidate_topics,
+)
 
 logger = logging.getLogger(__name__)
 
+__all__ = [
+    "ClassificationError",
+    "accept_metadata_for_draft",
+    "apply_classification_batch",
+    "apply_classification_to_draft",
+    "build_batch_classification_prompt",
+    "build_classification_prompt",
+    "ensure_default_taxonomy",
+    "load_active_rubric",
+    "load_topics",
+    "score_difficulty",
+    "select_candidate_topics",
+    "skip_metadata_for_draft",
+]
+
 PROMPT_VERSION = "classification-v1"
 BATCH_PROMPT_VERSION = "classification-batch-v1"
-CANDIDATE_TOPIC_LIMIT = 20
 LABEL_SOURCE_VERSION = "source-label-v1"
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_DELAYS_SECONDS = (4.0, 12.0)
 LLM_RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
 LLM_FAST_FAIL_STATUS_CODES = {429}
-TOPIC_ALIAS_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("零向量", "单位向量", "相等向量", "相反向量", "向量概念", "平面向量概念"), ("向量概念与线性运算",)),
-    (("向量加法", "向量减法", "数乘向量", "数乘运算", "线性运算", "运算律", "运算规则"), ("向量概念与线性运算",)),
-    (("共线向量", "平行向量", "平面表示", "基本定理"), ("向量共线与平面表示",)),
-    (("向量坐标", "坐标运算"), ("向量坐标运算",)),
-    (("数量积", "夹角", "垂直"), ("数量积定义与几何意义", "向量夹角与垂直")),
-    (("投影", "最值"), ("向量投影与最值",)),
-)
-
-class ClassificationError(ValueError):
-    """分类或难度评分流程中的业务异常。"""
-
-    pass
-
-
-def ensure_default_taxonomy(session: Session) -> None:
-    """确保默认数学知识点和难度规则已写入数据库。
-
-    参数:
-    session: 同步数据库会话。
-
-    说明:
-    如果数据库里还没有数学知识点或默认难度规则，会按内置种子数据初始化。
-    """
-    existing_topics = session.execute(
-        select(Topic).where(Topic.subject == "math").limit(1)
-    ).scalar_one_or_none()
-    if existing_topics is None:
-        for chapter, name, sort_order in TOPIC_SEED:
-            session.add(
-                Topic(
-                    subject="math",
-                    chapter=chapter,
-                    name=name,
-                    sort_order=sort_order,
-                    is_active=True,
-                )
-            )
-
-    existing_rubric = session.execute(
-        select(DifficultyRubric).where(
-            DifficultyRubric.subject == "math",
-            DifficultyRubric.version == DEFAULT_DIFFICULTY_RUBRIC["version"],
-        )
-    ).scalar_one_or_none()
-    if existing_rubric is None:
-        session.execute(
-            select(DifficultyRubric).where(DifficultyRubric.subject == "math")
-        )
-        rubric = DifficultyRubric(
-            subject="math",
-            name=DEFAULT_DIFFICULTY_RUBRIC["name"],
-            version=DEFAULT_DIFFICULTY_RUBRIC["version"],
-            description=DEFAULT_DIFFICULTY_RUBRIC["description"],
-            total_score=DEFAULT_DIFFICULTY_RUBRIC["total_score"],
-            is_active=True,
-        )
-        session.add(rubric)
-        session.flush()
-
-        for dim_index, dimension in enumerate(DEFAULT_DIFFICULTY_RUBRIC["dimensions"], start=1):
-            dim = DifficultyDimension(
-                rubric_id=rubric.id,
-                key=dimension["key"],
-                name=dimension["name"],
-                description=dimension["description"],
-                max_score=dimension["max_score"],
-                weight=float(dimension["max_score"]),
-                sort_order=dim_index,
-            )
-            session.add(dim)
-            session.flush()
-            for value, label, description, score, sort_order in dimension["levels"]:
-                session.add(
-                    DifficultyLevel(
-                        dimension_id=dim.id,
-                        value=value,
-                        label=label,
-                        description=description,
-                        score=score,
-                        sort_order=sort_order,
-                    )
-                )
-
-        for min_score, max_score, difficulty, label, fine_label, sort_order in DEFAULT_DIFFICULTY_RUBRIC[
-            "grade_mapping"
-        ]:
-            session.add(
-                DifficultyGradeMapping(
-                    rubric_id=rubric.id,
-                    min_score=min_score,
-                    max_score=max_score,
-                    difficulty=difficulty,
-                    label=label,
-                    fine_label=fine_label,
-                    sort_order=sort_order,
-                )
-            )
-    session.commit()
-
-
-def load_topics(session: Session, subject: str = "math") -> list[Topic]:
-    """加载指定学科的可用知识点。
-
-    参数:
-    session: 同步数据库会话。
-    subject: 学科标识，默认 math。
-
-    返回:
-    按 sort_order 排序的启用知识点列表。
-    """
-    ensure_default_taxonomy(session)
-    return list(
-        session.execute(
-            select(Topic)
-            .where(Topic.subject == subject, Topic.is_active.is_(True))
-            .order_by(Topic.sort_order)
-        ).scalars()
-    )
-
-
-def load_active_rubric(session: Session, subject: str = "math") -> dict[str, Any]:
-    """加载指定学科当前启用的难度评分规则。
-
-    参数:
-    session: 同步数据库会话。
-    subject: 学科标识，默认 math。
-
-    返回:
-    包含维度、等级和分数映射的规则字典。
-
-    异常:
-    ClassificationError: 没有找到启用的难度规则。
-    """
-    ensure_default_taxonomy(session)
-    rubric = session.execute(
-        select(DifficultyRubric)
-        .where(DifficultyRubric.subject == subject, DifficultyRubric.is_active.is_(True))
-        .order_by(DifficultyRubric.created_at.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-    if rubric is None:
-        raise ClassificationError("No active difficulty rubric")
-
-    dimensions = list(
-        session.execute(
-            select(DifficultyDimension)
-            .where(DifficultyDimension.rubric_id == rubric.id)
-            .order_by(DifficultyDimension.sort_order)
-        ).scalars()
-    )
-    dimension_items: list[dict[str, Any]] = []
-    for dimension in dimensions:
-        levels = list(
-            session.execute(
-                select(DifficultyLevel)
-                .where(DifficultyLevel.dimension_id == dimension.id)
-                .order_by(DifficultyLevel.sort_order)
-            ).scalars()
-        )
-        dimension_items.append(
-            {
-                "id": dimension.id,
-                "key": dimension.key,
-                "name": dimension.name,
-                "description": dimension.description,
-                "max_score": dimension.max_score,
-                "levels": [
-                    {
-                        "value": level.value,
-                        "label": level.label,
-                        "description": level.description,
-                        "score": level.score,
-                    }
-                    for level in levels
-                ],
-            }
-        )
-
-    mappings = list(
-        session.execute(
-            select(DifficultyGradeMapping)
-            .where(DifficultyGradeMapping.rubric_id == rubric.id)
-            .order_by(DifficultyGradeMapping.sort_order)
-        ).scalars()
-    )
-    return {
-        "id": rubric.id,
-        "name": rubric.name,
-        "version": rubric.version,
-        "description": rubric.description,
-        "total_score": rubric.total_score,
-        "dimensions": dimension_items,
-        "grade_mapping": [
-            {
-                "min_score": item.min_score,
-                "max_score": item.max_score,
-                "difficulty": item.difficulty,
-                "label": item.label,
-                "fine_label": item.fine_label,
-            }
-            for item in mappings
-        ],
-    }
-
-
-def _rubric_for_prompt(rubric: dict[str, Any]) -> list[dict[str, Any]]:
-    """把难度规则压缩为提示词可读结构。
-
-    参数:
-    rubric: 后端加载的完整难度规则。
-
-    返回:
-    仅包含维度 key、名称、说明和允许值的列表。
-    """
-    return [
-        {
-            "key": dimension["key"],
-            "name": dimension["name"],
-            "description": dimension["description"],
-            "allowed_values": [
-                {
-                    "value": level["value"],
-                    "label": level["label"],
-                    "description": level["description"],
-                }
-                for level in dimension["levels"]
-            ],
-        }
-        for dimension in rubric["dimensions"]
-    ]
-
-
-def build_classification_prompt(
-    draft: QuestionDraft,
-    topics: list[Topic],
-    rubric: dict[str, Any],
-) -> str:
-    """构造单题知识点和难度特征提取提示词。
-
-    参数:
-    draft: 待分类的题目草稿。
-    topics: 候选知识点列表。
-    rubric: 当前启用的难度规则。
-
-    返回:
-    要求大模型输出知识点和难度维度枚举的提示词。
-    """
-    selected_example = {dimension["key"]: "<allowed_value>" for dimension in rubric["dimensions"]}
-    evidence_example = {dimension["key"]: "<一句话题干依据>" for dimension in rubric["dimensions"]}
-    topic_names = [topic.name for topic in topics]
-    return f"""你是高中数学题目知识点与难度特征提取器。
-
-任务：
-1. 从给定知识点列表中选择最相关的 1-3 个知识点，必须使用原列表名称。
-2. 从每个难度维度的 allowed_values 中选择一个 value。
-3. 不要直接给分，难度分由后端计算。
-4. 只输出 JSON，不要 Markdown。
-5. 如果“命题”“判断正确个数”等只是题目问法，应按题干实际数学内容选知识点，不要误选逻辑章节。
-
-题目信息：
-- 题型：{draft.question_type.value if draft.question_type else "unknown"}
-- 题干：{draft.stem_text or ""}
-- 选项：{json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else ""}
-- 答案：{draft.answer_text or ""}
-- 解析：{draft.solution_text or ""}
-
-可选知识点：
-{json.dumps(topic_names, ensure_ascii=False)}
-
-难度规则枚举：
-{json.dumps(_rubric_for_prompt(rubric), ensure_ascii=False)}
-
-必须输出严格 JSON：
-{json.dumps({
-    "primary_topic": "<知识点名称>",
-    "knowledge_points": [{"name": "<知识点名称>", "role": "primary|secondary", "confidence": 0.0}],
-    "selected_levels": selected_example,
-    "evidence": evidence_example,
-    "classification_confidence": 0.0,
-}, ensure_ascii=False)}"""
-
-
-def select_candidate_topics(
-    draft: QuestionDraft,
-    topics: list[Topic],
-    *,
-    limit: int = CANDIDATE_TOPIC_LIMIT,
-) -> list[Topic]:
-    """在调用大模型前召回较小的候选知识点集合。
-
-    参数:
-    draft: 待分类草稿。
-    topics: 学科全部启用知识点。
-    limit: 最多返回的候选知识点数量。
-
-    返回:
-    优先包含规则命中的知识点，不足时用全量顺序补齐的候选列表。
-    """
-    # 先用规则召回候选知识点，既能缩短 prompt，也能约束 LLM 只在合法知识点里选择。
-    text = "\n".join(
-        str(part or "")
-        for part in (
-            draft.raw_markdown,
-            draft.stem_text,
-            json.dumps(draft.options_json, ensure_ascii=False) if draft.options_json else "",
-            draft.answer_text,
-            draft.solution_text,
-        )
-    ).lower()
-    normalized_text = _normalize_label_text(text)
-    alias_topic_names: list[str] = []
-    for aliases, target_names in TOPIC_ALIAS_KEYWORDS:
-        if any(_normalize_label_text(alias) in normalized_text for alias in aliases):
-            alias_topic_names.extend(target_names)
-
-    scored: list[tuple[int, int, Topic]] = []
-    for topic in topics:
-        score = 0
-        name = topic.name.lower()
-        chapter = topic.chapter.lower()
-        if topic.name in alias_topic_names:
-            score += 18
-        if name and name in text:
-            score += 10
-        for token in re.split(r"[、，,/\s（）()]+", name):
-            if len(token) >= 2 and token in text:
-                score += 3
-        if chapter and chapter in text:
-            score += 2
-        if score > 0:
-            scored.append((score, -topic.sort_order, topic))
-
-    if scored:
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        candidates = [item[2] for item in scored[:limit]]
-        if len(candidates) < min(limit, len(topics)):
-            existing = {topic.id for topic in candidates}
-            candidates.extend(
-                topic for topic in topics if topic.id not in existing
-            )
-        return candidates[:limit]
-    return topics[:limit]
-
-
-def _normalize_label_text(value: str) -> str:
-    """归一化标签文本，便于知识点别名匹配。
-
-    参数:
-    value: 原始标签或知识点名称。
-
-    返回:
-    去掉标点和空白后的小写文本。
-    """
-    return re.sub(r"[\s　:：;；,，、/（）()\[\]【】《》<>]+", "", value).lower()
 
 
 def _extract_tag_value(text: str, tag_names: tuple[str, ...]) -> str | None:
@@ -414,71 +85,6 @@ def _extract_tag_value(text: str, tag_names: tuple[str, ...]) -> str | None:
     )
     matches = [match.group("value").strip() for match in pattern.finditer(text or "")]
     return "\n".join(match for match in matches if match) or None
-
-
-def _split_label_items(value: str) -> list[str]:
-    """把标签值拆成多个候选条目。
-
-    参数:
-    value: 从原文标签中提取出的文本。
-
-    返回:
-    去掉空白和分隔符后的条目列表。
-    """
-    parts = re.split(r"[;；\n\r]+", value)
-    items: list[str] = []
-    for part in parts:
-        cleaned = part.strip(" ：:,，、\t")
-        if cleaned:
-            items.append(cleaned)
-    return items
-
-
-def _match_topics_from_labels(label_value: str | None, topics: list[Topic]) -> list[Topic]:
-    """把原文标签匹配到数据库知识点。
-
-    参数:
-    label_value: 教师版资料中的知识点或考点标签。
-    topics: 学科全部启用知识点。
-
-    返回:
-    最多三个命中的知识点，优先精确匹配，其次模糊匹配和别名映射。
-    """
-    if not label_value:
-        return []
-    by_id: dict[uuid.UUID, Topic] = {}
-    topic_labels = [
-        (_normalize_label_text(topic.name), _normalize_label_text(topic.chapter), topic)
-        for topic in topics
-    ]
-    for item in _split_label_items(label_value):
-        normalized = _normalize_label_text(item)
-        if not normalized:
-            continue
-        exact_matches = [
-            topic
-            for topic_name, _chapter_name, topic in topic_labels
-            if normalized == topic_name
-        ]
-        fuzzy_matches = [
-            topic
-            for topic_name, _chapter_name, topic in topic_labels
-            if topic_name and (topic_name in normalized or normalized in topic_name)
-        ]
-        for topic in exact_matches or sorted(fuzzy_matches, key=lambda item: len(item.name), reverse=True):
-            by_id.setdefault(topic.id, topic)
-            if len(by_id) >= 3:
-                break
-        if exact_matches or fuzzy_matches:
-            continue
-        for aliases, target_names in TOPIC_ALIAS_KEYWORDS:
-            if any(_normalize_label_text(alias) in normalized for alias in aliases):
-                for target_name in target_names:
-                    topic = next((topic for topic in topics if topic.name == target_name), None)
-                    if topic is not None:
-                        by_id.setdefault(topic.id, topic)
-                break
-    return list(by_id.values())
 
 
 def _explicit_difficulty_label(text: str) -> str | None:
@@ -677,29 +283,6 @@ def _extract_source_label_features(
         "source_label": topic_label,
         "source_difficulty_label": explicit,
     }
-
-
-def _parse_json_object(raw: str) -> dict[str, Any]:
-    """从大模型输出中解析 JSON 对象。
-
-    参数:
-    raw: 大模型返回的原始文本。
-
-    返回:
-    解析后的 JSON 对象。
-
-    异常:
-    json.JSONDecodeError: 文本中没有可解析的 JSON 对象。
-    """
-    cleaned = re.sub(r"```json\s*", "", raw)
-    cleaned = re.sub(r"```\s*", "", cleaned).strip()
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", cleaned, re.S)
-        if not match:
-            raise
-        return json.loads(match.group(0))
 
 
 def _response_error_message(resp: httpx.Response, body: dict[str, Any] | None) -> str:
@@ -1211,108 +794,6 @@ def skip_metadata_for_draft(session: Session, draft: QuestionDraft) -> QuestionD
     draft.classification_error = None
     session.flush()
     return draft
-
-
-def build_batch_classification_prompt(
-    drafts: list[QuestionDraft],
-    topics_by_draft_id: dict[uuid.UUID, list[Topic]],
-    rubric: dict[str, Any],
-) -> str:
-    """构造批量分类提示词。
-
-    参数:
-    drafts: 同一批待分类草稿。
-    topics_by_draft_id: 每道题召回的候选知识点。
-    rubric: 当前启用的难度规则。
-
-    返回:
-    要求大模型逐题输出知识点和难度维度的提示词。
-    """
-    items = []
-    for draft in drafts:
-        items.append(
-            {
-                "draft_id": str(draft.id),
-                "question_type": draft.question_type.value if draft.question_type else "unknown",
-                "stem": draft.stem_text or "",
-                "options": draft.options_json or {},
-                "answer": draft.answer_text or "",
-                "solution": draft.solution_text or "",
-                "candidate_topics": [topic.name for topic in topics_by_draft_id[draft.id]],
-            }
-        )
-    selected_example = {dimension["key"]: "<allowed_value>" for dimension in rubric["dimensions"]}
-    evidence_example = {dimension["key"]: "<一句话题干依据>" for dimension in rubric["dimensions"]}
-    return f"""你是高中数学题目知识点与难度特征提取器。请对多道题分别分类。
-
-任务：
-1. 每道题从该题 candidate_topics 中选择最相关的 1-3 个知识点，必须使用原列表名称。
-2. 每道题从每个难度维度 allowed_values 中选择一个 value。
-3. 不要直接给分，难度分由后端计算。
-4. 输出必须包含每个输入 draft_id，不能遗漏、不能新增。
-5. 只输出 JSON，不要 Markdown。
-
-题目数组：
-{json.dumps(items, ensure_ascii=False)}
-
-难度规则枚举：
-{json.dumps(_rubric_for_prompt(rubric), ensure_ascii=False)}
-
-必须输出严格 JSON：
-{json.dumps({
-    "items": [
-        {
-            "draft_id": "<原 draft_id>",
-            "primary_topic": "<知识点名称>",
-            "knowledge_points": [{"name": "<知识点名称>", "role": "primary|secondary", "confidence": 0.0}],
-            "selected_levels": selected_example,
-            "evidence": evidence_example,
-            "classification_confidence": 0.0,
-        }
-    ]
-}, ensure_ascii=False)}"""
-
-
-def _parse_batch_features(data: Any, expected_ids: set[str]) -> dict[str, dict[str, Any]]:
-    """解析批量分类输出并校验草稿编号完整性。
-
-    参数:
-    data: 大模型返回的批量分类 JSON。
-    expected_ids: 本次请求期望返回的草稿编号集合。
-
-    返回:
-    以草稿编号字符串为键的分类特征字典。
-
-    异常:
-    ClassificationError: 输出缺少数组、返回未知编号、重复编号或漏掉题目。
-    """
-    if len(expected_ids) == 1 and isinstance(data, dict) and "primary_topic" in data:
-        draft_id = next(iter(expected_ids))
-        return {draft_id: {**data, "draft_id": draft_id}}
-    items = None
-    if isinstance(data, dict):
-        for key in ("items", "results", "data"):
-            if isinstance(data.get(key), list):
-                items = data[key]
-                break
-    elif isinstance(data, list):
-        items = data
-    if not isinstance(items, list):
-        raise ClassificationError("batch classification output missing items array")
-    by_id: dict[str, dict[str, Any]] = {}
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        draft_id = str(item.get("draft_id") or "").strip()
-        if draft_id not in expected_ids:
-            raise ClassificationError(f"batch classification returned unknown draft_id: {draft_id}")
-        if draft_id in by_id:
-            raise ClassificationError(f"batch classification returned duplicate draft_id: {draft_id}")
-        by_id[draft_id] = item
-    missing = expected_ids - set(by_id)
-    if missing:
-        raise ClassificationError(f"batch classification missing draft_id: {', '.join(sorted(missing))}")
-    return by_id
 
 
 def _call_classification_llm(
