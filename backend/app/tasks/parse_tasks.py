@@ -9,19 +9,13 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
-
 from app.database import SyncSessionLocal
 from app.models.file import File, ParseStatus
-from app.models.ocr_block import OcrBlock
-from app.models.parsed_page import ParsedPage
 from app.models.processing_task import (
     PipelineStep,
     ProcessingTask,
-    STAGE_ORDER,
     TaskStage,
     TaskStatus,
-    coarse_step,
 )
 from app.models.question_draft import (
     QuestionDraft,
@@ -31,13 +25,17 @@ from app.services.content_hash import question_content_hash, question_stem_hash
 from app.services.ingestion_quality import apply_content_quality, record_ingestion_issues
 from app.tasks.celery_app import celery_app
 from app.tasks.import_pipeline.classify_stage import run_classify_stage as _run_classify_stage
+from app.tasks.import_pipeline.compatibility import run_pipeline_compat as _run_pipeline_compat
+from app.tasks.import_pipeline.dispatcher import (
+    load_draft_ids as _load_draft_ids,
+    resolve_dispatch_step as _resolve_dispatch_step,
+    target_step_reached as _target_step_reached,
+)
 from app.tasks.import_pipeline.errors import (
-    LlmClassificationPipelineError,
     LlmSplitPipelineError,
     PipelineCanceled,
 )
 from app.tasks.import_pipeline.stage_state import (
-    ensure_stages as _ensure_stages,
     set_stage as _set_stage,
 )
 from app.tasks.import_pipeline.mineru_stage import run_mineru_stage as _run_mineru_stage
@@ -51,115 +49,6 @@ from app.tasks.import_pipeline.task_state import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _has_mineru_artifacts(session, file_uuid: uuid.UUID) -> bool:
-    """判断文件是否已有可继续切题的 MinerU 产物。
-
-    参数:
-        session: 当前数据库会话。
-        file_uuid: 文件 id。
-
-    返回:
-        同时存在 OCR 块和页级记录时返回 True。
-    """
-
-    # 判断是否可从切题阶段继续：必须同时存在 OCR 块和页级 ParsedPage。
-    block_count = session.execute(
-        select(func.count(OcrBlock.id)).where(OcrBlock.file_id == file_uuid)
-    ).scalar_one()
-    page_count = session.execute(
-        select(func.count(ParsedPage.id)).where(ParsedPage.file_id == file_uuid)
-    ).scalar_one()
-    return bool(block_count and page_count)
-
-
-def _load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
-    """读取某个文件下的草稿 id 列表。
-
-    参数:
-        session: 当前数据库会话。
-        file_uuid: 文件 id。
-
-    返回:
-        草稿 id 字符串列表。
-    """
-
-    # 分类阶段只需要草稿 id 列表，真正草稿内容由批次线程自己的 session 读取。
-    return [
-        str(draft_id)
-        for draft_id in session.execute(
-            select(QuestionDraft.id).where(QuestionDraft.file_id == file_uuid)
-        ).scalars().all()
-    ]
-
-
-def _target_step_reached(task: ProcessingTask, step: PipelineStep) -> bool:
-    """判断当前阶段是否已经达到用户指定的目标阶段。
-
-    参数:
-        task: 当前处理任务。
-        step: 刚完成或正在判断的三阶段。
-
-    返回:
-        当前阶段顺序大于等于 target_step 时返回 True。
-    """
-
-    # target_step 让用户只跑到某一阶段停住，例如先完成 MinerU 再稍后切题。
-    target_raw = (task.target_step or "").strip().lower()
-    if not target_raw:
-        return False
-    try:
-        target = PipelineStep(target_raw)
-    except ValueError:
-        return False
-    return STAGE_ORDER.index(step) >= STAGE_ORDER.index(target)
-
-
-def _resolve_dispatch_step(
-    session,
-    task: ProcessingTask,
-    file_uuid: uuid.UUID,
-) -> PipelineStep | None:
-    """根据断点参数和现有产物决定下一步调度阶段。
-
-    参数:
-        session: 当前数据库会话。
-        task: 当前处理任务。
-        file_uuid: 文件 id。
-
-    返回:
-        下一步要执行的三阶段；全部完成时返回 None。
-    """
-
-    # 调度器根据“用户想从哪一步开始”和“数据库里已有哪类产物”决定下一步。
-    # 这让暂停/重试可以安全地从 split 或 classify 继续，而不是盲目重跑全流程。
-    stages = _ensure_stages(task)
-    retry_from = (task.retry_from or "").strip().lower()
-
-    if retry_from == PipelineStep.classify.value:
-        if str((stages.get(PipelineStep.classify.value) or {}).get("status")) == TaskStatus.succeeded.value:
-            return None
-        if _load_draft_ids(session, file_uuid):
-            return PipelineStep.classify
-        if _has_mineru_artifacts(session, file_uuid):
-            return PipelineStep.split
-        return PipelineStep.mineru
-
-    if retry_from == PipelineStep.split.value:
-        if str((stages.get(PipelineStep.split.value) or {}).get("status")) == TaskStatus.succeeded.value:
-            return PipelineStep.classify
-        if _has_mineru_artifacts(session, file_uuid):
-            return PipelineStep.split
-        return PipelineStep.mineru
-
-    if str((stages.get(PipelineStep.mineru.value) or {}).get("status")) != TaskStatus.succeeded.value:
-        return PipelineStep.mineru
-    if str((stages.get(PipelineStep.split.value) or {}).get("status")) != TaskStatus.succeeded.value:
-        return PipelineStep.split
-    if str((stages.get(PipelineStep.classify.value) or {}).get("status")) != TaskStatus.succeeded.value:
-        return PipelineStep.classify
-    return None
 
 
 def _queue_stage_task(
@@ -228,101 +117,6 @@ def _queue_dispatcher(
     task.celery_task_id = result.id
     session.commit()
     return result
-
-
-def _run_pipeline_compat(file_id: str, task_id: str) -> None:
-    """顺序执行完整导入流水线的兼容入口。
-
-    参数:
-        file_id: 要解析的文件 id。
-        task_id: 对应的处理任务 id。
-    """
-
-    # 兼容旧的顺序执行入口，E2E 和本地调试仍可一次跑完整链路。
-    file_uuid = uuid.UUID(file_id)
-    task_uuid = uuid.UUID(task_id)
-
-    session = SyncSessionLocal()
-    try:
-        file = session.get(File, file_uuid)
-        task = session.get(ProcessingTask, task_uuid)
-        if not file or not task:
-            logger.error("File %s or Task %s not found", file_id, task_id)
-            return
-        if task.status == TaskStatus.canceled:
-            logger.info("Pipeline canceled before start for file %s", file_id)
-            return
-
-        _mark_task_running(session, task, step=PipelineStep.mineru)
-
-        _run_mineru_stage(session, file_uuid=file_uuid, task=task, file=file)
-        drafts = _run_split_stage(
-            session,
-            file_uuid=file_uuid,
-            task_uuid=task_uuid,
-            task=task,
-            file=file,
-        )
-        _run_classify_stage(
-            session,
-            file_uuid=file_uuid,
-            task_uuid=task_uuid,
-            task=task,
-            file=file,
-            draft_ids=[str(draft.id) for draft in drafts],
-        )
-        logger.info("Pipeline completed for file %s: %d drafts created", file_id, len(drafts))
-    except PipelineCanceled:
-        logger.info("Pipeline canceled for file %s", file_id)
-        try:
-            session.rollback()
-            task = session.get(ProcessingTask, task_uuid)
-            file = session.get(File, file_uuid)
-            if task:
-                step = coarse_step(task.current_stage)
-                if step is not None:
-                    _set_stage(
-                        session,
-                        task,
-                        step,
-                        status=TaskStatus.canceled,
-                        error="用户取消导入",
-                    )
-                task.status = TaskStatus.canceled
-                task.error_code = "CANCELED"
-                task.error_message = "用户取消导入"
-                task.finished_at = datetime.now(timezone.utc)
-            if file:
-                file.parse_status = ParseStatus.failed
-                file.error_code = "CANCELED"
-                file.error_message = "用户取消导入"
-            session.commit()
-        except Exception:
-            session.rollback()
-    except LlmSplitPipelineError as exc:
-        logger.exception("Pipeline failed during LLM splitting for file %s", file_id)
-        try:
-            _fail_task(session, task, file, "LLM_SPLIT_FAILED", str(exc) or type(exc).__name__)
-        except Exception:
-            session.rollback()
-        raise
-    except LlmClassificationPipelineError as exc:
-        logger.exception("Pipeline failed during LLM classification for file %s", file_id)
-        try:
-            _fail_task(session, task, file, "LLM_CLASSIFICATION_FAILED", str(exc) or type(exc).__name__)
-        except Exception:
-            session.rollback()
-        raise
-    except Exception as exc:
-        logger.exception("Pipeline failed for file %s", file_id)
-        try:
-            message = str(exc) or type(exc).__name__
-            _fail_task(session, task, file, "PIPELINE_ERROR", message)
-        except Exception:
-            session.rollback()
-        raise
-    finally:
-        session.close()
 
 
 @celery_app.task(bind=True, name="app.tasks.dispatch_import_pipeline")
