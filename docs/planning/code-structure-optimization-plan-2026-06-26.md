@@ -136,6 +136,7 @@ flowchart TD
 | 阶段 1 | 已完成 | `backend/app/tasks/parse_tasks.py` 从 1883 行降到 436 行；导入阶段实现已拆到 `backend/app/tasks/import_pipeline/`；后端 `ruff check app/` 和 `python -m pytest tests/` 通过 |
 | 阶段 2 | 已完成 | `backend/app/services/classification_service.py` 从 1659 行降到 211 行；分类实现已拆到 `backend/app/services/classification/`；`ruff check app/`、`tests/test_classification.py`、`tests/test_pipeline_stages.py` 通过 |
 | 阶段 3 | 已完成 | `backend/app/api/files.py` 从 1517 行降到 461 行；`backend/app/api/drafts.py` 从 1369 行降到 395 行；文件和草稿业务已下沉到 `backend/app/services/files/`、`backend/app/services/drafts/`；`ruff check app/`、`tests/test_api_integration.py`、`tests/test_classification.py` 通过 |
+| 阶段 4 | 已完成 | `backend/app/pipeline/llm_splitter.py` 从 1251 行降到 211 行；切题类型、提示词、LLM 网关、响应解析、路由和编排已拆到 `backend/app/pipeline/splitting/`；`ruff check app/`、`tests/test_llm_splitter.py`、`tests/test_splitter.py`、`tests/test_pipeline_stages.py` 通过 |
 
 ## 5. 阶段 0：保护网和边界清单
 
@@ -531,6 +532,37 @@ backend/app/pipeline/
 - 提交 1：拆 prompt、block context、response parser。
 - 提交 2：拆 draft builder、validation、orchestrator。
 
+### 9.8 实施结果
+
+阶段 4 已完成，最终结构如下：
+
+```text
+backend/app/pipeline/
+├── llm_splitter.py                 # 兼容旧入口，保留测试猴子补丁和历史私有导出
+└── splitting/
+    ├── __init__.py
+    ├── types.py                    # 切题常量、调用指标、路由决策和页面分块类型
+    ├── prompts.py                  # 整篇、页级、路由和分块切题 prompt 构建
+    ├── llm_gateway.py              # LLM 请求、重试、错误消息和调用指标
+    ├── response_parser.py          # LLM 响应字段容错、答案解析修复和路由解析
+    ├── routing.py                  # 页级路由、规则兜底和页面分块
+    └── orchestrator.py             # 整篇切题和分块切题编排入口
+```
+
+实际提交：
+
+- `45f2ded`：拆分切题提示词和响应解析模块。
+- `eca7e90`：拆分切题路由和编排模块。
+
+验收结果：
+
+- `cd backend; .\.venv\Scripts\python.exe -m ruff check app/`：通过。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_llm_splitter.py tests/test_splitter.py tests/test_pipeline_stages.py`：52 个用例通过，2 个警告。
+
+说明：
+
+- `llm_splitter.py` 保留 `json`、`httpx`、`settings`、`_call_llm_split`、`LLM_RETRY_DELAYS_SECONDS` 等旧入口，确保现有测试和潜在历史 import 不受影响；这些兼容导出在阶段 7 再统一评估清理。
+
 ## 10. 阶段 5：拆前端大页面和导入阶段组件
 
 ### 10.1 当前状态
@@ -777,3 +809,4 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 | 2026-06-26 | 完成阶段 1：拆分导入任务状态、MinerU、切题、分类、调度、兼容和纠错执行模块 | Codex |
 | 2026-06-26 | 完成阶段 2：拆分分类 taxonomy、prompt、topic matching、LLM 网关、响应解析、难度评分、元数据建议和应用编排模块 | Codex |
 | 2026-06-26 | 完成阶段 3：下沉文件 API 和草稿 API 的上传、查询、导入控制、元数据、发布和编辑业务逻辑 | Codex |
+| 2026-06-26 | 完成阶段 4：拆分切题类型、提示词、LLM 网关、响应解析、路由和编排模块 | Codex |
