@@ -13,7 +13,7 @@ from app.models.processing_task import (
     TaskStatus,
 )
 from app.models.question_draft import QuestionDraft
-from app.tasks.import_pipeline.stage_state import ensure_stages
+from app.tasks.import_pipeline.stage_state import ensure_stages, set_stage
 
 
 def has_mineru_artifacts(session, file_uuid: uuid.UUID) -> bool:
@@ -123,3 +123,71 @@ def resolve_dispatch_step(
     if str((stages.get(PipelineStep.classify.value) or {}).get("status")) != TaskStatus.succeeded.value:
         return PipelineStep.classify
     return None
+
+
+def queue_stage_task(
+    session,
+    task: ProcessingTask,
+    *,
+    step: PipelineStep,
+    file_id: str,
+    task_id: str,
+    stage_tasks: dict[PipelineStep, object],
+):
+    """把某个单阶段任务加入 Celery 队列。
+
+    参数:
+        session: 当前数据库会话。
+        task: 当前处理任务。
+        step: 要入队的三阶段。
+        file_id: 文件 id 字符串。
+        task_id: 处理任务 id 字符串。
+        stage_tasks: 三阶段到 Celery task 对象的映射。
+
+    返回:
+        Celery 入队结果对象。
+    """
+
+    # 阶段任务单独入队，便于暂停/重试时只重跑当前阶段而非整条流水线。
+    stage_task = stage_tasks.get(step)
+    if stage_task is None:
+        raise ValueError(f"Unsupported next step: {step}")
+    result = stage_task.delay(file_id, task_id)
+    task.celery_task_id = result.id
+    set_stage(
+        session,
+        task,
+        step,
+        status=TaskStatus.queued,
+        celery_task_id=result.id,
+    )
+    session.commit()
+    return result
+
+
+def queue_dispatcher(
+    session,
+    task: ProcessingTask,
+    *,
+    file_id: str,
+    task_id: str,
+    dispatcher_task,
+):
+    """把调度任务加入 Celery 队列。
+
+    参数:
+        session: 当前数据库会话。
+        task: 当前处理任务。
+        file_id: 文件 id 字符串。
+        task_id: 处理任务 id 字符串。
+        dispatcher_task: 调度器 Celery task 对象。
+
+    返回:
+        Celery 入队结果对象。
+    """
+
+    # dispatcher 用来串联三阶段；阶段任务完成后会再次入队 dispatcher 决定下一步。
+    result = dispatcher_task.delay(file_id, task_id)
+    task.celery_task_id = result.id
+    session.commit()
+    return result

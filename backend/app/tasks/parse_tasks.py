@@ -21,6 +21,8 @@ from app.tasks.import_pipeline.classify_stage import run_classify_stage as _run_
 from app.tasks.import_pipeline.compatibility import run_pipeline_compat as _run_pipeline_compat
 from app.tasks.import_pipeline.dispatcher import (
     load_draft_ids as _load_draft_ids,
+    queue_dispatcher as _queue_dispatcher,
+    queue_stage_task as _queue_stage_task,
     resolve_dispatch_step as _resolve_dispatch_step,
     target_step_reached as _target_step_reached,
 )
@@ -43,74 +45,6 @@ from app.tasks.import_pipeline.task_state import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _queue_stage_task(
-    session,
-    task: ProcessingTask,
-    *,
-    step: PipelineStep,
-    file_id: str,
-    task_id: str,
-):
-    """把某个单阶段任务加入 Celery 队列。
-
-    参数:
-        session: 当前数据库会话。
-        task: 当前处理任务。
-        step: 要入队的三阶段。
-        file_id: 文件 id 字符串。
-        task_id: 处理任务 id 字符串。
-
-    返回:
-        Celery 入队结果对象。
-    """
-
-    # 阶段任务单独入队，便于暂停/重试时只重跑当前阶段而非整条流水线。
-    if step == PipelineStep.mineru:
-        result = parse_mineru_task.delay(file_id, task_id)
-    elif step == PipelineStep.split:
-        result = split_questions_task.delay(file_id, task_id)
-    elif step == PipelineStep.classify:
-        result = classify_drafts_task.delay(file_id, task_id)
-    else:
-        raise ValueError(f"Unsupported next step: {step}")
-    task.celery_task_id = result.id
-    _set_stage(
-        session,
-        task,
-        step,
-        status=TaskStatus.queued,
-        celery_task_id=result.id,
-    )
-    session.commit()
-    return result
-
-
-def _queue_dispatcher(
-    session,
-    task: ProcessingTask,
-    *,
-    file_id: str,
-    task_id: str,
-):
-    """把调度任务加入 Celery 队列。
-
-    参数:
-        session: 当前数据库会话。
-        task: 当前处理任务。
-        file_id: 文件 id 字符串。
-        task_id: 处理任务 id 字符串。
-
-    返回:
-        Celery 入队结果对象。
-    """
-
-    # dispatcher 用来串联三阶段；阶段任务完成后会再次入队 dispatcher 决定下一步。
-    result = dispatch_import_pipeline.delay(file_id, task_id)
-    task.celery_task_id = result.id
-    session.commit()
-    return result
 
 
 @celery_app.task(bind=True, name="app.tasks.dispatch_import_pipeline")
@@ -152,6 +86,11 @@ def dispatch_import_pipeline(self, file_id: str, task_id: str):
             step=next_step,
             file_id=file_id,
             task_id=task_id,
+            stage_tasks={
+                PipelineStep.mineru: parse_mineru_task,
+                PipelineStep.split: split_questions_task,
+                PipelineStep.classify: classify_drafts_task,
+            },
         )
     except PipelineCanceled:
         logger.info("Dispatcher canceled for file %s", file_id)
@@ -234,6 +173,7 @@ def parse_mineru_task(self, file_id: str, task_id: str):
             task,
             file_id=file_id,
             task_id=task_id,
+            dispatcher_task=dispatch_import_pipeline,
         )
     except PipelineCanceled:
         logger.info("MinerU stage canceled for file %s", file_id)
@@ -329,6 +269,7 @@ def split_questions_task(self, file_id: str, task_id: str):
             task,
             file_id=file_id,
             task_id=task_id,
+            dispatcher_task=dispatch_import_pipeline,
         )
     except PipelineCanceled:
         logger.info("Split stage canceled for file %s", file_id)
