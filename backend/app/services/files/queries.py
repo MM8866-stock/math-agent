@@ -223,7 +223,7 @@ async def patch_file_metadata(
         file_rec.error_code = file_rec.error_code or "MANUAL_STATUS"
 
     await db.commit()
-    return await build_file_info(db, file_rec)
+    return await get_file_info_or_404(db, file_id)
 
 
 async def archive_file_record(db: AsyncSession, file_id: uuid.UUID) -> dict[str, str]:

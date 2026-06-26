@@ -1,30 +1,12 @@
 """题目草稿查询、人工修订、元数据确认和发布接口。"""
 
-import asyncio
 import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_async_session
-from app.models.question_draft import (
-    ClassificationStatus,
-    ContentStatus,
-    MetadataStatus,
-    QuestionDraft,
-    QuestionType,
-    ReviewStatus,
-)
-from app.models.file import File
-from app.models.ocr_block import OcrBlock
-from app.models.parsed_page import ParsedPage
-from app.models.question_metadata_suggestion import (
-    MetadataSuggestionStatus,
-    QuestionMetadataSuggestion,
-)
-from app.models.question_ingestion_issue import QuestionIngestionIssue
 from app.schemas.common import PaginatedResponse
 from app.schemas.draft import (
     BatchDraftStatusRequest,
@@ -35,8 +17,6 @@ from app.schemas.draft import (
     DraftDetail,
     DraftPatchRequest,
     DraftPatchResponse,
-    DraftSourceBlock,
-    DraftSourcePage,
     DraftSourceResponse,
     DraftSummary,
     IngestionIssueResponse,
@@ -45,84 +25,32 @@ from app.schemas.draft import (
     PublishRequest,
     PublishResponse,
 )
-from app.utils.errors import BusinessError, ErrorCode, coerce_enum as _coerce_enum
-from app.database import SyncSessionLocal
-from app.services.classification_service import (
-    ClassificationError,
-    apply_classification_to_draft,
+from app.services.drafts.classification import classify_draft_in_thread
+from app.services.drafts.editing import (
+    batch_mark_content_ready_status,
+    delete_draft_record,
+    patch_draft_fields,
 )
 from app.services.drafts.publishing import (
     batch_publish_drafts,
     publish_draft_to_question,
 )
-from app.services.content_hash import question_content_hash, question_stem_hash
-from app.services.ingestion_quality import apply_content_quality
+from app.services.drafts.metadata import (
+    accept_metadata_suggestion_status,
+    batch_skip_metadata_status,
+    confirm_metadata_status,
+    reject_metadata_suggestion_status,
+    skip_metadata_status,
+)
+from app.services.drafts.queries import (
+    get_draft_detail,
+    get_draft_source_response,
+    list_drafts_page,
+    list_ingestion_issue_responses,
+    list_metadata_suggestion_responses,
+)
 
 router = APIRouter(prefix="/question-drafts", tags=["drafts"])
-
-
-def _metadata_status_from_classification(status: ClassificationStatus) -> MetadataStatus:
-    """按分类状态推导草稿元数据状态。
-
-    参数:
-    status: 当前分类状态枚举。
-
-    返回:
-    与分类状态同名的元数据状态枚举。
-    """
-    return MetadataStatus(status.value)
-
-
-def _list_json_dicts(value: object) -> list[dict]:
-    """从任意 JSON 值中提取字典列表。
-
-    参数:
-    value: 可能来自 JSON 字段的任意对象。
-
-    返回:
-    仅保留字典元素后的列表；非列表输入返回空列表。
-    """
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, dict)]
-
-
-def _source_block_ids(value: object) -> list[str]:
-    """从草稿溯源字段中提取 OCR 块编号。
-
-    参数:
-    value: 可能来自 source_block_ids 的 JSON 值。
-
-    返回:
-    转为字符串后的非空块编号列表。
-    """
-    if not isinstance(value, list):
-        return []
-    return [str(item) for item in value if item]
-
-
-def _public_mineru_asset_url(file_id: uuid.UUID, raw_path: str | None) -> str | None:
-    """把 MinerU 产物路径转换成可公开访问的接口路径。
-
-    参数:
-    file_id: 产物所属文件编号。
-    raw_path: 数据库中记录的图片或页面原始路径。
-
-    返回:
-    前端可访问的存储接口路径；路径不合法时返回 None。
-    """
-    if not raw_path:
-        return None
-    normalized = raw_path.replace("\\", "/")
-    marker = "/mineru_output/"
-    relative = normalized.split(marker, 1)[1] if marker in normalized else normalized
-    relative = relative.lstrip("/")
-    if relative.startswith("mineru_output/"):
-        relative = relative[len("mineru_output/"):]
-    parts = relative.split("/")
-    if len(parts) != 2 or parts[0] not in {"images", "pages"}:
-        return None
-    return f"/api/v1/storage/{file_id}/mineru_output/{parts[0]}/{parts[1]}"
 
 
 @router.get("", response_model=PaginatedResponse[DraftSummary])
@@ -153,58 +81,17 @@ async def list_drafts(
     返回:
     带总数和分页信息的草稿摘要列表。
     """
-    query = select(QuestionDraft).where(QuestionDraft.file_id == file_id)
-
-    if review_status:
-        query = query.where(QuestionDraft.review_status == review_status)
-    if min_confidence is not None:
-        query = query.where(QuestionDraft.confidence >= min_confidence)
-    if need_llm_correction is not None:
-        query = query.where(QuestionDraft.need_llm_correction == need_llm_correction)
-    if content_status:
-        query = query.where(QuestionDraft.content_status == content_status)
-    if metadata_status:
-        query = query.where(QuestionDraft.metadata_status == metadata_status)
-
-    # 先按完整筛选条件统计总数，保证分页条和列表条件一致。
-    count_q = select(func.count()).select_from(query.subquery())
-    total = (await db.execute(count_q)).scalar() or 0
-
-    # 低置信度草稿排在前面，方便审核时优先处理风险题。
-    query = query.order_by(QuestionDraft.confidence.asc(), QuestionDraft.created_at)
-    query = query.offset((page - 1) * page_size).limit(page_size)
-    result = await db.execute(query)
-    drafts = result.scalars().all()
-
-    items = [
-        DraftSummary(
-            draft_id=d.id,
-            file_id=d.file_id,
-            question_no=d.question_no,
-            stem_text=d.stem_text,
-            question_type=d.question_type.value if d.question_type else None,
-            confidence=d.confidence,
-            binding_status=d.binding_status.value if d.binding_status else None,
-            need_llm_correction=d.need_llm_correction,
-            llm_status=d.llm_status.value if d.llm_status else "pending",
-            review_status=d.review_status.value,
-            primary_topic_id=d.primary_topic_id,
-            knowledge_points=d.knowledge_points,
-            difficulty=d.difficulty,
-            difficulty_score=d.difficulty_score,
-            difficulty_label=d.difficulty_label,
-            classification_status=d.classification_status.value if d.classification_status else "pending",
-            classification_confidence=d.classification_confidence,
-            content_status=d.content_status.value if d.content_status else "pending",
-            metadata_status=d.metadata_status.value if d.metadata_status else "pending",
-            version=d.version,
-            created_at=d.created_at,
-            updated_at=d.updated_at,
-        )
-        for d in drafts
-    ]
-
-    return PaginatedResponse(total=total, page=page, page_size=page_size, items=items)
+    return await list_drafts_page(
+        db,
+        file_id=file_id,
+        review_status=review_status,
+        min_confidence=min_confidence,
+        need_llm_correction=need_llm_correction,
+        content_status=content_status,
+        metadata_status=metadata_status,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/{draft_id}", response_model=DraftDetail)
@@ -224,53 +111,7 @@ async def get_draft(
     异常:
     BusinessError: 草稿不存在。
     """
-    result = await db.execute(
-        select(QuestionDraft).where(QuestionDraft.id == draft_id)
-    )
-    d = result.scalar_one_or_none()
-    if not d:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    return DraftDetail(
-        draft_id=d.id,
-        file_id=d.file_id,
-        question_no=d.question_no,
-        stem_text=d.stem_text,
-        question_type=d.question_type.value if d.question_type else None,
-        confidence=d.confidence,
-        binding_status=d.binding_status.value if d.binding_status else None,
-        need_llm_correction=d.need_llm_correction,
-        llm_status=d.llm_status.value if d.llm_status else "pending",
-        review_status=d.review_status.value,
-        version=d.version,
-        created_at=d.created_at,
-        updated_at=d.updated_at,
-        raw_markdown=d.raw_markdown,
-        options_json=d.options_json,
-        answer_text=d.answer_text,
-        solution_text=d.solution_text,
-        source_pages=d.source_pages,
-        source_bbox=d.source_bbox,
-        figures=d.figures,
-        formulas=d.formulas,
-        binding_score=d.binding_score,
-        binding_detail=d.binding_detail,
-        llm_suggestions=d.llm_suggestions,
-        human_edited_fields=d.human_edited_fields,
-        review_comment=d.review_comment,
-        primary_topic_id=d.primary_topic_id,
-        knowledge_points=d.knowledge_points,
-        difficulty=d.difficulty,
-        difficulty_score=d.difficulty_score,
-        difficulty_label=d.difficulty_label,
-        difficulty_meta=d.difficulty_meta,
-        difficulty_rubric_id=d.difficulty_rubric_id,
-        classification_status=d.classification_status.value if d.classification_status else "pending",
-        classification_confidence=d.classification_confidence,
-        classification_error=d.classification_error,
-        content_status=d.content_status.value if d.content_status else "pending",
-        metadata_status=d.metadata_status.value if d.metadata_status else "pending",
-    )
+    return await get_draft_detail(db, draft_id)
 
 
 @router.get("/{draft_id}/source", response_model=DraftSourceResponse)
@@ -290,113 +131,7 @@ async def get_draft_source(
     异常:
     BusinessError: 草稿或来源文件不存在。
     """
-    result = await db.execute(
-        select(QuestionDraft).where(QuestionDraft.id == draft_id)
-    )
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    source_file = await db.get(File, draft.file_id)
-    if not source_file:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Source file not found")
-
-    source_pages = _list_json_dicts(draft.source_pages)
-    source_page_numbers: set[int] = set()
-    page_bbox: dict[int, dict] = {}
-    for item in source_pages:
-        try:
-            page_no = int(item.get("page_no"))
-        except (TypeError, ValueError):
-            continue
-        source_page_numbers.add(page_no)
-        if isinstance(item.get("bbox"), dict) and page_no not in page_bbox:
-            page_bbox[page_no] = item["bbox"]
-
-    linked_block_ids = _source_block_ids(draft.source_block_ids)
-    linked_uuid_ids: list[uuid.UUID] = []
-    for block_id in linked_block_ids:
-        try:
-            linked_uuid_ids.append(uuid.UUID(block_id))
-        except ValueError:
-            continue
-
-    linked_blocks: list[OcrBlock] = []
-    if linked_uuid_ids:
-        linked_result = await db.execute(
-            select(OcrBlock).where(
-                OcrBlock.file_id == draft.file_id,
-                OcrBlock.id.in_(linked_uuid_ids),
-            )
-        )
-        linked_blocks = list(linked_result.scalars().all())
-        source_page_numbers.update(block.page_no for block in linked_blocks)
-
-    page_blocks: list[OcrBlock] = []
-    if source_page_numbers:
-        blocks_result = await db.execute(
-            select(OcrBlock)
-            .where(
-                OcrBlock.file_id == draft.file_id,
-                OcrBlock.page_no.in_(source_page_numbers),
-            )
-            .order_by(OcrBlock.page_no, OcrBlock.reading_order)
-        )
-        page_blocks = list(blocks_result.scalars().all())
-    elif linked_blocks:
-        page_blocks = linked_blocks
-
-    pages_result = await db.execute(
-        select(ParsedPage).where(
-            ParsedPage.file_id == draft.file_id,
-            ParsedPage.page_no.in_(source_page_numbers),
-        )
-    ) if source_page_numbers else None
-    parsed_pages = {
-        page.page_no: page
-        for page in (pages_result.scalars().all() if pages_result is not None else [])
-    }
-
-    linked_id_set = {str(block_id) for block_id in linked_uuid_ids}
-    blocks_by_page: dict[int, list[DraftSourceBlock]] = {}
-    for block in page_blocks:
-        blocks_by_page.setdefault(block.page_no, []).append(
-            DraftSourceBlock(
-                block_id=block.id,
-                source_block_id=block.source_block_id,
-                page_no=block.page_no,
-                reading_order=block.reading_order,
-                block_type=block.block_type.value,
-                text=block.text,
-                markdown_text=block.markdown_text,
-                bbox=block.bbox,
-                asset_url=_public_mineru_asset_url(draft.file_id, block.asset_path),
-                linked=str(block.id) in linked_id_set,
-            )
-        )
-
-    source_pages_payload = [
-        DraftSourcePage(
-            page_no=page_no,
-            bbox=page_bbox.get(page_no),
-            page_image_url=_public_mineru_asset_url(
-                draft.file_id,
-                parsed_pages.get(page_no).page_image_path if page_no in parsed_pages else None,
-            ),
-            blocks=blocks_by_page.get(page_no, []),
-        )
-        for page_no in sorted(source_page_numbers)
-    ]
-
-    return DraftSourceResponse(
-        draft_id=draft.id,
-        file_id=draft.file_id,
-        filename=source_file.filename,
-        source_pages=source_pages,
-        source_bbox=draft.source_bbox,
-        source_block_ids=linked_block_ids,
-        pages=source_pages_payload,
-    )
+    return await get_draft_source_response(db, draft_id)
 
 
 @router.patch("/{draft_id}", response_model=DraftPatchResponse)
@@ -418,97 +153,7 @@ async def patch_draft(
     异常:
     BusinessError: 草稿不存在或版本号冲突。
     """
-    from datetime import datetime, timezone
-
-    result = await db.execute(
-        select(QuestionDraft).where(QuestionDraft.id == draft_id)
-    )
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    # 乐观锁保护人工审核页，避免两个浏览器窗口互相覆盖修改。
-    if draft.version != body.version:
-        raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
-            f"Draft version conflict, current version is {draft.version}",
-        )
-
-    # 记录本次实际改动字段，后续 LLM 纠错不能再覆盖人工已改字段。
-    edited = list(draft.human_edited_fields or [])
-    current_edited_fields: list[str] = []
-    editable_fields = [
-        "stem_text", "options_json", "answer_text",
-        "solution_text", "question_type", "review_comment",
-        "primary_topic_id", "knowledge_points", "difficulty",
-        "difficulty_score", "difficulty_label", "difficulty_meta",
-        "difficulty_rubric_id", "classification_status",
-        "classification_confidence", "content_status", "metadata_status",
-    ]
-    # 允许显式清空的内容字段；流程状态和题干仍保持不可清空。
-    clearable_fields = {
-        "options_json", "answer_text", "solution_text", "review_comment",
-        "primary_topic_id", "knowledge_points", "difficulty",
-        "difficulty_score", "difficulty_label", "difficulty_meta",
-        "difficulty_rubric_id", "classification_confidence",
-    }
-    for field_name in editable_fields:
-        # 只处理请求中显式出现的字段；未传字段保持原值，配合 version 做乐观锁。
-        if field_name not in body.model_fields_set:
-            continue
-        value = getattr(body, field_name)
-        if value is None and field_name not in clearable_fields:
-            continue
-        if value is not None:
-            if field_name == "question_type":
-                value = _coerce_enum(QuestionType, value, "question_type")
-            elif field_name == "classification_status":
-                value = _coerce_enum(ClassificationStatus, value, "classification_status")
-                draft.metadata_status = _metadata_status_from_classification(value)
-            elif field_name == "content_status":
-                value = _coerce_enum(ContentStatus, value, "content_status")
-            elif field_name == "metadata_status":
-                value = _coerce_enum(MetadataStatus, value, "metadata_status")
-                draft.classification_status = ClassificationStatus(value.value)
-        setattr(draft, field_name, value)
-        current_edited_fields.append(field_name)
-        if field_name not in edited and field_name != "review_comment":
-            edited.append(field_name)
-
-    draft.human_edited_fields = edited
-    draft.last_human_edited_at = datetime.now(timezone.utc)
-    draft.version += 1
-
-    # 草稿一旦被人工修改，就从待处理自动进入已修订状态。
-    if draft.review_status == ReviewStatus.pending:
-        draft.review_status = ReviewStatus.corrected
-    content_was_edited = any(
-        field in current_edited_fields
-        for field in ("stem_text", "options_json", "answer_text", "solution_text", "question_type")
-    )
-    if content_was_edited and draft.content_status not in (
-        ContentStatus.rejected,
-        ContentStatus.published,
-    ):
-        # 内容被人工改动后，所有后续去重/发布判断都要基于新 hash 和新质检结果。
-        draft.stem_hash = question_stem_hash(draft.stem_text)
-        draft.content_hash = question_content_hash(
-            stem_text=draft.stem_text,
-            options_json=draft.options_json,
-            answer_text=draft.answer_text,
-            question_type=draft.question_type.value if draft.question_type else None,
-        )
-        apply_content_quality(draft)
-
-    await db.flush()
-    await db.refresh(draft)
-
-    return DraftPatchResponse(
-        draft_id=draft.id,
-        version=draft.version,
-        review_status=draft.review_status.value,
-        updated_at=draft.updated_at,
-    )
+    return await patch_draft_fields(db, draft_id=draft_id, body=body)
 
 
 @router.post("/{draft_id}/classify", response_model=DraftClassifyResponse)
@@ -525,50 +170,7 @@ async def classify_draft(
     返回:
     最新分类状态、知识点、难度和错误信息。
     """
-
-    def _classify_sync() -> DraftClassifyResponse:
-        """在线程中执行同步分类服务。
-
-        返回:
-        分类后的草稿元数据响应。
-
-        异常:
-        BusinessError: 草稿不存在或分类服务失败。
-        """
-        # 同步数据库会话和同步 LLM 客户端带重试退避，必须放到线程里，避免阻塞异步接口事件循环。
-        with SyncSessionLocal() as sync_session:
-            draft = sync_session.get(QuestionDraft, draft_id)
-            if not draft:
-                raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-            try:
-                apply_classification_to_draft(
-                    sync_session,
-                    draft,
-                    file_id=draft.file_id,
-                    task_id=None,
-                    force_llm=False,
-                )
-            except ClassificationError as exc:
-                sync_session.commit()
-                raise BusinessError(
-                    ErrorCode.LLM_SERVICE_UNAVAILABLE,
-                    f"LLM classification failed: {str(exc) or type(exc).__name__}",
-                ) from exc
-            sync_session.commit()
-            return DraftClassifyResponse(
-                draft_id=draft.id,
-                classification_status=draft.classification_status.value,
-                metadata_status=draft.metadata_status.value,
-                primary_topic_id=draft.primary_topic_id,
-                knowledge_points=draft.knowledge_points,
-                difficulty=draft.difficulty,
-                difficulty_score=draft.difficulty_score,
-                difficulty_label=draft.difficulty_label,
-                difficulty_meta=draft.difficulty_meta,
-                classification_error=draft.classification_error,
-            )
-
-    return await asyncio.to_thread(_classify_sync)
+    return await classify_draft_in_thread(draft_id)
 
 
 @router.get("/{draft_id}/metadata-suggestions", response_model=list[MetadataSuggestionResponse])
@@ -585,35 +187,7 @@ async def list_metadata_suggestions(
     返回:
     按创建时间倒序排列的知识点和难度建议列表。
     """
-    result = await db.execute(
-        select(QuestionMetadataSuggestion)
-        .where(QuestionMetadataSuggestion.draft_id == draft_id)
-        .order_by(QuestionMetadataSuggestion.created_at.desc())
-    )
-    return [
-        MetadataSuggestionResponse(
-            suggestion_id=item.id,
-            draft_id=item.draft_id,
-            question_id=item.question_id,
-            source=item.source,
-            model=item.model,
-            prompt_version=item.prompt_version,
-            primary_topic_id=item.primary_topic_id,
-            knowledge_points=item.knowledge_points,
-            difficulty=item.difficulty,
-            difficulty_score=item.difficulty_score,
-            difficulty_label=item.difficulty_label,
-            difficulty_meta=item.difficulty_meta,
-            difficulty_rubric_id=item.difficulty_rubric_id,
-            confidence=item.confidence,
-            evidence=item.evidence,
-            raw_output=item.raw_output,
-            error_message=item.error_message,
-            status=item.status.value,
-            created_at=item.created_at,
-        )
-        for item in result.scalars().all()
-    ]
+    return await list_metadata_suggestion_responses(db, draft_id)
 
 
 @router.get("/{draft_id}/ingestion-issues", response_model=list[IngestionIssueResponse])
@@ -630,26 +204,7 @@ async def list_ingestion_issues(
     返回:
     按创建时间倒序排列的问题列表。
     """
-    result = await db.execute(
-        select(QuestionIngestionIssue)
-        .where(QuestionIngestionIssue.draft_id == draft_id)
-        .order_by(QuestionIngestionIssue.created_at.desc())
-    )
-    return [
-        IngestionIssueResponse(
-            issue_id=item.id,
-            file_id=item.file_id,
-            draft_id=item.draft_id,
-            stage=item.stage,
-            issue_type=item.issue_type,
-            severity=item.severity.value,
-            message=item.message,
-            details=item.details,
-            status=item.status.value,
-            created_at=item.created_at,
-        )
-        for item in result.scalars().all()
-    ]
+    return await list_ingestion_issue_responses(db, draft_id)
 
 
 @router.post("/{draft_id}/metadata/confirm", response_model=MetadataStatusResponse)
@@ -669,35 +224,7 @@ async def confirm_metadata(
     异常:
     BusinessError: 草稿不存在。
     """
-    result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    active_result = await db.execute(
-        select(QuestionMetadataSuggestion)
-        .where(
-            QuestionMetadataSuggestion.draft_id == draft.id,
-            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
-        )
-        .order_by(QuestionMetadataSuggestion.created_at.desc())
-        .limit(1)
-    )
-    active = active_result.scalar_one_or_none()
-    if active:
-        active.status = MetadataSuggestionStatus.accepted
-    draft.metadata_status = MetadataStatus.confirmed
-    draft.classification_status = ClassificationStatus.confirmed
-    draft.classification_error = None
-    draft.version += 1
-    await db.flush()
-    await db.refresh(draft)
-    return MetadataStatusResponse(
-        draft_id=draft.id,
-        metadata_status=draft.metadata_status.value,
-        classification_status=draft.classification_status.value,
-        version=draft.version,
-    )
+    return await confirm_metadata_status(db, draft_id)
 
 
 @router.post("/{draft_id}/metadata/skip", response_model=MetadataStatusResponse)
@@ -717,31 +244,7 @@ async def skip_metadata(
     异常:
     BusinessError: 草稿不存在。
     """
-    result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    active_result = await db.execute(
-        select(QuestionMetadataSuggestion).where(
-            QuestionMetadataSuggestion.draft_id == draft.id,
-            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
-        )
-    )
-    for suggestion in active_result.scalars().all():
-        suggestion.status = MetadataSuggestionStatus.rejected
-    draft.metadata_status = MetadataStatus.skipped
-    draft.classification_status = ClassificationStatus.skipped
-    draft.classification_error = None
-    draft.version += 1
-    await db.flush()
-    await db.refresh(draft)
-    return MetadataStatusResponse(
-        draft_id=draft.id,
-        metadata_status=draft.metadata_status.value,
-        classification_status=draft.classification_status.value,
-        version=draft.version,
-    )
+    return await skip_metadata_status(db, draft_id)
 
 
 @router.post(
@@ -766,53 +269,10 @@ async def accept_metadata_suggestion(
     异常:
     BusinessError: 草稿或建议不存在。
     """
-    result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    suggestion_result = await db.execute(
-        select(QuestionMetadataSuggestion).where(
-            QuestionMetadataSuggestion.id == suggestion_id,
-            QuestionMetadataSuggestion.draft_id == draft_id,
-        )
-    )
-    suggestion = suggestion_result.scalar_one_or_none()
-    if not suggestion:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Metadata suggestion not found")
-
-    active_result = await db.execute(
-        select(QuestionMetadataSuggestion).where(
-            QuestionMetadataSuggestion.draft_id == draft_id,
-            QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
-            QuestionMetadataSuggestion.id != suggestion_id,
-        )
-    )
-    for active in active_result.scalars().all():
-        # 同一草稿只保留一个被接受的建议，其余 active 建议全部失效，避免审核页状态歧义。
-        active.status = MetadataSuggestionStatus.superseded
-
-    draft.primary_topic_id = suggestion.primary_topic_id
-    draft.knowledge_points = suggestion.knowledge_points
-    draft.difficulty = suggestion.difficulty
-    draft.difficulty_score = suggestion.difficulty_score
-    draft.difficulty_label = suggestion.difficulty_label
-    draft.difficulty_meta = suggestion.difficulty_meta
-    draft.difficulty_rubric_id = suggestion.difficulty_rubric_id
-    draft.classification_confidence = suggestion.confidence
-    draft.metadata_status = MetadataStatus.confirmed
-    draft.classification_status = ClassificationStatus.confirmed
-    draft.classification_error = None
-    draft.version += 1
-    suggestion.status = MetadataSuggestionStatus.accepted
-
-    await db.flush()
-    await db.refresh(draft)
-    return MetadataStatusResponse(
-        draft_id=draft.id,
-        metadata_status=draft.metadata_status.value,
-        classification_status=draft.classification_status.value,
-        version=draft.version,
+    return await accept_metadata_suggestion_status(
+        db,
+        draft_id=draft_id,
+        suggestion_id=suggestion_id,
     )
 
 
@@ -838,34 +298,10 @@ async def reject_metadata_suggestion(
     异常:
     BusinessError: 草稿或建议不存在。
     """
-    result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-
-    suggestion_result = await db.execute(
-        select(QuestionMetadataSuggestion).where(
-            QuestionMetadataSuggestion.id == suggestion_id,
-            QuestionMetadataSuggestion.draft_id == draft_id,
-        )
-    )
-    suggestion = suggestion_result.scalar_one_or_none()
-    if not suggestion:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Metadata suggestion not found")
-
-    was_active = suggestion.status == MetadataSuggestionStatus.active
-    suggestion.status = MetadataSuggestionStatus.rejected
-    if was_active and draft.metadata_status == MetadataStatus.suggested:
-        draft.metadata_status = MetadataStatus.pending
-        draft.classification_status = ClassificationStatus.pending
-    draft.version += 1
-    await db.flush()
-    await db.refresh(draft)
-    return MetadataStatusResponse(
-        draft_id=draft.id,
-        metadata_status=draft.metadata_status.value,
-        classification_status=draft.classification_status.value,
-        version=draft.version,
+    return await reject_metadata_suggestion_status(
+        db,
+        draft_id=draft_id,
+        suggestion_id=suggestion_id,
     )
 
 
@@ -922,36 +358,7 @@ async def batch_skip_metadata(
     返回:
     每个草稿的处理结果和汇总数量。
     """
-    succeeded = []
-    failed = []
-    for draft_id in body.draft_ids:
-        result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
-        draft = result.scalar_one_or_none()
-        if not draft:
-            failed.append({"draft_id": str(draft_id), "message": "Draft not found"})
-            continue
-        active_result = await db.execute(
-            select(QuestionMetadataSuggestion).where(
-                QuestionMetadataSuggestion.draft_id == draft.id,
-                QuestionMetadataSuggestion.status == MetadataSuggestionStatus.active,
-            )
-        )
-        for suggestion in active_result.scalars().all():
-            suggestion.status = MetadataSuggestionStatus.rejected
-        draft.metadata_status = MetadataStatus.skipped
-        draft.classification_status = ClassificationStatus.skipped
-        draft.classification_error = None
-        draft.version += 1
-        succeeded.append({"draft_id": str(draft_id)})
-
-    return BatchDraftStatusResponse(
-        data={"succeeded": succeeded, "failed": failed},
-        summary={
-            "total": len(body.draft_ids),
-            "success_count": len(succeeded),
-            "failed_count": len(failed),
-        },
-    )
+    return await batch_skip_metadata_status(db, body)
 
 
 @router.post("/batch-content/ready", response_model=BatchDraftStatusResponse)
@@ -968,34 +375,7 @@ async def batch_mark_content_ready(
     返回:
     每个草稿的处理结果和汇总数量。
     """
-    succeeded = []
-    failed = []
-    for draft_id in body.draft_ids:
-        result = await db.execute(select(QuestionDraft).where(QuestionDraft.id == draft_id))
-        draft = result.scalar_one_or_none()
-        if not draft:
-            failed.append({"draft_id": str(draft_id), "message": "Draft not found"})
-            continue
-        if draft.content_status in (ContentStatus.published, ContentStatus.rejected):
-            failed.append(
-                {
-                    "draft_id": str(draft_id),
-                    "message": f"content_status is {draft.content_status.value}",
-                }
-            )
-            continue
-        draft.content_status = ContentStatus.ready
-        draft.version += 1
-        succeeded.append({"draft_id": str(draft_id)})
-
-    return BatchDraftStatusResponse(
-        data={"succeeded": succeeded, "failed": failed},
-        summary={
-            "total": len(body.draft_ids),
-            "success_count": len(succeeded),
-            "failed_count": len(failed),
-        },
-    )
+    return await batch_mark_content_ready_status(db, body)
 
 
 @router.delete("/{draft_id}", status_code=204)
@@ -1012,10 +392,4 @@ async def delete_draft(
     异常:
     BusinessError: 草稿不存在。
     """
-    result = await db.execute(
-        select(QuestionDraft).where(QuestionDraft.id == draft_id)
-    )
-    draft = result.scalar_one_or_none()
-    if not draft:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
-    draft.review_status = ReviewStatus.deleted
+    await delete_draft_record(db, draft_id)
