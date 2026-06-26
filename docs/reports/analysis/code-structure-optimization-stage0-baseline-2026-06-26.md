@@ -23,7 +23,7 @@ status: done
 - **日期**: 2026-06-26
 - **对应计划**: `docs/planning/code-structure-optimization-plan-2026-06-26.md`
 - **阶段目标**: 在拆分大文件前，确认当前可复现的质量门禁、公开入口、兼容任务名和高风险业务行为。
-- **结论**: 前端基线健康；后端测试和 ruff 命令当前受 Python 依赖未安装影响，不能直接复现，进入阶段 1 前需要先补齐隔离依赖环境。
+- **结论**: 前端基线健康；后端已补齐本地虚拟环境并完成阶段 0 目标门禁。基线过程中修复了一个业务异常响应序列化问题。
 
 ## 1. 当前工作区状态
 
@@ -39,22 +39,22 @@ status: done
 
 | 命令 | 结果 | 说明 |
 |---|---|---|
-| `ruff check app/` | 失败 | 当前 PATH 中没有 `ruff` 命令 |
-| `python -m ruff check app/` | 失败 | 当前 Python 环境没有安装 `ruff` 模块 |
-| `python -m pytest tests/test_pipeline_stages.py` | 失败 | 当前 Python 环境没有安装 `pytest` 模块 |
+| `.\.venv\Scripts\python.exe -m ruff check app/` | 通过 | 后端应用代码静态检查通过 |
+| `.\.venv\Scripts\python.exe -m pytest tests/test_pipeline_stages.py` | 通过 | 12 个导入流水线阶段用例通过 |
+| `.\.venv\Scripts\python.exe -m pytest tests/test_classification.py` | 通过 | 22 个分类服务用例通过 |
+| `.\.venv\Scripts\python.exe -m pytest tests/test_api_integration.py` | 通过 | 45 个 API 集成用例通过 |
 
 后端环境事实：
 
 - 当前 Python: `Python 3.12.10`
-- `backend/requirements.txt` 包含运行和测试依赖，但没有列出 `ruff`。
-- 仓库根目录和 `backend/` 下没有发现 `.venv`、`venv`、`env` 等本地虚拟环境。
+- 已在 `backend/.venv` 创建本地虚拟环境；该目录已被 `.gitignore` 忽略。
+- 已安装 `backend/requirements.txt` 和 `ruff`。
+- CI 工作流中 `ruff` 是在 lint 步骤单独安装，因此本次不修改 `requirements.txt`。
 
-进入阶段 1 前建议先做一个独立小任务：
+基线过程中发现并修复：
 
-1. 新建不纳入 Git 的本地虚拟环境，或确认团队约定的 Python 环境。
-2. 安装 `backend/requirements.txt`。
-3. 明确 `ruff` 来源：加入开发依赖文件，或记录团队使用的全局工具安装方式。
-4. 重新运行后端基线命令。
+- `BusinessError` 被全局异常处理器转换为 JSON 响应时，如果请求链路没有写入 `request.state.request_id`，旧写法会把不可序列化的 `State` 对象放入响应体，导致本应返回 4xx 的业务异常变成 `TypeError: Object of type State is not JSON serializable`。
+- 修复位置：`backend/app/utils/errors.py`。
 
 ### 2.2 前端
 
@@ -206,12 +206,11 @@ status: done
 
 ## 8. 进入阶段 1 前的处理建议
 
-1. 先补齐后端依赖环境，再重新跑：
-   - `python -m ruff check app/`
-   - `python -m pytest tests/test_pipeline_stages.py`
-   - `python -m pytest tests/test_classification.py`
-   - `python -m pytest tests/test_api_integration.py`
-2. 如果暂时不补环境，阶段 1 每次拆分后至少要通过 Python 语法检查，例如 `python -m compileall app`。
+1. 后端拆分阶段统一使用 `backend/.venv/Scripts/python.exe` 运行门禁。
+2. 阶段 1 每次拆分后至少运行：
+   - `.\.venv\Scripts\python.exe -m ruff check app/`
+   - `.\.venv\Scripts\python.exe -m pytest tests/test_pipeline_stages.py`
+   - 涉及 API 响应时追加 `.\.venv\Scripts\python.exe -m pytest tests/test_api_integration.py`
 3. 前端阶段拆分可直接依赖本次通过的 lint、vitest、build 和导入阶段 E2E 作为基线。
 
 ## 9. 变更记录
@@ -219,3 +218,4 @@ status: done
 | 日期 | 变更内容 | 负责人 |
 |---|---|---|
 | 2026-06-26 | 创建阶段 0 基线与边界清单 | Codex |
+| 2026-06-26 | 补齐后端虚拟环境，修复错误响应序列化问题，并更新后端基线结果 | Codex |
