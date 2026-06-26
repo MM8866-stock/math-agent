@@ -135,6 +135,7 @@ flowchart TD
 | 阶段 0 | 已完成 | 已创建阶段 0 基线与边界清单报告；前端 lint/test/build/E2E 通过；后端测试环境已补齐 |
 | 阶段 1 | 已完成 | `backend/app/tasks/parse_tasks.py` 从 1883 行降到 436 行；导入阶段实现已拆到 `backend/app/tasks/import_pipeline/`；后端 `ruff check app/` 和 `python -m pytest tests/` 通过 |
 | 阶段 2 | 已完成 | `backend/app/services/classification_service.py` 从 1659 行降到 211 行；分类实现已拆到 `backend/app/services/classification/`；`ruff check app/`、`tests/test_classification.py`、`tests/test_pipeline_stages.py` 通过 |
+| 阶段 3 | 已完成 | `backend/app/api/files.py` 从 1517 行降到 461 行；`backend/app/api/drafts.py` 从 1369 行降到 395 行；文件和草稿业务已下沉到 `backend/app/services/files/`、`backend/app/services/drafts/`；`ruff check app/`、`tests/test_api_integration.py`、`tests/test_classification.py` 通过 |
 
 ## 5. 阶段 0：保护网和边界清单
 
@@ -438,6 +439,46 @@ backend/app/services/
 - 提交 1：下沉 `files.py` 的存储、查询、批次和导入控制逻辑。
 - 提交 2：下沉 `drafts.py` 的校验、源追踪、元数据和发布逻辑。
 
+### 8.9 实施结果
+
+阶段 3 已完成，最终结构如下：
+
+```text
+backend/app/services/
+├── files/
+│   ├── constants.py                # 导入状态、默认租户用户、上传限制等常量
+│   ├── import_batches.py           # 批次查找和创建
+│   ├── import_control.py           # retry、pause、cancel、bulk action、Celery revoke
+│   ├── queries.py                  # 文件列表、批次列表、详情、patch、页面查询
+│   ├── serializers.py              # FileInfo、latest task、批次摘要组装
+│   ├── stage_state.py              # 阶段快照和 retry_from 归一化
+│   ├── storage.py                  # 上传保存、路径解析、产物清理
+│   └── upload.py                   # 上传去重、文件记录、调度任务创建
+└── drafts/
+    ├── classification.py           # 手动重跑单题分类
+    ├── editing.py                  # 草稿人工修订、批量内容 ready、软删除
+    ├── metadata.py                 # 元数据确认、跳过、接受/拒绝建议、批量跳过
+    ├── publishing.py               # 发布校验、草稿转正式题、血缘记录、批量发布
+    └── queries.py                  # 草稿列表、详情、溯源、建议历史、导入问题查询
+```
+
+实际提交：
+
+- `cfcf816`：下沉文件导入基础服务。
+- `cb0b659`：下沉文件查询和上传编排。
+- `d28cf9e`：下沉草稿发布服务。
+- `6d7aade`：下沉草稿查询和状态服务。
+
+验收结果：
+
+- `cd backend; .\.venv\Scripts\python.exe -m ruff check app/`：通过。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_api_integration.py`：45 个用例通过，2 个警告。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_classification.py`：22 个用例通过，2 个警告。
+
+说明：
+
+- `tests/test_pipeline_stages.py` 在本轮后续复跑时因环境条件全部跳过；阶段 3 涉及的文件 API 重试、批量、patch 等路径由 `tests/test_api_integration.py` 有效覆盖。
+
 ## 9. 阶段 4：拆后端切题流水线
 
 ### 9.1 当前状态
@@ -735,3 +776,4 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 | 2026-06-26 | 开始执行阶段 0，新增基线与边界清单报告 | Codex |
 | 2026-06-26 | 完成阶段 1：拆分导入任务状态、MinerU、切题、分类、调度、兼容和纠错执行模块 | Codex |
 | 2026-06-26 | 完成阶段 2：拆分分类 taxonomy、prompt、topic matching、LLM 网关、响应解析、难度评分、元数据建议和应用编排模块 | Codex |
+| 2026-06-26 | 完成阶段 3：下沉文件 API 和草稿 API 的上传、查询、导入控制、元数据、发布和编辑业务逻辑 | Codex |
