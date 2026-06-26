@@ -34,7 +34,10 @@ from app.tasks.import_pipeline.errors import (
 from app.tasks.import_pipeline.stage_state import (
     set_stage as _set_stage,
 )
-from app.tasks.import_pipeline.mineru_stage import run_mineru_stage as _run_mineru_stage
+from app.tasks.import_pipeline.mineru_stage import (
+    run_mineru_stage as _run_mineru_stage,
+    should_retry_docx_as_pdf,
+)
 from app.tasks.import_pipeline.split_stage import run_split_stage as _run_split_stage
 from app.tasks.import_pipeline.task_state import (
     fail_task as _fail_task,
@@ -45,6 +48,19 @@ from app.tasks.import_pipeline.task_state import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _should_retry_docx_as_pdf(exc):
+    """兼容旧测试和旧内部引用的 DOCX 转 PDF 重试判断入口。
+
+    参数:
+        exc: MinerU 解析 DOCX 时抛出的业务异常。
+
+    返回:
+        仅当错误疑似来自 DOCX 格式或转换问题时返回 True。
+    """
+
+    return should_retry_docx_as_pdf(exc)
 
 
 @celery_app.task(bind=True, name="app.tasks.dispatch_import_pipeline")
