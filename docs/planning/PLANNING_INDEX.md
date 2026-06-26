@@ -17,7 +17,7 @@
 - 🔄 [导入流程三段式拆分](./split-import-pipeline-2026-06-18.md)（2026-06-18）：把单任务 `parse_file_pipeline` 拆成 MinerU 解析 / 切题 / 分类三个独立 Celery 任务，支持阶段重试。
 - 🔄 [本地开发与远端部署分离](./remote-local-dev-deployment-plan-2026-06-18.md)（2026-06-18）：把源码开发与服务器运行态拆开，统一数据库、Redis 和中间产物到服务器侧。
 - 🟡 [批量导入工作台与断点续跑](./batch-import-workbench-plan-2026-06-19.md)（2026-06-19）：把导入页升级为批次化工作台，支持 100 文件批量操作、状态保持和断点续跑。
-- 🟢 [代码结构阶段优化](./code-structure-optimization-plan-2026-06-26.md)（2026-06-26）：已完成阶段 0 基线、边界清单和后端测试环境补齐，下一步拆分后端导入任务大文件。
+- 🟢 [代码结构阶段优化](./code-structure-optimization-plan-2026-06-26.md)（2026-06-26）：已完成阶段 0 和阶段 1，导入任务大文件已拆到 `import_pipeline/`，下一步拆分类服务。
 
 ## 计划中的功能
 

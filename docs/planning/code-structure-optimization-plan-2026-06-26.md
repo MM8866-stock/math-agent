@@ -128,6 +128,14 @@ flowchart TD
 | 阶段 6 | 拆 `frontend/src/lib/api.ts` | 1 | 全项目引用迁移或兼容导出通过 |
 | 阶段 7 | 删除过时兼容层、更新文档 | 1 | 全量质量门禁通过 |
 
+### 4.1 当前执行进度
+
+| 阶段 | 状态 | 当前证据 |
+|---|---|---|
+| 阶段 0 | 已完成 | 已创建阶段 0 基线与边界清单报告；前端 lint/test/build/E2E 通过；后端测试环境已补齐 |
+| 阶段 1 | 已完成 | `backend/app/tasks/parse_tasks.py` 从 1883 行降到 436 行；导入阶段实现已拆到 `backend/app/tasks/import_pipeline/`；后端 `ruff check app/` 和 `python -m pytest tests/` 通过 |
+| 阶段 2 | 待开始 | 下一步拆 `backend/app/services/classification_service.py` |
+
 ## 5. 阶段 0：保护网和边界清单
 
 ### 5.1 目标
@@ -687,3 +695,4 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 |---|---|---|
 | 2026-06-26 | 创建代码结构阶段优化计划 | Codex |
 | 2026-06-26 | 开始执行阶段 0，新增基线与边界清单报告 | Codex |
+| 2026-06-26 | 完成阶段 1：拆分导入任务状态、MinerU、切题、分类、调度、兼容和纠错执行模块 | Codex |
