@@ -174,10 +174,13 @@ def error_response(
     返回:
         FastAPI 可直接返回的 JSONResponse。
     """
-    # 每个错误响应都带 request_id，方便用户截图后按日志链路排查。
-    request_id = getattr(request, "state", None) and getattr(
-        request.state, "request_id", None
-    )
+    # 每个错误响应都带 request_id，方便用户截图后按日志链路排查；测试或部分中间件链路可能没有写入该字段。
+    request_id = None
+    if request is not None:
+        state = getattr(request, "state", None)
+        request_id_value = getattr(state, "request_id", None) if state is not None else None
+        if isinstance(request_id_value, str):
+            request_id = request_id_value
     body = {
         "error": {
             "code": code.value if isinstance(code, ErrorCode) else code,

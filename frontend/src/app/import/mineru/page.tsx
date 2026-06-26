@@ -1,4 +1,4 @@
-import { ImportStagePage } from "@/components/ImportStagePage";
+import { ImportStagePage } from "@/features/import-stage/ImportStagePage";
 
 /**
  * 渲染 MinerU 解析阶段页面。

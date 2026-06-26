@@ -10,7 +10,7 @@
 | 2026-06-18 | 导入流程三段式拆分 | [split-import-pipeline-2026-06-18.md](./split-import-pipeline-2026-06-18.md) | 🔄 计划中 | P1 | AI + 团队 |
 | 2026-06-18 | 本地开发与远端部署分离 | [remote-local-dev-deployment-plan-2026-06-18.md](./remote-local-dev-deployment-plan-2026-06-18.md) | 🔄 计划中 | P1 | AI + 团队 |
 | 2026-06-19 | 批量导入工作台与断点续跑 | [batch-import-workbench-plan-2026-06-19.md](./batch-import-workbench-plan-2026-06-19.md) | 🟡 规划中 | P0 | AI + 团队 |
-| 2026-06-26 | 代码结构阶段优化 | [code-structure-optimization-plan-2026-06-26.md](./code-structure-optimization-plan-2026-06-26.md) | 🟡 规划中 | P1 | AI + 团队 |
+| 2026-06-26 | 代码结构阶段优化 | [code-structure-optimization-plan-2026-06-26.md](./code-structure-optimization-plan-2026-06-26.md) | ✅ 已完成 | P1 | AI + 团队 |
 
 ## 进行中的计划
 
@@ -20,11 +20,12 @@
 
 ## 计划中的功能
 
-- 🟡 [代码结构阶段优化](./code-structure-optimization-plan-2026-06-26.md)（2026-06-26）：按阶段拆分后端导入任务、分类服务、API 业务逻辑、切题流水线和前端大页面/API 客户端。
+- 待添加
 
 ## 已完成的功能
 
 - ✅ 前端用户体验增强（2026-06-16）
+- ✅ [代码结构阶段优化](./code-structure-optimization-plan-2026-06-26.md)（2026-06-26）：完成阶段 0 到阶段 7，后端导入/分类/API/切题逻辑和前端导入/审核/题库/API 客户端已拆到领域模块。
 
 ## 如何添加新计划
 

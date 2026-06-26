@@ -1,12 +1,6 @@
 "use client";
 
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Skeleton } from "@/components/Skeleton";
 import LatexRenderer from "@/components/LatexRenderer";
@@ -24,6 +18,19 @@ import {
   getQualityStatusTone,
   getStatusLabel,
 } from "@/lib/status-labels";
+import { FieldBlock } from "./_components/FieldBlock";
+import { renderHighlightedText } from "./_utils/highlight";
+import {
+  TYPE_LABEL,
+  formatSourcePages,
+  getAnswerPreview,
+  getContentHint,
+  getDifficultyEvidence,
+  getDifficultyEvidenceLabel,
+  getMetadataHint,
+  getSubjectLabel,
+  getTopicText,
+} from "./_utils/labels";
 
 type ViewMode = "cards" | "table";
 
@@ -63,281 +70,6 @@ const EMPTY_SEARCH_FORM: SearchFormState = {
   sortMode: "newest",
   pageSize: 100,
 };
-
-const TYPE_LABEL: Record<string, string> = {
-  choice: "选择题",
-  fill_blank: "填空题",
-  subjective: "解答题",
-  proof: "证明题",
-};
-
-const SUBJECT_LABEL: Record<string, string> = {
-  math: "数学",
-  physics: "物理",
-  chemistry: "化学",
-};
-
-const DIFFICULTY_EVIDENCE_LABEL: Record<string, string> = {
-  step_depth: "步骤层级",
-  method_entry: "方法入口",
-  exam_position: "考查位置",
-  case_parameter: "分类与参数",
-  knowledge_span: "知识跨度",
-  calculation_load: "计算量",
-  condition_transform: "条件转化",
-  representation_integration: "表征整合",
-};
-
-/**
- * 获取学科中文标签。
- *
- * 参数:
- * subject: 后端学科标识。
- *
- * 返回:
- * 中文学科名；未知值返回原值。
- */
-function getSubjectLabel(subject?: string | null) {
-  if (!subject) return "-";
-  return SUBJECT_LABEL[subject] || subject;
-}
-
-/**
- * 生成答案预览文本。
- *
- * 参数:
- * answer: 正式题答案文本。
- *
- * 返回:
- * 最多 80 字的答案摘要；无答案时返回缺答案。
- */
-function getAnswerPreview(answer?: string | null) {
-  if (!answer) return "缺答案";
-  return answer.length > 80 ? `${answer.slice(0, 80)}...` : answer;
-}
-
-/**
- * 生成题目知识点和难度摘要。
- *
- * 参数:
- * item: 包含知识点、难度标签和难度分的题目摘要。
- *
- * 返回:
- * 主知识点、难度标签和难度分拼接文本。
- */
-function getTopicText(item: Pick<QuestionSummary, "knowledge_points" | "difficulty_label" | "difficulty_score">) {
-  // 卡片上优先展示主知识点、难度标签和难度分，帮助快速判断题目定位。
-  const topic = item.knowledge_points?.[0]?.name || "未分类";
-  const difficulty = item.difficulty_label || "未定难度";
-  const score = item.difficulty_score != null ? ` · ${item.difficulty_score}分` : "";
-  return `${topic} · ${difficulty}${score}`;
-}
-
-/**
- * 生成元数据状态说明。
- *
- * 参数:
- * status: 元数据状态值。
- *
- * 返回:
- * 告知题库使用风险的中文提示。
- */
-function getMetadataHint(status?: string | null) {
-  // 元数据提示告诉用户这道题能否稳定用于筛选、组卷和质量审计。
-  if (status === "confirmed") return "知识点和难度已人工确认。";
-  if (status === "suggested") return "当前是系统建议，建议在审核页确认后再用于组卷。";
-  if (status === "failed") return "自动分类失败，需要人工补充知识点和难度。";
-  if (status === "skipped") return "本题已跳过元数据确认，筛选和组卷命中可能不稳定。";
-  return "尚未完成知识点和难度处理。";
-}
-
-/**
- * 生成内容状态说明。
- *
- * 参数:
- * status: 内容状态值。
- *
- * 返回:
- * 面向题库使用风险的中文提示。
- */
-function getContentHint(status?: string | null) {
-  // 内容状态提示面向题库使用风险，而不是重复展示后端状态值。
-  if (status === "published") return "题目已经发布到正式题库。";
-  if (status === "ready") return "内容已标记为可入库。";
-  if (status === "needs_review") return "题干、答案或解析仍建议复核。";
-  if (status === "rejected") return "内容已拒绝入库。";
-  return "内容状态尚未判定。";
-}
-
-/**
- * 从难度元数据中提取可展示证据。
- *
- * 参数:
- * meta: 正式题难度元数据。
- *
- * 返回:
- * 非空维度证据键值列表。
- */
-function getDifficultyEvidence(meta?: Record<string, unknown> | null) {
-  // 难度评分 evidence 是结构化 JSON，页面只展示非空维度，避免噪声占屏。
-  const evidence = meta?.evidence;
-  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
-    return [];
-  }
-
-  return Object.entries(evidence as Record<string, unknown>)
-    .map(([key, value]) => [key, String(value || "").trim()] as const)
-    .filter(([, value]) => value.length > 0);
-}
-
-/**
- * 获取难度证据维度中文标签。
- *
- * 参数:
- * key: 难度维度 key。
- *
- * 返回:
- * 中文维度名；未知维度返回原 key。
- */
-function getDifficultyEvidenceLabel(key: string) {
-  return DIFFICULTY_EVIDENCE_LABEL[key] || key;
-}
-
-/**
- * 格式化题目来源页码。
- *
- * 参数:
- * pages: 题目来源页数组。
- *
- * 返回:
- * 页码列表文本；没有来源时返回占位符。
- */
-function formatSourcePages(pages?: Array<Record<string, unknown>> | null) {
-  if (!pages || pages.length === 0) return "-";
-
-  return pages
-    .map((page) => {
-      const pageNo = page.page_no;
-      return typeof pageNo === "number" ? `第 ${pageNo} 页` : null;
-    })
-    .filter(Boolean)
-    .join("、") || `${pages.length} 处来源`;
-}
-
-/**
- * 渲染带关键词高亮的题干文本。
- *
- * 参数:
- * text: 原始题干文本。
- * keyword: 搜索关键词。
- * fileId: 题目来源文件编号，用于渲染 MinerU 图片。
- *
- * 返回:
- * 保留公式结构并高亮普通文本命中的 React 节点。
- */
-function renderHighlightedText(
-  text: string,
-  keyword: string,
-  fileId?: string | null,
-): React.ReactNode {
-  // 关键词高亮只处理普通文本片段，公式交给 LatexRenderer，避免破坏 $...$ 结构。
-  const trimmedKeyword = keyword.trim();
-  if (!trimmedKeyword) return <LatexRenderer text={text} fileId={fileId ?? undefined} />;
-
-  const parts: React.ReactNode[] = [];
-  const latexPattern = /\$\$[\s\S]*?\$\$|\$[^$\n]+?\$/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = latexPattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(
-        renderHighlightedPlainText(
-          text.slice(lastIndex, match.index),
-          trimmedKeyword,
-          `text-${lastIndex}`,
-        ),
-      );
-    }
-    parts.push(
-      <LatexRenderer key={`latex-${match.index}`} text={match[0]} fileId={fileId ?? undefined} />,
-    );
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(
-      renderHighlightedPlainText(
-        text.slice(lastIndex),
-        trimmedKeyword,
-        `text-${lastIndex}`,
-      ),
-    );
-  }
-
-  return parts.length > 0 ? parts : <LatexRenderer text={text} fileId={fileId ?? undefined} />;
-}
-
-/**
- * 高亮普通文本中的搜索关键词。
- *
- * 参数:
- * text: 不包含公式的普通文本片段。
- * trimmedKeyword: 已去首尾空白的关键词。
- * keyPrefix: React key 前缀。
- *
- * 返回:
- * 普通文本和 mark 节点数组。
- */
-function renderHighlightedPlainText(
-  text: string,
-  trimmedKeyword: string,
-  keyPrefix: string,
-) {
-  // 用户输入先转义再生成正则，防止特殊字符把搜索词当成正则语法。
-  const escapedKeyword = trimmedKeyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const keywordPattern = new RegExp(`(${escapedKeyword})`, "gi");
-  const parts = text.split(keywordPattern);
-
-  return parts.map((part, index) => {
-    if (part.toLocaleLowerCase() !== trimmedKeyword.toLocaleLowerCase()) {
-      return <React.Fragment key={`${keyPrefix}-${index}`}>{part}</React.Fragment>;
-    }
-
-    return (
-      <mark key={`${keyPrefix}-${index}`} className="rounded bg-yellow-200 px-1">
-        {part}
-      </mark>
-    );
-  });
-}
-
-/**
- * 渲染题目详情中的字段块。
- *
- * 参数:
- * label: 字段标题。
- * children: 字段内容。
- *
- * 返回:
- * 带标题和内容的详情块。
- */
-function FieldBlock({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="rounded-2xl border bg-white p-4">
-      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-        {label}
-      </p>
-      <div className="text-sm text-slate-800">{children}</div>
-    </div>
-  );
-}
 
 /**
  * 渲染正式题库搜索和详情页面。

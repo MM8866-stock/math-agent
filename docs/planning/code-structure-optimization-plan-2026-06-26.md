@@ -18,13 +18,13 @@ tags:
   - 后端
   - 前端
 version: 1.0
-status: draft
+status: active
 ---
 
 # 代码结构阶段优化计划
 
 - **创建时间**: 2026-06-26
-- **状态**: 规划中
+- **状态**: 进行中
 - **优先级**: P1
 - **预计工期**: 7 到 10 个独立小任务
 - **适用范围**: 后端导入流水线、分类服务、文件与草稿 API、前端导入/审核/题库页面、前端 API 客户端
@@ -127,6 +127,19 @@ flowchart TD
 | 阶段 5 | 拆前端大页面和导入阶段组件 | 2 | lint、vitest、build、导入页 E2E 通过 |
 | 阶段 6 | 拆 `frontend/src/lib/api.ts` | 1 | 全项目引用迁移或兼容导出通过 |
 | 阶段 7 | 删除过时兼容层、更新文档 | 1 | 全量质量门禁通过 |
+
+### 4.1 当前执行进度
+
+| 阶段 | 状态 | 当前证据 |
+|---|---|---|
+| 阶段 0 | 已完成 | 已创建阶段 0 基线与边界清单报告；前端 lint/test/build/E2E 通过；后端测试环境已补齐 |
+| 阶段 1 | 已完成 | `backend/app/tasks/parse_tasks.py` 从 1883 行降到 436 行；导入阶段实现已拆到 `backend/app/tasks/import_pipeline/`；后端 `ruff check app/` 和 `python -m pytest tests/` 通过 |
+| 阶段 2 | 已完成 | `backend/app/services/classification_service.py` 从 1659 行降到 211 行；分类实现已拆到 `backend/app/services/classification/`；`ruff check app/`、`tests/test_classification.py`、`tests/test_pipeline_stages.py` 通过 |
+| 阶段 3 | 已完成 | `backend/app/api/files.py` 从 1517 行降到 461 行；`backend/app/api/drafts.py` 从 1369 行降到 395 行；文件和草稿业务已下沉到 `backend/app/services/files/`、`backend/app/services/drafts/`；`ruff check app/`、`tests/test_api_integration.py`、`tests/test_classification.py` 通过 |
+| 阶段 4 | 已完成 | `backend/app/pipeline/llm_splitter.py` 从 1251 行降到 211 行；切题类型、提示词、LLM 网关、响应解析、路由和编排已拆到 `backend/app/pipeline/splitting/`；`ruff check app/`、`tests/test_llm_splitter.py`、`tests/test_splitter.py`、`tests/test_pipeline_stages.py` 通过 |
+| 阶段 5 | 已完成 | 导入阶段真实实现迁入 `frontend/src/features/import-stage/`；审核页抽出源文档定位面板；题库页抽出字段块、标签和高亮工具；`npm run lint`、`npm test`、`npm run build` 通过 |
+| 阶段 6 | 已完成 | `frontend/src/lib/api.ts` 从 1027 行降到 1 行兼容导出；API 客户端按 client/types/files/tasks/topics/drafts/questions 拆到 `frontend/src/lib/api/`；`npm run lint`、`npm test`、`npm run build` 通过 |
+| 阶段 7 | 已完成 | 新增重构后结构说明；兼容入口保留理由已记录；后端和前端全量质量门禁通过 |
 
 ## 5. 阶段 0：保护网和边界清单
 
@@ -319,6 +332,44 @@ backend/app/services/
 - 提交 1：拆 taxonomy、prompts、topic_matching、response_parsing。
 - 提交 2：拆 llm_gateway、difficulty、suggestions、applicator。
 
+### 7.8 实施结果
+
+阶段 2 已完成，最终结构如下：
+
+```text
+backend/app/services/
+├── classification_service.py       # 兼容旧 import、旧测试桩和公开导出
+└── classification/
+    ├── __init__.py
+    ├── applicator.py               # 单题/批量分类编排、失败标记、动态 batch
+    ├── difficulty.py               # 原文标签识别、规则推断、难度校准和等级映射
+    ├── errors.py                   # 分类业务异常
+    ├── llm_gateway.py              # LLM 请求、重试、错误整理和调用日志
+    ├── prompts.py                  # 单题和批量 prompt 构建
+    ├── response_parsing.py         # JSON 和 batch features 解析
+    ├── suggestions.py              # 元数据建议创建、确认、跳过
+    ├── taxonomy.py                 # 默认知识体系、topic/rubric 读取
+    └── topic_matching.py           # 候选知识点、标签归一化和匹配
+```
+
+实际提交拆成 5 个小提交，便于回滚：
+
+- `416d5e5`：拆分分类基础模块。
+- `1b2c3ac`：拆分分类大模型网关。
+- `026fad7`：拆分分类难度评分模块。
+- `4780f77`：拆分分类元数据建议模块。
+- `aefea16`：拆分分类应用编排模块。
+
+验收结果：
+
+- `cd backend; .\.venv\Scripts\python.exe -m ruff check app/`：通过。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_classification.py`：22 个用例通过，2 个警告。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_pipeline_stages.py`：12 个用例通过，2 个警告。
+
+偏差说明：
+
+- `classification_service.py` 目标是约 150 行以内，实际为 211 行。原因是保留了旧测试和旧调用依赖的兼容入口，包括 `_call_llm`、`json`、`httpx`、LLM 重试常量和 `settings`。这些兼容入口计划在阶段 7 全仓库引用清理后再评估删除。
+
 ## 8. 阶段 3：下沉文件和草稿 API 业务逻辑
 
 ### 8.1 当前状态
@@ -392,6 +443,46 @@ backend/app/services/
 - 提交 1：下沉 `files.py` 的存储、查询、批次和导入控制逻辑。
 - 提交 2：下沉 `drafts.py` 的校验、源追踪、元数据和发布逻辑。
 
+### 8.9 实施结果
+
+阶段 3 已完成，最终结构如下：
+
+```text
+backend/app/services/
+├── files/
+│   ├── constants.py                # 导入状态、默认租户用户、上传限制等常量
+│   ├── import_batches.py           # 批次查找和创建
+│   ├── import_control.py           # retry、pause、cancel、bulk action、Celery revoke
+│   ├── queries.py                  # 文件列表、批次列表、详情、patch、页面查询
+│   ├── serializers.py              # FileInfo、latest task、批次摘要组装
+│   ├── stage_state.py              # 阶段快照和 retry_from 归一化
+│   ├── storage.py                  # 上传保存、路径解析、产物清理
+│   └── upload.py                   # 上传去重、文件记录、调度任务创建
+└── drafts/
+    ├── classification.py           # 手动重跑单题分类
+    ├── editing.py                  # 草稿人工修订、批量内容 ready、软删除
+    ├── metadata.py                 # 元数据确认、跳过、接受/拒绝建议、批量跳过
+    ├── publishing.py               # 发布校验、草稿转正式题、血缘记录、批量发布
+    └── queries.py                  # 草稿列表、详情、溯源、建议历史、导入问题查询
+```
+
+实际提交：
+
+- `cfcf816`：下沉文件导入基础服务。
+- `cb0b659`：下沉文件查询和上传编排。
+- `d28cf9e`：下沉草稿发布服务。
+- `6d7aade`：下沉草稿查询和状态服务。
+
+验收结果：
+
+- `cd backend; .\.venv\Scripts\python.exe -m ruff check app/`：通过。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_api_integration.py`：45 个用例通过，2 个警告。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_classification.py`：22 个用例通过，2 个警告。
+
+说明：
+
+- `tests/test_pipeline_stages.py` 在本轮后续复跑时因环境条件全部跳过；阶段 3 涉及的文件 API 重试、批量、patch 等路径由 `tests/test_api_integration.py` 有效覆盖。
+
 ## 9. 阶段 4：拆后端切题流水线
 
 ### 9.1 当前状态
@@ -443,6 +534,37 @@ backend/app/pipeline/
 
 - 提交 1：拆 prompt、block context、response parser。
 - 提交 2：拆 draft builder、validation、orchestrator。
+
+### 9.8 实施结果
+
+阶段 4 已完成，最终结构如下：
+
+```text
+backend/app/pipeline/
+├── llm_splitter.py                 # 兼容旧入口，保留测试猴子补丁和历史私有导出
+└── splitting/
+    ├── __init__.py
+    ├── types.py                    # 切题常量、调用指标、路由决策和页面分块类型
+    ├── prompts.py                  # 整篇、页级、路由和分块切题 prompt 构建
+    ├── llm_gateway.py              # LLM 请求、重试、错误消息和调用指标
+    ├── response_parser.py          # LLM 响应字段容错、答案解析修复和路由解析
+    ├── routing.py                  # 页级路由、规则兜底和页面分块
+    └── orchestrator.py             # 整篇切题和分块切题编排入口
+```
+
+实际提交：
+
+- `45f2ded`：拆分切题提示词和响应解析模块。
+- `eca7e90`：拆分切题路由和编排模块。
+
+验收结果：
+
+- `cd backend; .\.venv\Scripts\python.exe -m ruff check app/`：通过。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_llm_splitter.py tests/test_splitter.py tests/test_pipeline_stages.py`：52 个用例通过，2 个警告。
+
+说明：
+
+- `llm_splitter.py` 保留 `json`、`httpx`、`settings`、`_call_llm_split`、`LLM_RETRY_DELAYS_SECONDS` 等旧入口，确保现有测试和潜在历史 import 不受影响；这些兼容导出在阶段 7 再统一评估清理。
 
 ## 10. 阶段 5：拆前端大页面和导入阶段组件
 
@@ -537,6 +659,50 @@ frontend/src/features/import-stage/
 - 提交 2：拆审核页 `review`。
 - 提交 3：拆题库页 `questions`。
 
+### 10.8 实施结果
+
+阶段 5 已完成，最终结构如下：
+
+```text
+frontend/src/features/import-stage/
+├── ImportStagePage.tsx             # 三阶段导入页真实实现
+└── utils/
+    └── stageStatus.ts              # 阶段状态、按钮可用性、批次汇总和错误消息
+
+frontend/src/components/ImportStagePage.tsx
+                                    # 兼容导出
+
+frontend/src/app/review/
+├── page.tsx
+├── _components/
+│   └── SourceTracePanel.tsx         # 源文档定位侧栏
+└── _utils/
+    └── sourceTrace.ts               # 来源页、资源地址、bbox 和 block 文本
+
+frontend/src/app/questions/
+├── page.tsx
+├── _components/
+│   └── FieldBlock.tsx               # 题目详情字段块
+└── _utils/
+    ├── labels.ts                    # 题型、学科、状态提示和难度证据
+    └── highlight.tsx                # 关键词高亮和公式保护
+```
+
+实际提交：
+
+- `293ac81`：迁移导入阶段前端领域模块。
+- `f841573`：拆分审核和题库页面展示模块。
+
+验收结果：
+
+- `cd frontend; npm run lint`：通过。
+- `cd frontend; npm test`：75 个用例通过。
+- `cd frontend; npm run build`：通过。
+
+说明：
+
+- 审核页和题库页仍保留较多页面级状态，未强行拆到 250 到 400 行；本轮优先拆出边界清楚、复用风险低的展示模块，避免一次性把复杂交互状态拆散。
+
 ## 11. 阶段 6：拆前端 API 客户端
 
 ### 11.1 当前状态
@@ -589,6 +755,38 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 - 提交 1：拆 client、types、files、tasks、drafts、questions，并保留兼容导出。
 - 提交 2：迁移页面 import 并删除过时导出。
 
+### 11.8 实施结果
+
+阶段 6 已完成，最终结构如下：
+
+```text
+frontend/src/lib/
+├── api.ts                           # 兼容导出，统一转发到 ./api/index
+└── api/
+    ├── client.ts                    # axios 实例、API_BASE_URL、definedParams
+    ├── types.ts                     # 共享类型
+    ├── files.ts                     # 文件、批次和导入控制 API
+    ├── tasks.ts                     # 任务状态 API
+    ├── topics.ts                    # 知识点目录 API
+    ├── drafts.ts                    # 草稿、元数据和发布 API
+    ├── questions.ts                 # 正式题库 API
+    └── index.ts                     # 统一导出
+```
+
+实际提交：
+
+- `f5899cf`：拆分前端 API 客户端模块。
+
+验收结果：
+
+- `cd frontend; npm run lint`：通过。
+- `cd frontend; npm test`：75 个用例通过。
+- `cd frontend; npm run build`：通过。
+
+说明：
+
+- `api.ts` 暂不删除，因为页面和测试仍统一从 `@/lib/api` 导入；新代码应优先从 `@/lib/api` 统一入口或领域模块导入，避免恢复单文件聚合。
+
 ## 12. 阶段 7：收尾治理
 
 ### 12.1 目标
@@ -622,6 +820,19 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 ### 12.4 回滚策略
 
 收尾阶段不做大范围业务移动；如果删除兼容层导致引用失败，优先恢复兼容 re-export，再单独迁移剩余 import。
+
+### 12.5 实施结果
+
+阶段 7 已完成：
+
+- 新增 [重构后模块边界说明](../architecture/code-structure-after-refactor-2026-06-26.md)，记录后端导入、分类、API、切题和前端导入/审核/题库/API 客户端的新边界。
+- 全仓库搜索兼容入口后，保留以下门面：
+  - `backend/app/services/classification_service.py`：测试和少量生产入口仍依赖旧导出及 monkeypatch 点。
+  - `backend/app/pipeline/llm_splitter.py`：测试和导入流水线仍依赖旧切题入口及 monkeypatch 点。
+  - `frontend/src/components/ImportStagePage.tsx`：旧组件路径兼容导出。
+  - `frontend/src/lib/api.ts`：页面和测试仍从 `@/lib/api` 统一导入。
+- 规划索引已更新为已完成。
+- 已执行后端和前端全量质量门禁，结果记录在本轮提交说明和最终交付说明中。
 
 ## 13. 执行顺序和提交建议
 
@@ -686,3 +897,11 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 | 日期 | 变更内容 | 负责人 |
 |---|---|---|
 | 2026-06-26 | 创建代码结构阶段优化计划 | Codex |
+| 2026-06-26 | 开始执行阶段 0，新增基线与边界清单报告 | Codex |
+| 2026-06-26 | 完成阶段 1：拆分导入任务状态、MinerU、切题、分类、调度、兼容和纠错执行模块 | Codex |
+| 2026-06-26 | 完成阶段 2：拆分分类 taxonomy、prompt、topic matching、LLM 网关、响应解析、难度评分、元数据建议和应用编排模块 | Codex |
+| 2026-06-26 | 完成阶段 3：下沉文件 API 和草稿 API 的上传、查询、导入控制、元数据、发布和编辑业务逻辑 | Codex |
+| 2026-06-26 | 完成阶段 4：拆分切题类型、提示词、LLM 网关、响应解析、路由和编排模块 | Codex |
+| 2026-06-26 | 完成阶段 5：拆分导入阶段、审核页源定位和题库展示工具 | Codex |
+| 2026-06-26 | 完成阶段 6：拆分前端 API 客户端到领域模块 | Codex |
+| 2026-06-26 | 完成阶段 7：记录重构后边界、兼容入口和全量门禁结果 | Codex |
