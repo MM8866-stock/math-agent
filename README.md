@@ -14,32 +14,53 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 
 ```text
 .
-├── backend/                 # FastAPI 后端、Celery 任务、SQLAlchemy 模型与 Alembic 迁移
-│   ├── app/api/             # REST API 路由
-│   ├── app/models/          # 数据库模型
-│   ├── app/pipeline/        # MinerU 解析、切题、绑定、置信度与 LLM 校正流水线
-│   ├── app/schemas/         # Pydantic 请求 / 响应模型
-│   ├── app/tasks/           # Celery 应用与解析任务
-│   └── tests/               # 后端单元与集成测试
-├── frontend/                # Next.js 前端工作台
-│   ├── src/app/             # 页面路由：导入、审核、题库
-│   ├── src/components/      # 上传器、草稿卡片、LaTeX 渲染等组件
-│   ├── src/lib/             # API 封装与导入工作台工具
-│   └── tests/               # Vitest / Testing Library / Playwright 测试
-├── docs/                    # 📚 项目文档中心
-│   ├── architecture/        # 架构设计文档（注：原有架构方案文档已迁移或移除）
-│   ├── design/             # 详细设计文档
-│   ├── planning/           # 功能规划和迭代计划
-│   ├── reviews/            # 代码审查报告
-│   ├── decisions/          # 架构决策记录（ADR）
-│   ├── reports/            # 分析报告和迁移报告
-│   ├── guides/             # 使用指南和最佳实践
-│   ├── DOCUMENTATION_GUIDE.md    # 文档管理指南
-│   ├── MEMORY_SYSTEM_GUIDE.md    # 记忆系统使用指南
-│   └── README.md           # 文档中心导航
-└── .claude/                # Claude Code 配置和记忆系统
-    ├── memory/             # 持久化记忆（项目知识、决策上下文）
-    └── MEMORY.md           # 记忆索引
+├── AGENTS.md                         # 跨工具协作规则、开发流程和质量门禁
+├── CLAUDE.md                         # Claude Code 入口说明，指向 AGENTS.md
+├── README.md                         # 项目入口说明、启动方式和目录总览
+├── backend/                          # FastAPI 后端、Celery 任务、SQLAlchemy 模型与 Alembic 迁移
+│   ├── alembic/                      # 数据库迁移脚本
+│   ├── app/
+│   │   ├── api/                      # REST API 路由；只处理参数、响应和错误映射
+│   │   ├── llm/                      # LLM 客户端与模型能力封装
+│   │   ├── models/                   # SQLAlchemy 数据库模型
+│   │   ├── pipeline/                 # MinerU、切题、绑定、置信度等流水线门面
+│   │   │   └── splitting/            # LLM 切题领域实现
+│   │   ├── schemas/                  # Pydantic 请求 / 响应模型
+│   │   ├── services/                 # 文件、草稿、分类等核心业务服务
+│   │   │   ├── classification/       # 知识点匹配、难度校准、LLM 分类和建议生命周期
+│   │   │   ├── drafts/               # 草稿查询、编辑、发布和手动分类
+│   │   │   └── files/                # 上传、批次、阶段控制和状态序列化
+│   │   ├── tasks/                    # Celery 应用与任务入口
+│   │   │   └── import_pipeline/      # 导入三阶段任务编排和状态写入
+│   │   └── utils/                    # 通用工具函数
+│   ├── logs/                         # 本地后端日志
+│   ├── storage/                      # 后端本地运行产物
+│   └── tests/                        # 后端单元与集成测试
+├── frontend/                         # Next.js 前端工作台
+│   ├── src/app/                      # 页面路由：导入、审核、题库、文件详情
+│   ├── src/components/               # 跨页面复用组件
+│   ├── src/features/import-stage/    # 导入三阶段页面实现和阶段状态工具
+│   ├── src/lib/api/                  # 按领域拆分的前端 API 客户端
+│   └── tests/                        # Vitest / Testing Library / Playwright 测试
+├── docs/                             # 项目文档中心
+│   ├── architecture/                 # 架构与模块边界说明
+│   ├── decisions/                    # 架构决策记录
+│   ├── design/                       # 详细设计文档
+│   ├── guides/                       # 使用指南和联调指南
+│   ├── planning/                     # 阶段计划和实施路线
+│   ├── reports/                      # 分析报告、测试记录和迁移报告
+│   ├── reviews/                      # 代码审查报告
+│   ├── DOCUMENTATION_GUIDE.md        # 文档管理指南
+│   ├── MEMORY_SYSTEM_GUIDE.md        # 记忆系统使用指南
+│   └── _教训账本.md                  # 已验证问题和规避规则
+├── scripts/                          # 本地开发服务启动和辅助脚本
+├── storage/                          # 项目级本地数据与导入产物
+├── test-results/                     # Playwright 等测试输出
+├── 高中讲义/                         # 本地讲义资料样例或导入素材
+├── .claude/                          # Claude Code 配置和项目知识层
+├── .github/                          # CI 工作流
+├── .qoder/                           # Qoder 本地配置
+└── .vscode/                          # VS Code 工作区配置
 ```
 
 ## 环境要求
