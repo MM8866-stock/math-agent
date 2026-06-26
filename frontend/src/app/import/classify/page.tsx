@@ -1,4 +1,4 @@
-import { ImportStagePage } from "@/components/ImportStagePage";
+import { ImportStagePage } from "@/features/import-stage/ImportStagePage";
 
 /**
  * 渲染分类阶段页面。
