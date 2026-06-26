@@ -6,7 +6,7 @@
 
 1. 读 `AGENTS.md`（跨工具标准，含语言规范、提交节奏、启动约定、多 Agent 协作规范）。
 2. 读 `.claude/MEMORY.md` 索引指向的记忆文件。
-3. 涉及历史决策 / 踩坑时读 `docs/decisions/`、`docs/_教训账本.md`。
+3. 涉及历史决策 / 踩坑时读 `docs/decisions/`、`docs/教训账本.md`。
 
 ## 主会话即 Supervisor
 
@@ -41,7 +41,7 @@
 - 改 `backend/`：`ruff check app/` → `python -m pytest tests/`
 - 改模型 / 迁移：额外 `alembic upgrade head`
 - 改 `frontend/`：`npm run lint` → `npm test` → `npm run build`
-- 联调 / 导入实测：按 `docs/guides/frontend-backend-integration-testing.md`，遵守教训账本 L-0001（验交付内容，不只验管道流动）
+- 联调 / 导入实测：按 `docs/guides/前后端联调测试指南.md`，遵守教训账本 L-0001（验交付内容，不只验管道流动）
 
 ## 本机与启动约定
 
@@ -53,7 +53,7 @@
 完成以下任一类事，**当场**写对应 markdown：
 
 - 定了重大架构决策 → `docs/decisions/`
-- 踩坑 / 被纠正 → `docs/_教训账本.md`（❌→✅→💡）
+- 踩坑 / 被纠正 → `docs/教训账本.md`（❌→✅→💡）
 - 只记"为什么"，不记"是什么"（"是什么"看代码）。
 
 ## 提交节奏

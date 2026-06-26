@@ -93,5 +93,5 @@ cat .claude/MEMORY.md
 
 **相关文档**: 
 - [[project-documentation-structure]] - 文档组织结构
-- `docs/MEMORY_SYSTEM_GUIDE.md` - 完整使用指南
-- `docs/guides/ai-collaboration.md` - AI 协作指南
+- `docs/记忆系统使用指南.md` - 完整使用指南
+- `docs/guides/人工智能协作指南.md` - AI 协作指南

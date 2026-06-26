@@ -22,7 +22,7 @@
   - Next.js 前端：`http://127.0.0.1:3000`
 - 除非用户明确要求手动分步启动或需要特殊启动参数，否则 agent 不应再分别手工启动后端、worker、前端。
 - 运行摘要默认写入：`C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json`
-- 做前后端联调、导入三阶段实测、上传控件或任务状态排查时，必须参考：`docs/guides/frontend-backend-integration-testing.md`
+- 做前后端联调、导入三阶段实测、上传控件或任务状态排查时，必须参考：`docs/guides/前后端联调测试指南.md`
 
 ## 多 Agent 协作规范（跨工具共享规则）
 
@@ -60,7 +60,7 @@
 - 改 `backend/`：`ruff check app/` → `python -m pytest tests/`
 - 改模型 / 迁移：额外 `alembic upgrade head`
 - 改 `frontend/`：`npm run lint` → `npm test`（vitest run）→ `npm run build`
-- 联调 / 导入实测：按 `docs/guides/frontend-backend-integration-testing.md`，并遵守教训账本 L-0001（验交付内容而非管道流动）
+- 联调 / 导入实测：按 `docs/guides/前后端联调测试指南.md`，并遵守教训账本 L-0001（验交付内容而非管道流动）
 
 ### 防重复与幂等
 

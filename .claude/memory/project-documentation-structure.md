@@ -32,7 +32,7 @@ metadata:
 **How to apply**:
 - AI 生成文档时自动使用对应的模板和命名格式
 - 文档头部包含元数据（生成者、生成时间、任务类型）
-- 每个子目录维护索引文件（如 `PLANNING_INDEX.md`）
+- 每个子目录维护索引文件（如 `规划文档索引.md`）
 - 文档应包含"为什么"的上下文，不只是"做什么"
 
 **相关文档**: 
@@ -40,5 +40,5 @@ metadata:
 - [[project-memory-system]] - 记忆系统使用指南
 
 **相关文件**:
-- `docs/DOCUMENTATION_GUIDE.md` - 详细规范
-- `docs/README.md` - 文档中心导航
+- `docs/文档管理指南.md` - 详细规范
+- `docs/文档中心.md` - 文档中心导航

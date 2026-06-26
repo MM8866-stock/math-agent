@@ -50,9 +50,9 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核与检索
 │   ├── planning/                     # 阶段计划和实施路线
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
-│   ├── DOCUMENTATION_GUIDE.md        # 文档管理指南
-│   ├── MEMORY_SYSTEM_GUIDE.md        # 记忆系统使用指南
-│   └── _教训账本.md                  # 已验证问题和规避规则
+│   ├── 文档管理指南.md                # 文档管理指南
+│   ├── 记忆系统使用指南.md            # 记忆系统使用指南
+│   └── 教训账本.md                    # 已验证问题和规避规则
 ├── scripts/                          # 本地开发服务启动和辅助脚本
 ├── storage/                          # 项目级本地数据与导入产物
 ├── test-results/                     # Playwright 等测试输出
@@ -183,7 +183,7 @@ npm run test:e2e
 - **架构决策**: `docs/decisions/` - 重大技术决策（ADR）
 - **使用指南**: `docs/guides/` - 开发指南和最佳实践
 
-📖 查看 [文档中心导航](./docs/README.md) 了解完整的文档结构。
+📖 查看 [文档中心导航](./docs/文档中心.md) 了解完整的文档结构。
 
 ### 记忆系统
 
@@ -192,7 +192,7 @@ npm run test:e2e
 - **索引**: `.claude/MEMORY.md` - 记忆清单（每个会话自动加载）
 - **用途**: 记录架构决策原因、代码约定、测试策略等不易从代码推断的上下文
 
-🧠 查看 [记忆系统使用指南](./docs/MEMORY_SYSTEM_GUIDE.md) 了解如何使用。
+🧠 查看 [记忆系统使用指南](./docs/记忆系统使用指南.md) 了解如何使用。
 
 ### AI 协作指南
 
@@ -202,7 +202,7 @@ npm run test:e2e
 - 使用 `/mem-search` 检索历史知识
 - 使用 `/verify` 验证功能实现
 
-🤝 查看 [AI 协作指南](./docs/guides/ai-collaboration.md) 了解最佳实践。
+🤝 查看 [AI 协作指南](./docs/guides/人工智能协作指南.md) 了解最佳实践。
 
 ## 清理说明
 
