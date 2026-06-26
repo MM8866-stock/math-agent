@@ -134,7 +134,7 @@ flowchart TD
 |---|---|---|
 | 阶段 0 | 已完成 | 已创建阶段 0 基线与边界清单报告；前端 lint/test/build/E2E 通过；后端测试环境已补齐 |
 | 阶段 1 | 已完成 | `backend/app/tasks/parse_tasks.py` 从 1883 行降到 436 行；导入阶段实现已拆到 `backend/app/tasks/import_pipeline/`；后端 `ruff check app/` 和 `python -m pytest tests/` 通过 |
-| 阶段 2 | 待开始 | 下一步拆 `backend/app/services/classification_service.py` |
+| 阶段 2 | 已完成 | `backend/app/services/classification_service.py` 从 1659 行降到 211 行；分类实现已拆到 `backend/app/services/classification/`；`ruff check app/`、`tests/test_classification.py`、`tests/test_pipeline_stages.py` 通过 |
 
 ## 5. 阶段 0：保护网和边界清单
 
@@ -326,6 +326,44 @@ backend/app/services/
 
 - 提交 1：拆 taxonomy、prompts、topic_matching、response_parsing。
 - 提交 2：拆 llm_gateway、difficulty、suggestions、applicator。
+
+### 7.8 实施结果
+
+阶段 2 已完成，最终结构如下：
+
+```text
+backend/app/services/
+├── classification_service.py       # 兼容旧 import、旧测试桩和公开导出
+└── classification/
+    ├── __init__.py
+    ├── applicator.py               # 单题/批量分类编排、失败标记、动态 batch
+    ├── difficulty.py               # 原文标签识别、规则推断、难度校准和等级映射
+    ├── errors.py                   # 分类业务异常
+    ├── llm_gateway.py              # LLM 请求、重试、错误整理和调用日志
+    ├── prompts.py                  # 单题和批量 prompt 构建
+    ├── response_parsing.py         # JSON 和 batch features 解析
+    ├── suggestions.py              # 元数据建议创建、确认、跳过
+    ├── taxonomy.py                 # 默认知识体系、topic/rubric 读取
+    └── topic_matching.py           # 候选知识点、标签归一化和匹配
+```
+
+实际提交拆成 5 个小提交，便于回滚：
+
+- `416d5e5`：拆分分类基础模块。
+- `1b2c3ac`：拆分分类大模型网关。
+- `026fad7`：拆分分类难度评分模块。
+- `4780f77`：拆分分类元数据建议模块。
+- `aefea16`：拆分分类应用编排模块。
+
+验收结果：
+
+- `cd backend; .\.venv\Scripts\python.exe -m ruff check app/`：通过。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_classification.py`：22 个用例通过，2 个警告。
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_pipeline_stages.py`：12 个用例通过，2 个警告。
+
+偏差说明：
+
+- `classification_service.py` 目标是约 150 行以内，实际为 211 行。原因是保留了旧测试和旧调用依赖的兼容入口，包括 `_call_llm`、`json`、`httpx`、LLM 重试常量和 `settings`。这些兼容入口计划在阶段 7 全仓库引用清理后再评估删除。
 
 ## 8. 阶段 3：下沉文件和草稿 API 业务逻辑
 
@@ -696,3 +734,4 @@ frontend/src/lib/api.ts             # 临时兼容导出，最终可删除
 | 2026-06-26 | 创建代码结构阶段优化计划 | Codex |
 | 2026-06-26 | 开始执行阶段 0，新增基线与边界清单报告 | Codex |
 | 2026-06-26 | 完成阶段 1：拆分导入任务状态、MinerU、切题、分类、调度、兼容和纠错执行模块 | Codex |
+| 2026-06-26 | 完成阶段 2：拆分分类 taxonomy、prompt、topic matching、LLM 网关、响应解析、难度评分、元数据建议和应用编排模块 | Codex |
