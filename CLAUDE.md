@@ -38,7 +38,7 @@
 
 ## 质量门禁（与 `.github/workflows/ci.yml` 一致）
 
-- 改 `backend/`：`ruff check app/` → `python -m pytest tests/`
+- 改后端：执行 `AGENTS.md` 中对应的后端质量门禁。
 - 改模型 / 迁移：额外 `alembic upgrade head`
 - 改 `frontend/`：`npm run lint` → `npm test` → `npm run build`
 - 联调 / 导入实测：按 `docs/guides/前后端联调测试指南.md`，遵守教训账本 L-0001（验交付内容，不只验管道流动）
