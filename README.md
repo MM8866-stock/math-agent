@@ -65,77 +65,206 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 
 ## 环境要求
 
-- Python 3.11+
-- Node.js 20+
-- PostgreSQL 16+
-- Redis 7+
-- MinerU API Token（真实解析时需要）
-- LibreOffice（DOCX 原生解析失败后的 PDF 兜底转换需要；也可通过 `LIBREOFFICE_PATH` 指定 `soffice` 路径）
+部署本项目前需要先准备好以下依赖：
 
-## 一键启动
+| 依赖 | 版本 | 用途 | 是否必需 |
+|------|------|------|----------|
+| Python | 3.11+ | 后端 FastAPI + Celery 运行时 | 必需 |
+| Node.js | 20+ | 前端 Next.js 构建与运行 | 必需 |
+| PostgreSQL | 16+ | 主数据库（题库、草稿、任务状态） | 必需 |
+| Redis | 7+ | Celery 消息队列与结果后端 | 必需 |
+| MinerU API Token | — | 真实文档解析（无 Token 只能跑不依赖解析的流程） | 真实解析时必需 |
+| LibreOffice | — | DOCX 原生解析失败后的 PDF 兜底转换 | 可选（处理 DOCX 时建议安装） |
+| 兼容 OpenAI 协议的 LLM 接口 | — | 切题、分类、复核等 LLM 能力 | LLM 流程必需 |
 
-Windows / PowerShell 环境下可直接运行：
+> 系统级依赖可能还需要 `libmagic`（`python-magic` 依赖）。Windows 上 `python-magic-bin` 已自带，Linux 需 `apt install libmagic1`，macOS 需 `brew install libmagic`。
+
+## 从零开始部署
+
+下面是在一台干净机器上把项目完整跑起来的步骤。开发态推荐用[一键启动脚本](#一键启动windows)，下面先讲清楚每一步在做什么，便于排错或迁移到其他环境。
+
+### 1. 获取代码
+
+```bash
+git clone <仓库地址> math-agent
+cd math-agent
+```
+
+### 2. 启动 PostgreSQL 与 Redis
+
+确保两者在本机监听默认端口（PostgreSQL `5432`、Redis `6379`），并创建数据库：
+
+```bash
+# 以 psql 为例，创建空库（库名需与 DATABASE_URL 一致，默认 questionbank）
+createdb questionbank
+# 或在 psql 中： CREATE DATABASE questionbank;
+```
+
+Docker 起依赖的最小示例：
+
+```bash
+docker run -d --name math-pg  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=questionbank -p 5432:5432 postgres:16
+docker run -d --name math-redis -p 6379:6379 redis:7
+```
+
+### 3. 配置后端环境变量
+
+项目已提供 `backend/.env.example`，复制为 `.env` 后按需修改（每项含义见[环境变量参数详解](#环境变量参数详解)）：
+
+```bash
+cd backend
+cp .env.example .env   # Windows PowerShell: Copy-Item .env.example .env
+```
+
+至少要确认 / 填写以下几项：
+
+- `DATABASE_URL_ASYNC` / `DATABASE_URL_SYNC`：指向第 2 步创建的库。
+- `REDIS_URL`：Redis 地址。
+- `MINERU_TOKEN`：真实解析所需，留空则解析阶段不可用。
+- `LLM_API_URL` / `LLM_API_KEY`：LLM 能力所需（单模型场景只配这组即可）。
+- `JWT_SECRET`：生产环境务必改成随机强密钥。
+
+### 4. 安装后端依赖并初始化数据库
+
+```bash
+# 仍在 backend/ 目录下
+python -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+alembic upgrade head             # 建表 / 迁移到最新版本
+```
+
+### 5. 启动后端与 Celery Worker
+
+```bash
+# 终端 A：API 服务
+uvicorn app.main:app --reload
+
+# 终端 B：异步解析 Worker（同样先激活 .venv）
+celery -A app.tasks.celery_app worker --loglevel=info
+```
+
+后端健康检查：<http://127.0.0.1:8000/api/v1/health>，返回正常即代表 API 与数据库连接就绪。
+
+> Windows 上 Celery 默认 prefork 池可能不稳定，建议加 `--pool=solo`（一键脚本已默认使用）。
+
+### 6. 启动前端
+
+```bash
+cd ../frontend
+npm ci
+# 如后端不在默认地址，需先设置 NEXT_PUBLIC_API_BASE_URL（见参数详解）
+npm run dev
+```
+
+默认访问地址：<http://127.0.0.1:3000>，前端默认请求 `http://127.0.0.1:8000/api/v1`。
+
+### 7. 验证
+
+打开前端导入页上传一份样例资料，观察任务状态推进；或参考 `docs/guides/前后端联调测试指南.md` 做导入三阶段实测。
+
+## 一键启动（Windows）
+
+Windows / PowerShell 环境下，完成上面第 1–4 步（依赖就绪、`.env` 配好、迁移已执行）后，可直接运行：
 
 ```powershell
 .\scripts\start-dev-services.ps1
 ```
 
-脚本会先检查 PostgreSQL(5432) 和 Redis(6379) 是否已就绪，然后自动执行 `alembic upgrade head`，并按需启动或复用：
+脚本会先检查 PostgreSQL(5432) 和 Redis(6379) 是否已就绪，自动执行 `alembic upgrade head`，并按需启动或复用：
 
 - FastAPI 后端：`http://127.0.0.1:8000/api/v1/health`
-- Celery worker
-- Next.js 前端：`http://127.0.0.1:3000`
+- Celery worker（默认 `--pool=solo`）
+- Next.js 前端：`http://127.0.0.1:3000`（自动注入 `NEXT_PUBLIC_API_BASE_URL`）
 
-运行日志和摘要会写到系统临时目录下的 `math-agent-dev-services`。
+可用 `-SkipBackend` / `-SkipWorker` / `-SkipFrontend` 跳过对应服务。运行日志与摘要写到系统临时目录下的 `math-agent-dev-services`（摘要默认在 `service-summary.json`）。
 
-## 后端本地启动
+## 环境变量参数详解
 
-1. 安装依赖：
+后端配置集中在 [backend/app/config.py](backend/app/config.py)，可通过 `backend/.env` 覆盖默认值；模板见 [backend/.env.example](backend/.env.example)。下面按用途分组列出，**粗体**为部署时最需要关注的项。
 
-   ```bash
-   cd backend
-   python -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
+### 数据库与队列
 
-2. 准备环境变量（可通过 `backend/.env` 覆盖默认值）：
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| **`DATABASE_URL_ASYNC`** | `postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank` | FastAPI 使用的异步连接串 |
+| **`DATABASE_URL_SYNC`** | `postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank` | Celery / Alembic 使用的同步连接串 |
+| **`REDIS_URL`** | `redis://localhost:6379/0` | Celery 队列与结果后端 |
 
-   ```bash
-   DATABASE_URL_ASYNC=postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank
-   DATABASE_URL_SYNC=postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank
-   REDIS_URL=redis://localhost:6379/0
-   MINERU_TOKEN=你的 MinerU Token
-   LIBREOFFICE_PATH=C:\Program Files\LibreOffice\program\soffice.exe
-   CORS_ORIGINS=["http://localhost:3000"]
-   ```
+### MinerU 解析
 
-3. 初始化数据库并启动服务：
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `MINERU_BASE_URL` | `https://mineru.net` | MinerU 服务地址 |
+| **`MINERU_TOKEN`** | 空 | MinerU API Token，**真实解析必填**，留空则解析阶段不可用 |
+| `MINERU_MODEL_VERSION` | `vlm` | 解析模型版本 |
+| `MINERU_POLL_INTERVAL` | `10` | 轮询间隔（秒） |
+| `MINERU_POLL_TIMEOUT` | `300` | 单文件轮询超时（秒，默认 5 分钟） |
 
-   ```bash
-   alembic upgrade head
-   uvicorn app.main:app --reload
-   ```
+### 文件存储与上传限制
 
-4. 启动 Celery Worker（另开终端）：
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `STORAGE_ROOT` | `storage` | 上传文件与解析产物的本地根目录 |
+| `MAX_FILE_SIZE_MB` | `100` | 单文件大小上限（MB） |
+| `MAX_PAGES` | `200` | 单文件页数上限 |
+| `LIBREOFFICE_PATH` | 空 | `soffice` 可执行文件路径，DOCX 转 PDF 兜底用；留空则尝试从 PATH 查找 |
+| `DOCX_CONVERSION_TIMEOUT` | `120` | DOCX 转 PDF 超时（秒） |
 
-   ```bash
-   cd backend
-   source .venv/bin/activate
-   celery -A app.tasks.celery_app worker --loglevel=info
-   ```
+### LLM 共享配置
 
-后端健康检查地址：<http://localhost:8000/api/v1/health>。
+切题与传统分类默认使用这组；各业务角色未单独配置时也继承这里。
 
-## 前端本地启动
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| **`LLM_API_URL`** | 空 | 默认 LLM 接口地址，需为**完整的 chat-completions 路径**（客户端原样 POST，不会自动补 `/chat/completions`） |
+| **`LLM_API_KEY`** | 空 | 默认 LLM 接口密钥 |
+| `LLM_MODEL` | `gpt-5.5` | 默认模型名 |
+| `LLM_TEMPERATURE` | `0.1` | 采样温度 |
+| `LLM_TIMEOUT` | `120` | 请求超时（秒） |
+| `LLM_MAX_TOKENS` | `12000` | 单次最大输出 token |
+| `LLM_MAX_ATTEMPTS` | `3` | 失败重试次数 |
+| `LLM_SPLIT_ROUTER_MODEL` | `gpt-5.4-mini` | 切题路由模型 |
+| `LLM_SPLIT_MODEL` | `gpt-5.4` | 切题模型 |
+| `LLM_CLASSIFICATION_MODEL` | `gpt-5.5` | 分类模型 |
+| `LLM_SPLIT_ROUTER_ENABLED` | `true` | 是否启用切题路由 |
+| `LLM_CLASSIFICATION_BATCH_SIZE` | `4` | 分类批大小 |
+| `LLM_CLASSIFICATION_MAX_CONCURRENCY` | `3` | 分类最大并发 |
+| `LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS` | `24000` | 分类单批最大 prompt 字符数 |
 
-```bash
-cd frontend
-npm ci
-npm run dev
-```
+### LLM 多角色配置（analyzer / auditor）
 
-默认访问地址：<http://localhost:3000>。前端默认请求 `http://localhost:8000/api/v1`，如需调整可设置 `NEXT_PUBLIC_API_BASE_URL`。
+元数据流水线区分两个角色：`analyzer`（首轮结构化分析）与 `auditor`（复核 / 冲突检测）。**回退规则**：
+
+- 某角色的 `*_API_URL` 为空 → 该角色回退到上面的共享 `LLM_*` 配置（单模型部署只需配共享那组）。
+- 某角色的 `*_API_URL` 已设置 → 该角色使用自己的凭证（密钥不会被 `LLM_API_KEY` 覆盖）；数值类（temperature / max_tokens / timeout / attempts）留空则继承共享值。
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `LLM_ANALYZER_API_URL` | 空 | analyzer 接口地址，空则回退共享配置 |
+| `LLM_ANALYZER_API_KEY` | 空 | analyzer 密钥 |
+| `LLM_ANALYZER_MODEL` | 空 | analyzer 模型名 |
+| `LLM_ANALYZER_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值 |
+| `LLM_AUDITOR_API_URL` | 空 | auditor 接口地址，空则回退共享配置 |
+| `LLM_AUDITOR_API_KEY` | 空 | auditor 密钥（本地反代可留空） |
+| `LLM_AUDITOR_MODEL` | 空 | auditor 模型名 |
+| `LLM_AUDITOR_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值 |
+
+### 鉴权与应用
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| **`JWT_SECRET`** | `dev-secret-change-in-production` | 令牌签名密钥，**生产环境必须改为随机强密钥** |
+| `JWT_ALGORITHM` | `HS256` | 令牌签名算法 |
+| `APP_NAME` | `QuestionBank MVP` | 应用名 |
+| `DEBUG` | `true` | 调试开关，生产环境建议设为 `false` |
+| **`CORS_ORIGINS`** | `["http://localhost:3000","http://127.0.0.1:3000"]` | 允许的前端来源；前端非默认地址时需补充 |
+
+### 前端参数
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `NEXT_PUBLIC_API_BASE_URL` | `http://127.0.0.1:8000/api/v1` | 前端请求的后端 API 基址；后端非默认地址时需设置（一键脚本会自动注入） |
 
 ## 常用测试与检查
 
