@@ -37,7 +37,12 @@ function Deny([string]$reason) {
 # ---- 1. Destructive Bash commands ----
 if ($toolName -eq 'Bash') {
     $cmd = [string]$ti.command
-    if (-not [string]::IsNullOrWhiteSpace($cmd)) {
+    # Strip quoted string segments before matching, so danger keywords that only
+    # appear inside text (e.g. a `git commit -m "...rm -rf..."` message, an echo,
+    # or a doc string) do not trigger a false block. Real destructive operations
+    # (rm -rf build/, git push --force) are unquoted and still match. See L-0004.
+    $scan = $cmd -replace "'[^']*'", ' ' -replace '"[^"]*"', ' '
+    if (-not [string]::IsNullOrWhiteSpace($scan)) {
         $patterns = @(
             @{ rx = 'rm\s+(-[a-zA-Z]*\s+)*-?[a-zA-Z]*r[a-zA-Z]*f'; msg = 'rm -rf recursive force delete' },
             @{ rx = 'rm\s+(-[a-zA-Z]*\s+)*-?[a-zA-Z]*f[a-zA-Z]*r';  msg = 'rm -fr recursive force delete' },
@@ -51,7 +56,7 @@ if ($toolName -eq 'Bash') {
             @{ rx = '>\s*\.env';                                     msg = 'redirect overwrites .env' }
         )
         foreach ($p in $patterns) {
-            if ($cmd -match $p.rx) {
+            if ($scan -match $p.rx) {
                 Deny("$($p.msg). If truly required, ask the user to authorize it explicitly in the main session. Command: $cmd")
             }
         }
