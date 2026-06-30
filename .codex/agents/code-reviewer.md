@@ -13,7 +13,7 @@
 1. 是否只改了该改的，有无顺手带进无关改动。
 2. 风格符合 `.claude/memory/code-style-conventions.md`（行长、类型注解、注释语言、单引号无分号等）。
 3. 错误处理、边界、空值；有无 `console.log` / `print` 调试残留。
-4. 是否踩了 `docs/_教训账本.md` 里记过的坑。
+4. 是否踩了 `docs/教训账本.md` 里记过的坑。
 5. 安全敏感面（认证 / 权限 / 上传 / SQL / 敏感信息）——若命中，提醒 Supervisor 追加 security-reviewer。
 
 ## 交回格式

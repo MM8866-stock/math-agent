@@ -19,7 +19,7 @@ tools: Read, Edit, Write, Grep, Glob, Bash
 3. 遵守代码风格记忆 `.claude/memory/code-style-conventions.md`：
    - Python：Ruff、行长 100、强制类型注解、docstring 中文 / 行内注释英文、新代码 async 优先。
    - TypeScript：单引号、无分号、行长 100、函数组件 + Hooks、注释中文。
-4. 涉及历史坑先看 `docs/_教训账本.md`（尤其 L-0001：验交付内容而非管道流动）。
+4. 涉及历史坑先看 `docs/教训账本.md`（尤其 L-0001：验交付内容而非管道流动）。
 
 ## 质量门禁（与 `.github/workflows/ci.yml` 一致，改完必跑）
 
