@@ -1,0 +1,64 @@
+# Codex 项目配置 — math-agent 多 Agent 协作落地
+#
+# 这是 AGENTS.md「多 Agent 协作规范」在 Codex 上的落地实现，规则冲突以 AGENTS.md 为准。
+#
+# 核心思想：Codex 的硬护栏是 sandbox_mode（底层物理隔离），不是口头约束。
+#   - 只读角色 → sandbox_mode = "read-only"：从内核层面无法写文件，比 prompt 约束彻底。
+#   - 唯一可写角色（implementer）→ "workspace-write"：只能写工作区，且默认断网。
+# 每个角色用一个 [profiles.*] 表达，切换角色 = 切换 profile（codex --profile <name>）。
+
+# ---- 默认（主 thread / Supervisor）----
+# 主 thread 扮演 Supervisor：拆任务、调度、汇总 evidence、裁决完成。
+# 默认给只读沙箱 + 按需审批，避免主会话顺手改代码（写权限单点交给 implementer）。
+model = "gpt-5-codex"
+approval_policy = "on-request"
+sandbox_mode = "read-only"
+
+[sandbox_workspace_write]
+# 即便切到可写沙箱，默认禁止网络访问，避免把项目代码/密钥外发（供应链与泄露风险）。
+network_access = false
+exclude_tmpdir_env_var = false
+exclude_slash_tmp = false
+
+[shell_environment_policy]
+# 子进程保持 UTF-8（本机 Windows，规避中文乱码）。
+set = { PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8" }
+
+
+# ============================================================
+# 角色 Profiles —— 与 .claude/agents/ 一一对应
+# 权限边界见 AGENTS.md：读可并行，写必单点。
+# ============================================================
+
+# repo-explorer：只读探索代码 / 调用链 / 数据流 / 风险点，可并行多个。
+[profiles.explorer]
+model = "gpt-5-codex"
+approval_policy = "never"        # 只读，无副作用，无需打断审批
+sandbox_mode = "read-only"
+
+# implementer：唯一可写。改完必须自跑门禁（ruff/pytest 或 lint/vitest/build）。
+[profiles.implementer]
+model = "gpt-5-codex"
+approval_policy = "on-request"   # 写操作按需审批，危险命令仍由审批 + hook 兜底
+sandbox_mode = "workspace-write"
+
+[profiles.implementer.sandbox_workspace_write]
+network_access = false           # 改代码不需要联网，断网防外发
+
+# test-runner：跑 pytest / vitest / playwright 并解释失败，不改业务代码。
+[profiles.test-runner]
+model = "gpt-5-codex"
+approval_policy = "on-request"   # 需执行测试命令，但不应改代码
+sandbox_mode = "read-only"
+
+# code-reviewer：只读审 git diff，对照教训账本与代码风格。
+[profiles.code-reviewer]
+model = "gpt-5-codex"
+approval_policy = "never"
+sandbox_mode = "read-only"
+
+# security-reviewer：只读查认证 / 权限 / SQL 注入 / 文件上传 / 敏感信息。
+[profiles.security-reviewer]
+model = "gpt-5-codex"
+approval_policy = "never"
+sandbox_mode = "read-only"
