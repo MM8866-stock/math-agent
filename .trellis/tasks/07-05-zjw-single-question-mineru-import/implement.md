@@ -23,9 +23,9 @@
 
 交付物：
 
-- [ ] `backend/tests/fixtures/zjw/` 中加入本地 HTML fixture。
-- [ ] fixture 试卷总量必须让来源题合计 ≥ 50 道，以满足 PRD 解析验收（单张 20 题左右，需 ≥3 张，或用一张大卷凑够）。
-- [ ] 至少覆盖：
+- [x] `backend/tests/fixtures/zjw/` 中加入本地 HTML fixture。
+- [x] fixture 试卷总量必须让来源题合计 ≥ 50 道，以满足 PRD 解析验收（单张 20 题左右，需 ≥3 张，或用一张大卷凑够）。
+- [x] 至少覆盖：
   - 详情页含 20 道左右题块。
   - 题型分区：选择题、填空题、解答题。
   - 细目表含题号、难度系数、知识点、备注。
@@ -33,16 +33,16 @@
   - 题干含图片。
   - 答案/解析缺失但题干可用。
   - blocked/login/captcha 报告。
-- [ ] 加入 1 份讲义 fixture：知识点讲解 + 例题 + 练习混排。
-- [ ] 自动化测试 fake collector 输出 `export-report.json`，不访问真实网络。
-- [ ] 自动化测试 mock MinerU 输出整卷 `full.md/content_list_v2.json`，不是每题输出。
+- [x] 加入 1 份讲义 fixture：知识点讲解 + 例题 + 练习混排。
+- [x] 自动化测试 fake collector 输出 `export-report.json`，不访问真实网络。
+- [x] 自动化测试 mock MinerU 输出整卷 `full.md/content_list_v2.json`，不是每题输出。
 
 验收：
 
-- [ ] parser 单元测试能用 fixture 解析至少 50 道来源题。
-- [ ] 纯试卷 fixture 可用于规则切题测试。
-- [ ] 讲义 fixture 可用于路由测试。
-- [ ] CI 默认不访问真实组卷网页面。
+- [x] fixture inventory 测试确认纯试卷 fixture 合计至少 50 道来源题；真正 parser 单元测试放在 Phase 2 验收。
+- [x] 纯试卷 fixture 可用于规则切题测试。
+- [x] 讲义 fixture 可用于路由测试。
+- [x] CI 默认不访问真实组卷网页面。
 
 建议提交：
 
@@ -52,19 +52,19 @@
 
 目标：建立来源证据、整卷 render、切题运行和草稿追溯关系。
 
-执行状态：基础模型已完成，提交 `656716b 新增组卷网试卷级来源追溯数据模型`。本轮文档复核新增 `zjw_source_questions.source_version/is_current` 的 refresh 证据版本要求，后续阶段必须先补齐追加迁移和模型测试。
+执行状态：已完成。基础模型提交 `656716b 新增组卷网试卷级来源追溯数据模型`；来源题版本化追加迁移提交 `3300737 补齐组卷网来源题版本化迁移`。
 
 交付物：
 
-- [ ] 新增 SQLAlchemy models：
+- [x] 新增 SQLAlchemy models：
   - `backend/app/models/zjw_import_url_input.py`
   - `backend/app/models/zjw_source_paper.py`
   - `backend/app/models/zjw_source_question.py`
   - `backend/app/models/zjw_paper_render.py`
   - `backend/app/models/zjw_split_run.py`
   - `backend/app/models/zjw_question_draft_link.py`
-- [ ] 更新 `backend/app/models/__init__.py`。
-- [ ] 新增 Alembic migration：
+- [x] 更新 `backend/app/models/__init__.py`。
+- [x] 新增 Alembic migration：
   - `zjw_import_url_inputs`
   - `zjw_source_papers`
   - `zjw_source_questions`
@@ -72,19 +72,20 @@
   - `zjw_split_runs`
   - `zjw_question_draft_links`
   - 为既有 `import_batches` 增加 `source_type` 列（默认 `file_upload`，ZJW 批次写 `zjw`）。
-- [ ] 添加 partial unique constraints 和索引。
-- [ ] 添加基础 repository/service query helper。
-- [ ] 追加 `zjw_source_questions.source_version`、`is_current` 及对应当前版本唯一约束，保证 refresh 不覆盖旧来源题证据。
+- [x] 添加 partial unique constraints 和索引。
+- [x] 追加 `zjw_source_questions.source_version`、`is_current` 及对应当前版本唯一约束，保证 refresh 不覆盖旧来源题证据。
+
+说明：基础 repository/service query helper 不单独在模型阶段交付，随 Phase 2 的 `url_input_service.py`、parser 持久化和后续 orchestrator 服务落地。
 
 验收：
 
-- [ ] `alembic upgrade head` 成功。
-- [ ] `alembic downgrade -1` 在开发库可执行，且不影响现有核心表。
-- [ ] 模型字段、默认值、索引与 [design.md](./design.md) 一致。
-- [ ] URL 输入记录能保存用户提交 URL、collector 派生 URL、browser payload `source_url` 和 rejected/blocked/skipped 状态。
-- [ ] `import_batches.source_type` 迁移对既有批次回填默认 `file_upload`，不破坏普通导入。
-- [ ] 设计中不存在 `zjw_question_renders` 题目级 render 表。
-- [ ] 显式刷新同一来源试卷后，旧 `zjw_question_draft_links.source_question_id` 仍指向旧来源题版本。
+- [x] `alembic upgrade head` 成功。
+- [x] `alembic downgrade -1` 在开发库可执行，且不影响现有核心表。
+- [x] 模型字段、默认值、索引与 [design.md](./design.md) 一致。
+- [x] URL 输入记录模型能保存用户提交 URL、collector 派生 URL、browser payload `source_url` 和 rejected/blocked/skipped 状态；服务级状态流转测试在 Phase 2 完成。
+- [x] `import_batches.source_type` 迁移对既有批次回填默认 `file_upload`，不破坏普通导入。
+- [x] 设计中不存在 `zjw_question_renders` 题目级 render 表。
+- [x] 来源题版本化模型已能保证旧 `zjw_question_draft_links.source_question_id` 指向旧来源题版本；显式 refresh 服务测试在 Phase 2/Phase 7 完成。
 
 建议提交：
 
@@ -92,20 +93,21 @@
 
 ### Phase 2: URL 规则、Collector 和 Parser
 
-目标：完成 URL -> raw HTML -> 来源试卷/来源题，并先补齐设计复核发现的数据模型和依赖缺口。
+目标：完成 URL -> raw HTML/payload HTML -> 来源试卷/来源题。`source_version/is_current` 迁移已经在 Phase 1 完成，本阶段不重复做模型迁移，只补服务级 refresh 测试和来源追溯流转。
 
 交付物：
 
-- [ ] 追加迁移和模型更新：
+- [x] 版本化迁移前置完成：
   - `zjw_source_questions.source_version INTEGER NOT NULL DEFAULT 1`。
   - `zjw_source_questions.is_current BOOLEAN NOT NULL DEFAULT true`。
   - 当前版本唯一约束，以及带 `source_version` 的题序、题号/hash、external_question_id 唯一约束。
-  - refresh 测试确认旧来源题版本不会被覆盖。
+- [ ] refresh 服务测试确认旧来源题版本不会被覆盖。
 - [ ] 新增后端 HTML 解析依赖到 `backend/requirements.txt`；默认采用 `beautifulsoup4` + 标准库 `html.parser`，如引入 `lxml` 必须同步锁定依赖和测试。
 - [ ] 新增模块：
   - `backend/app/services/zjw/url_rules.py`
   - `backend/app/services/zjw/url_input_service.py`
   - `backend/app/services/zjw/html_sanitizer.py`
+  - `backend/app/services/zjw/payload_adapter.py`
   - `backend/app/services/zjw/selector_profiles.py`
   - `backend/app/services/zjw/parser.py`
   - `backend/app/services/zjw/collector.py`
@@ -125,6 +127,7 @@
   - 拒绝内网/环回/非公网地址，禁 `javascript:`/`data:`（图片走本地化除外）。
 - [ ] parser 支持：
   - 来源题容器选择。
+  - raw HTML 和浏览器 payload adapter 归一后的 HTML 输入。
   - 题号标准化 `question_no_norm`。
   - 题型分区标题识别。
   - 题干/答案/解析 HTML 分离。
@@ -138,7 +141,7 @@
 
 - [ ] URL validation 单元测试覆盖合法/非法域名。
 - [ ] URL source provenance 测试覆盖 manual detail、manual list、manual batch、collector detail、browser payload、duplicate/canonical URL。
-- [ ] unsupported URL 测试覆盖纯关键词、第三方域名、账号/Cookie/验证码/付费页面。
+- [ ] unsupported URL 测试覆盖纯关键词、第三方域名、账号/Cookie/Token URL、不支持路径；blocked 测试覆盖登录、验证码、付费和访问限制报告。
 - [ ] fixture parser 测试覆盖题型、题号、答案、解析、难度、知识点。
 - [ ] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 有明确测试。
 - [ ] 重复详情页默认跳过。
@@ -386,7 +389,28 @@
 
 - `完善组卷网试卷规则切题端到端验证`
 
-## 2. 质量门禁命令
+## 2. 需求到阶段追踪
+
+| PRD 需求 | 主交付阶段 | 必须验证的闭环 |
+|---|---|---|
+| REQ-001 URL 导入入口 | Phase 2, Phase 7, Phase 9 | 手动单 URL、批量 URL、列表页派生详情页、非法输入 rejected、访问限制 blocked |
+| REQ-002 导入批次复用 | Phase 1, Phase 4, Phase 7 | `import_batches.source_type=zjw`，批次能展示 URL 输入、来源试卷、任务和跳过原因 |
+| REQ-003 详情页缓存与跳过 | Phase 1, Phase 2, Phase 7 | URL/canonical/hash 去重，默认跳过，refresh 保留旧来源题、render、split 和草稿/正式题证据 |
+| REQ-004 HTML 来源题解析 | Phase 0, Phase 2 | fixture 至少 50 道题可解析，题号、题型、答案、解析、知识点、质量告警可检查 |
+| REQ-005 难度系数双轨 | Phase 2, Phase 6 | 原始系数入来源表，`difficulty_hint` 映射进入分类上下文，`0.85` 不被当作高难度 |
+| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 3, Phase 4, Phase 9 | 一张试卷只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用 |
+| REQ-007 切题策略路由 | Phase 2, Phase 5 | ZJW 默认 `pure_paper + rule`；讲义进入 LLM 辅助路径 |
+| REQ-008 纯试卷规则切题 | Phase 5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
+| REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |
+| REQ-010 草稿生成 | Phase 6, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file |
+| REQ-011 来源关联 | Phase 1, Phase 6, Phase 7, Phase 8 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯 |
+| REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开 |
+| REQ-013 重试粒度 | Phase 5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU |
+| REQ-014 合规边界 | Phase 2, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
+| REQ-015 浏览器 Payload 导入 | Phase 2, Phase 3, Phase 6, Phase 7, Phase 9 | payload 不经过 collector，但必须走同一来源表、清洗、整卷渲染、切题、草稿和审核链路 |
+| REQ-016 可测试性 | Phase 0, Phase 2-9 | fixture/fake/mock 覆盖自动化测试，真实站点 E2E 仅人工触发 |
+
+## 3. 质量门禁命令
 
 后端改动：
 
@@ -428,7 +452,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 
 说明：仓库约定开发服务优先走 `scripts/start-dev-services.ps1`。在 WSL 中调用 Windows 脚本前确认确实需要联调服务；普通后端/前端单测不需要启动全套服务。
 
-## 3. 风险文件和注意事项
+## 4. 风险文件和注意事项
 
 高风险文件：
 
@@ -454,7 +478,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 - 所有路径写入前做 base-dir containment 校验。
 - 所有重试和 refresh 都必须保留 raw HTML、source question 版本、paper render、split run 和旧证据。
 
-## 4. 回滚点
+## 5. 回滚点
 
 可回滚边界：
 
@@ -470,7 +494,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 - 已发布正式题。
 - 现有 `files`、`processing_tasks`、`question_drafts`，除非用户明确选择清理导入批次。
 
-## 5. 实现顺序依赖
+## 6. 实现顺序依赖
 
 ```mermaid
 flowchart TD

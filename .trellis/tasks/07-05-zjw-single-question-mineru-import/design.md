@@ -91,6 +91,7 @@ flowchart LR
   subgraph ZjwDomain["组卷网来源域"]
     UrlRules["url_rules\n域名校验/详情页识别"]
     Collector["collector\n低频下载/跳过列表/报告"]
+    PayloadAdapter["payload_adapter\npayload 校验/清洗"]
     Parser["parser\n试卷/来源题/细目表"]
     Previewer["previewer\n单题 HTML/PNG 预览"]
     PaperRenderer["paper_renderer\n整卷 HTML -> PDF"]
@@ -121,7 +122,9 @@ flowchart LR
 
   URLForm --> ZjwApi
   BrowserPayload --> ZjwApi
-  ZjwApi --> UrlRules --> Collector --> Parser
+  ZjwApi --> UrlRules
+  UrlRules --> Collector --> Parser
+  UrlRules --> PayloadAdapter --> Parser
   Parser --> Previewer
   Parser --> PaperRenderer --> Bridge --> FileApi
   Bridge --> MinerU --> Normalizer --> Router
@@ -130,6 +133,7 @@ flowchart LR
   Builder --> Classifier --> DraftApi --> ReviewQueue --> ReviewWorkspace --> Publisher
   ReviewWorkspace --> SourceDrawer
   Collector --> ZjwFiles
+  PayloadAdapter --> ZjwFiles
   Previewer --> ZjwFiles
   PaperRenderer --> ZjwFiles
   Parser --> ZjwTables
@@ -170,6 +174,7 @@ flowchart TD
 | `url_rules.py` | URL 校验、canonical 归一、详情页识别 | 不访问网络 |
 | `url_input_service.py` | 保存手动 URL、批量 URL、collector 派生 URL、browser payload `source_url` 的输入证据 | 不把列表页直接当来源试卷 |
 | `collector.py` | 低频采集、跳过列表、运行脚本、保存报告 | 不直接写正式题库 |
+| `payload_adapter.py` | 校验和清洗浏览器 payload，把结构化 DOM 转成 parser 可复用的安全来源 HTML | 不跳过来源表、整卷渲染、切题或审核链路 |
 | `parser.py` | raw HTML -> 来源试卷/来源题 | 不决定最终 MinerU 文本 |
 | `previewer.py` | 单题 HTML/PNG 预览生成 | 不调用 MinerU |
 | `paper_renderer.py` | 整卷 HTML -> PDF | 不生成每题 MinerU 输入 |
@@ -321,6 +326,7 @@ sequenceDiagram
   participant U as 用户
   participant API as ZJW API
   participant C as 采集器
+  participant PA as Payload Adapter
   participant P as 解析器
   participant R as 试卷渲染器
   participant B as File Bridge
@@ -333,10 +339,17 @@ sequenceDiagram
 
   U->>API: POST /api/v1/zjw/imports/urls 或 /browser-payload
   API->>DB: 创建 import_batch 和 url_input 记录
-  API->>C: 携带 skip list 和父级 input id 执行采集
-  C->>DB: 写入派生 url_input 并 upsert source_papers
-  Note over API,P: 浏览器 payload 跳过下载器，但仍校验 source_url 并写入同一来源表
-  C->>P: 解析 raw HTML
+  alt URL 导入
+    API->>C: 携带 skip list 和父级 input id 执行采集
+    C-->>API: 返回详情页、raw HTML 路径和 blocked/failed 报告
+    API->>DB: 写入派生 url_input 并 upsert source_papers
+    API->>P: 解析 raw HTML
+  else 浏览器 payload 导入
+    API->>PA: 校验 source_url 并清洗 paper/questions HTML
+    PA-->>API: 返回安全 HTML 和来源题结构
+    API->>DB: 写入 browser_payload_source_url 和 source_papers
+    API->>P: 解析 payload HTML
+  end
   P->>DB: 写入 source_questions
   P->>R: 渲染整卷 PDF 和题目预览
   R->>DB: 写入 paper_render
@@ -360,7 +373,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 
 - 输入 URL 是用户或系统本次提交/发现的证据，保存到 `zjw_import_url_inputs`。它可能是详情页、列表页、搜索结果页，也可能是 browser payload 的 `source_url`。
 - 来源试卷 URL 是最终归一化详情页 URL，保存到 `zjw_source_papers.url`。它不得保存列表页、搜索关键词、账号页或 Cookie/验证码链接。
-- 列表页/搜索结果页只负责发现详情页。collector 发现的每个详情页都写入 `zjw_import_url_inputs`，`parent_input_id` 指向用户提交的列表页输入。
+- 列表页/搜索结果页只负责发现详情页。collector 只返回报告和本地文件路径；后端 URL 输入服务把发现的每个详情页写入 `zjw_import_url_inputs`，`parent_input_id` 指向用户提交的列表页输入。
 - browser payload 入口不依赖 collector 下载页面，但 `source_url` 仍必须通过同一域名、scheme 和详情页模式校验，并作为 `input_kind=browser_payload_source_url` 的输入证据保存。
 - 重复详情页跳过时，不创建重复 `zjw_source_papers`，但仍保留本次 `zjw_import_url_inputs`，让批次报告解释本次提交的处理结果。
 
@@ -808,7 +821,7 @@ erDiagram
 | `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；该 URL 输入被提交或发现的批次 |
 | `parent_input_id` | `UUID` | 否 | FK -> `zjw_import_url_inputs.id`；collector 派生详情页 URL 时填写 |
 | `source_paper_id` | `UUID` | 否 | FK -> `zjw_source_papers.id`；链接或复用来源试卷后填写 |
-| `source_site` | `VARCHAR(64)` | 是 | 默认 `zujuan.xkw.com` |
+| `source_site` | `VARCHAR(64)` | 是 | 规范化来源站点；主站默认 `zujuan.xkw.com`，接受其他白名单 host 时必须写入实际规范 host |
 | `input_kind` | `VARCHAR(32)` | 是 | `manual_detail_url/manual_list_url/collector_detail_url/browser_payload_source_url` |
 | `page_type` | `VARCHAR(16)` | 是 | `detail/list/unknown` |
 | `input_mode` | `VARCHAR(32)` | 否 | `manual_single/manual_batch/browser_payload/collector` |
@@ -846,7 +859,7 @@ erDiagram
 | `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；该来源试卷首次创建的批次 |
 | `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；直接详情页、collector 详情页或浏览器 payload 输入 |
 | `discovered_from_input_id` | `UUID` | 否 | FK -> `zjw_import_url_inputs.id`；存在父级列表/搜索 URL 时填写 |
-| `source_site` | `VARCHAR(64)` | 是 | 默认 `zujuan.xkw.com` |
+| `source_site` | `VARCHAR(64)` | 是 | 规范化来源站点；主站默认 `zujuan.xkw.com`，接受其他白名单 host 时必须写入实际规范 host |
 | `url` | `VARCHAR(1024)` | 是 | 去掉 fragment 后的归一化详情页 URL |
 | `canonical_url` | `VARCHAR(1024)` | 否 | 页面 canonical URL |
 | `title` | `VARCHAR(512)` | 否 | 试卷标题 |
@@ -1106,6 +1119,12 @@ stateDiagram-v2
 
 题目状态描述单个来源题版本的处理结果。refresh 时旧版本来源题不覆盖、不删除，只将 `is_current=false`；新解析结果创建新的来源题版本并从 `parsed` 开始流转。
 
+局部失败语义：
+
+- 单题预览、切题匹配、草稿构建或分类失败优先落到题目级状态和 link 错误字段；只要同一试卷还有可审核草稿，`zjw_source_papers.status` 可以继续推进到 `draft_created`，并通过 `skipped_question_count`、`report_json` 和 `zjw_split_runs.status='partial'` 暴露局部失败。
+- 只有全部来源题都无法切题或无法生成草稿时，试卷级状态才进入 `failed`。
+- 分类和审核状态仍以 `question_drafts` / `question_metadata_suggestions` / `questions` 为准，`zjw_source_questions.status` 只保存来源题在 ZJW 链路中的当前处理结果。
+
 ```mermaid
 stateDiagram-v2
   [*] --> parsed
@@ -1255,6 +1274,7 @@ ZJW API 继续使用现有 `BusinessError` 响应格式。通用输入错误复�
 - 通过移除 fragment 归一化 URL。
 - 只允许 `http`/`https`。
 - 只允许支持的 host：沿用 `math-tutor` 已验证白名单 `(^|\.)((zujuan\.)?xkw\.com|zujuan\.com)$`，包括 `zujuan.xkw.com`、`xkw.com` 子域和 `zujuan.com`；新增 host 必须先补 fixture 和单元测试。
+- URL 输入服务必须把白名单 host 规范化为 `source_site`；不能所有白名单域名都默认为 `zujuan.xkw.com`，否则会破坏 URL 去重和来源追溯。
 - 使用 math-tutor 已验证的等价模式 `/\d+p\d+\.html` 识别详情页 URL。
 - 对非详情页 URL，只有路径属于公开试卷列表/搜索结果路由时，才分类为列表/搜索/结果页；第一版只批准包含 `/shijuan/` 的公开试卷列表路径和其合法查询参数。
 - collector 派发前拒绝纯关键词、账号页、验证码页、付费页、登录限定页和任意第三方 URL。
