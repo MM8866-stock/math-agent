@@ -3,144 +3,207 @@ generated_by: Codex
 generated_at: 2026-07-05T00:00:00+08:00
 task_type: planning
 related_files:
+  - backend/app/models/file.py
+  - backend/app/models/import_batch.py
+  - backend/app/models/question_draft.py
+  - backend/app/models/processing_task.py
   - backend/app/tasks/import_pipeline/mineru_stage.py
   - backend/app/tasks/import_pipeline/split_stage.py
   - backend/app/pipeline/mineru_client.py
-  - backend/app/pipeline/normalizer.py
-  - backend/app/models/question_draft.py
+  - backend/app/services/classification/difficulty.py
   - docs/design/通用题目结构化引擎设计.md
+reference_projects:
+  - /mnt/c/Users/Meng/Documents/CodexProject/math-tutor/XKW_SMART_PAPER_TECHNICAL_DESIGN.md
+  - /mnt/c/Users/Meng/Documents/CodexProject/math-tutor/backend/services/xkw_adapter.py
+  - /mnt/c/Users/Meng/Documents/CodexProject/math-tutor/backend/services/zjw_service.py
+  - /mnt/c/Users/Meng/Documents/CodexProject/math-tutor/scripts/xkw_batch_download.js
 tags:
   - zjw
+  - xkw
   - mineru
   - question-ingestion
-  - markdown
-  - search
-version: 1.0
+  - render
+  - math-tutor-reference
+version: 2.0
 status: draft
 ---
 
 # 组卷网 HTML 单题渲染 MinerU 结构化方案
 
-- **日期**: 2026-07-05
-- **状态**: 🟡 规划中
-- **优先级**: P0
-- **目标系统**: WSL math-agent
-- **相关设计**: [通用题目结构化引擎设计](../design/通用题目结构化引擎设计.md)
+- 日期：2026-07-05
+- 状态：规划中
+- 优先级：P0
+- 目标系统：`math-agent`
+- 参考项目：`math-tutor`
+- 相关设计：[通用题目结构化引擎设计](../design/通用题目结构化引擎设计.md)
 
-## 1. 背景
+## 1. 重写结论
 
-组卷网/学科网页面可以稳定提供试卷详情页、题目 DOM 边界、题目 ID、难度系数、知识点、题型等元数据。它解决了从整份 PDF 或图片中切题时最容易出错的问题：题目边界、答案解析归属、题图归属。
+本方案采用 `math-tutor` 已验证过的“题源采集先暂存、审核后再入库”思路，但不直接照搬它的轻量 SQLite 实现。`math-agent` 已有 PostgreSQL、`ImportBatch`、`File`、三阶段导入任务、`QuestionDraft`、分类建议和审核发布链路，因此组卷网能力应作为现有导入系统的一个上游题源适配器，而不是另起一套完整题库。
 
-但组卷网 HTML 中的数学公式大量以图片形式存在。当前如果只从 HTML 提取纯文本，会出现：
-
-- 公式图片在 `content` 中丢失，只剩中文骨架。
-- 题图中的文字、几何标注和坐标无法检索。
-- 精确公式检索、相似题检索和去重质量不足。
-- 后续知识点/难度分析如果只看纯文本，会缺少关键条件。
-
-因此本方案不把 HTML 解析结果作为最终题目内容，而是把 HTML 当成“结构定位和元数据来源”，再对每一道题单独渲染为 PDF 或图片，交给 MinerU 识别出完整 Markdown。
-
-## 2. 目标
-
-建设一条新的组卷网题目规范化流水线：
+最终链路分成两层：
 
 ```text
-关键词或 URL
-  -> 组卷网搜索/列表页
-  -> 试卷详情页 HTML
-  -> 单题 DOM 定位
-  -> 单题渲染为 PDF/图片
-  -> MinerU 解析
-  -> 单题 Markdown
-  -> 结构化草稿 QuestionDraft
-  -> 知识点/难度元数据合并
-  -> 人工审核/发布
+组卷网来源层
+  URL/浏览器 payload -> 试卷 HTML -> 单题 DOM/元数据 -> 单题 PDF/PNG
+
+math-agent 导入层
+  单题 PDF -> File/ProcessingTask -> MinerU -> 单题 QuestionDraft -> 分类/审核/发布
 ```
 
-核心目标：
+关键决策：
 
-- 用 HTML DOM 解决切题边界，不再让 MinerU 从整张试卷中切题。
-- 用 MinerU 解决公式、题图、版面内容转 Markdown 的问题。
-- 保留组卷网原始元数据：题目 ID、难度系数、知识点、题型、来源试卷。
-- 最终用于检索和分类的是 MinerU 输出的 Markdown，而不是残缺纯文本。
-- 全流程支持去重、断点续跑、失败重试和人工审核。
+- HTML 只作为边界、元数据和渲染依据；正式检索内容以 MinerU Markdown 为准。
+- 每道题独立渲染、独立 MinerU、独立重试，避免整卷切题误差。
+- 外部来源元数据不硬塞进 `QuestionDraft`，第一版放在专用 `zjw_*` 来源表，并通过 `file_id/draft_id/question_id` 关联。
+- 复用现有 `import_batches/files/processing_tasks` 做导入中心、轮询、暂停、重试和审核入口。
+- 沿用 `math-tutor` 的合规边界：不保存账号、密码、Cookie，不处理验证码、付费资源或访问限制绕过。
 
-## 3. 非目标
+## 2. 参考 math-tutor 的可复用经验
 
-- 不绕过人工审核直接入正式题库。
-- 不把整张试卷直接丢给 MinerU 后再切题。
-- 不依赖组卷网 HTML 纯文本作为最终检索内容。
-- 第一阶段不做训练模型，只接入已有 MinerU 和现有分类/审核链路。
-- 不在本方案中实现组卷网登录、付费资源下载或验证码处理。
+`math-tutor` 中已落地的组卷网/学科网导入能力提供了本方案的实现基线。
 
-## 4. 总体架构
+| math-tutor 经验 | 在 math-agent 中的迁移方式 |
+|---|---|
+| `scripts/xkw_batch_download.js` 只负责列表页收集、详情页下载、报告生成 | 新增 `scripts/zjw_collect.js` 或复用脚本思路；脚本不直接写数据库 |
+| `zjw_batches / zjw_detail_pages / zjw_questions / zjw_papers` 独立保存题源状态 | 改成 PostgreSQL 下的 `zjw_source_papers / zjw_source_questions / zjw_question_renders / zjw_question_draft_links` |
+| `xkw_adapter.py` 用 BeautifulSoup + selector profile 解析题干、答案、解析、细目表 | 新增 `backend/app/services/zjw/parser.py`，记录 `parser_version`，保留 raw HTML fixture |
+| `collect_detail_urls_from_html` 使用 `/\d+p\d+\.html` 识别详情页 | 作为默认详情页识别规则，允许 profile 扩展 |
+| `known-detail-urls.json` 跳过已下载详情页 | 从 `zjw_source_papers` 生成跳过列表，重复导入返回 `skipped` |
+| `map_difficulty_coefficient`: 系数越高越容易 | `math-agent` 必须单独保存来源系数，不能把 `0.85` 当成本地高难度分 |
+| 测试用本地 HTML 和 fake downloader，不访问真实站点 | 本项目测试同样只用 fixture；真实站点测试只做人工触发的小样本验证 |
+
+需要特别注意难度方向：组卷网/学科网页面里的 `difficulty_coefficient=0.85` 通常表示“较容易”，而 `math-agent` 现有 `extract_source_label_features()` 对原文 `【难度系数】0.85` 的数字解释会偏向“难”。因此第一版不要把原始系数作为 `【难度系数】0.85` 注入草稿正文；应在来源表保存原值，并转换成内部提示 `基础/中等/拔高` 或通过专用 source-label provider 传给分类服务。
+
+## 3. 背景
+
+组卷网详情页能稳定提供试卷标题、题目 DOM 边界、题号、题型、难度系数、详细知识点、答案和解析。这些信息正好补足普通 PDF/MinerU 流程最容易出错的部分：题目边界、答案归属、解析归属和题源元数据。
+
+但直接抽取 HTML 文本不可作为最终题面：
+
+- 数学公式常以图片、MathJax 渲染节点或混合 HTML 形式存在，纯文本会丢关键条件。
+- 题图、坐标、几何标注和表格如果不渲染，会缺少检索和审核证据。
+- 组卷网 HTML 的 CSS/脚本结构会变化，直接把网页 HTML 入库会增加长期维护成本。
+- 现有 `math-agent` 的审核、发布和搜索依赖 `QuestionDraft` 和正式 `questions`，不应绕过。
+
+因此方案把 HTML 用作“定位和元数据来源”，把单题渲染产物用作 MinerU 输入，最终进入现有草稿审核链路。
+
+## 4. 目标与非目标
+
+### 4.1 目标
+
+- 支持用户输入组卷网列表页 URL、详情页 URL，或浏览器端结构化 payload。
+- 下载并缓存详情页 HTML，解析单题 DOM、答案解析、难度系数和知识点。
+- 每道题生成独立 HTML、PDF 和 PNG，PDF 提交 MinerU，PNG 供审核对照。
+- MinerU 输出 Markdown 后直接生成单题 `QuestionDraft`，不再让通用切题器判断题目边界。
+- 来源元数据可追溯到试卷 URL、题目 ID、DOM hash、render hash、MinerU 产物和最终草稿/正式题。
+- 支持重复导入跳过、失败题单独重试、批次状态查询和离线 fixture 测试。
+
+### 4.2 非目标
+
+- 不做登录态维护、验证码处理、付费资源下载或访问限制绕过。
+- 不保存第三方账号、密码、Cookie 或浏览器会话。
+- 不把组卷网题目绕过审核直接写入正式题库。
+- 不把整张试卷交给 MinerU 后再切题。
+- 不把组卷网 HTML 纯文本作为最终检索内容。
+- 第一版不训练模型，不重做审核 UI，只补来源预览和元数据显示。
+
+## 5. 总体架构
 
 ```text
-ZJW Collect Service
-  关键词搜索 / URL 列表 / 详情页下载 / 去重
-        ↓
-ZJW HTML Parser
-  试卷信息 / 题目 DOM / 题号 / 题型 / 难度 / 知识点 / 答案解析 DOM
-        ↓
-Question Renderer
-  单题 HTML 片段 -> 独立 HTML 文档 -> PDF/PNG
-        ↓
-MinerU Task Adapter
-  每题一个 MinerU 任务或批量任务，产出 full.md / content_list.json / assets
-        ↓
-Question Normalizer
-  MinerU Markdown + 组卷网元数据 -> QuestionDraft
-        ↓
-Classification Pipeline
-  复用现有知识点、难度、审核和发布流程
+ZJW Import API
+  列表页 URL / 详情页 URL / 浏览器 payload / 本地 fixture
+        |
+        v
+Collector
+  域名校验 / 详情页发现 / 低频下载 / 跳过已知 URL / export-report.json
+        |
+        v
+Parser
+  试卷信息 / 单题 DOM / 答案解析 DOM / 细目表 / 难度系数 / 知识点
+        |
+        v
+Renderer
+  单题 DOM + 本地化图片 -> normalized.html -> question.pdf + question.png
+        |
+        v
+File Bridge
+  每道题创建或复用 File，挂到 ImportBatch，进入三阶段任务
+        |
+        v
+MinerU Stage
+  复用现有 MinerUClient、OcrBlock、ParsedPage、storage/{file_id}/mineru_output
+        |
+        v
+Single Question Draft Builder
+  MinerU full.md + 来源元数据 -> 1 个 QuestionDraft
+        |
+        v
+Classification / Review / Publish
+  复用现有分类建议、审核页、批量发布和正式题库
 ```
 
-关键原则：
+核心边界：
 
-- **HTML 只负责边界和元数据**：题目内容最终以 MinerU Markdown 为准。
-- **单题是最小解析单位**：每一道题独立渲染、独立 MinerU、独立重试。
-- **原始证据全部保留**：raw HTML、截图/PDF、MinerU 产物、Markdown、元数据都可追溯。
-- **幂等优先**：按 `source_site + external_question_id`、题目 DOM hash、渲染资产 hash 去重。
+- Collector 和 Renderer 可以调用 Playwright；数据库写入必须在后端服务中完成。
+- Parser 产出的题目只是来源题，不是草稿题。
+- `File` 是进入 MinerU 三阶段的桥接对象，不替代来源表。
+- 单题路径的 split 阶段语义是“Markdown 到单题草稿”，不是传统切题。
 
-## 5. 数据流
+## 6. 端到端数据流
 
-### 5.1 关键词采集
+### 6.1 URL 采集
 
-输入：
-
-```json
-{
-  "keyword": "上海 高一 数学 期末 2025 浦东",
-  "limit": 10,
-  "subject": "math",
-  "stage": "high_school"
-}
-```
-
-流程：
-
-1. Playwright 打开组卷网搜索页或列表页。
-2. 低频加载结果页，提取试卷详情页 URL。
-3. 查询本地 `zjw_source_papers`，跳过已下载试卷。
-4. 保存试卷详情页 HTML。
-5. 解析详情页中的题目 DOM 和元数据。
-
-### 5.2 URL 采集
-
-输入：
+请求形态：
 
 ```json
 {
   "urls": ["https://zujuan.xkw.com/gzsx/shijuan/..."],
-  "limit": 10
+  "limit_per_page": 10,
+  "delay_ms": 5000,
+  "version": "teacher",
+  "render": true
 }
 ```
 
-URL 模式和关键词模式共用后续处理逻辑。URL 模式适合可复现测试，关键词模式适合批量收集。
+处理规则：
 
-### 5.3 单题渲染
+1. 校验 URL 只允许 `xkw.com`、`zujuan.xkw.com`、`zujuan.com` 等受支持域名。
+2. 如果输入是详情页，直接入队；如果是列表页，用 `/\d+p\d+\.html` 收集详情页。
+3. 从 `zjw_source_papers` 查询已下载/已解析 URL，生成 skip list。
+4. Playwright 低频打开页面，展开答案/解析，保存 raw HTML 和下载报告。
+5. 每个结果写入 `zjw_source_papers`，状态为 `downloaded / skipped / blocked / failed`。
 
-每个题目 DOM 会被包装成独立 HTML：
+与 `math-tutor` 一致，脚本失败报告必须可读，不允许只在控制台丢错误。
+
+### 6.2 HTML 解析
+
+Parser 输入是详情页 raw HTML，输出是来源题记录：
+
+```json
+{
+  "external_question_id": "q-zjw-1",
+  "question_no": "1",
+  "question_type": "fill_blank",
+  "difficulty_coefficient": 0.85,
+  "knowledge_points": ["函数概念与定义域", "二次函数图像与性质"],
+  "raw_html": "<div class=\"exam-item\">...</div>",
+  "answer_html": "<div class=\"answer\">...</div>",
+  "solution_html": "<div class=\"analysis\">...</div>",
+  "parser_version": "zjw-dom-v1"
+}
+```
+
+Parser 需要支持两类元数据来源：
+
+- 单题容器内的字段：`data-question-id`、`data-q-type`、`.answer`、`.analysis`、`[class*="knowledge"]`。
+- 试卷细目表：`题号 / 难度系数 / 详细知识点 / 备注`，按题号回填到单题。
+
+如果题干 HTML 不足、题号缺失或答案解析无法归属，记录 warning，不立即丢弃题目。第一版只把“无有效题干 DOM”作为硬失败。
+
+### 6.3 图片本地化与单题渲染
+
+每个 `zjw_source_question` 渲染为独立 HTML：
 
 ```html
 <!doctype html>
@@ -148,210 +211,321 @@ URL 模式和关键词模式共用后续处理逻辑。URL 模式适合可复现
 <head>
   <meta charset="utf-8">
   <style>
-    body { background: white; color: #111; font-family: "Microsoft YaHei", sans-serif; }
-    .question { width: 900px; padding: 24px; line-height: 1.8; }
+    body { margin: 0; background: #fff; color: #111; font-family: "Microsoft YaHei", sans-serif; }
+    .question { width: 900px; padding: 24px; line-height: 1.8; font-size: 16px; }
     img { max-width: 100%; vertical-align: middle; }
+    table { border-collapse: collapse; max-width: 100%; }
   </style>
 </head>
 <body>
   <article class="question">
-    <!-- 题干 DOM + 选项 DOM + 必要题图 -->
+    <!-- 题干 + 选项 + 必要题图 -->
   </article>
 </body>
 </html>
 ```
 
-渲染策略：
+渲染约束：
 
-- 优先输出单题 PDF，保证 MinerU 输入稳定。
-- 同时保存 PNG 截图，用于审核页对照。
-- 题干、选项、题图作为同一题目资产；答案解析可以单独渲染，也可以在教师版题目中作为同一题解析区。
-- 所有远程图片先本地化，避免后续解析受外链失效影响。
+- 远程图片必须先下载到 `assets/` 并改写为本地相对路径。
+- 公式图片、题图、表格和选项必须与题干同图渲染。
+- 默认生成 `question.pdf` 作为 MinerU 主输入，同时生成 `question.png` 供审核对照。
+- 答案解析第一版可放进同一教师版渲染，也可单独生成 `solution.pdf/png`；如果合并后 MinerU 容易混题，再改成题干和解析分开解析。
+- PNG 必须做非空像素检查，空白图不得提交 MinerU。
 
-### 5.4 MinerU 解析
+### 6.4 File Bridge
 
-每道题渲染产物作为独立文档提交给 MinerU：
+渲染成功后，为每道题创建或复用一个 `File`：
+
+- `filename`: `zjw-{paper_id}-{question_no}.pdf`
+- `file_type`: `pdf`
+- `storage_path`: `zjw_question_renders.pdf_path`
+- `content_hash`: `render_hash`
+- `import_batch_id`: 对应用户可见导入批次
+- `source_name`: 试卷标题或 `zujuan.xkw.com`
+- `subject/stage/grade`: 由请求、页面元数据或用户选择填充
+- `license_type`: 默认 `reference`，后续由审核确认
+
+重复导入时，如果 `render_hash` 未变且已有可用 `file_id/draft_id`，直接标记来源题 `skipped`，不重复跑 MinerU。
+
+### 6.5 MinerU 解析
+
+复用现有三阶段中的 MinerU 阶段：
 
 ```text
-rendered/question.pdf
-  -> mineru_output/full.md
-  -> mineru_output/content_list.json
-  -> mineru_output/images/*
+File.storage_path
+  -> MinerUClient.submit_file()
+  -> MinerUClient.poll_result()
+  -> storage/{file_id}/mineru_output/full.md
+  -> OcrBlock
+  -> ParsedPage
 ```
 
-解析结果写回题目规范化记录：
+需要新增的是来源链路的调度入口，而不是重写 MinerUClient。来源题维度记录：
 
-- `mineru_markdown`
-- `mineru_content_json_path`
-- `mineru_assets_dir`
 - `mineru_status`
-- `mineru_error_message`
+- `mineru_batch_id`，如果后续从客户端返回值中持久化
+- `file_id`
+- `task_id`
+- `markdown_path`
+- `content_json_path`
+- `assets_dir`
+- `error_message`
 
-### 5.5 草稿生成
+### 6.6 单题草稿生成
 
-最终草稿使用：
+组卷网路径不应调用通用 LLM 切题器来判断边界。单题 split 阶段应执行专用 builder：
 
-- `raw_markdown`: MinerU 输出的完整 Markdown。
-- `stem_text`: 从 MinerU Markdown 抽取的可读题干。
-- `options_json`: 从 Markdown 识别选项。
-- `answer_text`: 来源于组卷网页面答案 DOM 或 MinerU 解析后的答案区。
-- `solution_text`: 来源于组卷网页面解析 DOM 或 MinerU 解析后的解析区。
-- `source_metadata`: 组卷网题目 ID、试卷 URL、难度系数、知识点、渲染资产、MinerU 产物路径。
+```text
+read full.md
+  -> normalize Markdown
+  -> parse options / answer / solution
+  -> create exactly one QuestionDraft
+  -> link zjw_source_question -> draft_id
+```
 
-## 6. 数据模型建议
+草稿字段来源：
 
-建议新增独立采集域表，避免污染已有上传文件模型。
+| `QuestionDraft` 字段 | 来源 |
+|---|---|
+| `raw_markdown` | MinerU `full.md` 原文 |
+| `stem_text` | 从 MinerU Markdown 提取的题干 |
+| `options_json` | 从 Markdown 识别 A/B/C/D 或空 |
+| `answer_text` | 优先组卷网 `answer_html` 转 Markdown/文本；必要时用 MinerU 解析结果 |
+| `solution_text` | 优先组卷网 `solution_html` 转 Markdown/文本；必要时用 MinerU 解析结果 |
+| `question_type` | 组卷网页面题型映射，缺失时再规则推断 |
+| `source_pages/source_bbox/figures/formulas` | MinerU `OcrBlock`/页图绑定 |
+| `confidence` | 单题渲染、Markdown 非空、答案解析存在、来源元数据完整度综合 |
 
-### 6.1 `zjw_source_papers`
+来源元数据不直接加到 `QuestionDraft` 新字段。第一版通过 `zjw_question_draft_links` 关联，审核页需要时按 `draft_id` 反查。
 
-记录试卷详情页去重和批次归属。
+### 6.7 分类与审核
+
+分类阶段应把组卷网知识点和难度系数作为强上下文，但不能无条件覆盖本地规则。
+
+处理策略：
+
+1. `zjw_source_questions.knowledge_points_json` 先按本地 `topics` 精确匹配。
+2. 精确匹配失败时走别名表或人工映射队列，不让模型凭空新增知识点。
+3. `difficulty_coefficient` 原值保留在来源表。
+4. 按 `math-tutor` 规则生成本地粗难度提示：
+   - `coefficient >= 0.80` -> `基础`
+   - `0.55 <= coefficient < 0.80` -> `中等`
+   - `coefficient < 0.55` -> `拔高`
+5. 分类服务可新增 source-label provider，通过 `draft_id` 查询来源表生成 `features`；不要把原始 `【难度系数】0.85` 混入题面文本。
+
+审核页第一版展示：
+
+- 左侧：单题 PNG。
+- 中间：MinerU Markdown 渲染结果和可编辑草稿字段。
+- 右侧：组卷网题型、难度系数、映射后难度提示、详细知识点、来源试卷 URL、解析状态。
+
+## 7. 数据模型
+
+### 7.1 复用现有表
+
+| 表 | 用法 |
+|---|---|
+| `import_batches` | 用户可见导入批次，聚合这次组卷网导入的所有单题 File |
+| `files` | 每道渲染后的单题 PDF 对应一个 File，进入现有导入中心 |
+| `processing_tasks` | 复用三阶段状态、暂停、取消、重试和前端轮询 |
+| `question_drafts` | 组卷网题目的审核草稿 |
+| `question_metadata_suggestions` | 来源标签或 LLM 产生的知识点/难度建议 |
+| `questions` | 审核发布后的正式题 |
+
+### 7.2 `zjw_source_papers`
+
+记录试卷详情页来源和缓存。
 
 | 字段 | 说明 |
-|------|------|
+|---|---|
 | `id` | 主键 |
-| `source_site` | `zujuan.xkw.com` |
-| `url` | 试卷详情页 URL，唯一 |
+| `import_batch_id` | 关联 `import_batches.id` |
+| `source_site` | 默认 `zujuan.xkw.com` |
+| `url` | 详情页 URL，全局唯一 |
+| `canonical_url` | 页面 canonical URL，可空 |
 | `title` | 试卷标题 |
-| `html_path` | 原始 HTML 本地路径 |
-| `status` | `downloaded / parsed / skipped / failed` |
-| `question_count` | 解析到的题目数 |
+| `raw_html_path` | 原始 HTML 本地路径 |
+| `parser_version` | 解析器版本 |
+| `status` | `downloaded / parsed / skipped / blocked / failed` |
+| `question_count` | 解析出的题数 |
+| `error_message` | 失败原因 |
+| `report_json` | 下载报告摘要 |
 | `last_downloaded_at` | 最近下载时间 |
-| `created_at / updated_at` | 时间戳 |
 
-### 6.2 `zjw_source_questions`
+唯一约束：
 
-记录 HTML 层面的题目边界和元数据。
+```text
+source_site + url
+```
+
+### 7.3 `zjw_source_questions`
+
+记录 HTML 层面的题目边界和来源元数据。
 
 | 字段 | 说明 |
-|------|------|
+|---|---|
 | `id` | 主键 |
-| `paper_id` | 关联试卷 |
-| `external_question_id` | 组卷网题目 ID |
+| `paper_id` | 关联 `zjw_source_papers.id` |
+| `external_question_id` | 页面题目 ID，可空 |
 | `question_no` | 页面题号 |
-| `question_type` | 题型 |
-| `difficulty_coefficient` | 难度系数 |
-| `knowledge_points_json` | 组卷网知识点 |
-| `raw_html` | 单题 HTML 片段 |
-| `answer_html` | 答案 HTML |
-| `solution_html` | 解析 HTML |
+| `question_type` | 来源题型 |
+| `difficulty_coefficient` | 组卷网原始难度系数 |
+| `difficulty_hint` | `基础/中等/拔高` 映射提示 |
+| `knowledge_points_json` | 来源详细知识点 |
+| `raw_html_path` | 单题原始 HTML |
+| `answer_html_path` | 答案 HTML |
+| `solution_html_path` | 解析 HTML |
 | `dom_hash` | 单题 DOM hash |
-| `status` | `parsed / rendered / mineru_done / draft_created / failed` |
+| `text_hash` | HTML 文本 hash，仅作辅助 |
+| `status` | `parsed / rendered / mineru_done / draft_created / published / failed / skipped` |
+| `current_render_id` | 最新渲染记录 |
+| `current_file_id` | 最新 File |
+| `current_draft_id` | 最新草稿 |
+| `current_question_id` | 已发布正式题，可空 |
+| `error_message` | 当前失败原因 |
 
-唯一约束建议：
+唯一约束优先级：
 
 ```text
 source_site + external_question_id
 ```
 
-如果题目 ID 缺失，退化为：
+题目 ID 缺失时退化为：
 
 ```text
 paper_id + question_no + dom_hash
 ```
 
-### 6.3 `zjw_question_renders`
+### 7.4 `zjw_question_renders`
 
 记录单题渲染产物。
 
 | 字段 | 说明 |
-|------|------|
+|---|---|
 | `id` | 主键 |
-| `source_question_id` | 关联题目 |
-| `html_path` | 单题独立 HTML |
-| `pdf_path` | 单题 PDF |
-| `png_path` | 单题截图 |
-| `asset_dir` | 本地化图片目录 |
-| `render_hash` | 渲染内容 hash |
+| `source_question_id` | 关联来源题 |
+| `render_version` | 渲染器版本，例如 `zjw-render-v1` |
+| `normalized_html_path` | 本地化图片后的 HTML |
+| `asset_dir` | 图片和资源目录 |
+| `pdf_path` | MinerU 输入 PDF |
+| `png_path` | 审核对照 PNG |
+| `render_hash` | 渲染输入 hash |
 | `status` | `rendered / failed` |
 | `error_message` | 渲染错误 |
 
-### 6.4 `zjw_question_mineru_results`
+唯一约束：
 
-记录 MinerU 解析结果。
-
-| 字段 | 说明 |
-|------|------|
-| `id` | 主键 |
-| `source_question_id` | 关联题目 |
-| `render_id` | 关联渲染产物 |
-| `mineru_task_id` | MinerU 任务 ID |
-| `markdown_path` | `full.md` 路径 |
-| `content_json_path` | `content_list.json` 路径 |
-| `assets_dir` | MinerU 图片目录 |
-| `markdown_text` | 可选，完整 Markdown 缓存 |
-| `status` | `submitted / polling / succeeded / failed` |
-| `error_message` | MinerU 错误 |
-
-### 6.5 `question_drafts` 扩展
-
-现有 `QuestionDraft` 不需要第一阶段大改。建议把组卷网来源写入：
-
-```json
-{
-  "source_kind": "zjw_mineru_question",
-  "source_site": "zujuan.xkw.com",
-  "paper_url": "...",
-  "external_question_id": "...",
-  "difficulty_coefficient": 0.65,
-  "zjw_knowledge_points": ["..."],
-  "render_pdf_path": "...",
-  "render_png_path": "...",
-  "mineru_markdown_path": "..."
-}
+```text
+source_question_id + render_hash
 ```
 
-后续如果使用频率高，再将常用字段升为正式列。
+### 7.5 `zjw_question_draft_links`
 
-## 7. 后端模块落点
+记录来源题、渲染、File、草稿和正式题之间的关系。这样即使 `QuestionDraft` 没有 `source_metadata` 字段，也能完整追溯。
 
-建议新增模块：
+| 字段 | 说明 |
+|---|---|
+| `id` | 主键 |
+| `source_question_id` | 来源题 |
+| `render_id` | 渲染记录 |
+| `file_id` | 单题 PDF 对应 File |
+| `processing_task_id` | 当前或最近一次任务 |
+| `draft_id` | 生成的草稿 |
+| `question_id` | 发布后的正式题 |
+| `metadata_snapshot` | 生成草稿时的来源元数据快照 |
+| `status` | `active / superseded / published / failed` |
+
+## 8. 存储布局
+
+来源证据和现有 MinerU 产物分开保存。
+
+```text
+storage/zjw/
+  batches/{import_batch_id}/
+    export-report.json
+    papers/{paper_id}/
+      raw.html
+      questions/{source_question_id}/
+        raw.html
+        answer.html
+        solution.html
+        normalized.html
+        assets/
+        render/
+          question.pdf
+          question.png
+
+storage/{file_id}/
+  mineru_output/
+    full.md
+    content_list_v2.json
+    model.json
+    images/
+    pages/
+```
+
+原则：
+
+- `raw.html`、`normalized.html`、`question.pdf`、`question.png` 和 MinerU 原始产物都不覆盖，重跑时按 render hash 或 run id 生成新记录。
+- 审核页展示 PNG 时走受控接口，不开放整个 `storage/`。
+- 删除未发布导入时，遵守现有 `files` 清理规则，同时保留可复现所需的来源报告，除非用户明确清空批次。
+
+## 9. 后端模块落点
+
+建议新增：
 
 ```text
 backend/app/services/zjw/
   __init__.py
-  search.py              # 关键词搜索和详情页发现
-  downloader.py          # 详情页下载、去重、低频访问控制
-  parser.py              # HTML -> 题目 DOM + 元数据
-  asset_localizer.py     # 远程图片本地化和 src 改写
-  renderer.py            # 单题 HTML -> PDF/PNG
-  mineru_adapter.py      # 单题 MinerU 提交/轮询/结果读取
-  draft_builder.py       # MinerU Markdown + 元数据 -> QuestionDraft
+  url_rules.py             # 域名校验、详情页 URL 识别、URL 归一化
+  collector.py             # 调用 Playwright 脚本、生成下载报告
+  parser.py                # HTML -> source paper/question
+  selector_profiles.py     # selector profile 与 parser_version
+  asset_localizer.py       # 图片下载、本地路径改写
+  renderer.py              # normalized HTML -> PDF/PNG
+  file_bridge.py           # render -> File/ProcessingTask
+  draft_builder.py         # MinerU Markdown -> 单题 QuestionDraft
+  source_label_provider.py # 来源知识点/难度提示 -> 分类 features
+
+backend/app/tasks/zjw_import/
+  collect_stage.py
+  parse_stage.py
+  render_stage.py
+  dispatch_stage.py
 ```
 
-建议新增任务：
+建议新增脚本：
 
 ```text
-backend/app/tasks/zjw_import/
-  collect_stage.py       # 关键词/URL -> 详情页 HTML
-  parse_stage.py         # 详情页 HTML -> source_questions
-  render_stage.py        # source_questions -> PDF/PNG
-  mineru_stage.py        # PDF/PNG -> MinerU Markdown
-  draft_stage.py         # Markdown -> QuestionDraft
+scripts/zjw_collect.js
 ```
 
-与现有导入流水线的关系：
+它可以从 `math-tutor/scripts/xkw_batch_download.js` 迁移，但必须保留这些行为：
 
-- `backend/app/pipeline/mineru_client.py`：复用 MinerU 提交/下载能力。
-- `backend/app/pipeline/normalizer.py`：可复用 MinerU 产物归一化逻辑。
-- `backend/app/tasks/import_pipeline/split_stage.py`：组卷网单题路径不再调用通用切题；只在必要时用结构化引擎拆选项、答案、解析。
-- `backend/app/services/classification_service.py`：复用知识点/难度建议，但应把组卷网原始知识点作为强上下文。
+- `--url` 可重复传入。
+- `--limit` 限制详情页数量。
+- `--delay-ms` 默认不低于 3000。
+- `--skip-file` 支持跳过已知详情页。
+- 输出 `export-report.json`，包含每个详情页的 `ok/skipped/error/written`。
 
-## 8. API 设计
+## 10. API 设计
 
-### 8.1 关键词采集
+### 10.1 URL 导入
 
 ```http
-POST /api/v1/zjw/imports/search
+POST /api/v1/zjw/imports/urls
 ```
 
 请求：
 
 ```json
 {
-  "keyword": "上海 高一 数学 期末 2025 浦东",
-  "limit": 10,
-  "delay_ms": 3000,
-  "with_answer": true
+  "urls": ["https://zujuan.xkw.com/gzsx/shijuan/..."],
+  "limit_per_page": 10,
+  "delay_ms": 5000,
+  "version": "teacher",
+  "render": true
 }
 ```
 
@@ -360,41 +534,35 @@ POST /api/v1/zjw/imports/search
 ```json
 {
   "batch_id": "uuid",
-  "status": "queued",
-  "estimated_papers": 10
+  "status": "running",
+  "paper_count": 0,
+  "question_count": 0
 }
 ```
 
-### 8.2 URL 采集
+### 10.2 浏览器 payload 导入
 
 ```http
-POST /api/v1/zjw/imports/url
+POST /api/v1/zjw/imports/browser-payload
 ```
 
-请求：
+用于后续浏览器插件或人工页面脚本提交结构化 JSON。payload 结构参考 `math-tutor` 的 `parse_browser_payload()`：题目数组包含 `content_html/answer_html/solution_html/difficulty_coefficient/knowledge_points`。
 
-```json
-{
-  "urls": ["https://zujuan.xkw.com/gzsx/shijuan/..."],
-  "limit": 10,
-  "delay_ms": 3000,
-  "with_answer": true
-}
-```
-
-### 8.3 批次状态
+### 10.3 批次状态
 
 ```http
 GET /api/v1/zjw/imports/{batch_id}
 ```
 
-响应包含：
+返回：
 
-- 试卷数、题目数、跳过数、失败数。
-- 当前阶段进度。
-- 每道题的 `parse/render/mineru/draft` 状态。
+- 来源试卷列表。
+- 来源题列表。
+- 每题 `parse/render/mineru/draft/classify` 状态。
+- 跳过数、失败数、blocked 原因。
+- 关联 `file_id/task_id/draft_id/question_id`。
 
-### 8.4 单题预览
+### 10.4 单题预览
 
 ```http
 GET /api/v1/zjw/questions/{source_question_id}
@@ -402,267 +570,222 @@ GET /api/v1/zjw/questions/{source_question_id}
 
 返回：
 
-- 原始 HTML。
-- 渲染 PNG URL。
+- 原始 HTML 摘要。
+- 单题 PNG URL。
 - MinerU Markdown。
-- 组卷网元数据。
-- 关联草稿 ID。
+- 来源难度系数、难度提示、知识点。
+- 关联草稿和正式题状态。
 
-## 9. 存储布局
+### 10.5 单题重试
 
-建议将组卷网采集产物放到独立目录：
-
-```text
-storage/zjw/
-  batches/{batch_id}/
-    report.json
-    papers/
-      {paper_id}/
-        raw.html
-        questions/
-          {source_question_id}/
-            raw.html
-            normalized.html
-            assets/
-            render/
-              question.pdf
-              question.png
-            mineru_output/
-              full.md
-              content_list.json
-              images/
+```http
+POST /api/v1/zjw/questions/{source_question_id}/retry
 ```
 
-存储原则：
-
-- `raw.html` 永久保留，便于重新解析。
-- `normalized.html` 是本地图片改写后的单题 HTML。
-- `question.pdf` 是 MinerU 的主输入。
-- `question.png` 是审核页对照图。
-- MinerU 原始产物不覆盖，重跑时按版本或 run_id 保存。
-
-## 10. 幂等和去重
-
-### 10.1 试卷去重
-
-优先级：
-
-1. 详情页 URL。
-2. 页面 canonical URL。
-3. 试卷标题 + 来源站点 + 学科年级筛选条件。
-
-已下载试卷默认跳过，但允许手动强制刷新：
+请求：
 
 ```json
 {
-  "refresh": true
+  "from": "render"
 }
 ```
 
-### 10.2 题目去重
+`from` 可选值：`parse / render / mineru / draft / classify`。重试时只清理对应阶段之后的来源链路，不删除 raw HTML。
+
+## 11. 幂等与去重
+
+### 11.1 试卷去重
 
 优先级：
 
-1. `external_question_id`。
-2. `dom_hash`。
-3. `render_hash`。
-4. MinerU Markdown 归一化 hash。
+1. `source_site + url`
+2. `source_site + canonical_url`
+3. `title + source_site + subject/stage/grade`
 
-同一题被多张试卷引用时，不重复生成正式题；只新增来源关系。
+已下载试卷默认跳过。用户显式 `refresh=true` 时重新下载，但保留旧记录并生成新 parser/render 版本。
 
-### 10.3 任务幂等
+### 11.2 题目去重
 
-每个阶段检查前置产物：
+优先级：
 
-- 已有 `source_question` 且 DOM hash 未变化：跳过解析。
-- 已有 PDF/PNG 且 render hash 未变化：跳过渲染。
-- 已有 MinerU succeeded 且 render hash 未变化：跳过 MinerU。
-- 已有关联 draft 且 Markdown hash 未变化：跳过草稿生成。
+1. `external_question_id`
+2. `paper_id + question_no + dom_hash`
+3. `render_hash`
+4. MinerU Markdown 归一化 hash
+5. 正式题库 `stem_hash/content_hash`
 
-## 11. 质量校验
+同一题出现在多张试卷中时，不重复发布正式题，只新增来源关系。
 
-每道题生成以下质量信号：
+### 11.3 阶段幂等
+
+每个阶段先检查产物：
+
+- 已有 `zjw_source_paper` 且 HTML 未刷新：跳过下载。
+- 已有 `zjw_source_question` 且 `dom_hash` 未变：跳过解析。
+- 已有 `zjw_question_render` 且 `render_hash` 未变：跳过渲染。
+- 已有 `File` 且 `content_hash == render_hash` 且任务成功：跳过 MinerU。
+- 已有 active draft link 且 Markdown hash 未变：跳过草稿生成。
+
+## 12. 质量校验
+
+每道题至少记录以下信号：
 
 | 检查项 | 失败处理 |
-|--------|----------|
-| 单题 HTML 是否含有效内容 | 标记 `parse_failed` |
-| 远程图片是否全部本地化 | 标记 warning，允许继续 |
-| 渲染 PNG 是否非空 | 阻断 MinerU |
-| MinerU Markdown 是否非空 | 标记 `mineru_failed` |
-| Markdown 中是否保留公式/图片引用 | 低置信进入审核 |
-| 题目 ID 是否重复 | 合并来源，不重复建题 |
-| 组卷网知识点与模型知识点冲突 | 进入人工复核 |
+|---|---|
+| 单题 DOM 是否含有效题干 | `parse_failed` |
+| 答案解析 DOM 是否能归属 | warning，允许继续 |
+| 远程图片是否全部本地化 | warning；关键图片失败时阻断渲染 |
+| PNG 是否非空 | 阻断 MinerU |
+| PDF 是否可打开 | 阻断 MinerU |
+| MinerU Markdown 是否非空 | `mineru_failed` |
+| Markdown 是否包含公式/图片引用 | 低置信进入审核 |
+| 来源知识点是否可映射 | 保持 `metadata_status=pending`，记录 `needs_mapping` 来源质量问题或分类低置信 |
+| 来源难度系数方向是否已转换 | 发现原始数字被当作难度标签时阻断分类 |
+| 与正式题库是否重复 | 保留草稿但发布时硬拦截 |
 
-审核页应优先展示：
+## 13. 测试计划
 
-- 左侧：单题 PNG。
-- 中间：MinerU Markdown 渲染结果。
-- 右侧：组卷网难度、知识点、题型、来源试卷。
+### 13.1 单元测试
 
-## 12. 与现有通用结构化引擎的关系
+- URL 域名校验和详情页 URL 正则。
+- 详情页 HTML 解析、单题容器选择、答案解析选择器。
+- 细目表按题号回填难度系数和知识点。
+- 难度系数映射：`0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高`。
+- 图片本地化路径越界防护。
+- render hash、dom hash、Markdown hash 计算。
+- 单题 Markdown 到 `QuestionDraft` 字段映射。
 
-本方案不是替代通用题目结构化引擎，而是给它提供更干净的输入。
-
-区别：
-
-| 场景 | 输入 | 是否需要切题 | 主要风险 |
-|------|------|--------------|----------|
-| 普通 PDF/讲义 | 整份文档 | 需要 | 边界、答案归属 |
-| 组卷网 HTML | 单题 DOM | 不需要传统切题 | 公式图片文本化 |
-
-组卷网链路中，通用结构化引擎的职责降级为：
-
-- 从单题 Markdown 中拆选项、答案、解析。
-- 生成质量问题。
-- 与 `QuestionDraft` schema 对齐。
-
-不再让它判断“这一题从哪里开始、到哪里结束”。
-
-## 13. 实施计划
-
-### 阶段 0：样本与基线
-
-交付物：
-
-- 固定 10 张组卷网免费试卷详情页 HTML。
-- 至少 100 道题的 raw HTML、单题截图、预期 Markdown 抽样。
-- 统计公式图片比例、整题图片比例、题图比例。
-
-验收标准：
-
-- 可以离线复现解析，不重复请求组卷网。
-- 明确当前 HTML 纯文本检索的损失比例。
-
-### 阶段 1：采集与 DOM 解析
-
-交付物：
-
-- `services/zjw/search.py`
-- `services/zjw/downloader.py`
-- `services/zjw/parser.py`
-- `zjw_source_papers` / `zjw_source_questions` 迁移。
-
-验收标准：
-
-- URL 模式可下载 10 张试卷。
-- 关键词模式可发现并下载前 N 张免费试卷。
-- 已下载试卷可跳过。
-- 每道题都有 raw HTML、题目 ID、难度、知识点。
-
-### 阶段 2：图片本地化与单题渲染
-
-交付物：
-
-- `asset_localizer.py`
-- `renderer.py`
-- `zjw_question_renders` 迁移。
-- 单题 PDF/PNG 产物。
-
-验收标准：
-
-- 公式图片、题图均本地化。
-- 每题 PNG 非空，可人工预览。
-- 每题 PDF 可提交 MinerU。
-
-### 阶段 3：MinerU 单题解析
-
-交付物：
-
-- `mineru_adapter.py`
-- `zjw_question_mineru_results` 迁移。
-- MinerU 解析任务状态机。
-
-验收标准：
-
-- 单题 PDF 可解析出 Markdown。
-- Markdown 中公式和题图引用可保留。
-- 失败题可单独重试，不影响同批次其他题。
-
-### 阶段 4：草稿生成与审核接入
-
-交付物：
-
-- `draft_builder.py`
-- `QuestionDraft.source_metadata` 写入组卷网来源。
-- 审核页展示单题 PNG、Markdown 和组卷网元数据。
-
-验收标准：
-
-- 组卷网题目可进入现有草稿列表。
-- 发布正式题后保留来源关系。
-- 知识点/难度建议能利用组卷网原始元数据。
-
-### 阶段 5：检索优化
-
-交付物：
-
-- `searchable_text` 生成策略。
-- Markdown 公式文本归一化。
-- 图片 OCR 文本可选字段。
-- 相似题去重 hash。
-
-验收标准：
-
-- 中文题干、公式文本、知识点均可检索。
-- 相同题目跨试卷不重复入库。
-- 可按难度系数和知识点筛选。
-
-## 14. 测试计划
-
-### 单元测试
-
-- HTML 详情页解析。
-- 题目 DOM 提取。
-- 图片 URL 本地化和 src 改写。
-- 单题 HTML 包装。
-- 去重 hash 计算。
-- MinerU 结果到草稿字段映射。
-
-### 集成测试
+### 13.2 集成测试
 
 - 使用本地 HTML fixture，不访问组卷网。
-- 使用 mock MinerU 返回固定 Markdown。
-- 验证一批 10 张试卷可生成 source questions。
-- 验证重复导入时跳过已下载试卷和已解析题目。
+- fake collector 返回 `export-report.json`，验证批次、试卷、来源题落库。
+- fake renderer 生成固定 PDF/PNG，验证 `File` 创建和 `import_batch_id` 关联。
+- `E2E_TEST` 或 mock MinerU 返回固定 `full.md/content_list_v2.json`。
+- 重复导入同一详情页，验证返回 `skipped` 且不新增草稿。
 
-### E2E 测试
+### 13.3 E2E 测试
 
-- 限制 1 个关键词、最多 3 张试卷、低频请求。
-- 验证从关键词到草稿生成的完整链路。
-- 验证审核页能打开单题 PNG 和 Markdown。
+真实站点测试必须人工触发，并限制规模：
 
-### 性能与频率约束
+- 1 个列表页或详情页。
+- 最多 3 张试卷。
+- `delay_ms >= 5000`。
+- 记录请求数量、批次 ID、下载报告和失败 URL。
 
-- 默认 `delay_ms >= 3000`。
-- 同一列表页测试不得高频重复访问。
-- 开发测试优先使用本地 fixture。
-- 真实站点测试必须记录请求次数、批次 ID 和结果。
+验收不以“脚本跑完”为准，而以草稿审核页能看到“单题 PNG + MinerU Markdown + 来源元数据”并能发布为准。
+
+## 14. 实施计划
+
+### 阶段 0：样本和 fixture
+
+交付物：
+
+- 10 张免费公开详情页 HTML fixture。
+- 至少 50 道题的 raw HTML、答案解析 HTML、细目表样本。
+- 从 `math-tutor` 迁移一个 fake download 集成测试。
+
+验收标准：
+
+- 本地测试不访问真实站点。
+- 能复现难度系数、知识点、题型、答案解析解析结果。
+
+### 阶段 1：来源采集与解析
+
+交付物：
+
+- `zjw_source_papers`、`zjw_source_questions` 迁移。
+- URL 导入 API。
+- collector 脚本和 parser。
+
+验收标准：
+
+- URL 模式可下载并缓存详情页。
+- 重复导入会跳过已知 URL。
+- 每道来源题都有 DOM hash、来源题型、难度系数和知识点。
+
+### 阶段 2：单题渲染与 File Bridge
+
+交付物：
+
+- `zjw_question_renders`、`zjw_question_draft_links` 迁移。
+- 图片本地化和 HTML 包装。
+- 单题 PDF/PNG 渲染。
+- render -> File 创建逻辑。
+
+验收标准：
+
+- 每题 PNG 非空可预览。
+- 每题 PDF 可进入现有导入中心。
+- 同一 render hash 不重复创建 File。
+
+### 阶段 3：MinerU 与单题草稿
+
+交付物：
+
+- 单题来源路径的任务调度。
+- `draft_builder.py`。
+- 来源题到 `QuestionDraft` 的关联。
+
+验收标准：
+
+- 每个成功 MinerU 的单题 PDF 生成且仅生成一个草稿。
+- 不调用通用切题器判断边界。
+- 失败题可从 render 或 MinerU 单独重试。
+
+### 阶段 4：分类、审核和发布
+
+交付物：
+
+- 来源知识点/难度 provider。
+- 审核页展示单题 PNG 和组卷网元数据。
+- 发布后回写 `question_id` 到来源关系。
+
+验收标准：
+
+- 来源知识点能优先匹配本地 topic。
+- 难度系数方向不被反用。
+- 发布后可从正式题追溯到来源试卷和单题截图。
+
+### 阶段 5：检索与去重优化
+
+交付物：
+
+- Markdown 公式文本归一化。
+- 相似题去重 hash。
+- 来源题跨试卷引用关系。
+
+验收标准：
+
+- 中文题干、公式、知识点均可检索。
+- 同题跨试卷不重复发布。
+- 可按来源难度系数和本地难度分筛选。
 
 ## 15. 风险与处理
 
 | 风险 | 影响 | 处理 |
-|------|------|------|
-| 组卷网页面结构变化 | DOM 解析失效 | Parser 使用多 selector 适配，并保留 raw HTML fixture。 |
-| 远程图片失效 | 无法渲染完整题目 | 下载后立即本地化图片，记录失败资源。 |
-| MinerU 单题调用成本高 | 批量速度慢 | 支持队列、断点续跑、失败重试；后续评估批量 PDF 合并。 |
-| 单题渲染样式影响识别 | Markdown 质量波动 | 固定白底黑字、合适宽度、禁用深色主题。 |
-| 答案解析是否一起解析不确定 | 草稿字段不稳定 | 第一版题干和答案解析分开渲染/解析，后续按效果合并。 |
-| 网站访问频率风险 | 被限流或触发风控 | 默认低频、缓存、去重、fixture 优先。 |
+|---|---|---|
+| 页面 DOM 变化 | 解析失败或字段错位 | selector profile 版本化，保留 raw HTML fixture |
+| 来源难度方向误用 | 分类和组卷难度失真 | 原始系数独立保存，转换为内部难度提示后再参与分类 |
+| 远程图片失效 | 渲染题面不完整 | 下载后本地化，关键资源失败阻断渲染 |
+| 单题 PDF 跑 MinerU 成本高 | 批量速度慢 | 先保证质量；后续评估多题 PDF 打包但仍按题拆结果 |
+| 答案解析和题干同页导致 MinerU 混合 | 草稿字段错乱 | 支持题干/解析分开渲染和解析 |
+| 访问频率风险 | 被限流或 blocked | 默认低频、skip list、fixture 优先；blocked 不重试绕过 |
+| `QuestionDraft` 无来源元数据字段 | 审核页无法直接展示来源 | 用 `zjw_question_draft_links` 反查，不在第一版改草稿大表 |
 
-## 16. 验收标准
+## 16. 第一版验收标准
 
-第一版完成标准：
-
-- 输入关键词或 URL 后，可以自动发现并下载免费试卷。
-- 已下载试卷不会重复下载。
-- 每道题有单独 PNG/PDF 产物。
+- 输入详情页 URL 后，可以离线缓存详情页 HTML。
+- 重复导入同一详情页不会重复下载和重复生成草稿。
+- 每道题有独立 `question.pdf` 和 `question.png`。
 - 每道题可通过 MinerU 得到 Markdown。
-- 草稿中保留组卷网难度系数、知识点、题型和来源。
-- 审核页能对照原题截图和 Markdown。
-- 至少 100 道题样本中，人工判定“题干可用”的比例达到 90% 以上。
+- 每道题生成一个 `QuestionDraft`，并保留来源题关联。
+- 审核页能对照单题 PNG、MinerU Markdown、题型、难度系数、知识点和来源 URL。
+- 至少 50 道 fixture 题中，人工判定“题干可用”的比例达到 90% 以上。
+- 所有自动化测试不访问真实组卷网页面。
 
 ## 17. 变更记录
 
-| 日期 | 变更内容 | 负责人 |
-|------|----------|--------|
-| 2026-07-05 | 初始版本：明确 HTML 定界、单题渲染、MinerU Markdown 入库方案 | Codex |
+| 日期 | 版本 | 变更内容 | 负责人 |
+|---|---|---|---|
+| 2026-07-05 | 1.0 | 初始版本：HTML 定界、单题渲染、MinerU Markdown 入库方案 | Codex |
+| 2026-07-05 | 2.0 | 参考 `math-tutor` 重写：引入来源暂存、File Bridge、难度系数方向修正、fixture-first 测试策略 | Codex |
