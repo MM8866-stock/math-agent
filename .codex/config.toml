@@ -21,8 +21,9 @@ exclude_tmpdir_env_var = false
 exclude_slash_tmp = false
 
 [shell_environment_policy]
-# 子进程保持 UTF-8（本机 Windows，规避中文乱码）。
-set = { PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8" }
+# 子进程保持 UTF-8，并在 WSL 中使用 Linux 原生临时目录。
+# Codex Desktop 可能继承 Windows 的 TMP/TEMP（/mnt/c/...），pytest 捕获临时文件时会不稳定。
+set = { PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8", TMPDIR = "/tmp", TMP = "/tmp", TEMP = "/tmp" }
 
 
 # ============================================================
