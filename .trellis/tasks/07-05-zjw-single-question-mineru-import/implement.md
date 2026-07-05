@@ -5,8 +5,8 @@
 本任务当前处于 planning。开始实现前必须满足：
 
 - [ ] 用户已评审并接受 [prd.md](./prd.md) 和 [design.md](./design.md)。
-- [ ] 已确认 MVP：URL + fixture/fake collector + 整卷渲染 + 每卷一次 MinerU + 纯试卷规则切题 + 交互式审核预览。
-- [ ] 已确认浏览器 payload 延后，单题 MinerU 不进入默认路径。
+- [ ] 已确认完整交付范围：URL 导入 + 浏览器 payload 导入 + 整卷渲染 + 每卷一次 MinerU + 纯试卷规则切题 + 草稿生成 + 交互式审核 + 发布追溯。
+- [ ] 已确认单题 MinerU 不进入默认路径；测试替身只用于自动化测试，不代表产品能力降级。
 - [ ] 运行 `python3 ./.trellis/scripts/task.py start 07-05-zjw-single-question-mineru-import`。
 - [ ] 实现前读取 `.trellis/spec/backend/index.md`、`.trellis/spec/frontend/index.md` 和相关 guide。
 - [ ] 工作树没有与本任务冲突的未提交改动。
@@ -31,8 +31,8 @@
   - 答案/解析缺失但题干可用。
   - blocked/login/captcha 报告。
 - [ ] 加入 1 份讲义 fixture：知识点讲解 + 例题 + 练习混排。
-- [ ] fake collector 输出 `export-report.json`，不访问真实网络。
-- [ ] mock MinerU 输出整卷 `full.md/content_list_v2.json`，不是每题输出。
+- [ ] 自动化测试 fake collector 输出 `export-report.json`，不访问真实网络。
+- [ ] 自动化测试 mock MinerU 输出整卷 `full.md/content_list_v2.json`，不是每题输出。
 
 验收：
 
@@ -116,13 +116,14 @@
 
 ### Phase 3: ZJW API 和批次状态
 
-目标：提供后端可调用的 URL 导入、试卷状态、题目预览和重试接口。
+目标：提供后端可调用的 URL 导入、浏览器 payload 导入、试卷状态、题目预览和重试接口。
 
 交付物：
 
 - [ ] 新增 `backend/app/api/zjw.py` 并在 `backend/app/main.py` 注册。
 - [ ] 新增 schemas：
   - URL import request/response。
+  - browser payload import request/response。
   - batch detail response。
   - paper detail response。
   - source question preview response。
@@ -130,16 +131,18 @@
   - question retry request/response。
 - [ ] 实现：
   - `POST /api/v1/zjw/imports/urls`
+  - `POST /api/v1/zjw/imports/browser-payload`
   - `GET /api/v1/zjw/imports/{batch_id}`
   - `GET /api/v1/zjw/papers/{paper_id}`
   - `POST /api/v1/zjw/papers/{paper_id}/retry`
   - `GET /api/v1/zjw/questions/{source_question_id}`
   - `POST /api/v1/zjw/questions/{source_question_id}/retry`
-- [ ] browser payload endpoint 只保留 schema/契约或明确延期，不作为 MVP 阻塞项。
+- [ ] browser payload endpoint 必须进入同一来源表、整卷渲染、切题、草稿和审核主流程，不允许只保留 schema。
 
 验收：
 
 - [ ] API tests 使用 fake collector，不访问网络。
+- [ ] browser payload 集成测试能从 payload 创建来源试卷和来源题，并进入后续流程。
 - [ ] 业务错误使用现有 `BusinessError` 格式。
 - [ ] 批次返回 paper/question/render/split 状态统计。
 - [ ] 响应能展示 planned/actual MinerU call count。
@@ -196,7 +199,7 @@
 验收：
 
 - [ ] 1 张 20 题 fixture 试卷只创建 1 个 `File` 和 1 个主 `ProcessingTask`。
-- [ ] mock MinerU 只被调用 1 次。
+- [ ] 自动化测试中的 mock MinerU 只被调用 1 次；真实路径按每卷一次调用真实 MinerU。
 - [ ] 重复 bridge 不创建重复任务。
 - [ ] task/file 状态能被现有导入中心查询到。
 
@@ -230,7 +233,7 @@
 
 - [ ] 组卷网 fixture 走 `pure_paper + rule`，测试中不调用 LLM splitter。
 - [ ] 讲义 fixture 路由到 LLM mock。
-- [ ] 20 题 fixture 规则切题匹配率达到 MVP 设定阈值，低置信题进入 review warning。
+- [ ] 20 题 fixture 规则切题匹配率达到完整交付阈值，低置信题进入 review warning。
 - [ ] split run 可重试且不重新调用 MinerU。
 
 建议提交：
@@ -253,7 +256,7 @@
 
 验收：
 
-- [ ] mock MinerU 返回整卷 `full.md` 后创建多道草稿。
+- [ ] 自动化测试中 mock MinerU 返回整卷 `full.md` 后创建多道草稿。
 - [ ] 测试确认 ZJW pure-paper 路径不调用通用 LLM splitter。
 - [ ] `zjw_question_draft_links` 能从 draft 反查来源题、split run 和 preview。
 - [ ] 分类上下文测试确认不会把 `【难度系数】0.85` 当作本地难度注入题面。
@@ -301,7 +304,7 @@
 
 ### Phase 9: 端到端验收和清理
 
-目标：完成 MVP 质量门禁和交付说明。
+目标：完成完整交付质量门禁和交付说明。
 
 交付物：
 
@@ -310,7 +313,8 @@
   - parse。
   - whole-paper render。
   - File Bridge。
-  - mock MinerU once per paper。
+  - mock MinerU once per paper in automated tests。
+  - browser payload import。
   - rule split。
   - many drafts。
   - review preview drawer。
@@ -325,6 +329,8 @@
 
 - [ ] 所有自动化测试通过。
 - [ ] 手动 fixture 批次在前端可看见试卷级任务、题目队列、当前题和来源抽屉。
+- [ ] 手动真实 URL 测试可按限制触发并走真实 MinerU 每卷一次链路。
+- [ ] 浏览器 payload 入口可完成同一套导入和审核闭环。
 - [ ] 真实站点 E2E 仍为人工触发，不进入 CI。
 
 建议提交：

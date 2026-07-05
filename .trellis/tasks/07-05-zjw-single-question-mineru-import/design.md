@@ -145,7 +145,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  Plan["Phase 1 Plan\nprd.md + design.md + implement.md"] --> Review["人工评审\n确认范围/MVP/风险"]
+  Plan["Phase 1 Plan\nprd.md + design.md + implement.md"] --> Review["人工评审\n确认完整交付范围和风险"]
   Review --> Start{"task.py start?"}
   Start -- "未确认" --> Plan
   Start -- "确认" --> Execute["Phase 2 Execute\n分阶段实现"]
@@ -268,7 +268,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  Start["用户提交 URL"] --> Validate["校验域名、参数、MVP 限制"]
+  Start["用户提交 URL 或 browser payload"] --> Validate["校验域名、参数、完整交付约束"]
   Validate --> Batch["创建 import_batches"]
   Batch --> UrlType{"详情页 URL?"}
   UrlType -- "否，列表页" --> Discover["Collector 收集详情页链接"]
@@ -347,16 +347,16 @@ sequenceDiagram
 
 #### 5.3.1 Endpoints
 
-| Method | Path | Description | MVP |
+| Method | Path | Description | Delivery |
 |---|---|---|---|
-| `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | Yes |
-| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入 | Contract only |
-| `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询 ZJW 批次、来源试卷、来源题和阶段状态 | Yes |
-| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | Yes |
-| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | Yes |
-| `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、关联 draft/question | Yes |
-| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | Yes |
-| `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | Yes |
+| `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | Required |
+| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入并进入同一主流程 | Required |
+| `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询 ZJW 批次、来源试卷、来源题和阶段状态 | Required |
+| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | Required |
+| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | Required |
+| `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、关联 draft/question | Required |
+| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | Required |
+| `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | Required |
 
 #### 5.3.2 `POST /api/v1/zjw/imports/urls`
 
@@ -402,7 +402,56 @@ Errors:
 | 429 | `ZJW_RATE_LIMITED` | 同租户已有运行中的 ZJW 采集任务 |
 | 500 | `ZJW_COLLECT_FAILED` | 脚本失败且非 blocked |
 
-#### 5.3.3 `GET /api/v1/zjw/imports/{batch_id}`
+#### 5.3.3 `POST /api/v1/zjw/imports/browser-payload`
+
+Browser payload 是完整交付入口，不是只预留 schema。它用于用户在浏览器已打开组卷网页面时，把页面结构化数据提交给本地后端。后端仍必须执行 URL 校验、来源表落库、整卷渲染、每卷一次 MinerU、规则切题、草稿审核和发布链路。
+
+Request:
+
+```json
+{
+  "source_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
+  "title": "试卷标题",
+  "subject": "math",
+  "stage": "高中",
+  "grade": "高一",
+  "document_type": "pure_paper",
+  "split_strategy": "rule",
+  "paper_html": "<article class=\"paper\">...</article>",
+  "questions": [
+    {
+      "external_question_id": "q-1",
+      "question_no": "1",
+      "question_type_source": "单选题",
+      "content_html": "<div>...</div>",
+      "answer_html": "<div>...</div>",
+      "solution_html": "<div>...</div>",
+      "difficulty_coefficient": 0.85,
+      "knowledge_points": ["函数概念与定义域"]
+    }
+  ]
+}
+```
+
+Response `202` mirrors URL import:
+
+```json
+{
+  "batch_id": "uuid",
+  "paper_id": "uuid",
+  "status": "running",
+  "question_count": 20,
+  "polling_url": "/api/v1/zjw/imports/{batch_id}"
+}
+```
+
+Validation:
+
+- `source_url` still must pass supported source URL rules.
+- `paper_html` and question HTML are treated as untrusted input and sanitized before rendering.
+- Browser payload must not carry cookies, account identifiers or session secrets.
+
+#### 5.3.4 `GET /api/v1/zjw/imports/{batch_id}`
 
 Response:
 
@@ -436,7 +485,7 @@ Response:
 }
 ```
 
-#### 5.3.4 `GET /api/v1/zjw/questions/{source_question_id}`
+#### 5.3.5 `GET /api/v1/zjw/questions/{source_question_id}`
 
 Response:
 
@@ -479,7 +528,7 @@ Response:
 }
 ```
 
-#### 5.3.5 Retry APIs
+#### 5.3.6 Retry APIs
 
 Paper retry:
 
@@ -925,11 +974,11 @@ Required counters:
 - Rule split matched/low-confidence/unmatched count.
 - Draft created count.
 - Duplicate candidate count.
-- Review source drawer open/preview load failure can be frontend telemetry later; not MVP backend gate.
+- Source drawer and preview failures are backend-visible quality signals when they prevent review; optional usage telemetry can be added separately.
 
 ### 6.4 Performance and Cost
 
-- MVP uses per-paper MinerU. Planned MinerU calls = number of newly rendered papers, not number of questions.
+- The product flow uses per-paper MinerU. Planned MinerU calls = number of newly rendered papers, not number of questions.
 - Single-question MinerU is not part of default flow. It can only be a future manual diagnostic tool with explicit user action.
 - Duplicate checks use URL/canonical/hash before expensive rendering or MinerU.
 - Rule split runs in-process from existing Markdown and source metadata.
@@ -1170,7 +1219,7 @@ Rule:
 
 ### 7.12 Frontend Review UX
 
-MVP frontend changes:
+Frontend changes:
 
 - Add ZJW URL import entry in import center or source-import view.
 - Batch page shows paper-level status and planned/actual MinerU call count.
@@ -1211,7 +1260,8 @@ Design constraints:
 | REQ-012 | Review UX/API preview | component/API contract tests |
 | REQ-013 | Retry APIs | paper/question retry tests |
 | REQ-014 | Collector policy | blocked fixture test |
-| REQ-015 | Test strategy | CI does not call network |
+| REQ-015 | Browser payload API, parser ingress | browser payload integration test |
+| REQ-016 | Test strategy | CI does not call network |
 
 ### 8.2 Migration Summary
 
@@ -1225,16 +1275,17 @@ New migration should:
 6. Add indexes and partial unique constraints.
 7. Add SQLAlchemy models and export from `backend/app/models/__init__.py`.
 
-No existing table alteration is required for MVP unless implementation discovers a missing index on existing `files`/`processing_tasks`.
+No existing table alteration is required for the planned delivery unless implementation discovers a missing index on existing `files`/`processing_tasks`.
 
-### 8.3 MVP Readiness Gate
+### 8.3 Planning Readiness Gate
 
 Planning is ready for `task.py start` only when:
 
 - PRD, design and implementation plan have been reviewed.
 - The per-paper MinerU cost boundary is accepted.
-- Pure paper rule-splitting MVP coverage is accepted.
+- Pure paper rule-splitting coverage is accepted.
 - Handout LLM path is explicitly scoped as a separate route, not the ZJW default.
 - Review UX direction is accepted: compact default view, source detail on demand.
-- Test fixtures and fake collector strategy are accepted.
+- Browser payload is included as a real delivery path, not a schema-only placeholder.
+- Test fixtures, fake collector and mock MinerU are accepted as automated-test strategy, not as substitutes for product capability.
 - Implementation does not start from a dirty worktree unrelated to this task.

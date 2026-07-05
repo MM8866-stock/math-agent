@@ -4,7 +4,7 @@ generated_at: 2026-07-05T00:00:00+08:00
 task_type: trellis-complex-planning
 trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
 status: planning
-version: 4.0
+version: 4.1
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
@@ -267,20 +267,20 @@ erDiagram
 
 ## 7. API 设计
 
-| Method | Path | 用途 | MVP |
+| Method | Path | 用途 | 交付状态 |
 |---|---|---|---|
-| `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | 是 |
-| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入 | 只保留契约 |
-| `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询批次、来源试卷、来源题、阶段状态 | 是 |
-| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | 是 |
-| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | 是 |
-| `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、split evidence、关联草稿 | 是 |
-| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | 是 |
-| `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | 是 |
+| `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | 必交付 |
+| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入，并进入同一导入主流程 | 必交付 |
+| `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询批次、来源试卷、来源题、阶段状态 | 必交付 |
+| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | 必交付 |
+| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | 必交付 |
+| `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、split evidence、关联草稿 | 必交付 |
+| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | 必交付 |
+| `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | 必交付 |
 
 ## 8. 审核页交互
 
-默认审核页不再把 PNG、Markdown、来源元数据、split evidence、raw HTML 全部铺开。MVP 交互目标：
+默认审核页不再把 PNG、Markdown、来源元数据、split evidence、raw HTML 全部铺开。交互目标：
 
 - 左侧：紧凑题目队列，可按低置信、缺答案、解析缺失、题型筛选。
 - 中间：当前题编辑区，聚焦题干、选项、答案、解析。
@@ -334,11 +334,12 @@ npm run build
 
 联调/导入实测遵守 `docs/guides/前后端联调测试指南.md`，默认通过 `scripts/start-dev-services.ps1` 启动本地服务。
 
-## 11. 第一版验收重点
+## 11. 完整交付验收重点
 
-- 20 题组卷网 fixture 默认只产生 1 次 MinerU mock 调用。
+- 20 题组卷网 fixture 在自动化测试中只产生 1 次 MinerU mock 调用；真实路径按每卷一次调用真实 MinerU。
 - 纯试卷路径规则切题，不调用 LLM splitter。
 - 讲义 fixture 能路由到 LLM mock，且与组卷网 pure-paper 路径分离。
+- URL 导入和浏览器 payload 导入都能进入同一来源追溯、整卷渲染、切题、草稿生成和审核链路。
 - 每道草稿都有来源题、split run、markdown span、page range、block ids 和 preview。
 - 审核页默认低密度，来源信息按需展开。
 
@@ -351,3 +352,4 @@ npm run build
 | 2026-07-05 | 2.1 | 补齐框架图、主流程图、数据库 ERD、字段级表设计、索引约束 |
 | 2026-07-05 | 3.0 | 改为 Trellis 复杂任务生命周期文档，拆分 PRD、技术设计和实施计划 |
 | 2026-07-05 | 4.0 | 根据成本和体验反馈改为整卷一次 MinerU、纯试卷规则切题、交互式审核体验 |
+| 2026-07-05 | 4.1 | 移除缩减交付口径，浏览器 payload 纳入完整交付范围，测试替身仅作为自动化测试策略 |
