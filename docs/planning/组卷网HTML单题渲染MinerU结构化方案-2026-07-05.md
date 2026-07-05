@@ -24,7 +24,7 @@ tags:
   - question-ingestion
   - render
   - math-tutor-reference
-version: 2.0
+version: 2.1
 status: draft
 ---
 
@@ -110,38 +110,76 @@ math-agent 导入层
 
 ## 5. 总体架构
 
-```text
-ZJW Import API
-  列表页 URL / 详情页 URL / 浏览器 payload / 本地 fixture
-        |
-        v
-Collector
-  域名校验 / 详情页发现 / 低频下载 / 跳过已知 URL / export-report.json
-        |
-        v
-Parser
-  试卷信息 / 单题 DOM / 答案解析 DOM / 细目表 / 难度系数 / 知识点
-        |
-        v
-Renderer
-  单题 DOM + 本地化图片 -> normalized.html -> question.pdf + question.png
-        |
-        v
-File Bridge
-  每道题创建或复用 File，挂到 ImportBatch，进入三阶段任务
-        |
-        v
-MinerU Stage
-  复用现有 MinerUClient、OcrBlock、ParsedPage、storage/{file_id}/mineru_output
-        |
-        v
-Single Question Draft Builder
-  MinerU full.md + 来源元数据 -> 1 个 QuestionDraft
-        |
-        v
-Classification / Review / Publish
-  复用现有分类建议、审核页、批量发布和正式题库
+### 5.1 框架图
+
+```mermaid
+flowchart LR
+  subgraph Client["前端和浏览器侧"]
+    ImportPage["导入页 URL 表单"]
+    ReviewPage["审核页"]
+    BrowserPayload["浏览器 payload 可选入口"]
+  end
+
+  subgraph Api["FastAPI API 层"]
+    ZjwApi["/api/v1/zjw/imports"]
+    FileApi["/api/v1/files 与 tasks"]
+    DraftApi["/api/v1/drafts"]
+  end
+
+  subgraph ZjwDomain["组卷网来源域"]
+    Collector["Collector\nURL 校验、详情页发现、低频下载"]
+    Parser["Parser\nHTML 题块、答案解析、细目表解析"]
+    Renderer["Renderer\n图片本地化、单题 PDF/PNG"]
+    Bridge["File Bridge\nrender -> File/ProcessingTask"]
+  end
+
+  subgraph ExistingPipeline["现有 math-agent 导入链路"]
+    MinerU["MinerU Stage\nsubmit/poll/normalize"]
+    DraftBuilder["Single Draft Builder\nfull.md -> 1 个 QuestionDraft"]
+    Classifier["Classification\n来源标签 + LLM 兜底"]
+    Publisher["Review/Publish\n人工审核后发布正式题"]
+  end
+
+  subgraph Database["PostgreSQL"]
+    ZjwTables["zjw_source_* / zjw_question_*"]
+    CoreTables["import_batches / files / processing_tasks / question_drafts / questions"]
+  end
+
+  subgraph Storage["本地存储"]
+    ZjwStorage["storage/zjw\nraw HTML / normalized HTML / PDF / PNG"]
+    MinerUStorage["storage/{file_id}/mineru_output\nfull.md / blocks / images / pages"]
+  end
+
+  ImportPage --> ZjwApi
+  BrowserPayload --> ZjwApi
+  ZjwApi --> Collector --> Parser --> Renderer --> Bridge
+  Collector --> ZjwStorage
+  Parser --> ZjwTables
+  Renderer --> ZjwStorage
+  Bridge --> FileApi
+  Bridge --> CoreTables
+  FileApi --> MinerU --> DraftBuilder --> Classifier --> DraftApi --> ReviewPage --> Publisher
+  MinerU --> MinerUStorage
+  MinerU --> CoreTables
+  DraftBuilder --> CoreTables
+  DraftBuilder --> ZjwTables
+  Classifier --> CoreTables
+  Publisher --> CoreTables
+  Publisher --> ZjwTables
 ```
+
+### 5.2 分层职责
+
+| 层 | 负责什么 | 不负责什么 |
+|---|---|---|
+| 前端/浏览器侧 | 提交 URL、查看批次、审核单题 PNG/Markdown/元数据 | 不解析 HTML、不直接写库 |
+| ZJW API | 创建批次、触发采集、返回来源题和状态 | 不持有登录态、不绕过站点限制 |
+| Collector | 低频下载、生成报告、跳过已知 URL | 不把题目写入正式题库 |
+| Parser | 把 HTML 转成来源试卷和来源题 | 不决定最终题干文本 |
+| Renderer | 把单题 DOM 渲染成 PDF/PNG | 不调用分类和发布逻辑 |
+| File Bridge | 把单题 PDF 接到现有 `File/ProcessingTask` | 不重复实现 MinerU |
+| Single Draft Builder | 把单题 MinerU Markdown 写成一个草稿 | 不做整卷切题 |
+| Classification/Review | 复用现有分类建议、审核、发布链路 | 不信任外部元数据直接发布 |
 
 核心边界：
 
