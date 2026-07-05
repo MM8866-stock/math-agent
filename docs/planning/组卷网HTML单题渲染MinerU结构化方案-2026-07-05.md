@@ -190,6 +190,50 @@ flowchart LR
 
 ## 6. 端到端数据流
 
+### 6.0 主流程图
+
+```mermaid
+flowchart TD
+  Start["用户提交列表页/详情页 URL"] --> Validate["校验 URL 和导入参数"]
+  Validate --> Batch["创建或复用 import_batches"]
+  Batch --> Discover{"是否详情页 URL?"}
+  Discover -- "否，列表页" --> CollectLinks["Collector 收集详情页链接"]
+  Discover -- "是" --> DetailUrls["详情页 URL 列表"]
+  CollectLinks --> DetailUrls
+  DetailUrls --> SkipKnown{"zjw_source_papers 已存在且未 refresh?"}
+  SkipKnown -- "是" --> MarkSkipped["记录 skipped，不重复下载"]
+  SkipKnown -- "否" --> Download["低频下载详情页 HTML"]
+  Download --> ParsePaper["Parser 写入 zjw_source_papers"]
+  ParsePaper --> ParseQuestions["Parser 写入 zjw_source_questions"]
+  ParseQuestions --> RenderOne["Renderer 单题图片本地化并生成 PDF/PNG"]
+  RenderOne --> RenderOk{"PNG/PDF 校验通过?"}
+  RenderOk -- "否" --> RenderFailed["zjw_source_questions.status=failed"]
+  RenderOk -- "是" --> CreateFile["File Bridge 创建 files 和 processing_tasks"]
+  CreateFile --> MinerU["现有 MinerU stage\nOcrBlock / ParsedPage / full.md"]
+  MinerU --> MinerUOk{"MinerU 成功?"}
+  MinerUOk -- "否" --> MinerUFailed["记录 task failed 和来源题失败原因"]
+  MinerUOk -- "是" --> BuildDraft["Single Draft Builder\n生成 1 个 QuestionDraft"]
+  BuildDraft --> LinkDraft["写入 zjw_question_draft_links"]
+  LinkDraft --> Classify["分类阶段\n来源标签优先，LLM 兜底"]
+  Classify --> Review["审核页\nPNG + Markdown + 来源元数据"]
+  Review --> Publish{"人工发布?"}
+  Publish -- "否" --> Pending["保留草稿待审"]
+  Publish -- "是" --> Question["写入 questions，回写 question_id"]
+```
+
+### 6.0.1 阶段产物对照
+
+| 阶段 | 输入 | 主要产物 | 状态字段 |
+|---|---|---|---|
+| collect | URL 列表 | `zjw_source_papers.raw_html_path`、`export-report.json` | `zjw_source_papers.status` |
+| parse | 详情页 HTML | `zjw_source_questions` | `zjw_source_questions.status` |
+| render | 单题 HTML | `zjw_question_renders`、PDF、PNG | `zjw_question_renders.status` |
+| bridge | render 记录 | `files`、`processing_tasks`、link 初始行 | `files.parse_status`、`processing_tasks.status` |
+| mineru | `File.storage_path` | `OcrBlock`、`ParsedPage`、`full.md` | `processing_tasks.stages.mineru` |
+| draft | MinerU Markdown + 来源题 | `question_drafts`、`zjw_question_draft_links.draft_id` | `zjw_source_questions.status` |
+| classify | draft + 来源元数据 | `question_metadata_suggestions`、draft 元数据字段 | `processing_tasks.stages.classify` |
+| review/publish | 审核后的 draft | `questions`、`zjw_question_draft_links.question_id` | `question_drafts.review_status` |
+
 ### 6.1 URL 采集
 
 请求形态：
