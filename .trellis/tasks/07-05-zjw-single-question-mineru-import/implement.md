@@ -22,6 +22,7 @@
 交付物：
 
 - [ ] `backend/tests/fixtures/zjw/` 中加入本地 HTML fixture。
+- [ ] fixture 试卷总量必须让来源题合计 ≥ 50 道，以满足 PRD 解析验收（单张 20 题左右，需 ≥3 张，或用一张大卷凑够）。
 - [ ] 至少覆盖：
   - 详情页含 20 道左右题块。
   - 题型分区：选择题、填空题、解答题。
@@ -66,6 +67,7 @@
   - `zjw_paper_renders`
   - `zjw_split_runs`
   - `zjw_question_draft_links`
+  - 为既有 `import_batches` 增加 `source_type` 列（默认 `file_upload`，ZJW 批次写 `zjw`）。
 - [ ] 添加 partial unique constraints 和索引。
 - [ ] 添加基础 repository/service query helper。
 
@@ -75,6 +77,7 @@
 - [ ] `alembic downgrade -1` 在开发库可执行，且不影响现有核心表。
 - [ ] 模型字段、默认值、索引与 [design.md](./design.md) 一致。
 - [ ] URL 输入记录能保存用户提交 URL、collector 派生 URL、browser payload `source_url` 和 rejected/blocked/skipped 状态。
+- [ ] `import_batches.source_type` 迁移对既有批次回填默认 `file_upload`，不破坏普通导入。
 - [ ] 设计中不存在 `zjw_question_renders` 题目级 render 表。
 
 建议提交：
@@ -90,6 +93,7 @@
 - [ ] 新增模块：
   - `backend/app/services/zjw/url_rules.py`
   - `backend/app/services/zjw/url_input_service.py`
+  - `backend/app/services/zjw/html_sanitizer.py`
   - `backend/app/services/zjw/selector_profiles.py`
   - `backend/app/services/zjw/parser.py`
   - `backend/app/services/zjw/collector.py`
@@ -103,6 +107,10 @@
   - browser payload `source_url`。
   - unsupported/rejected URL 状态和原因。
 - [ ] collector 使用 skip list 和 `export-report.json`。
+- [ ] html_sanitizer 按 design 6.1 清洗来源题 HTML 和 browser payload HTML：
+  - 标签/属性白名单，保留 MathML 与公式结构。
+  - `<img src>` 必须同站或改写为走 asset_localizer 代理下载。
+  - 拒绝内网/环回/非公网地址，禁 `javascript:`/`data:`（图片走本地化除外）。
 - [ ] parser 支持：
   - 来源题容器选择。
   - 题号标准化 `question_no_norm`。
@@ -122,6 +130,7 @@
 - [ ] fixture parser 测试覆盖题型、题号、答案、解析、难度、知识点。
 - [ ] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 有明确测试。
 - [ ] 重复详情页默认跳过。
+- [ ] html_sanitizer 测试覆盖：公式/MathML 保留、`<script>`/`onerror` 等被剥离、内网/环回 `<img src>` 被拒绝或改走本地化。
 
 建议提交：
 
@@ -151,6 +160,7 @@
   - `GET /api/v1/zjw/questions/{source_question_id}`
   - `POST /api/v1/zjw/questions/{source_question_id}/retry`
 - [ ] browser payload endpoint 必须进入同一来源表、整卷渲染、切题、草稿和审核主流程，不允许只保留 schema。
+- [ ] browser payload 的 `paper_html` 和题目 HTML 落库/渲染前必须过 `html_sanitizer`，`source_url` 及题目级 `source_url` 按 [design.md](./design.md) 6.1 节 HTML 清洗规则校验，`<img src>` 必须同站或走 asset_localizer 代理下载，禁止内网/非同站地址。
 - [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch`，逐条返回 accepted/rejected/discovered/skipped 统计。
 - [ ] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联和错误原因。
 
@@ -158,6 +168,7 @@
 
 - [ ] API tests 使用 fake collector，不访问网络。
 - [ ] browser payload 集成测试能从 payload 创建来源试卷和来源题，并进入后续流程。
+- [ ] browser payload HTML 清洗测试：`<script>`/事件属性/内网 `<img src>` 被拒或剥离，MathML 与合法公式标签保留。
 - [ ] URL import API 测试覆盖单详情页、列表页发现、多行混合输入、重复 URL、非法 URL、browser payload `source_url` 校验。
 - [ ] 业务错误使用现有 `BusinessError` 格式。
 - [ ] 批次返回 paper/question/render/split 状态统计。

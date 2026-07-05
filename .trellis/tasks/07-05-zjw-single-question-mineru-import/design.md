@@ -373,6 +373,19 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 | `collector_detail_url` | collector 从列表页发现的详情页 URL | `detail` | `manual_list_url` |
 | `browser_payload_source_url` | 浏览器 payload 请求中的 `source_url` | `detail` | 无 |
 
+### 5.2.2 重复导入与 refresh 语义
+
+一个详情页 URL 在 `zjw_source_papers` 中永远只有一行（受 `(tenant_id, source_site, url)` 唯一约束）。默认与 refresh 两种路径的处理如下：
+
+- **默认（`refresh=false`）**：命中既有 `zjw_source_papers` 时跳过，不重新下载、渲染、MinerU 或切题；本次 `zjw_import_url_inputs` 仍落库并置为 `skipped`，批次报告解释「本次提交为什么没有新增试卷」。
+- **显式刷新（`refresh=true`）**：`zjw_source_papers` **单行原地滚动更新**——status 从 `draft_created`/`published` 等回退到 `downloaded`，重新走 parse → render → mineru → split，并刷新 `raw_html_hash`、`parser_version`、`last_downloaded_at`。paper 主键、`url`、创建批次不变。
+- **历史版本通过子表多版本保留，不覆盖**：
+  - `zjw_paper_renders`：旧 render 置为 `superseded`，新 render 追加一行；`(tenant_id, paper_id, render_hash)` 唯一，`render_hash` 未变则复用旧行不重复渲染。
+  - `zjw_split_runs`：旧 split run 置为 `superseded`，新 run 追加一行。
+  - `zjw_question_draft_links`：旧 link 置为 `superseded`，`(tenant_id, source_question_id) WHERE status='active'` 部分唯一约束保证任一来源题同时只有一条 active link。
+- **既有草稿/正式题不被 refresh 自动删除**：已发布 `questions` 与人工编辑中的 `question_drafts` 保留，refresh 生成的新草稿走正常审核；是否替换由人工在审核阶段决定。
+- refresh 不跨租户、不改 paper 的 `import_batch_id`（首次创建批次），但本次 refresh 的 `zjw_import_url_inputs` 归属发起 refresh 的当前批次，便于追溯「哪次批次触发了重刷」。
+
 ### 5.3 API 设计
 
 #### 5.3.1 端点
@@ -438,11 +451,16 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
   "question_count": 0,
   "mineru_call_budget": {
     "planned_calls": 0,
-    "mode": "per_paper"
+    "mode": "once_per_paper"
   },
   "polling_url": "/api/v1/zjw/imports/{batch_id}"
 }
 ```
+
+`mineru_call_budget` 说明：
+
+- `mode` 固定为 `once_per_paper`，表示每张来源试卷最多一次 MinerU，绝不按题调用。
+- 提交时试卷尚未采集/去重完成，`planned_calls` 返回 `0`；真实计划调用数在采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 的 `summary.mineru_call_count` 回填，等于新增渲染试卷数。
 
 错误：
 
@@ -650,13 +668,20 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 
 | 现有表 | 复用方式 | 不新增 |
 |---|---|---|
-| `import_batches` | ZJW 导入的用户可见批次 | 不新增 `zjw_batches` |
+| `import_batches` | ZJW 导入的用户可见批次；新增 `source_type` 列区分来源 | 不新增 `zjw_batches` |
 | `files` | 每张试卷 PDF 一个文件记录 | 不新增每题 `File` |
 | `processing_tasks` | 每张试卷一个主任务，跟踪 MinerU/split/classify | 不新增平行任务状态机 |
 | `OcrBlock` / `ParsedPage` | 整卷 MinerU 结构化产物和审核来源定位 | 不新增 `zjw_mineru_results` |
 | `question_drafts` | 审核前题目内容，多草稿共享同一 `file_id` | 不新增来源元数据大字段 |
 | `question_metadata_suggestions` | 来源标签和 LLM 分类建议 | 不把外部知识点直接写死为正式元数据 |
 | `questions` | 审核发布后的正式题库 | 来源题不得绕过审核直接发布 |
+
+`import_batches.source_type` 说明：
+
+- 新增 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'`，取值 `file_upload/zjw`。
+- 前端导入中心据此判断一个批次是否为 ZJW 来源，从而展示 URL 输入行、MinerU 预算和来源试卷等专属信息，无需每次反查 `zjw_source_papers` 是否存在。
+- 既有批次迁移时默认回填 `file_upload`，不影响普通 PDF/DOCX 导入。
+- 这是本任务唯一需要改动的既有表；其余既有表保持不变。
 
 #### 5.4.2 ERD
 
@@ -806,7 +831,7 @@ erDiagram
 | `raw_html_path` | `VARCHAR(1024)` | 否 | 缓存的详情页 HTML |
 | `raw_html_hash` | `CHAR(64)` | 否 | SHA-256 |
 | `parser_version` | `VARCHAR(64)` | 否 | 最近一次解析器版本 |
-| `status` | `VARCHAR(32)` | 是 | `pending/downloaded/parsed/rendered/mineru_done/draft_created/skipped/blocked/failed` |
+| `status` | `VARCHAR(32)` | 是 | `pending/downloaded/parsed/rendered/mineru_done/split_done/draft_created/published/skipped/blocked/failed` |
 | `question_count` | `INTEGER` | 是 | 默认 `0` |
 | `draft_count` | `INTEGER` | 是 | 默认 `0` |
 | `skipped_question_count` | `INTEGER` | 是 | 默认 `0` |
@@ -1029,6 +1054,7 @@ stateDiagram-v2
   mineru_done --> split_done: 规则/LLM 切题成功
   split_done --> draft_created: 草稿已关联
   draft_created --> published: 选中草稿已全部发布
+  downloaded --> blocked: 登录/验证码/付费/访问限制
   parsed --> failed: 解析或渲染输入非法
   rendered --> failed: MinerU 失败
   mineru_done --> failed: 切题失败
@@ -1036,6 +1062,7 @@ stateDiagram-v2
   failed --> rendered: 从 render 重试
   failed --> mineru_done: 从 mineru 重试
   failed --> split_done: 从 split 重试
+  blocked --> [*]
   published --> [*]
 ```
 
@@ -1103,6 +1130,16 @@ storage/{file_id}/
 - 使用跳过列表和较低默认频率。真实站点 E2E 必须人工触发，且 `delay_ms >= 5000`。
 - 所有存储资源 API 必须校验路径包含关系和文件扩展名。
 - 浏览器 payload 端点必须只接受已认证的本地应用用户，并且仍然校验来源 URL。
+
+#### 6.1.1 不可信 HTML 清洗
+
+来源详情页 HTML 和浏览器 payload 的 `paper_html` / 题目 HTML 都是不可信输入，解析和渲染前必须清洗。清洗遵循以下原则：
+
+- **标签白名单**：只保留展示题目所需的结构标签（如 `p/div/span/table/tr/td/th/ul/ol/li/img/sub/sup/br/strong/em/b/i/u` 及数学公式所需的 MathML `math/mrow/mi/mn/mo/msup/msub/mfrac/msqrt` 等）。白名单外标签整体剥离，不保留其内容中的脚本语义。
+- **属性白名单**：只保留 `src/alt/class/style/colspan/rowspan` 等必要属性，且 `style` 过滤掉可触发外部请求或脚本的属性值。彻底移除所有 `on*` 事件属性、`javascript:`/`data:`(非图片) 协议、`<script>`/`<iframe>`/`<object>`/`<embed>`/`<link>`/`<meta>`。
+- **图片来源约束**：`<img src>` 必须是组卷网/学科网同站 URL，或已通过 `asset_localizer` 代理下载到 `storage/zjw/.../assets/` 的本地相对路径。不允许直接渲染任意外部 URL。
+- **禁止内网地址**：图片和任何资源 URL 在下载前必须校验 host，拒绝 `localhost`、`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`::1` 等内网/回环地址及非 `http(s)` 协议，防止 SSRF。
+- **公式保护**：清洗策略必须保留 MathML 和公式相关标签/属性，避免为了安全把数学内容清洗坏。清洗规则版本化，随 fixture 回归测试。
 
 ### 6.2 错误处理
 
@@ -1463,9 +1500,10 @@ ZJW 特有行为：
 5. 创建 `zjw_split_runs`。
 6. 创建 `zjw_question_draft_links`。
 7. 添加索引和部分唯一约束。
-8. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
+8. 为 `import_batches` 增加 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'` 列，并对既有行回填 `file_upload`；downgrade 时删除该列。
+9. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
 
-按当前计划不需要修改既有表；除非实现时发现既有 `files`/`processing_tasks` 缺少必要索引。
+除 `import_batches.source_type` 外不修改既有表结构；`source_type` 带默认值且回填既有行，不影响现有普通导入。除非实现时发现既有 `files`/`processing_tasks` 缺少必要索引。
 
 ### 8.3 规划就绪门禁
 
