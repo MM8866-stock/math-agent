@@ -989,7 +989,7 @@ erDiagram
 | `asset_dir` | `VARCHAR(1024)` | 否 | 本地资源目录 |
 | `asset_manifest_json` | `JSONB` | 是 | 默认 `{}` |
 | `pdf_path` | `VARCHAR(1024)` | 否 | MinerU 输入 PDF |
-| `render_hash` | `CHAR(64)` | 是 | 归一化 HTML + 资源 + 版本 |
+| `render_hash` | `CHAR(64)` | 是 | 归一化 HTML + 资源清单 + 渲染器版本；不包含 `source_version`，便于识别 refresh 后内容未变的渲染 |
 | `pdf_hash` | `CHAR(64)` | 否 | PDF hash |
 | `page_count` | `INTEGER` | 否 | 渲染后 PDF 页数 |
 | `viewport_json` | `JSONB` | 是 | Playwright viewport/font 参数 |

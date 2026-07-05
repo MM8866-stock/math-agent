@@ -194,33 +194,35 @@
 
 目标：来源试卷 -> normalized paper HTML -> paper PDF；来源题 -> preview HTML/PNG。
 
+执行状态：已完成，待本阶段提交。
+
 交付物：
 
-- [ ] 新增：
+- [x] 新增：
   - `backend/app/services/zjw/asset_localizer.py`
   - `backend/app/services/zjw/paper_renderer.py`
   - `backend/app/services/zjw/previewer.py`
-- [ ] 新增或明确 Node Playwright 脚本运行时依赖落点，例如 `scripts/zjw/package.json` 和 lockfile；后端 collector/renderer 不隐式依赖前端测试包。
-- [ ] 新增真实站点 Playwright collector 脚本，例如 `scripts/zjw/collector.*`：
+- [x] 新增或明确 Node Playwright 脚本运行时依赖落点，例如 `scripts/zjw/package.json` 和 lockfile；后端 collector/renderer 不隐式依赖前端测试包。
+- [x] 新增真实站点 Playwright collector 脚本，例如 `scripts/zjw/collector.*`：
   - 支持 `--url`、`--limit`、`--delay-ms`、`--skip-file`、`--report`。
   - 只输出本地 HTML 文件和 `export-report.json`，不直接写数据库。
   - 遇到登录、验证码、付费或访问限制只写 `blocked` 报告，不尝试绕过。
-- [ ] 新增 Playwright renderer/preview 脚本，例如 `scripts/zjw/render-paper.*`、`scripts/zjw/render-preview.*`。
-- [ ] 远程图片下载到 `storage/zjw/.../assets/`。
-- [ ] normalized whole-paper HTML 保留在 `papers/{paper_id}/renders/{render_id}/`。
-- [ ] Playwright 生成 `paper.pdf`。
-- [ ] 每题生成 `versions/{source_version}/questions/{source_question_id}/preview.html` / `preview.png`，仅用于审核。
-- [ ] PDF 可读检查。
-- [ ] render hash、pdf hash、page count 持久化。
+- [x] 新增 Playwright renderer/preview 脚本，例如 `scripts/zjw/render-paper.*`、`scripts/zjw/render-preview.*`。
+- [x] 远程图片下载到 `storage/zjw/.../assets/`。
+- [x] normalized whole-paper HTML 保留在 `papers/{paper_id}/renders/{render_id}/`。
+- [x] Playwright 生成 `paper.pdf`。
+- [x] 每题生成 `versions/{source_version}/questions/{source_question_id}/preview.html` / `preview.png`，仅用于审核。
+- [x] PDF 可读检查。
+- [x] render hash、pdf hash、page count 持久化。
 
 验收：
 
-- [ ] fake renderer 集成测试可生成固定 paper PDF。
-- [ ] fake collector 与真实 collector 报告 schema 一致，后端 collector service 可以消费两者。
-- [ ] Playwright 运行时安装和调用路径有自动化或手动验证记录。
-- [ ] 单题 preview 生成失败只影响该题预览状态，不自动触发单题 MinerU。
-- [ ] 路径越界测试被拒绝。
-- [ ] 同一 `source_version` 内相同 `render_hash` 不重复创建 paper render；跨 refresh 的新 `source_version` 即使 hash 相同也追加 render 证据行，`File`/`ProcessingTask` 可在 Phase 4 按 `pdf_hash/content_hash` 复用。
+- [x] fake renderer 集成测试可生成固定 paper PDF。
+- [x] fake collector 与真实 collector 报告 schema 一致，后端 collector service 可以消费两者。
+- [x] Playwright 运行时安装和调用路径有自动化或手动验证记录。
+- [x] 单题 preview 生成失败只影响该题预览状态，不自动触发单题 MinerU。
+- [x] 路径越界测试被拒绝。
+- [x] 同一 `source_version` 内相同 `render_hash` 不重复创建 paper render；跨 refresh 的新 `source_version` 即使 hash 相同也追加 render 证据行，`File`/`ProcessingTask` 可在 Phase 4 按 `pdf_hash/content_hash` 复用。
 
 建议提交：
 
