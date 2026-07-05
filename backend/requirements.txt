@@ -26,6 +26,7 @@ PyJWT>=2.8.0
 
 # Document processing
 PyMuPDF>=1.24.0
+beautifulsoup4>=4.12.3
 
 # Utilities
 python-magic>=0.4.27
