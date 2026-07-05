@@ -97,6 +97,7 @@ flowchart LR
     Previewer["previewer\n单题 HTML/PNG 预览"]
     PaperRenderer["paper_renderer\n整卷 HTML -> PDF"]
     Bridge["file_bridge\n试卷渲染 -> File/Task"]
+    PipelineBridge["pipeline_bridge\n任务上下文分流"]
     Router["split_strategy_router\npure_paper/handout"]
     RuleSplitter["paper_rule_splitter\n纯试卷规则切题"]
     HandoutSplitter["handout_llm_splitter\n讲义 LLM 辅助"]
@@ -128,7 +129,7 @@ flowchart LR
   UrlRules --> PayloadAdapter --> Parser
   Parser --> Previewer
   Parser --> PaperRenderer --> Bridge --> FileApi
-  Bridge --> MinerU --> Normalizer --> Router
+  Bridge --> MinerU --> Normalizer --> PipelineBridge --> Router
   Router --> RuleSplitter --> Builder
   Router --> HandoutSplitter --> Builder
   Builder --> Classifier --> DraftApi --> ReviewQueue --> ReviewWorkspace --> Publisher
@@ -181,6 +182,7 @@ flowchart TD
 | `previewer.py` | 单题 HTML/PNG 预览生成 | 不调用 MinerU |
 | `paper_renderer.py` | 整卷 HTML -> PDF | 不生成每题 MinerU 输入 |
 | `file_bridge.py` | 试卷渲染产物 -> `File` + `ProcessingTask` | 不重复实现任务状态机 |
+| `pipeline_bridge.py` | 在现有 `ProcessingTask` split/classify 阶段识别当前 ZJW `render_id/source_version/split_run_id`，分流到规则/讲义切题并限制当前版本草稿范围 | 不按 `file_id` 猜当前版本；不清空旧来源版本草稿 |
 | `split_strategy_router.py` | 判断 `pure_paper` / `handout` 路径 | 不执行具体切题 |
 | `paper_rule_splitter.py` | 纯试卷规则切题 | 不默认调用 LLM |
 | `handout_llm_splitter.py` | 讲义 LLM 辅助切题 | 不用于组卷网默认路径 |
@@ -497,6 +499,7 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 - `mode` 固定为 `once_per_paper`，表示每张来源试卷最多一次 MinerU，绝不按题调用。
 - 提交时试卷尚未采集/去重完成，`planned_calls_known=false` 且 `planned_calls=null`、`reused_calls=null`；采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 回填。
 - `planned_calls` 等于本批次预计需要新触发 MinerU 的试卷数；`actual_calls` 是本批次已经新触发的 MinerU 调用数；`reused_calls` 是本批次因相同 PDF/File/ProcessingTask 或已有 MinerU 产物而复用的试卷数。
+- 统计口径必须以本次 `zjw_paper_renders.import_batch_id` 为边界：当前 render 复用旧批次的 `File`、`ProcessingTask` 或已完成 MinerU 产物时，只增加 `reused_calls`，不得因为旧任务的 MinerU 阶段已启动或已成功而把它计入本批次 `actual_calls`。
 
 请求级错误：
 
@@ -565,7 +568,7 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 
 - `source_url` 仍必须通过支持的来源 URL 规则。
 - `source_url` 按 `input_kind=browser_payload_source_url` 持久化。
-- `refresh=false` 命中既有来源试卷时，输入记录标记 `skipped`，响应仍返回本次 `batch_id/input_id/source_paper_id` 和 `mineru_call_budget.planned_calls=0`、`reused_calls=0`；不清洗并重建题目、不渲染、不调用 MinerU、不切题。
+- `refresh=false` 命中既有来源试卷时，输入记录标记 `skipped`，响应仍返回本次 `batch_id/input_id/paper_id` 和 `mineru_call_budget.planned_calls=0`、`reused_calls=0`；不清洗并重建题目、不渲染、不调用 MinerU、不切题。
 - `refresh=true` 命中既有来源试卷时，以本次 payload 创建新的来源版本；若 PDF/MinerU 结果因 hash 相同被复用，`reused_calls` 增加，`actual_calls` 不增加。
 - 顶层 `source_url` 和题目级 `source_url` 都必须解析为受支持的详情页 URL。题目级覆盖只接受同一来源站点。
 - `paper_html` 和题目 HTML 都按不可信输入处理，渲染前必须清洗。
@@ -593,8 +596,9 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
     "discovered_detail_url_count": 10,
     "paper_count": 1,
     "question_count": 20,
-    "mineru_call_count": 1,
-    "reused_mineru_count": 0,
+    "planned_mineru_call_count": 1,
+    "actual_mineru_call_count": 1,
+    "reused_mineru_result_count": 0,
     "draft_created_count": 18,
     "split_warning_count": 2,
     "failed_count": 0,
@@ -751,7 +755,7 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 - 新增 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'`，取值 `file_upload/zjw`。
 - 前端导入中心据此判断一个批次是否为 ZJW 来源，从而展示 URL 输入行、MinerU 预算和来源试卷等专属信息，无需每次反查 `zjw_source_papers` 是否存在。
 - 既有批次迁移时默认回填 `file_upload`，不影响普通 PDF/DOCX 导入。
-- 这是本任务唯一需要改动的既有表；其余既有表保持不变。
+- 这是本任务唯一确定需要改动的既有表；后续若选择用 `ProcessingTask.stages` 以外的升列方式保存 ZJW render/task 上下文，可追加 `zjw_paper_renders.processing_task_id` 等 ZJW 专属补充字段，不改变普通导入表结构。
 
 #### 5.4.2 ERD
 
@@ -759,9 +763,9 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 erDiagram
   IMPORT_BATCHES ||--o{ FILES : 包含
   IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : 记录
-  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : 分组
+  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : 首次创建
   ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : 发现
-  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : 创建或复用
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_IMPORT_URL_INPUTS : 被输入关联
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : 包含
   ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : 渲染
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : 切题运行
@@ -769,6 +773,7 @@ erDiagram
   ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 关联
   FILES ||--o{ PROCESSING_TASKS : 运行
   FILES ||--o{ QUESTION_DRAFTS : 产出
+  PROCESSING_TASKS ||--o{ ZJW_PAPER_RENDERS : 承接
   PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : 追踪
   QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : 来源
   QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : 发布为
@@ -819,6 +824,7 @@ erDiagram
     uuid origin_input_id FK
     int source_version
     uuid file_id FK
+    uuid processing_task_id FK
     string render_hash
     string pdf_path
     string status
@@ -1015,6 +1021,7 @@ erDiagram
 | `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；触发本次 render 的 URL 输入 |
 | `source_version` | `INTEGER` | 是 | render 对应的来源题解析版本 |
 | `file_id` | `UUID` | 否 | bridge 后指向 `files.id` |
+| `processing_task_id` | `UUID` | 否 | bridge 后指向承接该 render 的 `processing_tasks.id`；复用旧任务时也写当前 render 的任务上下文 |
 | `render_version` | `VARCHAR(64)` | 是 | 例如 `zjw-paper-render-v1` |
 | `normalized_html_path` | `VARCHAR(1024)` | 是 | 资源重写后的整卷 HTML |
 | `asset_dir` | `VARCHAR(1024)` | 否 | 本地资源目录 |
@@ -1037,6 +1044,7 @@ erDiagram
 | FK | `import_batch_id -> import_batches.id` |
 | FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | FK | `file_id -> files.id`，可空 |
+| FK | `processing_task_id -> processing_tasks.id`，可空 |
 | 唯一约束 | `(tenant_id, paper_id, source_version, render_hash)` |
 | 索引 | `(paper_id, created_at)` |
 | 索引 | `(tenant_id, paper_id, source_version)` |
@@ -1046,6 +1054,7 @@ erDiagram
 | 索引 | `(tenant_id, status, updated_at)` |
 | 索引 | `(tenant_id, pdf_hash)` |
 | 索引 | `(tenant_id, file_id)` |
+| 索引 | `(tenant_id, processing_task_id)` |
 
 #### 5.4.7 `zjw_split_runs`
 
@@ -1289,6 +1298,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 | `ZJW_ASSET_FAILED` | 关键资源本地化失败 | 可从 render 重试 |
 | `ZJW_RENDER_FAILED` | 试卷 PDF 渲染失败 | 可从 render 重试 |
 | `ZJW_MINERU_FAILED` | 试卷级 MinerU 任务失败 | 可从 mineru 重试 |
+| `ZJW_CONTEXT_AMBIGUOUS` | 同一 `file_id/task_id` 下无法唯一确定当前 ZJW render/source_version | 修复上下文后可从 split 重试 |
 | `ZJW_SPLIT_FAILED` | 切题运行失败 | 可从 split 重试 |
 | `ZJW_SPLIT_LOW_CONFIDENCE` | 题目匹配置信度低 | 人工审核或题目重试 |
 | `ZJW_DRAFT_FAILED` | 草稿构建失败 | 可从 draft 重试 |
@@ -1313,10 +1323,11 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 
 ### 6.4 性能与成本
 
-- 产品流程使用每卷一次 MinerU。计划 MinerU 调用次数等于新增渲染试卷数，不等于题目数。
+- 产品流程使用每卷一次 MinerU。计划 MinerU 调用次数等于本批次预计需要新触发 MinerU 的试卷数，以 URL/HTML/PDF 去重和历史产物复用判断后的结果为准；它不等于题目数，也不等于新增 render 记录数。
 - 单题 MinerU 不属于默认流程。它只能作为未来显式人工触发的诊断工具。
 - 昂贵的渲染或 MinerU 前，先使用 URL/canonical/hash 做重复检查。
 - 批次预算必须把本批次新增调用和历史结果复用分开统计：`actual_calls` 只表示本批次新触发的 MinerU 调用，跨批次复用已有成功任务或产物时写入 `reused_calls`。
+- 判定本批次新增调用时优先看当前 render 是否创建了新的 `File/ProcessingTask` 并在本批次启动 MinerU；如果当前 render 只是绑定了旧批次已完成的 `file_id/task_id`，则无论旧任务状态如何，都只能计入 `reused_calls`。
 - 规则切题基于既有 Markdown 和来源元数据在进程内执行。
 - 审核页优先加载当前草稿；来源预览和证据按需加载。
 
@@ -1465,12 +1476,13 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 - 设置 `file_type=pdf`、`content_hash=pdf_hash`，`import_batch_id` 来自 `zjw_paper_renders.import_batch_id`；`render_hash` 保留在 `zjw_paper_renders` 中用于渲染幂等。
 - 设置 `source_name`、`subject`、`stage`、`grade`、`license_type=reference` 等来源元数据字段。
 - 使用现有 `TaskType.parse_file` 和阶段模板创建一个 `ProcessingTask`。
-- 将 `zjw_paper_renders.file_id` 写回 render，并保证后续 split/orchestrator 能以 `render_id/source_version/file_id/task_id` 解析当前 ZJW 上下文。
+- 将 `zjw_paper_renders.file_id` 和 `processing_task_id` 写回当前 render，并保证后续 split/orchestrator 能以 `render_id/source_version/file_id/task_id` 解析当前 ZJW 上下文。
 - 携带 ZJW 上下文派发现有导入流水线；如果复用既有成功 File/Task/MinerU 产物，orchestrator 必须直接为当前 render/source_version 执行 ZJW split + draft，不得因为 task 属于旧批次就丢失本次 refresh 追溯。
 
 幂等性：
 
 - 如果相同 hash 的渲染结果已经有成功的 file/task，不创建重复 file/task。
+- 即使复用既有 file/task，也必须把本次 render 与该 task 建立显式绑定；不能只依赖同一 `file_id` 下创建时间最新的 render。
 - 如果上次切题失败但 MinerU 已成功，从 ZJW split 重试，不重新调用 MinerU。
 
 ### 7.7 MinerU 集成
@@ -1487,7 +1499,8 @@ ZJW 特有行为：
 - MinerU 成功后，将切题阶段路由到 `split_strategy_router`。
 - ZJW `pure_paper` 执行 `paper_rule_splitter`。
 - ZJW 纯试卷路径不调用通用 LLM splitter。
-- 现有 `ProcessingTask` 进入 split 阶段时，必须先通过 `zjw_paper_renders.file_id`、`zjw_split_runs.processing_task_id` 或等价上下文判断是否属于 ZJW 来源；命中 ZJW 上下文后直接执行 ZJW split + draft builder，并跳过通用 `split_stage` 的 LLM 切题逻辑。
+- 现有 `ProcessingTask` 进入 split 阶段时，必须先通过显式 render/task 绑定解析当前 ZJW 上下文，例如 `zjw_paper_renders.processing_task_id`、任务阶段元数据中的 `render_id/source_version`，或已存在的 `zjw_split_runs.processing_task_id`。命中 ZJW 上下文后直接执行 ZJW split + draft builder，并跳过通用 `split_stage` 的 LLM 切题逻辑。
+- 只有同一 `tenant_id/file_id/task_id` 下恰好存在一个可处理的 ZJW render 时，才允许把 `file_id` 作为兼容兜底；存在多个候选 render/source_version 时必须返回 `ZJW_CONTEXT_AMBIGUOUS`，不得按创建时间或 `source_version` 静默选择“最新”记录。
 - ZJW split 分流必须发生在通用 `clear_file_drafts` 之前。refresh 或跨版本 PDF 复用可能让多个来源版本共享同一个 `file_id`；如果先按文件清空草稿，会破坏旧草稿和旧来源证据不可覆盖的要求。
 - 普通 PDF/DOCX 导入未命中 ZJW 上下文时，继续走现有通用 split/classify 流程。
 
@@ -1512,6 +1525,7 @@ ZJW 特有行为：
 与现有导入流水线的衔接：
 
 - ZJW 分流入口必须封装成可被 Celery 同步任务调用的服务边界，例如 `zjw_pipeline_bridge.py` 或同等模块；该边界负责读取当前 render/source_version/source_questions/full.md/OCR blocks，调用路由器，持久化 split run/link，再调用草稿构建器。
+- `zjw_pipeline_bridge.py` 的输入契约必须包含或能唯一解析 `render_id` 与 `source_version`。如果调用方只传 `file_id/task_id`，bridge 需要先查显式任务绑定；查不到或查出多个候选时返回 `ZJW_CONTEXT_AMBIGUOUS`，而不是选择同一文件下最新 render。
 - 该边界不得把 API 层的请求对象直接传入 Celery split stage；API 只负责创建批次和启动编排。
 - 该边界完成后，分类只能针对当前 `split_run_id` 下 active link 关联的 `draft_id` 执行。不能简单按 `file_id` 读取全部草稿，因为 refresh 或 PDF hash 复用可能让不同来源版本共享同一个 `file_id`。
 
@@ -1645,7 +1659,7 @@ ZJW 特有行为：
 | REQ-006 | 整卷渲染器、File Bridge、MinerU 预算 | 一张试卷 -> 一个 file/task/mineru mock 测试；新增调用和复用结果分开统计 |
 | REQ-007 | 切题策略路由、ZJW pipeline bridge | pure_paper 与 handout 路由测试；真实 split stage 命中 ZJW 时不调用通用 LLM splitter |
 | REQ-008 | 纯试卷规则切题器、ZJW pipeline bridge | fixture 规则切题测试，确认不调用 LLM；刷新复用 `file_id` 时不清空旧版本草稿 |
-| REQ-009 | 讲义 LLM 切题器 | 讲义 fixture 路由到 LLM mock |
+| REQ-009 | 讲义 LLM 切题器、ZJW pipeline bridge | 讲义 fixture 路由到 LLM mock；真实 split stage 命中 handout 上下文时走讲义路径而不是纯试卷规则或通用 LLM splitter |
 | REQ-010 | 草稿构建器 | 一个 file 生成多个草稿测试 |
 | REQ-011 | 草稿关联和追溯 API | 追溯 API 测试 |
 | REQ-012 | 审核 UX/API 预览 | 组件/API 契约测试 |
@@ -1662,11 +1676,12 @@ ZJW 特有行为：
 2. 创建 `zjw_source_papers`。
 3. 创建 `zjw_source_questions`，包含 `source_version`、`is_current`、`origin_input_id`、`import_batch_id`，并使用当前版本部分唯一约束保证 refresh 不覆盖旧来源题证据。
 4. 创建 `zjw_paper_renders`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证 render 可追溯到生成它的来源版本和批次；如早期迁移已存在 `(tenant_id, paper_id, render_hash)` 唯一约束，补充迁移必须改为 `(tenant_id, paper_id, source_version, render_hash)`，避免 refresh 后 hash 相同却丢失新批次追溯。
-5. 创建 `zjw_split_runs`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证切题运行可追溯到生成它的来源版本和批次。
-6. 创建 `zjw_question_draft_links`。
-7. 添加索引和部分唯一约束。
-8. 为 `import_batches` 增加 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'` 列，并对既有行回填 `file_upload`；downgrade 时删除该列。
-9. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
+5. 如基础迁移尚未包含 render/task 显式绑定，补充迁移为 `zjw_paper_renders` 增加可空 `processing_task_id` 及 `(tenant_id, processing_task_id)` 索引；File Bridge 在创建或复用任务后写回该字段，用于 split 阶段唯一解析当前 render/source_version。
+6. 创建 `zjw_split_runs`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证切题运行可追溯到生成它的来源版本和批次。
+7. 创建 `zjw_question_draft_links`。
+8. 添加索引和部分唯一约束。
+9. 为 `import_batches` 增加 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'` 列，并对既有行回填 `file_upload`；downgrade 时删除该列。
+10. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
 
 除 `import_batches.source_type` 外不修改既有表结构；`source_type` 带默认值且回填既有行，不影响现有普通导入。除非实现时发现既有 `files`/`processing_tasks` 缺少必要索引。
 
