@@ -262,16 +262,16 @@
 
 目标：组卷网默认走纯试卷规则切题，讲义走 LLM 辅助路径。
 
-执行状态：进行中。完成本阶段后必须更新本节勾选状态、运行本阶段门禁，并只提交 Phase 5 相关文件。
+执行状态：已完成，提交信息 `实现组卷网纯试卷规则切题`。
 
 交付物：
 
-- [ ] 新增：
+- [x] 新增：
   - `backend/app/services/zjw/split_strategy_router.py`
   - `backend/app/services/zjw/paper_rule_splitter.py`
   - `backend/app/services/zjw/handout_llm_splitter.py`
-- [ ] `split_strategy_router` 根据 `document_type/split_strategy` 路由。
-- [ ] 纯试卷规则切题支持：
+- [x] `split_strategy_router` 根据 `document_type/split_strategy` 路由。
+- [x] 纯试卷规则切题支持：
   - 来源题顺序。
   - 题号连续性。
   - 题型分区。
@@ -279,15 +279,15 @@
   - OCR block/page 映射。
   - 答案解析区关联。
   - 置信度和 warning。
-- [ ] `zjw_split_runs` 记录全局 split report。
-- [ ] `zjw_question_draft_links` 记录每题 span、page、block、evidence。
+- [x] `zjw_split_runs` 记录全局 split report。
+- [x] `zjw_question_draft_links` 记录每题 span、page、block、evidence。
 
 验收：
 
-- [ ] 组卷网 fixture 走 `pure_paper + rule`，测试中不调用 LLM splitter。
-- [ ] 讲义 fixture 路由到 LLM mock。
-- [ ] 20 题纯试卷 fixture 中所有可解析题号的来源题都生成 split link；低置信题可以进入 warning，但不得缺失 link 或改走 LLM。
-- [ ] split run 可重试且不重新调用 MinerU。
+- [x] 组卷网 fixture 走 `pure_paper + rule`，测试中不调用 LLM splitter。
+- [x] 讲义 fixture 路由到 LLM mock。
+- [x] 20 题纯试卷 fixture 中所有可解析题号的来源题都生成 split link；低置信题可以进入 warning，但不得缺失 link 或改走 LLM。
+- [x] split run 可重试且不重新调用 MinerU。
 
 建议提交：
 
