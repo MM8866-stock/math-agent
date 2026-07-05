@@ -9,7 +9,7 @@
 - [x] 已确认单题 MinerU 不进入默认路径；测试替身只用于自动化测试，不代表产品能力降级。
 - [x] 已运行 `./backend/.venv/bin/python ./.trellis/scripts/task.py start 07-05-zjw-single-question-mineru-import`。
 - [x] 实现前已读取 `.trellis/spec/backend/index.md`、`.trellis/spec/frontend/index.md` 和相关 guide。
-- [x] 工作树没有与本任务冲突的未提交改动。
+- [x] 执行启动时工作树没有与本任务冲突的未提交改动；后续阶段中的未提交改动必须只属于当前小任务，提交时不得混入无关文件。
 
 实现期间遵守仓库约定：每完成一个可独立验收的小任务，立即本地提交一次。
 
@@ -159,7 +159,7 @@
 
 目标：修正执行中发现的 refresh 追溯缺口，确保每一版来源题、整卷 render 和 split run 都能反查生成它的 URL 输入和批次；同时先落定不会覆盖历史产物的版本化存储路径。
 
-执行状态：已完成，待本阶段提交。该阶段必须在 Phase 3 整卷渲染前完成，否则 refresh 后旧 raw HTML、preview、paper PDF 或 split report 有被固定路径覆盖的风险。
+执行状态：已完成，提交 `b49948b 补强组卷网来源版本追溯`。该阶段必须在 Phase 3 整卷渲染前完成，否则 refresh 后旧 raw HTML、preview、paper PDF 或 split report 有被固定路径覆盖的风险。
 
 交付物：
 
@@ -194,7 +194,7 @@
 
 目标：来源试卷 -> normalized paper HTML -> paper PDF；来源题 -> preview HTML/PNG。
 
-执行状态：已完成，待本阶段提交。
+执行状态：已完成，提交 `27da98e 实现组卷网整卷渲染与单题预览`。
 
 交付物：
 
@@ -232,7 +232,7 @@
 
 目标：把整卷 PDF 接入现有导入任务，并保证 MinerU 调用按试卷计数。
 
-执行状态：已完成，待本阶段提交。
+执行状态：已完成，提交 `75e5173 接入组卷网试卷级 File Bridge`。
 
 交付物：
 
@@ -262,6 +262,8 @@
 
 目标：组卷网默认走纯试卷规则切题，讲义走 LLM 辅助路径。
 
+执行状态：进行中。完成本阶段后必须更新本节勾选状态、运行本阶段门禁，并只提交 Phase 5 相关文件。
+
 交付物：
 
 - [ ] 新增：
@@ -284,7 +286,7 @@
 
 - [ ] 组卷网 fixture 走 `pure_paper + rule`，测试中不调用 LLM splitter。
 - [ ] 讲义 fixture 路由到 LLM mock。
-- [ ] 20 题 fixture 规则切题匹配率达到完整交付阈值，低置信题进入 review warning。
+- [ ] 20 题纯试卷 fixture 中所有可解析题号的来源题都生成 split link；低置信题可以进入 warning，但不得缺失 link 或改走 LLM。
 - [ ] split run 可重试且不重新调用 MinerU。
 
 建议提交：

@@ -284,7 +284,7 @@ flowchart TD
   Batch --> InputRows["写 zjw_import_url_inputs\n记录 URL 来源"]
   InputRows --> InputType{"入口类型?"}
   InputType -- "详情页 URL" --> DetailList["详情页 URL 列表"]
-  InputType -- "列表/搜索结果页 URL" --> Discover["Collector 低频收集详情页链接"]
+  InputType -- "列表/搜索结果页 URL" --> Discover["采集器低频收集详情页链接"]
   InputType -- "浏览器 payload" --> PayloadPaper["校验 source_url\n保存 payload HTML"]
   Discover --> DiscoveredRows["写 collector 派生 URL 输入\n关联父级列表 URL"]
   DiscoveredRows --> DetailList
@@ -373,6 +373,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 
 - 输入 URL 是用户或系统本次提交/发现的证据，保存到 `zjw_import_url_inputs`。它可能是详情页、列表页、搜索结果页，也可能是 browser payload 的 `source_url`。
 - 来源试卷 URL 是最终归一化详情页 URL，保存到 `zjw_source_papers.url`。它不得保存列表页、搜索关键词、账号页或 Cookie/验证码链接。
+- 每次用户提交 URL 表单或 browser payload 都创建一个 `source_type=zjw` 的 `import_batches` 记录；来源试卷可以复用，但本次批次和本次 URL 输入证据不能被合并掉。
 - 列表页/搜索结果页只负责发现详情页。collector 只返回报告和本地文件路径；后端 URL 输入服务把发现的每个详情页写入 `zjw_import_url_inputs`，`parent_input_id` 指向用户提交的列表页输入。
 - browser payload 入口不依赖 collector 下载页面，但 `source_url` 仍必须通过同一域名、scheme 和详情页模式校验，并作为 `input_kind=browser_payload_source_url` 的输入证据保存。
 - 重复详情页跳过时，不创建重复 `zjw_source_papers`，但仍保留本次 `zjw_import_url_inputs`，让批次报告解释本次提交的处理结果。
@@ -417,7 +418,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 
 #### 5.3.2 `POST /api/v1/zjw/imports/urls`
 
-该接口是组卷网 URL 导入的显式入口。URL 来自用户在前端 URL 导入表单中的输入：可以是单个详情页 URL，也可以是多行批量粘贴的列表页/搜索结果页/详情页 URL。接口不接受搜索关键词，不读取用户浏览器地址栏，也不从 Cookie、历史记录或账号态中推断 URL。
+该接口是组卷网 URL 导入的显式入口。URL 来自用户在前端 URL 导入表单中的输入：可以是单个详情页 URL，也可以是多行批量粘贴的列表页/搜索结果页/详情页 URL。接口不接受搜索关键词，不读取用户浏览器地址栏，也不从 Cookie、历史记录或账号态中推断 URL。每次合法请求创建一个 `source_type=zjw` 的导入批次；重复来源试卷只复用 `zjw_source_papers`，不复用或吞掉本次批次证据。
 
 请求：
 
@@ -764,6 +765,7 @@ erDiagram
     string source_site
     string url
     string document_type
+    string split_strategy
     string status
   }
   ZJW_SOURCE_QUESTIONS {
@@ -1315,6 +1317,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 - URL 输入服务必须把白名单 host 规范化为 `source_site`；不能所有白名单域名都默认为 `zujuan.xkw.com`，否则会破坏 URL 去重和来源追溯。
 - 使用 math-tutor 已验证的等价模式 `/\d+p\d+\.html` 识别详情页 URL。
 - 对非详情页 URL，只有路径属于公开试卷列表/搜索结果路由时，才分类为列表/搜索/结果页；第一版只批准包含 `/shijuan/` 的公开试卷列表路径和其合法查询参数。
+- 这里的“搜索结果页”不是关键词搜索入口，而是 `/shijuan/` 公开试卷列表在筛选条件下形成的结果页；纯关键词、站内全局搜索页、账号态结果页仍按不支持输入拒绝。
 - collector 派发前拒绝纯关键词、账号页、验证码页、付费页、登录限定页和任意第三方 URL。
 - 页面可用时构造 canonical URL。
 
@@ -1468,7 +1471,7 @@ ZJW 特有行为：
 | `document_type=pure_paper` 且 `split_strategy=rule` | `paper_rule_splitter` |
 | `document_type=handout` | 规则预分段后进入 `handout_llm_splitter` |
 | ZJW 默认且无覆盖 | `paper_rule_splitter` |
-| 纯试卷检测置信度低 | 规则切题 + warning；用户可按讲义重跑 |
+| 纯试卷检测置信度低 | 规则切题 + warning；用户可按讲义重跑，不静默切换到 LLM |
 
 ### 7.9 纯试卷规则切题器
 
@@ -1500,6 +1503,7 @@ ZJW 特有行为：
 - 大量未匹配题可使切题运行进入 `partial` 或 `failed`。
 - 低置信题仍可审核，但在审核队列中更靠前。
 - split run 必须写入对应的 `source_version`、`origin_input_id`、`import_batch_id`；切题证据写到 `split-runs/{split_run_id}/`，refresh 不覆盖旧 split report。
+- 题目级 `split_match` 重试应复用既有整卷 MinerU 结果；如果需要重新生成该题 link，旧 active link 先置为 `superseded`，新 link 写入新的匹配证据，不触发试卷级 MinerU。
 
 ### 7.10 讲义 LLM 切题器
 

@@ -3,8 +3,8 @@ generated_by: Codex
 generated_at: 2026-07-05T00:00:00+08:00
 task_type: trellis-complex-planning
 trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
-status: planning
-version: 4.2
+status: in_progress
+version: 4.3
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
@@ -83,7 +83,7 @@ flowchart TD
   Commit --> Finish["Phase 3 Finish\n总结/归档"]
 ```
 
-当前状态：planning。尚未启动实现。
+当前状态：in_progress。Phase 0 到 Phase 4 已提交完成，当前推进 Phase 5「切题策略路由和纯试卷规则切题」。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
 
 ## 3. 文档类型切题策略
 
@@ -108,33 +108,33 @@ flowchart LR
   end
 
   subgraph Api["FastAPI /api/v1"]
-    ZjwApi["zjw router"]
-    FileApi["files/tasks"]
-    DraftApi["question-drafts"]
+    ZjwApi["组卷网路由"]
+    FileApi["文件/任务路由"]
+    DraftApi["草稿路由"]
   end
 
   subgraph ZjwDomain["组卷网来源域"]
-    Collector["Collector\nURL/低频下载/报告"]
-    Parser["Parser\n试卷/来源题/细目表"]
-    Previewer["Previewer\n单题 HTML/PNG"]
-    PaperRenderer["Paper Renderer\n整卷 PDF"]
-    Bridge["File Bridge\npaper -> File/Task"]
-    Router["Split Strategy Router"]
-    RuleSplitter["Pure Paper Rule Splitter"]
-    HandoutSplitter["Handout LLM Splitter"]
-    Builder["Draft Builder\nsplit -> drafts"]
+    Collector["采集器\nURL/低频下载/报告"]
+    Parser["解析器\n试卷/来源题/细目表"]
+    Previewer["预览生成器\n单题 HTML/PNG"]
+    PaperRenderer["整卷渲染器\n生成 PDF"]
+    Bridge["文件桥接\n试卷 -> File/Task"]
+    Router["切题策略路由"]
+    RuleSplitter["纯试卷规则切题器"]
+    HandoutSplitter["讲义 LLM 切题器"]
+    Builder["草稿构建器\n切题结果 -> 草稿"]
   end
 
   subgraph Existing["现有导入系统"]
-    MinerU["MinerU Stage\n每卷一次"]
+    MinerU["MinerU 阶段\n每卷一次"]
     Normalizer["OcrBlock/ParsedPage"]
-    Classifier["Classification"]
-    Publisher["Review/Publish"]
+    Classifier["分类服务"]
+    Publisher["审核/发布"]
   end
 
   subgraph DB["PostgreSQL"]
     ZjwTables["zjw_import_url_inputs\nzjw_source_papers\nzjw_source_questions\nzjw_paper_renders\nzjw_split_runs\nzjw_question_draft_links"]
-    CoreTables["import_batches/files/tasks/drafts/questions"]
+    CoreTables["import_batches\nfiles\nprocessing_tasks\nquestion_drafts\nquestions"]
   end
 
   URLForm --> ZjwApi
@@ -164,8 +164,8 @@ flowchart TD
   Batch --> InputRows["写入 zjw_import_url_inputs\n记录 URL 来源"]
   InputRows --> Discover{"入口类型?"}
   Discover -- "详情页 URL" --> DetailUrls["详情页 URL 列表"]
-  Discover -- "列表页/搜索结果页" --> CollectLinks["Collector 收集详情页链接"]
-  Discover -- "browser payload" --> Payload["校验 source_url\n保存 payload HTML"]
+  Discover -- "列表页/搜索结果页" --> CollectLinks["采集器收集详情页链接"]
+  Discover -- "浏览器 payload" --> Payload["校验 source_url\n保存 payload HTML"]
   CollectLinks --> ChildInputs["写 collector_detail_url\n关联父级列表 URL"]
   ChildInputs --> DetailUrls
   DetailUrls --> SkipKnown{"来源试卷已存在且未 refresh?"}
@@ -177,12 +177,12 @@ flowchart TD
   ParseQuestions --> Preview["生成单题预览 PNG/HTML"]
   ParseQuestions --> RenderPaper["整卷图片本地化并生成 paper.pdf"]
   RenderPaper --> RenderOk{"PDF 可打开?"}
-  RenderOk -- "否" --> RenderFailed["paper render failed"]
+  RenderOk -- "否" --> RenderFailed["整卷渲染失败"]
   RenderOk -- "是" --> PaperRender["写 zjw_paper_renders"]
-  PaperRender --> CreateFile["File Bridge 创建 1 个 File/ProcessingTask"]
-  CreateFile --> MinerU["现有 MinerU stage\n每卷一次"]
+  PaperRender --> CreateFile["文件桥接创建 1 个 File/ProcessingTask"]
+  CreateFile --> MinerU["现有 MinerU 阶段\n每卷一次"]
   MinerU --> MinerUOk{"MinerU 成功?"}
-  MinerUOk -- "否" --> MinerUFailed["paper task failed"]
+  MinerUOk -- "否" --> MinerUFailed["试卷任务失败"]
   MinerUOk -- "是" --> Route["切题策略路由"]
   Route --> Pure{"pure_paper?"}
   Pure -- "是" --> RuleSplit["规则切题\n不调用 LLM"]
@@ -216,21 +216,21 @@ flowchart TD
 
 ```mermaid
 erDiagram
-  IMPORT_BATCHES ||--o{ FILES : contains
-  IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : records
-  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : groups
-  ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : discovers
-  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : creates_or_reuses
-  ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : has
-  ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : renders
-  ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : split_runs
-  ZJW_SPLIT_RUNS ||--o{ ZJW_QUESTION_DRAFT_LINKS : creates
-  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : links
-  FILES ||--o{ PROCESSING_TASKS : runs
-  FILES ||--o{ QUESTION_DRAFTS : produces
-  PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : tracked_by
-  QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : source
-  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : published_as
+  IMPORT_BATCHES ||--o{ FILES : 包含
+  IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : 记录
+  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : 分组
+  ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : 发现
+  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : 创建或复用
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : 包含
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : 渲染
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : 切题运行
+  ZJW_SPLIT_RUNS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 创建
+  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 关联
+  FILES ||--o{ PROCESSING_TASKS : 运行
+  FILES ||--o{ QUESTION_DRAFTS : 产出
+  PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : 追踪
+  QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : 来源
+  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : 发布为
 
   ZJW_IMPORT_URL_INPUTS {
     uuid id PK
@@ -260,6 +260,10 @@ erDiagram
     uuid id PK
     uuid tenant_id
     uuid paper_id FK
+    uuid import_batch_id FK
+    uuid origin_input_id FK
+    int source_version
+    boolean is_current
     string question_no
     numeric difficulty_coefficient
     string difficulty_hint
@@ -270,6 +274,9 @@ erDiagram
     uuid id PK
     uuid tenant_id
     uuid paper_id FK
+    uuid import_batch_id FK
+    uuid origin_input_id FK
+    int source_version
     uuid file_id FK
     string render_hash
     string pdf_path
@@ -279,6 +286,9 @@ erDiagram
     uuid id PK
     uuid tenant_id
     uuid paper_id FK
+    uuid import_batch_id FK
+    uuid origin_input_id FK
+    int source_version
     uuid render_id FK
     uuid file_id FK
     uuid processing_task_id FK
@@ -305,14 +315,14 @@ erDiagram
 |---|---|
 | `zjw_import_url_inputs` | URL 输入证据，保存用户提交 URL、collector 派生 URL、browser payload `source_url`、父子关系和 rejected/blocked/skipped 状态 |
 | `zjw_source_papers` | 试卷详情页事实源，保存 URL、raw HTML、文档类型、切题策略、状态和统计 |
-| `zjw_source_questions` | HTML 解析出的来源题，保存题号、题型、难度、知识点、答案解析、单题预览 |
-| `zjw_paper_renders` | 整卷渲染版本，保存 normalized HTML、assets、paper PDF、hash、file 指针 |
-| `zjw_split_runs` | 一次切题运行，保存规则版本、策略、MinerU hash、匹配统计、切题报告 |
+| `zjw_source_questions` | HTML 解析出的来源题，按 `source_version` 保存题号、题型、难度、知识点、答案解析、单题预览和触发批次 |
+| `zjw_paper_renders` | 整卷渲染版本，保存归一化 HTML、本地资源、整卷 PDF、hash、file 指针、`source_version` 和触发批次 |
+| `zjw_split_runs` | 一次切题运行，保存规则版本、策略、MinerU hash、匹配统计、切题报告、`source_version` 和触发批次 |
 | `zjw_question_draft_links` | 来源题到草稿/正式题的桥，保存 markdown span、page range、block ids、split evidence |
 
 ## 7. API 设计
 
-| Method | Path | 用途 | 交付状态 |
+| 方法 | 路径 | 用途 | 交付状态 |
 |---|---|---|---|
 | `POST` | `/api/v1/zjw/imports/urls` | 提交单个/批量列表页或详情页 URL，记录 URL 来源并创建批次 | 必交付 |
 | `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入，`source_url` 作为 URL 输入证据进入同一主流程 | 必交付 |
@@ -339,13 +349,14 @@ erDiagram
 ```mermaid
 flowchart TD
   F["Phase 0\nFixture 和参考样本"] --> M["Phase 1\n数据模型和迁移"]
-  M --> P["Phase 2\nURL 规则、Collector、Parser"]
-  P --> A["Phase 3\nZJW API 和批次状态"]
-  P --> R["Phase 4\n整卷渲染和单题预览"]
-  R --> B["Phase 5\nFile Bridge 和每卷一次任务调度"]
-  B --> S["Phase 6\n切题策略路由和纯试卷规则切题"]
-  S --> D["Phase 7\n草稿生成、来源关联和分类上下文"]
-  D --> U["Phase 8\n交互式审核体验"]
+  M --> P["Phase 2\nURL 规则、采集器和解析器"]
+  P --> V["Phase 2.5\n来源版本追溯和存储路径"]
+  V --> R["Phase 3\n整卷渲染和单题预览"]
+  R --> B["Phase 4\nFile Bridge 和每卷一次任务调度"]
+  B --> S["Phase 5\n切题策略路由和纯试卷规则切题"]
+  S --> D["Phase 6\n草稿生成、来源关联和分类上下文"]
+  D --> A["Phase 7\nZJW API、批次状态和重试入口"]
+  A --> U["Phase 8\n交互式审核体验"]
   U --> E["Phase 9\n端到端验收和清理"]
 ```
 
@@ -357,15 +368,15 @@ flowchart TD
 
 ```bash
 cd /home/meng/projects/math-agent/backend
-ruff check app/
-python -m pytest tests/
+.venv/bin/ruff check app/
+.venv/bin/python -m pytest tests/
 ```
 
 模型/迁移改动：
 
 ```bash
 cd /home/meng/projects/math-agent/backend
-alembic upgrade head
+.venv/bin/alembic upgrade head
 ```
 
 前端改动：
@@ -401,3 +412,4 @@ npm run build
 | 2026-07-05 | 4.0 | 根据成本和体验反馈改为整卷一次 MinerU、纯试卷规则切题、交互式审核体验 |
 | 2026-07-05 | 4.1 | 移除缩减交付口径，浏览器 payload 纳入完整交付范围，测试替身仅作为自动化测试策略 |
 | 2026-07-05 | 4.2 | 补清 URL 来源：单 URL、批量 URL、列表页派生、browser payload `source_url` 均作为输入证据追溯 |
+| 2026-07-06 | 4.3 | 同步任务进入执行阶段后的阶段顺序、版本追溯字段和中文化图示标签 |
