@@ -3,7 +3,7 @@
   "name": "zjw-single-question-mineru-import",
   "title": "组卷网试卷规则切题 MinerU 导入集成",
   "description": "组卷网公开页面 URL 到整卷渲染、每卷一次 MinerU、纯试卷规则切题、草稿审核和正式题库发布的完整导入集成。",
-  "status": "planning",
+  "status": "in_progress",
   "dev_type": "feature",
   "scope": "backend,frontend,docs",
   "package": null,
