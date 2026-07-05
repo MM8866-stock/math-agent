@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend quality, API, database and error-handling expectations for review."}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend quality, type-safety and UI implementation expectations for review."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Review must verify data shape consistency across source tables, APIs, tasks and frontend panels."}
+{"file": "docs/guides/前后端联调测试指南.md", "reason": "Required guide for end-to-end import and frontend/backend integration verification."}
+{"file": "docs/design/通用题目结构化引擎设计.md", "reason": "Review must confirm new ZJW path does not regress the existing structure extraction pipeline."}
