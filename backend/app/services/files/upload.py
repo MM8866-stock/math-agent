@@ -16,7 +16,6 @@ from app.models.file import File as FileModel, FileType, LicenseType, ParseStatu
 from app.models.import_batch import ImportBatch
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.schemas.file import FileUploadResponse
-from app.services.files.constants import DEFAULT_TENANT_ID, DEFAULT_USER_ID
 from app.services.files.import_batches import get_or_create_import_batch
 from app.services.files.import_control import mark_dispatch_failed
 from app.services.files.stage_state import stage_template
@@ -31,6 +30,8 @@ async def upload_file_and_dispatch(
     db: AsyncSession,
     *,
     file: UploadFile,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
     subject: Optional[str],
     stage: Optional[str],
     grade: Optional[str],
@@ -46,6 +47,8 @@ async def upload_file_and_dispatch(
     参数:
         db: 异步数据库会话。
         file: 上传的 PDF、DOCX 或图片文件。
+        tenant_id: 当前登录态解析出的租户 id。
+        user_id: 当前登录态解析出的用户 id。
         subject: 文件所属学科。
         stage: 文件所属学段。
         grade: 文件所属年级。
@@ -85,8 +88,7 @@ async def upload_file_and_dispatch(
                 f"Unsupported license_type: {license_type}",
             )
 
-    tenant_id = DEFAULT_TENANT_ID  # 当前版本暂用固定租户，后续接入真实登录态。
-    user_id = DEFAULT_USER_ID  # 当前版本暂用固定用户，后续接入真实登录态。
+    # tenant_id / user_id 由调用方从登录态解析后注入，不再使用固定默认值。
     import_batch = await get_or_create_import_batch(
         db,
         tenant_id=tenant_id,

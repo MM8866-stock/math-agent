@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_current_identity
 from app.database import get_async_session
 from app.schemas.common import PaginatedResponse
 from app.schemas.draft import (
@@ -156,7 +157,11 @@ async def patch_draft(
     return await patch_draft_fields(db, draft_id=draft_id, body=body)
 
 
-@router.post("/{draft_id}/classify", response_model=DraftClassifyResponse)
+@router.post(
+    "/{draft_id}/classify",
+    response_model=DraftClassifyResponse,
+    dependencies=[Depends(get_current_identity)],
+)
 async def classify_draft(
     draft_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
@@ -305,7 +310,12 @@ async def reject_metadata_suggestion(
     )
 
 
-@router.post("/{draft_id}/publish", response_model=PublishResponse, status_code=201)
+@router.post(
+    "/{draft_id}/publish",
+    response_model=PublishResponse,
+    status_code=201,
+    dependencies=[Depends(get_current_identity)],
+)
 async def publish_draft(
     draft_id: uuid.UUID,
     body: PublishRequest,
@@ -327,7 +337,11 @@ async def publish_draft(
     return await publish_draft_to_question(db, draft_id=draft_id, body=body)
 
 
-@router.post("/batch-publish", response_model=BatchPublishResponse)
+@router.post(
+    "/batch-publish",
+    response_model=BatchPublishResponse,
+    dependencies=[Depends(get_current_identity)],
+)
 async def batch_publish(
     body: BatchPublishRequest,
     db: AsyncSession = Depends(get_async_session),
@@ -378,7 +392,11 @@ async def batch_mark_content_ready(
     return await batch_mark_content_ready_status(db, body)
 
 
-@router.delete("/{draft_id}", status_code=204)
+@router.delete(
+    "/{draft_id}",
+    status_code=204,
+    dependencies=[Depends(get_current_identity)],
+)
 async def delete_draft(
     draft_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),

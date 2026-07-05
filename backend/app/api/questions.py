@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import case, or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_current_identity
 from app.database import get_async_session
 from app.models.file import File, LicenseType
 from app.models.question import Question, QualityStatus
@@ -270,7 +271,11 @@ async def get_question(
     )
 
 
-@router.patch("/{question_id}", response_model=QuestionPatchResponse)
+@router.patch(
+    "/{question_id}",
+    response_model=QuestionPatchResponse,
+    dependencies=[Depends(get_current_identity)],
+)
 async def patch_question(
     question_id: uuid.UUID,
     body: QuestionPatchRequest,
@@ -364,7 +369,11 @@ async def patch_question(
     )
 
 
-@router.delete("/{question_id}", status_code=204)
+@router.delete(
+    "/{question_id}",
+    status_code=204,
+    dependencies=[Depends(get_current_identity)],
+)
 async def delete_question(
     question_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),

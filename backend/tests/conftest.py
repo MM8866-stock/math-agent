@@ -68,10 +68,15 @@ async def db_session(setup_database) -> AsyncGenerator[AsyncSession, None]:
         await session.rollback()
 
 
-@pytest_asyncio.fixture
-async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
-    """Provide an httpx AsyncClient with DB session override."""
-    from app.main import app
+def _make_session_override(db_session: AsyncSession):
+    """构造复用同一测试会话的 get_async_session 覆盖函数。
+
+    参数:
+        db_session: 当前测试的事务性异步会话。
+
+    返回:
+        供 FastAPI dependency override 使用的异步生成器函数。
+    """
 
     async def override_get_session():
         try:
@@ -81,7 +86,39 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
             await db_session.rollback()
             raise
 
-    app.dependency_overrides[get_async_session] = override_get_session
+    return override_get_session
+
+
+@pytest_asyncio.fixture
+async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """Provide an httpx AsyncClient with DB session and auth identity overridden."""
+    from app.api.dependencies import Identity, get_current_identity
+    from app.main import app
+
+    # Existing API tests exercise business logic, not auth; inject the seed
+    # identity so guarded write endpoints stay reachable without a real token.
+    def override_get_current_identity() -> Identity:
+        return Identity(tenant_id=TENANT_ID, user_id=USER_ID)
+
+    app.dependency_overrides[get_async_session] = _make_session_override(db_session)
+    app.dependency_overrides[get_current_identity] = override_get_current_identity
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def unauthenticated_client(
+    db_session: AsyncSession,
+) -> AsyncGenerator[AsyncClient, None]:
+    """Provide an AsyncClient with only the DB session overridden.
+
+    Used to assert that guarded endpoints reject anonymous callers with 401.
+    """
+    from app.main import app
+
+    app.dependency_overrides[get_async_session] = _make_session_override(db_session)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac

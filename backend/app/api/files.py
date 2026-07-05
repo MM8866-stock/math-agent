@@ -10,6 +10,7 @@ import sqlalchemy
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import Identity, get_current_identity
 from app.database import get_async_session
 from app.models.file import File as FileModel, ParseStatus
 from app.models.processing_task import ProcessingTask, TaskStatus
@@ -65,12 +66,13 @@ async def upload_file(
     license_type: Optional[str] = Form(None),
     batch_id: Optional[uuid.UUID] = Form(None),
     batch_name: Optional[str] = Form(None),
+    identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
     """上传文件并触发异步导入流水线。
 
     参数:
-    request: FastAPI 请求对象，保留给后续鉴权和上下文扩展。
+    request: FastAPI 请求对象，保留给上下文扩展。
     file: 上传的 PDF、DOCX 或图片文件。
     subject: 文件所属学科。
     stage: 文件所属学段。
@@ -81,6 +83,7 @@ async def upload_file(
     license_type: 资料授权类型。
     batch_id: 指定已有导入批次。
     batch_name: 指定或创建导入批次名称。
+    identity: 从鉴权令牌解析出的租户和用户登录态。
     db: 异步数据库会话。
 
     返回:
@@ -92,6 +95,8 @@ async def upload_file(
     return await upload_file_and_dispatch(
         db,
         file=file,
+        tenant_id=identity.tenant_id,
+        user_id=identity.user_id,
         subject=subject,
         stage=stage,
         grade=grade,
@@ -185,7 +190,12 @@ async def get_import_batch_files(
     )
 
 
-@router.post("/bulk/retry", response_model=FileBulkActionResponse, status_code=202)
+@router.post(
+    "/bulk/retry",
+    response_model=FileBulkActionResponse,
+    status_code=202,
+    dependencies=[Depends(get_current_identity)],
+)
 async def retry_files_bulk(
     body: FileBulkActionRequest,
     db: AsyncSession = Depends(get_async_session),
@@ -202,7 +212,11 @@ async def retry_files_bulk(
     return await retry_files_bulk_action(db, body)
 
 
-@router.post("/bulk/pause", response_model=FileBulkActionResponse)
+@router.post(
+    "/bulk/pause",
+    response_model=FileBulkActionResponse,
+    dependencies=[Depends(get_current_identity)],
+)
 async def pause_files_bulk(
     body: FileBulkActionRequest,
     db: AsyncSession = Depends(get_async_session),
@@ -219,7 +233,11 @@ async def pause_files_bulk(
     return await pause_files_bulk_action(db, body)
 
 
-@router.post("/bulk/cancel", response_model=FileBulkActionResponse)
+@router.post(
+    "/bulk/cancel",
+    response_model=FileBulkActionResponse,
+    dependencies=[Depends(get_current_identity)],
+)
 async def cancel_files_bulk(
     body: FileBulkActionRequest,
     db: AsyncSession = Depends(get_async_session),
@@ -238,18 +256,22 @@ async def cancel_files_bulk(
 
 @router.post("/clear-all", status_code=204)
 async def clear_all_files(
+    identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """取消所有未结束导入并清理未发布产物。
+    """取消当前租户所有未结束导入并清理未发布产物。
 
     参数:
+    identity: 从鉴权令牌解析出的登录态，用于把清理范围限定在本租户。
     db: 异步数据库会话。
 
     说明:
     已经产生正式题目的文件会被跳过，避免破坏题库审计链。
     """
+    # 只清当前租户的进行中导入，避免匿名/越权触发全库删盘。
     result = await db.execute(
         select(FileModel).where(
+            FileModel.tenant_id == identity.tenant_id,
             FileModel.parse_status.notin_(FINAL_PARSE_STATUSES),
             sqlalchemy.or_(FileModel.error_code != "CANCELED", FileModel.error_code.is_(None))
         )
@@ -315,7 +337,11 @@ async def get_file(
     return await get_file_info_or_404(db, file_id)
 
 
-@router.patch("/{file_id}", response_model=FileInfo)
+@router.patch(
+    "/{file_id}",
+    response_model=FileInfo,
+    dependencies=[Depends(get_current_identity)],
+)
 async def patch_file(
     file_id: uuid.UUID,
     body: FilePatchRequest,
@@ -337,7 +363,7 @@ async def patch_file(
     return await patch_file_metadata(db, file_id=file_id, body=body)
 
 
-@router.post("/{file_id}/archive")
+@router.post("/{file_id}/archive", dependencies=[Depends(get_current_identity)])
 async def archive_file(
     file_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
@@ -376,7 +402,12 @@ async def get_file_pages(
     return await get_file_pages_response(db, file_id=file_id, page_no=page_no)
 
 
-@router.post("/{file_id}/retry", response_model=RetryResponse, status_code=202)
+@router.post(
+    "/{file_id}/retry",
+    response_model=RetryResponse,
+    status_code=202,
+    dependencies=[Depends(get_current_identity)],
+)
 async def retry_file(
     file_id: uuid.UUID,
     body: FileRetryRequest,
@@ -414,7 +445,11 @@ async def retry_file(
     )
 
 
-@router.post("/{file_id}/pause", response_model=FileInfo)
+@router.post(
+    "/{file_id}/pause",
+    response_model=FileInfo,
+    dependencies=[Depends(get_current_identity)],
+)
 async def pause_file_stage(
     file_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),
@@ -437,7 +472,11 @@ async def pause_file_stage(
     return await get_file(file_id, db)
 
 
-@router.delete("/{file_id}", status_code=204)
+@router.delete(
+    "/{file_id}",
+    status_code=204,
+    dependencies=[Depends(get_current_identity)],
+)
 async def delete_file(
     file_id: uuid.UUID,
     db: AsyncSession = Depends(get_async_session),

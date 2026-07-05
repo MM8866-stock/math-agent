@@ -1,7 +1,12 @@
 """从环境变量和 .env 文件加载应用配置。"""
 
 from pathlib import Path
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
+
+# 开发用弱密钥占位；生产环境必须覆盖，否则令牌可被任何人伪造。
+WEAK_JWT_SECRET = "dev-secret-change-in-production"
 
 
 class Settings(BaseSettings):
@@ -76,11 +81,14 @@ class Settings(BaseSettings):
     LLM_AUDITOR_MAX_ATTEMPTS: int | None = None
 
     # 当前版本的简化令牌签名配置。
-    JWT_SECRET: str = "dev-secret-change-in-production"
+    JWT_SECRET: str = WEAK_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
 
     # 应用元信息和跨域来源。
     APP_NAME: str = "QuestionBank MVP"
+    # 运行环境标识；仅当显式设为 "production" 才按生产环境收紧安全校验。
+    # 默认 development，避免忘设时把开发默认值误当生产处理或反过来放行。
+    ENV: str = "development"
     DEBUG: bool = True
     CORS_ORIGINS: list[str] = [
         "http://localhost:3000",
@@ -88,6 +96,27 @@ class Settings(BaseSettings):
     ]  # Next.js 本地开发地址。
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+
+    @model_validator(mode="after")
+    def _reject_weak_jwt_secret(self) -> "Settings":
+        """生产环境拒绝启动在弱默认 JWT 密钥上。
+
+        返回:
+            校验通过后的配置实例。
+
+        异常:
+            ValueError: 生产环境仍使用开发用弱默认密钥。
+        """
+
+        # 只认显式的 ENV=production，不再搭 DEBUG 便车：DEBUG 默认 True 时
+        # 生产忘设会静默放行弱密钥，而独立标识默认非生产、需显式声明才收紧。
+        is_production = self.ENV.strip().lower() == "production"
+        if is_production and self.JWT_SECRET == WEAK_JWT_SECRET:
+            raise ValueError(
+                "JWT_SECRET is still the insecure development default; "
+                "set a strong JWT_SECRET before running in production."
+            )
+        return self
 
 
 settings = Settings()
