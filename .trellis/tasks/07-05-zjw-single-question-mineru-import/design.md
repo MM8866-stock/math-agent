@@ -284,7 +284,7 @@ flowchart TD
   Discover --> DiscoveredRows["写 collector 派生 URL 输入\n关联父级列表 URL"]
   DiscoveredRows --> DetailList
   DetailList --> SkipPaper{"来源试卷已存在且未 refresh?"}
-  SkipPaper -- "是" --> PaperSkipped["标记 paper skipped"]
+  SkipPaper -- "是" --> PaperSkipped["标记本次 URL 输入 skipped\n不改既有 paper 状态"]
   SkipPaper -- "否" --> Download["低频下载 raw HTML"]
   Download --> PaperRow["写 zjw_source_papers"]
   PayloadPaper --> PaperRow
@@ -450,8 +450,10 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
   "paper_count": 0,
   "question_count": 0,
   "mineru_call_budget": {
-    "planned_calls": 0,
-    "mode": "once_per_paper"
+    "mode": "once_per_paper",
+    "planned_calls_known": false,
+    "planned_calls": null,
+    "actual_calls": 0
   },
   "polling_url": "/api/v1/zjw/imports/{batch_id}"
 }
@@ -460,7 +462,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 `mineru_call_budget` 说明：
 
 - `mode` 固定为 `once_per_paper`，表示每张来源试卷最多一次 MinerU，绝不按题调用。
-- 提交时试卷尚未采集/去重完成，`planned_calls` 返回 `0`；真实计划调用数在采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 的 `summary.mineru_call_count` 回填，等于新增渲染试卷数。
+- 提交时试卷尚未采集/去重完成，`planned_calls_known=false` 且 `planned_calls=null`；采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 回填 `planned_calls` 和 `actual_calls`。`planned_calls` 等于需要新增渲染/MinerU 的试卷数，`actual_calls` 是已经实际触发的 MinerU 调用数。
 
 错误：
 
@@ -611,7 +613,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
     "quality_flags": []
   },
   "preview": {
-    "preview_png_url": "/api/v1/zjw/assets/questions/{id}/preview.png",
+    "preview_png_url": "/api/v1/zjw/assets/questions/{source_question_id}/preview.png",
     "preview_html_available": true
   },
   "split_evidence": {
@@ -831,7 +833,7 @@ erDiagram
 | `raw_html_path` | `VARCHAR(1024)` | 否 | 缓存的详情页 HTML |
 | `raw_html_hash` | `CHAR(64)` | 否 | SHA-256 |
 | `parser_version` | `VARCHAR(64)` | 否 | 最近一次解析器版本 |
-| `status` | `VARCHAR(32)` | 是 | `pending/downloaded/parsed/rendered/mineru_done/split_done/draft_created/published/skipped/blocked/failed` |
+| `status` | `VARCHAR(32)` | 是 | `pending/downloaded/parsed/rendered/mineru_done/split_done/draft_created/published/blocked/failed` |
 | `question_count` | `INTEGER` | 是 | 默认 `0` |
 | `draft_count` | `INTEGER` | 是 | 默认 `0` |
 | `skipped_question_count` | `INTEGER` | 是 | 默认 `0` |
@@ -867,6 +869,7 @@ erDiagram
 | `source_site` | `VARCHAR(64)` | 是 | 为唯一性约束冗余保存 |
 | `source_url` | `VARCHAR(1024)` | 是 | 来源页面快照 URL |
 | `external_question_id` | `VARCHAR(128)` | 否 | 页面存在题目 ID 时保存 |
+| `source_order` | `INTEGER` | 是 | 题目在来源页面中的稳定顺序，从 1 开始 |
 | `question_no` | `VARCHAR(32)` | 否 | 原始题号 |
 | `question_no_norm` | `INTEGER` | 否 | 可解析时保存数字顺序 |
 | `display_question_no` | `VARCHAR(64)` | 否 | 展示用题号 |
@@ -902,7 +905,8 @@ erDiagram
 | FK | `paper_id -> zjw_source_papers.id` |
 | FK | 可空的当前 split/draft/question 指针 |
 | 部分唯一约束 | `(tenant_id, source_site, external_question_id) WHERE external_question_id IS NOT NULL` |
-| 唯一约束 | `(tenant_id, paper_id, question_no, dom_hash)` |
+| 唯一约束 | `(tenant_id, paper_id, source_order)` |
+| 表达式唯一约束 | `(tenant_id, paper_id, COALESCE(question_no, ''), dom_hash)`；避免 PostgreSQL 多个 `NULL` 题号绕过唯一性 |
 | 索引 | `(paper_id, question_no_norm)` |
 | 索引 | `(tenant_id, status, updated_at)` |
 | 索引 | `(tenant_id, current_draft_id)` |
@@ -1086,23 +1090,24 @@ stateDiagram-v2
 
 ```text
 storage/zjw/
-  batches/{import_batch_id}/
-    export-report.json
-    papers/{paper_id}/
-      raw.html
-      normalized-paper.html
-      assets/
-      render/
-        paper.pdf
-      questions/{source_question_id}/
+  tenants/{tenant_id}/
+    batches/{import_batch_id}/
+      export-report.json
+      papers/{paper_id}/
         raw.html
-        answer.html
-        solution.html
-        preview.html
-        preview.png
-      split-runs/{split_run_id}/
-        split-report.json
-        question-{source_question_id}.md
+        normalized-paper.html
+        assets/
+        render/
+          paper.pdf
+        questions/{source_question_id}/
+          raw.html
+          answer.html
+          solution.html
+          preview.html
+          preview.png
+        split-runs/{split_run_id}/
+          split-report.json
+          question-{source_question_id}.md
 
 storage/{file_id}/
   mineru_output/
@@ -1319,7 +1324,7 @@ storage/{file_id}/
 职责：
 
 - 为试卷 PDF 创建或复用 `File`。
-- 设置 `file_type=pdf`、`content_hash=render_hash`，`import_batch_id` 来自来源试卷。
+- 设置 `file_type=pdf`、`content_hash=pdf_hash`，`import_batch_id` 来自来源试卷或当前需要展示任务的 ZJW 批次；`render_hash` 保留在 `zjw_paper_renders` 中用于渲染幂等。
 - 设置 `source_name`、`subject`、`stage`、`grade`、`license_type=reference` 等来源元数据字段。
 - 使用现有 `TaskType.parse_file` 和阶段模板创建一个 `ProcessingTask`。
 - 携带 ZJW 上下文派发现有导入流水线。

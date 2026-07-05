@@ -159,6 +159,7 @@
   - `POST /api/v1/zjw/papers/{paper_id}/retry`
   - `GET /api/v1/zjw/questions/{source_question_id}`
   - `POST /api/v1/zjw/questions/{source_question_id}/retry`
+  - `GET /api/v1/zjw/assets/questions/{source_question_id}/preview.png`
 - [ ] browser payload endpoint 必须进入同一来源表、整卷渲染、切题、草稿和审核主流程，不允许只保留 schema。
 - [ ] browser payload 的 `paper_html` 和题目 HTML 落库/渲染前必须过 `html_sanitizer`，`source_url` 及题目级 `source_url` 按 [design.md](./design.md) 6.1 节 HTML 清洗规则校验，`<img src>` 必须同站或走 asset_localizer 代理下载，禁止内网/非同站地址。
 - [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch`，逐条返回 accepted/rejected/discovered/skipped 统计。
@@ -216,7 +217,7 @@
 - [ ] 创建/复用 `File`：
   - `file_type=pdf`
   - `storage_path=zjw_paper_renders.pdf_path`
-  - `content_hash=render_hash`
+  - `content_hash=pdf_hash`
   - `import_batch_id` 指向 ZJW 批次
   - `license_type=reference`
 - [ ] 每张来源试卷创建/复用一个 `ProcessingTask`。
