@@ -4,7 +4,7 @@ from decimal import Decimal
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,7 +19,8 @@ class ZjwSourceQuestion(Base):
         Index(
             "uq_zjw_source_questions_external_id",
             "tenant_id",
-            "source_site",
+            "paper_id",
+            "source_version",
             "external_question_id",
             unique=True,
             postgresql_where=text("external_question_id IS NOT NULL"),
@@ -27,18 +28,34 @@ class ZjwSourceQuestion(Base):
         UniqueConstraint(
             "tenant_id",
             "paper_id",
+            "source_version",
             "source_order",
             name="uq_zjw_source_questions_order",
+        ),
+        Index(
+            "uq_zjw_source_questions_current_order",
+            "tenant_id",
+            "paper_id",
+            "source_order",
+            unique=True,
+            postgresql_where=text("is_current = true"),
         ),
         Index(
             "uq_zjw_source_questions_no_dom",
             "tenant_id",
             "paper_id",
+            "source_version",
             text("COALESCE(question_no, '')"),
             "dom_hash",
             unique=True,
         ),
-        Index("idx_zjw_source_questions_no_norm", "paper_id", "question_no_norm"),
+        Index(
+            "idx_zjw_source_questions_no_norm",
+            "paper_id",
+            "source_version",
+            "question_no_norm",
+        ),
+        Index("idx_zjw_source_questions_current", "tenant_id", "paper_id", "is_current"),
         Index("idx_zjw_source_questions_status_updated", "tenant_id", "status", "updated_at"),
         Index("idx_zjw_source_questions_current_draft", "tenant_id", "current_draft_id"),
         Index("idx_zjw_source_questions_current_question", "tenant_id", "current_question_id"),
@@ -57,6 +74,10 @@ class ZjwSourceQuestion(Base):
     )
     source_url: Mapped[str] = mapped_column(String(1024), nullable=False)
     external_question_id: Mapped[str | None] = mapped_column(String(128))
+    source_version: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
+    is_current: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     source_order: Mapped[int] = mapped_column(nullable=False)
     question_no: Mapped[str | None] = mapped_column(String(32))
     question_no_norm: Mapped[int | None] = mapped_column()
