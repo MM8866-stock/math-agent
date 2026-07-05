@@ -586,7 +586,11 @@ class TestPipelineStages:
         db_session.add(task)
         await db_session.flush()
 
-        monkeypatch.setattr(parse_tasks, "_load_draft_ids", lambda session, file_uuid: ["d1", "d2"])
+        monkeypatch.setattr(
+            parse_tasks,
+            "_load_classification_draft_ids",
+            lambda session, *, task, file_uuid: ["d1", "d2"],
+        )
 
         def fake_run_classify_stage(session, *, file_uuid, task_uuid, task, file, draft_ids):
             assert draft_ids == ["d1", "d2"]

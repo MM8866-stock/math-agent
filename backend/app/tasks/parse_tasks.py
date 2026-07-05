@@ -20,7 +20,7 @@ from app.tasks.celery_app import celery_app
 from app.tasks.import_pipeline.classify_stage import run_classify_stage as _run_classify_stage
 from app.tasks.import_pipeline.compatibility import run_pipeline_compat as _run_pipeline_compat
 from app.tasks.import_pipeline.dispatcher import (
-    load_draft_ids as _load_draft_ids,
+    load_classification_draft_ids as _load_classification_draft_ids,
     queue_dispatcher as _queue_dispatcher,
     queue_stage_task as _queue_stage_task,
     resolve_dispatch_step as _resolve_dispatch_step,
@@ -364,7 +364,7 @@ def classify_drafts_task(self, file_id: str, task_id: str):
         )
         _update_stage(session, task, file, TaskStage.classifying, 0.95, ParseStatus.classifying)
 
-        draft_ids = _load_draft_ids(session, file_uuid)
+        draft_ids = _load_classification_draft_ids(session, task=task, file_uuid=file_uuid)
         _run_classify_stage(
             session,
             file_uuid=file_uuid,

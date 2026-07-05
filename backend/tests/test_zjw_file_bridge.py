@@ -30,7 +30,17 @@ class FakeDispatcher:
         return Result()
 
 
-async def _create_render(db_session, tmp_path: Path):
+async def _create_render(
+    db_session,
+    tmp_path: Path,
+    *,
+    url: str | None = None,
+    render_hash: str | None = None,
+    pdf_hash: str = "p" * 64,
+):
+    unique_no = uuid.uuid4().int % 1_000_000_000
+    url = url or f"https://zujuan.xkw.com/gzsx/shijuan/{unique_no}p1.html"
+    render_hash = render_hash or (uuid.uuid4().hex * 2)
     batch = ImportBatch(
         tenant_id=TENANT_ID,
         user_id=USER_ID,
@@ -44,7 +54,7 @@ async def _create_render(db_session, tmp_path: Path):
         tenant_id=TENANT_ID,
         user_id=USER_ID,
         import_batch_id=batch.id,
-        submitted_url="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html",
+        submitted_url=url,
         input_mode="manual_single",
     )
     resolution = await link_or_create_source_paper(
@@ -66,8 +76,8 @@ async def _create_render(db_session, tmp_path: Path):
         render_version="zjw-paper-render-v1",
         normalized_html_path=str(tmp_path / "normalized-paper.html"),
         pdf_path=str(pdf_path),
-        render_hash="r" * 64,
-        pdf_hash="p" * 64,
+        render_hash=render_hash,
+        pdf_hash=pdf_hash,
         page_count=3,
         viewport_json={},
         status="rendered",
@@ -89,6 +99,7 @@ async def test_file_bridge_creates_one_pdf_file_and_one_parse_task(db_session, t
     assert repeated.file.id == result.file.id
     assert repeated.task.id == result.task.id
     assert render.file_id == result.file.id
+    assert render.processing_task_id == result.task.id
     assert result.file.file_type == FileType.pdf
     assert result.file.storage_path == render.pdf_path
     assert result.file.content_hash == render.pdf_hash
@@ -146,5 +157,42 @@ async def test_file_bridge_computes_once_per_paper_mineru_budget(db_session, tmp
     assert budget_before.mode == "once_per_paper"
     assert budget_before.planned_calls_known is True
     assert budget_before.planned_calls == 1
+    assert budget_before.reused_calls == 0
     assert budget_before.actual_calls == 0
     assert budget_after.actual_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_file_bridge_counts_cross_batch_pdf_reuse_as_reused_call(db_session, tmp_path):
+    _batch, paper, render = await _create_render(db_session, tmp_path)
+    first = await bridge_render_to_file_and_task(db_session, paper=paper, render=render)
+    first.task.status = TaskStatus.succeeded
+    first.task.stages["mineru"]["status"] = TaskStatus.succeeded.value
+
+    reused_batch, reused_paper, reused_render = await _create_render(
+        db_session,
+        tmp_path,
+        url="https://zujuan.xkw.com/gzsx/shijuan/10002p1.html",
+        render_hash="s" * 64,
+        pdf_hash=render.pdf_hash,
+    )
+    reused = await bridge_render_to_file_and_task(
+        db_session,
+        paper=reused_paper,
+        render=reused_render,
+    )
+
+    budget = await compute_batch_mineru_call_budget(
+        db_session,
+        tenant_id=TENANT_ID,
+        import_batch_id=reused_batch.id,
+    )
+
+    assert reused.file.id == first.file.id
+    assert reused.task.id != first.task.id
+    assert reused.task.retry_from == "split"
+    assert reused.task.stages["mineru"]["status"] == TaskStatus.succeeded.value
+    assert reused_render.processing_task_id == reused.task.id
+    assert budget.planned_calls == 0
+    assert budget.reused_calls == 1
+    assert budget.actual_calls == 0

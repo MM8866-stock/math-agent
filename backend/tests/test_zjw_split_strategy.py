@@ -214,7 +214,13 @@ async def test_persist_rule_split_result_writes_split_run_and_links(db_session, 
     )
     links = (
         await db_session.execute(
-            select(ZjwQuestionDraftLink).where(ZjwQuestionDraftLink.split_run_id == split_run.id)
+            select(ZjwQuestionDraftLink)
+            .join(
+                ZjwSourceQuestion,
+                ZjwSourceQuestion.id == ZjwQuestionDraftLink.source_question_id,
+            )
+            .where(ZjwQuestionDraftLink.split_run_id == split_run.id)
+            .order_by(ZjwSourceQuestion.source_order)
         )
     ).scalars().all()
 

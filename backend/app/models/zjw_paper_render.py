@@ -30,6 +30,7 @@ class ZjwPaperRender(Base):
         Index("idx_zjw_renders_status_updated", "tenant_id", "status", "updated_at"),
         Index("idx_zjw_renders_pdf_hash", "tenant_id", "pdf_hash"),
         Index("idx_zjw_renders_file", "tenant_id", "file_id"),
+        Index("idx_zjw_renders_task", "tenant_id", "processing_task_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -47,6 +48,9 @@ class ZjwPaperRender(Base):
     )
     source_version: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
     file_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("files.id"))
+    processing_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("processing_tasks.id")
+    )
     render_version: Mapped[str] = mapped_column(String(64), nullable=False)
     normalized_html_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     asset_dir: Mapped[str | None] = mapped_column(String(1024))

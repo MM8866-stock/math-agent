@@ -13,6 +13,7 @@ from app.models.processing_task import (
     TaskStatus,
 )
 from app.models.question_draft import QuestionDraft
+from app.services.zjw.pipeline_bridge import has_zjw_render_context, load_current_zjw_draft_ids
 from app.tasks.import_pipeline.stage_state import ensure_stages, set_stage
 
 
@@ -55,6 +56,24 @@ def load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
             select(QuestionDraft.id).where(QuestionDraft.file_id == file_uuid)
         ).scalars().all()
     ]
+
+
+def load_classification_draft_ids(
+    session,
+    *,
+    task: ProcessingTask,
+    file_uuid: uuid.UUID,
+) -> list[str]:
+    """Load the draft ids that should be classified for this task."""
+
+    if has_zjw_render_context(session, tenant_id=task.tenant_id, file_id=file_uuid):
+        return load_current_zjw_draft_ids(
+            session,
+            tenant_id=task.tenant_id,
+            file_id=file_uuid,
+            task_id=task.id,
+        )
+    return load_draft_ids(session, file_uuid)
 
 
 def target_step_reached(task: ProcessingTask, step: PipelineStep) -> bool:
@@ -103,7 +122,7 @@ def resolve_dispatch_step(
     if retry_from == PipelineStep.classify.value:
         if str((stages.get(PipelineStep.classify.value) or {}).get("status")) == TaskStatus.succeeded.value:
             return None
-        if load_draft_ids(session, file_uuid):
+        if load_classification_draft_ids(session, task=task, file_uuid=file_uuid):
             return PipelineStep.classify
         if has_mineru_artifacts(session, file_uuid):
             return PipelineStep.split

@@ -10,6 +10,7 @@ import uuid
 from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.file import File
@@ -98,6 +99,68 @@ async def build_question_drafts_for_split_run(
     )
 
 
+def build_question_drafts_for_split_run_sync(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    split_run_id: uuid.UUID,
+) -> ZjwDraftBuildResult:
+    """Synchronous variant used by Celery import pipeline stages."""
+
+    split_run = _load_split_run_sync(session, tenant_id=tenant_id, split_run_id=split_run_id)
+    file_rec = _load_file_sync(session, tenant_id=tenant_id, file_id=split_run.file_id)
+    full_markdown = _read_full_markdown_sync(session, file_id=split_run.file_id)
+    rows = _load_active_links_sync(session, tenant_id=tenant_id, split_run_id=split_run_id)
+
+    drafts: list[QuestionDraft] = []
+    reused: list[uuid.UUID] = []
+    failed: list[uuid.UUID] = []
+    for link, source_question in rows:
+        if link.draft_id:
+            existing = session.get(QuestionDraft, link.draft_id)
+            if existing is not None:
+                drafts.append(existing)
+                reused.append(existing.id)
+                continue
+
+        try:
+            draft = _build_draft(
+                file_rec=file_rec,
+                link=link,
+                source_question=source_question,
+                full_markdown=full_markdown,
+            )
+        except Exception as exc:
+            link.status = "failed"
+            link.error_code = "ZJW_DRAFT_FAILED"
+            link.error_message = str(exc) or type(exc).__name__
+            source_question.status = "failed"
+            source_question.error_code = "ZJW_DRAFT_FAILED"
+            source_question.error_message = link.error_message
+            failed.append(link.id)
+            continue
+
+        session.add(draft)
+        session.flush()
+        _attach_draft(link=link, source_question=source_question, draft=draft)
+        drafts.append(draft)
+
+    if failed:
+        split_run.status = "partial" if drafts else "failed"
+    elif split_run.question_count_matched < split_run.question_count_expected:
+        split_run.status = "partial"
+    else:
+        split_run.status = "succeeded"
+    _update_paper_counts_sync(session, split_run=split_run)
+    session.flush()
+    return ZjwDraftBuildResult(
+        split_run_id=split_run.id,
+        drafts=drafts,
+        reused_draft_ids=reused,
+        failed_link_ids=failed,
+    )
+
+
 async def _load_split_run(
     db: AsyncSession,
     *,
@@ -116,6 +179,23 @@ async def _load_split_run(
     return split_run
 
 
+def _load_split_run_sync(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    split_run_id: uuid.UUID,
+) -> ZjwSplitRun:
+    split_run = session.execute(
+        select(ZjwSplitRun).where(
+            ZjwSplitRun.tenant_id == tenant_id,
+            ZjwSplitRun.id == split_run_id,
+        )
+    ).scalar_one_or_none()
+    if split_run is None:
+        raise ValueError("ZJW split run not found")
+    return split_run
+
+
 async def _load_file(
     db: AsyncSession,
     *,
@@ -129,6 +209,20 @@ async def _load_file(
     return file_rec
 
 
+def _load_file_sync(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    file_id: uuid.UUID,
+) -> File:
+    file_rec = session.execute(
+        select(File).where(File.tenant_id == tenant_id, File.id == file_id)
+    ).scalar_one_or_none()
+    if file_rec is None:
+        raise ValueError("ZJW split run file not found")
+    return file_rec
+
+
 async def _load_active_links(
     db: AsyncSession,
     *,
@@ -136,6 +230,28 @@ async def _load_active_links(
     split_run_id: uuid.UUID,
 ) -> list[tuple[ZjwQuestionDraftLink, ZjwSourceQuestion]]:
     result = await db.execute(
+        select(ZjwQuestionDraftLink, ZjwSourceQuestion)
+        .join(
+            ZjwSourceQuestion,
+            ZjwSourceQuestion.id == ZjwQuestionDraftLink.source_question_id,
+        )
+        .where(
+            ZjwQuestionDraftLink.tenant_id == tenant_id,
+            ZjwQuestionDraftLink.split_run_id == split_run_id,
+            ZjwQuestionDraftLink.status == "active",
+        )
+        .order_by(ZjwSourceQuestion.source_order)
+    )
+    return list(result.all())
+
+
+def _load_active_links_sync(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    split_run_id: uuid.UUID,
+) -> list[tuple[ZjwQuestionDraftLink, ZjwSourceQuestion]]:
+    result = session.execute(
         select(ZjwQuestionDraftLink, ZjwSourceQuestion)
         .join(
             ZjwSourceQuestion,
@@ -168,6 +284,32 @@ async def _read_full_markdown(
         select(ParsedPage).where(ParsedPage.file_id == file_id).order_by(ParsedPage.page_no)
     )
     for page in result.scalars():
+        if page.raw_markdown:
+            return page.raw_markdown
+        if page.markdown_path:
+            candidate = Path(page.markdown_path)
+            if candidate.exists():
+                return candidate.read_text(encoding="utf-8")
+    raise FileNotFoundError(f"full.md not found for file {file_id}")
+
+
+def _read_full_markdown_sync(
+    session: Session,
+    *,
+    file_id: uuid.UUID,
+) -> str:
+    storage_root = settings.STORAGE_ROOT / str(file_id)
+    for path in (
+        storage_root / "mineru_output" / "full.md",
+        storage_root / "mineru_output_pdf_fallback" / "full.md",
+    ):
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+
+    pages = session.execute(
+        select(ParsedPage).where(ParsedPage.file_id == file_id).order_by(ParsedPage.page_no)
+    ).scalars()
+    for page in pages:
         if page.raw_markdown:
             return page.raw_markdown
         if page.markdown_path:
@@ -269,6 +411,26 @@ async def _update_paper_counts(db: AsyncSession, *, split_run: ZjwSplitRun) -> N
         )
     )
     paper.draft_count = len(count_result.scalars().all())
+    paper.status = "draft_created" if paper.draft_count else "failed"
+
+
+def _update_paper_counts_sync(session: Session, *, split_run: ZjwSplitRun) -> None:
+    paper = session.execute(
+        select(ZjwSourcePaper).where(
+            ZjwSourcePaper.tenant_id == split_run.tenant_id,
+            ZjwSourcePaper.id == split_run.paper_id,
+        )
+    ).scalar_one_or_none()
+    if paper is None:
+        return
+    draft_ids = session.execute(
+        select(ZjwQuestionDraftLink.draft_id).where(
+            ZjwQuestionDraftLink.tenant_id == split_run.tenant_id,
+            ZjwQuestionDraftLink.split_run_id == split_run.id,
+            ZjwQuestionDraftLink.draft_id.is_not(None),
+        )
+    ).scalars().all()
+    paper.draft_count = len(draft_ids)
     paper.status = "draft_created" if paper.draft_count else "failed"
 
 

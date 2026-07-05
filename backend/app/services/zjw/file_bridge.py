@@ -12,7 +12,7 @@ from app.models.file import File, FileType, LicenseType, ParseStatus
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.models.zjw_paper_render import ZjwPaperRender
 from app.models.zjw_source_paper import ZjwSourcePaper
-from app.services.files.stage_state import stage_template
+from app.services.files.stage_state import build_retry_stages, stage_template
 
 
 class DispatcherTask(Protocol):
@@ -40,6 +40,7 @@ class MinerUCallBudget:
     mode: str
     planned_calls_known: bool
     planned_calls: int
+    reused_calls: int
     actual_calls: int
 
 
@@ -57,7 +58,8 @@ async def bridge_render_to_file_and_task(
 
     file_rec, file_created = await _get_or_create_file(db, paper=paper, render=render)
     render.file_id = file_rec.id
-    task, task_created = await _get_or_create_task(db, file_rec=file_rec)
+    task, task_created = await _get_or_create_task(db, file_rec=file_rec, render=render)
+    render.processing_task_id = task.id
     await db.flush()
 
     dispatched = False
@@ -111,8 +113,16 @@ async def compute_batch_mineru_call_budget(
     )
     renders = list(render_result.scalars())
     file_ids = {render.file_id for render in renders if render.file_id}
+    file_by_id: dict = {}
     tasks: list[ProcessingTask] = []
     if file_ids:
+        file_result = await db.execute(
+            select(File).where(
+                File.tenant_id == tenant_id,
+                File.id.in_(file_ids),
+            )
+        )
+        file_by_id = {file.id: file for file in file_result.scalars()}
         task_result = await db.execute(
             select(ProcessingTask).where(
                 ProcessingTask.tenant_id == tenant_id,
@@ -121,12 +131,27 @@ async def compute_batch_mineru_call_budget(
             )
         )
         tasks = list(task_result.scalars())
+    task_by_id = {task.id: task for task in tasks}
+
+    planned_papers = set()
+    reused_papers = set()
+    actual_papers = set()
+    for render in renders:
+        file_rec = file_by_id.get(render.file_id)
+        task = task_by_id.get(render.processing_task_id)
+        if file_rec is not None and file_rec.import_batch_id != import_batch_id:
+            reused_papers.add(render.paper_id)
+            continue
+        planned_papers.add(render.paper_id)
+        if task is not None and _mineru_stage_has_started(task):
+            actual_papers.add(render.paper_id)
 
     return MinerUCallBudget(
         mode="once_per_paper",
         planned_calls_known=True,
-        planned_calls=len({render.paper_id for render in renders}),
-        actual_calls=sum(1 for task in tasks if _mineru_stage_has_started(task)),
+        planned_calls=len(planned_papers),
+        reused_calls=len(reused_papers),
+        actual_calls=len(actual_papers),
     )
 
 
@@ -179,22 +204,16 @@ async def _get_or_create_task(
     db: AsyncSession,
     *,
     file_rec: File,
+    render: ZjwPaperRender,
 ) -> tuple[ProcessingTask, bool]:
-    existing_result = await db.execute(
-        select(ProcessingTask)
-        .where(
-            ProcessingTask.tenant_id == file_rec.tenant_id,
-            ProcessingTask.file_id == file_rec.id,
-            ProcessingTask.task_type == TaskType.parse_file,
-            ProcessingTask.status.in_(
-                [TaskStatus.queued, TaskStatus.running, TaskStatus.succeeded]
-            ),
-        )
-        .order_by(ProcessingTask.created_at.desc())
-    )
-    existing_task = existing_result.scalars().first()
-    if existing_task:
-        return existing_task, False
+    if render.processing_task_id:
+        existing = await db.get(ProcessingTask, render.processing_task_id)
+        if existing is not None and existing.tenant_id == file_rec.tenant_id:
+            return existing, False
+
+    reusable_mineru = await _has_successful_mineru_task(db, file_rec=file_rec)
+    retry_from = "split" if reusable_mineru else "mineru"
+    stages = build_retry_stages(retry_from) if reusable_mineru else stage_template()
 
     task = ProcessingTask(
         tenant_id=file_rec.tenant_id,
@@ -202,13 +221,31 @@ async def _get_or_create_task(
         file_id=file_rec.id,
         task_type=TaskType.parse_file,
         status=TaskStatus.queued,
-        retry_from="mineru",
+        retry_from=retry_from,
         target_step=None,
-        stages=stage_template(),
+        stages=stages,
     )
     db.add(task)
     await db.flush()
     return task, True
+
+
+async def _has_successful_mineru_task(
+    db: AsyncSession,
+    *,
+    file_rec: File,
+) -> bool:
+    result = await db.execute(
+        select(ProcessingTask)
+        .where(
+            ProcessingTask.tenant_id == file_rec.tenant_id,
+            ProcessingTask.file_id == file_rec.id,
+            ProcessingTask.task_type == TaskType.parse_file,
+            ProcessingTask.status.in_([TaskStatus.running, TaskStatus.succeeded]),
+        )
+        .order_by(ProcessingTask.created_at.desc())
+    )
+    return any(_mineru_stage_succeeded(task) for task in result.scalars())
 
 
 def _mineru_stage_has_started(task: ProcessingTask) -> bool:
@@ -221,3 +258,11 @@ def _mineru_stage_has_started(task: ProcessingTask) -> bool:
         TaskStatus.succeeded.value,
         TaskStatus.failed.value,
     }
+
+
+def _mineru_stage_succeeded(task: ProcessingTask) -> bool:
+    stages = task.stages or {}
+    mineru = stages.get("mineru") if isinstance(stages, dict) else None
+    if not isinstance(mineru, dict):
+        return False
+    return str(mineru.get("status") or "") == TaskStatus.succeeded.value

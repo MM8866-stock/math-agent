@@ -31,6 +31,10 @@ from app.pipeline.confidence import compute_confidence, should_trigger_llm
 from app.pipeline.llm_splitter import split_pages_with_llm
 from app.services.content_hash import question_content_hash, question_stem_hash
 from app.services.ingestion_quality import apply_content_quality, record_ingestion_issues
+from app.services.zjw.pipeline_bridge import (
+    ZjwPipelineContextAmbiguousError,
+    try_run_zjw_split_stage,
+)
 from app.tasks.import_pipeline.errors import LlmSplitPipelineError
 from app.tasks.import_pipeline.stage_state import set_stage
 from app.tasks.import_pipeline.task_state import fail_task, raise_if_canceled, update_stage
@@ -151,6 +155,37 @@ def run_split_stage(
     # 切题阶段是“生成草稿”的唯一入口：重新切题会删除旧草稿、旧问题和旧元数据建议。
     # 这样可以保证一个文件在一次切题结果中没有混杂的历史草稿。
     update_stage(session, task, file, TaskStage.splitting, 0.65, ParseStatus.splitting)
+    try:
+        zjw_result = try_run_zjw_split_stage(session, file=file, task=task)
+    except ZjwPipelineContextAmbiguousError as exc:
+        fail_task(
+            session,
+            task,
+            file,
+            "ZJW_CONTEXT_AMBIGUOUS",
+            str(exc) or "无法唯一确定当前组卷网 render/source_version",
+        )
+        return []
+    if zjw_result is not None:
+        if not zjw_result.drafts:
+            fail_task(
+                session,
+                task,
+                file,
+                "ZJW_SPLIT_FAILED",
+                "组卷网规则切题未能生成可审核草稿",
+            )
+            return []
+        set_stage(session, task, PipelineStep.split, status=TaskStatus.succeeded, progress=1.0)
+        session.commit()
+        logger.info(
+            "ZJW split stage created %d drafts for file %s via split run %s",
+            len(zjw_result.drafts),
+            file_uuid,
+            zjw_result.split_run_id,
+        )
+        return zjw_result.drafts
+
     clear_file_drafts(session, file_uuid)
     session.commit()
 

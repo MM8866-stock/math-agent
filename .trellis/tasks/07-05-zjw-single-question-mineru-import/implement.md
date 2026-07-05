@@ -328,40 +328,40 @@
 
 目标：把 Phase 5/6 已完成的 ZJW 规则切题和草稿构建服务接入现有 `ProcessingTask` 主流程，确保 ZJW 文件不会落入通用 LLM 切题，也不会因为 refresh/PDF hash 复用清掉旧版本草稿。
 
-执行状态：进行中。该阶段已有部分代码改动，但尚未通过质量门禁和本地提交；必须在 Phase 7 API 暴露前完成。否则 URL/payload API 虽然能创建来源表和 File/Task，但真实任务在 MinerU 后仍可能进入普通 `split_stage` 的 LLM 切题和按 `file_id` 清草稿逻辑。
+执行状态：已完成，提交信息 `接入组卷网导入主流水线分流`。该阶段在 Phase 7 API 暴露前完成，保证 URL/payload API 后续创建来源表和 File/Task 后，真实任务在 MinerU 后能进入 ZJW 专用分流，不会落入普通 `split_stage` 的 LLM 切题或按 `file_id` 清草稿逻辑。
 
 交付物：
 
-- [ ] 新增 `backend/app/services/zjw/pipeline_bridge.py` 或等价模块，封装 Celery/同步任务可调用的 ZJW split + draft 边界：
+- [x] 新增 `backend/app/services/zjw/pipeline_bridge.py` 或等价模块，封装 Celery/同步任务可调用的 ZJW split + draft 边界：
   - 根据显式 `render_id/source_version` 或 `file_id/processing_task_id` 的唯一绑定解析当前 ZJW render 上下文。
   - 当同一 `file_id/task_id` 下存在多个候选 render/source_version 且没有显式上下文时，返回 `ZJW_CONTEXT_AMBIGUOUS`，不得按“最新 render”静默选择。
   - 读取当前 render 对应 `source_version` 的 source questions、整卷 `full.md` 和 OCR blocks，不依赖会随 refresh 滚动变化的 `is_current`。
   - 调用 `split_strategy_router`、`paper_rule_splitter.persist_rule_split_result()` 和 `draft_builder` 的同步兼容入口或等价实现。
   - 返回当前 `split_run_id`、本次创建/复用的 `draft_id` 列表、局部失败和 warning。
-- [ ] 为 render/task 上下文补齐持久化落点：
+- [x] 为 render/task 上下文补齐持久化落点：
   - 如当前 schema 尚无等价字段，新增补充迁移和模型字段 `zjw_paper_renders.processing_task_id`。
   - File Bridge 在创建或复用 `ProcessingTask` 后写回当前 render 的 `file_id/processing_task_id`。
   - refresh 复用旧 `File/Task/MinerU` 时，仍为当前 `render_id/source_version` 保留独立上下文绑定。
-- [ ] 修改 `backend/app/tasks/import_pipeline/split_stage.py` 或调度前置逻辑：
+- [x] 修改 `backend/app/tasks/import_pipeline/split_stage.py` 或调度前置逻辑：
   - 在通用 `clear_file_drafts()` 之前识别 ZJW 上下文。
   - 命中 ZJW 时跳过通用 LLM splitter，改走 ZJW pipeline bridge。
   - 普通 PDF/DOCX 未命中 ZJW 时保持现有逻辑不变。
-- [ ] 修改 `backend/app/tasks/parse_tasks.py`、`backend/app/tasks/import_pipeline/dispatcher.py` 或等价分类入口：分类阶段必须按当前 `split_run_id` 下 active link 关联的 `draft_id` 执行，不得简单按 `file_id` 读取全部草稿；refresh 或相同 PDF hash 复用时，不得把旧版本草稿混入本次分类。
-- [ ] File Bridge 或 orchestrator 必须避免 ZJW 任务在 MinerU 后误入普通切题；可以通过 split stage guard、ZJW 专用后续任务或等价机制实现，但测试必须覆盖真实调度路径。
-- [ ] 讲义 `document_type=handout` 在真实 split stage 命中 ZJW 上下文时必须进入 `handout_llm_splitter` 的 mock/可替换边界，并复用同一 draft builder 输出契约；不得在主流程中报未实现或误走纯试卷规则。
-- [ ] 当 refresh 产生新 `source_version` 但 PDF/MinerU 结果可复用时，必须复用已有 `File`/MinerU 产物，同时为新 `render_id/source_version` 追加新的 split run/link/draft 证据。
-- [ ] 题目级 `split_match`/`draft` 重试复用同一来源版本和整卷 MinerU 结果；如果重建 link，旧 active link 先置为 `superseded`，不得创建新的 `source_version`。
+- [x] 修改 `backend/app/tasks/parse_tasks.py`、`backend/app/tasks/import_pipeline/dispatcher.py` 或等价分类入口：分类阶段必须按当前 `split_run_id` 下 active link 关联的 `draft_id` 执行，不得简单按 `file_id` 读取全部草稿；refresh 或相同 PDF hash 复用时，不得把旧版本草稿混入本次分类。
+- [x] File Bridge 或 orchestrator 必须避免 ZJW 任务在 MinerU 后误入普通切题；可以通过 split stage guard、ZJW 专用后续任务或等价机制实现，但测试必须覆盖真实调度路径。
+- [x] 讲义 `document_type=handout` 在真实 split stage 命中 ZJW 上下文时必须进入 `handout_llm_splitter` 的 mock/可替换边界，并复用同一 draft builder 输出契约；不得在主流程中报未实现或误走纯试卷规则。
+- [x] 当 refresh 产生新 `source_version` 但 PDF/MinerU 结果可复用时，必须复用已有 `File`/MinerU 产物，同时为新 `render_id/source_version` 追加新的 split run/link/draft 证据。
+- [x] 题目级 `split_match`/`draft` 重试复用同一来源版本和整卷 MinerU 结果；如果重建 link，旧 active link 先置为 `superseded`，不得创建新的 `source_version`。
 
 验收：
 
-- [ ] ZJW 文件的 split stage 测试确认不会调用通用 `split_pages_with_llm`，而是生成 `zjw_split_runs`、`zjw_question_draft_links` 和多个 `QuestionDraft`。
-- [ ] ZJW handout 文件的 split stage 测试确认走讲义 LLM mock 边界并生成同契约 split/link/draft，不落入纯试卷规则或通用 LLM splitter。
-- [ ] 普通 PDF/DOCX 导入 split stage 回归测试仍走通用逻辑，不受 ZJW 分流影响。
-- [ ] refresh 同一试卷且复用同一 `file_id` 时，旧版本草稿、link、split run 仍保留；新版本只 supersede 当前来源题版本的 active link，不按 `file_id` 删除旧草稿。
-- [ ] 同一 `file_id` 下存在多个 render/source_version 时，没有显式 `render_id` 或唯一 task 绑定的 split 请求必须失败为 `ZJW_CONTEXT_AMBIGUOUS`，而不是选择最新 render。
-- [ ] 分类调度只处理当前 `split_run_id` 的 draft，不重复分类旧版本草稿。
-- [ ] planned/actual/reused MinerU call budget 测试覆盖：新 PDF 记入 `planned_calls/actual_calls`，复用历史 MinerU 结果记入 `reused_calls` 且不增加 `actual_calls`。
-- [ ] 如新增 `zjw_paper_renders.processing_task_id` 迁移，`alembic upgrade head` 通过，模型字段、索引和 downgrade 路径与设计一致。
+- [x] ZJW 文件的 split stage 测试确认不会调用通用 `split_pages_with_llm`，而是生成 `zjw_split_runs`、`zjw_question_draft_links` 和多个 `QuestionDraft`。
+- [x] ZJW handout 文件的 split stage 测试确认走讲义 LLM mock 边界并生成同契约 split/link/draft，不落入纯试卷规则或通用 LLM splitter。
+- [x] 普通 PDF/DOCX 导入 split stage 回归测试仍走通用逻辑，不受 ZJW 分流影响。
+- [x] refresh 同一试卷且复用同一 `file_id` 时，旧版本草稿、link、split run 仍保留；新版本只 supersede 当前来源题版本的 active link，不按 `file_id` 删除旧草稿。
+- [x] 同一 `file_id` 下存在多个 render/source_version 时，没有显式 `render_id` 或唯一 task 绑定的 split 请求必须失败为 `ZJW_CONTEXT_AMBIGUOUS`，而不是选择最新 render。
+- [x] 分类调度只处理当前 `split_run_id` 的 draft，不重复分类旧版本草稿。
+- [x] planned/actual/reused MinerU call budget 测试覆盖：新 PDF 记入 `planned_calls/actual_calls`，复用历史 MinerU 结果记入 `reused_calls` 且不增加 `actual_calls`。
+- [x] 如新增 `zjw_paper_renders.processing_task_id` 迁移，`alembic upgrade head` 通过，模型字段、索引和 downgrade 路径与设计一致。
 
 建议提交：
 
