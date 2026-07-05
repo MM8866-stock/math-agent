@@ -1,25 +1,25 @@
-# 组卷网单题渲染 MinerU 导入集成技术设计
+# 组卷网试卷规则切题 MinerU 导入集成技术设计
 
 ## 1. Introduction
 
 ### 1.1 Purpose
 
-本文档定义 `math-agent` 中“组卷网单题渲染 MinerU 导入集成”的技术方案，供后端、前端、测试和后续实现 agent 使用。
+本文档定义 `math-agent` 中“组卷网试卷规则切题 MinerU 导入集成”的技术方案，供后端、前端、测试和后续实现 agent 使用。
 
-设计目标不是新增一套独立题库，而是把组卷网公开页面作为上游题源适配器，接入现有导入批次、文件库、MinerU、草稿审核和正式题库链路。
+方案已经从上一版“每题 PDF 调 MinerU”调整为“整卷一次 MinerU + 纯试卷规则切题”。调整原因是 MinerU 按次收费，单题调用会显著放大费用和耗时；而组卷网题目基本以成套试卷出现，题号、题型、答案解析和细目表足够支撑规则切题。
 
 ### 1.2 Scope
 
 范围内：
 
 - URL 采集：列表页、详情页、低频采集、跳过已知 URL。
-- HTML 解析：试卷详情页、单题 DOM、答案解析、细目表、难度系数、知识点。
-- 单题渲染：图片本地化、normalized HTML、PDF、PNG、非空检查。
-- File Bridge：单题 PDF 转成现有 `files` 和 `processing_tasks`。
-- MinerU 复用：复用现有提交、轮询、归一化和 `OcrBlock` / `ParsedPage`。
-- 单题草稿：每个单题 MinerU 结果生成且只生成一个 `QuestionDraft`。
-- 来源追溯：来源题、render、file、task、draft、question 全链路可查。
-- 审核展示：PNG、Markdown、来源元数据、状态和重试入口。
+- HTML 解析：试卷详情页、来源题 DOM、答案解析、细目表、难度系数、知识点。
+- 整卷渲染：整张试卷 HTML/PDF，单题 PNG/HTML 仅用于审核预览。
+- MinerU 复用：每张来源试卷默认一次 MinerU，复用现有 `OcrBlock` / `ParsedPage` / `full.md`。
+- 切题策略：纯试卷规则切题；讲义 LLM 辅助切题；组卷网默认走纯试卷规则切题。
+- 草稿生成：一次整卷 MinerU 结果生成多道 `QuestionDraft`。
+- 来源追溯：来源试卷、来源题、整卷 render、split run、file、task、draft、question 全链路可查。
+- 审核交互：队列式审核、按需来源抽屉/标签页/弹窗，不做高密度大杂烩页面。
 - 数据库迁移、API 合约、存储布局、测试策略、回滚策略。
 
 范围外：
@@ -28,7 +28,8 @@
 - 保存第三方账号、密码、Cookie 或浏览器会话。
 - 绕过审核直接发布正式题。
 - 智能组卷算法本身。
-- 用 HTML 纯文本替代 MinerU Markdown 作为最终检索内容。
+- 组卷网纯试卷默认 LLM 切题。
+- 组卷网按题调用 MinerU 的默认路径。
 
 ### 1.3 Definitions and Acronyms
 
@@ -37,16 +38,17 @@
 | ZJW | 组卷网/学科网题源页面，主要指 `zujuan.xkw.com` |
 | 来源试卷 | 一个组卷网试卷详情页，对应 `zjw_source_papers` |
 | 来源题 | 从 HTML 中识别出的单题来源证据，对应 `zjw_source_questions` |
-| Render | 单题 DOM 经图片本地化后渲染出的 PDF/PNG，对应 `zjw_question_renders` |
-| File Bridge | 把 render PDF 接到现有 `files` / `processing_tasks` 的桥接层 |
-| Single Draft Builder | 组卷网单题专用草稿生成器，不调用通用 LLM splitter 判断边界 |
+| Paper Render | 整张试卷渲染产物，对应 `zjw_paper_renders` |
+| Split Run | 一次切题运行，记录策略、版本、证据和质量汇总 |
+| Pure Paper | 题号连续、题型分区明确的成套试卷 |
+| Handout | 知识点讲解 + 例题 + 练习混排的讲义 |
 | Difficulty Coefficient | 来源页面难度系数，通常数值越高越容易 |
 
 ### 1.4 References
 
 - PRD: [prd.md](./prd.md)
 - 实施计划: [implement.md](./implement.md)
-- 现有规划材料: [docs/planning/组卷网HTML单题渲染MinerU结构化方案-2026-07-05.md](../../../docs/planning/组卷网HTML单题渲染MinerU结构化方案-2026-07-05.md)
+- 入口文档: [docs/planning/组卷网HTML单题渲染MinerU结构化方案-2026-07-05.md](../../../docs/planning/组卷网HTML单题渲染MinerU结构化方案-2026-07-05.md)
 - 通用结构化引擎: [docs/design/通用题目结构化引擎设计.md](../../../docs/design/通用题目结构化引擎设计.md)
 - math-tutor 参考方案: `/mnt/c/Users/Meng/Documents/CodexProject/math-tutor/XKW_SMART_PAPER_TECHNICAL_DESIGN.md`
 - math-tutor 参考实现: `backend/services/xkw_adapter.py`、`backend/services/zjw_service.py`、`backend/repositories/zjw_repository.py`、`backend/zjw_database.py`
@@ -55,12 +57,13 @@
 
 ### 2.1 System Context
 
-现有 `math-agent` 已有“文件导入 -> MinerU -> 切题 -> 分类 -> 审核 -> 发布”的主链路。组卷网集成新增的是上游来源域：
+现有 `math-agent` 主链路是“文件导入 -> MinerU -> 切题 -> 分类 -> 审核 -> 发布”。组卷网集成新增的是上游来源域和纯试卷规则切题能力：
 
 1. 从组卷网页面拿到更可靠的题目边界和元数据。
-2. 把每道题渲染成独立 PDF/PNG。
-3. 以单题 PDF 进入现有导入系统。
-4. 保留来源关系，供审核、重试、去重和发布后追溯使用。
+2. 将整张试卷渲染为一个 PDF，并以一个 `File` 进入现有导入系统。
+3. 仅调用一次 MinerU 获取整卷 Markdown、块和页图。
+4. 用 HTML 来源题顺序、题号、题型分区和 MinerU 块顺序执行规则切题。
+5. 每道来源题生成一个草稿，并保留规则证据和审核预览。
 
 组卷网来源域不替代 `QuestionDraft`、`Question`、`ProcessingTask` 或 MinerU 产物表。
 
@@ -69,9 +72,11 @@
 ```mermaid
 flowchart LR
   subgraph Client["前端/人工入口"]
-    URLForm["组卷网 URL 导入表单"]
+    URLForm["组卷网 URL 导入"]
     ImportCenter["导入中心"]
-    ReviewPage["审核页"]
+    ReviewQueue["审核队列"]
+    ReviewWorkspace["当前题审核工作区"]
+    SourceDrawer["来源抽屉/弹窗"]
   end
 
   subgraph Api["FastAPI /api/v1"]
@@ -83,23 +88,26 @@ flowchart LR
   subgraph ZjwDomain["组卷网来源域"]
     UrlRules["url_rules\n域名校验/详情页识别"]
     Collector["collector\n低频下载/skip list/报告"]
-    Parser["parser\n试卷/单题/细目表解析"]
-    Localizer["asset_localizer\n图片本地化"]
-    Renderer["renderer\nHTML -> PDF/PNG"]
-    Bridge["file_bridge\nrender -> File/Task"]
-    Builder["draft_builder\nfull.md -> one draft"]
+    Parser["parser\n试卷/来源题/细目表"]
+    Previewer["previewer\n单题 HTML/PNG 预览"]
+    PaperRenderer["paper_renderer\n整卷 HTML -> PDF"]
+    Bridge["file_bridge\npaper render -> File/Task"]
+    Router["split_strategy_router\npure_paper/handout"]
+    RuleSplitter["paper_rule_splitter\n纯试卷规则切题"]
+    HandoutSplitter["handout_llm_splitter\n讲义 LLM 辅助"]
+    Builder["draft_builder\nsplit result -> drafts"]
     Labels["source_label_provider\n来源知识点/难度上下文"]
   end
 
   subgraph Existing["现有导入链路"]
-    MinerU["MinerU stage"]
+    MinerU["MinerU stage\n每卷一次"]
     Normalizer["normalizer\nOcrBlock/ParsedPage"]
     Classifier["classification"]
     Publisher["review/publish"]
   end
 
   subgraph Database["PostgreSQL"]
-    ZjwTables["zjw_source_papers\nzjw_source_questions\nzjw_question_renders\nzjw_question_draft_links"]
+    ZjwTables["zjw_source_papers\nzjw_source_questions\nzjw_paper_renders\nzjw_split_runs\nzjw_question_draft_links"]
     CoreTables["import_batches\nfiles\nprocessing_tasks\nquestion_drafts\nquestion_metadata_suggestions\nquestions"]
   end
 
@@ -109,15 +117,22 @@ flowchart LR
   end
 
   URLForm --> ZjwApi
-  ZjwApi --> UrlRules --> Collector --> Parser --> Localizer --> Renderer --> Bridge
-  Bridge --> FileApi
-  Bridge --> MinerU --> Normalizer --> Builder --> Classifier --> DraftApi --> ReviewPage --> Publisher
+  ZjwApi --> UrlRules --> Collector --> Parser
+  Parser --> Previewer
+  Parser --> PaperRenderer --> Bridge --> FileApi
+  Bridge --> MinerU --> Normalizer --> Router
+  Router --> RuleSplitter --> Builder
+  Router --> HandoutSplitter --> Builder
+  Builder --> Classifier --> DraftApi --> ReviewQueue --> ReviewWorkspace --> Publisher
+  ReviewWorkspace --> SourceDrawer
   Collector --> ZjwFiles
+  Previewer --> ZjwFiles
+  PaperRenderer --> ZjwFiles
   Parser --> ZjwTables
-  Renderer --> ZjwFiles
   Bridge --> CoreTables
   Normalizer --> MinerUFiles
   Normalizer --> CoreTables
+  RuleSplitter --> ZjwTables
   Builder --> CoreTables
   Builder --> ZjwTables
   Labels --> Classifier
@@ -127,8 +142,6 @@ flowchart LR
 ```
 
 ### 2.3 Task Lifecycle
-
-本任务按 Trellis 复杂任务生命周期推进：
 
 ```mermaid
 flowchart TD
@@ -149,15 +162,17 @@ flowchart TD
 
 | Component | Responsibility | Not Responsible For |
 |---|---|---|
-| `zjw` API router | 接收 URL 导入、批次查询、单题预览、重试请求 | 不直接解析 HTML 或写正式题 |
+| `zjw` API router | URL 导入、批次查询、试卷/题目预览、重试请求 | 不直接解析 HTML 或发布题 |
 | `url_rules.py` | URL 校验、canonical 归一、详情页识别 | 不访问网络 |
-| `collector.py` | 低频采集、生成 skip list、运行脚本、保存报告 | 不直接写正式题库 |
-| `parser.py` | raw HTML -> source paper/question | 不决定最终题面文本 |
-| `selector_profiles.py` | 页面选择器版本和 parser_version | 不把 profile 散落到业务逻辑 |
-| `asset_localizer.py` | 远程资源下载、本地路径改写、路径越界防护 | 不渲染 PDF |
-| `renderer.py` | normalized HTML -> PDF/PNG、像素检查 | 不调用 MinerU |
-| `file_bridge.py` | render -> `File` + `ProcessingTask` | 不重复实现任务状态机 |
-| `draft_builder.py` | 单题 Markdown -> 一个 `QuestionDraft` | 不调用通用 LLM splitter 判断边界 |
+| `collector.py` | 低频采集、skip list、运行脚本、保存报告 | 不直接写正式题库 |
+| `parser.py` | raw HTML -> source paper/source questions | 不决定最终 MinerU 文本 |
+| `previewer.py` | 单题 HTML/PNG 预览生成 | 不调用 MinerU |
+| `paper_renderer.py` | 整卷 HTML -> PDF | 不生成每题 MinerU 输入 |
+| `file_bridge.py` | paper render -> `File` + `ProcessingTask` | 不重复实现任务状态机 |
+| `split_strategy_router.py` | 判断 `pure_paper` / `handout` 路径 | 不执行具体切题 |
+| `paper_rule_splitter.py` | 纯试卷规则切题 | 不默认调用 LLM |
+| `handout_llm_splitter.py` | 讲义 LLM 辅助切题 | 不用于组卷网默认路径 |
+| `draft_builder.py` | split result -> multiple `QuestionDraft` | 不重新调用 MinerU |
 | `source_label_provider.py` | 来源知识点/难度提示 -> 分类上下文 | 不直接发布正式题 |
 
 ## 3. Design Considerations
@@ -165,10 +180,11 @@ flowchart TD
 ### 3.1 Assumptions
 
 - 用户只提交自己有权访问的公开页面 URL。
-- 页面能显示题干、题号、题型、答案、解析、难度系数和知识点，但字段可能缺失。
-- 详情页 HTML 结构会变化，因此 parser 必须版本化并保留 raw HTML fixture。
-- 单题 PDF 跑 MinerU 成本高于整卷，但第一版优先保证题界准确和审核证据完整。
-- 浏览器 payload 入口不是 MVP 必需项，只保留兼容设计。
+- 组卷网页面能显示题号、题型、答案、解析、难度系数和知识点，但字段可能缺失。
+- 组卷网默认是 `pure_paper`，不是讲义。
+- 纯试卷切题可由规则覆盖大多数场景；LLM 只服务讲义或人工指定重跑。
+- MinerU 按次收费，应以“每卷一次”为默认成本边界。
+- 审核页的信息应按任务流逐步展开，而不是把所有证据同时铺满。
 
 ### 3.2 Constraints
 
@@ -185,59 +201,66 @@ flowchart TD
 |---|---|
 | FastAPI | ZJW API、批次查询、重试和预览 |
 | SQLAlchemy + Alembic | 模型和迁移 |
-| PostgreSQL JSONB | 来源元数据、报告、质量告警 |
+| PostgreSQL JSONB | 来源元数据、报告、质量告警、切题证据 |
 | Celery | 异步导入任务 |
-| Playwright | 页面采集和单题渲染 |
+| Playwright | 页面采集、整卷渲染、单题预览 |
 | BeautifulSoup/lxml | HTML 解析 |
-| MinerUClient | PDF 结构化解析 |
+| MinerUClient | 整卷 PDF 结构化解析 |
 | Existing classification service | 来源知识点和难度提示进入分类建议 |
-| Next.js frontend | 导入入口、状态列表、审核预览 |
+| Next.js frontend | 导入入口、审核队列、来源抽屉 |
 
 ### 3.4 Risks
 
 | Risk | Impact | Mitigation |
 |---|---|---|
 | 页面 DOM 变化 | 字段错位或解析失败 | selector profile 版本化，保留 raw HTML 和 fixture |
+| MinerU 整卷 Markdown 与 HTML 来源题对齐失败 | 草稿错位 | split run 记录匹配证据；低置信进入人工复核 |
+| 纯试卷规则覆盖不足 | 切题漏题或合题 | 分层规则、fixture 覆盖、质量告警、人工重切入口 |
+| 讲义被误判为纯试卷 | 规则切题失败 | 文档类型检测 + 用户可切换重跑 |
 | 难度系数方向误用 | 分类和后续组卷难度失真 | 原始系数只进来源表，分类只看转换后的 `difficulty_hint` |
-| 图片本地化失败 | 题面缺图，MinerU 结果不可用 | 关键图片失败阻断渲染，非关键资源记录 warning |
-| 答案解析和题干混入同一 PDF | 草稿字段错乱 | builder 优先使用来源答案解析，必要时支持题干/解析分开渲染 |
-| 单题 MinerU 成本高 | 批量速度慢 | MVP 限量、低频、并发受控；后续再评估批处理优化 |
-| 重复题污染题库 | 正式题重复发布 | 多层 hash 去重，发布时硬拦截已存在 `content_hash` |
+| 图片本地化失败 | PDF 或预览缺图 | 关键图片失败阻断整卷渲染，非关键资源记录 warning |
+| 审核页信息密度过高 | 用户审核压力大、误操作 | 队列式布局，来源信息默认折叠，按需打开 |
 | 访问限制/验证码 | 批次失败 | 标记 `blocked`，不绕过，不保存登录态 |
 
 ## 4. Architectural Strategies
 
 ### 4.1 Strategy Selection
 
-选用“来源证据表 + 单题渲染 + 现有导入链路复用”的架构：
+选用“来源证据表 + 整卷渲染 + 每卷一次 MinerU + 规则切题 + 交互式审核”的架构：
 
-- 组卷网 HTML 只负责题界和来源元数据。
-- 单题 PDF/PNG 是进入 MinerU 和审核的证据。
-- `File` 是进入现有导入中心的桥。
+- 组卷网 HTML 负责题界、题号、答案解析和来源元数据。
+- 整卷 PDF 是 MinerU 输入，降低按次调用成本。
+- 单题 PNG/HTML 只是审核预览，不进入 MinerU。
+- `File` 仍是进入现有导入中心的桥。
 - `QuestionDraft` 仍是审核前唯一可编辑题目载体。
+- `zjw_split_runs` 记录切题策略、规则版本、匹配证据和质量报告。
 - 来源元数据通过 link 表反查，不塞进 `QuestionDraft` 大表。
 
 ### 4.2 Alternatives Considered
 
 | Option | Pros | Cons | Decision |
 |---|---|---|---|
-| 直接 HTML 文本入库 | 快，少一次 MinerU | 数学公式、图形、表格风险高，审核证据弱 | Rejected |
-| 整卷 PDF 进 MinerU 后 LLM 切题 | 复用现有 splitter | 浪费组卷网页面已提供的题界，答案解析归属仍不稳 | Rejected |
+| 每题 PDF -> 每题 MinerU | 题界非常稳定 | MinerU 按次收费，慢且性价比低 | Rejected |
+| 整卷 PDF -> LLM 切题 | 实现通用 | 组卷网纯试卷题界清晰，LLM 慢且成本高 | Rejected for ZJW |
+| 直接 HTML 文本入库 | 快，少一次 MinerU | 数学公式、图形、表格和检索证据弱 | Rejected |
 | 独立 ZJW 题库表直接发布 | 与 math-tutor 类似，实现短 | 绕过现有审核、分类、去重和文件状态系统 | Rejected |
-| 单题 HTML -> PDF/PNG -> MinerU -> 一个草稿 | 题界稳定，证据强，可复用导入链路 | 单题 MinerU 成本高 | Selected |
-| 浏览器 payload 作为 MVP 主入口 | 适合人工浏览 | 需要额外维护插件/脚本协作 | Deferred |
+| 整卷 PDF -> MinerU -> 规则切题 | 每卷一次 MinerU，复用现有审核链路 | 需要完善规则和证据记录 | Selected |
+| 讲义规则切题 | 快 | 讲解文字和题目混排，规则边界不稳定 | Rejected |
+| 讲义 LLM 辅助切题 | 适配复杂文本 | 慢、成本高 | Selected only for handout |
 
 ### 4.3 Key Architectural Decisions
 
 | Decision | Rationale | Requirement |
 |---|---|---|
 | ADR-ZJW-001 复用 `import_batches` | 用户已在导入中心按批次管理文件 | REQ-002 |
-| ADR-ZJW-002 新增 4 张来源表 | 来源证据、渲染版本和草稿关系需要独立追溯 | REQ-010 |
-| ADR-ZJW-003 不新增 `zjw_batches` | 避免双批次入口和统计口径分裂 | REQ-002 |
-| ADR-ZJW-004 不新增 `zjw_mineru_results` | MinerU 产物已有 `files`、`processing_tasks`、`OcrBlock`、`ParsedPage` | REQ-008 |
-| ADR-ZJW-005 单题专用 draft builder | 来源题界已确定，不应再交给通用切题器判断 | REQ-009 |
-| ADR-ZJW-006 难度双轨 | 来源系数方向与内部难度不同，必须防误用 | REQ-005 |
-| ADR-ZJW-007 fixture-first 测试 | 自动化测试不能依赖真实站点 | REQ-014 |
+| ADR-ZJW-002 每张试卷一个 `File` | 降低 MinerU 调用次数，复用现有任务中心 | REQ-006 |
+| ADR-ZJW-003 新增 `zjw_paper_renders` | render 从题目级改为试卷级 | REQ-006 |
+| ADR-ZJW-004 新增 `zjw_split_runs` | 规则切题需要版本、证据、质量汇总 | REQ-008 |
+| ADR-ZJW-005 组卷网默认 `pure_paper` | 成套试卷题界清晰，默认不应 LLM 切题 | REQ-007 |
+| ADR-ZJW-006 讲义才走 LLM 辅助 | 讲义中文本讲解和题目混排，规则不够稳 | REQ-009 |
+| ADR-ZJW-007 难度双轨 | 来源系数方向与内部难度不同，必须防误用 | REQ-005 |
+| ADR-ZJW-008 fixture-first 测试 | 自动化测试不能依赖真实站点 | REQ-015 |
+| ADR-ZJW-009 审核信息按需展开 | 避免信息密度过高影响使用 | REQ-012 |
 
 ## 5. System Architecture
 
@@ -257,18 +280,25 @@ flowchart TD
   Download --> PaperRow["写 zjw_source_papers"]
   PaperRow --> Parse["解析来源题和细目表"]
   Parse --> QuestionRows["写 zjw_source_questions"]
-  QuestionRows --> Render["图片本地化并渲染 PDF/PNG"]
-  Render --> RenderCheck{"PNG 非空且 PDF 可打开?"}
-  RenderCheck -- "否" --> Failed["来源题 failed"]
-  RenderCheck -- "是" --> RenderRow["写 zjw_question_renders"]
-  RenderRow --> FileBridge["创建或复用 File/ProcessingTask/link"]
-  FileBridge --> MinerU["运行现有 MinerU stage"]
-  MinerU --> MinerUOk{"MinerU succeeded?"}
-  MinerUOk -- "否" --> MinerUFailed["task/file/link failed"]
-  MinerUOk -- "是" --> Draft["Single Draft Builder 创建 1 个草稿"]
-  Draft --> Link["更新 zjw_question_draft_links"]
-  Link --> Classify["来源标签 + 现有分类服务"]
-  Classify --> Review["审核页对照 PNG/Markdown/元数据"]
+  QuestionRows --> Preview["生成单题审核预览 HTML/PNG"]
+  QuestionRows --> RenderPaper["整卷图片本地化并渲染 PDF"]
+  RenderPaper --> RenderCheck{"整卷 PDF 可打开?"}
+  RenderCheck -- "否" --> RenderFailed["paper render failed"]
+  RenderCheck -- "是" --> PaperRenderRow["写 zjw_paper_renders"]
+  PaperRenderRow --> FileBridge["创建 1 个 File/ProcessingTask/link context"]
+  FileBridge --> MinerU["现有 MinerU stage\n每卷一次"]
+  MinerU --> MinerUOk{"MinerU 成功?"}
+  MinerUOk -- "否" --> MinerUFailed["task/file/paper failed"]
+  MinerUOk -- "是" --> Route["切题策略路由"]
+  Route --> Pure{"document_type=pure_paper?"}
+  Pure -- "是" --> RuleSplit["规则切题\n不调用 LLM"]
+  Pure -- "否" --> HandoutSplit["讲义 LLM 辅助切题"]
+  RuleSplit --> SplitRun["写 zjw_split_runs"]
+  HandoutSplit --> SplitRun
+  SplitRun --> BuildDrafts["生成多道 QuestionDraft"]
+  BuildDrafts --> LinkDrafts["写 zjw_question_draft_links"]
+  LinkDrafts --> Classify["来源标签 + 现有分类服务"]
+  Classify --> Review["审核队列\n当前题 + 按需来源抽屉"]
   Review --> Publish{"人工发布?"}
   Publish -- "否" --> Pending["草稿待审"]
   Publish -- "是" --> Question["写 questions 并回写 question_id"]
@@ -282,10 +312,12 @@ sequenceDiagram
   participant API as ZJW API
   participant C as Collector
   participant P as Parser
-  participant R as Renderer
+  participant R as Paper Renderer
   participant B as File Bridge
   participant T as ProcessingTask
   participant M as MinerU Stage
+  participant S as Split Router
+  participant Q as Rule Splitter
   participant D as Draft Builder
   participant DB as PostgreSQL
 
@@ -295,15 +327,18 @@ sequenceDiagram
   C->>DB: upsert source_papers
   C->>P: parse raw HTML
   P->>DB: insert source_questions
-  P->>R: render each source_question
-  R->>DB: insert question_renders
-  R->>B: bridge render PDF
-  B->>DB: create File + ProcessingTask + draft_link
+  P->>R: render whole paper PDF + question previews
+  R->>DB: insert paper_render
+  R->>B: bridge paper PDF
+  B->>DB: create one File + one ProcessingTask
   B->>T: dispatch existing import task
-  T->>M: run mineru stage
+  T->>M: run mineru stage once
   M->>DB: write OcrBlock + ParsedPage + task stage
-  T->>D: route ZJW single-question split
-  D->>DB: create QuestionDraft and update link
+  T->>S: choose split strategy
+  S->>Q: pure paper rule split for ZJW
+  Q->>DB: write split_run with evidence
+  Q->>D: split candidates
+  D->>DB: create QuestionDraft rows + draft links
   T->>DB: run classification and update statuses
   API-->>U: batch/task ids and status
 ```
@@ -317,8 +352,10 @@ sequenceDiagram
 | `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | Yes |
 | `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入 | Contract only |
 | `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询 ZJW 批次、来源试卷、来源题和阶段状态 | Yes |
+| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | Yes |
+| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | Yes |
 | `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、关联 draft/question | Yes |
-| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 从指定阶段重试单题 | Yes |
+| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | Yes |
 | `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | Yes |
 
 #### 5.3.2 `POST /api/v1/zjw/imports/urls`
@@ -333,7 +370,8 @@ Request:
   "subject": "math",
   "stage": "高中",
   "grade": "高一",
-  "render": true,
+  "document_type": "pure_paper",
+  "split_strategy": "rule",
   "refresh": false
 }
 ```
@@ -346,7 +384,10 @@ Response `202`:
   "status": "running",
   "paper_count": 0,
   "question_count": 0,
-  "skipped_count": 0,
+  "mineru_call_budget": {
+    "planned_calls": 0,
+    "mode": "per_paper"
+  },
   "polling_url": "/api/v1/zjw/imports/{batch_id}"
 }
 ```
@@ -357,6 +398,7 @@ Errors:
 |---|---|---|
 | 400 | `INVALID_ARGUMENT` | URL 为空、delay 太低、limit 超范围 |
 | 422 | `UNSUPPORTED_SOURCE_URL` | 域名或 URL 形态不支持 |
+| 422 | `UNSUPPORTED_SPLIT_STRATEGY` | 组卷网 pure paper 请求 LLM-only 策略 |
 | 429 | `ZJW_RATE_LIMITED` | 同租户已有运行中的 ZJW 采集任务 |
 | 500 | `ZJW_COLLECT_FAILED` | 脚本失败且非 blocked |
 
@@ -370,35 +412,25 @@ Response:
   "status": "running",
   "summary": {
     "paper_count": 1,
-    "question_count": 12,
-    "rendered_count": 9,
-    "draft_created_count": 8,
-    "failed_count": 1,
-    "skipped_count": 2
+    "question_count": 20,
+    "mineru_call_count": 1,
+    "draft_created_count": 18,
+    "split_warning_count": 2,
+    "failed_count": 0,
+    "skipped_count": 0
   },
   "papers": [
     {
       "paper_id": "uuid",
       "title": "试卷标题",
       "url": "https://zujuan.xkw.com/...",
-      "status": "parsed",
-      "question_count": 12
-    }
-  ],
-  "questions": [
-    {
-      "source_question_id": "uuid",
-      "question_no": "1",
-      "question_type": "choice",
-      "difficulty_coefficient": 0.85,
-      "difficulty_hint": "基础",
-      "knowledge_points": ["函数概念与定义域"],
       "status": "draft_created",
+      "document_type": "pure_paper",
+      "split_strategy": "rule",
+      "question_count": 20,
       "file_id": "uuid",
       "task_id": "uuid",
-      "draft_id": "uuid",
-      "question_id": null,
-      "preview_png_url": "/api/v1/zjw/assets/questions/{id}/preview.png"
+      "split_run_id": "uuid"
     }
   ]
 }
@@ -414,7 +446,9 @@ Response:
   "paper": {
     "paper_id": "uuid",
     "title": "试卷标题",
-    "url": "https://zujuan.xkw.com/..."
+    "url": "https://zujuan.xkw.com/...",
+    "file_id": "uuid",
+    "split_run_id": "uuid"
   },
   "metadata": {
     "question_no": "1",
@@ -425,44 +459,57 @@ Response:
     "knowledge_points": ["函数概念与定义域"],
     "quality_flags": []
   },
-  "artifacts": {
+  "preview": {
     "preview_png_url": "/api/v1/zjw/assets/questions/{id}/preview.png",
-    "pdf_path": "storage/zjw/...",
-    "markdown": "# MinerU full.md 摘要"
+    "preview_html_available": true
+  },
+  "split_evidence": {
+    "strategy": "rule",
+    "rule_version": "zjw-paper-rules-v1",
+    "markdown_span": {"start": 120, "end": 460},
+    "page_range": [1],
+    "block_ids": ["uuid"],
+    "confidence": 0.94,
+    "warnings": []
   },
   "links": {
-    "render_id": "uuid",
-    "file_id": "uuid",
-    "processing_task_id": "uuid",
     "draft_id": "uuid",
     "question_id": null
   }
 }
 ```
 
-#### 5.3.5 `POST /api/v1/zjw/questions/{source_question_id}/retry`
+#### 5.3.5 Retry APIs
 
-Request:
+Paper retry:
+
+```http
+POST /api/v1/zjw/papers/{paper_id}/retry
+```
 
 ```json
 {
-  "from": "render",
-  "refresh": false
+  "from": "split",
+  "document_type": "pure_paper",
+  "split_strategy": "rule"
 }
 ```
 
-`from` allowed values: `parse`、`render`、`mineru`、`draft`、`classify`。
+Allowed paper retry stages: `collect`、`render`、`mineru`、`split`。
 
-Response:
+Question retry:
+
+```http
+POST /api/v1/zjw/questions/{source_question_id}/retry
+```
 
 ```json
 {
-  "source_question_id": "uuid",
-  "status": "queued",
-  "task_id": "uuid",
-  "polling_url": "/api/v1/zjw/questions/{source_question_id}"
+  "from": "draft"
 }
 ```
+
+Allowed question retry stages: `split_match`、`draft`、`classify`。Question retry must not trigger MinerU automatically.
 
 ### 5.4 Data Models
 
@@ -471,10 +518,10 @@ Response:
 | Existing Table | How It Is Used | What Not To Add |
 |---|---|---|
 | `import_batches` | ZJW 导入的用户可见批次 | 不新增 `zjw_batches` |
-| `files` | 每个单题 PDF 一个文件记录 | 不新增独立 MinerU 文件表 |
-| `processing_tasks` | 单题 MinerU/draft/classify 状态 | 不新增平行任务状态机 |
-| `OcrBlock` / `ParsedPage` | MinerU 结构化产物和审核来源定位 | 不新增 `zjw_mineru_results` |
-| `question_drafts` | 审核前题目内容 | 不新增来源元数据大字段 |
+| `files` | 每张试卷 PDF 一个文件记录 | 不新增每题 `File` |
+| `processing_tasks` | 每张试卷一个主任务，跟踪 MinerU/split/classify | 不新增平行任务状态机 |
+| `OcrBlock` / `ParsedPage` | 整卷 MinerU 结构化产物和审核来源定位 | 不新增 `zjw_mineru_results` |
+| `question_drafts` | 审核前题目内容，多草稿共享同一 `file_id` | 不新增来源元数据大字段 |
 | `question_metadata_suggestions` | 来源标签和 LLM 分类建议 | 不把外部知识点直接写死为正式元数据 |
 | `questions` | 审核发布后的正式题库 | 来源题不得绕过审核直接发布 |
 
@@ -485,52 +532,23 @@ erDiagram
   IMPORT_BATCHES ||--o{ FILES : contains
   IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : groups
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : has
-  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_RENDERS : renders
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : renders
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : split_runs
+  ZJW_SPLIT_RUNS ||--o{ ZJW_QUESTION_DRAFT_LINKS : creates
   ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : links
-  ZJW_QUESTION_RENDERS ||--o{ ZJW_QUESTION_DRAFT_LINKS : uses
   FILES ||--o{ PROCESSING_TASKS : runs
   FILES ||--o{ QUESTION_DRAFTS : produces
-  PROCESSING_TASKS ||--o{ ZJW_QUESTION_DRAFT_LINKS : tracked_by
+  PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : tracked_by
   QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : source
   QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : published_as
 
-  IMPORT_BATCHES {
-    uuid id PK
-    uuid tenant_id
-    uuid user_id
-    string name
-  }
-  FILES {
-    uuid id PK
-    uuid tenant_id
-    uuid import_batch_id FK
-    string storage_path
-    string content_hash
-  }
-  PROCESSING_TASKS {
-    uuid id PK
-    uuid tenant_id
-    uuid file_id FK
-    string status
-    json stages
-  }
-  QUESTION_DRAFTS {
-    uuid id PK
-    uuid tenant_id
-    uuid file_id FK
-    string review_status
-  }
-  QUESTIONS {
-    uuid id PK
-    uuid tenant_id
-    string content_hash
-  }
   ZJW_SOURCE_PAPERS {
     uuid id PK
     uuid tenant_id
     uuid import_batch_id FK
     string source_site
     string url
+    string document_type
     string status
   }
   ZJW_SOURCE_QUESTIONS {
@@ -539,20 +557,35 @@ erDiagram
     uuid paper_id FK
     string question_no
     numeric difficulty_coefficient
+    string difficulty_hint
+    string dom_hash
     string status
   }
-  ZJW_QUESTION_RENDERS {
+  ZJW_PAPER_RENDERS {
     uuid id PK
     uuid tenant_id
-    uuid source_question_id FK
+    uuid paper_id FK
+    uuid file_id FK
     string render_hash
+    string pdf_path
+    string status
+  }
+  ZJW_SPLIT_RUNS {
+    uuid id PK
+    uuid tenant_id
+    uuid paper_id FK
+    uuid render_id FK
+    uuid file_id FK
+    uuid processing_task_id FK
+    string document_type
+    string split_strategy
     string status
   }
   ZJW_QUESTION_DRAFT_LINKS {
     uuid id PK
     uuid tenant_id
     uuid source_question_id FK
-    uuid render_id FK
+    uuid split_run_id FK
     uuid file_id FK
     uuid processing_task_id FK
     uuid draft_id FK
@@ -578,11 +611,14 @@ One row = one source paper detail page.
 | `subject` | `VARCHAR(64)` | No | e.g. `math` |
 | `stage` | `VARCHAR(64)` | No | e.g. `高中` |
 | `grade` | `VARCHAR(64)` | No | e.g. `高一` |
+| `document_type` | `VARCHAR(32)` | Yes | `pure_paper/handout` |
+| `split_strategy` | `VARCHAR(32)` | Yes | `rule/llm/hybrid` |
 | `raw_html_path` | `VARCHAR(1024)` | No | cached detail HTML |
 | `raw_html_hash` | `CHAR(64)` | No | SHA-256 |
 | `parser_version` | `VARCHAR(64)` | No | last parser version |
-| `status` | `VARCHAR(32)` | Yes | `pending/downloaded/parsed/skipped/blocked/failed` |
+| `status` | `VARCHAR(32)` | Yes | `pending/downloaded/parsed/rendered/mineru_done/draft_created/skipped/blocked/failed` |
 | `question_count` | `INTEGER` | Yes | default `0` |
+| `draft_count` | `INTEGER` | Yes | default `0` |
 | `skipped_question_count` | `INTEGER` | Yes | default `0` |
 | `report_json` | `JSONB` | Yes | default `{}` |
 | `error_code` | `VARCHAR(64)` | No | machine-readable |
@@ -599,6 +635,7 @@ Constraints and indexes:
 | Partial Unique | `(tenant_id, source_site, canonical_url) WHERE canonical_url IS NOT NULL` |
 | Index | `(import_batch_id, updated_at)` |
 | Index | `(tenant_id, status, updated_at)` |
+| Index | `(tenant_id, document_type, split_strategy)` |
 | Index | `(tenant_id, raw_html_hash)` |
 
 #### 5.4.4 `zjw_source_questions`
@@ -614,7 +651,9 @@ One row = one source question parsed from HTML.
 | `source_url` | `VARCHAR(1024)` | Yes | source page snapshot |
 | `external_question_id` | `VARCHAR(128)` | No | page question id if present |
 | `question_no` | `VARCHAR(32)` | No | raw number |
+| `question_no_norm` | `INTEGER` | No | numeric order when available |
 | `display_question_no` | `VARCHAR(64)` | No | display label |
+| `section_title` | `VARCHAR(128)` | No | 选择题/填空题/解答题 |
 | `question_type_source` | `VARCHAR(64)` | No | original type text |
 | `question_type_norm` | `VARCHAR(32)` | No | `choice/fill_blank/subjective/proof/unknown` |
 | `difficulty_coefficient` | `NUMERIC(5,4)` | No | original source coefficient |
@@ -624,15 +663,15 @@ One row = one source question parsed from HTML.
 | `raw_html_path` | `VARCHAR(1024)` | Yes | source question HTML fragment |
 | `answer_html_path` | `VARCHAR(1024)` | No | source answer HTML |
 | `solution_html_path` | `VARCHAR(1024)` | No | source solution HTML |
+| `preview_html_path` | `VARCHAR(1024)` | No | localized single-question preview |
+| `preview_png_path` | `VARCHAR(1024)` | No | review preview only |
 | `raw_text` | `TEXT` | No | normalized text for debug/hash |
 | `dom_hash` | `CHAR(64)` | Yes | question DOM hash |
 | `text_hash` | `CHAR(64)` | No | normalized text hash |
 | `metadata_json` | `JSONB` | Yes | default `{}` |
 | `quality_flags_json` | `JSONB` | Yes | default `[]` |
-| `status` | `VARCHAR(32)` | Yes | `parsed/rendered/mineru_done/draft_created/published/failed/skipped` |
-| `current_render_id` | `UUID` | No | FK -> `zjw_question_renders.id` |
-| `current_file_id` | `UUID` | No | FK -> `files.id` |
-| `current_task_id` | `UUID` | No | FK -> `processing_tasks.id` |
+| `status` | `VARCHAR(32)` | Yes | `parsed/previewed/matched/draft_created/published/failed/skipped` |
+| `current_split_run_id` | `UUID` | No | FK -> `zjw_split_runs.id` |
 | `current_draft_id` | `UUID` | No | FK -> `question_drafts.id` |
 | `current_question_id` | `UUID` | No | FK -> `questions.id` |
 | `error_code` | `VARCHAR(64)` | No | current failure code |
@@ -644,33 +683,33 @@ Constraints and indexes:
 | Type | Definition |
 |---|---|
 | FK | `paper_id -> zjw_source_papers.id` |
-| FK | nullable current pointers to render/file/task/draft/question |
+| FK | nullable current pointers to split/draft/question |
 | Partial Unique | `(tenant_id, source_site, external_question_id) WHERE external_question_id IS NOT NULL` |
 | Unique | `(tenant_id, paper_id, question_no, dom_hash)` |
-| Index | `(paper_id, question_no)` |
+| Index | `(paper_id, question_no_norm)` |
 | Index | `(tenant_id, status, updated_at)` |
 | Index | `(tenant_id, current_draft_id)` |
 | Index | `(tenant_id, current_question_id)` |
 | Index | `(tenant_id, dom_hash, text_hash)` |
 
-#### 5.4.5 `zjw_question_renders`
+#### 5.4.5 `zjw_paper_renders`
 
-One row = one render attempt/version for a source question.
+One row = one whole-paper render attempt/version.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | `UUID` | Yes | PK |
 | `tenant_id` | `UUID` | Yes | tenant isolation |
-| `source_question_id` | `UUID` | Yes | FK -> `zjw_source_questions.id` |
-| `render_version` | `VARCHAR(64)` | Yes | e.g. `zjw-render-v1` |
-| `normalized_html_path` | `VARCHAR(1024)` | Yes | local HTML after asset rewrite |
+| `paper_id` | `UUID` | Yes | FK -> `zjw_source_papers.id` |
+| `file_id` | `UUID` | No | FK -> `files.id` after bridge |
+| `render_version` | `VARCHAR(64)` | Yes | e.g. `zjw-paper-render-v1` |
+| `normalized_html_path` | `VARCHAR(1024)` | Yes | whole-paper HTML after asset rewrite |
 | `asset_dir` | `VARCHAR(1024)` | No | local assets |
 | `asset_manifest_json` | `JSONB` | Yes | default `{}` |
-| `pdf_path` | `VARCHAR(1024)` | No | MinerU input |
-| `png_path` | `VARCHAR(1024)` | No | review preview |
+| `pdf_path` | `VARCHAR(1024)` | No | MinerU input PDF |
 | `render_hash` | `CHAR(64)` | Yes | normalized HTML + assets + version |
 | `pdf_hash` | `CHAR(64)` | No | PDF hash |
-| `png_hash` | `CHAR(64)` | No | PNG hash |
+| `page_count` | `INTEGER` | No | rendered PDF page count |
 | `viewport_json` | `JSONB` | Yes | Playwright viewport/font params |
 | `status` | `VARCHAR(32)` | Yes | `rendered/failed/superseded` |
 | `error_code` | `VARCHAR(64)` | No | render failure code |
@@ -681,27 +720,70 @@ Constraints and indexes:
 
 | Type | Definition |
 |---|---|
-| FK | `source_question_id -> zjw_source_questions.id` |
-| Unique | `(tenant_id, source_question_id, render_hash)` |
-| Index | `(source_question_id, created_at)` |
+| FK | `paper_id -> zjw_source_papers.id` |
+| FK | `file_id -> files.id` nullable |
+| Unique | `(tenant_id, paper_id, render_hash)` |
+| Index | `(paper_id, created_at)` |
 | Index | `(tenant_id, status, updated_at)` |
 | Index | `(tenant_id, pdf_hash)` |
+| Index | `(tenant_id, file_id)` |
 
-#### 5.4.6 `zjw_question_draft_links`
+#### 5.4.6 `zjw_split_runs`
 
-Bridge row from source question to render, file, task, draft and final question.
+One row = one split attempt for a paper.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | `UUID` | Yes | PK |
+| `tenant_id` | `UUID` | Yes | tenant isolation |
+| `paper_id` | `UUID` | Yes | FK -> `zjw_source_papers.id` |
+| `render_id` | `UUID` | Yes | FK -> `zjw_paper_renders.id` |
+| `file_id` | `UUID` | Yes | FK -> `files.id` |
+| `processing_task_id` | `UUID` | No | FK -> `processing_tasks.id` |
+| `document_type` | `VARCHAR(32)` | Yes | `pure_paper/handout` |
+| `split_strategy` | `VARCHAR(32)` | Yes | `rule/llm/hybrid` |
+| `rule_version` | `VARCHAR(64)` | Yes | e.g. `zjw-paper-rules-v1` |
+| `mineru_markdown_hash` | `CHAR(64)` | No | full.md hash |
+| `question_count_expected` | `INTEGER` | Yes | from source questions |
+| `question_count_matched` | `INTEGER` | Yes | matched split items |
+| `low_confidence_count` | `INTEGER` | Yes | default `0` |
+| `split_report_json` | `JSONB` | Yes | global rule report |
+| `status` | `VARCHAR(32)` | Yes | `running/succeeded/partial/failed/superseded` |
+| `error_code` | `VARCHAR(64)` | No | failure code |
+| `error_message` | `TEXT` | No | failure message |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+
+Constraints and indexes:
+
+| Type | Definition |
+|---|---|
+| FK | paper/render/file/task pointers |
+| Index | `(tenant_id, paper_id, created_at)` |
+| Index | `(tenant_id, file_id)` |
+| Index | `(tenant_id, processing_task_id)` |
+| Index | `(tenant_id, status, updated_at)` |
+| Index | `(tenant_id, document_type, split_strategy)` |
+
+#### 5.4.7 `zjw_question_draft_links`
+
+Bridge row from source question to split evidence, draft and final question.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | `UUID` | Yes | PK |
 | `tenant_id` | `UUID` | Yes | tenant isolation |
 | `source_question_id` | `UUID` | Yes | FK -> `zjw_source_questions.id` |
-| `render_id` | `UUID` | Yes | FK -> `zjw_question_renders.id` |
+| `split_run_id` | `UUID` | Yes | FK -> `zjw_split_runs.id` |
 | `file_id` | `UUID` | Yes | FK -> `files.id` |
 | `processing_task_id` | `UUID` | No | FK -> `processing_tasks.id` |
 | `draft_id` | `UUID` | No | FK -> `question_drafts.id` |
 | `question_id` | `UUID` | No | FK -> `questions.id` |
-| `markdown_hash` | `CHAR(64)` | No | normalized MinerU `full.md` hash |
+| `markdown_hash` | `CHAR(64)` | No | normalized question markdown hash |
+| `markdown_span_json` | `JSONB` | Yes | `{start,end}` char offsets or block order span |
+| `page_range_json` | `JSONB` | Yes | page numbers for source display |
+| `block_ids_json` | `JSONB` | Yes | OCR block IDs |
+| `split_evidence_json` | `JSONB` | Yes | rule evidence and warnings |
+| `split_confidence` | `NUMERIC(5,4)` | No | rule confidence |
 | `metadata_snapshot` | `JSONB` | Yes | source metadata at draft creation |
 | `status` | `VARCHAR(32)` | Yes | `active/superseded/published/failed` |
 | `error_code` | `VARCHAR(64)` | No | failure code |
@@ -712,48 +794,54 @@ Constraints and indexes:
 
 | Type | Definition |
 |---|---|
-| FK | source/render/file/task/draft/question pointers |
+| FK | source/split/file/task/draft/question pointers |
 | Partial Unique | `(tenant_id, source_question_id) WHERE status = 'active'` |
 | Partial Unique | `(tenant_id, draft_id) WHERE draft_id IS NOT NULL` |
 | Partial Unique | `(tenant_id, question_id) WHERE question_id IS NOT NULL` |
 | Index | `(tenant_id, file_id)` |
 | Index | `(tenant_id, processing_task_id)` |
+| Index | `(tenant_id, split_run_id)` |
 | Index | `(tenant_id, status, updated_at)` |
 | Index | `(tenant_id, markdown_hash)` |
 
 ### 5.5 Status Model
 
-`zjw_source_questions.status` describes the ZJW source pipeline only. It does not replace `files.parse_status` or `processing_tasks.stages`.
+`zjw_source_papers.status` describes paper-level pipeline. `zjw_source_questions.status` describes per-question split/draft/publish state. Neither replaces `files.parse_status` or `processing_tasks.stages`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> downloaded
+  downloaded --> parsed: parser succeeded
+  parsed --> rendered: whole paper PDF rendered
+  rendered --> mineru_done: MinerU succeeded once
+  mineru_done --> split_done: rule/LLM split run succeeded
+  split_done --> draft_created: drafts linked
+  draft_created --> published: all selected drafts published
+  parsed --> failed: parse/render input invalid
+  rendered --> failed: MinerU failed
+  mineru_done --> failed: split failed
+  failed --> parsed: retry from parse
+  failed --> rendered: retry from render
+  failed --> mineru_done: retry from mineru
+  failed --> split_done: retry from split
+  published --> [*]
+```
+
+Question state:
 
 ```mermaid
 stateDiagram-v2
   [*] --> parsed
-  parsed --> rendered: render succeeded
-  parsed --> failed: invalid DOM or render input
-  rendered --> mineru_done: MinerU succeeded
-  rendered --> failed: MinerU failed
-  mineru_done --> draft_created: single draft linked
+  parsed --> previewed: preview generated
+  previewed --> matched: split rule matched markdown span
+  matched --> draft_created: draft linked
   draft_created --> published: review publish
-  draft_created --> skipped: duplicate accepted
-  failed --> parsed: retry from parse
-  failed --> rendered: retry from render
-  failed --> mineru_done: retry from mineru
+  matched --> failed: draft build failed
+  parsed --> failed: no split match
+  failed --> matched: retry split_match
+  failed --> draft_created: retry draft
   published --> [*]
-  skipped --> [*]
 ```
-
-Event mapping:
-
-| Event | `zjw_source_questions.status` | Link status |
-|---|---|---|
-| HTML parsed | `parsed` | none |
-| PDF/PNG rendered | `rendered` | none or old link `superseded` |
-| File Bridge creates task | `rendered` | `active` with file/task |
-| MinerU succeeded | `mineru_done` | `active` with `markdown_hash` |
-| Draft created | `draft_created` | `active` with `draft_id` |
-| Human publishes | `published` | `published` with `question_id` |
-| Duplicate accepted | `skipped` | `superseded` or `active` retained for review |
-| Any stage fails | `failed` | current link `failed` if link exists |
 
 ### 5.6 Storage Layout
 
@@ -763,15 +851,19 @@ storage/zjw/
     export-report.json
     papers/{paper_id}/
       raw.html
+      normalized-paper.html
+      assets/
+      render/
+        paper.pdf
       questions/{source_question_id}/
         raw.html
         answer.html
         solution.html
-        normalized.html
-        assets/
-        render/
-          question.pdf
-          question.png
+        preview.html
+        preview.png
+      split-runs/{split_run_id}/
+        split-report.json
+        question-{source_question_id}.md
 
 storage/{file_id}/
   mineru_output/
@@ -784,7 +876,8 @@ storage/{file_id}/
 
 Rules:
 
-- Source files and render files are not overwritten. New parser/render versions create new rows and paths.
+- Raw HTML, normalized paper HTML, paper PDF, question previews and MinerU raw artifacts are not overwritten.
+- Single-question previews are review artifacts only and must not be submitted to MinerU by default.
 - Review PNG is exposed only through controlled API.
 - Deleting an unpublished import follows existing `files` cleanup rules, but raw reports should remain unless the user explicitly purges the batch.
 
@@ -810,45 +903,49 @@ Error categories:
 | `ZJW_COLLECT_FAILED` | collector failed | Yes from collect |
 | `ZJW_PARSE_FAILED` | no usable question DOM | Yes from parse |
 | `ZJW_ASSET_FAILED` | critical asset failed to localize | Yes from render |
-| `ZJW_RENDER_BLANK` | PNG blank check failed | Yes from render |
-| `ZJW_RENDER_FAILED` | Playwright/PDF/PNG failed | Yes from render |
-| `ZJW_MINERU_FAILED` | MinerU task failed | Yes from mineru |
-| `ZJW_DRAFT_FAILED` | single draft builder failed | Yes from draft |
+| `ZJW_RENDER_FAILED` | paper PDF render failed | Yes from render |
+| `ZJW_MINERU_FAILED` | paper-level MinerU task failed | Yes from mineru |
+| `ZJW_SPLIT_FAILED` | split run failed | Yes from split |
+| `ZJW_SPLIT_LOW_CONFIDENCE` | question matched with low confidence | Manual review or question retry |
+| `ZJW_DRAFT_FAILED` | draft builder failed | Yes from draft |
 | `ZJW_DUPLICATE` | duplicate existing source or published content | User decision |
 
-Single question failure must not fail the whole batch unless every question fails.
+Single question split/draft failure must not fail the whole batch unless every question fails.
 
 ### 6.3 Logging and Monitoring
 
-Log with `tenant_id`, `batch_id`, `paper_id`, `source_question_id`, `render_id`, `file_id`, `task_id` when present.
+Log with `tenant_id`, `batch_id`, `paper_id`, `source_question_id`, `render_id`, `split_run_id`, `file_id`, `task_id` when present.
 
 Required counters:
 
 - URL count, detail count, skipped count, blocked count.
 - Parser question count and warning count.
-- Render success/failure count.
-- Blank PNG count.
-- MinerU success/failure count.
+- Paper render success/failure count.
+- MinerU call count and success/failure count.
+- Rule split matched/low-confidence/unmatched count.
 - Draft created count.
 - Duplicate candidate count.
+- Review source drawer open/preview load failure can be frontend telemetry later; not MVP backend gate.
 
-### 6.4 Performance
+### 6.4 Performance and Cost
 
-- MVP runs low concurrency. Start with one paper download at a time and bounded render concurrency.
-- Database status lists are indexed by `(tenant_id, status, updated_at)`.
-- Duplicate checks use URL/canonical/hash before expensive rendering.
-- Do not compute image hashes repeatedly; persist `pdf_hash` and `png_hash`.
+- MVP uses per-paper MinerU. Planned MinerU calls = number of newly rendered papers, not number of questions.
+- Single-question MinerU is not part of default flow. It can only be a future manual diagnostic tool with explicit user action.
+- Duplicate checks use URL/canonical/hash before expensive rendering or MinerU.
+- Rule split runs in-process from existing Markdown and source metadata.
+- Review page loads current draft first; source preview and evidence load on demand.
 
 ### 6.5 Rollback
 
 Rollback migration order:
 
 1. Stop ZJW workers and collector dispatch.
-2. Mark in-flight `zjw_source_questions` as `failed` with rollback error if needed.
+2. Mark in-flight `zjw_source_papers` as `failed` with rollback error if needed.
 3. Roll back API/frontend feature flag or route registration.
-4. If migration rollback is needed, drop FKs/indexes first, then new tables in reverse dependency order:
+4. Drop FKs/indexes first, then new tables in reverse dependency order:
    - `zjw_question_draft_links`
-   - `zjw_question_renders`
+   - `zjw_split_runs`
+   - `zjw_paper_renders`
    - `zjw_source_questions`
    - `zjw_source_papers`
 
@@ -898,6 +995,7 @@ Responsibilities:
 - Merge inline metadata and table metadata.
 - Compute `dom_hash` and `text_hash`.
 - Store parser version and warnings.
+- Determine default `document_type=pure_paper` for ZJW, unless user or detection overrides.
 
 Quality rules:
 
@@ -915,31 +1013,23 @@ Difficulty mapping:
 | `< 0.55` | `拔高` |
 | `NULL` | `NULL` |
 
-### 7.4 Asset Localizer
+### 7.4 Paper Renderer and Question Previewer
 
-Responsibilities:
+Paper renderer responsibilities:
 
-- Download remote images into `assets/`.
-- Rewrite `src` to local relative paths.
-- Reject path traversal.
-- Record asset manifest with original URL, local path, hash, status and warning.
+- Localize images and styles for the whole paper.
+- Render `paper.pdf`.
+- Compute `render_hash` and `pdf_hash`.
+- Persist `zjw_paper_renders`.
+- Bridge paper PDF into one `File`.
 
-Hard failures:
+Question previewer responsibilities:
 
-- Critical question image cannot be fetched.
-- Local path resolves outside the question asset directory.
+- Render or crop per-question `preview.html` / `preview.png` for review.
+- Preview generation failure is a warning unless it indicates missing core content.
+- Preview artifacts are never submitted to MinerU by default.
 
-### 7.5 Renderer
-
-Responsibilities:
-
-- Wrap question HTML in a stable print template.
-- Use Playwright to generate PDF and PNG.
-- Compute render hash, PDF hash and PNG hash.
-- Check PNG is nonblank.
-- Persist `zjw_question_renders`.
-
-Default render parameters:
+Default paper render parameters:
 
 ```json
 {
@@ -950,61 +1040,122 @@ Default render parameters:
 }
 ```
 
-### 7.6 File Bridge
+### 7.5 File Bridge
 
 Responsibilities:
 
-- Create or reuse `File` for render PDF.
+- Create or reuse `File` for paper PDF.
 - Set `file_type=pdf`, `content_hash=render_hash`, `import_batch_id` from source paper.
 - Set source metadata fields such as `source_name`, `subject`, `stage`, `grade`, `license_type=reference`.
-- Create `ProcessingTask` using existing `TaskType.parse_file` and stage template.
-- Create active `zjw_question_draft_links`.
+- Create one `ProcessingTask` using existing `TaskType.parse_file` and stage template.
 - Dispatch existing import pipeline with ZJW context.
 
 Idempotency:
 
-- If active link exists and `render_hash`/`file_id` are unchanged, do not create duplicate file/task.
-- If a previous link failed, create a new link and mark old link `superseded` only when a new render/file is valid.
+- If a render with same hash already has a succeeded file/task, do not create duplicate file/task.
+- If previous split failed but MinerU succeeded, retry from split without re-calling MinerU.
 
-### 7.7 MinerU Integration
+### 7.6 MinerU Integration
 
 Responsibilities:
 
 - Reuse existing `run_mineru_stage`.
 - Persist `OcrBlock` and `ParsedPage` normally.
 - Update existing task stage state normally.
+- Count and expose MinerU calls at paper level.
 
 ZJW-specific behavior:
 
-- After MinerU success, route split stage to `draft_builder.py` when an active `zjw_question_draft_links` exists for `file_id`.
-- Do not call generic LLM splitter for ZJW single-question file.
+- After MinerU success, route split stage to `split_strategy_router`.
+- For ZJW `pure_paper`, run `paper_rule_splitter`.
+- Do not call generic LLM splitter for ZJW pure-paper path.
 
-### 7.8 Single Draft Builder
+### 7.7 Split Strategy Router
+
+Inputs:
+
+- Requested `document_type`.
+- Requested `split_strategy`.
+- Parser metadata: question count, continuous question numbers, section titles, source question density.
+- MinerU Markdown stats: heading density, long explanatory paragraph ratio, question number density.
+
+Routing:
+
+| Condition | Route |
+|---|---|
+| `document_type=pure_paper` and `split_strategy=rule` | `paper_rule_splitter` |
+| `document_type=handout` | `handout_llm_splitter` after rule pre-segmentation |
+| ZJW default with no override | `paper_rule_splitter` |
+| Low confidence pure-paper detection | rule split + warning; user may rerun as handout |
+
+### 7.8 Pure Paper Rule Splitter
+
+Rule layers:
+
+1. Source-question order: use `zjw_source_questions.question_no_norm`.
+2. Section boundaries: detect 选择题、填空题、解答题 and map expected ranges.
+3. Markdown anchors: locate `1.`、`1．`、`（1）`、`【题号】1` and variants.
+4. Block order: map Markdown anchors to `OcrBlock.reading_order` and page.
+5. Answer/solution association: use source answer/solution HTML first, fallback to Markdown answer area.
+6. Quality scoring: combine anchor confidence, order consistency, length sanity, next-question boundary, source metadata completeness.
+
+Outputs per question:
+
+- `source_question_id`
+- `stem_markdown`
+- `answer_text`
+- `solution_text`
+- `markdown_span_json`
+- `page_range_json`
+- `block_ids_json`
+- `split_confidence`
+- `split_evidence_json`
+- warning codes
+
+Failure policy:
+
+- One unmatched question becomes a question-level failure.
+- Many unmatched questions can make split run `partial` or `failed`.
+- Low-confidence questions remain reviewable but sorted earlier in the review queue.
+
+### 7.9 Handout LLM Splitter
 
 Responsibilities:
 
-- Read `storage/{file_id}/mineru_output/full.md`.
-- Normalize Markdown.
-- Create exactly one `QuestionDraft`.
+- Use rules to pre-segment long teaching material.
+- Send only candidate segments to LLM, not the entire document when avoidable.
+- Preserve output contract with `paper_rule_splitter` so draft builder is shared.
+
+Policy:
+
+- Not used for default ZJW import.
+- Requires explicit document type or detection confidence.
+
+### 7.10 Draft Builder
+
+Responsibilities:
+
+- Build multiple `QuestionDraft` rows from split results.
 - Populate answer/solution preferentially from source HTML converted to text/Markdown.
 - Bind source pages/blocks from `OcrBlock` / `ParsedPage`.
 - Compute stem/content hash.
-- Update link with `draft_id` and `markdown_hash`.
+- Update `zjw_question_draft_links`.
 
 Field mapping:
 
 | `QuestionDraft` field | Source |
 |---|---|
-| `raw_markdown` | MinerU `full.md` |
-| `stem_text` | MinerU Markdown normalized stem |
+| `file_id` | paper render file |
+| `raw_markdown` | split question markdown |
+| `stem_text` | rule split stem |
 | `options_json` | Markdown option parser |
-| `answer_text` | Source answer HTML first, MinerU fallback |
-| `solution_text` | Source solution HTML first, MinerU fallback |
+| `answer_text` | Source answer HTML first, Markdown fallback |
+| `solution_text` | Source solution HTML first, Markdown fallback |
 | `question_type` | `question_type_norm` first, rule fallback |
-| `source_pages/source_bbox/source_block_ids` | existing OCR binding |
-| `confidence` | render + Markdown + answer/solution + metadata completeness |
+| `source_pages/source_bbox/source_block_ids` | split evidence + OCR binding |
+| `confidence` | split confidence + source metadata completeness |
 
-### 7.9 Classification Source Label Provider
+### 7.11 Classification Source Label Provider
 
 Responsibilities:
 
@@ -1017,25 +1168,28 @@ Rule:
 
 - Never inject `【难度系数】0.85` into visible stem or raw prompt as if it were local difficulty.
 
-### 7.10 Frontend
+### 7.12 Frontend Review UX
 
 MVP frontend changes:
 
-- Add URL import panel in import center or a dedicated source-import view.
-- Add ZJW batch status view or extend current batch view.
-- Add source metadata panel to review page:
-  - preview PNG
-  - source question type
-  - difficulty coefficient
-  - difficulty hint
-  - knowledge points
-  - source URL
-  - parse/render/mineru/draft status
-- Add retry action for failed source question.
+- Add ZJW URL import entry in import center or source-import view.
+- Batch page shows paper-level status and planned/actual MinerU call count.
+- Review page becomes a focused workspace:
+  - left: compact draft queue with filters and low-confidence badges.
+  - center: current题 stem/answer/solution editing area.
+  - right: compact checklist/actions only.
+  - source drawer/tabs: preview PNG, source metadata, split evidence, raw HTML, task history.
+- Large preview opens in modal/lightbox.
+- Source metadata is collapsed by default; only high-risk warnings surface as badges.
+- Retry actions are contextual:
+  - paper-level retry from import batch/paper detail.
+  - question-level retry from source drawer or draft action menu.
 
-Design constraint:
+Design constraints:
 
-- Do not rebuild the whole review workflow. Existing draft edit/publish flow remains primary.
+- Do not show PNG, Markdown, metadata, split evidence and raw HTML all at once by default.
+- Do not rebuild all review workflows; extend existing draft edit/publish flow.
+- Existing non-ZJW draft review must remain usable.
 
 ## 8. Appendix
 
@@ -1044,19 +1198,20 @@ Design constraint:
 | Requirement | Design Component | Verification |
 |---|---|---|
 | REQ-001 | URL Rules, ZJW API | URL validation unit tests, API tests |
-| REQ-002 | ImportBatch reuse, File Bridge | integration test asserts batch/file relation |
-| REQ-003 | Collector, `zjw_source_papers` uniques | duplicate import test |
-| REQ-004 | Parser, `zjw_source_questions` | HTML fixture parser tests |
+| REQ-002 | ImportBatch reuse | integration test asserts batch/paper/file relation |
+| REQ-003 | Collector, source paper uniques | duplicate import test |
+| REQ-004 | Parser, source questions | HTML fixture parser tests |
 | REQ-005 | difficulty mapping, source label provider | mapping unit tests, classification context test |
-| REQ-006 | Asset localizer, Renderer | fake render + nonblank PNG tests |
-| REQ-007 | File Bridge | file/task/link integration test |
-| REQ-008 | MinerU integration | mock MinerU pipeline test |
-| REQ-009 | Single Draft Builder | exactly-one-draft test |
-| REQ-010 | `zjw_question_draft_links` | traceability API test |
-| REQ-011 | Frontend/API preview | component/API contract tests |
-| REQ-012 | Retry API | stage retry tests |
-| REQ-013 | Collector policy | blocked fixture test |
-| REQ-014 | Test strategy | CI does not call network |
+| REQ-006 | Paper renderer, File Bridge | one paper -> one file/task/mineru mock test |
+| REQ-007 | Split strategy router | pure_paper vs handout routing tests |
+| REQ-008 | Paper rule splitter | fixture rule split tests; no LLM called |
+| REQ-009 | Handout LLM splitter | handout fixture routes to LLM mock |
+| REQ-010 | Draft builder | many drafts from one file test |
+| REQ-011 | Draft links and trace APIs | traceability API test |
+| REQ-012 | Review UX/API preview | component/API contract tests |
+| REQ-013 | Retry APIs | paper/question retry tests |
+| REQ-014 | Collector policy | blocked fixture test |
+| REQ-015 | Test strategy | CI does not call network |
 
 ### 8.2 Migration Summary
 
@@ -1064,10 +1219,11 @@ New migration should:
 
 1. Create `zjw_source_papers`.
 2. Create `zjw_source_questions`.
-3. Create `zjw_question_renders`.
-4. Create `zjw_question_draft_links`.
-5. Add indexes and partial unique constraints.
-6. Add SQLAlchemy models and export from `backend/app/models/__init__.py`.
+3. Create `zjw_paper_renders`.
+4. Create `zjw_split_runs`.
+5. Create `zjw_question_draft_links`.
+6. Add indexes and partial unique constraints.
+7. Add SQLAlchemy models and export from `backend/app/models/__init__.py`.
 
 No existing table alteration is required for MVP unless implementation discovers a missing index on existing `files`/`processing_tasks`.
 
@@ -1076,7 +1232,9 @@ No existing table alteration is required for MVP unless implementation discovers
 Planning is ready for `task.py start` only when:
 
 - PRD, design and implementation plan have been reviewed.
-- Browser payload MVP scope is confirmed or explicitly deferred.
-- DB migration plan is accepted.
+- The per-paper MinerU cost boundary is accepted.
+- Pure paper rule-splitting MVP coverage is accepted.
+- Handout LLM path is explicitly scoped as a separate route, not the ZJW default.
+- Review UX direction is accepted: compact default view, source detail on demand.
 - Test fixtures and fake collector strategy are accepted.
 - Implementation does not start from a dirty worktree unrelated to this task.

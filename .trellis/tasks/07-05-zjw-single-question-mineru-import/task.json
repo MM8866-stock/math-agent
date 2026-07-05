@@ -1,8 +1,8 @@
 {
   "id": "zjw-single-question-mineru-import",
   "name": "zjw-single-question-mineru-import",
-  "title": "组卷网单题渲染 MinerU 导入集成",
-  "description": "组卷网公开页面 URL 到单题渲染、MinerU、草稿审核和正式题库发布的完整导入集成。",
+  "title": "组卷网试卷规则切题 MinerU 导入集成",
+  "description": "组卷网公开页面 URL 到整卷渲染、每卷一次 MinerU、纯试卷规则切题、草稿审核和正式题库发布的完整导入集成。",
   "status": "planning",
   "dev_type": "feature",
   "scope": "backend,frontend,docs",
@@ -24,6 +24,6 @@
     "docs/planning/组卷网HTML单题渲染MinerU结构化方案-2026-07-05.md",
     "docs/design/通用题目结构化引擎设计.md"
   ],
-  "notes": "复杂任务，先完成 PRD/design/implement 评审；未确认前不启动 task.py start。",
+  "notes": "复杂任务，默认每张试卷一次 MinerU，组卷网 pure-paper 路径规则切题；未确认前不启动 task.py start。",
   "meta": {}
 }
