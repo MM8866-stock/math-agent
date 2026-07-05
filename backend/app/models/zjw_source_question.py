@@ -55,6 +55,13 @@ class ZjwSourceQuestion(Base):
             "source_version",
             "question_no_norm",
         ),
+        Index(
+            "idx_zjw_source_questions_batch_version",
+            "tenant_id",
+            "import_batch_id",
+            "source_version",
+        ),
+        Index("idx_zjw_source_questions_origin_input", "tenant_id", "origin_input_id"),
         Index("idx_zjw_source_questions_current", "tenant_id", "paper_id", "is_current"),
         Index("idx_zjw_source_questions_status_updated", "tenant_id", "status", "updated_at"),
         Index("idx_zjw_source_questions_current_draft", "tenant_id", "current_draft_id"),
@@ -68,6 +75,12 @@ class ZjwSourceQuestion(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     paper_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("zjw_source_papers.id"), nullable=False
+    )
+    import_batch_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("import_batches.id"), nullable=False
+    )
+    origin_input_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("zjw_import_url_inputs.id"), nullable=False
     )
     source_site: Mapped[str] = mapped_column(
         String(64), nullable=False, default="zujuan.xkw.com", server_default="zujuan.xkw.com"

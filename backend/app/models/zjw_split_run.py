@@ -16,6 +16,9 @@ class ZjwSplitRun(Base):
     __tablename__ = "zjw_split_runs"
     __table_args__ = (
         Index("idx_zjw_split_runs_paper_created", "tenant_id", "paper_id", "created_at"),
+        Index("idx_zjw_split_runs_paper_version", "tenant_id", "paper_id", "source_version"),
+        Index("idx_zjw_split_runs_batch", "tenant_id", "import_batch_id"),
+        Index("idx_zjw_split_runs_origin_input", "tenant_id", "origin_input_id"),
         Index("idx_zjw_split_runs_file", "tenant_id", "file_id"),
         Index("idx_zjw_split_runs_task", "tenant_id", "processing_task_id"),
         Index("idx_zjw_split_runs_status_updated", "tenant_id", "status", "updated_at"),
@@ -29,6 +32,13 @@ class ZjwSplitRun(Base):
     paper_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("zjw_source_papers.id"), nullable=False
     )
+    import_batch_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("import_batches.id"), nullable=False
+    )
+    origin_input_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("zjw_import_url_inputs.id"), nullable=False
+    )
+    source_version: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
     render_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("zjw_paper_renders.id"), nullable=False
     )

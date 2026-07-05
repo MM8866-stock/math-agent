@@ -15,8 +15,18 @@ class ZjwPaperRender(Base):
 
     __tablename__ = "zjw_paper_renders"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "paper_id", "render_hash", name="uq_zjw_renders_hash"),
+        UniqueConstraint(
+            "tenant_id",
+            "paper_id",
+            "source_version",
+            "render_hash",
+            name="uq_zjw_renders_version_hash",
+        ),
         Index("idx_zjw_renders_paper_created", "paper_id", "created_at"),
+        Index("idx_zjw_renders_paper_version", "tenant_id", "paper_id", "source_version"),
+        Index("idx_zjw_renders_hash_lookup", "tenant_id", "paper_id", "render_hash"),
+        Index("idx_zjw_renders_batch", "tenant_id", "import_batch_id"),
+        Index("idx_zjw_renders_origin_input", "tenant_id", "origin_input_id"),
         Index("idx_zjw_renders_status_updated", "tenant_id", "status", "updated_at"),
         Index("idx_zjw_renders_pdf_hash", "tenant_id", "pdf_hash"),
         Index("idx_zjw_renders_file", "tenant_id", "file_id"),
@@ -29,6 +39,13 @@ class ZjwPaperRender(Base):
     paper_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("zjw_source_papers.id"), nullable=False
     )
+    import_batch_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("import_batches.id"), nullable=False
+    )
+    origin_input_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("zjw_import_url_inputs.id"), nullable=False
+    )
+    source_version: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
     file_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("files.id"))
     render_version: Mapped[str] = mapped_column(String(64), nullable=False)
     normalized_html_path: Mapped[str] = mapped_column(String(1024), nullable=False)

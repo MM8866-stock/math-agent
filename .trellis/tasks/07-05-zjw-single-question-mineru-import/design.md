@@ -269,7 +269,7 @@ flowchart TD
 | ADR-ZJW-005 组卷网默认 `pure_paper` | 成套试卷题界清晰，默认不应 LLM 切题 | REQ-007 |
 | ADR-ZJW-006 讲义才走 LLM 辅助 | 讲义中文本讲解和题目混排，规则不够稳 | REQ-009 |
 | ADR-ZJW-007 难度双轨 | 来源系数方向与内部难度不同，必须防误用 | REQ-005 |
-| ADR-ZJW-008 fixture-first 测试 | 自动化测试不能依赖真实站点 | REQ-015 |
+| ADR-ZJW-008 fixture 优先测试 | 自动化测试不能依赖真实站点 | REQ-016 |
 | ADR-ZJW-009 审核信息按需展开 | 避免信息密度过高影响使用 | REQ-012 |
 | ADR-ZJW-010 URL 输入证据独立建模 | 用户提交 URL、collector 派生 URL、browser payload `source_url` 必须可追溯，不能只保存最终详情页 | REQ-001, REQ-015 |
 
@@ -394,7 +394,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 - **显式刷新（`refresh=true`）**：`zjw_source_papers` **单行原地滚动更新**——status 从 `draft_created`/`published` 等回退到 `downloaded`，重新走 parse → render → mineru → split，并刷新 `raw_html_hash`、`parser_version`、`last_downloaded_at`。paper 主键、`url`、首次创建批次不变；本次触发 refresh 的 `zjw_import_url_inputs.id` 和 `import_batch_id` 必须写入新来源题版本、render 和 split run，不能只依赖会滚动更新的 paper 字段追溯历史。
 - **历史版本通过子表多版本保留，不覆盖**：
   - `zjw_source_questions`：refresh 时不覆盖旧来源题行。系统为新解析结果追加新版本来源题，旧来源题 `is_current=false`，新来源题使用递增 `source_version`，并保存创建该版本的 `origin_input_id`、`import_batch_id`。旧草稿/正式题的 `zjw_question_draft_links.source_question_id` 继续指向生成当时的来源题版本。
-  - `zjw_paper_renders`：旧 render 置为 `superseded`，新 render 追加一行；render 行保存对应的 `source_version`、`origin_input_id`、`import_batch_id`；`(tenant_id, paper_id, render_hash)` 唯一，`render_hash` 未变则复用旧行不重复渲染。
+  - `zjw_paper_renders`：旧 render 置为 `superseded`，新 render 追加一行；render 行保存对应的 `source_version`、`origin_input_id`、`import_batch_id`。同一 `source_version` 内相同 `render_hash` 幂等复用；跨 refresh 产生新 `source_version` 时，即使 `render_hash` 未变，也必须保留本次版本对应的 render 证据行。后续 `File`、`ProcessingTask` 和 MinerU 结果可按 `pdf_hash/content_hash` 复用，但不能用旧 render 行替代新版本追溯。
   - `zjw_split_runs`：旧 split run 置为 `superseded`，新 run 追加一行，并保存对应的 `source_version`、`origin_input_id`、`import_batch_id`。
   - `zjw_question_draft_links`：旧 active/unpublished link 可置为 `superseded`；已发布 link 保持 `published`，继续保存旧 `question_id` 追溯关系。`(tenant_id, source_question_id) WHERE status='active'` 部分唯一约束保证任一来源题同时只有一条 active link。
 - **既有草稿/正式题不被 refresh 自动删除**：已发布 `questions` 与人工编辑中的 `question_drafts` 保留，refresh 生成的新草稿走正常审核；是否替换由人工在审核阶段决定。
@@ -1006,9 +1006,10 @@ erDiagram
 | FK | `import_batch_id -> import_batches.id` |
 | FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | FK | `file_id -> files.id`，可空 |
-| 唯一约束 | `(tenant_id, paper_id, render_hash)` |
+| 唯一约束 | `(tenant_id, paper_id, source_version, render_hash)` |
 | 索引 | `(paper_id, created_at)` |
 | 索引 | `(tenant_id, paper_id, source_version)` |
+| 索引 | `(tenant_id, paper_id, render_hash)`，用于跨版本查找可复用渲染内容 |
 | 索引 | `(tenant_id, import_batch_id)` |
 | 索引 | `(tenant_id, origin_input_id)` |
 | 索引 | `(tenant_id, status, updated_at)` |
@@ -1387,7 +1388,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 | 来源系数 | `difficulty_hint` |
 |---|---|
 | `>= 0.80` | `基础` |
-| `>= 0.55` and `< 0.80` | `中等` |
+| `>= 0.55` 且 `< 0.80` | `中等` |
 | `< 0.55` | `拔高` |
 | `NULL` | `NULL` |
 
@@ -1400,6 +1401,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 - 计算 `render_hash` 和 `pdf_hash`。
 - 持久化 `zjw_paper_renders`。
 - render 行必须写入对应的 `source_version`、`origin_input_id`、`import_batch_id`，并把输出写到 `renders/{render_id}/`，不得覆盖旧 render。
+- render 幂等只在同一 `source_version` 内按 `render_hash` 折叠；refresh 产生新 `source_version` 时必须追加 render 证据行。跨版本的 PDF/File/Task 复用只能发生在桥接层或 MinerU 层，不能合并 render 追溯行。
 - 将试卷 PDF 桥接为一个 `File`。
 
 单题预览职责：
@@ -1463,7 +1465,7 @@ ZJW 特有行为：
 
 | 条件 | 路由 |
 |---|---|
-| `document_type=pure_paper` and `split_strategy=rule` | `paper_rule_splitter` |
+| `document_type=pure_paper` 且 `split_strategy=rule` | `paper_rule_splitter` |
 | `document_type=handout` | 规则预分段后进入 `handout_llm_splitter` |
 | ZJW 默认且无覆盖 | `paper_rule_splitter` |
 | 纯试卷检测置信度低 | 规则切题 + warning；用户可按讲义重跑 |
@@ -1603,7 +1605,7 @@ ZJW 特有行为：
 1. 创建 `zjw_import_url_inputs`。
 2. 创建 `zjw_source_papers`。
 3. 创建 `zjw_source_questions`，包含 `source_version`、`is_current`、`origin_input_id`、`import_batch_id`，并使用当前版本部分唯一约束保证 refresh 不覆盖旧来源题证据。
-4. 创建 `zjw_paper_renders`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证 render 可追溯到生成它的来源版本和批次。
+4. 创建 `zjw_paper_renders`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证 render 可追溯到生成它的来源版本和批次；如早期迁移已存在 `(tenant_id, paper_id, render_hash)` 唯一约束，补充迁移必须改为 `(tenant_id, paper_id, source_version, render_hash)`，避免 refresh 后 hash 相同却丢失新批次追溯。
 5. 创建 `zjw_split_runs`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证切题运行可追溯到生成它的来源版本和批次。
 6. 创建 `zjw_question_draft_links`。
 7. 添加索引和部分唯一约束。

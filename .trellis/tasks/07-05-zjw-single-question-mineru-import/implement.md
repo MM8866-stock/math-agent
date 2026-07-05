@@ -95,7 +95,7 @@
 
 目标：完成 URL -> raw HTML/payload HTML -> 来源试卷/来源题。`source_version/is_current` 迁移已经在 Phase 1 完成，本阶段不重复做模型迁移，只补服务级 refresh 测试和来源追溯流转。
 
-执行状态：已实现并通过 targeted Phase 2 测试，待本阶段提交。
+执行状态：已完成，提交 `5f6c0ef 实现组卷网页面采集与来源题解析`。
 
 交付物：
 
@@ -159,31 +159,32 @@
 
 目标：修正执行中发现的 refresh 追溯缺口，确保每一版来源题、整卷 render 和 split run 都能反查生成它的 URL 输入和批次；同时先落定不会覆盖历史产物的版本化存储路径。
 
-执行状态：待开始。该阶段必须在 Phase 3 整卷渲染前完成，否则 refresh 后旧 raw HTML、preview、paper PDF 或 split report 有被固定路径覆盖的风险。
+执行状态：已完成，待本阶段提交。该阶段必须在 Phase 3 整卷渲染前完成，否则 refresh 后旧 raw HTML、preview、paper PDF 或 split report 有被固定路径覆盖的风险。
 
 交付物：
 
-- [ ] 新增补充 Alembic migration：
+- [x] 新增补充 Alembic migration：
   - `zjw_source_questions.import_batch_id`、`origin_input_id`。
   - `zjw_paper_renders.import_batch_id`、`origin_input_id`、`source_version`。
   - `zjw_split_runs.import_batch_id`、`origin_input_id`、`source_version`。
   - 对上述字段添加 FK 和批次/输入/版本查询索引。
-- [ ] 更新 SQLAlchemy models 与测试工厂。
-- [ ] Parser 持久化来源题时写入创建该 `source_version` 的 `origin_input_id` 和 `import_batch_id`。
-- [ ] 后续 render/split 服务接口预留并强制传入 `source_version`、`origin_input_id`、`import_batch_id`，不允许只从会滚动更新的 `zjw_source_papers.origin_input_id` 推断。
-- [ ] 新增 ZJW 存储路径 helper，统一生成：
+- [x] 更新 SQLAlchemy models 与测试工厂。
+- [x] Parser 持久化来源题时写入创建该 `source_version` 的 `origin_input_id` 和 `import_batch_id`。
+- [x] 后续 render/split 服务接口预留并强制传入 `source_version`、`origin_input_id`、`import_batch_id`，不允许只从会滚动更新的 `zjw_source_papers.origin_input_id` 推断。
+- [x] 新增 ZJW 存储路径 helper，统一生成：
   - `papers/{paper_id}/versions/{source_version}/raw.html`
   - `papers/{paper_id}/versions/{source_version}/questions/{source_question_id}/preview.png`
   - `papers/{paper_id}/renders/{render_id}/paper.pdf`
   - `papers/{paper_id}/split-runs/{split_run_id}/split-report.json`
-- [ ] 更新设计文档中的数据模型和存储路径后，保证实现与文档一致。
+- [x] 修正 `zjw_paper_renders` 幂等边界：同一 `source_version` 内相同 `render_hash` 才折叠；跨 refresh 新版本必须保留独立 render 证据行，File/Task/MinerU 复用放到后续桥接层处理。
+- [x] 更新设计文档中的数据模型和存储路径后，保证实现与文档一致。
 
 验收：
 
-- [ ] `alembic upgrade head` 成功。
-- [ ] refresh 测试确认 v1 来源题仍能反查 v1 的 `origin_input_id/import_batch_id`，v2 来源题写当前 refresh 批次。
-- [ ] 版本化路径测试确认 refresh 不覆盖旧 raw HTML、单题 preview、paper PDF 和 split report。
-- [ ] 批次详情查询可以通过 URL input 或新增批次字段解释“本批次新增/刷新/跳过了哪些来源版本”。
+- [x] `alembic upgrade head` 成功。
+- [x] refresh 测试确认 v1 来源题仍能反查 v1 的 `origin_input_id/import_batch_id`，v2 来源题写当前 refresh 批次。
+- [x] 版本化路径测试确认 refresh 不覆盖旧 raw HTML、单题 preview、paper PDF 和 split report。
+- [x] 批次详情查询可以通过 URL input 或新增批次字段解释“本批次新增/刷新/跳过了哪些来源版本”。
 
 建议提交：
 
@@ -219,7 +220,7 @@
 - [ ] Playwright 运行时安装和调用路径有自动化或手动验证记录。
 - [ ] 单题 preview 生成失败只影响该题预览状态，不自动触发单题 MinerU。
 - [ ] 路径越界测试被拒绝。
-- [ ] 相同 render hash 不重复创建 paper render/file。
+- [ ] 同一 `source_version` 内相同 `render_hash` 不重复创建 paper render；跨 refresh 的新 `source_version` 即使 hash 相同也追加 render 证据行，`File`/`ProcessingTask` 可在 Phase 4 按 `pdf_hash/content_hash` 复用。
 
 建议提交：
 
@@ -441,7 +442,7 @@
 | REQ-003 详情页缓存与跳过 | Phase 1, Phase 2, Phase 2.5, Phase 7 | URL/canonical/hash 去重，默认跳过，refresh 保留旧来源题、render、split、文件路径和草稿/正式题证据 |
 | REQ-004 HTML 来源题解析 | Phase 0, Phase 2 | fixture 至少 50 道题可解析，题号、题型、答案、解析、知识点、质量告警可检查 |
 | REQ-005 难度系数双轨 | Phase 2, Phase 6 | 原始系数入来源表，`difficulty_hint` 映射进入分类上下文，`0.85` 不被当作高难度 |
-| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 2.5, Phase 3, Phase 4, Phase 9 | 一张试卷只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用，refresh 不覆盖旧 render |
+| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 2.5, Phase 3, Phase 4, Phase 9 | 一张试卷默认只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用；refresh 不覆盖旧 render，且跨版本 render 证据不因 hash 相同被合并 |
 | REQ-007 切题策略路由 | Phase 2, Phase 5 | ZJW 默认 `pure_paper + rule`；讲义进入 LLM 辅助路径 |
 | REQ-008 纯试卷规则切题 | Phase 5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
 | REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |

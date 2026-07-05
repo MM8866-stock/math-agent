@@ -209,6 +209,8 @@ async def test_prepare_next_source_question_version_keeps_old_evidence_rows(db_s
     old_question = ZjwSourceQuestion(
         tenant_id=TENANT_ID,
         paper_id=resolution.paper.id,
+        import_batch_id=batch.id,
+        origin_input_id=url_input.id,
         source_site="zujuan.xkw.com",
         source_url=resolution.paper.url,
         source_version=1,
@@ -234,3 +236,79 @@ async def test_prepare_next_source_question_version_keeps_old_evidence_rows(db_s
     assert old_question.is_current is False
     assert old_question.source_version == 1
     assert old_question.raw_html_path == "storage/zjw/old/q1.html"
+    assert old_question.import_batch_id == batch.id
+    assert old_question.origin_input_id == url_input.id
+
+
+@pytest.mark.asyncio
+async def test_refresh_source_question_versions_keep_per_version_batch_and_input(db_session):
+    first_batch = await _create_batch(db_session, "zjw-question-v1")
+    second_batch = await _create_batch(db_session, "zjw-question-v2")
+    first_input = await create_submitted_url_input(
+        db_session,
+        tenant_id=TENANT_ID,
+        user_id=USER_ID,
+        import_batch_id=first_batch.id,
+        submitted_url="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html",
+        input_mode="manual_single",
+    )
+    resolution = await link_or_create_source_paper(db_session, url_input=first_input)
+    v1_question = ZjwSourceQuestion(
+        tenant_id=TENANT_ID,
+        paper_id=resolution.paper.id,
+        import_batch_id=first_batch.id,
+        origin_input_id=first_input.id,
+        source_site="zujuan.xkw.com",
+        source_url=resolution.paper.url,
+        source_version=1,
+        is_current=True,
+        source_order=1,
+        question_no="1",
+        question_no_norm=1,
+        raw_html_path="storage/zjw/v1/q1.html",
+        dom_hash="v1-dom",
+        status="published",
+    )
+    db_session.add(v1_question)
+    await db_session.flush()
+
+    refresh_input = await create_submitted_url_input(
+        db_session,
+        tenant_id=TENANT_ID,
+        user_id=USER_ID,
+        import_batch_id=second_batch.id,
+        submitted_url="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html",
+        input_mode="manual_single",
+    )
+    await link_or_create_source_paper(db_session, url_input=refresh_input, refresh=True)
+    next_version = await prepare_next_source_question_version(
+        db_session,
+        tenant_id=TENANT_ID,
+        paper_id=resolution.paper.id,
+    )
+    v2_question = ZjwSourceQuestion(
+        tenant_id=TENANT_ID,
+        paper_id=resolution.paper.id,
+        import_batch_id=second_batch.id,
+        origin_input_id=refresh_input.id,
+        source_site="zujuan.xkw.com",
+        source_url=resolution.paper.url,
+        source_version=next_version,
+        is_current=True,
+        source_order=1,
+        question_no="1",
+        question_no_norm=1,
+        raw_html_path="storage/zjw/v2/q1.html",
+        dom_hash="v2-dom",
+        status="parsed",
+    )
+    db_session.add(v2_question)
+    await db_session.flush()
+    await db_session.refresh(v1_question)
+
+    assert v1_question.is_current is False
+    assert v1_question.import_batch_id == first_batch.id
+    assert v1_question.origin_input_id == first_input.id
+    assert v2_question.source_version == 2
+    assert v2_question.import_batch_id == second_batch.id
+    assert v2_question.origin_input_id == refresh_input.id
