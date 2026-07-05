@@ -32,6 +32,9 @@ class ImportBatch(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="file_upload", server_default="file_upload"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

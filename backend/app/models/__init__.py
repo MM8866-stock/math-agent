@@ -35,6 +35,12 @@ from app.models.question_ingestion_issue import (
 from app.models.question_lineage import LineageAction, QuestionLineage
 from app.models.llm_call_log import LlmCallLog
 from app.models.topic import Topic
+from app.models.zjw_import_url_input import ZjwImportUrlInput
+from app.models.zjw_paper_render import ZjwPaperRender
+from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
+from app.models.zjw_source_paper import ZjwSourcePaper
+from app.models.zjw_source_question import ZjwSourceQuestion
+from app.models.zjw_split_run import ZjwSplitRun
 from app.models.difficulty import (
     DifficultyDimension,
     DifficultyGradeMapping,
@@ -56,6 +62,12 @@ __all__ = [
     "QuestionLineage",
     "LlmCallLog",
     "Topic",
+    "ZjwImportUrlInput",
+    "ZjwSourcePaper",
+    "ZjwSourceQuestion",
+    "ZjwPaperRender",
+    "ZjwSplitRun",
+    "ZjwQuestionDraftLink",
     "DifficultyRubric",
     "DifficultyDimension",
     "DifficultyLevel",
