@@ -297,26 +297,28 @@
 
 目标：一次整卷 MinerU 结果生成多道草稿，并把来源元数据安全接入分类。
 
+执行状态：已完成，提交信息 `实现组卷网规则切题草稿构建`。
+
 交付物：
 
-- [ ] 新增 `backend/app/services/zjw/draft_builder.py`。
-- [ ] 根据 split results 批量创建 `QuestionDraft`。
-- [ ] 读取 Phase 5 已创建的 active `zjw_question_draft_links`，创建草稿后回写 `draft_id`；不得绕过 link 创建孤立草稿或重复创建同一来源题的 active link。
-- [ ] 同一试卷的多个草稿共享同一个 `file_id`。
-- [ ] 答案/解析优先来自来源 HTML。
-- [ ] 更新 link 的 `draft_id`、`markdown_hash`、`metadata_snapshot`、split evidence。
-- [ ] 新增 `backend/app/services/zjw/source_label_provider.py`。
-- [ ] 分类服务可根据 `draft_id` 读取来源知识点和难度提示。
-- [ ] `source_label_provider` 只能输出安全分类标签，例如 `【知识点】...`、`【难度】基础/中等/拔高`；原始 `difficulty_coefficient` 只进入来源追溯和审核展示，不进入 `stem_text/answer_text/solution_text` 或分类 prompt。
+- [x] 新增 `backend/app/services/zjw/draft_builder.py`。
+- [x] 根据 split results 批量创建 `QuestionDraft`。
+- [x] 读取 Phase 5 已创建的 active `zjw_question_draft_links`，创建草稿后回写 `draft_id`；不得绕过 link 创建孤立草稿或重复创建同一来源题的 active link。
+- [x] 同一试卷的多个草稿共享同一个 `file_id`。
+- [x] 答案/解析优先来自来源 HTML。
+- [x] 回写 link 的 `draft_id`、`metadata_snapshot`，保留切题阶段的 `markdown_hash` 和 split evidence。
+- [x] 新增 `backend/app/services/zjw/source_label_provider.py`。
+- [x] 分类服务可根据 `draft_id` 读取来源知识点和难度提示。
+- [x] `source_label_provider` 只能输出安全分类标签，例如 `【知识点】...`、`【难度】基础/中等/拔高`；原始 `difficulty_coefficient` 只进入来源追溯和审核展示，不进入 `stem_text/answer_text/solution_text` 或分类 prompt。
 
 验收：
 
-- [ ] 自动化测试中 mock MinerU 返回整卷 `full.md` 后创建多道草稿。
-- [ ] 测试确认 ZJW pure-paper 路径不调用通用 LLM splitter。
-- [ ] `zjw_question_draft_links` 能从 draft 反查来源题、split run 和 preview。
-- [ ] 分类上下文测试确认不会把 `【难度系数】0.85` 当作本地难度注入题面。
-- [ ] 草稿构建测试确认 link 数量不会因 draft builder 重跑而重复膨胀；重跑只复用或更新当前 active link。
-- [ ] 分类来源标签测试确认 `0.85` 不出现在 `raw_markdown/stem_text/solution_text` 的可见难度标签中，但可通过来源抽屉或 `metadata_snapshot` 追溯原始系数。
+- [x] 自动化测试中 mock MinerU 返回整卷 `full.md` 后创建多道草稿。
+- [x] 测试确认 ZJW pure-paper 路径不调用通用 LLM splitter。
+- [x] `zjw_question_draft_links` 能从 draft 反查来源题、split run 和 preview。
+- [x] 分类上下文测试确认不会把 `【难度系数】0.85` 当作本地难度注入题面。
+- [x] 草稿构建测试确认 link 数量不会因 draft builder 重跑而重复膨胀；重跑只复用或更新当前 active link。
+- [x] 分类来源标签测试确认 `0.85` 不出现在 `raw_markdown/stem_text/solution_text` 的可见难度标签中，但可通过来源抽屉或 `metadata_snapshot` 追溯原始系数。
 
 建议提交：
 
