@@ -301,11 +301,13 @@
 
 - [ ] 新增 `backend/app/services/zjw/draft_builder.py`。
 - [ ] 根据 split results 批量创建 `QuestionDraft`。
+- [ ] 读取 Phase 5 已创建的 active `zjw_question_draft_links`，创建草稿后回写 `draft_id`；不得绕过 link 创建孤立草稿或重复创建同一来源题的 active link。
 - [ ] 同一试卷的多个草稿共享同一个 `file_id`。
 - [ ] 答案/解析优先来自来源 HTML。
 - [ ] 更新 link 的 `draft_id`、`markdown_hash`、`metadata_snapshot`、split evidence。
 - [ ] 新增 `backend/app/services/zjw/source_label_provider.py`。
 - [ ] 分类服务可根据 `draft_id` 读取来源知识点和难度提示。
+- [ ] `source_label_provider` 只能输出安全分类标签，例如 `【知识点】...`、`【难度】基础/中等/拔高`；原始 `difficulty_coefficient` 只进入来源追溯和审核展示，不进入 `stem_text/answer_text/solution_text` 或分类 prompt。
 
 验收：
 
@@ -313,6 +315,8 @@
 - [ ] 测试确认 ZJW pure-paper 路径不调用通用 LLM splitter。
 - [ ] `zjw_question_draft_links` 能从 draft 反查来源题、split run 和 preview。
 - [ ] 分类上下文测试确认不会把 `【难度系数】0.85` 当作本地难度注入题面。
+- [ ] 草稿构建测试确认 link 数量不会因 draft builder 重跑而重复膨胀；重跑只复用或更新当前 active link。
+- [ ] 分类来源标签测试确认 `0.85` 不出现在 `raw_markdown/stem_text/solution_text` 的可见难度标签中，但可通过来源抽屉或 `metadata_snapshot` 追溯原始系数。
 
 建议提交：
 
@@ -348,19 +352,23 @@
   - `GET /api/v1/zjw/assets/questions/{source_question_id}/preview.png`
 - [ ] browser payload endpoint 必须调用真实来源表、清洗、整卷渲染、File Bridge、切题、草稿构建和审核追溯流程，不允许只保留 schema。
 - [ ] browser payload 的 `paper_html` 和题目 HTML 落库/渲染前必须过 `html_sanitizer`，`source_url` 及题目级 `source_url` 按 [design.md](./design.md) 6.1 节 HTML 清洗规则校验，禁止内网/非同站资源。
+- [ ] browser payload 以 `questions` 数组作为来源题权威列表；如果 `paper_html` 中包含重复题目 DOM，后端必须剥离或去重，最终来源题数量不得超过清洗后的 `questions.length`。
 - [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch`，逐条返回 accepted/rejected/discovered/skipped 统计。
 - [ ] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联、错误原因和 planned/actual MinerU call count。
+- [ ] 重试 API 必须区分 retry 与 refresh：普通 retry 修复当前来源版本失败阶段，显式 refresh 才创建新的 `source_version/render/split_run`；题目级 retry 不得触发采集、渲染或 MinerU。
 
 验收：
 
 - [ ] API tests 使用 fake collector，不访问网络。
 - [ ] browser payload 集成测试能从 payload 创建来源试卷和来源题，并进入后续流程，至少到 mock MinerU 后生成草稿。
+- [ ] browser payload 集成测试覆盖 `paper_html` 内含题目 DOM 且 `questions` 数组也包含同题的场景，断言来源题不重复。
 - [ ] browser payload HTML 清洗测试：`<script>`/事件属性/内网 `<img src>` 被拒或剥离，MathML 与合法公式标签保留。
 - [ ] URL import API 测试覆盖单详情页、列表页发现、多行混合输入、重复 URL、非法 URL、browser payload `source_url` 校验。
 - [ ] 业务错误使用现有 `BusinessError` 格式，所有 ZJW 专用错误码都有 HTTP 映射测试。
 - [ ] 批次返回 paper/question/render/split 状态统计。
 - [ ] 响应能展示 planned/actual MinerU call count。
 - [ ] 题目级重试不会触发 MinerU；试卷级 mineru 重试仍按每卷一次执行。
+- [ ] collect/render/mineru/split retry 测试确认不会默认创建新来源版本；只有 refresh 请求才会生成新的 `source_version` 并保留旧证据。
 
 建议提交：
 

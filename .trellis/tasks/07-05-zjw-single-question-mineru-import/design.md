@@ -29,8 +29,8 @@
 - 保存第三方账号、密码、Cookie 或浏览器会话。
 - 绕过审核直接发布正式题。
 - 智能组卷算法本身。
-- 组卷网纯试卷默认 LLM 切题。
-- 组卷网按题调用 MinerU 的默认路径。
+- 不提供组卷网纯试卷“默认 LLM 切题”的路径。
+- 不提供组卷网“按题调用 MinerU”的默认路径。
 
 ### 1.3 术语与缩写
 
@@ -310,9 +310,10 @@ flowchart TD
   Pure -- "否" --> HandoutSplit["讲义 LLM 辅助切题"]
   RuleSplit --> SplitRun["写 zjw_split_runs"]
   HandoutSplit --> SplitRun
-  SplitRun --> BuildDrafts["生成多道 QuestionDraft"]
-  BuildDrafts --> LinkDrafts["写 zjw_question_draft_links"]
-  LinkDrafts --> Classify["来源标签 + 现有分类服务"]
+  SplitRun --> LinkEvidence["写 zjw_question_draft_links\nsplit 证据"]
+  LinkEvidence --> BuildDrafts["生成多道 QuestionDraft"]
+  BuildDrafts --> UpdateLinks["回写 draft_id/metadata_snapshot"]
+  UpdateLinks --> Classify["来源标签 + 现有分类服务"]
   Classify --> Review["审核队列\n当前题 + 按需来源抽屉"]
   Review --> Publish{"人工发布?"}
   Publish -- "否" --> Pending["草稿待审"]
@@ -360,9 +361,9 @@ sequenceDiagram
   M->>DB: 写入 OcrBlock、ParsedPage 和任务阶段
   T->>S: 选择切题策略
   S->>Q: 对 ZJW 纯试卷执行规则切题
-  Q->>DB: 写入带证据的 split_run
-  Q->>D: 输出切题候选
-  D->>DB: 创建 QuestionDraft 和草稿关联
+  Q->>DB: 写入 split_run 和每题 link 切题证据
+  Q->>D: 输出 split_run 和待构建草稿的 link
+  D->>DB: 创建 QuestionDraft，并回写 link.draft_id / metadata_snapshot
   T->>DB: 执行分类并更新状态
   API-->>U: 返回批次/任务 ID 和状态
 ```
@@ -514,7 +515,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
   "grade": "高一",
   "document_type": "pure_paper",
   "split_strategy": "rule",
-  "paper_html": "<article class=\"paper\">...</article>",
+  "paper_html": "<section class=\"paper-header\">...</section>",
   "questions": [
     {
       "external_question_id": "q-1",
@@ -557,6 +558,12 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 - `paper_html` 和题目 HTML 都按不可信输入处理，渲染前必须清洗。
 - 浏览器 payload 不得携带 Cookie、账号标识或会话密钥。
 - payload 题目数量不得超过 200，`paper_html` 和单题 HTML 大小必须有后端上限；超过上限返回 `VALIDATION_ERROR`，避免把浏览器入口变成任意大 HTML 上传通道。
+
+结构化语义：
+
+- `questions` 数组是来源题生成的权威列表，parser 持久化来源题时以该数组为准。
+- `paper_html` 只承载试卷标题、说明、容器、样式或非题目材料；如果浏览器侧传入的 `paper_html` 已包含题目 DOM，`payload_adapter` 必须在归一化 HTML 中剥离或去重这些题块，避免 parser 同时从 `paper_html` 和 `questions` 解析出重复来源题。
+- payload 集成测试必须覆盖“`paper_html` 含重复题块 + `questions` 数组”场景，断言最终来源题数量等于 `questions.length`。
 
 #### 5.3.4 `GET /api/v1/zjw/imports/{batch_id}`
 
@@ -688,6 +695,13 @@ POST /api/v1/zjw/papers/{paper_id}/retry
 ```
 
 允许的试卷重试阶段：`collect`、`render`、`mineru`、`split`。
+
+重试与刷新语义：
+
+- `retry` 修复同一来源版本上的失败阶段，默认复用当前 `source_version`、`render_id`、`file_id`、`processing_task_id` 或 MinerU 结果中已经成功的部分。
+- `refresh=true` 才表示重新获取详情页或浏览器 payload，并创建新的来源题版本、render 和 split run。
+- 从 `collect` 重试时，如果只是前一次采集失败，成功后仍写当前批次和当前 URL 输入的失败恢复证据；如果用户要求重新获取已成功过的来源页面，必须走显式 refresh，而不是普通 retry。
+- 题目级 `split_match/draft/classify` 重试不得触发 `collect/render/mineru`，也不得创建新的 `source_version`。
 
 题目重试：
 
@@ -1065,6 +1079,8 @@ erDiagram
 #### 5.4.8 `zjw_question_draft_links`
 
 来源题到切题证据、草稿和正式题的桥接记录。
+
+该表在切题阶段先写入 split evidence，此时 `draft_id` 可以为空；草稿构建阶段只回写 `draft_id`、`markdown_hash`、`metadata_snapshot` 和错误状态，不应重复创建同一 `source_question_id` 的 active link。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1523,6 +1539,7 @@ ZJW 特有行为：
 职责：
 
 - 从切题结果构建多个 `QuestionDraft` 行。
+- 读取切题阶段已创建的 active `zjw_question_draft_links`，并在草稿创建后回写 link；不得绕过 link 直接创建孤立草稿。
 - 答案/解析优先来自来源 HTML 转换后的文本/Markdown。
 - 从 `OcrBlock` / `ParsedPage` 绑定来源页和块。
 - 计算题干/内容 hash。
@@ -1542,6 +1559,12 @@ ZJW 特有行为：
 | `source_pages/source_bbox/source_block_ids` | 切题证据 + OCR 绑定 |
 | `confidence` | 切题置信度 + 来源元数据完整度 |
 
+草稿正文边界：
+
+- `stem_text`、`answer_text`、`solution_text` 只保存题目内容，不拼接来源难度系数、细目表或审核证据。
+- `raw_markdown` 可保存规则切出的题目 Markdown；如果为了复用现有 source-label 分类路径而追加来源标签，只能追加后端生成的安全标签，如 `【知识点】函数概念与定义域`、`【难度】基础`，不得追加 `【难度系数】0.85` 或原始系数。
+- 原始 `difficulty_coefficient` 只进入来源表、link 的 `metadata_snapshot` 和审核来源抽屉，不进入分类 prompt 的可见题干。
+
 ### 7.12 分类来源标签提供器
 
 职责：
@@ -1550,10 +1573,13 @@ ZJW 特有行为：
 - 加载来源题元数据。
 - 将来源知识点转换为候选主题提示。
 - 向分类提示词和特征提供难度提示，而不是原始数值系数。
+- 输出分类专用的安全来源标签上下文，供现有分类服务优先尝试 source-label 规则分类。
 
 规则：
 
 - 不得把 `【难度系数】0.85` 注入可见题干或原始 prompt 中，也不得把它当作本地难度。
+- 可注入或传递的难度只能是 `difficulty_hint` 转换后的 `【难度】基础/中等/拔高`。
+- 若来源知识点无法匹配本地启用 topic，只能作为低置信候选或审核提示，不得直接写死为正式元数据。
 
 ### 7.13 前端审核体验
 
