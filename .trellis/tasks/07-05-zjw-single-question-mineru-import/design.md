@@ -405,6 +405,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
   - `zjw_split_runs`：旧 split run 置为 `superseded`，新 run 追加一行，并保存对应的 `source_version`、`origin_input_id`、`import_batch_id`。
   - `zjw_question_draft_links`：旧 active/unpublished link 可置为 `superseded`；已发布 link 保持 `published`，继续保存旧 `question_id` 追溯关系。`(tenant_id, source_question_id) WHERE status='active'` 部分唯一约束保证任一来源题同时只有一条 active link。
 - **既有草稿/正式题不被 refresh 自动删除**：已发布 `questions` 与人工编辑中的 `question_drafts` 保留，refresh 生成的新草稿走正常审核；是否替换由人工在审核阶段决定。
+- **正式题来源允许保留多版本历史**：如果人工审核时选择用 refresh 后的新草稿替换或更新同一道正式题，旧来源版本 link 和新来源版本 link 都可以指向同一个 `question_id`。系统不得用 `(tenant_id, question_id)` 的全局唯一约束强制只保留一条来源 link；当前主要来源应通过发布流程的当前指针、发布时间或显式状态判定，历史 `published` link 继续用于追溯。
 - refresh 不跨租户、不改 paper 的 `import_batch_id`（首次创建批次），但本次 refresh 的 `zjw_import_url_inputs` 归属发起 refresh 的当前批次，便于追溯「哪次批次触发了重刷」。
 - 浏览器 payload 遵守同一语义：`refresh=false` 命中既有详情页时只保留本次 `browser_payload_source_url` 输入证据并标记 `skipped`；`refresh=true` 时以本次 payload 的 `questions` 数组创建新的 `source_version`。
 - 如果 refresh 在 parse 前失败，仍必须在本次 `zjw_import_url_inputs.report_json` 中保存已获取或已提交的 `source_version`、`raw_html_path` / payload 快照路径和失败原因，避免“没有来源题版本行就无法回放失败输入”的追溯空洞。
@@ -720,6 +721,7 @@ POST /api/v1/zjw/papers/{paper_id}/retry
 - `retry` 修复同一来源版本上的失败阶段，默认复用当前 `source_version`、`render_id`、`file_id`、`processing_task_id` 或 MinerU 结果中已经成功的部分。
 - `/retry` 请求体不得包含 `refresh=true`，也不得通过 `retry_from=collect` 隐式刷新已成功的来源页面；如果用户要重新获取详情页或重新提交浏览器 payload，必须调用 URL 导入或 browser payload 导入接口并显式传 `refresh=true`。
 - 从 `collect` 重试时，如果只是前一次采集失败，成功后仍写当前批次和当前 URL 输入的失败恢复证据；如果用户要求重新获取已成功过的来源页面，必须走显式 refresh，而不是普通 retry。
+- retry 允许更新同一 URL 输入或同一 render/split run 的当前状态，但必须把每次尝试追加到 `report_json.retry_attempts` 或等价审计字段中，保留原始失败时间、错误码和重试操作者，避免“成功重试”抹掉失败证据。
 - 题目级 `split_match/draft/classify` 重试不得触发 `collect/render/mineru`，也不得创建新的 `source_version`。
 
 题目重试：
@@ -776,7 +778,7 @@ erDiagram
   PROCESSING_TASKS ||--o{ ZJW_PAPER_RENDERS : 承接
   PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : 追踪
   QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : 来源
-  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : 发布为
+  QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 来源历史
 
   ZJW_IMPORT_URL_INPUTS {
     uuid id PK
@@ -1106,6 +1108,8 @@ erDiagram
 
 该表在切题阶段先写入 split evidence，此时 `draft_id` 可以为空；草稿构建阶段只回写 `draft_id`、`markdown_hash`、`metadata_snapshot` 和错误状态，不应重复创建同一 `source_question_id` 的 active link。
 
+`question_id` 是发布追溯指针，不是全局去重键。refresh 后人工选择用新草稿替换或更新同一道正式题时，多个历史 link 可以指向同一个 `question_id`，以保留不同 `source_version/render/split_run` 的来源证据。若未来需要限制“当前主要来源”只能有一条，应新增明确的 current/primary 字段或使用正式题自身版本关系，不应对所有非空 `question_id` 建唯一约束。
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `id` | `UUID` | 是 | 主键 |
@@ -1135,7 +1139,7 @@ erDiagram
 | FK | source/split/file/task/draft/question 指针 |
 | 部分唯一约束 | `(tenant_id, source_question_id) WHERE status = 'active'` |
 | 部分唯一约束 | `(tenant_id, draft_id) WHERE draft_id IS NOT NULL` |
-| 部分唯一约束 | `(tenant_id, question_id) WHERE question_id IS NOT NULL` |
+| 索引 | `(tenant_id, question_id)`；允许同一正式题对应多个历史来源版本 link |
 | 索引 | `(tenant_id, file_id)` |
 | 索引 | `(tenant_id, processing_task_id)` |
 | 索引 | `(tenant_id, split_run_id)` |
@@ -1153,13 +1157,17 @@ stateDiagram-v2
   [*] --> pending
   pending --> accepted: 支持的详情页/列表页 URL
   pending --> rejected: 不支持的 URL 或纯关键词输入
-  accepted --> discovered: 列表页产出详情页 URL
-  accepted --> linked: 详情页 URL 已关联来源试卷
-  accepted --> skipped: 复用重复来源试卷且未 refresh
+  accepted --> discovered: 列表页完成发现并写入子详情页输入
+  accepted --> linked: 详情页或 browser payload source_url 已关联来源试卷
+  accepted --> skipped: 详情页复用重复来源试卷且未 refresh
   accepted --> blocked: 登录/验证码/付费/访问限制
   accepted --> failed: accepted 后采集或校验失败
-  discovered --> linked: 子详情页 URL 已关联
+  pending --> linked: collector_detail_url 子输入已关联来源试卷
+  pending --> skipped: collector_detail_url 子输入命中重复来源试卷
+  pending --> blocked: collector_detail_url 访问受限
+  pending --> failed: collector_detail_url 采集失败
   linked --> [*]
+  discovered --> [*]
   rejected --> [*]
   skipped --> [*]
   blocked --> [*]
@@ -1266,6 +1274,7 @@ storage/{file_id}/
 - 使用跳过列表和较低默认频率。真实站点 E2E 必须人工触发，且 `delay_ms >= 5000`。
 - 所有存储资源 API 必须校验路径包含关系和文件扩展名。
 - 浏览器 payload 端点必须只接受已认证的本地应用用户，并且仍然校验来源 URL。
+- 浏览器 payload 端点还必须执行同站 Origin/CSRF 校验或使用不会被第三方网页自动携带的显式认证令牌，避免外站网页借用户登录态向本地后端提交任意 HTML。
 
 #### 6.1.1 不可信 HTML 清洗
 
@@ -1682,6 +1691,8 @@ ZJW 特有行为：
 8. 添加索引和部分唯一约束。
 9. 为 `import_batches` 增加 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'` 列，并对既有行回填 `file_upload`；downgrade 时删除该列。
 10. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
+
+如果早期迁移已经为 `zjw_question_draft_links.question_id` 创建了 `(tenant_id, question_id) WHERE question_id IS NOT NULL` 唯一索引，必须追加迁移将其改为普通索引。该字段需要支持同一正式题关联多个历史来源版本 link，不能用唯一约束破坏 refresh 后的发布追溯。
 
 除 `import_batches.source_type` 外不修改既有表结构；`source_type` 带默认值且回填既有行，不影响现有普通导入。除非实现时发现既有 `files`/`processing_tasks` 缺少必要索引。
 

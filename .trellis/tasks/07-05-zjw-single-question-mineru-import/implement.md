@@ -447,6 +447,7 @@
 - [ ] 上下文重试入口：
   - 试卷级：render/mineru/split。
   - 题目级：split_match/draft/classify。
+- [ ] 发布回写前补齐正式题多版本来源追溯约束：同一个 `question_id` 可以关联多个历史 `zjw_question_draft_links`；若当前 schema 存在 `uq_zjw_links_question` 这类非空 `question_id` 唯一索引，追加迁移改为普通索引，并更新模型。
 
 验收：
 
@@ -454,6 +455,7 @@
 - [ ] 用户可以按需打开来源预览和切题证据。
 - [ ] 非 ZJW 普通审核流程不受影响。
 - [ ] 发布后 link 回写 `question_id`。
+- [ ] refresh 后将新草稿发布为同一道正式题的替换/更新版本时，新旧来源版本 link 可同时保留并指向同一个 `question_id`；正式题反查来源时能看到版本历史，而不是只剩最新来源。
 
 建议提交：
 
@@ -508,7 +510,7 @@
 | REQ-008 纯试卷规则切题 | Phase 5, Phase 6.5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
 | REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |
 | REQ-010 草稿生成 | Phase 6, Phase 6.5, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file；refresh 复用 `file_id` 时不清空旧版本草稿 |
-| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 6.5, Phase 7, Phase 8 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯 |
+| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 6.5, Phase 7, Phase 8, Phase 9 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯；同一正式题可保留多个历史来源版本 link |
 | REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开 |
 | REQ-013 重试粒度 | Phase 5, Phase 6.5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU；`/retry` 不创建新来源版本 |
 | REQ-014 合规边界 | Phase 2, Phase 3, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
@@ -569,6 +571,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 - `backend/app/utils/errors.py`
 - `backend/app/models/zjw_*.py`
 - `backend/app/models/zjw_paper_render.py`
+- `backend/app/models/zjw_question_draft_link.py`
 - `backend/alembic/versions/*zjw*.py`
 - `backend/app/api/drafts.py`
 - `scripts/zjw/*`

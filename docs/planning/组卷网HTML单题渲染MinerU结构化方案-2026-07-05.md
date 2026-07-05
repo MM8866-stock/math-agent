@@ -4,7 +4,7 @@ generated_at: 2026-07-05T00:00:00+08:00
 task_type: trellis-complex-planning
 trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
 status: in_progress
-version: 4.4
+version: 4.5
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
@@ -46,6 +46,7 @@ math-agent 导入层
 - 不新增 `zjw_batches`，复用 `import_batches`。
 - 不新增 `zjw_mineru_results`，复用 `files`、`processing_tasks`、`OcrBlock`、`ParsedPage`。
 - 难度系数原样保存，`0.85` 表示更容易，转换为 `基础/中等/拔高` 后再参与分类上下文。
+- refresh 后如果用新草稿替换或更新同一道正式题，`zjw_question_draft_links` 必须保留新旧来源版本历史，不用 `question_id` 唯一约束挤掉旧证据。
 - 审核页必须是交互式工作区：题目队列、当前题编辑、来源抽屉/标签页、按需大图预览；不要把所有信息堆在一个高密度页面里。
 
 ### 1.1 URL 来源定义
@@ -83,7 +84,7 @@ flowchart TD
   Commit --> Finish["Phase 3 Finish\n总结/归档"]
 ```
 
-当前状态：in_progress。Phase 0 到 Phase 6 已提交完成；复查后新增 Phase 6.5「ZJW 主流水线分流和版本安全接入」，必须先完成该阶段，再公开合并 Phase 7「ZJW API、批次状态和重试入口」。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
+当前状态：in_progress。Phase 0 到 Phase 6.5 已提交完成；当前执行焦点是 Phase 7「ZJW API、批次状态和重试入口」。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
 
 ## 3. 文档类型切题策略
 
@@ -231,7 +232,7 @@ erDiagram
   FILES ||--o{ QUESTION_DRAFTS : 产出
   PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : 追踪
   QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : 来源
-  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : 发布为
+  QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 来源历史
 
   ZJW_IMPORT_URL_INPUTS {
     uuid id PK
@@ -319,7 +320,7 @@ erDiagram
 | `zjw_source_questions` | HTML 解析出的来源题，按 `source_version` 保存题号、题型、难度、知识点、答案解析、单题预览和触发批次 |
 | `zjw_paper_renders` | 整卷渲染版本，保存归一化 HTML、本地资源、整卷 PDF、hash、file 指针、`source_version` 和触发批次 |
 | `zjw_split_runs` | 一次切题运行，保存规则版本、策略、MinerU hash、匹配统计、切题报告、`source_version` 和触发批次 |
-| `zjw_question_draft_links` | 来源题到草稿/正式题的桥，保存 markdown span、page range、block ids、split evidence |
+| `zjw_question_draft_links` | 来源题到草稿/正式题的桥，保存 markdown span、page range、block ids、split evidence；同一正式题允许保留多个历史来源版本 link |
 
 ## 7. API 设计
 
@@ -402,6 +403,7 @@ npm run build
 - 讲义 fixture 能路由到 LLM mock，且与组卷网 pure-paper 路径分离。
 - URL 导入和浏览器 payload 导入都能进入同一来源追溯、整卷渲染、切题、草稿生成和审核链路。
 - 每道草稿都有来源题、split run、markdown span、page range、block ids 和 preview。
+- refresh 后用新草稿替换或更新同一道正式题时，新旧来源版本 link 都能保留并反查同一个 `question_id`。
 - 审核页默认低密度，来源信息按需展开。
 
 ## 12. 变更记录
@@ -417,3 +419,4 @@ npm run build
 | 2026-07-05 | 4.2 | 补清 URL 来源：单 URL、批量 URL、列表页派生、browser payload `source_url` 均作为输入证据追溯 |
 | 2026-07-06 | 4.3 | 同步任务进入执行阶段后的阶段顺序、版本追溯字段和中文化图示标签 |
 | 2026-07-06 | 4.4 | 补充 Phase 6.5 主流水线分流，修正 link 与草稿生成顺序，明确 MinerU 复用预算展示 |
+| 2026-07-06 | 4.5 | 细化正式题多版本来源追溯，修正当前阶段状态 |
