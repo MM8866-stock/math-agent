@@ -1,14 +1,14 @@
 # 组卷网试卷规则切题 MinerU 导入集成技术设计
 
-## 1. Introduction
+## 1. 引言
 
-### 1.1 Purpose
+### 1.1 目的
 
-本文档定义 `math-agent` 中“组卷网试卷规则切题 MinerU 导入集成”的技术方案，供后端、前端、测试和后续实现 agent 使用。
+本文档定义 `math-agent` 中“组卷网试卷规则切题 MinerU 导入集成”的技术方案，供后端、前端、测试和后续实现代理使用。
 
 方案已经从上一版“每题 PDF 调 MinerU”调整为“整卷一次 MinerU + 纯试卷规则切题”。调整原因是 MinerU 按次收费，单题调用会显著放大费用和耗时；而组卷网题目基本以成套试卷出现，题号、题型、答案解析和细目表足够支撑规则切题。
 
-### 1.2 Scope
+### 1.2 范围
 
 范围内：
 
@@ -19,7 +19,7 @@
 - MinerU 复用：每张来源试卷默认一次 MinerU，复用现有 `OcrBlock` / `ParsedPage` / `full.md`。
 - 切题策略：纯试卷规则切题；讲义 LLM 辅助切题；组卷网默认走纯试卷规则切题。
 - 草稿生成：一次整卷 MinerU 结果生成多道 `QuestionDraft`。
-- 来源追溯：来源试卷、来源题、整卷 render、split run、file、task、draft、question 全链路可查。
+- 来源追溯：来源试卷、来源题、整卷渲染、切题运行、文件、任务、草稿、正式题全链路可查。
 - 审核交互：队列式审核、按需来源抽屉/标签页/弹窗，不做高密度大杂烩页面。
 - 数据库迁移、API 合约、存储布局、测试策略、回滚策略。
 
@@ -32,21 +32,21 @@
 - 组卷网纯试卷默认 LLM 切题。
 - 组卷网按题调用 MinerU 的默认路径。
 
-### 1.3 Definitions and Acronyms
+### 1.3 术语与缩写
 
-| Term | Definition |
+| 术语 | 定义 |
 |---|---|
 | ZJW | 组卷网/学科网题源页面，主要指 `zujuan.xkw.com` |
 | URL 输入证据 | 用户、浏览器 payload 或 collector 本次提交/发现的一条 URL 记录，对应 `zjw_import_url_inputs` |
 | 来源试卷 | 一个组卷网试卷详情页，对应 `zjw_source_papers` |
 | 来源题 | 从 HTML 中识别出的单题来源证据，对应 `zjw_source_questions` |
-| Paper Render | 整张试卷渲染产物，对应 `zjw_paper_renders` |
-| Split Run | 一次切题运行，记录策略、版本、证据和质量汇总 |
-| Pure Paper | 题号连续、题型分区明确的成套试卷 |
-| Handout | 知识点讲解 + 例题 + 练习混排的讲义 |
-| Difficulty Coefficient | 来源页面难度系数，通常数值越高越容易 |
+| 试卷渲染 | 整张试卷渲染产物，对应 `zjw_paper_renders` |
+| 切题运行 | 一次切题运行，记录策略、版本、证据和质量汇总 |
+| 纯试卷 | 题号连续、题型分区明确的成套试卷 |
+| 讲义 | 知识点讲解 + 例题 + 练习混排的讲义 |
+| 难度系数 | 来源页面难度系数，通常数值越高越容易 |
 
-### 1.4 References
+### 1.4 参考资料
 
 - PRD: [prd.md](./prd.md)
 - 实施计划: [implement.md](./implement.md)
@@ -55,9 +55,9 @@
 - math-tutor 参考方案: `/mnt/c/Users/Meng/Documents/CodexProject/math-tutor/XKW_SMART_PAPER_TECHNICAL_DESIGN.md`
 - math-tutor 参考实现: `backend/services/xkw_adapter.py`、`backend/services/zjw_service.py`、`backend/repositories/zjw_repository.py`、`backend/zjw_database.py`
 
-## 2. System Overview
+## 2. 系统概览
 
-### 2.1 System Context
+### 2.1 系统上下文
 
 现有 `math-agent` 主链路是“文件导入 -> MinerU -> 切题 -> 分类 -> 审核 -> 发布”。组卷网集成新增的是上游来源域和纯试卷规则切题能力：
 
@@ -69,7 +69,7 @@
 
 组卷网来源域不替代 `QuestionDraft`、`Question`、`ProcessingTask` 或 MinerU 产物表。
 
-### 2.2 High-Level Architecture
+### 2.2 高层架构
 
 ```mermaid
 flowchart LR
@@ -83,30 +83,30 @@ flowchart LR
   end
 
   subgraph Api["FastAPI /api/v1"]
-    ZjwApi["zjw router"]
-    FileApi["files/tasks router"]
-    DraftApi["question-drafts router"]
+    ZjwApi["zjw 路由"]
+    FileApi["files/tasks 路由"]
+    DraftApi["question-drafts 路由"]
   end
 
   subgraph ZjwDomain["组卷网来源域"]
     UrlRules["url_rules\n域名校验/详情页识别"]
-    Collector["collector\n低频下载/skip list/报告"]
+    Collector["collector\n低频下载/跳过列表/报告"]
     Parser["parser\n试卷/来源题/细目表"]
     Previewer["previewer\n单题 HTML/PNG 预览"]
     PaperRenderer["paper_renderer\n整卷 HTML -> PDF"]
-    Bridge["file_bridge\npaper render -> File/Task"]
+    Bridge["file_bridge\n试卷渲染 -> File/Task"]
     Router["split_strategy_router\npure_paper/handout"]
     RuleSplitter["paper_rule_splitter\n纯试卷规则切题"]
     HandoutSplitter["handout_llm_splitter\n讲义 LLM 辅助"]
-    Builder["draft_builder\nsplit result -> drafts"]
+    Builder["draft_builder\n切题结果 -> drafts"]
     Labels["source_label_provider\n来源知识点/难度上下文"]
   end
 
   subgraph Existing["现有导入链路"]
-    MinerU["MinerU stage\n每卷一次"]
+    MinerU["MinerU 阶段\n每卷一次"]
     Normalizer["normalizer\nOcrBlock/ParsedPage"]
-    Classifier["classification"]
-    Publisher["review/publish"]
+    Classifier["分类服务"]
+    Publisher["审核/发布"]
   end
 
   subgraph Database["PostgreSQL"]
@@ -145,44 +145,44 @@ flowchart LR
   ImportCenter --> FileApi
 ```
 
-### 2.3 Task Lifecycle
+### 2.3 任务生命周期
 
 ```mermaid
 flowchart TD
-  Plan["Phase 1 Plan\nprd.md + design.md + implement.md"] --> Review["人工评审\n确认完整交付范围和风险"]
+  Plan["Phase 1 规划\nprd.md + design.md + implement.md"] --> Review["人工评审\n确认完整交付范围和风险"]
   Review --> Start{"task.py start?"}
   Start -- "未确认" --> Plan
-  Start -- "确认" --> Execute["Phase 2 Execute\n分阶段实现"]
+  Start -- "确认" --> Execute["Phase 2 执行\n分阶段实现"]
   Execute --> Gate["质量门禁\nlint/type/test/migration/build"]
   Gate --> ReviewDiff["代码审查\n功能/安全/数据流"]
   ReviewDiff --> SpecUpdate["必要时更新 .trellis/spec"]
   SpecUpdate --> Commit["本地 commit"]
-  Commit --> Finish["Phase 3 Finish\n总结/归档"]
+  Commit --> Finish["Phase 3 收尾\n总结/归档"]
 ```
 
 当前设计文档完成后仍处于 planning。不得在未确认前实现代码。
 
-### 2.4 Key Components
+### 2.4 关键组件
 
-| Component | Responsibility | Not Responsible For |
+| 组件 | 职责 | 不负责 |
 |---|---|---|
-| `zjw` API router | URL 导入、批次查询、试卷/题目预览、重试请求 | 不直接解析 HTML 或发布题 |
+| `zjw` API 路由 | URL 导入、批次查询、试卷/题目预览、重试请求 | 不直接解析 HTML 或发布题 |
 | `url_rules.py` | URL 校验、canonical 归一、详情页识别 | 不访问网络 |
 | `url_input_service.py` | 保存手动 URL、批量 URL、collector 派生 URL、browser payload `source_url` 的输入证据 | 不把列表页直接当来源试卷 |
-| `collector.py` | 低频采集、skip list、运行脚本、保存报告 | 不直接写正式题库 |
-| `parser.py` | raw HTML -> source paper/source questions | 不决定最终 MinerU 文本 |
+| `collector.py` | 低频采集、跳过列表、运行脚本、保存报告 | 不直接写正式题库 |
+| `parser.py` | raw HTML -> 来源试卷/来源题 | 不决定最终 MinerU 文本 |
 | `previewer.py` | 单题 HTML/PNG 预览生成 | 不调用 MinerU |
 | `paper_renderer.py` | 整卷 HTML -> PDF | 不生成每题 MinerU 输入 |
-| `file_bridge.py` | paper render -> `File` + `ProcessingTask` | 不重复实现任务状态机 |
+| `file_bridge.py` | 试卷渲染产物 -> `File` + `ProcessingTask` | 不重复实现任务状态机 |
 | `split_strategy_router.py` | 判断 `pure_paper` / `handout` 路径 | 不执行具体切题 |
 | `paper_rule_splitter.py` | 纯试卷规则切题 | 不默认调用 LLM |
 | `handout_llm_splitter.py` | 讲义 LLM 辅助切题 | 不用于组卷网默认路径 |
-| `draft_builder.py` | split result -> multiple `QuestionDraft` | 不重新调用 MinerU |
+| `draft_builder.py` | 切题结果 -> 多个 `QuestionDraft` | 不重新调用 MinerU |
 | `source_label_provider.py` | 来源知识点/难度提示 -> 分类上下文 | 不直接发布正式题 |
 
-## 3. Design Considerations
+## 3. 设计考虑
 
-### 3.1 Assumptions
+### 3.1 前提假设
 
 - 用户只提交自己有权访问的公开页面 URL。
 - 组卷网页面能显示题号、题型、答案、解析、难度系数和知识点，但字段可能缺失。
@@ -191,7 +191,7 @@ flowchart TD
 - MinerU 按次收费，应以“每卷一次”为默认成本边界。
 - 审核页的信息应按任务流逐步展开，而不是把所有证据同时铺满。
 
-### 3.2 Constraints
+### 3.2 约束
 
 - 数据库为 PostgreSQL，迁移使用 Alembic。
 - 新增表必须包含 `tenant_id`。
@@ -200,9 +200,9 @@ flowchart TD
 - 采集脚本必须低频，真实站点 E2E 只能人工触发。
 - 审核页展示来源 PNG 必须走受控接口，不开放整个 `storage/`。
 
-### 3.3 Dependencies
+### 3.3 依赖
 
-| Dependency | Purpose |
+| 依赖 | 用途 |
 |---|---|
 | FastAPI | ZJW API、批次查询、重试和预览 |
 | SQLAlchemy + Alembic | 模型和迁移 |
@@ -211,12 +211,12 @@ flowchart TD
 | Playwright | 页面采集、整卷渲染、单题预览 |
 | BeautifulSoup/lxml | HTML 解析 |
 | MinerUClient | 整卷 PDF 结构化解析 |
-| Existing classification service | 来源知识点和难度提示进入分类建议 |
-| Next.js frontend | 导入入口、审核队列、来源抽屉 |
+| 现有分类服务 | 来源知识点和难度提示进入分类建议 |
+| Next.js 前端 | 导入入口、审核队列、来源抽屉 |
 
-### 3.4 Risks
+### 3.4 风险
 
-| Risk | Impact | Mitigation |
+| 风险 | 影响 | 缓解 |
 |---|---|---|
 | 页面 DOM 变化 | 字段错位或解析失败 | selector profile 版本化，保留 raw HTML 和 fixture |
 | MinerU 整卷 Markdown 与 HTML 来源题对齐失败 | 草稿错位 | split run 记录匹配证据；低置信进入人工复核 |
@@ -227,9 +227,9 @@ flowchart TD
 | 审核页信息密度过高 | 用户审核压力大、误操作 | 队列式布局，来源信息默认折叠，按需打开 |
 | 访问限制/验证码 | 批次失败 | 标记 `blocked`，不绕过，不保存登录态 |
 
-## 4. Architectural Strategies
+## 4. 架构策略
 
-### 4.1 Strategy Selection
+### 4.1 策略选择
 
 选用“来源证据表 + 整卷渲染 + 每卷一次 MinerU + 规则切题 + 交互式审核”的架构：
 
@@ -241,21 +241,21 @@ flowchart TD
 - `zjw_split_runs` 记录切题策略、规则版本、匹配证据和质量报告。
 - 来源元数据通过 link 表反查，不塞进 `QuestionDraft` 大表。
 
-### 4.2 Alternatives Considered
+### 4.2 备选方案
 
-| Option | Pros | Cons | Decision |
+| 方案 | 优点 | 缺点 | 结论 |
 |---|---|---|---|
-| 每题 PDF -> 每题 MinerU | 题界非常稳定 | MinerU 按次收费，慢且性价比低 | Rejected |
-| 整卷 PDF -> LLM 切题 | 实现通用 | 组卷网纯试卷题界清晰，LLM 慢且成本高 | Rejected for ZJW |
-| 直接 HTML 文本入库 | 快，少一次 MinerU | 数学公式、图形、表格和检索证据弱 | Rejected |
-| 独立 ZJW 题库表直接发布 | 与 math-tutor 类似，实现短 | 绕过现有审核、分类、去重和文件状态系统 | Rejected |
-| 整卷 PDF -> MinerU -> 规则切题 | 每卷一次 MinerU，复用现有审核链路 | 需要完善规则和证据记录 | Selected |
-| 讲义规则切题 | 快 | 讲解文字和题目混排，规则边界不稳定 | Rejected |
-| 讲义 LLM 辅助切题 | 适配复杂文本 | 慢、成本高 | Selected only for handout |
+| 每题 PDF -> 每题 MinerU | 题界非常稳定 | MinerU 按次收费，慢且性价比低 | 不采用 |
+| 整卷 PDF -> LLM 切题 | 实现通用 | 组卷网纯试卷题界清晰，LLM 慢且成本高 | 组卷网不采用 |
+| 直接 HTML 文本入库 | 快，少一次 MinerU | 数学公式、图形、表格和检索证据弱 | 不采用 |
+| 独立 ZJW 题库表直接发布 | 与 math-tutor 类似，实现短 | 绕过现有审核、分类、去重和文件状态系统 | 不采用 |
+| 整卷 PDF -> MinerU -> 规则切题 | 每卷一次 MinerU，复用现有审核链路 | 需要完善规则和证据记录 | 采用 |
+| 讲义规则切题 | 快 | 讲解文字和题目混排，规则边界不稳定 | 不采用 |
+| 讲义 LLM 辅助切题 | 适配复杂文本 | 慢、成本高 | 仅讲义采用 |
 
-### 4.3 Key Architectural Decisions
+### 4.3 关键架构决策
 
-| Decision | Rationale | Requirement |
+| 决策 | 原因 | 需求 |
 |---|---|---|
 | ADR-ZJW-001 复用 `import_batches` | 用户已在导入中心按批次管理文件 | REQ-002 |
 | ADR-ZJW-002 每张试卷一个 `File` | 降低 MinerU 调用次数，复用现有任务中心 | REQ-006 |
@@ -268,9 +268,9 @@ flowchart TD
 | ADR-ZJW-009 审核信息按需展开 | 避免信息密度过高影响使用 | REQ-012 |
 | ADR-ZJW-010 URL 输入证据独立建模 | 用户提交 URL、collector 派生 URL、browser payload `source_url` 必须可追溯，不能只保存最终详情页 | REQ-001, REQ-015 |
 
-## 5. System Architecture
+## 5. 系统架构
 
-### 5.1 End-to-End Flow
+### 5.1 端到端流程
 
 ```mermaid
 flowchart TD
@@ -280,7 +280,7 @@ flowchart TD
   InputRows --> InputType{"入口类型?"}
   InputType -- "详情页 URL" --> DetailList["详情页 URL 列表"]
   InputType -- "列表/搜索结果页 URL" --> Discover["Collector 低频收集详情页链接"]
-  InputType -- "browser payload" --> PayloadPaper["校验 source_url\n保存 payload HTML"]
+  InputType -- "浏览器 payload" --> PayloadPaper["校验 source_url\n保存 payload HTML"]
   Discover --> DiscoveredRows["写 collector 派生 URL 输入\n关联父级列表 URL"]
   DiscoveredRows --> DetailList
   DetailList --> SkipPaper{"来源试卷已存在且未 refresh?"}
@@ -293,12 +293,12 @@ flowchart TD
   QuestionRows --> Preview["生成单题审核预览 HTML/PNG"]
   QuestionRows --> RenderPaper["整卷图片本地化并渲染 PDF"]
   RenderPaper --> RenderCheck{"整卷 PDF 可打开?"}
-  RenderCheck -- "否" --> RenderFailed["paper render failed"]
+  RenderCheck -- "否" --> RenderFailed["试卷渲染失败"]
   RenderCheck -- "是" --> PaperRenderRow["写 zjw_paper_renders"]
-  PaperRenderRow --> FileBridge["创建 1 个 File/ProcessingTask/link context"]
-  FileBridge --> MinerU["现有 MinerU stage\n每卷一次"]
+  PaperRenderRow --> FileBridge["创建 1 个 File/ProcessingTask/关联上下文"]
+  FileBridge --> MinerU["现有 MinerU 阶段\n每卷一次"]
   MinerU --> MinerUOk{"MinerU 成功?"}
-  MinerUOk -- "否" --> MinerUFailed["task/file/paper failed"]
+  MinerUOk -- "否" --> MinerUFailed["任务/文件/试卷失败"]
   MinerUOk -- "是" --> Route["切题策略路由"]
   Route --> Pure{"document_type=pure_paper?"}
   Pure -- "是" --> RuleSplit["规则切题\n不调用 LLM"]
@@ -314,47 +314,47 @@ flowchart TD
   Publish -- "是" --> Question["写 questions 并回写 question_id"]
 ```
 
-### 5.2 Sequence Diagram
+### 5.2 时序图
 
 ```mermaid
 sequenceDiagram
-  participant U as User
+  participant U as 用户
   participant API as ZJW API
-  participant C as Collector
-  participant P as Parser
-  participant R as Paper Renderer
+  participant C as 采集器
+  participant P as 解析器
+  participant R as 试卷渲染器
   participant B as File Bridge
   participant T as ProcessingTask
-  participant M as MinerU Stage
-  participant S as Split Router
-  participant Q as Rule Splitter
-  participant D as Draft Builder
+  participant M as MinerU 阶段
+  participant S as 切题路由
+  participant Q as 规则切题器
+  participant D as 草稿构建器
   participant DB as PostgreSQL
 
-  U->>API: POST /api/v1/zjw/imports/urls or /browser-payload
-  API->>DB: create import_batch + url_input rows
-  API->>C: collect urls with skip list and parent input ids
-  C->>DB: insert discovered url_input rows + upsert source_papers
-  Note over API,P: browser payload skips downloader but still validates source_url and writes the same source tables
-  C->>P: parse raw HTML
-  P->>DB: insert source_questions
-  P->>R: render whole paper PDF + question previews
-  R->>DB: insert paper_render
-  R->>B: bridge paper PDF
-  B->>DB: create one File + one ProcessingTask
-  B->>T: dispatch existing import task
-  T->>M: run mineru stage once
-  M->>DB: write OcrBlock + ParsedPage + task stage
-  T->>S: choose split strategy
-  S->>Q: pure paper rule split for ZJW
-  Q->>DB: write split_run with evidence
-  Q->>D: split candidates
-  D->>DB: create QuestionDraft rows + draft links
-  T->>DB: run classification and update statuses
-  API-->>U: batch/task ids and status
+  U->>API: POST /api/v1/zjw/imports/urls 或 /browser-payload
+  API->>DB: 创建 import_batch 和 url_input 记录
+  API->>C: 携带 skip list 和父级 input id 执行采集
+  C->>DB: 写入派生 url_input 并 upsert source_papers
+  Note over API,P: 浏览器 payload 跳过下载器，但仍校验 source_url 并写入同一来源表
+  C->>P: 解析 raw HTML
+  P->>DB: 写入 source_questions
+  P->>R: 渲染整卷 PDF 和题目预览
+  R->>DB: 写入 paper_render
+  R->>B: 桥接试卷 PDF
+  B->>DB: 创建一个 File 和一个 ProcessingTask
+  B->>T: 派发现有导入任务
+  T->>M: 执行一次 MinerU 阶段
+  M->>DB: 写入 OcrBlock、ParsedPage 和任务阶段
+  T->>S: 选择切题策略
+  S->>Q: 对 ZJW 纯试卷执行规则切题
+  Q->>DB: 写入带证据的 split_run
+  Q->>D: 输出切题候选
+  D->>DB: 创建 QuestionDraft 和草稿关联
+  T->>DB: 执行分类并更新状态
+  API-->>U: 返回批次/任务 ID 和状态
 ```
 
-### 5.2.1 URL Source Model
+### 5.2.1 URL 来源模型
 
 URL 导入有两个层级：输入 URL 和来源试卷 URL。
 
@@ -364,35 +364,35 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 - browser payload 入口不依赖 collector 下载页面，但 `source_url` 仍必须通过同一域名、scheme 和详情页模式校验，并作为 `input_kind=browser_payload_source_url` 的输入证据保存。
 - 重复详情页跳过时，不创建重复 `zjw_source_papers`，但仍保留本次 `zjw_import_url_inputs`，让批次报告解释本次提交的处理结果。
 
-Input kind:
+输入类型：
 
-| Kind | Created by | Page type | Parent |
+| 类型 | 创建方 | 页面类型 | 父级 |
 |---|---|---|---|
-| `manual_detail_url` | URL 导入表单单个或多行详情页 URL | `detail` | none |
-| `manual_list_url` | URL 导入表单列表页/搜索结果页 URL | `list` | none |
+| `manual_detail_url` | URL 导入表单单个或多行详情页 URL | `detail` | 无 |
+| `manual_list_url` | URL 导入表单列表页/搜索结果页 URL | `list` | 无 |
 | `collector_detail_url` | collector 从列表页发现的详情页 URL | `detail` | `manual_list_url` |
-| `browser_payload_source_url` | browser payload request `source_url` | `detail` | none |
+| `browser_payload_source_url` | 浏览器 payload 请求中的 `source_url` | `detail` | 无 |
 
-### 5.3 API Design
+### 5.3 API 设计
 
-#### 5.3.1 Endpoints
+#### 5.3.1 端点
 
-| Method | Path | Description | Delivery |
+| 方法 | 路径 | 说明 | 交付 |
 |---|---|---|---|
-| `POST` | `/api/v1/zjw/imports/urls` | 提交单个/批量列表页或详情页 URL 并创建批次 | Required |
-| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入并进入同一主流程 | Required |
-| `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询 ZJW 批次、来源试卷、来源题和阶段状态 | Required |
-| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | Required |
-| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | Required |
-| `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、关联 draft/question | Required |
-| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | Required |
-| `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | Required |
+| `POST` | `/api/v1/zjw/imports/urls` | 提交单个/批量列表页或详情页 URL 并创建批次 | 必交付 |
+| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入并进入同一主流程 | 必交付 |
+| `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询 ZJW 批次、来源试卷、来源题和阶段状态 | 必交付 |
+| `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | 必交付 |
+| `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | 必交付 |
+| `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、关联 draft/question | 必交付 |
+| `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | 必交付 |
+| `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | 必交付 |
 
 #### 5.3.2 `POST /api/v1/zjw/imports/urls`
 
 该接口是组卷网 URL 导入的显式入口。URL 来自用户在前端 URL 导入表单中的输入：可以是单个详情页 URL，也可以是多行批量粘贴的列表页/搜索结果页/详情页 URL。接口不接受搜索关键词，不读取用户浏览器地址栏，也不从 Cookie、历史记录或账号态中推断 URL。
 
-Request:
+请求：
 
 ```json
 {
@@ -409,22 +409,22 @@ Request:
 }
 ```
 
-Allowed `input_mode` values:
+允许的 `input_mode` 值：
 
-| Value | Meaning |
+| 值 | 含义 |
 |---|---|
 | `manual_single` | 前端单 URL 输入框提交 |
 | `manual_batch` | 前端多行文本/批量粘贴提交 |
 
-Backend classification per URL:
+后端对每条 URL 的分类：
 
-| Classification | Rule | Result |
+| 分类 | 规则 | 结果 |
 |---|---|---|
-| `detail` | supported host + detail pattern such as `/123p1.html` | write input row, download detail page, create/reuse `zjw_source_papers` |
-| `list` | supported host but not detail pattern, and path belongs to supported paper/list/search pages | write input row, collector discovers detail URLs under `limit_per_page` |
-| `unsupported` | third-party host, keyword only, account/captcha/payment/login-only URL, unsupported path | write rejected input row or return business error before collector |
+| `detail` | 支持的域名 + `/123p1.html` 这类详情页模式 | 写入输入记录，下载详情页，创建/复用 `zjw_source_papers` |
+| `list` | 支持的域名但不是详情页，且路径属于支持的试卷列表/搜索页 | 写入输入记录，collector 在 `limit_per_page` 限制内发现详情页 URL |
+| `unsupported` | 第三方域名、纯关键词、账号/验证码/付费/登录限定 URL、不支持路径 | 写入 rejected 输入记录，或在 collector 前返回业务错误 |
 
-Response `202`:
+`202` 响应：
 
 ```json
 {
@@ -444,9 +444,9 @@ Response `202`:
 }
 ```
 
-Errors:
+错误：
 
-| Status | Code | Case |
+| 状态码 | 错误码 | 场景 |
 |---|---|---|
 | 400 | `INVALID_ARGUMENT` | URL 为空、delay 太低、limit 超范围 |
 | 422 | `UNSUPPORTED_SOURCE_URL` | 域名或 URL 形态不支持 |
@@ -457,9 +457,9 @@ Errors:
 
 #### 5.3.3 `POST /api/v1/zjw/imports/browser-payload`
 
-Browser payload 是完整交付入口，不是只预留 schema。它用于用户在浏览器已打开组卷网页面时，把页面结构化数据提交给本地后端。URL 来源来自 payload 顶层 `source_url`，题目级 `source_url` 可继承顶层值或覆盖为同站详情页 URL。后端仍必须执行 URL 校验、`zjw_import_url_inputs` 证据落库、来源表落库、整卷渲染、每卷一次 MinerU、规则切题、草稿审核和发布链路。
+浏览器 payload 是完整交付入口，不是只预留 schema。它用于用户在浏览器已打开组卷网页面时，把页面结构化数据提交给本地后端。URL 来源来自 payload 顶层 `source_url`，题目级 `source_url` 可继承顶层值或覆盖为同站详情页 URL。后端仍必须执行 URL 校验、`zjw_import_url_inputs` 证据落库、来源表落库、整卷渲染、每卷一次 MinerU、规则切题、草稿审核和发布链路。
 
-Request:
+请求：
 
 ```json
 {
@@ -486,7 +486,7 @@ Request:
 }
 ```
 
-Response `202` mirrors URL import:
+`202` 响应与 URL 导入保持一致：
 
 ```json
 {
@@ -499,17 +499,17 @@ Response `202` mirrors URL import:
 }
 ```
 
-Validation:
+校验：
 
-- `source_url` still must pass supported source URL rules.
-- `source_url` is persisted as `input_kind=browser_payload_source_url`.
-- Top-level `source_url` and per-question `source_url` must resolve to supported detail URLs. Per-question overrides are only accepted for the same source site.
-- `paper_html` and question HTML are treated as untrusted input and sanitized before rendering.
-- Browser payload must not carry cookies, account identifiers or session secrets.
+- `source_url` 仍必须通过支持的来源 URL 规则。
+- `source_url` 按 `input_kind=browser_payload_source_url` 持久化。
+- 顶层 `source_url` 和题目级 `source_url` 都必须解析为受支持的详情页 URL。题目级覆盖只接受同一来源站点。
+- `paper_html` 和题目 HTML 都按不可信输入处理，渲染前必须清洗。
+- 浏览器 payload 不得携带 Cookie、账号标识或会话密钥。
 
 #### 5.3.4 `GET /api/v1/zjw/imports/{batch_id}`
 
-Response:
+响应：
 
 ```json
 {
@@ -571,7 +571,7 @@ Response:
 
 #### 5.3.5 `GET /api/v1/zjw/questions/{source_question_id}`
 
-Response:
+响应：
 
 ```json
 {
@@ -612,9 +612,9 @@ Response:
 }
 ```
 
-#### 5.3.6 Retry APIs
+#### 5.3.6 重试 API
 
-Paper retry:
+试卷重试：
 
 ```http
 POST /api/v1/zjw/papers/{paper_id}/retry
@@ -628,9 +628,9 @@ POST /api/v1/zjw/papers/{paper_id}/retry
 }
 ```
 
-Allowed paper retry stages: `collect`、`render`、`mineru`、`split`。
+允许的试卷重试阶段：`collect`、`render`、`mineru`、`split`。
 
-Question retry:
+题目重试：
 
 ```http
 POST /api/v1/zjw/questions/{source_question_id}/retry
@@ -642,13 +642,13 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 }
 ```
 
-Allowed question retry stages: `split_match`、`draft`、`classify`。Question retry must not trigger MinerU automatically.
+允许的题目重试阶段：`split_match`、`draft`、`classify`。题目重试不得自动触发 MinerU。
 
-### 5.4 Data Models
+### 5.4 数据模型
 
-#### 5.4.1 Existing Tables Reused
+#### 5.4.1 复用现有表
 
-| Existing Table | How It Is Used | What Not To Add |
+| 现有表 | 复用方式 | 不新增 |
 |---|---|---|
 | `import_batches` | ZJW 导入的用户可见批次 | 不新增 `zjw_batches` |
 | `files` | 每张试卷 PDF 一个文件记录 | 不新增每题 `File` |
@@ -662,21 +662,21 @@ Allowed question retry stages: `split_match`、`draft`、`classify`。Question r
 
 ```mermaid
 erDiagram
-  IMPORT_BATCHES ||--o{ FILES : contains
-  IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : records
-  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : groups
-  ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : discovers
-  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : creates_or_reuses
-  ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : has
-  ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : renders
-  ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : split_runs
-  ZJW_SPLIT_RUNS ||--o{ ZJW_QUESTION_DRAFT_LINKS : creates
-  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : links
-  FILES ||--o{ PROCESSING_TASKS : runs
-  FILES ||--o{ QUESTION_DRAFTS : produces
-  PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : tracked_by
-  QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : source
-  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : published_as
+  IMPORT_BATCHES ||--o{ FILES : 包含
+  IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : 记录
+  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : 分组
+  ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : 发现
+  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : 创建或复用
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : 包含
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : 渲染
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : 切题运行
+  ZJW_SPLIT_RUNS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 创建
+  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : 关联
+  FILES ||--o{ PROCESSING_TASKS : 运行
+  FILES ||--o{ QUESTION_DRAFTS : 产出
+  PROCESSING_TASKS ||--o{ ZJW_SPLIT_RUNS : 追踪
+  QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : 来源
+  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : 发布为
 
   ZJW_IMPORT_URL_INPUTS {
     uuid id PK
@@ -746,273 +746,273 @@ erDiagram
 
 #### 5.4.3 `zjw_import_url_inputs`
 
-One row = one URL ingress evidence item. Rows are append-only for audit and batch reporting; duplicates are allowed because repeated submissions should still explain what happened in the current batch.
+一行表示一条 URL 入口证据。该表记录以追加为主，用于审计和批次报告；允许重复 URL，因为重复提交也需要解释本次批次发生了什么。
 
-| Field | Type | Required | Notes |
+| 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `UUID` | Yes | PK |
-| `tenant_id` | `UUID` | Yes | tenant isolation |
-| `user_id` | `UUID` | Yes | submitter or payload owner |
-| `import_batch_id` | `UUID` | Yes | FK -> `import_batches.id`; batch where this URL input was submitted or discovered |
-| `parent_input_id` | `UUID` | No | FK -> `zjw_import_url_inputs.id`; set for collector-discovered detail URLs |
-| `source_paper_id` | `UUID` | No | FK -> `zjw_source_papers.id` after link/reuse |
-| `source_site` | `VARCHAR(64)` | Yes | default `zujuan.xkw.com` |
-| `input_kind` | `VARCHAR(32)` | Yes | `manual_detail_url/manual_list_url/collector_detail_url/browser_payload_source_url` |
-| `page_type` | `VARCHAR(16)` | Yes | `detail/list/unknown` |
-| `input_mode` | `VARCHAR(32)` | No | `manual_single/manual_batch/browser_payload/collector` |
-| `submitted_url` | `TEXT` | Yes | raw URL exactly received from user, payload or collector |
-| `normalized_url` | `VARCHAR(1024)` | No | validated URL without fragment |
-| `canonical_url` | `VARCHAR(1024)` | No | discovered from page when available |
-| `status` | `VARCHAR(32)` | Yes | `pending/accepted/rejected/discovered/blocked/skipped/linked/failed` |
-| `error_code` | `VARCHAR(64)` | No | e.g. `UNSUPPORTED_INPUT_URL_TYPE` |
-| `error_message` | `TEXT` | No | user-facing batch report detail |
-| `report_json` | `JSONB` | Yes | default `{}`; collector evidence, discovered count, rejection reason |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离 |
+| `user_id` | `UUID` | 是 | 提交者或 payload 所属用户 |
+| `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；该 URL 输入被提交或发现的批次 |
+| `parent_input_id` | `UUID` | 否 | FK -> `zjw_import_url_inputs.id`；collector 派生详情页 URL 时填写 |
+| `source_paper_id` | `UUID` | 否 | FK -> `zjw_source_papers.id`；链接或复用来源试卷后填写 |
+| `source_site` | `VARCHAR(64)` | 是 | 默认 `zujuan.xkw.com` |
+| `input_kind` | `VARCHAR(32)` | 是 | `manual_detail_url/manual_list_url/collector_detail_url/browser_payload_source_url` |
+| `page_type` | `VARCHAR(16)` | 是 | `detail/list/unknown` |
+| `input_mode` | `VARCHAR(32)` | 否 | `manual_single/manual_batch/browser_payload/collector` |
+| `submitted_url` | `TEXT` | 是 | 用户、payload 或 collector 提交的原始 URL |
+| `normalized_url` | `VARCHAR(1024)` | 否 | 校验后去掉 fragment 的 URL |
+| `canonical_url` | `VARCHAR(1024)` | 否 | 页面可用时提取的 canonical URL |
+| `status` | `VARCHAR(32)` | 是 | `pending/accepted/rejected/discovered/blocked/skipped/linked/failed` |
+| `error_code` | `VARCHAR(64)` | 否 | 例如 `UNSUPPORTED_INPUT_URL_TYPE` |
+| `error_message` | `TEXT` | 否 | 面向用户批次报告展示的错误说明 |
+| `report_json` | `JSONB` | 是 | 默认 `{}`；collector 证据、发现数量、拒绝原因 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
 
-Constraints and indexes:
+约束与索引：
 
-| Type | Definition |
+| 类型 | 定义 |
 |---|---|
 | FK | `import_batch_id -> import_batches.id` |
 | FK | `parent_input_id -> zjw_import_url_inputs.id` |
 | FK | `source_paper_id -> zjw_source_papers.id` |
-| Index | `(tenant_id, import_batch_id, created_at)` |
-| Index | `(tenant_id, normalized_url)` |
-| Index | `(tenant_id, input_kind, status)` |
-| Index | `(parent_input_id)` |
-| Index | `(source_paper_id)` |
+| 索引 | `(tenant_id, import_batch_id, created_at)` |
+| 索引 | `(tenant_id, normalized_url)` |
+| 索引 | `(tenant_id, input_kind, status)` |
+| 索引 | `(parent_input_id)` |
+| 索引 | `(source_paper_id)` |
 
 #### 5.4.4 `zjw_source_papers`
 
-One row = one source paper detail page.
+一行表示一个来源试卷详情页。
 
-| Field | Type | Required | Notes |
+| 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `UUID` | Yes | PK |
-| `tenant_id` | `UUID` | Yes | tenant isolation |
-| `user_id` | `UUID` | Yes | creator |
-| `import_batch_id` | `UUID` | Yes | FK -> `import_batches.id`; batch where this source paper was first created |
-| `origin_input_id` | `UUID` | Yes | FK -> `zjw_import_url_inputs.id`; direct detail, collector detail, or browser payload input |
-| `discovered_from_input_id` | `UUID` | No | FK -> `zjw_import_url_inputs.id`; parent list/search URL when applicable |
-| `source_site` | `VARCHAR(64)` | Yes | default `zujuan.xkw.com` |
-| `url` | `VARCHAR(1024)` | Yes | normalized detail URL without fragment |
-| `canonical_url` | `VARCHAR(1024)` | No | page canonical URL |
-| `title` | `VARCHAR(512)` | No | paper title |
-| `subject` | `VARCHAR(64)` | No | e.g. `math` |
-| `stage` | `VARCHAR(64)` | No | e.g. `高中` |
-| `grade` | `VARCHAR(64)` | No | e.g. `高一` |
-| `document_type` | `VARCHAR(32)` | Yes | `pure_paper/handout` |
-| `split_strategy` | `VARCHAR(32)` | Yes | `rule/llm/hybrid` |
-| `raw_html_path` | `VARCHAR(1024)` | No | cached detail HTML |
-| `raw_html_hash` | `CHAR(64)` | No | SHA-256 |
-| `parser_version` | `VARCHAR(64)` | No | last parser version |
-| `status` | `VARCHAR(32)` | Yes | `pending/downloaded/parsed/rendered/mineru_done/draft_created/skipped/blocked/failed` |
-| `question_count` | `INTEGER` | Yes | default `0` |
-| `draft_count` | `INTEGER` | Yes | default `0` |
-| `skipped_question_count` | `INTEGER` | Yes | default `0` |
-| `report_json` | `JSONB` | Yes | default `{}` |
-| `error_code` | `VARCHAR(64)` | No | machine-readable |
-| `error_message` | `TEXT` | No | operator-readable |
-| `last_downloaded_at` | `TIMESTAMPTZ` | No | last successful download |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离 |
+| `user_id` | `UUID` | 是 | 创建者 |
+| `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；该来源试卷首次创建的批次 |
+| `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；直接详情页、collector 详情页或浏览器 payload 输入 |
+| `discovered_from_input_id` | `UUID` | 否 | FK -> `zjw_import_url_inputs.id`；存在父级列表/搜索 URL 时填写 |
+| `source_site` | `VARCHAR(64)` | 是 | 默认 `zujuan.xkw.com` |
+| `url` | `VARCHAR(1024)` | 是 | 去掉 fragment 后的归一化详情页 URL |
+| `canonical_url` | `VARCHAR(1024)` | 否 | 页面 canonical URL |
+| `title` | `VARCHAR(512)` | 否 | 试卷标题 |
+| `subject` | `VARCHAR(64)` | 否 | 例如 `math` |
+| `stage` | `VARCHAR(64)` | 否 | 例如 `高中` |
+| `grade` | `VARCHAR(64)` | 否 | 例如 `高一` |
+| `document_type` | `VARCHAR(32)` | 是 | `pure_paper/handout` |
+| `split_strategy` | `VARCHAR(32)` | 是 | `rule/llm/hybrid` |
+| `raw_html_path` | `VARCHAR(1024)` | 否 | 缓存的详情页 HTML |
+| `raw_html_hash` | `CHAR(64)` | 否 | SHA-256 |
+| `parser_version` | `VARCHAR(64)` | 否 | 最近一次解析器版本 |
+| `status` | `VARCHAR(32)` | 是 | `pending/downloaded/parsed/rendered/mineru_done/draft_created/skipped/blocked/failed` |
+| `question_count` | `INTEGER` | 是 | 默认 `0` |
+| `draft_count` | `INTEGER` | 是 | 默认 `0` |
+| `skipped_question_count` | `INTEGER` | 是 | 默认 `0` |
+| `report_json` | `JSONB` | 是 | 默认 `{}` |
+| `error_code` | `VARCHAR(64)` | 否 | 机器可读错误码 |
+| `error_message` | `TEXT` | 否 | 操作人员可读错误说明 |
+| `last_downloaded_at` | `TIMESTAMPTZ` | 否 | 最近一次成功下载时间 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
 
-Constraints and indexes:
+约束与索引：
 
-| Type | Definition |
+| 类型 | 定义 |
 |---|---|
 | FK | `import_batch_id -> import_batches.id` |
 | FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | FK | `discovered_from_input_id -> zjw_import_url_inputs.id` |
-| Unique | `(tenant_id, source_site, url)` |
-| Partial Unique | `(tenant_id, source_site, canonical_url) WHERE canonical_url IS NOT NULL` |
-| Index | `(import_batch_id, updated_at)` |
-| Index | `(tenant_id, status, updated_at)` |
-| Index | `(tenant_id, document_type, split_strategy)` |
-| Index | `(tenant_id, raw_html_hash)` |
+| 唯一约束 | `(tenant_id, source_site, url)` |
+| 部分唯一约束 | `(tenant_id, source_site, canonical_url) WHERE canonical_url IS NOT NULL` |
+| 索引 | `(import_batch_id, updated_at)` |
+| 索引 | `(tenant_id, status, updated_at)` |
+| 索引 | `(tenant_id, document_type, split_strategy)` |
+| 索引 | `(tenant_id, raw_html_hash)` |
 
 #### 5.4.5 `zjw_source_questions`
 
-One row = one source question parsed from HTML.
+一行表示一道从 HTML 解析出的来源题。
 
-| Field | Type | Required | Notes |
+| 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `UUID` | Yes | PK |
-| `tenant_id` | `UUID` | Yes | tenant isolation |
-| `paper_id` | `UUID` | Yes | FK -> `zjw_source_papers.id` |
-| `source_site` | `VARCHAR(64)` | Yes | redundant for uniqueness |
-| `source_url` | `VARCHAR(1024)` | Yes | source page snapshot |
-| `external_question_id` | `VARCHAR(128)` | No | page question id if present |
-| `question_no` | `VARCHAR(32)` | No | raw number |
-| `question_no_norm` | `INTEGER` | No | numeric order when available |
-| `display_question_no` | `VARCHAR(64)` | No | display label |
-| `section_title` | `VARCHAR(128)` | No | 选择题/填空题/解答题 |
-| `question_type_source` | `VARCHAR(64)` | No | original type text |
-| `question_type_norm` | `VARCHAR(32)` | No | `choice/fill_blank/subjective/proof/unknown` |
-| `difficulty_coefficient` | `NUMERIC(5,4)` | No | original source coefficient |
-| `difficulty_hint` | `VARCHAR(16)` | No | `基础/中等/拔高` |
-| `knowledge_points_json` | `JSONB` | Yes | default `[]` |
-| `remark` | `TEXT` | No | table remark |
-| `raw_html_path` | `VARCHAR(1024)` | Yes | source question HTML fragment |
-| `answer_html_path` | `VARCHAR(1024)` | No | source answer HTML |
-| `solution_html_path` | `VARCHAR(1024)` | No | source solution HTML |
-| `preview_html_path` | `VARCHAR(1024)` | No | localized single-question preview |
-| `preview_png_path` | `VARCHAR(1024)` | No | review preview only |
-| `raw_text` | `TEXT` | No | normalized text for debug/hash |
-| `dom_hash` | `CHAR(64)` | Yes | question DOM hash |
-| `text_hash` | `CHAR(64)` | No | normalized text hash |
-| `metadata_json` | `JSONB` | Yes | default `{}` |
-| `quality_flags_json` | `JSONB` | Yes | default `[]` |
-| `status` | `VARCHAR(32)` | Yes | `parsed/previewed/matched/draft_created/published/failed/skipped` |
-| `current_split_run_id` | `UUID` | No | FK -> `zjw_split_runs.id` |
-| `current_draft_id` | `UUID` | No | FK -> `question_drafts.id` |
-| `current_question_id` | `UUID` | No | FK -> `questions.id` |
-| `error_code` | `VARCHAR(64)` | No | current failure code |
-| `error_message` | `TEXT` | No | current failure message |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离 |
+| `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `source_site` | `VARCHAR(64)` | 是 | 为唯一性约束冗余保存 |
+| `source_url` | `VARCHAR(1024)` | 是 | 来源页面快照 URL |
+| `external_question_id` | `VARCHAR(128)` | 否 | 页面存在题目 ID 时保存 |
+| `question_no` | `VARCHAR(32)` | 否 | 原始题号 |
+| `question_no_norm` | `INTEGER` | 否 | 可解析时保存数字顺序 |
+| `display_question_no` | `VARCHAR(64)` | 否 | 展示用题号 |
+| `section_title` | `VARCHAR(128)` | 否 | 选择题/填空题/解答题 |
+| `question_type_source` | `VARCHAR(64)` | 否 | 来源题型文本 |
+| `question_type_norm` | `VARCHAR(32)` | 否 | `choice/fill_blank/subjective/proof/unknown` |
+| `difficulty_coefficient` | `NUMERIC(5,4)` | 否 | 来源原始难度系数 |
+| `difficulty_hint` | `VARCHAR(16)` | 否 | `基础/中等/拔高` |
+| `knowledge_points_json` | `JSONB` | 是 | 默认 `[]` |
+| `remark` | `TEXT` | 否 | 细目表备注 |
+| `raw_html_path` | `VARCHAR(1024)` | 是 | 来源题 HTML 片段 |
+| `answer_html_path` | `VARCHAR(1024)` | 否 | 来源答案 HTML |
+| `solution_html_path` | `VARCHAR(1024)` | 否 | 来源解析 HTML |
+| `preview_html_path` | `VARCHAR(1024)` | 否 | 本地化后的单题预览 |
+| `preview_png_path` | `VARCHAR(1024)` | 否 | 仅用于审核预览 |
+| `raw_text` | `TEXT` | 否 | 用于调试和 hash 的归一化文本 |
+| `dom_hash` | `CHAR(64)` | 是 | 题目 DOM hash |
+| `text_hash` | `CHAR(64)` | 否 | 归一化文本 hash |
+| `metadata_json` | `JSONB` | 是 | 默认 `{}` |
+| `quality_flags_json` | `JSONB` | 是 | 默认 `[]` |
+| `status` | `VARCHAR(32)` | 是 | `parsed/previewed/matched/draft_created/published/failed/skipped` |
+| `current_split_run_id` | `UUID` | 否 | FK -> `zjw_split_runs.id` |
+| `current_draft_id` | `UUID` | 否 | FK -> `question_drafts.id` |
+| `current_question_id` | `UUID` | 否 | FK -> `questions.id` |
+| `error_code` | `VARCHAR(64)` | 否 | 当前失败错误码 |
+| `error_message` | `TEXT` | 否 | 当前失败说明 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
 
-Constraints and indexes:
+约束与索引：
 
-| Type | Definition |
+| 类型 | 定义 |
 |---|---|
 | FK | `paper_id -> zjw_source_papers.id` |
-| FK | nullable current pointers to split/draft/question |
-| Partial Unique | `(tenant_id, source_site, external_question_id) WHERE external_question_id IS NOT NULL` |
-| Unique | `(tenant_id, paper_id, question_no, dom_hash)` |
-| Index | `(paper_id, question_no_norm)` |
-| Index | `(tenant_id, status, updated_at)` |
-| Index | `(tenant_id, current_draft_id)` |
-| Index | `(tenant_id, current_question_id)` |
-| Index | `(tenant_id, dom_hash, text_hash)` |
+| FK | 可空的当前 split/draft/question 指针 |
+| 部分唯一约束 | `(tenant_id, source_site, external_question_id) WHERE external_question_id IS NOT NULL` |
+| 唯一约束 | `(tenant_id, paper_id, question_no, dom_hash)` |
+| 索引 | `(paper_id, question_no_norm)` |
+| 索引 | `(tenant_id, status, updated_at)` |
+| 索引 | `(tenant_id, current_draft_id)` |
+| 索引 | `(tenant_id, current_question_id)` |
+| 索引 | `(tenant_id, dom_hash, text_hash)` |
 
 #### 5.4.6 `zjw_paper_renders`
 
-One row = one whole-paper render attempt/version.
+一行表示一次整卷渲染尝试或版本。
 
-| Field | Type | Required | Notes |
+| 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `UUID` | Yes | PK |
-| `tenant_id` | `UUID` | Yes | tenant isolation |
-| `paper_id` | `UUID` | Yes | FK -> `zjw_source_papers.id` |
-| `file_id` | `UUID` | No | FK -> `files.id` after bridge |
-| `render_version` | `VARCHAR(64)` | Yes | e.g. `zjw-paper-render-v1` |
-| `normalized_html_path` | `VARCHAR(1024)` | Yes | whole-paper HTML after asset rewrite |
-| `asset_dir` | `VARCHAR(1024)` | No | local assets |
-| `asset_manifest_json` | `JSONB` | Yes | default `{}` |
-| `pdf_path` | `VARCHAR(1024)` | No | MinerU input PDF |
-| `render_hash` | `CHAR(64)` | Yes | normalized HTML + assets + version |
-| `pdf_hash` | `CHAR(64)` | No | PDF hash |
-| `page_count` | `INTEGER` | No | rendered PDF page count |
-| `viewport_json` | `JSONB` | Yes | Playwright viewport/font params |
-| `status` | `VARCHAR(32)` | Yes | `rendered/failed/superseded` |
-| `error_code` | `VARCHAR(64)` | No | render failure code |
-| `error_message` | `TEXT` | No | render failure message |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离 |
+| `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `file_id` | `UUID` | 否 | bridge 后指向 `files.id` |
+| `render_version` | `VARCHAR(64)` | 是 | 例如 `zjw-paper-render-v1` |
+| `normalized_html_path` | `VARCHAR(1024)` | 是 | 资源重写后的整卷 HTML |
+| `asset_dir` | `VARCHAR(1024)` | 否 | 本地资源目录 |
+| `asset_manifest_json` | `JSONB` | 是 | 默认 `{}` |
+| `pdf_path` | `VARCHAR(1024)` | 否 | MinerU 输入 PDF |
+| `render_hash` | `CHAR(64)` | 是 | 归一化 HTML + 资源 + 版本 |
+| `pdf_hash` | `CHAR(64)` | 否 | PDF hash |
+| `page_count` | `INTEGER` | 否 | 渲染后 PDF 页数 |
+| `viewport_json` | `JSONB` | 是 | Playwright viewport/font 参数 |
+| `status` | `VARCHAR(32)` | 是 | `rendered/failed/superseded` |
+| `error_code` | `VARCHAR(64)` | 否 | 渲染失败错误码 |
+| `error_message` | `TEXT` | 否 | 渲染失败说明 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
 
-Constraints and indexes:
+约束与索引：
 
-| Type | Definition |
+| 类型 | 定义 |
 |---|---|
 | FK | `paper_id -> zjw_source_papers.id` |
-| FK | `file_id -> files.id` nullable |
-| Unique | `(tenant_id, paper_id, render_hash)` |
-| Index | `(paper_id, created_at)` |
-| Index | `(tenant_id, status, updated_at)` |
-| Index | `(tenant_id, pdf_hash)` |
-| Index | `(tenant_id, file_id)` |
+| FK | `file_id -> files.id`，可空 |
+| 唯一约束 | `(tenant_id, paper_id, render_hash)` |
+| 索引 | `(paper_id, created_at)` |
+| 索引 | `(tenant_id, status, updated_at)` |
+| 索引 | `(tenant_id, pdf_hash)` |
+| 索引 | `(tenant_id, file_id)` |
 
 #### 5.4.7 `zjw_split_runs`
 
-One row = one split attempt for a paper.
+一行表示一张试卷的一次切题尝试。
 
-| Field | Type | Required | Notes |
+| 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `UUID` | Yes | PK |
-| `tenant_id` | `UUID` | Yes | tenant isolation |
-| `paper_id` | `UUID` | Yes | FK -> `zjw_source_papers.id` |
-| `render_id` | `UUID` | Yes | FK -> `zjw_paper_renders.id` |
-| `file_id` | `UUID` | Yes | FK -> `files.id` |
-| `processing_task_id` | `UUID` | No | FK -> `processing_tasks.id` |
-| `document_type` | `VARCHAR(32)` | Yes | `pure_paper/handout` |
-| `split_strategy` | `VARCHAR(32)` | Yes | `rule/llm/hybrid` |
-| `rule_version` | `VARCHAR(64)` | Yes | e.g. `zjw-paper-rules-v1` |
-| `mineru_markdown_hash` | `CHAR(64)` | No | full.md hash |
-| `question_count_expected` | `INTEGER` | Yes | from source questions |
-| `question_count_matched` | `INTEGER` | Yes | matched split items |
-| `low_confidence_count` | `INTEGER` | Yes | default `0` |
-| `split_report_json` | `JSONB` | Yes | global rule report |
-| `status` | `VARCHAR(32)` | Yes | `running/succeeded/partial/failed/superseded` |
-| `error_code` | `VARCHAR(64)` | No | failure code |
-| `error_message` | `TEXT` | No | failure message |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离 |
+| `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `render_id` | `UUID` | 是 | FK -> `zjw_paper_renders.id` |
+| `file_id` | `UUID` | 是 | FK -> `files.id` |
+| `processing_task_id` | `UUID` | 否 | FK -> `processing_tasks.id` |
+| `document_type` | `VARCHAR(32)` | 是 | `pure_paper/handout` |
+| `split_strategy` | `VARCHAR(32)` | 是 | `rule/llm/hybrid` |
+| `rule_version` | `VARCHAR(64)` | 是 | 例如 `zjw-paper-rules-v1` |
+| `mineru_markdown_hash` | `CHAR(64)` | 否 | `full.md` hash |
+| `question_count_expected` | `INTEGER` | 是 | 来自来源题数量 |
+| `question_count_matched` | `INTEGER` | 是 | 成功匹配的切题项数量 |
+| `low_confidence_count` | `INTEGER` | 是 | 默认 `0` |
+| `split_report_json` | `JSONB` | 是 | 全局规则报告 |
+| `status` | `VARCHAR(32)` | 是 | `running/succeeded/partial/failed/superseded` |
+| `error_code` | `VARCHAR(64)` | 否 | 失败错误码 |
+| `error_message` | `TEXT` | 否 | 失败说明 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
 
-Constraints and indexes:
+约束与索引：
 
-| Type | Definition |
+| 类型 | 定义 |
 |---|---|
-| FK | paper/render/file/task pointers |
-| Index | `(tenant_id, paper_id, created_at)` |
-| Index | `(tenant_id, file_id)` |
-| Index | `(tenant_id, processing_task_id)` |
-| Index | `(tenant_id, status, updated_at)` |
-| Index | `(tenant_id, document_type, split_strategy)` |
+| FK | paper/render/file/task 指针 |
+| 索引 | `(tenant_id, paper_id, created_at)` |
+| 索引 | `(tenant_id, file_id)` |
+| 索引 | `(tenant_id, processing_task_id)` |
+| 索引 | `(tenant_id, status, updated_at)` |
+| 索引 | `(tenant_id, document_type, split_strategy)` |
 
 #### 5.4.8 `zjw_question_draft_links`
 
-Bridge row from source question to split evidence, draft and final question.
+来源题到切题证据、草稿和正式题的桥接记录。
 
-| Field | Type | Required | Notes |
+| 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `id` | `UUID` | Yes | PK |
-| `tenant_id` | `UUID` | Yes | tenant isolation |
-| `source_question_id` | `UUID` | Yes | FK -> `zjw_source_questions.id` |
-| `split_run_id` | `UUID` | Yes | FK -> `zjw_split_runs.id` |
-| `file_id` | `UUID` | Yes | FK -> `files.id` |
-| `processing_task_id` | `UUID` | No | FK -> `processing_tasks.id` |
-| `draft_id` | `UUID` | No | FK -> `question_drafts.id` |
-| `question_id` | `UUID` | No | FK -> `questions.id` |
-| `markdown_hash` | `CHAR(64)` | No | normalized question markdown hash |
-| `markdown_span_json` | `JSONB` | Yes | `{start,end}` char offsets or block order span |
-| `page_range_json` | `JSONB` | Yes | page numbers for source display |
-| `block_ids_json` | `JSONB` | Yes | OCR block IDs |
-| `split_evidence_json` | `JSONB` | Yes | rule evidence and warnings |
-| `split_confidence` | `NUMERIC(5,4)` | No | rule confidence |
-| `metadata_snapshot` | `JSONB` | Yes | source metadata at draft creation |
-| `status` | `VARCHAR(32)` | Yes | `active/superseded/published/failed` |
-| `error_code` | `VARCHAR(64)` | No | failure code |
-| `error_message` | `TEXT` | No | failure message |
-| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离 |
+| `source_question_id` | `UUID` | 是 | FK -> `zjw_source_questions.id` |
+| `split_run_id` | `UUID` | 是 | FK -> `zjw_split_runs.id` |
+| `file_id` | `UUID` | 是 | FK -> `files.id` |
+| `processing_task_id` | `UUID` | 否 | FK -> `processing_tasks.id` |
+| `draft_id` | `UUID` | 否 | FK -> `question_drafts.id` |
+| `question_id` | `UUID` | 否 | FK -> `questions.id` |
+| `markdown_hash` | `CHAR(64)` | 否 | 归一化题目 Markdown hash |
+| `markdown_span_json` | `JSONB` | 是 | `{start,end}` 字符偏移或块顺序范围 |
+| `page_range_json` | `JSONB` | 是 | 用于来源展示的页码 |
+| `block_ids_json` | `JSONB` | 是 | OCR block ID |
+| `split_evidence_json` | `JSONB` | 是 | 规则证据和告警 |
+| `split_confidence` | `NUMERIC(5,4)` | 否 | 规则置信度 |
+| `metadata_snapshot` | `JSONB` | 是 | 草稿创建时的来源元数据快照 |
+| `status` | `VARCHAR(32)` | 是 | `active/superseded/published/failed` |
+| `error_code` | `VARCHAR(64)` | 否 | 失败错误码 |
+| `error_message` | `TEXT` | 否 | 失败说明 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
 
-Constraints and indexes:
+约束与索引：
 
-| Type | Definition |
+| 类型 | 定义 |
 |---|---|
-| FK | source/split/file/task/draft/question pointers |
-| Partial Unique | `(tenant_id, source_question_id) WHERE status = 'active'` |
-| Partial Unique | `(tenant_id, draft_id) WHERE draft_id IS NOT NULL` |
-| Partial Unique | `(tenant_id, question_id) WHERE question_id IS NOT NULL` |
-| Index | `(tenant_id, file_id)` |
-| Index | `(tenant_id, processing_task_id)` |
-| Index | `(tenant_id, split_run_id)` |
-| Index | `(tenant_id, status, updated_at)` |
-| Index | `(tenant_id, markdown_hash)` |
+| FK | source/split/file/task/draft/question 指针 |
+| 部分唯一约束 | `(tenant_id, source_question_id) WHERE status = 'active'` |
+| 部分唯一约束 | `(tenant_id, draft_id) WHERE draft_id IS NOT NULL` |
+| 部分唯一约束 | `(tenant_id, question_id) WHERE question_id IS NOT NULL` |
+| 索引 | `(tenant_id, file_id)` |
+| 索引 | `(tenant_id, processing_task_id)` |
+| 索引 | `(tenant_id, split_run_id)` |
+| 索引 | `(tenant_id, status, updated_at)` |
+| 索引 | `(tenant_id, markdown_hash)` |
 
-### 5.5 Status Model
+### 5.5 状态模型
 
-`zjw_import_url_inputs.status` describes URL ingress handling. `zjw_source_papers.status` describes paper-level pipeline. `zjw_source_questions.status` describes per-question split/draft/publish state. None of these replace `files.parse_status` or `processing_tasks.stages`.
+`zjw_import_url_inputs.status` 描述 URL 入口处理状态。`zjw_source_papers.status` 描述试卷级流水线状态。`zjw_source_questions.status` 描述题目级切题、草稿和发布状态。这些状态都不替代 `files.parse_status` 或 `processing_tasks.stages`。
 
-URL input state:
+URL 输入状态：
 
 ```mermaid
 stateDiagram-v2
   [*] --> pending
-  pending --> accepted: supported detail/list URL
-  pending --> rejected: unsupported URL or keyword-only input
-  accepted --> discovered: list page produced detail URLs
-  accepted --> linked: detail URL linked to source paper
-  accepted --> skipped: duplicate source paper reused without refresh
-  accepted --> blocked: login/captcha/payment/access limit
-  accepted --> failed: collector or validation failed after acceptance
-  discovered --> linked: child detail URL linked
+  pending --> accepted: 支持的详情页/列表页 URL
+  pending --> rejected: 不支持的 URL 或纯关键词输入
+  accepted --> discovered: 列表页产出详情页 URL
+  accepted --> linked: 详情页 URL 已关联来源试卷
+  accepted --> skipped: 复用重复来源试卷且未 refresh
+  accepted --> blocked: 登录/验证码/付费/访问限制
+  accepted --> failed: accepted 后采集或校验失败
+  discovered --> linked: 子详情页 URL 已关联
   linked --> [*]
   rejected --> [*]
   skipped --> [*]
@@ -1023,39 +1023,39 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   [*] --> downloaded
-  downloaded --> parsed: parser succeeded
-  parsed --> rendered: whole paper PDF rendered
-  rendered --> mineru_done: MinerU succeeded once
-  mineru_done --> split_done: rule/LLM split run succeeded
-  split_done --> draft_created: drafts linked
-  draft_created --> published: all selected drafts published
-  parsed --> failed: parse/render input invalid
-  rendered --> failed: MinerU failed
-  mineru_done --> failed: split failed
-  failed --> parsed: retry from parse
-  failed --> rendered: retry from render
-  failed --> mineru_done: retry from mineru
-  failed --> split_done: retry from split
+  downloaded --> parsed: 解析成功
+  parsed --> rendered: 整卷 PDF 渲染成功
+  rendered --> mineru_done: MinerU 单次调用成功
+  mineru_done --> split_done: 规则/LLM 切题成功
+  split_done --> draft_created: 草稿已关联
+  draft_created --> published: 选中草稿已全部发布
+  parsed --> failed: 解析或渲染输入非法
+  rendered --> failed: MinerU 失败
+  mineru_done --> failed: 切题失败
+  failed --> parsed: 从 parse 重试
+  failed --> rendered: 从 render 重试
+  failed --> mineru_done: 从 mineru 重试
+  failed --> split_done: 从 split 重试
   published --> [*]
 ```
 
-Question state:
+题目状态：
 
 ```mermaid
 stateDiagram-v2
   [*] --> parsed
-  parsed --> previewed: preview generated
-  previewed --> matched: split rule matched markdown span
-  matched --> draft_created: draft linked
-  draft_created --> published: review publish
-  matched --> failed: draft build failed
-  parsed --> failed: no split match
-  failed --> matched: retry split_match
-  failed --> draft_created: retry draft
+  parsed --> previewed: 预览已生成
+  previewed --> matched: 切题规则匹配到 Markdown 范围
+  matched --> draft_created: 草稿已关联
+  draft_created --> published: 审核发布
+  matched --> failed: 草稿构建失败
+  parsed --> failed: 无切题匹配
+  failed --> matched: 重试 split_match
+  failed --> draft_created: 重试 draft
   published --> [*]
 ```
 
-### 5.6 Storage Layout
+### 5.6 存储布局
 
 ```text
 storage/zjw/
@@ -1086,75 +1086,75 @@ storage/{file_id}/
     pages/
 ```
 
-Rules:
+规则：
 
-- Raw HTML, normalized paper HTML, paper PDF, question previews and MinerU raw artifacts are not overwritten.
-- Single-question previews are review artifacts only and must not be submitted to MinerU by default.
-- Review PNG is exposed only through controlled API.
-- Deleting an unpublished import follows existing `files` cleanup rules, but raw reports should remain unless the user explicitly purges the batch.
+- raw HTML、归一化整卷 HTML、整卷 PDF、题目预览和 MinerU 原始产物默认不覆盖。
+- 单题预览只作为审核产物，默认不得提交给 MinerU。
+- 审核 PNG 只能通过受控 API 暴露。
+- 删除未发布导入时沿用现有 `files` 清理规则，但 raw report 默认保留，除非用户明确清理整个批次。
 
-## 6. Policies and Tactics
+## 6. 策略与机制
 
-### 6.1 Security and Compliance
+### 6.1 安全与合规
 
-- Do not save third-party credentials, cookies or browser sessions.
-- Do not bypass login, captcha, payment or access limits.
-- Validate URL scheme and hostname before collector runs.
-- Use skip list and low default frequency. Real E2E requires manual trigger and `delay_ms >= 5000`.
-- All storage asset APIs must validate path containment and file extension.
-- Browser payload endpoint, when implemented, must accept only authenticated local app users and still validate source URL.
+- 不保存第三方账号凭证、Cookie 或浏览器会话。
+- 不绕过登录、验证码、付费或访问限制。
+- collector 运行前必须校验 URL scheme 和 hostname。
+- 使用跳过列表和较低默认频率。真实站点 E2E 必须人工触发，且 `delay_ms >= 5000`。
+- 所有存储资源 API 必须校验路径包含关系和文件扩展名。
+- 浏览器 payload 端点必须只接受已认证的本地应用用户，并且仍然校验来源 URL。
 
-### 6.2 Error Handling
+### 6.2 错误处理
 
-Error categories:
+错误分类：
 
-| Code | Meaning | Retry |
+| 错误码 | 含义 | 重试 |
 |---|---|---|
-| `UNSUPPORTED_SOURCE_URL` | URL domain or pattern unsupported | No |
-| `ZJW_BLOCKED` | login/captcha/paid/access limited | Manual only |
-| `ZJW_COLLECT_FAILED` | collector failed | Yes from collect |
-| `ZJW_PARSE_FAILED` | no usable question DOM | Yes from parse |
-| `ZJW_ASSET_FAILED` | critical asset failed to localize | Yes from render |
-| `ZJW_RENDER_FAILED` | paper PDF render failed | Yes from render |
-| `ZJW_MINERU_FAILED` | paper-level MinerU task failed | Yes from mineru |
-| `ZJW_SPLIT_FAILED` | split run failed | Yes from split |
-| `ZJW_SPLIT_LOW_CONFIDENCE` | question matched with low confidence | Manual review or question retry |
-| `ZJW_DRAFT_FAILED` | draft builder failed | Yes from draft |
-| `ZJW_DUPLICATE` | duplicate existing source or published content | User decision |
+| `UNSUPPORTED_SOURCE_URL` | URL 域名或形态不支持 | 否 |
+| `ZJW_BLOCKED` | 登录/验证码/付费/访问受限 | 仅人工处理 |
+| `ZJW_COLLECT_FAILED` | collector 失败 | 可从 collect 重试 |
+| `ZJW_PARSE_FAILED` | 没有可用题目 DOM | 可从 parse 重试 |
+| `ZJW_ASSET_FAILED` | 关键资源本地化失败 | 可从 render 重试 |
+| `ZJW_RENDER_FAILED` | 试卷 PDF 渲染失败 | 可从 render 重试 |
+| `ZJW_MINERU_FAILED` | 试卷级 MinerU 任务失败 | 可从 mineru 重试 |
+| `ZJW_SPLIT_FAILED` | 切题运行失败 | 可从 split 重试 |
+| `ZJW_SPLIT_LOW_CONFIDENCE` | 题目匹配置信度低 | 人工审核或题目重试 |
+| `ZJW_DRAFT_FAILED` | 草稿构建失败 | 可从 draft 重试 |
+| `ZJW_DUPLICATE` | 与既有来源或已发布内容重复 | 由用户决定 |
 
-Single question split/draft failure must not fail the whole batch unless every question fails.
+单题切题或草稿失败不得导致整个批次失败，除非所有题目都失败。
 
-### 6.3 Logging and Monitoring
+### 6.3 日志与监控
 
-Log with `tenant_id`, `batch_id`, `paper_id`, `source_question_id`, `render_id`, `split_run_id`, `file_id`, `task_id` when present.
+日志在可用时必须带上 `tenant_id`、`batch_id`、`paper_id`、`source_question_id`、`render_id`、`split_run_id`、`file_id`、`task_id`。
 
-Required counters:
+必需计数：
 
-- URL count, detail count, skipped count, blocked count.
-- Parser question count and warning count.
-- Paper render success/failure count.
-- MinerU call count and success/failure count.
-- Rule split matched/low-confidence/unmatched count.
-- Draft created count.
-- Duplicate candidate count.
-- Source drawer and preview failures are backend-visible quality signals when they prevent review; optional usage telemetry can be added separately.
+- URL 数量、详情页数量、跳过数量、blocked 数量。
+- 解析器题目数量和 warning 数量。
+- 试卷渲染成功/失败数量。
+- MinerU 调用数量和成功/失败数量。
+- 规则切题 matched/low-confidence/unmatched 数量。
+- 草稿创建数量。
+- 重复候选数量。
+- 来源抽屉和预览失败如果阻断审核，必须作为后端可见质量信号；可选使用行为遥测可单独增加。
 
-### 6.4 Performance and Cost
+### 6.4 性能与成本
 
-- The product flow uses per-paper MinerU. Planned MinerU calls = number of newly rendered papers, not number of questions.
-- Single-question MinerU is not part of default flow. It can only be a future manual diagnostic tool with explicit user action.
-- Duplicate checks use URL/canonical/hash before expensive rendering or MinerU.
-- Rule split runs in-process from existing Markdown and source metadata.
-- Review page loads current draft first; source preview and evidence load on demand.
+- 产品流程使用每卷一次 MinerU。计划 MinerU 调用次数等于新增渲染试卷数，不等于题目数。
+- 单题 MinerU 不属于默认流程。它只能作为未来显式人工触发的诊断工具。
+- 昂贵的渲染或 MinerU 前，先使用 URL/canonical/hash 做重复检查。
+- 规则切题基于既有 Markdown 和来源元数据在进程内执行。
+- 审核页优先加载当前草稿；来源预览和证据按需加载。
 
-### 6.5 Rollback
+### 6.5 回滚
 
-Rollback migration order:
+迁移回滚顺序：
 
-1. Stop ZJW workers and collector dispatch.
-2. Mark in-flight `zjw_source_papers` as `failed` with rollback error if needed.
-3. Roll back API/frontend feature flag or route registration.
-4. Drop FKs/indexes first, then new tables in reverse dependency order:
+1. 停止 ZJW worker 和 collector 调度。
+2. 如有必要，将进行中的 `zjw_source_papers` 标记为 `failed` 并记录回滚错误。
+3. 回滚 API/前端功能开关或路由注册。
+4. 先删除 FK/索引，再按依赖反序删除新表：
    - `zjw_question_draft_links`
    - `zjw_split_runs`
    - `zjw_paper_renders`
@@ -1162,111 +1162,111 @@ Rollback migration order:
    - `zjw_source_papers`
    - `zjw_import_url_inputs`
 
-Rollback must not touch existing `files`、`processing_tasks`、`question_drafts` or `questions` rows unless the user explicitly requests cleanup.
+除非用户明确要求清理，否则回滚不得改动既有 `files`、`processing_tasks`、`question_drafts` 或 `questions` 行。
 
-## 7. Detailed Design
+## 7. 详细设计
 
-### 7.1 URL Rules
+### 7.1 URL 规则
 
-Responsibilities:
+职责：
 
-- Normalize URL by stripping fragment.
-- Allow only `http`/`https`.
-- Allow only supported hosts: `zujuan.xkw.com` and explicitly approved variants.
-- Detect detail URL with the math-tutor proven pattern equivalent to `/\d+p\d+\.html`.
-- Classify supported non-detail URLs as list/search/result pages only when their path matches an approved ZJW listing route.
-- Reject keyword-only input, account pages, captcha pages, payment pages, login-only pages and arbitrary third-party URLs before collector dispatch.
-- Build canonical URL when available.
+- 通过移除 fragment 归一化 URL。
+- 只允许 `http`/`https`。
+- 只允许支持的 host：`zujuan.xkw.com` 和明确批准的变体。
+- 使用 math-tutor 已验证的等价模式 `/\d+p\d+\.html` 识别详情页 URL。
+- 对非详情页 URL，只有路径匹配已批准的 ZJW 列表页路由时，才分类为列表/搜索/结果页。
+- collector 派发前拒绝纯关键词、账号页、验证码页、付费页、登录限定页和任意第三方 URL。
+- 页面可用时构造 canonical URL。
 
-Verification:
+验证：
 
-- Unit tests for valid/invalid hosts.
-- Unit tests for list vs detail URL.
-- Unit tests for unsupported input URL types.
-- Unit tests for fragment stripping.
+- 单元测试覆盖合法/非法 host。
+- 单元测试覆盖列表页 URL 与详情页 URL。
+- 单元测试覆盖不支持的输入 URL 类型。
+- 单元测试覆盖 fragment 移除。
 
-### 7.2 URL Input Service
+### 7.2 URL 输入服务
 
-Responsibilities:
+职责：
 
-- Create `zjw_import_url_inputs` for every URL submitted through the URL form.
-- Preserve raw `submitted_url` while also storing validated `normalized_url`.
-- Create child `collector_detail_url` rows for details discovered from a list/search/result page, with `parent_input_id` pointing to the original list input.
-- Create `browser_payload_source_url` rows for browser payload requests before parser/rendering work starts.
-- Link input rows to `zjw_source_papers` after detail-page reuse or creation.
-- Keep rejected/blocked/skipped rows visible in batch reports.
+- 对 URL 表单提交的每条 URL 创建 `zjw_import_url_inputs`。
+- 保留原始 `submitted_url`，同时保存校验后的 `normalized_url`。
+- 对列表/搜索/结果页发现的详情页创建子级 `collector_detail_url` 记录，`parent_input_id` 指向原始列表输入。
+- 在解析/渲染开始前，为浏览器 payload 请求创建 `browser_payload_source_url` 记录。
+- 详情页复用或创建来源试卷后，将输入记录关联到 `zjw_source_papers`。
+- 批次报告中必须展示 rejected/blocked/skipped 记录。
 
-Implementation notes:
+实现说明：
 
-- The service owns URL provenance state transitions; collector and parser receive input ids but do not decide audit semantics.
-- Repeated submissions are not deduplicated in `zjw_import_url_inputs`; dedupe happens at `zjw_source_papers`.
+- 该服务负责 URL 来源追溯状态流转；collector 和 parser 接收 input id，但不决定审计语义。
+- `zjw_import_url_inputs` 不对重复提交去重；去重发生在 `zjw_source_papers`。
 
-Verification:
+验证：
 
-- Tests cover manual detail URL, manual list URL, pasted batch URL list, browser payload `source_url`, collector-discovered detail URL, duplicate URL, and unsupported URL.
+- 测试覆盖手动详情页 URL、手动列表页 URL、批量粘贴 URL、浏览器 payload `source_url`、collector 派生详情页 URL、重复 URL 和不支持 URL。
 
-### 7.3 Collector
+### 7.3 Collector 采集器
 
-Responsibilities:
+职责：
 
-- Build skip file from `zjw_source_papers`.
-- Run Playwright collector with `--url`, `--limit`, `--delay-ms`, `--skip-file`, `--report`.
-- Save `export-report.json`.
-- Return discovered detail URLs, downloaded raw HTML paths and blocked/failed evidence to the backend service.
+- 从 `zjw_source_papers` 构建 skip 文件。
+- 使用 `--url`、`--limit`、`--delay-ms`、`--skip-file`、`--report` 运行 Playwright collector。
+- 保存 `export-report.json`。
+- 向后端服务返回发现的详情页 URL、下载的 raw HTML 路径和 blocked/failed 证据。
 
-Implementation notes:
+实现说明：
 
-- The Node script should not write database rows directly.
-- The backend service writes `collector_detail_url` input rows before creating or reusing `zjw_source_papers`.
-- Collector subprocess timeout is based on URL count, limit and delay.
-- `blocked` detection uses explicit report status or known login/captcha/paid markers.
+- Node 脚本不直接写数据库。
+- 后端服务先写入 `collector_detail_url` 输入记录，再创建或复用 `zjw_source_papers`。
+- Collector 子进程超时时间基于 URL 数量、limit 和 delay 计算。
+- `blocked` 检测使用显式报告状态，或已知登录/验证码/付费标记。
 
-### 7.4 Parser
+### 7.4 Parser 解析器
 
-Responsibilities:
+职责：
 
-- Parse paper title and metadata.
-- Find question containers by selector profile.
-- Extract raw question HTML, answer HTML, solution HTML.
-- Extract table metadata by question number.
-- Merge inline metadata and table metadata.
-- Compute `dom_hash` and `text_hash`.
-- Store parser version and warnings.
-- Determine default `document_type=pure_paper` for ZJW, unless user or detection overrides.
+- 解析试卷标题和元数据。
+- 通过 selector profile 查找题目容器。
+- 提取题目 raw HTML、答案 HTML、解析 HTML。
+- 按题号提取细目表元数据。
+- 合并内联元数据和细目表元数据。
+- 计算 `dom_hash` 和 `text_hash`。
+- 保存解析器版本和 warning。
+- 除非用户或检测规则覆盖，否则 ZJW 默认设置为 `document_type=pure_paper`。
 
-Quality rules:
+质量规则：
 
-- Missing answer/solution is warning.
-- Missing question number is warning if DOM is valid.
-- No usable question DOM is hard failure.
-- Difficulty coefficient is stored as-is and converted separately.
+- 答案/解析缺失记为 warning。
+- DOM 有效但题号缺失时记为 warning。
+- 没有可用题目 DOM 是硬失败。
+- 难度系数原样保存，另行转换。
 
-Difficulty mapping:
+难度映射：
 
-| Source coefficient | `difficulty_hint` |
+| 来源系数 | `difficulty_hint` |
 |---|---|
 | `>= 0.80` | `基础` |
 | `>= 0.55` and `< 0.80` | `中等` |
 | `< 0.55` | `拔高` |
 | `NULL` | `NULL` |
 
-### 7.5 Paper Renderer and Question Previewer
+### 7.5 整卷渲染与单题预览
 
-Paper renderer responsibilities:
+整卷渲染职责：
 
-- Localize images and styles for the whole paper.
-- Render `paper.pdf`.
-- Compute `render_hash` and `pdf_hash`.
-- Persist `zjw_paper_renders`.
-- Bridge paper PDF into one `File`.
+- 本地化整卷图片和样式。
+- 渲染 `paper.pdf`。
+- 计算 `render_hash` 和 `pdf_hash`。
+- 持久化 `zjw_paper_renders`。
+- 将试卷 PDF 桥接为一个 `File`。
 
-Question previewer responsibilities:
+单题预览职责：
 
-- Render or crop per-question `preview.html` / `preview.png` for review.
-- Preview generation failure is a warning unless it indicates missing core content.
-- Preview artifacts are never submitted to MinerU by default.
+- 为审核渲染或裁剪每题 `preview.html` / `preview.png`。
+- 预览生成失败默认是 warning，除非它表明核心内容缺失。
+- 预览产物默认绝不提交给 MinerU。
 
-Default paper render parameters:
+默认整卷渲染参数：
 
 ```json
 {
@@ -1277,66 +1277,66 @@ Default paper render parameters:
 }
 ```
 
-### 7.6 File Bridge
+### 7.6 文件桥接 File Bridge
 
-Responsibilities:
+职责：
 
-- Create or reuse `File` for paper PDF.
-- Set `file_type=pdf`, `content_hash=render_hash`, `import_batch_id` from source paper.
-- Set source metadata fields such as `source_name`, `subject`, `stage`, `grade`, `license_type=reference`.
-- Create one `ProcessingTask` using existing `TaskType.parse_file` and stage template.
-- Dispatch existing import pipeline with ZJW context.
+- 为试卷 PDF 创建或复用 `File`。
+- 设置 `file_type=pdf`、`content_hash=render_hash`，`import_batch_id` 来自来源试卷。
+- 设置 `source_name`、`subject`、`stage`、`grade`、`license_type=reference` 等来源元数据字段。
+- 使用现有 `TaskType.parse_file` 和阶段模板创建一个 `ProcessingTask`。
+- 携带 ZJW 上下文派发现有导入流水线。
 
-Idempotency:
+幂等性：
 
-- If a render with same hash already has a succeeded file/task, do not create duplicate file/task.
-- If previous split failed but MinerU succeeded, retry from split without re-calling MinerU.
+- 如果相同 hash 的渲染结果已经有成功的 file/task，不创建重复 file/task。
+- 如果上次切题失败但 MinerU 已成功，从 split 重试，不重新调用 MinerU。
 
-### 7.7 MinerU Integration
+### 7.7 MinerU 集成
 
-Responsibilities:
+职责：
 
-- Reuse existing `run_mineru_stage`.
-- Persist `OcrBlock` and `ParsedPage` normally.
-- Update existing task stage state normally.
-- Count and expose MinerU calls at paper level.
+- 复用现有 `run_mineru_stage`。
+- 正常持久化 `OcrBlock` 和 `ParsedPage`。
+- 正常更新现有任务阶段状态。
+- 在试卷级统计并暴露 MinerU 调用次数。
 
-ZJW-specific behavior:
+ZJW 特有行为：
 
-- After MinerU success, route split stage to `split_strategy_router`.
-- For ZJW `pure_paper`, run `paper_rule_splitter`.
-- Do not call generic LLM splitter for ZJW pure-paper path.
+- MinerU 成功后，将切题阶段路由到 `split_strategy_router`。
+- ZJW `pure_paper` 执行 `paper_rule_splitter`。
+- ZJW 纯试卷路径不调用通用 LLM splitter。
 
-### 7.8 Split Strategy Router
+### 7.8 切题策略路由
 
-Inputs:
+输入：
 
-- Requested `document_type`.
-- Requested `split_strategy`.
-- Parser metadata: question count, continuous question numbers, section titles, source question density.
-- MinerU Markdown stats: heading density, long explanatory paragraph ratio, question number density.
+- 请求的 `document_type`。
+- 请求的 `split_strategy`。
+- 解析器元数据：题目数量、题号连续性、题型分区标题、来源题密度。
+- MinerU Markdown 统计：标题密度、长讲解段落比例、题号密度。
 
-Routing:
+路由：
 
-| Condition | Route |
+| 条件 | 路由 |
 |---|---|
 | `document_type=pure_paper` and `split_strategy=rule` | `paper_rule_splitter` |
-| `document_type=handout` | `handout_llm_splitter` after rule pre-segmentation |
-| ZJW default with no override | `paper_rule_splitter` |
-| Low confidence pure-paper detection | rule split + warning; user may rerun as handout |
+| `document_type=handout` | 规则预分段后进入 `handout_llm_splitter` |
+| ZJW 默认且无覆盖 | `paper_rule_splitter` |
+| 纯试卷检测置信度低 | 规则切题 + warning；用户可按讲义重跑 |
 
-### 7.9 Pure Paper Rule Splitter
+### 7.9 纯试卷规则切题器
 
-Rule layers:
+规则层：
 
-1. Source-question order: use `zjw_source_questions.question_no_norm`.
-2. Section boundaries: detect 选择题、填空题、解答题 and map expected ranges.
-3. Markdown anchors: locate `1.`、`1．`、`（1）`、`【题号】1` and variants.
-4. Block order: map Markdown anchors to `OcrBlock.reading_order` and page.
-5. Answer/solution association: use source answer/solution HTML first, fallback to Markdown answer area.
-6. Quality scoring: combine anchor confidence, order consistency, length sanity, next-question boundary, source metadata completeness.
+1. 来源题顺序：使用 `zjw_source_questions.question_no_norm`。
+2. 题型分区边界：识别选择题、填空题、解答题并映射预期范围。
+3. Markdown 锚点：定位 `1.`、`1．`、`（1）`、`【题号】1` 及其变体。
+4. 块顺序：将 Markdown 锚点映射到 `OcrBlock.reading_order` 和页码。
+5. 答案/解析关联：优先使用来源答案/解析 HTML，必要时回退到 Markdown 答案区。
+6. 质量评分：结合锚点置信度、顺序一致性、长度合理性、下一题边界、来源元数据完整度。
 
-Outputs per question:
+每题输出：
 
 - `source_question_id`
 - `stem_markdown`
@@ -1347,135 +1347,135 @@ Outputs per question:
 - `block_ids_json`
 - `split_confidence`
 - `split_evidence_json`
-- warning codes
+- 告警码
 
-Failure policy:
+失败策略：
 
-- One unmatched question becomes a question-level failure.
-- Many unmatched questions can make split run `partial` or `failed`.
-- Low-confidence questions remain reviewable but sorted earlier in the review queue.
+- 单个未匹配题成为题目级失败。
+- 大量未匹配题可使切题运行进入 `partial` 或 `failed`。
+- 低置信题仍可审核，但在审核队列中更靠前。
 
-### 7.10 Handout LLM Splitter
+### 7.10 讲义 LLM 切题器
 
-Responsibilities:
+职责：
 
-- Use rules to pre-segment long teaching material.
-- Send only candidate segments to LLM, not the entire document when avoidable.
-- Preserve output contract with `paper_rule_splitter` so draft builder is shared.
+- 使用规则对长讲义材料做预分段。
+- 在可避免时，只将候选片段发送给 LLM，而不是发送整篇文档。
+- 保持与 `paper_rule_splitter` 一致的输出契约，以便复用草稿构建器。
 
-Policy:
+策略：
 
-- Not used for default ZJW import.
-- Requires explicit document type or detection confidence.
+- 不用于 ZJW 默认导入。
+- 需要显式文档类型或检测置信度。
 
-### 7.11 Draft Builder
+### 7.11 草稿构建器
 
-Responsibilities:
+职责：
 
-- Build multiple `QuestionDraft` rows from split results.
-- Populate answer/solution preferentially from source HTML converted to text/Markdown.
-- Bind source pages/blocks from `OcrBlock` / `ParsedPage`.
-- Compute stem/content hash.
-- Update `zjw_question_draft_links`.
+- 从切题结果构建多个 `QuestionDraft` 行。
+- 答案/解析优先来自来源 HTML 转换后的文本/Markdown。
+- 从 `OcrBlock` / `ParsedPage` 绑定来源页和块。
+- 计算题干/内容 hash。
+- 更新 `zjw_question_draft_links`。
 
-Field mapping:
+字段映射：
 
-| `QuestionDraft` field | Source |
+| `QuestionDraft` 字段 | 来源 |
 |---|---|
-| `file_id` | paper render file |
-| `raw_markdown` | split question markdown |
-| `stem_text` | rule split stem |
-| `options_json` | Markdown option parser |
-| `answer_text` | Source answer HTML first, Markdown fallback |
-| `solution_text` | Source solution HTML first, Markdown fallback |
-| `question_type` | `question_type_norm` first, rule fallback |
-| `source_pages/source_bbox/source_block_ids` | split evidence + OCR binding |
-| `confidence` | split confidence + source metadata completeness |
+| `file_id` | 试卷渲染文件 |
+| `raw_markdown` | 切题得到的题目 Markdown |
+| `stem_text` | 规则切出的题干 |
+| `options_json` | Markdown 选项解析器 |
+| `answer_text` | 优先来源答案 HTML，回退到 Markdown |
+| `solution_text` | 优先来源解析 HTML，回退到 Markdown |
+| `question_type` | 优先 `question_type_norm`，回退到规则判断 |
+| `source_pages/source_bbox/source_block_ids` | 切题证据 + OCR 绑定 |
+| `confidence` | 切题置信度 + 来源元数据完整度 |
 
-### 7.12 Classification Source Label Provider
+### 7.12 分类来源标签提供器
 
-Responsibilities:
+职责：
 
-- Query link by `draft_id`.
-- Load source question metadata.
-- Convert source knowledge points to candidate topic hints.
-- Provide difficulty hint, not raw numeric coefficient, to classification prompt/features.
+- 按 `draft_id` 查询 link。
+- 加载来源题元数据。
+- 将来源知识点转换为候选主题提示。
+- 向分类提示词和特征提供难度提示，而不是原始数值系数。
 
-Rule:
+规则：
 
-- Never inject `【难度系数】0.85` into visible stem or raw prompt as if it were local difficulty.
+- 不得把 `【难度系数】0.85` 注入可见题干或原始 prompt 中，也不得把它当作本地难度。
 
-### 7.13 Frontend Review UX
+### 7.13 前端审核体验
 
-Frontend changes:
+前端改动：
 
-- Add ZJW URL import entry in import center or source-import view, with a single URL field and a multi-line batch paste area.
-- Browser payload import uses a separate action but displays the same source URL provenance in batch details.
-- Batch page shows URL input rows, rejected/blocked/skipped reasons, parent list URL -> discovered detail URL mapping, paper-level status and planned/actual MinerU call count.
-- Review page becomes a focused workspace:
-  - left: compact draft queue with filters and low-confidence badges.
-  - center: current题 stem/answer/solution editing area.
-  - right: compact checklist/actions only.
-  - source drawer/tabs: preview PNG, source metadata, split evidence, raw HTML, task history.
-- Large preview opens in modal/lightbox.
-- Source metadata is collapsed by default; only high-risk warnings surface as badges.
-- Retry actions are contextual:
-  - paper-level retry from import batch/paper detail.
-  - question-level retry from source drawer or draft action menu.
+- 在导入中心或来源导入视图增加 ZJW URL 导入入口，包含单 URL 输入框和多行批量粘贴区域。
+- 浏览器 payload 导入使用单独操作，但在批次详情中展示同一套来源 URL 追溯信息。
+- 批次页展示 URL 输入行、rejected/blocked/skipped 原因、父级列表 URL -> 派生详情页 URL 映射、试卷级状态以及计划/实际 MinerU 调用数。
+- 审核页改为聚焦工作区：
+  - 左侧：紧凑草稿队列，带筛选和低置信 badge。
+  - 中间：当前题题干/答案/解析编辑区。
+  - 右侧：仅放紧凑检查项和操作。
+  - 来源抽屉/标签页：preview PNG、来源元数据、切题证据、raw HTML、任务历史。
+- 大图预览通过弹窗或 lightbox 打开。
+- 来源元数据默认折叠，只将高风险 warning 作为 badge 暴露。
+- 重试操作按上下文出现：
+  - 试卷级重试来自导入批次/试卷详情。
+  - 题目级重试来自来源抽屉或草稿操作菜单。
 
-Design constraints:
+设计约束：
 
-- Do not show PNG, Markdown, metadata, split evidence and raw HTML all at once by default.
-- Do not rebuild all review workflows; extend existing draft edit/publish flow.
-- Existing non-ZJW draft review must remain usable.
+- 默认不要一次性展示 PNG、Markdown、元数据、切题证据和 raw HTML。
+- 不重建全部审核流程；扩展现有草稿编辑/发布流程。
+- 既有非 ZJW 草稿审核必须保持可用。
 
-## 8. Appendix
+## 8. 附录
 
-### 8.1 Traceability Matrix
+### 8.1 需求追踪矩阵
 
-| Requirement | Design Component | Verification |
+| 需求 | 设计组件 | 验证方式 |
 |---|---|---|
-| REQ-001 | URL Rules, URL Input Service, ZJW API | URL validation, input provenance, batch/list/browser source tests |
-| REQ-002 | ImportBatch reuse | integration test asserts batch/paper/file relation |
-| REQ-003 | Collector, source paper uniques | duplicate import test |
-| REQ-004 | Parser, source questions | HTML fixture parser tests |
-| REQ-005 | difficulty mapping, source label provider | mapping unit tests, classification context test |
-| REQ-006 | Paper renderer, File Bridge | one paper -> one file/task/mineru mock test |
-| REQ-007 | Split strategy router | pure_paper vs handout routing tests |
-| REQ-008 | Paper rule splitter | fixture rule split tests; no LLM called |
-| REQ-009 | Handout LLM splitter | handout fixture routes to LLM mock |
-| REQ-010 | Draft builder | many drafts from one file test |
-| REQ-011 | Draft links and trace APIs | traceability API test |
-| REQ-012 | Review UX/API preview | component/API contract tests |
-| REQ-013 | Retry APIs | paper/question retry tests |
-| REQ-014 | Collector policy | blocked fixture test |
-| REQ-015 | Browser payload API, URL Input Service, parser ingress | browser payload source_url provenance integration test |
-| REQ-016 | Test strategy | CI does not call network |
+| REQ-001 | URL 规则、URL 输入服务、ZJW API | URL 校验、输入来源追溯、批次/列表页/浏览器来源测试 |
+| REQ-002 | 复用 `import_batches` | 集成测试断言 batch/paper/file 关系 |
+| REQ-003 | Collector、来源试卷唯一约束 | 重复导入测试 |
+| REQ-004 | Parser、来源题 | HTML fixture 解析测试 |
+| REQ-005 | 难度映射、来源标签提供器 | 映射单元测试、分类上下文测试 |
+| REQ-006 | 整卷渲染器、File Bridge | 一张试卷 -> 一个 file/task/mineru mock 测试 |
+| REQ-007 | 切题策略路由 | pure_paper 与 handout 路由测试 |
+| REQ-008 | 纯试卷规则切题器 | fixture 规则切题测试，确认不调用 LLM |
+| REQ-009 | 讲义 LLM 切题器 | 讲义 fixture 路由到 LLM mock |
+| REQ-010 | 草稿构建器 | 一个 file 生成多个草稿测试 |
+| REQ-011 | 草稿关联和追溯 API | 追溯 API 测试 |
+| REQ-012 | 审核 UX/API 预览 | 组件/API 契约测试 |
+| REQ-013 | 重试 API | 试卷/题目重试测试 |
+| REQ-014 | Collector 策略 | blocked fixture 测试 |
+| REQ-015 | 浏览器 payload API、URL 输入服务、parser 入口 | 浏览器 payload `source_url` 来源追溯集成测试 |
+| REQ-016 | 测试策略 | CI 不访问网络 |
 
-### 8.2 Migration Summary
+### 8.2 迁移摘要
 
-New migration should:
+新迁移应包含：
 
-1. Create `zjw_import_url_inputs`.
-2. Create `zjw_source_papers`.
-3. Create `zjw_source_questions`.
-4. Create `zjw_paper_renders`.
-5. Create `zjw_split_runs`.
-6. Create `zjw_question_draft_links`.
-7. Add indexes and partial unique constraints.
-8. Add SQLAlchemy models and export from `backend/app/models/__init__.py`.
+1. 创建 `zjw_import_url_inputs`。
+2. 创建 `zjw_source_papers`。
+3. 创建 `zjw_source_questions`。
+4. 创建 `zjw_paper_renders`。
+5. 创建 `zjw_split_runs`。
+6. 创建 `zjw_question_draft_links`。
+7. 添加索引和部分唯一约束。
+8. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
 
-No existing table alteration is required for the planned delivery unless implementation discovers a missing index on existing `files`/`processing_tasks`.
+按当前计划不需要修改既有表；除非实现时发现既有 `files`/`processing_tasks` 缺少必要索引。
 
-### 8.3 Planning Readiness Gate
+### 8.3 规划就绪门禁
 
-Planning is ready for `task.py start` only when:
+只有满足以下条件后，规划才可以进入 `task.py start`：
 
-- PRD, design and implementation plan have been reviewed.
-- The per-paper MinerU cost boundary is accepted.
-- Pure paper rule-splitting coverage is accepted.
-- Handout LLM path is explicitly scoped as a separate route, not the ZJW default.
-- Review UX direction is accepted: compact default view, source detail on demand.
-- Browser payload is included as a real delivery path, not a schema-only placeholder.
-- Test fixtures, fake collector and mock MinerU are accepted as automated-test strategy, not as substitutes for product capability.
-- Implementation does not start from a dirty worktree unrelated to this task.
+- PRD、设计文档和实施计划已评审。
+- 已接受“每卷一次 MinerU”的成本边界。
+- 已接受纯试卷规则切题覆盖范围。
+- 讲义 LLM 路径已明确为单独路由，而不是 ZJW 默认路径。
+- 已接受审核 UX 方向：默认紧凑视图，来源详情按需打开。
+- 浏览器 payload 已纳入真实交付路径，而不是只保留 schema。
+- fixture、fake collector 和 mock MinerU 仅作为自动化测试策略，而不是产品能力替代。
+- 实现不得从与本任务无关的脏工作树开始。
