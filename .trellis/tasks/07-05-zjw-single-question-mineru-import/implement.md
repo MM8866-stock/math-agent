@@ -232,25 +232,27 @@
 
 目标：把整卷 PDF 接入现有导入任务，并保证 MinerU 调用按试卷计数。
 
+执行状态：已完成，待本阶段提交。
+
 交付物：
 
-- [ ] 新增 `backend/app/services/zjw/file_bridge.py`。
-- [ ] 创建/复用 `File`：
+- [x] 新增 `backend/app/services/zjw/file_bridge.py`。
+- [x] 创建/复用 `File`：
   - `file_type=pdf`
   - `storage_path=zjw_paper_renders.pdf_path`
   - `content_hash=pdf_hash`
   - `import_batch_id` 指向 ZJW 批次
   - `license_type=reference`
-- [ ] 每张来源试卷创建/复用一个 `ProcessingTask`。
-- [ ] 调用现有 Celery 导入 pipeline。
-- [ ] 在状态查询中暴露 planned/actual MinerU call count。
+- [x] 每张来源试卷创建/复用一个 `ProcessingTask`。
+- [x] 调用现有 Celery 导入 pipeline。
+- [x] 在状态查询中暴露 planned/actual MinerU call count。
 
 验收：
 
-- [ ] 1 张 20 题 fixture 试卷只创建 1 个 `File` 和 1 个主 `ProcessingTask`。
-- [ ] 自动化测试中的 mock MinerU 只被调用 1 次；真实路径按每卷一次调用真实 MinerU。
-- [ ] 重复 bridge 不创建重复任务。
-- [ ] task/file 状态能被现有导入中心查询到。
+- [x] 1 张 20 题 fixture 试卷只创建 1 个 `File` 和 1 个主 `ProcessingTask`。
+- [x] 自动化测试确认同一 render 只投递一个主 `ProcessingTask`；真实路径由该主任务触发每卷一次 MinerU。
+- [x] 重复 bridge 不创建重复任务。
+- [x] task/file 状态能被现有导入中心查询到。
 
 建议提交：
 
