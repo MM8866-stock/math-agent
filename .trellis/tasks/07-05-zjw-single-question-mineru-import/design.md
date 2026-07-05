@@ -391,11 +391,11 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 一个详情页 URL 在 `zjw_source_papers` 中永远只有一行（受 `(tenant_id, source_site, url)` 唯一约束）。默认与 refresh 两种路径的处理如下：
 
 - **默认（`refresh=false`）**：命中既有 `zjw_source_papers` 时跳过，不重新下载、渲染、MinerU 或切题；本次 `zjw_import_url_inputs` 仍落库并置为 `skipped`，批次报告解释「本次提交为什么没有新增试卷」。
-- **显式刷新（`refresh=true`）**：`zjw_source_papers` **单行原地滚动更新**——status 从 `draft_created`/`published` 等回退到 `downloaded`，重新走 parse → render → mineru → split，并刷新 `raw_html_hash`、`parser_version`、`last_downloaded_at`。paper 主键、`url`、创建批次不变。
+- **显式刷新（`refresh=true`）**：`zjw_source_papers` **单行原地滚动更新**——status 从 `draft_created`/`published` 等回退到 `downloaded`，重新走 parse → render → mineru → split，并刷新 `raw_html_hash`、`parser_version`、`last_downloaded_at`。paper 主键、`url`、首次创建批次不变；本次触发 refresh 的 `zjw_import_url_inputs.id` 和 `import_batch_id` 必须写入新来源题版本、render 和 split run，不能只依赖会滚动更新的 paper 字段追溯历史。
 - **历史版本通过子表多版本保留，不覆盖**：
-  - `zjw_source_questions`：refresh 时不覆盖旧来源题行。系统为新解析结果追加新版本来源题，旧来源题 `is_current=false`，新来源题使用递增 `source_version`。旧草稿/正式题的 `zjw_question_draft_links.source_question_id` 继续指向生成当时的来源题版本。
-  - `zjw_paper_renders`：旧 render 置为 `superseded`，新 render 追加一行；`(tenant_id, paper_id, render_hash)` 唯一，`render_hash` 未变则复用旧行不重复渲染。
-  - `zjw_split_runs`：旧 split run 置为 `superseded`，新 run 追加一行。
+  - `zjw_source_questions`：refresh 时不覆盖旧来源题行。系统为新解析结果追加新版本来源题，旧来源题 `is_current=false`，新来源题使用递增 `source_version`，并保存创建该版本的 `origin_input_id`、`import_batch_id`。旧草稿/正式题的 `zjw_question_draft_links.source_question_id` 继续指向生成当时的来源题版本。
+  - `zjw_paper_renders`：旧 render 置为 `superseded`，新 render 追加一行；render 行保存对应的 `source_version`、`origin_input_id`、`import_batch_id`；`(tenant_id, paper_id, render_hash)` 唯一，`render_hash` 未变则复用旧行不重复渲染。
+  - `zjw_split_runs`：旧 split run 置为 `superseded`，新 run 追加一行，并保存对应的 `source_version`、`origin_input_id`、`import_batch_id`。
   - `zjw_question_draft_links`：旧 active/unpublished link 可置为 `superseded`；已发布 link 保持 `published`，继续保存旧 `question_id` 追溯关系。`(tenant_id, source_question_id) WHERE status='active'` 部分唯一约束保证任一来源题同时只有一条 active link。
 - **既有草稿/正式题不被 refresh 自动删除**：已发布 `questions` 与人工编辑中的 `question_drafts` 保留，refresh 生成的新草稿走正常审核；是否替换由人工在审核阶段决定。
 - refresh 不跨租户、不改 paper 的 `import_batch_id`（首次创建批次），但本次 refresh 的 `zjw_import_url_inputs` 归属发起 refresh 的当前批次，便于追溯「哪次批次触发了重刷」。
@@ -456,7 +456,9 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 |---|---|---|
 | `detail` | 支持的域名 + `/123p1.html` 这类详情页模式 | 写入输入记录，下载详情页，创建/复用 `zjw_source_papers` |
 | `list` | 支持的域名但不是详情页，且路径属于支持的试卷列表/搜索页 | 写入输入记录，collector 在 `limit_per_page` 限制内发现详情页 URL |
-| `unsupported` | 第三方域名、纯关键词、账号/验证码/付费/登录限定 URL、不支持路径 | 写入 rejected 输入记录，或在 collector 前返回业务错误 |
+| `unsupported` | 第三方域名、纯关键词、账号/验证码/付费/登录限定 URL、不支持路径 | 写入 `rejected` 输入记录，不进入 collector/MinerU |
+
+批量 URL 请求采用逐条处理语义：只要请求结构合法，某一行 URL 不支持不会让整个接口返回 4xx；该行写入 `zjw_import_url_inputs.status='rejected'` 并在 `202` 响应和批次详情中展示错误码。只有 `urls` 为空、`limit_per_page`/`delay_ms` 越界、`document_type` 与 `split_strategy` 组合非法等请求级错误才直接返回 4xx。这样可以保证“用户本次提交过什么、为什么没处理”始终可追溯。
 
 `202` 响应：
 
@@ -485,16 +487,16 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 - `mode` 固定为 `once_per_paper`，表示每张来源试卷最多一次 MinerU，绝不按题调用。
 - 提交时试卷尚未采集/去重完成，`planned_calls_known=false` 且 `planned_calls=null`；采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 回填 `planned_calls` 和 `actual_calls`。`planned_calls` 等于需要新增渲染/MinerU 的试卷数，`actual_calls` 是已经实际触发的 MinerU 调用数。
 
-错误：
+请求级错误：
 
 | 状态码 | 错误码 | 场景 |
 |---|---|---|
 | 400 | `VALIDATION_ERROR` | URL 为空、delay 太低、limit 超范围 |
-| 422 | `UNSUPPORTED_SOURCE_URL` | 域名或 URL 形态不支持 |
-| 422 | `UNSUPPORTED_INPUT_URL_TYPE` | 纯关键词、账号页、验证码页、付费页或不支持的列表路径 |
 | 422 | `UNSUPPORTED_SPLIT_STRATEGY` | 组卷网 pure paper 请求 LLM-only 策略 |
 | 429 | `RATE_LIMITED` | 同租户已有运行中的 ZJW 采集任务 |
 | 500 | `ZJW_COLLECT_FAILED` | 脚本失败且非 blocked |
+
+单条 URL 的 `UNSUPPORTED_SOURCE_URL`、`UNSUPPORTED_INPUT_URL_TYPE` 写入该行 URL 输入记录的 `error_code`，随 `202` 批次响应和批次详情返回。
 
 #### 5.3.3 `POST /api/v1/zjw/imports/browser-payload`
 
@@ -768,6 +770,8 @@ erDiagram
     uuid id PK
     uuid tenant_id
     uuid paper_id FK
+    uuid import_batch_id FK
+    uuid origin_input_id FK
     int source_version
     boolean is_current
     string question_no
@@ -780,6 +784,9 @@ erDiagram
     uuid id PK
     uuid tenant_id
     uuid paper_id FK
+    uuid import_batch_id FK
+    uuid origin_input_id FK
+    int source_version
     uuid file_id FK
     string render_hash
     string pdf_path
@@ -789,6 +796,9 @@ erDiagram
     uuid id PK
     uuid tenant_id
     uuid paper_id FK
+    uuid import_batch_id FK
+    uuid origin_input_id FK
+    int source_version
     uuid render_id FK
     uuid file_id FK
     uuid processing_task_id FK
@@ -857,7 +867,7 @@ erDiagram
 | `tenant_id` | `UUID` | 是 | 租户隔离 |
 | `user_id` | `UUID` | 是 | 创建者 |
 | `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；该来源试卷首次创建的批次 |
-| `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；直接详情页、collector 详情页或浏览器 payload 输入 |
+| `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；当前/最近一次直接详情页、collector 详情页或 browser payload 输入，历史版本以子表字段为准 |
 | `discovered_from_input_id` | `UUID` | 否 | FK -> `zjw_import_url_inputs.id`；存在父级列表/搜索 URL 时填写 |
 | `source_site` | `VARCHAR(64)` | 是 | 规范化来源站点；主站默认 `zujuan.xkw.com`，接受其他白名单 host 时必须写入实际规范 host |
 | `url` | `VARCHAR(1024)` | 是 | 去掉 fragment 后的归一化详情页 URL |
@@ -904,6 +914,8 @@ erDiagram
 | `id` | `UUID` | 是 | 主键 |
 | `tenant_id` | `UUID` | 是 | 租户隔离 |
 | `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；创建该来源题版本的批次，refresh 时写当前批次 |
+| `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；创建该来源题版本的详情页或 browser payload URL 输入 |
 | `source_site` | `VARCHAR(64)` | 是 | 为唯一性约束冗余保存 |
 | `source_url` | `VARCHAR(1024)` | 是 | 来源页面快照 URL |
 | `external_question_id` | `VARCHAR(128)` | 否 | 页面存在题目 ID 时保存 |
@@ -943,12 +955,16 @@ erDiagram
 | 类型 | 定义 |
 |---|---|
 | FK | `paper_id -> zjw_source_papers.id` |
+| FK | `import_batch_id -> import_batches.id` |
+| FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | FK | 可空的当前 split/draft/question 指针 |
 | 部分唯一约束 | `(tenant_id, paper_id, source_version, external_question_id) WHERE external_question_id IS NOT NULL` |
 | 唯一约束 | `(tenant_id, paper_id, source_version, source_order)` |
 | 部分唯一约束 | `(tenant_id, paper_id, source_order) WHERE is_current = true`；保证当前版本同一题序只有一行 |
 | 表达式唯一约束 | `(tenant_id, paper_id, source_version, COALESCE(question_no, ''), dom_hash)`；避免 PostgreSQL 多个 `NULL` 题号绕过唯一性，同时允许 refresh 保留历史版本 |
 | 索引 | `(paper_id, source_version, question_no_norm)` |
+| 索引 | `(tenant_id, import_batch_id, source_version)` |
+| 索引 | `(tenant_id, origin_input_id)` |
 | 索引 | `(tenant_id, paper_id, is_current)` |
 | 索引 | `(tenant_id, status, updated_at)` |
 | 索引 | `(tenant_id, current_draft_id)` |
@@ -964,6 +980,9 @@ erDiagram
 | `id` | `UUID` | 是 | 主键 |
 | `tenant_id` | `UUID` | 是 | 租户隔离 |
 | `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；触发本次 render 的批次 |
+| `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；触发本次 render 的 URL 输入 |
+| `source_version` | `INTEGER` | 是 | render 对应的来源题解析版本 |
 | `file_id` | `UUID` | 否 | bridge 后指向 `files.id` |
 | `render_version` | `VARCHAR(64)` | 是 | 例如 `zjw-paper-render-v1` |
 | `normalized_html_path` | `VARCHAR(1024)` | 是 | 资源重写后的整卷 HTML |
@@ -984,9 +1003,14 @@ erDiagram
 | 类型 | 定义 |
 |---|---|
 | FK | `paper_id -> zjw_source_papers.id` |
+| FK | `import_batch_id -> import_batches.id` |
+| FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | FK | `file_id -> files.id`，可空 |
 | 唯一约束 | `(tenant_id, paper_id, render_hash)` |
 | 索引 | `(paper_id, created_at)` |
+| 索引 | `(tenant_id, paper_id, source_version)` |
+| 索引 | `(tenant_id, import_batch_id)` |
+| 索引 | `(tenant_id, origin_input_id)` |
 | 索引 | `(tenant_id, status, updated_at)` |
 | 索引 | `(tenant_id, pdf_hash)` |
 | 索引 | `(tenant_id, file_id)` |
@@ -1000,6 +1024,9 @@ erDiagram
 | `id` | `UUID` | 是 | 主键 |
 | `tenant_id` | `UUID` | 是 | 租户隔离 |
 | `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id`；触发本次切题运行的批次 |
+| `origin_input_id` | `UUID` | 是 | FK -> `zjw_import_url_inputs.id`；触发本次切题运行的 URL 输入 |
+| `source_version` | `INTEGER` | 是 | split run 对应的来源题解析版本 |
 | `render_id` | `UUID` | 是 | FK -> `zjw_paper_renders.id` |
 | `file_id` | `UUID` | 是 | FK -> `files.id` |
 | `processing_task_id` | `UUID` | 否 | FK -> `processing_tasks.id` |
@@ -1021,7 +1048,12 @@ erDiagram
 | 类型 | 定义 |
 |---|---|
 | FK | paper/render/file/task 指针 |
+| FK | `import_batch_id -> import_batches.id` |
+| FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | 索引 | `(tenant_id, paper_id, created_at)` |
+| 索引 | `(tenant_id, paper_id, source_version)` |
+| 索引 | `(tenant_id, import_batch_id)` |
+| 索引 | `(tenant_id, origin_input_id)` |
 | 索引 | `(tenant_id, file_id)` |
 | 索引 | `(tenant_id, processing_task_id)` |
 | 索引 | `(tenant_id, status, updated_at)` |
@@ -1146,21 +1178,22 @@ storage/zjw/
   tenants/{tenant_id}/
     batches/{import_batch_id}/
       export-report.json
-      papers/{paper_id}/
+    papers/{paper_id}/
+      versions/{source_version}/
         raw.html
-        normalized-paper.html
-        assets/
-        render/
-          paper.pdf
         questions/{source_question_id}/
           raw.html
           answer.html
           solution.html
           preview.html
           preview.png
-        split-runs/{split_run_id}/
-          split-report.json
-          question-{source_question_id}.md
+      renders/{render_id}/
+        normalized-paper.html
+        assets/
+        paper.pdf
+      split-runs/{split_run_id}/
+        split-report.json
+        question-{source_question_id}.md
 
 storage/{file_id}/
   mineru_output/
@@ -1174,6 +1207,8 @@ storage/{file_id}/
 规则：
 
 - raw HTML、归一化整卷 HTML、整卷 PDF、题目预览和 MinerU 原始产物默认不覆盖。
+- 详情页 raw HTML 和单题预览按 `source_version` 分目录；整卷 render 按 `render_id` 分目录；切题证据按 `split_run_id` 分目录。不得把 refresh 产物写回固定的 `raw.html`、`preview.png` 或 `paper.pdf` 覆盖旧文件。
+- `zjw_source_papers.raw_html_path` 只指向当前版本 raw HTML；历史 raw HTML 通过 `zjw_source_questions.source_version`、`raw_html_path`、`zjw_paper_renders.source_version` 和版本化存储路径回放。
 - 单题预览只作为审核产物，默认不得提交给 MinerU。
 - 审核 PNG 只能通过受控 API 暴露。
 - 删除未发布导入时沿用现有 `files` 清理规则，但 raw report 默认保留，除非用户明确清理整个批次。
@@ -1204,6 +1239,8 @@ storage/{file_id}/
 ### 6.2 错误处理
 
 ZJW API 继续使用现有 `BusinessError` 响应格式。通用输入错误复用现有 `VALIDATION_ERROR`、`RATE_LIMITED` 等错误码；下表中的 ZJW 专用错误码必须在 `backend/app/utils/errors.py` 的 `ErrorCode` 和 HTTP 映射中显式登记，不能在 service 层抛裸字符串。
+
+URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.status='rejected'` 并随 `202` 批次结果返回；只有请求结构非法、策略组合非法、并发限流或浏览器 payload 顶层输入无法形成合法批次时，才使用 HTTP 4xx/5xx 终止整个请求。
 
 错误分类：
 
@@ -1335,6 +1372,7 @@ ZJW API 继续使用现有 `BusinessError` 响应格式。通用输入错误复�
 - 计算 `dom_hash` 和 `text_hash`。
 - 保存解析器版本和 warning。
 - 为本次解析分配 `source_version`，新来源题写 `is_current=true`；refresh 前将同一试卷旧来源题置为 `is_current=false`，不覆盖旧行。
+- 新来源题必须写入创建该版本的 `origin_input_id` 和 `import_batch_id`；旧版本来源题不得因为 paper 滚动更新而丢失原始批次和输入追溯。
 - 除非用户或检测规则覆盖，否则 ZJW 默认设置为 `document_type=pure_paper`。
 
 质量规则：
@@ -1361,12 +1399,14 @@ ZJW API 继续使用现有 `BusinessError` 响应格式。通用输入错误复�
 - 渲染 `paper.pdf`。
 - 计算 `render_hash` 和 `pdf_hash`。
 - 持久化 `zjw_paper_renders`。
+- render 行必须写入对应的 `source_version`、`origin_input_id`、`import_batch_id`，并把输出写到 `renders/{render_id}/`，不得覆盖旧 render。
 - 将试卷 PDF 桥接为一个 `File`。
 
 单题预览职责：
 
 - 为审核渲染或裁剪每题 `preview.html` / `preview.png`。
 - 预览生成失败默认是 warning，除非它表明核心内容缺失。
+- 预览写到 `versions/{source_version}/questions/{source_question_id}/`，refresh 后旧预览仍可由旧来源题 ID 回放。
 - 预览产物默认绝不提交给 MinerU。
 
 默认整卷渲染参数：
@@ -1385,7 +1425,7 @@ ZJW API 继续使用现有 `BusinessError` 响应格式。通用输入错误复�
 职责：
 
 - 为试卷 PDF 创建或复用 `File`。
-- 设置 `file_type=pdf`、`content_hash=pdf_hash`，`import_batch_id` 来自来源试卷或当前需要展示任务的 ZJW 批次；`render_hash` 保留在 `zjw_paper_renders` 中用于渲染幂等。
+- 设置 `file_type=pdf`、`content_hash=pdf_hash`，`import_batch_id` 来自 `zjw_paper_renders.import_batch_id`；`render_hash` 保留在 `zjw_paper_renders` 中用于渲染幂等。
 - 设置 `source_name`、`subject`、`stage`、`grade`、`license_type=reference` 等来源元数据字段。
 - 使用现有 `TaskType.parse_file` 和阶段模板创建一个 `ProcessingTask`。
 - 携带 ZJW 上下文派发现有导入流水线。
@@ -1457,6 +1497,7 @@ ZJW 特有行为：
 - 单个未匹配题成为题目级失败。
 - 大量未匹配题可使切题运行进入 `partial` 或 `failed`。
 - 低置信题仍可审核，但在审核队列中更靠前。
+- split run 必须写入对应的 `source_version`、`origin_input_id`、`import_batch_id`；切题证据写到 `split-runs/{split_run_id}/`，refresh 不覆盖旧 split report。
 
 ### 7.10 讲义 LLM 切题器
 
@@ -1561,9 +1602,9 @@ ZJW 特有行为：
 
 1. 创建 `zjw_import_url_inputs`。
 2. 创建 `zjw_source_papers`。
-3. 创建 `zjw_source_questions`，包含 `source_version`、`is_current`，并使用当前版本部分唯一约束保证 refresh 不覆盖旧来源题证据。
-4. 创建 `zjw_paper_renders`。
-5. 创建 `zjw_split_runs`。
+3. 创建 `zjw_source_questions`，包含 `source_version`、`is_current`、`origin_input_id`、`import_batch_id`，并使用当前版本部分唯一约束保证 refresh 不覆盖旧来源题证据。
+4. 创建 `zjw_paper_renders`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证 render 可追溯到生成它的来源版本和批次。
+5. 创建 `zjw_split_runs`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证切题运行可追溯到生成它的来源版本和批次。
 6. 创建 `zjw_question_draft_links`。
 7. 添加索引和部分唯一约束。
 8. 为 `import_batches` 增加 `source_type VARCHAR(32) NOT NULL DEFAULT 'file_upload'` 列，并对既有行回填 `file_upload`；downgrade 时删除该列。

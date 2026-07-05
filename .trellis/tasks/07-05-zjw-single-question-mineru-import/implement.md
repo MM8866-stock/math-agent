@@ -95,15 +95,17 @@
 
 目标：完成 URL -> raw HTML/payload HTML -> 来源试卷/来源题。`source_version/is_current` 迁移已经在 Phase 1 完成，本阶段不重复做模型迁移，只补服务级 refresh 测试和来源追溯流转。
 
+执行状态：已实现并通过 targeted Phase 2 测试，待本阶段提交。
+
 交付物：
 
 - [x] 版本化迁移前置完成：
   - `zjw_source_questions.source_version INTEGER NOT NULL DEFAULT 1`。
   - `zjw_source_questions.is_current BOOLEAN NOT NULL DEFAULT true`。
   - 当前版本唯一约束，以及带 `source_version` 的题序、题号/hash、external_question_id 唯一约束。
-- [ ] refresh 服务测试确认旧来源题版本不会被覆盖。
-- [ ] 新增后端 HTML 解析依赖到 `backend/requirements.txt`；默认采用 `beautifulsoup4` + 标准库 `html.parser`，如引入 `lxml` 必须同步锁定依赖和测试。
-- [ ] 新增模块：
+- [x] refresh 服务测试确认旧来源题版本不会被覆盖。
+- [x] 新增后端 HTML 解析依赖到 `backend/requirements.txt`；默认采用 `beautifulsoup4` + 标准库 `html.parser`，如引入 `lxml` 必须同步锁定依赖和测试。
+- [x] 新增模块：
   - `backend/app/services/zjw/url_rules.py`
   - `backend/app/services/zjw/url_input_service.py`
   - `backend/app/services/zjw/html_sanitizer.py`
@@ -111,21 +113,22 @@
   - `backend/app/services/zjw/selector_profiles.py`
   - `backend/app/services/zjw/parser.py`
   - `backend/app/services/zjw/collector.py`
-- [ ] URL 校验只允许支持域名和 `http/https`。
-- [ ] 列表页详情链接识别沿用参考项目验证过的详情页模式。
-- [ ] URL 输入服务保存：
+- [x] 追加 `backend/app/services/zjw/source_question_versions.py`，用于 refresh 前关闭旧来源题当前版本并返回下一版本号。
+- [x] URL 校验只允许支持域名和 `http/https`。
+- [x] 列表页详情链接识别沿用参考项目验证过的详情页模式。
+- [x] URL 输入服务保存：
   - 手动单个详情页 URL。
   - 手动批量粘贴 URL。
   - 手动列表页/搜索结果页 URL。
   - collector 派生详情页 URL，带 `parent_input_id`。
   - browser payload `source_url`。
   - unsupported/rejected URL 状态和原因。
-- [ ] collector 使用 skip list 和 `export-report.json`。
-- [ ] html_sanitizer 按 design 6.1 清洗来源题 HTML 和 browser payload HTML：
+- [x] collector 使用 skip list 和 `export-report.json`。
+- [x] html_sanitizer 按 design 6.1 清洗来源题 HTML 和 browser payload HTML：
   - 标签/属性白名单，保留 MathML 与公式结构。
   - `<img src>` 必须同站或已本地化；Phase 2 只输出待本地化资源清单，不在清洗器内下载远程资源。
   - 拒绝内网/环回/非公网地址，禁 `javascript:`/`data:`（图片走本地化除外）。
-- [ ] parser 支持：
+- [x] parser 支持：
   - 来源题容器选择。
   - raw HTML 和浏览器 payload adapter 归一后的 HTML 输入。
   - 题号标准化 `question_no_norm`。
@@ -139,18 +142,52 @@
 
 验收：
 
-- [ ] URL validation 单元测试覆盖合法/非法域名。
-- [ ] URL source provenance 测试覆盖 manual detail、manual list、manual batch、collector detail、browser payload、duplicate/canonical URL。
-- [ ] unsupported URL 测试覆盖纯关键词、第三方域名、账号/Cookie/Token URL、不支持路径；blocked 测试覆盖登录、验证码、付费和访问限制报告。
-- [ ] fixture parser 测试覆盖题型、题号、答案、解析、难度、知识点。
-- [ ] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 有明确测试。
-- [ ] 重复详情页默认跳过。
-- [ ] html_sanitizer 测试覆盖：公式/MathML 保留、`<script>`/`onerror` 等被剥离、内网/环回 `<img src>` 被拒绝或改走本地化。
-- [ ] requirements 变更后使用后端虚拟环境重装依赖，并在提交说明中注明新增依赖用途。
+- [x] URL validation 单元测试覆盖合法/非法域名。
+- [x] URL source provenance 测试覆盖 manual detail、manual list、manual batch、collector detail、browser payload、duplicate/canonical URL。
+- [x] unsupported URL 测试覆盖纯关键词、第三方域名、账号/Cookie/Token URL、不支持路径；blocked 测试覆盖登录、验证码、付费和访问限制报告。
+- [x] fixture parser 测试覆盖题型、题号、答案、解析、难度、知识点。
+- [x] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 有明确测试。
+- [x] 重复详情页默认跳过。
+- [x] html_sanitizer 测试覆盖：公式/MathML 保留、`<script>`/`onerror` 等被剥离、内网/环回 `<img src>` 被拒绝或改走本地化。
+- [x] requirements 变更后使用后端虚拟环境重装依赖，并在提交说明中注明新增依赖用途。
 
 建议提交：
 
 - `实现组卷网页面采集与来源题解析`
+
+### Phase 2.5: 来源版本追溯和存储路径补强
+
+目标：修正执行中发现的 refresh 追溯缺口，确保每一版来源题、整卷 render 和 split run 都能反查生成它的 URL 输入和批次；同时先落定不会覆盖历史产物的版本化存储路径。
+
+执行状态：待开始。该阶段必须在 Phase 3 整卷渲染前完成，否则 refresh 后旧 raw HTML、preview、paper PDF 或 split report 有被固定路径覆盖的风险。
+
+交付物：
+
+- [ ] 新增补充 Alembic migration：
+  - `zjw_source_questions.import_batch_id`、`origin_input_id`。
+  - `zjw_paper_renders.import_batch_id`、`origin_input_id`、`source_version`。
+  - `zjw_split_runs.import_batch_id`、`origin_input_id`、`source_version`。
+  - 对上述字段添加 FK 和批次/输入/版本查询索引。
+- [ ] 更新 SQLAlchemy models 与测试工厂。
+- [ ] Parser 持久化来源题时写入创建该 `source_version` 的 `origin_input_id` 和 `import_batch_id`。
+- [ ] 后续 render/split 服务接口预留并强制传入 `source_version`、`origin_input_id`、`import_batch_id`，不允许只从会滚动更新的 `zjw_source_papers.origin_input_id` 推断。
+- [ ] 新增 ZJW 存储路径 helper，统一生成：
+  - `papers/{paper_id}/versions/{source_version}/raw.html`
+  - `papers/{paper_id}/versions/{source_version}/questions/{source_question_id}/preview.png`
+  - `papers/{paper_id}/renders/{render_id}/paper.pdf`
+  - `papers/{paper_id}/split-runs/{split_run_id}/split-report.json`
+- [ ] 更新设计文档中的数据模型和存储路径后，保证实现与文档一致。
+
+验收：
+
+- [ ] `alembic upgrade head` 成功。
+- [ ] refresh 测试确认 v1 来源题仍能反查 v1 的 `origin_input_id/import_batch_id`，v2 来源题写当前 refresh 批次。
+- [ ] 版本化路径测试确认 refresh 不覆盖旧 raw HTML、单题 preview、paper PDF 和 split report。
+- [ ] 批次详情查询可以通过 URL input 或新增批次字段解释“本批次新增/刷新/跳过了哪些来源版本”。
+
+建议提交：
+
+- `补强组卷网来源版本追溯`
 
 ### Phase 3: 整卷渲染和单题预览
 
@@ -163,16 +200,22 @@
   - `backend/app/services/zjw/paper_renderer.py`
   - `backend/app/services/zjw/previewer.py`
 - [ ] 新增或明确 Node Playwright 脚本运行时依赖落点，例如 `scripts/zjw/package.json` 和 lockfile；后端 collector/renderer 不隐式依赖前端测试包。
+- [ ] 新增真实站点 Playwright collector 脚本，例如 `scripts/zjw/collector.*`：
+  - 支持 `--url`、`--limit`、`--delay-ms`、`--skip-file`、`--report`。
+  - 只输出本地 HTML 文件和 `export-report.json`，不直接写数据库。
+  - 遇到登录、验证码、付费或访问限制只写 `blocked` 报告，不尝试绕过。
+- [ ] 新增 Playwright renderer/preview 脚本，例如 `scripts/zjw/render-paper.*`、`scripts/zjw/render-preview.*`。
 - [ ] 远程图片下载到 `storage/zjw/.../assets/`。
-- [ ] normalized whole-paper HTML 保留在来源试卷目录。
+- [ ] normalized whole-paper HTML 保留在 `papers/{paper_id}/renders/{render_id}/`。
 - [ ] Playwright 生成 `paper.pdf`。
-- [ ] 每题生成 `preview.html` / `preview.png`，仅用于审核。
+- [ ] 每题生成 `versions/{source_version}/questions/{source_question_id}/preview.html` / `preview.png`，仅用于审核。
 - [ ] PDF 可读检查。
 - [ ] render hash、pdf hash、page count 持久化。
 
 验收：
 
 - [ ] fake renderer 集成测试可生成固定 paper PDF。
+- [ ] fake collector 与真实 collector 报告 schema 一致，后端 collector service 可以消费两者。
 - [ ] Playwright 运行时安装和调用路径有自动化或手动验证记录。
 - [ ] 单题 preview 生成失败只影响该题预览状态，不自动触发单题 MinerU。
 - [ ] 路径越界测试被拒绝。
@@ -394,19 +437,19 @@
 | PRD 需求 | 主交付阶段 | 必须验证的闭环 |
 |---|---|---|
 | REQ-001 URL 导入入口 | Phase 2, Phase 7, Phase 9 | 手动单 URL、批量 URL、列表页派生详情页、非法输入 rejected、访问限制 blocked |
-| REQ-002 导入批次复用 | Phase 1, Phase 4, Phase 7 | `import_batches.source_type=zjw`，批次能展示 URL 输入、来源试卷、任务和跳过原因 |
-| REQ-003 详情页缓存与跳过 | Phase 1, Phase 2, Phase 7 | URL/canonical/hash 去重，默认跳过，refresh 保留旧来源题、render、split 和草稿/正式题证据 |
+| REQ-002 导入批次复用 | Phase 1, Phase 2.5, Phase 4, Phase 7 | `import_batches.source_type=zjw`，每版来源题/render/split 记录触发批次，批次能展示 URL 输入、来源试卷、任务和跳过原因 |
+| REQ-003 详情页缓存与跳过 | Phase 1, Phase 2, Phase 2.5, Phase 7 | URL/canonical/hash 去重，默认跳过，refresh 保留旧来源题、render、split、文件路径和草稿/正式题证据 |
 | REQ-004 HTML 来源题解析 | Phase 0, Phase 2 | fixture 至少 50 道题可解析，题号、题型、答案、解析、知识点、质量告警可检查 |
 | REQ-005 难度系数双轨 | Phase 2, Phase 6 | 原始系数入来源表，`difficulty_hint` 映射进入分类上下文，`0.85` 不被当作高难度 |
-| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 3, Phase 4, Phase 9 | 一张试卷只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用 |
+| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 2.5, Phase 3, Phase 4, Phase 9 | 一张试卷只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用，refresh 不覆盖旧 render |
 | REQ-007 切题策略路由 | Phase 2, Phase 5 | ZJW 默认 `pure_paper + rule`；讲义进入 LLM 辅助路径 |
 | REQ-008 纯试卷规则切题 | Phase 5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
 | REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |
 | REQ-010 草稿生成 | Phase 6, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file |
-| REQ-011 来源关联 | Phase 1, Phase 6, Phase 7, Phase 8 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯 |
+| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 7, Phase 8 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯 |
 | REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开 |
 | REQ-013 重试粒度 | Phase 5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU |
-| REQ-014 合规边界 | Phase 2, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
+| REQ-014 合规边界 | Phase 2, Phase 3, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
 | REQ-015 浏览器 Payload 导入 | Phase 2, Phase 3, Phase 6, Phase 7, Phase 9 | payload 不经过 collector，但必须走同一来源表、清洗、整卷渲染、切题、草稿和审核链路 |
 | REQ-016 可测试性 | Phase 0, Phase 2-9 | fixture/fake/mock 覆盖自动化测试，真实站点 E2E 仅人工触发 |
 
@@ -483,6 +526,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 可回滚边界：
 
 - Phase 1 后：只新增表和模型，可通过 Alembic downgrade 回滚。
+- Phase 2.5 后：新增版本追溯字段和路径 helper，可通过补充迁移 downgrade 回滚；已生成历史文件不主动删除。
 - Phase 3 后：可停止整卷渲染/预览生成，保留来源表和 raw HTML。
 - Phase 4 后：停止 File Bridge 调度即可阻断新任务，不影响普通文件导入。
 - Phase 5 后：可禁用 ZJW split router，已生成的 MinerU 文件仍是普通导入文件。
@@ -498,15 +542,16 @@ pwsh.exe -File scripts/start-dev-services.ps1
 
 ```mermaid
 flowchart TD
-  F["Phase 0 Fixture"] --> M["Phase 1 Models/Migration"]
-  M --> P["Phase 2 Collector/Parser"]
-  P --> R["Phase 3 Whole Paper Render + Preview"]
-  R --> B["Phase 4 File Bridge + One MinerU Per Paper"]
-  B --> S["Phase 5 Strategy Router + Rule Split"]
-  S --> D["Phase 6 Draft Builder + Classification Context"]
-  D --> A["Phase 7 API + Batch Status + Retry"]
-  A --> U["Phase 8 Interactive Review UX"]
-  U --> E["Phase 9 E2E/Docs"]
+  F["Phase 0 Fixture 样本基线"] --> M["Phase 1 数据模型和迁移"]
+  M --> P["Phase 2 URL 规则、采集报告和解析"]
+  P --> V["Phase 2.5 来源版本追溯和存储路径"]
+  V --> R["Phase 3 真实采集脚本、整卷渲染和预览"]
+  R --> B["Phase 4 File Bridge 和每卷一次任务"]
+  B --> S["Phase 5 切题路由和规则切题"]
+  S --> D["Phase 6 草稿构建和分类上下文"]
+  D --> A["Phase 7 API、批次状态和重试"]
+  A --> U["Phase 8 交互式审核体验"]
+  U --> E["Phase 9 端到端验收和文档"]
 ```
 
 Phase 3 和 Phase 7 可以并行探索接口草案，但公开 router 注册和端到端 API 测试必须等 Phase 3 到 Phase 6 的主流程能力具备后再合并。实现合并时必须保证同一时刻只有一个写入者修改代码。
