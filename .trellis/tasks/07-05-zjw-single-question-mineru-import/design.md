@@ -12,7 +12,8 @@
 
 范围内：
 
-- URL 采集：列表页、详情页、低频采集、跳过已知 URL。
+- URL 采集：手动单 URL、批量 URL、列表页、详情页、浏览器 payload `source_url`、低频采集、跳过已知 URL。
+- URL 来源追溯：记录用户提交 URL、collector 派生详情页 URL、browser payload `source_url` 和最终来源试卷 URL 的映射。
 - HTML 解析：试卷详情页、来源题 DOM、答案解析、细目表、难度系数、知识点。
 - 整卷渲染：整张试卷 HTML/PDF，单题 PNG/HTML 仅用于审核预览。
 - MinerU 复用：每张来源试卷默认一次 MinerU，复用现有 `OcrBlock` / `ParsedPage` / `full.md`。
@@ -36,6 +37,7 @@
 | Term | Definition |
 |---|---|
 | ZJW | 组卷网/学科网题源页面，主要指 `zujuan.xkw.com` |
+| URL 输入证据 | 用户、浏览器 payload 或 collector 本次提交/发现的一条 URL 记录，对应 `zjw_import_url_inputs` |
 | 来源试卷 | 一个组卷网试卷详情页，对应 `zjw_source_papers` |
 | 来源题 | 从 HTML 中识别出的单题来源证据，对应 `zjw_source_questions` |
 | Paper Render | 整张试卷渲染产物，对应 `zjw_paper_renders` |
@@ -73,6 +75,7 @@
 flowchart LR
   subgraph Client["前端/人工入口"]
     URLForm["组卷网 URL 导入"]
+    BrowserPayload["浏览器 payload 导入"]
     ImportCenter["导入中心"]
     ReviewQueue["审核队列"]
     ReviewWorkspace["当前题审核工作区"]
@@ -107,7 +110,7 @@ flowchart LR
   end
 
   subgraph Database["PostgreSQL"]
-    ZjwTables["zjw_source_papers\nzjw_source_questions\nzjw_paper_renders\nzjw_split_runs\nzjw_question_draft_links"]
+    ZjwTables["zjw_import_url_inputs\nzjw_source_papers\nzjw_source_questions\nzjw_paper_renders\nzjw_split_runs\nzjw_question_draft_links"]
     CoreTables["import_batches\nfiles\nprocessing_tasks\nquestion_drafts\nquestion_metadata_suggestions\nquestions"]
   end
 
@@ -117,6 +120,7 @@ flowchart LR
   end
 
   URLForm --> ZjwApi
+  BrowserPayload --> ZjwApi
   ZjwApi --> UrlRules --> Collector --> Parser
   Parser --> Previewer
   Parser --> PaperRenderer --> Bridge --> FileApi
@@ -164,6 +168,7 @@ flowchart TD
 |---|---|---|
 | `zjw` API router | URL 导入、批次查询、试卷/题目预览、重试请求 | 不直接解析 HTML 或发布题 |
 | `url_rules.py` | URL 校验、canonical 归一、详情页识别 | 不访问网络 |
+| `url_input_service.py` | 保存手动 URL、批量 URL、collector 派生 URL、browser payload `source_url` 的输入证据 | 不把列表页直接当来源试卷 |
 | `collector.py` | 低频采集、skip list、运行脚本、保存报告 | 不直接写正式题库 |
 | `parser.py` | raw HTML -> source paper/source questions | 不决定最终 MinerU 文本 |
 | `previewer.py` | 单题 HTML/PNG 预览生成 | 不调用 MinerU |
@@ -261,6 +266,7 @@ flowchart TD
 | ADR-ZJW-007 难度双轨 | 来源系数方向与内部难度不同，必须防误用 | REQ-005 |
 | ADR-ZJW-008 fixture-first 测试 | 自动化测试不能依赖真实站点 | REQ-015 |
 | ADR-ZJW-009 审核信息按需展开 | 避免信息密度过高影响使用 | REQ-012 |
+| ADR-ZJW-010 URL 输入证据独立建模 | 用户提交 URL、collector 派生 URL、browser payload `source_url` 必须可追溯，不能只保存最终详情页 | REQ-001, REQ-015 |
 
 ## 5. System Architecture
 
@@ -268,16 +274,20 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  Start["用户提交 URL 或 browser payload"] --> Validate["校验域名、参数、完整交付约束"]
+  Start["用户提交单个/批量 URL 或 browser payload"] --> Validate["校验域名、URL 类型、参数"]
   Validate --> Batch["创建 import_batches"]
-  Batch --> UrlType{"详情页 URL?"}
-  UrlType -- "否，列表页" --> Discover["Collector 收集详情页链接"]
-  UrlType -- "是" --> DetailList["详情页 URL 列表"]
-  Discover --> DetailList
+  Batch --> InputRows["写 zjw_import_url_inputs\n记录 URL 来源"]
+  InputRows --> InputType{"入口类型?"}
+  InputType -- "详情页 URL" --> DetailList["详情页 URL 列表"]
+  InputType -- "列表/搜索结果页 URL" --> Discover["Collector 低频收集详情页链接"]
+  InputType -- "browser payload" --> PayloadPaper["校验 source_url\n保存 payload HTML"]
+  Discover --> DiscoveredRows["写 collector 派生 URL 输入\n关联父级列表 URL"]
+  DiscoveredRows --> DetailList
   DetailList --> SkipPaper{"来源试卷已存在且未 refresh?"}
   SkipPaper -- "是" --> PaperSkipped["标记 paper skipped"]
   SkipPaper -- "否" --> Download["低频下载 raw HTML"]
   Download --> PaperRow["写 zjw_source_papers"]
+  PayloadPaper --> PaperRow
   PaperRow --> Parse["解析来源题和细目表"]
   Parse --> QuestionRows["写 zjw_source_questions"]
   QuestionRows --> Preview["生成单题审核预览 HTML/PNG"]
@@ -321,10 +331,11 @@ sequenceDiagram
   participant D as Draft Builder
   participant DB as PostgreSQL
 
-  U->>API: POST /api/v1/zjw/imports/urls
-  API->>DB: create import_batch
-  API->>C: collect urls with skip list
-  C->>DB: upsert source_papers
+  U->>API: POST /api/v1/zjw/imports/urls or /browser-payload
+  API->>DB: create import_batch + url_input rows
+  API->>C: collect urls with skip list and parent input ids
+  C->>DB: insert discovered url_input rows + upsert source_papers
+  Note over API,P: browser payload skips downloader but still validates source_url and writes the same source tables
   C->>P: parse raw HTML
   P->>DB: insert source_questions
   P->>R: render whole paper PDF + question previews
@@ -343,13 +354,32 @@ sequenceDiagram
   API-->>U: batch/task ids and status
 ```
 
+### 5.2.1 URL Source Model
+
+URL 导入有两个层级：输入 URL 和来源试卷 URL。
+
+- 输入 URL 是用户或系统本次提交/发现的证据，保存到 `zjw_import_url_inputs`。它可能是详情页、列表页、搜索结果页，也可能是 browser payload 的 `source_url`。
+- 来源试卷 URL 是最终归一化详情页 URL，保存到 `zjw_source_papers.url`。它不得保存列表页、搜索关键词、账号页或 Cookie/验证码链接。
+- 列表页/搜索结果页只负责发现详情页。collector 发现的每个详情页都写入 `zjw_import_url_inputs`，`parent_input_id` 指向用户提交的列表页输入。
+- browser payload 入口不依赖 collector 下载页面，但 `source_url` 仍必须通过同一域名、scheme 和详情页模式校验，并作为 `input_kind=browser_payload_source_url` 的输入证据保存。
+- 重复详情页跳过时，不创建重复 `zjw_source_papers`，但仍保留本次 `zjw_import_url_inputs`，让批次报告解释本次提交的处理结果。
+
+Input kind:
+
+| Kind | Created by | Page type | Parent |
+|---|---|---|---|
+| `manual_detail_url` | URL 导入表单单个或多行详情页 URL | `detail` | none |
+| `manual_list_url` | URL 导入表单列表页/搜索结果页 URL | `list` | none |
+| `collector_detail_url` | collector 从列表页发现的详情页 URL | `detail` | `manual_list_url` |
+| `browser_payload_source_url` | browser payload request `source_url` | `detail` | none |
+
 ### 5.3 API Design
 
 #### 5.3.1 Endpoints
 
 | Method | Path | Description | Delivery |
 |---|---|---|---|
-| `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | Required |
+| `POST` | `/api/v1/zjw/imports/urls` | 提交单个/批量列表页或详情页 URL 并创建批次 | Required |
 | `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入并进入同一主流程 | Required |
 | `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询 ZJW 批次、来源试卷、来源题和阶段状态 | Required |
 | `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | Required |
@@ -360,11 +390,14 @@ sequenceDiagram
 
 #### 5.3.2 `POST /api/v1/zjw/imports/urls`
 
+该接口是组卷网 URL 导入的显式入口。URL 来自用户在前端 URL 导入表单中的输入：可以是单个详情页 URL，也可以是多行批量粘贴的列表页/搜索结果页/详情页 URL。接口不接受搜索关键词，不读取用户浏览器地址栏，也不从 Cookie、历史记录或账号态中推断 URL。
+
 Request:
 
 ```json
 {
   "urls": ["https://zujuan.xkw.com/gzsx/shijuan/123p1.html"],
+  "input_mode": "manual_batch",
   "limit_per_page": 10,
   "delay_ms": 5000,
   "subject": "math",
@@ -376,12 +409,31 @@ Request:
 }
 ```
 
+Allowed `input_mode` values:
+
+| Value | Meaning |
+|---|---|
+| `manual_single` | 前端单 URL 输入框提交 |
+| `manual_batch` | 前端多行文本/批量粘贴提交 |
+
+Backend classification per URL:
+
+| Classification | Rule | Result |
+|---|---|---|
+| `detail` | supported host + detail pattern such as `/123p1.html` | write input row, download detail page, create/reuse `zjw_source_papers` |
+| `list` | supported host but not detail pattern, and path belongs to supported paper/list/search pages | write input row, collector discovers detail URLs under `limit_per_page` |
+| `unsupported` | third-party host, keyword only, account/captcha/payment/login-only URL, unsupported path | write rejected input row or return business error before collector |
+
 Response `202`:
 
 ```json
 {
   "batch_id": "uuid",
   "status": "running",
+  "input_count": 1,
+  "accepted_input_count": 1,
+  "rejected_input_count": 0,
+  "discovered_detail_url_count": 0,
   "paper_count": 0,
   "question_count": 0,
   "mineru_call_budget": {
@@ -398,13 +450,14 @@ Errors:
 |---|---|---|
 | 400 | `INVALID_ARGUMENT` | URL 为空、delay 太低、limit 超范围 |
 | 422 | `UNSUPPORTED_SOURCE_URL` | 域名或 URL 形态不支持 |
+| 422 | `UNSUPPORTED_INPUT_URL_TYPE` | 纯关键词、账号页、验证码页、付费页或不支持的列表路径 |
 | 422 | `UNSUPPORTED_SPLIT_STRATEGY` | 组卷网 pure paper 请求 LLM-only 策略 |
 | 429 | `ZJW_RATE_LIMITED` | 同租户已有运行中的 ZJW 采集任务 |
 | 500 | `ZJW_COLLECT_FAILED` | 脚本失败且非 blocked |
 
 #### 5.3.3 `POST /api/v1/zjw/imports/browser-payload`
 
-Browser payload 是完整交付入口，不是只预留 schema。它用于用户在浏览器已打开组卷网页面时，把页面结构化数据提交给本地后端。后端仍必须执行 URL 校验、来源表落库、整卷渲染、每卷一次 MinerU、规则切题、草稿审核和发布链路。
+Browser payload 是完整交付入口，不是只预留 schema。它用于用户在浏览器已打开组卷网页面时，把页面结构化数据提交给本地后端。URL 来源来自 payload 顶层 `source_url`，题目级 `source_url` 可继承顶层值或覆盖为同站详情页 URL。后端仍必须执行 URL 校验、`zjw_import_url_inputs` 证据落库、来源表落库、整卷渲染、每卷一次 MinerU、规则切题、草稿审核和发布链路。
 
 Request:
 
@@ -438,6 +491,7 @@ Response `202` mirrors URL import:
 ```json
 {
   "batch_id": "uuid",
+  "input_id": "uuid",
   "paper_id": "uuid",
   "status": "running",
   "question_count": 20,
@@ -448,6 +502,8 @@ Response `202` mirrors URL import:
 Validation:
 
 - `source_url` still must pass supported source URL rules.
+- `source_url` is persisted as `input_kind=browser_payload_source_url`.
+- Top-level `source_url` and per-question `source_url` must resolve to supported detail URLs. Per-question overrides are only accepted for the same source site.
 - `paper_html` and question HTML are treated as untrusted input and sanitized before rendering.
 - Browser payload must not carry cookies, account identifiers or session secrets.
 
@@ -460,6 +516,10 @@ Response:
   "batch_id": "uuid",
   "status": "running",
   "summary": {
+    "input_count": 2,
+    "accepted_input_count": 2,
+    "rejected_input_count": 0,
+    "discovered_detail_url_count": 10,
     "paper_count": 1,
     "question_count": 20,
     "mineru_call_count": 1,
@@ -468,6 +528,30 @@ Response:
     "failed_count": 0,
     "skipped_count": 0
   },
+  "url_inputs": [
+    {
+      "input_id": "uuid",
+      "parent_input_id": null,
+      "input_kind": "manual_list_url",
+      "page_type": "list",
+      "submitted_url": "https://zujuan.xkw.com/gzsx/shijuan/",
+      "normalized_url": "https://zujuan.xkw.com/gzsx/shijuan/",
+      "status": "discovered",
+      "source_paper_id": null,
+      "error_code": null
+    },
+    {
+      "input_id": "uuid",
+      "parent_input_id": "uuid",
+      "input_kind": "collector_detail_url",
+      "page_type": "detail",
+      "submitted_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
+      "normalized_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
+      "status": "linked",
+      "source_paper_id": "uuid",
+      "error_code": null
+    }
+  ],
   "papers": [
     {
       "paper_id": "uuid",
@@ -579,7 +663,10 @@ Allowed question retry stages: `split_match`、`draft`、`classify`。Question r
 ```mermaid
 erDiagram
   IMPORT_BATCHES ||--o{ FILES : contains
+  IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : records
   IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : groups
+  ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : discovers
+  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : creates_or_reuses
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : has
   ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : renders
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : split_runs
@@ -591,10 +678,24 @@ erDiagram
   QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : source
   QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : published_as
 
+  ZJW_IMPORT_URL_INPUTS {
+    uuid id PK
+    uuid tenant_id
+    uuid import_batch_id FK
+    uuid parent_input_id FK
+    uuid source_paper_id FK
+    string input_kind
+    string page_type
+    string submitted_url
+    string normalized_url
+    string status
+  }
   ZJW_SOURCE_PAPERS {
     uuid id PK
     uuid tenant_id
     uuid import_batch_id FK
+    uuid origin_input_id FK
+    uuid discovered_from_input_id FK
     string source_site
     string url
     string document_type
@@ -643,7 +744,45 @@ erDiagram
   }
 ```
 
-#### 5.4.3 `zjw_source_papers`
+#### 5.4.3 `zjw_import_url_inputs`
+
+One row = one URL ingress evidence item. Rows are append-only for audit and batch reporting; duplicates are allowed because repeated submissions should still explain what happened in the current batch.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | `UUID` | Yes | PK |
+| `tenant_id` | `UUID` | Yes | tenant isolation |
+| `user_id` | `UUID` | Yes | submitter or payload owner |
+| `import_batch_id` | `UUID` | Yes | FK -> `import_batches.id`; batch where this URL input was submitted or discovered |
+| `parent_input_id` | `UUID` | No | FK -> `zjw_import_url_inputs.id`; set for collector-discovered detail URLs |
+| `source_paper_id` | `UUID` | No | FK -> `zjw_source_papers.id` after link/reuse |
+| `source_site` | `VARCHAR(64)` | Yes | default `zujuan.xkw.com` |
+| `input_kind` | `VARCHAR(32)` | Yes | `manual_detail_url/manual_list_url/collector_detail_url/browser_payload_source_url` |
+| `page_type` | `VARCHAR(16)` | Yes | `detail/list/unknown` |
+| `input_mode` | `VARCHAR(32)` | No | `manual_single/manual_batch/browser_payload/collector` |
+| `submitted_url` | `TEXT` | Yes | raw URL exactly received from user, payload or collector |
+| `normalized_url` | `VARCHAR(1024)` | No | validated URL without fragment |
+| `canonical_url` | `VARCHAR(1024)` | No | discovered from page when available |
+| `status` | `VARCHAR(32)` | Yes | `pending/accepted/rejected/discovered/blocked/skipped/linked/failed` |
+| `error_code` | `VARCHAR(64)` | No | e.g. `UNSUPPORTED_INPUT_URL_TYPE` |
+| `error_message` | `TEXT` | No | user-facing batch report detail |
+| `report_json` | `JSONB` | Yes | default `{}`; collector evidence, discovered count, rejection reason |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | Yes | audit |
+
+Constraints and indexes:
+
+| Type | Definition |
+|---|---|
+| FK | `import_batch_id -> import_batches.id` |
+| FK | `parent_input_id -> zjw_import_url_inputs.id` |
+| FK | `source_paper_id -> zjw_source_papers.id` |
+| Index | `(tenant_id, import_batch_id, created_at)` |
+| Index | `(tenant_id, normalized_url)` |
+| Index | `(tenant_id, input_kind, status)` |
+| Index | `(parent_input_id)` |
+| Index | `(source_paper_id)` |
+
+#### 5.4.4 `zjw_source_papers`
 
 One row = one source paper detail page.
 
@@ -652,7 +791,9 @@ One row = one source paper detail page.
 | `id` | `UUID` | Yes | PK |
 | `tenant_id` | `UUID` | Yes | tenant isolation |
 | `user_id` | `UUID` | Yes | creator |
-| `import_batch_id` | `UUID` | Yes | FK -> `import_batches.id` |
+| `import_batch_id` | `UUID` | Yes | FK -> `import_batches.id`; batch where this source paper was first created |
+| `origin_input_id` | `UUID` | Yes | FK -> `zjw_import_url_inputs.id`; direct detail, collector detail, or browser payload input |
+| `discovered_from_input_id` | `UUID` | No | FK -> `zjw_import_url_inputs.id`; parent list/search URL when applicable |
 | `source_site` | `VARCHAR(64)` | Yes | default `zujuan.xkw.com` |
 | `url` | `VARCHAR(1024)` | Yes | normalized detail URL without fragment |
 | `canonical_url` | `VARCHAR(1024)` | No | page canonical URL |
@@ -680,6 +821,8 @@ Constraints and indexes:
 | Type | Definition |
 |---|---|
 | FK | `import_batch_id -> import_batches.id` |
+| FK | `origin_input_id -> zjw_import_url_inputs.id` |
+| FK | `discovered_from_input_id -> zjw_import_url_inputs.id` |
 | Unique | `(tenant_id, source_site, url)` |
 | Partial Unique | `(tenant_id, source_site, canonical_url) WHERE canonical_url IS NOT NULL` |
 | Index | `(import_batch_id, updated_at)` |
@@ -687,7 +830,7 @@ Constraints and indexes:
 | Index | `(tenant_id, document_type, split_strategy)` |
 | Index | `(tenant_id, raw_html_hash)` |
 
-#### 5.4.4 `zjw_source_questions`
+#### 5.4.5 `zjw_source_questions`
 
 One row = one source question parsed from HTML.
 
@@ -741,7 +884,7 @@ Constraints and indexes:
 | Index | `(tenant_id, current_question_id)` |
 | Index | `(tenant_id, dom_hash, text_hash)` |
 
-#### 5.4.5 `zjw_paper_renders`
+#### 5.4.6 `zjw_paper_renders`
 
 One row = one whole-paper render attempt/version.
 
@@ -777,7 +920,7 @@ Constraints and indexes:
 | Index | `(tenant_id, pdf_hash)` |
 | Index | `(tenant_id, file_id)` |
 
-#### 5.4.6 `zjw_split_runs`
+#### 5.4.7 `zjw_split_runs`
 
 One row = one split attempt for a paper.
 
@@ -813,7 +956,7 @@ Constraints and indexes:
 | Index | `(tenant_id, status, updated_at)` |
 | Index | `(tenant_id, document_type, split_strategy)` |
 
-#### 5.4.7 `zjw_question_draft_links`
+#### 5.4.8 `zjw_question_draft_links`
 
 Bridge row from source question to split evidence, draft and final question.
 
@@ -855,7 +998,27 @@ Constraints and indexes:
 
 ### 5.5 Status Model
 
-`zjw_source_papers.status` describes paper-level pipeline. `zjw_source_questions.status` describes per-question split/draft/publish state. Neither replaces `files.parse_status` or `processing_tasks.stages`.
+`zjw_import_url_inputs.status` describes URL ingress handling. `zjw_source_papers.status` describes paper-level pipeline. `zjw_source_questions.status` describes per-question split/draft/publish state. None of these replace `files.parse_status` or `processing_tasks.stages`.
+
+URL input state:
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending
+  pending --> accepted: supported detail/list URL
+  pending --> rejected: unsupported URL or keyword-only input
+  accepted --> discovered: list page produced detail URLs
+  accepted --> linked: detail URL linked to source paper
+  accepted --> skipped: duplicate source paper reused without refresh
+  accepted --> blocked: login/captcha/payment/access limit
+  accepted --> failed: collector or validation failed after acceptance
+  discovered --> linked: child detail URL linked
+  linked --> [*]
+  rejected --> [*]
+  skipped --> [*]
+  blocked --> [*]
+  failed --> [*]
+```
 
 ```mermaid
 stateDiagram-v2
@@ -997,6 +1160,7 @@ Rollback migration order:
    - `zjw_paper_renders`
    - `zjw_source_questions`
    - `zjw_source_papers`
+   - `zjw_import_url_inputs`
 
 Rollback must not touch existing `files`、`processing_tasks`、`question_drafts` or `questions` rows unless the user explicitly requests cleanup.
 
@@ -1010,30 +1174,54 @@ Responsibilities:
 - Allow only `http`/`https`.
 - Allow only supported hosts: `zujuan.xkw.com` and explicitly approved variants.
 - Detect detail URL with the math-tutor proven pattern equivalent to `/\d+p\d+\.html`.
+- Classify supported non-detail URLs as list/search/result pages only when their path matches an approved ZJW listing route.
+- Reject keyword-only input, account pages, captcha pages, payment pages, login-only pages and arbitrary third-party URLs before collector dispatch.
 - Build canonical URL when available.
 
 Verification:
 
 - Unit tests for valid/invalid hosts.
 - Unit tests for list vs detail URL.
+- Unit tests for unsupported input URL types.
 - Unit tests for fragment stripping.
 
-### 7.2 Collector
+### 7.2 URL Input Service
+
+Responsibilities:
+
+- Create `zjw_import_url_inputs` for every URL submitted through the URL form.
+- Preserve raw `submitted_url` while also storing validated `normalized_url`.
+- Create child `collector_detail_url` rows for details discovered from a list/search/result page, with `parent_input_id` pointing to the original list input.
+- Create `browser_payload_source_url` rows for browser payload requests before parser/rendering work starts.
+- Link input rows to `zjw_source_papers` after detail-page reuse or creation.
+- Keep rejected/blocked/skipped rows visible in batch reports.
+
+Implementation notes:
+
+- The service owns URL provenance state transitions; collector and parser receive input ids but do not decide audit semantics.
+- Repeated submissions are not deduplicated in `zjw_import_url_inputs`; dedupe happens at `zjw_source_papers`.
+
+Verification:
+
+- Tests cover manual detail URL, manual list URL, pasted batch URL list, browser payload `source_url`, collector-discovered detail URL, duplicate URL, and unsupported URL.
+
+### 7.3 Collector
 
 Responsibilities:
 
 - Build skip file from `zjw_source_papers`.
 - Run Playwright collector with `--url`, `--limit`, `--delay-ms`, `--skip-file`, `--report`.
 - Save `export-report.json`.
-- Upsert source paper rows as `downloaded/skipped/blocked/failed`.
+- Return discovered detail URLs, downloaded raw HTML paths and blocked/failed evidence to the backend service.
 
 Implementation notes:
 
 - The Node script should not write database rows directly.
+- The backend service writes `collector_detail_url` input rows before creating or reusing `zjw_source_papers`.
 - Collector subprocess timeout is based on URL count, limit and delay.
 - `blocked` detection uses explicit report status or known login/captcha/paid markers.
 
-### 7.3 Parser
+### 7.4 Parser
 
 Responsibilities:
 
@@ -1062,7 +1250,7 @@ Difficulty mapping:
 | `< 0.55` | `拔高` |
 | `NULL` | `NULL` |
 
-### 7.4 Paper Renderer and Question Previewer
+### 7.5 Paper Renderer and Question Previewer
 
 Paper renderer responsibilities:
 
@@ -1089,7 +1277,7 @@ Default paper render parameters:
 }
 ```
 
-### 7.5 File Bridge
+### 7.6 File Bridge
 
 Responsibilities:
 
@@ -1104,7 +1292,7 @@ Idempotency:
 - If a render with same hash already has a succeeded file/task, do not create duplicate file/task.
 - If previous split failed but MinerU succeeded, retry from split without re-calling MinerU.
 
-### 7.6 MinerU Integration
+### 7.7 MinerU Integration
 
 Responsibilities:
 
@@ -1119,7 +1307,7 @@ ZJW-specific behavior:
 - For ZJW `pure_paper`, run `paper_rule_splitter`.
 - Do not call generic LLM splitter for ZJW pure-paper path.
 
-### 7.7 Split Strategy Router
+### 7.8 Split Strategy Router
 
 Inputs:
 
@@ -1137,7 +1325,7 @@ Routing:
 | ZJW default with no override | `paper_rule_splitter` |
 | Low confidence pure-paper detection | rule split + warning; user may rerun as handout |
 
-### 7.8 Pure Paper Rule Splitter
+### 7.9 Pure Paper Rule Splitter
 
 Rule layers:
 
@@ -1167,7 +1355,7 @@ Failure policy:
 - Many unmatched questions can make split run `partial` or `failed`.
 - Low-confidence questions remain reviewable but sorted earlier in the review queue.
 
-### 7.9 Handout LLM Splitter
+### 7.10 Handout LLM Splitter
 
 Responsibilities:
 
@@ -1180,7 +1368,7 @@ Policy:
 - Not used for default ZJW import.
 - Requires explicit document type or detection confidence.
 
-### 7.10 Draft Builder
+### 7.11 Draft Builder
 
 Responsibilities:
 
@@ -1204,7 +1392,7 @@ Field mapping:
 | `source_pages/source_bbox/source_block_ids` | split evidence + OCR binding |
 | `confidence` | split confidence + source metadata completeness |
 
-### 7.11 Classification Source Label Provider
+### 7.12 Classification Source Label Provider
 
 Responsibilities:
 
@@ -1217,12 +1405,13 @@ Rule:
 
 - Never inject `【难度系数】0.85` into visible stem or raw prompt as if it were local difficulty.
 
-### 7.12 Frontend Review UX
+### 7.13 Frontend Review UX
 
 Frontend changes:
 
-- Add ZJW URL import entry in import center or source-import view.
-- Batch page shows paper-level status and planned/actual MinerU call count.
+- Add ZJW URL import entry in import center or source-import view, with a single URL field and a multi-line batch paste area.
+- Browser payload import uses a separate action but displays the same source URL provenance in batch details.
+- Batch page shows URL input rows, rejected/blocked/skipped reasons, parent list URL -> discovered detail URL mapping, paper-level status and planned/actual MinerU call count.
 - Review page becomes a focused workspace:
   - left: compact draft queue with filters and low-confidence badges.
   - center: current题 stem/answer/solution editing area.
@@ -1246,7 +1435,7 @@ Design constraints:
 
 | Requirement | Design Component | Verification |
 |---|---|---|
-| REQ-001 | URL Rules, ZJW API | URL validation unit tests, API tests |
+| REQ-001 | URL Rules, URL Input Service, ZJW API | URL validation, input provenance, batch/list/browser source tests |
 | REQ-002 | ImportBatch reuse | integration test asserts batch/paper/file relation |
 | REQ-003 | Collector, source paper uniques | duplicate import test |
 | REQ-004 | Parser, source questions | HTML fixture parser tests |
@@ -1260,20 +1449,21 @@ Design constraints:
 | REQ-012 | Review UX/API preview | component/API contract tests |
 | REQ-013 | Retry APIs | paper/question retry tests |
 | REQ-014 | Collector policy | blocked fixture test |
-| REQ-015 | Browser payload API, parser ingress | browser payload integration test |
+| REQ-015 | Browser payload API, URL Input Service, parser ingress | browser payload source_url provenance integration test |
 | REQ-016 | Test strategy | CI does not call network |
 
 ### 8.2 Migration Summary
 
 New migration should:
 
-1. Create `zjw_source_papers`.
-2. Create `zjw_source_questions`.
-3. Create `zjw_paper_renders`.
-4. Create `zjw_split_runs`.
-5. Create `zjw_question_draft_links`.
-6. Add indexes and partial unique constraints.
-7. Add SQLAlchemy models and export from `backend/app/models/__init__.py`.
+1. Create `zjw_import_url_inputs`.
+2. Create `zjw_source_papers`.
+3. Create `zjw_source_questions`.
+4. Create `zjw_paper_renders`.
+5. Create `zjw_split_runs`.
+6. Create `zjw_question_draft_links`.
+7. Add indexes and partial unique constraints.
+8. Add SQLAlchemy models and export from `backend/app/models/__init__.py`.
 
 No existing table alteration is required for the planned delivery unless implementation discovers a missing index on existing `files`/`processing_tasks`.
 

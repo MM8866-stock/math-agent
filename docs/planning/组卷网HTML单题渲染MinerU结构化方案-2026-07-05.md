@@ -4,7 +4,7 @@ generated_at: 2026-07-05T00:00:00+08:00
 task_type: trellis-complex-planning
 trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
 status: planning
-version: 4.1
+version: 4.2
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
@@ -23,7 +23,7 @@ version: 4.1
 
 ```text
 组卷网来源层
-  URL -> 试卷 HTML -> 来源题 DOM/元数据 -> 整卷 PDF + 单题预览 PNG
+  URL 输入证据 -> 详情页 URL -> 试卷 HTML -> 来源题 DOM/元数据 -> 整卷 PDF + 单题预览 PNG
 
 math-agent 导入层
   整卷 PDF -> 1 个 File/ProcessingTask -> 1 次 MinerU -> 纯试卷规则切题 -> 多个 QuestionDraft -> 分类/审核/发布
@@ -35,7 +35,9 @@ math-agent 导入层
 - 讲义才走 LLM 辅助切题，因为讲义是“知识点讲解 + 例题 + 练习”混排。
 - 每张来源试卷默认只创建 1 个 `File`、1 个主 `ProcessingTask`、1 次 MinerU 调用。
 - 单题 PNG/HTML 只用于审核预览，不作为 MinerU 输入。
-- 新增表从上一版 4 表调整为 5 表：
+- 系统必须提供组卷网 URL 导入入口，URL 来源必须可追溯：手动单 URL、批量粘贴、列表页派生详情页、browser payload `source_url` 都要落库。
+- 新增表从上一版 4 表调整为 6 表：
+  - `zjw_import_url_inputs`
   - `zjw_source_papers`
   - `zjw_source_questions`
   - `zjw_paper_renders`
@@ -45,6 +47,25 @@ math-agent 导入层
 - 不新增 `zjw_mineru_results`，复用 `files`、`processing_tasks`、`OcrBlock`、`ParsedPage`。
 - 难度系数原样保存，`0.85` 表示更容易，转换为 `基础/中等/拔高` 后再参与分类上下文。
 - 审核页必须是交互式工作区：题目队列、当前题编辑、来源抽屉/标签页、按需大图预览；不要把所有信息堆在一个高密度页面里。
+
+### 1.1 URL 来源定义
+
+组卷网 URL 只能来自明确入口，不能靠系统猜测：
+
+| 来源 | 输入位置 | 结果 |
+|---|---|---|
+| 用户手动输入单个详情页 URL | 前端“组卷网 URL 导入”单 URL 输入框 | 直接校验并创建/复用来源试卷 |
+| 用户批量粘贴多行 URL | 同一导入表单的批量文本区域 | 逐行校验，可混合详情页和列表页 |
+| 用户提交列表页/搜索结果页 URL | URL 导入表单 | collector 低频提取详情页 URL，受 `limit_per_page` 限制 |
+| collector 派生详情页 URL | 系统从列表页/搜索结果页提取 | 作为子输入记录，保留父级列表页 URL |
+| 浏览器 payload `source_url` | 浏览器 payload 导入接口 | 校验后作为 payload 的来源 URL 证据 |
+
+落库规则：
+
+- `zjw_import_url_inputs` 保存本次提交/发现的 URL 证据，包括 rejected、blocked、skipped。
+- `zjw_source_papers.url` 只保存最终归一化详情页 URL，不保存列表页、关键词、账号页或 Cookie/验证码链接。
+- 列表页发现出的详情页必须能反查父级列表页输入。
+- 浏览器 payload 的 `source_url` 必须通过同一 URL 校验，不能因为来自浏览器就绕过后端规则。
 
 ## 2. 任务生命周期
 
@@ -78,7 +99,8 @@ flowchart TD
 ```mermaid
 flowchart LR
   subgraph Client["前端/人工入口"]
-    URLForm["URL 导入"]
+    URLForm["URL 导入\n单个/批量/列表页"]
+    BrowserPayload["浏览器 payload 导入"]
     ImportCenter["导入中心"]
     ReviewQueue["审核队列"]
     ReviewWorkspace["当前题审核"]
@@ -111,11 +133,12 @@ flowchart LR
   end
 
   subgraph DB["PostgreSQL"]
-    ZjwTables["zjw_source_papers\nzjw_source_questions\nzjw_paper_renders\nzjw_split_runs\nzjw_question_draft_links"]
+    ZjwTables["zjw_import_url_inputs\nzjw_source_papers\nzjw_source_questions\nzjw_paper_renders\nzjw_split_runs\nzjw_question_draft_links"]
     CoreTables["import_batches/files/tasks/drafts/questions"]
   end
 
   URLForm --> ZjwApi
+  BrowserPayload --> ZjwApi
   ZjwApi --> Collector --> Parser
   Parser --> Previewer
   Parser --> PaperRenderer --> Bridge --> FileApi
@@ -136,16 +159,20 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  Start["用户提交列表页/详情页 URL"] --> Validate["校验 URL 和导入参数"]
+  Start["用户提交单 URL/批量 URL/浏览器 payload"] --> Validate["校验 URL 类型和导入参数"]
   Validate --> Batch["创建 import_batches"]
-  Batch --> Discover{"是否详情页 URL?"}
-  Discover -- "否，列表页" --> CollectLinks["Collector 收集详情页链接"]
-  Discover -- "是" --> DetailUrls["详情页 URL 列表"]
-  CollectLinks --> DetailUrls
+  Batch --> InputRows["写入 zjw_import_url_inputs\n记录 URL 来源"]
+  InputRows --> Discover{"入口类型?"}
+  Discover -- "详情页 URL" --> DetailUrls["详情页 URL 列表"]
+  Discover -- "列表页/搜索结果页" --> CollectLinks["Collector 收集详情页链接"]
+  Discover -- "browser payload" --> Payload["校验 source_url\n保存 payload HTML"]
+  CollectLinks --> ChildInputs["写 collector_detail_url\n关联父级列表 URL"]
+  ChildInputs --> DetailUrls
   DetailUrls --> SkipKnown{"来源试卷已存在且未 refresh?"}
   SkipKnown -- "是" --> MarkSkipped["记录 skipped"]
   SkipKnown -- "否" --> Download["低频下载详情页 HTML"]
   Download --> ParsePaper["写入 zjw_source_papers"]
+  Payload --> ParsePaper
   ParsePaper --> ParseQuestions["写入 zjw_source_questions"]
   ParseQuestions --> Preview["生成单题预览 PNG/HTML"]
   ParseQuestions --> RenderPaper["整卷图片本地化并生成 paper.pdf"]
@@ -190,7 +217,10 @@ flowchart TD
 ```mermaid
 erDiagram
   IMPORT_BATCHES ||--o{ FILES : contains
+  IMPORT_BATCHES ||--o{ ZJW_IMPORT_URL_INPUTS : records
   IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : groups
+  ZJW_IMPORT_URL_INPUTS ||--o{ ZJW_IMPORT_URL_INPUTS : discovers
+  ZJW_IMPORT_URL_INPUTS ||--o| ZJW_SOURCE_PAPERS : creates_or_reuses
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : has
   ZJW_SOURCE_PAPERS ||--o{ ZJW_PAPER_RENDERS : renders
   ZJW_SOURCE_PAPERS ||--o{ ZJW_SPLIT_RUNS : split_runs
@@ -202,10 +232,24 @@ erDiagram
   QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : source
   QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : published_as
 
+  ZJW_IMPORT_URL_INPUTS {
+    uuid id PK
+    uuid tenant_id
+    uuid import_batch_id FK
+    uuid parent_input_id FK
+    uuid source_paper_id FK
+    string input_kind
+    string page_type
+    string submitted_url
+    string normalized_url
+    string status
+  }
   ZJW_SOURCE_PAPERS {
     uuid id PK
     uuid tenant_id
     uuid import_batch_id FK
+    uuid origin_input_id FK
+    uuid discovered_from_input_id FK
     string source_site
     string url
     string document_type
@@ -259,6 +303,7 @@ erDiagram
 
 | 表 | 职责 |
 |---|---|
+| `zjw_import_url_inputs` | URL 输入证据，保存用户提交 URL、collector 派生 URL、browser payload `source_url`、父子关系和 rejected/blocked/skipped 状态 |
 | `zjw_source_papers` | 试卷详情页事实源，保存 URL、raw HTML、文档类型、切题策略、状态和统计 |
 | `zjw_source_questions` | HTML 解析出的来源题，保存题号、题型、难度、知识点、答案解析、单题预览 |
 | `zjw_paper_renders` | 整卷渲染版本，保存 normalized HTML、assets、paper PDF、hash、file 指针 |
@@ -269,8 +314,8 @@ erDiagram
 
 | Method | Path | 用途 | 交付状态 |
 |---|---|---|---|
-| `POST` | `/api/v1/zjw/imports/urls` | 提交列表页/详情页 URL 并创建批次 | 必交付 |
-| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入，并进入同一导入主流程 | 必交付 |
+| `POST` | `/api/v1/zjw/imports/urls` | 提交单个/批量列表页或详情页 URL，记录 URL 来源并创建批次 | 必交付 |
+| `POST` | `/api/v1/zjw/imports/browser-payload` | 浏览器侧结构化 payload 导入，`source_url` 作为 URL 输入证据进入同一主流程 | 必交付 |
 | `GET` | `/api/v1/zjw/imports/{batch_id}` | 查询批次、来源试卷、来源题、阶段状态 | 必交付 |
 | `GET` | `/api/v1/zjw/papers/{paper_id}` | 查询来源试卷、整卷 render、split run、任务状态 | 必交付 |
 | `POST` | `/api/v1/zjw/papers/{paper_id}/retry` | 试卷级重试 collect/render/mineru/split | 必交付 |
@@ -337,6 +382,8 @@ npm run build
 ## 11. 完整交付验收重点
 
 - 20 题组卷网 fixture 在自动化测试中只产生 1 次 MinerU mock 调用；真实路径按每卷一次调用真实 MinerU。
+- 单个详情页、批量 URL、列表页派生详情页、browser payload `source_url` 都能在 `zjw_import_url_inputs` 中追溯。
+- 来源试卷 `url` 只保存详情页 URL；列表页/搜索结果页只作为输入证据和父级发现来源。
 - 纯试卷路径规则切题，不调用 LLM splitter。
 - 讲义 fixture 能路由到 LLM mock，且与组卷网 pure-paper 路径分离。
 - URL 导入和浏览器 payload 导入都能进入同一来源追溯、整卷渲染、切题、草稿生成和审核链路。
@@ -353,3 +400,4 @@ npm run build
 | 2026-07-05 | 3.0 | 改为 Trellis 复杂任务生命周期文档，拆分 PRD、技术设计和实施计划 |
 | 2026-07-05 | 4.0 | 根据成本和体验反馈改为整卷一次 MinerU、纯试卷规则切题、交互式审核体验 |
 | 2026-07-05 | 4.1 | 移除缩减交付口径，浏览器 payload 纳入完整交付范围，测试替身仅作为自动化测试策略 |
+| 2026-07-05 | 4.2 | 补清 URL 来源：单 URL、批量 URL、列表页派生、browser payload `source_url` 均作为输入证据追溯 |

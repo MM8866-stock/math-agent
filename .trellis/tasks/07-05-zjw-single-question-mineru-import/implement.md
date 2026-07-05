@@ -5,7 +5,7 @@
 本任务当前处于 planning。开始实现前必须满足：
 
 - [ ] 用户已评审并接受 [prd.md](./prd.md) 和 [design.md](./design.md)。
-- [ ] 已确认完整交付范围：URL 导入 + 浏览器 payload 导入 + 整卷渲染 + 每卷一次 MinerU + 纯试卷规则切题 + 草稿生成 + 交互式审核 + 发布追溯。
+- [ ] 已确认完整交付范围：URL 导入（单个/批量/列表派生）+ 浏览器 payload 导入 + URL 来源追溯 + 整卷渲染 + 每卷一次 MinerU + 纯试卷规则切题 + 草稿生成 + 交互式审核 + 发布追溯。
 - [ ] 已确认单题 MinerU 不进入默认路径；测试替身只用于自动化测试，不代表产品能力降级。
 - [ ] 运行 `python3 ./.trellis/scripts/task.py start 07-05-zjw-single-question-mineru-import`。
 - [ ] 实现前读取 `.trellis/spec/backend/index.md`、`.trellis/spec/frontend/index.md` 和相关 guide。
@@ -52,6 +52,7 @@
 交付物：
 
 - [ ] 新增 SQLAlchemy models：
+  - `backend/app/models/zjw_import_url_input.py`
   - `backend/app/models/zjw_source_paper.py`
   - `backend/app/models/zjw_source_question.py`
   - `backend/app/models/zjw_paper_render.py`
@@ -59,6 +60,7 @@
   - `backend/app/models/zjw_question_draft_link.py`
 - [ ] 更新 `backend/app/models/__init__.py`。
 - [ ] 新增 Alembic migration：
+  - `zjw_import_url_inputs`
   - `zjw_source_papers`
   - `zjw_source_questions`
   - `zjw_paper_renders`
@@ -72,6 +74,7 @@
 - [ ] `alembic upgrade head` 成功。
 - [ ] `alembic downgrade -1` 在开发库可执行，且不影响现有核心表。
 - [ ] 模型字段、默认值、索引与 [design.md](./design.md) 一致。
+- [ ] URL 输入记录能保存用户提交 URL、collector 派生 URL、browser payload `source_url` 和 rejected/blocked/skipped 状态。
 - [ ] 设计中不存在 `zjw_question_renders` 题目级 render 表。
 
 建议提交：
@@ -86,11 +89,19 @@
 
 - [ ] 新增模块：
   - `backend/app/services/zjw/url_rules.py`
+  - `backend/app/services/zjw/url_input_service.py`
   - `backend/app/services/zjw/selector_profiles.py`
   - `backend/app/services/zjw/parser.py`
   - `backend/app/services/zjw/collector.py`
 - [ ] URL 校验只允许支持域名和 `http/https`。
 - [ ] 列表页详情链接识别沿用参考项目验证过的详情页模式。
+- [ ] URL 输入服务保存：
+  - 手动单个详情页 URL。
+  - 手动批量粘贴 URL。
+  - 手动列表页/搜索结果页 URL。
+  - collector 派生详情页 URL，带 `parent_input_id`。
+  - browser payload `source_url`。
+  - unsupported/rejected URL 状态和原因。
 - [ ] collector 使用 skip list 和 `export-report.json`。
 - [ ] parser 支持：
   - 来源题容器选择。
@@ -106,6 +117,8 @@
 验收：
 
 - [ ] URL validation 单元测试覆盖合法/非法域名。
+- [ ] URL source provenance 测试覆盖 manual detail、manual list、manual batch、collector detail、browser payload、duplicate/canonical URL。
+- [ ] unsupported URL 测试覆盖纯关键词、第三方域名、账号/Cookie/验证码/付费页面。
 - [ ] fixture parser 测试覆盖题型、题号、答案、解析、难度、知识点。
 - [ ] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 有明确测试。
 - [ ] 重复详情页默认跳过。
@@ -138,11 +151,14 @@
   - `GET /api/v1/zjw/questions/{source_question_id}`
   - `POST /api/v1/zjw/questions/{source_question_id}/retry`
 - [ ] browser payload endpoint 必须进入同一来源表、整卷渲染、切题、草稿和审核主流程，不允许只保留 schema。
+- [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch`，逐条返回 accepted/rejected/discovered/skipped 统计。
+- [ ] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联和错误原因。
 
 验收：
 
 - [ ] API tests 使用 fake collector，不访问网络。
 - [ ] browser payload 集成测试能从 payload 创建来源试卷和来源题，并进入后续流程。
+- [ ] URL import API 测试覆盖单详情页、列表页发现、多行混合输入、重复 URL、非法 URL、browser payload `source_url` 校验。
 - [ ] 业务错误使用现有 `BusinessError` 格式。
 - [ ] 批次返回 paper/question/render/split 状态统计。
 - [ ] 响应能展示 planned/actual MinerU call count。
