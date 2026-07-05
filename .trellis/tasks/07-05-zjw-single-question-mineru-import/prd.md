@@ -60,6 +60,7 @@
 - 缓存详情页 HTML，解析试卷标题、单题 DOM、题号、题型、答案、解析、难度系数、详细知识点。
 - 将整张来源试卷渲染为 PDF，默认每张试卷只创建一个 `File`、一个 `ProcessingTask`、一次 MinerU 调用。
 - 允许为审核体验生成单题 PNG/HTML 预览，但这些预览不得触发单题 MinerU 调用。
+- 批次状态必须把“本批次预计新增 MinerU 调用”“本批次实际新增 MinerU 调用”和“复用历史 MinerU 结果”分开展示，避免 refresh 或跨批次 `pdf_hash` 复用时误判成本。
 - 复用现有 MinerU 阶段，生成整卷 `full.md`、`OcrBlock`、`ParsedPage`。
 - 新增纯试卷规则切题器：根据题号、题型分区、HTML 来源题顺序、答案解析区和 MinerU Markdown 结构生成多个 `QuestionDraft`。
 - 新增切题路由：纯试卷走规则切题；讲义走 LLM 辅助切题；组卷网默认走纯试卷规则切题。
@@ -142,6 +143,8 @@ URL 导入必须区分两类 URL：
 
 系统必须将组卷网成套试卷默认渲染为整卷 PDF，并以一张来源试卷对应一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用。单题 PNG/HTML 只用于审核预览和人工核对，不得默认作为 MinerU 输入。
 
+批次状态和详情页必须区分新增调用与复用结果：`planned_calls` 表示本批次预计需要新触发的 MinerU 调用数，`actual_calls` 表示本批次已经新触发的调用数，`reused_calls` 表示本批次因相同 PDF/File/ProcessingTask 或已有 MinerU 产物而复用的历史结果数。复用历史结果不得计入本批次新增费用，但必须在来源追溯中可见。
+
 ### REQ-007 切题策略路由
 
 系统必须根据文档类型选择切题策略：
@@ -184,12 +187,12 @@ URL 导入必须区分两类 URL：
 
 系统必须支持：
 
-- 试卷级重试：采集、渲染、MinerU。
+- 试卷级重试：采集、渲染、MinerU、切题。
 - 题目级重试：规则切题匹配、草稿构建、分类、审核状态。
 
 MinerU 失败默认按试卷重试；不得为了单题失败而自动触发单题 MinerU 调用。
 
-重试与刷新必须区分：重试用于修复同一来源版本上的失败阶段或低置信题，不应创建新的 `source_version`；显式刷新用于重新获取详情页或浏览器 payload 并生成新的来源题版本、render 和 split run。除非请求明确带有 refresh 语义，否则 `collect/render/mineru/split` 重试不得覆盖旧来源证据。
+重试与刷新必须区分：重试用于修复同一来源版本上的失败阶段或低置信题，不应创建新的 `source_version`；显式刷新用于重新获取详情页或浏览器 payload 并生成新的来源题版本、render 和 split run。显式刷新只能通过 URL 导入或浏览器 payload 导入请求中的 `refresh=true` 触发，并创建新的导入批次和 URL 输入证据；`/retry` 接口不得接受或隐式执行 refresh 语义。除非请求明确带有 refresh 语义，否则 `collect/render/mineru/split` 重试不得覆盖旧来源证据。
 
 ### REQ-014 合规边界
 
@@ -198,6 +201,8 @@ MinerU 失败默认按试卷重试；不得为了单题失败而自动触发单�
 ### REQ-015 浏览器 Payload 导入
 
 系统必须提供浏览器 payload 导入入口。该入口接收用户浏览器侧提交的结构化页面数据，包括 `source_url`、试卷标题、题目 DOM、答案解析、难度系数和知识点。`source_url` 是浏览器 payload 的 URL 来源，必须按 REQ-001 校验并保存为 URL 输入证据。浏览器 payload 导入不得绕过后端校验、来源表、整卷渲染、切题、草稿审核和发布链路。
+
+浏览器 payload 与 URL 导入使用同一重复导入语义：默认 `refresh=false` 时，如果 `source_url` 已命中既有来源试卷，只创建本次批次和 `browser_payload_source_url` 输入证据并标记 `skipped`，不重新清洗、渲染、MinerU 或切题；显式 `refresh=true` 时，payload 中的 `questions` 数组作为新 `source_version` 的权威来源题列表，并生成新的 render、split run 和草稿审核版本。
 
 浏览器 payload 中的 `questions` 数组是生成来源题的权威列表；`paper_html` 只用于试卷标题、说明、容器、样式或非题目材料。若 `paper_html` 中也包含题目 DOM，后端必须按 `questions` 数组去重或剥离重复题块，不得把同一道题解析为两条来源题。
 
@@ -213,12 +218,14 @@ MinerU 失败默认按试卷重试；不得为了单题失败而自动触发单�
 - [ ] 在 URL 导入表单批量粘贴多行 URL 后，系统逐行记录输入来源，并分别处理详情页、列表页、非法 URL 和重复 URL。
 - [ ] 列表页派生的每个详情页都能反查父级列表页输入；来源试卷表里的 `url` 只保存详情页 URL。
 - [ ] 浏览器 payload 的 `source_url` 必须通过同一 URL 校验，并能在批次详情、来源试卷详情和审核来源抽屉中展示。
+- [ ] 重复提交同一 `source_url` 的浏览器 payload 时，默认只记录本次批次和 URL 输入为 `skipped`；带 `refresh=true` 时生成新的 `source_version/render/split_run`，且旧草稿/正式题仍反查旧版本证据。
 - [ ] 输入纯关键词、第三方 URL、账号/Cookie/Token URL 或不支持路径时，系统不进入采集和 MinerU 流程，并返回业务错误/`rejected` 状态；支持 URL 在采集中遇到登录、验证码、付费或访问限制时进入 `blocked` 状态。
 - [ ] 重复导入同一详情页时，默认跳过已存在试卷和题目，不重复创建草稿。
 - [ ] 显式刷新同一详情页时，新旧来源题证据可区分；旧草稿/正式题反查到的是生成当时的来源题快照，不会被新 HTML 覆盖，且旧 raw HTML、单题预览、整卷 PDF 和 split report 文件路径仍可回放；即使新旧渲染 hash 一致，也能看到本次 refresh 独立的 render/split 追溯记录。
 - [ ] 至少 50 道 fixture 来源题可完成 HTML 解析，题干 DOM、题号、题型、难度系数、知识点字段可检查。
 - [ ] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 的难度提示映射有单元测试覆盖。
 - [ ] 1 张含 20 道题的组卷网试卷默认只创建 1 个 `File`、1 个主 `ProcessingTask`、1 次 MinerU 调用，而不是 20 次 MinerU 调用。
+- [ ] 批次状态能区分 `planned_calls`、`actual_calls` 和 `reused_calls`；跨批次或 refresh 复用既有 MinerU 结果时，不把复用结果展示为本批次新增付费调用。
 - [ ] 组卷网纯试卷路径使用规则切题生成多道草稿，测试中不得调用 LLM splitter。
 - [ ] 讲义 fixture 能进入 LLM 辅助切题路径，且与纯试卷规则路径有明确路由区分。
 - [ ] 规则切题结果能记录每题 Markdown span、页码/块定位、规则匹配置信度和质量告警。

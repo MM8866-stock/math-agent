@@ -245,7 +245,7 @@
   - `license_type=reference`
 - [x] 每张来源试卷创建/复用一个 `ProcessingTask`。
 - [x] 调用现有 Celery 导入 pipeline。
-- [x] 在状态查询中暴露 planned/actual MinerU call count。
+- [x] 在状态查询中暴露 `planned_calls` / `actual_calls` 基础预算；跨批次复用的 `reused_calls` 在 Phase 6.5/7 补齐。
 
 验收：
 
@@ -324,6 +324,40 @@
 
 - `实现组卷网规则切题草稿构建`
 
+### Phase 6.5: ZJW 主流水线分流和版本安全接入
+
+目标：把 Phase 5/6 已完成的 ZJW 规则切题和草稿构建服务接入现有 `ProcessingTask` 主流程，确保 ZJW 文件不会落入通用 LLM 切题，也不会因为 refresh/PDF hash 复用清掉旧版本草稿。
+
+执行状态：未开始。该阶段必须在 Phase 7 API 暴露前完成；否则 URL/payload API 虽然能创建来源表和 File/Task，但真实任务在 MinerU 后仍可能进入普通 `split_stage` 的 LLM 切题和按 `file_id` 清草稿逻辑。
+
+交付物：
+
+- [ ] 新增 `backend/app/services/zjw/pipeline_bridge.py` 或等价模块，封装 Celery/同步任务可调用的 ZJW split + draft 边界：
+  - 根据 `render_id`、`file_id`、`processing_task_id`、`source_version` 解析当前 ZJW render 上下文。
+  - 读取当前 render 对应的 current source questions、整卷 `full.md` 和 OCR blocks。
+  - 调用 `split_strategy_router`、`paper_rule_splitter.persist_rule_split_result()` 和 `draft_builder` 的同步兼容入口或等价实现。
+  - 返回当前 `split_run_id`、本次创建/复用的 `draft_id` 列表、局部失败和 warning。
+- [ ] 修改 `backend/app/tasks/import_pipeline/split_stage.py` 或调度前置逻辑：
+  - 在通用 `clear_file_drafts()` 之前识别 ZJW 上下文。
+  - 命中 ZJW 时跳过通用 LLM splitter，改走 ZJW pipeline bridge。
+  - 普通 PDF/DOCX 未命中 ZJW 时保持现有逻辑不变。
+- [ ] 分类阶段必须按当前 `split_run_id` 下 active link 关联的 `draft_id` 执行，不得简单按 `file_id` 读取全部草稿；refresh 或相同 PDF hash 复用时，不得把旧版本草稿混入本次分类。
+- [ ] File Bridge 或 orchestrator 必须避免 ZJW 任务在 MinerU 后误入普通切题；可以通过 split stage guard、ZJW 专用后续任务或等价机制实现，但测试必须覆盖真实调度路径。
+- [ ] 当 refresh 产生新 `source_version` 但 PDF/MinerU 结果可复用时，必须复用已有 `File`/MinerU 产物，同时为新 `render_id/source_version` 追加新的 split run/link/draft 证据。
+- [ ] 题目级 `split_match`/`draft` 重试复用同一来源版本和整卷 MinerU 结果；如果重建 link，旧 active link 先置为 `superseded`，不得创建新的 `source_version`。
+
+验收：
+
+- [ ] ZJW 文件的 split stage 测试确认不会调用通用 `split_pages_with_llm`，而是生成 `zjw_split_runs`、`zjw_question_draft_links` 和多个 `QuestionDraft`。
+- [ ] 普通 PDF/DOCX 导入 split stage 回归测试仍走通用逻辑，不受 ZJW 分流影响。
+- [ ] refresh 同一试卷且复用同一 `file_id` 时，旧版本草稿、link、split run 仍保留；新版本只 supersede 当前来源题版本的 active link，不按 `file_id` 删除旧草稿。
+- [ ] 分类调度只处理当前 `split_run_id` 的 draft，不重复分类旧版本草稿。
+- [ ] planned/actual/reused MinerU call budget 测试覆盖：新 PDF 记入 `planned_calls/actual_calls`，复用历史 MinerU 结果记入 `reused_calls` 且不增加 `actual_calls`。
+
+建议提交：
+
+- `接入组卷网导入主流水线分流`
+
 ### Phase 7: ZJW API、批次状态和重试入口
 
 目标：在完整后端主流程能力已经具备后，再暴露 URL 导入、浏览器 payload 导入、批次状态、题目预览和重试接口。公开 API 不允许只是 schema 或占位入口。
@@ -331,6 +365,7 @@
 交付物：
 
 - [ ] 新增 `backend/app/api/zjw.py` 并在 `backend/app/main.py` 注册。
+- [ ] 新增 `backend/app/services/zjw/import_orchestrator.py` 或等价编排服务；API 路由只做认证、参数校验、创建批次、触发后台编排和返回 `202`，不得把采集、渲染、MinerU、切题和分类长流程塞进 router。
 - [ ] 更新 `backend/app/utils/errors.py`：
   - ZJW 专用错误码进入 `ErrorCode` 枚举和 HTTP 映射。
   - 通用校验错误复用 `VALIDATION_ERROR`。
@@ -353,11 +388,12 @@
   - `POST /api/v1/zjw/questions/{source_question_id}/retry`
   - `GET /api/v1/zjw/assets/questions/{source_question_id}/preview.png`
 - [ ] browser payload endpoint 必须调用真实来源表、清洗、整卷渲染、File Bridge、切题、草稿构建和审核追溯流程，不允许只保留 schema。
+- [ ] browser payload request 支持 `refresh=false/true`：默认重复 `source_url` 只记录本次 `browser_payload_source_url` 为 `skipped`；显式 `refresh=true` 才创建新的 `source_version/render/split_run`。
 - [ ] browser payload 的 `paper_html` 和题目 HTML 落库/渲染前必须过 `html_sanitizer`，`source_url` 及题目级 `source_url` 按 [design.md](./design.md) 6.1 节 HTML 清洗规则校验，禁止内网/非同站资源。
 - [ ] browser payload 以 `questions` 数组作为来源题权威列表；如果 `paper_html` 中包含重复题目 DOM，后端必须剥离或去重，最终来源题数量不得超过清洗后的 `questions.length`。
-- [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch`，逐条返回 accepted/rejected/discovered/skipped 统计。
-- [ ] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联、错误原因和 planned/actual MinerU call count。
-- [ ] 重试 API 必须区分 retry 与 refresh：普通 retry 修复当前来源版本失败阶段，显式 refresh 才创建新的 `source_version/render/split_run`；题目级 retry 不得触发采集、渲染或 MinerU。
+- [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch` 和 `refresh=false/true`，逐条返回 accepted/rejected/discovered/skipped 统计。
+- [ ] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联、错误原因和 planned/actual/reused MinerU call count。
+- [ ] 重试 API 使用 `retry_from` 字段并必须区分 retry 与 refresh：普通 retry 修复当前来源版本失败阶段，`/retry` 不接受 `refresh=true`；显式 refresh 只能通过 URL import 或 browser payload import 的 `refresh=true` 创建新的 `source_version/render/split_run`；题目级 retry 不得触发采集、渲染或 MinerU。
 
 验收：
 
@@ -368,9 +404,9 @@
 - [ ] URL import API 测试覆盖单详情页、列表页发现、多行混合输入、重复 URL、非法 URL、browser payload `source_url` 校验。
 - [ ] 业务错误使用现有 `BusinessError` 格式，所有 ZJW 专用错误码都有 HTTP 映射测试。
 - [ ] 批次返回 paper/question/render/split 状态统计。
-- [ ] 响应能展示 planned/actual MinerU call count。
+- [ ] 响应能展示 planned/actual/reused MinerU call count；跨批次或 refresh 复用历史结果时不把复用展示为本批次新增付费调用。
 - [ ] 题目级重试不会触发 MinerU；试卷级 mineru 重试仍按每卷一次执行。
-- [ ] collect/render/mineru/split retry 测试确认不会默认创建新来源版本；只有 refresh 请求才会生成新的 `source_version` 并保留旧证据。
+- [ ] collect/render/mineru/split retry 测试确认不会默认创建新来源版本；`/retry` 带 `refresh=true` 必须被拒绝；只有 import 请求显式 refresh 才会生成新的 `source_version` 并保留旧证据。
 
 建议提交：
 
@@ -458,14 +494,14 @@
 | REQ-003 详情页缓存与跳过 | Phase 1, Phase 2, Phase 2.5, Phase 7 | URL/canonical/hash 去重，默认跳过，refresh 保留旧来源题、render、split、文件路径和草稿/正式题证据 |
 | REQ-004 HTML 来源题解析 | Phase 0, Phase 2 | fixture 至少 50 道题可解析，题号、题型、答案、解析、知识点、质量告警可检查 |
 | REQ-005 难度系数双轨 | Phase 2, Phase 6 | 原始系数入来源表，`difficulty_hint` 映射进入分类上下文，`0.85` 不被当作高难度 |
-| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 2.5, Phase 3, Phase 4, Phase 9 | 一张试卷默认只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用；refresh 不覆盖旧 render，且跨版本 render 证据不因 hash 相同被合并 |
-| REQ-007 切题策略路由 | Phase 2, Phase 5 | ZJW 默认 `pure_paper + rule`；讲义进入 LLM 辅助路径 |
-| REQ-008 纯试卷规则切题 | Phase 5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
+| REQ-006 整卷渲染与 MinerU 成本控制 | Phase 2.5, Phase 3, Phase 4, Phase 6.5, Phase 9 | 一张试卷默认只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用；refresh 不覆盖旧 render，且跨版本 render 证据不因 hash 相同被合并；批次预算区分新增调用与复用结果 |
+| REQ-007 切题策略路由 | Phase 2, Phase 5, Phase 6.5 | ZJW 默认 `pure_paper + rule`；讲义进入 LLM 辅助路径；真实 `ProcessingTask` split stage 命中 ZJW 时不走通用 LLM splitter |
+| REQ-008 纯试卷规则切题 | Phase 5, Phase 6.5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
 | REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |
-| REQ-010 草稿生成 | Phase 6, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file |
-| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 7, Phase 8 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯 |
+| REQ-010 草稿生成 | Phase 6, Phase 6.5, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file；refresh 复用 `file_id` 时不清空旧版本草稿 |
+| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 6.5, Phase 7, Phase 8 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯 |
 | REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开 |
-| REQ-013 重试粒度 | Phase 5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU |
+| REQ-013 重试粒度 | Phase 5, Phase 6.5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU；`/retry` 不创建新来源版本 |
 | REQ-014 合规边界 | Phase 2, Phase 3, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
 | REQ-015 浏览器 Payload 导入 | Phase 2, Phase 3, Phase 6, Phase 7, Phase 9 | payload 不经过 collector，但必须走同一来源表、清洗、整卷渲染、切题、草稿和审核链路 |
 | REQ-016 可测试性 | Phase 0, Phase 2-9 | fixture/fake/mock 覆盖自动化测试，真实站点 E2E 仅人工触发 |
@@ -547,6 +583,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 - Phase 3 后：可停止整卷渲染/预览生成，保留来源表和 raw HTML。
 - Phase 4 后：停止 File Bridge 调度即可阻断新任务，不影响普通文件导入。
 - Phase 5 后：可禁用 ZJW split router，已生成的 MinerU 文件仍是普通导入文件。
+- Phase 6.5 后：可移除 ZJW split stage guard 或 pipeline bridge 注册，让 ZJW 文件停在 MinerU 后等待修复；不得回退到通用 LLM 切题作为替代。
 - Phase 7 后：可取消 `zjw` router 注册，保留数据表和已生成证据。
 - Phase 8 后：可隐藏前端来源抽屉，后端追溯数据仍保留。
 
@@ -566,9 +603,10 @@ flowchart TD
   R --> B["Phase 4 File Bridge 和每卷一次任务"]
   B --> S["Phase 5 切题路由和规则切题"]
   S --> D["Phase 6 草稿构建和分类上下文"]
-  D --> A["Phase 7 API、批次状态和重试"]
+  D --> G["Phase 6.5 主流水线分流和版本安全"]
+  G --> A["Phase 7 API、批次状态和重试"]
   A --> U["Phase 8 交互式审核体验"]
   U --> E["Phase 9 端到端验收和文档"]
 ```
 
-Phase 3 和 Phase 7 可以并行探索接口草案，但公开 router 注册和端到端 API 测试必须等 Phase 3 到 Phase 6 的主流程能力具备后再合并。实现合并时必须保证同一时刻只有一个写入者修改代码。
+Phase 3 和 Phase 7 可以并行探索接口草案，但公开 router 注册和端到端 API 测试必须等 Phase 3 到 Phase 6.5 的主流程能力具备后再合并。实现合并时必须保证同一时刻只有一个写入者修改代码。

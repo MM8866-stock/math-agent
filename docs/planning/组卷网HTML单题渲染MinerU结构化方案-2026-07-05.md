@@ -4,7 +4,7 @@ generated_at: 2026-07-05T00:00:00+08:00
 task_type: trellis-complex-planning
 trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
 status: in_progress
-version: 4.3
+version: 4.4
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
@@ -83,7 +83,7 @@ flowchart TD
   Commit --> Finish["Phase 3 Finish\n总结/归档"]
 ```
 
-当前状态：in_progress。Phase 0 到 Phase 4 已提交完成，当前推进 Phase 5「切题策略路由和纯试卷规则切题」。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
+当前状态：in_progress。Phase 0 到 Phase 6 已提交完成；复查后新增 Phase 6.5「ZJW 主流水线分流和版本安全接入」，必须先完成该阶段，再公开合并 Phase 7「ZJW API、批次状态和重试入口」。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
 
 ## 3. 文档类型切题策略
 
@@ -189,9 +189,10 @@ flowchart TD
   Pure -- "否" --> HandoutSplit["讲义 LLM 辅助切题"]
   RuleSplit --> SplitRun["写 zjw_split_runs"]
   HandoutSplit --> SplitRun
-  SplitRun --> Drafts["生成多个 QuestionDraft"]
-  Drafts --> Links["写 zjw_question_draft_links"]
-  Links --> Classify["来源标签 + 现有分类服务"]
+  SplitRun --> Links["写 zjw_question_draft_links\nsplit 证据"]
+  Links --> Drafts["生成多个 QuestionDraft"]
+  Drafts --> UpdateLinks["回写 draft_id/metadata_snapshot"]
+  UpdateLinks --> Classify["来源标签 + 现有分类服务"]
   Classify --> Review["审核队列 + 当前题 + 来源抽屉"]
   Review --> Publish{"人工发布?"}
   Publish -- "否" --> Pending["草稿待审"]
@@ -355,7 +356,8 @@ flowchart TD
   R --> B["Phase 4\nFile Bridge 和每卷一次任务调度"]
   B --> S["Phase 5\n切题策略路由和纯试卷规则切题"]
   S --> D["Phase 6\n草稿生成、来源关联和分类上下文"]
-  D --> A["Phase 7\nZJW API、批次状态和重试入口"]
+  D --> G["Phase 6.5\n主流水线分流和版本安全"]
+  G --> A["Phase 7\nZJW API、批次状态和重试入口"]
   A --> U["Phase 8\n交互式审核体验"]
   U --> E["Phase 9\n端到端验收和清理"]
 ```
@@ -393,6 +395,7 @@ npm run build
 ## 11. 完整交付验收重点
 
 - 20 题组卷网 fixture 在自动化测试中只产生 1 次 MinerU mock 调用；真实路径按每卷一次调用真实 MinerU。
+- 批次状态区分本批次 `planned_calls`、`actual_calls` 和 `reused_calls`，复用历史 MinerU 结果不展示为本批次新增付费调用。
 - 单个详情页、批量 URL、列表页派生详情页、browser payload `source_url` 都能在 `zjw_import_url_inputs` 中追溯。
 - 来源试卷 `url` 只保存详情页 URL；列表页/搜索结果页只作为输入证据和父级发现来源。
 - 纯试卷路径规则切题，不调用 LLM splitter。
@@ -413,3 +416,4 @@ npm run build
 | 2026-07-05 | 4.1 | 移除缩减交付口径，浏览器 payload 纳入完整交付范围，测试替身仅作为自动化测试策略 |
 | 2026-07-05 | 4.2 | 补清 URL 来源：单 URL、批量 URL、列表页派生、browser payload `source_url` 均作为输入证据追溯 |
 | 2026-07-06 | 4.3 | 同步任务进入执行阶段后的阶段顺序、版本追溯字段和中文化图示标签 |
+| 2026-07-06 | 4.4 | 补充 Phase 6.5 主流水线分流，修正 link 与草稿生成顺序，明确 MinerU 复用预算展示 |

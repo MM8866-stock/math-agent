@@ -90,6 +90,7 @@ flowchart LR
 
   subgraph ZjwDomain["组卷网来源域"]
     UrlRules["url_rules\n域名校验/详情页识别"]
+    ImportOrchestrator["import_orchestrator\n批次编排/后台执行"]
     Collector["collector\n低频下载/跳过列表/报告"]
     PayloadAdapter["payload_adapter\npayload 校验/清洗"]
     Parser["parser\n试卷/来源题/细目表"]
@@ -122,7 +123,7 @@ flowchart LR
 
   URLForm --> ZjwApi
   BrowserPayload --> ZjwApi
-  ZjwApi --> UrlRules
+  ZjwApi --> ImportOrchestrator --> UrlRules
   UrlRules --> Collector --> Parser
   UrlRules --> PayloadAdapter --> Parser
   Parser --> Previewer
@@ -171,6 +172,7 @@ flowchart TD
 | 组件 | 职责 | 不负责 |
 |---|---|---|
 | `zjw` API 路由 | URL 导入、批次查询、试卷/题目预览、重试请求 | 不直接解析 HTML 或发布题 |
+| `import_orchestrator.py` | 创建 ZJW 批次后编排 URL/payload -> 来源表 -> 渲染 -> File Bridge -> MinerU 后续分流；提供依赖注入的 fake collector/renderer/mock MinerU 测试边界 | 不把业务逻辑塞进 API 路由；不绕过现有 `ProcessingTask` 阶段状态 |
 | `url_rules.py` | URL 校验、canonical 归一、详情页识别 | 不访问网络 |
 | `url_input_service.py` | 保存手动 URL、批量 URL、collector 派生 URL、browser payload `source_url` 的输入证据 | 不把列表页直接当来源试卷 |
 | `collector.py` | 低频采集、跳过列表、运行脚本、保存报告 | 不直接写正式题库 |
@@ -290,9 +292,10 @@ flowchart TD
   DiscoveredRows --> DetailList
   DetailList --> SkipPaper{"来源试卷已存在且未 refresh?"}
   SkipPaper -- "是" --> PaperSkipped["标记本次 URL 输入 skipped\n不改既有 paper 状态"]
-  SkipPaper -- "否" --> Download["低频下载 raw HTML"]
+  SkipPaper -- "否，URL 详情页" --> Download["低频下载 raw HTML"]
   Download --> PaperRow["写 zjw_source_papers"]
-  PayloadPaper --> PaperRow
+  PayloadPaper --> SkipPaper
+  SkipPaper -- "否，browser payload" --> PaperRow
   PaperRow --> Parse["解析来源题和细目表"]
   Parse --> QuestionRows["写 zjw_source_questions"]
   QuestionRows --> Preview["生成单题审核预览 HTML/PNG"]
@@ -393,7 +396,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 一个详情页 URL 在 `zjw_source_papers` 中永远只有一行（受 `(tenant_id, source_site, url)` 唯一约束）。默认与 refresh 两种路径的处理如下：
 
 - **默认（`refresh=false`）**：命中既有 `zjw_source_papers` 时跳过，不重新下载、渲染、MinerU 或切题；本次 `zjw_import_url_inputs` 仍落库并置为 `skipped`，批次报告解释「本次提交为什么没有新增试卷」。
-- **显式刷新（`refresh=true`）**：`zjw_source_papers` **单行原地滚动更新**——status 从 `draft_created`/`published` 等回退到 `downloaded`，重新走 parse → render → mineru → split，并刷新 `raw_html_hash`、`parser_version`、`last_downloaded_at`。paper 主键、`url`、首次创建批次不变；本次触发 refresh 的 `zjw_import_url_inputs.id` 和 `import_batch_id` 必须写入新来源题版本、render 和 split run，不能只依赖会滚动更新的 paper 字段追溯历史。
+- **显式刷新（`refresh=true`）**：只能由 `POST /api/v1/zjw/imports/urls` 或 `POST /api/v1/zjw/imports/browser-payload` 发起；`/retry` 接口不接受 refresh 语义。刷新时 `zjw_source_papers` **单行原地滚动更新**——status 从 `draft_created`/`published` 等回退到 `downloaded`，重新走 parse → render → mineru → split，并刷新 `raw_html_hash`、`parser_version`、`last_downloaded_at`。paper 主键、`url`、首次创建批次不变；本次触发 refresh 的 `zjw_import_url_inputs.id` 和 `import_batch_id` 必须写入新来源题版本、render 和 split run，不能只依赖会滚动更新的 paper 字段追溯历史。
 - **历史版本通过子表多版本保留，不覆盖**：
   - `zjw_source_questions`：refresh 时不覆盖旧来源题行。系统为新解析结果追加新版本来源题，旧来源题 `is_current=false`，新来源题使用递增 `source_version`，并保存创建该版本的 `origin_input_id`、`import_batch_id`。旧草稿/正式题的 `zjw_question_draft_links.source_question_id` 继续指向生成当时的来源题版本。
   - `zjw_paper_renders`：旧 render 置为 `superseded`，新 render 追加一行；render 行保存对应的 `source_version`、`origin_input_id`、`import_batch_id`。同一 `source_version` 内相同 `render_hash` 幂等复用；跨 refresh 产生新 `source_version` 时，即使 `render_hash` 未变，也必须保留本次版本对应的 render 证据行。后续 `File`、`ProcessingTask` 和 MinerU 结果可按 `pdf_hash/content_hash` 复用，但不能用旧 render 行替代新版本追溯。
@@ -401,8 +404,12 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
   - `zjw_question_draft_links`：旧 active/unpublished link 可置为 `superseded`；已发布 link 保持 `published`，继续保存旧 `question_id` 追溯关系。`(tenant_id, source_question_id) WHERE status='active'` 部分唯一约束保证任一来源题同时只有一条 active link。
 - **既有草稿/正式题不被 refresh 自动删除**：已发布 `questions` 与人工编辑中的 `question_drafts` 保留，refresh 生成的新草稿走正常审核；是否替换由人工在审核阶段决定。
 - refresh 不跨租户、不改 paper 的 `import_batch_id`（首次创建批次），但本次 refresh 的 `zjw_import_url_inputs` 归属发起 refresh 的当前批次，便于追溯「哪次批次触发了重刷」。
+- 浏览器 payload 遵守同一语义：`refresh=false` 命中既有详情页时只保留本次 `browser_payload_source_url` 输入证据并标记 `skipped`；`refresh=true` 时以本次 payload 的 `questions` 数组创建新的 `source_version`。
+- 如果 refresh 在 parse 前失败，仍必须在本次 `zjw_import_url_inputs.report_json` 中保存已获取或已提交的 `source_version`、`raw_html_path` / payload 快照路径和失败原因，避免“没有来源题版本行就无法回放失败输入”的追溯空洞。
 
 ### 5.3 API 设计
+
+API 层只负责认证、参数校验、创建批次、返回查询入口和触发后台编排，不在路由函数内同步跑完整采集、渲染、MinerU、切题和分类。URL/payload 导入的长流程由 ZJW import orchestrator 承接；测试可以通过依赖注入使用 fake collector、fake renderer 和 mock MinerU，但生产路径仍必须返回 `202` 并可通过批次详情轮询。
 
 #### 5.3.1 端点
 
@@ -478,6 +485,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
     "mode": "once_per_paper",
     "planned_calls_known": false,
     "planned_calls": null,
+    "reused_calls": null,
     "actual_calls": 0
   },
   "polling_url": "/api/v1/zjw/imports/{batch_id}"
@@ -487,7 +495,8 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 `mineru_call_budget` 说明：
 
 - `mode` 固定为 `once_per_paper`，表示每张来源试卷最多一次 MinerU，绝不按题调用。
-- 提交时试卷尚未采集/去重完成，`planned_calls_known=false` 且 `planned_calls=null`；采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 回填 `planned_calls` 和 `actual_calls`。`planned_calls` 等于需要新增渲染/MinerU 的试卷数，`actual_calls` 是已经实际触发的 MinerU 调用数。
+- 提交时试卷尚未采集/去重完成，`planned_calls_known=false` 且 `planned_calls=null`、`reused_calls=null`；采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 回填。
+- `planned_calls` 等于本批次预计需要新触发 MinerU 的试卷数；`actual_calls` 是本批次已经新触发的 MinerU 调用数；`reused_calls` 是本批次因相同 PDF/File/ProcessingTask 或已有 MinerU 产物而复用的试卷数。
 
 请求级错误：
 
@@ -515,6 +524,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
   "grade": "高一",
   "document_type": "pure_paper",
   "split_strategy": "rule",
+  "refresh": false,
   "paper_html": "<section class=\"paper-header\">...</section>",
   "questions": [
     {
@@ -544,6 +554,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
     "mode": "once_per_paper",
     "planned_calls_known": true,
     "planned_calls": 1,
+    "reused_calls": 0,
     "actual_calls": 0
   },
   "polling_url": "/api/v1/zjw/imports/{batch_id}"
@@ -554,6 +565,8 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 
 - `source_url` 仍必须通过支持的来源 URL 规则。
 - `source_url` 按 `input_kind=browser_payload_source_url` 持久化。
+- `refresh=false` 命中既有来源试卷时，输入记录标记 `skipped`，响应仍返回本次 `batch_id/input_id/source_paper_id` 和 `mineru_call_budget.planned_calls=0`、`reused_calls=0`；不清洗并重建题目、不渲染、不调用 MinerU、不切题。
+- `refresh=true` 命中既有来源试卷时，以本次 payload 创建新的来源版本；若 PDF/MinerU 结果因 hash 相同被复用，`reused_calls` 增加，`actual_calls` 不增加。
 - 顶层 `source_url` 和题目级 `source_url` 都必须解析为受支持的详情页 URL。题目级覆盖只接受同一来源站点。
 - `paper_html` 和题目 HTML 都按不可信输入处理，渲染前必须清洗。
 - 浏览器 payload 不得携带 Cookie、账号标识或会话密钥。
@@ -581,6 +594,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
     "paper_count": 1,
     "question_count": 20,
     "mineru_call_count": 1,
+    "reused_mineru_count": 0,
     "draft_created_count": 18,
     "split_warning_count": 2,
     "failed_count": 0,
@@ -590,6 +604,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
     "mode": "once_per_paper",
     "planned_calls_known": true,
     "planned_calls": 1,
+    "reused_calls": 0,
     "actual_calls": 1
   },
   "url_inputs": [
@@ -688,7 +703,7 @@ POST /api/v1/zjw/papers/{paper_id}/retry
 
 ```json
 {
-  "from": "split",
+  "retry_from": "split",
   "document_type": "pure_paper",
   "split_strategy": "rule"
 }
@@ -699,7 +714,7 @@ POST /api/v1/zjw/papers/{paper_id}/retry
 重试与刷新语义：
 
 - `retry` 修复同一来源版本上的失败阶段，默认复用当前 `source_version`、`render_id`、`file_id`、`processing_task_id` 或 MinerU 结果中已经成功的部分。
-- `refresh=true` 才表示重新获取详情页或浏览器 payload，并创建新的来源题版本、render 和 split run。
+- `/retry` 请求体不得包含 `refresh=true`，也不得通过 `retry_from=collect` 隐式刷新已成功的来源页面；如果用户要重新获取详情页或重新提交浏览器 payload，必须调用 URL 导入或 browser payload 导入接口并显式传 `refresh=true`。
 - 从 `collect` 重试时，如果只是前一次采集失败，成功后仍写当前批次和当前 URL 输入的失败恢复证据；如果用户要求重新获取已成功过的来源页面，必须走显式 refresh，而不是普通 retry。
 - 题目级 `split_match/draft/classify` 重试不得触发 `collect/render/mineru`，也不得创建新的 `source_version`。
 
@@ -711,7 +726,7 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 
 ```json
 {
-  "from": "draft"
+  "retry_from": "draft"
 }
 ```
 
@@ -1301,6 +1316,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 - 产品流程使用每卷一次 MinerU。计划 MinerU 调用次数等于新增渲染试卷数，不等于题目数。
 - 单题 MinerU 不属于默认流程。它只能作为未来显式人工触发的诊断工具。
 - 昂贵的渲染或 MinerU 前，先使用 URL/canonical/hash 做重复检查。
+- 批次预算必须把本批次新增调用和历史结果复用分开统计：`actual_calls` 只表示本批次新触发的 MinerU 调用，跨批次复用已有成功任务或产物时写入 `reused_calls`。
 - 规则切题基于既有 Markdown 和来源元数据在进程内执行。
 - 审核页优先加载当前草稿；来源预览和证据按需加载。
 
@@ -1449,12 +1465,13 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 - 设置 `file_type=pdf`、`content_hash=pdf_hash`，`import_batch_id` 来自 `zjw_paper_renders.import_batch_id`；`render_hash` 保留在 `zjw_paper_renders` 中用于渲染幂等。
 - 设置 `source_name`、`subject`、`stage`、`grade`、`license_type=reference` 等来源元数据字段。
 - 使用现有 `TaskType.parse_file` 和阶段模板创建一个 `ProcessingTask`。
-- 携带 ZJW 上下文派发现有导入流水线。
+- 将 `zjw_paper_renders.file_id` 写回 render，并保证后续 split/orchestrator 能以 `render_id/source_version/file_id/task_id` 解析当前 ZJW 上下文。
+- 携带 ZJW 上下文派发现有导入流水线；如果复用既有成功 File/Task/MinerU 产物，orchestrator 必须直接为当前 render/source_version 执行 ZJW split + draft，不得因为 task 属于旧批次就丢失本次 refresh 追溯。
 
 幂等性：
 
 - 如果相同 hash 的渲染结果已经有成功的 file/task，不创建重复 file/task。
-- 如果上次切题失败但 MinerU 已成功，从 split 重试，不重新调用 MinerU。
+- 如果上次切题失败但 MinerU 已成功，从 ZJW split 重试，不重新调用 MinerU。
 
 ### 7.7 MinerU 集成
 
@@ -1470,6 +1487,9 @@ ZJW 特有行为：
 - MinerU 成功后，将切题阶段路由到 `split_strategy_router`。
 - ZJW `pure_paper` 执行 `paper_rule_splitter`。
 - ZJW 纯试卷路径不调用通用 LLM splitter。
+- 现有 `ProcessingTask` 进入 split 阶段时，必须先通过 `zjw_paper_renders.file_id`、`zjw_split_runs.processing_task_id` 或等价上下文判断是否属于 ZJW 来源；命中 ZJW 上下文后直接执行 ZJW split + draft builder，并跳过通用 `split_stage` 的 LLM 切题逻辑。
+- ZJW split 分流必须发生在通用 `clear_file_drafts` 之前。refresh 或跨版本 PDF 复用可能让多个来源版本共享同一个 `file_id`；如果先按文件清空草稿，会破坏旧草稿和旧来源证据不可覆盖的要求。
+- 普通 PDF/DOCX 导入未命中 ZJW 上下文时，继续走现有通用 split/classify 流程。
 
 ### 7.8 切题策略路由
 
@@ -1488,6 +1508,12 @@ ZJW 特有行为：
 | `document_type=handout` | 规则预分段后进入 `handout_llm_splitter` |
 | ZJW 默认且无覆盖 | `paper_rule_splitter` |
 | 纯试卷检测置信度低 | 规则切题 + warning；用户可按讲义重跑，不静默切换到 LLM |
+
+与现有导入流水线的衔接：
+
+- ZJW 分流入口必须封装成可被 Celery 同步任务调用的服务边界，例如 `zjw_pipeline_bridge.py` 或同等模块；该边界负责读取当前 render/source_version/source_questions/full.md/OCR blocks，调用路由器，持久化 split run/link，再调用草稿构建器。
+- 该边界不得把 API 层的请求对象直接传入 Celery split stage；API 只负责创建批次和启动编排。
+- 该边界完成后，分类只能针对当前 `split_run_id` 下 active link 关联的 `draft_id` 执行。不能简单按 `file_id` 读取全部草稿，因为 refresh 或 PDF hash 复用可能让不同来源版本共享同一个 `file_id`。
 
 ### 7.9 纯试卷规则切题器
 
@@ -1616,14 +1642,14 @@ ZJW 特有行为：
 | REQ-003 | Collector、来源试卷唯一约束、来源题版本字段 | 重复导入测试、refresh 不覆盖旧来源题证据测试 |
 | REQ-004 | Parser、来源题 | HTML fixture 解析测试 |
 | REQ-005 | 难度映射、来源标签提供器 | 映射单元测试、分类上下文测试 |
-| REQ-006 | 整卷渲染器、File Bridge | 一张试卷 -> 一个 file/task/mineru mock 测试 |
-| REQ-007 | 切题策略路由 | pure_paper 与 handout 路由测试 |
-| REQ-008 | 纯试卷规则切题器 | fixture 规则切题测试，确认不调用 LLM |
+| REQ-006 | 整卷渲染器、File Bridge、MinerU 预算 | 一张试卷 -> 一个 file/task/mineru mock 测试；新增调用和复用结果分开统计 |
+| REQ-007 | 切题策略路由、ZJW pipeline bridge | pure_paper 与 handout 路由测试；真实 split stage 命中 ZJW 时不调用通用 LLM splitter |
+| REQ-008 | 纯试卷规则切题器、ZJW pipeline bridge | fixture 规则切题测试，确认不调用 LLM；刷新复用 `file_id` 时不清空旧版本草稿 |
 | REQ-009 | 讲义 LLM 切题器 | 讲义 fixture 路由到 LLM mock |
 | REQ-010 | 草稿构建器 | 一个 file 生成多个草稿测试 |
 | REQ-011 | 草稿关联和追溯 API | 追溯 API 测试 |
 | REQ-012 | 审核 UX/API 预览 | 组件/API 契约测试 |
-| REQ-013 | 重试 API | 试卷/题目重试测试 |
+| REQ-013 | 重试 API、ZJW pipeline bridge | 试卷/题目重试测试；`/retry` 不创建新来源版本且不接受 refresh |
 | REQ-014 | Collector 策略 | blocked fixture 测试 |
 | REQ-015 | 浏览器 payload API、URL 输入服务、parser 入口 | 浏览器 payload `source_url` 来源追溯集成测试 |
 | REQ-016 | 测试策略 | CI 不访问网络 |
