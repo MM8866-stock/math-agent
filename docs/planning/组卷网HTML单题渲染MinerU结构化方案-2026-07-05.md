@@ -404,119 +404,284 @@ read full.md
 
 ## 7. 数据模型
 
-### 7.1 复用现有表
+### 7.1 设计原则
 
-| 表 | 用法 |
-|---|---|
-| `import_batches` | 用户可见导入批次，聚合这次组卷网导入的所有单题 File |
-| `files` | 每道渲染后的单题 PDF 对应一个 File，进入现有导入中心 |
-| `processing_tasks` | 复用三阶段状态、暂停、取消、重试和前端轮询 |
-| `question_drafts` | 组卷网题目的审核草稿 |
-| `question_metadata_suggestions` | 来源标签或 LLM 产生的知识点/难度建议 |
-| `questions` | 审核发布后的正式题 |
+- 组卷网来源域只新增来源证据表和桥接表，不修改 `QuestionDraft` 大表来硬塞来源字段。
+- 所有新表都带 `tenant_id`，查询和清理时不依赖跨表 join 才能做租户隔离。
+- URL、HTML、渲染和 MinerU 产物全部可重放；重跑生成新 render/link，旧记录标记 `superseded`。
+- `difficulty_coefficient` 原样保存为来源事实，内部难度只保存为 `difficulty_hint` 或分类建议，不覆盖来源值。
+- JSON 字段用 `JSONB`，但高频筛选字段必须升列：`status`、`source_site`、`external_question_id`、`dom_hash`、`render_hash`、`draft_id`、`question_id`。
 
-### 7.2 `zjw_source_papers`
+### 7.2 表关系 ERD
 
-记录试卷详情页来源和缓存。
+```mermaid
+erDiagram
+  IMPORT_BATCHES ||--o{ FILES : contains
+  IMPORT_BATCHES ||--o{ ZJW_SOURCE_PAPERS : groups
+  ZJW_SOURCE_PAPERS ||--o{ ZJW_SOURCE_QUESTIONS : has
+  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_RENDERS : renders
+  ZJW_SOURCE_QUESTIONS ||--o{ ZJW_QUESTION_DRAFT_LINKS : links
+  ZJW_QUESTION_RENDERS ||--o{ ZJW_QUESTION_DRAFT_LINKS : uses
+  FILES ||--o{ PROCESSING_TASKS : runs
+  FILES ||--o{ QUESTION_DRAFTS : produces
+  PROCESSING_TASKS ||--o{ ZJW_QUESTION_DRAFT_LINKS : tracked_by
+  QUESTION_DRAFTS ||--o| ZJW_QUESTION_DRAFT_LINKS : source
+  QUESTIONS ||--o| ZJW_QUESTION_DRAFT_LINKS : published_as
 
-| 字段 | 说明 |
-|---|---|
-| `id` | 主键 |
-| `import_batch_id` | 关联 `import_batches.id` |
-| `source_site` | 默认 `zujuan.xkw.com` |
-| `url` | 详情页 URL，全局唯一 |
-| `canonical_url` | 页面 canonical URL，可空 |
-| `title` | 试卷标题 |
-| `raw_html_path` | 原始 HTML 本地路径 |
-| `parser_version` | 解析器版本 |
-| `status` | `downloaded / parsed / skipped / blocked / failed` |
-| `question_count` | 解析出的题数 |
-| `error_message` | 失败原因 |
-| `report_json` | 下载报告摘要 |
-| `last_downloaded_at` | 最近下载时间 |
-
-唯一约束：
-
-```text
-source_site + url
+  IMPORT_BATCHES {
+    uuid id PK
+    uuid tenant_id
+    uuid user_id
+    string name
+  }
+  ZJW_SOURCE_PAPERS {
+    uuid id PK
+    uuid tenant_id
+    uuid import_batch_id FK
+    string source_site
+    string url
+    string status
+    string raw_html_path
+  }
+  ZJW_SOURCE_QUESTIONS {
+    uuid id PK
+    uuid tenant_id
+    uuid paper_id FK
+    string external_question_id
+    string question_no
+    numeric difficulty_coefficient
+    string status
+  }
+  ZJW_QUESTION_RENDERS {
+    uuid id PK
+    uuid source_question_id FK
+    string render_hash
+    string pdf_path
+    string png_path
+    string status
+  }
+  ZJW_QUESTION_DRAFT_LINKS {
+    uuid id PK
+    uuid source_question_id FK
+    uuid render_id FK
+    uuid file_id FK
+    uuid processing_task_id FK
+    uuid draft_id FK
+    uuid question_id FK
+    string status
+  }
 ```
 
-### 7.3 `zjw_source_questions`
+### 7.3 复用现有表
 
-记录 HTML 层面的题目边界和来源元数据。
+| 表 | 复用方式 | 本方案不新增的能力 |
+|---|---|---|
+| `import_batches` | 每次组卷网导入创建一个用户可见批次，所有单题 `File` 挂到该批次 | 不再新增平行的 `zjw_batches` 用户入口 |
+| `files` | 每道单题 PDF 创建一个 `File`，复用文件库、导入中心和清理逻辑 | 不新增独立 MinerU 文件表 |
+| `processing_tasks` | 跟踪单题 MinerU、draft、classify 阶段状态 | 不新增另一套任务状态机 |
+| `question_drafts` | 保存审核前题目内容 | 不新增 `source_metadata` 字段，来源通过 link 表反查 |
+| `question_metadata_suggestions` | 保存来源标签或 LLM 分类建议 | 不把外部知识点直接写死为正式元数据 |
+| `questions` | 审核发布后的正式题库 | 不允许来源题绕过审核直接发布 |
 
-| 字段 | 说明 |
+### 7.4 `zjw_source_papers`
+
+一行表示一个组卷网试卷详情页，是“是否下载过”和“这张试卷解析情况”的事实源。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离字段 |
+| `user_id` | `UUID` | 是 | 创建人 |
+| `import_batch_id` | `UUID` | 是 | FK -> `import_batches.id` |
+| `source_site` | `VARCHAR(64)` | 是 | 默认 `zujuan.xkw.com` |
+| `url` | `VARCHAR(1024)` | 是 | 详情页 URL，去掉 fragment 后保存 |
+| `canonical_url` | `VARCHAR(1024)` | 否 | 页面 canonical URL，缺失时为空 |
+| `title` | `VARCHAR(512)` | 否 | 试卷标题 |
+| `subject` | `VARCHAR(64)` | 否 | 学科，默认 `math` |
+| `stage` | `VARCHAR(64)` | 否 | 学段 |
+| `grade` | `VARCHAR(64)` | 否 | 年级 |
+| `raw_html_path` | `VARCHAR(1024)` | 否 | 原始详情页 HTML 路径 |
+| `raw_html_hash` | `CHAR(64)` | 否 | raw HTML SHA-256 |
+| `parser_version` | `VARCHAR(64)` | 否 | 最近一次解析器版本 |
+| `status` | `VARCHAR(32)` | 是 | `pending/downloaded/parsed/skipped/blocked/failed` |
+| `question_count` | `INTEGER` | 是 | 解析出的来源题数量，默认 0 |
+| `skipped_question_count` | `INTEGER` | 是 | 因重复跳过的题数，默认 0 |
+| `report_json` | `JSONB` | 是 | 下载脚本报告摘要，默认 `{}` |
+| `error_code` | `VARCHAR(64)` | 否 | 失败码 |
+| `error_message` | `TEXT` | 否 | 失败原因 |
+| `last_downloaded_at` | `TIMESTAMPTZ` | 否 | 最近成功下载时间 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
+
+约束和索引：
+
+| 类型 | 定义 |
 |---|---|
-| `id` | 主键 |
-| `paper_id` | 关联 `zjw_source_papers.id` |
-| `external_question_id` | 页面题目 ID，可空 |
-| `question_no` | 页面题号 |
-| `question_type` | 来源题型 |
-| `difficulty_coefficient` | 组卷网原始难度系数 |
-| `difficulty_hint` | `基础/中等/拔高` 映射提示 |
-| `knowledge_points_json` | 来源详细知识点 |
-| `raw_html_path` | 单题原始 HTML |
-| `answer_html_path` | 答案 HTML |
-| `solution_html_path` | 解析 HTML |
-| `dom_hash` | 单题 DOM hash |
-| `text_hash` | HTML 文本 hash，仅作辅助 |
-| `status` | `parsed / rendered / mineru_done / draft_created / published / failed / skipped` |
-| `current_render_id` | 最新渲染记录 |
-| `current_file_id` | 最新 File |
-| `current_draft_id` | 最新草稿 |
-| `current_question_id` | 已发布正式题，可空 |
-| `error_message` | 当前失败原因 |
+| 唯一约束 | `uq_zjw_source_papers_tenant_site_url (tenant_id, source_site, url)` |
+| 唯一约束 | `uq_zjw_source_papers_tenant_site_canonical (tenant_id, source_site, canonical_url)`，partial where `canonical_url is not null` |
+| 索引 | `idx_zjw_source_papers_batch (import_batch_id, updated_at)` |
+| 索引 | `idx_zjw_source_papers_status (tenant_id, status, updated_at)` |
+| 索引 | `idx_zjw_source_papers_hash (tenant_id, raw_html_hash)` |
 
-唯一约束优先级：
+### 7.5 `zjw_source_questions`
 
-```text
-source_site + external_question_id
+一行表示一个从 HTML 中识别出的来源题，保存题目边界、原始元数据和当前处理指针。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离字段 |
+| `paper_id` | `UUID` | 是 | FK -> `zjw_source_papers.id` |
+| `source_site` | `VARCHAR(64)` | 是 | 冗余字段，便于外部题号唯一约束 |
+| `source_url` | `VARCHAR(1024)` | 是 | 来源详情页 URL 快照 |
+| `external_question_id` | `VARCHAR(128)` | 否 | 组卷网页面题目 ID |
+| `question_no` | `VARCHAR(32)` | 否 | 页面题号，如 `1`、`12` |
+| `display_question_no` | `VARCHAR(64)` | 否 | 展示题号，如 `一、1` |
+| `question_type_source` | `VARCHAR(64)` | 否 | 来源题型原文 |
+| `question_type_norm` | `VARCHAR(32)` | 否 | 映射到 `choice/fill_blank/subjective/proof/unknown` |
+| `difficulty_coefficient` | `NUMERIC(5,4)` | 否 | 来源难度系数，原样保存 |
+| `difficulty_hint` | `VARCHAR(16)` | 否 | `基础/中等/拔高`，由来源系数转换 |
+| `knowledge_points_json` | `JSONB` | 是 | 来源详细知识点数组，默认 `[]` |
+| `remark` | `TEXT` | 否 | 细目表备注 |
+| `raw_html_path` | `VARCHAR(1024)` | 是 | 单题 HTML 片段路径 |
+| `answer_html_path` | `VARCHAR(1024)` | 否 | 答案 HTML 路径 |
+| `solution_html_path` | `VARCHAR(1024)` | 否 | 解析 HTML 路径 |
+| `raw_text` | `TEXT` | 否 | HTML 转文本缓存，仅用于摘要和 hash 排查 |
+| `dom_hash` | `CHAR(64)` | 是 | 单题 DOM hash |
+| `text_hash` | `CHAR(64)` | 否 | HTML 文本 hash |
+| `metadata_json` | `JSONB` | 是 | 其他来源字段，如 `bank_id/data_sys_id`，默认 `{}` |
+| `quality_flags_json` | `JSONB` | 是 | 解析阶段 warning 列表，默认 `[]` |
+| `status` | `VARCHAR(32)` | 是 | `parsed/rendered/mineru_done/draft_created/published/failed/skipped` |
+| `current_render_id` | `UUID` | 否 | 最新 render，FK -> `zjw_question_renders.id` |
+| `current_file_id` | `UUID` | 否 | 最新 File，FK -> `files.id` |
+| `current_task_id` | `UUID` | 否 | 最新任务，FK -> `processing_tasks.id` |
+| `current_draft_id` | `UUID` | 否 | 最新草稿，FK -> `question_drafts.id` |
+| `current_question_id` | `UUID` | 否 | 发布后的正式题，FK -> `questions.id` |
+| `error_code` | `VARCHAR(64)` | 否 | 当前失败码 |
+| `error_message` | `TEXT` | 否 | 当前失败原因 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
+
+约束和索引：
+
+| 类型 | 定义 |
+|---|---|
+| 唯一约束 | `uq_zjw_source_questions_external (tenant_id, source_site, external_question_id)`，partial where `external_question_id is not null` |
+| 唯一约束 | `uq_zjw_source_questions_dom (tenant_id, paper_id, question_no, dom_hash)` |
+| 索引 | `idx_zjw_source_questions_paper (paper_id, question_no)` |
+| 索引 | `idx_zjw_source_questions_status (tenant_id, status, updated_at)` |
+| 索引 | `idx_zjw_source_questions_draft (tenant_id, current_draft_id)` |
+| 索引 | `idx_zjw_source_questions_question (tenant_id, current_question_id)` |
+| 索引 | `idx_zjw_source_questions_hash (tenant_id, dom_hash, text_hash)` |
+
+### 7.6 `zjw_question_renders`
+
+一行表示一次单题渲染。渲染样式、图片本地化规则或 HTML 输入变化时生成新行，旧行不覆盖。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离字段 |
+| `source_question_id` | `UUID` | 是 | FK -> `zjw_source_questions.id` |
+| `render_version` | `VARCHAR(64)` | 是 | 渲染器版本，如 `zjw-render-v1` |
+| `normalized_html_path` | `VARCHAR(1024)` | 是 | 本地化图片后的 HTML |
+| `asset_dir` | `VARCHAR(1024)` | 否 | 本地资源目录 |
+| `asset_manifest_json` | `JSONB` | 是 | 远程图片、本地文件、失败资源清单，默认 `{}` |
+| `pdf_path` | `VARCHAR(1024)` | 否 | MinerU 输入 PDF |
+| `png_path` | `VARCHAR(1024)` | 否 | 审核对照 PNG |
+| `render_hash` | `CHAR(64)` | 是 | normalized HTML + assets + render_version 的 hash |
+| `pdf_hash` | `CHAR(64)` | 否 | PDF 文件 hash |
+| `png_hash` | `CHAR(64)` | 否 | PNG 文件 hash |
+| `viewport_json` | `JSONB` | 是 | Playwright viewport、缩放、字体等参数，默认 `{}` |
+| `status` | `VARCHAR(32)` | 是 | `rendered/failed/superseded` |
+| `error_code` | `VARCHAR(64)` | 否 | 渲染失败码 |
+| `error_message` | `TEXT` | 否 | 渲染失败原因 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
+
+约束和索引：
+
+| 类型 | 定义 |
+|---|---|
+| 唯一约束 | `uq_zjw_question_renders_hash (tenant_id, source_question_id, render_hash)` |
+| 索引 | `idx_zjw_question_renders_question (source_question_id, created_at)` |
+| 索引 | `idx_zjw_question_renders_status (tenant_id, status, updated_at)` |
+| 索引 | `idx_zjw_question_renders_pdf_hash (tenant_id, pdf_hash)` |
+
+### 7.7 `zjw_question_draft_links`
+
+桥接来源题、渲染产物、`File`、任务、草稿和正式题。它是审核页展示来源元数据和发布后回溯的主入口。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `UUID` | 是 | 主键 |
+| `tenant_id` | `UUID` | 是 | 租户隔离字段 |
+| `source_question_id` | `UUID` | 是 | FK -> `zjw_source_questions.id` |
+| `render_id` | `UUID` | 是 | FK -> `zjw_question_renders.id` |
+| `file_id` | `UUID` | 是 | FK -> `files.id` |
+| `processing_task_id` | `UUID` | 否 | 最近一次任务，FK -> `processing_tasks.id` |
+| `draft_id` | `UUID` | 否 | FK -> `question_drafts.id` |
+| `question_id` | `UUID` | 否 | FK -> `questions.id` |
+| `markdown_hash` | `CHAR(64)` | 否 | MinerU full.md 归一化 hash |
+| `metadata_snapshot` | `JSONB` | 是 | 建草稿时的来源元数据快照，默认 `{}` |
+| `status` | `VARCHAR(32)` | 是 | `active/superseded/published/failed` |
+| `error_code` | `VARCHAR(64)` | 否 | 失败码 |
+| `error_message` | `TEXT` | 否 | 失败原因 |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | 是 | 审计时间 |
+
+约束和索引：
+
+| 类型 | 定义 |
+|---|---|
+| 唯一约束 | `uq_zjw_links_active_source (tenant_id, source_question_id)`，partial where `status = 'active'` |
+| 唯一约束 | `uq_zjw_links_draft (tenant_id, draft_id)`，partial where `draft_id is not null` |
+| 唯一约束 | `uq_zjw_links_question (tenant_id, question_id)`，partial where `question_id is not null` |
+| 索引 | `idx_zjw_links_file (tenant_id, file_id)` |
+| 索引 | `idx_zjw_links_task (tenant_id, processing_task_id)` |
+| 索引 | `idx_zjw_links_status (tenant_id, status, updated_at)` |
+| 索引 | `idx_zjw_links_markdown_hash (tenant_id, markdown_hash)` |
+
+### 7.8 状态流转
+
+来源题状态只描述组卷网链路，不替代 `files.parse_status` 和 `processing_tasks.stages`。
+
+```mermaid
+stateDiagram-v2
+  [*] --> parsed
+  parsed --> rendered: render succeeded
+  parsed --> failed: parse/render input invalid
+  rendered --> mineru_done: MinerU succeeded
+  rendered --> failed: MinerU failed
+  mineru_done --> draft_created: draft linked
+  draft_created --> published: review publish
+  draft_created --> skipped: duplicate accepted
+  failed --> parsed: retry from parse
+  failed --> rendered: retry from render
+  failed --> mineru_done: retry from mineru
+  published --> [*]
+  skipped --> [*]
 ```
 
-题目 ID 缺失时退化为：
+状态写入规则：
 
-```text
-paper_id + question_no + dom_hash
-```
+| 事件 | `zjw_source_questions.status` | link 状态 |
+|---|---|---|
+| HTML 解析出题 | `parsed` | 无 |
+| PDF/PNG 渲染成功 | `rendered` | 无或旧 link `superseded` |
+| File Bridge 创建任务 | `rendered` | `active`，仅有 `file_id/task_id` |
+| MinerU 成功 | `mineru_done` | `active`，写入 `markdown_hash` |
+| 草稿生成 | `draft_created` | `active`，写入 `draft_id` |
+| 人工发布 | `published` | `published`，写入 `question_id` |
+| 判定重复不发布 | `skipped` | `superseded` 或保留 `active` 待审，取决于用户动作 |
+| 任一阶段失败 | `failed` | 当前 link `failed` |
 
-### 7.4 `zjw_question_renders`
+### 7.9 最小迁移清单
 
-记录单题渲染产物。
+第一版建议只新增 4 张表：
 
-| 字段 | 说明 |
-|---|---|
-| `id` | 主键 |
-| `source_question_id` | 关联来源题 |
-| `render_version` | 渲染器版本，例如 `zjw-render-v1` |
-| `normalized_html_path` | 本地化图片后的 HTML |
-| `asset_dir` | 图片和资源目录 |
-| `pdf_path` | MinerU 输入 PDF |
-| `png_path` | 审核对照 PNG |
-| `render_hash` | 渲染输入 hash |
-| `status` | `rendered / failed` |
-| `error_message` | 渲染错误 |
+1. `zjw_source_papers`
+2. `zjw_source_questions`
+3. `zjw_question_renders`
+4. `zjw_question_draft_links`
 
-唯一约束：
-
-```text
-source_question_id + render_hash
-```
-
-### 7.5 `zjw_question_draft_links`
-
-记录来源题、渲染、File、草稿和正式题之间的关系。这样即使 `QuestionDraft` 没有 `source_metadata` 字段，也能完整追溯。
-
-| 字段 | 说明 |
-|---|---|
-| `id` | 主键 |
-| `source_question_id` | 来源题 |
-| `render_id` | 渲染记录 |
-| `file_id` | 单题 PDF 对应 File |
-| `processing_task_id` | 当前或最近一次任务 |
-| `draft_id` | 生成的草稿 |
-| `question_id` | 发布后的正式题 |
-| `metadata_snapshot` | 生成草稿时的来源元数据快照 |
-| `status` | `active / superseded / published / failed` |
+不新增 `zjw_batches`，因为现有 `import_batches` 已经能承载用户可见批次。不新增 `zjw_mineru_results`，因为 MinerU 产物已经通过 `files`、`processing_tasks`、`OcrBlock`、`ParsedPage` 和 link 表可追溯。
 
 ## 8. 存储布局
 
@@ -871,3 +1036,4 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 |---|---|---|---|
 | 2026-07-05 | 1.0 | 初始版本：HTML 定界、单题渲染、MinerU Markdown 入库方案 | Codex |
 | 2026-07-05 | 2.0 | 参考 `math-tutor` 重写：引入来源暂存、File Bridge、难度系数方向修正、fixture-first 测试策略 | Codex |
+| 2026-07-05 | 2.1 | 补齐框架图、主流程图、数据库 ERD、字段级表设计、索引约束和来源题状态流转 | Codex |
