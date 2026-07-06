@@ -16,6 +16,7 @@ from app.models.zjw_import_url_input import ZjwImportUrlInput
 from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
 from app.models.zjw_source_question import ZjwSourceQuestion
 from app.schemas.zjw import ZjwBrowserPayloadImportRequest, ZjwUrlImportRequest
+from app.services.files.stage_state import mark_mineru_external_call_started
 from app.services.zjw.collector import CollectorInputReport, CollectorReport
 from app.services.zjw.draft_builder import build_question_drafts_for_split_run
 from app.services.zjw.import_orchestrator import ZjwImportOrchestrator
@@ -238,6 +239,7 @@ async def test_zjw_batch_detail_marks_terminal_failed_task_as_failed(
     assert batch_body["summary"]["failed_paper_count"] == 1
     assert batch_body["summary"]["running_count"] == 0
     assert batch_body["summary"]["failed_count"] >= 1
+    assert batch_body["mineru_call_budget"]["actual_calls"] == 0
 
 
 @pytest.mark.asyncio
@@ -538,7 +540,7 @@ async def _mock_mineru_and_split(db_session, paper, render, bridge_result):
     mineru_stage["status"] = "succeeded"
     mineru_stage["progress"] = 1.0
     stages["mineru"] = mineru_stage
-    bridge_result.task.stages = stages
+    bridge_result.task.stages = mark_mineru_external_call_started(stages, batch_id="zjw-api-mock-batch")
     db_session.add(
         ParsedPage(
             file_id=bridge_result.file.id,

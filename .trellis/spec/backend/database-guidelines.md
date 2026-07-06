@@ -139,6 +139,71 @@ links = await db.execute(
 )
 ```
 
+---
+
+### Scenario: MinerU external-call budget evidence
+
+#### 1. Scope / Trigger
+
+- Trigger: Computing an import batch's MinerU cost counters from `processing_tasks.stages`, especially for ZJW once-per-paper imports.
+- Scope: Any query or API response that reports `planned_calls`, `actual_calls`, or `reused_calls` for paid external parsing services.
+
+#### 2. Signatures
+
+- Stage mutation boundary: `mark_mineru_external_call_started(stages, batch_id=...) -> stages`.
+- Stage read boundary: `has_mineru_external_call_started(stages) -> bool`.
+- Budget query boundary: `compute_batch_mineru_call_budget(db, tenant_id=..., import_batch_id=...)`.
+- Persistent evidence: `processing_tasks.stages["mineru"].external_call_started == true` and `processing_tasks.stages["mineru"].mineru_batch_id == <external batch id>`.
+
+#### 3. Contracts
+
+- `actual_calls` means an external MinerU submit has actually started for this batch, not merely that the local task entered the MinerU stage.
+- The MinerU stage must write the external-call marker only after `submit_file()` returns a batch id. Pre-submit validation failures, missing token errors, path resolution failures, and local cancellation before submit must not set the marker.
+- Budget queries must count `actual_calls` from the marker or batch id, not from `status in {"running", "failed", "succeeded"}` alone.
+- A retry task counts as an actual call only when its own MinerU stage has the marker. A failed retry without a marker is a local/pre-submit failure.
+- Cross-batch reuse of an old successful `File` / `ProcessingTask` / MinerU result contributes to `reused_calls`, not the current batch's `actual_calls`.
+
+#### 4. Validation & Error Matrix
+
+- `MINERU_TOKEN` missing before submit -> task may fail, but `actual_calls=0`.
+- `submit_file()` returns `batch_id`, then polling fails -> `actual_calls=1` for that paper.
+- Retry from MinerU fails before submit -> `actual_calls=0`.
+- Retry from MinerU gets a new `batch_id` then fails -> `actual_calls=1`.
+- Current render reuses an older successful MinerU task from another batch -> current batch `reused_calls += 1`, `actual_calls` unchanged.
+
+#### 5. Good/Base/Bad Cases
+
+- Good: ZJW batch with three rendered papers and missing token returns `planned_calls=3`, `actual_calls=0`, `reused_calls=0`.
+- Good: one paper reaches MinerU polling with `mineru_batch_id`, then polling fails; the batch reports `actual_calls=1`.
+- Base: a normal non-ZJW file import may still display stage status from `stages`, but cost reporting must use explicit external-call evidence.
+- Bad: counting a failed MinerU stage with `error="MinerU token is not configured"` as `actual_calls=1`.
+- Bad: counting an old reused successful task as a new paid call for a refresh batch.
+
+#### 6. Tests Required
+
+- Unit test for `mark_mineru_external_call_started()` / `has_mineru_external_call_started()` via the MinerU stage or budget query.
+- Budget test where a failed MinerU stage without marker keeps `actual_calls=0`.
+- Budget test where a failed retry task with `mineru_batch_id` increments `actual_calls`.
+- API/batch-detail regression confirming token-missing failures return terminal `failed` with `running_count=0` and `actual_calls=0`.
+- Real E2E report should record whether failing MinerU tasks have `mineru_batch_id`.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```python
+status = task.stages["mineru"]["status"]
+if status in {"running", "failed", "succeeded"}:
+    actual_calls += 1
+```
+
+Correct:
+
+```python
+if has_mineru_external_call_started(task.stages):
+    actual_calls += 1
+```
+
 ## Migrations
 
 <!-- How to create and run migrations -->

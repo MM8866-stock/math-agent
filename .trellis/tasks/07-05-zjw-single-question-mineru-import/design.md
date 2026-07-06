@@ -506,6 +506,7 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 - `mode` 固定为 `once_per_paper`，表示每张来源试卷最多一次 MinerU，绝不按题调用。
 - 提交时试卷尚未采集/去重完成，`planned_calls_known=false` 且 `planned_calls=null`、`reused_calls=null`；采集和去重后由 `GET /api/v1/zjw/imports/{batch_id}` 回填。
 - `planned_calls` 等于本批次预计需要新触发 MinerU 的试卷数；`actual_calls` 是本批次已经新触发的 MinerU 调用数；`reused_calls` 是本批次因相同 PDF/File/ProcessingTask 或已有 MinerU 产物而复用的试卷数。
+- `actual_calls` 必须以 MinerU `submit_file()` 成功返回 `batch_id` 并写入当前任务阶段标记为证据；缺 token、文件路径错误、预提交校验失败或其他提交前失败不得计入本批次实际新增付费调用。
 - 统计口径必须以本次 `zjw_paper_renders.import_batch_id` 为边界：当前 render 复用旧批次的 `File`、`ProcessingTask` 或已完成 MinerU 产物时，只增加 `reused_calls`，不得因为旧任务的 MinerU 阶段已启动或已成功而把它计入本批次 `actual_calls`。
 
 请求级错误：
@@ -1482,6 +1483,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 - 单题 MinerU 不属于默认流程。它只能作为未来显式人工触发的诊断工具。
 - 昂贵的渲染或 MinerU 前，先使用 URL/canonical/hash 做重复检查。
 - 批次预算必须把本批次新增调用和历史结果复用分开统计：`actual_calls` 只表示本批次新触发的 MinerU 调用，跨批次复用已有成功任务或产物时写入 `reused_calls`。
+- 本批次实际新增 MinerU 调用以当前 `ProcessingTask.stages["mineru"].mineru_batch_id` 或等价外部调用标记为准；仅有 `running/failed` 阶段状态不能证明已经发生外部调用。
 - 判定本批次新增调用时优先看当前 render 是否创建了新的 `File/ProcessingTask` 并在本批次启动 MinerU；如果当前 render 只是绑定了旧批次已完成的 `file_id/task_id`，则无论旧任务状态如何，都只能计入 `reused_calls`。
 - 规则切题基于既有 Markdown 和来源元数据在进程内执行。
 - 审核页优先加载当前草稿；来源预览和证据按需加载。

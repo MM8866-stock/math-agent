@@ -12,7 +12,11 @@ from app.models.file import File, FileType, LicenseType, ParseStatus
 from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
 from app.models.zjw_paper_render import ZjwPaperRender
 from app.models.zjw_source_paper import ZjwSourcePaper
-from app.services.files.stage_state import build_retry_stages, stage_template
+from app.services.files.stage_state import (
+    build_retry_stages,
+    has_mineru_external_call_started,
+    stage_template,
+)
 
 
 class DispatcherTask(Protocol):
@@ -143,7 +147,7 @@ async def compute_batch_mineru_call_budget(
             reused_papers.add(render.paper_id)
             continue
         planned_papers.add(render.paper_id)
-        if task is not None and _mineru_stage_has_started(task):
+        if task is not None and _mineru_stage_has_external_call(task):
             actual_papers.add(render.paper_id)
 
     return MinerUCallBudget(
@@ -248,16 +252,8 @@ async def _has_successful_mineru_task(
     return any(_mineru_stage_succeeded(task) for task in result.scalars())
 
 
-def _mineru_stage_has_started(task: ProcessingTask) -> bool:
-    stages = task.stages or {}
-    mineru = stages.get("mineru") if isinstance(stages, dict) else None
-    if not isinstance(mineru, dict):
-        return False
-    return str(mineru.get("status") or "") in {
-        TaskStatus.running.value,
-        TaskStatus.succeeded.value,
-        TaskStatus.failed.value,
-    }
+def _mineru_stage_has_external_call(task: ProcessingTask) -> bool:
+    return has_mineru_external_call_started(task.stages)
 
 
 def _mineru_stage_succeeded(task: ProcessingTask) -> bool:

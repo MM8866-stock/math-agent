@@ -15,6 +15,7 @@ from app.pipeline.normalizer import (
     persist_blocks,
     persist_parsed_pages,
 )
+from app.services.files.stage_state import mark_mineru_external_call_started
 from app.tasks.import_pipeline.stage_state import set_stage
 from app.tasks.import_pipeline.task_state import fail_task, raise_if_canceled, update_stage
 from app.utils.errors import BusinessError, ErrorCode
@@ -95,6 +96,8 @@ def run_mineru_parse(
 
         client = MinerUClient()
         batch_id = loop.run_until_complete(client.submit_file(file_path))
+        task.stages = mark_mineru_external_call_started(task.stages, batch_id=batch_id)
+        session.commit()
 
         update_stage(session, task, file, TaskStage.mineru_polling, poll_progress)
         return loop.run_until_complete(client.poll_result(batch_id, output_dir))

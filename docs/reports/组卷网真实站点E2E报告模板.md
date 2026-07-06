@@ -40,6 +40,7 @@
 验收要求：
 
 - `actual_calls` 按试卷计数，不按题目数计数。
+- `actual_calls` 只在 MinerU `submit_file()` 返回 `batch_id` 后增加；缺 token 或提交前失败时应保持为 0。
 - 若复用历史 PDF/MinerU 结果，只增加 `reused_calls`，不增加本批次 `actual_calls`。
 - 单题预览不得触发单题 MinerU。
 

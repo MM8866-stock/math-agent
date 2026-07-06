@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 import pytest
@@ -345,6 +346,71 @@ class TestPipelineStages:
         await db_session.refresh(task)
         assert task.celery_task_id == "dispatcher-next-id"
         assert task.stages["mineru"]["status"] == "succeeded"
+
+    async def test_run_mineru_parse_records_external_call_marker(
+        self, db_session, seed_file: uuid.UUID, tmp_path, monkeypatch, sync_test_session_factory
+    ):
+        from app.models.file import File
+        from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
+        from app.pipeline.mineru_client import MinerUResult
+        from app.services.files.stage_state import (
+            has_mineru_external_call_started,
+            stage_template,
+        )
+        from app.tasks.import_pipeline.mineru_stage import run_mineru_parse
+
+        file_path = tmp_path / "paper.pdf"
+        file_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        file_rec = await db_session.get(File, seed_file)
+        file_rec.storage_path = str(file_path)
+        task = ProcessingTask(
+            tenant_id=TENANT_ID,
+            user_id=USER_ID,
+            file_id=seed_file,
+            task_type=TaskType.parse_file,
+            status=TaskStatus.queued,
+            stages=stage_template(),
+        )
+        db_session.add(task)
+        await db_session.flush()
+        task_id = task.id
+        await db_session.commit()
+
+        class FakeMinerUClient:
+            async def submit_file(self, submitted_path):
+                assert submitted_path == file_path
+                return "mineru-stage-batch"
+
+            async def poll_result(self, batch_id, output_dir):
+                assert batch_id == "mineru-stage-batch"
+                return MinerUResult(batch_id=batch_id, asset_dir=output_dir, total_pages=1)
+
+        import app.pipeline.mineru_client as mineru_client_module
+
+        monkeypatch.setattr(mineru_client_module, "MinerUClient", FakeMinerUClient)
+
+        def run_sync_parse():
+            sync_session = sync_test_session_factory()
+            try:
+                sync_task = sync_session.get(ProcessingTask, task_id)
+                sync_file = sync_session.get(File, seed_file)
+                result = run_mineru_parse(
+                    sync_session,
+                    sync_task,
+                    sync_file,
+                    file_path,
+                    tmp_path / "mineru_output",
+                )
+                sync_session.refresh(sync_task)
+                return sync_task.stages, result.batch_id
+            finally:
+                sync_session.close()
+
+        stages, batch_id = await asyncio.to_thread(run_sync_parse)
+
+        assert batch_id == "mineru-stage-batch"
+        assert has_mineru_external_call_started(stages) is True
+        assert stages["mineru"]["mineru_batch_id"] == "mineru-stage-batch"
 
     async def test_parse_mineru_task_stops_when_target_step_is_mineru(
         self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory

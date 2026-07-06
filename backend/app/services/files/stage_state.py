@@ -2,6 +2,9 @@
 
 from app.services.files.constants import RETRY_FROM_ALIASES
 
+MINERU_EXTERNAL_CALL_STARTED_KEY = "external_call_started"
+MINERU_BATCH_ID_KEY = "mineru_batch_id"
+
 
 def stage_template() -> dict[str, dict[str, object]]:
     """构造导入流水线三阶段的初始进度快照。
@@ -34,6 +37,47 @@ def stage_template() -> dict[str, dict[str, object]]:
             "error": None,
         },
     }
+
+
+def mark_mineru_external_call_started(
+    stages: object,
+    *,
+    batch_id: str,
+) -> dict[str, dict[str, object]]:
+    """在三阶段载荷中记录 MinerU 外部调用已经创建。
+
+    参数:
+        stages: 当前 processing_tasks.stages 载荷。
+        batch_id: MinerU 返回的批次编号。
+
+    返回:
+        带有外部调用标记和 batch_id 的新 stages 字典。
+    """
+
+    normalized = _normalize_stage_payload(stages)
+    mineru_stage = dict(normalized.get("mineru") or {})
+    mineru_stage[MINERU_EXTERNAL_CALL_STARTED_KEY] = True
+    mineru_stage[MINERU_BATCH_ID_KEY] = batch_id
+    normalized["mineru"] = mineru_stage
+    return normalized
+
+
+def has_mineru_external_call_started(stages: object) -> bool:
+    """判断 stages 是否已经记录真实或 mock MinerU 批次编号。"""
+
+    if not isinstance(stages, dict):
+        return False
+    mineru_stage = stages.get("mineru")
+    if not isinstance(mineru_stage, dict):
+        return False
+
+    flag = mineru_stage.get(MINERU_EXTERNAL_CALL_STARTED_KEY)
+    if isinstance(flag, bool) and flag:
+        return True
+    if isinstance(flag, str) and flag.lower() in {"1", "true", "yes"}:
+        return True
+
+    return bool(str(mineru_stage.get(MINERU_BATCH_ID_KEY) or "").strip())
 
 
 def normalize_retry_from(retry_from: str | None) -> str | None:
@@ -88,3 +132,16 @@ def build_retry_stages(retry_from: str | None) -> dict[str, dict[str, object]]:
             "error": None,
         }
     return stages
+
+
+def _normalize_stage_payload(stages: object) -> dict[str, dict[str, object]]:
+    if not isinstance(stages, dict):
+        return stage_template()
+    normalized = dict(stages)
+    for step, default_entry in stage_template().items():
+        entry = normalized.get(step)
+        if isinstance(entry, dict):
+            normalized[step] = dict(entry)
+        else:
+            normalized[step] = dict(default_entry)
+    return normalized
