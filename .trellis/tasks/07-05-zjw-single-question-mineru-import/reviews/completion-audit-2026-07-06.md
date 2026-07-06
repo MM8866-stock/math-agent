@@ -19,7 +19,7 @@
 
 | 证据 | 结果 |
 |---|---|
-| 最新相关提交 | `02b179e 补充组卷网导入完成性审计` |
+| 最新相关提交 | `0ff5ed1 补充组卷网导入 Playwright E2E 证据` |
 | 后端 lint | `cd backend && .venv/bin/ruff check app/` 通过 |
 | 后端测试 | `cd backend && .venv/bin/python -m pytest tests/`，273 passed |
 | 迁移 | `cd backend && .venv/bin/alembic upgrade head` 通过 |
