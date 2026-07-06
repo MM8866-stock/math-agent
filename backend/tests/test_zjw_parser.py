@@ -102,3 +102,48 @@ def test_parser_uses_source_url_host_and_detail_table_difficulty_fallback():
     assert paper.source_site == "zujuan.com"
     assert paper.questions[0].difficulty_coefficient == Decimal("0.40")
     assert paper.questions[0].difficulty_hint == "拔高"
+
+
+def test_parser_reads_current_zjw_exam_detail_dom():
+    paper = parse_zjw_html(
+        """
+        <main class="page exam-detail">
+          <h2><span class="txt">真实页面样例卷</span></h2>
+          <section class="exam-list">
+            <div class="sec-item">
+              <h4 class="sec-title"><span>一、解答题</span></h4>
+              <div class="sec-list">
+                <div class="tk-quest-item quesroot" questionid="30151948">
+                  <div class="msg-box">
+                    <div class="left-msg">
+                      <span class="addi-info"><span class="info-cnt">解答题-证明题</span></span>
+                      <span class="addi-info"><span class="info-cnt">适中 (0.65)</span></span>
+                    </div>
+                  </div>
+                  <div class="wrapper quesdiv">
+                    <div class="exam-item__cnt">1. 如图，求证：AB 平面 C。</div>
+                    <div hidden class="exam-item__opt">
+                      <div class="item knowlegde">
+                        <a class="knowledge-name" cname="证明线面平行">证明线面平行</a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+        """,
+        source_url="https://zujuan.xkw.com/11p3337755.html",
+    )
+
+    assert len(paper.questions) == 1
+    question = paper.questions[0]
+    assert question.external_question_id == "30151948"
+    assert question.question_no == "1"
+    assert question.section_title == "解答题"
+    assert question.question_type_source == "解答题-证明题"
+    assert question.question_type_norm == "proof"
+    assert question.difficulty_coefficient == Decimal("0.65")
+    assert question.difficulty_hint == "中等"
+    assert question.knowledge_points == ["证明线面平行"]

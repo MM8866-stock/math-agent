@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { intArg, parseArgs, requireArg } from "./args.mjs";
 
 const DETAIL_RE = /\/\d+p\d+\.html(?:[?#].*)?$/;
-const BLOCKED_RE = /(登录|验证码|付费|会员|访问受限|captcha|login|required|paywall)/i;
+const BLOCKED_RE = /(请先登录|登录后|需要登录|验证码|付费|会员|访问受限|captcha|login required|paywall)/i;
+const DETAIL_CONTENT_RE = /(试卷详情页|整体难度|试卷分析|细目表分析|一、|1\.\s|答案|解析)/;
 
 const args = parseArgs(process.argv.slice(2));
 const sourceUrl = requireArg(args, "url");
@@ -43,27 +44,29 @@ try {
   } else {
     await page.goto(sourceUrl, { waitUntil: "networkidle", timeout: 60000 });
     const bodyText = await page.locator("body").innerText().catch(() => "");
-    if (BLOCKED_RE.test(bodyText)) {
-      report.inputs.push({
-        submitted_url: sourceUrl,
-        page_type: classifyUrl(sourceUrl),
-        status: "blocked",
-        discovered_urls: [],
-        blocked_reason: "access_limited"
-      });
-    } else if (DETAIL_RE.test(new URL(sourceUrl).pathname)) {
-      const html = await page.content();
-      const filename = `${stableName(sourceUrl)}.html`;
-      const target = resolve(outputDir, filename);
-      await writeFile(target, html, "utf8");
-      report.saved_files.push(target);
-      report.inputs.push({
-        submitted_url: sourceUrl,
-        page_type: "detail",
-        status: "discovered",
-        discovered_urls: [stripFragment(sourceUrl)],
-        raw_html_path: target
-      });
+    if (DETAIL_RE.test(new URL(sourceUrl).pathname)) {
+      if (BLOCKED_RE.test(bodyText) && !DETAIL_CONTENT_RE.test(bodyText)) {
+        report.inputs.push({
+          submitted_url: sourceUrl,
+          page_type: "detail",
+          status: "blocked",
+          discovered_urls: [],
+          blocked_reason: "access_limited"
+        });
+      } else {
+        const html = await page.content();
+        const filename = `${stableName(sourceUrl)}.html`;
+        const target = resolve(outputDir, filename);
+        await writeFile(target, html, "utf8");
+        report.saved_files.push(target);
+        report.inputs.push({
+          submitted_url: sourceUrl,
+          page_type: "detail",
+          status: "discovered",
+          discovered_urls: [stripFragment(sourceUrl)],
+          raw_html_path: target
+        });
+      }
     } else {
       const discovered = await page.$$eval("a[href]", (anchors) =>
         anchors.map((anchor) => anchor.href)
@@ -73,12 +76,22 @@ try {
       )
         .filter((href) => !skipUrls.has(href))
         .slice(0, limit);
-      report.inputs.push({
-        submitted_url: sourceUrl,
-        page_type: "list",
-        status: "discovered",
-        discovered_urls: detailUrls
-      });
+      if (detailUrls.length === 0 && BLOCKED_RE.test(bodyText)) {
+        report.inputs.push({
+          submitted_url: sourceUrl,
+          page_type: "list",
+          status: "blocked",
+          discovered_urls: [],
+          blocked_reason: "access_limited"
+        });
+      } else {
+        report.inputs.push({
+          submitted_url: sourceUrl,
+          page_type: "list",
+          status: "discovered",
+          discovered_urls: detailUrls
+        });
+      }
     }
   }
 } catch (error) {

@@ -210,6 +210,7 @@
   - 遇到登录、验证码、付费或访问限制只写 `blocked` 报告，不尝试绕过。
 - [x] 新增 Playwright renderer/preview 脚本，例如 `scripts/zjw/render-paper.*`、`scripts/zjw/render-preview.*`。
 - [x] 远程图片下载到 `storage/zjw/.../assets/`。
+- [x] 同站远程图片下载失败时重试，仍失败则生成本地占位图并记录 warning；安全违规、路径越界或 PDF 不可读才阻断整卷渲染。
 - [x] normalized whole-paper HTML 保留在 `papers/{paper_id}/renders/{render_id}/`。
 - [x] Playwright 生成 `paper.pdf`。
 - [x] 每题生成 `versions/{source_version}/questions/{source_question_id}/preview.html` / `preview.png`，仅用于审核。
@@ -222,6 +223,7 @@
 - [x] fake collector 与真实 collector 报告 schema 一致，后端 collector service 可以消费两者。
 - [x] Playwright 运行时安装和调用路径有自动化或手动验证记录。
 - [x] 单题 preview 生成失败只影响该题预览状态，不自动触发单题 MinerU。
+- [x] 整卷 render 对单个公式/题图下载失败有降级测试：PDF 仍生成，`asset_manifest_json.warnings` 保留原始失败 URL。
 - [x] 路径越界测试被拒绝。
 - [x] 同一 `source_version` 内相同 `render_hash` 不重复创建 paper render；跨 refresh 的新 `source_version` 即使 hash 相同也追加 render 证据行，`File`/`ProcessingTask` 可在 Phase 4 按 `pdf_hash/content_hash` 复用。
 
@@ -405,6 +407,7 @@
 - [x] browser payload 以 `questions` 数组作为来源题权威列表；如果 `paper_html` 中包含重复题目 DOM，后端必须剥离或去重，最终来源题数量不得超过清洗后的 `questions.length`。
 - [x] URL import endpoint 支持 `input_mode=manual_single/manual_batch` 和 `refresh=false/true`，逐条返回 accepted/rejected/discovered/skipped 统计。
 - [x] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联、错误原因和 planned/actual/reused MinerU call count。
+- [x] 批次详情接口结合 render 关联任务状态计算终态：仍有 `queued/running` 任务时显示 `running`，全部失败时显示 `failed`，部分成功部分失败时显示 `partial_failed`，不得因已有 paper 记录而长期停留在 `running`。
 - [x] 重试 API 使用 `retry_from` 字段并必须区分 retry 与 refresh：普通 retry 修复当前来源版本失败阶段，`/retry` 不接受 `refresh=true`；显式 refresh 只能通过 URL import 或 browser payload import 的 `refresh=true` 创建新的 `source_version/render/split_run`；题目级 retry 不得触发采集、渲染或 MinerU。
 
 验收：

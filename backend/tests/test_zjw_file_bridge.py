@@ -163,6 +163,43 @@ async def test_file_bridge_computes_once_per_paper_mineru_budget(db_session, tmp
 
 
 @pytest.mark.asyncio
+async def test_file_bridge_counts_retry_task_as_actual_mineru_call(db_session, tmp_path):
+    batch, paper, render = await _create_render(db_session, tmp_path)
+    result = await bridge_render_to_file_and_task(db_session, paper=paper, render=render)
+    retry_task = result.task.__class__(
+        tenant_id=result.task.tenant_id,
+        user_id=result.task.user_id,
+        file_id=result.file.id,
+        task_type=TaskType.retry_file,
+        status=TaskStatus.failed,
+        retry_from="mineru",
+        stages={
+            "mineru": {
+                "status": TaskStatus.failed.value,
+                "progress": 0.1,
+                "celery_task_id": "retry-mineru",
+                "finished_at": None,
+                "error": "MinerU token is not configured",
+            },
+            "split": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+            "classify": {"status": "queued", "progress": 0.0, "celery_task_id": None, "finished_at": None, "error": None},
+        },
+    )
+    db_session.add(retry_task)
+    await db_session.flush()
+    render.processing_task_id = retry_task.id
+
+    budget = await compute_batch_mineru_call_budget(
+        db_session,
+        tenant_id=TENANT_ID,
+        import_batch_id=batch.id,
+    )
+
+    assert budget.planned_calls == 1
+    assert budget.actual_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_file_bridge_counts_cross_batch_pdf_reuse_as_reused_call(db_session, tmp_path):
     _batch, paper, render = await _create_render(db_session, tmp_path)
     first = await bridge_render_to_file_and_task(db_session, paper=paper, render=render)

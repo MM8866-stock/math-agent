@@ -106,7 +106,13 @@ class MinerUClient:
         if os.environ.get("E2E_TEST"):
             logger.info("E2E_TEST: Mocking MinerU submit_file")
             return "e2e-mock-batch-id"
-            
+
+        if not self.token.strip():
+            raise BusinessError(
+                ErrorCode.OCR_SERVICE_UNAVAILABLE,
+                "MinerU token is not configured",
+            )
+
         file_name = file_path.name
         async with httpx.AsyncClient(timeout=60) as client:
             # 第一步：向 MinerU 申请预签名上传地址。

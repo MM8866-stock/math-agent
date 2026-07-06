@@ -9,6 +9,7 @@ import subprocess
 from typing import Protocol
 
 from app.models.zjw_source_question import ZjwSourceQuestion
+from app.services.zjw.script_runtime import zjw_script_path
 
 
 class QuestionPreviewRunner(Protocol):
@@ -22,7 +23,7 @@ class QuestionPreviewRunner(Protocol):
 class ZjwPlaywrightPreviewRunner:
     """Run the explicit Node Playwright preview script."""
 
-    script_path: Path = Path("scripts/zjw/render-preview.mjs")
+    script_path: Path = zjw_script_path("render-preview.mjs")
     cwd: Path = Path(".")
 
     def render_png(self, *, html_path: Path, png_path: Path) -> dict:

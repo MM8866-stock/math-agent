@@ -125,7 +125,7 @@ def run_mineru_stage(
 
     update_stage(session, task, file, TaskStage.preprocessing, 0.05, ParseStatus.preprocessing)
 
-    file_path = Path(file.storage_path)
+    file_path = _resolve_import_file_path(file.storage_path)
     output_dir = storage_root / "mineru_output"
     try:
         result = run_mineru_parse(session, task, file, file_path, output_dir)
@@ -176,3 +176,16 @@ def run_mineru_stage(
     )
     set_stage(session, task, PipelineStep.mineru, status=TaskStatus.succeeded, progress=1.0)
     session.commit()
+
+
+def _resolve_import_file_path(raw_path: str) -> Path:
+    """Resolve a stored import path, tolerating Windows separators in WSL."""
+
+    path = Path(raw_path)
+    if path.exists() or "\\" not in raw_path:
+        return path
+
+    posix_path = Path(raw_path.replace("\\", "/"))
+    if posix_path.exists():
+        return posix_path
+    return path

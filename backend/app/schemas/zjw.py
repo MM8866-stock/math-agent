@@ -134,6 +134,8 @@ class ZjwBatchSummaryInfo(BaseModel):
     draft_created_count: int = 0
     split_warning_count: int = 0
     failed_count: int = 0
+    failed_paper_count: int = 0
+    running_count: int = 0
     skipped_count: int = 0
 
 

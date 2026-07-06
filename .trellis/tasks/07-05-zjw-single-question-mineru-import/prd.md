@@ -145,7 +145,7 @@ URL 导入必须区分两类 URL：
 
 系统必须将组卷网成套试卷默认渲染为整卷 PDF，并以一张来源试卷对应一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用。单题 PNG/HTML 只用于审核预览和人工核对，不得默认作为 MinerU 输入。
 
-批次状态和详情页必须区分新增调用与复用结果：`planned_calls` 表示本批次预计需要新触发的 MinerU 调用数，`actual_calls` 表示本批次已经新触发的调用数，`reused_calls` 表示本批次因相同 PDF/File/ProcessingTask 或已有 MinerU 产物而复用的历史结果数。复用历史结果不得计入本批次新增费用，但必须在来源追溯中可见。
+批次状态和详情页必须区分新增调用与复用结果：`planned_calls` 表示本批次预计需要新触发的 MinerU 调用数，`actual_calls` 表示本批次已经新触发的调用数，`reused_calls` 表示本批次因相同 PDF/File/ProcessingTask 或已有 MinerU 产物而复用的历史结果数。复用历史结果不得计入本批次新增费用，但必须在来源追溯中可见。批次终态不得只凭“是否已有 paper”显示为 `running`；当关联 render/task 已全部失败且没有活动任务时，应显示 `failed`，部分成功部分失败时应显示 `partial_failed`。
 
 ### REQ-007 切题策略路由
 
@@ -236,7 +236,7 @@ MinerU 失败默认按试卷重试；不得为了单题失败而自动触发单�
 - [ ] 同一来源试卷中两道 `dom_hash` 相同或题号缺失但 `source_order` 不同的来源题可以分别保存；系统用质量告警提示重复风险，不用数据库唯一约束阻断合法来源题。
 - [ ] `0.85 -> 基础`、`0.65 -> 中等`、`0.40 -> 拔高` 的难度提示映射有单元测试覆盖。
 - [ ] 1 张含 20 道题的组卷网试卷默认只创建 1 个 `File`、1 个主 `ProcessingTask`、1 次 MinerU 调用，而不是 20 次 MinerU 调用。
-- [ ] 批次状态能区分 `planned_calls`、`actual_calls` 和 `reused_calls`；跨批次或 refresh 复用既有 MinerU 结果时，不把复用结果展示为本批次新增付费调用。
+- [ ] 批次状态能区分 `planned_calls`、`actual_calls` 和 `reused_calls`；跨批次或 refresh 复用既有 MinerU 结果时，不把复用结果展示为本批次新增付费调用；任务失败后批次能进入 `failed/partial_failed` 终态，不持续显示 `running`。
 - [ ] 组卷网纯试卷路径使用规则切题生成多道草稿，测试中不得调用 LLM splitter。
 - [ ] 讲义 fixture 能进入 LLM 辅助切题路径，且与纯试卷规则路径有明确路由区分。
 - [ ] 规则切题结果能记录每题 Markdown span、页码/块定位、规则匹配置信度和质量告警。

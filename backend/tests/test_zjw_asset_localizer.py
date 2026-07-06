@@ -37,3 +37,26 @@ def test_localize_html_assets_rejects_asset_dir_outside_storage_root(tmp_path):
             storage_root=tmp_path,
             downloader=lambda _url: b"",
         )
+
+
+def test_localize_html_assets_can_degrade_missing_same_site_images(tmp_path):
+    asset_dir = tmp_path / "zjw" / "assets"
+
+    def failing_downloader(_url: str) -> bytes:
+        raise RuntimeError("remote image unavailable")
+
+    result = localize_html_assets(
+        '<article><img src="/assets/missing.png" alt="公式图"></article>',
+        base_url="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html",
+        asset_dir=asset_dir,
+        storage_root=tmp_path,
+        downloader=failing_downloader,
+        fail_on_missing=False,
+    )
+
+    assert "asset_localize_failed:https://zujuan.xkw.com/assets/missing.png" in result.warnings
+    assert 'data-zjw-missing-asset="true"' in result.html
+    assert 'src="assets/missing-' in result.html
+    assert len(result.assets) == 1
+    assert result.assets[0].relative_path.endswith(".svg")
+    assert (asset_dir / Path(result.assets[0].relative_path).name).exists()

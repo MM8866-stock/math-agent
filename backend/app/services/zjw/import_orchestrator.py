@@ -6,11 +6,13 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import logging
 from pathlib import Path
 import subprocess
 from typing import Any, Protocol
 import uuid
 
+import sqlalchemy
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +20,7 @@ from app.models.file import File
 from app.models.import_batch import ImportBatch
 from app.models.ocr_block import OcrBlock
 from app.models.parsed_page import ParsedPage
-from app.models.processing_task import ProcessingTask
+from app.models.processing_task import ProcessingTask, TaskStatus
 from app.models.zjw_import_url_input import ZjwImportUrlInput
 from app.models.zjw_paper_render import ZjwPaperRender
 from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
@@ -39,7 +41,7 @@ from app.schemas.zjw import (
     ZjwUrlImportRequest,
     ZjwUrlInputInfo,
 )
-from app.services.files.import_control import create_retry_task
+from app.services.files.import_control import create_retry_task, mark_dispatch_failed
 from app.services.zjw.collector import CollectorReport, load_collector_report
 from app.services.zjw.draft_builder import build_question_drafts_for_split_run
 from app.services.zjw.file_bridge import (
@@ -64,6 +66,7 @@ from app.services.zjw.previewer import (
     ZjwPlaywrightPreviewRunner,
     generate_question_preview,
 )
+from app.services.zjw.script_runtime import zjw_script_path
 from app.services.zjw.source_question_records import (
     SourceQuestionArtifactPaths,
     build_source_question_record,
@@ -78,6 +81,9 @@ from app.services.zjw.url_input_service import (
     mark_url_input_blocked,
 )
 from app.utils.errors import BusinessError, ErrorCode
+
+
+logger = logging.getLogger(__name__)
 
 
 AfterBridgeHook = Callable[
@@ -107,7 +113,7 @@ class CollectorRunner(Protocol):
 class ZjwPlaywrightCollectorRunner:
     """运行显式 Node Playwright collector 脚本。"""
 
-    script_path: Path = Path("scripts/zjw/collector.mjs")
+    script_path: Path = zjw_script_path("collector.mjs")
     cwd: Path = Path(".")
     allow_fast_delay: bool = False
 
@@ -578,6 +584,8 @@ class ZjwImportOrchestrator:
         )
         paper.question_count = len(questions)
         paper.status = "parsed"
+        paper.error_code = None
+        paper.error_message = None
         try:
             render = await render_parsed_paper(
                 db,
@@ -599,11 +607,7 @@ class ZjwImportOrchestrator:
             dispatcher_task=self.dispatcher_task,
         )
         if self.dispatcher_task is None:
-            from app.tasks.parse_tasks import dispatch_import_pipeline
-
-            if not result.dispatched and result.task.celery_task_id is None:
-                celery_result = dispatch_import_pipeline.delay(str(result.file.id), str(result.task.id))
-                result.task.celery_task_id = getattr(celery_result, "id", None)
+            await _dispatch_after_commit(db, result)
         if self.after_bridge_hook is not None:
             await self.after_bridge_hook(db, paper, render, result)
 
@@ -679,12 +683,14 @@ class ZjwImportOrchestrator:
             artifact_paths=self._paths(),
             runner=self.paper_runner,
         )
-        await bridge_render_to_file_and_task(
+        result = await bridge_render_to_file_and_task(
             db,
             paper=paper,
             render=render,
             dispatcher_task=self.dispatcher_task,
         )
+        if self.dispatcher_task is None:
+            await _dispatch_after_commit(db, result)
 
     async def _retry_collect_current_version(self, db: AsyncSession, *, paper: ZjwSourcePaper) -> None:
         current_count = await db.scalar(
@@ -1049,6 +1055,34 @@ def _mark_paper_failed(
     paper.report_json = {**(paper.report_json or {}), "error_message": message}
 
 
+async def _dispatch_after_commit(db: AsyncSession, result: FileBridgeResult) -> None:
+    """提交 File/Task 后再投递 Celery，避免 worker 读不到未提交记录。"""
+
+    if result.dispatched or result.task.celery_task_id:
+        return
+
+    file_id = result.file.id
+    task_id = result.task.id
+    try:
+        await db.commit()
+        from app.tasks.parse_tasks import dispatch_import_pipeline
+
+        celery_result = dispatch_import_pipeline.delay(str(file_id), str(task_id))
+        celery_task_id = getattr(celery_result, "id", None)
+        await db.execute(
+            sqlalchemy.update(ProcessingTask)
+            .where(ProcessingTask.id == task_id)
+            .values(celery_task_id=celery_task_id)
+        )
+        result.task.celery_task_id = celery_task_id
+        await db.commit()
+    except Exception as exc:
+        message = "组卷网解析任务投递失败，请确认 Redis/Celery Worker 可用。"
+        logger.exception("Failed to dispatch ZJW parse task %s for file %s", task_id, file_id)
+        await mark_dispatch_failed(db, file_id=file_id, task_id=task_id, message=message)
+        raise BusinessError(ErrorCode.OCR_SERVICE_UNAVAILABLE, message) from exc
+
+
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -1143,6 +1177,9 @@ async def _batch_summary(
     draft_count = 0
     split_warning_count = 0
     failed_statuses = {"failed", "blocked"}
+    active_paper_statuses = {"pending", "downloaded", "parsed", "rendered"}
+    failed_paper_ids: set[uuid.UUID] = set()
+    running_paper_ids: set[uuid.UUID] = set()
     if paper_ids:
         question_count = (
             await db.scalar(
@@ -1173,11 +1210,45 @@ async def _batch_summary(
                 )
             )
         ) or 0
-    failed_paper_count = sum(
-        1
-        for paper in papers
-        if paper.status in failed_statuses and paper.import_batch_id in batch_ids
-    )
+        render_result = await db.execute(
+            select(ZjwPaperRender).where(
+                ZjwPaperRender.paper_id.in_(paper_ids),
+                ZjwPaperRender.import_batch_id.in_(batch_ids),
+            )
+        )
+        renders = list(render_result.scalars())
+        for render in renders:
+            if render.status in failed_statuses:
+                failed_paper_ids.add(render.paper_id)
+            if render.status in active_paper_statuses:
+                running_paper_ids.add(render.paper_id)
+        task_ids = [render.processing_task_id for render in renders if render.processing_task_id]
+        if task_ids:
+            task_result = await db.execute(
+                select(ProcessingTask).where(
+                    ProcessingTask.id.in_(task_ids),
+                    ProcessingTask.tenant_id.in_({paper.tenant_id for paper in papers}),
+                )
+            )
+            task_by_id = {task.id: task for task in task_result.scalars()}
+            for render in renders:
+                task = task_by_id.get(render.processing_task_id)
+                if task is None:
+                    continue
+                if task.status in {TaskStatus.queued, TaskStatus.running}:
+                    running_paper_ids.add(render.paper_id)
+                    failed_paper_ids.discard(render.paper_id)
+                elif task.status in {TaskStatus.failed, TaskStatus.canceled}:
+                    failed_paper_ids.add(render.paper_id)
+                    running_paper_ids.discard(render.paper_id)
+                else:
+                    running_paper_ids.discard(render.paper_id)
+    for paper in papers:
+        if paper.status in failed_statuses and paper.import_batch_id in batch_ids:
+            failed_paper_ids.add(paper.id)
+            running_paper_ids.discard(paper.id)
+        elif paper.status in active_paper_statuses and paper.id not in failed_paper_ids:
+            running_paper_ids.add(paper.id)
     return ZjwBatchSummaryInfo(
         input_count=len(inputs),
         accepted_input_count=sum(1 for row in inputs if row.status not in {"rejected"}),
@@ -1191,18 +1262,24 @@ async def _batch_summary(
         draft_created_count=int(draft_count),
         split_warning_count=int(split_warning_count),
         failed_count=sum(1 for row in inputs if row.status in failed_statuses)
-        + failed_paper_count,
+        + len(failed_paper_ids),
+        failed_paper_count=len(failed_paper_ids),
+        running_count=len(running_paper_ids),
         skipped_count=sum(1 for row in inputs if row.status == "skipped"),
     )
 
 
 def _batch_status(summary: ZjwBatchSummaryInfo) -> str:
-    if summary.input_count and summary.skipped_count == summary.input_count:
-        return "skipped"
-    if summary.failed_count and not summary.paper_count:
+    if summary.input_count and summary.rejected_input_count == summary.input_count:
         return "failed"
+    if summary.accepted_input_count and summary.skipped_count == summary.accepted_input_count:
+        return "skipped"
     if summary.draft_created_count:
-        return "draft_created"
+        return "partial_failed" if summary.failed_count else "draft_created"
+    if summary.running_count:
+        return "running"
+    if summary.failed_count:
+        return "partial_failed" if summary.paper_count > summary.failed_paper_count else "failed"
     if summary.paper_count:
         return "running"
     return "accepted"

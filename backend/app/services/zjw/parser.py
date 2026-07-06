@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import hashlib
+import html as html_lib
 import re
 from typing import Any
 
@@ -109,9 +110,13 @@ def parse_zjw_html(
     concentrated_answers = _parse_entry_map(soup.select_one(".zjw-answer-section"))
     concentrated_solutions = _parse_entry_map(soup.select_one(".zjw-solution-section"))
 
+    question_tags = soup.select(profile.question_selector)
+    if not question_tags:
+        question_tags = _fallback_real_site_question_tags(soup)
+
     questions: list[ParsedSourceQuestion] = []
     quality_flags: list[str] = []
-    for order, question_tag in enumerate(soup.select(profile.question_selector), start=1):
+    for order, question_tag in enumerate(question_tags, start=1):
         parsed = _parse_question(
             question_tag,
             order=order,
@@ -138,6 +143,75 @@ def parse_zjw_html(
         detail_table_rows=detail_rows,
         quality_flags=quality_flags,
     )
+
+
+def _fallback_real_site_question_tags(soup: BeautifulSoup) -> list[Tag]:
+    """Adapt current public ZJW detail-page DOM to the internal fixture shape."""
+
+    fragments: list[str] = []
+    for node in soup.select("section.exam-list .tk-quest-item.quesroot"):
+        content_node = node.select_one(".exam-item__cnt")
+        if not isinstance(content_node, Tag):
+            continue
+        question_text = content_node.get_text(" ", strip=True)
+        question_no = _question_no_from_text(question_text)
+        info_values = [item.get_text(" ", strip=True) for item in node.select(".left-msg .info-cnt")]
+        question_type = info_values[0] if info_values else None
+        difficulty = _difficulty_from_text(" ".join(info_values[1:]))
+        knowledge = _real_site_knowledge_points(node)
+        section_title = _real_site_section_title(node)
+        attrs = {
+            "class": "zjw-question",
+            "data-question-id": _get_attr(node, "questionid") or "",
+            "data-no": question_no or "",
+            "data-type": question_type or "",
+            "data-difficulty": difficulty or "",
+            "data-knowledge": "；".join(knowledge),
+        }
+        attr_text = " ".join(
+            f'{name}="{html_lib.escape(value, quote=True)}"'
+            for name, value in attrs.items()
+            if value
+        )
+        section_attr = html_lib.escape(section_title or "", quote=True)
+        fragments.append(
+            f'<section class="zjw-section" data-section="{section_attr}">'
+            f"<article {attr_text}>{str(content_node)}</article>"
+            "</section>"
+        )
+    fallback_soup = BeautifulSoup("\n".join(fragments), "html.parser")
+    return [tag for tag in fallback_soup.select(".zjw-question") if isinstance(tag, Tag)]
+
+
+def _question_no_from_text(value: str) -> str | None:
+    match = re.match(r"\s*(\d{1,3})\s*[\.．、]", value or "")
+    return match.group(1) if match else None
+
+
+def _difficulty_from_text(value: str) -> str | None:
+    match = re.search(r"\(([0-9]+(?:\.[0-9]+)?)\)", value or "")
+    return match.group(1) if match else None
+
+
+def _real_site_knowledge_points(node: Tag) -> list[str]:
+    values: list[str] = []
+    for item in node.select(".knowledge-name"):
+        text = item.get("cname") or item.get_text(" ", strip=True)
+        if text and text not in values:
+            values.append(str(text).strip())
+    return values
+
+
+def _real_site_section_title(node: Tag) -> str | None:
+    sec_list = node.find_parent("div", class_="sec-list")
+    if not isinstance(sec_list, Tag):
+        return None
+    heading = sec_list.find_previous("h4", class_="sec-title")
+    if not isinstance(heading, Tag):
+        return None
+    title_node = heading.find("span")
+    title = title_node.get_text(" ", strip=True) if isinstance(title_node, Tag) else heading.get_text(" ", strip=True)
+    return re.sub(r"^[一二三四五六七八九十]+[、.．]\s*", "", title).strip() or title
 
 
 def map_difficulty_hint(value: Decimal | float | str | None) -> str | None:

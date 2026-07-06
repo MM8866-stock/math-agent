@@ -20,6 +20,7 @@ from app.models.zjw_source_paper import ZjwSourcePaper
 from app.services.content_hash import sha256_file
 from app.services.zjw.asset_localizer import AssetDownloader, LocalizedHtml, localize_html_assets
 from app.services.zjw.parser import ParsedPaper
+from app.services.zjw.script_runtime import zjw_script_path
 from app.services.zjw.storage_paths import ZjwArtifactPaths
 
 
@@ -62,7 +63,7 @@ class PaperRenderRunner(Protocol):
 class ZjwPlaywrightPaperRunner:
     """Run the explicit Node Playwright paper-render script."""
 
-    script_path: Path = Path("scripts/zjw/render-paper.mjs")
+    script_path: Path = zjw_script_path("render-paper.mjs")
     cwd: Path = Path(".")
 
     def render_pdf(
@@ -124,7 +125,7 @@ async def render_parsed_paper(
         asset_dir=asset_dir,
         storage_root=artifact_paths.base_dir,
         downloader=asset_downloader,
-        fail_on_missing=True,
+        fail_on_missing=False,
     )
     render_hash = compute_render_hash(localized)
 
@@ -169,6 +170,8 @@ async def render_parsed_paper(
         row.page_count = validate_pdf_readable(pdf_path, reported_page_count=report.page_count)
         row.pdf_hash = sha256_file(pdf_path)
         paper.status = "rendered"
+        paper.error_code = None
+        paper.error_message = None
     except Exception as exc:
         row.status = "failed"
         row.error_code = "ZJW_RENDER_FAILED"

@@ -144,6 +144,47 @@ def test_validate_pdf_readable_uses_structural_fallback(tmp_path):
     assert validate_pdf_readable(pdf_path, reported_page_count=1) == 1
 
 
+@pytest.mark.asyncio
+async def test_render_parsed_paper_degrades_missing_formula_image_to_warning(
+    db_session, tmp_path
+):
+    batch, url_input, paper = await _create_paper(db_session, batch_name="zjw-render-missing-asset")
+    html = """<!doctype html>
+    <html><head><title>缺图试卷</title></head><body>
+      <article class="zjw-question" data-no="1" data-type="填空题">
+        <p>1. 计算 <img src="/quesimg/Upload/formula/missing.png" alt="公式"></p>
+      </article>
+    </body></html>
+    """
+    paths = ZjwArtifactPaths(tmp_path)
+    runner = FakePaperRenderRunner()
+
+    def failing_downloader(_url: str) -> bytes:
+        raise RuntimeError("formula image unavailable")
+
+    render = await render_parsed_paper(
+        db_session,
+        paper=paper,
+        parsed_paper=parse_zjw_html(html, source_url=paper.url, source_version=1),
+        source_version=1,
+        import_batch_id=batch.id,
+        origin_input_id=url_input.id,
+        artifact_paths=paths,
+        runner=runner,
+        asset_downloader=failing_downloader,
+    )
+
+    assert render.status == "rendered"
+    assert render.pdf_hash
+    assert runner.calls == 1
+    assert "asset_localize_failed:https://zujuan.xkw.com/quesimg/Upload/formula/missing.png" in (
+        render.asset_manifest_json["warnings"]
+    )
+    assert 'data-zjw-missing-asset="true"' in Path(render.normalized_html_path).read_text(
+        encoding="utf-8"
+    )
+
+
 def _minimal_pdf_bytes() -> bytes:
     chunks = [
         b"%PDF-1.4\n",

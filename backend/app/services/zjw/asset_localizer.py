@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
+import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -75,6 +76,7 @@ def localize_html_assets(
 
     fetch = downloader or _download_asset
     localized_by_url: dict[str, LocalizedAsset] = {}
+    missing_urls: set[str] = set()
     warnings = list(sanitized.warnings)
 
     for source_url in sanitized.asset_urls:
@@ -88,7 +90,8 @@ def localize_html_assets(
             if fail_on_missing:
                 raise ZjwAssetLocalizationError(warning) from exc
             warnings.append(warning)
-            continue
+            localized = _write_missing_asset_placeholder(source_url, asset_dir=asset_dir)
+            missing_urls.add(source_url)
         localized_by_url[source_url] = localized
 
     for img in soup.find_all("img"):
@@ -99,6 +102,10 @@ def localize_html_assets(
         localized = localized_by_url.get(resolved)
         if localized:
             img["src"] = localized.relative_path
+            if resolved in missing_urls:
+                img["data-zjw-missing-asset"] = "true"
+                img["alt"] = img.get("alt") or "missing image"
+                img["title"] = "missing image"
 
     return LocalizedHtml(
         html=str(soup),
@@ -108,9 +115,19 @@ def localize_html_assets(
 
 
 def _download_asset(url: str) -> bytes:
-    response = httpx.get(url, timeout=30.0, follow_redirects=True)
-    response.raise_for_status()
-    return response.content
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = httpx.get(url, timeout=30.0, follow_redirects=True)
+            response.raise_for_status()
+            return response.content
+        except httpx.HTTPError as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+    if last_error is not None:
+        raise last_error
+    raise ZjwAssetLocalizationError(f"asset_download_failed:{url}")
 
 
 def _write_asset(source_url: str, payload: bytes, *, asset_dir: Path) -> LocalizedAsset:
@@ -126,6 +143,31 @@ def _write_asset(source_url: str, payload: bytes, *, asset_dir: Path) -> Localiz
         sha256=digest,
         byte_size=len(payload),
     )
+
+
+def _write_missing_asset_placeholder(source_url: str, *, asset_dir: Path) -> LocalizedAsset:
+    payload = _missing_asset_svg(source_url)
+    digest = hashlib.sha256(payload).hexdigest()
+    filename = f"missing-{digest[:24]}.svg"
+    target = asset_dir / filename
+    _require_inside(target, asset_dir)
+    target.write_bytes(payload)
+    return LocalizedAsset(
+        source_url=source_url,
+        relative_path=f"assets/{filename}",
+        sha256=digest,
+        byte_size=len(payload),
+    )
+
+
+def _missing_asset_svg(source_url: str) -> bytes:
+    url_digest = hashlib.sha256(source_url.encode("utf-8")).hexdigest()[:12]
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="480" height="120" viewBox="0 0 480 120">
+  <rect width="480" height="120" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="8 6"/>
+  <text x="24" y="54" font-family="Arial, sans-serif" font-size="18" fill="#334155">image unavailable</text>
+  <text x="24" y="84" font-family="Arial, sans-serif" font-size="13" fill="#64748b">asset {url_digest}</text>
+</svg>
+""".encode("utf-8")
 
 
 def _safe_asset_suffix(url: str) -> str:

@@ -10,7 +10,7 @@ from app.api.zjw import get_zjw_import_orchestrator
 from app.config import settings
 from app.models.ocr_block import BlockType, OcrBlock
 from app.models.parsed_page import ParsedPage
-from app.models.processing_task import ProcessingTask
+from app.models.processing_task import ProcessingTask, TaskStatus
 from app.models.question_draft import QuestionDraft
 from app.models.zjw_import_url_input import ZjwImportUrlInput
 from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
@@ -95,6 +95,48 @@ class FakeDispatcher:
 
 
 @pytest.mark.asyncio
+async def test_url_import_api_default_dispatch_commits_before_queueing(
+    client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    detail_url = _unique_detail_url()
+    orchestrator = ZjwImportOrchestrator(
+        collector_runner=FakeCollectorRunner({detail_url: _paper_html(question_count=1)}),
+        paper_runner=FakePaperRunner(),
+        preview_runner=FakePreviewRunner(),
+    )
+    _override_orchestrator(orchestrator)
+    dispatched: list[tuple[str, str]] = []
+
+    from app.tasks.parse_tasks import dispatch_import_pipeline
+
+    def fake_delay(file_id: str, task_id: str):
+        dispatched.append((file_id, task_id))
+
+        class Result:
+            id = "post-commit-dispatch"
+
+        return Result()
+
+    monkeypatch.setattr(dispatch_import_pipeline, "delay", fake_delay)
+
+    resp = await client.post(
+        "/api/v1/zjw/imports/urls",
+        json={"urls": [detail_url], "input_mode": "manual_single", "delay_ms": 1},
+    )
+
+    assert resp.status_code == 202
+    assert len(dispatched) == 1
+    task = (
+        await db_session.execute(select(ProcessingTask).where(ProcessingTask.id == uuid.UUID(dispatched[0][1])))
+    ).scalar_one()
+    assert task.celery_task_id == "post-commit-dispatch"
+
+
+@pytest.mark.asyncio
 async def test_url_import_api_handles_list_discovery_rejected_rows_and_mock_pipeline(
     client,
     db_session,
@@ -147,6 +189,55 @@ async def test_url_import_api_handles_list_discovery_rejected_rows_and_mock_pipe
         )
     ).scalar_one()
     assert draft_count == 2
+
+
+@pytest.mark.asyncio
+async def test_zjw_batch_detail_marks_terminal_failed_task_as_failed(
+    client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    detail_url = _unique_detail_url()
+    orchestrator = ZjwImportOrchestrator(
+        collector_runner=FakeCollectorRunner({detail_url: _paper_html(question_count=1)}),
+        paper_runner=FakePaperRunner(),
+        preview_runner=FakePreviewRunner(),
+        dispatcher_task=FakeDispatcher(),
+    )
+    _override_orchestrator(orchestrator)
+
+    created = await client.post(
+        "/api/v1/zjw/imports/urls",
+        json={"urls": [detail_url], "input_mode": "manual_single", "delay_ms": 1},
+    )
+    assert created.status_code == 202
+    body = created.json()
+    assert body["status"] == "running"
+
+    initial_batch = await client.get(body["polling_url"])
+    task_id = initial_batch.json()["papers"][0]["task_id"]
+    task = await db_session.get(ProcessingTask, uuid.UUID(task_id))
+    assert task is not None
+    task.status = TaskStatus.failed
+    stages = dict(task.stages or {})
+    mineru_stage = dict(stages.get("mineru") or {})
+    mineru_stage["status"] = TaskStatus.failed.value
+    stages["mineru"] = mineru_stage
+    task.stages = stages
+    task.error_code = "MINERU_FAILED"
+    task.error_message = "MinerU token is not configured"
+    await db_session.flush()
+
+    batch = await client.get(body["polling_url"])
+
+    assert batch.status_code == 200
+    batch_body = batch.json()
+    assert batch_body["status"] == "failed"
+    assert batch_body["summary"]["failed_paper_count"] == 1
+    assert batch_body["summary"]["running_count"] == 0
+    assert batch_body["summary"]["failed_count"] >= 1
 
 
 @pytest.mark.asyncio

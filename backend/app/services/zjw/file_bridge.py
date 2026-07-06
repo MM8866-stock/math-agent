@@ -127,7 +127,7 @@ async def compute_batch_mineru_call_budget(
             select(ProcessingTask).where(
                 ProcessingTask.tenant_id == tenant_id,
                 ProcessingTask.file_id.in_(file_ids),
-                ProcessingTask.task_type == TaskType.parse_file,
+                ProcessingTask.task_type.in_([TaskType.parse_file, TaskType.retry_file]),
             )
         )
         tasks = list(task_result.scalars())

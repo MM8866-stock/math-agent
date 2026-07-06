@@ -8,6 +8,16 @@ from sqlalchemy.orm import sessionmaker
 from tests.conftest import TENANT_ID, USER_ID
 
 
+def test_resolve_import_file_path_accepts_wsl_backslash_path(tmp_path):
+    from app.tasks.import_pipeline.mineru_stage import _resolve_import_file_path
+
+    pdf_path = tmp_path / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    raw_path = str(pdf_path).replace("/", "\\")
+
+    assert _resolve_import_file_path(raw_path) == pdf_path
+
+
 @pytest.mark.asyncio
 class TestPipelineStages:
     @pytest.fixture
@@ -290,11 +300,9 @@ class TestPipelineStages:
     async def test_parse_mineru_task_queues_dispatcher_after_success(
         self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory
     ):
-        from app.models.file import File
         from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
         from app.tasks import parse_tasks
 
-        file_rec = await db_session.get(File, seed_file)
         task = ProcessingTask(
             tenant_id=TENANT_ID,
             user_id=USER_ID,
@@ -454,11 +462,9 @@ class TestPipelineStages:
     async def test_split_questions_task_queues_dispatcher_after_success(
         self, db_session, seed_file: uuid.UUID, monkeypatch, sync_test_session_factory
     ):
-        from app.models.file import File
         from app.models.processing_task import ProcessingTask, TaskStatus, TaskType
         from app.tasks import parse_tasks
 
-        file_rec = await db_session.get(File, seed_file)
         task = ProcessingTask(
             tenant_id=TENANT_ID,
             user_id=USER_ID,
