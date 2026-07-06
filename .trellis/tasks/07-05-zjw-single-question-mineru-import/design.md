@@ -413,7 +413,7 @@ URL 导入有两个层级：输入 URL 和来源试卷 URL。
 
 ### 5.3 API 设计
 
-API 层只负责认证、参数校验、创建批次、返回查询入口和触发后台编排，不在路由函数内同步跑完整采集、渲染、MinerU、切题和分类。URL/payload 导入的长流程由 ZJW import orchestrator 承接；测试可以通过依赖注入使用 fake collector、fake renderer 和 mock MinerU，但生产路径仍必须返回 `202` 并可通过批次详情轮询。
+API 层只负责认证、参数校验、创建批次、返回查询入口和触发编排，不在路由函数内直接实现采集、渲染、MinerU、切题和分类业务。URL/payload 导入的长流程由 ZJW import orchestrator 承接；生产路径对合法请求返回 `202` 并可通过批次详情轮询。创建批次后的采集、解析、渲染、MinerU、切题、草稿构建等阶段失败，应优先落到批次、URL 输入、来源试卷或任务状态中，而不是把已经创建的批次改成请求级同步失败。测试可以通过依赖注入使用 fake collector、fake renderer 和 mock MinerU，但这些替身只用于自动化验证。
 
 #### 5.3.1 端点
 
@@ -510,9 +510,9 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 | 400 | `VALIDATION_ERROR` | URL 为空、delay 太低、limit 超范围 |
 | 422 | `UNSUPPORTED_SPLIT_STRATEGY` | 组卷网 pure paper 请求 LLM-only 策略 |
 | 429 | `RATE_LIMITED` | 同租户已有运行中的 ZJW 采集任务 |
-| 500 | `ZJW_COLLECT_FAILED` | 脚本失败且非 blocked |
+| 500 | `INTERNAL_ERROR` | 批次创建、权限上下文或任务派发入口出现不可恢复服务端异常 |
 
-单条 URL 的 `UNSUPPORTED_SOURCE_URL`、`UNSUPPORTED_INPUT_URL_TYPE` 写入该行 URL 输入记录的 `error_code`，随 `202` 批次响应和批次详情返回。
+单条 URL 的 `UNSUPPORTED_SOURCE_URL`、`UNSUPPORTED_INPUT_URL_TYPE` 写入该行 URL 输入记录的 `error_code`，随 `202` 批次响应和批次详情返回。collector、parser、renderer、MinerU 或 split 阶段发生的 `ZJW_COLLECT_FAILED`、`ZJW_PARSE_FAILED`、`ZJW_RENDER_FAILED`、`ZJW_MINERU_FAILED`、`ZJW_SPLIT_FAILED` 等错误也应优先写入批次内状态；只有在批次尚未创建或任务无法入队时才返回请求级 5xx。
 
 #### 5.3.3 `POST /api/v1/zjw/imports/browser-payload`
 
@@ -654,7 +654,83 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 }
 ```
 
-#### 5.3.5 `GET /api/v1/zjw/questions/{source_question_id}`
+#### 5.3.5 `GET /api/v1/zjw/papers/{paper_id}`
+
+该接口面向导入中心和试卷详情页，展示一张来源试卷的 URL 输入、历史 render、历史 split run 和当前来源题列表。它可以使用当前/最新 render 作为试卷级摘要，但审核页打开单题来源时仍必须使用 `source_question_id`，不得从试卷详情的最新 render 反推当前草稿来源。
+
+响应：
+
+```json
+{
+  "paper": {
+    "paper_id": "uuid",
+    "title": "试卷标题",
+    "url": "https://zujuan.xkw.com/...",
+    "status": "draft_created",
+    "document_type": "pure_paper",
+    "split_strategy": "rule",
+    "source_version": 2,
+    "question_count": 20,
+    "draft_count": 20,
+    "file_id": "uuid",
+    "task_id": "uuid",
+    "render_id": "uuid",
+    "split_run_id": "uuid"
+  },
+  "url_inputs": [
+    {
+      "input_id": "uuid",
+      "parent_input_id": null,
+      "input_kind": "manual_detail_url",
+      "page_type": "detail",
+      "submitted_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
+      "normalized_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
+      "status": "linked",
+      "source_paper_id": "uuid",
+      "error_code": null
+    }
+  ],
+  "renders": [
+    {
+      "render_id": "uuid",
+      "source_version": 2,
+      "file_id": "uuid",
+      "task_id": "uuid",
+      "pdf_hash": "sha256",
+      "status": "rendered"
+    }
+  ],
+  "split_runs": [
+    {
+      "split_run_id": "uuid",
+      "source_version": 2,
+      "render_id": "uuid",
+      "document_type": "pure_paper",
+      "split_strategy": "rule",
+      "question_count_expected": 20,
+      "question_count_matched": 20,
+      "low_confidence_count": 0,
+      "status": "succeeded"
+    }
+  ],
+  "questions": [
+    {
+      "source_question_id": "uuid",
+      "source_version": 2,
+      "is_current": true,
+      "source_order": 1,
+      "question_no": "1",
+      "question_type_norm": "choice",
+      "difficulty_hint": "基础",
+      "status": "draft_created",
+      "draft_id": "uuid",
+      "question_id": null
+    }
+  ]
+}
+```
+
+#### 5.3.6 `GET /api/v1/zjw/questions/{source_question_id}`
 
 响应：
 
@@ -666,7 +742,8 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
     "title": "试卷标题",
     "url": "https://zujuan.xkw.com/...",
     "file_id": "uuid",
-    "split_run_id": "uuid"
+    "split_run_id": "uuid",
+    "render_id": "uuid"
   },
   "metadata": {
     "source_version": 1,
@@ -715,7 +792,7 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 }
 ```
 
-#### 5.3.6 重试 API
+#### 5.3.7 重试 API
 
 试卷重试：
 

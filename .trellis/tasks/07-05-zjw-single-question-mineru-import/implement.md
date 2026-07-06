@@ -465,7 +465,7 @@
 - [x] ZJW 草稿能稳定打开正确来源题详情；同一 `file_id` 下存在多个 render/source_version 时不会打开最新版本或其他来源题。
 - [x] 同一 `source_version` 中 `dom_hash` 相同或题号缺失但 `source_order` 不同的两道来源题可以同时保存，并通过 `quality_flags_json` 或审核 badge 提示重复风险。
 - [x] 发布后 link 回写 `question_id`。
-- [ ] refresh 后将新草稿发布为同一道正式题的替换/更新版本时，新旧来源版本 link 可同时保留并指向同一个 `question_id`；正式题反查来源时能看到版本历史，而不是只剩最新来源。
+- [ ] refresh 后将新草稿发布为同一道正式题的替换/更新版本时，新旧来源版本 link 可同时保留并指向同一个 `question_id`；正式题反查来源时能看到版本历史，而不是只剩最新来源。（当前已验证数据库允许同一 `question_id` 关联多个历史 link，且单草稿/批量发布会回写 link；尚未完成“更新既有正式题”的用户动作闭环验收。）
 
 建议提交：
 
@@ -477,7 +477,7 @@
 
 交付物：
 
-- [ ] 完整 fixture E2E：
+- [x] 完整 fixture E2E：
   - URL import。
   - parse。
   - whole-paper render。
@@ -487,20 +487,21 @@
   - rule split。
   - many drafts。
   - review preview drawer。
-  - publish trace。
-- [ ] 文档更新：
+  - basic publish trace: 单草稿发布和批量发布后回写 `zjw_question_draft_links.question_id/status`。
+- [x] 文档更新：
   - API 示例。
   - 本地手动验证步骤。
   - 真实站点 E2E 限制说明。
-- [ ] 若实现中形成新约定，更新 `.trellis/spec/`。
+- [x] 若实现中形成新约定，更新 `.trellis/spec/`。
 
 验收：
 
-- [ ] 所有自动化测试通过。
-- [ ] 手动 fixture 批次在前端可看见试卷级任务、题目队列、当前题和来源抽屉。
-- [ ] 手动真实 URL 测试可按限制触发并走真实 MinerU 每卷一次链路。
-- [ ] 浏览器 payload 入口可完成同一套导入和审核闭环。
-- [ ] 真实站点 E2E 仍为人工触发，不进入 CI。
+- [x] 所有自动化测试通过。
+- [x] 手动 fixture 批次在前端可看见试卷级任务、题目队列、当前题和来源抽屉。
+- [ ] 手动真实 URL 测试可按限制触发并走真实 MinerU 每卷一次链路。（真实站点和真实 MinerU 调用按约束保留为人工触发，未在自动化中执行。）
+- [x] 浏览器 payload 入口可完成同一套导入和审核闭环。
+- [ ] refresh 后新草稿替换/更新同一道正式题的完整发布历史闭环已验收。（当前完成基础发布回写和多历史 link 数据约束，尚未完成用户动作闭环。）
+- [x] 真实站点 E2E 仍为人工触发，不进入 CI。
 
 建议提交：
 
@@ -526,6 +527,8 @@
 | REQ-014 合规边界 | Phase 2, Phase 3, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
 | REQ-015 浏览器 Payload 导入 | Phase 2, Phase 3, Phase 6, Phase 7, Phase 9 | payload 不经过 collector，但必须走同一来源表、清洗、整卷渲染、切题、草稿和审核链路 |
 | REQ-016 可测试性 | Phase 0, Phase 2-9 | fixture/fake/mock 覆盖自动化测试，真实站点 E2E 仅人工触发 |
+
+说明：REQ-011 中“同一正式题可保留多个历史来源版本 link”已由模型约束测试和基础发布回写测试覆盖；“refresh 后新草稿替换/更新同一道正式题”的完整用户动作仍是剩余验收项，不能用基础 publish trace 替代。
 
 ## 3. 质量门禁命令
 

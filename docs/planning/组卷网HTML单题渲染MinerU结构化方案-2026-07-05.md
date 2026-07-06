@@ -4,7 +4,7 @@ generated_at: 2026-07-05T00:00:00+08:00
 task_type: trellis-complex-planning
 trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
 status: in_progress
-version: 4.5
+version: 5.1
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
@@ -84,7 +84,7 @@ flowchart TD
   Commit --> Finish["Phase 3 Finish\n总结/归档"]
 ```
 
-当前状态：in_progress。Phase 0 到 Phase 6.5 已提交完成；当前执行焦点是 Phase 7「ZJW API、批次状态和重试入口」。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
+当前状态：in_progress。Phase 0 到 Phase 8 已提交完成；当前执行焦点是 Phase 9「端到端验收和清理」。Phase 9 中仍有两项不能用自动化替代的验收边界：真实站点 + 真实 MinerU 的人工 E2E，以及 refresh 后新草稿替换/更新同一道正式题的完整发布历史闭环。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
 
 ## 3. 文档类型切题策略
 
@@ -403,7 +403,7 @@ npm run build
 - 讲义 fixture 能路由到 LLM mock，且与组卷网 pure-paper 路径分离。
 - URL 导入和浏览器 payload 导入都能进入同一来源追溯、整卷渲染、切题、草稿生成和审核链路。
 - 每道草稿都有来源题、split run、markdown span、page range、block ids 和 preview。
-- refresh 后用新草稿替换或更新同一道正式题时，新旧来源版本 link 都能保留并反查同一个 `question_id`。
+- refresh 后用新草稿替换或更新同一道正式题时，新旧来源版本 link 都能保留并反查同一个 `question_id`；这需要单独验收完整用户动作，不能只用基础发布回写测试替代。
 - 审核页默认低密度，来源信息按需展开。
 
 ## 12. 变更记录
@@ -420,3 +420,4 @@ npm run build
 | 2026-07-06 | 4.3 | 同步任务进入执行阶段后的阶段顺序、版本追溯字段和中文化图示标签 |
 | 2026-07-06 | 4.4 | 补充 Phase 6.5 主流水线分流，修正 link 与草稿生成顺序，明确 MinerU 复用预算展示 |
 | 2026-07-06 | 4.5 | 细化正式题多版本来源追溯，修正当前阶段状态 |
+| 2026-07-06 | 5.1 | 修正外围索引旧标题，拆清基础发布回写与 refresh 替换/更新同题的完整验收边界 |

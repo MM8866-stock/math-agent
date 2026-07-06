@@ -24,7 +24,64 @@ Questions to answer:
 
 <!-- How should queries be written? Batch operations? -->
 
-(To be filled by the team)
+### Scenario: Publish-time source link backfill
+
+#### 1. Scope / Trigger
+
+- Trigger: Publishing a `QuestionDraft` into a `Question` when the draft may be owned by a source-specific trace table such as `zjw_question_draft_links`.
+- Scope: Any source integration that stores draft-to-source evidence outside `question_drafts`.
+
+#### 2. Signatures
+
+- Service boundary: `publish_draft_to_question(db, draft_id, body)` and `batch_publish_drafts(db, body)`.
+- Source trace row: `zjw_question_draft_links.draft_id -> question_drafts.id`.
+- Published target: `zjw_question_draft_links.question_id -> questions.id`, `status='published'`.
+
+#### 3. Contracts
+
+- Publishing must not only create a `questions` row and `question_lineage`; it must also backfill every active source trace row for the published `draft_id`.
+- The backfill belongs in the publishing service, not in a ZJW API route. Publishing can be triggered by generic review endpoints, so route-local backfills are incomplete.
+- Backfill must preserve historical source rows. Do not enforce one global `(tenant_id, question_id)` unique row for source trace tables; a refresh/update flow can legitimately retain multiple source versions for one formal question.
+
+#### 4. Validation & Error Matrix
+
+- Draft has no source trace row -> publish succeeds normally; no source backfill is required.
+- Draft has active source trace row -> publish succeeds and sets `question_id` plus `status='published'`.
+- Batch publish -> each successful draft performs the same backfill inside its per-draft transaction boundary.
+- Duplicate publish or validation failure -> no source link is changed.
+
+#### 5. Good/Base/Bad Cases
+
+- Good: a ZJW draft is published, `zjw_question_draft_links.question_id` equals the response `question_id`, and the link status becomes `published`.
+- Base: a normal PDF draft has no ZJW link and publishes without touching ZJW tables.
+- Bad: a generic publish endpoint creates `questions` but leaves the source link active with `question_id=null`; formal question trace is then lost from the source drawer/history view.
+
+#### 6. Tests Required
+
+- Single publish test: create a source trace link for a draft, publish that draft, assert `question_id` and `status`.
+- Batch publish test: create a source trace link for a batch-published draft, assert the same fields.
+- Existing non-ZJW publish tests must continue to pass.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```python
+question = build_question_from_draft(draft, body, source_file)
+db.add(question)
+await db.flush()
+await link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+```
+
+Correct:
+
+```python
+question = build_question_from_draft(draft, body, source_file)
+db.add(question)
+await db.flush()
+await link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+await link_zjw_source_to_question(db, draft_id=draft.id, question_id=question.id)
+```
 
 ---
 
@@ -48,4 +105,4 @@ Questions to answer:
 
 <!-- Database-related mistakes your team has made -->
 
-(To be filled by the team)
+- Do not leave source-specific draft link rows in an `active` state after a draft is published. The source evidence row is part of the formal-question trace contract.
