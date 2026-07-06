@@ -485,6 +485,12 @@
 
 目标：完成完整交付质量门禁和交付说明。
 
+完成性审计：
+
+- [x] 已生成逐项审计：[reviews/completion-audit-2026-07-06.md](./reviews/completion-audit-2026-07-06.md)。
+- [x] 已确认自动化、fixture/mock 和前端门禁覆盖完整功能闭环。
+- [ ] 真实 MinerU 成功后的规则切题、草稿、审核和发布历史闭环仍未证实；当前环境未配置 `MINERU_TOKEN`。
+
 交付物：
 
 - [x] 完整 fixture E2E：
@@ -508,6 +514,7 @@
 验收：
 
 - [x] 所有自动化测试通过。
+- [x] 前端门禁通过：`npm run lint`、`npm test`、`npm run build`。
 - [x] 手动 fixture 批次在前端可看见试卷级任务、题目队列、当前题和来源抽屉。
 - [ ] 手动真实 URL 测试可按限制触发并走真实 MinerU 每卷一次链路。（真实站点和真实 MinerU 调用按约束保留为人工触发，未在自动化中执行。）
 - [x] 浏览器 payload 入口可完成同一套导入和审核闭环。
