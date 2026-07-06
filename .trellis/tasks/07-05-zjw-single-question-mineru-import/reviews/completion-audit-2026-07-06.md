@@ -7,7 +7,7 @@
 已证实完成的范围：
 
 - 代码实现已覆盖 URL 导入、浏览器 payload 导入、来源追溯、整卷渲染、File Bridge、每卷一次任务调度、ZJW 专用切题分流、规则切题、草稿构建、审核来源抽屉、发布回写和正式题来源历史。
-- 自动化门禁已覆盖 fixture/fake/mock 的完整闭环。
+- 自动化门禁已覆盖 fixture/fake/mock 的完整闭环；WSL Playwright Chromium 已补跑前端导入阶段 E2E。
 - 真实站点链路已证实到“列表页采集 -> 详情页解析 -> 整卷 PDF 渲染 -> File/ProcessingTask -> MinerU 阶段失败终态”。
 
 未证实完成的范围：
@@ -19,13 +19,14 @@
 
 | 证据 | 结果 |
 |---|---|
-| 最新相关提交 | `4436bbe 修正组卷网 MinerU 实际调用统计` |
+| 最新相关提交 | `02b179e 补充组卷网导入完成性审计` |
 | 后端 lint | `cd backend && .venv/bin/ruff check app/` 通过 |
 | 后端测试 | `cd backend && .venv/bin/python -m pytest tests/`，273 passed |
 | 迁移 | `cd backend && .venv/bin/alembic upgrade head` 通过 |
 | 前端 lint | `cd frontend && npm run lint` 通过 |
 | 前端测试 | `cd frontend && npm test`，11 files / 85 tests passed |
 | 前端构建 | `cd frontend && npm run build` 通过 |
+| 前端 Playwright E2E | `cd frontend && npm run test:e2e -- tests/e2e/import-stages.spec.ts --project=chromium`，12 passed |
 | 真实站点 E2E 报告 | `docs/reports/组卷网真实站点E2E报告-2026-07-06.md` |
 | 真实 E2E 批次 | `6f051634-644f-4a74-9116-84557f3e7266` |
 
