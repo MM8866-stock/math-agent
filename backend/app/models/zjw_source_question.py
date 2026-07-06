@@ -17,12 +17,11 @@ class ZjwSourceQuestion(Base):
     __tablename__ = "zjw_source_questions"
     __table_args__ = (
         Index(
-            "uq_zjw_source_questions_external_id",
+            "idx_zjw_source_questions_external_id",
             "tenant_id",
             "paper_id",
             "source_version",
             "external_question_id",
-            unique=True,
             postgresql_where=text("external_question_id IS NOT NULL"),
         ),
         UniqueConstraint(
@@ -41,13 +40,12 @@ class ZjwSourceQuestion(Base):
             postgresql_where=text("is_current = true"),
         ),
         Index(
-            "uq_zjw_source_questions_no_dom",
+            "idx_zjw_source_questions_no_dom",
             "tenant_id",
             "paper_id",
             "source_version",
             text("COALESCE(question_no, '')"),
             "dom_hash",
-            unique=True,
         ),
         Index(
             "idx_zjw_source_questions_no_norm",

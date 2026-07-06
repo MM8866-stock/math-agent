@@ -31,10 +31,9 @@ class ZjwQuestionDraftLink(Base):
             postgresql_where=text("draft_id IS NOT NULL"),
         ),
         Index(
-            "uq_zjw_links_question",
+            "idx_zjw_links_question",
             "tenant_id",
             "question_id",
-            unique=True,
             postgresql_where=text("question_id IS NOT NULL"),
         ),
         Index("idx_zjw_links_file", "tenant_id", "file_id"),

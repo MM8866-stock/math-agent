@@ -454,8 +454,8 @@
 - [ ] 上下文重试入口：
   - 试卷级：render/mineru/split。
   - 题目级：split_match/draft/classify。
-- [ ] 发布回写前补齐正式题多版本来源追溯约束：同一个 `question_id` 可以关联多个历史 `zjw_question_draft_links`；若当前 schema 存在 `uq_zjw_links_question` 这类非空 `question_id` 唯一索引，追加迁移改为普通索引，并更新模型。
-- [ ] 来源题身份约束补强：若当前 schema 存在 `uq_zjw_source_questions_external_id` 或 `uq_zjw_source_questions_no_dom` 这类 `external_question_id`、`question_no/dom_hash` 唯一索引，追加迁移改为普通索引或删除后复用查询索引，并更新模型；来源题唯一身份只由 `tenant_id/paper_id/source_version/source_order` 保证。
+- [x] 发布回写前补齐正式题多版本来源追溯约束：同一个 `question_id` 可以关联多个历史 `zjw_question_draft_links`；若当前 schema 存在 `uq_zjw_links_question` 这类非空 `question_id` 唯一索引，追加迁移改为普通索引，并更新模型。
+- [x] 来源题身份约束补强：若当前 schema 存在 `uq_zjw_source_questions_external_id` 或 `uq_zjw_source_questions_no_dom` 这类 `external_question_id`、`question_no/dom_hash` 唯一索引，追加迁移改为普通索引或删除后复用查询索引，并更新模型；来源题唯一身份只由 `tenant_id/paper_id/source_version/source_order` 保证。
 
 验收：
 
