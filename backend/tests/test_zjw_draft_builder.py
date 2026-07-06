@@ -89,6 +89,14 @@ async def test_build_drafts_from_zjw_split_links_and_safe_source_labels(
         result=split_result,
         split_report_path=tmp_path / "split-report.json",
     )
+    original_hashes = {
+        row.source_question_id: row.markdown_hash
+        for row in (
+            await db_session.execute(
+                select(ZjwQuestionDraftLink).where(ZjwQuestionDraftLink.split_run_id == split_run.id)
+            )
+        ).scalars()
+    }
     first_link = (
         await db_session.execute(
             select(ZjwQuestionDraftLink)
@@ -96,7 +104,7 @@ async def test_build_drafts_from_zjw_split_links_and_safe_source_labels(
             .order_by(ZjwQuestionDraftLink.created_at)
         )
     ).scalars().first()
-    original_markdown_hash = first_link.markdown_hash
+    assert first_link.source_question_id in original_hashes
 
     result = await build_question_drafts_for_split_run(
         db_session,
@@ -130,7 +138,7 @@ async def test_build_drafts_from_zjw_split_links_and_safe_source_labels(
     assert link.split_run_id == split_run.id
     assert link.file_id == file_rec.id
     assert link.processing_task_id == task.id
-    assert link.markdown_hash == original_markdown_hash
+    assert link.markdown_hash == original_hashes[link.source_question_id]
     assert link.metadata_snapshot["difficulty_coefficient"] == "0.8500"
     assert source_question.preview_png_path.endswith("preview.png")
     assert source_question.current_draft_id == first_draft.id

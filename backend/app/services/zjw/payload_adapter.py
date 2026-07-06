@@ -7,6 +7,8 @@ from decimal import Decimal
 from html import escape
 from typing import Any, Mapping
 
+from bs4 import BeautifulSoup
+
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.zjw.url_rules import UrlClassification, require_detail_url
 
@@ -49,7 +51,7 @@ def adapt_browser_payload(payload: Mapping[str, Any]) -> AdaptedPayload:
     if len(questions) > MAX_PAYLOAD_QUESTIONS:
         raise BrowserPayloadError("浏览器 payload 题目数量超过上限")
 
-    paper_html = str(payload.get("paper_html") or "")
+    paper_html = _strip_question_nodes(str(payload.get("paper_html") or ""))
     sanitized_paper = sanitize_html_fragment(paper_html, base_url=normalized_url)
     assets = list(sanitized_paper.asset_urls)
     warnings = list(sanitized_paper.warnings)
@@ -140,6 +142,23 @@ def _split_strategy(value: Any, document_type: str) -> str:
     if document_type == "handout" and text not in {"llm", "hybrid", "rule"}:
         raise BrowserPayloadError("handout 切题策略不支持")
     return text
+
+
+def _strip_question_nodes(html: str) -> str:
+    """Remove duplicated question DOM from paper_html before parser ingestion."""
+
+    if not html:
+        return ""
+    soup = BeautifulSoup(html, "html.parser")
+    selectors = (
+        ".zjw-question",
+        "article[data-no]",
+        "article[data-question-id]",
+        "[data-question-id]",
+    )
+    for node in soup.select(",".join(selectors)):
+        node.decompose()
+    return str(soup)
 
 
 def _optional_text(value: Any) -> str | None:

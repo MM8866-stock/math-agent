@@ -40,7 +40,11 @@ Questions to answer:
 
 <!-- What level of testing is expected -->
 
-(To be filled by the team)
+- Tests that compare ORM rows created in the same flush must not rely on
+  `created_at` alone for deterministic ordering. PostgreSQL may assign the same
+  timestamp to multiple rows in one flush, so assertions should either add a
+  stable tie-breaker such as primary key / source order, or compare rows by the
+  business identifier being verified.
 
 ---
 

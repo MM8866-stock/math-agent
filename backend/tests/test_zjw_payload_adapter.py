@@ -38,6 +38,27 @@ def test_payload_adapter_sanitizes_and_reuses_parser_contract():
     assert parsed.questions[0].difficulty_hint == "基础"
 
 
+def test_payload_adapter_uses_questions_array_as_authoritative_source():
+    adapted = adapt_browser_payload(
+        {
+            "source_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
+            "paper_html": '<article class="zjw-question" data-no="99"><p>重复题块</p></article>',
+            "questions": [
+                {
+                    "question_no": "1",
+                    "content_html": "<p>1. 权威题干</p>",
+                }
+            ],
+        }
+    )
+    parsed = parse_zjw_html(adapted.html, source_url=adapted.source_url)
+
+    assert adapted.question_count == 1
+    assert len(parsed.questions) == 1
+    assert parsed.questions[0].question_no == "1"
+    assert "重复题块" not in parsed.questions[0].raw_text
+
+
 def test_payload_adapter_rejects_cross_site_question_url():
     try:
         adapt_browser_payload(

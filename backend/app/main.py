@@ -125,10 +125,11 @@ def seed_default_taxonomy():
 
 
 # 注册业务路由，统一挂到 /api/v1 前缀。
-from app.api import files, tasks, drafts, questions, topics  # noqa: E402
+from app.api import drafts, files, questions, tasks, topics, zjw  # noqa: E402
 
 app.include_router(files.router, prefix="/api/v1")
 app.include_router(tasks.router, prefix="/api/v1")
 app.include_router(drafts.router, prefix="/api/v1")
 app.include_router(questions.router, prefix="/api/v1")
 app.include_router(topics.router, prefix="/api/v1")
+app.include_router(zjw.router, prefix="/api/v1")

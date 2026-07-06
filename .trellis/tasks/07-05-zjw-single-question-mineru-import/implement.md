@@ -371,15 +371,17 @@
 
 目标：在完整后端主流程能力已经具备后，再暴露 URL 导入、浏览器 payload 导入、批次状态、题目预览和重试接口。公开 API 不允许只是 schema 或占位入口。
 
+执行状态：已完成，提交信息 `新增组卷网试卷导入 API 与批次查询`。
+
 交付物：
 
-- [ ] 新增 `backend/app/api/zjw.py` 并在 `backend/app/main.py` 注册。
-- [ ] 新增 `backend/app/services/zjw/import_orchestrator.py` 或等价编排服务；API 路由只做认证、参数校验、创建批次、触发后台编排和返回 `202`，不得把采集、渲染、MinerU、切题和分类长流程塞进 router。
-- [ ] 更新 `backend/app/utils/errors.py`：
+- [x] 新增 `backend/app/api/zjw.py` 并在 `backend/app/main.py` 注册。
+- [x] 新增 `backend/app/services/zjw/import_orchestrator.py` 或等价编排服务；API 路由只做认证、参数校验、创建批次、触发后台编排和返回 `202`，不得把采集、渲染、MinerU、切题和分类长流程塞进 router。
+- [x] 更新 `backend/app/utils/errors.py`：
   - ZJW 专用错误码进入 `ErrorCode` 枚举和 HTTP 映射。
   - 通用校验错误复用 `VALIDATION_ERROR`。
   - 同租户并发采集限制复用 `RATE_LIMITED`。
-- [ ] 新增 schemas：
+- [x] 新增 schemas：
   - URL import request/response。
   - browser payload import request/response。
   - batch detail response。
@@ -387,7 +389,7 @@
   - source question preview response。
   - paper retry request/response。
   - question retry request/response。
-- [ ] 实现：
+- [x] 实现：
   - `POST /api/v1/zjw/imports/urls`
   - `POST /api/v1/zjw/imports/browser-payload`
   - `GET /api/v1/zjw/imports/{batch_id}`
@@ -396,26 +398,26 @@
   - `GET /api/v1/zjw/questions/{source_question_id}`
   - `POST /api/v1/zjw/questions/{source_question_id}/retry`
   - `GET /api/v1/zjw/assets/questions/{source_question_id}/preview.png`
-- [ ] browser payload endpoint 必须调用真实来源表、清洗、整卷渲染、File Bridge、切题、草稿构建和审核追溯流程，不允许只保留 schema。
-- [ ] browser payload request 支持 `refresh=false/true`：默认重复 `source_url` 只记录本次 `browser_payload_source_url` 为 `skipped`；显式 `refresh=true` 才创建新的 `source_version/render/split_run`。
-- [ ] browser payload 的 `paper_html` 和题目 HTML 落库/渲染前必须过 `html_sanitizer`，`source_url` 及题目级 `source_url` 按 [design.md](./design.md) 6.1 节 HTML 清洗规则校验，禁止内网/非同站资源。
-- [ ] browser payload 以 `questions` 数组作为来源题权威列表；如果 `paper_html` 中包含重复题目 DOM，后端必须剥离或去重，最终来源题数量不得超过清洗后的 `questions.length`。
-- [ ] URL import endpoint 支持 `input_mode=manual_single/manual_batch` 和 `refresh=false/true`，逐条返回 accepted/rejected/discovered/skipped 统计。
-- [ ] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联、错误原因和 planned/actual/reused MinerU call count。
-- [ ] 重试 API 使用 `retry_from` 字段并必须区分 retry 与 refresh：普通 retry 修复当前来源版本失败阶段，`/retry` 不接受 `refresh=true`；显式 refresh 只能通过 URL import 或 browser payload import 的 `refresh=true` 创建新的 `source_version/render/split_run`；题目级 retry 不得触发采集、渲染或 MinerU。
+- [x] browser payload endpoint 必须调用真实来源表、清洗、整卷渲染、File Bridge、切题、草稿构建和审核追溯流程，不允许只保留 schema。
+- [x] browser payload request 支持 `refresh=false/true`：默认重复 `source_url` 只记录本次 `browser_payload_source_url` 为 `skipped`；显式 `refresh=true` 才创建新的 `source_version/render/split_run`。
+- [x] browser payload 的 `paper_html` 和题目 HTML 落库/渲染前必须过 `html_sanitizer`，`source_url` 及题目级 `source_url` 按 [design.md](./design.md) 6.1 节 HTML 清洗规则校验，禁止内网/非同站资源。
+- [x] browser payload 以 `questions` 数组作为来源题权威列表；如果 `paper_html` 中包含重复题目 DOM，后端必须剥离或去重，最终来源题数量不得超过清洗后的 `questions.length`。
+- [x] URL import endpoint 支持 `input_mode=manual_single/manual_batch` 和 `refresh=false/true`，逐条返回 accepted/rejected/discovered/skipped 统计。
+- [x] 批次详情接口返回 `url_inputs`，展示父级列表页、派生详情页、来源试卷关联、错误原因和 planned/actual/reused MinerU call count。
+- [x] 重试 API 使用 `retry_from` 字段并必须区分 retry 与 refresh：普通 retry 修复当前来源版本失败阶段，`/retry` 不接受 `refresh=true`；显式 refresh 只能通过 URL import 或 browser payload import 的 `refresh=true` 创建新的 `source_version/render/split_run`；题目级 retry 不得触发采集、渲染或 MinerU。
 
 验收：
 
-- [ ] API tests 使用 fake collector，不访问网络。
-- [ ] browser payload 集成测试能从 payload 创建来源试卷和来源题，并进入后续流程，至少到 mock MinerU 后生成草稿。
-- [ ] browser payload 集成测试覆盖 `paper_html` 内含题目 DOM 且 `questions` 数组也包含同题的场景，断言来源题不重复。
-- [ ] browser payload HTML 清洗测试：`<script>`/事件属性/内网 `<img src>` 被拒或剥离，MathML 与合法公式标签保留。
-- [ ] URL import API 测试覆盖单详情页、列表页发现、多行混合输入、重复 URL、非法 URL、browser payload `source_url` 校验。
-- [ ] 业务错误使用现有 `BusinessError` 格式，所有 ZJW 专用错误码都有 HTTP 映射测试。
-- [ ] 批次返回 paper/question/render/split 状态统计。
-- [ ] 响应能展示 planned/actual/reused MinerU call count；跨批次或 refresh 复用历史结果时不把复用展示为本批次新增付费调用。
-- [ ] 题目级重试不会触发 MinerU；试卷级 mineru 重试仍按每卷一次执行。
-- [ ] collect/render/mineru/split retry 测试确认不会默认创建新来源版本；`/retry` 带 `refresh=true` 必须被拒绝；只有 import 请求显式 refresh 才会生成新的 `source_version` 并保留旧证据。
+- [x] API tests 使用 fake collector，不访问网络。
+- [x] browser payload 集成测试能从 payload 创建来源试卷和来源题，并进入后续流程，至少到 mock MinerU 后生成草稿。
+- [x] browser payload 集成测试覆盖 `paper_html` 内含题目 DOM 且 `questions` 数组也包含同题的场景，断言来源题不重复。
+- [x] browser payload HTML 清洗测试：`<script>`/事件属性/内网 `<img src>` 被拒或剥离，MathML 与合法公式标签保留。
+- [x] URL import API 测试覆盖单详情页、列表页发现、多行混合输入、重复 URL、非法 URL、browser payload `source_url` 校验。
+- [x] 业务错误使用现有 `BusinessError` 格式，所有 ZJW 专用错误码都有 HTTP 映射测试。
+- [x] 批次返回 paper/question/render/split 状态统计。
+- [x] 响应能展示 planned/actual/reused MinerU call count；跨批次或 refresh 复用历史结果时不把复用展示为本批次新增付费调用。
+- [x] 题目级重试不会触发 MinerU；试卷级 mineru 重试仍按每卷一次执行。
+- [x] collect/render/mineru/split retry 测试确认不会默认创建新来源版本；`/retry` 带 `refresh=true` 必须被拒绝；只有 import 请求显式 refresh 才会生成新的 `source_version` 并保留旧证据。
 
 建议提交：
 
