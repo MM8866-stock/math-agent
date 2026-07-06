@@ -63,13 +63,13 @@ class MinerUClient:
 
         参数:
         base_url: MinerU 服务地址；为空时使用全局配置。
-        token: MinerU 访问令牌；为空时使用全局配置。
+        token: MinerU 访问令牌；未传入时使用全局配置，显式空字符串应按无令牌处理。
         model_version: MinerU 解析模型版本。
         poll_interval: 轮询间隔秒数。
         poll_timeout: 单次解析轮询超时秒数。
         """
         self.base_url = (base_url or settings.MINERU_BASE_URL).rstrip("/")
-        self.token = token or settings.MINERU_TOKEN
+        self.token = settings.MINERU_TOKEN if token is None else token
         self.model_version = model_version or settings.MINERU_MODEL_VERSION
         self.poll_interval = poll_interval or settings.MINERU_POLL_INTERVAL
         self.poll_timeout = poll_timeout or settings.MINERU_POLL_TIMEOUT
