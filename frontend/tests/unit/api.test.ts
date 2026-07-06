@@ -17,6 +17,9 @@ import {
   llmCorrectDraft,
   splitDraft,
   mergeDraft,
+  getZjwSourceQuestion,
+  retryZjwQuestion,
+  retryZjwPaper,
 } from '@/lib/api'
 
 // Tests rely on MSW to mock HTTP responses (configured in tests/setup.ts)
@@ -158,5 +161,34 @@ describe('API client', () => {
     expect(detail.source_draft_id).toBe('draft-001')
     expect(detail.quality_status).toBe('published')
     expect(detail.version).toBe(3)
+  })
+
+  // --- ZJW source trace ---
+
+  it('getZjwSourceQuestion returns source question detail and split state', async () => {
+    const detail = await getZjwSourceQuestion('source-question-001')
+    expect(detail.source_question_id).toBe('source-question-001')
+    expect(detail.paper.paper_id).toBe('paper-001')
+    expect(detail.metadata.difficulty_hint).toBe('基础')
+    expect(detail.metadata.is_current).toBe(false)
+    expect(detail.preview.preview_png_url).toContain('/zjw/assets/questions/')
+    expect(detail.split?.split_strategy).toBe('rule')
+    expect(detail.task?.processing_task_id).toBe('task-001')
+  })
+
+  it('retryZjwQuestion starts a question-level retry without refresh payload', async () => {
+    const result = await retryZjwQuestion('source-question-001', { retry_from: 'classify' })
+    expect(result.ok).toBe(true)
+    expect(result.retry_from).toBe('classify')
+    expect(result.source_question_id).toBe('source-question-001')
+    expect(result.task_id).toBe('task-zjw-question-retry')
+  })
+
+  it('retryZjwPaper starts a paper-level retry', async () => {
+    const result = await retryZjwPaper('paper-001', { retry_from: 'split' })
+    expect(result.ok).toBe(true)
+    expect(result.retry_from).toBe('split')
+    expect(result.paper_id).toBe('paper-001')
+    expect(result.task_id).toBe('task-zjw-paper-retry')
   })
 })

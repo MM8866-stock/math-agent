@@ -11,6 +11,8 @@
  * 6. Delete draft
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import {
   listDrafts,
@@ -18,9 +20,14 @@ import {
   patchDraft,
   deleteDraft,
 } from '@/lib/api'
+import ReviewPage from '@/app/review/page'
 import { server } from '../msw/server'
 
 const BASE = 'http://127.0.0.1:8000/api/v1'
+
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams('file_id=00000000-0000-0000-0000-000000000001'),
+}))
 
 describe('Review flow integration', () => {
   beforeEach(() => {
@@ -145,5 +152,19 @@ describe('Review flow integration', () => {
     )
 
     await expect(getDraftDetail('non-existent')).rejects.toThrow()
+  })
+
+  // --- Scenario 8: ZJW source drawer ---
+  it('opens ZJW source drawer from draft binding_detail.source_question_id', async () => {
+    const user = userEvent.setup()
+    render(<ReviewPage />)
+
+    await user.click(await screen.findByTestId('draft-card-draft-002'))
+    await user.click(await screen.findByRole('button', { name: '查看组卷网来源' }))
+
+    expect(await screen.findByTestId('zjw-source-drawer')).toBeInTheDocument()
+    expect(screen.getByText('组卷网来源')).toBeInTheDocument()
+    expect(screen.getByText('单题预览')).toBeInTheDocument()
+    expect(screen.queryByTestId('source-trace-panel')).not.toBeInTheDocument()
   })
 })

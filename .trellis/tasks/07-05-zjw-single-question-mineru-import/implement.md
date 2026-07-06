@@ -440,18 +440,18 @@
   - 来源 URL。
   - split evidence。
   - task/split 状态。
-- [ ] 审核页来源入口稳定化：
+- [x] 审核页来源入口稳定化：
   - 优先从草稿详情 `binding_detail.source_question_id` 或等价字段进入 ZJW 来源详情。
   - 如果现有草稿详情不能保证该字段，新增按 `draft_id` 查询 ZJW 来源详情的薄 API。
   - refresh 或多个来源版本复用同一 `file_id` 时，不得按 `file_id` 或最新 render 推断当前题来源。
-- [ ] 前端审核页改造为更强交互：
+- [x] 前端审核页改造为更强交互：
   - 左侧紧凑题目队列和筛选。
   - 中间当前题编辑。
   - 右侧关键状态和操作。
   - 来源信息抽屉/标签页按需打开。
   - 大图预览弹窗。
   - 低置信/缺答案/解析缺失以 badge 展示。
-- [ ] 上下文重试入口：
+- [x] 上下文重试入口：
   - 试卷级：render/mineru/split。
   - 题目级：split_match/draft/classify。
 - [x] 发布回写前补齐正式题多版本来源追溯约束：同一个 `question_id` 可以关联多个历史 `zjw_question_draft_links`；若当前 schema 存在 `uq_zjw_links_question` 这类非空 `question_id` 唯一索引，追加迁移改为普通索引，并更新模型。
@@ -459,12 +459,12 @@
 
 验收：
 
-- [ ] 默认审核视图不同时铺满 PNG、Markdown、metadata、split evidence、raw HTML。
-- [ ] 用户可以按需打开来源预览和切题证据。
-- [ ] 非 ZJW 普通审核流程不受影响。
-- [ ] ZJW 草稿能稳定打开正确来源题详情；同一 `file_id` 下存在多个 render/source_version 时不会打开最新版本或其他来源题。
-- [ ] 同一 `source_version` 中 `dom_hash` 相同或题号缺失但 `source_order` 不同的两道来源题可以同时保存，并通过 `quality_flags_json` 或审核 badge 提示重复风险。
-- [ ] 发布后 link 回写 `question_id`。
+- [x] 默认审核视图不同时铺满 PNG、Markdown、metadata、split evidence、raw HTML。
+- [x] 用户可以按需打开来源预览和切题证据。
+- [x] 非 ZJW 普通审核流程不受影响。
+- [x] ZJW 草稿能稳定打开正确来源题详情；同一 `file_id` 下存在多个 render/source_version 时不会打开最新版本或其他来源题。
+- [x] 同一 `source_version` 中 `dom_hash` 相同或题号缺失但 `source_order` 不同的两道来源题可以同时保存，并通过 `quality_flags_json` 或审核 badge 提示重复风险。
+- [x] 发布后 link 回写 `question_id`。
 - [ ] refresh 后将新草稿发布为同一道正式题的替换/更新版本时，新旧来源版本 link 可同时保留并指向同一个 `question_id`；正式题反查来源时能看到版本历史，而不是只剩最新来源。
 
 建议提交：

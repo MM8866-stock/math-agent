@@ -111,6 +111,71 @@ export const mockDraftSource = {
   ],
 }
 
+export const mockZjwSourceQuestionDetail = {
+  source_question_id: 'source-question-001',
+  paper: {
+    paper_id: 'paper-001',
+    title: '高一数学集合单元测试',
+    url: 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html',
+    file_id: 'file-001',
+    split_run_id: 'split-run-001',
+    render_id: 'render-001',
+  },
+  metadata: {
+    source_version: 2,
+    is_current: false,
+    question_no: '1',
+    question_type_source: '单选题',
+    question_type_norm: 'choice',
+    difficulty_coefficient: 0.85,
+    difficulty_hint: '基础',
+    knowledge_points: ['集合的交集'],
+    quality_flags: ['low_confidence'],
+    status: 'draft_created',
+    error_code: null,
+    error_message: null,
+  },
+  preview: {
+    preview_png_url: '/api/v1/zjw/assets/questions/source-question-001/preview.png',
+    preview_html_available: true,
+  },
+  task: {
+    file_id: 'file-001',
+    processing_task_id: 'task-001',
+    task_status: 'completed',
+    current_stage: 'classify',
+    target_step: null,
+    paper_status: 'draft_created',
+    error_code: null,
+    error_message: null,
+  },
+  split: {
+    split_run_id: 'split-run-001',
+    status: 'succeeded',
+    document_type: 'pure_paper',
+    split_strategy: 'rule',
+    rule_version: 'zjw-paper-rules-v1',
+    low_confidence_count: 1,
+    question_count_expected: 20,
+    question_count_matched: 19,
+    error_code: null,
+    error_message: null,
+  },
+  split_evidence: {
+    strategy: 'rule',
+    rule_version: 'zjw-paper-rules-v1',
+    markdown_span: { start: 120, end: 460 },
+    page_range: [1],
+    block_ids: ['block-001'],
+    confidence: 0.74,
+    warnings: ['题号附近 OCR 块较弱'],
+  },
+  links: {
+    draft_id: 'draft-001',
+    question_id: null,
+  },
+}
+
 export const mockQuestions = [
   {
     question_id: 'q-001',
@@ -219,6 +284,16 @@ export const handlers = [
     })
   }),
 
+  // Get draft metadata suggestions
+  http.get(`${BASE}/question-drafts/:draftId/metadata-suggestions`, () => {
+    return HttpResponse.json([])
+  }),
+
+  // Get draft ingestion issues
+  http.get(`${BASE}/question-drafts/:draftId/ingestion-issues`, () => {
+    return HttpResponse.json([])
+  }),
+
   // Get draft detail
   http.get(`${BASE}/question-drafts/:draftId`, ({ params }) => {
     const draft = mockDrafts.find((d) => d.draft_id === params.draftId)
@@ -226,6 +301,9 @@ export const handlers = [
     return HttpResponse.json({
       ...mockDraftDetail,
       ...draft,
+      binding_detail: params.draftId === 'draft-002'
+        ? { text_sim: 0.72, source_question_id: 'source-question-001' }
+        : mockDraftDetail.binding_detail,
     })
   }),
 
@@ -233,6 +311,38 @@ export const handlers = [
   http.get(`${BASE}/question-drafts/:draftId/source`, ({ params }) => {
     if (params.draftId !== 'draft-001') return new HttpResponse(null, { status: 404 })
     return HttpResponse.json(mockDraftSource)
+  }),
+
+  // Get ZJW source question detail
+  http.get(`${BASE}/zjw/questions/:sourceQuestionId`, ({ params }) => {
+    if (params.sourceQuestionId !== 'source-question-001') return new HttpResponse(null, { status: 404 })
+    return HttpResponse.json(mockZjwSourceQuestionDetail)
+  }),
+
+  // Retry ZJW source question
+  http.post(`${BASE}/zjw/questions/:sourceQuestionId/retry`, async ({ params, request }) => {
+    const body = (await request.json()) as { retry_from: string }
+    return HttpResponse.json({
+      ok: true,
+      retry_from: body.retry_from,
+      source_question_id: params.sourceQuestionId,
+      task_id: body.retry_from === 'classify' ? 'task-zjw-question-retry' : null,
+      polling_url: body.retry_from === 'classify' ? '/api/v1/tasks/task-zjw-question-retry' : null,
+      message: '题目级重试已提交',
+    })
+  }),
+
+  // Retry ZJW paper
+  http.post(`${BASE}/zjw/papers/:paperId/retry`, async ({ params, request }) => {
+    const body = (await request.json()) as { retry_from: string }
+    return HttpResponse.json({
+      ok: true,
+      retry_from: body.retry_from,
+      paper_id: params.paperId,
+      task_id: ['mineru', 'split'].includes(body.retry_from) ? 'task-zjw-paper-retry' : null,
+      polling_url: ['mineru', 'split'].includes(body.retry_from) ? '/api/v1/tasks/task-zjw-paper-retry' : null,
+      message: '试卷级重试已提交',
+    })
   }),
 
   // Patch draft

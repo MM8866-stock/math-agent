@@ -16,6 +16,7 @@ from app.models.question_draft import (
 )
 from app.models.question_lineage import LineageAction, QuestionLineage
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
+from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
 from app.schemas.draft import (
     BatchPublishRequest,
     BatchPublishResponse,
@@ -239,6 +240,31 @@ async def link_metadata_suggestions(
         suggestion.question_id = question_id
 
 
+async def link_zjw_source_to_question(
+    db: AsyncSession,
+    *,
+    draft_id: uuid.UUID,
+    question_id: uuid.UUID,
+) -> None:
+    """把 ZJW 来源 link 关联到新发布的正式题。
+
+    参数:
+        db: 异步数据库会话。
+        draft_id: 草稿编号。
+        question_id: 新生成的正式题目编号。
+    """
+
+    result = await db.execute(
+        select(ZjwQuestionDraftLink).where(
+            ZjwQuestionDraftLink.draft_id == draft_id,
+            ZjwQuestionDraftLink.status.in_(("active", "published")),
+        )
+    )
+    for link in result.scalars().all():
+        link.question_id = question_id
+        link.status = "published"
+
+
 async def refresh_source_file_status(db: AsyncSession, file_id: uuid.UUID) -> None:
     """当文件下所有草稿已发布时刷新来源文件状态。
 
@@ -302,6 +328,7 @@ async def publish_draft_to_question(
         # source_draft_id 上有局部唯一索引，可拦住并发发布或重复发布同一草稿。
         raise BusinessError(ErrorCode.DUPLICATE_PUBLISH, "Draft already published")
     await link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+    await link_zjw_source_to_question(db, draft_id=draft.id, question_id=question.id)
     warnings = publish_warnings(draft, subject=body.subject, mode=body.mode)
 
     # 发布是草稿的终态：正式题继承内容，草稿只保留审核/溯源用途。
@@ -374,6 +401,7 @@ async def batch_publish_drafts(
                 db.add(question)
                 await db.flush()
                 await link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+                await link_zjw_source_to_question(db, draft_id=draft.id, question_id=question.id)
                 warnings = publish_warnings(draft, subject=body.subject, mode=body.mode)
 
                 draft.review_status = ReviewStatus.published

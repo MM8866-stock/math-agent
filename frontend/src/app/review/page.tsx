@@ -26,12 +26,18 @@ import {
   rejectMetadataSuggestion,
   batchSkipMetadata,
   batchMarkContentReady,
+  getZjwSourceQuestion,
+  retryZjwPaper,
+  retryZjwQuestion,
   type DraftSummary,
   type DraftDetail,
   type DraftSource,
   type IngestionIssue,
   type MetadataSuggestion,
   type TopicItem,
+  type ZjwPaperRetryFrom,
+  type ZjwQuestionRetryFrom,
+  type ZjwSourceQuestionDetail,
 } from '@/lib/api'
 import {
   formatPublishWarning,
@@ -40,7 +46,9 @@ import {
   getStatusLabel,
 } from '@/lib/status-labels'
 import { SourceTracePanel } from './_components/SourceTracePanel'
+import { ZjwSourceDrawer } from './_components/ZjwSourceDrawer'
 import { sourcePagesLabel } from './_utils/sourceTrace'
+import { getZjwSourceQuestionId } from './_utils/zjwSource'
 
 type ApiErrorResponse = {
   error?: {
@@ -121,10 +129,16 @@ function ReviewContent() {
   const [deleteDraftId, setDeleteDraftId] = useState<string | null>(null)
   const [batchPublishModalOpen, setBatchPublishModalOpen] = useState(false)
   const [sourcePanelOpen, setSourcePanelOpen] = useState(false)
+  const [sourcePanelMode, setSourcePanelMode] = useState<'ocr' | 'zjw'>('ocr')
   const [sourceData, setSourceData] = useState<DraftSource | null>(null)
   const [sourceLoading, setSourceLoading] = useState(false)
   const [sourceError, setSourceError] = useState<string | null>(null)
   const [activeSourcePage, setActiveSourcePage] = useState<number | null>(null)
+  const [zjwSourceData, setZjwSourceData] = useState<ZjwSourceQuestionDetail | null>(null)
+  const [zjwSourceLoading, setZjwSourceLoading] = useState(false)
+  const [zjwSourceError, setZjwSourceError] = useState<string | null>(null)
+  const [zjwRetryingKey, setZjwRetryingKey] = useState<string | null>(null)
+  const [zjwRetryError, setZjwRetryError] = useState<string | null>(null)
 
   // Load drafts
   const loadDrafts = useCallback(async () => {
@@ -184,6 +198,10 @@ function ReviewContent() {
       setSourceData(null)
       setSourceError(null)
       setActiveSourcePage(null)
+      setZjwSourceData(null)
+      setZjwSourceError(null)
+      setZjwRetryError(null)
+      setZjwRetryingKey(null)
     } catch (err) {
       toast.error('获取草稿详情失败')
       console.error('Failed to load draft detail:', err)
@@ -194,7 +212,28 @@ function ReviewContent() {
 
   const handleOpenSource = async () => {
     if (!selectedDraft) return
+    const zjwSourceQuestionId = getZjwSourceQuestionId(selectedDraft)
     setSourcePanelOpen(true)
+
+    if (zjwSourceQuestionId) {
+      setSourcePanelMode('zjw')
+      setZjwSourceError(null)
+      setZjwRetryError(null)
+      if (zjwSourceData?.source_question_id === zjwSourceQuestionId) return
+
+      setZjwSourceLoading(true)
+      try {
+        const data = await getZjwSourceQuestion(zjwSourceQuestionId)
+        setZjwSourceData(data)
+      } catch (err) {
+        setZjwSourceError(getApiErrorMessage(err, '组卷网来源加载失败'))
+      } finally {
+        setZjwSourceLoading(false)
+      }
+      return
+    }
+
+    setSourcePanelMode('ocr')
     if (sourceData?.draft_id === selectedDraft.draft_id) return
 
     setSourceLoading(true)
@@ -207,6 +246,45 @@ function ReviewContent() {
       setSourceError(getApiErrorMessage(err, '源文档定位加载失败'))
     } finally {
       setSourceLoading(false)
+    }
+  }
+
+  const reloadZjwSource = async () => {
+    const sourceQuestionId = zjwSourceData?.source_question_id || getZjwSourceQuestionId(selectedDraft)
+    if (!sourceQuestionId) return
+    const data = await getZjwSourceQuestion(sourceQuestionId)
+    setZjwSourceData(data)
+  }
+
+  const handleRetryZjwQuestion = async (retryFrom: ZjwQuestionRetryFrom) => {
+    if (!zjwSourceData) return
+    const retryKey = `question:${retryFrom}`
+    setZjwRetryingKey(retryKey)
+    setZjwRetryError(null)
+    try {
+      const result = await retryZjwQuestion(zjwSourceData.source_question_id, { retry_from: retryFrom })
+      await reloadZjwSource()
+      toast.success(result.message || '题目级重试已提交')
+    } catch (err) {
+      setZjwRetryError(getApiErrorMessage(err, '题目级重试失败'))
+    } finally {
+      setZjwRetryingKey(null)
+    }
+  }
+
+  const handleRetryZjwPaper = async (retryFrom: ZjwPaperRetryFrom) => {
+    if (!zjwSourceData?.paper.paper_id) return
+    const retryKey = `paper:${retryFrom}`
+    setZjwRetryingKey(retryKey)
+    setZjwRetryError(null)
+    try {
+      const result = await retryZjwPaper(zjwSourceData.paper.paper_id, { retry_from: retryFrom })
+      await reloadZjwSource()
+      toast.success(result.message || '试卷级重试已提交')
+    } catch (err) {
+      setZjwRetryError(getApiErrorMessage(err, '试卷级重试失败'))
+    } finally {
+      setZjwRetryingKey(null)
     }
   }
 
@@ -561,9 +639,6 @@ function ReviewContent() {
   return (
     <div className="flex h-screen bg-slate-50/50">
       <div className="flex-1 flex flex-col overflow-hidden relative">
-        {/* Background ambient blobs */}
-        <div className="absolute top-[20%] right-[10%] w-[50%] h-[50%] rounded-full bg-[var(--color-gemini-purple)] opacity-[0.02] blur-[120px] pointer-events-none" />
-        
         {/* Toolbar */}
         <div className="border-b border-slate-200/60 p-4 px-6 flex flex-wrap items-center gap-4 bg-white/80 backdrop-blur-xl z-10">
           <h2 className="text-xl font-bold text-slate-800">
@@ -723,7 +798,7 @@ function ReviewContent() {
                       onClick={handleOpenSource}
                       className="rounded bg-white px-3 py-1 text-sm text-blue-700 ring-1 ring-blue-200 hover:bg-blue-50"
                     >
-                      查看源文档
+                      {getZjwSourceQuestionId(selectedDraft) ? '查看组卷网来源' : '查看源文档'}
                     </button>
                     {editing ? (
                       <>
@@ -831,7 +906,7 @@ function ReviewContent() {
                     onClick={handleOpenSource}
                     className="text-blue-600 hover:underline"
                   >
-                    打开原文
+                    {getZjwSourceQuestionId(selectedDraft) ? '打开来源' : '打开原文'}
                   </button>
                 </div>
 
@@ -1001,14 +1076,27 @@ function ReviewContent() {
             )}
           </div>
           {sourcePanelOpen && (
-            <SourceTracePanel
-              source={sourceData}
-              loading={sourceLoading}
-              error={sourceError}
-              activePage={activeSourcePage}
-              onActivePageChange={setActiveSourcePage}
-              onClose={() => setSourcePanelOpen(false)}
-            />
+            sourcePanelMode === 'zjw' ? (
+              <ZjwSourceDrawer
+                source={zjwSourceData}
+                loading={zjwSourceLoading}
+                error={zjwSourceError}
+                retryingKey={zjwRetryingKey}
+                retryError={zjwRetryError}
+                onRetryQuestion={(retryFrom) => void handleRetryZjwQuestion(retryFrom)}
+                onRetryPaper={(retryFrom) => void handleRetryZjwPaper(retryFrom)}
+                onClose={() => setSourcePanelOpen(false)}
+              />
+            ) : (
+              <SourceTracePanel
+                source={sourceData}
+                loading={sourceLoading}
+                error={sourceError}
+                activePage={activeSourcePage}
+                onActivePageChange={setActiveSourcePage}
+                onClose={() => setSourcePanelOpen(false)}
+              />
+            )
           )}
         </div>
       </div>

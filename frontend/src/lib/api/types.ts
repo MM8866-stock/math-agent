@@ -240,6 +240,95 @@ export type DraftSource = {
   pages: DraftSourcePage[]
 }
 
+export type ZjwSourceQuestionDetail = {
+  source_question_id: string
+  paper: {
+    paper_id: string
+    title?: string | null
+    url?: string | null
+    file_id?: string | null
+    split_run_id?: string | null
+    render_id?: string | null
+  }
+  metadata: {
+    source_version: number
+    is_current: boolean
+    question_no?: string | null
+    question_type_source?: string | null
+    question_type_norm?: string | null
+    difficulty_coefficient?: number | null
+    difficulty_hint?: string | null
+    knowledge_points?: string[] | null
+    quality_flags?: string[] | null
+    status?: string | null
+    error_code?: string | null
+    error_message?: string | null
+  }
+  preview: {
+    preview_png_url?: string | null
+    preview_html_available?: boolean
+  }
+  task?: {
+    file_id?: string | null
+    processing_task_id?: string | null
+    task_status?: string | null
+    current_stage?: string | null
+    target_step?: string | null
+    paper_status?: string | null
+    error_code?: string | null
+    error_message?: string | null
+  } | null
+  split?: {
+    split_run_id?: string | null
+    status?: string | null
+    document_type?: string | null
+    split_strategy?: string | null
+    rule_version?: string | null
+    low_confidence_count?: number | null
+    question_count_expected?: number | null
+    question_count_matched?: number | null
+    error_code?: string | null
+    error_message?: string | null
+  } | null
+  split_evidence?: {
+    strategy?: string | null
+    rule_version?: string | null
+    markdown_span?: Record<string, unknown> | null
+    page_range?: number[] | null
+    block_ids?: string[] | null
+    confidence?: number | null
+    warnings?: string[] | null
+  } | null
+  links: {
+    draft_id?: string | null
+    question_id?: string | null
+  }
+}
+
+export type ZjwRetryResponse = {
+  ok: boolean
+  retry_from: string
+  paper_id?: string | null
+  source_question_id?: string | null
+  task_id?: string | null
+  polling_url?: string | null
+  message: string
+}
+
+export type ZjwPaperRetryFrom = 'collect' | 'render' | 'mineru' | 'split'
+
+export type ZjwQuestionRetryFrom = 'split_match' | 'draft' | 'classify'
+
+export type ZjwPaperRetryRequest = {
+  retry_from: ZjwPaperRetryFrom
+  document_type?: 'pure_paper' | 'handout' | string
+  split_strategy?: 'rule' | 'llm' | 'hybrid' | string
+}
+
+export type ZjwQuestionRetryRequest = {
+  retry_from: ZjwQuestionRetryFrom
+}
+
 export type DraftPatchRequest = Partial<Pick<DraftDetail, 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'question_type' | 'review_comment' | 'primary_topic_id' | 'knowledge_points' | 'difficulty' | 'difficulty_score' | 'difficulty_label' | 'difficulty_meta' | 'difficulty_rubric_id' | 'classification_status' | 'classification_confidence'>> & {
   version: number
   content_status?: string
