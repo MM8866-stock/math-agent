@@ -254,3 +254,17 @@ async def test_publish_refresh_draft_updates_existing_question_and_keeps_history
     )
     assert refresh_source_question.source_version == 2
     assert refresh_source_question.current_question_id == formal_question.id
+
+    history_response = await client.get(f"/api/v1/questions/{question_id}/zjw-source-history")
+    assert history_response.status_code == 200
+    history = history_response.json()
+    assert history["question_id"] == question_id
+    assert history["source_draft_id"] == str(refresh_draft.id)
+    assert [item["source_version"] for item in history["items"]] == [1, 2]
+    assert [item["source_question_id"] for item in history["items"]] == [
+        str(original_link.source_question_id),
+        str(refresh_link.source_question_id),
+    ]
+    assert [item["is_current_source"] for item in history["items"]] == [False, True]
+    assert history["items"][1]["split_run_id"] == str(refresh_link.split_run_id)
+    assert history["items"][1]["file_id"] == str(refresh_link.file_id)

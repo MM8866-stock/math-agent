@@ -35,6 +35,8 @@ from app.schemas.question import (
     QuestionPatchResponse,
     QuestionSearchQuery,
     QuestionSummary,
+    QuestionZjwSourceHistoryItem,
+    QuestionZjwSourceHistoryResponse,
 )
 
 __all__ = [
@@ -69,4 +71,6 @@ __all__ = [
     "QuestionPatchResponse",
     "QuestionSearchQuery",
     "QuestionSummary",
+    "QuestionZjwSourceHistoryItem",
+    "QuestionZjwSourceHistoryResponse",
 ]

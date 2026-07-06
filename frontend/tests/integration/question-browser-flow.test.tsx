@@ -87,6 +87,11 @@ describe('Question browser integration', () => {
     expect(await screen.findByText('选项')).toBeInTheDocument()
     expect(screen.getByText('{2,3}')).toBeInTheDocument()
     expect(await screen.findByText(/figure-001\.png/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '加载来源历史' }))
+    expect(await screen.findByText(/组卷网测试卷 v1/)).toBeInTheDocument()
+    expect(screen.getByText(/组卷网测试卷 v2/)).toBeInTheDocument()
+    expect(screen.getByText('v2 · 第 1 题')).toBeInTheDocument()
+    expect(screen.getByText('当前来源')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '展开选项/解析/来源' }))
     expect(screen.getByText('审计')).toBeInTheDocument()

@@ -7,9 +7,11 @@ import LatexRenderer from "@/components/LatexRenderer";
 import {
   searchQuestions,
   getQuestionDetail,
+  getQuestionZjwSourceHistory,
   listTopics,
   type QuestionDetail,
   type QuestionSummary,
+  type QuestionZjwSourceHistoryResponse,
   type TopicItem,
 } from "@/lib/api";
 import {
@@ -99,6 +101,8 @@ export default function QuestionsPage() {
   const [results, setResults] = useState<QuestionSummary[]>([]);
   const [details, setDetails] = useState<Record<string, QuestionDetail>>({});
   const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
+  const [zjwSourceHistories, setZjwSourceHistories] = useState<Record<string, QuestionZjwSourceHistoryResponse>>({});
+  const [zjwSourceHistoryErrors, setZjwSourceHistoryErrors] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -108,6 +112,8 @@ export default function QuestionsPage() {
   // details 的同步镜像用于详情缓存判断；详情按选择/展开懒加载，避免每次搜索都请求全量详情。
   const detailsRef = useRef<Record<string, QuestionDetail>>({});
   const inflightDetails = useRef<Set<string>>(new Set());
+  const zjwSourceHistoriesRef = useRef<Record<string, QuestionZjwSourceHistoryResponse>>({});
+  const inflightZjwSourceHistories = useRef<Set<string>>(new Set());
   const searchForm = useMemo<SearchFormState>(
     () => ({
       query,
@@ -170,6 +176,33 @@ export default function QuestionsPage() {
     }
   }, []);
 
+  const ensureZjwSourceHistory = useCallback(async (id: string | null) => {
+    // ZJW 来源历史包含跨版本追溯，按用户打开时懒加载，避免默认详情面板过密。
+    if (!id || zjwSourceHistoriesRef.current[id] || inflightZjwSourceHistories.current.has(id)) {
+      return;
+    }
+    inflightZjwSourceHistories.current.add(id);
+    try {
+      const history = await getQuestionZjwSourceHistory(id);
+      zjwSourceHistoriesRef.current = { ...zjwSourceHistoriesRef.current, [id]: history };
+      setZjwSourceHistories(zjwSourceHistoriesRef.current);
+      setZjwSourceHistoryErrors((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } catch (err) {
+      console.error("Failed to load ZJW source history:", err);
+      setZjwSourceHistoryErrors((prev) => ({
+        ...prev,
+        [id]: err instanceof Error ? err.message : "来源历史加载失败，请稍后重试",
+      }));
+    } finally {
+      inflightZjwSourceHistories.current.delete(id);
+    }
+  }, []);
+
   const doSearch = useCallback(
     async (nextPage = page, overrides: Partial<SearchFormState> = {}) => {
       // 组合筛选统一从 searchForm 派生，快捷按钮可通过 overrides 临时覆盖某些条件。
@@ -204,7 +237,11 @@ export default function QuestionsPage() {
         // 新一轮搜索会替换结果集，旧详情缓存和展开状态必须清空，避免展示错题详情。
         detailsRef.current = {};
         inflightDetails.current.clear();
+        zjwSourceHistoriesRef.current = {};
+        inflightZjwSourceHistories.current.clear();
         setDetails({});
+        setZjwSourceHistories({});
+        setZjwSourceHistoryErrors({});
         setExpanded(new Set());
         setSelectedId(sortedItems[0]?.question_id ?? null);
         setDetailErrors({});
@@ -866,6 +903,74 @@ export default function QuestionsPage() {
                     <p className="mt-1 text-xs text-slate-500">
                       附图：{selected.figures.join("、")}
                     </p>
+                  )}
+                </FieldBlock>
+                <FieldBlock label="组卷网来源历史">
+                  {zjwSourceHistories[selected.question_id] ? (
+                    zjwSourceHistories[selected.question_id].items.length > 0 ? (
+                      <div className="space-y-3">
+                        {zjwSourceHistories[selected.question_id].items.map((item) => (
+                          <div key={item.link_id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-full bg-white px-2 py-1 font-medium text-slate-700">
+                                v{item.source_version} · 第 {item.source_order} 题
+                              </span>
+                              {item.is_current_source && (
+                                <span className="rounded-full bg-emerald-100 px-2 py-1 text-emerald-700">
+                                  当前来源
+                                </span>
+                              )}
+                              <span className="rounded-full bg-white px-2 py-1">
+                                {item.status}
+                              </span>
+                            </div>
+                            <p className="mt-2 text-slate-700">
+                              {item.paper.title || "未命名试卷"}
+                              {item.question_no ? ` · 题号 ${item.question_no}` : ""}
+                              {item.difficulty_hint ? ` · ${item.difficulty_hint}` : ""}
+                            </p>
+                            <p className="mt-1 break-all">来源题：{item.source_question_id}</p>
+                            <p className="mt-1 break-all">草稿：{item.draft_id || "-"}</p>
+                            <p className="mt-1 break-all">render：{item.render_id || "-"}</p>
+                            <p className="mt-1 break-all">split：{item.split_run_id}</p>
+                            <p className="mt-1 break-all">任务：{item.processing_task_id || "-"}</p>
+                            {item.paper.url && (
+                              <a
+                                href={item.paper.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-2 inline-block text-blue-700 hover:underline"
+                              >
+                                打开来源页
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-500">暂无 ZJW 来源历史。</p>
+                    )
+                  ) : zjwSourceHistoryErrors[selected.question_id] ? (
+                    <div className="space-y-2">
+                      <p className="text-sm text-red-600">
+                        {zjwSourceHistoryErrors[selected.question_id]}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void ensureZjwSourceHistory(selected.question_id)}
+                        className="rounded-full bg-slate-100 px-3 py-1 text-sm text-slate-700 hover:bg-slate-200"
+                      >
+                        重新加载
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void ensureZjwSourceHistory(selected.question_id)}
+                      className="rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-700 hover:bg-blue-100"
+                    >
+                      加载来源历史
+                    </button>
                   )}
                 </FieldBlock>
               </div>

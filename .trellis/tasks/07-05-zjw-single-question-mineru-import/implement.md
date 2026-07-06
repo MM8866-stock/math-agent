@@ -461,7 +461,7 @@
   - 请求包含目标 `question_id`、正式题当前 `version` 和发布 `mode`。
   - 发布成功后更新正式题内容和版本，写 `QuestionLineage(action=edited)`，新旧 ZJW 来源 link 同时保留并指向同一个 `question_id`。
   - 审核页提供“更新已有题”动作，前端先读取目标正式题详情拿到当前版本，再调用更新接口。
-- [ ] 补齐正式题详情或来源历史入口：按 `question_id` 展示 ZJW 多版本来源历史，不能只依赖数据库查询或从来源题单向反查。
+- [x] 补齐正式题详情或来源历史入口：按 `question_id` 展示 ZJW 多版本来源历史，不能只依赖数据库查询或从来源题单向反查。
 
 验收：
 
@@ -472,7 +472,7 @@
 - [x] 同一 `source_version` 中 `dom_hash` 相同或题号缺失但 `source_order` 不同的两道来源题可以同时保存，并通过 `quality_flags_json` 或审核 badge 提示重复风险。
 - [x] 发布后 link 回写 `question_id`。
 - [x] refresh 后将新草稿发布为同一道正式题的替换/更新版本时，新旧来源版本 link 可同时保留并指向同一个 `question_id`；正式题内容由新草稿更新，旧 published link 不被删除或覆盖。
-- [ ] 正式题详情或来源历史入口能按 `question_id` 展示版本历史，而不是只剩最新来源或只能通过数据库人工查询。
+- [x] 正式题详情或来源历史入口能按 `question_id` 展示版本历史，而不是只剩最新来源或只能通过数据库人工查询。
 
 建议提交：
 
@@ -509,7 +509,7 @@
 - [ ] 手动真实 URL 测试可按限制触发并走真实 MinerU 每卷一次链路。（真实站点和真实 MinerU 调用按约束保留为人工触发，未在自动化中执行。）
 - [x] 浏览器 payload 入口可完成同一套导入和审核闭环。
 - [x] refresh 后新草稿替换/更新同一道正式题的完整发布历史闭环已验收：后端集成测试覆盖 `/publish-to-question`，前端交互测试覆盖“更新已有题”动作和版本传递。
-- [ ] 正式题详情或来源历史入口能从 `question_id` 展示 ZJW 多版本来源历史；当前仅完成 link 数据保留和发布更新动作，仍需要产品级反查入口验收。
+- [x] 正式题详情或来源历史入口能从 `question_id` 展示 ZJW 多版本来源历史；后端接口、前端 API 和题库详情面板按需加载测试已覆盖。
 - [x] 真实站点 E2E 仍为人工触发，不进入 CI。
 
 建议提交：
@@ -530,14 +530,14 @@
 | REQ-008 纯试卷规则切题 | Phase 5, Phase 6.5, Phase 9 | 规则切题利用题号、题型分区、Markdown anchor、OCR block/page 和答案解析证据，不调用 LLM |
 | REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |
 | REQ-010 草稿生成 | Phase 6, Phase 6.5, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file；refresh 复用 `file_id` 时不清空旧版本草稿 |
-| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 6.5, Phase 7, Phase 8, Phase 9 | 来源题、render、file、task、draft、question 和 split evidence 可追溯；同一正式题可保留多个历史来源版本 link；更新既有正式题动作已覆盖，正式题详情/来源历史入口仍需补齐 |
+| REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 6.5, Phase 7, Phase 8, Phase 9 | 来源题、render、file、task、draft、question 和 split evidence 可追溯；同一正式题可保留多个历史来源版本 link；更新既有正式题动作和正式题详情/来源历史入口均已覆盖 |
 | REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开；从草稿稳定进入对应 ZJW 来源详情，不按 `file_id` 或最新 render 推断；ZJW 草稿可用新草稿更新已有正式题 |
 | REQ-013 重试粒度 | Phase 5, Phase 6.5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU；`/retry` 不创建新来源版本 |
 | REQ-014 合规边界 | Phase 2, Phase 3, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
 | REQ-015 浏览器 Payload 导入 | Phase 2, Phase 3, Phase 6, Phase 7, Phase 9 | payload 不经过 collector，但必须走同一来源表、清洗、整卷渲染、切题、草稿和审核链路 |
 | REQ-016 可测试性 | Phase 0, Phase 2-9 | fixture/fake/mock 覆盖自动化测试，真实站点 E2E 仅人工触发 |
 
-说明：REQ-011 中“同一正式题可保留多个历史来源版本 link”已由模型约束测试、基础发布回写测试和 `/publish-to-question` 更新既有正式题测试覆盖。剩余风险不是 link 数据保留，而是正式题详情或独立来源历史入口尚需把这些历史 link 按 `question_id` 产品化展示，不能只依赖数据库人工查询。
+说明：REQ-011 中“同一正式题可保留多个历史来源版本 link”已由模型约束测试、基础发布回写测试、`/publish-to-question` 更新既有正式题测试，以及 `/questions/{question_id}/zjw-source-history` 反查测试覆盖。
 
 ## 3. 质量门禁命令
 

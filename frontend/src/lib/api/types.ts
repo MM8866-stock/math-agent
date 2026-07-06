@@ -456,6 +456,41 @@ export type QuestionDetail = QuestionSummary & {
   classification_confidence?: number | null
 }
 
+export type QuestionZjwSourceHistoryItem = {
+  link_id: string
+  source_question_id: string
+  source_version: number
+  source_order: number
+  draft_id?: string | null
+  split_run_id: string
+  render_id?: string | null
+  file_id: string
+  processing_task_id?: string | null
+  status: string
+  is_current_source: boolean
+  created_at: string
+  updated_at: string
+  paper: {
+    paper_id: string
+    title?: string | null
+    url?: string | null
+  }
+  question_no?: string | null
+  question_type_source?: string | null
+  question_type_norm?: string | null
+  difficulty_hint?: string | null
+  quality_flags?: unknown[] | null
+  source_question_status: string
+  preview_png_url?: string | null
+}
+
+export type QuestionZjwSourceHistoryResponse = {
+  question_id: string
+  version: number
+  source_draft_id?: string | null
+  items: QuestionZjwSourceHistoryItem[]
+}
+
 export type QuestionSearchParams = {
   q?: string
   subject?: string

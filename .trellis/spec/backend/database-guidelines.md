@@ -92,6 +92,53 @@ await link_zjw_source_to_question(db, draft_id=draft.id, question_id=question.id
 
 ---
 
+### Scenario: Formal-question source history lookup
+
+#### 1. Scope / Trigger
+
+- Trigger: A formal `Question` detail view needs to show source-specific history, especially after a refresh draft updates an existing question.
+- Scope: Source integrations that store historical links in bridge tables such as `zjw_question_draft_links`.
+
+#### 2. Query Contract
+
+- Public boundary: `GET /api/v1/questions/{question_id}/zjw-source-history`.
+- The query starts from the formal `questions.id`, validates that the question is not deleted, then selects link rows where `zjw_question_draft_links.question_id == questions.id` and `tenant_id` matches.
+- Join through `zjw_source_questions`, `zjw_source_papers`, and `zjw_split_runs` to expose the source version, source order, paper URL/title, split run, render, file, and processing task.
+
+#### 3. Contracts
+
+- Do not infer a formal question's source history from `questions.source_file_id` or `questions.source_draft_id` alone. Those fields identify the current formal-question material, not the full source history.
+- The history response must include all published historical links for the `question_id`, including old source versions that were published before a refresh update.
+- The "current source" marker should be explicit. Prefer `questions.source_draft_id == link.draft_id`; only use source-question current pointers as a fallback when no source draft exists.
+- The endpoint should return a light history summary by default. Heavy artifacts such as raw HTML, preview PNG bytes, and split reports remain behind their dedicated source/asset endpoints.
+
+#### 4. Tests Required
+
+- Publish a ZJW draft, then update the same formal question from a refreshed ZJW draft.
+- Assert the history endpoint returns both source versions in stable order and marks the refreshed link as current.
+- Assert render, split run, file, and task identifiers are present so the frontend can offer trace navigation without guessing from `file_id`.
+
+#### 5. Wrong vs Correct
+
+Wrong:
+
+```python
+links = await db.execute(
+    select(ZjwQuestionDraftLink).where(ZjwQuestionDraftLink.draft_id == question.source_draft_id)
+)
+```
+
+Correct:
+
+```python
+links = await db.execute(
+    select(ZjwQuestionDraftLink).where(
+        ZjwQuestionDraftLink.tenant_id == question.tenant_id,
+        ZjwQuestionDraftLink.question_id == question.id,
+    )
+)
+```
+
 ## Migrations
 
 <!-- How to create and run migrations -->

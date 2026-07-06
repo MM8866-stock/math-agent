@@ -136,6 +136,49 @@ class QuestionDetail(QuestionSummary):
     classification_confidence: float | None = None
 
 
+class QuestionZjwSourceHistoryPaper(BaseModel):
+    """ZJW source paper summary for a formal-question source history row."""
+
+    paper_id: UUID
+    title: str | None = None
+    url: str | None = None
+
+
+class QuestionZjwSourceHistoryItem(BaseModel):
+    """One ZJW source link that points at a formal question."""
+
+    link_id: UUID
+    source_question_id: UUID
+    source_version: int
+    source_order: int
+    draft_id: UUID | None = None
+    split_run_id: UUID
+    render_id: UUID | None = None
+    file_id: UUID
+    processing_task_id: UUID | None = None
+    status: str
+    is_current_source: bool
+    created_at: datetime
+    updated_at: datetime
+    paper: QuestionZjwSourceHistoryPaper
+    question_no: str | None = None
+    question_type_source: str | None = None
+    question_type_norm: str | None = None
+    difficulty_hint: str | None = None
+    quality_flags: list[Any] = Field(default_factory=list)
+    source_question_status: str
+    preview_png_url: str | None = None
+
+
+class QuestionZjwSourceHistoryResponse(BaseModel):
+    """ZJW source history for one formal question."""
+
+    question_id: UUID
+    version: int
+    source_draft_id: UUID | None = None
+    items: list[QuestionZjwSourceHistoryItem] = Field(default_factory=list)
+
+
 class QuestionPatchResponse(BaseModel):
     """正式题编辑成功响应。
 

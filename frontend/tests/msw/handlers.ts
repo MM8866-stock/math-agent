@@ -211,6 +211,68 @@ export const mockQuestionDetail = {
   updated_at: '2024-01-02T00:00:00Z',
 }
 
+export const mockQuestionZjwSourceHistory = {
+  question_id: 'q-001',
+  version: 3,
+  source_draft_id: 'draft-refresh',
+  items: [
+    {
+      link_id: 'link-v1',
+      source_question_id: 'source-question-v1',
+      source_version: 1,
+      source_order: 1,
+      draft_id: 'draft-001',
+      split_run_id: 'split-v1',
+      render_id: 'render-v1',
+      file_id: 'file-001',
+      processing_task_id: 'task-001',
+      status: 'published',
+      is_current_source: false,
+      created_at: '2024-01-01T00:00:00Z',
+      updated_at: '2024-01-01T00:01:00Z',
+      paper: {
+        paper_id: 'paper-001',
+        title: '组卷网测试卷 v1',
+        url: 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html',
+      },
+      question_no: '1',
+      question_type_source: '单选题',
+      question_type_norm: 'choice',
+      difficulty_hint: '基础',
+      quality_flags: [],
+      source_question_status: 'published',
+      preview_png_url: '/api/v1/zjw/assets/questions/source-question-v1/preview.png',
+    },
+    {
+      link_id: 'link-v2',
+      source_question_id: 'source-question-v2',
+      source_version: 2,
+      source_order: 1,
+      draft_id: 'draft-refresh',
+      split_run_id: 'split-v2',
+      render_id: 'render-v2',
+      file_id: 'file-001',
+      processing_task_id: 'task-001',
+      status: 'published',
+      is_current_source: true,
+      created_at: '2024-01-02T00:00:00Z',
+      updated_at: '2024-01-02T00:01:00Z',
+      paper: {
+        paper_id: 'paper-001',
+        title: '组卷网测试卷 v2',
+        url: 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html',
+      },
+      question_no: '1',
+      question_type_source: '单选题',
+      question_type_norm: 'choice',
+      difficulty_hint: '基础',
+      quality_flags: [],
+      source_question_status: 'published',
+      preview_png_url: '/api/v1/zjw/assets/questions/source-question-v2/preview.png',
+    },
+  ],
+}
+
 // --- Default handlers ---
 
 export const handlers = [
@@ -439,6 +501,14 @@ export const handlers = [
       page_size: 20,
       items: mockQuestions,
     })
+  }),
+
+  // Get question ZJW source history
+  http.get(`${BASE}/questions/:questionId/zjw-source-history`, ({ params }) => {
+    if (params.questionId !== mockQuestionZjwSourceHistory.question_id) {
+      return new HttpResponse(null, { status: 404 })
+    }
+    return HttpResponse.json(mockQuestionZjwSourceHistory)
   }),
 
   // Get question detail

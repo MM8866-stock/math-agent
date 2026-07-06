@@ -13,6 +13,7 @@ import {
   deleteDraft,
   searchQuestions,
   getQuestionDetail,
+  getQuestionZjwSourceHistory,
   getFilePages,
   retryFile,
   llmCorrectDraft,
@@ -172,6 +173,14 @@ describe('API client', () => {
     expect(detail.source_draft_id).toBe('draft-001')
     expect(detail.quality_status).toBe('published')
     expect(detail.version).toBe(3)
+  })
+
+  it('getQuestionZjwSourceHistory returns historical ZJW links by question id', async () => {
+    const history = await getQuestionZjwSourceHistory('q-001')
+    expect(history.question_id).toBe('q-001')
+    expect(history.items.map((item) => item.source_version)).toEqual([1, 2])
+    expect(history.items[1].is_current_source).toBe(true)
+    expect(history.items[1].render_id).toBe('render-v2')
   })
 
   // --- ZJW source trace ---

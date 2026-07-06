@@ -19,12 +19,19 @@ from app.models.question_draft import (
     QuestionType,
 )
 from app.models.question_lineage import QuestionLineage, LineageAction
+from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
+from app.models.zjw_source_paper import ZjwSourcePaper
+from app.models.zjw_source_question import ZjwSourceQuestion
+from app.models.zjw_split_run import ZjwSplitRun
 from app.schemas.common import PaginatedResponse
 from app.schemas.question import (
     QuestionDetail,
     QuestionPatchRequest,
     QuestionPatchResponse,
     QuestionSummary,
+    QuestionZjwSourceHistoryItem,
+    QuestionZjwSourceHistoryPaper,
+    QuestionZjwSourceHistoryResponse,
 )
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum as _coerce_enum
 
@@ -268,6 +275,102 @@ async def get_question(
         approved_at=q.approved_at,
         version=q.version,
         updated_at=q.updated_at,
+    )
+
+
+@router.get("/{question_id}/zjw-source-history", response_model=QuestionZjwSourceHistoryResponse)
+async def get_question_zjw_source_history(
+    question_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """按正式题编号查询 ZJW 多版本来源历史。
+
+    参数:
+    question_id: 正式题编号。
+    db: 异步数据库会话。
+
+    返回:
+    指向该正式题的全部 ZJW 来源 link、来源题版本、render/split/file/task 追溯。
+    """
+    q = (
+        await db.execute(select(Question).where(Question.id == question_id))
+    ).scalar_one_or_none()
+    if not q or q.quality_status == QualityStatus.deleted:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+
+    rows = (
+        await db.execute(
+            select(
+                ZjwQuestionDraftLink,
+                ZjwSourceQuestion,
+                ZjwSourcePaper,
+                ZjwSplitRun,
+            )
+            .join(
+                ZjwSourceQuestion,
+                ZjwSourceQuestion.id == ZjwQuestionDraftLink.source_question_id,
+            )
+            .join(ZjwSourcePaper, ZjwSourcePaper.id == ZjwSourceQuestion.paper_id)
+            .join(ZjwSplitRun, ZjwSplitRun.id == ZjwQuestionDraftLink.split_run_id)
+            .where(
+                ZjwQuestionDraftLink.tenant_id == q.tenant_id,
+                ZjwQuestionDraftLink.question_id == q.id,
+            )
+            .order_by(
+                ZjwSourceQuestion.source_version.asc(),
+                ZjwSourceQuestion.source_order.asc(),
+                ZjwQuestionDraftLink.created_at.asc(),
+            )
+        )
+    ).all()
+
+    items = []
+    for link, source_question, paper, split_run in rows:
+        is_current_source = (
+            (q.source_draft_id is not None and link.draft_id == q.source_draft_id)
+            or (
+                q.source_draft_id is None
+                and source_question.current_question_id == q.id
+                and source_question.is_current
+            )
+        )
+        items.append(
+            QuestionZjwSourceHistoryItem(
+                link_id=link.id,
+                source_question_id=source_question.id,
+                source_version=source_question.source_version,
+                source_order=source_question.source_order,
+                draft_id=link.draft_id,
+                split_run_id=link.split_run_id,
+                render_id=split_run.render_id,
+                file_id=link.file_id,
+                processing_task_id=link.processing_task_id,
+                status=link.status,
+                is_current_source=is_current_source,
+                created_at=link.created_at,
+                updated_at=link.updated_at,
+                paper=QuestionZjwSourceHistoryPaper(
+                    paper_id=paper.id,
+                    title=paper.title,
+                    url=paper.url,
+                ),
+                question_no=source_question.question_no,
+                question_type_source=source_question.question_type_source,
+                question_type_norm=source_question.question_type_norm,
+                difficulty_hint=source_question.difficulty_hint,
+                quality_flags=source_question.quality_flags_json or [],
+                source_question_status=source_question.status,
+                preview_png_url=f"/api/v1/zjw/assets/questions/{source_question.id}/preview.png"
+                if source_question.preview_png_path
+                else None,
+            )
+        )
+
+    return QuestionZjwSourceHistoryResponse(
+        question_id=q.id,
+        version=q.version,
+        source_draft_id=q.source_draft_id,
+        items=items,
     )
 
 
