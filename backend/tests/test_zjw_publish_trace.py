@@ -1,8 +1,10 @@
 import uuid
 
 import pytest
+from sqlalchemy import select
 
 from app.models.import_batch import ImportBatch
+from app.models.question import Question
 from app.models.question_draft import (
     ClassificationStatus,
     ContentStatus,
@@ -18,7 +20,12 @@ from app.models.zjw_split_run import ZjwSplitRun
 from tests.conftest import TENANT_ID, USER_ID
 
 
-async def _create_zjw_link_for_draft(db_session, *, draft: QuestionDraft) -> ZjwQuestionDraftLink:
+async def _create_zjw_link_for_draft(
+    db_session,
+    *,
+    draft: QuestionDraft,
+    source_version: int = 1,
+) -> ZjwQuestionDraftLink:
     batch = ImportBatch(
         tenant_id=TENANT_ID,
         user_id=USER_ID,
@@ -68,7 +75,7 @@ async def _create_zjw_link_for_draft(db_session, *, draft: QuestionDraft) -> Zjw
         origin_input_id=url_input.id,
         source_site="zujuan.xkw.com",
         source_url=url,
-        source_version=1,
+        source_version=source_version,
         is_current=True,
         source_order=1,
         question_no="1",
@@ -92,7 +99,7 @@ async def _create_zjw_link_for_draft(db_session, *, draft: QuestionDraft) -> Zjw
         paper_id=paper.id,
         import_batch_id=batch.id,
         origin_input_id=url_input.id,
-        source_version=1,
+        source_version=source_version,
         file_id=draft.file_id,
         render_version="test-render",
         normalized_html_path="/tmp/zjw-publish/normalized.html",
@@ -110,7 +117,7 @@ async def _create_zjw_link_for_draft(db_session, *, draft: QuestionDraft) -> Zjw
         paper_id=paper.id,
         import_batch_id=batch.id,
         origin_input_id=url_input.id,
-        source_version=1,
+        source_version=source_version,
         render_id=render.id,
         file_id=draft.file_id,
         document_type="pure_paper",
@@ -156,6 +163,9 @@ async def test_publish_draft_writes_zjw_question_link(client, db_session, seed_d
     await db_session.refresh(link)
     assert str(link.question_id) == response.json()["question_id"]
     assert link.status == "published"
+    source_question = await db_session.get(ZjwSourceQuestion, link.source_question_id)
+    assert str(source_question.current_question_id) == response.json()["question_id"]
+    assert source_question.status == "published"
 
 
 @pytest.mark.asyncio
@@ -177,3 +187,70 @@ async def test_batch_publish_writes_zjw_question_link(client, db_session, seed_d
     await db_session.refresh(link)
     assert str(link.question_id) == response.json()["data"]["succeeded"][0]["question_id"]
     assert link.status == "published"
+
+
+@pytest.mark.asyncio
+async def test_publish_refresh_draft_updates_existing_question_and_keeps_history(
+    client,
+    db_session,
+    seed_drafts,
+):
+    original_draft = await db_session.get(QuestionDraft, seed_drafts[0])
+    original_link = await _create_zjw_link_for_draft(
+        db_session,
+        draft=original_draft,
+        source_version=1,
+    )
+    first_publish = await client.post(
+        f"/api/v1/question-drafts/{original_draft.id}/publish",
+        json={"subject": "math"},
+    )
+    assert first_publish.status_code == 201
+    question_id = first_publish.json()["question_id"]
+
+    refresh_draft = await db_session.get(QuestionDraft, seed_drafts[2])
+    refresh_link = await _create_zjw_link_for_draft(
+        db_session,
+        draft=refresh_draft,
+        source_version=2,
+    )
+    formal_question = await db_session.get(Question, uuid.UUID(question_id))
+
+    update_response = await client.post(
+        f"/api/v1/question-drafts/{refresh_draft.id}/publish-to-question",
+        json={
+            "question_id": question_id,
+            "version": formal_question.version,
+            "mode": "normal",
+        },
+    )
+
+    assert update_response.status_code == 200
+    assert update_response.json()["question_id"] == question_id
+    await db_session.refresh(original_link)
+    await db_session.refresh(refresh_link)
+    await db_session.refresh(formal_question)
+    assert original_link.status == "published"
+    assert refresh_link.status == "published"
+    assert original_link.question_id == formal_question.id
+    assert refresh_link.question_id == formal_question.id
+    assert formal_question.source_draft_id == refresh_draft.id
+    assert formal_question.stem_text == refresh_draft.stem_text
+
+    linked_history = (
+        await db_session.execute(
+            select(ZjwQuestionDraftLink)
+            .where(ZjwQuestionDraftLink.question_id == formal_question.id)
+            .order_by(ZjwQuestionDraftLink.created_at)
+        )
+    ).scalars().all()
+    assert [link.source_question_id for link in linked_history] == [
+        original_link.source_question_id,
+        refresh_link.source_question_id,
+    ]
+    refresh_source_question = await db_session.get(
+        ZjwSourceQuestion,
+        refresh_link.source_question_id,
+    )
+    assert refresh_source_question.source_version == 2
+    assert refresh_source_question.current_question_id == formal_question.id

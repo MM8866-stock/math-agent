@@ -23,6 +23,7 @@ from app.schemas.draft import (
     IngestionIssueResponse,
     MetadataStatusResponse,
     MetadataSuggestionResponse,
+    PublishToQuestionRequest,
     PublishRequest,
     PublishResponse,
 )
@@ -34,6 +35,7 @@ from app.services.drafts.editing import (
 )
 from app.services.drafts.publishing import (
     batch_publish_drafts,
+    publish_draft_to_existing_question,
     publish_draft_to_question,
 )
 from app.services.drafts.metadata import (
@@ -335,6 +337,21 @@ async def publish_draft(
     BusinessError: 草稿不存在、不可发布或重复发布。
     """
     return await publish_draft_to_question(db, draft_id=draft_id, body=body)
+
+
+@router.post(
+    "/{draft_id}/publish-to-question",
+    response_model=PublishResponse,
+    dependencies=[Depends(get_current_identity)],
+)
+async def publish_draft_to_existing(
+    draft_id: uuid.UUID,
+    body: PublishToQuestionRequest,
+    db: AsyncSession = Depends(get_async_session),
+):
+    """用当前草稿更新一个已有正式题。"""
+
+    return await publish_draft_to_existing_question(db, draft_id=draft_id, body=body)
 
 
 @router.post(

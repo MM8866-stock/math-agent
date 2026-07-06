@@ -1,5 +1,5 @@
 import { api, definedParams } from './client'
-import type { BatchDraftStatusResponse, BatchPublishResponse, DraftClassifyResponse, DraftDetail, DraftMergeRequest, DraftMergeResponse, DraftPatchRequest, DraftPatchResponse, DraftSource, DraftSplitRequest, DraftSplitResponse, DraftSummary, IngestionIssue, LlmCorrectResponse, MetadataStatusResponse, MetadataSuggestion, PaginatedResponse, PublishRequest, PublishResponse } from './types'
+import type { BatchDraftStatusResponse, BatchPublishResponse, DraftClassifyResponse, DraftDetail, DraftMergeRequest, DraftMergeResponse, DraftPatchRequest, DraftPatchResponse, DraftSource, DraftSplitRequest, DraftSplitResponse, DraftSummary, IngestionIssue, LlmCorrectResponse, MetadataStatusResponse, MetadataSuggestion, PaginatedResponse, PublishRequest, PublishResponse, PublishToQuestionRequest } from './types'
 
 /**
  * 查询某个文件下的题目草稿。
@@ -254,6 +254,21 @@ export async function mergeDraft(draftId: string, body: DraftMergeRequest) {
 export async function publishDraft(draftId: string, body: PublishRequest) {
   // 发布会把已审核草稿固化成正式题目，并按 mode 执行不同严格程度的质量校验。
   const { data } = await api.post<PublishResponse>(`/question-drafts/${draftId}/publish`, body)
+  return data
+}
+
+/**
+ * 用草稿更新一个已有正式题。
+ *
+ * 参数:
+ * draftId: 草稿编号。
+ * body: 目标正式题、当前版本和发布校验模式。
+ *
+ * 返回:
+ * 被更新的正式题编号、草稿编号和发布警告。
+ */
+export async function publishDraftToQuestion(draftId: string, body: PublishToQuestionRequest) {
+  const { data } = await api.post<PublishResponse>(`/question-drafts/${draftId}/publish-to-question`, body)
   return data
 }
 

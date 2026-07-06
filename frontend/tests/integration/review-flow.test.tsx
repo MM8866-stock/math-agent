@@ -167,4 +167,77 @@ describe('Review flow integration', () => {
     expect(screen.getByText('单题预览')).toBeInTheDocument()
     expect(screen.queryByTestId('source-trace-panel')).not.toBeInTheDocument()
   })
+
+  it('updates an existing question from a ZJW refresh draft', async () => {
+    const user = userEvent.setup()
+    const targetQuestionId = '00000000-0000-0000-0000-000000000999'
+    let publishPayload: Record<string, unknown> | null = null
+
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, ({ params }) => {
+        if (params.questionId !== targetQuestionId) return new HttpResponse(null, { status: 404 })
+        return HttpResponse.json({
+          question_id: targetQuestionId,
+          question_type: 'fill_blank',
+          stem_text: '旧题干',
+          answer_text: '旧答案',
+          options_json: null,
+          source_file_id: 'file-001',
+          subject: 'math',
+          stage: 'high_school',
+          grade: '10',
+          license_type: 'cc-by-4.0',
+          primary_topic_id: null,
+          knowledge_points: [],
+          difficulty: 1,
+          difficulty_score: 80,
+          difficulty_label: '基础',
+          metadata_status: 'confirmed',
+          content_status: 'published',
+          version: 7,
+          created_at: '2024-01-01T00:00:00Z',
+          solution_text: null,
+          source_draft_id: 'draft-old',
+          source_pages: [],
+          source_bbox: null,
+          figures: [],
+          formulas: [],
+          quality_status: 'published',
+          created_by: null,
+          approved_by: null,
+          approved_at: null,
+          updated_at: '2024-01-02T00:00:00Z',
+          difficulty_meta: null,
+          difficulty_rubric_id: null,
+          classification_status: 'confirmed',
+          classification_confidence: 0.9,
+        })
+      }),
+      http.post(`${BASE}/question-drafts/:draftId/publish-to-question`, async ({ params, request }) => {
+        publishPayload = {
+          draft_id: params.draftId,
+          ...((await request.json()) as Record<string, unknown>),
+        }
+        return HttpResponse.json({
+          question_id: targetQuestionId,
+          draft_id: params.draftId,
+          quality_status: 'published',
+        })
+      }),
+    )
+
+    render(<ReviewPage />)
+
+    await user.click(await screen.findByTestId('draft-card-draft-002'))
+    await user.type(await screen.findByPlaceholderText('正式题 ID'), targetQuestionId)
+    await user.click(screen.getByRole('button', { name: '更新已有题' }))
+
+    expect(await screen.findByText('点击左侧草稿查看详细内容')).toBeInTheDocument()
+    expect(publishPayload).toMatchObject({
+      draft_id: 'draft-002',
+      question_id: targetQuestionId,
+      version: 7,
+      mode: 'normal',
+    })
+  })
 })

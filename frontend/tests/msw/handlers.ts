@@ -397,6 +397,16 @@ export const handlers = [
     })
   }),
 
+  // Publish draft into an existing question
+  http.post(`${BASE}/question-drafts/:draftId/publish-to-question`, async ({ params, request }) => {
+    const body = (await request.json()) as { question_id: string }
+    return HttpResponse.json({
+      question_id: body.question_id,
+      draft_id: params.draftId,
+      quality_status: 'published',
+    })
+  }),
+
   // Batch publish
   http.post(`${BASE}/question-drafts/batch-publish`, async ({ request }) => {
     const body = (await request.json()) as { draft_ids: string[] }

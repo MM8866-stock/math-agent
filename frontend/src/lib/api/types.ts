@@ -397,6 +397,12 @@ export type PublishResponse = {
   warnings?: string[]
 }
 
+export type PublishToQuestionRequest = {
+  question_id: string
+  version: number
+  mode?: 'strict' | 'normal' | 'quick'
+}
+
 export type BatchPublishResponse = {
   data: {
     succeeded: Array<{ draft_id: string; question_id: string; warnings?: string[] }>

@@ -8,6 +8,7 @@ import {
   getDraftSource,
   patchDraft,
   publishDraft,
+  publishDraftToQuestion,
   batchPublishDrafts,
   deleteDraft,
   searchQuestions,
@@ -124,6 +125,16 @@ describe('API client', () => {
     const result = await publishDraft('draft-001', { subject: 'math' })
     expect(result.question_id).toBe('q-001')
     expect(result.draft_id).toBe('draft-001')
+  })
+
+  it('publishDraftToQuestion updates an existing question', async () => {
+    const result = await publishDraftToQuestion('draft-002', {
+      question_id: 'q-001',
+      version: 3,
+      mode: 'normal',
+    })
+    expect(result.question_id).toBe('q-001')
+    expect(result.draft_id).toBe('draft-002')
   })
 
   it('batchPublishDrafts returns succeeded/failed breakdown', async () => {

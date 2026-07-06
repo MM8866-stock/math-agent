@@ -295,6 +295,20 @@ class PublishResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class PublishToQuestionRequest(BaseModel):
+    """用草稿更新一个已存在的正式题。
+
+    字段说明:
+        question_id: 要更新的正式题 id。
+        version: 正式题当前版本，用于乐观锁。
+        mode: 发布校验强度，沿用普通发布的 strict/normal/quick。
+    """
+
+    question_id: UUID
+    version: int
+    mode: str = "normal"
+
+
 class BatchPublishItem(BaseModel):
     """批量发布中的单个草稿结果。
 

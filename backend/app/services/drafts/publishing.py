@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.file import File, ParseStatus
-from app.models.question import Question
+from app.models.question import QualityStatus, Question
 from app.models.question_draft import (
     ContentStatus,
     MetadataStatus,
@@ -17,9 +17,11 @@ from app.models.question_draft import (
 from app.models.question_lineage import LineageAction, QuestionLineage
 from app.models.question_metadata_suggestion import QuestionMetadataSuggestion
 from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
+from app.models.zjw_source_question import ZjwSourceQuestion
 from app.schemas.draft import (
     BatchPublishRequest,
     BatchPublishResponse,
+    PublishToQuestionRequest,
     PublishRequest,
     PublishResponse,
 )
@@ -133,7 +135,12 @@ def publish_warnings(draft: QuestionDraft, *, subject: str, mode: str) -> list[s
     return warnings
 
 
-async def raise_if_exact_duplicate_question(db: AsyncSession, draft: QuestionDraft) -> None:
+async def raise_if_exact_duplicate_question(
+    db: AsyncSession,
+    draft: QuestionDraft,
+    *,
+    exclude_question_id: uuid.UUID | None = None,
+) -> None:
     """发布前检查正式题库中是否已有完全相同题目。
 
     参数:
@@ -148,14 +155,15 @@ async def raise_if_exact_duplicate_question(db: AsyncSession, draft: QuestionDra
     content_hash = draft.content_hash
     if not content_hash:
         return
-    duplicate = await db.scalar(
-        select(Question.id).where(
-            Question.tenant_id == draft.tenant_id,
-            Question.content_hash == content_hash,
-            Question.quality_status == "published",
-            Question.source_draft_id != draft.id,
-        ).limit(1)
-    )
+    conditions = [
+        Question.tenant_id == draft.tenant_id,
+        Question.content_hash == content_hash,
+        Question.quality_status == "published",
+        Question.source_draft_id != draft.id,
+    ]
+    if exclude_question_id is not None:
+        conditions.append(Question.id != exclude_question_id)
+    duplicate = await db.scalar(select(Question.id).where(*conditions).limit(1))
     if duplicate:
         raise BusinessError(
             ErrorCode.DUPLICATE_PUBLISH,
@@ -217,6 +225,64 @@ def build_question_from_draft(
     )
 
 
+def draft_question_values(
+    draft: QuestionDraft,
+    *,
+    subject: str,
+    stage: str | None,
+    grade: str | None,
+    source_file: File | None,
+) -> dict:
+    """返回正式题可从草稿继承的字段值。"""
+
+    return {
+        "subject": subject,
+        "stage": stage,
+        "grade": grade,
+        "question_type": draft.question_type,
+        "stem_hash": draft.stem_hash or question_stem_hash(draft.stem_text),
+        "content_hash": draft.content_hash or question_content_hash(
+            stem_text=draft.stem_text,
+            options_json=draft.options_json,
+            answer_text=draft.answer_text,
+            question_type=draft.question_type.value if draft.question_type else None,
+        ),
+        "stem_text": draft.stem_text,
+        "options_json": draft.options_json,
+        "answer_text": draft.answer_text,
+        "solution_text": draft.solution_text,
+        "source_file_id": draft.file_id,
+        "source_draft_id": draft.id,
+        "source_pages": draft.source_pages,
+        "source_bbox": draft.source_bbox,
+        "figures": draft.figures,
+        "formulas": draft.formulas,
+        "primary_topic_id": draft.primary_topic_id,
+        "knowledge_points": draft.knowledge_points,
+        "difficulty": draft.difficulty,
+        "difficulty_score": draft.difficulty_score,
+        "difficulty_label": draft.difficulty_label,
+        "difficulty_meta": draft.difficulty_meta,
+        "difficulty_rubric_id": draft.difficulty_rubric_id,
+        "classification_status": draft.classification_status.value if draft.classification_status else None,
+        "classification_confidence": draft.classification_confidence,
+        "metadata_status": draft.metadata_status,
+        "content_status": ContentStatus.published,
+        "license_type": source_file.license_type if source_file else None,
+    }
+
+
+def diff_question_values(question: Question, values: dict) -> dict:
+    """生成正式题字段变更摘要。"""
+
+    changes = {}
+    for field_name, new_val in values.items():
+        old_val = getattr(question, field_name)
+        if old_val != new_val:
+            changes[field_name] = {"before": str(old_val), "after": str(new_val)}
+    return changes
+
+
 async def link_metadata_suggestions(
     db: AsyncSession,
     *,
@@ -263,6 +329,10 @@ async def link_zjw_source_to_question(
     for link in result.scalars().all():
         link.question_id = question_id
         link.status = "published"
+        source_question = await db.get(ZjwSourceQuestion, link.source_question_id)
+        if source_question is not None:
+            source_question.current_question_id = question_id
+            source_question.status = "published"
 
 
 async def refresh_source_file_status(db: AsyncSession, file_id: uuid.UUID) -> None:
@@ -343,6 +413,75 @@ async def publish_draft_to_question(
         changes={"source": "publish", "draft_version": draft.version},
     )
     db.add(lineage)
+    await db.flush()
+    await refresh_source_file_status(db, draft.file_id)
+
+    return PublishResponse(
+        question_id=question.id,
+        draft_id=draft.id,
+        quality_status="published",
+        warnings=warnings,
+    )
+
+
+async def publish_draft_to_existing_question(
+    db: AsyncSession,
+    *,
+    draft_id: uuid.UUID,
+    body: PublishToQuestionRequest,
+) -> PublishResponse:
+    """用一个已审核草稿更新既有正式题，并保留来源追溯。"""
+
+    draft = await db.get(QuestionDraft, draft_id)
+    if draft is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Draft not found")
+
+    question = await db.get(Question, body.question_id)
+    if question is None or question.quality_status == QualityStatus.deleted:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    if question.tenant_id != draft.tenant_id:
+        raise BusinessError(ErrorCode.ACCESS_DENIED, "Question belongs to another tenant")
+    if question.version != body.version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            f"Question version conflict, current version is {question.version}",
+        )
+
+    validate_publishable(draft, subject=question.subject, mode=body.mode)
+    await raise_if_exact_duplicate_question(db, draft, exclude_question_id=question.id)
+
+    source_file = await db.get(File, draft.file_id)
+    values = draft_question_values(
+        draft,
+        subject=question.subject,
+        stage=question.stage,
+        grade=question.grade,
+        source_file=source_file,
+    )
+    changes = diff_question_values(question, values)
+    for field_name, value in values.items():
+        setattr(question, field_name, value)
+    question.version += 1
+
+    await link_metadata_suggestions(db, draft_id=draft.id, question_id=question.id)
+    await link_zjw_source_to_question(db, draft_id=draft.id, question_id=question.id)
+    warnings = publish_warnings(draft, subject=question.subject, mode=body.mode)
+
+    draft.review_status = ReviewStatus.published
+    draft.content_status = ContentStatus.published
+
+    db.add(
+        QuestionLineage(
+            question_id=question.id,
+            draft_id=draft.id,
+            action=LineageAction.edited,
+            changes={
+                "source": "publish_to_existing_question",
+                "draft_version": draft.version,
+                "fields": changes,
+            },
+        )
+    )
     await db.flush()
     await refresh_source_file_status(db, draft.file_id)
 

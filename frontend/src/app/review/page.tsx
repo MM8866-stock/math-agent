@@ -15,8 +15,10 @@ import {
   getDraftSource,
   patchDraft,
   publishDraft,
+  publishDraftToQuestion,
   batchPublishDrafts,
   deleteDraft,
+  getQuestionDetail,
   listTopics,
   classifyDraft,
   skipDraftMetadata,
@@ -122,6 +124,8 @@ function ReviewContent() {
   const [contentFilter, setContentFilter] = useState('')
   const [metadataFilter, setMetadataFilter] = useState('')
   const [publishMode, setPublishMode] = useState<'strict' | 'normal' | 'quick'>('normal')
+  const [targetQuestionId, setTargetQuestionId] = useState('')
+  const [updatingQuestion, setUpdatingQuestion] = useState(false)
   const [metadataSuggestions, setMetadataSuggestions] = useState<MetadataSuggestion[]>([])
   const [ingestionIssues, setIngestionIssues] = useState<IngestionIssue[]>([])
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -199,6 +203,7 @@ function ReviewContent() {
       setSourceError(null)
       setActiveSourcePage(null)
       setZjwSourceData(null)
+      setTargetQuestionId('')
       setZjwSourceError(null)
       setZjwRetryError(null)
       setZjwRetryingKey(null)
@@ -530,6 +535,42 @@ function ReviewContent() {
       loadDrafts()
     } catch (err) {
       toast.error(getApiErrorMessage(err, '发布失败'))
+    }
+  }
+
+  const handlePublishToExistingQuestion = async () => {
+    if (!selectedDraft) return
+    const questionId = targetQuestionId.trim()
+    if (!UUID_PATTERN.test(questionId)) {
+      toast.error('请输入有效的正式题 ID')
+      return
+    }
+    setUpdatingQuestion(true)
+    try {
+      const question = await getQuestionDetail(questionId)
+      const result = await publishDraftToQuestion(selectedDraft.draft_id, {
+        question_id: question.question_id,
+        version: question.version,
+        mode: publishMode,
+      })
+      const warnings = result.warnings?.map(formatPublishWarning) || []
+      if (warnings.length > 0) {
+        setNotice({
+          type: 'warning',
+          title: '已更新正式题，但仍有入库提示',
+          message: '当前草稿已更新到指定正式题，下面这些项建议后续复核。',
+          details: warnings,
+        })
+      } else {
+        toast.success('已更新已有正式题')
+      }
+      setTargetQuestionId('')
+      setSelectedDraft(null)
+      loadDrafts()
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, '更新已有正式题失败'))
+    } finally {
+      setUpdatingQuestion(false)
     }
   }
 
@@ -1068,6 +1109,26 @@ function ReviewContent() {
                     {deleteDraftId === selectedDraft.draft_id ? '确认删除' : '删除'}
                   </button>
                 </div>
+
+                {getZjwSourceQuestionId(selectedDraft) && (
+                  <div className="rounded border border-slate-200 bg-slate-50 p-3 text-sm">
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        value={targetQuestionId}
+                        onChange={(event) => setTargetQuestionId(event.target.value)}
+                        placeholder="正式题 ID"
+                        className="min-w-0 flex-1 rounded border px-3 py-2 text-sm"
+                      />
+                      <button
+                        onClick={() => void handlePublishToExistingQuestion()}
+                        disabled={updatingQuestion || !targetQuestionId.trim()}
+                        className="rounded bg-slate-900 px-3 py-2 text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {updatingQuestion ? '更新中' : '更新已有题'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="text-center text-gray-400 mt-20">
