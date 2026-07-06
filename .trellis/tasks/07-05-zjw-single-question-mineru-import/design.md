@@ -323,7 +323,10 @@ flowchart TD
   Classify --> Review["审核队列\n当前题 + 按需来源抽屉"]
   Review --> Publish{"人工发布?"}
   Publish -- "否" --> Pending["草稿待审"]
-  Publish -- "是" --> Question["写 questions 并回写 question_id"]
+  Publish -- "新建正式题" --> NewQuestion["写 questions\n回写 question_id"]
+  Publish -- "更新已有题" --> UpdateQuestion["校验 question_id/version\n更新 questions"]
+  UpdateQuestion --> Lineage["写 QuestionLineage edited\n保留新旧 ZJW link"]
+  NewQuestion --> Lineage
 ```
 
 ### 5.2 时序图
@@ -427,6 +430,8 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
 | `GET` | `/api/v1/zjw/questions/{source_question_id}` | 查询单题预览、来源元数据、关联 draft/question | 必交付 |
 | `POST` | `/api/v1/zjw/questions/{source_question_id}/retry` | 题目级重试 split_match/draft/classify | 必交付 |
 | `GET` | `/api/v1/zjw/assets/questions/{source_question_id}/preview.png` | 受控读取单题 PNG | 必交付 |
+| `POST` | `/api/v1/question-drafts/{draft_id}/publish-to-question` | 用草稿更新既有正式题，并回写 ZJW 来源历史 | 必交付 |
+| `GET` | `/api/v1/questions/{question_id}/zjw-source-history` 或等价详情扩展 | 从正式题反查 ZJW 多版本来源历史 | 必交付 |
 
 #### 5.3.2 `POST /api/v1/zjw/imports/urls`
 
@@ -832,6 +837,51 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 
 允许的题目重试阶段：`split_match`、`draft`、`classify`。题目重试不得自动触发 MinerU。
 
+#### 5.3.8 更新已有正式题与来源历史
+
+ZJW 审核发布有两条人工确认路径：
+
+- 新建正式题：沿用 `POST /api/v1/question-drafts/{draft_id}/publish`，创建新的 `questions` 行，并把该草稿对应的 `zjw_question_draft_links` 置为 `published`、回写 `question_id`。
+- 更新已有正式题：使用 `POST /api/v1/question-drafts/{draft_id}/publish-to-question`，用当前草稿覆盖一个已存在的正式题内容，同时保留正式题历史来源。
+
+更新已有正式题请求：
+
+```json
+{
+  "question_id": "uuid",
+  "version": 7,
+  "mode": "normal"
+}
+```
+
+处理约束：
+
+- `question_id` 必须属于同租户，且目标正式题未删除。
+- `version` 必须等于正式题当前版本；冲突时返回 `VERSION_CONFLICT`，前端提示用户重新加载目标正式题后再确认。
+- 发布校验强度沿用普通发布的 `strict/normal/quick`，但重复题检查必须排除目标正式题自身，避免“用新草稿更新同一道题”被自身重复阻断。
+- 更新成功后，正式题 `version += 1`，`source_draft_id` 指向本次草稿，内容、答案、解析、元数据按草稿覆盖。
+- 写入 `QuestionLineage(action=edited)`，`changes.source` 标记为 `publish_to_existing_question`，用于正式题编辑审计。
+- 本草稿对应的 `zjw_question_draft_links` 置为 `published` 并回写同一个 `question_id`；关联的 `zjw_source_questions.current_question_id/status` 同步更新。
+- 已经发布的旧 ZJW link 保持 `published`，不得被删除、覆盖或置为 `superseded`。同一 `question_id` 可以对应多个历史来源版本 link。
+
+更新成功响应与普通单草稿发布一致：
+
+```json
+{
+  "question_id": "uuid",
+  "draft_id": "uuid",
+  "quality_status": "published",
+  "warnings": []
+}
+```
+
+正式题来源历史查询必须以 `question_id` 为入口，可以实现为独立接口 `/api/v1/questions/{question_id}/zjw-source-history`，也可以作为正式题详情响应的按需扩展字段。响应至少包含：
+
+- `question_id` 和正式题当前 `version`。
+- 每条历史 link 的 `source_question_id`、`source_version`、`source_order`、`draft_id`、`split_run_id`、`render_id`、`file_id`、`processing_task_id`、`status`、`published_at/created_at`。
+- 来源试卷标题、详情页 URL、题号、题型、难度提示和主要质量告警。
+- 当前主要来源判定字段，例如“是否为 `questions.source_draft_id` 对应 link”或显式 `is_current_source`。不得用“最新创建的 link”替代明确判定。
+
 ### 5.4 数据模型
 
 #### 5.4.1 复用现有表
@@ -845,6 +895,7 @@ POST /api/v1/zjw/questions/{source_question_id}/retry
 | `question_drafts` | 审核前题目内容，多草稿共享同一 `file_id` | 不新增来源元数据大字段 |
 | `question_metadata_suggestions` | 来源标签和 LLM 分类建议 | 不把外部知识点直接写死为正式元数据 |
 | `questions` | 审核发布后的正式题库 | 来源题不得绕过审核直接发布 |
+| `question_lineage` | 草稿新建正式题、草稿更新已有正式题和后续人工编辑的审计链 | 不用覆盖式更新替代版本审计 |
 
 `import_batches.source_type` 说明：
 
@@ -1395,6 +1446,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 | `UNSUPPORTED_INPUT_URL_TYPE` | 纯关键词、账号页、验证码页、付费页或不支持的列表路径 | 否 |
 | `UNSUPPORTED_SOURCE_URL` | URL 域名或形态不支持 | 否 |
 | `UNSUPPORTED_SPLIT_STRATEGY` | 文档类型和切题策略组合不支持 | 否 |
+| `VERSION_CONFLICT` | 更新已有正式题时目标题版本已变化 | 重新加载目标题后人工确认 |
 | `ZJW_BLOCKED` | 登录/验证码/付费/访问受限 | 仅人工处理 |
 | `ZJW_COLLECT_FAILED` | collector 失败 | 可从 collect 重试 |
 | `ZJW_PARSE_FAILED` | 没有可用题目 DOM | 可从 parse 重试 |
@@ -1739,6 +1791,8 @@ ZJW 特有行为：
 - 浏览器 payload 导入使用单独操作，但在批次详情中展示同一套来源 URL 追溯信息。
 - 批次页展示 URL 输入行、rejected/blocked/skipped 原因、父级列表 URL -> 派生详情页 URL 映射、试卷级状态以及计划/实际 MinerU 调用数。
 - 审核页进入来源抽屉时必须从当前 `QuestionDraft` 稳定解析来源题：优先使用草稿详情中的 `binding_detail.source_question_id` 或等价字段；如果草稿详情无法保证该字段，新增按 `draft_id` 查询 ZJW 来源详情的薄接口。前端不得按 `file_id`、当前最新 render 或队列索引推断来源版本。
+- ZJW 草稿必须提供“更新已有题”动作，用于 refresh 后的新草稿替换同一道正式题。前端可以先允许输入正式题 ID；后续可从重复候选、旧来源历史或搜索弹窗选择正式题。调用更新接口前必须读取目标正式题详情拿到当前 `version`，接口返回版本冲突时提示用户重新确认，不得静默重试覆盖。
+- 正式题详情页或来源历史入口必须展示 ZJW 多版本来源历史，至少能看到旧来源版本和 refresh 后新来源版本同时指向同一个 `question_id`。该视图应按需展开，不把所有 raw HTML、preview 和 split evidence 一次性铺在正式题详情页。
 - 审核页改为聚焦工作区：
   - 左侧：紧凑草稿队列，带筛选和低置信 badge。
   - 中间：当前题题干/答案/解析编辑区。
@@ -1772,8 +1826,8 @@ ZJW 特有行为：
 | REQ-008 | 纯试卷规则切题器、ZJW pipeline bridge | fixture 规则切题测试，确认不调用 LLM；刷新复用 `file_id` 时不清空旧版本草稿 |
 | REQ-009 | 讲义 LLM 切题器、ZJW pipeline bridge | 讲义 fixture 路由到 LLM mock；真实 split stage 命中 handout 上下文时走讲义路径而不是纯试卷规则或通用 LLM splitter |
 | REQ-010 | 草稿构建器 | 一个 file 生成多个草稿测试 |
-| REQ-011 | 草稿关联和追溯 API | 追溯 API 测试 |
-| REQ-012 | 审核 UX/API 预览 | 组件/API 契约测试 |
+| REQ-011 | 草稿关联、`publish-to-question`、正式题来源历史 API | 发布回写测试、refresh 后更新已有正式题测试、按 `question_id` 反查多版本来源历史测试 |
+| REQ-012 | 审核 UX/API 预览、更新已有题交互 | 组件/API 契约测试、版本冲突提示测试、来源历史按需展开测试 |
 | REQ-013 | 重试 API、ZJW pipeline bridge | 试卷/题目重试测试；`/retry` 不创建新来源版本且不接受 refresh |
 | REQ-014 | Collector 策略 | blocked fixture 测试 |
 | REQ-015 | 浏览器 payload API、URL 输入服务、parser 入口 | 浏览器 payload `source_url` 来源追溯集成测试 |
