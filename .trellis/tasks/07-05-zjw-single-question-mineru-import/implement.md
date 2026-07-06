@@ -102,7 +102,8 @@
 - [x] 版本化迁移前置完成：
   - `zjw_source_questions.source_version INTEGER NOT NULL DEFAULT 1`。
   - `zjw_source_questions.is_current BOOLEAN NOT NULL DEFAULT true`。
-  - 当前版本唯一约束，以及带 `source_version` 的题序、题号/hash、external_question_id 唯一约束。
+  - 当前版本题序唯一约束，以及带 `source_version` 的题序唯一约束。
+  - `external_question_id` 和题号/hash 只能作为重复风险查询和告警依据；若早期迁移已建相关唯一索引，Phase 8 必须追加迁移改为普通索引或删除。
 - [x] refresh 服务测试确认旧来源题版本不会被覆盖。
 - [x] 新增后端 HTML 解析依赖到 `backend/requirements.txt`；默认采用 `beautifulsoup4` + 标准库 `html.parser`，如引入 `lxml` 必须同步锁定依赖和测试。
 - [x] 新增模块：
@@ -439,6 +440,10 @@
   - 来源 URL。
   - split evidence。
   - task/split 状态。
+- [ ] 审核页来源入口稳定化：
+  - 优先从草稿详情 `binding_detail.source_question_id` 或等价字段进入 ZJW 来源详情。
+  - 如果现有草稿详情不能保证该字段，新增按 `draft_id` 查询 ZJW 来源详情的薄 API。
+  - refresh 或多个来源版本复用同一 `file_id` 时，不得按 `file_id` 或最新 render 推断当前题来源。
 - [ ] 前端审核页改造为更强交互：
   - 左侧紧凑题目队列和筛选。
   - 中间当前题编辑。
@@ -450,12 +455,15 @@
   - 试卷级：render/mineru/split。
   - 题目级：split_match/draft/classify。
 - [ ] 发布回写前补齐正式题多版本来源追溯约束：同一个 `question_id` 可以关联多个历史 `zjw_question_draft_links`；若当前 schema 存在 `uq_zjw_links_question` 这类非空 `question_id` 唯一索引，追加迁移改为普通索引，并更新模型。
+- [ ] 来源题身份约束补强：若当前 schema 存在 `uq_zjw_source_questions_external_id` 或 `uq_zjw_source_questions_no_dom` 这类 `external_question_id`、`question_no/dom_hash` 唯一索引，追加迁移改为普通索引或删除后复用查询索引，并更新模型；来源题唯一身份只由 `tenant_id/paper_id/source_version/source_order` 保证。
 
 验收：
 
 - [ ] 默认审核视图不同时铺满 PNG、Markdown、metadata、split evidence、raw HTML。
 - [ ] 用户可以按需打开来源预览和切题证据。
 - [ ] 非 ZJW 普通审核流程不受影响。
+- [ ] ZJW 草稿能稳定打开正确来源题详情；同一 `file_id` 下存在多个 render/source_version 时不会打开最新版本或其他来源题。
+- [ ] 同一 `source_version` 中 `dom_hash` 相同或题号缺失但 `source_order` 不同的两道来源题可以同时保存，并通过 `quality_flags_json` 或审核 badge 提示重复风险。
 - [ ] 发布后 link 回写 `question_id`。
 - [ ] refresh 后将新草稿发布为同一道正式题的替换/更新版本时，新旧来源版本 link 可同时保留并指向同一个 `question_id`；正式题反查来源时能看到版本历史，而不是只剩最新来源。
 
@@ -505,7 +513,7 @@
 | REQ-001 URL 导入入口 | Phase 2, Phase 7, Phase 9 | 手动单 URL、批量 URL、列表页派生详情页、非法输入 rejected、访问限制 blocked |
 | REQ-002 导入批次复用 | Phase 1, Phase 2.5, Phase 4, Phase 7 | `import_batches.source_type=zjw`，每版来源题/render/split 记录触发批次，批次能展示 URL 输入、来源试卷、任务和跳过原因 |
 | REQ-003 详情页缓存与跳过 | Phase 1, Phase 2, Phase 2.5, Phase 7 | URL/canonical/hash 去重，默认跳过，refresh 保留旧来源题、render、split、文件路径和草稿/正式题证据 |
-| REQ-004 HTML 来源题解析 | Phase 0, Phase 2 | fixture 至少 50 道题可解析，题号、题型、答案、解析、知识点、质量告警可检查 |
+| REQ-004 HTML 来源题解析 | Phase 0, Phase 2, Phase 8 | fixture 至少 50 道题可解析，题号、题型、答案、解析、知识点、质量告警可检查；来源题身份由版本内 `source_order` 锚定，hash 相同或题号缺失不阻断合法重复题 |
 | REQ-005 难度系数双轨 | Phase 2, Phase 6 | 原始系数入来源表，`difficulty_hint` 映射进入分类上下文，`0.85` 不被当作高难度 |
 | REQ-006 整卷渲染与 MinerU 成本控制 | Phase 2.5, Phase 3, Phase 4, Phase 6.5, Phase 9 | 一张试卷默认只生成一个 `File`、一个主 `ProcessingTask`、一次 MinerU 调用；refresh 不覆盖旧 render，且跨版本 render 证据不因 hash 相同被合并；批次预算区分新增调用与复用结果 |
 | REQ-007 切题策略路由 | Phase 2, Phase 5, Phase 6.5 | ZJW 默认 `pure_paper + rule`；讲义进入 LLM 辅助路径；真实 `ProcessingTask` split stage 命中 ZJW 时不走通用 LLM splitter |
@@ -513,7 +521,7 @@
 | REQ-009 讲义 LLM 切题 | Phase 5 | 讲义 fixture 路由到 LLM mock，输出契约与规则切题一致 |
 | REQ-010 草稿生成 | Phase 6, Phase 6.5, Phase 9 | 一次整卷 MinerU 结果生成多道 `QuestionDraft`，共享同一个试卷 file；refresh 复用 `file_id` 时不清空旧版本草稿 |
 | REQ-011 来源关联 | Phase 1, Phase 2.5, Phase 6, Phase 6.5, Phase 7, Phase 8, Phase 9 | 来源题、render、file、task、draft、question 和 split evidence 可双向追溯；同一正式题可保留多个历史来源版本 link |
-| REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开 |
+| REQ-012 交互式审核体验 | Phase 7, Phase 8, Phase 9 | 默认审核页不堆满全部证据，来源预览和切题证据按需打开；从草稿稳定进入对应 ZJW 来源详情，不按 `file_id` 或最新 render 推断 |
 | REQ-013 重试粒度 | Phase 5, Phase 6.5, Phase 7 | 试卷级 collect/render/mineru/split 重试；题目级 split_match/draft/classify 重试不触发 MinerU；`/retry` 不创建新来源版本 |
 | REQ-014 合规边界 | Phase 2, Phase 3, Phase 7, Phase 9 | 低频采集、数量限制、skip list、blocked 报告；CI 不访问真实站点 |
 | REQ-015 浏览器 Payload 导入 | Phase 2, Phase 3, Phase 6, Phase 7, Phase 9 | payload 不经过 collector，但必须走同一来源表、清洗、整卷渲染、切题、草稿和审核链路 |
@@ -574,6 +582,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 - `backend/app/models/zjw_*.py`
 - `backend/app/models/zjw_paper_render.py`
 - `backend/app/models/zjw_question_draft_link.py`
+- `backend/app/models/zjw_source_question.py`
 - `backend/alembic/versions/*zjw*.py`
 - `backend/app/api/drafts.py`
 - `scripts/zjw/*`
@@ -587,6 +596,7 @@ pwsh.exe -File scripts/start-dev-services.ps1
 - 组卷网默认每卷一次 MinerU，不允许实现时偷偷退回每题一次 MinerU。
 - 讲义 LLM 路径必须和组卷网 pure-paper 规则路径分开。
 - `QuestionDraft` 不新增来源元数据字段，审核页通过 link/API 反查。
+- 来源题身份不要用 `question_no/dom_hash` 硬唯一；hash 只能辅助重复风险识别，避免同卷合法重复题被数据库拒绝。
 - 所有路径写入前做 base-dir containment 校验。
 - 所有重试和 refresh 都必须保留 raw HTML、source question 版本、paper render、split run 和旧证据。
 

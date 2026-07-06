@@ -276,6 +276,7 @@ flowchart TD
 | ADR-ZJW-008 fixture 优先测试 | 自动化测试不能依赖真实站点 | REQ-016 |
 | ADR-ZJW-009 审核信息按需展开 | 避免信息密度过高影响使用 | REQ-012 |
 | ADR-ZJW-010 URL 输入证据独立建模 | 用户提交 URL、collector 派生 URL、browser payload `source_url` 必须可追溯，不能只保存最终详情页 | REQ-001, REQ-015 |
+| ADR-ZJW-011 来源题身份使用版本内顺序 | 真实试卷可能出现同题复用、题号缺失或 DOM hash 相同，来源证据不能被 hash 唯一约束误删 | REQ-004 |
 
 ## 5. 系统架构
 
@@ -676,11 +677,27 @@ API 层只负责认证、参数校验、创建批次、返回查询入口和触�
     "difficulty_coefficient": 0.85,
     "difficulty_hint": "基础",
     "knowledge_points": ["函数概念与定义域"],
-    "quality_flags": []
+    "quality_flags": [],
+    "status": "draft_created",
+    "error_code": null,
+    "error_message": null
   },
   "preview": {
     "preview_png_url": "/api/v1/zjw/assets/questions/{source_question_id}/preview.png",
     "preview_html_available": true
+  },
+  "task": {
+    "file_id": "uuid",
+    "processing_task_id": "uuid",
+    "task_status": "completed",
+    "paper_status": "draft_created"
+  },
+  "split": {
+    "split_run_id": "uuid",
+    "status": "succeeded",
+    "low_confidence_count": 0,
+    "question_count_expected": 20,
+    "question_count_matched": 20
   },
   "split_evidence": {
     "strategy": "rule",
@@ -997,10 +1014,10 @@ erDiagram
 | FK | `import_batch_id -> import_batches.id` |
 | FK | `origin_input_id -> zjw_import_url_inputs.id` |
 | FK | 可空的当前 split/draft/question 指针 |
-| 部分唯一约束 | `(tenant_id, paper_id, source_version, external_question_id) WHERE external_question_id IS NOT NULL` |
+| 索引 | `(tenant_id, paper_id, source_version, external_question_id) WHERE external_question_id IS NOT NULL`；用于查询和重复风险识别，不做唯一约束 |
 | 唯一约束 | `(tenant_id, paper_id, source_version, source_order)` |
 | 部分唯一约束 | `(tenant_id, paper_id, source_order) WHERE is_current = true`；保证当前版本同一题序只有一行 |
-| 表达式唯一约束 | `(tenant_id, paper_id, source_version, COALESCE(question_no, ''), dom_hash)`；避免 PostgreSQL 多个 `NULL` 题号绕过唯一性，同时允许 refresh 保留历史版本 |
+| 索引 | `(tenant_id, paper_id, source_version, question_no, dom_hash)`；用于重复风险识别和查询，不做唯一约束 |
 | 索引 | `(paper_id, source_version, question_no_norm)` |
 | 索引 | `(tenant_id, import_batch_id, source_version)` |
 | 索引 | `(tenant_id, origin_input_id)` |
@@ -1435,6 +1452,7 @@ URL 批量导入中的单行非法 URL 优先写入 `zjw_import_url_inputs.statu
 
 - 答案/解析缺失记为 warning。
 - DOM 有效但题号缺失时记为 warning。
+- 同一 `source_version` 内来源题身份以 `source_order` 为准。`dom_hash`、`text_hash`、`question_no` 只用于重复风险识别；即使题号为空或多个题块 DOM 完全相同，也不得通过数据库唯一约束阻断保存。payload 或 parser 发现疑似重复题块时写入 `quality_flags_json`，必要时由审核页提示人工确认。
 - 没有可用题目 DOM 是硬失败。
 - 难度系数原样保存，另行转换。
 
@@ -1530,6 +1548,12 @@ ZJW 特有行为：
 | `document_type=handout` | 规则预分段后进入 `handout_llm_splitter` |
 | ZJW 默认且无覆盖 | `paper_rule_splitter` |
 | 纯试卷检测置信度低 | 规则切题 + warning；用户可按讲义重跑，不静默切换到 LLM |
+
+自动检测边界：
+
+- 只有用户明确选择 `document_type=handout`，或检测器基于讲解段落占比、例题/变式/练习混排、题号连续性缺失等信号给出高置信讲义判断时，才允许进入讲义 LLM 路径。
+- “纯试卷置信度低”不是“讲义置信度高”。该情况继续执行规则切题并记录 warning，避免因为模糊判断产生额外 LLM 成本。
+- 路由结果必须记录 `route_reason`、检测信号摘要和人工覆盖信息，便于审核页和重试入口解释为什么使用当前策略。
 
 与现有导入流水线的衔接：
 
@@ -1637,6 +1661,7 @@ ZJW 特有行为：
 - 在导入中心或来源导入视图增加 ZJW URL 导入入口，包含单 URL 输入框和多行批量粘贴区域。
 - 浏览器 payload 导入使用单独操作，但在批次详情中展示同一套来源 URL 追溯信息。
 - 批次页展示 URL 输入行、rejected/blocked/skipped 原因、父级列表 URL -> 派生详情页 URL 映射、试卷级状态以及计划/实际 MinerU 调用数。
+- 审核页进入来源抽屉时必须从当前 `QuestionDraft` 稳定解析来源题：优先使用草稿详情中的 `binding_detail.source_question_id` 或等价字段；如果草稿详情无法保证该字段，新增按 `draft_id` 查询 ZJW 来源详情的薄接口。前端不得按 `file_id`、当前最新 render 或队列索引推断来源版本。
 - 审核页改为聚焦工作区：
   - 左侧：紧凑草稿队列，带筛选和低置信 badge。
   - 中间：当前题题干/答案/解析编辑区。
@@ -1683,7 +1708,7 @@ ZJW 特有行为：
 
 1. 创建 `zjw_import_url_inputs`。
 2. 创建 `zjw_source_papers`。
-3. 创建 `zjw_source_questions`，包含 `source_version`、`is_current`、`origin_input_id`、`import_batch_id`，并使用当前版本部分唯一约束保证 refresh 不覆盖旧来源题证据。
+3. 创建 `zjw_source_questions`，包含 `source_version`、`is_current`、`origin_input_id`、`import_batch_id`，并使用当前版本题序唯一约束保证 refresh 不覆盖旧来源题证据。不要为 `external_question_id` 或 `(question_no, dom_hash)` 建唯一约束；这些字段只能作为普通索引或重复风险查询条件，避免误拒同卷合法重复题。
 4. 创建 `zjw_paper_renders`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证 render 可追溯到生成它的来源版本和批次；如早期迁移已存在 `(tenant_id, paper_id, render_hash)` 唯一约束，补充迁移必须改为 `(tenant_id, paper_id, source_version, render_hash)`，避免 refresh 后 hash 相同却丢失新批次追溯。
 5. 如基础迁移尚未包含 render/task 显式绑定，补充迁移为 `zjw_paper_renders` 增加可空 `processing_task_id` 及 `(tenant_id, processing_task_id)` 索引；File Bridge 在创建或复用任务后写回该字段，用于 split 阶段唯一解析当前 render/source_version。
 6. 创建 `zjw_split_runs`，包含 `source_version`、`origin_input_id`、`import_batch_id`，保证切题运行可追溯到生成它的来源版本和批次。
@@ -1693,6 +1718,8 @@ ZJW 特有行为：
 10. 添加 SQLAlchemy model，并从 `backend/app/models/__init__.py` 导出。
 
 如果早期迁移已经为 `zjw_question_draft_links.question_id` 创建了 `(tenant_id, question_id) WHERE question_id IS NOT NULL` 唯一索引，必须追加迁移将其改为普通索引。该字段需要支持同一正式题关联多个历史来源版本 link，不能用唯一约束破坏 refresh 后的发布追溯。
+
+如果早期迁移已经为 `zjw_source_questions` 创建了 `(tenant_id, paper_id, source_version, external_question_id)` 或 `(tenant_id, paper_id, source_version, COALESCE(question_no, ''), dom_hash)` 唯一索引，必须追加迁移将其改为普通索引或删除后复用现有查询索引。来源题去重由 parser/payload adapter 在服务层显式产出 warning 或跳过报告，数据库只保证 `source_version + source_order` 唯一。
 
 除 `import_batches.source_type` 外不修改既有表结构；`source_type` 带默认值且回填既有行，不影响现有普通导入。除非实现时发现既有 `files`/`processing_tasks` 缺少必要索引。
 
