@@ -166,6 +166,8 @@ class ZjwSourceQuestionDetailResponse(BaseModel):
     paper: dict[str, Any]
     metadata: dict[str, Any]
     preview: dict[str, Any]
+    task: dict[str, Any] | None = None
+    split: dict[str, Any] | None = None
     split_evidence: dict[str, Any] | None = None
     links: dict[str, UUID | None]
 

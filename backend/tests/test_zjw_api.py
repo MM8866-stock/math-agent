@@ -196,6 +196,11 @@ async def test_browser_payload_api_uses_questions_array_and_exposes_preview(
     assert detail_resp.status_code == 200
     detail = detail_resp.json()
     assert detail["metadata"]["difficulty_hint"] == "基础"
+    assert detail["task"]["paper_status"] == "draft_created"
+    assert detail["task"]["processing_task_id"]
+    assert detail["task"]["task_status"] == "queued"
+    assert detail["split"]["status"] == "succeeded"
+    assert detail["split"]["split_strategy"] == "rule"
     preview_url = detail["preview"]["preview_png_url"]
     preview_resp = await client.get(preview_url)
     assert preview_resp.status_code == 200

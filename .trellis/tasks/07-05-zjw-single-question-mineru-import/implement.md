@@ -430,7 +430,7 @@
 
 交付物：
 
-- [ ] 后端审核详情或 ZJW preview API 返回：
+- [x] 后端审核详情或 ZJW preview API 返回：
   - preview PNG URL。
   - 来源题型。
   - 来源题版本号和是否当前版本。

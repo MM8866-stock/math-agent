@@ -18,6 +18,7 @@ from app.models.file import File
 from app.models.import_batch import ImportBatch
 from app.models.ocr_block import OcrBlock
 from app.models.parsed_page import ParsedPage
+from app.models.processing_task import ProcessingTask
 from app.models.zjw_import_url_input import ZjwImportUrlInput
 from app.models.zjw_paper_render import ZjwPaperRender
 from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
@@ -870,6 +871,11 @@ async def get_zjw_source_question_detail(
     paper = await _get_paper_or_404(db, tenant_id=tenant_id, paper_id=source_question.paper_id)
     link = await _active_or_latest_link(db, tenant_id=tenant_id, source_question_id=source_question.id)
     split_run = await db.get(ZjwSplitRun, link.split_run_id) if link else None
+    task = (
+        await db.get(ProcessingTask, split_run.processing_task_id)
+        if split_run and split_run.processing_task_id
+        else None
+    )
     render_id = split_run.render_id if split_run else None
     return ZjwSourceQuestionDetailResponse(
         source_question_id=source_question.id,
@@ -903,6 +909,8 @@ async def get_zjw_source_question_detail(
             else None,
             "preview_html_available": bool(source_question.preview_html_path),
         },
+        task=_task_status_dict(task, paper=paper, split_run=split_run),
+        split=_split_status_dict(split_run),
         split_evidence=_split_evidence(link, split_run),
         links={
             "draft_id": link.draft_id if link else None,
@@ -1398,6 +1406,58 @@ def _split_evidence(
         "block_ids": link.block_ids_json,
         "confidence": float(link.split_confidence) if link.split_confidence is not None else None,
         "warnings": evidence.get("warnings") or [],
+    }
+
+
+def _enum_value(value: Any) -> Any:
+    if hasattr(value, "value"):
+        return value.value
+    return value
+
+
+def _task_status_dict(
+    task: ProcessingTask | None,
+    *,
+    paper: ZjwSourcePaper,
+    split_run: ZjwSplitRun | None,
+) -> dict[str, Any] | None:
+    if task is None and split_run is None:
+        return {
+            "file_id": None,
+            "processing_task_id": None,
+            "task_status": None,
+            "current_stage": None,
+            "target_step": None,
+            "paper_status": paper.status,
+            "error_code": None,
+            "error_message": None,
+        }
+    return {
+        "file_id": split_run.file_id if split_run else task.file_id if task else None,
+        "processing_task_id": split_run.processing_task_id if split_run else task.id if task else None,
+        "task_status": _enum_value(task.status) if task else None,
+        "current_stage": _enum_value(task.current_stage) if task else None,
+        "target_step": task.target_step if task else None,
+        "paper_status": paper.status,
+        "error_code": task.error_code if task else None,
+        "error_message": task.error_message if task else None,
+    }
+
+
+def _split_status_dict(split_run: ZjwSplitRun | None) -> dict[str, Any] | None:
+    if split_run is None:
+        return None
+    return {
+        "split_run_id": split_run.id,
+        "status": split_run.status,
+        "document_type": split_run.document_type,
+        "split_strategy": split_run.split_strategy,
+        "rule_version": split_run.rule_version,
+        "low_confidence_count": split_run.low_confidence_count,
+        "question_count_expected": split_run.question_count_expected,
+        "question_count_matched": split_run.question_count_matched,
+        "error_code": split_run.error_code,
+        "error_message": split_run.error_message,
     }
 
 
