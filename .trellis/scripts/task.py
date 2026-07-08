@@ -305,6 +305,7 @@ def show_usage() -> None:
 
 Usage:
   python task.py create <title>                     Create new task directory
+  python task.py create <title> --complex           Create indexed design/implement shards
   python task.py create <title> --package <pkg>     Create task for a specific package
   python task.py create <title> --parent <dir>      Create task as child of parent
   python task.py add-context <dir> <jsonl> <path> [reason]  Add entry to jsonl
@@ -331,6 +332,7 @@ List options:
 
 Examples:
   python task.py create "Add login feature" --slug add-login
+  python task.py create "Import pipeline rewrite" --slug import-rewrite --complex
   python task.py create "Add login feature" --slug add-login --package cli
   python task.py create "Child task" --slug child --parent .trellis/tasks/01-21-parent
   python task.py add-context <dir> implement .trellis/spec/cli/backend/auth.md "Auth guidelines"
@@ -398,6 +400,11 @@ def main() -> int:
     p_create.add_argument("--description", "-d", help="Task description")
     p_create.add_argument("--parent", help="Parent task directory (establishes subtask link)")
     p_create.add_argument("--package", help="Package name for monorepo projects")
+    p_create.add_argument(
+        "--complex",
+        action="store_true",
+        help="Create indexed design/implement artifacts and shard directories for a complex task",
+    )
 
     # add-context
     p_add = subparsers.add_parser("add-context", help="Add context entry")

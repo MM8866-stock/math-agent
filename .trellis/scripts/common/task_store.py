@@ -185,8 +185,130 @@ def _default_prd_content(title: str, description: str | None = None) -> str:
 
 - Keep `prd.md` focused on requirements, constraints, and acceptance criteria.
 - Lightweight tasks can remain PRD-only.
-- For complex tasks, add `design.md` for technical design and `implement.md` for execution planning before `task.py start`.
+- For complex tasks, use `task.py create --complex` or add indexed `design.md` / `implement.md` plus `design/` / `implement/` shards before `task.py start`.
 """
+
+
+def _default_design_content(title: str) -> str:
+    """Return the root design index for complex tasks."""
+    heading = title.strip() or "Untitled task"
+    return f"""# Design: {heading}
+
+## Purpose
+
+This file is the design index and contract. Keep detailed material in `design/` shards.
+
+## Architecture Summary
+
+- TBD
+
+## Boundaries
+
+- In scope: TBD
+- Out of scope: TBD
+
+## Contracts
+
+- API / interface contracts: see `design/02-api-contract.md`
+- Data model / migration contracts: see `design/03-db-model.md`
+- Frontend state / UI contracts: see `design/04-frontend-state.md`
+
+## Decisions
+
+- Final decisions live in `design/90-decisions.md`.
+
+## Risks
+
+- Open risks and rollback notes live in `design/99-risks.md`.
+
+## Shard Index
+
+- `design/00-overview.md` — technical overview and module map
+- `design/01-data-flow.md` — data flow and layer boundaries
+- `design/02-api-contract.md` — API / command / event contracts
+- `design/03-db-model.md` — database, migration, persistence contracts
+- `design/04-frontend-state.md` — frontend state and UI contracts
+- `design/90-decisions.md` — accepted decisions only
+- `design/99-risks.md` — risks, unknowns, rollback notes
+"""
+
+
+def _default_implement_content(title: str) -> str:
+    """Return the root implementation index for complex tasks."""
+    heading = title.strip() or "Untitled task"
+    return f"""# Implementation Plan: {heading}
+
+## Purpose
+
+This file is the execution index. Keep step-level implementation details in `implement/` shards.
+
+## Execution Waves
+
+1. TBD
+
+## Dependencies
+
+- TBD
+
+## Validation Gates
+
+- Backend changes: `ruff check app/` -> `python -m pytest tests/`
+- Database / migration changes: also run `alembic upgrade head`
+- Frontend changes: `npm run lint` -> `npm test` -> `npm run build`
+
+## Rollback Plan
+
+- Detailed rollout / rollback notes live in `implement/99-rollout.md`.
+
+## Shard Index
+
+- `implement/01-backend.md` — backend changes, tests, validation
+- `implement/02-frontend.md` — frontend changes, tests, validation
+- `implement/03-migration.md` — migrations, compatibility, data repair
+- `implement/04-tests.md` — test matrix and manual verification
+- `implement/99-rollout.md` — rollout, rollback, operational notes
+"""
+
+
+def _write_if_missing(path: Path, content: str) -> None:
+    """Write a UTF-8 file without overwriting existing planning artifacts."""
+    if not path.exists():
+        path.write_text(content, encoding="utf-8")
+
+
+def _ensure_complex_task_structure(task_dir: Path, title: str) -> None:
+    """Create indexed planning artifacts for a complex Trellis task."""
+    _write_if_missing(task_dir / "design.md", _default_design_content(title))
+    _write_if_missing(task_dir / "implement.md", _default_implement_content(title))
+
+    design_dir = task_dir / "design"
+    implement_dir = task_dir / "implement"
+    reviews_dir = task_dir / "reviews"
+    design_dir.mkdir(exist_ok=True)
+    implement_dir.mkdir(exist_ok=True)
+    reviews_dir.mkdir(exist_ok=True)
+
+    design_shards = {
+        "00-overview.md": "# Design Overview\n\n## Module Map\n\n- TBD\n\n## Compatibility\n\n- TBD\n",
+        "01-data-flow.md": "# Data Flow\n\n## Flow\n\nSource -> Transform -> Store -> Retrieve -> Display\n\n## Boundary Contracts\n\n- TBD\n",
+        "02-api-contract.md": "# API / Interface Contract\n\n## Inputs\n\n- TBD\n\n## Outputs\n\n- TBD\n\n## Errors\n\n- TBD\n",
+        "03-db-model.md": "# Database / Persistence Contract\n\n## Schema Changes\n\n- TBD\n\n## Migration Notes\n\n- TBD\n\n## Backward Compatibility\n\n- TBD\n",
+        "04-frontend-state.md": "# Frontend State / UI Contract\n\n## State Shape\n\n- TBD\n\n## User Flows\n\n- TBD\n\n## Edge Cases\n\n- TBD\n",
+        "90-decisions.md": "# Decisions\n\nRecord accepted decisions only. Move rejected options to research or risks.\n\n- TBD\n",
+        "99-risks.md": "# Risks\n\n## Open Questions\n\n- TBD\n\n## Risk Register\n\n- TBD\n\n## Rollback Triggers\n\n- TBD\n",
+    }
+    for name, content in design_shards.items():
+        _write_if_missing(design_dir / name, content)
+
+    implement_shards = {
+        "01-backend.md": "# Backend Implementation\n\n## Files / Modules\n\n- TBD\n\n## Steps\n\n- [ ] TBD\n\n## Validation\n\n- [ ] `ruff check app/`\n- [ ] `python -m pytest tests/`\n",
+        "02-frontend.md": "# Frontend Implementation\n\n## Files / Modules\n\n- TBD\n\n## Steps\n\n- [ ] TBD\n\n## Validation\n\n- [ ] `npm run lint`\n- [ ] `npm test`\n- [ ] `npm run build`\n",
+        "03-migration.md": "# Migration / Compatibility\n\n## Migration Steps\n\n- [ ] TBD\n\n## Compatibility Checks\n\n- [ ] TBD\n\n## Validation\n\n- [ ] `alembic upgrade head`\n",
+        "04-tests.md": "# Test Matrix\n\n## Automated Tests\n\n- [ ] TBD\n\n## Manual / E2E Checks\n\n- [ ] TBD\n\n## Acceptance Criteria Mapping\n\n- [ ] TBD\n",
+        "99-rollout.md": "# Rollout / Rollback\n\n## Rollout Plan\n\n- TBD\n\n## Rollback Plan\n\n- TBD\n\n## Operational Checks\n\n- TBD\n",
+    }
+    for name, content in implement_shards.items():
+        _write_if_missing(implement_dir / name, content)
 
 
 # =============================================================================
@@ -298,6 +420,9 @@ def cmd_create(args: argparse.Namespace) -> int:
             encoding="utf-8",
         )
 
+    if getattr(args, "complex", False):
+        _ensure_complex_task_structure(task_dir, args.title)
+
     # Seed implement.jsonl / check.jsonl for sub-agent-capable platforms.
     # Agent curates real entries during planning when the task needs them.
     # Agent-less platforms (Kilo / Antigravity / Devin) skip this — they
@@ -353,7 +478,10 @@ def cmd_create(args: argparse.Namespace) -> int:
     print(colored("Next steps:", Colors.BLUE), file=sys.stderr)
     print("  - Fill prd.md with requirements and acceptance criteria", file=sys.stderr)
     print("  - Lightweight task: PRD-only is valid", file=sys.stderr)
-    print("  - Complex task: add design.md and implement.md before task.py start", file=sys.stderr)
+    print(
+        "  - Complex task: use indexed design.md / implement.md and shard details under design/ and implement/",
+        file=sys.stderr,
+    )
     if seeded_jsonl:
         print(
             "  - Curate implement.jsonl / check.jsonl as spec/research manifests when sub-agents need context",

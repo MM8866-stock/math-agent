@@ -39,11 +39,12 @@ python ./.trellis/scripts/get_context.py --mode packages   # list packages / lay
 
 ### Task System
 
-Every task has its own directory under `.trellis/tasks/{MM-DD-name}/` holding `task.json`, `prd.md`, optional `design.md`, optional `implement.md`, optional `research/`, and context manifests (`implement.jsonl`, `check.jsonl`) for sub-agent-capable platforms.
+Every task has its own directory under `.trellis/tasks/{MM-DD-name}/` holding `task.json`, `prd.md`, optional `design.md`, optional `implement.md`, optional `design/`, optional `implement/`, optional `reviews/`, optional `research/`, and context manifests (`implement.jsonl`, `check.jsonl`) for sub-agent-capable platforms.
 
 ```bash
 # Task lifecycle
 python ./.trellis/scripts/task.py create "<title>" [--slug <name>] [--parent <dir>]
+python ./.trellis/scripts/task.py create "<title>" --complex  # add indexed design/implement shards
 python ./.trellis/scripts/task.py start <name>          # set active task (session-scoped when available)
 python ./.trellis/scripts/task.py current --source      # show active task and source
 python ./.trellis/scripts/task.py finish                # clear active task (triggers after_finish hooks)
@@ -158,10 +159,47 @@ Phase 3: Finish  → verify, update spec, commit, and wrap up
 ### Planning Artifacts
 
 - `prd.md` — requirements, constraints, and acceptance criteria. Do not put technical design or execution checklists here.
-- `design.md` — technical design for complex tasks: boundaries, contracts, data flow, tradeoffs, compatibility, rollout / rollback shape.
-- `implement.md` — execution plan for complex tasks: ordered checklist, validation commands, review gates, and rollback points.
+- `design.md` — technical design index for complex tasks: summary, boundaries, contracts, decisions, risks, and links to detailed design shards. Do not let this become a long scratchpad.
+- `implement.md` — execution index for complex tasks: ordered waves, dependencies, validation gates, rollback points, and links to detailed implementation shards.
+- `design/` — detailed technical shards for large tasks, such as data flow, API contracts, database model, frontend state, decisions, and risks.
+- `implement/` — detailed execution shards for large tasks, such as backend steps, frontend steps, migrations, test matrix, and rollout.
 - `implement.jsonl` / `check.jsonl` — spec and research manifests for sub-agent context. They do not replace `implement.md`.
-- Lightweight tasks may be PRD-only. Complex tasks must have `prd.md`, `design.md`, and `implement.md` before `task.py start`.
+- Lightweight tasks may be PRD-only. Complex tasks must have `prd.md`, indexed `design.md`, and indexed `implement.md` before `task.py start`; large multi-layer tasks must also use `design/` and `implement/` shards.
+
+### Large Task Document Structure
+
+Use root planning files as **indexes and contracts**, not dumping grounds:
+
+```text
+<task>/
+├── prd.md
+├── design.md
+├── implement.md
+├── research/
+├── design/
+│   ├── 00-overview.md
+│   ├── 01-data-flow.md
+│   ├── 02-api-contract.md
+│   ├── 03-db-model.md
+│   ├── 04-frontend-state.md
+│   ├── 90-decisions.md
+│   └── 99-risks.md
+├── implement/
+│   ├── 01-backend.md
+│   ├── 02-frontend.md
+│   ├── 03-migration.md
+│   ├── 04-tests.md
+│   └── 99-rollout.md
+└── reviews/
+```
+
+Rules:
+
+- Keep each artifact single-purpose: `prd.md` says what must be true, `design/` says why and how the system should work, `implement/` says what to change and how to verify it.
+- If a root `design.md` or `implement.md` grows beyond roughly 200 lines, split details into shards and leave only the index, final contracts, and links in the root file.
+- Put final accepted decisions in `design/90-decisions.md`; put open risks, rejected options, and rollback triggers in `design/99-risks.md`.
+- Put step-level checklists in `implement/*.md`; keep `implement.md` focused on wave ordering, dependencies, validation gates, and rollback boundaries.
+- If the scope contains several independently verifiable deliverables, prefer parent/child tasks over one huge task directory.
 
 ### Parent / Child Task Trees
 
@@ -191,7 +229,7 @@ Complex task: ask the user if you can create a Trellis task and enter the planni
 
 [workflow-state:planning]
 Load `trellis-brainstorm`; stay in planning.
-Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, `design.md`, and `implement.md`; ask for review before `task.py start`.
+Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, indexed `design.md`, and indexed `implement.md`; large tasks also need `design/` and `implement/` shards before review and `task.py start`.
 Multi-deliverable scope: consider a parent task plus independently verifiable child tasks; dependencies must be written in child artifacts, not implied by tree position.
 Sub-agent mode: curate `implement.jsonl` and `check.jsonl` as spec/research manifests before start.
 [/workflow-state:planning]
@@ -204,7 +242,7 @@ Sub-agent mode: curate `implement.jsonl` and `check.jsonl` as spec/research mani
 
 [workflow-state:planning-inline]
 Load `trellis-brainstorm`; stay in planning.
-Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, `design.md`, and `implement.md`; ask for review before `task.py start`.
+Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, indexed `design.md`, and indexed `implement.md`; large tasks also need `design/` and `implement/` shards before review and `task.py start`.
 Multi-deliverable scope: consider a parent task plus independently verifiable child tasks; dependencies must be written in child artifacts, not implied by tree position.
 Inline mode: skip jsonl curation; Phase 2 reads artifacts/specs via `trellis-before-dev`.
 [/workflow-state:planning-inline]
@@ -226,7 +264,7 @@ Sub-agent dispatch protocol applies to all platforms and all sub-agents, includi
 Tools: `trellis-implement` / `trellis-research` are sub-agent types only (Task/Agent tool, NOT Skill; there is no skill by these names). `trellis-update-spec` is a skill. `trellis-check` exists as both; prefer the Agent form when verifying after code changes.
 Flow: `trellis-implement` -> `trellis-check` -> `trellis-update-spec` -> commit (Phase 3.4) -> `/trellis:finish-work`.
 Main-session default: dispatch implement/check sub-agents. Sub-agent self-exemption: if already running as `trellis-implement`, do NOT spawn another `trellis-implement` or `trellis-check`; if already running as `trellis-check`, do NOT spawn another `trellis-check` or `trellis-implement`. Dispatch is main session only.
-Dispatch prompt starts with `Active task: <task path from task.py current>`. Read context: jsonl entries -> `prd.md` -> `design.md if present` -> `implement.md if present`.
+Dispatch prompt starts with `Active task: <task path from task.py current>`. Read context: jsonl entries -> `prd.md` -> root `design.md` / `implement.md` -> relevant shards under `design/` and `implement/`.
 [/workflow-state:in_progress]
 
 <!-- Per-turn breadcrumb: shown while status='in_progress' when
@@ -237,7 +275,7 @@ Dispatch prompt starts with `Active task: <task path from task.py current>`. Rea
 [workflow-state:in_progress-inline]
 Flow: `trellis-before-dev` -> edit -> `trellis-check` -> validation -> `trellis-update-spec` -> commit (Phase 3.4) -> `/trellis:finish-work`.
 Do not dispatch implement/check sub-agents in inline mode.
-Read context: `prd.md` -> `design.md if present` -> `implement.md if present`, plus relevant spec/research loaded by skills.
+Read context: `prd.md` -> root `design.md` / `implement.md` if present -> relevant shards under `design/` and `implement/`, plus relevant spec/research loaded by skills.
 [/workflow-state:in_progress-inline]
 
 ### Phase 3: Finish
@@ -338,7 +376,8 @@ The brainstorm skill will guide you to:
 - Update `prd.md` immediately after each user answer
 - Split large scopes into a parent task plus child tasks when the deliverables can be verified independently
 - Keep `prd.md` focused on requirements and acceptance criteria
-- For complex tasks, produce `design.md` and `implement.md` before implementation starts
+- For complex tasks, produce indexed `design.md` and `implement.md` before implementation starts
+- For large multi-layer tasks, create shard directories with `task.py create --complex` or manually maintain `design/` and `implement/`
 
 When considering a parent/child split:
 - Use a parent task when one request contains several independently verifiable deliverables.
@@ -441,7 +480,7 @@ After artifact review, flip the task status to `in_progress`:
 python ./.trellis/scripts/task.py start <task-dir>
 ```
 
-For lightweight tasks, `prd.md` can be enough. For complex tasks, `prd.md`, `design.md`, and `implement.md` must exist and be reviewed before start. On sub-agent-dispatch platforms, `implement.jsonl` and `check.jsonl` must both have real curated entries before start. Runtime consumers tolerate missing or seed-only manifests for compatibility, but that tolerance is not a planning-ready state.
+For lightweight tasks, `prd.md` can be enough. For complex tasks, `prd.md`, indexed `design.md`, and indexed `implement.md` must exist and be reviewed before start. For large multi-layer tasks, the referenced `design/` and `implement/` shards must also exist and be coherent before start. On sub-agent-dispatch platforms, `implement.jsonl` and `check.jsonl` must both have real curated entries before start. Runtime consumers tolerate missing or seed-only manifests for compatibility, but that tolerance is not a planning-ready state.
 
 After this command succeeds, the breadcrumb auto-switches to `[workflow-state:in_progress]`, and the rest of Phase 2 / 3 follows.
 
@@ -457,6 +496,7 @@ If `task.py start` errors with a session-identity message (no context key from h
 | `research/` has artifacts (complex tasks) | recommended |
 | `design.md` exists (complex tasks) | ✅ |
 | `implement.md` exists (complex tasks) | ✅ |
+| `design/` and `implement/` shards exist (large multi-layer tasks) | ✅ |
 
 [Claude Code, Cursor, OpenCode, codex-sub-agent, Kiro, Gemini, Qoder, CodeBuddy, Copilot, Droid, Pi, ZCode, Reasonix, Trae]
 
@@ -482,7 +522,7 @@ Spawn the implement sub-agent:
 
 The platform hook/plugin auto-handles:
 - Reads `implement.jsonl` and injects referenced spec/research files into the agent prompt
-- Injects `prd.md`, `design.md` if present, and `implement.md` if present
+- Injects `prd.md`, root `design.md` / `implement.md` if present, and relevant shards under `design/` and `implement/`
 
 [/Claude Code, Cursor, OpenCode, CodeBuddy, Droid, Pi]
 
@@ -495,7 +535,7 @@ Spawn the implement sub-agent:
 - **Dispatch prompt guard**: The prompt MUST start with `Active task: <task path>`, then explicitly say the spawned agent is already `trellis-implement` and must implement directly without spawning another `trellis-implement` / `trellis-check`.
 
 The pull-based sub-agent definition auto-handles the context load requirement:
-- Resolves the active task with `task.py current --source`, then reads `prd.md`, `design.md` if present, and `implement.md` if present
+- Resolves the active task with `task.py current --source`, then reads `prd.md`, root `design.md` / `implement.md` if present, and relevant shards under `design/` and `implement/`
 - Reads `implement.jsonl` and requires the agent to load each referenced spec/research file before coding
 
 [/codex-sub-agent, Gemini, Qoder, Copilot, ZCode, Reasonix, Trae]
@@ -510,14 +550,14 @@ Spawn the implement sub-agent:
 
 The platform prelude auto-handles the context load requirement:
 - Reads `implement.jsonl` and injects referenced spec/research files into the agent prompt
-- Injects `prd.md`, `design.md` if present, and `implement.md` if present
+- Injects `prd.md`, root `design.md` / `implement.md` if present, and relevant shards under `design/` and `implement/`
 
 [/Kiro]
 
 [codex-inline, Kilo, Antigravity, Devin]
 
 1. Load the `trellis-before-dev` skill to read project guidelines
-2. Read `{TASK_DIR}/prd.md`, then `design.md` if present, then `implement.md` if present
+2. Read `{TASK_DIR}/prd.md`, then root `design.md` / `implement.md` if present, then relevant shards under `design/` and `implement/`
 3. Consult materials under `{TASK_DIR}/research/`
 4. Implement the code per reviewed artifacts
 5. Run project lint and type-check
@@ -536,7 +576,7 @@ Spawn the check sub-agent:
 
 The check agent's job:
 - Review code changes against specs
-- Review code changes against `prd.md`, `design.md` if present, and `implement.md` if present
+- Review code changes against `prd.md`, root `design.md` / `implement.md` if present, and relevant shards under `design/` and `implement/`
 - Auto-fix issues it finds
 - Run lint and typecheck to verify
 
@@ -651,7 +691,7 @@ This section is for developers who want to modify the Trellis workflow itself. A
 
 Edit the corresponding step's walkthrough body in the Phase 1 / 2 / 3 sections above. Critical invariants:
 - No active task must triage first and ask for task-creation consent before creating a Trellis task.
-- Planning must distinguish lightweight PRD-only tasks from complex tasks that require `prd.md`, `design.md`, and `implement.md` before start.
+- Planning must distinguish lightweight PRD-only tasks from complex tasks that require indexed `prd.md`, `design.md`, and `implement.md` before start; large tasks also require coherent `design/` and `implement/` shards.
 - Every required execution path must keep the Phase 3.4 commit reminder reachable before `/trellis:finish-work`.
 
 All tag blocks live in the `## Phase Index` section above, immediately after each phase summary:
