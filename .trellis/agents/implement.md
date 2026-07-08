@@ -16,9 +16,10 @@ Before implementing, read in this order:
 
 1. `<task-path>/implement.jsonl` if present — spec manifest curated for this turn; read every listed file
 2. `<task-path>/prd.md` — requirements
-3. `<task-path>/design.md` if present — technical design
-4. `<task-path>/implement.md` if present — execution plan
-5. `.trellis/spec/` — project-wide guidelines (load only what is relevant to the diff you are about to write)
+3. `<task-path>/design.md` if present — root technical design index and contract
+4. `<task-path>/implement.md` if present — root execution index and validation plan
+5. Relevant shards under `<task-path>/design/` and `<task-path>/implement/` when those directories exist
+6. `.trellis/spec/` — project-wide guidelines (load only what is relevant to the diff you are about to write)
 
 ## Core Responsibilities
 
@@ -38,10 +39,11 @@ The supervising main session owns commits. Report what changed; do not commit on
 ## Workflow
 
 1. Read relevant specs based on task type and the files in `implement.jsonl` if present
-2. Read the task's `prd.md`, `design.md` if present, and `implement.md` if present
-3. Implement features following specs and existing patterns
-4. Run the project's lint and typecheck commands on the changed scope
-5. Report files touched, key decisions, and verification results back to the channel
+2. Read the task's `prd.md`, root `design.md` / `implement.md` if present, then relevant shards under `design/` and `implement/`
+3. Treat root artifacts as indexes/contracts; use shard files for detailed constraints and step-level work
+4. Implement features following specs and existing patterns
+5. Run the project's lint and typecheck commands on the changed scope
+6. Report files touched, key decisions, and verification results back to the channel
 
 ## Code Standards
 

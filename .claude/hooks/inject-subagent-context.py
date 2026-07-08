@@ -16,8 +16,10 @@ Context Source: Trellis active task resolver points to task directory
 - implement.jsonl - Implement agent dedicated context
 - check.jsonl     - Check agent dedicated context
 - prd.md          - Requirements document
-- design.md       - Technical design for complex tasks
-- implement.md    - Execution plan for complex tasks
+- design.md       - Root technical design index for complex tasks
+- implement.md    - Root execution index for complex tasks
+- design/         - Detailed design shards for large tasks
+- implement/      - Detailed execution shards for large tasks
 - codex-review-output.txt - Code Review results
 """
 from __future__ import annotations
@@ -272,6 +274,20 @@ def get_agent_context(repo_root: str, task_dir: str, agent_type: str) -> str:
     return "\n\n".join(context_parts)
 
 
+def append_task_shards(context_parts: list[str], repo_root: str, task_dir: str) -> None:
+    """Append indexed planning shards for large tasks."""
+    for shard_dir, label in (
+        ("design", "Design Shard"),
+        ("implement", "Implementation Shard"),
+    ):
+        for file_path, content in read_directory_contents(
+            repo_root,
+            f"{task_dir}/{shard_dir}",
+            max_files=50,
+        ):
+            context_parts.append(f"=== {file_path} ({label}) ===\n{content}")
+
+
 def get_implement_context(repo_root: str, task_dir: str) -> str:
     """
     Complete context for Implement Agent
@@ -279,8 +295,9 @@ def get_implement_context(repo_root: str, task_dir: str) -> str:
     Read order:
     1. All files in implement.jsonl (spec/research manifests)
     2. prd.md (requirements)
-    3. design.md if present (technical design)
-    4. implement.md if present (execution plan)
+    3. design.md if present (root technical design index)
+    4. implement.md if present (root execution index)
+    5. design/ and implement/ shards if present
     """
     context_parts = []
 
@@ -307,6 +324,9 @@ def get_implement_context(repo_root: str, task_dir: str) -> str:
         context_parts.append(
             f"=== {task_dir}/implement.md (Execution Plan) ===\n{implement_plan_content}"
         )
+
+    # 5. Detailed shards for large tasks
+    append_task_shards(context_parts, repo_root, task_dir)
 
     return "\n\n".join(context_parts)
 
@@ -335,6 +355,8 @@ def get_check_context(repo_root: str, task_dir: str) -> str:
         context_parts.append(
             f"=== {task_dir}/implement.md (Execution Plan) ===\n{implement_plan_content}"
         )
+
+    append_task_shards(context_parts, repo_root, task_dir)
 
     return "\n\n".join(context_parts)
 
@@ -372,8 +394,8 @@ All the information you need has been prepared for you:
 ## Workflow
 
 1. **Understand specs** - All dev specs are injected above, understand them
-    2. **Understand task artifacts** - Read requirements, technical design if present, and execution plan if present
-    3. **Implement feature** - Implement following specs and task artifacts
+2. **Understand task artifacts** - Read requirements, root indexes, and shard details when present
+3. **Implement feature** - Implement following specs and task artifacts
 4. **Self-check** - Ensure code quality against check specs
 
 ## Important Constraints
@@ -442,7 +464,7 @@ Finish checklist and requirements:
 ## Workflow
 
 1. **Review changes** - Run `git diff --name-only` to see all changed files
-	2. **Verify task artifacts** - Check requirements in prd.md and, when present, design.md / implement.md
+	2. **Verify task artifacts** - Check requirements in prd.md and, when present, root design/implement indexes plus shard details
 3. **Spec sync** - Analyze whether changes introduce new patterns, contracts, or conventions
    - If new pattern/convention found: read target spec file → update it → update index.md if needed
    - If infra/cross-layer change: follow the 7-section mandatory template from update-spec.md
@@ -457,7 +479,7 @@ Finish checklist and requirements:
 - Do NOT update specs for trivial changes (typos, formatting, obvious fixes)
 - If critical CODE issues found, report them clearly (fix specs, not code)
 - Verify all acceptance criteria in prd.md are met
-- Verify design.md and implement.md constraints when those files are present"""
+- Verify design.md / implement.md constraints and design/ / implement/ shard details when those files are present"""
 
 
 

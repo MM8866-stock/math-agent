@@ -359,6 +359,10 @@ def _get_task_status(trellis_dir: Path, input_data: dict) -> str:
     present = [name for name in artifact_names if (task_dir / name).is_file()]
     if (task_dir / "research").is_dir():
         present.append("research/")
+    if (task_dir / "design").is_dir():
+        present.append("design/")
+    if (task_dir / "implement").is_dir():
+        present.append("implement/")
     present_line = ", ".join(present) if present else "(none)"
 
     if task_status == "completed":
@@ -397,7 +401,8 @@ def _get_task_status(trellis_dir: Path, input_data: dict) -> str:
         if missing_complex:
             next_bits.append(
                 "Lightweight task can request start review with PRD-only; "
-                f"complex task must add {', '.join(missing_complex)} before start"
+                f"complex task must add indexed {', '.join(missing_complex)} before start; "
+                "large tasks should use `design/` and `implement/` shards"
             )
         else:
             next_bits.append("Planning artifacts are present; ask for review before `task.py start`")
@@ -413,7 +418,7 @@ def _get_task_status(trellis_dir: Path, input_data: dict) -> str:
         f"Status: {str(task_status).upper()}\nTask: {task_title}\n"
         f"Present: {present_line}\n"
         "Next-Action: Follow the matching per-turn workflow-state. "
-        "Implementation/check context order is jsonl entries -> `prd.md` -> `design.md if present` -> `implement.md if present`."
+        "Implementation/check context order is jsonl entries -> `prd.md` -> root `design.md` / `implement.md` -> relevant `design/` and `implement/` shards."
     )
 
 
@@ -793,8 +798,9 @@ Trellis compact SessionStart context. Use it to orient the session; load details
     output.write("<guidelines>\n")
     output.write(
         "Task context order for implementation/check: jsonl entries -> `prd.md` -> "
-        "`design.md if present` -> `implement.md if present`. Missing optional artifacts "
-        "are skipped for lightweight tasks.\n\n"
+        "root `design.md` / `implement.md` if present -> relevant shards under "
+        "`design/` and `implement/`. Missing optional artifacts are skipped for "
+        "lightweight tasks.\n\n"
     )
 
     if spec_index_paths:

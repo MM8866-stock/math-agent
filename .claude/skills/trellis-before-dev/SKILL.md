@@ -9,8 +9,9 @@ Execute these steps:
 
 1. **Read current task artifacts**:
    - `prd.md` for requirements and acceptance criteria
-   - `design.md` if present for technical design
-   - `implement.md` if present for execution order and validation plan
+   - root `design.md` if present for the technical design index and contract
+   - root `implement.md` if present for execution waves and validation gates
+   - relevant shards under `design/` and `implement/` when those directories exist; root files are indexes, not substitutes for shard details
 
 2. **Discover packages and their spec layers**:
    ```bash

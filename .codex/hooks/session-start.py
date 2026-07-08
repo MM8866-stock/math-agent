@@ -263,6 +263,12 @@ def _get_task_status(trellis_dir: Path, hook_input: dict) -> str:
         for name in ("prd.md", "design.md", "implement.md", "implement.jsonl", "check.jsonl")
         if (task_dir / name).is_file()
     ]
+    if (task_dir / "research").is_dir():
+        present.append("research/")
+    if (task_dir / "design").is_dir():
+        present.append("design/")
+    if (task_dir / "implement").is_dir():
+        present.append("implement/")
     present_line = ", ".join(present) if present else "none"
 
     if not has_prd:
@@ -277,7 +283,8 @@ def _get_task_status(trellis_dir: Path, hook_input: dict) -> str:
         else:
             next_action = (
                 "Lightweight task can ask for start review with PRD-only; "
-                "complex task must add design.md and implement.md before `task.py start`."
+                "complex task must add indexed design.md and implement.md before `task.py start`; "
+                "large tasks should use design/ and implement/ shards."
             )
         return (
             f"Status: PLANNING\nTask: {task_title}\nPresent: {present_line}\n"
@@ -287,7 +294,7 @@ def _get_task_status(trellis_dir: Path, hook_input: dict) -> str:
     return (
         f"Status: {task_status.upper()}\nTask: {task_title}\nPresent: {present_line}\n"
         "Next: Follow the matching per-turn workflow-state. Context order is jsonl entries, "
-        "prd.md, design.md if present, implement.md if present."
+        "prd.md, root design.md / implement.md if present, then relevant design/ and implement/ shards."
     )
 
 
@@ -505,8 +512,9 @@ Trellis compact SessionStart context. Use it to orient the session; load details
     output.write("<guidelines>\n")
     output.write(
         "Task context order for implementation/check: jsonl entries -> `prd.md` -> "
-        "`design.md if present` -> `implement.md if present`. Missing optional artifacts "
-        "are skipped for lightweight tasks.\n\n"
+        "root `design.md` / `implement.md` if present -> relevant shards under "
+        "`design/` and `implement/`. Missing optional artifacts are skipped for "
+        "lightweight tasks.\n\n"
     )
 
     if spec_index_paths:
