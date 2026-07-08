@@ -4,7 +4,9 @@
 
 阶段二 `_build_draft` 失败的题目前是"静默留档"：link 被置为 `status=failed` / `error_code=ZJW_DRAFT_FAILED`、`draft_id` 保持 NULL，split_run 标 `partial`，但批次层无任何汇总、无告警，运营/审核方无法感知"这一卷少了几道题"。同时这条失败分支（`draft_builder.py:71-79` / `:133-141`）没有任何自动化测试覆盖，真实 E2E 才第一次触发（卷2 的 20 link / 19 draft）。
 
-本任务补齐两件事：失败题在批次/卷层的可观测性，以及 `partial` / `failed` 分支的自动化测试。不改变现有容错语义（部分失败不阻断整卷）。
+本任务补齐三件事：失败题在批次/卷层的可观测性（后端）、失败题在审核页/批次视图的前端展示、以及 `partial` / `failed` 分支的自动化测试。不改变现有容错语义（部分失败不阻断整卷）。
+
+交付范围：**后端 + 前端展示**（已与用户确认）。
 
 ## Background（真实代码事实）
 
@@ -19,6 +21,7 @@
 - 批次/卷详情能暴露失败题汇总：至少包含 `failed_link_count`、每条失败的 `source_question_id` / `source_order` / `error_code` / `error_message`。
 - 保持现有容错语义不变：部分失败仍标 `partial`，不阻断整卷、不挂 running、不影响其他题草稿生成。
 - 失败信息可被前端审核页或批次查询接口消费（沿用现有 ZJW 批次/卷查询链路，不新增割裂的接口）。
+- 前端审核页/批次视图展示失败题汇总：失败题数量 + 每条失败明细（source_order / error_code / error_message），让审核方直观看到"这一卷少了几道题、为什么"。展示复用现有 ZJW 批次/卷视图组件，保持低密度交互。
 - 为失败分支补齐自动化测试：构造 `_build_draft` 失败（如空 markdown span），断言 `failed_link_ids` 非空、`split_run.status == partial`、draft 数 < link 数、`paper.draft_count` 口径正确；补一个"全失败 → failed"的用例。
 - 若引入新的告警/日志，需明确级别与触发条件，避免正常 `partial` 造成噪声。
 
@@ -31,7 +34,9 @@
 - [ ] `cd backend && .venv/bin/ruff check app/` 通过。
 - [ ] `cd backend && .venv/bin/python -m pytest tests/` 全绿。
 - [ ] 现有 273 项后端测试无回归。
-- [ ] （若涉及前端展示）`npm run lint` / `npm test` / `npm run build` 通过。
+- [ ] 前端审核页/批次视图展示失败题汇总（数量 + 每条失败明细 source_order / error_code / error_message），复用现有 ZJW 视图组件。
+- [ ] 前端展示逻辑有对应组件测试覆盖失败题渲染。
+- [ ] `cd frontend && npm run lint` / `npm test` / `npm run build` 通过。
 
 ## Out of Scope
 
