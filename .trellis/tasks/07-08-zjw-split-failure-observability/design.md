@@ -45,7 +45,8 @@
   - `question_no: str | None`
   - `error_code: str | None`
   - `error_message: str | None`
-- `get_zjw_paper_detail`（`import_orchestrator.py:821`）查询该卷下 `ZjwQuestionDraftLink.status='failed'` 的 link，join `ZjwSourceQuestion` 取 `source_order` / `question_no`，按 `source_order` 排序后组装。
+  - `source_url: str | None`（来源页链接，支撑前端"点击定位到来源页"的交互；取自来源题/试卷的 `source_url`）
+- `get_zjw_paper_detail`（`import_orchestrator.py:821`）查询该卷下 `ZjwQuestionDraftLink.status='failed'` 的 link，join `ZjwSourceQuestion` 取 `source_order` / `question_no` / `source_url`，按 `source_order` 排序后组装。来源题无独立 URL 时回退到试卷 `source_url`。
 
 ### 语义与告警
 - 失败判定、状态流转、计数口径不变。
@@ -55,10 +56,12 @@
 
 - `frontend/src/lib/api/zjw.ts` 新增 `getZjwPaperDetail(paperId)` → `GET /zjw/papers/{paperId}`；如面板需展示批次级失败总数，再加 `getZjwImportBatch(batchId)`。
 - `frontend/src/lib/api/types.ts` 新增 `ZjwPaperDetailResponse` 及 `ZjwFailedQuestionInfo`（字段对齐后端）；按需补 `ZjwBatchDetailResponse` / `ZjwBatchSummaryInfo`。
-- 审核页内嵌失败题面板（组件形态，落在 `frontend/src/app/review/_components/`）：
+- 审核页失败题面板：以卷信息区**顶部横幅**形态呈现（组件落在 `frontend/src/app/review/_components/`）：
   - 展示当前卷失败题数量，逐条列出 `source_order` / `question_no` / `error_code` / `error_message`。
+  - 每条失败题可点击，在新标签打开来源页（依赖后端返回的 `source_url`）。
   - 空清单不渲染面板或渲染克制的"无失败题"占位。
   - 低密度交互，风格对齐现有 `ZjwSourceDrawer` / `SourceTracePanel`。
+- 面板位置：审核页卷信息区顶部横幅（已与用户确认），仅在当前卷存在失败题时出现。
 
 ## 五、风险与回滚
 
