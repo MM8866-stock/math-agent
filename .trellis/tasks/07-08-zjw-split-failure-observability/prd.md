@@ -1,65 +1,43 @@
-# 组卷网切题失败题可观测性与失败分支测试
+# 组卷网切题失败题的可观测性
 
-## Goal
+## 背景与问题
 
-阶段二 `_build_draft` 失败的题目前是"静默留档"：link 被置为 `status=failed` / `error_code=ZJW_DRAFT_FAILED`、`draft_id` 保持 NULL，split_run 标 `partial`，但批次层无任何汇总、无告警，运营/审核方无法感知"这一卷少了几道题"。同时这条失败分支（`draft_builder.py:71-79` / `:133-141`）没有任何自动化测试覆盖，真实 E2E 才第一次触发（卷2 的 20 link / 19 draft）。
+组卷网试卷导入时，一张卷会被切成多道题分别生成草稿。目前只要有个别题目在生成草稿环节失败，系统会静默跳过：这道题不会进入审核，也不会被发布，整卷仍然显示为"部分成功"，但没有任何地方告诉审核员或运营"这一卷少了几道题、少的是哪几道、为什么少"。
 
-本任务补齐三件事：失败题在批次/卷层的可观测性（后端）、失败题在审核页/批次视图的前端展示、以及 `partial` / `failed` 分支的自动化测试。不改变现有容错语义（部分失败不阻断整卷）。
+真实导入中已经出现过这种情况：一张卷切中 20 道题，最终只生成了 19 份草稿，缺失的那道题无人知晓，只能靠人工逐条比对才能发现。
 
-交付范围：**后端 + 前端展示**（已与用户确认）。
+这带来两个直接后果：
 
-## Background（真实代码事实）
+- 审核员以为整卷都在审，实际有题目从未出现在审核列表里，容易漏题。
+- 运营无法评估某次导入的真实质量，缺失题目变成一笔糊涂账。
 
-- 失败设置点：`backend/app/services/zjw/draft_builder.py` 的 async 版 `:71-79` 与同步版 `:133-141`，异常时置 link/source_question 为 `failed`，记 `error_message`。
-- 状态判定：`draft_builder.py:86-91` / `:148-153`，`failed` 非空且有成功草稿 → `partial`；全失败 → `failed`。
-- 计数口径：`_update_paper_counts` 只统计 `draft_id IS NOT NULL` 的 link（`:396-414` / `:417-434`），失败 link 不计入 `paper.draft_count`。
-- 最可能的失败原因：`_markdown_slice` 抛 `ValueError`（`:437-447`），如 `empty markdown slice` / `invalid markdown span`。
-- 现有测试盲区：`test_zjw_draft_builder.py` 全为相等断言（`len(drafts)==20`、`failed_link_ids==[]`），无失败分支用例。
-- 后端汇总现状：`_batch_summary`（`import_orchestrator.py:1167`）已聚合 `draft_created_count` / `split_warning_count` / `failed_count`（试卷/输入粒度），但**从不统计 `ZjwQuestionDraftLink.status='failed'`**；批次详情 `papers[]` 只到试卷粒度，**没有 source_question 粒度的逐题失败清单**。
-- 前端现状：**前端没有任何 ZJW 批次详情消费链路**——`zjw.ts` 无 `getZjwImportBatch`、`types.ts` 无 `ZjwBatchDetailResponse` / `ZjwBatchSummaryInfo` 类型、`review/` 下无批次汇总组件。当前失败信息只能在 `ZjwSourceDrawer` 任务标签看到单条 `error_message`。选定 B 方案需从零补齐这条链路。
+## 目标
 
-### 后端
+让失败的题目"可见"：审核员和运营在正常的审核流程里，就能直观看到某张卷失败了几道题、每道题的题号和失败原因，不需要人工比对，也不需要查数据库。
 
-- 批次汇总新增失败题计数：`_batch_summary` / `ZjwBatchSummaryInfo` 增加 `failed_question_count`（统计 `ZjwQuestionDraftLink.status='failed'`），沿用现有 `draft_created_count` 的 source_question 子查询模式。
-- 批次或卷详情新增 source_question 粒度的失败题清单：每条含 `source_question_id` / `source_order` / `question_no` / `error_code` / `error_message`，让前端能逐条展示"哪几道、为什么失败"。落点优先在卷详情 `get_zjw_paper_detail`（已按 paper 加载 split_runs/questions），或批次详情按需补充。
-- 保持现有容错语义不变：部分失败仍标 `partial`，不阻断整卷、不挂 running、不影响其他题草稿生成。
-- 不新增割裂的接口，扩展现有 `GET /zjw/imports/{batch_id}` / `GET /zjw/papers/{paper_id}` 响应即可。
-- 若引入新的告警/日志，需明确级别与触发条件，避免正常 `partial` 造成噪声。
+本任务只解决"看得见"的问题，不改变现有的容错行为（个别题目失败不阻断整卷，仍按部分成功处理）。
 
-### 前端（从零补齐 ZJW 批次消费链路）
+## 用户与场景
 
-- `frontend/src/lib/api/zjw.ts` 新增 `getZjwImportBatch(batchId)`（`GET /zjw/imports/{batchId}`）；若失败清单落在卷详情，另加 `getZjwPaperDetail(paperId)`。
-- `frontend/src/lib/api/types.ts` 新增 `ZjwBatchDetailResponse` / `ZjwBatchSummaryInfo` / 相关子类型，字段对齐后端 schema。
-- 新增批次失败汇总视图（组件或路由页）：展示 `failed_question_count` / `draft_created_count` 等汇总，并逐条列出失败题（source_order / question_no / error_code / error_message）。保持低密度交互，风格对齐现有 review 组件。
-- 让审核方直观看到"这一卷少了几道题、每道为什么失败"。
+- **审核员**：审核某张卷时，能在审核界面看到这张卷有哪些题目没能生成草稿，以及每道题失败的原因，从而判断是否需要人工补录或重试。
+- **运营**：查看某次导入批次时，能看到该批次累计有多少道题目失败，快速评估导入质量。
 
-### 测试
+## 验收标准（产品视角）
 
-- 为失败分支补齐后端单测：构造 `_build_draft` 失败（如空 markdown span），断言 `failed_link_ids` 非空、`split_run.status == partial`、draft 数 < link 数、`paper.draft_count` 口径正确；补一个"全失败 → failed"的用例。
-- 补批次汇总/卷详情包含失败题清单的后端 API 测试。
-- 前端组件测试覆盖失败题汇总渲染。
+- [ ] 审核某张部分失败的卷时，界面能看到该卷失败题目的清单，每条至少包含题号和失败原因。
+- [ ] 失败题清单能区分"哪几道题"，让审核员对得上是试卷里的哪些题。
+- [ ] 查看导入批次时，能看到该批次失败题目的总数。
+- [ ] 一道题失败不影响其他题目正常进入审核，整卷仍可正常审核和发布。
+- [ ] 当一张卷没有任何失败题目时，界面不显示多余的失败提示，避免干扰。
+- [ ] 失败信息的展示保持克制，不因正常的"部分成功"制造噪声或误导。
 
-## Acceptance Criteria
+## 不在本任务范围
 
-- [ ] ZJW 批次或卷查询结果包含失败题汇总字段（数量 + 每条失败明细含 error_code / error_message）。
-- [ ] 新增单测覆盖 `partial` 分支：1 题失败 + 其余成功，断言失败明细、split_run 状态、draft/link 数量差、paper.draft_count。
-- [ ] 新增单测覆盖 `failed` 分支：全部题目失败时 split_run.status == failed 且 paper.status 正确。
-- [ ] async 版与同步版（Celery 路径）行为一致，二者均有测试或共享测试覆盖。
-- [ ] `cd backend && .venv/bin/ruff check app/` 通过。
-- [ ] `cd backend && .venv/bin/python -m pytest tests/` 全绿。
-- [ ] 现有 273 项后端测试无回归。
-- [ ] 前端审核页/批次视图展示失败题汇总（数量 + 每条失败明细 source_order / error_code / error_message），复用现有 ZJW 视图组件。
-- [ ] 前端展示逻辑有对应组件测试覆盖失败题渲染。
-- [ ] `cd frontend && npm run lint` / `npm test` / `npm run build` 通过。
+- 不做失败题目的自动重试（按题重试已有独立能力）。
+- 不改进切题算法本身，不追求提升切题成功率（属于后续的内容查重与切题优化任务）。
+- 不改变 refresh 重新导入时与既有正式题的匹配逻辑（属于 refresh 自动匹配任务）。
 
-## Out of Scope
+## 说明
 
-- 不做失败题的自动重试（按题重试已有独立能力）。
-- 不改变切题算法本身、不追求提升切题召回率（属 T3 / 后续）。
-- 不改 refresh 的更新匹配逻辑（属 T2）。
-
-## Notes
-
-- 优先级最高，是 T2 / T3 的安全网，建议先落地。
-- 采用 B 方案（完整批次级可观测性）：后端汇总/逐题清单已有可扩展的结构，但前端 ZJW 批次消费链路需从零补齐，因此工作量偏中，不再是纯轻量修复。
-- 后端沿用既有聚合与查询模式扩展，属增量改动，暂不引入 design 分片；如前端视图交互复杂度上升，再按需补设计说明。
+- 本任务是三项改进中优先级最高的一项，作为其余两项的质量安全网，建议先落地。
+- 技术设计与实现细节见 `design.md` 与 `implement.md`。
