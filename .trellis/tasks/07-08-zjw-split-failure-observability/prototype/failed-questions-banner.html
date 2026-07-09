@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>组卷网切题失败题横幅 — 交互原型</title>
+<style>
+  :root {
+    --bg: #F9FAFB;
+    --fg: #1e293b;
+    --amber-border: #fcd34d;
+    --amber-bg: #fffbeb;
+    --amber-strong: #b45309;
+    --slate-line: #e2e8f0;
+    --slate-soft: #f1f5f9;
+    --slate-text: #475569;
+    --slate-muted: #94a3b8;
+    --blue: #4285F4;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei", "Noto Sans CJK SC", Arial, Helvetica, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 32px;
+    line-height: 1.6;
+  }
+  .page-note {
+    max-width: 880px;
+    margin: 0 auto 20px;
+    font-size: 13px;
+    color: var(--slate-muted);
+  }
+  .page-note code {
+    background: var(--slate-soft);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .review-shell {
+    max-width: 880px;
+    margin: 0 auto;
+    background: rgba(255, 255, 255, 0.85);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    border-radius: 16px;
+    box-shadow: 0 10px 15px -3px rgba(0,0,0,0.05), 0 4px 6px -2px rgba(0,0,0,0.025);
+    overflow: hidden;
+  }
+  /* 卷信息区 */
+  .paper-header {
+    padding: 20px 24px 8px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .paper-title { font-size: 17px; font-weight: 600; }
+  .paper-meta { font-size: 12px; color: var(--slate-muted); }
+
+  /* 失败题横幅 */
+  .fail-banner {
+    margin: 8px 24px 0;
+    border: 1px solid var(--amber-border);
+    background: var(--amber-bg);
+    border-radius: 12px;
+    overflow: hidden;
+    transition: all .2s ease;
+  }
+  .fail-banner__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .fail-banner__summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--amber-strong);
+  }
+  .fail-banner__summary .warn-dot {
+    font-size: 15px;
+  }
+  .fail-banner__sub {
+    font-weight: 400;
+    color: var(--slate-text);
+    font-size: 13px;
+  }
+  .toggle-btn {
+    border: 1px solid var(--amber-border);
+    background: rgba(255,255,255,0.6);
+    color: var(--amber-strong);
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .15s ease;
+  }
+  .toggle-btn:hover { background: #fff; }
+
+  .fail-banner__list {
+    border-top: 1px solid var(--amber-border);
+    background: rgba(255,255,255,0.55);
+  }
+  .fail-banner.collapsed .fail-banner__list { display: none; }
+
+  table.fail-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .fail-table thead th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--slate-muted);
+    font-size: 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--slate-line);
+  }
+  .fail-table td {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--slate-soft);
+    vertical-align: middle;
+  }
+  .fail-table tr:last-child td { border-bottom: none; }
+  .q-no {
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  .q-reason { color: var(--slate-text); }
+  .q-reason .code-hint {
+    display: block;
+    font-size: 11px;
+    color: var(--slate-muted);
+    margin-top: 2px;
+  }
+  .col-op { text-align: right; white-space: nowrap; }
+  .source-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background .15s ease;
+  }
+  .source-btn:hover { background: #dbeafe; }
+  .source-btn[disabled],
+  .source-btn.disabled {
+    border-color: var(--slate-line);
+    background: var(--slate-soft);
+    color: var(--slate-muted);
+    cursor: not-allowed;
+    pointer-events: none;
+  }
+
+  /* 卷正文占位 */
+  .paper-body {
+    padding: 20px 24px 24px;
+  }
+  .q-card {
+    border: 1px solid var(--slate-line);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 10px;
+    background: #fff;
+    font-size: 13px;
+    color: var(--slate-text);
+  }
+  .q-card .ok { color: #15803d; font-size: 12px; }
+
+  /* 状态切换控制条（原型演示用） */
+  .demo-controls {
+    max-width: 880px;
+    margin: 24px auto 0;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .demo-controls button {
+    border: 1px solid var(--slate-line);
+    background: #fff;
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    color: var(--slate-text);
+  }
+  .demo-controls button.active {
+    border-color: var(--blue);
+    color: var(--blue);
+    background: #eff6ff;
+  }
+  .demo-label { font-size: 12px; color: var(--slate-muted); align-self: center; margin-right: 4px; }
+</style>
+</head>
+<body>
+
+  <div class="page-note">
+    交互原型 · 对应任务 <code>07-08-zjw-split-failure-observability</code> · 审核页卷信息区顶部「失败题横幅」<br>
+    下方按钮可切换三种数据状态查看不同表现；横幅可点击标题栏或右上角按钮收起 / 展开。
+  </div>
+
+  <div class="review-shell">
+    <div class="paper-header">
+      <div class="paper-title">2024 上海高中数学期中卷（B 卷）</div>
+      <div class="paper-meta">来源：组卷网 · 状态：部分成功</div>
+    </div>
+
+    <!-- 失败题横幅 -->
+    <div class="fail-banner" id="banner">
+      <div class="fail-banner__bar" onclick="toggleBanner()">
+        <div class="fail-banner__summary">
+          <span class="warn-dot">⚠</span>
+          <span id="summaryText">本卷有 1 道题未能生成草稿</span>
+          <span class="fail-banner__sub" id="summarySub">（共切中 20 道，成功 19 道）</span>
+        </div>
+        <button class="toggle-btn" id="toggleBtn" onclick="event.stopPropagation(); toggleBanner()">收起 ▾</button>
+      </div>
+      <div class="fail-banner__list">
+        <table class="fail-table">
+          <thead>
+            <tr>
+              <th style="width:96px;">题号</th>
+              <th>失败原因</th>
+              <th style="width:110px;" class="col-op">操作</th>
+            </tr>
+          </thead>
+          <tbody id="failRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 卷正文占位（示意成功题仍正常审核） -->
+    <div class="paper-body">
+      <div class="q-card">第 10 题 · 已生成草稿 <span class="ok">✓ 可审核</span></div>
+      <div class="q-card">第 11 题 · 已生成草稿 <span class="ok">✓ 可审核</span></div>
+      <div class="q-card" style="opacity:.55;">第 12 题 · <span style="color:var(--amber-strong);">未生成草稿，见上方失败题横幅</span></div>
+      <div class="q-card">第 13 题 · 已生成草稿 <span class="ok">✓ 可审核</span></div>
+    </div>
+  </div>
+
+  <div class="demo-controls">
+    <span class="demo-label">演示数据：</span>
+    <button id="btn-one" class="active" onclick="setState('one')">1 道失败</button>
+    <button id="btn-many" onclick="setState('many')">多道失败</button>
+    <button id="btn-nolink" onclick="setState('nolink')">失败但无来源链接</button>
+    <button id="btn-none" onclick="setState('none')">无失败题</button>
+  </div>
+
+<script>
+  // 三种演示数据
+  const STATES = {
+    one: {
+      matched: 20, success: 19,
+      rows: [
+        { no: '第 12 题', reason: '切题内容为空', code: 'empty markdown slice', url: 'https://zujuan.example.com/paper/123#q12' },
+      ],
+    },
+    many: {
+      matched: 24, success: 20,
+      rows: [
+        { no: '第 5 题',  reason: '切题内容为空',       code: 'empty markdown slice',  url: 'https://zujuan.example.com/paper/123#q5' },
+        { no: '第 12 题', reason: '切题区间无效',       code: 'invalid markdown span', url: 'https://zujuan.example.com/paper/123#q12' },
+        { no: '第 18 题', reason: '切题内容为空',       code: 'empty markdown slice',  url: 'https://zujuan.example.com/paper/123#q18' },
+        { no: '第 23 题', reason: '草稿构建异常',       code: 'ZJW_DRAFT_FAILED',      url: 'https://zujuan.example.com/paper/123#q23' },
+      ],
+    },
+    nolink: {
+      matched: 20, success: 19,
+      rows: [
+        { no: '第 12 题', reason: '切题内容为空', code: 'empty markdown slice', url: null },
+      ],
+    },
+    none: {
+      matched: 20, success: 20,
+      rows: [],
+    },
+  };
+
+  let collapsed = false;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  }
+
+  function render(stateKey) {
+    const st = STATES[stateKey];
+    const banner = document.getElementById('banner');
+    const failCount = st.rows.length;
+
+    // 无失败题：横幅不渲染
+    if (failCount === 0) {
+      banner.style.display = 'none';
+      return;
+    }
+    banner.style.display = '';
+
+    document.getElementById('summaryText').textContent = `本卷有 ${failCount} 道题未能生成草稿`;
+    document.getElementById('summarySub').textContent = `（共切中 ${st.matched} 道，成功 ${st.success} 道）`;
+
+    const tbody = document.getElementById('failRows');
+    tbody.innerHTML = st.rows.map(r => {
+      const btn = r.url
+        ? `<a class="source-btn" href="${esc(r.url)}" target="_blank" rel="noopener">查看来源 →</a>`
+        : `<span class="source-btn disabled" title="该题暂无可跳转的来源链接">无来源</span>`;
+      return `
+        <tr>
+          <td class="q-no">${esc(r.no)}</td>
+          <td class="q-reason">
+            ${esc(r.reason)}
+            <span class="code-hint">${esc(r.code)}</span>
+          </td>
+          <td class="col-op">${btn}</td>
+        </tr>`;
+    }).join('');
+  }
+
+  function toggleBanner() {
+    collapsed = !collapsed;
+    const banner = document.getElementById('banner');
+    const btn = document.getElementById('toggleBtn');
+    banner.classList.toggle('collapsed', collapsed);
+    btn.textContent = collapsed ? '展开 ▸' : '收起 ▾';
+  }
+
+  function setState(key) {
+    ['one','many','nolink','none'].forEach(k => {
+      document.getElementById('btn-' + k).classList.toggle('active', k === key);
+    });
+    collapsed = false;
+    document.getElementById('banner').classList.remove('collapsed');
+    document.getElementById('toggleBtn').textContent = '收起 ▾';
+    render(key);
+  }
+
+  // 初始
+  render('one');
+</script>
+</body>
+</html>
