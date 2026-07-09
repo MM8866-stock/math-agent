@@ -24,36 +24,17 @@
 - 运行摘要默认写入：`C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json`
 - 做前后端联调、导入三阶段实测、上传控件或任务状态排查时，必须参考：`docs/guides/前后端联调测试指南.md`
 
-## 多 Agent 协作规范（跨工具共享规则）
+## 开发协作规范
 
-本节是 Claude Code（`.claude/`）和 Codex（`.codex/`）共同遵循的事实源。两个工具各自的 agent / hook 配置只是本节规则的落地实现，规则冲突时以本节为准。
+开发主线是 **Trellis**（见下方 TRELLIS 指令块与 `.trellis/`）。任务规划、探索、实现、检查、知识沉淀一律走 Trellis 的 Phase 流程与 `trellis-*` agent / skill。
 
-### 角色与权限边界（最重要）
+> 历史说明：本项目早期自建过一套「Supervisor + explorer / implementer / test-runner / code-reviewer / security-reviewer」多 Agent 模块（`.claude/agents/`、`.codex/agents/`）。经评估其职责与 Trellis 全面重叠、造成冗余，已整体废弃并收敛到 Trellis，决策见 `docs/decisions/0006-收敛到-trellis-主线.md`（替代 ADR-0005）。
 
-| 角色 | 权限 | 职责 |
-|------|------|------|
-| **Supervisor**（主会话 / 主 thread） | 调度 + 裁决 | 理解需求、拆任务、调度子 agent、汇总 evidence、**唯一**裁决任务是否完成 |
-| **explorer** | 只读 | 并行探索代码、调用链、数据流、风险点；不改任何文件 |
-| **implementer** | 读写 | **唯一**允许改代码的角色；改完必须自跑对应门禁 |
-| **test-runner** | 只读 + 执行 | 跑 pytest / vitest / playwright，解释失败；不改业务代码 |
-| **code-reviewer** | 只读 | 审 `git diff`，对照教训账本与代码风格 |
-| **security-reviewer** | 只读 | 查认证、权限、SQL 注入、文件上传、敏感信息泄露 |
+### 安全审查（Trellis 的补充）
 
-**铁律**：
-1. **写权限单点**——同一时刻只有 implementer 改代码。多个 agent 可并行*读*，但不能并行*写*。需并行改代码时用不同 git worktree 物理隔离。
-2. **裁决权单点**——子 agent 只提交局部结果和 evidence（diff / 测试输出 / review 意见），不能自己宣布"任务完成"。最终状态由 Supervisor 裁决。
-3. **只读角色物理无写权**——explorer / reviewer / security-reviewer 的工具白名单里不含 Edit/Write，靠配置而非口头约束。
+Trellis 的 `trellis-check` 只覆盖 spec 合规 + lint/typecheck，不含安全审查。因此改动命中认证 / 权限 / 文件上传 / SQL / 敏感信息时，`trellis-check` 须额外对照 `.trellis/spec/backend/security-guidelines.md` 逐项核对（原 security-reviewer 的攻击面清单已迁入该 spec）。
 
-### 默认开发流程
-
-```text
-探索 → 计划 → 人工确认 → 实现 → 测试 → Review →（涉及敏感模块再）安全审查
-```
-
-- 改代码前先探索清楚再计划；非显式授权不要跳过"人工确认"直接动手。
-- 改完代码必须由 implementer 或 test-runner 跑对应质量门禁，全过才算交付候选。
-
-### 质量门禁（最终一致性靠工程事实，不靠 agent 互相说服）
+### 质量门禁（最终一致性靠工程事实）
 
 门禁命令与 `.github/workflows/ci.yml` 保持一致，避免两套标准：
 

@@ -1,8 +1,10 @@
 # ADR-0005: 多 Agent 协作架构（Supervisor + 权限分层 subagent）
 
 **日期**: 2026-07-01
-**状态**: 已接受
+**状态**: 已替代（被 [ADR-0006](0006-收敛到-trellis-主线.md) 替代，2026-07-09）
 **决策者**: danfan + Claude Code
+
+> **替代说明（2026-07-09）**：本 ADR 描述的自定义多 Agent 模块（explorer / implementer / test-runner / code-reviewer / security-reviewer）已整体废弃，开发主线收敛到 Trellis。安全审查能力迁入 `.trellis/spec/backend/security-guidelines.md` 由 `trellis-check` 承接。本文保留为历史记录，不再生效。详见 ADR-0006。
 
 ## 背景
 

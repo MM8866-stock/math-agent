@@ -1,7 +1,7 @@
 # quality-gate.ps1 — deterministic quality gate for Codex roles
 #
-# Purpose: implementer / test-runner run this after edits to execute the right
-#   gates based on which files changed (kept in sync with .github/workflows/ci.yml).
+# Purpose: run this after edits (Trellis Phase 2.2 quality check) to execute the
+#   right gates based on which files changed (kept in sync with .github/workflows/ci.yml).
 # This is the "final consistency by engineering facts" check from AGENTS.md:
 #   gates are facts, not agent opinions.
 #
