@@ -92,11 +92,12 @@ async def build_question_drafts_for_split_run(
                 full_markdown=full_markdown,
             )
         except Exception as exc:
+            error_code = _classify_draft_failure(exc)
             link.status = "failed"
-            link.error_code = "ZJW_DRAFT_FAILED"
+            link.error_code = error_code
             link.error_message = str(exc) or type(exc).__name__
             source_question.status = "failed"
-            source_question.error_code = "ZJW_DRAFT_FAILED"
+            source_question.error_code = error_code
             source_question.error_message = link.error_message
             failed.append(link.id)
             continue
@@ -154,11 +155,12 @@ def build_question_drafts_for_split_run_sync(
                 full_markdown=full_markdown,
             )
         except Exception as exc:
+            error_code = _classify_draft_failure(exc)
             link.status = "failed"
-            link.error_code = "ZJW_DRAFT_FAILED"
+            link.error_code = error_code
             link.error_message = str(exc) or type(exc).__name__
             source_question.status = "failed"
-            source_question.error_code = "ZJW_DRAFT_FAILED"
+            source_question.error_code = error_code
             source_question.error_message = link.error_message
             failed.append(link.id)
             continue
@@ -468,6 +470,16 @@ def _markdown_slice(full_markdown: str, span: object) -> str:
     if not text:
         raise ZjwEmptySliceError("empty markdown slice")
     return text
+
+
+def _classify_draft_failure(exc: Exception) -> str:
+    """按异常类型归类失败 error_code，不依赖 message 字符串匹配。"""
+
+    if isinstance(exc, ZjwEmptySliceError):
+        return "ZJW_DRAFT_EMPTY_SLICE"
+    if isinstance(exc, (ZjwInvalidSpanError, ZjwMissingSpanError)):
+        return "ZJW_DRAFT_INVALID_SPAN"
+    return "ZJW_DRAFT_BUILD_FAILED"
 
 
 def _candidate_from_markdown(
