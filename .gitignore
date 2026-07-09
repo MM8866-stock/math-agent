@@ -28,6 +28,9 @@ venv/
 ENV/
 .pytest_cache/
 
+# Node
+node_modules/
+
 # Project specific
 backend/storage/
 backend/logs/

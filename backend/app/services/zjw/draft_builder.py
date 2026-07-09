@@ -27,6 +27,29 @@ from app.services.ingestion_quality import apply_content_quality
 from app.services.zjw.source_label_provider import safe_source_label_markdown
 
 
+# -----------------------------------------------------------------------------
+# Markdown slice failure exception hierarchy.
+#
+# ZjwMarkdownSliceError 继承 ValueError 以保持向后兼容：既有 except Exception
+# 和 except ValueError 仍能兜住；同时让 _classify_draft_failure 用 isinstance
+# 归类 error_code，不依赖异常 message 字符串匹配。
+# -----------------------------------------------------------------------------
+class ZjwMarkdownSliceError(ValueError):
+    """Base class for _markdown_slice failures."""
+
+
+class ZjwMissingSpanError(ZjwMarkdownSliceError):
+    """Span object is missing or not a dict."""
+
+
+class ZjwInvalidSpanError(ZjwMarkdownSliceError):
+    """Span coordinates are out of bounds or start > end."""
+
+
+class ZjwEmptySliceError(ZjwMarkdownSliceError):
+    """Span sliced to an empty / whitespace-only text."""
+
+
 @dataclass(frozen=True)
 class ZjwDraftBuildResult:
     """Result of building drafts for one split run."""
@@ -436,14 +459,14 @@ def _update_paper_counts_sync(session: Session, *, split_run: ZjwSplitRun) -> No
 
 def _markdown_slice(full_markdown: str, span: object) -> str:
     if not isinstance(span, dict):
-        raise ValueError("missing markdown span")
+        raise ZjwMissingSpanError("missing markdown span")
     start = int(span.get("start", 0))
     end = int(span.get("end", len(full_markdown)))
     if start < 0 or end < start or end > len(full_markdown):
-        raise ValueError("invalid markdown span")
+        raise ZjwInvalidSpanError("invalid markdown span")
     text = full_markdown[start:end].strip()
     if not text:
-        raise ValueError("empty markdown slice")
+        raise ZjwEmptySliceError("empty markdown slice")
     return text
 
 
