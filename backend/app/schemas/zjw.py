@@ -152,6 +152,17 @@ class ZjwBatchDetailResponse(BaseModel):
     papers: list[ZjwPaperSummary] = Field(default_factory=list)
 
 
+class ZjwFailedQuestionInfo(BaseModel):
+    """来源试卷中未能生成草稿的来源题信息。"""
+
+    source_question_id: UUID
+    source_order: int | None = None
+    question_no: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    source_url: str | None = None
+
+
 class ZjwPaperDetailResponse(BaseModel):
     """来源试卷详情。"""
 
@@ -160,6 +171,7 @@ class ZjwPaperDetailResponse(BaseModel):
     renders: list[dict[str, Any]] = Field(default_factory=list)
     split_runs: list[dict[str, Any]] = Field(default_factory=list)
     questions: list[dict[str, Any]] = Field(default_factory=list)
+    failed_questions: list[ZjwFailedQuestionInfo] = Field(default_factory=list)
 
 
 class ZjwSourceQuestionDetailResponse(BaseModel):

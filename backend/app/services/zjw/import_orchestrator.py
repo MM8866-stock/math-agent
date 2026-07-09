@@ -31,6 +31,7 @@ from app.schemas.zjw import (
     ZjwBatchDetailResponse,
     ZjwBatchSummaryInfo,
     ZjwBrowserPayloadImportRequest,
+    ZjwFailedQuestionInfo,
     ZjwImportAcceptedResponse,
     ZjwMinerUCallBudgetInfo,
     ZjwPaperDetailResponse,
@@ -852,12 +853,14 @@ async def get_zjw_paper_detail(
         )
     ).scalars().all()
     questions = await _current_questions(db, tenant_id=tenant_id, paper_id=paper_id)
+    failed_questions = await _failed_questions_for_paper(db, tenant_id=tenant_id, paper_id=paper_id)
     return ZjwPaperDetailResponse(
         paper=await _paper_summary(db, paper),
         url_inputs=[_url_input_info(row) for row in inputs],
         renders=[_render_dict(row) for row in renders],
         split_runs=[_split_run_dict(row) for row in split_runs],
         questions=[_question_summary_dict(row) for row in questions],
+        failed_questions=failed_questions,
     )
 
 
@@ -1399,6 +1402,39 @@ async def _current_questions(
             )
         ).scalars()
     )
+
+
+async def _failed_questions_for_paper(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    paper_id: uuid.UUID,
+) -> list[ZjwFailedQuestionInfo]:
+    rows = (
+        await db.execute(
+            select(ZjwQuestionDraftLink, ZjwSourceQuestion)
+            .join(ZjwSourceQuestion, ZjwSourceQuestion.id == ZjwQuestionDraftLink.source_question_id)
+            .where(
+                ZjwQuestionDraftLink.tenant_id == tenant_id,
+                ZjwQuestionDraftLink.status == "failed",
+                ZjwSourceQuestion.tenant_id == tenant_id,
+                ZjwSourceQuestion.paper_id == paper_id,
+                ZjwSourceQuestion.is_current.is_(True),
+            )
+            .order_by(ZjwSourceQuestion.source_order, ZjwQuestionDraftLink.created_at, ZjwQuestionDraftLink.id)
+        )
+    ).all()
+    return [
+        ZjwFailedQuestionInfo(
+            source_question_id=source_question.id,
+            source_order=source_question.source_order,
+            question_no=source_question.question_no,
+            error_code=link.error_code,
+            error_message=link.error_message,
+            source_url=source_question.source_url,
+        )
+        for link, source_question in rows
+    ]
 
 
 def _render_dict(row: ZjwPaperRender) -> dict[str, Any]:

@@ -221,6 +221,66 @@ async def test_zjw_batch_summary_counts_failed_question_links(
 
 
 @pytest.mark.asyncio
+async def test_zjw_paper_detail_lists_failed_questions_in_source_order(
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    detail_url = _unique_detail_url()
+    orchestrator = _fake_orchestrator(
+        tmp_path,
+        html_by_url={detail_url: _paper_html(question_count=3)},
+        after_bridge_hook=_mock_mineru_and_split_with_two_failed_links,
+    )
+    _override_orchestrator(orchestrator)
+
+    resp = await client.post(
+        "/api/v1/zjw/imports/urls",
+        json={"urls": [detail_url], "input_mode": "manual_single", "delay_ms": 1},
+    )
+    assert resp.status_code == 202
+    paper_id = resp.json()["paper_id"]
+
+    detail = await client.get(f"/api/v1/zjw/papers/{paper_id}")
+
+    assert detail.status_code == 200
+    failed_questions = detail.json()["failed_questions"]
+    assert [row["source_order"] for row in failed_questions] == [1, 3]
+    assert [row["question_no"] for row in failed_questions] == ["1", "3"]
+    assert {row["error_code"] for row in failed_questions} == {"ZJW_DRAFT_EMPTY_SLICE"}
+    assert {row["error_message"] for row in failed_questions} == {"empty markdown slice"}
+    assert {row["source_url"] for row in failed_questions} == {detail_url}
+
+
+@pytest.mark.asyncio
+async def test_zjw_paper_detail_returns_empty_failed_questions_without_failures(
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    detail_url = _unique_detail_url()
+    orchestrator = _fake_orchestrator(
+        tmp_path,
+        html_by_url={detail_url: _paper_html(question_count=1)},
+    )
+    _override_orchestrator(orchestrator)
+
+    resp = await client.post(
+        "/api/v1/zjw/imports/urls",
+        json={"urls": [detail_url], "input_mode": "manual_single", "delay_ms": 1},
+    )
+    assert resp.status_code == 202
+    paper_id = resp.json()["paper_id"]
+
+    detail = await client.get(f"/api/v1/zjw/papers/{paper_id}")
+
+    assert detail.status_code == 200
+    assert detail.json()["failed_questions"] == []
+
+
+@pytest.mark.asyncio
 async def test_zjw_batch_detail_marks_terminal_failed_task_as_failed(
     client,
     db_session,
@@ -552,6 +612,10 @@ async def _mock_mineru_and_split(db_session, paper, render, bridge_result):
 
 async def _mock_mineru_and_split_with_one_failed_link(db_session, paper, render, bridge_result):
     await _mock_mineru_split_and_build(db_session, paper, render, bridge_result, empty_source_orders={1})
+
+
+async def _mock_mineru_and_split_with_two_failed_links(db_session, paper, render, bridge_result):
+    await _mock_mineru_split_and_build(db_session, paper, render, bridge_result, empty_source_orders={1, 3})
 
 
 async def _mock_mineru_split_and_build(db_session, paper, render, bridge_result, *, empty_source_orders):
