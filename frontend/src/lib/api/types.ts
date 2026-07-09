@@ -305,6 +305,43 @@ export type ZjwSourceQuestionDetail = {
   }
 }
 
+export type ZjwPaperSummary = {
+  paper_id: string
+  title?: string | null
+  url: string
+  status: string
+  document_type: string
+  split_strategy: string
+  source_version?: number | null
+  question_count: number
+  draft_count: number
+  file_id?: string | null
+  task_id?: string | null
+  render_id?: string | null
+  split_run_id?: string | null
+  error_code?: string | null
+  error_message?: string | null
+  updated_at?: string | null
+}
+
+export type ZjwFailedQuestionInfo = {
+  source_question_id: string
+  source_order?: number | null
+  question_no?: string | null
+  error_code?: string | null
+  error_message?: string | null
+  source_url?: string | null
+}
+
+export type ZjwPaperDetailResponse = {
+  paper: ZjwPaperSummary
+  url_inputs: Array<Record<string, unknown>>
+  renders: Array<Record<string, unknown>>
+  split_runs: Array<Record<string, unknown>>
+  questions: Array<Record<string, unknown>>
+  failed_questions: ZjwFailedQuestionInfo[]
+}
+
 export type ZjwRetryResponse = {
   ok: boolean
   retry_from: string

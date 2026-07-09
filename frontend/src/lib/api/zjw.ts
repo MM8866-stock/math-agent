@@ -1,5 +1,6 @@
 import { api } from './client'
 import type {
+  ZjwPaperDetailResponse,
   ZjwPaperRetryRequest,
   ZjwQuestionRetryRequest,
   ZjwRetryResponse,
@@ -17,6 +18,20 @@ import type {
  */
 export async function getZjwSourceQuestion(sourceQuestionId: string) {
   const { data } = await api.get<ZjwSourceQuestionDetail>(`/zjw/questions/${sourceQuestionId}`)
+  return data
+}
+
+/**
+ * 查询组卷网来源试卷详情。
+ *
+ * 参数:
+ * paperId: 来源试卷编号。
+ *
+ * 返回:
+ * 来源试卷摘要、渲染/切题状态、当前来源题和失败题清单。
+ */
+export async function getZjwPaperDetail(paperId: string) {
+  const { data } = await api.get<ZjwPaperDetailResponse>(`/zjw/papers/${paperId}`)
   return data
 }
 

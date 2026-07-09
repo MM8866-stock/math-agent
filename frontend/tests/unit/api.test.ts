@@ -19,6 +19,7 @@ import {
   llmCorrectDraft,
   splitDraft,
   mergeDraft,
+  getZjwPaperDetail,
   getZjwSourceQuestion,
   retryZjwQuestion,
   retryZjwPaper,
@@ -194,6 +195,15 @@ describe('API client', () => {
     expect(detail.preview.preview_png_url).toContain('/zjw/assets/questions/')
     expect(detail.split?.split_strategy).toBe('rule')
     expect(detail.task?.processing_task_id).toBe('task-001')
+  })
+
+  it('getZjwPaperDetail returns failed question list', async () => {
+    const detail = await getZjwPaperDetail('paper-001')
+    expect(detail.paper.paper_id).toBe('paper-001')
+    expect(detail.failed_questions).toHaveLength(1)
+    expect(detail.failed_questions[0].source_question_id).toBe('source-question-012')
+    expect(detail.failed_questions[0].error_code).toBe('ZJW_DRAFT_EMPTY_SLICE')
+    expect(detail.failed_questions[0].source_url).toContain('#q12')
   })
 
   it('retryZjwQuestion starts a question-level retry without refresh payload', async () => {

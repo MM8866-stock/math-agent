@@ -176,6 +176,48 @@ export const mockZjwSourceQuestionDetail = {
   },
 }
 
+export const mockZjwPaperDetail = {
+  paper: {
+    paper_id: 'paper-001',
+    title: '高一数学集合单元测试',
+    url: 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html',
+    status: 'draft_created',
+    document_type: 'pure_paper',
+    split_strategy: 'rule',
+    source_version: 2,
+    question_count: 20,
+    draft_count: 19,
+    file_id: 'file-001',
+    task_id: 'task-001',
+    render_id: 'render-001',
+    split_run_id: 'split-run-001',
+    error_code: null,
+    error_message: null,
+    updated_at: '2024-01-02T00:00:00Z',
+  },
+  url_inputs: [],
+  renders: [],
+  split_runs: [
+    {
+      split_run_id: 'split-run-001',
+      status: 'partial',
+      question_count_expected: 20,
+      question_count_matched: 20,
+    },
+  ],
+  questions: [],
+  failed_questions: [
+    {
+      source_question_id: 'source-question-012',
+      source_order: 12,
+      question_no: '12',
+      error_code: 'ZJW_DRAFT_EMPTY_SLICE',
+      error_message: 'empty markdown slice',
+      source_url: 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html#q12',
+    },
+  ],
+}
+
 export const mockQuestions = [
   {
     question_id: 'q-001',
@@ -379,6 +421,12 @@ export const handlers = [
   http.get(`${BASE}/zjw/questions/:sourceQuestionId`, ({ params }) => {
     if (params.sourceQuestionId !== 'source-question-001') return new HttpResponse(null, { status: 404 })
     return HttpResponse.json(mockZjwSourceQuestionDetail)
+  }),
+
+  // Get ZJW paper detail
+  http.get(`${BASE}/zjw/papers/:paperId`, ({ params }) => {
+    if (params.paperId !== mockZjwPaperDetail.paper.paper_id) return new HttpResponse(null, { status: 404 })
+    return HttpResponse.json(mockZjwPaperDetail)
   }),
 
   // Retry ZJW source question
