@@ -193,6 +193,34 @@ async def test_url_import_api_handles_list_discovery_rejected_rows_and_mock_pipe
 
 
 @pytest.mark.asyncio
+async def test_zjw_batch_summary_counts_failed_question_links(
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    detail_url = _unique_detail_url()
+    orchestrator = _fake_orchestrator(
+        tmp_path,
+        html_by_url={detail_url: _paper_html(question_count=2)},
+        after_bridge_hook=_mock_mineru_and_split_with_one_failed_link,
+    )
+    _override_orchestrator(orchestrator)
+
+    resp = await client.post(
+        "/api/v1/zjw/imports/urls",
+        json={"urls": [detail_url], "input_mode": "manual_single", "delay_ms": 1},
+    )
+
+    assert resp.status_code == 202
+    batch = await client.get(resp.json()["polling_url"])
+    assert batch.status_code == 200
+    summary = batch.json()["summary"]
+    assert summary["draft_created_count"] == 1
+    assert summary["failed_question_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_zjw_batch_detail_marks_terminal_failed_task_as_failed(
     client,
     db_session,
@@ -507,17 +535,26 @@ def _fake_orchestrator(
     *,
     html_by_url: dict[str, str] | None = None,
     discovered_by_url: dict[str, list[str]] | None = None,
+    after_bridge_hook=None,
 ) -> ZjwImportOrchestrator:
     return ZjwImportOrchestrator(
         collector_runner=FakeCollectorRunner(html_by_url or {}, discovered_by_url),
         paper_runner=FakePaperRunner(),
         preview_runner=FakePreviewRunner(),
         dispatcher_task=FakeDispatcher(),
-        after_bridge_hook=_mock_mineru_and_split,
+        after_bridge_hook=after_bridge_hook or _mock_mineru_and_split,
     )
 
 
 async def _mock_mineru_and_split(db_session, paper, render, bridge_result):
+    await _mock_mineru_split_and_build(db_session, paper, render, bridge_result, empty_source_orders=set())
+
+
+async def _mock_mineru_and_split_with_one_failed_link(db_session, paper, render, bridge_result):
+    await _mock_mineru_split_and_build(db_session, paper, render, bridge_result, empty_source_orders={1})
+
+
+async def _mock_mineru_split_and_build(db_session, paper, render, bridge_result, *, empty_source_orders):
     questions = (
         await db_session.execute(
             select(ZjwSourceQuestion)
@@ -580,6 +617,20 @@ async def _mock_mineru_and_split(db_session, paper, render, bridge_result):
         result=split_result,
         split_report_path=settings.STORAGE_ROOT / "zjw-api-split-report.json",
     )
+    if empty_source_orders:
+        links = (
+            await db_session.execute(
+                select(ZjwQuestionDraftLink)
+                .join(ZjwSourceQuestion, ZjwSourceQuestion.id == ZjwQuestionDraftLink.source_question_id)
+                .where(
+                    ZjwQuestionDraftLink.split_run_id == split_run.id,
+                    ZjwSourceQuestion.source_order.in_(empty_source_orders),
+                )
+            )
+        ).scalars().all()
+        for link in links:
+            link.markdown_span_json = {"start": 0, "end": 0}
+        await db_session.flush()
     await build_question_drafts_for_split_run(
         db_session,
         tenant_id=paper.tenant_id,

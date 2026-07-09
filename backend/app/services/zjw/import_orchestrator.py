@@ -1175,6 +1175,7 @@ async def _batch_summary(
     batch_ids = {row.import_batch_id for row in inputs}
     question_count = 0
     draft_count = 0
+    failed_question_count = 0
     split_warning_count = 0
     failed_statuses = {"failed", "blocked"}
     active_paper_statuses = {"pending", "downloaded", "parsed", "rendered"}
@@ -1193,6 +1194,19 @@ async def _batch_summary(
             await db.scalar(
                 select(func.count(ZjwQuestionDraftLink.draft_id)).where(
                     ZjwQuestionDraftLink.draft_id.is_not(None),
+                    ZjwQuestionDraftLink.source_question_id.in_(
+                        select(ZjwSourceQuestion.id).where(
+                            ZjwSourceQuestion.paper_id.in_(paper_ids),
+                            ZjwSourceQuestion.import_batch_id.in_(batch_ids),
+                        )
+                    ),
+                )
+            )
+        ) or 0
+        failed_question_count = (
+            await db.scalar(
+                select(func.count(ZjwQuestionDraftLink.id)).where(
+                    ZjwQuestionDraftLink.status == "failed",
                     ZjwQuestionDraftLink.source_question_id.in_(
                         select(ZjwSourceQuestion.id).where(
                             ZjwSourceQuestion.paper_id.in_(paper_ids),
@@ -1260,6 +1274,7 @@ async def _batch_summary(
         actual_mineru_call_count=budget.actual_calls,
         reused_mineru_result_count=budget.reused_calls,
         draft_created_count=int(draft_count),
+        failed_question_count=int(failed_question_count),
         split_warning_count=int(split_warning_count),
         failed_count=sum(1 for row in inputs if row.status in failed_statuses)
         + len(failed_paper_ids),

@@ -132,6 +132,7 @@ class ZjwBatchSummaryInfo(BaseModel):
     actual_mineru_call_count: int = 0
     reused_mineru_result_count: int | None = None
     draft_created_count: int = 0
+    failed_question_count: int = 0
     split_warning_count: int = 0
     failed_count: int = 0
     failed_paper_count: int = 0
