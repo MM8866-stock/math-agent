@@ -40,3 +40,41 @@
 ### Next Steps
 
 - None - task complete
+
+
+## Session 2: 完成 ZJW 切题失败题可观测性
+
+**Date**: 2026-07-10
+**Task**: 完成 ZJW 切题失败题可观测性
+**Branch**: `main`
+
+### Summary
+
+补齐 ZJW draft 失败分支测试与 error_code 分类，新增批次失败题计数、卷详情失败题清单、前端卷详情 API 与审核页失败题横幅，并补充前端 effect 状态更新规范。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bef08b7` | (see git log) |
+| `4ddeed8` | (see git log) |
+| `4f6a04e` | (see git log) |
+| `4806c73` | (see git log) |
+| `e7827ca` | (see git log) |
+| `1bee7f5` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
