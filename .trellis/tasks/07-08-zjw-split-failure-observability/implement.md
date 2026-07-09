@@ -15,16 +15,25 @@
 - 验证：`cd backend && .venv/bin/python -m pytest tests/test_zjw_draft_builder.py`
 - 提交：`补齐 ZJW 切题失败分支单测`
 
-### 波次 2：后端失败原因分类
+### 波次 2：后端失败原因分类（采用 B2：自定义异常子类）
 
-在暴露失败信息前，先把 `error_code` 从单一常量拆成可区分的分类，让"可读原因"有稳定契约可依赖。
+在暴露失败信息前，先把 `error_code` 从单一常量拆成可区分的分类，让"可读原因"有稳定契约可依赖。采用异常子类 + `isinstance` 归类，不用字符串匹配（详见 design.md「失败原因分类」）。
 
-- `backend/app/services/zjw/draft_builder.py`：改 async 版与同步版的 except 分支，按捕获到的异常归类 `error_code`：
-  - `_markdown_slice` 抛 `empty markdown slice` → `ZJW_DRAFT_EMPTY_SLICE`
-  - `_markdown_slice` 抛 `invalid markdown span` / `missing markdown span` → `ZJW_DRAFT_INVALID_SPAN`
-  - 其余异常 → `ZJW_DRAFT_BUILD_FAILED`
-  - `error_message` 仍记原始异常文本；分类逻辑抽成一个小函数，async/sync 共用，避免两份漂移。
-- 更新波次 1 的失败分支单测：断言不同失败原因得到对应的 `error_code`。
+- `backend/app/services/zjw/draft_builder.py`（唯一需改文件）：
+  1. 在文件顶部新增异常体系（继承 `ValueError`，遵循本目录 `XxxError(ValueError)` 惯例）：
+     - `ZjwMarkdownSliceError(ValueError)`（基类）
+     - `ZjwEmptySliceError` / `ZjwInvalidSpanError` / `ZjwMissingSpanError`（三个子类）
+  2. 改 `_markdown_slice`（`:437-447`）：三处 `raise ValueError(...)` 换成对应子类，**message 原文保留**（如 `raise ZjwEmptySliceError("empty markdown slice")`），确保 `error_message` 落库值不变。
+  3. 新增纯函数 `_classify_draft_failure(exc) -> str`，按 `isinstance` 判定 error_code；**必须有兜底 else** 归 `ZJW_DRAFT_BUILD_FAILED`。async/sync 两处 except 共用此函数。
+     - `ZjwEmptySliceError` → `ZJW_DRAFT_EMPTY_SLICE`
+     - `ZjwInvalidSpanError` / `ZjwMissingSpanError` → `ZJW_DRAFT_INVALID_SPAN`
+     - 其余任何异常 → `ZJW_DRAFT_BUILD_FAILED`
+  4. 两处 except（async `:71-79` / sync `:133-141`）把恒定的 `error_code="ZJW_DRAFT_FAILED"` 改为 `error_code=_classify_draft_failure(exc)`；`error_message` 仍记 `str(exc)`。
+- 测试（回归护栏）：
+  - 更新波次 1 的失败分支单测：断言不同失败异常得到对应的 `error_code`（含兜底分支：构造一个非 slice 的异常 → `ZJW_DRAFT_BUILD_FAILED`）。
+  - 补 `_markdown_slice` 类型自检：三种输入各抛对应子类，且都 `isinstance(e, ValueError)` 为真（锁死向后兼容）。
+  - 断言 `error_message` 仍等于原始文本。
+- 影响面：`_markdown_slice` 全仓库仅 1 调用点，被 `except Exception` 兜住，子类继承 `ValueError`，调用方与其它测试无需改动。
 - 验证：`ruff check app/` → `pytest tests/`
 - 提交：`ZJW 切题失败原因分类为可区分 error_code`
 

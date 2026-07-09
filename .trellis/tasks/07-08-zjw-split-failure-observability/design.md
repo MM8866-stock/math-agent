@@ -50,22 +50,42 @@
   - `question_no: str | None`
   - `error_code: str | None`
   - `error_message: str | None`
-  - `source_url: str | None`（来源页链接，支撑前端"点击定位到来源页"的交互；取自来源题/试卷的 `source_url`）
-- `get_zjw_paper_detail`（`import_orchestrator.py:821`）查询该卷下 `ZjwQuestionDraftLink.status='failed'` 的 link，join `ZjwSourceQuestion` 取 `source_order` / `question_no` / `source_url`，按 `source_order` 排序后组装。来源题无独立 URL 时回退到试卷 `source_url`。
+  - `source_url: str | None`（来源页链接，支撑前端"点击定位到来源页"的交互；直接取来源题 `ZjwSourceQuestion.source_url`，该字段 NOT NULL 必填，每道失败题必有值，无需回退）
+- `get_zjw_paper_detail`（`import_orchestrator.py:821`）目前不查 `ZjwQuestionDraftLink`，需**新增一次按 paper 批量查询**：一次性取该卷下 `status='failed'` 的 link，join `ZjwSourceQuestion` 取 `source_order` / `question_no` / `source_url`，按 `source_order` 排序后组装。
+- **避免 N+1**：不要复用单条查询的 `_active_or_latest_link`（一次一条），要用 `source_question_id IN (...)` 或按 `split_run_id` 的批量查询一次取全。
 
-### 失败原因分类（本次范围扩展）
-- 改 `draft_builder.py` 两处 except 分支（async `:71-79` / sync `:133-141`），把当前恒定的 `error_code="ZJW_DRAFT_FAILED"` 改为按异常归类：
+### 失败原因分类（本次范围扩展，采用 B2：自定义异常子类）
 
-  | error_code | 触发来源 | 面向审核员的中文文案 |
+**方案选择**：为兼顾后续复用性，`_markdown_slice` 的三种失败改为抛自定义异常子类，归类按 `isinstance`（异常类型）而非字符串匹配。异常类型是可被后续调用方复用的稳定契约；字符串匹配是每个调用方都要重抄的脆弱逻辑。
+
+**异常体系**（定义在 `draft_builder.py` 顶部，遵循 `app/services/zjw/` 现有 `XxxError(ValueError)` 惯例，如 `ZjwStoragePathError` / `BrowserPayloadError`）：
+
+```
+ZjwMarkdownSliceError(ValueError)      # 基类，继承 ValueError 保证向后兼容
+├── ZjwEmptySliceError                  # 原 "empty markdown slice"
+├── ZjwInvalidSpanError                 # 原 "invalid markdown span"
+└── ZjwMissingSpanError                 # 原 "missing markdown span"
+```
+
+- 改 `_markdown_slice`（`:437-447`）：把三处 `raise ValueError(...)` 换成对应子类，**message 原文保留**（如 `raise ZjwEmptySliceError("empty markdown slice")`），确保 `error_message = str(exc)` 落库值不变。
+
+**error_code 归类**（在 async `:71-79` / sync `:133-141` 两处 except 共用的分类函数里，按 `isinstance` 判定）：
+
+  | error_code | 触发异常类型 | 面向审核员的中文文案 |
   |---|---|---|
-  | `ZJW_DRAFT_EMPTY_SLICE` | `_markdown_slice` 抛 `empty markdown slice` | 切题内容为空，题目可能定位到了空白或图片区域 |
-  | `ZJW_DRAFT_INVALID_SPAN` | `_markdown_slice` 抛 `invalid markdown span` / `missing markdown span` | 题目定位信息异常（缺失或坐标越界） |
-  | `ZJW_DRAFT_BUILD_FAILED` | 其余被 `except Exception` 兜底捕获的异常 | 生成草稿失败（保留原始错误供排查） |
+  | `ZJW_DRAFT_EMPTY_SLICE` | `ZjwEmptySliceError` | 切题内容为空，题目可能定位到了空白或图片区域 |
+  | `ZJW_DRAFT_INVALID_SPAN` | `ZjwInvalidSpanError` / `ZjwMissingSpanError` | 题目定位信息异常（缺失或坐标越界） |
+  | `ZJW_DRAFT_BUILD_FAILED` | **兜底 else**：其余任何异常（IO / 解析 / hash 等） | 生成草稿失败（保留原始错误供排查） |
 
-- 归类实现：新增一个纯函数（如 `_classify_draft_failure(exc) -> str`），按异常类型/文本判定 `error_code`；async 与 sync 两条路径共用，避免逻辑分叉。
+- 归类实现：新增纯函数 `_classify_draft_failure(exc) -> str`，按 `isinstance` 判定；async 与 sync 两条路径共用，避免逻辑分叉。**必须有兜底 else**，任何未识别异常归 `ZJW_DRAFT_BUILD_FAILED`，防止漏标或崩溃。
 - `error_message` 仍记原始 `str(exc)`，作为辅助信息，不作为前端主展示，也不作为映射键。
 - 中文文案映射放在前端（按 `error_code` 查表）；后端只保证 `error_code` 稳定、有区分度。
 - 兼容：历史数据里已有的 `ZJW_DRAFT_FAILED` 记录，前端映射表保留该 code 的兜底文案，等同 `ZJW_DRAFT_BUILD_FAILED`。
+
+**影响面与防护**（已核对全仓库）：
+- `_markdown_slice` 是模块私有函数，全仓库仅 1 个调用点（`_build_draft` 内 `:329`），被 async/sync 两版 `except Exception` 兜住；子类继承 `ValueError`，两处捕获行为完全不变。
+- 无任何 `except ValueError` 专门捕获 draft_builder 异常；无任何代码/测试字符串匹配这三种 message。改造不破坏现有调用方与测试。
+- 需同步改的仅 `draft_builder.py` 内部（新增异常类 + 三处 raise + 分类函数）；调用方与全部测试无需改动。
 
 ### 语义与告警
 - 失败判定、状态流转、计数口径不变。
@@ -87,6 +107,9 @@
 
 - 改动均为增量新增字段/查询，不改写入逻辑，回滚只需撤销新增字段与查询。
 - 主要风险是新增查询对批次详情性能的影响：失败题查询与既有 `draft_created_count` 同源同模式，量级一致，风险低。
-- 失败原因分类只改 `error_code` 的取值，不改异常捕获范围、不改失败判定与状态流转，容错语义不变。
+- 失败原因分类改动 `_markdown_slice` 源函数（改抛自定义异常子类）与两处归类逻辑，但**不改失败判定与状态流转**，容错语义不变。
+- 自定义异常均继承 `ValueError`：现有 `except Exception`（两处 build 函数）与全仓库其它 `except ValueError` 的捕获行为完全不变，向后兼容。
+- `_markdown_slice` 全仓库仅 1 个调用点（`_build_draft` 内），无跨模块调用、无测试直接调用，改造影响面已核实为极小。
+- 关键校验：归类逻辑必须有 `else` 兜底到 `ZJW_DRAFT_BUILD_FAILED`，保证未识别异常不漏标；并补测试锁死「异常类型 → error_code」映射。
 - 历史数据的 `ZJW_DRAFT_FAILED` 记录不回填，靠前端映射表兜底，避免数据迁移。
 - 需确认新增 schema 字段有默认值（`failed_question_count` 默认 0、`failed_questions` 默认空列表），保证老数据与无失败卷的兼容。
