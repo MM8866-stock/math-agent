@@ -28,6 +28,7 @@ import {
   rejectMetadataSuggestion,
   batchSkipMetadata,
   batchMarkContentReady,
+  getZjwPaperDetail,
   getZjwSourceQuestion,
   retryZjwPaper,
   retryZjwQuestion,
@@ -39,6 +40,7 @@ import {
   type TopicItem,
   type ZjwPaperRetryFrom,
   type ZjwQuestionRetryFrom,
+  type ZjwPaperDetailResponse,
   type ZjwSourceQuestionDetail,
 } from '@/lib/api'
 import {
@@ -48,6 +50,7 @@ import {
   getStatusLabel,
 } from '@/lib/status-labels'
 import { SourceTracePanel } from './_components/SourceTracePanel'
+import { ZjwFailedQuestionsBanner } from './_components/ZjwFailedQuestionsBanner'
 import { ZjwSourceDrawer } from './_components/ZjwSourceDrawer'
 import { sourcePagesLabel } from './_utils/sourceTrace'
 import { getZjwSourceQuestionId } from './_utils/zjwSource'
@@ -141,6 +144,8 @@ function ReviewContent() {
   const [zjwSourceData, setZjwSourceData] = useState<ZjwSourceQuestionDetail | null>(null)
   const [zjwSourceLoading, setZjwSourceLoading] = useState(false)
   const [zjwSourceError, setZjwSourceError] = useState<string | null>(null)
+  const [zjwPaperDetail, setZjwPaperDetail] = useState<ZjwPaperDetailResponse | null>(null)
+  const [zjwPaperError, setZjwPaperError] = useState<string | null>(null)
   const [zjwRetryingKey, setZjwRetryingKey] = useState<string | null>(null)
   const [zjwRetryError, setZjwRetryError] = useState<string | null>(null)
 
@@ -203,8 +208,10 @@ function ReviewContent() {
       setSourceError(null)
       setActiveSourcePage(null)
       setZjwSourceData(null)
+      setZjwPaperDetail(null)
       setTargetQuestionId('')
       setZjwSourceError(null)
+      setZjwPaperError(null)
       setZjwRetryError(null)
       setZjwRetryingKey(null)
     } catch (err) {
@@ -214,6 +221,34 @@ function ReviewContent() {
       setLoadingDetail(false)
     }
   }
+
+  useEffect(() => {
+    const sourceQuestionId = getZjwSourceQuestionId(selectedDraft)
+    if (!sourceQuestionId) {
+      return
+    }
+
+    let canceled = false
+    void getZjwSourceQuestion(sourceQuestionId)
+      .then(async (source) => {
+        if (canceled) return null
+        setZjwSourceData(source)
+        return source.paper.paper_id ? getZjwPaperDetail(source.paper.paper_id) : null
+      })
+      .then((detail) => {
+        if (!canceled) setZjwPaperDetail(detail)
+      })
+      .catch((err) => {
+        if (!canceled) {
+          setZjwPaperDetail(null)
+          setZjwPaperError(getApiErrorMessage(err, '组卷网失败题清单加载失败'))
+        }
+      })
+
+    return () => {
+      canceled = true
+    }
+  }, [selectedDraft])
 
   const handleOpenSource = async () => {
     if (!selectedDraft) return
@@ -259,6 +294,9 @@ function ReviewContent() {
     if (!sourceQuestionId) return
     const data = await getZjwSourceQuestion(sourceQuestionId)
     setZjwSourceData(data)
+    if (data.paper.paper_id) {
+      setZjwPaperDetail(await getZjwPaperDetail(data.paper.paper_id))
+    }
   }
 
   const handleRetryZjwQuestion = async (retryFrom: ZjwQuestionRetryFrom) => {
@@ -867,6 +905,20 @@ function ReviewContent() {
                     )}
                   </div>
                 </div>
+
+                {zjwPaperError && getZjwSourceQuestionId(selectedDraft) && (
+                  <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    {zjwPaperError}
+                  </div>
+                )}
+
+                {!zjwPaperError && zjwPaperDetail && (
+                  <ZjwFailedQuestionsBanner
+                    failedQuestions={zjwPaperDetail.failed_questions}
+                    questionCount={zjwPaperDetail.paper.question_count}
+                    draftCount={zjwPaperDetail.paper.draft_count}
+                  />
+                )}
 
                 {/* Stem */}
                 <div>
