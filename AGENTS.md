@@ -26,13 +26,36 @@
 
 ## 开发协作规范
 
-开发主线是 **Trellis**（见下方 TRELLIS 指令块与 `.trellis/`）。任务规划、探索、实现、检查、知识沉淀一律走 Trellis 的 Phase 流程与 `trellis-*` agent / skill。
+开发主线是 **Superpowers**。需求讨论、设计确认、实施计划、测试驱动开发、代码审查和分支收尾，默认使用 Superpowers 对应 skill。
 
-> 历史说明：本项目早期自建过一套「Supervisor + explorer / implementer / test-runner / code-reviewer / security-reviewer」多 Agent 模块（`.claude/agents/`、`.codex/agents/`）。经评估其职责与 Trellis 全面重叠、造成冗余，已整体废弃并收敛到 Trellis，决策见 `docs/decisions/0006-收敛到-trellis-主线.md`（替代 ADR-0005）。
+> 历史说明：项目曾使用 Trellis 管理任务和工程规范。2026-07-11 起改用 Superpowers，原因和迁移边界见 `docs/decisions/0007-迁移到-superpowers-开发主线.md`。`.trellis/` 仅保留为历史档案，不再作为活动任务、规范或流程事实源。
 
-### 安全审查（Trellis 的补充）
+### Superpowers 开发流程
 
-Trellis 的 `trellis-check` 只覆盖 spec 合规 + lint/typecheck，不含安全审查。因此改动命中认证 / 权限 / 文件上传 / SQL / 敏感信息时，`trellis-check` 须额外对照 `.trellis/spec/backend/security-guidelines.md` 逐项核对（原 security-reviewer 的攻击面清单已迁入该 spec）。
+- 任何新增功能、行为变化或前端页面设计，在写代码前必须先使用 `brainstorming` 完成需求澄清、方案比较和设计确认。
+- 用户确认设计后，将设计保存到 `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` 并提交。
+- 实施前使用 `writing-plans` 生成 `docs/superpowers/plans/YYYY-MM-DD-<topic>.md`，明确文件、接口、测试步骤和提交边界。
+- 实现阶段优先使用 `subagent-driven-development`；紧耦合任务可使用 `executing-plans` 在当前会话执行。
+- 功能、bug 修复和行为变化默认执行 `test-driven-development`；原型、生成代码和配置变更若需例外，必须先得到用户同意。
+- 宣布完成前必须执行 `verification-before-completion`；提交或合并前执行代码审查和 `finishing-a-development-branch`。
+
+### 前端原型与交互设计
+
+涉及前端页面、组件或用户操作流程时，设计文档不能只有文字需求，必须包含：
+
+- 页面入口、用户目标和完整操作路径。
+- 页面线框图、可视化原型或明确的布局结构；适合视觉表达时优先使用 brainstorming 的 Visual Companion。
+- 控件清单及按钮、输入框、选择器、弹窗的点击或变更事件。
+- 默认、加载、空数据、禁用、成功、失败和权限不足状态。
+- 二次确认、错误提示、成功反馈和关键界面文案。
+- 前端状态与后端 API、请求参数、返回结果之间的映射。
+- 可执行的单元测试、组件测试或 E2E 验收场景。
+
+设计未覆盖上述交互契约时，不进入实施计划阶段。
+
+### 安全审查
+
+改动命中认证、权限、文件上传、SQL 或敏感信息时，设计、实施和审查阶段必须额外对照 `docs/engineering/standards/backend/security-guidelines.md` 逐项核对，并把相关测试和风险写入设计及实施计划。
 
 ### 质量门禁（最终一致性靠工程事实）
 
@@ -47,25 +70,3 @@ Trellis 的 `trellis-check` 只覆盖 spec 合规 + lint/typecheck，不含安�
 
 - 同一 `task_key`（如 `implement:fix-xxx:<commit>`、`review:current-diff:<commit>`）视为同一任务，不重复派发。
 - 有副作用的操作（建 PR、发通知、部署、写库、插 middleware/配置）先 check-before-write，避免重复创建。
-
-<!-- TRELLIS:START -->
-# Trellis Instructions
-
-These instructions are for AI assistants working in this project.
-
-This project is managed by Trellis. The working knowledge you need lives under `.trellis/`:
-
-- `.trellis/workflow.md` — development phases, when to create tasks, skill routing
-- `.trellis/spec/` — package- and layer-scoped coding guidelines (read before writing code in a given layer)
-- `.trellis/workspace/` — per-developer journals and session traces
-- `.trellis/tasks/` — active and archived tasks (PRDs, research, jsonl context)
-
-If a Trellis command is available on your platform (e.g. `/trellis:finish-work`, `/trellis:continue`), prefer it over manual steps. Not every platform exposes every command.
-
-If you're using Codex or another agent-capable tool, additional project-scoped helpers may live in:
-- `.agents/skills/` — reusable Trellis skills
-- `.codex/agents/` — optional custom subagents
-
-Managed by Trellis. Edits outside this block are preserved; edits inside may be overwritten by a future `trellis update`.
-
-<!-- TRELLIS:END -->
