@@ -1,19 +1,19 @@
 # Security Guidelines
 
-> Security review checklist for backend development. The `trellis-check` agent
-> MUST run through this checklist whenever a change touches authentication,
+> Security review checklist for backend development. The Superpowers design,
+> implementation, and code-review stages MUST run through this checklist whenever a change touches authentication,
 > authorization, file upload, SQL, or sensitive-data handling.
 >
 > Background: this checklist replaces the retired standalone `security-reviewer`
-> sub-agent. Instead of a separate agent, security review is now a quality gate
-> inside the normal Trellis check phase. See
-> `docs/decisions/0006-converge-to-trellis-mainline.md`.
+> sub-agent. Security review is part of the normal Superpowers design, plan,
+> implementation review, and completion verification flow. See
+> `docs/decisions/0007-迁移到-superpowers-开发主线.md`.
 
 ---
 
 ## When This Applies (Trigger)
 
-Run this checklist during `trellis-check` when the diff touches any of:
+Run this checklist during design review, code review, and completion verification when the diff touches any of:
 
 - Authentication / JWT handling
 - Authorization / multi-tenant `tenant_id` scoping
@@ -82,6 +82,6 @@ say so explicitly. Do not invent findings to look thorough.
 
 ## Fix Ownership
 
-`trellis-check` fixes what it can directly (it has write access), consistent with
-the standard check phase. Findings it cannot safely self-fix are reported back for
-a follow-up `trellis-implement` pass.
+The implementation or review agent fixes findings that are safe and within scope.
+Findings that require a product or architecture decision must be escalated to the
+user instead of being silently resolved.
