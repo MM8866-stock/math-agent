@@ -1,6 +1,6 @@
 # quality-gate.ps1 — deterministic quality gate for Codex roles
 #
-# Purpose: run this after edits (Trellis Phase 2.2 quality check) to execute the
+# Purpose: run this during Superpowers verification-before-completion to execute the
 #   right gates based on which files changed (kept in sync with .github/workflows/ci.yml).
 # This is the "final consistency by engineering facts" check from AGENTS.md:
 #   gates are facts, not agent opinions.
@@ -63,7 +63,7 @@ if ($touchFrontend) {
 }
 
 if ($failed) {
-    Write-Host "[quality-gate] RESULT: FAILED - fix before delivering to Supervisor."
+    Write-Host "[quality-gate] RESULT: FAILED - fix before reporting completion."
     exit 1
 }
 Write-Host "[quality-gate] RESULT: PASS"

@@ -1,11 +1,10 @@
 # Codex 项目配置 — math-agent
 #
-# 开发主线已收敛到 Trellis（见 docs/decisions/0006-收敛到-trellis-主线.md）。
-# 原自定义多 Agent 角色 profiles（explorer/implementer/test-runner/code-reviewer/
-# security-reviewer）已随本地多 Agent 模块整体废弃移除。开发流程走 Trellis 的
-# research/implement/check，安全审查要点见 .trellis/spec/backend/security-guidelines.md。
+# 开发主线已迁移到 Superpowers（见 docs/decisions/0007-迁移到-superpowers-开发主线.md）。
+# Superpowers 通过 Codex 全局插件加载；项目内不再维护 Trellis agent、skill 或 workflow hook。
+# 工程规范见 docs/engineering/standards/，安全清单见其中 backend/security-guidelines.md。
 #
-# 本文件只保留 Codex 全局默认：只读沙箱 + 断网 + UTF-8 子进程环境，作为通用安全底座。
+# 本文件只保留项目级 Codex 安全底座和 UTF-8 子进程环境。
 
 model = "gpt-5-codex"
 approval_policy = "on-request"
