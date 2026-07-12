@@ -13,14 +13,13 @@ from typing import AsyncGenerator
 
 from alembic import command
 from alembic.config import Config
-import psycopg2
-from psycopg2 import errors, extensions
+from psycopg2 import errors
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -80,16 +79,20 @@ def _upgrade_test_database() -> None:
 
 
 def _ensure_test_database_exists() -> None:
-    connection = psycopg2.connect(ADMIN_DB_SYNC_URL)
+    admin_engine = create_engine(
+        ADMIN_DB_SYNC_URL,
+        isolation_level="AUTOCOMMIT",
+        poolclass=NullPool,
+    )
     try:
-        connection.set_isolation_level(extensions.ISOLATION_LEVEL_AUTOCOMMIT)
-        with connection.cursor() as cursor:
+        with admin_engine.connect() as connection:
             try:
-                cursor.execute(f'CREATE DATABASE "{TEST_DATABASE_NAME}"')
-            except errors.DuplicateDatabase:
-                pass
+                connection.execute(text(f'CREATE DATABASE "{TEST_DATABASE_NAME}"'))
+            except ProgrammingError as error:
+                if not isinstance(error.orig, errors.DuplicateDatabase):
+                    raise
     finally:
-        connection.close()
+        admin_engine.dispose()
 
 
 @pytest.fixture(scope="session")

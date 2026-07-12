@@ -63,6 +63,8 @@ def test_database_setup_uses_alembic_on_dedicated_test_database():
     assert "Base.metadata.create_all" not in source
     assert "DROP SCHEMA public CASCADE" in source
     assert "questionbank_test" in source
-    assert "ISOLATION_LEVEL_AUTOCOMMIT" in source
+    assert 'isolation_level="AUTOCOMMIT"' in source
     assert "CREATE DATABASE" in source
     assert "DuplicateDatabase" in source
+    assert "create_engine" in source
+    assert "psycopg2.connect" not in source
