@@ -100,7 +100,6 @@ def _audit_evidence(
     duration_ms: int = 0,
     request_id: str | None = None,
     failure_reason: str | None = None,
-    response_model: str | None = None,
 ) -> dict:
     evidence = {
         "provider_id": str(binding.provider_id),
@@ -113,8 +112,6 @@ def _audit_evidence(
     }
     if failure_reason is not None:
         evidence["failure_reason"] = failure_reason
-    if response_model is not None:
-        evidence["response_model"] = response_model
     return evidence
 
 
@@ -292,7 +289,6 @@ async def _finish_binding_test(
             tested_at=probe.tested_at,
             failure_reason="provider_changed",
             request_id=probe.request_id,
-            response_model=probe.response_model,
         )
     binding.status = (
         ModelBindingStatus.ready
@@ -325,7 +321,6 @@ async def _finish_binding_test(
             duration_ms=probe.latency_ms,
             request_id=request_id,
             failure_reason=probe.failure_reason,
-            response_model=probe.response_model,
         ),
         request_id=request_id,
         context={

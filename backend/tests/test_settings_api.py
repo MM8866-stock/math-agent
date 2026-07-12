@@ -59,6 +59,17 @@ class FakeProviderResolver:
         return tuple(self.addresses)
 
 
+class SequencedProviderResolver:
+    def __init__(self, address_batches: list[list[str]]):
+        self.address_batches = address_batches
+        self.calls = 0
+
+    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        addresses = self.address_batches[self.calls]
+        self.calls += 1
+        return tuple(addresses)
+
+
 class HangingProviderResolver:
     def __init__(self):
         self.started = asyncio.Event()
@@ -1000,7 +1011,7 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
     assert succeeded.request_id == "embedding-request-123"
     assert succeeded.evidence is not None
     assert succeeded.evidence["model_name"] == "configured-model"
-    assert succeeded.evidence["response_model"] == "provider-response-model"
+    assert "response_model" not in succeeded.evidence
     serialized = json.dumps(
         [{"changes": event.changes, "evidence": event.evidence} for event in events]
     )
@@ -1132,6 +1143,107 @@ async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
         stored = await session.get(ModelBinding, uuid.UUID(draft.json()["id"]))
     assert stored is not None
     assert stored.status == ModelBindingStatus.failed
+
+
+@pytest.mark.asyncio
+async def test_embedding_retry_revalidates_dns_and_blocks_rebinding(http_client):
+    from app.services.settings.model_providers import ModelProviderHttpGateway
+
+    resolver = SequencedProviderResolver(
+        [["93.184.216.34"], ["127.0.0.1"]]
+    )
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(503, json={"error": "retry"})
+
+    gateway = ModelProviderHttpGateway(
+        resolver=resolver,
+        transport=httpx.MockTransport(handler),
+        total_timeout=1,
+    )
+
+    result = await gateway.probe_embedding(
+        api_url="https://api.example.com/v1",
+        api_key="sk-provider-sensitive-1234",
+        model="configured-model",
+        input_text="1+1=?",
+        dimensions=1024,
+        encoding_format="float",
+        max_attempts=2,
+    )
+
+    assert result.status == "failed"
+    assert resolver.calls == 2
+    assert request_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "malicious_id",
+    [
+        "Bearer sk-malicious-key",
+        "x" * 129,
+        "vector=[0.1,0.2]\nrequest-id",
+    ],
+)
+async def test_embedding_binding_drops_malicious_response_evidence(
+    http_client,
+    malicious_id,
+):
+    malicious_model = f"sk-model-secret {'m' * 129} vector=[0.3,0.4]"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": malicious_id,
+                "model": malicious_model,
+                "data": [{"embedding": [0.25] * 1024}],
+            },
+        )
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], model_name="configured-model"),
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"]},
+    )
+
+    assert response.status_code == 200
+    async with TestSessionLocal() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.entity_id == uuid.UUID(draft.json()["id"])
+                )
+            )
+        ).all()
+    serialized = json.dumps(
+        [
+            {"request_id": event.request_id, "evidence": event.evidence}
+            for event in events
+        ],
+        ensure_ascii=False,
+    )
+    assert malicious_id not in serialized
+    assert malicious_model not in serialized
+    assert "sk-malicious-key" not in serialized
+    assert "sk-model-secret" not in serialized
+    succeeded = next(
+        event for event in events if event.action == "model_binding.test_succeeded"
+    )
+    assert succeeded.request_id is None
+    assert succeeded.evidence["model_name"] == "configured-model"
 
 
 @pytest.mark.asyncio

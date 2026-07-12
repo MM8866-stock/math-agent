@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import math
+import re
 import socket
 import ssl
 import time
@@ -50,6 +51,7 @@ _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.rebuilding,
     ModelBindingStatus.switching,
 )
+_SAFE_PROVIDER_REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
 @dataclass(frozen=True)
@@ -391,13 +393,23 @@ class ModelProviderHttpGateway:
             timeout_seconds or self._total_timeout,
             self._total_timeout,
         )
+        deadline = asyncio.get_running_loop().time() + request_timeout
 
         async def execute_probe() -> tuple[object, str | None]:
             nonlocal target_resolved
-            target = await validate_provider_target(api_url, resolver=self.resolver)
-            target_resolved = True
             last_error: Exception | None = None
             for _ in range(max_attempts):
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                target = await asyncio.wait_for(
+                    validate_provider_target(api_url, resolver=self.resolver),
+                    timeout=remaining,
+                )
+                target_resolved = True
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
                 try:
                     return await self._request_embedding(
                         target=target,
@@ -407,7 +419,7 @@ class ModelProviderHttpGateway:
                         dimensions=dimensions,
                         encoding_format=encoding_format,
                         api_path=api_path,
-                        timeout_seconds=request_timeout,
+                        timeout_seconds=remaining,
                     )
                 except Exception as exc:
                     last_error = exc
@@ -422,13 +434,14 @@ class ModelProviderHttpGateway:
             if isinstance(payload, dict):
                 payload_request_id = payload.get("id")
                 payload_response_model = payload.get("model")
-                request_id = (
+                candidate_request_id = (
                     header_request_id
                     if isinstance(header_request_id, str)
                     else payload_request_id
                     if isinstance(payload_request_id, str)
                     else None
                 )
+                request_id = _sanitize_provider_request_id(candidate_request_id)
                 response_model = (
                     payload_response_model
                     if isinstance(payload_response_model, str)
@@ -481,6 +494,15 @@ class ModelProviderHttpGateway:
             dimensions=_EXPECTED_EMBEDDING_DIMENSION,
             encoding_format="float",
         )
+
+
+def _sanitize_provider_request_id(value: str | None) -> str | None:
+    if value is None or not _SAFE_PROVIDER_REQUEST_ID.fullmatch(value):
+        return None
+    lowered = value.lower()
+    if "bearer" in lowered or "sk-" in lowered:
+        return None
+    return value
 
 
 def get_model_http_gateway() -> ModelProviderHttpGateway:
