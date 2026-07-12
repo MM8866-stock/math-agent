@@ -173,7 +173,7 @@
 | `region` | 地区，可空 |
 | `exam_type` | 考试类型，可空 |
 | `current_result_job_id` | 当前对外使用的最近一次成功处理任务 |
-| `created_by_import_id` | 首次创建该试卷的导入任务 |
+| `created_by_job_id` | 首次创建该试卷的导入任务 |
 | `created_at/updated_at` | 时间字段 |
 | `version` | 编辑标题和结构化元数据的乐观锁版本 |
 
@@ -271,7 +271,7 @@
 - 学科、学段、年级和其他题库元数据。
 - 当前难度分、难度标签、难度量表 ID 和当前难度评估记录 ID，均可空。
 - `quality_status`：后端技术状态，例如 `active`、`provisional`、`deleted`。
-- `created_by_import_id`：首次创建该正式题的导入任务。
+- `created_by_job_id`：首次创建该正式题的导入任务。
 - 乐观锁版本和审计字段。
 
 来源时间规则：
@@ -311,7 +311,7 @@
 - `source_order`
 - `question_no`
 - 页码、Markdown 区间和块证据
-- `linked_by_import_id`
+- `linked_by_job_id`
 - 创建时间
 
 同一道正式题可以关联多张试卷，并在不同试卷中拥有不同题号和题序。
@@ -541,6 +541,28 @@ EMBEDDING_MAX_ATTEMPTS=3
 - 新链路不读取、转换、迁移或回灌任何旧业务数据和旧处理产物。
 - 旧数据库备份和磁盘历史文件暂时保持原状，其查看与物理清理均不属于本期范围。
 - 实施计划必须列出被删除表、外键、枚举、路由、任务、服务和测试的完整影响清单，防止遗留失效代码。
+
+### 5.12 外键与删除矩阵
+
+共享资产默认使用 `RESTRICT`，只对明确归属于父记录的私有子数据使用 `CASCADE`：
+
+- `import_jobs.batch_id → import_batches.id`：`ON DELETE CASCADE`。
+- `import_jobs.paper_id → papers.id`：`ON DELETE RESTRICT`；删除试卷时由服务层先处理任务和当前结果指针。
+- `processing_artifacts.import_job_id → import_jobs.id`：`ON DELETE CASCADE`。
+- `processing_artifacts.file_id → files.id`：文件侧 `ON DELETE RESTRICT`。
+- `question_candidates.import_job_id → import_jobs.id`：`ON DELETE CASCADE`。
+- 候选题向量 `candidate_id → question_candidates.id`：`ON DELETE CASCADE`。
+- 正式题向量 `question_id → questions.id`：`ON DELETE CASCADE`；正式题本身仍受试卷引用保护。
+- `paper_questions.paper_id → papers.id`：`ON DELETE CASCADE`。
+- `paper_questions.question_id → questions.id`：`ON DELETE RESTRICT`。
+- `paper_questions.candidate_id → question_candidates.id`：`ON DELETE SET NULL`，历史候选清理后保留稳定试卷题目关系。
+- `papers.standard_file_id → files.id`：`ON DELETE RESTRICT`。
+- `papers.current_result_job_id → import_jobs.id`：`ON DELETE SET NULL`。
+- `papers.created_by_job_id`、`questions.created_by_job_id`、`paper_questions.linked_by_job_id`：任务删除时 `ON DELETE SET NULL`，核心业务资产不因审计来源任务删除而消失。
+- `model_bindings.provider_id → model_providers.id`：`ON DELETE RESTRICT`。
+- `audit_events` 不对业务实体建立外键，也不随业务实体级联删除。
+
+“删除整次导入”和“删除历史结果”必须由服务层事务按引用关系执行，不能通过直接删除父表记录绕过共享正式题保护。
 
 ## 6. 后端导入流程
 
