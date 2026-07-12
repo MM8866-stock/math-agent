@@ -1,6 +1,8 @@
 import enum
+import importlib
 import os
 from pathlib import Path
+import pkgutil
 import time
 import uuid
 import warnings
@@ -18,6 +20,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 import app.models as registered_models
+from app.database import Base
 from app.models.audit_event import AuditEvent
 from app.models.embedding_rebuild_job import (
     EmbeddingRebuildJob,
@@ -54,6 +57,45 @@ ACTIVE_MODELS = (
     ModelBinding,
     EmbeddingRebuildJob,
 )
+
+OBSOLETE_MODEL_TABLES = {
+    "llm_call_logs",
+    "ocr_blocks",
+    "parsed_pages",
+    "processing_tasks",
+    "question_drafts",
+    "question_ingestion_issues",
+    "question_lineage",
+    "question_metadata_suggestions",
+    "topics",
+    "zjw_import_url_inputs",
+    "zjw_paper_renders",
+    "zjw_question_draft_links",
+    "zjw_source_papers",
+    "zjw_source_questions",
+    "zjw_split_runs",
+}
+
+ACTIVE_MODEL_TABLES = {
+    "audit_events",
+    "difficulty_dimensions",
+    "difficulty_grade_mapping",
+    "difficulty_levels",
+    "difficulty_rubrics",
+    "embedding_rebuild_jobs",
+    "files",
+    "import_batches",
+    "import_jobs",
+    "model_bindings",
+    "model_providers",
+    "paper_questions",
+    "papers",
+    "processing_artifacts",
+    "question_candidates",
+    "question_embeddings",
+    "questions",
+    "review_policies",
+}
 
 
 def _admin_database_url():
@@ -183,6 +225,16 @@ def _create_question(db_session, stem_text):
     db_session.add(question)
     db_session.flush()
     return question
+
+
+def test_active_models_import_without_legacy_tables():
+    for module in pkgutil.iter_modules(
+        registered_models.__path__, f"{registered_models.__name__}."
+    ):
+        importlib.import_module(module.name)
+
+    assert OBSOLETE_MODEL_TABLES.isdisjoint(Base.metadata.tables)
+    assert ACTIVE_MODEL_TABLES.issubset(Base.metadata.tables)
 
 
 def test_registered_models_exclude_obsolete_entities():

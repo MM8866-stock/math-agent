@@ -398,8 +398,17 @@ git commit -m "设置：增加安全模型服务配置"
 - Delete: `backend/app/models/zjw_source_paper.py`
 - Delete: `backend/app/models/zjw_source_question.py`
 - Delete: `backend/app/models/zjw_split_run.py`
-- Delete: obsolete draft/source-only metadata models identified by `rg 'QuestionDraft|ProcessingTask|Zjw' backend/app/models backend/app/schemas`
+- Delete: `backend/app/models/parsed_page.py`
+- Delete: `backend/app/models/ocr_block.py`
+- Delete: `backend/app/models/question_metadata_suggestion.py`
+- Delete: `backend/app/models/question_ingestion_issue.py`
+- Delete: `backend/app/models/question_lineage.py`
+- Delete: `backend/app/models/llm_call_log.py`
+- Delete: `backend/app/models/topic.py`
+- Delete: `backend/tests/test_zjw_models.py`
 - Modify: `backend/tests/conftest.py`
+- Modify: `backend/tests/test_shared_models.py`
+- Modify: `docs/superpowers/plans/2026-07-12-question-bank-foundation.md`
 
 - [ ] **Step 1: Add an active-model import smoke test**
 
@@ -420,7 +429,7 @@ Expected: FAIL while legacy models are still registered.
 
 - [ ] **Step 3: Delete legacy model files and rebuild fixtures**
 
-Remove legacy model imports and update `conftest.py` seed helpers to create shared files, papers, jobs, candidates, questions, and paper relations. The fixture identity is `Identity(user_id=USER_ID, role=UserRole.admin)`.
+Remove legacy model imports and obsolete `seed_file` / `seed_drafts` helpers from `conftest.py`; retain the Alembic-initialized test database, shared session/client fixtures, and `Identity(user_id=USER_ID, role=UserRole.admin)`. Delete `test_zjw_models.py`, which only verifies removed models; leave other legacy backend tests for backend Task 13.
 
 - [ ] **Step 4: Run foundation gate**
 
