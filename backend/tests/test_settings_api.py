@@ -1008,7 +1008,8 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
     succeeded = next(
         event for event in events if event.action == "model_binding.test_succeeded"
     )
-    assert succeeded.request_id == "embedding-request-123"
+    assert succeeded.request_id is None
+    assert "embedding-request-123" not in json.dumps(succeeded.evidence)
     assert succeeded.evidence is not None
     assert succeeded.evidence["model_name"] == "configured-model"
     assert "response_model" not in succeeded.evidence

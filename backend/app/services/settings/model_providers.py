@@ -4,7 +4,6 @@ import asyncio
 import ipaddress
 import json
 import math
-import re
 import socket
 import ssl
 import time
@@ -51,7 +50,6 @@ _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.rebuilding,
     ModelBindingStatus.switching,
 )
-_SAFE_PROVIDER_REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
 @dataclass(frozen=True)
@@ -330,7 +328,7 @@ class ModelProviderHttpGateway:
         encoding_format: str,
         api_path: str,
         timeout_seconds: float,
-    ) -> tuple[object, str | None]:
+    ) -> object:
         transport = self._transport or PinnedAsyncHTTPTransport(target)
         async with httpx.AsyncClient(
             transport=transport,
@@ -367,8 +365,7 @@ class ModelProviderHttpGateway:
                     if size > self._max_response_bytes:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
-                request_id = response.headers.get("x-request-id")
-        return json.loads(b"".join(chunks)), request_id
+        return json.loads(b"".join(chunks))
 
     async def probe_embedding(
         self,
@@ -387,7 +384,6 @@ class ModelProviderHttpGateway:
         tested_at = datetime.now(timezone.utc)
         failure_reason = "request_failed"
         target_resolved = False
-        request_id: str | None = None
         response_model: str | None = None
         request_timeout = min(
             timeout_seconds or self._total_timeout,
@@ -395,7 +391,7 @@ class ModelProviderHttpGateway:
         )
         deadline = asyncio.get_running_loop().time() + request_timeout
 
-        async def execute_probe() -> tuple[object, str | None]:
+        async def execute_probe() -> object:
             nonlocal target_resolved
             last_error: Exception | None = None
             for _ in range(max_attempts):
@@ -427,21 +423,12 @@ class ModelProviderHttpGateway:
             raise last_error
 
         try:
-            payload, header_request_id = await asyncio.wait_for(
+            payload = await asyncio.wait_for(
                 execute_probe(),
                 timeout=request_timeout,
             )
             if isinstance(payload, dict):
-                payload_request_id = payload.get("id")
                 payload_response_model = payload.get("model")
-                candidate_request_id = (
-                    header_request_id
-                    if isinstance(header_request_id, str)
-                    else payload_request_id
-                    if isinstance(payload_request_id, str)
-                    else None
-                )
-                request_id = _sanitize_provider_request_id(candidate_request_id)
                 response_model = (
                     payload_response_model
                     if isinstance(payload_response_model, str)
@@ -455,7 +442,6 @@ class ModelProviderHttpGateway:
                         round((time.perf_counter() - started_at) * 1000),
                     ),
                     tested_at=tested_at,
-                    request_id=request_id,
                     response_model=response_model,
                 )
             failure_reason = "invalid_embedding_response"
@@ -476,7 +462,6 @@ class ModelProviderHttpGateway:
             latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
             tested_at=tested_at,
             failure_reason=failure_reason,
-            request_id=request_id,
             response_model=response_model,
         )
 
@@ -494,15 +479,6 @@ class ModelProviderHttpGateway:
             dimensions=_EXPECTED_EMBEDDING_DIMENSION,
             encoding_format="float",
         )
-
-
-def _sanitize_provider_request_id(value: str | None) -> str | None:
-    if value is None or not _SAFE_PROVIDER_REQUEST_ID.fullmatch(value):
-        return None
-    lowered = value.lower()
-    if "bearer" in lowered or "sk-" in lowered:
-        return None
-    return value
 
 
 def get_model_http_gateway() -> ModelProviderHttpGateway:

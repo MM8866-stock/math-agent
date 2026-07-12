@@ -288,7 +288,6 @@ async def _finish_binding_test(
             latency_ms=probe.latency_ms,
             tested_at=probe.tested_at,
             failure_reason="provider_changed",
-            request_id=probe.request_id,
         )
     binding.status = (
         ModelBindingStatus.ready
@@ -297,7 +296,7 @@ async def _finish_binding_test(
     )
     binding.updated_by = actor.user_id
     await db.flush()
-    request_id = probe.request_id[:128] if probe.request_id else None
+    request_id = None
     action = (
         "model_binding.test_succeeded"
         if probe.status == "success"
