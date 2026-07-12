@@ -3,6 +3,7 @@
 import enum
 import hashlib
 import io
+import json
 import math
 import re
 import uuid
@@ -20,6 +21,10 @@ if TYPE_CHECKING:
 _MAX_TEXT_LENGTH = 1000
 _MAX_COLLECTION_ITEMS = 100
 _MAX_NESTING_DEPTH = 10
+_MAX_EVENT_PAYLOAD_BYTES = 64 * 1024
+_MAX_REQUEST_ID_LENGTH = 128
+_MAX_TRACE_ID_LENGTH = 128
+_MAX_REASON_LENGTH = 4000
 _SENSITIVE_PARTS = {"authorization", "password", "secret", "token"}
 _MISSING = object()
 _CONTEXT_FIELDS = {
@@ -33,6 +38,11 @@ _CONTEXT_FIELDS = {
     "review_policy_version",
 }
 _CONTEXT_UUID_FIELDS = {"import_job_id", "candidate_id", "question_id", "paper_id"}
+_CONTEXT_STRING_LIMITS = {
+    "rule_version": 64,
+    "embedding_model": 256,
+    "embedding_version": 256,
+}
 
 
 def _is_sensitive_field(field: str) -> bool:
@@ -43,6 +53,16 @@ def _is_sensitive_field(field: str) -> bool:
         or any(left == "api" and right == "key" for left, right in zip(parts, parts[1:]))
         or "".join(parts) == "apikey"
     )
+
+
+def _field_parts(field: str) -> list[str]:
+    snake_case = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field).lower()
+    return [part for part in re.split(r"[^a-z0-9]+", snake_case) if part]
+
+
+def _is_vector_field(field: str) -> bool:
+    parts = _field_parts(field)
+    return bool(parts) and parts[-1] in {"embedding", "vector"}
 
 
 def _summarize_text(value: str) -> str | dict[str, str | int]:
@@ -78,11 +98,25 @@ def _sanitize_value(value: Any, *, path: str, depth: int = 0) -> Any:
         if len(value) > _MAX_COLLECTION_ITEMS:
             raise ValueError(f"audit payload mapping is too large at {path}")
         sanitized: dict[str, Any] = {}
+        if any(not isinstance(key, str) for key in value):
+            raise ValueError(f"audit payload mapping keys must be strings at {path}")
         for key in sorted(value):
-            if not isinstance(key, str):
-                raise ValueError(f"audit payload mapping keys must be strings at {path}")
             child_path = f"{path}.{key}"
-            if _is_sensitive_field(key):
+            if _is_vector_field(key):
+                raise ValueError(f"audit payload contains vector data at {child_path}")
+            if key.lower() == "similarity":
+                similarity = value[key]
+                if (
+                    isinstance(similarity, bool)
+                    or not isinstance(similarity, (int, float))
+                    or not math.isfinite(similarity)
+                    or not 0 <= similarity <= 1
+                ):
+                    raise ValueError(
+                        f"audit payload contains invalid similarity at {child_path}"
+                    )
+                sanitized[key] = similarity
+            elif _is_sensitive_field(key):
                 _sanitize_value(value[key], path=child_path, depth=depth + 1)
                 sanitized[key] = {"changed": True}
             else:
@@ -100,6 +134,20 @@ def _sanitize_value(value: Any, *, path: str, depth: int = 0) -> Any:
     raise ValueError(f"audit payload contains unsupported value at {path}")
 
 
+def _assert_payload_budget(*payloads: Any) -> None:
+    serialized = json.dumps(
+        payloads,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    if len(serialized) > _MAX_EVENT_PAYLOAD_BYTES:
+        raise ValueError(
+            f"audit payload budget exceeds {_MAX_EVENT_PAYLOAD_BYTES} bytes"
+        )
+
+
 def build_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     """Return old/new pairs for fields whose values changed."""
 
@@ -107,13 +155,15 @@ def build_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, A
     for field in sorted(set(old) | set(new)):
         old_value = old.get(field, _MISSING)
         new_value = new.get(field, _MISSING)
+        if _is_vector_field(field):
+            raise ValueError(f"audit payload contains vector data at changes.{field}")
+        if old_value is not _MISSING:
+            _sanitize_value(old_value, path=f"changes.{field}.old")
+        if new_value is not _MISSING:
+            _sanitize_value(new_value, path=f"changes.{field}.new")
         if old_value == new_value:
             continue
         if _is_sensitive_field(field):
-            if old_value is not _MISSING:
-                _sanitize_value(old_value, path=f"changes.{field}.old")
-            if new_value is not _MISSING:
-                _sanitize_value(new_value, path=f"changes.{field}.new")
             changes[field] = {"changed": True}
             continue
         changes[field] = {
@@ -124,6 +174,7 @@ def build_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, A
             if new_value is _MISSING
             else _sanitize_value(new_value, path=f"changes.{field}.new"),
         }
+    _assert_payload_budget(changes)
     return changes
 
 
@@ -134,6 +185,48 @@ def _sanitize_mapping(value: Mapping[str, Any] | None, *, path: str) -> dict | N
     if not isinstance(sanitized, dict):
         raise ValueError(f"audit payload at {path} must be a mapping")
     return sanitized
+
+
+def _validate_optional_text(value: str | None, *, field: str, max_length: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > max_length:
+        raise ValueError(f"audit payload contains invalid {field}")
+    return value
+
+
+def _validate_context(context: Mapping[str, Any] | None) -> dict[str, Any]:
+    if context is None:
+        return {}
+    if not isinstance(context, Mapping):
+        raise ValueError("audit payload at context must be a mapping")
+    unknown_context_fields = set(context) - _CONTEXT_FIELDS
+    if unknown_context_fields:
+        unknown = ", ".join(sorted(unknown_context_fields))
+        raise ValueError(f"audit payload contains unsupported context fields: {unknown}")
+
+    validated: dict[str, Any] = {}
+    for field, value in context.items():
+        _sanitize_value({field: value}, path="context")
+        if value is None:
+            validated[field] = None
+        elif field in _CONTEXT_UUID_FIELDS:
+            try:
+                validated[field] = value if isinstance(value, uuid.UUID) else uuid.UUID(value)
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"audit payload contains an invalid UUID at context.{field}"
+                ) from exc
+        elif field == "review_policy_version":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError("audit payload contains invalid review_policy_version")
+            validated[field] = value
+        else:
+            limit = _CONTEXT_STRING_LIMITS[field]
+            if not isinstance(value, str) or len(value) > limit:
+                raise ValueError(f"audit payload contains invalid {field}")
+            validated[field] = value
+    return validated
 
 
 async def append_audit_event(
@@ -153,20 +246,25 @@ async def append_audit_event(
 ) -> AuditEvent:
     """Append one audit event and flush it without committing the transaction."""
 
-    sanitized_context = _sanitize_mapping(context, path="context") or {}
-    unknown_context_fields = set(sanitized_context) - _CONTEXT_FIELDS
-    if unknown_context_fields:
-        unknown = ", ".join(sorted(unknown_context_fields))
-        raise ValueError(f"audit payload contains unsupported context fields: {unknown}")
-    for field in _CONTEXT_UUID_FIELDS & sanitized_context.keys():
-        value = sanitized_context[field]
-        if value is not None:
-            try:
-                sanitized_context[field] = uuid.UUID(value)
-            except (AttributeError, TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"audit payload contains an invalid UUID at context.{field}"
-                ) from exc
+    sanitized_changes = _sanitize_mapping(changes, path="changes")
+    sanitized_summary = _sanitize_mapping(summary, path="summary")
+    sanitized_evidence = _sanitize_mapping(evidence, path="evidence")
+    sanitized_context = _validate_context(context)
+    request_id = _validate_optional_text(
+        request_id, field="request_id", max_length=_MAX_REQUEST_ID_LENGTH
+    )
+    trace_id = _validate_optional_text(
+        trace_id, field="trace_id", max_length=_MAX_TRACE_ID_LENGTH
+    )
+    reason = _validate_optional_text(
+        reason, field="reason", max_length=_MAX_REASON_LENGTH
+    )
+    _assert_payload_budget(
+        sanitized_changes,
+        sanitized_summary,
+        sanitized_evidence,
+        sanitized_context,
+    )
 
     actor_role = "system" if actor is None else actor.role.value
     event = AuditEvent(
@@ -177,10 +275,10 @@ async def append_audit_event(
         actor_role=actor_role,
         request_id=request_id,
         trace_id=trace_id,
-        changes=_sanitize_mapping(changes, path="changes"),
-        identity_summary=_sanitize_mapping(summary, path="summary"),
+        changes=sanitized_changes,
+        identity_summary=sanitized_summary,
         reason=reason,
-        evidence=_sanitize_mapping(evidence, path="evidence"),
+        evidence=sanitized_evidence,
         **sanitized_context,
     )
     db.add(event)

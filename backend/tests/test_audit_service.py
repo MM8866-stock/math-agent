@@ -3,6 +3,7 @@ import io
 import json
 import uuid
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -94,14 +95,49 @@ def test_build_changes_rejects_binary_and_embedding_payloads(
         build_changes({"content": old_value}, {"content": new_value})
 
 
+@pytest.mark.parametrize("field", ["embedding", "vector", "answer_embedding", "stemVector"])
+def test_build_changes_rejects_short_vectors_by_field_path(field: str) -> None:
+    with pytest.raises(ValueError, match="vector data"):
+        build_changes({field: [0.1, 0.2]}, {field: [0.2, 0.3]})
+
+
+def test_build_changes_rejects_unchanged_and_nested_vectors() -> None:
+    with pytest.raises(ValueError, match="vector data"):
+        build_changes(
+            {"metadata": {"answer_vector": [0.1, 0.2]}},
+            {"metadata": {"answer_vector": [0.1, 0.2]}},
+        )
+
+
+def test_build_changes_allows_normal_numeric_lists() -> None:
+    changes = build_changes(
+        {"options": [1, 2], "coordinates": [10.5, 20.5]},
+        {"options": [1, 3], "coordinates": [10.5, 21.5]},
+    )
+
+    assert changes["options"]["new"] == [1, 3]
+    assert changes["coordinates"]["new"] == [10.5, 21.5]
+
+
+def test_build_changes_rejects_cumulative_nested_payload_over_budget() -> None:
+    oversized = {f"field_{index}": "x" * 1001 for index in range(70)}
+
+    with pytest.raises(ValueError, match="payload budget"):
+        build_changes({}, {"metadata": oversized})
+
+
 @pytest.mark.asyncio
 async def test_append_audit_event_writes_actor_action_context_and_flushes(
     db_session,
+    monkeypatch,
 ) -> None:
     actor = Identity(user_id=uuid.uuid4(), role=UserRole.admin)
     entity_id = uuid.uuid4()
     import_job_id = uuid.uuid4()
     target_question_id = uuid.uuid4()
+
+    commit_mock = AsyncMock()
+    monkeypatch.setattr(db_session, "commit", commit_mock)
 
     event = await append_audit_event(
         db_session,
@@ -141,6 +177,7 @@ async def test_append_audit_event_writes_actor_action_context_and_flushes(
     assert event.trace_id == "trace-456"
     assert event not in db_session.new
     assert await db_session.scalar(select(AuditEvent).where(AuditEvent.id == event.id)) is event
+    commit_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -188,6 +225,116 @@ async def test_append_audit_event_rejects_unsafe_payloads(
             actor=None,
             changes={},
             **kwargs,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("context", "message"),
+    [
+        ({"review_policy_version": "7"}, "review_policy_version"),
+        ({"rule_version": "r" * 65}, "rule_version"),
+        ({"embedding_model": "m" * 257}, "embedding_model"),
+        ({"question_id": "not-a-uuid"}, "question_id"),
+        ({"rule_version": {"nested": "value"}}, "rule_version"),
+    ],
+)
+async def test_append_audit_event_rejects_invalid_context_schema(
+    db_session,
+    context: dict,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        await append_audit_event(
+            db_session,
+            entity_type="paper",
+            entity_id=uuid.uuid4(),
+            action="paper.updated",
+            actor=None,
+            changes={},
+            context=context,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("similarity", [float("nan"), float("inf"), -0.01, 1.01])
+async def test_append_audit_event_rejects_invalid_similarity(
+    db_session,
+    similarity: float,
+) -> None:
+    with pytest.raises(ValueError, match="similarity"):
+        await append_audit_event(
+            db_session,
+            entity_type="question_candidate",
+            entity_id=uuid.uuid4(),
+            action="candidate.compared",
+            actor=None,
+            changes={},
+            evidence={"similarity": similarity},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("argument", "value", "message"),
+    [
+        ("request_id", "r" * 129, "request_id"),
+        ("trace_id", "t" * 129, "trace_id"),
+        ("reason", "原因" * 2001, "reason"),
+    ],
+)
+async def test_append_audit_event_rejects_oversized_text_columns(
+    db_session,
+    argument: str,
+    value: str,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        await append_audit_event(
+            db_session,
+            entity_type="paper",
+            entity_id=uuid.uuid4(),
+            action="paper.updated",
+            actor=None,
+            changes={},
+            **{argument: value},
+        )
+
+
+@pytest.mark.asyncio
+async def test_append_audit_event_accepts_text_column_boundaries(db_session) -> None:
+    event = await append_audit_event(
+        db_session,
+        entity_type="paper",
+        entity_id=uuid.uuid4(),
+        action="paper.updated",
+        actor=None,
+        changes={},
+        request_id="r" * 128,
+        trace_id="t" * 128,
+        reason="原" * 4000,
+    )
+
+    assert len(event.request_id) == 128
+    assert len(event.trace_id) == 128
+    assert len(event.reason) == 4000
+
+
+@pytest.mark.asyncio
+async def test_append_audit_event_rejects_combined_payload_over_budget(db_session) -> None:
+    payload = {f"field_{index}": "x" * 1001 for index in range(20)}
+
+    with pytest.raises(ValueError, match="payload budget"):
+        await append_audit_event(
+            db_session,
+            entity_type="paper",
+            entity_id=uuid.uuid4(),
+            action="paper.updated",
+            actor=None,
+            changes=payload,
+            summary=payload,
+            evidence=payload,
+            context={"rule_version": "v1"},
         )
 
 
