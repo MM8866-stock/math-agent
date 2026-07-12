@@ -5,7 +5,8 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -57,7 +58,7 @@ class QuestionCandidate(Base):
     block_ids: Mapped[dict | None] = mapped_column(JSONB)
     split_evidence: Mapped[dict | None] = mapped_column(JSONB)
     question_type: Mapped[QuestionType] = mapped_column(
-        Enum(QuestionType, name="question_type_enum", create_type=False),
+        PGEnum(QuestionType, name="question_type_enum", create_type=False),
         nullable=False,
     )
     stem_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -76,7 +77,7 @@ class QuestionCandidate(Base):
     )
     embedding_status: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[CandidateStatus] = mapped_column(
-        Enum(
+        PGEnum(
             CandidateStatus,
             name="question_candidate_status_enum",
             create_type=False,
@@ -92,9 +93,13 @@ class QuestionCandidate(Base):
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    __mapper_args__ = {"version_id_col": version}
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )

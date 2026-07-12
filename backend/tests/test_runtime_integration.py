@@ -1,0 +1,42 @@
+import importlib
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+
+def test_app_main_imports_with_active_model_registry_only():
+    main_module = importlib.import_module("app.main")
+
+    assert main_module.app.title
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "/api/v1/files",
+        "/api/v1/tasks/00000000-0000-0000-0000-000000000001",
+        "/api/v1/question-drafts",
+        "/api/v1/questions/search",
+        "/api/v1/topics",
+        "/api/v1/zjw/imports/00000000-0000-0000-0000-000000000001",
+    ),
+)
+@pytest.mark.asyncio
+async def test_legacy_routes_are_not_registered(path):
+    app = importlib.import_module("app.main").app
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get(path)
+
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_health_route_remains_available():
+    app = importlib.import_module("app.main").app
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

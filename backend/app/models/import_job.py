@@ -5,7 +5,8 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, func, text
+from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -69,7 +70,7 @@ class ImportJob(Base):
         nullable=False,
     )
     job_type: Mapped[ImportJobType] = mapped_column(
-        Enum(ImportJobType, name="import_job_type_enum", create_type=False),
+        PGEnum(ImportJobType, name="import_job_type_enum", create_type=False),
         nullable=False,
     )
     parent_job_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -78,12 +79,12 @@ class ImportJob(Base):
     source_url: Mapped[str | None] = mapped_column(String(2048))
     discovered_from_url: Mapped[str | None] = mapped_column(String(2048))
     status: Mapped[ImportJobStatus] = mapped_column(
-        Enum(ImportJobStatus, name="import_job_status_enum", create_type=False),
+        PGEnum(ImportJobStatus, name="import_job_status_enum", create_type=False),
         nullable=False,
         server_default="queued",
     )
     current_stage: Mapped[ImportJobStage | None] = mapped_column(
-        Enum(ImportJobStage, name="import_job_stage_enum", create_type=False)
+        PGEnum(ImportJobStage, name="import_job_stage_enum", create_type=False)
     )
     progress: Mapped[Decimal] = mapped_column(
         Numeric(5, 4), nullable=False, server_default="0"
@@ -112,5 +113,8 @@ class ImportJob(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )

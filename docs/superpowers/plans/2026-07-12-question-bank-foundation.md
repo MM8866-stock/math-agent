@@ -95,7 +95,12 @@ git commit -m "数据库：切换共享题库基础结构"
 - Create: `backend/app/models/model_binding.py`
 - Create: `backend/app/models/embedding_rebuild_job.py`
 - Rewrite: `backend/app/models/__init__.py`
+- Modify: `backend/alembic/env.py`
+- Rewrite: `backend/app/main.py`
 - Test: `backend/tests/test_shared_models.py`
+- Create: `backend/tests/test_runtime_integration.py`
+
+> **提前切换说明：** Task 2 重写活动模型注册后，Alembic 环境和应用入口若继续显式导入旧 draft/processing/ZJW 模型与路由，会使正常迁移和 `import app.main` 立即失败。因此本任务同步把 Alembic metadata 注册切到活动 `app.models`，并临时只保留应用基础、全局错误处理、中间件和健康检查；新 API 仍由后续任务实现，旧文件留待 Task 7/后端 Task 13 物理删除。
 
 - [ ] **Step 1: Write failing ORM constraint tests**
 
@@ -143,6 +148,8 @@ class CandidateStatus(str, enum.Enum):
 ```
 
 `File` contains only immutable asset metadata. `Paper` owns source identity and structured exam metadata. `QuestionCandidate` references only `import_job_id`. `PaperQuestion` contains `paper_id`, `question_id`, optional `candidate_id`, `source_order`, `question_no`, and source evidence. `QuestionEmbedding` uses `Vector(1024)`. Remove every import/export of old draft, processing-task, and ZJW models from `models/__init__.py`.
+
+All PostgreSQL enums use dialect `ENUM(..., create_type=False)` because Alembic owns enum type lifecycle. Editable versioned entities configure SQLAlchemy optimistic locking and `updated_at` updates; the two paper-to-job foreign keys use named `use_alter` constraints so metadata DDL has no unresolved cycle. Alembic imports only `app.models`, while `app.main` registers no legacy business routers during the one-way cutover.
 
 - [ ] **Step 4: Run model tests**
 

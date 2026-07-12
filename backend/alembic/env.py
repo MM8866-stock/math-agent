@@ -5,17 +5,8 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 from alembic import context
 
-# Import all ORM models so Alembic can detect them
 from app.database import Base
-from app.models import (  # noqa: F401 – side-effect import
-    File,
-    ProcessingTask,
-    ParsedPage,
-    OcrBlock,
-    QuestionDraft,
-    Question,
-    QuestionLineage,
-)
+import app.models  # noqa: F401 - register active ORM models on Base.metadata
 
 config = context.config
 if config.config_file_name is not None:

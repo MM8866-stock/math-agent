@@ -1,13 +1,16 @@
 import enum
 import os
 from pathlib import Path
+import time
 import uuid
+import warnings
+from decimal import Decimal
 
 from alembic import command
 from alembic.config import Config
 from psycopg2 import sql
 import pytest
-from sqlalchemy import MetaData, Table, create_engine, inspect
+from sqlalchemy import MetaData, Table, create_engine, create_mock_engine, inspect
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -129,20 +132,7 @@ def migrated_engine():
         alembic_config.set_main_option(
             "sqlalchemy.url", database_url.render_as_string(hide_password=False)
         )
-        legacy_env_imports = (
-            "ProcessingTask",
-            "ParsedPage",
-            "OcrBlock",
-            "QuestionDraft",
-            "QuestionLineage",
-        )
-        for model_name in legacy_env_imports:
-            setattr(registered_models, model_name, object())
-        try:
-            command.upgrade(alembic_config, "head")
-        finally:
-            for model_name in legacy_env_imports:
-                delattr(registered_models, model_name)
+        command.upgrade(alembic_config, "head")
 
         database_engine = create_engine(database_url, pool_pre_ping=True)
         yield database_engine
@@ -230,6 +220,17 @@ def test_active_model_columns_and_types_match_migration(migrated_engine):
             )
 
 
+def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
+    migrated_engine,
+):
+    with migrated_engine.connect() as connection:
+        revision = connection.exec_driver_sql(
+            "SELECT version_num FROM alembic_version"
+        ).scalar_one()
+
+    assert revision == "0018_shared_bank_foundation"
+
+
 def test_active_business_models_have_no_tenant_id():
     for model in ACTIVE_MODELS:
         assert "tenant_id" not in model.__table__.columns
@@ -314,6 +315,26 @@ def test_status_enums_match_migration_contract():
     )
 
 
+def test_postgresql_enums_never_create_or_drop_migration_owned_types():
+    enum_columns = (
+        ImportBatch.__table__.c.discovery_status,
+        ImportJob.__table__.c.job_type,
+        ImportJob.__table__.c.status,
+        ImportJob.__table__.c.current_stage,
+        ProcessingArtifact.__table__.c.stage,
+        Question.__table__.c.question_type,
+        Question.__table__.c.quality_status,
+        QuestionCandidate.__table__.c.question_type,
+        QuestionCandidate.__table__.c.status,
+        ModelBinding.__table__.c.status,
+        EmbeddingRebuildJob.__table__.c.status,
+    )
+
+    for column in enum_columns:
+        assert isinstance(column.type, postgresql.ENUM)
+        assert column.type.create_type is False
+
+
 def test_foreign_key_ondelete_actions_match_migration():
     expected_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
@@ -355,6 +376,88 @@ def test_question_numbers_are_table_local_identity(db_session):
     assert Question.__table__.c.question_number.identity is not None
     assert second.question_number == first.question_number + 1
     assert first.answer_text is None
+
+
+def test_editable_models_use_optimistic_version_columns():
+    for model in (
+        ImportBatch,
+        Paper,
+        Question,
+        QuestionCandidate,
+        ReviewPolicy,
+        ModelProvider,
+    ):
+        assert model.__mapper__.version_id_col is model.__table__.c.version
+
+    assert ModelBinding.__mapper__.version_id_col is None
+
+
+def test_mutable_timestamped_models_touch_updated_at_on_update():
+    for model in (
+        ImportBatch,
+        Paper,
+        ImportJob,
+        Question,
+        QuestionCandidate,
+        ModelProvider,
+        ModelBinding,
+        EmbeddingRebuildJob,
+    ):
+        assert model.__table__.c.updated_at.onupdate is not None
+
+
+def test_editable_model_updates_increment_version_and_touch_updated_at(db_session):
+    paper, import_job = _create_import_job(db_session)
+    batch = db_session.get(ImportBatch, import_job.batch_id)
+    question = _create_question(db_session, "待更新正式题")
+    candidate = QuestionCandidate(
+        import_job_id=import_job.id,
+        source_order=1,
+        question_type=QuestionType.choice,
+        stem_text="待更新候选题",
+        content_fingerprint=uuid.uuid4().hex,
+    )
+    review_policy = ReviewPolicy(
+        version=1,
+        auto_approve_enabled=True,
+        auto_approve_min_confidence=Decimal("0.9500"),
+        provisional_min_confidence=Decimal("0.8000"),
+        random_sample_rate=Decimal("0.1000"),
+        similar_candidate_threshold=Decimal("0.9200"),
+        auto_duplicate_threshold=Decimal("0.9800"),
+        created_by=uuid.uuid4(),
+    )
+    provider = ModelProvider(
+        display_name=f"测试供应商-{uuid.uuid4()}",
+        provider_type="openai_compatible",
+        api_base_url="https://example.invalid/v1",
+        api_key_ciphertext=b"ciphertext",
+        api_key_mask="sk-***test",
+        created_by=uuid.uuid4(),
+        updated_by=uuid.uuid4(),
+    )
+    db_session.add_all([candidate, review_policy, provider])
+    db_session.commit()
+
+    versioned_models = (batch, paper, question, candidate, review_policy, provider)
+    updated_models = (batch, paper, question, candidate, provider)
+    original_versions = {model: model.version for model in versioned_models}
+    original_updated_at = {model: model.updated_at for model in updated_models}
+
+    time.sleep(0.02)
+    batch.pages_scanned = 1
+    paper.paper_title = "已更新测试试卷"
+    question.stem_text = "已更新正式题"
+    candidate.stem_text = "已更新候选题"
+    review_policy.random_sample_rate = Decimal("0.2000")
+    provider.connection_status = "succeeded"
+    db_session.commit()
+
+    for model in versioned_models:
+        db_session.refresh(model)
+        assert model.version == original_versions[model] + 1
+    for model in updated_models:
+        assert model.updated_at > original_updated_at[model]
 
 
 def test_candidate_source_order_is_unique_per_job(db_session):
@@ -458,3 +561,27 @@ def test_database_indexes_include_orm_registered_indexes(migrated_engine):
         }
         orm_indexes = {index.name for index in model.__table__.indexes}
         assert orm_indexes <= database_indexes
+
+
+def test_metadata_sort_and_ddl_have_no_unresolved_cycle_warning():
+    statements = []
+    mock_engine = create_mock_engine(
+        "postgresql+psycopg2://",
+        lambda statement, *args, **kwargs: statements.append(
+            str(statement.compile(dialect=postgresql.dialect()))
+        ),
+    )
+
+    with warnings.catch_warnings(record=True) as caught_warnings:
+        warnings.simplefilter("always")
+        list(registered_models.Paper.metadata.sorted_tables)
+        registered_models.Paper.metadata.create_all(mock_engine)
+        registered_models.Paper.metadata.drop_all(mock_engine)
+
+    cycle_warnings = [
+        warning
+        for warning in caught_warnings
+        if "unresolvable cycles" in str(warning.message).lower()
+    ]
+    assert not cycle_warnings
+    assert not any("CREATE TYPE" in statement for statement in statements)

@@ -4,7 +4,8 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Computed, DateTime, Enum, ForeignKey, Identity, Index, Integer, String, Text, func
+from sqlalchemy import BigInteger, Computed, DateTime, ForeignKey, Identity, Index, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,7 +42,7 @@ class Question(Base):
         BigInteger, Identity(), nullable=False, unique=True
     )
     question_type: Mapped[QuestionType] = mapped_column(
-        Enum(QuestionType, name="question_type_enum", create_type=False),
+        PGEnum(QuestionType, name="question_type_enum", create_type=False),
         nullable=False,
     )
     stem_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -67,7 +68,7 @@ class Question(Base):
         PG_UUID(as_uuid=True)
     )
     quality_status: Mapped[QuestionQuality] = mapped_column(
-        Enum(
+        PGEnum(
             QuestionQuality,
             name="question_quality_status_enum",
             create_type=False,
@@ -89,9 +90,13 @@ class Question(Base):
         ),
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    __mapper_args__ = {"version_id_col": version}
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )

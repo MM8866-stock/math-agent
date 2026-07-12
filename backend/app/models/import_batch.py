@@ -4,7 +4,8 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, Index, Integer, String, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, Integer, String, func
+from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,7 +44,7 @@ class ImportBatch(Base):
     source: Mapped[str] = mapped_column(String(64), nullable=False)
     input_payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
     discovery_status: Mapped[ImportBatchDiscoveryStatus] = mapped_column(
-        Enum(
+        PGEnum(
             ImportBatchDiscoveryStatus,
             name="import_batch_discovery_status_enum",
             create_type=False,
@@ -71,9 +72,13 @@ class ImportBatch(Base):
     )
     error_summary: Mapped[dict | None] = mapped_column(JSONB)
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    __mapper_args__ = {"version_id_col": version}
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )

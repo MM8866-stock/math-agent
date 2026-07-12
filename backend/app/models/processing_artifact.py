@@ -4,12 +4,12 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 from app.models.import_job import ImportJobStage
-from sqlalchemy import Enum
 
 
 class ProcessingArtifact(Base):
@@ -39,7 +39,7 @@ class ProcessingArtifact(Base):
         nullable=False,
     )
     stage: Mapped[ImportJobStage] = mapped_column(
-        Enum(ImportJobStage, name="import_job_stage_enum", create_type=False),
+        PGEnum(ImportJobStage, name="import_job_stage_enum", create_type=False),
         nullable=False,
     )
     artifact_type: Mapped[str] = mapped_column(String(64), nullable=False)

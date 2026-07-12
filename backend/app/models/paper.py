@@ -73,6 +73,7 @@ class Paper(Base):
             "import_jobs.id",
             name="fk_papers_current_result_job_id",
             ondelete="SET NULL",
+            use_alter=True,
         ),
     )
     created_by_job_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -81,12 +82,17 @@ class Paper(Base):
             "import_jobs.id",
             name="fk_papers_created_by_job_id",
             ondelete="SET NULL",
+            use_alter=True,
         ),
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    __mapper_args__ = {"version_id_col": version}
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )
