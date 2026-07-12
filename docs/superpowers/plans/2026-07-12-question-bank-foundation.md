@@ -406,7 +406,9 @@ git commit -m "设置：增加安全模型服务配置"
 - Delete: `backend/app/models/llm_call_log.py`
 - Delete: `backend/app/models/topic.py`
 - Delete: `backend/tests/test_zjw_models.py`
+- Modify: `backend/app/tasks/celery_app.py`
 - Modify: `backend/tests/conftest.py`
+- Modify: `backend/tests/test_runtime_integration.py`
 - Modify: `backend/tests/test_shared_models.py`
 - Modify: `docs/superpowers/plans/2026-07-12-question-bank-foundation.md`
 
@@ -430,6 +432,8 @@ Expected: FAIL while legacy models are still registered.
 - [ ] **Step 3: Delete legacy model files and rebuild fixtures**
 
 Remove legacy model imports and obsolete `seed_file` / `seed_drafts` helpers from `conftest.py`; retain the Alembic-initialized test database, shared session/client fixtures, and `Identity(user_id=USER_ID, role=UserRole.admin)`. Delete `test_zjw_models.py`, which only verifies removed models; leave other legacy backend tests for backend Task 13.
+
+Disable the active Celery entry points for the removed processing model: keep `parse_tasks.py` for Task 8 to rewrite, but remove it from `celery_app.conf.include` and remove the `worker_ready` recovery hook that imports `task_recovery_service`. Task 7 does not register replacement tasks.
 
 - [ ] **Step 4: Run foundation gate**
 
