@@ -13,6 +13,8 @@ from typing import AsyncGenerator
 
 from alembic import command
 from alembic.config import Config
+import psycopg2
+from psycopg2 import errors, extensions
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -40,6 +42,9 @@ TEST_DB_URL = _async_url.set(database=TEST_DATABASE_NAME).render_as_string(
     hide_password=False
 )
 TEST_DB_SYNC_URL = _sync_url.set(database=TEST_DATABASE_NAME).render_as_string(
+    hide_password=False
+)
+ADMIN_DB_SYNC_URL = _sync_url.set(database="postgres").render_as_string(
     hide_password=False
 )
 
@@ -74,6 +79,19 @@ def _upgrade_test_database() -> None:
     command.upgrade(config, "head")
 
 
+def _ensure_test_database_exists() -> None:
+    connection = psycopg2.connect(ADMIN_DB_SYNC_URL)
+    try:
+        connection.set_isolation_level(extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+        with connection.cursor() as cursor:
+            try:
+                cursor.execute(f'CREATE DATABASE "{TEST_DATABASE_NAME}"')
+            except errors.DuplicateDatabase:
+                pass
+    finally:
+        connection.close()
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     """Create a session-scoped event loop."""
@@ -88,6 +106,7 @@ async def setup_database():
     Only used by integration tests that explicitly depend on this fixture.
     """
     try:
+        await asyncio.to_thread(_ensure_test_database_exists)
         await _reset_test_schema()
         await asyncio.to_thread(_upgrade_test_database)
     except OperationalError as error:
