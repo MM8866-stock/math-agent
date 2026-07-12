@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.api.dependencies import UserRole
 from app.database import get_async_session
-from app.models import ImportBatch, ImportBatchDiscoveryStatus, Paper
+from app.models import AuditEvent, ImportBatch, ImportBatchDiscoveryStatus, Paper
 from app.tasks.discovery_tasks import get_zjw_discovery_dispatcher
 from app.utils.security import create_jwt_token
 from tests.conftest import TestSessionLocal
@@ -86,7 +86,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
 
 
 @pytest.mark.asyncio
-async def test_owner_and_admin_can_cancel_active_batch_but_terminal_cancel_is_409(
+async def test_paused_cancel_immediately_sets_terminal_state_timestamp_and_audit(
     unauthenticated_client,
     db_session,
 ):
@@ -103,6 +103,7 @@ async def test_owner_and_admin_can_cancel_active_batch_but_terminal_cancel_is_40
     db_session.add(batch)
     await db_session.commit()
     batch_id = batch.id
+    original_updated_at = batch.updated_at
 
     owner = await unauthenticated_client.post(
         f"/api/v1/imports/batches/{batch_id}/cancel-discovery",
@@ -113,20 +114,32 @@ async def test_owner_and_admin_can_cancel_active_batch_but_terminal_cancel_is_40
         headers=_headers(ADMIN_ID, UserRole.admin),
     )
     assert owner.status_code == 200
-    assert repeated.status_code == 200
+    assert owner.json()["status"] == "cancelled"
+    assert owner.json()["cancel_requested"] is True
+    assert repeated.status_code == 409
+
+    visible = await unauthenticated_client.get(
+        f"/api/v1/imports/batches/{batch_id}",
+        headers=_headers(USER_ID),
+    )
+    assert visible.status_code == 200
+    assert visible.json()["status"] == "cancelled"
 
     stored = await db_session.get(ImportBatch, batch_id)
     assert stored is not None
-    stored.discovery_status = ImportBatchDiscoveryStatus.completed
-    stored.cancel_requested = False
-    await db_session.commit()
-
-    terminal = await unauthenticated_client.post(
-        f"/api/v1/imports/batches/{batch_id}/cancel-discovery",
-        headers=_headers(USER_ID),
+    assert stored.discovery_status is ImportBatchDiscoveryStatus.cancelled
+    assert stored.cancel_requested is True
+    assert stored.updated_at >= original_updated_at
+    assert stored.error_summary["reason"] == "cancel_requested"
+    audit = await db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == batch_id,
+            AuditEvent.action == "import.zjw_discovery_cancelled",
+        )
     )
-    assert terminal.status_code == 409
-    assert terminal.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert audit is not None
+    assert audit.actor_user_id == USER_ID
+    assert audit.reason == "cancel_requested"
 
 
 @pytest.mark.asyncio
@@ -210,3 +223,4 @@ async def test_concurrent_cancel_requests_are_idempotent_for_running_batch(setup
         stored = await session.get(ImportBatch, batch_id)
     assert stored is not None
     assert stored.cancel_requested is True
+    assert stored.discovery_status is ImportBatchDiscoveryStatus.running

@@ -1,6 +1,7 @@
 """共享题库导入提交接口。"""
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from pydantic import BaseModel, Field, field_validator
@@ -11,6 +12,7 @@ from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.database import get_async_session
 from app.models import ImportBatch, ImportBatchDiscoveryStatus
 from app.schemas.imports import FileImportResponse
+from app.services.audit import append_audit_event
 from app.services.imports.submission import (
     LocalPdfMetadata,
     create_zjw_batch,
@@ -189,18 +191,53 @@ async def cancel_import_discovery(
             ErrorCode.IDEMPOTENCY_CONFLICT,
             f"Discovery is already terminal: {row.discovery_status.value}",
         )
-    batch = await db.scalar(
-        update(ImportBatch)
-        .where(
-            ImportBatch.id == batch_id,
-            ImportBatch.discovery_status.in_(active_statuses),
+    now = datetime.now(timezone.utc)
+    if row.discovery_status is ImportBatchDiscoveryStatus.paused:
+        batch = await db.scalar(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
+            )
+            .values(
+                cancel_requested=True,
+                discovery_status=ImportBatchDiscoveryStatus.cancelled,
+                error_summary={
+                    "reason": "cancel_requested",
+                    "cancelled_at": now.isoformat(),
+                },
+                updated_at=now,
+                version=ImportBatch.version + 1,
+            )
+            .returning(ImportBatch)
         )
-        .values(
-            cancel_requested=True,
-            version=ImportBatch.version + 1,
+        if batch is not None:
+            await append_audit_event(
+                db,
+                entity_type="import_batch",
+                entity_id=batch_id,
+                action="import.zjw_discovery_cancelled",
+                actor=identity,
+                reason="cancel_requested",
+                evidence={"previous_status": "paused", "completed_at": now},
+            )
+    else:
+        batch = await db.scalar(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_status.in_({
+                    ImportBatchDiscoveryStatus.pending,
+                    ImportBatchDiscoveryStatus.running,
+                }),
+            )
+            .values(
+                cancel_requested=True,
+                updated_at=now,
+                version=ImportBatch.version + 1,
+            )
+            .returning(ImportBatch)
         )
-        .returning(ImportBatch)
-    )
     if batch is None:
         current_status = await db.scalar(
             select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
