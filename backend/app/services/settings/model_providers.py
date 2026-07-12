@@ -32,7 +32,9 @@ _EXPECTED_EMBEDDING_DIMENSION = 1024
 _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.active,
     ModelBindingStatus.ready,
+    ModelBindingStatus.testing,
     ModelBindingStatus.rebuilding,
+    ModelBindingStatus.switching,
 )
 
 

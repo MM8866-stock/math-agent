@@ -106,17 +106,29 @@ def _normalize_api_url(value: str) -> str:
     return normalized
 
 
+def _normalize_api_key(value: str) -> str:
+    normalized = value.strip()
+    if len(normalized) < 8:
+        raise ValueError("api_key must contain at least 8 characters")
+    return normalized
+
+
 class ModelProviderCreate(_StrictSettingsModel):
     name: str = Field(max_length=128, strict=True)
     provider_type: str = Field(max_length=64, strict=True)
     api_url: str = Field(max_length=2048, strict=True)
-    api_key: str = Field(max_length=4096, strict=True)
+    api_key: str = Field(min_length=8, max_length=4096, strict=True)
     enabled: bool = True
 
-    @field_validator("name", "provider_type", "api_key")
+    @field_validator("name", "provider_type")
     @classmethod
     def validate_non_empty_strings(cls, value: str, info):
         return _strip_non_empty(value, field_name=info.field_name)
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str) -> str:
+        return _normalize_api_key(value)
 
     @field_validator("api_url")
     @classmethod
@@ -127,7 +139,12 @@ class ModelProviderCreate(_StrictSettingsModel):
 class ModelProviderUpdate(_StrictSettingsModel):
     name: str | None = Field(default=None, max_length=128, strict=True)
     api_url: str | None = Field(default=None, max_length=2048, strict=True)
-    api_key: str | None = Field(default=None, max_length=4096, strict=True)
+    api_key: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=4096,
+        strict=True,
+    )
     replace_api_key: bool = False
     confirm_replace_api_key: bool = False
 
@@ -145,14 +162,20 @@ class ModelProviderUpdate(_StrictSettingsModel):
             return None
         return _normalize_api_url(value)
 
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_api_key(value)
+
     @model_validator(mode="after")
     def validate_key_replacement(self):
         if self.replace_api_key:
-            if self.api_key is None or not self.api_key.strip():
+            if self.api_key is None:
                 raise ValueError("api_key must be non-empty when replacing the key")
             if not self.confirm_replace_api_key:
                 raise ValueError("confirm_replace_api_key must be true")
-            self.api_key = self.api_key.strip()
         elif self.api_key is not None:
             raise ValueError("api_key requires replace_api_key=true")
         elif self.confirm_replace_api_key:

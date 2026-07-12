@@ -493,6 +493,36 @@ async def test_provider_name_must_be_unique(http_client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key_length", [1, 4, 7])
+async def test_provider_create_rejects_api_keys_shorter_than_eight(
+    http_client,
+    key_length,
+):
+    api_key = "k" * key_length
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_provider_create(api_key=api_key),
+    )
+
+    assert response.status_code == 422
+    assert f'"api_key":"{api_key}"' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_provider_create_accepts_eight_character_api_key(http_client):
+    response = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_provider_create(api_key="abcd5678"),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["key_mask"] == "****5678"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [
@@ -525,6 +555,57 @@ async def test_provider_rejects_invalid_key_replacement_semantics(http_client, p
 
     assert response.status_code == 422
     assert "sk-new-sensitive-5678" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_length", [1, 4, 7])
+async def test_provider_replacement_rejects_api_keys_shorter_than_eight(
+    http_client,
+    key_length,
+):
+    outbound_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal outbound_requests
+        outbound_requests += 1
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+    api_key = "r" * key_length
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": api_key,
+        },
+    )
+
+    assert response.status_code == 422
+    assert outbound_requests == 0
+    assert f'"api_key":"{api_key}"' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_provider_replacement_accepts_eight_character_api_key(http_client):
+    _install_model_http_mock(lambda request: _embedding_response())
+    provider = await _create_provider(http_client)
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "abcd5678",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["key_mask"] == "****5678"
 
 
 @pytest.mark.asyncio
@@ -715,7 +796,9 @@ async def _insert_binding(
     [
         ModelBindingStatus.active,
         ModelBindingStatus.ready,
+        ModelBindingStatus.testing,
         ModelBindingStatus.rebuilding,
+        ModelBindingStatus.switching,
     ],
 )
 async def test_provider_disable_reports_protected_binding_purposes(
