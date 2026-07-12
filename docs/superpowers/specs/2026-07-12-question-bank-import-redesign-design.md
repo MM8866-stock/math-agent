@@ -363,7 +363,35 @@ EMBEDDING_MAX_ATTEMPTS=3
 
 审计事件不允许由普通编辑接口更新或删除；业务实体删除后仍保留最小必要审计记录，但不得在审计快照中保存无关敏感信息或完整文件内容。
 
-### 5.9 数据模型切换边界
+### 5.9 `model_providers` / `model_bindings`：模型服务配置
+
+模型配置采用“服务商连接 + 模型用途”两层结构。
+
+`model_providers` 保存可复用的服务商连接：
+
+- UUID 主键、显示名称和服务商类型。
+- API Base URL。
+- 加密保存的 API Key、仅供展示的末尾掩码。
+- 启用状态、最近连接测试状态和时间。
+- 乐观锁版本、创建人、更新人和时间字段。
+
+`model_bindings` 保存某个业务用途当前使用什么模型：
+
+- UUID 主键和用途代码，例如 `question_embedding`、`question_splitting`、`answer_generation`、`solution_generation`。
+- `provider_id`、模型名称和启用状态。
+- 经用途级 schema 校验的参数，例如维度、编码格式、温度、最大 Token、超时和重试次数。
+- 配置版本、生效时间、创建人、更新人和时间字段。
+
+硬规则：
+
+- 一个服务商连接可被多个模型用途复用，API Key 不重复保存。
+- 每个用途同一时间只能有一个生效配置。
+- 任务启动时复制模型配置快照，后续页面修改不影响运行中任务。
+- API Key 更新不回显旧明文；留空表示保持不变，显式“替换密钥”才更新。
+- 服务商停用前必须提示受影响用途；确认停用后，新任务不得使用，运行中任务按其快照继续或明确失败。
+- 删除正在被用途绑定的服务商连接，必须先解除绑定，不能级联静默删除。
+
+### 5.10 数据模型切换边界
 
 采用一次性主线切换，不保留旧导入链路兼容层。
 
@@ -383,6 +411,8 @@ EMBEDDING_MAX_ATTEMPTS=3
 - `paper_questions`
 - `question_embeddings`
 - `audit_events`
+- `model_providers`
+- `model_bindings`
 
 停用并在迁移中删除或替换：
 
