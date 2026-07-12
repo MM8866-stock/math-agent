@@ -1,6 +1,7 @@
 """系统设置接口的数据契约。"""
 
 import math
+from decimal import Decimal
 from typing import Annotated
 
 from pydantic import (
@@ -8,18 +9,37 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    FiniteFloat,
+    PlainSerializer,
     model_validator,
 )
 
 
-def _replace_non_finite_input(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return "non-finite-number"
+def _validate_ratio_input(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("boolean values are not valid review policy ratios")
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return "non-finite-number"
+        return Decimal(str(value))
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, str):
+        raise ValueError("string values are not valid review policy ratios")
     return value
 
 
-PolicyRatio = Annotated[FiniteFloat, BeforeValidator(_replace_non_finite_input)]
+PolicyRatio = Annotated[
+    Decimal,
+    BeforeValidator(_validate_ratio_input),
+    Field(
+        ge=Decimal("0"),
+        le=Decimal("1"),
+        max_digits=5,
+        decimal_places=4,
+        strict=True,
+    ),
+    PlainSerializer(lambda value: float(value), return_type=float, when_used="json"),
+]
 
 
 class _StrictSettingsModel(BaseModel):
@@ -28,11 +48,11 @@ class _StrictSettingsModel(BaseModel):
 
 class ReviewPolicyValues(_StrictSettingsModel):
     auto_approve_enabled: bool
-    auto_approve_min_confidence: PolicyRatio = Field(ge=0, le=1)
-    provisional_min_confidence: PolicyRatio = Field(ge=0, le=1)
-    random_sample_rate: PolicyRatio = Field(ge=0, le=1)
-    similar_candidate_threshold: PolicyRatio = Field(ge=0, le=1)
-    auto_duplicate_threshold: PolicyRatio = Field(ge=0, le=1)
+    auto_approve_min_confidence: PolicyRatio
+    provisional_min_confidence: PolicyRatio
+    random_sample_rate: PolicyRatio
+    similar_candidate_threshold: PolicyRatio
+    auto_duplicate_threshold: PolicyRatio
 
     @model_validator(mode="after")
     def validate_threshold_order(self):

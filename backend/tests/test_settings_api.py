@@ -1,8 +1,10 @@
 """全局设置 API 的真实 HTTP 集成测试。"""
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncGenerator
+from decimal import Decimal
 
 import pytest
 import pytest_asyncio
@@ -26,6 +28,20 @@ DEFAULT_POLICY = {
     "random_sample_rate": 0.1,
     "similar_candidate_threshold": 0.92,
     "auto_duplicate_threshold": 0.98,
+}
+RATIO_FIELDS = (
+    "auto_approve_min_confidence",
+    "provisional_min_confidence",
+    "random_sample_rate",
+    "similar_candidate_threshold",
+    "auto_duplicate_threshold",
+)
+FIVE_DECIMAL_VALUES = {
+    "auto_approve_min_confidence": 0.95001,
+    "provisional_min_confidence": 0.80001,
+    "random_sample_rate": 0.10001,
+    "similar_candidate_threshold": 0.92001,
+    "auto_duplicate_threshold": 0.98001,
 }
 
 
@@ -163,13 +179,55 @@ async def test_review_policy_rejects_invalid_thresholds_and_extra_fields(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("field", RATIO_FIELDS)
+async def test_review_policy_rejects_boolean_ratio_values(http_client, field):
+    response = await http_client.put(
+        "/api/v1/settings/review-policy",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_policy_update(1, **{field: True}),
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", RATIO_FIELDS)
+async def test_review_policy_rejects_more_than_four_decimal_places(
+    http_client, field
+):
+    response = await http_client.put(
+        "/api/v1/settings/review-policy",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_policy_update(1, **{field: FIVE_DECIMAL_VALUES[field]}),
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", RATIO_FIELDS)
+@pytest.mark.parametrize("invalid_value", [-0.0001, 1.0001])
+async def test_review_policy_rejects_out_of_range_ratio_values(
+    http_client, field, invalid_value
+):
+    response = await http_client.put(
+        "/api/v1/settings/review-policy",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_policy_update(1, **{field: invalid_value}),
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", RATIO_FIELDS)
 @pytest.mark.parametrize("invalid_number", ["NaN", "Infinity", "-Infinity"])
-async def test_review_policy_rejects_non_finite_numbers(http_client, invalid_number):
-    raw_body = (
-        '{"version":1,"auto_approve_enabled":true,'
-        f'"auto_approve_min_confidence":{invalid_number},'
-        '"provisional_min_confidence":0.8,"random_sample_rate":0.1,'
-        '"similar_candidate_threshold":0.92,"auto_duplicate_threshold":0.98}'
+async def test_review_policy_rejects_non_finite_numbers(
+    http_client, field, invalid_number
+):
+    payload = _policy_update(1, **{field: invalid_number})
+    raw_body = json.dumps(payload, separators=(",", ":")).replace(
+        f'"{invalid_number}"', invalid_number
     )
 
     response = await http_client.put(
@@ -182,6 +240,43 @@ async def test_review_policy_rejects_non_finite_numbers(http_client, invalid_num
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_review_policy_keeps_response_audit_and_database_precision_aligned(
+    http_client,
+):
+    exact_values = {
+        "auto_approve_min_confidence": 0.9754,
+        "provisional_min_confidence": 0.8123,
+        "random_sample_rate": 0.1234,
+        "similar_candidate_threshold": 0.9234,
+        "auto_duplicate_threshold": 0.9876,
+    }
+
+    response = await http_client.put(
+        "/api/v1/settings/review-policy",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_policy_update(1, **exact_values),
+    )
+
+    assert response.status_code == 200
+    async with TestSessionLocal() as session:
+        policy = await session.scalar(
+            select(ReviewPolicy).where(ReviewPolicy.is_current.is_(True))
+        )
+        event = await session.scalar(
+            select(AuditEvent)
+            .where(AuditEvent.action == "review_policy.updated")
+            .order_by(AuditEvent.created_at.desc())
+        )
+    assert policy is not None
+    assert event is not None
+    for field, expected in exact_values.items():
+        expected_decimal = Decimal(str(expected))
+        assert Decimal(str(response.json()[field])) == expected_decimal
+        assert getattr(policy, field) == expected_decimal
+        assert Decimal(str(event.changes[field]["new"])) == expected_decimal
 
 
 @pytest.mark.asyncio

@@ -14,11 +14,11 @@ from app.utils.errors import BusinessError, ErrorCode
 
 DEFAULT_REVIEW_POLICY = ReviewPolicyValues(
     auto_approve_enabled=True,
-    auto_approve_min_confidence=0.95,
-    provisional_min_confidence=0.8,
-    random_sample_rate=0.1,
-    similar_candidate_threshold=0.92,
-    auto_duplicate_threshold=0.98,
+    auto_approve_min_confidence=Decimal("0.9500"),
+    provisional_min_confidence=Decimal("0.8000"),
+    random_sample_rate=Decimal("0.1000"),
+    similar_candidate_threshold=Decimal("0.9200"),
+    auto_duplicate_threshold=Decimal("0.9800"),
 )
 
 _POLICY_LOCK_KEY = 0x726576696577
