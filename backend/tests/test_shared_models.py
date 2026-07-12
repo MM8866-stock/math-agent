@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 import uuid
 import warnings
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from alembic import command
@@ -384,12 +385,12 @@ def test_editable_models_use_optimistic_version_columns():
         Paper,
         Question,
         QuestionCandidate,
-        ReviewPolicy,
         ModelProvider,
     ):
         assert model.__mapper__.version_id_col is model.__table__.c.version
 
     assert ModelBinding.__mapper__.version_id_col is None
+    assert ReviewPolicy.__mapper__.version_id_col is None
 
 
 def test_mutable_timestamped_models_touch_updated_at_on_update():
@@ -417,16 +418,6 @@ def test_editable_model_updates_increment_version_and_touch_updated_at(db_sessio
         stem_text="待更新候选题",
         content_fingerprint=uuid.uuid4().hex,
     )
-    review_policy = ReviewPolicy(
-        version=1,
-        auto_approve_enabled=True,
-        auto_approve_min_confidence=Decimal("0.9500"),
-        provisional_min_confidence=Decimal("0.8000"),
-        random_sample_rate=Decimal("0.1000"),
-        similar_candidate_threshold=Decimal("0.9200"),
-        auto_duplicate_threshold=Decimal("0.9800"),
-        created_by=uuid.uuid4(),
-    )
     provider = ModelProvider(
         display_name=f"测试供应商-{uuid.uuid4()}",
         provider_type="openai_compatible",
@@ -436,10 +427,10 @@ def test_editable_model_updates_increment_version_and_touch_updated_at(db_sessio
         created_by=uuid.uuid4(),
         updated_by=uuid.uuid4(),
     )
-    db_session.add_all([candidate, review_policy, provider])
+    db_session.add_all([candidate, provider])
     db_session.commit()
 
-    versioned_models = (batch, paper, question, candidate, review_policy, provider)
+    versioned_models = (batch, paper, question, candidate, provider)
     updated_models = (batch, paper, question, candidate, provider)
     original_versions = {model: model.version for model in versioned_models}
     original_updated_at = {model: model.updated_at for model in updated_models}
@@ -449,7 +440,6 @@ def test_editable_model_updates_increment_version_and_touch_updated_at(db_sessio
     paper.paper_title = "已更新测试试卷"
     question.stem_text = "已更新正式题"
     candidate.stem_text = "已更新候选题"
-    review_policy.random_sample_rate = Decimal("0.2000")
     provider.connection_status = "succeeded"
     db_session.commit()
 
@@ -458,6 +448,43 @@ def test_editable_model_updates_increment_version_and_touch_updated_at(db_sessio
         assert model.version == original_versions[model] + 1
     for model in updated_models:
         assert model.updated_at > original_updated_at[model]
+
+
+def test_review_policy_preserves_explicit_business_version_when_retired(db_session):
+    def create_policy(version):
+        return ReviewPolicy(
+            version=version,
+            auto_approve_enabled=True,
+            auto_approve_min_confidence=Decimal("0.9500"),
+            provisional_min_confidence=Decimal("0.8000"),
+            random_sample_rate=Decimal("0.1000"),
+            similar_candidate_threshold=Decimal("0.9200"),
+            auto_duplicate_threshold=Decimal("0.9800"),
+            created_by=uuid.uuid4(),
+        )
+
+    retired_policy = create_policy(version=7)
+    db_session.add(retired_policy)
+    db_session.commit()
+    db_session.refresh(retired_policy)
+
+    assert retired_policy.version == 7
+
+    retired_policy.is_current = False
+    retired_policy.retired_at = datetime.now(timezone.utc)
+    db_session.commit()
+    db_session.refresh(retired_policy)
+
+    assert retired_policy.version == 7
+    assert retired_policy.is_current is False
+    assert retired_policy.retired_at is not None
+
+    next_policy = create_policy(version=8)
+    db_session.add(next_policy)
+    db_session.commit()
+    db_session.refresh(next_policy)
+
+    assert next_policy.version == 8
 
 
 def test_candidate_source_order_is_unique_per_job(db_session):

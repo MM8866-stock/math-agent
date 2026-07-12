@@ -42,7 +42,6 @@ class ReviewPolicy(Base):
         PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
-    __mapper_args__ = {"version_id_col": version}
     auto_approve_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
     auto_approve_min_confidence: Mapped[Decimal] = mapped_column(
         Numeric(5, 4), nullable=False

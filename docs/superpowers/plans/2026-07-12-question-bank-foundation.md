@@ -149,7 +149,7 @@ class CandidateStatus(str, enum.Enum):
 
 `File` contains only immutable asset metadata. `Paper` owns source identity and structured exam metadata. `QuestionCandidate` references only `import_job_id`. `PaperQuestion` contains `paper_id`, `question_id`, optional `candidate_id`, `source_order`, `question_no`, and source evidence. `QuestionEmbedding` uses `Vector(1024)`. Remove every import/export of old draft, processing-task, and ZJW models from `models/__init__.py`.
 
-All PostgreSQL enums use dialect `ENUM(..., create_type=False)` because Alembic owns enum type lifecycle. Editable versioned entities configure SQLAlchemy optimistic locking and `updated_at` updates; the two paper-to-job foreign keys use named `use_alter` constraints so metadata DDL has no unresolved cycle. Alembic imports only `app.models`, while `app.main` registers no legacy business routers during the one-way cutover.
+All PostgreSQL enums use dialect `ENUM(..., create_type=False)` because Alembic owns enum type lifecycle. Editable asset entities configure SQLAlchemy optimistic locking and `updated_at` updates; `ReviewPolicy.version` remains an immutable business configuration version supplied explicitly by future services and is never mapper-incremented. The two paper-to-job foreign keys use named `use_alter` constraints so metadata DDL has no unresolved cycle. Alembic imports only `app.models`, while `app.main` registers no legacy business routers during the one-way cutover.
 
 - [ ] **Step 4: Run model tests**
 
