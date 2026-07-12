@@ -13,7 +13,6 @@ from typing import AsyncGenerator
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
 from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -92,13 +91,13 @@ def _make_session_override(db_session: AsyncSession):
 @pytest_asyncio.fixture
 async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     """Provide an httpx AsyncClient with DB session and auth identity overridden."""
-    from app.api.dependencies import Identity, get_current_identity
+    from app.api.dependencies import Identity, UserRole, get_current_identity
     from app.main import app
 
     # Existing API tests exercise business logic, not auth; inject the seed
     # identity so guarded write endpoints stay reachable without a real token.
     def override_get_current_identity() -> Identity:
-        return Identity(tenant_id=TENANT_ID, user_id=USER_ID)
+        return Identity(user_id=USER_ID, role=UserRole.admin)
 
     app.dependency_overrides[get_async_session] = _make_session_override(db_session)
     app.dependency_overrides[get_current_identity] = override_get_current_identity

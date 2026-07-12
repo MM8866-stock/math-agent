@@ -134,15 +134,15 @@ def validate_file(file_bytes: bytes, filename: str) -> str:
 
 
 def create_jwt_token(
-    tenant_id: str,
     user_id: str,
+    role: str,
     expires_hours: int = 24,
 ) -> str:
     """创建本地鉴权令牌。
 
     参数:
-        tenant_id: 当前租户 id。
         user_id: 当前用户 id。
+        role: 当前用户角色。
         expires_hours: 令牌有效小时数。
 
     返回:
@@ -150,10 +150,9 @@ def create_jwt_token(
     """
 
     payload = {
-        "tenant_id": tenant_id,
         "user_id": user_id,
+        "role": role,
         "exp": datetime.now(timezone.utc) + timedelta(hours=expires_hours),
-        "iat": datetime.now(timezone.utc),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -165,7 +164,7 @@ def decode_jwt_token(token: str) -> dict:
         token: 前端或调用方传入的令牌。
 
     返回:
-        包含 tenant_id、user_id 等字段的载荷字典。
+        已通过签名、算法与过期校验的载荷字典。
 
     异常:
         BusinessError: 令牌过期或无效。

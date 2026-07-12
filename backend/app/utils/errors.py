@@ -24,6 +24,7 @@ class ErrorCode(str, enum.Enum):
 
     # 403
     ACCESS_DENIED = "ACCESS_DENIED"
+    PERMISSION_DENIED = "PERMISSION_DENIED"
 
     # 404
     RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
@@ -78,6 +79,7 @@ _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.MISSING_FIELD: 400,
     ErrorCode.INVALID_TOKEN: 401,
     ErrorCode.ACCESS_DENIED: 403,
+    ErrorCode.PERMISSION_DENIED: 403,
     ErrorCode.RESOURCE_NOT_FOUND: 404,
     ErrorCode.VERSION_CONFLICT: 409,
     ErrorCode.DUPLICATE_PUBLISH: 409,

@@ -1,206 +1,170 @@
-"""文件写接口鉴权测试：匿名拒绝、合法令牌通过和鉴权旁路。"""
+"""共享题库身份契约测试。"""
 
+import dataclasses
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
-from httpx import AsyncClient
 
-from app.api.dependencies import get_current_identity
+from app.api.dependencies import (
+    Identity,
+    UserRole,
+    get_current_identity,
+    require_admin,
+)
 from app.config import settings
-from app.utils.security import create_jwt_token
-from tests.conftest import TENANT_ID, USER_ID
+from app.utils.errors import BusinessError, ErrorCode, http_status_for
+
+USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+TEST_JWT_SECRET = "test-jwt-secret-at-least-64-bytes-long-for-all-hmac-algorithms-1234"
 
 
-def _encode_claims(claims: dict) -> str:
-    """用项目签名配置直接签发一个自定义 claim 的令牌。
+class _Request:
+    def __init__(self, authorization: str | None = None) -> None:
+        self.headers = {}
+        if authorization is not None:
+            self.headers["Authorization"] = authorization
 
-    参数:
-        claims: 写入令牌载荷的字段。
 
-    返回:
-        已签名的令牌字符串。
-    """
+def _encode(claims: dict, secret: str = TEST_JWT_SECRET) -> str:
+    return jwt.encode(claims, secret, algorithm=settings.JWT_ALGORITHM)
 
-    # 复用生产同一把密钥和算法，保证签名合法、只在 claim 内容上做文章。
-    return jwt.encode(claims, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+@pytest.fixture(autouse=True)
+def _jwt_secret(monkeypatch):
+    monkeypatch.setattr(settings, "JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
 
 
 @pytest.mark.asyncio
-class TestFileUploadAuth:
-    async def test_upload_without_token_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """缺少令牌的匿名上传必须被拒绝。"""
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": ("anon.pdf", b"%PDF-1.4\n", "application/pdf")},
-        )
+@pytest.mark.parametrize(
+    ("role", "expected_role"),
+    [("admin", UserRole.admin), ("user", UserRole.user)],
+)
+async def test_identity_contains_only_user_id_and_role(role, expected_role):
+    token = _encode({"user_id": str(USER_ID), "role": role})
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    identity = await get_current_identity(_Request(f"Bearer {token}"))
 
-    async def test_upload_with_malformed_header_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """Authorization 头格式错误同样按无效令牌处理。"""
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": ("anon.pdf", b"%PDF-1.4\n", "application/pdf")},
-            headers={"Authorization": "Token abc"},
-        )
+    assert identity == Identity(user_id=USER_ID, role=expected_role)
+    assert {field.name for field in dataclasses.fields(identity)} == {"user_id", "role"}
+    assert not hasattr(identity, "tenant_id")
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
 
-    async def test_upload_with_invalid_token_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """签名非法的令牌必须被拒绝。"""
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": ("anon.pdf", b"%PDF-1.4\n", "application/pdf")},
-            headers={"Authorization": "Bearer not-a-real-jwt"},
-        )
+@pytest.mark.asyncio
+async def test_missing_role_defaults_to_user_for_legacy_token():
+    token = _encode({"user_id": str(USER_ID)})
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    identity = await get_current_identity(_Request(f"Bearer {token}"))
 
-    async def test_upload_with_missing_claim_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """签名合法但缺少 tenant_id claim 的令牌必须被拒绝。"""
-        token = _encode_claims({"user_id": str(USER_ID)})
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": ("anon.pdf", b"%PDF-1.4\n", "application/pdf")},
-            headers={"Authorization": f"Bearer {token}"},
-        )
+    assert identity == Identity(user_id=USER_ID, role=UserRole.user)
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
 
-    async def test_upload_with_non_uuid_claim_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """签名合法但 claim 不是合法 UUID 的令牌必须被拒绝。"""
-        token = _encode_claims({"tenant_id": "not-a-uuid", "user_id": str(USER_ID)})
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": ("anon.pdf", b"%PDF-1.4\n", "application/pdf")},
-            headers={"Authorization": f"Bearer {token}"},
-        )
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dummy_request",
+    [
+        _Request(),
+        _Request(""),
+        _Request("Token abc"),
+        _Request("Bearer "),
+    ],
+)
+async def test_missing_or_empty_bearer_token_returns_invalid_token(dummy_request):
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(dummy_request)
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+    assert http_status_for(exc_info.value.code) == 401
 
-    async def test_upload_with_expired_token_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """已过期的令牌必须被拒绝。"""
-        expired = {
-            "tenant_id": str(TENANT_ID),
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"role": "user"},
+        {"user_id": "not-a-uuid", "role": "user"},
+        {"user_id": str(USER_ID), "role": "owner"},
+    ],
+)
+async def test_invalid_identity_claims_return_invalid_token(claims):
+    token = _encode(claims)
+
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request(f"Bearer {token}"))
+
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+    assert http_status_for(exc_info.value.code) == 401
+
+
+@pytest.mark.asyncio
+async def test_expired_token_returns_invalid_token():
+    token = _encode(
+        {
             "user_id": str(USER_ID),
-            "exp": datetime.now(timezone.utc) - timedelta(hours=1),
+            "role": "user",
+            "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
         }
-        token = _encode_claims(expired)
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": ("anon.pdf", b"%PDF-1.4\n", "application/pdf")},
-            headers={"Authorization": f"Bearer {token}"},
-        )
+    )
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request(f"Bearer {token}"))
 
-    async def test_upload_with_valid_token_dispatches_with_identity(
-        self, unauthenticated_client: AsyncClient, db_session, monkeypatch
-    ):
-        """合法令牌通过鉴权，且解析出的租户/用户写入文件记录。"""
-        from app.models.file import File
-        from app.tasks.parse_tasks import dispatch_import_pipeline
-
-        class DummyResult:
-            id = "auth-upload-celery"
-
-        monkeypatch.setattr(
-            dispatch_import_pipeline,
-            "delay",
-            lambda *args, **kwargs: DummyResult(),
-        )
-
-        token = create_jwt_token(str(TENANT_ID), str(USER_ID))
-        filename = f"auth_ok_{uuid.uuid4()}.pdf"
-        resp = await unauthenticated_client.post(
-            "/api/v1/files/upload",
-            files={"file": (filename, b"%PDF-1.4\n", "application/pdf")},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert resp.status_code == 202
-
-        from sqlalchemy import select
-
-        file_rec = (
-            await db_session.execute(select(File).where(File.filename == filename))
-        ).scalar_one()
-        assert file_rec.tenant_id == TENANT_ID
-        assert file_rec.user_id == USER_ID
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
 
 
 @pytest.mark.asyncio
-class TestFileWriteEndpointsAuth:
-    async def test_clear_all_without_token_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """clear-all 属破坏性写操作，匿名调用必须被拒绝。"""
-        resp = await unauthenticated_client.post("/api/v1/files/clear-all")
+async def test_bad_signature_returns_invalid_token():
+    token = _encode(
+        {"user_id": str(USER_ID), "role": "user"},
+        secret="different-test-secret-at-least-64-bytes-long-for-all-hmac-algorithms",
+    )
 
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request(f"Bearer {token}"))
 
-    async def test_delete_file_without_token_returns_401(
-        self, unauthenticated_client: AsyncClient
-    ):
-        """删除文件属破坏性写操作，匿名调用必须被拒绝。"""
-        resp = await unauthenticated_client.delete(f"/api/v1/files/{uuid.uuid4()}")
-
-        assert resp.status_code == 401
-        assert resp.json()["error"]["code"] == "INVALID_TOKEN"
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
 
 
-class _DummyRequest:
-    """最小请求替身，鉴权旁路分支不会访问其属性。"""
+def test_require_admin_returns_same_admin_identity():
+    identity = Identity(user_id=USER_ID, role=UserRole.admin)
 
-    headers: dict[str, str] = {}
+    assert require_admin(identity) is identity
+
+
+def test_require_admin_rejects_regular_user_with_403():
+    identity = Identity(user_id=USER_ID, role=UserRole.user)
+
+    with pytest.raises(BusinessError) as exc_info:
+        require_admin(identity)
+
+    assert exc_info.value.code == ErrorCode.PERMISSION_DENIED
+    assert http_status_for(exc_info.value.code) == 403
 
 
 @pytest.mark.asyncio
-class TestAuthBypass:
-    async def test_bypass_flag_bypasses_auth(self, monkeypatch):
-        """设置 AUTH_BYPASS_FOR_TEST=1 时鉴权旁路，直接返回固定租户/用户。"""
-        monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+async def test_auth_bypass_strict_one_returns_fixed_admin(monkeypatch):
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
 
-        # 旁路分支在读取 Authorization 头前就返回，dummy 请求足够验证。
-        identity = await get_current_identity(_DummyRequest())
+    identity = await get_current_identity(_Request())
 
-        assert identity.tenant_id == TENANT_ID
-        assert identity.user_id == USER_ID
-
-    async def test_bypass_flag_falsy_value_does_not_bypass(self, monkeypatch):
-        """AUTH_BYPASS_FOR_TEST=0 属假值，不得触发旁路而放行匿名请求。"""
-        monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
-
-        from app.utils.errors import BusinessError
-
-        # "0" 不是严格的 "1"，必须继续走鉴权并因缺令牌被拒。
-        with pytest.raises(BusinessError):
-            await get_current_identity(_DummyRequest())
+    assert identity.role == UserRole.admin
+    assert identity.user_id == USER_ID
 
 
-def test_weak_jwt_secret_rejected_in_production(monkeypatch):
-    """显式 ENV=production 时拒绝弱默认 JWT 密钥。"""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["0", "false"])
+async def test_auth_bypass_other_values_do_not_enable(monkeypatch, value):
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", value)
+
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request())
+
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+
+
+def test_weak_jwt_secret_rejected_in_production():
     from app.config import Settings, WEAK_JWT_SECRET
 
     with pytest.raises(ValueError) as exc_info:
@@ -209,17 +173,17 @@ def test_weak_jwt_secret_rejected_in_production(monkeypatch):
     assert "JWT_SECRET" in str(exc_info.value)
 
 
-def test_weak_jwt_secret_allowed_in_development(monkeypatch):
-    """默认 development 环境保留弱默认密钥，便于本地和 CI 直接跑通。"""
+def test_weak_jwt_secret_allowed_in_development():
     from app.config import Settings, WEAK_JWT_SECRET
 
-    settings_dev = Settings(ENV="development", JWT_SECRET=WEAK_JWT_SECRET)
-    assert settings_dev.JWT_SECRET == WEAK_JWT_SECRET
+    development_settings = Settings(ENV="development", JWT_SECRET=WEAK_JWT_SECRET)
+
+    assert development_settings.JWT_SECRET == WEAK_JWT_SECRET
 
 
-def test_strong_jwt_secret_allowed_in_production(monkeypatch):
-    """生产环境设置强密钥后可正常启动。"""
+def test_strong_jwt_secret_allowed_in_production():
     from app.config import Settings
 
-    settings_prod = Settings(ENV="production", JWT_SECRET="a-strong-production-secret")
-    assert settings_prod.JWT_SECRET == "a-strong-production-secret"
+    production_settings = Settings(ENV="production", JWT_SECRET=TEST_JWT_SECRET)
+
+    assert production_settings.JWT_SECRET == TEST_JWT_SECRET
