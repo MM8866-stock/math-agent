@@ -25,7 +25,15 @@ _MAX_EVENT_PAYLOAD_BYTES = 64 * 1024
 _MAX_REQUEST_ID_LENGTH = 128
 _MAX_TRACE_ID_LENGTH = 128
 _MAX_REASON_LENGTH = 4000
-_SENSITIVE_PARTS = {"authorization", "password", "secret", "token"}
+_SENSITIVE_PARTS = {
+    "authorization",
+    "bearer",
+    "credential",
+    "credentials",
+    "password",
+    "secret",
+    "token",
+}
 _MISSING = object()
 _CONTEXT_FIELDS = {
     "import_job_id",
@@ -51,6 +59,10 @@ def _is_sensitive_field(field: str) -> bool:
     return (
         any(part in _SENSITIVE_PARTS for part in parts)
         or any(left == "api" and right == "key" for left, right in zip(parts, parts[1:]))
+        or any(
+            left == "private" and right == "key"
+            for left, right in zip(parts, parts[1:])
+        )
         or "".join(parts) == "apikey"
     )
 
@@ -60,9 +72,20 @@ def _field_parts(field: str) -> list[str]:
     return [part for part in re.split(r"[^a-z0-9]+", snake_case) if part]
 
 
-def _is_vector_field(field: str) -> bool:
+def _is_numeric_sequence(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and all(
+        not isinstance(item, bool) and isinstance(item, (int, float)) for item in value
+    )
+
+
+def _is_vector_payload(field: str, value: Any) -> bool:
     parts = _field_parts(field)
-    return bool(parts) and parts[-1] in {"embedding", "vector"}
+    if not _is_numeric_sequence(value) or not parts:
+        return False
+    return parts[-1] in {"embedding", "embeddings", "vector", "vectors"} or (
+        len(parts) >= 2
+        and parts[-2:] in (["embedding", "values"], ["vector", "data"])
+    )
 
 
 def _summarize_text(value: str) -> str | dict[str, str | int]:
@@ -102,7 +125,7 @@ def _sanitize_value(value: Any, *, path: str, depth: int = 0) -> Any:
             raise ValueError(f"audit payload mapping keys must be strings at {path}")
         for key in sorted(value):
             child_path = f"{path}.{key}"
-            if _is_vector_field(key):
+            if _is_vector_payload(key, value[key]):
                 raise ValueError(f"audit payload contains vector data at {child_path}")
             if key.lower() == "similarity":
                 similarity = value[key]
@@ -155,7 +178,12 @@ def build_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, A
     for field in sorted(set(old) | set(new)):
         old_value = old.get(field, _MISSING)
         new_value = new.get(field, _MISSING)
-        if _is_vector_field(field):
+        if (
+            old_value is not _MISSING
+            and _is_vector_payload(field, old_value)
+            or new_value is not _MISSING
+            and _is_vector_payload(field, new_value)
+        ):
             raise ValueError(f"audit payload contains vector data at changes.{field}")
         if old_value is not _MISSING:
             _sanitize_value(old_value, path=f"changes.{field}.old")

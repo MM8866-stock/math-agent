@@ -81,6 +81,31 @@ def test_build_changes_never_serializes_sensitive_values(field: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "field",
+    [
+        "private_key",
+        "serviceCredential",
+        "credentials",
+        "client_secret",
+        "access_token",
+        "refresh_token",
+        "bearer",
+    ],
+)
+def test_build_changes_redacts_extended_sensitive_fields(field: str) -> None:
+    changes = build_changes({field: "old-plain-text"}, {field: "new-plain-text"})
+
+    assert changes[field] == {"changed": True}
+    assert "plain-text" not in json.dumps(changes)
+
+
+def test_build_changes_does_not_redact_public_key() -> None:
+    changes = build_changes({"public_key": "old-public"}, {"public_key": "new-public"})
+
+    assert changes["public_key"] == {"old": "old-public", "new": "new-public"}
+
+
+@pytest.mark.parametrize(
     ("old_value", "new_value"),
     [
         (b"old", b"new"),
@@ -107,6 +132,40 @@ def test_build_changes_rejects_unchanged_and_nested_vectors() -> None:
             {"metadata": {"answer_vector": [0.1, 0.2]}},
             {"metadata": {"answer_vector": [0.1, 0.2]}},
         )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "embeddings",
+        "vectors",
+        "embedding_values",
+        "vector_data",
+        "answer_embeddings",
+        "stem_vectors",
+    ],
+)
+def test_build_changes_rejects_numeric_vector_payload_aliases(field: str) -> None:
+    with pytest.raises(ValueError, match="vector data"):
+        build_changes({}, {"evidence": {field: [0.1, 0.2]}})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("embedding_version", "question-v1"),
+        ("embedding_model", "Qwen3-Embedding-8B"),
+        ("embedding_dimension", 1024),
+        ("vector_text_version", "v2"),
+        ("output_dtype", "float32"),
+        ("embedding", "metadata-label"),
+        ("vector_data", {"format": "float32"}),
+    ],
+)
+def test_build_changes_allows_non_numeric_vector_metadata(field: str, value: object) -> None:
+    changes = build_changes({}, {field: value})
+
+    assert field in changes
 
 
 def test_build_changes_allows_normal_numeric_lists() -> None:
