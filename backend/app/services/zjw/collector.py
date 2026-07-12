@@ -230,7 +230,7 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
     return ParsedListPage(
         details=tuple(details),
         next_url=next_url,
-        fingerprint=_page_fingerprint(soup, details, next_url),
+        fingerprint=_page_fingerprint(soup, details),
         restriction_reason=None,
     )
 
@@ -299,7 +299,6 @@ def _restriction_reason(soup: BeautifulSoup) -> str | None:
 def _page_fingerprint(
     soup: BeautifulSoup,
     details: tuple[CollectedDetail, ...] | list[CollectedDetail],
-    next_url: str | None = None,
 ) -> str:
     identities = sorted({detail.canonical_url for detail in details})
     pagination = sorted(
@@ -307,7 +306,13 @@ def _page_fingerprint(
         for anchor in soup.select("a[href]")
         if anchor.get("rel") or "page" in " ".join(anchor.get("class", [])).lower()
     )
-    payload = f"{'|'.join(identities)}\n{next_url or ''}\n{'|'.join(pagination)}".encode("utf-8")
+    structure = sorted(
+        str(node.get("data-page-structure") or "")
+        for node in soup.select("[data-page-structure]")
+    )
+    payload = (
+        f"{'|'.join(identities)}\n{'|'.join(pagination)}\n{'|'.join(structure)}"
+    ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 

@@ -28,7 +28,12 @@ LIST_2 = "https://zujuan.xkw.com/gzsx/shijuan/?page=2"
 LIST_3 = "https://zujuan.xkw.com/gzsx/shijuan/?page=3"
 
 
-def _list_html(*links: tuple[str, str], next_href: str | None = None, marker: str = "") -> str:
+def _list_html(
+    *links: tuple[str, str],
+    next_href: str | None = None,
+    marker: str = "",
+    structure_key: str | None = None,
+) -> str:
     anchors = "".join(
         f'<a class="paper-title" href="{href}">{title}</a>' for href, title in links
     )
@@ -41,7 +46,7 @@ def _list_html(*links: tuple[str, str], next_href: str | None = None, marker: st
     <!doctype html>
     <html lang="zh-CN">
       <head><title>高中数学试卷列表</title></head>
-      <body><main data-marker="{marker}"><span>{marker}</span>{anchors}{next_link}</main></body>
+      <body><main data-page-structure="{structure_key or marker}"><span>{marker}</span>{anchors}{next_link}</main></body>
     </html>
     """
 
@@ -150,11 +155,15 @@ def test_query_whitelist_drops_unknown_values_but_keeps_business_pagination():
 
 def test_fingerprint_ignores_dynamic_text_when_links_and_pagination_are_stable():
     first = parse_list_page(
-        _list_html((DETAIL_10001, "试卷"), next_href="?page=2", marker="10:00"),
+        _list_html(
+            (DETAIL_10001, "试卷"), next_href="?page=2", marker="10:00", structure_key="same"
+        ),
         LIST_1,
     )
     second = parse_list_page(
-        _list_html((DETAIL_10001, "试卷"), next_href="?page=2", marker="10:01"),
+        _list_html(
+            (DETAIL_10001, "试卷"), next_href="?page=2", marker="10:01", structure_key="same"
+        ),
         LIST_1,
     )
     assert first.fingerprint == second.fingerprint
@@ -263,9 +272,9 @@ async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
     repeated = await discover_zjw_urls(
         [LIST_1],
         fetch=FakeFetcher(
-                {
-                    LIST_1: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
-                    LIST_2: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
+            {
+                LIST_1: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
+                LIST_2: _list_html((DETAIL_10001, "试卷"), next_href="?page=3"),
             }
         ),
         sleeper=lambda _: None,
@@ -285,6 +294,7 @@ async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
 
     assert repeated.status is DiscoveryStatus.paused
     assert repeated.reason == "repeated_page_fingerprint"
+    assert repeated.pages_scanned == 2
     assert cycle.status is DiscoveryStatus.paused
     assert cycle.reason == "page_url_cycle"
 
