@@ -277,9 +277,12 @@
 
 使用 PostgreSQL `pgvector`，暂不引入 Qdrant、Milvus 等独立服务。
 
-首期固定使用免费模型平台提供的 `Qwen/Qwen3-Embedding-8B`：
+首期固定使用硅基流动提供的 `Qwen/Qwen3-Embedding-8B`：
 
 - 模型：`Qwen/Qwen3-Embedding-8B`，使用纯文本版本，不使用 `Qwen3-VL-Embedding-8B`。
+- 接口：`POST https://api.siliconflow.cn/v1/embeddings`。
+- 鉴权：请求头 `Authorization: Bearer <SILICONFLOW_API_KEY>`。
+- 官方接口文档：`https://api-docs.siliconflow.cn/docs/api/embeddings-post`。
 - 当前向量文本不包含题目图片，多模态模型会增加调用和维护复杂度但没有直接收益。
 - 输出维度：通过接口参数指定为 1024，兼容 PostgreSQL `pgvector vector(1024)` 的常规 HNSW 索引。
 - 输出类型：`float`，不使用 `int8`、二进制向量或其他量化输出。
@@ -288,23 +291,25 @@
 - 超长输入不允许静默截断；客户端在调用前检查长度，平台支持关闭截断时同时显式关闭，异常题进入任务失败或必须审核。
 - 单批最多 64 道题，并同时限制单次请求总 Token，给官方请求上限保留余量。
 - 请求超时 60 秒，临时错误最多重试 3 次；持续失败时停在向量化阶段，不绕过去重直接入库。
-- 实施前必须用一条请求验证免费平台确实支持 `dimensions=1024`；若接口忽略或拒绝该参数，再重新确认模型，不静默保存 4096 维向量。
+- 硅基流动官方文档明确支持 `Qwen/Qwen3-Embedding-8B` 输出 1024 维；首次部署仍执行一条健康检查请求，并校验返回向量长度必须为 1024。
+- 免费额度和模型上下线属于外部运行条件，不写入业务规则；额度不足、限流或服务过载统一按可重试外部服务错误处理。
 
 配置契约：
 
 ```text
-EMBEDDING_PROVIDER=openai_compatible
-EMBEDDING_API_URL=<免费模型平台的 embeddings 接口>
-EMBEDDING_API_KEY=<仅通过环境变量或密钥服务提供>
+EMBEDDING_PROVIDER=siliconflow
+EMBEDDING_API_URL=https://api.siliconflow.cn/v1/embeddings
+SILICONFLOW_API_KEY=<仅通过环境变量或密钥服务提供>
 EMBEDDING_MODEL=Qwen/Qwen3-Embedding-8B
 EMBEDDING_DIMENSION=1024
 EMBEDDING_ENCODING_FORMAT=float
 EMBEDDING_BATCH_SIZE=64
+EMBEDDING_MAX_CONCURRENCY=2
 EMBEDDING_TIMEOUT_SECONDS=60
 EMBEDDING_MAX_ATTEMPTS=3
 ```
 
-`EMBEDDING_API_KEY` 不得写入仓库、数据库、任务参数、错误详情或普通日志。审计记录只保存供应商、模型、维度、请求 ID、Token 数、耗时和结果状态。
+`SILICONFLOW_API_KEY` 不得写入仓库、数据库、任务参数、错误详情或普通日志。审计记录只保存供应商、模型、维度、请求 ID、Token 数、耗时和结果状态。
 
 建议字段：
 
@@ -985,7 +990,6 @@ GET   /questions/{question_id}/audit-events
 
 以下内容尚未在 brainstorming 中确认，不能直接进入实施计划：
 
-- 免费模型平台的正式 API 地址、鉴权方式、速率限制和免费额度规则。
 - 自动入库、建议复核和重复相似度阈值的最终数值。
 - “采集全部页面”的硬页数、硬试卷数和默认请求间隔。
 - 新数据库表的最终字段名、索引、外键和迁移拆分。
