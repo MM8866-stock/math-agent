@@ -185,8 +185,12 @@ def _assert_payload_budget(*payloads: Any) -> None:
 def build_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     """Return old/new pairs for fields whose values changed."""
 
+    if len(old) > _MAX_CHANGE_FIELDS or len(new) > _MAX_CHANGE_FIELDS:
+        raise ValueError(
+            f"audit changes exceed {_MAX_CHANGE_FIELDS} top-level fields"
+        )
     fields = set(old) | set(new)
-    if len(old) > _MAX_CHANGE_FIELDS or len(new) > _MAX_CHANGE_FIELDS or len(fields) > _MAX_CHANGE_FIELDS:
+    if len(fields) > _MAX_CHANGE_FIELDS:
         raise ValueError(
             f"audit changes exceed {_MAX_CHANGE_FIELDS} top-level fields"
         )

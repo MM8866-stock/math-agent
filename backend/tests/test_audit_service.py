@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import uuid
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,17 @@ import app.services.audit as audit_service
 from app.api.dependencies import Identity, UserRole
 from app.models.audit_event import AuditEvent
 from app.services.audit import append_audit_event, build_changes
+
+
+class OversizedMapping(Mapping[str, object]):
+    def __getitem__(self, key: str) -> object:
+        raise AssertionError("oversized mapping must not be indexed")
+
+    def __iter__(self) -> Iterator[str]:
+        raise AssertionError("oversized mapping must not be iterated")
+
+    def __len__(self) -> int:
+        return 257
 
 
 def test_build_changes_keeps_only_changed_fields() -> None:
@@ -121,6 +133,11 @@ def test_build_changes_rejects_too_many_top_level_fields_before_processing() -> 
 
     with pytest.raises(ValueError, match="top-level fields"):
         build_changes(oversized, oversized)
+
+
+def test_build_changes_rejects_custom_large_mapping_before_iteration() -> None:
+    with pytest.raises(ValueError, match="top-level fields"):
+        build_changes(OversizedMapping(), {})
 
 
 def test_build_changes_rejects_oversized_field_names() -> None:
