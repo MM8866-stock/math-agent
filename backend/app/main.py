@@ -3,6 +3,7 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api import imports as imports_api
 from app.api import settings as settings_api
 from app.config import settings
 from app.utils.errors import BusinessError, error_response
@@ -23,6 +24,7 @@ app.add_middleware(
 )
 
 app.include_router(settings_api.router, prefix="/api/v1")
+app.include_router(imports_api.router, prefix="/api/v1")
 
 
 @app.exception_handler(BusinessError)
