@@ -159,6 +159,7 @@ async def discover_zjw_urls(
     page_fingerprints: set[str] = set()
     visited_page_urls: set[str] = set()
     wait_for_next = random_wait or (lambda: random.uniform(5.0, 10.0))
+    has_fetched_list_page = False
 
     for list_url in list_inputs:
         current_url: str | None = list_url
@@ -191,10 +192,22 @@ async def discover_zjw_urls(
                     papers,
                     classified,
                 )
+            if has_fetched_list_page:
+                await _resolve(sleeper(wait_for_next()))
+                if await _resolve(cancel_requested()):
+                    return _result(
+                        DiscoveryStatus.cancelled,
+                        "cancel_requested",
+                        pages_scanned,
+                        restricted_count,
+                        papers,
+                        classified,
+                    )
             visited_page_urls.add(current_url)
 
             try:
                 fetched = await fetch(current_url)
+                has_fetched_list_page = True
                 parsed = parse_list_page(fetched.html, fetched.url)
             except UnsafeRedirect:
                 return _result(
@@ -209,6 +222,29 @@ async def discover_zjw_urls(
                 return _result(
                     DiscoveryStatus.failed,
                     "fetch_timeout",
+                    pages_scanned,
+                    restricted_count,
+                    papers,
+                    classified,
+                )
+            except httpx.HTTPStatusError as exc:
+                reason = {
+                    401: "login_required",
+                    403: "access_restricted",
+                    429: "rate_limited",
+                }.get(exc.response.status_code)
+                if reason:
+                    return _result(
+                        DiscoveryStatus.paused,
+                        reason,
+                        pages_scanned,
+                        restricted_count + 1,
+                        papers,
+                        classified,
+                    )
+                return _result(
+                    DiscoveryStatus.failed,
+                    "fetch_failed",
                     pages_scanned,
                     restricted_count,
                     papers,
@@ -298,7 +334,6 @@ async def discover_zjw_urls(
                     papers,
                     classified,
                 )
-            await _resolve(sleeper(wait_for_next()))
             current_url = parsed.next_url
 
     return _result(

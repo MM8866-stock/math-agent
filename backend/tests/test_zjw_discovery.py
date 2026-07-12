@@ -332,6 +332,27 @@ async def test_no_next_link_completes_and_auto_paginate_false_stops_after_first_
 
 
 @pytest.mark.asyncio
+async def test_independent_list_inputs_share_global_serial_wait():
+    fetcher = FakeFetcher(
+        {
+            LIST_1: _list_html((DETAIL_10001, "一"), marker="one"),
+            LIST_2: _list_html((DETAIL_10002, "二"), marker="two"),
+        }
+    )
+    sleeps: list[float] = []
+
+    await discover_zjw_urls(
+        [LIST_1, LIST_2],
+        fetch=fetcher,
+        sleeper=lambda seconds: sleeps.append(seconds),
+        random_wait=lambda: 6,
+    )
+
+    assert fetcher.calls == [LIST_1, LIST_2]
+    assert sleeps == [6]
+
+
+@pytest.mark.asyncio
 async def test_safe_fetcher_blocks_ssrf_unsafe_redirect_timeout_and_decompression_bomb():
     seen_headers: list[httpx.Headers] = []
 

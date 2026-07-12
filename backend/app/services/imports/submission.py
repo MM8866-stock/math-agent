@@ -1,9 +1,9 @@
 """本地 PDF 导入批次、试卷、任务与产物的事务提交。"""
 
-import asyncio
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import UploadFile
@@ -31,14 +31,7 @@ from app.services.imports.files import (
     remove_stored_upload,
     save_pdf_upload,
 )
-from app.services.imports.zjw_discovery import (
-    DiscoveryResult,
-    DiscoveryStatus,
-    DiscoveredPaper,
-    FetchHtml,
-    Sleeper,
-    discover_zjw_urls,
-)
+from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -341,7 +334,8 @@ async def create_zjw_batch(
     db: AsyncSession,
     *,
     urls: str | Sequence[str],
-    subject: str,
+    raw_subject: str,
+    normalized_subject: str,
     auto_paginate: bool,
     identity: Identity,
 ) -> ImportBatch:
@@ -353,7 +347,7 @@ async def create_zjw_batch(
         source="zjw",
         input_payload={
             "urls": payload_urls,
-            "subject": subject,
+            "subject": raw_subject,
             "auto_paginate": auto_paginate,
         },
         discovery_status=ImportBatchDiscoveryStatus.pending,
@@ -366,124 +360,73 @@ async def create_zjw_batch(
         entity_id=batch.id,
         action="import.zjw_batch_created",
         actor=identity,
-        changes={"source": "zjw", "subject": subject, "auto_paginate": auto_paginate},
+        changes={
+            "source": "zjw",
+            "normalized_subject": normalized_subject,
+            "auto_paginate": auto_paginate,
+        },
     )
     await db.commit()
     return batch
 
 
-async def run_zjw_batch_discovery(
+async def persist_zjw_discovered_papers(
     db: AsyncSession,
     *,
-    batch: ImportBatch,
-    fetch: FetchHtml,
-    identity: Identity,
-    sleeper: Sleeper = asyncio.sleep,
-    random_wait: Callable[[], float] | None = None,
-) -> ImportBatch:
-    """Run one batch inline; callers may invoke the same function from a worker."""
+    batch_id: uuid.UUID,
+    papers: Sequence[DiscoveredPaper],
+    normalized_subject: str,
+    identity: Identity | None,
+) -> tuple[int, int, int]:
+    """Persist one discovered detail batch idempotently in the caller transaction."""
 
-    batch.discovery_status = ImportBatchDiscoveryStatus.running
-    await db.commit()
-
-    async def cancel_requested() -> bool:
-        value = await db.scalar(
-            select(ImportBatch.cancel_requested).where(ImportBatch.id == batch.id)
-        )
-        return bool(value)
-
-    payload = batch.input_payload
-    result = await discover_zjw_urls(
-        payload["urls"],
-        fetch=fetch,
-        auto_paginate=bool(payload.get("auto_paginate", True)),
-        sleeper=sleeper,
-        random_wait=random_wait,
-        cancel_requested=cancel_requested,
-    )
-    created_count = 0
-    skipped_count = 0
-    for paper in result.papers:
-        created = await _persist_zjw_paper(
+    created = 0
+    skipped = 0
+    already_recorded = 0
+    for paper in papers:
+        outcome = await _persist_zjw_paper(
             db,
-            batch=batch,
+            batch_id=batch_id,
             paper=paper,
-            subject=str(payload.get("subject") or "math"),
+            subject=normalized_subject,
             identity=identity,
         )
-        if created:
-            created_count += 1
+        if outcome == "created":
+            created += 1
+        elif outcome == "skipped":
+            skipped += 1
         else:
-            skipped_count += 1
-
-    _apply_discovery_result(
-        batch,
-        result,
-        created_count=created_count,
-        skipped_count=skipped_count,
-    )
-    if result.status is DiscoveryStatus.paused:
-        await append_audit_event(
-            db,
-            entity_type="import_batch",
-            entity_id=batch.id,
-            action="import.zjw_discovery_paused",
-            actor=identity,
-            reason=result.reason,
-            evidence={
-                "pages_scanned": result.pages_scanned,
-                "discovered_count": len(result.papers),
-                "restricted_count": result.restricted_count,
-            },
-        )
-    await db.commit()
-    return batch
-
-
-async def submit_zjw_batch(
-    db: AsyncSession,
-    *,
-    urls: str | Sequence[str],
-    subject: str,
-    auto_paginate: bool,
-    identity: Identity,
-    fetch: FetchHtml,
-) -> ImportBatch:
-    """Create and synchronously discover one ZJW batch for the HTTP adapter."""
-
-    batch = await create_zjw_batch(
-        db,
-        urls=urls,
-        subject=subject,
-        auto_paginate=auto_paginate,
-        identity=identity,
-    )
-    return await run_zjw_batch_discovery(
-        db,
-        batch=batch,
-        fetch=fetch,
-        identity=identity,
-    )
+            already_recorded += 1
+    return created, skipped, already_recorded
 
 
 async def _persist_zjw_paper(
     db: AsyncSession,
     *,
-    batch: ImportBatch,
+    batch_id: uuid.UUID,
     paper: DiscoveredPaper,
     subject: str,
-    identity: Identity,
-) -> bool:
+    identity: Identity | None,
+) -> Literal["created", "skipped", "already_recorded"]:
+    recorded = await db.scalar(
+        select(ImportJob.id).where(
+            ImportJob.batch_id == batch_id,
+            ImportJob.source_url == paper.source_url,
+        )
+    )
+    if recorded is not None:
+        return "already_recorded"
+
     existing = await _find_existing_zjw_paper(db, paper)
     if existing is not None:
         await _create_zjw_skip_job(
             db,
-            batch=batch,
+            batch_id=batch_id,
             paper=paper,
             existing=existing,
             identity=identity,
         )
-        return False
+        return "skipped"
 
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
@@ -504,15 +447,15 @@ async def _persist_zjw_paper(
             raise
         await _create_zjw_skip_job(
             db,
-            batch=batch,
+            batch_id=batch_id,
             paper=paper,
             existing=existing,
             identity=identity,
         )
-        return False
+        return "skipped"
 
     job = ImportJob(
-        batch_id=batch.id,
+        batch_id=batch_id,
         paper_id=new_paper.id,
         job_type=ImportJobType.initial_import,
         source_url=paper.source_url,
@@ -529,7 +472,7 @@ async def _persist_zjw_paper(
     db.add(job)
     await db.flush()
     new_paper.created_by_job_id = job.id
-    return True
+    return "created"
 
 
 async def _find_existing_zjw_paper(
@@ -550,13 +493,13 @@ async def _find_existing_zjw_paper(
 async def _create_zjw_skip_job(
     db: AsyncSession,
     *,
-    batch: ImportBatch,
+    batch_id: uuid.UUID,
     paper: DiscoveredPaper,
     existing: Paper,
-    identity: Identity,
+    identity: Identity | None,
 ) -> ImportJob:
     job = ImportJob(
-        batch_id=batch.id,
+        batch_id=batch_id,
         paper_id=existing.id,
         job_type=ImportJobType.initial_import,
         source_url=paper.source_url,
@@ -577,7 +520,7 @@ async def _create_zjw_skip_job(
     await append_audit_event(
         db,
         entity_type="import_batch",
-        entity_id=batch.id,
+        entity_id=batch_id,
         action="import.duplicate_skipped",
         actor=identity,
         evidence={
@@ -595,25 +538,3 @@ def _safe_zjw_title(paper: DiscoveredPaper) -> str:
         return f"组卷网试卷 {paper.source_external_id}"
     stem = urlsplit(paper.canonical_url).path.rsplit("/", 1)[-1]
     return f"组卷网试卷 {stem[:128]}"
-
-
-def _apply_discovery_result(
-    batch: ImportBatch,
-    result: DiscoveryResult,
-    *,
-    created_count: int,
-    skipped_count: int,
-) -> None:
-    status_map = {
-        DiscoveryStatus.completed: ImportBatchDiscoveryStatus.completed,
-        DiscoveryStatus.paused: ImportBatchDiscoveryStatus.paused,
-        DiscoveryStatus.failed: ImportBatchDiscoveryStatus.failed,
-        DiscoveryStatus.cancelled: ImportBatchDiscoveryStatus.cancelled,
-    }
-    batch.discovery_status = status_map[result.status]
-    batch.pages_scanned = result.pages_scanned
-    batch.discovered_count = len(result.papers)
-    batch.created_count = created_count
-    batch.duplicate_skipped_count = skipped_count
-    batch.restricted_count = result.restricted_count
-    batch.error_summary = {"reason": result.reason} if result.reason else None

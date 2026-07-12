@@ -4,19 +4,22 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.database import get_async_session
-from app.models import ImportBatch
+from app.models import ImportBatch, ImportBatchDiscoveryStatus
 from app.schemas.imports import FileImportResponse
 from app.services.imports.submission import (
     LocalPdfMetadata,
+    create_zjw_batch,
     submit_local_pdf,
-    submit_zjw_batch,
 )
-from app.services.zjw.collector import SafeHtmlFetcher, get_zjw_html_fetcher
+from app.tasks.discovery_tasks import (
+    ZjwDiscoveryDispatcher,
+    get_zjw_discovery_dispatcher,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -43,10 +46,9 @@ class ZjwBatchRequest(BaseModel):
     @field_validator("subject")
     @classmethod
     def validate_subject(cls, value: str) -> str:
-        subject = value.strip()
-        if not subject:
+        if not value.strip():
             raise ValueError("subject must not be empty")
-        return subject
+        return value
 
 
 class ZjwBatchResponse(BaseModel):
@@ -114,19 +116,20 @@ async def import_zjw_batch(
     request: ZjwBatchRequest,
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
-    fetcher: SafeHtmlFetcher = Depends(get_zjw_html_fetcher),
+    dispatcher: ZjwDiscoveryDispatcher = Depends(get_zjw_discovery_dispatcher),
 ) -> ZjwBatchResponse:
-    """Create a ZJW batch and run discovery inline without starting PDF work."""
+    """Commit a pending batch, then dispatch background discovery."""
 
     try:
-        batch = await submit_zjw_batch(
+        batch = await create_zjw_batch(
             db,
             urls=request.urls,
-            subject=request.subject,
+            raw_subject=request.subject,
+            normalized_subject=request.subject.strip(),
             auto_paginate=request.auto_paginate,
             identity=identity,
-            fetch=fetcher,
         )
+        await dispatcher.dispatch(batch.id)
     except BusinessError:
         raise
     except Exception as exc:
@@ -162,16 +165,51 @@ async def cancel_import_discovery(
 ) -> ZjwBatchResponse:
     """Request cancellation as the batch creator or an administrator."""
 
-    batch = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id))
-    if batch is None:
+    row = (
+        await db.execute(
+            select(ImportBatch.created_by, ImportBatch.discovery_status).where(
+                ImportBatch.id == batch_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
-    if identity.role is not UserRole.admin and batch.created_by != identity.user_id:
+    if identity.role is not UserRole.admin and row.created_by != identity.user_id:
         raise BusinessError(
             ErrorCode.PERMISSION_DENIED,
             "Only the batch creator or an administrator may cancel discovery",
         )
-    batch.cancel_requested = True
-    await db.flush()
+    active_statuses = {
+        ImportBatchDiscoveryStatus.pending,
+        ImportBatchDiscoveryStatus.running,
+        ImportBatchDiscoveryStatus.paused,
+    }
+    if row.discovery_status not in active_statuses:
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {row.discovery_status.value}",
+        )
+    batch = await db.scalar(
+        update(ImportBatch)
+        .where(
+            ImportBatch.id == batch_id,
+            ImportBatch.discovery_status.in_(active_statuses),
+        )
+        .values(
+            cancel_requested=True,
+            version=ImportBatch.version + 1,
+        )
+        .returning(ImportBatch)
+    )
+    if batch is None:
+        current_status = await db.scalar(
+            select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
+        )
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {current_status.value}",
+        )
+    await db.commit()
     return _zjw_batch_response(batch)
 
 
