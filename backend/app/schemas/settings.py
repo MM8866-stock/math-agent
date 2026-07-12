@@ -4,7 +4,7 @@ import math
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -210,3 +210,71 @@ class ModelProviderTestResponse(_StrictSettingsModel):
     latency_ms: int = Field(ge=0)
     tested_at: datetime
     version: int = Field(ge=1)
+
+
+class QuestionEmbeddingParameters(_StrictSettingsModel):
+    dimension: int = Field(default=1024, ge=1024, le=1024, strict=True)
+    encoding_format: Literal["float"] = "float"
+    batch_size: int = Field(default=16, ge=1, le=64, strict=True)
+    max_concurrency: int = Field(default=4, ge=1, le=8, strict=True)
+    timeout_seconds: int = Field(default=30, ge=1, le=300, strict=True)
+    max_attempts: int = Field(default=3, ge=1, le=5, strict=True)
+    vector_text_version: Literal["question-v1"] = "question-v1"
+    api_path: str = Field(default="/embeddings", max_length=128, strict=True)
+
+    @field_validator("api_path")
+    @classmethod
+    def validate_api_path(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if (
+            not value.startswith("/")
+            or value.startswith("//")
+            or parsed.scheme
+            or parsed.netloc
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("api_path must be a relative path without query or fragment")
+        return value.rstrip("/") or "/"
+
+
+class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
+    provider_id: uuid.UUID
+    model_name: str = Field(
+        default="Qwen/Qwen3-Embedding-8B",
+        max_length=256,
+        strict=True,
+    )
+    parameters: QuestionEmbeddingParameters = Field(
+        default_factory=QuestionEmbeddingParameters
+    )
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_model_name(cls, value: str) -> str:
+        return _strip_non_empty(value, field_name="model_name")
+
+
+class ModelBindingTestRequest(_StrictSettingsModel):
+    version: int = Field(ge=1, strict=True)
+
+
+class ModelBindingResponse(_StrictSettingsModel):
+    id: uuid.UUID
+    purpose: str
+    provider_id: uuid.UUID
+    model_name: str
+    parameters: QuestionEmbeddingParameters
+    config_version: int = Field(ge=1)
+    status: str
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class ModelBindingPurposeResponse(_StrictSettingsModel):
+    purpose: str
+    active: ModelBindingResponse | None
+    ready: ModelBindingResponse | None
+    draft: ModelBindingResponse | None
+    versions: list[ModelBindingResponse]

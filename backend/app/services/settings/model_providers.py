@@ -81,6 +81,8 @@ class ProviderConnectionProbe:
     latency_ms: int
     tested_at: datetime
     failure_reason: str | None = None
+    request_id: str | None = None
+    response_model: str | None = None
 
 
 class ProviderResolver(Protocol):
@@ -320,23 +322,34 @@ class ModelProviderHttpGateway:
         *,
         target: ResolvedProviderTarget,
         api_key: str,
-    ) -> object:
+        model: str,
+        input_text: str,
+        dimensions: int,
+        encoding_format: str,
+        api_path: str,
+        timeout_seconds: float,
+    ) -> tuple[object, str | None]:
         transport = self._transport or PinnedAsyncHTTPTransport(target)
         async with httpx.AsyncClient(
             transport=transport,
-            timeout=_HTTP_TIMEOUT,
+            timeout=httpx.Timeout(
+                connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
+                read=min(_HTTP_TIMEOUT.read or timeout_seconds, timeout_seconds),
+                write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
+                pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
+            ),
             follow_redirects=False,
             trust_env=False,
         ) as client:
             async with client.stream(
                 "POST",
-                f"{target.api_url}/embeddings",
+                f"{target.api_url}{api_path}",
                 headers={"Authorization": f"Bearer {api_key}"},
                 json={
-                    "model": _PROVIDER_TEST_MODEL,
-                    "input": _PROVIDER_TEST_INPUT,
-                    "dimensions": _EXPECTED_EMBEDDING_DIMENSION,
-                    "encoding_format": "float",
+                    "model": model,
+                    "input": input_text,
+                    "dimensions": dimensions,
+                    "encoding_format": encoding_format,
                 },
             ) as response:
                 if 300 <= response.status_code < 400:
@@ -352,31 +365,76 @@ class ModelProviderHttpGateway:
                     if size > self._max_response_bytes:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
-        return json.loads(b"".join(chunks))
+                request_id = response.headers.get("x-request-id")
+        return json.loads(b"".join(chunks)), request_id
 
-    async def probe(
+    async def probe_embedding(
         self,
         *,
         api_url: str,
         api_key: str,
+        model: str,
+        input_text: str,
+        dimensions: int,
+        encoding_format: str,
+        api_path: str = "/embeddings",
+        timeout_seconds: float | None = None,
+        max_attempts: int = 1,
     ) -> ProviderConnectionProbe:
         started_at = time.perf_counter()
         tested_at = datetime.now(timezone.utc)
         failure_reason = "request_failed"
         target_resolved = False
+        request_id: str | None = None
+        response_model: str | None = None
+        request_timeout = min(
+            timeout_seconds or self._total_timeout,
+            self._total_timeout,
+        )
 
-        async def execute_probe() -> object:
+        async def execute_probe() -> tuple[object, str | None]:
             nonlocal target_resolved
             target = await validate_provider_target(api_url, resolver=self.resolver)
             target_resolved = True
-            return await self._request_embedding(target=target, api_key=api_key)
+            last_error: Exception | None = None
+            for _ in range(max_attempts):
+                try:
+                    return await self._request_embedding(
+                        target=target,
+                        api_key=api_key,
+                        model=model,
+                        input_text=input_text,
+                        dimensions=dimensions,
+                        encoding_format=encoding_format,
+                        api_path=api_path,
+                        timeout_seconds=request_timeout,
+                    )
+                except Exception as exc:
+                    last_error = exc
+            assert last_error is not None
+            raise last_error
 
         try:
-            payload = await asyncio.wait_for(
+            payload, header_request_id = await asyncio.wait_for(
                 execute_probe(),
-                timeout=self._total_timeout,
+                timeout=request_timeout,
             )
-            if _embedding_is_valid(payload):
+            if isinstance(payload, dict):
+                payload_request_id = payload.get("id")
+                payload_response_model = payload.get("model")
+                request_id = (
+                    header_request_id
+                    if isinstance(header_request_id, str)
+                    else payload_request_id
+                    if isinstance(payload_request_id, str)
+                    else None
+                )
+                response_model = (
+                    payload_response_model
+                    if isinstance(payload_response_model, str)
+                    else None
+                )
+            if _embedding_is_valid(payload, expected_dimension=dimensions):
                 return ProviderConnectionProbe(
                     status="success",
                     latency_ms=max(
@@ -384,6 +442,8 @@ class ModelProviderHttpGateway:
                         round((time.perf_counter() - started_at) * 1000),
                     ),
                     tested_at=tested_at,
+                    request_id=request_id,
+                    response_model=response_model,
                 )
             failure_reason = "invalid_embedding_response"
         except TimeoutError as exc:
@@ -403,6 +463,23 @@ class ModelProviderHttpGateway:
             latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
             tested_at=tested_at,
             failure_reason=failure_reason,
+            request_id=request_id,
+            response_model=response_model,
+        )
+
+    async def probe(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+    ) -> ProviderConnectionProbe:
+        return await self.probe_embedding(
+            api_url=api_url,
+            api_key=api_key,
+            model=_PROVIDER_TEST_MODEL,
+            input_text=_PROVIDER_TEST_INPUT,
+            dimensions=_EXPECTED_EMBEDDING_DIMENSION,
+            encoding_format="float",
         )
 
 
@@ -582,7 +659,7 @@ def _rotate_provider_secret_if_needed(
         provider.api_key_ciphertext = encrypt_secret(decrypted.plaintext)
 
 
-def _embedding_is_valid(payload: object) -> bool:
+def _embedding_is_valid(payload: object, *, expected_dimension: int) -> bool:
     if not isinstance(payload, dict):
         return False
     data = payload.get("data")
@@ -591,7 +668,7 @@ def _embedding_is_valid(payload: object) -> bool:
     embedding = data[0].get("embedding")
     return (
         isinstance(embedding, list)
-        and len(embedding) == _EXPECTED_EMBEDDING_DIMENSION
+        and len(embedding) == expected_dimension
         and all(
             not isinstance(value, bool)
             and isinstance(value, (int, float))

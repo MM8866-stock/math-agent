@@ -686,7 +686,11 @@ def _install_model_gateway(*, resolver, total_timeout: float) -> None:
 def _embedding_response(dimension: int = 1024) -> httpx.Response:
     return httpx.Response(
         200,
-        json={"data": [{"embedding": [0.25] * dimension}]},
+        json={
+            "id": "embedding-request-123",
+            "model": "provider-response-model",
+            "data": [{"embedding": [0.25] * dimension}],
+        },
     )
 
 
@@ -698,6 +702,571 @@ async def _create_provider(http_client, **overrides) -> dict:
     )
     assert response.status_code == 201
     return response.json()
+
+
+def _binding_draft(provider_id: str, **overrides) -> dict:
+    parameters = {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 30,
+        "max_attempts": 3,
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings",
+    }
+    parameters.update(overrides.pop("parameters", {}))
+    return {
+        "provider_id": provider_id,
+        "model_name": "Qwen/Qwen3-Embedding-8B",
+        "parameters": parameters,
+        **overrides,
+    }
+
+
+@pytest.mark.asyncio
+async def test_admin_lists_empty_model_binding_purposes(http_client):
+    response = await http_client.get(
+        "/api/v1/settings/model-bindings",
+        headers=_authorization(ADMIN_ID, "admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "purpose": "question_embedding",
+            "active": None,
+            "ready": None,
+            "draft": None,
+            "versions": [],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,expected_status", [(None, 401), ("user", 403)])
+async def test_non_admin_cannot_access_model_binding_endpoints(
+    http_client,
+    role,
+    expected_status,
+):
+    headers = {} if role is None else _authorization(USER_ID, role)
+
+    response = await http_client.get(
+        "/api/v1/settings/model-bindings",
+        headers=headers,
+    )
+
+    assert response.status_code == expected_status
+
+
+@pytest.mark.asyncio
+async def test_admin_creates_immutable_embedding_binding_versions(http_client):
+    provider = await _create_provider(http_client)
+    headers = _authorization(ADMIN_ID, "admin")
+
+    first = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=headers,
+        json=_binding_draft(provider["id"]),
+    )
+    second = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=headers,
+        json=_binding_draft(provider["id"], model_name="custom-embedding-model"),
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+    assert first.json()["purpose"] == "question_embedding"
+    assert first.json()["config_version"] == 1
+    assert first.json()["status"] == "draft"
+    assert first.json()["parameters"] == _binding_draft(provider["id"])["parameters"]
+    assert second.json()["config_version"] == 2
+    assert second.json()["model_name"] == "custom-embedding-model"
+    assert "api_key" not in first.text
+
+    listed = await http_client.get(
+        "/api/v1/settings/model-bindings",
+        headers=headers,
+    )
+    assert listed.status_code == 200
+    purpose = listed.json()[0]
+    assert purpose["draft"]["config_version"] == 2
+    assert [item["config_version"] for item in purpose["versions"]] == [2, 1]
+
+    async with TestSessionLocal() as session:
+        stored = (
+            await session.scalars(
+                select(ModelBinding).order_by(ModelBinding.config_version)
+            )
+        ).all()
+    assert [binding.model_name for binding in stored] == [
+        "Qwen/Qwen3-Embedding-8B",
+        "custom-embedding-model",
+    ]
+    assert stored[0].status == ModelBindingStatus.draft
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_uses_recommended_default_model(http_client):
+    provider = await _create_provider(http_client)
+    payload = _binding_draft(provider["id"])
+    payload.pop("model_name")
+
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=payload,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["model_name"] == "Qwen/Qwen3-Embedding-8B"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        {"dimension": 768},
+        {"dimension": True},
+        {"dimension": "1024"},
+        {"encoding_format": "base64"},
+        {"batch_size": 0},
+        {"batch_size": 65},
+        {"batch_size": True},
+        {"max_concurrency": 0},
+        {"max_concurrency": 9},
+        {"timeout_seconds": 0},
+        {"timeout_seconds": 301},
+        {"max_attempts": 0},
+        {"max_attempts": 6},
+        {"vector_text_version": "question-v2"},
+        {"api_path": "https://attacker.example/embeddings"},
+        {"unexpected": "field"},
+    ],
+)
+async def test_embedding_binding_rejects_invalid_strict_parameters(
+    http_client,
+    parameters,
+):
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], parameters=parameters),
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["", "   "])
+async def test_embedding_binding_rejects_empty_model_name(http_client, model_name):
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], model_name=model_name),
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_number", ["NaN", "Infinity", "-Infinity"])
+async def test_embedding_binding_rejects_non_finite_parameter_numbers(
+    http_client,
+    invalid_number,
+):
+    provider = await _create_provider(http_client)
+    payload = _binding_draft(provider["id"])
+    payload["parameters"]["timeout_seconds"] = invalid_number
+    raw_body = json.dumps(payload, separators=(",", ":")).replace(
+        f'"{invalid_number}"', invalid_number
+    )
+
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers={
+            **_authorization(ADMIN_ID, "admin"),
+            "Content-Type": "application/json",
+        },
+        content=raw_body,
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_requires_existing_enabled_provider(http_client):
+    headers = _authorization(ADMIN_ID, "admin")
+    missing = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=headers,
+        json=_binding_draft(str(uuid.uuid4())),
+    )
+    provider = await _create_provider(http_client, enabled=False, name="停用服务商")
+    disabled = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=headers,
+        json=_binding_draft(provider["id"]),
+    )
+
+    assert missing.status_code == 404
+    assert disabled.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_concurrent_embedding_drafts_receive_monotonic_versions(http_client):
+    provider = await _create_provider(http_client)
+    headers = _authorization(ADMIN_ID, "admin")
+
+    responses = await asyncio.gather(
+        *[
+            http_client.post(
+                "/api/v1/settings/model-bindings/question-embedding/drafts",
+                headers=headers,
+                json=_binding_draft(provider["id"], model_name=f"model-{index}"),
+            )
+            for index in range(4)
+        ]
+    )
+
+    assert [response.status_code for response in responses] == [201] * 4
+    assert sorted(response.json()["config_version"] for response in responses) == [
+        1,
+        2,
+        3,
+        4,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_test_uses_binding_request_shape(http_client):
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers.get("Authorization")
+        captured["payload"] = json.loads(request.content)
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], model_name="configured-model"),
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+    assert response.json()["model_name"] == "configured-model"
+    assert captured == {
+        "url": "https://api.siliconflow.cn/v1/embeddings",
+        "authorization": "Bearer sk-provider-sensitive-1234",
+        "payload": {
+            "model": "configured-model",
+            "input": "求解方程：2x + 3 = 7。",
+            "dimensions": 1024,
+            "encoding_format": "float",
+        },
+    }
+    async with TestSessionLocal() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.entity_id == uuid.UUID(draft.json()["id"])
+                )
+            )
+        ).all()
+    assert {event.action for event in events} == {
+        "model_binding.draft_created",
+        "model_binding.test_started",
+        "model_binding.test_succeeded",
+    }
+    succeeded = next(
+        event for event in events if event.action == "model_binding.test_succeeded"
+    )
+    assert succeeded.request_id == "embedding-request-123"
+    assert succeeded.evidence is not None
+    assert succeeded.evidence["model_name"] == "configured-model"
+    assert succeeded.evidence["response_model"] == "provider-response-model"
+    serialized = json.dumps(
+        [{"changes": event.changes, "evidence": event.evidence} for event in events]
+    )
+    assert "sk-provider-sensitive-1234" not in serialized
+    assert "[0.25" not in serialized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "embedding",
+    [
+        [0.25] * 1023,
+        [0.25] * 1023 + [True],
+        [0.25] * 1023 + [float("nan")],
+        [0.25] * 1023 + [float("inf")],
+    ],
+)
+async def test_embedding_binding_test_rejects_invalid_vectors(
+    http_client,
+    embedding,
+):
+    _install_model_http_mock(
+        lambda request: httpx.Response(200, json={"data": [{"embedding": embedding}]})
+    )
+    provider = await _create_provider(http_client)
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"]),
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"]},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "BINDING_FAILED"
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelBinding, uuid.UUID(draft.json()["id"]))
+    assert stored is not None
+    assert stored.status == ModelBindingStatus.failed
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_failure_is_sanitized_and_audited(http_client):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            text="Authorization: Bearer sk-provider-sensitive-1234 vector=[0.1, 0.2]",
+        )
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"]),
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"]},
+    )
+
+    assert response.status_code == 422
+    assert "sk-provider-sensitive-1234" not in response.text
+    assert "vector" not in response.text.lower()
+    async with TestSessionLocal() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.entity_id == uuid.UUID(draft.json()["id"])
+                )
+            )
+        ).all()
+    serialized = json.dumps(
+        [
+            {
+                "changes": event.changes,
+                "summary": event.identity_summary,
+                "evidence": event.evidence,
+                "request_id": event.request_id,
+            }
+            for event in events
+        ],
+        ensure_ascii=False,
+    )
+    assert "sk-provider-sensitive-1234" not in serialized
+    assert "Authorization" not in serialized
+    assert "[0.1, 0.2]" not in serialized
+    assert {event.action for event in events} == {
+        "model_binding.draft_created",
+        "model_binding.test_started",
+        "model_binding.test_failed",
+    }
+    failed = next(event for event in events if event.action == "model_binding.test_failed")
+    assert failed.evidence is not None
+    assert failed.evidence["provider_id"] == provider["id"]
+    assert failed.evidence["model_name"] == "Qwen/Qwen3-Embedding-8B"
+    assert failed.evidence["dimension"] == 1024
+    assert failed.evidence["vector_text_version"] == "question-v1"
+    assert failed.evidence["status"] == "failed"
+    assert failed.evidence["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
+    provider = await _create_provider(http_client)
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"]),
+    )
+    resolver = HangingProviderResolver()
+    _install_model_gateway(resolver=resolver, total_timeout=0.01)
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"]},
+    )
+
+    assert response.status_code == 422
+    assert resolver.started.is_set()
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelBinding, uuid.UUID(draft.json()["id"]))
+    assert stored is not None
+    assert stored.status == ModelBindingStatus.failed
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_testing_state_rejects_concurrent_test(http_client):
+    provider = await _create_provider(http_client)
+    binding_id = await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.testing,
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{binding_id}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": 1},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "VERSION_CONFLICT"
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_test_rejects_stale_version(http_client):
+    provider = await _create_provider(http_client)
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"]),
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"] + 1},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["details"]["current_version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_http_runs_without_open_database_transaction(
+    db_session,
+    monkeypatch,
+):
+    from app.api.dependencies import Identity, UserRole
+    from app.services.settings.model_bindings import test_model_binding
+    from app.services.settings.model_providers import ModelProviderHttpGateway
+
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
+    provider = ModelProvider(
+        display_name="绑定无锁测试",
+        provider_type="siliconflow",
+        api_base_url="https://api.example.com/v1",
+        api_key_ciphertext=encrypt_secret(
+            "sk-provider-sensitive-1234",
+            encryption_key=encryption_key,
+        ),
+        api_key_mask="****1234",
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(provider)
+    await db_session.flush()
+    binding = ModelBinding(
+        purpose="question_embedding",
+        provider_id=provider.id,
+        model_name="configured-model",
+        parameters=_binding_draft(str(provider.id))["parameters"],
+        config_version=1,
+        status=ModelBindingStatus.draft,
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(binding)
+    await db_session.commit()
+    transaction_states: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        transaction_states.append(db_session.in_transaction())
+        return _embedding_response()
+
+    gateway = ModelProviderHttpGateway(
+        resolver=FakeProviderResolver(["93.184.216.34"]),
+        transport=httpx.MockTransport(handler),
+    )
+
+    result = await test_model_binding(
+        db_session,
+        binding_id=binding.id,
+        expected_version=1,
+        actor=Identity(user_id=ADMIN_ID, role=UserRole.admin),
+        gateway=gateway,
+    )
+
+    assert result.status == "ready"
+    assert transaction_states == [False]
+
+
+@pytest.mark.asyncio
+async def test_embedding_binding_test_leaves_active_binding_unchanged(http_client):
+    _install_model_http_mock(lambda request: _embedding_response(1023))
+    provider = await _create_provider(http_client)
+    active_id = await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.active,
+    )
+    draft = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], model_name="candidate-model"),
+    )
+
+    await http_client.post(
+        f"/api/v1/settings/model-bindings/{draft.json()['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": draft.json()["config_version"]},
+    )
+
+    async with TestSessionLocal() as session:
+        active = await session.get(ModelBinding, active_id)
+    assert active is not None
+    assert active.status == ModelBindingStatus.active
+    assert active.model_name == "Qwen/Qwen3-Embedding-8B"
+
+
+@pytest.mark.asyncio
+async def test_model_binding_activate_route_is_not_available(http_client):
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{uuid.uuid4()}/activate",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": 1},
+    )
+
+    assert response.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -823,9 +1392,10 @@ async def _insert_binding(
             "encoding_format": "float",
             "batch_size": 16,
             "max_concurrency": 4,
-            "timeout": 30,
+            "timeout_seconds": 30,
             "max_attempts": 3,
             "vector_text_version": "question-v1",
+            "api_path": "/embeddings",
         },
         config_version=1,
         status=status,

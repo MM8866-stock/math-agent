@@ -1,0 +1,381 @@
+"""题目向量模型绑定的不可变版本与安全测试服务。"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import time
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import Identity
+from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_provider import ModelProvider
+from app.schemas.settings import (
+    ModelBindingPurposeResponse,
+    ModelBindingResponse,
+    QuestionEmbeddingDraftCreate,
+)
+from app.services.audit import append_audit_event
+from app.services.secrets import decrypt_secret_with_rotation
+from app.services.settings.model_providers import (
+    ModelProviderHttpGateway,
+    ProviderConnectionProbe,
+)
+from app.utils.errors import BusinessError, ErrorCode
+
+_QUESTION_EMBEDDING_PURPOSE = "question_embedding"
+_QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
+_QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
+
+
+@dataclass(frozen=True)
+class BindingTestSnapshot:
+    binding_id: uuid.UUID
+    config_version: int
+    provider_id: uuid.UUID
+    provider_version: int
+    api_base_url: str
+    api_key_ciphertext: bytes
+    model_name: str
+    parameters: dict
+
+
+def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
+    return ModelBindingResponse(
+        id=binding.id,
+        purpose=binding.purpose,
+        provider_id=binding.provider_id,
+        model_name=binding.model_name,
+        parameters=binding.parameters,
+        config_version=binding.config_version,
+        status=binding.status.value,
+        enabled=binding.is_enabled,
+        created_at=binding.created_at,
+        updated_at=binding.updated_at,
+    )
+
+
+def _latest_with_status(
+    bindings: list[ModelBinding],
+    status: ModelBindingStatus,
+) -> ModelBindingResponse | None:
+    return next(
+        (
+            to_binding_response(binding)
+            for binding in bindings
+            if binding.status == status
+        ),
+        None,
+    )
+
+
+async def list_model_bindings(
+    db: AsyncSession,
+) -> list[ModelBindingPurposeResponse]:
+    bindings = (
+        await db.scalars(
+            select(ModelBinding)
+            .where(ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE)
+            .order_by(ModelBinding.config_version.desc())
+        )
+    ).all()
+    binding_list = list(bindings)
+    return [
+        ModelBindingPurposeResponse(
+            purpose=_QUESTION_EMBEDDING_PURPOSE,
+            active=_latest_with_status(binding_list, ModelBindingStatus.active),
+            ready=_latest_with_status(binding_list, ModelBindingStatus.ready),
+            draft=_latest_with_status(binding_list, ModelBindingStatus.draft),
+            versions=[to_binding_response(binding) for binding in binding_list],
+        )
+    ]
+
+
+def _audit_evidence(
+    binding: ModelBinding,
+    *,
+    status: str,
+    duration_ms: int = 0,
+    request_id: str | None = None,
+    failure_reason: str | None = None,
+    response_model: str | None = None,
+) -> dict:
+    evidence = {
+        "provider_id": str(binding.provider_id),
+        "model_name": binding.model_name,
+        "dimension": binding.parameters["dimension"],
+        "vector_text_version": binding.parameters["vector_text_version"],
+        "duration_ms": duration_ms,
+        "request_id": request_id,
+        "status": status,
+    }
+    if failure_reason is not None:
+        evidence["failure_reason"] = failure_reason
+    if response_model is not None:
+        evidence["response_model"] = response_model
+    return evidence
+
+
+async def create_question_embedding_draft(
+    db: AsyncSession,
+    *,
+    body: QuestionEmbeddingDraftCreate,
+    actor: Identity,
+) -> ModelBindingResponse:
+    await db.execute(select(func.pg_advisory_xact_lock(_QUESTION_EMBEDDING_VERSION_LOCK)))
+    provider = await db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == body.provider_id)
+        .with_for_update()
+    )
+    if provider is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+    if not provider.is_enabled:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model provider must be enabled before creating a binding draft",
+        )
+    latest_version = await db.scalar(
+        select(func.max(ModelBinding.config_version)).where(
+            ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE
+        )
+    )
+    binding = ModelBinding(
+        purpose=_QUESTION_EMBEDDING_PURPOSE,
+        provider_id=provider.id,
+        model_name=body.model_name,
+        parameters=body.parameters.model_dump(mode="json"),
+        config_version=(latest_version or 0) + 1,
+        status=ModelBindingStatus.draft,
+        created_by=actor.user_id,
+        updated_by=actor.user_id,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(binding)
+            await db.flush()
+    except IntegrityError as exc:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+        ) from exc
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.draft_created",
+        actor=actor,
+        changes={"config_version": {"new": binding.config_version}},
+        evidence=_audit_evidence(binding, status=ModelBindingStatus.draft.value),
+        context={
+            "embedding_model": binding.model_name,
+            "embedding_version": binding.parameters["vector_text_version"],
+        },
+    )
+    await db.refresh(binding)
+    return to_binding_response(binding)
+
+
+async def _begin_binding_test(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    expected_version: int,
+    actor: Identity,
+) -> BindingTestSnapshot:
+    binding = await db.get(ModelBinding, binding_id)
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    provider = await db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == binding.provider_id)
+        .with_for_update()
+    )
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.config_version != expected_version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+            details={"current_version": binding.config_version},
+        )
+    if binding.status not in {ModelBindingStatus.draft, ModelBindingStatus.failed}:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding is not testable in its current status",
+            details={"current_status": binding.status.value},
+        )
+    if provider is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+    if not provider.is_enabled:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model provider is disabled",
+        )
+    previous_status = binding.status.value
+    binding.status = ModelBindingStatus.testing
+    binding.updated_by = actor.user_id
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.test_started",
+        actor=actor,
+        changes={"status": {"old": previous_status, "new": "testing"}},
+        evidence=_audit_evidence(binding, status=ModelBindingStatus.testing.value),
+        context={
+            "embedding_model": binding.model_name,
+            "embedding_version": binding.parameters["vector_text_version"],
+        },
+    )
+    snapshot = BindingTestSnapshot(
+        binding_id=binding.id,
+        config_version=binding.config_version,
+        provider_id=provider.id,
+        provider_version=provider.version,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        model_name=binding.model_name,
+        parameters=dict(binding.parameters),
+    )
+    await db.commit()
+    return snapshot
+
+
+async def _finish_binding_test(
+    db: AsyncSession,
+    *,
+    snapshot: BindingTestSnapshot,
+    probe: ProviderConnectionProbe,
+    actor: Identity,
+) -> ModelBindingResponse:
+    provider = await db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == snapshot.provider_id)
+        .with_for_update()
+    )
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == snapshot.binding_id)
+        .with_for_update()
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if (
+        binding.config_version != snapshot.config_version
+        or binding.status != ModelBindingStatus.testing
+    ):
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding changed while the test was running",
+            details={
+                "current_version": binding.config_version,
+                "current_status": binding.status.value,
+            },
+        )
+    if (
+        provider is None
+        or provider.version != snapshot.provider_version
+        or not provider.is_enabled
+    ):
+        probe = ProviderConnectionProbe(
+            status="failed",
+            latency_ms=probe.latency_ms,
+            tested_at=probe.tested_at,
+            failure_reason="provider_changed",
+            request_id=probe.request_id,
+            response_model=probe.response_model,
+        )
+    binding.status = (
+        ModelBindingStatus.ready
+        if probe.status == "success"
+        else ModelBindingStatus.failed
+    )
+    binding.updated_by = actor.user_id
+    await db.flush()
+    request_id = probe.request_id[:128] if probe.request_id else None
+    action = (
+        "model_binding.test_succeeded"
+        if probe.status == "success"
+        else "model_binding.test_failed"
+    )
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action=action,
+        actor=actor,
+        changes={
+            "status": {
+                "old": ModelBindingStatus.testing.value,
+                "new": binding.status.value,
+            }
+        },
+        evidence=_audit_evidence(
+            binding,
+            status=binding.status.value,
+            duration_ms=probe.latency_ms,
+            request_id=request_id,
+            failure_reason=probe.failure_reason,
+            response_model=probe.response_model,
+        ),
+        request_id=request_id,
+        context={
+            "embedding_model": binding.model_name,
+            "embedding_version": binding.parameters["vector_text_version"],
+        },
+    )
+    await db.refresh(binding)
+    await db.commit()
+    return to_binding_response(binding)
+
+
+async def test_model_binding(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    expected_version: int,
+    actor: Identity,
+    gateway: ModelProviderHttpGateway,
+) -> ModelBindingResponse:
+    snapshot = await _begin_binding_test(
+        db,
+        binding_id=binding_id,
+        expected_version=expected_version,
+        actor=actor,
+    )
+    decrypted = decrypt_secret_with_rotation(snapshot.api_key_ciphertext)
+    started_at = time.perf_counter()
+    try:
+        probe = await gateway.probe_embedding(
+            api_url=snapshot.api_base_url,
+            api_key=decrypted.plaintext,
+            model=snapshot.model_name,
+            input_text=_QUESTION_EMBEDDING_INPUT,
+            dimensions=snapshot.parameters["dimension"],
+            encoding_format=snapshot.parameters["encoding_format"],
+            api_path=snapshot.parameters.get("api_path", "/embeddings"),
+            timeout_seconds=snapshot.parameters["timeout_seconds"],
+            max_attempts=snapshot.parameters["max_attempts"],
+        )
+    except BusinessError:
+        probe = ProviderConnectionProbe(
+            status="failed",
+            latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
+            tested_at=datetime.now(timezone.utc),
+            failure_reason="provider_validation_failed",
+        )
+    return await _finish_binding_test(
+        db,
+        snapshot=snapshot,
+        probe=probe,
+        actor=actor,
+    )

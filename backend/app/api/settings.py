@@ -11,14 +11,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity, require_admin
 from app.database import get_async_session
 from app.schemas.settings import (
+    ModelBindingPurposeResponse,
+    ModelBindingResponse,
+    ModelBindingTestRequest,
     ModelProviderCreate,
     ModelProviderResponse,
     ModelProviderTestResponse,
     ModelProviderUpdate,
     ModelProviderVersionRequest,
+    QuestionEmbeddingDraftCreate,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
+)
+from app.services.settings.model_bindings import (
+    create_question_embedding_draft,
+    list_model_bindings,
+    test_model_binding,
 )
 from app.services.settings.model_providers import (
     create_model_provider,
@@ -64,6 +73,65 @@ def parse_model_provider_create(payload: Any = Body(...)) -> ModelProviderCreate
 
 def parse_model_provider_update(payload: Any = Body(...)) -> ModelProviderUpdate:
     return _validate_sensitive_body(ModelProviderUpdate, payload)
+
+
+def parse_question_embedding_draft(
+    payload: Any = Body(...),
+) -> QuestionEmbeddingDraftCreate:
+    return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
+
+
+@router.get(
+    "/model-bindings",
+    response_model=list[ModelBindingPurposeResponse],
+)
+async def get_model_bindings(
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await list_model_bindings(db)
+
+
+@router.post(
+    "/model-bindings/question-embedding/drafts",
+    response_model=ModelBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_question_embedding_draft(
+    body: QuestionEmbeddingDraftCreate = Depends(parse_question_embedding_draft),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await create_question_embedding_draft(db, body=body, actor=actor)
+
+
+@router.post(
+    "/model-bindings/{binding_id}/test",
+    response_model=ModelBindingResponse,
+)
+async def post_model_binding_test(
+    request: Request,
+    binding_id: uuid.UUID,
+    body: ModelBindingTestRequest,
+    gateway=Depends(get_model_http_gateway),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    result = await test_model_binding(
+        db,
+        binding_id=binding_id,
+        expected_version=body.version,
+        actor=actor,
+        gateway=gateway,
+    )
+    if result.status == "failed":
+        return error_response(
+            request,
+            ErrorCode.BINDING_FAILED,
+            "Model binding test failed",
+            details={"status": "failed"},
+        )
+    return result
 
 
 @router.get("/model-providers", response_model=list[ModelProviderResponse])
