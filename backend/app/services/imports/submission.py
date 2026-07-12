@@ -22,7 +22,13 @@ from app.models import (
 )
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
-from app.services.imports.files import StoredUpload, remove_stored_upload, save_pdf_upload
+from app.services.imports.files import (
+    StoredUpload,
+    promote_stored_upload,
+    remove_stored_upload,
+    save_pdf_upload,
+)
+from app.utils.errors import BusinessError, ErrorCode
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,18 @@ def _batch_payload(
     }
 
 
+async def _find_existing_paper(
+    db: AsyncSession,
+    content_hash: str,
+) -> Paper | None:
+    return await db.scalar(
+        select(Paper).where(
+            Paper.source_provider == "local_upload",
+            Paper.content_hash == content_hash,
+        )
+    )
+
+
 async def _existing_job(db: AsyncSession, paper_id: uuid.UUID) -> ImportJob | None:
     return await db.scalar(
         select(ImportJob)
@@ -76,13 +94,25 @@ async def _existing_job(db: AsyncSession, paper_id: uuid.UUID) -> ImportJob | No
     )
 
 
-async def _create_duplicate_result(
+async def _create_duplicate_submission(
     db: AsyncSession,
     *,
-    batch: ImportBatch,
+    upload: StoredUpload,
+    metadata: LocalPdfMetadata,
     paper: Paper,
     identity: Identity,
 ) -> FileImportResponse:
+    paper_title = _derive_title(upload.original_filename, metadata.paper_title)
+    batch = ImportBatch(
+        created_by=identity.user_id,
+        source="local_upload",
+        input_payload=_batch_payload(upload, metadata, paper_title),
+        discovery_status=ImportBatchDiscoveryStatus.completed,
+        discovered_count=1,
+        duplicate_skipped_count=1,
+    )
+    db.add(batch)
+    await db.flush()
     existing_job = await _existing_job(db, paper.id)
     skip_job = ImportJob(
         batch_id=batch.id,
@@ -97,9 +127,6 @@ async def _create_duplicate_result(
             "duplicate_of_job_id": str(existing_job.id) if existing_job else None,
         },
     )
-    batch.discovery_status = ImportBatchDiscoveryStatus.completed
-    batch.discovered_count = 1
-    batch.duplicate_skipped_count = 1
     db.add(skip_job)
     await db.flush()
     await append_audit_event(
@@ -120,8 +147,6 @@ async def _create_duplicate_result(
         paper_title=paper.paper_title,
         job_status=skip_job.status,
         polling_url=f"/api/v1/import-jobs/{skip_job.id}",
-        existing_batch_id=existing_job.batch_id if existing_job else None,
-        existing_job_id=existing_job.id if existing_job else None,
     )
 
 
@@ -132,111 +157,76 @@ async def persist_local_pdf_submission(
     metadata: LocalPdfMetadata,
     identity: Identity,
 ) -> FileImportResponse:
-    """在当前事务写入本次批次及新建或重复跳过结果。"""
+    """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
         source="local_upload",
         input_payload=_batch_payload(upload, metadata, paper_title),
-        discovery_status=ImportBatchDiscoveryStatus.pending,
+        discovery_status=ImportBatchDiscoveryStatus.completed,
+        discovered_count=1,
+        created_count=1,
     )
-    db.add(batch)
+    file_rec = File(
+        storage_key=upload.storage_key,
+        original_filename=upload.original_filename,
+        mime_type=upload.mime_type,
+        size_bytes=upload.size_bytes,
+        sha256=upload.sha256,
+        file_type="standard_pdf",
+    )
+    paper = Paper(
+        paper_title=paper_title,
+        source_provider="local_upload",
+        original_filename=upload.original_filename,
+        content_hash=upload.sha256,
+        subject=metadata.subject,
+        stage=metadata.stage,
+        grade=metadata.grade,
+        semester=metadata.semester,
+        exam_year=metadata.exam_year,
+        region=metadata.region,
+        exam_type=metadata.exam_type,
+    )
+    db.add_all([batch, file_rec, paper])
     await db.flush()
-
-    existing = await db.scalar(
-        select(Paper).where(
-            Paper.source_provider == "local_upload",
-            Paper.content_hash == upload.sha256,
+    paper.standard_file_id = file_rec.id
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.preparing_pdf,
+        stage_states={},
+        stage_inputs={"standard_file_id": str(file_rec.id)},
+        stage_outputs={},
+    )
+    db.add(job)
+    await db.flush()
+    paper.created_by_job_id = job.id
+    db.add(
+        ProcessingArtifact(
+            import_job_id=job.id,
+            file_id=file_rec.id,
+            stage=ImportJobStage.preparing_pdf,
+            artifact_type="standard_pdf",
+            artifact_version="1",
+            checksum=upload.sha256,
+            artifact_metadata={"size_bytes": upload.size_bytes},
         )
     )
-    if existing is not None:
-        return await _create_duplicate_result(
-            db,
-            batch=batch,
-            paper=existing,
-            identity=identity,
-        )
-
-    try:
-        async with db.begin_nested():
-            file_rec = File(
-                storage_key=upload.storage_key,
-                original_filename=upload.original_filename,
-                mime_type=upload.mime_type,
-                size_bytes=upload.size_bytes,
-                sha256=upload.sha256,
-                file_type="standard_pdf",
-            )
-            paper = Paper(
-                paper_title=paper_title,
-                source_provider="local_upload",
-                original_filename=upload.original_filename,
-                content_hash=upload.sha256,
-                subject=metadata.subject,
-                stage=metadata.stage,
-                grade=metadata.grade,
-                semester=metadata.semester,
-                exam_year=metadata.exam_year,
-                region=metadata.region,
-                exam_type=metadata.exam_type,
-            )
-            db.add_all([file_rec, paper])
-            await db.flush()
-            paper.standard_file_id = file_rec.id
-            job = ImportJob(
-                batch_id=batch.id,
-                paper_id=paper.id,
-                job_type=ImportJobType.initial_import,
-                status=ImportJobStatus.queued,
-                current_stage=ImportJobStage.preparing_pdf,
-                stage_states={},
-                stage_inputs={"standard_file_id": str(file_rec.id)},
-                stage_outputs={},
-            )
-            db.add(job)
-            await db.flush()
-            paper.created_by_job_id = job.id
-            artifact = ProcessingArtifact(
-                import_job_id=job.id,
-                file_id=file_rec.id,
-                stage=ImportJobStage.preparing_pdf,
-                artifact_type="standard_pdf",
-                artifact_version="1",
-                checksum=upload.sha256,
-                artifact_metadata={"size_bytes": upload.size_bytes},
-            )
-            batch.discovery_status = ImportBatchDiscoveryStatus.completed
-            batch.discovered_count = 1
-            batch.created_count = 1
-            db.add(artifact)
-            await append_audit_event(
-                db,
-                entity_type="import_batch",
-                entity_id=batch.id,
-                action="import.created",
-                actor=identity,
-                changes={"content_hash": upload.sha256},
-                evidence={"file_id": str(file_rec.id)},
-                context={"paper_id": paper.id, "import_job_id": job.id},
-            )
-            await db.flush()
-    except IntegrityError:
-        existing = await db.scalar(
-            select(Paper).where(
-                Paper.source_provider == "local_upload",
-                Paper.content_hash == upload.sha256,
-            )
-        )
-        if existing is None:
-            raise
-        return await _create_duplicate_result(
-            db,
-            batch=batch,
-            paper=existing,
-            identity=identity,
-        )
-
+    await append_audit_event(
+        db,
+        entity_type="import_batch",
+        entity_id=batch.id,
+        action="import.created",
+        actor=identity,
+        changes={"content_hash": upload.sha256},
+        evidence={"file_id": str(file_rec.id)},
+        context={"paper_id": paper.id, "import_job_id": job.id},
+    )
+    await db.flush()
     return FileImportResponse(
         duplicate=False,
         batch_id=batch.id,
@@ -248,6 +238,40 @@ async def persist_local_pdf_submission(
     )
 
 
+async def _discard_duplicate_staging(upload: StoredUpload) -> None:
+    try:
+        await remove_stored_upload(upload)
+    except Exception as exc:
+        raise BusinessError(
+            ErrorCode.STORAGE_CLEANUP_FAILED,
+            "Duplicate upload staging file could not be removed",
+        ) from exc
+
+
+async def _commit_duplicate(
+    db: AsyncSession,
+    *,
+    upload: StoredUpload,
+    metadata: LocalPdfMetadata,
+    paper: Paper,
+    identity: Identity,
+) -> FileImportResponse:
+    await _discard_duplicate_staging(upload)
+    try:
+        result = await _create_duplicate_submission(
+            db,
+            upload=upload,
+            metadata=metadata,
+            paper=paper,
+            identity=identity,
+        )
+        await db.commit()
+        return result
+    except Exception:
+        await db.rollback()
+        raise
+
+
 async def submit_local_pdf(
     db: AsyncSession,
     *,
@@ -255,9 +279,19 @@ async def submit_local_pdf(
     metadata: LocalPdfMetadata,
     identity: Identity,
 ) -> FileImportResponse:
-    """保存上传并保证失败或重复时清除未引用物理文件。"""
+    """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
     upload = await save_pdf_upload(file)
+    existing = await _find_existing_paper(db, upload.sha256)
+    if existing is not None:
+        return await _commit_duplicate(
+            db,
+            upload=upload,
+            metadata=metadata,
+            paper=existing,
+            identity=identity,
+        )
+
     try:
         result = await persist_local_pdf_submission(
             db,
@@ -265,11 +299,28 @@ async def submit_local_pdf(
             metadata=metadata,
             identity=identity,
         )
+        await promote_stored_upload(upload)
         await db.commit()
+        return result
+    except IntegrityError:
+        await db.rollback()
+        existing = await _find_existing_paper(db, upload.sha256)
+        if existing is None:
+            await remove_stored_upload(upload)
+            raise
+        return await _commit_duplicate(
+            db,
+            upload=upload,
+            metadata=metadata,
+            paper=existing,
+            identity=identity,
+        )
+    except BusinessError as exc:
+        await db.rollback()
+        if exc.code is not ErrorCode.STORAGE_CLEANUP_FAILED:
+            await remove_stored_upload(upload)
+        raise
     except Exception:
         await db.rollback()
-        remove_stored_upload(upload)
+        await remove_stored_upload(upload)
         raise
-    if result.duplicate:
-        remove_stored_upload(upload)
-    return result

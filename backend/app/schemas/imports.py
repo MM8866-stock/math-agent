@@ -17,5 +17,3 @@ class FileImportResponse(BaseModel):
     paper_title: str
     job_status: ImportJobStatus
     polling_url: str
-    existing_batch_id: uuid.UUID | None = None
-    existing_job_id: uuid.UUID | None = None
