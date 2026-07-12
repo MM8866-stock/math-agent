@@ -304,7 +304,16 @@ class ModelProviderHttpGateway:
         self._max_response_bytes = max_response_bytes
 
     async def resolve_target(self, api_url: str) -> ResolvedProviderTarget:
-        return await validate_provider_target(api_url, resolver=self.resolver)
+        try:
+            return await asyncio.wait_for(
+                validate_provider_target(api_url, resolver=self.resolver),
+                timeout=self._total_timeout,
+            )
+        except TimeoutError as exc:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "Model provider DNS resolution exceeded the total deadline",
+            ) from exc
 
     async def _request_embedding(
         self,
@@ -354,10 +363,17 @@ class ModelProviderHttpGateway:
         started_at = time.perf_counter()
         tested_at = datetime.now(timezone.utc)
         failure_reason = "request_failed"
+        target_resolved = False
+
+        async def execute_probe() -> object:
+            nonlocal target_resolved
+            target = await validate_provider_target(api_url, resolver=self.resolver)
+            target_resolved = True
+            return await self._request_embedding(target=target, api_key=api_key)
+
         try:
-            target = await self.resolve_target(api_url)
             payload = await asyncio.wait_for(
-                self._request_embedding(target=target, api_key=api_key),
+                execute_probe(),
                 timeout=self._total_timeout,
             )
             if _embedding_is_valid(payload):
@@ -370,10 +386,13 @@ class ModelProviderHttpGateway:
                     tested_at=tested_at,
                 )
             failure_reason = "invalid_embedding_response"
-        except TimeoutError:
+        except TimeoutError as exc:
+            if not target_resolved:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Model provider DNS resolution exceeded the total deadline",
+                ) from exc
             failure_reason = "timeout"
-        except BusinessError:
-            failure_reason = "target_rejected"
         except ValueError as exc:
             if str(exc) in {"redirect_not_allowed", "response_too_large"}:
                 failure_reason = str(exc)

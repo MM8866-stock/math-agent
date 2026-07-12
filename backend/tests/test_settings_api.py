@@ -20,6 +20,7 @@ from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.review_policy import ReviewPolicy
 from app.services.secrets import decrypt_secret, encrypt_secret
+from app.utils.errors import BusinessError
 from app.utils.security import create_jwt_token
 from tests.conftest import TestSessionLocal
 
@@ -56,6 +57,16 @@ class FakeProviderResolver:
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
         return tuple(self.addresses)
+
+
+class HangingProviderResolver:
+    def __init__(self):
+        self.started = asyncio.Event()
+
+    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
 
 
 def _authorization(user_id: uuid.UUID, role: str) -> dict[str, str]:
@@ -659,6 +670,19 @@ def _install_model_http_mock(handler) -> None:
     app.dependency_overrides[get_model_http_gateway] = override_model_http_gateway
 
 
+def _install_model_gateway(*, resolver, total_timeout: float) -> None:
+    from app.main import app
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        get_model_http_gateway,
+    )
+
+    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+        resolver=resolver,
+        total_timeout=total_timeout,
+    )
+
+
 def _embedding_response(dimension: int = 1024) -> httpx.Response:
     return httpx.Response(
         200,
@@ -1121,3 +1145,109 @@ async def test_provider_write_rotates_ciphertext_decrypted_by_previous_key(
             stored.api_key_ciphertext,
             encryption_key=previous_key,
         )
+
+
+@pytest.mark.asyncio
+async def test_provider_create_dns_timeout_returns_without_database_write(http_client):
+    resolver = HangingProviderResolver()
+    _install_model_gateway(resolver=resolver, total_timeout=0.01)
+
+    response = await asyncio.wait_for(
+        http_client.post(
+            "/api/v1/settings/model-providers",
+            headers=_authorization(ADMIN_ID, "admin"),
+            json=_provider_create(
+                name="DNS 超时服务商",
+                api_url="https://dns-timeout.example/v1",
+            ),
+        ),
+        timeout=0.2,
+    )
+
+    assert response.status_code == 400
+    async with TestSessionLocal() as session:
+        provider_count = await session.scalar(
+            select(func.count()).select_from(ModelProvider)
+        )
+    assert provider_count == 0
+
+
+@pytest.mark.asyncio
+async def test_provider_test_dns_timeout_has_no_write_or_database_transaction(
+    db_session,
+    monkeypatch,
+):
+    from app.api.dependencies import Identity, UserRole
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        test_model_provider,
+    )
+
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
+    provider = ModelProvider(
+        display_name="DNS 超时探测",
+        provider_type="siliconflow",
+        api_base_url="https://dns-timeout.example/v1",
+        api_key_ciphertext=encrypt_secret(
+            "sk-provider-sensitive-1234",
+            encryption_key=encryption_key,
+        ),
+        api_key_mask="****1234",
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(provider)
+    await db_session.commit()
+    transaction_states: list[bool] = []
+    class TransactionAwareResolver(HangingProviderResolver):
+        async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+            transaction_states.append(db_session.in_transaction())
+            return await super().resolve(hostname, port)
+
+    gateway = ModelProviderHttpGateway(
+        resolver=TransactionAwareResolver(),
+        total_timeout=0.01,
+    )
+
+    with pytest.raises(BusinessError):
+        await asyncio.wait_for(
+            test_model_provider(
+                db_session,
+                provider_id=provider.id,
+                expected_version=provider.version,
+                actor=Identity(user_id=ADMIN_ID, role=UserRole.admin),
+                gateway=gateway,
+            ),
+            timeout=0.2,
+        )
+
+    await db_session.refresh(provider)
+    assert transaction_states == [False]
+    assert provider.version == 1
+    assert provider.connection_status is None
+
+
+@pytest.mark.asyncio
+async def test_provider_url_only_patch_dns_timeout_keeps_provider_unchanged(http_client):
+    provider = await _create_provider(http_client)
+    resolver = HangingProviderResolver()
+    _install_model_gateway(resolver=resolver, total_timeout=0.01)
+
+    response = await asyncio.wait_for(
+        http_client.patch(
+            f"/api/v1/settings/model-providers/{provider['id']}",
+            headers=_authorization(ADMIN_ID, "admin"),
+            json={
+                "version": provider["version"],
+                "api_url": "https://dns-timeout.example/v1",
+            },
+        ),
+        timeout=0.2,
+    )
+
+    assert response.status_code == 400
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert stored.version == provider["version"]
+    assert stored.api_base_url == provider["api_url"]
