@@ -171,7 +171,6 @@
 | `exam_year` | 年份，可空 |
 | `region` | 地区，可空 |
 | `exam_type` | 考试类型，可空 |
-| `status` | 试卷处理状态 |
 | `current_result_job_id` | 当前对外使用的最近一次成功处理任务 |
 | `created_by_import_id` | 首次创建该试卷的导入任务 |
 | `created_at/updated_at` | 时间字段 |
@@ -184,6 +183,13 @@
 - 组卷网导入时，默认使用采集到的 `source_title`。
 - `paper_title` 支持后续编辑。
 - 修改 `paper_title` 不改变来源标题、原文件名、URL、hash 或重复判定身份。
+
+状态规则：
+
+- `papers` 不保存处理中、失败、取消或完成等处理状态。
+- 试卷列表和详情的处理状态统一来自当前运行任务或最新 `import_jobs`。
+- `current_result_job_id` 只指向最近一次成功且当前生效的结果，不表示是否有新的任务正在运行。
+- 删除生命周期使用删除操作或独立 `deleted_at`，不与处理状态混用。
 
 结构化来源字段规则：
 
@@ -968,6 +974,7 @@ GET   /questions/{question_id}/audit-events
   - 错误代码到用户可理解的提示。
   - 技术字段到页面标签。
 - `active`、`provisional`、`source_order`、UUID 等技术值不得直接出现在用户界面。
+- 试卷处理状态必须由任务 ViewModel 统一计算，不允许组件同时组合 `papers` 和 `import_jobs` 的状态字段。
 
 ## 19. 未来扩展
 
