@@ -27,6 +27,7 @@
 
 **Files:**
 - Modify: `backend/requirements.txt`
+- Modify: `.github/workflows/ci.yml`
 - Create: `backend/tests/test_migration_0018_contract.py`
 - Create: `backend/alembic/versions/0018_shared_question_bank_foundation.py`
 
@@ -47,11 +48,11 @@ def test_0018_declares_one_way_shared_bank_cutover():
 
 Run: `cd backend && python -m pytest tests/test_migration_0018_contract.py -v`
 
-Expected: FAIL because the migration does not exist.
+Expected: FAIL because the migration does not exist. The database contract fixture must connect to the configured PostgreSQL admin database, create a uniquely named temporary database, run Alembic from `0001` to `head`, and drop the temporary database in `finally`. It may skip only when PostgreSQL is completely unreachable; a reachable server without pgvector must fail.
 
 - [ ] **Step 3: Add pgvector and the complete one-way migration**
 
-Add direct dependencies `pgvector>=0.3.6` and `cryptography>=42.0.0` to `backend/requirements.txt`. In revision `0018_shared_bank_foundation`, execute `CREATE EXTENSION IF NOT EXISTS vector`, drop foreign keys and all draft/refresh tables, rebuild retained tables without `tenant_id`, and create every table, enum, foreign key, CHECK, partial unique index, full-text index, and HNSW index listed in design sections 5.11–5.13. Use this exact vector declaration and ownership constraint:
+Add direct dependencies `pgvector>=0.3.6` and `cryptography>=42.0.0` to `backend/requirements.txt`. Change the backend CI PostgreSQL service to `pgvector/pgvector:pg16` so the migration contract runs without extra environment variables. In revision `0018_shared_bank_foundation`, execute `CREATE EXTENSION IF NOT EXISTS vector`, drop foreign keys and all draft/refresh tables, rebuild retained tables without `tenant_id`, and create every table, enum, foreign key, CHECK, partial unique index, full-text index, and HNSW index listed in design sections 5.11–5.13. Use this exact vector declaration and ownership constraint:
 
 ```python
 sa.Column("embedding", Vector(1024), nullable=False),
@@ -65,14 +66,14 @@ Create `questions.question_number` as `sa.BigInteger(), sa.Identity(), nullable=
 
 - [ ] **Step 4: Run migration validation**
 
-Run: `cd backend && alembic upgrade head && python -m pytest tests/test_migration_0018_contract.py -v`
+Run: `cd backend && python -m pytest tests/test_migration_0018_contract.py -v && alembic upgrade head`
 
-Expected: migration succeeds and test passes.
+Expected: the test creates and drops its own isolated database, performs a full `0001 → head` migration, and passes without skips; the separate Alembic gate also succeeds against the CI `questionbank` database.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add backend/requirements.txt backend/alembic/versions/0018_shared_question_bank_foundation.py backend/tests/test_migration_0018_contract.py docs/superpowers/plans/2026-07-12-question-bank-foundation.md
+git add backend/requirements.txt backend/alembic/versions/0018_shared_question_bank_foundation.py backend/tests/test_migration_0018_contract.py .github/workflows/ci.yml docs/superpowers/plans/2026-07-12-question-bank-foundation.md
 git commit -m "数据库：切换共享题库基础结构"
 ```
 
