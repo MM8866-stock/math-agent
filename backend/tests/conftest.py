@@ -8,13 +8,18 @@ Tests are skipped if PostgreSQL is not reachable.
 
 import uuid
 import asyncio
+from pathlib import Path
 from typing import AsyncGenerator
 
+from alembic import command
+from alembic.config import Config
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.pool import NullPool
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -22,13 +27,24 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config import settings
-from app.database import Base, get_async_session
+from app.database import get_async_session
 import app.models  # noqa: F401 - register ORM models on Base.metadata
 
 # Use a separate test database to avoid polluting dev data.
 # NullPool prevents asyncpg connections created in one pytest event loop from
 # being reused in another loop.
-TEST_DB_URL = settings.DATABASE_URL_ASYNC.replace("/questionbank", "/questionbank_test")
+_async_url = make_url(settings.DATABASE_URL_ASYNC)
+_sync_url = make_url(settings.DATABASE_URL_SYNC)
+TEST_DATABASE_NAME = f"{_async_url.database}_test"
+TEST_DB_URL = _async_url.set(database=TEST_DATABASE_NAME).render_as_string(
+    hide_password=False
+)
+TEST_DB_SYNC_URL = _sync_url.set(database=TEST_DATABASE_NAME).render_as_string(
+    hide_password=False
+)
+
+if TEST_DATABASE_NAME != "questionbank_test" or TEST_DATABASE_NAME == _async_url.database:
+    raise RuntimeError("Backend tests require the dedicated questionbank_test database")
 
 engine = create_async_engine(TEST_DB_URL, echo=False, poolclass=NullPool)
 TestSessionLocal = async_sessionmaker(
@@ -46,6 +62,18 @@ def _is_connection_refused(error: OperationalError) -> bool:
     return False
 
 
+async def _reset_test_schema() -> None:
+    async with engine.begin() as connection:
+        await connection.execute(text("DROP SCHEMA public CASCADE"))
+        await connection.execute(text("CREATE SCHEMA public"))
+
+
+def _upgrade_test_database() -> None:
+    config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", TEST_DB_SYNC_URL)
+    command.upgrade(config, "head")
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     """Create a session-scoped event loop."""
@@ -56,20 +84,21 @@ def event_loop():
 
 @pytest_asyncio.fixture(scope="session")
 async def setup_database():
-    """Create all tables before tests and drop them after.
+    """Rebuild the dedicated test schema with the real Alembic migrations.
     Only used by integration tests that explicitly depend on this fixture.
     """
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+        await _reset_test_schema()
+        await asyncio.to_thread(_upgrade_test_database)
     except OperationalError as error:
         if _is_connection_refused(error):
             pytest.skip(f"PostgreSQL not available: {error}")
         raise
-    yield
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await engine.dispose()
+    try:
+        yield
+    finally:
+        await _reset_test_schema()
+        await engine.dispose()
 
 
 @pytest_asyncio.fixture

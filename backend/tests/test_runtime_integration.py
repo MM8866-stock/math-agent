@@ -51,3 +51,15 @@ def test_database_setup_only_skips_connection_operational_errors():
     assert "except OperationalError" in source
     assert "except Exception" not in source
     assert "raise" in source
+
+
+def test_database_setup_uses_alembic_on_dedicated_test_database():
+    from tests import conftest
+
+    source = inspect.getsource(conftest)
+
+    assert "command.upgrade" in source
+    assert '"head"' in source
+    assert "Base.metadata.create_all" not in source
+    assert "DROP SCHEMA public CASCADE" in source
+    assert "questionbank_test" in source
