@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import fitz
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -103,20 +104,21 @@ def prepare_standard_pdf(
     existing = find_artifact(db, job.id, "standard_pdf", version)
     if existing is not None and _stage_succeeded(job):
         _validate_standard_artifact(db, paper, existing)
-        db.commit()
+        db.rollback()
         return existing
 
     _mark_started(db, job)
-    pdf_asset: _StagedAsset | None = None
+    created_assets: list[_StagedAsset] = []
     try:
         if paper.source_provider == "local_upload":
             artifact = _prepare_local_pdf(db, job, paper, version, existing)
         elif paper.source_provider == "zjw":
-            artifact, pdf_asset = _prepare_zjw_pdf(
+            artifact = _prepare_zjw_pdf(
                 db,
                 job,
                 paper,
                 version,
+                created_assets=created_assets,
                 fetcher=fetcher or SafeHtmlFetcher(),
                 renderer=renderer or ZjwPlaywrightPaperRunner(),
             )
@@ -126,22 +128,43 @@ def prepare_standard_pdf(
                 "当前来源不能生成标准 PDF",
                 retryable=False,
             )
-        _mark_succeeded(db, job, artifact)
-        db.commit()
-        return artifact
     except ImportStageError as exc:
-        if pdf_asset is not None:
-            _cleanup_asset(pdf_asset)
-        _mark_failed(db, job, exc)
-        db.commit()
+        try:
+            _mark_failed(db, job, exc)
+            db.commit()
+        except Exception as commit_exc:
+            _rollback_and_cleanup_created_assets(db, created_assets)
+            commit_error = ImportStageError(
+                "PREPARE_PDF_COMMIT_FAILED",
+                "标准 PDF 阶段提交失败",
+            )
+            _persist_failure_after_rollback(db, job_id, commit_error)
+            raise commit_error from commit_exc
         raise
     except Exception as exc:
-        if pdf_asset is not None:
-            _cleanup_asset(pdf_asset)
         stage_error = ImportStageError("PREPARE_PDF_FAILED", "标准 PDF 准备失败")
-        _mark_failed(db, job, stage_error)
-        db.commit()
+        _rollback_and_cleanup_created_assets(db, created_assets)
+        _persist_failure_after_rollback(db, job_id, stage_error)
         raise stage_error from exc
+
+    try:
+        _mark_succeeded(db, job, artifact)
+    except Exception as exc:
+        stage_error = ImportStageError("PREPARE_PDF_FAILED", "标准 PDF 准备失败")
+        _rollback_and_cleanup_created_assets(db, created_assets)
+        _persist_failure_after_rollback(db, job_id, stage_error)
+        raise stage_error from exc
+    try:
+        db.commit()
+    except Exception as exc:
+        stage_error = ImportStageError(
+            "PREPARE_PDF_COMMIT_FAILED",
+            "标准 PDF 阶段提交失败",
+        )
+        _rollback_and_cleanup_created_assets(db, created_assets)
+        _persist_failure_after_rollback(db, job_id, stage_error)
+        raise stage_error from exc
+    return artifact
 
 
 def _prepare_local_pdf(
@@ -199,9 +222,10 @@ def _prepare_zjw_pdf(
     paper: Paper,
     version: str,
     *,
+    created_assets: list[_StagedAsset],
     fetcher,
     renderer: PaperRenderRunner,
-) -> tuple[ProcessingArtifact, _StagedAsset | None]:
+) -> ProcessingArtifact:
     source_url = paper.canonical_url or paper.source_url
     if not source_url:
         raise ImportStageError(
@@ -225,6 +249,7 @@ def _prepare_zjw_pdf(
         source_artifact = _persist_bytes_artifact(
             db,
             job,
+            created_assets=created_assets,
             version=version,
             artifact_type="source_html",
             suffix=".html",
@@ -258,32 +283,30 @@ def _prepare_zjw_pdf(
             or rendered.page_count != inspection.page_count
         ):
             raise ImportStageError("ZJW_RENDER_VALIDATION_FAILED", "渲染 PDF 校验失败")
-        original_filename = paper.original_filename or _zjw_filename(paper)
-        artifact = _persist_staged_artifact(
-            db,
-            job,
-            version=version,
-            artifact_type="standard_pdf",
-            asset=pdf_asset,
-            original_filename=original_filename,
-            mime_type=PDF_MIME_TYPE,
-            file_type="standard_pdf",
-            inspection=inspection,
-            artifact_metadata={
-                "mime_type": PDF_MIME_TYPE,
-                "size_bytes": inspection.size_bytes,
-                "page_count": inspection.page_count,
-            },
-        )
-        pdf_asset = None
     except ZjwPaperRenderError as exc:
         _cleanup_asset(pdf_asset)
-        pdf_asset = None
         raise ImportStageError("ZJW_RENDER_FAILED", "组卷网页面渲染失败") from exc
     except Exception:
         _cleanup_asset(pdf_asset)
-        pdf_asset = None
         raise
+    original_filename = paper.original_filename or _zjw_filename(paper)
+    artifact = _persist_staged_artifact(
+        db,
+        job,
+        created_assets=created_assets,
+        version=version,
+        artifact_type="standard_pdf",
+        asset=pdf_asset,
+        original_filename=original_filename,
+        mime_type=PDF_MIME_TYPE,
+        file_type="standard_pdf",
+        inspection=inspection,
+        artifact_metadata={
+            "mime_type": PDF_MIME_TYPE,
+            "size_bytes": inspection.size_bytes,
+            "page_count": inspection.page_count,
+        },
+    )
 
     if paper.standard_file_id is None:
         paper.standard_file_id = artifact.file_id
@@ -296,7 +319,7 @@ def _prepare_zjw_pdf(
         )
     if paper.original_filename is None:
         paper.original_filename = _zjw_filename(paper)
-    return artifact, pdf_asset
+    return artifact
 
 
 def _run_fetch(fetcher, source_url: str) -> FetchedHtml:
@@ -359,6 +382,7 @@ def _persist_bytes_artifact(
     db: Session,
     job: ImportJob,
     *,
+    created_assets: list[_StagedAsset],
     version: str,
     artifact_type: str,
     suffix: str,
@@ -373,28 +397,26 @@ def _persist_bytes_artifact(
         size_bytes=len(content),
         sha256=hashlib.sha256(content).hexdigest(),
     )
-    try:
-        return _persist_staged_artifact(
-            db,
-            job,
-            version=version,
-            artifact_type=artifact_type,
-            asset=asset,
-            original_filename=original_filename,
-            mime_type=mime_type,
-            file_type=file_type,
-            inspection=inspection,
-            artifact_metadata=artifact_metadata,
-        )
-    except Exception:
-        _cleanup_asset(asset)
-        raise
+    return _persist_staged_artifact(
+        db,
+        job,
+        created_assets=created_assets,
+        version=version,
+        artifact_type=artifact_type,
+        asset=asset,
+        original_filename=original_filename,
+        mime_type=mime_type,
+        file_type=file_type,
+        inspection=inspection,
+        artifact_metadata=artifact_metadata,
+    )
 
 
 def _persist_staged_artifact(
     db: Session,
     job: ImportJob,
     *,
+    created_assets: list[_StagedAsset],
     version: str,
     artifact_type: str,
     asset: _StagedAsset,
@@ -404,38 +426,37 @@ def _persist_staged_artifact(
     inspection: _FileInspection,
     artifact_metadata: dict,
 ) -> ProcessingArtifact:
-    file_rec: File | None = None
     try:
         _promote_staging_file(asset.staging_name, asset.final_name)
-        file_rec = File(
-            storage_key=asset.storage_key,
-            original_filename=sanitize_filename(original_filename),
-            mime_type=mime_type,
-            size_bytes=inspection.size_bytes,
-            sha256=inspection.sha256,
-            file_type=file_type,
-        )
-        db.add(file_rec)
-        db.flush()
-        artifact = get_or_create_artifact(
-            db,
-            job.id,
-            artifact_type,
-            version,
-            file_id=file_rec.id,
-            checksum=inspection.sha256,
-            artifact_metadata=artifact_metadata,
-        )
-        if artifact.file_id != file_rec.id:
-            db.delete(file_rec)
-            db.flush()
-            _unlink_upload_names((asset.final_name,))
-        return artifact
     except Exception:
-        if file_rec is not None and file_rec.id is not None:
-            db.delete(file_rec)
         _cleanup_asset(asset)
         raise
+    created_assets.append(asset)
+    file_rec = File(
+        storage_key=asset.storage_key,
+        original_filename=sanitize_filename(original_filename),
+        mime_type=mime_type,
+        size_bytes=inspection.size_bytes,
+        sha256=inspection.sha256,
+        file_type=file_type,
+    )
+    db.add(file_rec)
+    db.flush()
+    artifact = get_or_create_artifact(
+        db,
+        job.id,
+        artifact_type,
+        version,
+        file_id=file_rec.id,
+        checksum=inspection.sha256,
+        artifact_metadata=artifact_metadata,
+    )
+    if artifact.file_id != file_rec.id:
+        db.delete(file_rec)
+        db.flush()
+        _unlink_upload_names((asset.final_name,))
+        created_assets.remove(asset)
+    return artifact
 
 
 def _stage_bytes(content: bytes, suffix: str) -> _StagedAsset:
@@ -732,3 +753,43 @@ def _zjw_filename(paper: Paper) -> str:
 
 def _cleanup_asset(asset: _StagedAsset) -> None:
     _unlink_upload_names((asset.staging_name, asset.final_name))
+
+
+def _rollback_and_cleanup_created_assets(
+    db: Session,
+    created_assets: list[_StagedAsset],
+) -> None:
+    db.rollback()
+    unique_assets = {asset.storage_key: asset for asset in created_assets}
+    try:
+        for asset in unique_assets.values():
+            if not _asset_has_database_reference(db, asset):
+                _cleanup_asset(asset)
+    finally:
+        db.rollback()
+
+
+def _asset_has_database_reference(db: Session, asset: _StagedAsset) -> bool:
+    file_id = db.scalar(select(File.id).where(File.storage_key == asset.storage_key))
+    artifact_id = db.scalar(
+        select(ProcessingArtifact.id)
+        .join(File, ProcessingArtifact.file_id == File.id)
+        .where(File.storage_key == asset.storage_key)
+    )
+    return file_id is not None or artifact_id is not None
+
+
+def _persist_failure_after_rollback(
+    db: Session,
+    job_id: uuid.UUID,
+    error: ImportStageError,
+) -> None:
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        return
+    try:
+        _mark_failed(db, job, error)
+        db.commit()
+    except Exception:
+        db.rollback()

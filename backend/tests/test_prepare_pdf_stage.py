@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import fitz
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -640,3 +640,108 @@ async def test_sync_fetch_bridge_rejects_running_event_loop():
         )
 
     assert raised.value.code == "ASYNC_CONTEXT_UNSUPPORTED"
+
+
+def test_commit_failure_rolls_back_rows_and_removes_new_final_assets(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/80008p1.html"
+    fetcher = FakeFetcher(
+        "<html><head><title>提交失败试卷</title></head><body>完整页面试卷</body></html>"
+    )
+
+    with sync_session_factory() as session:
+        paper, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 80008",
+            source_external_id="80008",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        baseline_file_count = session.scalar(select(func.count()).select_from(File))
+        real_commit = session.commit
+        commit_calls = 0
+
+        def fail_first_commit():
+            nonlocal commit_calls
+            commit_calls += 1
+            if commit_calls == 1:
+                raise RuntimeError("forced commit failure")
+            return real_commit()
+
+        monkeypatch.setattr(session, "commit", fail_first_commit)
+
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+            )
+
+        assert raised.value.code == "PREPARE_PDF_COMMIT_FAILED"
+        assert session.scalar(
+            select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job.id)
+        ) is None
+        assert session.scalar(select(func.count()).select_from(File)) == baseline_file_count
+        session.refresh(paper)
+        assert paper.standard_file_id is None
+        assert paper.content_hash is None
+        assert not list(settings.STORAGE_ROOT.rglob("*.staging"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.html"))
+
+
+def test_exception_after_artifact_flush_rolls_back_and_cleans_new_assets(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    from app.services.imports.stages import prepare_pdf as prepare_pdf_module
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/90009p1.html"
+    fetcher = FakeFetcher(
+        "<html><head><title>Flush 后失败试卷</title></head><body>完整页面试卷</body></html>"
+    )
+
+    with sync_session_factory() as session:
+        paper, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 90009",
+            source_external_id="90009",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        baseline_file_count = session.scalar(select(func.count()).select_from(File))
+
+        def fail_after_flush(db, import_job, artifact):
+            db.flush()
+            raise RuntimeError("forced post-flush failure")
+
+        monkeypatch.setattr(prepare_pdf_module, "_mark_succeeded", fail_after_flush)
+
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+            )
+
+        assert raised.value.code == "PREPARE_PDF_FAILED"
+        assert session.scalar(
+            select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job.id)
+        ) is None
+        assert session.scalar(select(func.count()).select_from(File)) == baseline_file_count
+        session.refresh(paper)
+        assert paper.standard_file_id is None
+        assert paper.content_hash is None
+        assert not list(settings.STORAGE_ROOT.rglob("*.staging"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.html"))
