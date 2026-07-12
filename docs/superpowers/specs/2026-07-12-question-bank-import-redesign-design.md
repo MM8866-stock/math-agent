@@ -277,11 +277,41 @@
 
 使用 PostgreSQL `pgvector`，暂不引入 Qdrant、Milvus 等独立服务。
 
+首期固定使用 Voyage AI：
+
+- 模型：`voyage-4-large`。
+- 接口：`POST https://api.voyageai.com/v1/embeddings`。
+- 输出维度：1024，使用模型默认维度，兼容 `pgvector vector` 索引并控制存储规模。
+- 输出类型：`float`，不使用 `int8`、二进制向量或其他量化输出。
+- `input_type`：题目去重统一使用 `null`，因为候选题和正式题是对称的题目对题目比较，不是查询对文档检索。
+- 未来 RAG 查询可以单独使用 `query`，题库向量是否切换为 `document` 需另行设计和重建，不混入本期去重契约。
+- 超长输入不允许静默截断；调用使用 `truncation=false`，异常题进入任务失败或必须审核。
+- 单批最多 64 道题，并同时限制单次请求总 Token，给官方请求上限保留余量。
+- 请求超时 60 秒，临时错误最多重试 3 次；持续失败时停在向量化阶段，不绕过去重直接入库。
+
+配置契约：
+
+```text
+EMBEDDING_PROVIDER=voyage
+EMBEDDING_API_URL=https://api.voyageai.com/v1/embeddings
+EMBEDDING_API_KEY=<仅通过环境变量或密钥服务提供>
+EMBEDDING_MODEL=voyage-4-large
+EMBEDDING_DIMENSION=1024
+EMBEDDING_OUTPUT_DTYPE=float
+EMBEDDING_INPUT_TYPE=
+EMBEDDING_BATCH_SIZE=64
+EMBEDDING_TIMEOUT_SECONDS=60
+EMBEDDING_MAX_ATTEMPTS=3
+```
+
+`EMBEDDING_API_KEY` 不得写入仓库、数据库、任务参数、错误详情或普通日志。审计记录只保存供应商、模型、维度、请求 ID、Token 数、耗时和结果状态。
+
 建议字段：
 
 - UUID 主键。
 - `question_id` 或 `candidate_id`。
 - `embedding_model`。
+- `embedding_dimension` 和 `output_dtype`。
 - `embedding_version`。
 - `content_hash`。
 - `embedding` 向量。
@@ -301,6 +331,8 @@
 - 来源试卷标题。
 - 年份、地区、考试类型。
 - 知识点和难度标签。
+
+每次向量化必须保存稳定版本标识，例如 `voyage-4-large:1024:float:question-v1`。模型、维度、输出类型或向量文本规范任一变化，都必须生成新版本向量，不能覆盖后冒充旧版本。
 
 ### 5.8 `audit_events`：追加式审计记录
 
@@ -953,7 +985,6 @@ GET   /questions/{question_id}/audit-events
 
 以下内容尚未在 brainstorming 中确认，不能直接进入实施计划：
 
-- 具体 embedding 模型、维度、调用供应商和成本策略。
 - 自动入库、建议复核和重复相似度阈值的最终数值。
 - “采集全部页面”的硬页数、硬试卷数和默认请求间隔。
 - 新数据库表的最终字段名、索引、外键和迁移拆分。
