@@ -161,9 +161,13 @@ async def test_auth_bypass_strict_one_returns_fixed_admin(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_auth_bypass_never_enables_in_production(monkeypatch):
+@pytest.mark.parametrize(
+    "environment",
+    ["production", "Production", "PRODUCTION", " production "],
+)
+async def test_auth_bypass_never_enables_in_production(monkeypatch, environment):
     monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
-    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "ENV", environment)
 
     with pytest.raises(BusinessError) as exc_info:
         await get_current_identity(_Request())
