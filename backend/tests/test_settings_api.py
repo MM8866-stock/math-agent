@@ -8,13 +8,18 @@ from decimal import Decimal
 
 import pytest
 import pytest_asyncio
+import httpx
+from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select
 
 from app.config import settings
 from app.database import get_async_session
 from app.models.audit_event import AuditEvent
+from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_provider import ModelProvider
 from app.models.review_policy import ReviewPolicy
+from app.services.secrets import decrypt_secret
 from app.utils.security import create_jwt_token
 from tests.conftest import TestSessionLocal
 
@@ -58,11 +63,15 @@ def _policy_update(version: int, **overrides) -> dict:
 async def clean_settings_tables(setup_database):
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
+        await session.execute(delete(ModelBinding))
+        await session.execute(delete(ModelProvider))
         await session.execute(delete(ReviewPolicy))
         await session.commit()
     yield
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
+        await session.execute(delete(ModelBinding))
+        await session.execute(delete(ModelProvider))
         await session.execute(delete(ReviewPolicy))
         await session.commit()
 
@@ -76,6 +85,11 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
         settings,
         "JWT_SECRET",
         "test-jwt-secret-at-least-64-bytes-long-for-all-hmac-algorithms-1234",
+    )
+    monkeypatch.setattr(
+        settings,
+        "MODEL_SECRET_ENCRYPTION_KEY",
+        Fernet.generate_key().decode(),
     )
 
     async def independent_session():
@@ -396,3 +410,415 @@ async def test_review_policy_changes_append_audit_events_with_only_diffs(http_cl
     assert [event.review_policy_version for event in events] == [1, 2, 3]
     assert set(events[1].changes) == {"auto_approve_min_confidence"}
     assert set(events[2].changes) == {"auto_approve_min_confidence"}
+
+
+def _provider_create(**overrides) -> dict:
+    return {
+        "name": "硅基流动",
+        "provider_type": "siliconflow",
+        "api_url": "https://api.siliconflow.cn/v1",
+        "api_key": "sk-provider-sensitive-1234",
+        "enabled": True,
+        **overrides,
+    }
+
+
+@pytest.mark.asyncio
+async def test_admin_creates_lists_and_edits_provider_without_secret_leak(http_client):
+    headers = _authorization(ADMIN_ID, "admin")
+
+    created = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+        json=_provider_create(),
+    )
+
+    assert created.status_code == 201
+    provider = created.json()
+    assert provider["name"] == "硅基流动"
+    assert provider["api_url"] == "https://api.siliconflow.cn/v1"
+    assert provider["enabled"] is True
+    assert provider["has_api_key"] is True
+    assert provider["key_mask"] == "****1234"
+    assert "api_key" not in provider
+    assert "encrypted_api_key" not in provider
+    assert "sk-provider-sensitive-1234" not in created.text
+
+    listed = await http_client.get(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+    )
+    assert listed.status_code == 200
+    assert listed.json() == [provider]
+    assert "sk-provider-sensitive-1234" not in listed.text
+
+    updated = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=headers,
+        json={
+            "name": "硅基流动主连接",
+            "api_url": "https://api.siliconflow.cn/v1/",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "硅基流动主连接"
+    assert updated.json()["api_url"] == "https://api.siliconflow.cn/v1"
+
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert stored is not None
+    assert stored.api_key_ciphertext != b"sk-provider-sensitive-1234"
+    assert decrypt_secret(stored.api_key_ciphertext) == "sk-provider-sensitive-1234"
+
+
+@pytest.mark.asyncio
+async def test_provider_name_must_be_unique(http_client):
+    headers = _authorization(ADMIN_ID, "admin")
+    first = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+        json=_provider_create(),
+    )
+    assert first.status_code == 201
+
+    duplicate = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+        json=_provider_create(api_key="sk-another-sensitive-5678"),
+    )
+
+    assert duplicate.status_code == 409
+    assert "sk-another-sensitive-5678" not in duplicate.text
+    assert "sql" not in duplicate.text.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "",
+        },
+        {
+            "replace_api_key": True,
+            "confirm_replace_api_key": False,
+            "api_key": "sk-new-sensitive-5678",
+        },
+        {"api_key": "sk-new-sensitive-5678"},
+    ],
+)
+async def test_provider_rejects_invalid_key_replacement_semantics(http_client, payload):
+    headers = _authorization(ADMIN_ID, "admin")
+    created = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+        json=_provider_create(),
+    )
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{created.json()['id']}",
+        headers=headers,
+        json=payload,
+    )
+
+    assert response.status_code == 422
+    assert "sk-new-sensitive-5678" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,expected_status", [(None, 401), ("user", 403)])
+async def test_non_admin_cannot_access_model_provider_endpoints(
+    http_client,
+    role,
+    expected_status,
+):
+    headers = {} if role is None else _authorization(USER_ID, role)
+
+    response = await http_client.get(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+    )
+
+    assert response.status_code == expected_status
+
+
+def _install_model_http_mock(handler) -> None:
+    from app.main import app
+    from app.services.settings.model_providers import get_model_http_client
+
+    async def override_model_http_client():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+        ) as model_client:
+            yield model_client
+
+    app.dependency_overrides[get_model_http_client] = override_model_http_client
+
+
+def _embedding_response(dimension: int = 1024) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"data": [{"embedding": [0.25] * dimension}]},
+    )
+
+
+async def _create_provider(http_client, **overrides) -> dict:
+    response = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_provider_create(**overrides),
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_provider_connection_test_uses_backend_key_and_validates_1024_vector(
+    http_client,
+):
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers.get("Authorization")
+        captured["payload"] = json.loads(request.content)
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
+    assert captured == {
+        "url": "https://api.siliconflow.cn/v1/embeddings",
+        "authorization": "Bearer sk-provider-sensitive-1234",
+        "payload": {
+            "model": "Qwen/Qwen3-Embedding-8B",
+            "input": "1 + 1 = ?",
+            "dimensions": 1024,
+            "encoding_format": "float",
+        },
+    }
+    assert "sk-provider-sensitive-1234" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler",
+    [
+        lambda request: _embedding_response(3),
+        lambda request: httpx.Response(
+            401,
+            json={"error": "rejected sk-provider-sensitive-1234"},
+        ),
+    ],
+)
+async def test_provider_connection_failure_is_sanitized_and_persisted(
+    http_client,
+    handler,
+):
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+    )
+
+    assert response.status_code == 422
+    assert "sk-provider-sensitive-1234" not in response.text
+    assert "Authorization" not in response.text
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert stored is not None
+    assert stored.connection_status == "failed"
+    assert stored.last_connection_tested_at is not None
+
+
+@pytest.mark.asyncio
+async def test_failed_key_replacement_keeps_old_key_and_url(http_client):
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers.get("Authorization")
+        return httpx.Response(503, json={"error": "temporary failure"})
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "api_url": "https://replacement.example/v1",
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-replacement-sensitive-5678",
+        },
+    )
+
+    assert response.status_code == 422
+    assert captured == {
+        "url": "https://replacement.example/v1/embeddings",
+        "authorization": "Bearer sk-replacement-sensitive-5678",
+    }
+    assert "sk-replacement-sensitive-5678" not in response.text
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert stored is not None
+    assert stored.api_base_url == "https://api.siliconflow.cn/v1"
+    assert decrypt_secret(stored.api_key_ciphertext) == "sk-provider-sensitive-1234"
+    assert stored.api_key_mask == "****1234"
+
+
+async def _insert_binding(
+    provider_id: uuid.UUID,
+    *,
+    status: ModelBindingStatus,
+    purpose: str = "question_embedding",
+) -> uuid.UUID:
+    binding = ModelBinding(
+        purpose=purpose,
+        provider_id=provider_id,
+        model_name="Qwen/Qwen3-Embedding-8B",
+        parameters={
+            "dimension": 1024,
+            "encoding_format": "float",
+            "batch_size": 16,
+            "max_concurrency": 4,
+            "timeout": 30,
+            "max_attempts": 3,
+            "vector_text_version": "question-v1",
+        },
+        config_version=1,
+        status=status,
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    async with TestSessionLocal() as session:
+        session.add(binding)
+        await session.commit()
+    return binding.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "binding_status",
+    [
+        ModelBindingStatus.active,
+        ModelBindingStatus.ready,
+        ModelBindingStatus.rebuilding,
+    ],
+)
+async def test_provider_disable_reports_protected_binding_purposes(
+    http_client,
+    binding_status,
+):
+    provider = await _create_provider(http_client)
+    await _insert_binding(uuid.UUID(provider["id"]), status=binding_status)
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/disable",
+        headers=_authorization(ADMIN_ID, "admin"),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["details"]["affected_purposes"] == [
+        "question_embedding"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_provider_delete_requires_disabled_and_unbound(http_client):
+    provider = await _create_provider(http_client)
+    headers = _authorization(ADMIN_ID, "admin")
+
+    enabled_delete = await http_client.delete(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=headers,
+    )
+    assert enabled_delete.status_code == 409
+
+    disabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/disable",
+        headers=headers,
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["enabled"] is False
+
+    binding_id = await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.failed,
+    )
+    bound_delete = await http_client.delete(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=headers,
+    )
+    assert bound_delete.status_code == 409
+
+    async with TestSessionLocal() as session:
+        binding = await session.get(ModelBinding, binding_id)
+        await session.delete(binding)
+        await session.commit()
+    deleted = await http_client.delete(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=headers,
+    )
+    assert deleted.status_code == 204
+
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+        audit_count = await session.scalar(
+            select(func.count())
+            .select_from(AuditEvent)
+            .where(AuditEvent.entity_id == uuid.UUID(provider["id"]))
+        )
+    assert stored is None
+    assert audit_count >= 3
+
+
+@pytest.mark.asyncio
+async def test_provider_audit_events_never_store_plaintext_keys(http_client):
+    _install_model_http_mock(lambda request: _embedding_response())
+    provider = await _create_provider(http_client)
+    replacement = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-audit-sensitive-9876",
+        },
+    )
+    assert replacement.status_code == 200
+
+    async with TestSessionLocal() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.entity_id == uuid.UUID(provider["id"])
+                )
+            )
+        ).all()
+    serialized = json.dumps(
+        [
+            {
+                "changes": event.changes,
+                "summary": event.identity_summary,
+                "evidence": event.evidence,
+            }
+            for event in events
+        ],
+        ensure_ascii=False,
+    )
+    assert "sk-provider-sensitive-1234" not in serialized
+    assert "sk-audit-sensitive-9876" not in serialized
+    assert "****9876" in serialized

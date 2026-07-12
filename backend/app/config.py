@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     LLM_CLASSIFICATION_MAX_CONCURRENCY: int = 3
     LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS: int = 24000
 
+    # 模型服务 API Key 的 Fernet 主密钥；开发环境可暂不配置。
+    MODEL_SECRET_ENCRYPTION_KEY: str = ""
+
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。
     LLM_ANALYZER_API_URL: str = ""
@@ -115,6 +118,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "JWT_SECRET is still the insecure development default; "
                 "set a strong JWT_SECRET before running in production."
+            )
+        if is_production and not self.MODEL_SECRET_ENCRYPTION_KEY.strip():
+            raise ValueError(
+                "MODEL_SECRET_ENCRYPTION_KEY must be configured before running "
+                "in production."
             )
         return self
 

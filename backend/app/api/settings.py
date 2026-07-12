@@ -1,22 +1,172 @@
 """管理员系统设置接口。"""
 
-from fastapi import APIRouter, Depends
+import uuid
+from typing import Any, TypeVar
+
+import httpx
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.responses import Response
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
 from app.database import get_async_session
 from app.schemas.settings import (
+    ModelProviderCreate,
+    ModelProviderResponse,
+    ModelProviderTestResponse,
+    ModelProviderUpdate,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
+)
+from app.services.settings.model_providers import (
+    create_model_provider,
+    delete_model_provider,
+    disable_model_provider,
+    get_model_http_client,
+    list_model_providers,
+    test_model_provider,
+    update_model_provider,
 )
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
     restore_default_review_policy,
     update_review_policy,
 )
+from app.utils.errors import ErrorCode, error_response
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
+
+
+def _validate_sensitive_body(
+    model_type: type[SettingsBody],
+    payload: Any,
+) -> SettingsBody:
+    try:
+        return model_type.model_validate(payload)
+    except ValidationError as exc:
+        errors = [
+            {
+                "type": error["type"],
+                "loc": ["body", *error["loc"]],
+                "msg": error["msg"],
+            }
+            for error in exc.errors()
+        ]
+        raise HTTPException(status_code=422, detail=errors) from exc
+
+
+def parse_model_provider_create(payload: Any = Body(...)) -> ModelProviderCreate:
+    return _validate_sensitive_body(ModelProviderCreate, payload)
+
+
+def parse_model_provider_update(payload: Any = Body(...)) -> ModelProviderUpdate:
+    return _validate_sensitive_body(ModelProviderUpdate, payload)
+
+
+@router.get("/model-providers", response_model=list[ModelProviderResponse])
+async def get_model_providers(
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await list_model_providers(db)
+
+
+@router.post(
+    "/model-providers",
+    response_model=ModelProviderResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_model_provider(
+    body: ModelProviderCreate = Depends(parse_model_provider_create),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await create_model_provider(db, body=body, actor=actor)
+
+
+@router.patch(
+    "/model-providers/{provider_id}",
+    response_model=ModelProviderResponse,
+)
+async def patch_model_provider(
+    request: Request,
+    provider_id: uuid.UUID,
+    body: ModelProviderUpdate = Depends(parse_model_provider_update),
+    model_client: httpx.AsyncClient = Depends(get_model_http_client),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    result = await update_model_provider(
+        db,
+        provider_id=provider_id,
+        body=body,
+        actor=actor,
+        client=model_client,
+    )
+    if result.connection_test is not None and result.connection_test.status == "failed":
+        return error_response(
+            request,
+            ErrorCode.BINDING_FAILED,
+            "Model provider connection test failed; changes were not applied",
+            details={"status": "failed"},
+        )
+    return result.provider
+
+
+@router.post(
+    "/model-providers/{provider_id}/test",
+    response_model=ModelProviderTestResponse,
+)
+async def post_model_provider_test(
+    request: Request,
+    provider_id: uuid.UUID,
+    model_client: httpx.AsyncClient = Depends(get_model_http_client),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    result = await test_model_provider(
+        db,
+        provider_id=provider_id,
+        actor=actor,
+        client=model_client,
+    )
+    if result.status == "failed":
+        return error_response(
+            request,
+            ErrorCode.BINDING_FAILED,
+            "Model provider connection test failed",
+            details={"status": "failed"},
+        )
+    return result
+
+
+@router.post(
+    "/model-providers/{provider_id}/disable",
+    response_model=ModelProviderResponse,
+)
+async def post_model_provider_disable(
+    provider_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await disable_model_provider(db, provider_id=provider_id, actor=actor)
+
+
+@router.delete(
+    "/model-providers/{provider_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_model_provider_route(
+    provider_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    await delete_model_provider(db, provider_id=provider_id, actor=actor)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/review-policy", response_model=ReviewPolicyResponse)

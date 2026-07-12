@@ -1,8 +1,11 @@
 """系统设置接口的数据契约。"""
 
 import math
+import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -10,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    field_validator,
     model_validator,
 )
 
@@ -83,3 +87,97 @@ class ReviewPolicyResponse(ReviewPolicyValues):
     )
 
     version: int
+
+
+def _strip_non_empty(value: str, *, field_name: str) -> str:
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} must not be empty")
+    return normalized
+
+
+def _normalize_api_url(value: str) -> str:
+    normalized = _strip_non_empty(value, field_name="api_url").rstrip("/")
+    parsed = urlsplit(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("api_url must be an absolute HTTP(S) URL")
+    if parsed.username or parsed.password:
+        raise ValueError("api_url must not contain credentials")
+    return normalized
+
+
+class ModelProviderCreate(_StrictSettingsModel):
+    name: str = Field(max_length=128, strict=True)
+    provider_type: str = Field(max_length=64, strict=True)
+    api_url: str = Field(max_length=2048, strict=True)
+    api_key: str = Field(max_length=4096, strict=True)
+    enabled: bool = True
+
+    @field_validator("name", "provider_type", "api_key")
+    @classmethod
+    def validate_non_empty_strings(cls, value: str, info):
+        return _strip_non_empty(value, field_name=info.field_name)
+
+    @field_validator("api_url")
+    @classmethod
+    def validate_api_url(cls, value: str) -> str:
+        return _normalize_api_url(value)
+
+
+class ModelProviderUpdate(_StrictSettingsModel):
+    name: str | None = Field(default=None, max_length=128, strict=True)
+    api_url: str | None = Field(default=None, max_length=2048, strict=True)
+    api_key: str | None = Field(default=None, max_length=4096, strict=True)
+    replace_api_key: bool = False
+    confirm_replace_api_key: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _strip_non_empty(value, field_name="name")
+
+    @field_validator("api_url")
+    @classmethod
+    def validate_api_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_api_url(value)
+
+    @model_validator(mode="after")
+    def validate_key_replacement(self):
+        if self.replace_api_key:
+            if self.api_key is None or not self.api_key.strip():
+                raise ValueError("api_key must be non-empty when replacing the key")
+            if not self.confirm_replace_api_key:
+                raise ValueError("confirm_replace_api_key must be true")
+            self.api_key = self.api_key.strip()
+        elif self.api_key is not None:
+            raise ValueError("api_key requires replace_api_key=true")
+        elif self.confirm_replace_api_key:
+            raise ValueError("confirm_replace_api_key requires replace_api_key=true")
+        if self.name is None and self.api_url is None and not self.replace_api_key:
+            raise ValueError("at least one provider field must be changed")
+        return self
+
+
+class ModelProviderResponse(_StrictSettingsModel):
+    id: uuid.UUID
+    name: str
+    provider_type: str
+    api_url: str
+    enabled: bool
+    has_api_key: bool
+    key_mask: str
+    connection_status: str | None
+    last_connection_tested_at: datetime | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ModelProviderTestResponse(_StrictSettingsModel):
+    status: str
+    latency_ms: int = Field(ge=0)
+    tested_at: datetime
