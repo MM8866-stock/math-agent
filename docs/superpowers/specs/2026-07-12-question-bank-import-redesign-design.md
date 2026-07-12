@@ -377,7 +377,7 @@ EMBEDDING_MAX_ATTEMPTS=3
 
 `model_bindings` 保存某个业务用途当前使用什么模型：
 
-- UUID 主键和用途代码，例如 `question_embedding`、`question_splitting`、`answer_generation`、`solution_generation`。
+- UUID 主键和用途代码，例如 `question_embedding`、`question_splitting`、`answer_solution_generation`。
 - `provider_id`、模型名称和启用状态。
 - 经用途级 schema 校验的参数，例如维度、编码格式、温度、最大 Token、超时和重试次数。
 - 配置版本、生效时间、创建人、更新人和时间字段。
@@ -386,6 +386,8 @@ EMBEDDING_MAX_ATTEMPTS=3
 
 - 一个服务商连接可被多个模型用途复用，API Key 不重复保存。
 - 每个用途同一时间只能有一个生效配置。
+- 答案和解析共用 `answer_solution_generation` 模型用途，不分别维护两套服务商、密钥或模型配置。
+- 具体增强任务可以选择“仅生成答案”或“生成答案与解析”，这是任务输入模式，不是模型配置用途。
 - 任务启动时复制模型配置快照，后续页面修改不影响运行中任务。
 - API Key 更新不回显旧明文；留空表示保持不变，显式“替换密钥”才更新。
 - 服务商停用前必须提示受影响用途；确认停用后，新任务不得使用，运行中任务按其快照继续或明确失败。
@@ -612,7 +614,7 @@ flowchart LR
 
 ### 9.2 模型服务配置
 
-系统设置新增“模型服务”页面，仅管理员可见。该页面首期配置 Embedding，后续扩展切题、审核辅助、答案生成和解析生成等 LLM 角色，不为每种模型单独新建页面。
+系统设置新增“模型服务”页面，仅管理员可见。该页面首期配置 Embedding，后续扩展切题、审核辅助、答案与解析生成等 LLM 角色，不为每种模型单独新建页面。
 
 已确认边界：
 
