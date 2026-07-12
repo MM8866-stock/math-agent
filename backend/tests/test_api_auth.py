@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -206,7 +207,11 @@ def test_weak_jwt_secret_allowed_in_development():
 def test_strong_jwt_secret_allowed_in_production():
     from app.config import Settings
 
-    production_settings = Settings(ENV="production", JWT_SECRET=TEST_JWT_SECRET)
+    production_settings = Settings(
+        ENV="production",
+        JWT_SECRET=TEST_JWT_SECRET,
+        MODEL_SECRET_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+    )
 
     assert production_settings.JWT_SECRET == TEST_JWT_SECRET
 
