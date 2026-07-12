@@ -35,7 +35,7 @@
 ```python
 def test_0018_declares_one_way_shared_bank_cutover():
     migration = Path("alembic/versions/0018_shared_question_bank_foundation.py").read_text()
-    assert 'revision = "0018_shared_question_bank_foundation"' in migration
+    assert 'revision = "0018_shared_bank_foundation"' in migration
     assert 'down_revision = "0017_fix_zjw_render_hash"' in migration
     assert 'CREATE EXTENSION IF NOT EXISTS vector' in migration
     assert 'op.drop_table("processing_tasks")' in migration
@@ -51,7 +51,7 @@ Expected: FAIL because the migration does not exist.
 
 - [ ] **Step 3: Add pgvector and the complete one-way migration**
 
-Add direct dependencies `pgvector>=0.3.6` and `cryptography>=42.0.0` to `backend/requirements.txt`. In revision `0018`, execute `CREATE EXTENSION IF NOT EXISTS vector`, drop foreign keys and all draft/refresh tables, rebuild retained tables without `tenant_id`, and create every table, enum, foreign key, CHECK, partial unique index, full-text index, and HNSW index listed in design sections 5.11–5.13. Use this exact vector declaration and ownership constraint:
+Add direct dependencies `pgvector>=0.3.6` and `cryptography>=42.0.0` to `backend/requirements.txt`. In revision `0018_shared_bank_foundation`, execute `CREATE EXTENSION IF NOT EXISTS vector`, drop foreign keys and all draft/refresh tables, rebuild retained tables without `tenant_id`, and create every table, enum, foreign key, CHECK, partial unique index, full-text index, and HNSW index listed in design sections 5.11–5.13. Use this exact vector declaration and ownership constraint:
 
 ```python
 sa.Column("embedding", Vector(1024), nullable=False),
@@ -72,7 +72,7 @@ Expected: migration succeeds and test passes.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add backend/requirements.txt backend/alembic/versions/0018_shared_question_bank_foundation.py backend/tests/test_migration_0018_contract.py
+git add backend/requirements.txt backend/alembic/versions/0018_shared_question_bank_foundation.py backend/tests/test_migration_0018_contract.py docs/superpowers/plans/2026-07-12-question-bank-foundation.md
 git commit -m "数据库：切换共享题库基础结构"
 ```
 
