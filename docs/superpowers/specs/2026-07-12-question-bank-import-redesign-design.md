@@ -451,16 +451,27 @@ EMBEDDING_MAX_ATTEMPTS=3
 - 经用途级 schema 校验的参数，例如维度、编码格式、温度、最大 Token、超时和重试次数。
 - 配置版本、生效时间、创建人、更新人和时间字段。
 
+`embedding_rebuild_jobs` 保存 Embedding 配置切换前的全量重建任务：
+
+- UUID 主键、旧绑定版本 ID、新绑定版本 ID。
+- 状态、正式题总数、已处理数、失败数、进度和当前错误。
+- 取消请求、重试次数、创建人、开始时间和完成时间。
+
 硬规则：
 
 - 一个服务商连接可被多个模型用途复用，API Key 不重复保存。
-- 每个用途同一时间只能有一个生效配置。
+- `model_bindings` 每次保存创建不可变新版本，不原地覆盖；每个用途同一时间只能有一个 `active` 配置。
 - 答案和解析共用 `answer_solution_generation` 模型用途，不分别维护两套服务商、密钥或模型配置。
 - 具体增强任务可以选择“仅生成答案”或“生成答案与解析”，这是任务输入模式，不是模型配置用途。
 - 任务启动时复制模型配置快照，后续页面修改不影响运行中任务。
 - API Key 更新不回显旧明文；留空表示保持不变，显式“替换密钥”才更新。
 - 服务商停用前必须提示受影响用途；确认停用后，新任务不得使用，运行中任务按其快照继续或明确失败。
 - 删除正在被用途绑定的服务商连接，必须先解除绑定，不能级联静默删除。
+- Embedding 模型、维度、编码格式或向量文本版本变化时，新绑定先进入 `draft`，测试成功后才能申请启用。
+- 题库没有正式题时，新 Embedding 绑定可以立即切换为 `active`。
+- 题库已有正式题向量时，创建 `embedding_rebuild_jobs`，旧绑定继续保持 `active`，新绑定进入 `rebuilding`。
+- 所有正式题新向量生成成功后，在事务中将新绑定切换为 `active`、旧绑定切换为 `retired`。
+- 重建失败或取消时旧绑定继续生效，禁止新旧模型向量混合检索。
 
 ### 5.10 `question_difficulty_assessments`：未来扩展，不进入本期迁移
 
@@ -521,6 +532,7 @@ EMBEDDING_MAX_ATTEMPTS=3
 - `audit_events`
 - `model_providers`
 - `model_bindings`
+- `embedding_rebuild_jobs`
 
 停用并在迁移中删除或替换：
 
@@ -560,6 +572,7 @@ EMBEDDING_MAX_ATTEMPTS=3
 - `papers.current_result_job_id → import_jobs.id`：`ON DELETE SET NULL`。
 - `papers.created_by_job_id`、`questions.created_by_job_id`、`paper_questions.linked_by_job_id`：任务删除时 `ON DELETE SET NULL`，核心业务资产不因审计来源任务删除而消失。
 - `model_bindings.provider_id → model_providers.id`：`ON DELETE RESTRICT`。
+- `embedding_rebuild_jobs.old_binding_id/new_binding_id → model_bindings.id`：`ON DELETE RESTRICT`。
 - `audit_events` 不对业务实体建立外键，也不随业务实体级联删除。
 
 “删除整次导入”和“删除历史结果”必须由服务层事务按引用关系执行，不能通过直接删除父表记录绕过共享正式题保护。
@@ -765,7 +778,54 @@ flowchart LR
 - 配置变更、连接测试、启用、停用和密钥更新均写入追加式审计事件。
 - 本期页面只展示已经实现的“题目向量”用途；难度评估和答案解析生成用途在对应功能实现前不显示，避免出现不可用入口。
 
-页面需要在后续 brainstorming 中通过 Visual Companion 确认布局、控件、状态、确认流程和 API 映射后，才能进入实施计划。
+页面布局已经通过 Visual Companion 确认，采用同一页面内的“模型用途 / 服务商连接 / 变更记录”三个标签页。
+
+#### 9.2.1 服务商连接按钮与状态
+
+- **添加服务商**：打开弹窗；名称、API 地址和 API Key 必填，默认启用。保存中禁用关闭和重复提交。
+- **测试连接**：由后端使用当前已保存密钥发起最小请求；按钮显示“测试中”，成功展示耗时，失败展示可操作错误。
+- **编辑**：允许修改显示名称和 API 地址；密钥默认不回显。
+- **替换密钥**：进入独立输入状态，留空不修改；保存前必须二次确认并自动执行连接测试。
+- **停用**：存在生效模型用途时禁用并展示受影响用途；解除绑定后才能确认停用。
+- **删除**：仅未绑定且已停用的服务商可用，二次确认后删除配置，审计记录保留。
+
+状态：首次无数据展示“还没有服务商”；列表加载使用骨架屏；连接失败保留表单；版本冲突刷新最新配置并保留用户未提交输入。
+
+#### 9.2.2 题目向量按钮与状态
+
+- **编辑配置**：创建新的配置草稿，不修改当前生效版本。
+- **测试当前草稿**：验证鉴权、模型可用性、`dimensions=1024` 和返回向量长度；测试成功后启用按钮才可用。
+- **启用配置**：无正式题时二次确认后立即切换；已有正式题时确认后创建全量重新向量化任务。
+- **取消重建**：停止继续生成新向量，删除该次未生效向量，旧配置保持生效。
+- **重试失败项**：只重新处理失败正式题；全部成功后自动进入等待切换。
+- **确认切换**：默认由系统在全部成功后自动原子切换；管理员设置中保留手工确认开关，MVP 默认自动。
+- **清理旧向量**：仅切换成功后可用，展示旧版本向量数量并二次确认。
+
+配置状态文案：`draft → 配置草稿`、`testing → 测试中`、`ready → 可启用`、`rebuilding → 重新向量化中`、`switching → 正在切换`、`active → 已生效`、`failed → 重建失败`、`retired → 已停用`。
+
+页面重建期间展示总题数、已处理、失败、进度和预计剩余时间；离开页面不影响后台运行。
+
+#### 9.2.3 API 映射
+
+```text
+GET    /settings/model-providers
+POST   /settings/model-providers
+PATCH  /settings/model-providers/{provider_id}
+POST   /settings/model-providers/{provider_id}/test
+POST   /settings/model-providers/{provider_id}/disable
+DELETE /settings/model-providers/{provider_id}
+
+GET    /settings/model-bindings
+POST   /settings/model-bindings/question-embedding/drafts
+POST   /settings/model-bindings/{binding_id}/test
+POST   /settings/model-bindings/{binding_id}/activate
+
+GET    /settings/embedding-rebuilds/{rebuild_id}
+POST   /settings/embedding-rebuilds/{rebuild_id}/cancel
+POST   /settings/embedding-rebuilds/{rebuild_id}/retry-failures
+DELETE /settings/embedding-versions/{binding_id}/vectors
+GET    /settings/model-config-audit
+```
 
 ## 10. 删除与清理
 
