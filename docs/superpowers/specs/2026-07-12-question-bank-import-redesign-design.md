@@ -114,6 +114,7 @@
 - **前端使用 ViewModel**：UUID、后端枚举和错误码不直接展示；页面只使用统一中文业务文案。
 - **选择一次性切换数据模型**：数据库已经备份并清空，不维护新旧表双写或旧接口兼容；旧数据和旧文件本期不清理、不迁移，也不纳入新链路设计。
 - **分离文件与处理状态**：`files` 只描述不可变物理文件；试卷业务信息属于 `papers`，流程状态属于 `import_jobs`，MinerU 等阶段产物通过独立关系表关联。
+- **统一任务命名**：新链路只使用 `import_batches` 和 `import_jobs`；旧 `processing_tasks` 删除，不保留表、字段、API 或代码兼容别名。
 - **分类与内容增强退出导入主链**：知识点、难度、答案和解析均为正式题入库后的可选增强；缺失或增强失败不影响导入完成、质量分流和题目可用性。
 - **难度由 LLM 提取特征、后端固定计分**：LLM 只能按版本化量表选择维度等级并给出证据，不能自由输出最终分数；后端按量表确定性计算总分和标签。
 - **难度采用统一高中数学口径**：首期只启用一套高中数学量表，不按高一、高二、高三分别计算；年级仅作为模型参考背景。
@@ -445,7 +446,6 @@ EMBEDDING_MAX_ATTEMPTS=3
 - `users`
 - `files`
 - `import_batches`
-- `processing_tasks`
 - `questions`
 - `difficulty_rubrics`
 - `difficulty_dimensions`
@@ -455,6 +455,7 @@ EMBEDDING_MAX_ATTEMPTS=3
 新建：
 
 - `papers`
+- `import_jobs`
 - `processing_artifacts`
 - `question_candidates`
 - `paper_questions`
@@ -466,6 +467,7 @@ EMBEDDING_MAX_ATTEMPTS=3
 停用并在迁移中删除或替换：
 
 - `question_drafts`
+- `processing_tasks`
 - `zjw_source_papers`
 - `zjw_source_questions`
 - `zjw_paper_renders`
