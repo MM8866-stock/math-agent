@@ -33,7 +33,7 @@
 - 当前正式题发布前只做 `content_hash` 精确重复拦截，hash 还包含答案；这不足以覆盖 OCR、排版或答案缺失造成的近似原题，因而需要“向量召回 + 结构化确认”。
 - 当前导入主链已具备 MinerU、Markdown、规则切题、OCR 块绑定、失败阶段重试等能力；新设计优先重组现有能力，而不是假设全部推倒重写。
 
-以上核对只证明现状和可复用基础；最终表结构、迁移方式和服务边界仍需在实施计划前继续确认。
+以上核对只证明现状和可复用基础；本设计后续章节给出的新表结构和切换边界优先于旧模型，不要求为旧表保留兼容。
 
 ## 2. 核心目标
 
@@ -126,7 +126,7 @@
 
 `files` 只保存不可变物理文件，不承担导入或处理流程状态。
 
-`files` 建议字段：
+`files` 本期字段：
 
 - UUID 主键。
 - 存储路径或对象存储 key。
@@ -254,6 +254,7 @@
 | 身份 | UUID、`import_job_id` |
 | 试卷位置 | `source_order`、`question_no`、页码、Markdown 区间、块 ID |
 | 内容 | 题干、选项、答案、解析、公式、图片 |
+| 指纹 | `content_fingerprint`，由题型、标准化题干、选项和公式生成，不包含答案、解析和来源 |
 | 质量 | MinerU 指标、切题指标、题目完整性指标、综合置信度、硬门禁标记 |
 | 向量 | 当前 embedding 引用或状态 |
 | 处理结果 | `review_required` / `duplicate` / `approved` / `rejected` 等 |
@@ -269,6 +270,7 @@
 - UUID 主键。
 - 表内自增 `question_number`。
 - 题型、题干、选项、答案、解析、公式、图片。
+- `content_fingerprint`，规则与候选题一致，用于标准化内容精确匹配。
 - 学科、学段、年级和其他题库元数据。
 - 当前难度分、难度标签、难度量表 ID 和当前难度评估记录 ID，均可空。
 - `quality_status`：后端技术状态，仅使用 `active`、`provisional`；删除题目采用物理删除，不使用 `deleted` 状态。
@@ -478,7 +480,7 @@ EMBEDDING_MAX_ATTEMPTS=3
 
 本节只记录未来难度评估的数据原则，不属于当前导入主链实施范围。未来实施时，每次模型评估或人工修订都创建新记录，不覆盖历史结果。
 
-建议字段：
+未来字段草案：
 
 - UUID 主键、`question_id`、`difficulty_rubric_id`。
 - 来源类型：`model` 或 `manual`。
@@ -578,6 +580,39 @@ EMBEDDING_MAX_ATTEMPTS=3
 - `audit_events` 不对业务实体建立外键，也不随业务实体级联删除。
 
 “删除整次导入”和“删除历史结果”必须由服务层事务按引用关系执行，不能通过直接删除父表记录绕过共享正式题保护。
+
+### 5.13 本期表、状态与索引最终清单
+
+除时间字段、乐观锁版本和已在前文明确的内容字段外，本期数据库结构按以下清单进入实施计划，不再保留同义旧字段：
+
+| 表 | 关键字段与约束 | 主要索引 |
+|---|---|---|
+| `files` | UUID；存储 key、文件名、MIME、大小、SHA-256、文件类型 | SHA-256、文件类型、创建时间 |
+| `import_batches` | UUID；创建人、来源、不可变 `input_payload`、发现状态和汇总计数 | 状态+更新时间、创建人+创建时间 |
+| `papers` | UUID；来源身份、标题、原文件名、标准 PDF、结构化来源字段、当前结果任务 | 三组来源局部唯一索引；标题搜索；年份/地区/考试类型筛选 |
+| `import_jobs` | UUID；批次、试卷、任务类型、父重处理任务、来源 URL、状态、阶段、进度、错误和阶段状态 JSONB | 批次+创建时间、试卷+创建时间、状态+更新时间；每张试卷最多一个运行中任务的局部唯一索引 |
+| `processing_artifacts` | UUID；任务、文件、阶段、产物类型和版本 | 任务+阶段、任务+产物类型；同任务同类型同版本唯一 |
+| `question_candidates` | UUID；任务、题序、原始题号、结构化内容、内容指纹、质量、审核和重复关系 | 任务+题序唯一；状态+创建时间；内容指纹；重复目标题 |
+| `questions` | UUID；`question_number` bigint identity；结构化内容、内容指纹、质量状态和当前可选元数据 | 业务编号唯一；内容指纹；题型/学科/年级；正文全文检索 |
+| `paper_questions` | UUID；试卷、正式题、可空候选题、题序、原始题号和来源定位 | 试卷+题序唯一；正式题；候选题 |
+| `question_embeddings` | UUID；互斥正式题/候选题外键、模型版本、维度、内容 hash、`vector(1024)` | 两组版本局部唯一索引；正式题向量 HNSW cosine 局部索引 |
+| `audit_events` | UUID；主体类型/ID、动作、操作者、请求 ID、字段差异和最小摘要 | 主体+时间、操作者+时间、动作+时间 |
+| `model_providers` | UUID；显示名称、类型、API 地址、加密密钥、掩码和连接状态 | 名称唯一；启用状态 |
+| `model_bindings` | UUID；用途、服务商、不可变配置版本、模型参数和生命周期状态 | 用途+版本唯一；每用途一个 active 的局部唯一索引 |
+| `embedding_rebuild_jobs` | UUID；新旧绑定、状态、总数、完成数、失败数和错误 | 状态+更新时间、新绑定版本 |
+
+状态枚举：
+
+- `import_batches.discovery_status`：`pending`、`running`、`paused`、`completed`、`failed`、`cancelled`。
+- `import_jobs.job_type`：`initial_import`、`reparse`、`resplit`。
+- `import_jobs.status`：`queued`、`running`、`succeeded`、`failed`、`cancelled`、`skipped_duplicate`、`result_deleted`。
+- `import_jobs.current_stage`：`preparing_pdf`、`mineru`、`splitting`、`embedding`、`deduplicating`、`routing`。
+- `question_candidates.status`：`processing`、`review_required`、`duplicate`、`approved`、`rejected`、`superseded`。
+- `questions.quality_status`：`active`、`provisional`。
+- `model_bindings.status`：`draft`、`testing`、`ready`、`rebuilding`、`switching`、`active`、`failed`、`retired`。
+- `embedding_rebuild_jobs.status`：`queued`、`running`、`failed`、`cancelled`、`ready_to_switch`、`completed`。
+
+`content_fingerprint` 统一基于题型、标准化题干、排序稳定的选项和规范化公式生成，不包含答案、解析、试卷标题、年份、地区、知识点或难度。
 
 ## 6. 后端导入流程
 
@@ -1234,6 +1269,8 @@ GET   /questions/{question_id}/audit-events
 - 有试卷引用的正式题禁止删除。
 - 普通用户不能访问审核策略和管理员操作。
 - 自动判重、人工覆盖、重新处理和删除均产生完整审计事件。
+- 模型服务密钥只写不读，普通用户无法访问配置和连接测试接口。
+- Embedding 配置变更在正式题全部重建成功前不切换，任何检索都不会混用不同模型版本。
 
 ### 22.2 前端组件与集成测试
 
@@ -1247,6 +1284,8 @@ GET   /questions/{question_id}/audit-events
 - 题目列表不突出业务编号，详情支持编号复制和搜索。
 - 删除被引用题目时展示阻止结果。
 - 历史结果删除按钮的默认、禁用、确认、删除中、成功和失败状态。
+- 模型服务页面的空、加载、测试中、连接失败、配置草稿、重建中、重建失败和已生效状态。
+- 替换密钥不回显旧值，Embedding 重建失败后旧配置继续显示为已生效。
 
 ### 22.3 E2E
 
@@ -1257,13 +1296,12 @@ GET   /questions/{question_id}/audit-events
 5. 重复候选关联已有正式题，试卷详情仍完整显示题目。
 6. 管理员重新切题后，下游结果重建。
 7. 管理员删除旧处理结果，当前结果和共享正式题保持可用。
-8. 普通用户无法进入审核设置。
+8. 管理员修改 Embedding 配置，正式题重建完成后原子切换，导入过程不混用新旧向量。
+9. 普通用户无法进入审核设置和模型服务配置。
 
-## 23. 当前导入主线实施计划前需继续确认
+## 23. 当前导入主线实施边界
 
-以下内容尚未在 brainstorming 中确认，不能直接进入实施计划：
-
-- 新数据库表的最终字段名、索引、外键和迁移拆分。
+当前导入主线的业务范围、数据表、字段边界、状态枚举、关键索引、外键删除规则、前端交互和 API 映射均已在本设计中确认。迁移文件如何拆分、代码文件顺序和提交边界属于 `writing-plans` 阶段，不再作为业务设计未决项。
 
 RAG、难度评估、知识点补全和答案解析生成属于后续独立功能，不阻塞当前导入主线进入实施计划；启动这些功能前必须分别完成新的 brainstorming 和设计确认。
 
