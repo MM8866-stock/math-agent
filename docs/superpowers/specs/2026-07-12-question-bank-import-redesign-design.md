@@ -143,11 +143,11 @@
 `processing_artifacts` 负责表达处理任务产生了哪些文件：
 
 - UUID 主键。
-- `import_job_id`、`paper_id`、`file_id`。
+- `import_job_id`、`file_id`。
 - 产物类型和产生阶段。
 - 产物版本、创建时间和必要的校验信息。
 
-该表只保存关系和产物语义，不复制文件路径、hash 或流程状态。
+该表只保存关系和产物语义，不复制文件路径、hash 或流程状态。产物所属试卷统一通过 `import_jobs.paper_id` 查询，不重复保存 `paper_id`。
 
 ### 5.2 `papers`：试卷资产
 
@@ -214,11 +214,13 @@
 
 候选题是 MinerU 和规则切题的直接产物，不等于正式题。
 
+候选题所属试卷统一通过 `import_jobs.paper_id` 查询，不在候选表重复保存 `paper_id`。
+
 建议字段：
 
 | 字段组 | 内容 |
 |---|---|
-| 身份 | UUID、`paper_id`、`import_job_id` |
+| 身份 | UUID、`import_job_id` |
 | 试卷位置 | `source_order`、`question_no`、页码、Markdown 区间、块 ID |
 | 内容 | 题干、选项、答案、解析、公式、图片 |
 | 质量 | MinerU 指标、切题指标、题目完整性指标、综合置信度、硬门禁标记 |
