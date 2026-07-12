@@ -33,6 +33,23 @@ def test_create_token_contains_only_shared_identity_and_exp(role):
 
 
 @pytest.mark.parametrize(
+    "claims",
+    [
+        {"user_id": str(USER_ID), "role": "user"},
+        {"user_id": str(USER_ID), "role": "user", "exp": "not-a-timestamp"},
+        {"user_id": str(USER_ID), "role": "user", "exp": None},
+    ],
+)
+def test_decode_requires_valid_exp_claim(claims):
+    token = jwt.encode(claims, TEST_JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+    with pytest.raises(BusinessError) as exc_info:
+        decode_jwt_token(token)
+
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+
+
+@pytest.mark.parametrize(
     "token",
     [
         jwt.encode(

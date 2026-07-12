@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from fastapi import Depends, Request
 
+from app.config import settings
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.security import decode_jwt_token
 
@@ -26,7 +27,10 @@ def _auth_bypass_enabled() -> bool:
     """
 
     # 用严格值比对，避免 "0" / "false" 这类假值被 Python 真值判断误判为开启。
-    return os.environ.get(_AUTH_BYPASS_ENV) == "1"
+    return (
+        os.environ.get(_AUTH_BYPASS_ENV) == "1"
+        and settings.ENV != "production"
+    )
 
 
 class UserRole(str, enum.Enum):

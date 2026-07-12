@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
+from fastapi import Depends, FastAPI
+from httpx import ASGITransport, AsyncClient
 
 from app.api.dependencies import (
     Identity,
@@ -14,6 +16,7 @@ from app.api.dependencies import (
     require_admin,
 )
 from app.config import settings
+from app.main import business_error_handler
 from app.utils.errors import BusinessError, ErrorCode, http_status_for
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -28,7 +31,11 @@ class _Request:
 
 
 def _encode(claims: dict, secret: str = TEST_JWT_SECRET) -> str:
-    return jwt.encode(claims, secret, algorithm=settings.JWT_ALGORITHM)
+    payload = {
+        "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+        **claims,
+    }
+    return jwt.encode(payload, secret, algorithm=settings.JWT_ALGORITHM)
 
 
 @pytest.fixture(autouse=True)
@@ -154,6 +161,17 @@ async def test_auth_bypass_strict_one_returns_fixed_admin(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_auth_bypass_never_enables_in_production(monkeypatch):
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.setattr(settings, "ENV", "production")
+
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request())
+
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["0", "false"])
 async def test_auth_bypass_other_values_do_not_enable(monkeypatch, value):
     monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", value)
@@ -187,3 +205,43 @@ def test_strong_jwt_secret_allowed_in_production():
     production_settings = Settings(ENV="production", JWT_SECRET=TEST_JWT_SECRET)
 
     assert production_settings.JWT_SECRET == TEST_JWT_SECRET
+
+
+@pytest.fixture
+def auth_test_app() -> FastAPI:
+    app = FastAPI()
+    app.add_exception_handler(BusinessError, business_error_handler)
+
+    @app.get("/identity")
+    async def identity_route(identity: Identity = Depends(get_current_identity)):
+        return {"user_id": str(identity.user_id), "role": identity.role.value}
+
+    @app.get("/admin")
+    async def admin_route(identity: Identity = Depends(require_admin)):
+        return {"user_id": str(identity.user_id), "role": identity.role.value}
+
+    return app
+
+
+@pytest.mark.asyncio
+async def test_http_auth_wiring_returns_401_403_and_200(auth_test_app):
+    transport = ASGITransport(app=auth_test_app)
+    user_token = _encode({"user_id": str(USER_ID), "role": "user"})
+    admin_token = _encode({"user_id": str(USER_ID), "role": "admin"})
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        anonymous_response = await client.get("/identity")
+        user_response = await client.get(
+            "/admin", headers={"Authorization": f"Bearer {user_token}"}
+        )
+        admin_response = await client.get(
+            "/admin", headers={"Authorization": f"Bearer {admin_token}"}
+        )
+
+    assert anonymous_response.status_code == 401
+    assert anonymous_response.json()["error"]["code"] == "INVALID_TOKEN"
+    assert user_response.status_code == 403
+    assert user_response.json()["error"]["code"] == "PERMISSION_DENIED"
+    assert admin_response.status_code == 200
+    assert admin_response.json() == {"user_id": str(USER_ID), "role": "admin"}
+    assert auth_test_app.dependency_overrides == {}
