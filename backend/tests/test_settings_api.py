@@ -1344,6 +1344,98 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
     assert transaction_states == [False]
 
 
+async def _seed_direct_binding(db_session, *, ciphertext: bytes):
+    provider = ModelProvider(
+        display_name=f"异常清理-{uuid.uuid4()}",
+        provider_type="siliconflow",
+        api_base_url="https://api.example.com/v1",
+        api_key_ciphertext=ciphertext,
+        api_key_mask="****1234",
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(provider)
+    await db_session.flush()
+    binding = ModelBinding(
+        purpose="question_embedding",
+        provider_id=provider.id,
+        model_name="configured-model",
+        parameters=_binding_draft(str(provider.id))["parameters"],
+        config_version=1,
+        status=ModelBindingStatus.draft,
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(binding)
+    await db_session.commit()
+    return binding
+
+
+@pytest.mark.asyncio
+async def test_binding_decryption_failure_never_enters_testing(db_session, monkeypatch):
+    from app.api.dependencies import Identity, UserRole
+    from app.services.secrets import ModelSecretDecryptionError
+    from app.services.settings.model_bindings import test_model_binding
+
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    binding = await _seed_direct_binding(db_session, ciphertext=b"invalid-ciphertext")
+
+    with pytest.raises(ModelSecretDecryptionError):
+        await test_model_binding(
+            db_session,
+            binding_id=binding.id,
+            expected_version=1,
+            actor=Identity(user_id=ADMIN_ID, role=UserRole.admin),
+            gateway=object(),
+        )
+
+    await db_session.refresh(binding)
+    assert binding.status == ModelBindingStatus.draft
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised", [RuntimeError("boom"), asyncio.CancelledError()])
+async def test_binding_unexpected_or_cancelled_test_marks_failed(
+    db_session,
+    monkeypatch,
+    raised,
+):
+    from app.api.dependencies import Identity, UserRole
+    from app.services.settings.model_bindings import test_model_binding
+
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
+    binding = await _seed_direct_binding(
+        db_session,
+        ciphertext=encrypt_secret("sk-provider-sensitive-1234", encryption_key=encryption_key),
+    )
+
+    class RaisingGateway:
+        async def probe_embedding(self, **kwargs):
+            raise raised
+
+    with pytest.raises(type(raised)):
+        await test_model_binding(
+            db_session,
+            binding_id=binding.id,
+            expected_version=1,
+            actor=Identity(user_id=ADMIN_ID, role=UserRole.admin),
+            gateway=RaisingGateway(),
+        )
+
+    await db_session.refresh(binding)
+    assert binding.status == ModelBindingStatus.failed
+    event = await db_session.scalar(
+        select(AuditEvent)
+        .where(
+            AuditEvent.entity_id == binding.id,
+            AuditEvent.action == "model_binding.test_failed",
+        )
+        .order_by(AuditEvent.created_at.desc())
+    )
+    assert event is not None
+
+
 @pytest.mark.asyncio
 async def test_embedding_binding_test_leaves_active_binding_unchanged(http_client):
     _install_model_http_mock(lambda request: _embedding_response(1023))

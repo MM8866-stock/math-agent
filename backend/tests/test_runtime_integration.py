@@ -1,4 +1,5 @@
 import importlib
+import inspect
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -40,3 +41,13 @@ async def test_health_route_remains_available():
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_database_setup_only_skips_connection_operational_errors():
+    from tests.conftest import setup_database
+
+    source = inspect.getsource(setup_database.__wrapped__)
+
+    assert "except OperationalError" in source
+    assert "except Exception" not in source
+    assert "raise" in source

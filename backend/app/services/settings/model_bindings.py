@@ -1,9 +1,10 @@
 """题目向量模型绑定的不可变版本与安全测试服务。"""
 
+import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import time
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.audit_event import AuditEvent
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
     ModelBindingResponse,
@@ -37,9 +39,10 @@ class BindingTestSnapshot:
     provider_id: uuid.UUID
     provider_version: int
     api_base_url: str
-    api_key_ciphertext: bytes
+    api_key: str
     model_name: str
     parameters: dict
+    test_token: uuid.UUID
 
 
 def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
@@ -216,11 +219,12 @@ async def _begin_binding_test(
             ErrorCode.VERSION_CONFLICT,
             "Model provider is disabled",
         )
+    decrypted = decrypt_secret_with_rotation(provider.api_key_ciphertext)
     previous_status = binding.status.value
     binding.status = ModelBindingStatus.testing
     binding.updated_by = actor.user_id
     await db.flush()
-    await append_audit_event(
+    started_event = await append_audit_event(
         db,
         entity_type="model_binding",
         entity_id=binding.id,
@@ -239,9 +243,10 @@ async def _begin_binding_test(
         provider_id=provider.id,
         provider_version=provider.version,
         api_base_url=provider.api_base_url,
-        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key=decrypted.plaintext,
         model_name=binding.model_name,
         parameters=dict(binding.parameters),
+        test_token=started_event.id,
     )
     await db.commit()
     return snapshot
@@ -266,9 +271,19 @@ async def _finish_binding_test(
     )
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    latest_test_token = await db.scalar(
+        select(AuditEvent.id)
+        .where(
+            AuditEvent.entity_id == snapshot.binding_id,
+            AuditEvent.action == "model_binding.test_started",
+        )
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(1)
+    )
     if (
         binding.config_version != snapshot.config_version
         or binding.status != ModelBindingStatus.testing
+        or latest_test_token != snapshot.test_token
     ):
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
@@ -332,6 +347,60 @@ async def _finish_binding_test(
     return to_binding_response(binding)
 
 
+async def _fail_owned_binding_test(
+    db: AsyncSession,
+    *,
+    snapshot: BindingTestSnapshot,
+    actor: Identity,
+    failure_reason: str,
+) -> None:
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == snapshot.binding_id)
+        .with_for_update()
+    )
+    if binding is None:
+        await db.rollback()
+        return
+    latest_test_token = await db.scalar(
+        select(AuditEvent.id)
+        .where(
+            AuditEvent.entity_id == snapshot.binding_id,
+            AuditEvent.action == "model_binding.test_started",
+        )
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(1)
+    )
+    if (
+        binding.config_version != snapshot.config_version
+        or binding.status != ModelBindingStatus.testing
+        or latest_test_token != snapshot.test_token
+    ):
+        await db.rollback()
+        return
+    binding.status = ModelBindingStatus.failed
+    binding.updated_by = actor.user_id
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.test_failed",
+        actor=actor,
+        changes={"status": {"old": "testing", "new": "failed"}},
+        evidence=_audit_evidence(
+            binding,
+            status="failed",
+            failure_reason=failure_reason,
+        ),
+        context={
+            "embedding_model": binding.model_name,
+            "embedding_version": binding.parameters["vector_text_version"],
+        },
+    )
+    await db.commit()
+
+
 async def test_model_binding(
     db: AsyncSession,
     *,
@@ -346,12 +415,11 @@ async def test_model_binding(
         expected_version=expected_version,
         actor=actor,
     )
-    decrypted = decrypt_secret_with_rotation(snapshot.api_key_ciphertext)
     started_at = time.perf_counter()
     try:
         probe = await gateway.probe_embedding(
             api_url=snapshot.api_base_url,
-            api_key=decrypted.plaintext,
+            api_key=snapshot.api_key,
             model=snapshot.model_name,
             input_text=_QUESTION_EMBEDDING_INPUT,
             dimensions=snapshot.parameters["dimension"],
@@ -367,6 +435,26 @@ async def test_model_binding(
             tested_at=datetime.now(timezone.utc),
             failure_reason="provider_validation_failed",
         )
+    except asyncio.CancelledError:
+        await asyncio.shield(
+            _fail_owned_binding_test(
+                db,
+                snapshot=snapshot,
+                actor=actor,
+                failure_reason="cancelled",
+            )
+        )
+        raise
+    except Exception:
+        await asyncio.shield(
+            _fail_owned_binding_test(
+                db,
+                snapshot=snapshot,
+                actor=actor,
+                failure_reason="unexpected_error",
+            )
+        )
+        raise
     return await _finish_binding_test(
         db,
         snapshot=snapshot,

@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.pool import NullPool
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -35,6 +36,16 @@ TestSessionLocal = async_sessionmaker(
 )
 
 
+def _is_connection_refused(error: OperationalError) -> bool:
+    current: BaseException | None = error
+    while current is not None:
+        message = str(current).lower()
+        if "connection refused" in message or "connect call failed" in message:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     """Create a session-scoped event loop."""
@@ -51,8 +62,10 @@ async def setup_database():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-    except Exception as e:
-        pytest.skip(f"PostgreSQL not available: {e}")
+    except OperationalError as error:
+        if _is_connection_refused(error):
+            pytest.skip(f"PostgreSQL not available: {error}")
+        raise
     yield
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
