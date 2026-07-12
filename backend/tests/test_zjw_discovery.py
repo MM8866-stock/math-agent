@@ -1,0 +1,400 @@
+import gzip
+
+import httpx
+import pytest
+
+from app.services.imports.zjw_discovery import (
+    DiscoveryLimits,
+    DiscoveryStatus,
+    classify_submitted_urls,
+    discover_zjw_urls,
+)
+from app.services.zjw.collector import (
+    FetchedHtml,
+    ResponseTooLarge,
+    SafeHtmlFetcher,
+    UnsafeRedirect,
+    parse_detail_page,
+)
+from app.services.zjw.url_rules import extract_source_external_id, normalize_url
+
+
+DETAIL_10001 = "https://zujuan.xkw.com/gzsx/shijuan/10001p1.html"
+DETAIL_10002 = "https://zujuan.xkw.com/gzsx/shijuan/10002p1.html"
+DETAIL_10003 = "https://zujuan.xkw.com/gzsx/shijuan/10003p1.html"
+LIST_1 = "https://zujuan.xkw.com/gzsx/shijuan/?page=1"
+LIST_2 = "https://zujuan.xkw.com/gzsx/shijuan/?page=2"
+LIST_3 = "https://zujuan.xkw.com/gzsx/shijuan/?page=3"
+
+
+def _list_html(*links: tuple[str, str], next_href: str | None = None, marker: str = "") -> str:
+    anchors = "".join(
+        f'<a class="paper-title" href="{href}">{title}</a>' for href, title in links
+    )
+    next_link = (
+        f'<a class="next" rel="next" href="{next_href}">下一页</a>'
+        if next_href
+        else ""
+    )
+    return f"""
+    <!doctype html>
+    <html lang="zh-CN">
+      <head><title>高中数学试卷列表</title></head>
+      <body><main data-marker="{marker}"><span>{marker}</span>{anchors}{next_link}</main></body>
+    </html>
+    """
+
+
+DETAIL_HTML = """
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <title>2026 年上海市高考数学模拟试卷 - 组卷网</title>
+    <link rel="canonical" href="/gzsx/shijuan/10001p1.html?utm_source=test#top">
+  </head>
+  <body><h1>2026 年上海市高考数学模拟试卷</h1></body>
+</html>
+"""
+
+
+class FakeFetcher:
+    def __init__(self, pages: dict[str, str]):
+        self.pages = pages
+        self.calls: list[str] = []
+
+    async def __call__(self, url: str) -> FetchedHtml:
+        self.calls.append(url)
+        return FetchedHtml(url=url, html=self.pages[url], status_code=200, headers={})
+
+
+@pytest.mark.asyncio
+async def test_mixed_inputs_follow_real_next_links_and_deduplicate_across_inputs_and_pages():
+    fetcher = FakeFetcher(
+        {
+            LIST_1: _list_html(
+                (DETAIL_10001, "第一套试卷"),
+                (DETAIL_10002, "第二套试卷"),
+                next_href="?page=2",
+                marker="one",
+            ),
+            LIST_2: _list_html(
+                (DETAIL_10002 + "#duplicate", "重复试卷"),
+                (DETAIL_10003, "第三套试卷"),
+                marker="two",
+            ),
+        }
+    )
+    sleeps: list[float] = []
+
+    async def sleeper(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    result = await discover_zjw_urls(
+        [DETAIL_10001, LIST_1],
+        fetch=fetcher,
+        sleeper=sleeper,
+        random_wait=lambda: 7.0,
+    )
+
+    assert result.status is DiscoveryStatus.completed
+    assert [paper.canonical_url for paper in result.papers] == [
+        DETAIL_10001,
+        DETAIL_10002,
+        DETAIL_10003,
+    ]
+    assert result.pages_scanned == 2
+    assert fetcher.calls == [LIST_1, LIST_2]
+    assert sleeps == [7.0]
+    assert result.papers[1].source_title == "第二套试卷"
+    assert result.papers[1].discovered_from_url == LIST_1
+
+
+def test_mixed_classification_preserves_lines_and_marks_duplicates_invalid_and_tracking():
+    raw = (
+        f"  {DETAIL_10001}?utm_source=mail#top  \n"
+        f"{LIST_1}\n"
+        f"{DETAIL_10001}\n"
+        "http://zujuan.xkw.com/gzsx/shijuan/10002p1.html\n"
+        "https://127.0.0.1/private"
+    )
+
+    classified = classify_submitted_urls(raw)
+
+    assert [item.category for item in classified] == [
+        "detail",
+        "list",
+        "duplicate",
+        "invalid",
+        "invalid",
+    ]
+    assert classified[0].raw_line == f"  {DETAIL_10001}?utm_source=mail#top  "
+    assert classified[0].canonical_url == DETAIL_10001
+    assert classified[2].duplicate_of == 0
+
+
+def test_url_rules_require_https_exact_host_normalize_path_query_and_external_id():
+    assert normalize_url(
+        "HTTPS://ZUJUAN.XKW.COM/gzsx//shijuan/../shijuan/10001p1.html"
+        "?b=2&utm_campaign=x&a=1#fragment"
+    ) == f"{DETAIL_10001}?a=1&b=2"
+    assert extract_source_external_id(DETAIL_10001) == "10001"
+
+    with pytest.raises(ValueError):
+        normalize_url("http://zujuan.xkw.com/gzsx/shijuan/10001p1.html")
+    with pytest.raises(ValueError):
+        normalize_url("https://zujuan.com/gzsx/shijuan/10001p1.html")
+    with pytest.raises(ValueError):
+        normalize_url("https://zujuan.xkw.com:8443/gzsx/shijuan/10001p1.html")
+
+
+def test_detail_html_parses_title_and_canonical_url():
+    page = parse_detail_page(DETAIL_HTML, DETAIL_10001 + "?utm_source=input")
+
+    assert page.source_title == "2026 年上海市高考数学模拟试卷"
+    assert page.canonical_url == DETAIL_10001
+    assert page.source_external_id == "10001"
+
+
+@pytest.mark.asyncio
+async def test_waits_are_requested_between_pages_using_five_to_ten_second_default(monkeypatch):
+    fetcher = FakeFetcher(
+        {
+            LIST_1: _list_html(next_href="?page=2", marker="one"),
+            LIST_2: _list_html(marker="two"),
+        }
+    )
+    calls: list[tuple[float, float]] = []
+    sleeps: list[float] = []
+
+    def fake_uniform(low: float, high: float) -> float:
+        calls.append((low, high))
+        return 6.5
+
+    async def sleeper(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("app.services.imports.zjw_discovery.random.uniform", fake_uniform)
+    await discover_zjw_urls([LIST_1], fetch=fetcher, sleeper=sleeper)
+
+    assert calls == [(5.0, 10.0)]
+    assert sleeps == [6.5]
+
+
+@pytest.mark.asyncio
+async def test_three_consecutive_empty_pages_pause_discovery():
+    fetcher = FakeFetcher(
+        {
+            LIST_1: _list_html(next_href="?page=2", marker="one"),
+            LIST_2: _list_html(next_href="?page=3", marker="two"),
+            LIST_3: _list_html(next_href="?page=4", marker="three"),
+        }
+    )
+
+    result = await discover_zjw_urls(
+        [LIST_1], fetch=fetcher, sleeper=lambda _: None, random_wait=lambda: 0
+    )
+
+    assert result.status is DiscoveryStatus.paused
+    assert result.reason == "consecutive_empty_pages"
+    assert result.pages_scanned == 3
+
+
+@pytest.mark.asyncio
+async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
+    repeated = await discover_zjw_urls(
+        [LIST_1],
+        fetch=FakeFetcher(
+            {
+                LIST_1: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
+                LIST_2: _list_html((DETAIL_10001, "试卷"), next_href="?page=3"),
+            }
+        ),
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+    cycle = await discover_zjw_urls(
+        [LIST_1],
+        fetch=FakeFetcher(
+            {
+                LIST_1: _list_html(next_href="?page=2", marker="one"),
+                LIST_2: _list_html(next_href="?page=1", marker="two"),
+            }
+        ),
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+
+    assert repeated.status is DiscoveryStatus.paused
+    assert repeated.reason == "repeated_page_fingerprint"
+    assert cycle.status is DiscoveryStatus.paused
+    assert cycle.reason == "page_url_cycle"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("<html><body>请输入验证码后继续访问</body></html>", "captcha_required"),
+        ("<html><body>登录已失效，请重新登录</body></html>", "login_expired"),
+        ("<html><body>访问过于频繁，当前请求已受限</body></html>", "access_restricted"),
+    ],
+)
+async def test_restriction_pages_pause_and_increment_restricted_count(body: str, reason: str):
+    result = await discover_zjw_urls(
+        [LIST_1], fetch=FakeFetcher({LIST_1: body}), sleeper=lambda _: None
+    )
+
+    assert result.status is DiscoveryStatus.paused
+    assert result.reason == reason
+    assert result.restricted_count == 1
+
+
+@pytest.mark.asyncio
+async def test_injected_hard_limits_pause_without_running_real_limits():
+    page_limited = await discover_zjw_urls(
+        [LIST_1],
+        fetch=FakeFetcher(
+            {
+                LIST_1: _list_html(next_href="?page=2", marker="one"),
+                LIST_2: _list_html(next_href="?page=3", marker="two"),
+            }
+        ),
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+        limits=DiscoveryLimits(max_pages=2, max_details=20_000),
+    )
+    detail_limited = await discover_zjw_urls(
+        [LIST_1],
+        fetch=FakeFetcher(
+            {
+                LIST_1: _list_html(
+                    (DETAIL_10001, "一"),
+                    (DETAIL_10002, "二"),
+                    (DETAIL_10003, "三"),
+                )
+            }
+        ),
+        sleeper=lambda _: None,
+        limits=DiscoveryLimits(max_pages=1_000, max_details=2),
+    )
+
+    assert page_limited.reason == "page_limit_reached"
+    assert page_limited.pages_scanned == 2
+    assert detail_limited.reason == "detail_limit_reached"
+    assert len(detail_limited.papers) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancel_flag_is_checked_before_each_page():
+    checks = 0
+
+    async def cancelled() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks >= 2
+
+    fetcher = FakeFetcher(
+        {LIST_1: _list_html(next_href="?page=2", marker="one")}
+    )
+    result = await discover_zjw_urls(
+        [LIST_1],
+        fetch=fetcher,
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+        cancel_requested=cancelled,
+    )
+
+    assert result.status is DiscoveryStatus.cancelled
+    assert result.reason == "cancel_requested"
+    assert fetcher.calls == [LIST_1]
+
+
+@pytest.mark.asyncio
+async def test_no_next_link_completes_and_auto_paginate_false_stops_after_first_page():
+    completed = await discover_zjw_urls(
+        [LIST_1],
+        fetch=FakeFetcher({LIST_1: _list_html((DETAIL_10001, "一"))}),
+        sleeper=lambda _: None,
+    )
+    first_only_fetcher = FakeFetcher(
+        {LIST_1: _list_html((DETAIL_10001, "一"), next_href="?page=2")}
+    )
+    first_only = await discover_zjw_urls(
+        [LIST_1],
+        fetch=first_only_fetcher,
+        auto_paginate=False,
+        sleeper=lambda _: None,
+    )
+
+    assert completed.status is DiscoveryStatus.completed
+    assert first_only.status is DiscoveryStatus.completed
+    assert first_only_fetcher.calls == [LIST_1]
+
+
+@pytest.mark.asyncio
+async def test_safe_fetcher_blocks_ssrf_unsafe_redirect_timeout_and_decompression_bomb():
+    seen_headers: list[httpx.Headers] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(request.headers)
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": "https://127.0.0.1/private"})
+        if request.url.path == "/timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(
+            200,
+            content=gzip.compress(b"x" * 10_000),
+            headers={"content-encoding": "gzip", "content-type": "text/html"},
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    fetcher = SafeHtmlFetcher(client=client, max_response_bytes=512, timeout_seconds=0.01)
+    try:
+        with pytest.raises(ValueError):
+            await fetcher("https://127.0.0.1/private")
+        with pytest.raises(UnsafeRedirect):
+            await fetcher("https://zujuan.xkw.com/redirect")
+        with pytest.raises(httpx.TimeoutException):
+            await fetcher("https://zujuan.xkw.com/timeout")
+        with pytest.raises(ResponseTooLarge):
+            await fetcher("https://zujuan.xkw.com/large")
+    finally:
+        await client.aclose()
+
+    assert seen_headers
+    assert all("user-agent" in headers for headers in seen_headers)
+    assert all("cookie" not in headers and "authorization" not in headers for headers in seen_headers)
+
+
+@pytest.mark.asyncio
+async def test_safe_fetcher_does_not_replay_cookies_across_approved_redirects():
+    second_request_headers: httpx.Headers | None = None
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal second_request_headers
+        if request.url.path == "/start":
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "https://zujuan.xkw.com/final",
+                    "set-cookie": "session=secret; Path=/; Secure",
+                },
+            )
+        second_request_headers = request.headers
+        return httpx.Response(
+            200,
+            text="<html><body>ok</body></html>",
+            headers={"content-type": "text/html; charset=utf-8"},
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        result = await SafeHtmlFetcher(client=client)(
+            "https://zujuan.xkw.com/start"
+        )
+    finally:
+        await client.aclose()
+
+    assert result.url == "https://zujuan.xkw.com/final"
+    assert second_request_headers is not None
+    assert "cookie" not in second_request_headers
