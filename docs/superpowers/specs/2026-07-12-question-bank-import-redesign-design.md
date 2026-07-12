@@ -199,6 +199,15 @@
 - 这些字段用于筛选和未来讲义来源标注，不自动生成试卷标题。
 - 讲义来源标注按可用字段动态组合，例如：`2026年 · 徐汇 · 高一数学 · 第一学期期末`。
 
+唯一索引：
+
+- `UNIQUE(source_provider, source_external_id)`，仅在 `source_external_id IS NOT NULL` 时生效。
+- `UNIQUE(source_provider, canonical_url)`，仅在 `canonical_url IS NOT NULL` 时生效。
+- 本地上传使用 `content_hash` 局部唯一索引，仅约束 `source_provider = 'local_upload'`。
+- `source_url` 不设唯一索引，重复识别使用规范化 URL。
+- 唯一索引不包含 `tenant_id`。
+- 不建立跨来源 `content_hash` 唯一索引；相同内容来自不同来源平台时允许保留独立试卷来源记录。
+
 ### 5.3 `import_batches` / `import_jobs`：批次与任务
 
 `import_batches` 表示一次用户提交；`import_jobs` 表示批次中的单张试卷处理任务。
@@ -1087,6 +1096,7 @@ GET   /questions/{question_id}/audit-events
 ### 22.1 后端
 
 - 组卷网详情 URL 重复时直接跳过。
+- 组卷网外部 ID、规范 URL 和本地文件 hash 的局部唯一索引能阻止并发重复创建。
 - 重复试卷生成 `skipped_duplicate` 任务，批次统计准确且删除批次不影响既有试卷。
 - 列表页自动翻页、跨页去重和停止条件。
 - 本地相同文件 hash 重复导入。
