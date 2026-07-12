@@ -19,7 +19,7 @@ from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.review_policy import ReviewPolicy
-from app.services.secrets import decrypt_secret
+from app.services.secrets import decrypt_secret, encrypt_secret
 from app.utils.security import create_jwt_token
 from tests.conftest import TestSessionLocal
 
@@ -48,6 +48,14 @@ FIVE_DECIMAL_VALUES = {
     "similar_candidate_threshold": 0.92001,
     "auto_duplicate_threshold": 0.98001,
 }
+
+
+class FakeProviderResolver:
+    def __init__(self, addresses: list[str]):
+        self.addresses = addresses
+
+    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        return tuple(self.addresses)
 
 
 def _authorization(user_id: uuid.UUID, role: str) -> dict[str, str]:
@@ -79,6 +87,10 @@ async def clean_settings_tables(setup_database):
 @pytest_asyncio.fixture
 async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
     from app.main import app
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        get_model_http_gateway,
+    )
 
     monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
     monkeypatch.setattr(
@@ -102,6 +114,9 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
                 raise
 
     app.dependency_overrides[get_async_session] = independent_session
+    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+        resolver=FakeProviderResolver(["93.184.216.34"])
+    )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
@@ -456,6 +471,7 @@ async def test_admin_creates_lists_and_edits_provider_without_secret_leak(http_c
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=headers,
         json={
+            "version": provider["version"],
             "name": "硅基流动主连接",
             "api_url": "https://api.siliconflow.cn/v1/",
         },
@@ -550,7 +566,7 @@ async def test_provider_rejects_invalid_key_replacement_semantics(http_client, p
     response = await http_client.patch(
         f"/api/v1/settings/model-providers/{created.json()['id']}",
         headers=headers,
-        json=payload,
+        json={"version": created.json()["version"], **payload},
     )
 
     assert response.status_code == 422
@@ -578,6 +594,7 @@ async def test_provider_replacement_rejects_api_keys_shorter_than_eight(
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=_authorization(ADMIN_ID, "admin"),
         json={
+            "version": provider["version"],
             "replace_api_key": True,
             "confirm_replace_api_key": True,
             "api_key": api_key,
@@ -598,6 +615,7 @@ async def test_provider_replacement_accepts_eight_character_api_key(http_client)
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=_authorization(ADMIN_ID, "admin"),
         json={
+            "version": provider["version"],
             "replace_api_key": True,
             "confirm_replace_api_key": True,
             "api_key": "abcd5678",
@@ -627,15 +645,18 @@ async def test_non_admin_cannot_access_model_provider_endpoints(
 
 def _install_model_http_mock(handler) -> None:
     from app.main import app
-    from app.services.settings.model_providers import get_model_http_client
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        get_model_http_gateway,
+    )
 
-    async def override_model_http_client():
-        async with httpx.AsyncClient(
+    def override_model_http_gateway():
+        return ModelProviderHttpGateway(
+            resolver=FakeProviderResolver(["93.184.216.34"]),
             transport=httpx.MockTransport(handler),
-        ) as model_client:
-            yield model_client
+        )
 
-    app.dependency_overrides[get_model_http_client] = override_model_http_client
+    app.dependency_overrides[get_model_http_gateway] = override_model_http_gateway
 
 
 def _embedding_response(dimension: int = 1024) -> httpx.Response:
@@ -673,6 +694,7 @@ async def test_provider_connection_test_uses_backend_key_and_validates_1024_vect
     response = await http_client.post(
         f"/api/v1/settings/model-providers/{provider['id']}/test",
         headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
     )
 
     assert response.status_code == 200
@@ -711,6 +733,7 @@ async def test_provider_connection_failure_is_sanitized_and_persisted(
     response = await http_client.post(
         f"/api/v1/settings/model-providers/{provider['id']}/test",
         headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
     )
 
     assert response.status_code == 422
@@ -739,6 +762,7 @@ async def test_failed_key_replacement_keeps_old_key_and_url(http_client):
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=_authorization(ADMIN_ID, "admin"),
         json={
+            "version": provider["version"],
             "api_url": "https://replacement.example/v1",
             "replace_api_key": True,
             "confirm_replace_api_key": True,
@@ -811,6 +835,7 @@ async def test_provider_disable_reports_protected_binding_purposes(
     response = await http_client.post(
         f"/api/v1/settings/model-providers/{provider['id']}/disable",
         headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
     )
 
     assert response.status_code == 409
@@ -827,12 +852,14 @@ async def test_provider_delete_requires_disabled_and_unbound(http_client):
     enabled_delete = await http_client.delete(
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=headers,
+        params={"version": provider["version"]},
     )
     assert enabled_delete.status_code == 409
 
     disabled = await http_client.post(
         f"/api/v1/settings/model-providers/{provider['id']}/disable",
         headers=headers,
+        json={"version": provider["version"]},
     )
     assert disabled.status_code == 200
     assert disabled.json()["enabled"] is False
@@ -844,6 +871,7 @@ async def test_provider_delete_requires_disabled_and_unbound(http_client):
     bound_delete = await http_client.delete(
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=headers,
+        params={"version": disabled.json()["version"]},
     )
     assert bound_delete.status_code == 409
 
@@ -854,6 +882,7 @@ async def test_provider_delete_requires_disabled_and_unbound(http_client):
     deleted = await http_client.delete(
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=headers,
+        params={"version": disabled.json()["version"]},
     )
     assert deleted.status_code == 204
 
@@ -876,6 +905,7 @@ async def test_provider_audit_events_never_store_plaintext_keys(http_client):
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=_authorization(ADMIN_ID, "admin"),
         json={
+            "version": provider["version"],
             "replace_api_key": True,
             "confirm_replace_api_key": True,
             "api_key": "sk-audit-sensitive-9876",
@@ -905,3 +935,189 @@ async def test_provider_audit_events_never_store_plaintext_keys(http_client):
     assert "sk-provider-sensitive-1234" not in serialized
     assert "sk-audit-sensitive-9876" not in serialized
     assert "****9876" in serialized
+
+
+@pytest.mark.asyncio
+async def test_provider_patch_requires_version(http_client):
+    provider = await _create_provider(http_client)
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"name": "缺少版本"},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_provider_patch_rejects_stale_version(http_client):
+    provider = await _create_provider(http_client)
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"] + 1, "name": "陈旧修改"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["details"]["current_version"] == provider["version"]
+
+
+@pytest.mark.asyncio
+async def test_provider_test_disable_and_delete_reject_stale_versions(http_client):
+    _install_model_http_mock(lambda request: _embedding_response())
+    provider = await _create_provider(http_client)
+    headers = _authorization(ADMIN_ID, "admin")
+    stale_version = provider["version"] + 1
+
+    tested = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=headers,
+        json={"version": stale_version},
+    )
+    disabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/disable",
+        headers=headers,
+        json={"version": stale_version},
+    )
+    deleted = await http_client.delete(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=headers,
+        params={"version": stale_version},
+    )
+
+    assert tested.status_code == 409
+    assert disabled.status_code == 409
+    assert deleted.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_provider_http_probe_runs_without_open_database_transaction(
+    db_session,
+    monkeypatch,
+):
+    from app.api.dependencies import Identity, UserRole
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        test_model_provider,
+    )
+
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
+    provider = ModelProvider(
+        display_name="无锁探测",
+        provider_type="siliconflow",
+        api_base_url="https://api.example.com/v1",
+        api_key_ciphertext=encrypt_secret(
+            "sk-provider-sensitive-1234",
+            encryption_key=encryption_key,
+        ),
+        api_key_mask="****1234",
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(provider)
+    await db_session.commit()
+    transaction_states: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        transaction_states.append(db_session.in_transaction())
+        return _embedding_response()
+
+    gateway = ModelProviderHttpGateway(
+        resolver=FakeProviderResolver(["93.184.216.34"]),
+        transport=httpx.MockTransport(handler),
+    )
+
+    result = await test_model_provider(
+        db_session,
+        provider_id=provider.id,
+        expected_version=provider.version,
+        actor=Identity(user_id=ADMIN_ID, role=UserRole.admin),
+        gateway=gateway,
+    )
+
+    assert result.status == "success"
+    assert transaction_states == [False]
+
+
+@pytest.mark.asyncio
+async def test_provider_key_replacement_detects_version_change_during_http(http_client):
+    provider = await _create_provider(http_client)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        async with TestSessionLocal() as session:
+            concurrent = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+            concurrent.display_name = "并发修改"
+            concurrent.updated_by = USER_ID
+            await session.commit()
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "version": provider["version"],
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-replacement-sensitive-5678",
+        },
+    )
+
+    assert response.status_code == 409
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert stored.display_name == "并发修改"
+    assert decrypt_secret(stored.api_key_ciphertext) == "sk-provider-sensitive-1234"
+
+
+@pytest.mark.asyncio
+async def test_provider_write_rotates_ciphertext_decrypted_by_previous_key(
+    http_client,
+    monkeypatch,
+):
+    current_key = Fernet.generate_key().decode()
+    previous_key = settings.MODEL_SECRET_ENCRYPTION_KEY
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
+    monkeypatch.setattr(
+        settings,
+        "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS",
+        [previous_key],
+    )
+    provider = ModelProvider(
+        display_name="待轮换服务商",
+        provider_type="siliconflow",
+        api_base_url="https://api.example.com/v1",
+        api_key_ciphertext=encrypt_secret(
+            "sk-provider-sensitive-1234",
+            encryption_key=previous_key,
+        ),
+        api_key_mask="****1234",
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    async with TestSessionLocal() as session:
+        session.add(provider)
+        await session.commit()
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider.id}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider.version, "name": "已轮换服务商"},
+    )
+
+    assert response.status_code == 200
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, provider.id)
+    assert decrypt_secret(
+        stored.api_key_ciphertext,
+        encryption_key=current_key,
+    ) == "sk-provider-sensitive-1234"
+    with pytest.raises(Exception):
+        decrypt_secret(
+            stored.api_key_ciphertext,
+            encryption_key=previous_key,
+        )

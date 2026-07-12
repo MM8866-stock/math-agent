@@ -99,8 +99,8 @@ def _strip_non_empty(value: str, *, field_name: str) -> str:
 def _normalize_api_url(value: str) -> str:
     normalized = _strip_non_empty(value, field_name="api_url").rstrip("/")
     parsed = urlsplit(normalized)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("api_url must be an absolute HTTP(S) URL")
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("api_url must be an absolute HTTPS URL")
     if parsed.username or parsed.password:
         raise ValueError("api_url must not contain credentials")
     return normalized
@@ -137,6 +137,7 @@ class ModelProviderCreate(_StrictSettingsModel):
 
 
 class ModelProviderUpdate(_StrictSettingsModel):
+    version: int = Field(ge=1, strict=True)
     name: str | None = Field(default=None, max_length=128, strict=True)
     api_url: str | None = Field(default=None, max_length=2048, strict=True)
     api_key: str | None = Field(
@@ -185,6 +186,10 @@ class ModelProviderUpdate(_StrictSettingsModel):
         return self
 
 
+class ModelProviderVersionRequest(_StrictSettingsModel):
+    version: int = Field(ge=1, strict=True)
+
+
 class ModelProviderResponse(_StrictSettingsModel):
     id: uuid.UUID
     name: str
@@ -204,3 +209,4 @@ class ModelProviderTestResponse(_StrictSettingsModel):
     status: str
     latency_ms: int = Field(ge=0)
     tested_at: datetime
+    version: int = Field(ge=1)

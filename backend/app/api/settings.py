@@ -3,8 +3,7 @@
 import uuid
 from typing import Any, TypeVar
 
-import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +15,7 @@ from app.schemas.settings import (
     ModelProviderResponse,
     ModelProviderTestResponse,
     ModelProviderUpdate,
+    ModelProviderVersionRequest,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
@@ -24,7 +24,7 @@ from app.services.settings.model_providers import (
     create_model_provider,
     delete_model_provider,
     disable_model_provider,
-    get_model_http_client,
+    get_model_http_gateway,
     list_model_providers,
     test_model_provider,
     update_model_provider,
@@ -81,10 +81,11 @@ async def get_model_providers(
 )
 async def post_model_provider(
     body: ModelProviderCreate = Depends(parse_model_provider_create),
+    gateway=Depends(get_model_http_gateway),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    return await create_model_provider(db, body=body, actor=actor)
+    return await create_model_provider(db, body=body, actor=actor, gateway=gateway)
 
 
 @router.patch(
@@ -95,7 +96,7 @@ async def patch_model_provider(
     request: Request,
     provider_id: uuid.UUID,
     body: ModelProviderUpdate = Depends(parse_model_provider_update),
-    model_client: httpx.AsyncClient = Depends(get_model_http_client),
+    gateway=Depends(get_model_http_gateway),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
@@ -104,7 +105,7 @@ async def patch_model_provider(
         provider_id=provider_id,
         body=body,
         actor=actor,
-        client=model_client,
+        gateway=gateway,
     )
     if result.connection_test is not None and result.connection_test.status == "failed":
         return error_response(
@@ -123,15 +124,17 @@ async def patch_model_provider(
 async def post_model_provider_test(
     request: Request,
     provider_id: uuid.UUID,
-    model_client: httpx.AsyncClient = Depends(get_model_http_client),
+    body: ModelProviderVersionRequest,
+    gateway=Depends(get_model_http_gateway),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
     result = await test_model_provider(
         db,
         provider_id=provider_id,
+        expected_version=body.version,
         actor=actor,
-        client=model_client,
+        gateway=gateway,
     )
     if result.status == "failed":
         return error_response(
@@ -149,10 +152,16 @@ async def post_model_provider_test(
 )
 async def post_model_provider_disable(
     provider_id: uuid.UUID,
+    body: ModelProviderVersionRequest,
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    return await disable_model_provider(db, provider_id=provider_id, actor=actor)
+    return await disable_model_provider(
+        db,
+        provider_id=provider_id,
+        expected_version=body.version,
+        actor=actor,
+    )
 
 
 @router.delete(
@@ -162,10 +171,16 @@ async def post_model_provider_disable(
 )
 async def delete_model_provider_route(
     provider_id: uuid.UUID,
+    version: int = Query(ge=1),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    await delete_model_provider(db, provider_id=provider_id, actor=actor)
+    await delete_model_provider(
+        db,
+        provider_id=provider_id,
+        expected_version=version,
+        actor=actor,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

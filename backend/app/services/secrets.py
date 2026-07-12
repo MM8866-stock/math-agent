@@ -1,5 +1,7 @@
 """模型服务密钥的加密、解密和展示掩码。"""
 
+from dataclasses import dataclass
+
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import settings
@@ -11,6 +13,12 @@ class ModelSecretConfigurationError(RuntimeError):
 
 class ModelSecretDecryptionError(RuntimeError):
     """模型密钥无法使用当前主密钥解密。"""
+
+
+@dataclass(frozen=True)
+class DecryptedModelSecret:
+    plaintext: str
+    needs_rotation: bool
 
 
 def _build_fernet(encryption_key: str | None) -> Fernet:
@@ -40,13 +48,47 @@ def encrypt_secret(secret: str, *, encryption_key: str | None = None) -> bytes:
 def decrypt_secret(ciphertext: bytes, *, encryption_key: str | None = None) -> str:
     """使用 Fernet 解密数据库密文。"""
 
+    return decrypt_secret_with_rotation(
+        ciphertext,
+        encryption_key=encryption_key,
+    ).plaintext
+
+
+def decrypt_secret_with_rotation(
+    ciphertext: bytes,
+    *,
+    encryption_key: str | None = None,
+    previous_encryption_keys: list[str] | tuple[str, ...] | None = None,
+) -> DecryptedModelSecret:
+    """依次使用当前及历史 Fernet 密钥解密，并标记是否需要轮换。"""
+
+    current_fernet = _build_fernet(encryption_key)
     try:
-        plaintext = _build_fernet(encryption_key).decrypt(ciphertext)
-    except InvalidToken as exc:
-        raise ModelSecretDecryptionError(
-            "Stored model secret cannot be decrypted with the configured key"
-        ) from exc
-    return plaintext.decode()
+        plaintext = current_fernet.decrypt(ciphertext)
+        return DecryptedModelSecret(
+            plaintext=plaintext.decode(),
+            needs_rotation=False,
+        )
+    except InvalidToken:
+        pass
+
+    configured_previous_keys = (
+        settings.MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS
+        if previous_encryption_keys is None
+        else previous_encryption_keys
+    )
+    for previous_key in configured_previous_keys:
+        try:
+            plaintext = _build_fernet(previous_key).decrypt(ciphertext)
+        except InvalidToken:
+            continue
+        return DecryptedModelSecret(
+            plaintext=plaintext.decode(),
+            needs_rotation=True,
+        )
+    raise ModelSecretDecryptionError(
+        "Stored model secret cannot be decrypted with the configured keys"
+    )
 
 
 def mask_secret(secret: str) -> str:

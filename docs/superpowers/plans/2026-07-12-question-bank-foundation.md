@@ -365,6 +365,15 @@ Expected: FAIL on missing endpoints/services.
 
 Add required `MODEL_SECRET_ENCRYPTION_KEY` without a weak default. `secrets.py` uses `cryptography.fernet.Fernet` to encrypt/decrypt values and masks only the last four characters. Provider create/patch accepts `api_key`; responses expose only `has_api_key` and `key_mask`. Empty replacement keeps the old key; explicit replacement runs through a separate request flag. Binding drafts support only purpose `question_embedding` in this release and validate model, `dimension=1024`, `encoding_format="float"`, timeout, retry, batch-size, concurrency, and vector-text version. All settings routes use `require_admin` and write audit events.
 
+Task 6A 安全加固约束：
+
+- Provider URL 仅允许 HTTPS 公网目标；每次连接前重新解析全部 A/AAAA，任一地址非公网即拒绝。
+- 实际 TCP 连接固定到本次校验通过的 IP，HTTP Host 与 TLS SNI 保留原域名；禁止 redirect，避免 DNS 重绑定绕过。
+- 外部响应使用 streaming 限制为 1 MiB，并同时设置 connect/read/write/pool timeout 与整次请求 deadline。
+- 外部 HTTP 前结束数据库读事务；响应后短事务 `FOR UPDATE` 并复核 provider version，冲突返回 409。
+- PATCH/test/disable/delete 必须携带 version；密钥支持 current key 加密、previous keys 解密，并在下一次写入时重加密。
+- 审计、业务错误与外部响应处理不得记录 Authorization、API Key 或 Fernet key。
+
 - [ ] **Step 4: Run settings and security tests**
 
 Run: `cd backend && python -m pytest tests/test_settings_api.py tests/test_security.py -v`

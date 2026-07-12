@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from pydantic import model_validator
+from cryptography.fernet import Fernet
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 # 开发用弱密钥占位；生产环境必须覆盖，否则令牌可被任何人伪造。
@@ -63,6 +64,7 @@ class Settings(BaseSettings):
 
     # 模型服务 API Key 的 Fernet 主密钥；开发环境可暂不配置。
     MODEL_SECRET_ENCRYPTION_KEY: str = ""
+    MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: list[str] = Field(default_factory=list)
 
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。
@@ -124,6 +126,21 @@ class Settings(BaseSettings):
                 "MODEL_SECRET_ENCRYPTION_KEY must be configured before running "
                 "in production."
             )
+        if self.MODEL_SECRET_ENCRYPTION_KEY.strip():
+            try:
+                Fernet(self.MODEL_SECRET_ENCRYPTION_KEY.encode())
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "MODEL_SECRET_ENCRYPTION_KEY must be a valid Fernet key"
+                ) from exc
+        for previous_key in self.MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS:
+            try:
+                Fernet(previous_key.encode())
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS must contain only "
+                    "valid Fernet keys"
+                ) from exc
         return self
 
 
