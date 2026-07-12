@@ -1,6 +1,9 @@
 # 组卷网 refresh 草稿自动匹配既有正式题
 
-> **迁移状态：Superpowers brainstorming 草案，尚未批准实施。**  
+> **已停止：本设计已被 `2026-07-12-question-bank-import-redesign-design.md` 替代。**
+> 新设计将试卷定义为不可变资产，重复试卷直接复用，不再创建 refresh 版本，因此本方案不再进入实施计划或编码阶段。
+
+> **迁移状态：Superpowers brainstorming 草案，尚未批准实施。**
 > 来源：`.trellis/tasks/07-08-zjw-refresh-auto-match/`。原 Trellis PRD 已迁入，但必须补完匹配身份、审计契约和前端原型后，再由用户分段确认。
 
 ## 已确认的产品决策
