@@ -364,13 +364,22 @@ EMBEDDING_MAX_ATTEMPTS=3
 建议字段：
 
 - UUID 主键。
-- `question_id` 或 `candidate_id`。
+- 互斥的 `question_id` 或 `candidate_id`。
 - `embedding_model`。
 - `embedding_dimension` 和 `output_dtype`。
 - `embedding_version`。
 - `content_hash`。
 - `embedding` 向量。
 - 创建时间。
+
+约束与索引：
+
+- 数据库 `CHECK` 保证 `question_id` 和 `candidate_id` 有且仅有一个非空。
+- 正式题使用局部唯一索引 `UNIQUE(question_id, embedding_version)`。
+- 候选题使用局部唯一索引 `UNIQUE(candidate_id, embedding_version)`。
+- HNSW 索引只覆盖 `question_id IS NOT NULL` 的正式题向量；候选题向量主要作为查询向量，不建立长期检索索引。
+- 候选题创建正式题时复制同版本向量到新的正式题向量行，不转移或删除候选题向量。
+- 向量列使用 `vector(1024)`，距离度量统一使用 cosine distance。
 
 向量文本只包含：
 
