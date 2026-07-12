@@ -526,7 +526,6 @@ def _create_questions() -> None:
         sa.Column("stage", sa.String(64), nullable=True),
         sa.Column("grade", sa.String(64), nullable=True),
         sa.Column("knowledge_points", postgresql.JSONB(), nullable=True),
-        sa.Column("difficulty", sa.Integer(), nullable=True),
         sa.Column("difficulty_score", sa.Integer(), nullable=True),
         sa.Column("difficulty_label", sa.String(64), nullable=True),
         sa.Column(
