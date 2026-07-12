@@ -40,13 +40,21 @@ BLOCKED_PATH_TOKENS = (
     "user",
     "account",
 )
-SENSITIVE_QUERY_KEYS = {"cookie", "token", "access_token", "auth", "session", "password"}
+SENSITIVE_QUERY_KEYS = {
+    "accesstoken", "apikey", "auth", "authorization", "cookie", "idtoken",
+    "jwt", "key", "password", "refreshtoken", "secret", "session",
+    "signature", "token",
+}
 TRACKING_QUERY_KEYS = {
     "from",
     "spm",
     "source",
     "track",
     "tracking_id",
+}
+ALLOWED_QUERY_KEYS = {
+    "a", "area", "b", "city", "difficulty", "exam_type", "grade", "page",
+    "province", "subject", "type", "version", "worker", "year",
 }
 
 
@@ -102,7 +110,7 @@ def normalize_url(raw_url: str) -> str:
         sorted(
             (key, value)
             for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-            if not _is_tracking_query_key(key)
+            if not _is_tracking_query_key(key) and key.lower() in ALLOWED_QUERY_KEYS
         ),
         doseq=True,
     )
@@ -208,6 +216,12 @@ def extract_source_external_id(url: str) -> str | None:
     return match.group("external_id") if match else None
 
 
+def contains_sensitive_query(raw_url: str) -> bool:
+    """Return whether raw input contains a credential-like query key."""
+
+    return _contains_sensitive_query(urlsplit(raw_url.strip()).query)
+
+
 def is_supported_list_url(url: str) -> bool:
     """Return whether a normalized URL is an approved public paper list URL."""
 
@@ -276,7 +290,10 @@ def _is_blocked_path(path: str) -> bool:
 
 
 def _contains_sensitive_query(query: str) -> bool:
-    return any(key.lower() in SENSITIVE_QUERY_KEYS for key, _ in parse_qsl(query, keep_blank_values=True))
+    return any(
+        re.sub(r"[^a-z0-9]", "", key.lower()) in SENSITIVE_QUERY_KEYS
+        for key, _ in parse_qsl(query, keep_blank_values=True)
+    )
 
 
 def _is_tracking_query_key(key: str) -> bool:

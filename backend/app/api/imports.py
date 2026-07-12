@@ -22,6 +22,7 @@ from app.tasks.discovery_tasks import (
     ZjwDiscoveryDispatcher,
     get_zjw_discovery_dispatcher,
 )
+from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
 
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -66,6 +67,7 @@ class ZjwBatchResponse(BaseModel):
     reason: str | None
     cancel_requested: bool
     polling_url: str
+    dispatch_pending: bool = False
 
 
 @router.post("/file", response_model=FileImportResponse)
@@ -123,6 +125,12 @@ async def import_zjw_batch(
     """Commit a pending batch, then dispatch background discovery."""
 
     try:
+        raw_lines = request.urls.splitlines() if isinstance(request.urls, str) else request.urls
+        if any(contains_sensitive_query(line) for line in raw_lines):
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "URL query contains forbidden credential fields",
+            )
         batch = await create_zjw_batch(
             db,
             urls=request.urls,
@@ -131,7 +139,20 @@ async def import_zjw_batch(
             auto_paginate=request.auto_paginate,
             identity=identity,
         )
-        await dispatcher.dispatch(batch.id)
+        dispatch_pending = False
+        try:
+            await dispatcher.dispatch(batch.id)
+        except Exception:
+            dispatch_pending = True
+            await append_audit_event(
+                db,
+                entity_type="import_batch",
+                entity_id=batch.id,
+                action="import.zjw_dispatch_failed",
+                actor=identity,
+                evidence={"retryable": True},
+            )
+            await db.commit()
     except BusinessError:
         raise
     except Exception as exc:
@@ -140,7 +161,7 @@ async def import_zjw_batch(
             ErrorCode.INTERNAL_ERROR,
             "ZJW discovery batch could not be created",
         ) from exc
-    return _zjw_batch_response(batch)
+    return _zjw_batch_response(batch, dispatch_pending=dispatch_pending)
 
 
 @router.get("/batches/{batch_id}", response_model=ZjwBatchResponse)
@@ -202,6 +223,8 @@ async def cancel_import_discovery(
             .values(
                 cancel_requested=True,
                 discovery_status=ImportBatchDiscoveryStatus.cancelled,
+                discovery_run_token=None,
+                discovery_lease_expires_at=None,
                 error_summary={
                     "reason": "cancel_requested",
                     "cancelled_at": now.isoformat(),
@@ -250,7 +273,11 @@ async def cancel_import_discovery(
     return _zjw_batch_response(batch)
 
 
-def _zjw_batch_response(batch: ImportBatch) -> ZjwBatchResponse:
+def _zjw_batch_response(
+    batch: ImportBatch,
+    *,
+    dispatch_pending: bool = False,
+) -> ZjwBatchResponse:
     reason = batch.error_summary.get("reason") if batch.error_summary else None
     return ZjwBatchResponse(
         batch_id=batch.id,
@@ -263,4 +290,5 @@ def _zjw_batch_response(batch: ImportBatch) -> ZjwBatchResponse:
         reason=reason,
         cancel_requested=batch.cancel_requested,
         polling_url=f"/api/v1/imports/batches/{batch.id}",
+        dispatch_pending=dispatch_pending,
     )

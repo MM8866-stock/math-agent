@@ -106,6 +106,8 @@ Expected: FAIL on missing discovery service.
 
 Classify each submitted line as detail/list/duplicate/invalid. Persist the original lines and options unchanged in `input_payload`. Follow parsed real next links; wait randomly 5–10 seconds between list pages; stop at no-next-link; pause on three empty pages, repeated page fingerprint, captcha, expired login, or access restriction; hard-stop at 1000 pages or 20000 papers. For each detail URL, canonicalize it and atomically create either a new paper+job or a `skipped_duplicate` job pointing at the existing paper.
 
+Use `import_batches.pending` as the durable dispatch intent. API dispatch failures remain HTTP 202 and are recovered by the single `reconcile_discovery_batches` task, triggered by Celery beat and worker startup. Workers atomically claim pending or expired-running batches with a UUID run token and expiring lease; every progress and terminal update must match that token. The shared safe HTTPS client resolves all A/AAAA records on each attempt, rejects any non-public address, pins the validated IP while retaining Host/TLS SNI, disables redirects, and enforces total timeout and response-size limits.
+
 - [ ] **Step 4: Run discovery tests**
 
 Run: `cd backend && python -m pytest tests/test_zjw_discovery.py tests/test_import_zjw_api.py -v`

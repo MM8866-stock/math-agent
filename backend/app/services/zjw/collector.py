@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -13,6 +14,13 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 import httpx
+
+from app.services.safe_http import (
+    PinnedAsyncHTTPTransport,
+    PublicResolver,
+    SystemPublicResolver,
+    resolve_public_https_target,
+)
 
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
@@ -93,11 +101,16 @@ class SafeHtmlFetcher:
         self,
         *,
         client: httpx.AsyncClient | None = None,
+        resolver: PublicResolver | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         user_agent: str = DEFAULT_USER_AGENT,
     ) -> None:
         self._client = client
+        self._resolver = resolver or SystemPublicResolver()
+        self._transport = transport
+        self._total_timeout = timeout_seconds
         self._timeout = httpx.Timeout(timeout_seconds)
         self._max_response_bytes = max_response_bytes
         self._headers = {
@@ -110,8 +123,22 @@ class SafeHtmlFetcher:
         normalized = normalize_url(url)
         if self._client is not None:
             return await self._fetch(self._client, normalized)
-        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
-            return await self._fetch(client, normalized)
+        target = await resolve_public_https_target(
+            normalized,
+            resolver=self._resolver,
+            approved_hosts={"zujuan.xkw.com"},
+        )
+        transport = self._transport or PinnedAsyncHTTPTransport(target)
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=self._timeout,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            return await asyncio.wait_for(
+                self._fetch(client, normalized),
+                timeout=self._total_timeout,
+            )
 
     async def _fetch(self, client: httpx.AsyncClient, url: str) -> FetchedHtml:
         current_url = url
@@ -126,14 +153,7 @@ class SafeHtmlFetcher:
                 follow_redirects=False,
             ) as response:
                 if response.is_redirect:
-                    location = response.headers.get("location")
-                    if not location or redirect_count >= MAX_REDIRECTS:
-                        raise UnsafeRedirect("redirect_limit_or_missing_location")
-                    try:
-                        current_url = normalize_url(urljoin(current_url, location))
-                    except UnsupportedSourceUrl as exc:
-                        raise UnsafeRedirect("redirect_to_unapproved_host") from exc
-                    continue
+                    raise UnsafeRedirect("redirects_are_not_allowed")
 
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "text/html").lower()
@@ -206,10 +226,11 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
                 source_title=_clean_title(anchor.get_text(" ", strip=True)),
             )
         )
+    next_url = _next_page_url(soup, page_url)
     return ParsedListPage(
         details=tuple(details),
-        next_url=_next_page_url(soup, page_url),
-        fingerprint=_page_fingerprint(soup, details),
+        next_url=next_url,
+        fingerprint=_page_fingerprint(soup, details, next_url),
         restriction_reason=None,
     )
 
@@ -278,10 +299,15 @@ def _restriction_reason(soup: BeautifulSoup) -> str | None:
 def _page_fingerprint(
     soup: BeautifulSoup,
     details: tuple[CollectedDetail, ...] | list[CollectedDetail],
+    next_url: str | None = None,
 ) -> str:
-    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).strip()
-    identities = sorted(detail.canonical_url for detail in details)
-    payload = f"{text}\n{'|'.join(identities)}".encode("utf-8")
+    identities = sorted({detail.canonical_url for detail in details})
+    pagination = sorted(
+        " ".join(sorted(str(value) for value in anchor.get("class", [])))
+        for anchor in soup.select("a[href]")
+        if anchor.get("rel") or "page" in " ".join(anchor.get("class", [])).lower()
+    )
+    payload = f"{'|'.join(identities)}\n{next_url or ''}\n{'|'.join(pagination)}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 

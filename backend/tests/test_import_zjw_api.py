@@ -36,6 +36,11 @@ class CommitCheckingDispatcher:
         return "fake-discovery-task"
 
 
+class FailingDispatcher:
+    async def dispatch(self, batch_id: uuid.UUID) -> str:
+        raise RuntimeError("redis://user:secret@broker/internal")
+
+
 def _override_dispatcher(dispatcher: CommitCheckingDispatcher) -> None:
     from app.main import app
 
@@ -66,6 +71,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
     assert payload["status"] == "pending"
     assert payload["scanned_pages"] == 0
     assert payload["discovered"] == 0
+    assert payload["dispatch_pending"] is False
     assert payload["polling_url"] == f"/api/v1/imports/batches/{payload['batch_id']}"
     assert dispatcher.committed_before_dispatch is True
     assert dispatcher.calls == [uuid.UUID(payload["batch_id"])]
@@ -83,6 +89,55 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_failure_keeps_pending_outbox_and_returns_202_without_broker_leak(
+    unauthenticated_client,
+    db_session,
+):
+    from app.main import app
+
+    app.dependency_overrides[get_zjw_discovery_dispatcher] = lambda: FailingDispatcher()
+    response = await unauthenticated_client.post(
+        "/api/v1/imports/zjw-batches",
+        headers=_headers(USER_ID),
+        json={"urls": [DETAIL_URL]},
+    )
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["status"] == "pending"
+    assert payload["dispatch_pending"] is True
+    assert "redis" not in response.text.lower()
+    batch_id = uuid.UUID(payload["batch_id"])
+    batch = await db_session.get(ImportBatch, batch_id)
+    assert batch.discovery_status is ImportBatchDiscoveryStatus.pending
+    audit = await db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == batch_id,
+            AuditEvent.action == "import.zjw_dispatch_failed",
+        )
+    )
+    assert audit is not None
+    assert "redis" not in str(audit.evidence).lower()
+
+
+@pytest.mark.asyncio
+async def test_sensitive_query_rejects_entire_request_without_persisting_raw_input(
+    unauthenticated_client,
+    db_session,
+):
+    before = len((await db_session.scalars(select(ImportBatch))).all())
+    response = await unauthenticated_client.post(
+        "/api/v1/imports/zjw-batches",
+        headers=_headers(USER_ID),
+        json={"urls": [f"{DETAIL_URL}?refresh_token=secret"]},
+    )
+    after = len((await db_session.scalars(select(ImportBatch))).all())
+    assert response.status_code == 400
+    assert after == before
+    assert "secret" not in response.text
 
 
 @pytest.mark.asyncio
@@ -128,6 +183,8 @@ async def test_paused_cancel_immediately_sets_terminal_state_timestamp_and_audit
     stored = await db_session.get(ImportBatch, batch_id)
     assert stored is not None
     assert stored.discovery_status is ImportBatchDiscoveryStatus.cancelled
+    assert stored.discovery_run_token is None
+    assert stored.discovery_lease_expires_at is None
     assert stored.cancel_requested is True
     assert stored.updated_at >= original_updated_at
     assert stored.error_summary["reason"] == "cancel_requested"

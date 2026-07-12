@@ -35,6 +35,11 @@ class ImportBatch(Base):
         Index(
             "idx_import_batches_created_by_created", "created_by", "created_at"
         ),
+        Index(
+            "idx_import_batches_discovery_lease",
+            "discovery_status",
+            "discovery_lease_expires_at",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -71,6 +76,10 @@ class ImportBatch(Base):
         Boolean, nullable=False, server_default="false"
     )
     error_summary: Mapped[dict | None] = mapped_column(JSONB)
+    discovery_run_token: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    discovery_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     __mapper_args__ = {"version_id_col": version}
     created_at: Mapped[datetime] = mapped_column(

@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -14,7 +15,11 @@ from app.models import (
     Paper,
 )
 from app.services.zjw.collector import FetchedHtml
-from app.tasks.discovery_tasks import run_zjw_discovery_worker
+from app.tasks.discovery_tasks import (
+    claim_discovery_batch,
+    reconcile_discovery_batches,
+    run_zjw_discovery_worker,
+)
 from app.tasks.celery_app import celery_app
 from tests.conftest import TestSessionLocal
 
@@ -28,6 +33,67 @@ DETAIL_2 = "https://zujuan.xkw.com/gzsx/shijuan/960002p1.html"
 
 def test_celery_app_includes_discovery_task_module():
     assert "app.tasks.discovery_tasks" in celery_app.conf.include
+    assert celery_app.conf.task_reject_on_worker_lost is True
+    assert celery_app.conf.task_acks_on_failure_or_timeout is False
+    assert "reconcile-zjw-discovery-batches" in celery_app.conf.beat_schedule
+
+
+class RecordingDispatcher:
+    def __init__(self):
+        self.calls = []
+
+    async def dispatch(self, batch_id):
+        self.calls.append(batch_id)
+        return "recovered"
+
+
+@pytest.mark.asyncio
+async def test_only_one_duplicate_worker_claims_pending_batch(setup_database):
+    batch_id = await _create_batch([LIST_1])
+    first, second = await asyncio.gather(
+        claim_discovery_batch(batch_id, TestSessionLocal),
+        claim_discovery_batch(batch_id, TestSessionLocal),
+    )
+    assert sorted(value is not None for value in (first, second)) == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_reconciler_recovers_expired_running_and_stale_token_cannot_finish(setup_database):
+    batch_id = await _create_batch([LIST_1])
+    first = await claim_discovery_batch(batch_id, TestSessionLocal)
+    assert first is not None
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        batch.discovery_lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await session.commit()
+    dispatcher = RecordingDispatcher()
+    await reconcile_discovery_batches(session_factory=TestSessionLocal, dispatcher=dispatcher)
+    assert batch_id in dispatcher.calls
+    second = await claim_discovery_batch(batch_id, TestSessionLocal)
+    assert second is not None
+    assert second.run_token != first.run_token
+    from app.tasks import discovery_tasks as task_module
+
+    updated = await task_module._mark_terminal(
+        batch_id,
+        ImportBatchDiscoveryStatus.completed,
+        None,
+        TestSessionLocal,
+        run_token=first.run_token,
+        checkpoint=None,
+    )
+    assert updated is False
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        audit = await session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.entity_id == batch_id,
+                AuditEvent.action == "import.zjw_dispatch_recovered",
+            )
+        )
+    assert batch.discovery_run_token == second.run_token
+    assert batch.discovery_status is ImportBatchDiscoveryStatus.running
+    assert audit is not None
 
 
 def _page(detail: str | None = None, next_url: str | None = None) -> str:
@@ -185,6 +251,10 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
         sleeper=lambda _: None,
         random_wait=lambda: 0,
     )
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        batch.discovery_status = ImportBatchDiscoveryStatus.pending
+        await session.commit()
     await run_zjw_discovery_worker(
         batch_id,
         fetch=FakeFetcher({LIST_2: _page(detail_2)}),

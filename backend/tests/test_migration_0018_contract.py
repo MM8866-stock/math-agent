@@ -181,6 +181,27 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
     assert not EXPECTED_BUSINESS_TABLES & tenant_tables
 
 
+def test_0018_import_batches_have_discovery_lease_columns_and_index(migrated_database):
+    columns = set(
+        migrated_database.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name='import_batches'"
+            )
+        ).scalars()
+    )
+    indexes = set(
+        migrated_database.execute(
+            text(
+                "SELECT indexname FROM pg_indexes "
+                "WHERE schemaname='public' AND tablename='import_batches'"
+            )
+        ).scalars()
+    )
+    assert {"discovery_run_token", "discovery_lease_expires_at"} <= columns
+    assert "idx_import_batches_discovery_lease" in indexes
+
+
 def test_0018_questions_use_identity_without_legacy_difficulty(migrated_database):
     question_columns = {
         row.column_name: row

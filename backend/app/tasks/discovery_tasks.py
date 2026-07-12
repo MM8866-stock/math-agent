@@ -6,12 +6,14 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import logging
 import random
 import uuid
 
 import httpx
-from sqlalchemy import select, update
+from celery.signals import worker_ready
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -52,12 +54,14 @@ TERMINAL_STATUSES = (
 )
 MAX_PAGES = 1_000
 MAX_DETAILS = 20_000
+LEASE_SECONDS = 120
 
 
 @dataclass(frozen=True)
 class WorkerBatch:
     input_payload: dict
     checkpoint: dict
+    run_token: uuid.UUID
 
 
 class ZjwDiscoveryDispatcher:
@@ -70,6 +74,71 @@ class ZjwDiscoveryDispatcher:
 
 def get_zjw_discovery_dispatcher() -> ZjwDiscoveryDispatcher:
     return ZjwDiscoveryDispatcher()
+
+
+async def reconcile_discovery_batches(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    dispatcher: ZjwDiscoveryDispatcher,
+) -> None:
+    now = datetime.now(timezone.utc)
+    async with session_factory() as session, session.begin():
+        expired_ids = list(
+            await session.scalars(
+                update(ImportBatch)
+                .where(
+                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.running,
+                    ImportBatch.discovery_lease_expires_at < now,
+                    ImportBatch.cancel_requested.is_(False),
+                )
+                .values(
+                    discovery_status=ImportBatchDiscoveryStatus.pending,
+                    discovery_run_token=None,
+                    discovery_lease_expires_at=None,
+                    version=ImportBatch.version + 1,
+                )
+                .returning(ImportBatch.id)
+            )
+        )
+        for batch_id in expired_ids:
+            await append_audit_event(
+                session,
+                entity_type="import_batch",
+                entity_id=batch_id,
+                action="import.zjw_dispatch_recovered",
+                actor=None,
+                reason="discovery_lease_expired",
+            )
+        pending_ids = list(
+            await session.scalars(
+                select(ImportBatch.id).where(
+                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.pending,
+                    ImportBatch.cancel_requested.is_(False),
+                )
+            )
+        )
+    for batch_id in pending_ids:
+        try:
+            await dispatcher.dispatch(batch_id)
+            async with session_factory() as session, session.begin():
+                await append_audit_event(
+                    session,
+                    entity_type="import_batch",
+                    entity_id=batch_id,
+                    action="import.zjw_dispatch_recovered",
+                    actor=None,
+                    reason="pending_outbox_reconciled",
+                )
+        except Exception:
+            async with session_factory() as session, session.begin():
+                await append_audit_event(
+                    session,
+                    entity_type="import_batch",
+                    entity_id=batch_id,
+                    action="import.zjw_dispatch_failed",
+                    actor=None,
+                    evidence={"retryable": True},
+                )
 
 
 @celery_app.task(bind=True, name="app.tasks.discover_zjw_batch")
@@ -95,6 +164,27 @@ def discover_zjw_batch_task(self, batch_id: str) -> None:
     asyncio.run(run())
 
 
+@celery_app.task(name="app.tasks.reconcile_discovery_batches")
+def reconcile_discovery_batches_task() -> None:
+    async def run() -> None:
+        engine = create_async_engine(settings.DATABASE_URL_ASYNC, poolclass=NullPool)
+        factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            await reconcile_discovery_batches(
+                session_factory=factory,
+                dispatcher=ZjwDiscoveryDispatcher(),
+            )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+@worker_ready.connect
+def _reconcile_on_worker_ready(**kwargs) -> None:
+    reconcile_discovery_batches_task.delay()
+
+
 async def run_zjw_discovery_worker(
     batch_id: uuid.UUID,
     *,
@@ -106,7 +196,7 @@ async def run_zjw_discovery_worker(
     """Discover one batch with a fresh transaction for every control/page update."""
 
     try:
-        claimed = await _claim_batch(batch_id, session_factory)
+        claimed = await claim_discovery_batch(batch_id, session_factory)
         if claimed is None:
             return
         classified = classify_submitted_urls(claimed.input_payload["urls"])
@@ -129,6 +219,7 @@ async def run_zjw_discovery_worker(
                 ImportBatchDiscoveryStatus.failed,
                 "no_valid_urls",
                 session_factory,
+                run_token=claimed.run_token,
                 checkpoint=checkpoint,
                 audit_action="import.zjw_discovery_failed",
             )
@@ -141,17 +232,18 @@ async def run_zjw_discovery_worker(
                 normalized_subject,
                 checkpoint,
                 session_factory,
+                claimed.run_token,
             )
             if not continued:
                 return
 
         wait_seconds = random_wait or (lambda: random.uniform(5.0, 10.0))
         while checkpoint.get("next_url"):
-            if not await _continue_or_cancel(batch_id, session_factory):
+            if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
                 return
             if checkpoint.get("has_fetched"):
                 await _resolve(sleeper(wait_seconds()))
-                if not await _continue_or_cancel(batch_id, session_factory):
+                if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
                     return
 
             current_url = str(checkpoint["next_url"])
@@ -161,11 +253,12 @@ async def run_zjw_discovery_worker(
                     ImportBatchDiscoveryStatus.paused,
                     "page_url_cycle",
                     session_factory,
+                    run_token=claimed.run_token,
                     checkpoint=checkpoint,
                     audit_action="import.zjw_discovery_paused",
                 )
                 return
-            snapshot = await _read_batch(batch_id, session_factory)
+            snapshot = await _read_batch(batch_id, session_factory, claimed.run_token)
             if snapshot is None or snapshot.discovery_status in TERMINAL_STATUSES:
                 return
             if snapshot.pages_scanned >= MAX_PAGES:
@@ -174,6 +267,7 @@ async def run_zjw_discovery_worker(
                     ImportBatchDiscoveryStatus.paused,
                     "page_limit_reached",
                     session_factory,
+                    run_token=claimed.run_token,
                     checkpoint=checkpoint,
                     audit_action="import.zjw_discovery_paused",
                 )
@@ -190,6 +284,7 @@ async def run_zjw_discovery_worker(
                         reason,
                         checkpoint,
                         session_factory,
+                        run_token=claimed.run_token,
                     )
                 else:
                     await _mark_terminal(
@@ -197,6 +292,7 @@ async def run_zjw_discovery_worker(
                         ImportBatchDiscoveryStatus.failed,
                         "fetch_failed",
                         session_factory,
+                        run_token=claimed.run_token,
                         checkpoint=checkpoint,
                         audit_action="import.zjw_discovery_failed",
                     )
@@ -207,6 +303,7 @@ async def run_zjw_discovery_worker(
                     ImportBatchDiscoveryStatus.failed,
                     "fetch_timeout",
                     session_factory,
+                    run_token=claimed.run_token,
                     checkpoint=checkpoint,
                     audit_action="import.zjw_discovery_failed",
                 )
@@ -217,6 +314,7 @@ async def run_zjw_discovery_worker(
                     ImportBatchDiscoveryStatus.failed,
                     "fetch_failed",
                     session_factory,
+                    run_token=claimed.run_token,
                     checkpoint=checkpoint,
                     audit_action="import.zjw_discovery_failed",
                 )
@@ -230,6 +328,7 @@ async def run_zjw_discovery_worker(
                     ImportBatchDiscoveryStatus.failed,
                     "unsafe_redirect_or_next_link",
                     session_factory,
+                    run_token=claimed.run_token,
                     checkpoint=checkpoint,
                     audit_action="import.zjw_discovery_failed",
                 )
@@ -244,6 +343,7 @@ async def run_zjw_discovery_worker(
                 normalized_subject=normalized_subject,
                 auto_paginate=bool(claimed.input_payload.get("auto_paginate", True)),
                 session_factory=session_factory,
+                run_token=claimed.run_token,
             )
             checkpoint = next_checkpoint
             if outcome != "continue":
@@ -254,6 +354,7 @@ async def run_zjw_discovery_worker(
             ImportBatchDiscoveryStatus.completed,
             None,
             session_factory,
+            run_token=claimed.run_token,
             checkpoint=None,
         )
     except Exception:
@@ -263,50 +364,67 @@ async def run_zjw_discovery_worker(
             ImportBatchDiscoveryStatus.failed,
             "worker_exception",
             session_factory,
+            run_token=claimed.run_token if 'claimed' in locals() and claimed else uuid.UUID(int=0),
             checkpoint=None,
             audit_action="import.zjw_discovery_failed",
         )
 
 
-async def _claim_batch(
+async def claim_discovery_batch(
     batch_id: uuid.UUID,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> WorkerBatch | None:
+    now = datetime.now(timezone.utc)
+    token = uuid.uuid4()
+    lease = now + timedelta(seconds=LEASE_SECONDS)
     async with session_factory() as session, session.begin():
-        batch = await session.scalar(
-            select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update()
-        )
-        if batch is None or batch.discovery_status in TERMINAL_STATUSES:
-            return None
-        checkpoint = (batch.error_summary or {}).get("checkpoint") or {}
-        if batch.cancel_requested:
-            batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
-            batch.error_summary = {"reason": "cancel_requested"}
-            await append_audit_event(
-                session,
-                entity_type="import_batch",
-                entity_id=batch_id,
-                action="import.zjw_discovery_cancelled",
-                actor=None,
-                reason="cancel_requested",
+        row = (
+            await session.execute(
+                update(ImportBatch)
+                .where(
+                    ImportBatch.id == batch_id,
+                    ImportBatch.cancel_requested.is_(False),
+                    or_(
+                        ImportBatch.discovery_status == ImportBatchDiscoveryStatus.pending,
+                        (
+                            ImportBatch.discovery_status == ImportBatchDiscoveryStatus.running
+                        )
+                        & (ImportBatch.discovery_lease_expires_at < now),
+                    ),
+                )
+                .values(
+                    discovery_status=ImportBatchDiscoveryStatus.running,
+                    discovery_run_token=token,
+                    discovery_lease_expires_at=lease,
+                    version=ImportBatch.version + 1,
+                )
+                .returning(ImportBatch.input_payload, ImportBatch.error_summary)
             )
+        ).one_or_none()
+        if row is None:
             return None
-        batch.discovery_status = ImportBatchDiscoveryStatus.running
-        batch.error_summary = {"checkpoint": checkpoint}
-        return WorkerBatch(input_payload=dict(batch.input_payload), checkpoint=dict(checkpoint))
+        checkpoint = (row.error_summary or {}).get("checkpoint") or {}
+        return WorkerBatch(dict(row.input_payload), dict(checkpoint), token)
 
 
 async def _read_batch(
     batch_id: uuid.UUID,
     session_factory: async_sessionmaker[AsyncSession],
+    run_token: uuid.UUID,
 ) -> ImportBatch | None:
     async with session_factory() as session:
-        return await session.get(ImportBatch, batch_id)
+        return await session.scalar(
+            select(ImportBatch).where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_run_token == run_token,
+            )
+        )
 
 
 async def _continue_or_cancel(
     batch_id: uuid.UUID,
     session_factory: async_sessionmaker[AsyncSession],
+    run_token: uuid.UUID,
 ) -> bool:
     async with session_factory() as session:
         row = (
@@ -314,7 +432,10 @@ async def _continue_or_cancel(
                 select(
                     ImportBatch.cancel_requested,
                     ImportBatch.discovery_status,
-                ).where(ImportBatch.id == batch_id)
+                ).where(
+                    ImportBatch.id == batch_id,
+                    ImportBatch.discovery_run_token == run_token,
+                )
             )
         ).one_or_none()
     if row is None or row.discovery_status in TERMINAL_STATUSES:
@@ -326,6 +447,7 @@ async def _continue_or_cancel(
         ImportBatchDiscoveryStatus.cancelled,
         "cancel_requested",
         session_factory,
+        run_token=run_token,
         checkpoint=None,
         audit_action="import.zjw_discovery_cancelled",
     )
@@ -338,15 +460,21 @@ async def _persist_detail_batch(
     normalized_subject: str,
     checkpoint: dict,
     session_factory: async_sessionmaker[AsyncSession],
+    run_token: uuid.UUID,
 ) -> bool:
     async with session_factory() as session, session.begin():
         batch = await session.scalar(
-            select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update()
+            select(ImportBatch).where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_run_token == run_token,
+            ).with_for_update()
         )
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
             return False
         if batch.cancel_requested:
             batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
             return False
         remaining = max(0, MAX_DETAILS - batch.discovered_count)
@@ -364,6 +492,7 @@ async def _persist_detail_batch(
         batch.created_count += created
         batch.duplicate_skipped_count += skipped
         batch.error_summary = {"checkpoint": checkpoint}
+        batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
         if len(unrecorded) > remaining:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.error_summary = {"reason": "detail_limit_reached", "checkpoint": checkpoint}
@@ -382,17 +511,23 @@ async def _persist_page(
     normalized_subject: str,
     auto_paginate: bool,
     session_factory: async_sessionmaker[AsyncSession],
+    run_token: uuid.UUID,
 ) -> tuple[str, dict]:
     next_checkpoint = deepcopy(checkpoint)
     next_checkpoint["has_fetched"] = True
     async with session_factory() as session, session.begin():
         batch = await session.scalar(
-            select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update()
+            select(ImportBatch).where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_run_token == run_token,
+            ).with_for_update()
         )
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
             return "stop", next_checkpoint
         if batch.cancel_requested:
             batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
             await append_audit_event(
                 session,
@@ -408,6 +543,8 @@ async def _persist_page(
         if parsed.restriction_reason:
             batch.restricted_count += 1
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {
                 "reason": parsed.restriction_reason,
                 "checkpoint": next_checkpoint,
@@ -416,6 +553,8 @@ async def _persist_page(
             return "paused", next_checkpoint
         if parsed.fingerprint in next_checkpoint["page_fingerprints"]:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {
                 "reason": "repeated_page_fingerprint",
                 "checkpoint": next_checkpoint,
@@ -455,6 +594,8 @@ async def _persist_page(
         batch.duplicate_skipped_count += skipped
         if len(unrecorded) > remaining:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {
                 "reason": "detail_limit_reached",
                 "checkpoint": next_checkpoint,
@@ -463,6 +604,8 @@ async def _persist_page(
             return "paused", next_checkpoint
         if next_checkpoint["consecutive_empty_pages"] >= 3:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {
                 "reason": "consecutive_empty_pages",
                 "checkpoint": next_checkpoint,
@@ -472,6 +615,7 @@ async def _persist_page(
 
         _advance_checkpoint(next_checkpoint, list_urls, parsed.next_url, auto_paginate)
         batch.error_summary = {"checkpoint": next_checkpoint}
+        batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
         return "continue", next_checkpoint
 
 
@@ -480,18 +624,26 @@ async def _pause_restricted(
     reason: str,
     checkpoint: dict,
     session_factory: async_sessionmaker[AsyncSession],
+    run_token: uuid.UUID,
 ) -> None:
     async with session_factory() as session, session.begin():
         batch = await session.scalar(
-            select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update()
+            select(ImportBatch).where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_run_token == run_token,
+            ).with_for_update()
         )
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
             return
         if batch.cancel_requested:
             batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
+            batch.discovery_run_token = None
+            batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
             return
         batch.discovery_status = ImportBatchDiscoveryStatus.paused
+        batch.discovery_run_token = None
+        batch.discovery_lease_expires_at = None
         batch.restricted_count += 1
         batch.error_summary = {"reason": reason, "checkpoint": checkpoint}
         await _audit_pause(session, batch_id, reason, batch)
@@ -503,12 +655,15 @@ async def _mark_terminal(
     reason: str | None,
     session_factory: async_sessionmaker[AsyncSession],
     *,
+    run_token: uuid.UUID,
     checkpoint: dict | None,
     audit_action: str | None = None,
-) -> None:
+) -> bool:
     values = {
         "discovery_status": status,
         "version": ImportBatch.version + 1,
+        "discovery_run_token": None,
+        "discovery_lease_expires_at": None,
         "error_summary": (
             None
             if reason is None
@@ -528,6 +683,7 @@ async def _mark_terminal(
             update(ImportBatch)
             .where(
                 ImportBatch.id == batch_id,
+                ImportBatch.discovery_run_token == run_token,
                 ImportBatch.discovery_status.in_(eligible_statuses),
             )
             .values(**values)
@@ -541,6 +697,7 @@ async def _mark_terminal(
                 actor=None,
                 reason=reason,
             )
+        return bool(result.rowcount)
 
 
 async def _audit_pause(

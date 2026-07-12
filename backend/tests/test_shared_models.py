@@ -445,6 +445,11 @@ def test_editable_models_use_optimistic_version_columns():
     assert ReviewPolicy.__mapper__.version_id_col is None
 
 
+def test_import_batch_declares_discovery_lease_fields():
+    assert ImportBatch.__table__.c.discovery_run_token.nullable is True
+    assert ImportBatch.__table__.c.discovery_lease_expires_at.nullable is True
+
+
 def test_mutable_timestamped_models_touch_updated_at_on_update():
     for model in (
         ImportBatch,

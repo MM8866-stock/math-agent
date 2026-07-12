@@ -243,6 +243,8 @@ def _create_import_batches() -> None:
         sa.Column("restricted_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("cancel_requested", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("error_summary", postgresql.JSONB(), nullable=True),
+        sa.Column("discovery_run_token", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.Column("discovery_lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
         sa.Column(
             "created_at",
@@ -271,6 +273,11 @@ def _create_import_batches() -> None:
         "idx_import_batches_created_by_created",
         "import_batches",
         ["created_by", "created_at"],
+    )
+    op.create_index(
+        "idx_import_batches_discovery_lease",
+        "import_batches",
+        ["discovery_status", "discovery_lease_expires_at"],
     )
 
 

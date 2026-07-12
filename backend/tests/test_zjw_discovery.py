@@ -15,6 +15,7 @@ from app.services.zjw.collector import (
     SafeHtmlFetcher,
     UnsafeRedirect,
     parse_detail_page,
+    parse_list_page,
 )
 from app.services.zjw.url_rules import extract_source_external_id, normalize_url
 
@@ -132,6 +133,64 @@ def test_mixed_classification_preserves_lines_and_marks_duplicates_invalid_and_t
     assert classified[2].duplicate_of == 0
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["jwt", "id_token", "ACCESS-TOKEN", "refresh_token", "api_key", "key", "secret", "signature", "Auth"],
+)
+def test_sensitive_query_credentials_are_rejected_in_all_variants(key):
+    with pytest.raises(ValueError):
+        normalize_url(f"{DETAIL_10001}?{key}=credential&page=2")
+
+
+def test_query_whitelist_drops_unknown_values_but_keeps_business_pagination():
+    assert normalize_url(f"{LIST_1}&page=2&type=mock&unknown=drop") == (
+        "https://zujuan.xkw.com/gzsx/shijuan/?page=1&page=2&type=mock"
+    )
+
+
+def test_fingerprint_ignores_dynamic_text_when_links_and_pagination_are_stable():
+    first = parse_list_page(
+        _list_html((DETAIL_10001, "试卷"), next_href="?page=2", marker="10:00"),
+        LIST_1,
+    )
+    second = parse_list_page(
+        _list_html((DETAIL_10001, "试卷"), next_href="?page=2", marker="10:01"),
+        LIST_1,
+    )
+    assert first.fingerprint == second.fingerprint
+
+
+class SequencedResolver:
+    def __init__(self, batches):
+        self.batches = batches
+        self.calls = 0
+
+    async def resolve(self, hostname, port):
+        result = self.batches[self.calls]
+        self.calls += 1
+        return tuple(result)
+
+
+@pytest.mark.asyncio
+async def test_safe_fetcher_rejects_private_dns_and_rebinding_before_connect():
+    private = SafeHtmlFetcher(resolver=SequencedResolver([["127.0.0.1"]]))
+    with pytest.raises(ValueError):
+        await private(LIST_1)
+
+    resolver = SequencedResolver([["93.184.216.34"], ["127.0.0.1"]])
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            text="<html></html>",
+            headers={"content-type": "text/html"},
+        )
+    )
+    fetcher = SafeHtmlFetcher(resolver=resolver, transport=transport)
+    await fetcher(LIST_1)
+    with pytest.raises(ValueError):
+        await fetcher(LIST_1)
+
+
 def test_url_rules_require_https_exact_host_normalize_path_query_and_external_id():
     assert normalize_url(
         "HTTPS://ZUJUAN.XKW.COM/gzsx//shijuan/../shijuan/10001p1.html"
@@ -204,9 +263,9 @@ async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
     repeated = await discover_zjw_urls(
         [LIST_1],
         fetch=FakeFetcher(
-            {
-                LIST_1: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
-                LIST_2: _list_html((DETAIL_10001, "试卷"), next_href="?page=3"),
+                {
+                    LIST_1: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
+                    LIST_2: _list_html((DETAIL_10001, "试卷"), next_href="?page=2"),
             }
         ),
         sleeper=lambda _: None,
@@ -388,7 +447,7 @@ async def test_safe_fetcher_blocks_ssrf_unsafe_redirect_timeout_and_decompressio
 
 
 @pytest.mark.asyncio
-async def test_safe_fetcher_does_not_replay_cookies_across_approved_redirects():
+async def test_safe_fetcher_rejects_redirects_without_replaying_cookies():
     second_request_headers: httpx.Headers | None = None
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -410,12 +469,9 @@ async def test_safe_fetcher_does_not_replay_cookies_across_approved_redirects():
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
-        result = await SafeHtmlFetcher(client=client)(
-            "https://zujuan.xkw.com/start"
-        )
+        with pytest.raises(UnsafeRedirect):
+            await SafeHtmlFetcher(client=client)("https://zujuan.xkw.com/start")
     finally:
         await client.aclose()
 
-    assert result.url == "https://zujuan.xkw.com/final"
-    assert second_request_headers is not None
-    assert "cookie" not in second_request_headers
+    assert second_request_headers is None
