@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 _MAX_TEXT_LENGTH = 1000
 _MAX_COLLECTION_ITEMS = 100
 _MAX_NESTING_DEPTH = 10
+_MAX_CHANGE_FIELDS = 256
+_MAX_FIELD_NAME_LENGTH = 256
 _MAX_EVENT_PAYLOAD_BYTES = 64 * 1024
 _MAX_REQUEST_ID_LENGTH = 128
 _MAX_TRACE_ID_LENGTH = 128
@@ -30,6 +32,8 @@ _SENSITIVE_PARTS = {
     "bearer",
     "credential",
     "credentials",
+    "passphrase",
+    "passwd",
     "password",
     "secret",
     "token",
@@ -91,9 +95,13 @@ def _is_vector_payload(field: str, value: Any) -> bool:
 def _summarize_text(value: str) -> str | dict[str, str | int]:
     if len(value) <= _MAX_TEXT_LENGTH:
         return value
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("audit payload contains invalid Unicode") from exc
     return {
         "preview": value[:_MAX_TEXT_LENGTH],
-        "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
+        "sha256": hashlib.sha256(encoded).hexdigest(),
         "length": len(value),
     }
 
@@ -158,13 +166,16 @@ def _sanitize_value(value: Any, *, path: str, depth: int = 0) -> Any:
 
 
 def _assert_payload_budget(*payloads: Any) -> None:
-    serialized = json.dumps(
-        payloads,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
+    try:
+        serialized = json.dumps(
+            payloads,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("audit payload contains invalid Unicode") from exc
     if len(serialized) > _MAX_EVENT_PAYLOAD_BYTES:
         raise ValueError(
             f"audit payload budget exceeds {_MAX_EVENT_PAYLOAD_BYTES} bytes"
@@ -174,8 +185,17 @@ def _assert_payload_budget(*payloads: Any) -> None:
 def build_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     """Return old/new pairs for fields whose values changed."""
 
+    fields = set(old) | set(new)
+    if len(old) > _MAX_CHANGE_FIELDS or len(new) > _MAX_CHANGE_FIELDS or len(fields) > _MAX_CHANGE_FIELDS:
+        raise ValueError(
+            f"audit changes exceed {_MAX_CHANGE_FIELDS} top-level fields"
+        )
+    for field in fields:
+        if not isinstance(field, str) or len(field) > _MAX_FIELD_NAME_LENGTH:
+            raise ValueError("audit changes contain an invalid field name")
+
     changes: dict[str, Any] = {}
-    for field in sorted(set(old) | set(new)):
+    for field in sorted(fields):
         old_value = old.get(field, _MISSING)
         new_value = new.get(field, _MISSING)
         if (

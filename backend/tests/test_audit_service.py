@@ -106,6 +106,40 @@ def test_build_changes_does_not_redact_public_key() -> None:
 
 
 @pytest.mark.parametrize(
+    "field",
+    ["passwd", "dbPasswd", "passwd_hash", "passphrase", "keyPassphrase", "PASSPHRASE"],
+)
+def test_build_changes_redacts_password_aliases(field: str) -> None:
+    changes = build_changes({field: "old-plain-text"}, {field: "new-plain-text"})
+
+    assert changes[field] == {"changed": True}
+    assert "plain-text" not in json.dumps(changes)
+
+
+def test_build_changes_rejects_too_many_top_level_fields_before_processing() -> None:
+    oversized = {f"field_{index}": object() for index in range(257)}
+
+    with pytest.raises(ValueError, match="top-level fields"):
+        build_changes(oversized, oversized)
+
+
+def test_build_changes_rejects_oversized_field_names() -> None:
+    field = "f" * 257
+
+    with pytest.raises(ValueError, match="field name"):
+        build_changes({field: "old"}, {field: "new"})
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["bad-surrogate-\ud800", "x" * 1001 + "\udfff"],
+)
+def test_build_changes_normalizes_invalid_unicode_to_value_error(value: str) -> None:
+    with pytest.raises(ValueError, match="invalid Unicode"):
+        build_changes({"text": "old"}, {"text": value})
+
+
+@pytest.mark.parametrize(
     ("old_value", "new_value"),
     [
         (b"old", b"new"),
