@@ -76,9 +76,6 @@ docs/**/*.avi
 .claude/cache/
 .claude/settings.local.json
 
-# Mem0 遗留文件（已迁移到 claude-mem）
-mem0_storage.json
-
 # Superpowers 本地原型与隔离工作区
 .superpowers/
 .worktrees/
