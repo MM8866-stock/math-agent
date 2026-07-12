@@ -1,0 +1,116 @@
+"""Per-paper import and reprocessing jobs."""
+
+import enum
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class ImportJobType(str, enum.Enum):
+    initial_import = "initial_import"
+    reparse = "reparse"
+    resplit = "resplit"
+
+
+class ImportJobStatus(str, enum.Enum):
+    queued = "queued"
+    running = "running"
+    succeeded = "succeeded"
+    failed = "failed"
+    cancelled = "cancelled"
+    skipped_duplicate = "skipped_duplicate"
+    result_deleted = "result_deleted"
+
+
+class ImportJobStage(str, enum.Enum):
+    preparing_pdf = "preparing_pdf"
+    mineru = "mineru"
+    splitting = "splitting"
+    embedding = "embedding"
+    deduplicating = "deduplicating"
+    routing = "routing"
+
+
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "progress >= 0 AND progress <= 1", name="ck_import_jobs_progress_range"
+        ),
+        CheckConstraint("retry_count >= 0", name="ck_import_jobs_retry_nonnegative"),
+        Index("idx_import_jobs_batch_created", "batch_id", "created_at"),
+        Index("idx_import_jobs_paper_created", "paper_id", "created_at"),
+        Index("idx_import_jobs_status_updated", "status", "updated_at"),
+        Index(
+            "uq_import_jobs_one_running_per_paper",
+            "paper_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("import_batches.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    paper_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("papers.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    job_type: Mapped[ImportJobType] = mapped_column(
+        Enum(ImportJobType, name="import_job_type_enum", create_type=False),
+        nullable=False,
+    )
+    parent_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("import_jobs.id", ondelete="SET NULL")
+    )
+    source_url: Mapped[str | None] = mapped_column(String(2048))
+    discovered_from_url: Mapped[str | None] = mapped_column(String(2048))
+    status: Mapped[ImportJobStatus] = mapped_column(
+        Enum(ImportJobStatus, name="import_job_status_enum", create_type=False),
+        nullable=False,
+        server_default="queued",
+    )
+    current_stage: Mapped[ImportJobStage | None] = mapped_column(
+        Enum(ImportJobStage, name="import_job_stage_enum", create_type=False)
+    )
+    progress: Mapped[Decimal] = mapped_column(
+        Numeric(5, 4), nullable=False, server_default="0"
+    )
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_detail: Mapped[dict | None] = mapped_column(JSONB)
+    cancel_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    stage_states: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    stage_inputs: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    stage_outputs: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    celery_task_id: Mapped[str | None] = mapped_column(String(256))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

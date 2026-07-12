@@ -1,0 +1,460 @@
+import enum
+import os
+from pathlib import Path
+import uuid
+
+from alembic import command
+from alembic.config import Config
+from psycopg2 import sql
+import pytest
+from sqlalchemy import MetaData, Table, create_engine, inspect
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session
+
+import app.models as registered_models
+from app.models.audit_event import AuditEvent
+from app.models.embedding_rebuild_job import (
+    EmbeddingRebuildJob,
+    EmbeddingRebuildStatus,
+)
+from app.models.file import File
+from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
+from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
+from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_provider import ModelProvider
+from app.models.paper import Paper
+from app.models.paper_question import PaperQuestion
+from app.models.processing_artifact import ProcessingArtifact
+from app.models.question import Question, QuestionQuality, QuestionType
+from app.models.question_candidate import CandidateStatus, QuestionCandidate
+from app.models.question_embedding import QuestionEmbedding
+from app.models.review_policy import ReviewPolicy
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+ACTIVE_MODELS = (
+    File,
+    ImportBatch,
+    Paper,
+    ImportJob,
+    ProcessingArtifact,
+    Question,
+    QuestionCandidate,
+    PaperQuestion,
+    QuestionEmbedding,
+    AuditEvent,
+    ReviewPolicy,
+    ModelProvider,
+    ModelBinding,
+    EmbeddingRebuildJob,
+)
+
+
+def _admin_database_url():
+    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
+    if configured_url:
+        admin_url = make_url(configured_url)
+    else:
+        admin_url = URL.create(
+            "postgresql+psycopg2",
+            username=os.getenv("POSTGRES_USER", "postgres"),
+            password=os.getenv("POSTGRES_PASSWORD", "postgres"),
+            host=os.getenv("POSTGRES_HOST", "127.0.0.1"),
+            port=int(os.getenv("POSTGRES_PORT", "5432")),
+            database="postgres",
+        )
+
+    return admin_url.update_query_dict(
+        {
+            "connect_timeout": os.getenv(
+                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS", "3"
+            )
+        }
+    )
+
+
+def _postgres_is_unreachable(error):
+    message = str(error).lower()
+    return any(
+        marker in message
+        for marker in (
+            "connection refused",
+            "connection timed out",
+            "timeout expired",
+            "could not connect to server",
+            "could not translate host name",
+            "network is unreachable",
+            "no route to host",
+        )
+    )
+
+
+def _execute_database_ddl(engine, statement, database_name):
+    raw_connection = engine.raw_connection()
+    try:
+        raw_connection.autocommit = True
+        with raw_connection.cursor() as cursor:
+            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
+    finally:
+        raw_connection.close()
+
+
+@pytest.fixture(scope="module")
+def migrated_engine():
+    admin_url = _admin_database_url()
+    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    database_name = f"questionbank_models_{uuid.uuid4().hex}"
+    database_url = admin_url.set(database=database_name)
+    database_engine = None
+    database_created = False
+
+    try:
+        try:
+            with admin_engine.connect() as connection:
+                connection.exec_driver_sql("SELECT 1")
+        except OperationalError as exc:
+            if _postgres_is_unreachable(exc):
+                pytest.skip("PostgreSQL 完全不可连接，跳过共享 ORM 契约测试")
+            raise
+
+        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
+        database_created = True
+
+        alembic_config = Config()
+        alembic_config.set_main_option(
+            "script_location", str(BACKEND_ROOT / "alembic")
+        )
+        alembic_config.set_main_option(
+            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
+        )
+        legacy_env_imports = (
+            "ProcessingTask",
+            "ParsedPage",
+            "OcrBlock",
+            "QuestionDraft",
+            "QuestionLineage",
+        )
+        for model_name in legacy_env_imports:
+            setattr(registered_models, model_name, object())
+        try:
+            command.upgrade(alembic_config, "head")
+        finally:
+            for model_name in legacy_env_imports:
+                delattr(registered_models, model_name)
+
+        database_engine = create_engine(database_url, pool_pre_ping=True)
+        yield database_engine
+    finally:
+        if database_engine is not None:
+            database_engine.dispose()
+        if database_created:
+            _execute_database_ddl(
+                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
+            )
+        admin_engine.dispose()
+
+
+@pytest.fixture
+def db_session(migrated_engine):
+    with Session(migrated_engine, expire_on_commit=False) as session:
+        yield session
+        session.rollback()
+
+
+def _create_import_job(db_session):
+    batch = ImportBatch(
+        created_by=uuid.uuid4(),
+        source="local_upload",
+        input_payload={"filenames": ["paper.pdf"]},
+    )
+    paper = Paper(paper_title="测试试卷", source_provider="local_upload")
+    db_session.add_all([batch, paper])
+    db_session.flush()
+    import_job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+    )
+    db_session.add(import_job)
+    db_session.flush()
+    return paper, import_job
+
+
+def _create_question(db_session, stem_text):
+    question = Question(
+        question_type=QuestionType.choice,
+        stem_text=stem_text,
+        content_fingerprint=uuid.uuid4().hex,
+        quality_status=QuestionQuality.active,
+    )
+    db_session.add(question)
+    db_session.flush()
+    return question
+
+
+def test_registered_models_exclude_obsolete_entities():
+    for model_name in (
+        "ProcessingTask",
+        "QuestionDraft",
+        "ZjwImportUrlInput",
+        "ZjwSourcePaper",
+        "ZjwSourceQuestion",
+    ):
+        assert not hasattr(registered_models, model_name)
+
+    for model in ACTIVE_MODELS:
+        assert getattr(registered_models, model.__name__) is model
+
+
+def test_active_model_columns_and_types_match_migration(migrated_engine):
+    dialect = postgresql.dialect()
+    database_metadata = MetaData()
+
+    for model in ACTIVE_MODELS:
+        orm_table = model.__table__
+        database_table = Table(
+            orm_table.name,
+            database_metadata,
+            autoload_with=migrated_engine,
+        )
+
+        assert set(orm_table.columns.keys()) == set(database_table.columns.keys())
+        for column_name in orm_table.columns.keys():
+            orm_column = orm_table.c[column_name]
+            database_column = database_table.c[column_name]
+            assert orm_column.nullable == database_column.nullable
+            assert orm_column.type.compile(dialect=dialect) == database_column.type.compile(
+                dialect=dialect
+            )
+
+
+def test_active_business_models_have_no_tenant_id():
+    for model in ACTIVE_MODELS:
+        assert "tenant_id" not in model.__table__.columns
+
+
+def test_status_enums_match_migration_contract():
+    expected_values = {
+        ImportBatchDiscoveryStatus: (
+            "pending",
+            "running",
+            "paused",
+            "completed",
+            "failed",
+            "cancelled",
+        ),
+        ImportJobType: ("initial_import", "reparse", "resplit"),
+        ImportJobStatus: (
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "skipped_duplicate",
+            "result_deleted",
+        ),
+        ImportJobStage: (
+            "preparing_pdf",
+            "mineru",
+            "splitting",
+            "embedding",
+            "deduplicating",
+            "routing",
+        ),
+        CandidateStatus: (
+            "processing",
+            "review_required",
+            "duplicate",
+            "approved",
+            "rejected",
+            "superseded",
+        ),
+        QuestionQuality: ("active", "provisional"),
+        ModelBindingStatus: (
+            "draft",
+            "testing",
+            "ready",
+            "rebuilding",
+            "switching",
+            "active",
+            "failed",
+            "retired",
+        ),
+        EmbeddingRebuildStatus: (
+            "queued",
+            "running",
+            "failed",
+            "cancelled",
+            "ready_to_switch",
+            "completed",
+        ),
+    }
+
+    for enum_type, values in expected_values.items():
+        assert issubclass(enum_type, enum.Enum)
+        assert tuple(member.value for member in enum_type) == values
+
+    assert ImportBatch.__table__.c.discovery_status.type.name == (
+        "import_batch_discovery_status_enum"
+    )
+    assert ImportJob.__table__.c.job_type.type.name == "import_job_type_enum"
+    assert ImportJob.__table__.c.status.type.name == "import_job_status_enum"
+    assert ImportJob.__table__.c.current_stage.type.name == "import_job_stage_enum"
+    assert QuestionCandidate.__table__.c.status.type.name == (
+        "question_candidate_status_enum"
+    )
+    assert Question.__table__.c.quality_status.type.name == (
+        "question_quality_status_enum"
+    )
+    assert ModelBinding.__table__.c.status.type.name == "model_binding_status_enum"
+    assert EmbeddingRebuildJob.__table__.c.status.type.name == (
+        "embedding_rebuild_status_enum"
+    )
+
+
+def test_foreign_key_ondelete_actions_match_migration():
+    expected_actions = {
+        ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
+        ("embedding_rebuild_jobs", "old_binding_id"): "RESTRICT",
+        ("import_jobs", "batch_id"): "CASCADE",
+        ("import_jobs", "paper_id"): "RESTRICT",
+        ("import_jobs", "parent_job_id"): "SET NULL",
+        ("model_bindings", "provider_id"): "RESTRICT",
+        ("paper_questions", "candidate_id"): "SET NULL",
+        ("paper_questions", "linked_by_job_id"): "SET NULL",
+        ("paper_questions", "paper_id"): "CASCADE",
+        ("paper_questions", "question_id"): "RESTRICT",
+        ("papers", "created_by_job_id"): "SET NULL",
+        ("papers", "current_result_job_id"): "SET NULL",
+        ("papers", "standard_file_id"): "RESTRICT",
+        ("processing_artifacts", "file_id"): "RESTRICT",
+        ("processing_artifacts", "import_job_id"): "CASCADE",
+        ("question_candidates", "duplicate_of_question_id"): "RESTRICT",
+        ("question_candidates", "import_job_id"): "CASCADE",
+        ("question_embeddings", "candidate_id"): "CASCADE",
+        ("question_embeddings", "question_id"): "CASCADE",
+        ("questions", "created_by_job_id"): "SET NULL",
+        ("questions", "difficulty_rubric_id"): "RESTRICT",
+    }
+    actual_actions = {}
+
+    for model in ACTIVE_MODELS:
+        for column in model.__table__.columns:
+            for foreign_key in column.foreign_keys:
+                actual_actions[(model.__tablename__, column.name)] = foreign_key.ondelete
+
+    assert actual_actions == expected_actions
+
+
+def test_question_numbers_are_table_local_identity(db_session):
+    first = _create_question(db_session, "题目 A")
+    second = _create_question(db_session, "题目 B")
+
+    assert Question.__table__.c.question_number.identity is not None
+    assert second.question_number == first.question_number + 1
+    assert first.answer_text is None
+
+
+def test_candidate_source_order_is_unique_per_job(db_session):
+    _, import_job = _create_import_job(db_session)
+    db_session.add_all(
+        [
+            QuestionCandidate(
+                import_job_id=import_job.id,
+                source_order=1,
+                question_type=QuestionType.choice,
+                stem_text="题目 A",
+                content_fingerprint=uuid.uuid4().hex,
+                status=CandidateStatus.processing,
+            ),
+            QuestionCandidate(
+                import_job_id=import_job.id,
+                source_order=1,
+                question_type=QuestionType.choice,
+                stem_text="题目 B",
+                content_fingerprint=uuid.uuid4().hex,
+                status=CandidateStatus.processing,
+            ),
+        ]
+    )
+
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+
+
+def test_paper_question_is_unique_only_by_paper_source_order(db_session):
+    paper, import_job = _create_import_job(db_session)
+    question = _create_question(db_session, "同题可在同卷重复出现")
+    first = PaperQuestion(
+        paper_id=paper.id,
+        question_id=question.id,
+        source_order=1,
+        linked_by_job_id=import_job.id,
+    )
+    repeated = PaperQuestion(
+        paper_id=paper.id,
+        question_id=question.id,
+        source_order=2,
+        linked_by_job_id=import_job.id,
+    )
+    db_session.add_all([first, repeated])
+    db_session.flush()
+
+    db_session.add(
+        PaperQuestion(
+            paper_id=paper.id,
+            question_id=_create_question(db_session, "冲突题目").id,
+            source_order=2,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+
+
+def test_question_embedding_requires_exactly_one_owner(db_session):
+    db_session.add(
+        QuestionEmbedding(
+            embedding_model="test-embedding",
+            embedding_dimension=1024,
+            output_dtype="float32",
+            embedding_version="test-embedding:v1",
+            content_hash=uuid.uuid4().hex,
+            embedding=[0.0] * 1024,
+        )
+    )
+
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+
+
+def test_embedding_partial_uniques_and_hnsw_index_are_registered():
+    table = QuestionEmbedding.__table__
+    index_by_name = {index.name: index for index in table.indexes}
+
+    assert index_by_name[
+        "uq_question_embeddings_question_version"
+    ].dialect_options["postgresql"]["where"].text == "question_id IS NOT NULL"
+    assert index_by_name[
+        "uq_question_embeddings_candidate_version"
+    ].dialect_options["postgresql"]["where"].text == "candidate_id IS NOT NULL"
+    hnsw_index = index_by_name["idx_question_embeddings_question_hnsw"]
+    assert hnsw_index.dialect_options["postgresql"]["using"] == "hnsw"
+    assert hnsw_index.dialect_options["postgresql"]["ops"] == {
+        "embedding": "vector_cosine_ops"
+    }
+    assert hnsw_index.dialect_options["postgresql"]["where"].text == (
+        "question_id IS NOT NULL"
+    )
+
+
+def test_database_indexes_include_orm_registered_indexes(migrated_engine):
+    database_inspector = inspect(migrated_engine)
+
+    for model in ACTIVE_MODELS:
+        database_indexes = {
+            index["name"] for index in database_inspector.get_indexes(model.__tablename__)
+        }
+        orm_indexes = {index.name for index in model.__table__.indexes}
+        assert orm_indexes <= database_indexes

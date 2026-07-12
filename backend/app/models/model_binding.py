@@ -1,0 +1,74 @@
+"""Versioned purpose-to-model bindings."""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class ModelBindingStatus(str, enum.Enum):
+    draft = "draft"
+    testing = "testing"
+    ready = "ready"
+    rebuilding = "rebuilding"
+    switching = "switching"
+    active = "active"
+    failed = "failed"
+    retired = "retired"
+
+
+class ModelBinding(Base):
+    __tablename__ = "model_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "purpose", "config_version", name="uq_model_bindings_purpose_version"
+        ),
+        CheckConstraint(
+            "config_version > 0", name="ck_model_bindings_config_version_positive"
+        ),
+        Index(
+            "uq_model_bindings_active_purpose",
+            "purpose",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    purpose: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("model_providers.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    model_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    parameters: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    config_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="true"
+    )
+    status: Mapped[ModelBindingStatus] = mapped_column(
+        Enum(
+            ModelBindingStatus,
+            name="model_binding_status_enum",
+            create_type=False,
+        ),
+        nullable=False,
+        server_default="draft",
+    )
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    updated_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

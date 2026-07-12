@@ -1,97 +1,55 @@
-"""ORM models — import all here so Alembic and app can discover them."""
+"""Register retained difficulty models and active shared-bank entities."""
 
-from app.models.import_batch import ImportBatch
-from app.models.file import File, FileType, LicenseType, ParseStatus
-from app.models.processing_task import (
-    PipelineStep,
-    ProcessingTask,
-    TaskStage,
-    TaskStatus,
-    TaskType,
-    coarse_step,
-)
-from app.models.parsed_page import ParsedPage
-from app.models.ocr_block import BlockType, OcrBlock
-from app.models.question_draft import (
-    BindingStatus,
-    ClassificationStatus,
-    ContentStatus,
-    LlmStatus,
-    MetadataStatus,
-    QuestionDraft,
-    QuestionType,
-    ReviewStatus,
-)
-from app.models.question import QualityStatus, Question
-from app.models.question_metadata_suggestion import (
-    MetadataSuggestionStatus,
-    QuestionMetadataSuggestion,
-)
-from app.models.question_ingestion_issue import (
-    IngestionIssueSeverity,
-    IngestionIssueStatus,
-    QuestionIngestionIssue,
-)
-from app.models.question_lineage import LineageAction, QuestionLineage
-from app.models.llm_call_log import LlmCallLog
-from app.models.topic import Topic
-from app.models.zjw_import_url_input import ZjwImportUrlInput
-from app.models.zjw_paper_render import ZjwPaperRender
-from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
-from app.models.zjw_source_paper import ZjwSourcePaper
-from app.models.zjw_source_question import ZjwSourceQuestion
-from app.models.zjw_split_run import ZjwSplitRun
+from app.models.audit_event import AuditEvent
 from app.models.difficulty import (
     DifficultyDimension,
     DifficultyGradeMapping,
     DifficultyLevel,
     DifficultyRubric,
 )
+from app.models.embedding_rebuild_job import (
+    EmbeddingRebuildJob,
+    EmbeddingRebuildStatus,
+)
+from app.models.file import File
+from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
+from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
+from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_provider import ModelProvider
+from app.models.paper import Paper
+from app.models.paper_question import PaperQuestion
+from app.models.processing_artifact import ProcessingArtifact
+from app.models.question import Question, QuestionQuality, QuestionType
+from app.models.question_candidate import CandidateStatus, QuestionCandidate
+from app.models.question_embedding import QuestionEmbedding
+from app.models.review_policy import ReviewPolicy
 
 __all__ = [
-    # Models
-    "ImportBatch",
-    "File",
-    "ProcessingTask",
-    "ParsedPage",
-    "OcrBlock",
-    "QuestionDraft",
-    "Question",
-    "QuestionMetadataSuggestion",
-    "QuestionIngestionIssue",
-    "QuestionLineage",
-    "LlmCallLog",
-    "Topic",
-    "ZjwImportUrlInput",
-    "ZjwSourcePaper",
-    "ZjwSourceQuestion",
-    "ZjwPaperRender",
-    "ZjwSplitRun",
-    "ZjwQuestionDraftLink",
-    "DifficultyRubric",
+    "AuditEvent",
+    "CandidateStatus",
     "DifficultyDimension",
-    "DifficultyLevel",
     "DifficultyGradeMapping",
-    # Enums
-    "FileType",
-    "ParseStatus",
-    "LicenseType",
-    "TaskType",
-    "TaskStatus",
-    "TaskStage",
-    "PipelineStep",
-    "BlockType",
+    "DifficultyLevel",
+    "DifficultyRubric",
+    "EmbeddingRebuildJob",
+    "EmbeddingRebuildStatus",
+    "File",
+    "ImportBatch",
+    "ImportBatchDiscoveryStatus",
+    "ImportJob",
+    "ImportJobStage",
+    "ImportJobStatus",
+    "ImportJobType",
+    "ModelBinding",
+    "ModelBindingStatus",
+    "ModelProvider",
+    "Paper",
+    "PaperQuestion",
+    "ProcessingArtifact",
+    "Question",
+    "QuestionCandidate",
+    "QuestionEmbedding",
+    "QuestionQuality",
     "QuestionType",
-    "BindingStatus",
-    "LlmStatus",
-    "ReviewStatus",
-    "ClassificationStatus",
-    "ContentStatus",
-    "MetadataStatus",
-    "QualityStatus",
-    "MetadataSuggestionStatus",
-    "IngestionIssueSeverity",
-    "IngestionIssueStatus",
-    "LineageAction",
-    "coarse_step",
+    "ReviewPolicy",
 ]
