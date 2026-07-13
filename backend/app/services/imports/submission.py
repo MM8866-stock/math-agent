@@ -1,7 +1,7 @@
 """本地 PDF 导入批次、试卷、任务与产物的事务提交。"""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -31,6 +31,7 @@ from app.services.imports.files import (
     remove_stored_upload,
     save_pdf_upload,
 )
+from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -98,6 +99,17 @@ async def _existing_job(db: AsyncSession, paper_id: uuid.UUID) -> ImportJob | No
     )
 
 
+def _duplicate_stage_inputs(existing_job: ImportJob | None) -> dict[str, object]:
+    snapshot = (
+        (existing_job.stage_inputs or {}).get("embedding_binding_snapshot")
+        if existing_job is not None
+        else None
+    )
+    if not isinstance(snapshot, Mapping):
+        return {}
+    return {"embedding_binding_snapshot": dict(snapshot)}
+
+
 async def _create_duplicate_submission(
     db: AsyncSession,
     *,
@@ -125,7 +137,7 @@ async def _create_duplicate_submission(
         status=ImportJobStatus.skipped_duplicate,
         current_stage=None,
         stage_states={},
-        stage_inputs={},
+        stage_inputs=_duplicate_stage_inputs(existing_job),
         stage_outputs={
             "duplicate_of_paper_id": str(paper.id),
             "duplicate_of_job_id": str(existing_job.id) if existing_job else None,
@@ -163,6 +175,7 @@ async def persist_local_pdf_submission(
 ) -> FileImportResponse:
     """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
+    snapshot = await freeze_embedding_binding_snapshot(db)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
@@ -203,7 +216,10 @@ async def persist_local_pdf_submission(
         status=ImportJobStatus.queued,
         current_stage=ImportJobStage.preparing_pdf,
         stage_states={},
-        stage_inputs={"standard_file_id": str(file_rec.id)},
+        stage_inputs={
+            "standard_file_id": str(file_rec.id),
+            "embedding_binding_snapshot": snapshot,
+        },
         stage_outputs={},
     )
     db.add(job)
@@ -428,6 +444,7 @@ async def _persist_zjw_paper(
         )
         return "skipped"
 
+    snapshot = await freeze_embedding_binding_snapshot(db)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",
@@ -466,6 +483,7 @@ async def _persist_zjw_paper(
         stage_inputs={
             "source_url": paper.source_url,
             "canonical_url": paper.canonical_url,
+            "embedding_binding_snapshot": snapshot,
         },
         stage_outputs={},
     )
@@ -498,6 +516,7 @@ async def _create_zjw_skip_job(
     existing: Paper,
     identity: Identity | None,
 ) -> ImportJob:
+    existing_job = await _existing_job(db, existing.id)
     job = ImportJob(
         batch_id=batch_id,
         paper_id=existing.id,
@@ -507,7 +526,7 @@ async def _create_zjw_skip_job(
         status=ImportJobStatus.skipped_duplicate,
         current_stage=None,
         stage_states={},
-        stage_inputs={},
+        stage_inputs=_duplicate_stage_inputs(existing_job),
         stage_outputs={
             "duplicate_of_paper_id": str(existing.id),
             "duplicate_match": "source_external_id"

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 
@@ -102,6 +103,28 @@ async def test_empty_api_key_is_rejected_before_http():
 
 
 @pytest.mark.asyncio
+async def test_cancel_during_remote_call_preserves_cancellation_code():
+    started = asyncio.Event()
+    cancellation_checks = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await asyncio.sleep(5)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    def cancel_requested() -> bool:
+        nonlocal cancellation_checks
+        cancellation_checks += 1
+        return cancellation_checks >= 3
+
+    with pytest.raises(EmbeddingError) as raised:
+        await _client(handler).embed(["题干"], cancel_requested=cancel_requested)
+
+    assert started.is_set()
+    assert raised.value.code == "EMBEDDING_CANCELLED"
+
+
+@pytest.mark.asyncio
 async def test_client_splits_more_than_sixty_four_inputs_and_preserves_order():
     request_inputs: list[list[str]] = []
 
@@ -135,6 +158,28 @@ async def test_client_splits_batches_at_token_budget():
     ).embed(["abc", "def", "ghi"])
 
     assert request_inputs == [["abc", "def"], ["ghi"]]
+
+
+@pytest.mark.asyncio
+async def test_client_stops_before_next_batch_when_cancel_requested():
+    request_inputs: list[list[str]] = []
+    cancelled = False
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal cancelled
+        inputs = json.loads(request.content)["input"]
+        request_inputs.append(inputs)
+        cancelled = True
+        return httpx.Response(200, json=_payload(inputs), request=request)
+
+    with pytest.raises(EmbeddingError, match="cancelled"):
+        await _client(
+            handler,
+            max_input_tokens=3,
+            batch_token_budget=3,
+        ).embed(["abc", "def"], cancel_requested=lambda: cancelled)
+
+    assert request_inputs == [["abc"]]
 
 
 @pytest.mark.asyncio

@@ -68,13 +68,19 @@ def run_embedding(
         factory = client_factory or _default_client
         client = factory(attempt.binding.client_config)
         texts = [build_embedding_text(candidate.content) for candidate in attempt.candidates]
-        vectors = asyncio.run(client.embed(texts))
+        vectors = asyncio.run(
+            client.embed(
+                texts,
+                cancel_requested=lambda: _cancel_requested(db, attempt),
+                heartbeat=lambda: renew_embedding_lease(db, attempt),
+            )
+        )
         return _publish(db, attempt, vectors)
     except ImportStageError as error:
         _fail_if_current(db, attempt, error)
         raise
     except EmbeddingError as error:
-        stage_error = _error("EMBEDDING_REQUEST_FAILED", str(error), retryable=error.retryable)
+        stage_error = _error(error.code, str(error), retryable=error.retryable)
         _fail_if_current(db, attempt, stage_error)
         raise stage_error from error
     except Exception as exc:
@@ -111,10 +117,10 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if not candidates:
         db.rollback()
         raise _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
-    saved_snapshot = state.get("binding_snapshot")
-    if saved_snapshot is not None and not isinstance(saved_snapshot, dict):
+    saved_snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+    if not isinstance(saved_snapshot, dict):
         db.rollback()
-        raise _error("EMBEDDING_SNAPSHOT_INVALID", "题目向量配置快照无效", retryable=False)
+        raise _error("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
     try:
         binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
     except EmbeddingRepositoryError as exc:
@@ -247,6 +253,41 @@ def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
         raise _error("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
     if job.cancel_requested:
         raise _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+
+
+def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
+    if (
+        job is None
+        or job.cancel_requested
+        or state.get("status") != "running"
+        or state.get("attempt_token") != attempt.token
+    ):
+        db.rollback()
+        return False
+    now = datetime.now(timezone.utc)
+    state["attempt_expires_at"] = datetime.fromtimestamp(
+        now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
+    ).isoformat()
+    state["last_heartbeat_at"] = now.isoformat()
+    states = dict(job.stage_states or {})
+    states["embedding"] = state
+    job.stage_states = states
+    db.commit()
+    return True
+
+
+def _cancel_requested(db: Session, attempt: _Attempt) -> bool:
+    job = db.get(ImportJob, attempt.job_id)
+    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
+    cancelled = (
+        job is None
+        or job.cancel_requested
+        or state.get("attempt_token") != attempt.token
+    )
+    db.rollback()
+    return cancelled
 
 
 def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:

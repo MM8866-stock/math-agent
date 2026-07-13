@@ -219,8 +219,16 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
     max_concurrency: int = Field(default=4, ge=1, le=8, strict=True)
     timeout_seconds: int = Field(default=30, ge=1, le=300, strict=True)
     max_attempts: int = Field(default=3, ge=1, le=5, strict=True)
+    max_input_tokens: int = Field(default=8192, ge=256, le=32768, strict=True)
+    batch_token_budget: int = Field(default=16384, ge=256, le=131072, strict=True)
     vector_text_version: Literal["question-v1"] = "question-v1"
     api_path: str = Field(default="/embeddings", max_length=128, strict=True)
+
+    @model_validator(mode="after")
+    def validate_token_budget(self) -> "QuestionEmbeddingParameters":
+        if self.batch_token_budget < self.max_input_tokens:
+            raise ValueError("batch_token_budget must be at least max_input_tokens")
+        return self
 
     @field_validator("api_path")
     @classmethod

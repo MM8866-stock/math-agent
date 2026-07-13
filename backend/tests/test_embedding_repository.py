@@ -26,11 +26,18 @@ from app.models import (
     QuestionType,
 )
 from app.config import settings
-from app.services.imports.stages.embed import _claim, _publish, run_embedding
+from app.services.imports.stages.embed import (
+    _claim,
+    _publish,
+    renew_embedding_lease,
+    run_embedding,
+)
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.embedding_text import build_embedding_text
+from app.clients.embedding import EmbeddingError
 from app.services.questions.embeddings import (
     EmbeddingBindingSnapshot,
+    find_similar_questions_for_candidate,
     find_similar_questions,
     upsert_candidate_embeddings,
 )
@@ -115,7 +122,12 @@ def test_top_twenty_uses_formal_owner_active_version_and_stable_limit(sync_sessi
         ]
         session.commit()
 
-        matches = find_similar_questions(session, VECTOR, limit=99)
+        matches = find_similar_questions_for_candidate(
+            session,
+            candidates[0].id,
+            VECTOR,
+            limit=99,
+        )
 
         assert len(matches) == 20
         assert {match.question_id for match in matches} <= {item.id for item in current}
@@ -129,6 +141,37 @@ def test_top_twenty_uses_formal_owner_active_version_and_stable_limit(sync_sessi
         )
 
 
+def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_factory):
+    with sync_session_factory() as session:
+        job, candidates, snapshot = _seed_job(session, candidate_count=1)
+        _add_question_embedding(session, embedding_version=snapshot.embedding_version)
+        old_binding = session.scalar(select(ModelBinding).where(ModelBinding.id == snapshot.binding_id))
+        old_binding.status = ModelBindingStatus.retired
+        replacement = ModelBinding(
+            purpose="question_embedding",
+            provider_id=old_binding.provider_id,
+            model_name="Qwen/Qwen3-Embedding-8B",
+            parameters={**old_binding.parameters, "vector_text_version": "embedding-v2"},
+            config_version=2,
+            status=ModelBindingStatus.active,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(replacement)
+        session.flush()
+        _add_question_embedding(session, embedding_version="embedding-v2")
+        job.stage_inputs = {
+            "embedding_binding_snapshot": snapshot.to_stage_state(),
+        }
+        session.commit()
+
+        matches = find_similar_questions_for_candidate(session, candidates[0].id, VECTOR)
+
+        assert len(matches) == 1
+        assert matches[0].embedding_version == snapshot.embedding_version
+
+
 def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_factory):
     calls: list[SimpleNamespace] = []
 
@@ -136,7 +179,7 @@ def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_fact
         def __init__(self, config):
             calls.append(SimpleNamespace(config=config))
 
-        async def embed(self, texts):
+        async def embed(self, texts, **_kwargs):
             if len(calls) == 1:
                 raise RuntimeError("temporary failure")
             return [VECTOR for _ in texts]
@@ -156,6 +199,65 @@ def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_fact
         assert first_snapshot == second_snapshot
         assert first_snapshot["binding_id"] == str(snapshot.binding_id)
         assert len(calls) == 2
+        assert calls[0].config.max_input_tokens == snapshot.max_input_tokens
+        assert calls[0].config.batch_token_budget == snapshot.batch_token_budget
+
+
+def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch(
+    sync_session_factory,
+):
+    configs = []
+
+    class CapturingClient:
+        def __init__(self, config):
+            configs.append(config)
+
+        async def embed(self, texts, **_kwargs):
+            return [VECTOR for _ in texts]
+
+    with sync_session_factory() as session:
+        job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        old_binding = session.get(ModelBinding, snapshot.binding_id)
+        old_provider = session.get(ModelProvider, snapshot.provider_id)
+        old_binding.status = ModelBindingStatus.retired
+        old_provider.api_base_url = "https://changed-old-provider.example/v1"
+        old_provider.version += 1
+        replacement_provider = ModelProvider(
+            display_name="替代服务商",
+            provider_type="siliconflow",
+            api_base_url="https://replacement-provider.example/v1",
+            api_key_ciphertext=encrypt_secret("replacement-key"),
+            api_key_mask="***-key",
+            is_enabled=True,
+            version=1,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(replacement_provider)
+        session.flush()
+        session.add(
+            ModelBinding(
+                purpose="question_embedding",
+                provider_id=replacement_provider.id,
+                model_name="Qwen/Qwen3-Embedding-8B",
+                parameters={
+                    **old_binding.parameters,
+                    "vector_text_version": "embedding-v2",
+                },
+                config_version=2,
+                status=ModelBindingStatus.active,
+                is_enabled=True,
+                created_by=USER_ID,
+                updated_by=USER_ID,
+            )
+        )
+        session.commit()
+
+        run_embedding(session, job.id, client_factory=CapturingClient)
+
+        assert configs[0].api_url == snapshot.api_url
+        assert configs[0].max_input_tokens == snapshot.max_input_tokens
+        assert configs[0].batch_token_budget == snapshot.batch_token_budget
 
 
 def test_embedding_stage_cancellation_fails_before_remote_call(sync_session_factory):
@@ -203,6 +305,35 @@ def test_old_embedding_attempt_cannot_publish_over_new_attempt(sync_session_fact
         assert candidates[0].embedding_status is None
 
 
+def test_renew_embedding_lease_rejects_superseded_attempt(sync_session_factory):
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        attempt = _claim(session, job.id)
+        current = session.get(ImportJob, job.id, with_for_update=True)
+        states = dict(current.stage_states)
+        state = dict(states["embedding"])
+        state["attempt_token"] = "newer-attempt"
+        states["embedding"] = state
+        current.stage_states = states
+        session.commit()
+
+        assert renew_embedding_lease(session, attempt) is False
+
+
+def test_renew_embedding_lease_keeps_active_attempt_claimed(sync_session_factory):
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        attempt = _claim(session, job.id)
+        before = session.get(ImportJob, job.id).stage_states["embedding"]["attempt_expires_at"]
+
+        assert renew_embedding_lease(session, attempt) is True
+
+        session.expire_all()
+        state = session.get(ImportJob, job.id).stage_states["embedding"]
+        assert state["attempt_token"] == attempt.token
+        assert state["attempt_expires_at"] >= before
+
+
 def test_partial_embedding_failure_publishes_no_vectors_and_audits(sync_session_factory):
     class PartialFailureClient:
         def __init__(self, config):
@@ -223,6 +354,35 @@ def test_partial_embedding_failure_publishes_no_vectors_and_audits(sync_session_
         assert session.scalar(
             select(func.count(AuditEvent.id)).where(AuditEvent.action == "import.embedding_failed")
         ) == 1
+
+
+def test_embedding_stage_cancellation_during_client_publishes_no_vectors(sync_session_factory):
+    class CancellingClient:
+        def __init__(self, config):
+            pass
+
+        async def embed(self, texts, *, cancel_requested, heartbeat):
+            assert heartbeat() is True
+            current = session.get(ImportJob, job.id, with_for_update=True)
+            current.cancel_requested = True
+            session.commit()
+            assert cancel_requested() is True
+            raise EmbeddingError(
+                "embedding request cancelled",
+                retryable=False,
+                code="EMBEDDING_CANCELLED",
+            )
+
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=2)
+
+        with pytest.raises(ImportStageError) as raised:
+            run_embedding(session, job.id, client_factory=CancellingClient)
+
+        assert raised.value.code == "EMBEDDING_CANCELLED"
+        session.expire_all()
+        assert session.scalar(select(func.count(QuestionEmbedding.id))) == 0
+        assert session.get(ImportJob, job.id).stage_states["embedding"]["status"] == "cancelled"
 
 
 def _seed_job(session, *, candidate_count: int):
@@ -283,7 +443,10 @@ def _seed_job(session, *, candidate_count: int):
     ]
     session.add_all([binding, *candidates])
     session.commit()
-    return job, candidates, EmbeddingBindingSnapshot.from_models(binding, provider)
+    snapshot = EmbeddingBindingSnapshot.from_models(binding, provider)
+    job.stage_inputs = {"embedding_binding_snapshot": snapshot.to_stage_state()}
+    session.commit()
+    return job, candidates, snapshot
 
 
 def _add_question_embedding(session, *, embedding_version: str) -> Question:

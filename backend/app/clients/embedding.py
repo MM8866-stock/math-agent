@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -21,19 +21,20 @@ RETRY_DELAYS_SECONDS = (0.5, 1.0)
 
 
 class EmbeddingError(RuntimeError):
-    def __init__(self, message: str, *, retryable: bool) -> None:
+    def __init__(self, message: str, *, retryable: bool, code: str = "EMBEDDING_REQUEST_FAILED") -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.code = code
 
 
 @dataclass(frozen=True)
 class EmbeddingClientConfig:
     api_url: str
     api_key: str
+    max_input_tokens: int
+    batch_token_budget: int
     model_name: str = EMBEDDING_MODEL
     api_path: str = "/embeddings"
-    max_input_tokens: int = 8192
-    batch_token_budget: int = 16384
 
 
 class EmbeddingClient:
@@ -46,12 +47,20 @@ class EmbeddingClient:
         self._config = config
         self._gateway = gateway
 
-    async def embed(self, inputs: list[str]) -> list[list[float]]:
+    async def embed(
+        self,
+        inputs: list[str],
+        *,
+        cancel_requested: Callable[[], bool] | None = None,
+        heartbeat: Callable[[], bool] | None = None,
+    ) -> list[list[float]]:
         self._validate_config()
         batches = self._batches(inputs)
         vectors: list[list[float]] = []
         for batch in batches:
-            payload = await self._request_batch(batch)
+            self._check_lifecycle(cancel_requested, heartbeat)
+            payload = await self._request_batch(batch, cancel_requested, heartbeat)
+            self._check_lifecycle(cancel_requested, heartbeat)
             vectors.extend(_validated_vectors(payload, expected_count=len(batch)))
         return vectors
 
@@ -90,20 +99,32 @@ class EmbeddingClient:
             batches.append(batch)
         return batches
 
-    async def _request_batch(self, inputs: list[str]) -> Any:
+    async def _request_batch(
+        self,
+        inputs: list[str],
+        cancel_requested: Callable[[], bool] | None,
+        heartbeat: Callable[[], bool] | None,
+    ) -> Any:
         last_error: EmbeddingError | None = None
         for attempt in range(MAX_ATTEMPTS):
+            self._check_lifecycle(cancel_requested, heartbeat)
             try:
-                return await self._gateway.embed(
-                    api_url=self._config.api_url,
-                    api_key=self._config.api_key,
-                    model=EMBEDDING_MODEL,
-                    input_texts=inputs,
-                    dimensions=EMBEDDING_DIMENSION,
-                    encoding_format=EMBEDDING_ENCODING_FORMAT,
-                    api_path=self._config.api_path,
-                    timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                return await _await_with_lifecycle_checks(
+                    self._gateway.embed(
+                        api_url=self._config.api_url,
+                        api_key=self._config.api_key,
+                        model=EMBEDDING_MODEL,
+                        input_texts=inputs,
+                        dimensions=EMBEDDING_DIMENSION,
+                        encoding_format=EMBEDDING_ENCODING_FORMAT,
+                        api_path=self._config.api_path,
+                        timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                    ),
+                    cancel_requested,
+                    heartbeat,
                 )
+            except EmbeddingError:
+                raise
             except Exception as exc:
                 last_error = _request_error(exc)
                 if not last_error.retryable or attempt == MAX_ATTEMPTS - 1:
@@ -111,6 +132,38 @@ class EmbeddingClient:
                 await asyncio.sleep(RETRY_DELAYS_SECONDS[attempt])
         assert last_error is not None
         raise last_error
+
+    @staticmethod
+    def _check_lifecycle(
+        cancel_requested: Callable[[], bool] | None,
+        heartbeat: Callable[[], bool] | None,
+    ) -> None:
+        if cancel_requested is not None and cancel_requested():
+            raise EmbeddingError("embedding request cancelled", retryable=False, code="EMBEDDING_CANCELLED")
+        if heartbeat is not None and not heartbeat():
+            raise EmbeddingError("embedding attempt is stale", retryable=False, code="EMBEDDING_ATTEMPT_STALE")
+
+
+async def _await_with_lifecycle_checks(
+    request: Any,
+    cancel_requested: Callable[[], bool] | None,
+    heartbeat: Callable[[], bool] | None,
+) -> Any:
+    task = asyncio.create_task(request)
+    try:
+        while not task.done():
+            done, _pending = await asyncio.wait({task}, timeout=1.0)
+            if task in done:
+                break
+            EmbeddingClient._check_lifecycle(cancel_requested, heartbeat)
+        return await task
+    except BaseException:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        raise
 
 
 def _estimated_tokens(input_text: str) -> int:
