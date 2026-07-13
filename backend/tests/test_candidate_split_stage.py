@@ -1,0 +1,431 @@
+"""规则切题阶段稳定候选题契约测试。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.models import (
+    AuditEvent,
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    ProcessingArtifact,
+    QuestionCandidate,
+)
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.stages.split import _interval_reasons, _mineru_reasons, run_split
+from app.services.questions.fingerprint import question_fingerprint
+from app.services.zjw.paper_rule_splitter import StableSplitChunk
+from tests.conftest import TEST_DB_SYNC_URL
+
+
+USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+@pytest.fixture
+def sync_session_factory(setup_database):
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def test_split_assigns_continuous_source_order_and_preserves_raw_numbers(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 第一题\n\nA. 甲\nB. 乙\n\n1. 第二题\n\n$y=2$\n\n无题号题干"
+    content_list = [
+        {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
+        {"page_idx": 0, "type": "text", "text": "1. 第二题", "id": "b2"},
+        {"page_idx": 1, "type": "text", "text": "无题号题干", "id": "b3"},
+    ]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
+
+        candidates = run_split(session, job_id)
+
+        assert [item.source_order for item in candidates] == [1, 2, 3]
+        assert [item.question_no for item in candidates] == ["1", "1", None]
+        assert candidates[0].markdown_span == {"start": 0, "end": markdown.index("1. 第二题")}
+        assert candidates[0].block_ids == ["b1"]
+        assert candidates[2].page_range == [2]
+        assert all(item.split_evidence["content_markdown"] for item in candidates)
+
+
+def test_fingerprint_excludes_nonsemantic_metadata():
+    baseline = _fingerprint_input()
+    changed = {
+        **baseline,
+        "answer": "B",
+        "solution": "另一种解析",
+        "source": "乙卷",
+        "paper": "乙卷",
+        "difficulty": "hard",
+        "topics": ["函数"],
+    }
+
+    assert question_fingerprint(baseline) == question_fingerprint(changed)
+
+
+def test_fingerprint_normalizes_type_aliases_and_option_labels():
+    baseline = {
+        "question_type": "choice",
+        "stem": "1. 求 $ x + 1 $ 的值",
+        "options": {"A": "甲", "B": "乙"},
+        "formulas": ["x+1"],
+    }
+    equivalent = {
+        "question_type": "单选题",
+        "stem": "１．求 $x+1$ 的值",
+        "options": ["Ａ． 甲", "Ｂ、乙"],
+        "formulas": [" x + 1 "],
+    }
+
+    assert question_fingerprint(baseline) == question_fingerprint(equivalent)
+
+
+def test_incomplete_mineru_evidence_uses_real_quality_field_names():
+    reasons = _mineru_reasons(
+        {"covered_pages": [1], "pdf_pages": 2},
+        page_range=[1],
+        block_ids=["b1"],
+    )
+
+    assert reasons == {"mineru_evidence_incomplete"}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"question_type": "subjective"},
+        {"stem": "求 $x+2$ 的值"},
+        {"options": ["B. 2", "A. 1"]},
+        {"formulas": ["x+2"]},
+    ],
+)
+def test_fingerprint_changes_for_semantic_content(changed):
+    baseline = _fingerprint_input()
+
+    assert question_fingerprint(baseline) != question_fingerprint({**baseline, **changed})
+
+
+def test_split_persists_separate_quality_metrics_and_all_hard_gate_reasons(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 残缺选择题\n\nA. 甲\n\n见上图 ![](images/missing.png)\n\n2."
+    content_list = [{"page_idx": 0, "type": "text", "text": "1. 残缺选择题", "id": "b1"}]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={"covered_pages": [1], "pdf_page_count": 2},
+        )
+
+        candidates = run_split(session, job_id)
+
+        reasons = {reason for item in candidates for reason in item.split_evidence["hard_gate_reasons"]}
+        assert {"truncation", "broken_options", "dangling_references", "mineru_evidence_incomplete"} <= reasons
+        assert all(item.mineru_metrics is not None for item in candidates)
+        assert all(item.splitting_metrics is not None for item in candidates)
+        assert all(item.completeness_metrics is not None for item in candidates)
+        assert all(item.hard_gate_failed for item in candidates)
+
+
+def test_split_flattens_nested_content_list_into_page_and_block_evidence(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 第一题\n\n2. 第二题"
+    content_list = [
+        [{"type": "text", "text": "1. 第一题", "id": "p1-b1"}],
+        [{"type": "text", "text": "2. 第二题", "id": "p2-b1"}],
+    ]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={"covered_pages": [1, 2], "pdf_pages": 2},
+        )
+
+        candidates = run_split(session, job_id)
+
+        assert [item.page_range for item in candidates] == [[1], [2]]
+        assert [item.block_ids for item in candidates] == [["p1-b1"], ["p2-b1"]]
+
+
+def test_split_persists_resolved_image_evidence_without_dangling_gate(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 如图求值\n\n![](images/p1.png)"
+    content_list = [{"page_idx": 0, "type": "text", "text": "1. 如图求值", "id": "b1"}]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={
+                "covered_pages": [1],
+                "pdf_pages": 1,
+                "image_count": 1,
+            },
+        )
+        image_artifact = _add_artifact(
+            session,
+            settings.STORAGE_ROOT,
+            job_id,
+            "mineru_image",
+            b"png",
+            ".png",
+            version="mineru-v1:image",
+            artifact_metadata={"relative_path": "images/p1.png"},
+        )
+        session.commit()
+
+        candidate = run_split(session, job_id)[0]
+
+        assert candidate.figures == [
+            {"path": "images/p1.png", "artifact_id": str(image_artifact.id)}
+        ]
+        assert "dangling_references" not in candidate.split_evidence["hard_gate_reasons"]
+
+
+def test_interval_hard_gates_cover_overlap_and_gap():
+    chunks = [
+        StableSplitChunk("1", "1. 第一题", {"start": 0, "end": 8}),
+        StableSplitChunk("2", "2. 第二题", {"start": 6, "end": 14}),
+        StableSplitChunk("3", "3. 第三题", {"start": 18, "end": 26}),
+    ]
+
+    assert _interval_reasons("1. 第一题2. 第二题遗漏3. 第三题", chunks) == {"overlap", "gap"}
+
+
+def test_split_is_idempotent_and_stale_attempt_cannot_replace_valid_candidates(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 第一题\n\n2. 第二题"
+    content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
+        first = run_split(session, job_id)
+        first_ids = [item.id for item in first]
+
+        repeated = run_split(session, job_id)
+
+        assert [item.id for item in repeated] == first_ids
+        assert session.scalar(
+            select(func.count()).select_from(QuestionCandidate).where(
+                QuestionCandidate.import_job_id == job_id
+            )
+        ) == 2
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        job.stage_states = {
+            **job.stage_states,
+            "splitting": {
+                **job.stage_states["splitting"],
+                "status": "running",
+                "attempt_token": "new-attempt",
+                "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            },
+        }
+        session.commit()
+
+        with pytest.raises(ImportStageError) as raised:
+            run_split(session, job_id)
+
+        assert raised.value.code == "SPLIT_IN_PROGRESS"
+        assert [
+            item.id
+            for item in session.scalars(
+                select(QuestionCandidate)
+                .where(QuestionCandidate.import_job_id == job_id)
+                .order_by(QuestionCandidate.source_order)
+            )
+        ] == first_ids
+
+
+def test_cancelled_split_keeps_existing_candidates_and_audits(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 第一题"
+    content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
+        existing = run_split(session, job_id)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        job.cancel_requested = True
+        job.stage_states = {**job.stage_states, "splitting": {"status": "pending"}}
+        session.commit()
+
+        with pytest.raises(ImportStageError) as raised:
+            run_split(session, job_id)
+
+        assert raised.value.code == "SPLIT_CANCELLED"
+        assert session.get(QuestionCandidate, existing[0].id) is not None
+        assert session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.import_job_id == job_id,
+                AuditEvent.action == "import.split_cancelled",
+            )
+        ) is not None
+
+
+def test_missing_mineru_artifact_fails_once_and_writes_one_audit(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            "1. 第一题",
+            [{"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"}],
+            include_raw=False,
+        )
+
+        with pytest.raises(ImportStageError) as raised:
+            run_split(session, job_id)
+
+        assert raised.value.code == "MINERU_OUTPUT_INCOMPLETE"
+        assert session.scalar(
+            select(func.count()).select_from(AuditEvent).where(
+                AuditEvent.import_job_id == job_id,
+                AuditEvent.action == "import.split_failed",
+            )
+        ) == 1
+
+
+def _fingerprint_input() -> dict:
+    return {
+        "question_type": "choice",
+        "stem": "求 $x+1$ 的值",
+        "options": ["A. 1", "B. 2"],
+        "formulas": ["x+1"],
+        "answer": "A",
+        "solution": "代入",
+        "source": "甲卷",
+        "paper": "甲卷",
+        "difficulty": "easy",
+        "topics": ["代数"],
+    }
+
+
+def _create_ready_job(
+    session,
+    storage_root: Path,
+    markdown: str,
+    content_list: list,
+    *,
+    mineru_quality: dict | None = None,
+    include_raw: bool = True,
+) -> uuid.UUID:
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(paper_title="切题测试", source_provider="local_upload")
+    session.add_all([batch, paper])
+    session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.splitting,
+        stage_states={
+            "mineru": {
+                "status": "succeeded",
+                "quality": mineru_quality or {"covered_pages": [1, 2], "pdf_page_count": 2},
+            }
+        },
+        stage_inputs={},
+        stage_outputs={},
+    )
+    session.add(job)
+    session.flush()
+    paper.created_by_job_id = job.id
+    _add_artifact(session, storage_root, job.id, "mineru_markdown", markdown.encode(), ".md")
+    _add_artifact(
+        session,
+        storage_root,
+        job.id,
+        "mineru_content_list",
+        json.dumps(content_list, ensure_ascii=False).encode(),
+        ".json",
+    )
+    if include_raw:
+        _add_artifact(
+            session,
+            storage_root,
+            job.id,
+            "mineru_raw_json",
+            b"[]",
+            ".json",
+            version="mineru-v1:raw",
+        )
+    session.commit()
+    return job.id
+
+
+def _add_artifact(
+    session,
+    storage_root: Path,
+    job_id: uuid.UUID,
+    artifact_type: str,
+    content: bytes,
+    suffix: str,
+    *,
+    version: str = "mineru-v1",
+    artifact_metadata: dict | None = None,
+) -> ProcessingArtifact:
+    file_id = uuid.uuid4()
+    storage_key = f"uploads/{file_id}{suffix}"
+    path = storage_root / storage_key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    checksum = hashlib.sha256(content).hexdigest()
+    file_rec = File(
+        id=file_id,
+        storage_key=storage_key,
+        original_filename=f"{artifact_type}{suffix}",
+        mime_type="application/json" if suffix == ".json" else "text/markdown",
+        size_bytes=len(content),
+        sha256=checksum,
+        file_type=artifact_type,
+    )
+    session.add(file_rec)
+    session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job_id,
+        file_id=file_id,
+        stage=ImportJobStage.mineru,
+        artifact_type=artifact_type,
+        artifact_version=version,
+        checksum=checksum,
+        artifact_metadata=artifact_metadata or {},
+    )
+    session.add(artifact)
+    session.flush()
+    return artifact
