@@ -29,7 +29,12 @@ from app.models import (
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports.mineru_quality import validate_mineru_result
 from app.services.imports.mineru_quality import _formula_delimiters_balanced
-from app.services.imports.stages.mineru import _lease_expired, _local_error, run_mineru
+from app.services.imports.stages.mineru import (
+    _lease_expired,
+    _local_error,
+    _localize_error,
+    run_mineru,
+)
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from tests.conftest import TEST_DB_SYNC_URL
 
@@ -330,6 +335,20 @@ def test_crossed_formula_delimiters_are_rejected():
 )
 def test_local_mineru_stage_errors_are_not_retryable(code):
     assert _local_error(code, "本地错误").retryable is False
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["INVALID_PDF", "INVALID_FILE_CHECKSUM", "FILE_NOT_READABLE"],
+)
+def test_local_file_validation_errors_are_not_retryable(code):
+    source = ImportStageError(code, "本地文件校验失败", retryable=True)
+
+    normalized = _localize_error(source)
+
+    assert normalized.code == code
+    assert normalized.safe_message == source.safe_message
+    assert normalized.retryable is False
 
 
 class FakeClient:

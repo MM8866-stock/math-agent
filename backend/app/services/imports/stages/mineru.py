@@ -69,9 +69,12 @@ def run_mineru(
     try:
         existing = _claim(db, job_id, version)
     except ImportStageError as exc:
-        if exc.code != "MINERU_IN_PROGRESS":
-            _fail_claim(db, job_id, exc)
-        raise
+        error = _localize_error(exc)
+        if error.code != "MINERU_IN_PROGRESS":
+            _fail_claim(db, job_id, error)
+        if error is exc:
+            raise
+        raise error from exc
     if isinstance(existing, ProcessingArtifact):
         return existing
     attempt = existing
@@ -99,8 +102,11 @@ def run_mineru(
         finally:
             os.close(file_fd)
     except ImportStageError as exc:
-        _fail_if_current(db, attempt, exc)
-        raise
+        error = _localize_error(exc)
+        _fail_if_current(db, attempt, error)
+        if error is exc:
+            raise
+        raise error from exc
     except MinerUError as exc:
         error = ImportStageError(exc.code, exc.message, retryable=exc.retryable)
         _fail_if_current(db, attempt, error)
@@ -514,3 +520,9 @@ def _lease_expired(state: dict) -> bool:
 
 def _local_error(code: str, message: str) -> ImportStageError:
     return ImportStageError(code, message, retryable=False)
+
+
+def _localize_error(error: ImportStageError) -> ImportStageError:
+    if not error.retryable:
+        return error
+    return _local_error(error.code, error.safe_message)
