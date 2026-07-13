@@ -45,6 +45,10 @@ def _payload(inputs: list[str], *, invalid: str | None = None) -> dict:
         data[0]["index"] = 1
     if invalid == "short_vector":
         data[0]["embedding"] = [1.0]
+    if invalid == "zero_vector":
+        data[0]["embedding"] = [0.0] * EMBEDDING_DIMENSION
+    if invalid == "near_zero_vector":
+        data[0]["embedding"] = [1e-15] * EMBEDDING_DIMENSION
     return {
         "object": "list",
         "model": "Qwen/Qwen3-Embedding-8B",
@@ -100,6 +104,16 @@ async def test_empty_api_key_is_rejected_before_http():
         await _client(handler, api_key="  ").embed(["题干"])
 
     assert calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["zero_vector", "near_zero_vector"])
+async def test_client_rejects_degenerate_embedding_vectors(invalid):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_payload(["题干"], invalid=invalid), request=request)
+
+    with pytest.raises(EmbeddingError, match="norm"):
+        await _client(handler).embed(["题干"])
 
 
 @pytest.mark.asyncio

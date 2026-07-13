@@ -392,10 +392,17 @@ class ModelProviderHttpGateway:
         api_path: str = "/embeddings",
         timeout_seconds: float = 60.0,
     ) -> object:
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError
         target = await asyncio.wait_for(
             validate_provider_target(api_url, resolver=self.resolver),
-            timeout=timeout_seconds,
+            timeout=remaining,
         )
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError
         return await asyncio.wait_for(
             self._request_embedding(
                 target=target,
@@ -405,9 +412,9 @@ class ModelProviderHttpGateway:
                 dimensions=dimensions,
                 encoding_format=encoding_format,
                 api_path=api_path,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=remaining,
             ),
-            timeout=timeout_seconds,
+            timeout=remaining,
         )
 
     async def probe_embedding(
@@ -694,12 +701,23 @@ def _decrypt_provider_secret(ciphertext: bytes) -> DecryptedModelSecret:
     return decrypt_secret_with_rotation(ciphertext)
 
 
-def _rotate_provider_secret_if_needed(
+async def _rotate_provider_secret_if_needed(
+    db: AsyncSession,
     provider: ModelProvider,
     decrypted: DecryptedModelSecret,
 ) -> None:
     if decrypted.needs_rotation:
         provider.api_key_ciphertext = encrypt_secret(decrypted.plaintext)
+        revisions = (
+            await db.scalars(
+                select(ModelProviderRevision).where(
+                    ModelProviderRevision.provider_id == provider.id
+                )
+            )
+        ).all()
+        for revision in revisions:
+            revision_secret = _decrypt_provider_secret(revision.api_key_ciphertext)
+            revision.api_key_ciphertext = encrypt_secret(revision_secret.plaintext)
 
 
 def _embedding_is_valid(payload: object, *, expected_dimension: int) -> bool:
@@ -787,7 +805,7 @@ async def test_model_provider(
     provider.connection_status = probe.status
     provider.last_connection_tested_at = probe.tested_at
     provider.updated_by = actor.user_id
-    _rotate_provider_secret_if_needed(provider, decrypted)
+    await _rotate_provider_secret_if_needed(db, provider, decrypted)
     await db.flush()
     changes = build_changes(old_values, _auditable_values(provider))
     if decrypted.needs_rotation:
@@ -844,7 +862,7 @@ async def update_model_provider(
         provider.last_connection_tested_at = probe.tested_at
     if probe is not None and probe.status == "failed":
         provider.updated_by = actor.user_id
-        _rotate_provider_secret_if_needed(provider, decrypted)
+        await _rotate_provider_secret_if_needed(db, provider, decrypted)
         await db.flush()
         changes = build_changes(old_values, _auditable_values(provider))
         if decrypted.needs_rotation:
@@ -878,7 +896,7 @@ async def update_model_provider(
         provider.api_key_ciphertext = encrypt_secret(body.api_key)
         provider.api_key_mask = mask_secret(body.api_key)
     else:
-        _rotate_provider_secret_if_needed(provider, decrypted)
+        await _rotate_provider_secret_if_needed(db, provider, decrypted)
     provider.updated_by = actor.user_id
     try:
         async with db.begin_nested():
@@ -968,7 +986,7 @@ async def disable_model_provider(
         old_values = _auditable_values(provider)
         provider.is_enabled = False
         provider.updated_by = actor.user_id
-        _rotate_provider_secret_if_needed(provider, decrypted)
+        await _rotate_provider_secret_if_needed(db, provider, decrypted)
         await db.flush()
         changes = build_changes(old_values, _auditable_values(provider))
         if decrypted.needs_rotation:

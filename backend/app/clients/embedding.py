@@ -18,6 +18,7 @@ MAX_BATCH_SIZE = 64
 MAX_ATTEMPTS = 3
 REQUEST_TIMEOUT_SECONDS = 60.0
 RETRY_DELAYS_SECONDS = (0.5, 1.0)
+MIN_EMBEDDING_L2_NORM = 1e-12
 
 
 class EmbeddingError(RuntimeError):
@@ -208,5 +209,8 @@ def _validated_vectors(payload: Any, *, expected_count: int) -> list[list[float]
             for value in raw_vector
         ):
             raise EmbeddingError("invalid embedding response", retryable=False)
-        vectors.append([float(value) for value in raw_vector])
+        vector = [float(value) for value in raw_vector]
+        if math.sqrt(sum(value * value for value in vector)) <= MIN_EMBEDDING_L2_NORM:
+            raise EmbeddingError("embedding vector norm is too small", retryable=False)
+        vectors.append(vector)
     return vectors

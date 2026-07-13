@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -234,6 +234,7 @@ def find_similar_questions(
     effective_limit = min(max(limit, 0), MAX_SIMILAR_QUESTIONS)
     if effective_limit == 0:
         return []
+    db.execute(text("SET LOCAL hnsw.iterative_scan = 'strict_order'"))
     distance = QuestionEmbedding.embedding.cosine_distance(candidate_embedding)
     rows = db.execute(
         select(

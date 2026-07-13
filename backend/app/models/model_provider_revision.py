@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, LargeBinary, String, UniqueConstraint, func
+from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -14,7 +14,6 @@ class ModelProviderRevision(Base):
     __tablename__ = "model_provider_revisions"
     __table_args__ = (
         UniqueConstraint("provider_id", "provider_version", name="uq_provider_revision_version"),
-        Index("idx_provider_revisions_provider_version", "provider_id", "provider_version"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

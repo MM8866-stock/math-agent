@@ -43,11 +43,6 @@ def upgrade() -> None:
         ),
         sa.UniqueConstraint("provider_id", "provider_version", name="uq_provider_revision_version"),
     )
-    op.create_index(
-        "idx_provider_revisions_provider_version",
-        "model_provider_revisions",
-        ["provider_id", "provider_version"],
-    )
     connection = op.get_bind()
     providers = connection.execute(
         sa.text(
@@ -82,5 +77,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("idx_provider_revisions_provider_version", table_name="model_provider_revisions")
+    connection = op.get_bind()
+    has_snapshot_reference = connection.execute(
+        sa.text(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM import_jobs
+                WHERE stage_inputs ? 'embedding_binding_snapshot'
+                  AND stage_inputs->'embedding_binding_snapshot' ? 'provider_revision_id'
+            )
+            """
+        )
+    ).scalar()
+    if has_snapshot_reference:
+        raise RuntimeError(
+            "Cannot downgrade provider revisions while import job snapshots reference them"
+        )
     op.drop_table("model_provider_revisions")
