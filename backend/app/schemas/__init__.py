@@ -29,15 +29,7 @@ from app.schemas.draft import (
     PublishRequest,
     PublishResponse,
 )
-from app.schemas.question import (
-    QuestionDetail,
-    QuestionPatchRequest,
-    QuestionPatchResponse,
-    QuestionSearchQuery,
-    QuestionSummary,
-    QuestionZjwSourceHistoryItem,
-    QuestionZjwSourceHistoryResponse,
-)
+from app.schemas.question import QuestionPatch
 
 __all__ = [
     "PaginatedResponse",
@@ -66,11 +58,5 @@ __all__ = [
     "LlmCorrectResponse",
     "PublishRequest",
     "PublishResponse",
-    "QuestionDetail",
-    "QuestionPatchRequest",
-    "QuestionPatchResponse",
-    "QuestionSearchQuery",
-    "QuestionSummary",
-    "QuestionZjwSourceHistoryItem",
-    "QuestionZjwSourceHistoryResponse",
+    "QuestionPatch",
 ]

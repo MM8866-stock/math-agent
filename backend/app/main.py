@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import imports as imports_api
 from app.api import papers as papers_api
+from app.api import questions as questions_api
 from app.api import reviews as reviews_api
 from app.api import settings as settings_api
 from app.config import settings
@@ -28,6 +29,7 @@ app.add_middleware(
 app.include_router(settings_api.router, prefix="/api/v1")
 app.include_router(imports_api.router, prefix="/api/v1")
 app.include_router(papers_api.router, prefix="/api/v1")
+app.include_router(questions_api.router, prefix="/api/v1")
 app.include_router(reviews_api.router, prefix="/api/v1")
 
 

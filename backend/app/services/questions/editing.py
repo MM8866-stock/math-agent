@@ -1,0 +1,66 @@
+"""共享正式题编辑事务。"""
+
+from app.api.dependencies import Identity
+from app.models import Question, QuestionType
+from app.services.audit import append_audit_event
+from app.services.questions.fingerprint import question_fingerprint
+from app.utils.errors import BusinessError, ErrorCode, coerce_enum
+
+
+def assert_version(question: Question, version: int) -> None:
+    if question.version != version:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question version conflict")
+
+
+async def update_question(
+    db,
+    *,
+    question: Question,
+    values: dict,
+    identity: Identity,
+) -> Question:
+    if "question_type" in values and values["question_type"] is not None:
+        values["question_type"] = coerce_enum(
+            QuestionType,
+            values["question_type"],
+            "question_type",
+        )
+    changes = {}
+    for field, value in values.items():
+        old_value = getattr(question, field)
+        if old_value != value:
+            changes[field] = {
+                "old": _audit_value(old_value),
+                "new": _audit_value(value),
+            }
+            setattr(question, field, value)
+    if question.question_type is QuestionType.choice and not question.options_json:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Choice questions require options",
+        )
+    if changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}:
+        question.content_fingerprint = question_fingerprint(
+            {
+                "question_type": question.question_type,
+                "stem_text": question.stem_text,
+                "options_json": question.options_json,
+                "formulas": question.formulas,
+            }
+        )
+    question.updated_by = identity.user_id
+    await append_audit_event(
+        db,
+        entity_type="question",
+        entity_id=question.id,
+        action="question.updated",
+        actor=identity,
+        changes=changes or None,
+        context={"question_id": question.id},
+    )
+    await db.flush()
+    return question
+
+
+def _audit_value(value):
+    return value.value if hasattr(value, "value") else value

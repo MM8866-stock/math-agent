@@ -1,0 +1,343 @@
+import uuid
+
+import pytest
+
+from app.models import (
+    CandidateStatus,
+    ImportBatch,
+    ImportJob,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    PaperQuestion,
+    Question,
+    QuestionCandidate,
+    QuestionEmbedding,
+    QuestionQuality,
+    QuestionType,
+)
+from tests.conftest import USER_ID
+
+
+async def _make_question_with_source(
+    db_session,
+    *,
+    stem_text=None,
+    question_type=QuestionType.choice,
+    quality_status=QuestionQuality.active,
+    exam_year=2026,
+    region=None,
+    exam_type="期末",
+):
+    marker = uuid.uuid4().hex[:8]
+    batch = ImportBatch(
+        created_by=USER_ID,
+        source="zjw",
+        input_payload={"marker": marker},
+    )
+    paper = Paper(
+        paper_title=f"来源试卷-{marker}",
+        source_provider="zjw",
+        source_external_id=marker,
+        subject="math",
+        grade="grade_11",
+        exam_year=exam_year,
+        region=region or f"区域-{marker}",
+        exam_type=exam_type,
+    )
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.succeeded,
+    )
+    db_session.add(job)
+    await db_session.flush()
+    question = Question(
+        question_type=question_type,
+        stem_text=stem_text or f"唯一题干-{marker}",
+        options_json=(
+            [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}]
+            if question_type is QuestionType.choice
+            else None
+        ),
+        answer_text=None,
+        solution_text=None,
+        formulas=None,
+        figures=None,
+        content_fingerprint=marker.ljust(64, "d"),
+        subject="math",
+        grade="grade_11",
+        quality_status=quality_status,
+        created_by_job_id=job.id,
+    )
+    db_session.add(question)
+    await db_session.flush()
+    relation = PaperQuestion(
+        paper_id=paper.id,
+        question_id=question.id,
+        source_order=2,
+        question_no="二、1",
+        linked_by_job_id=job.id,
+    )
+    db_session.add(relation)
+    await db_session.flush()
+    return question, paper, job
+
+
+@pytest.mark.asyncio
+async def test_list_questions_searches_stem_and_secondary_number(client, db_session):
+    question, _, _ = await _make_question_with_source(
+        db_session,
+        stem_text="只用于题干检索的函数题",
+    )
+
+    by_stem = await client.get(
+        "/api/v1/questions", params={"q": "题干检索"}
+    )
+    by_number = await client.get(
+        "/api/v1/questions", params={"q": str(question.question_number)}
+    )
+
+    assert by_stem.status_code == 200
+    assert [item["id"] for item in by_stem.json()["items"]] == [str(question.id)]
+    assert [item["id"] for item in by_number.json()["items"]] == [
+        str(question.id)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_questions_filters_through_paper_sources(client, db_session):
+    region = f"来源筛选-{uuid.uuid4().hex[:8]}"
+    question, _, _ = await _make_question_with_source(
+        db_session,
+        region=region,
+        exam_year=2025,
+        exam_type="期中",
+    )
+
+    response = await client.get(
+        "/api/v1/questions",
+        params={
+            "subject": "math",
+            "question_type": "choice",
+            "grade": "grade_11",
+            "exam_year": 2025,
+            "region": region,
+            "exam_type": "期中",
+        },
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [str(question.id)]
+    assert response.json()["items"][0]["paper_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_question_detail_returns_low_weight_number_and_full_content(
+    client, db_session
+):
+    question, _, _ = await _make_question_with_source(db_session)
+
+    response = await client.get(f"/api/v1/questions/{question.id}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == str(question.id)
+    assert body["question_number"] == question.question_number
+    assert body["options_json"] == question.options_json
+    assert body["answer_text"] is None
+    assert body["solution_text"] is None
+    assert body["paper_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_patch_question_updates_fingerprint_and_nullable_content(
+    client, db_session
+):
+    question, _, _ = await _make_question_with_source(db_session)
+    old_fingerprint = question.content_fingerprint
+
+    response = await client.patch(
+        f"/api/v1/questions/{question.id}",
+        json={
+            "version": question.version,
+            "stem_text": "修改后的正式题题干",
+            "answer_text": None,
+            "solution_text": None,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["stem_text"] == "修改后的正式题题干"
+    assert response.json()["content_fingerprint"] != old_fingerprint
+    assert response.json()["answer_text"] is None
+    assert response.json()["solution_text"] is None
+
+
+@pytest.mark.asyncio
+async def test_patch_choice_question_requires_options(client, db_session):
+    question, _, _ = await _make_question_with_source(db_session)
+
+    response = await client.patch(
+        f"/api/v1/questions/{question.id}",
+        json={"version": question.version, "options_json": None},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_patch_question_rejects_stale_version(client, db_session):
+    question, _, _ = await _make_question_with_source(db_session)
+
+    response = await client.patch(
+        f"/api/v1/questions/{question.id}",
+        json={"version": 999, "stem_text": "不会保存"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "VERSION_CONFLICT"
+
+
+@pytest.mark.asyncio
+async def test_question_papers_return_every_occurrence_and_original_number(
+    client, db_session
+):
+    question, first_paper, first_job = await _make_question_with_source(db_session)
+    marker = uuid.uuid4().hex[:8]
+    second_paper = Paper(
+        paper_title=f"第二来源-{marker}",
+        source_provider="zjw",
+        source_external_id=marker,
+        exam_year=2024,
+        region="浦东",
+        exam_type="一模",
+    )
+    db_session.add(second_paper)
+    await db_session.flush()
+    db_session.add(
+        PaperQuestion(
+            paper_id=second_paper.id,
+            question_id=question.id,
+            source_order=5,
+            question_no="18",
+            linked_by_job_id=first_job.id,
+        )
+    )
+    await db_session.flush()
+
+    response = await client.get(f"/api/v1/questions/{question.id}/papers")
+
+    assert response.status_code == 200
+    items = {item["paper_id"]: item for item in response.json()["items"]}
+    assert items[str(first_paper.id)]["question_no"] == "二、1"
+    assert items[str(second_paper.id)]["question_no"] == "18"
+    assert items[str(second_paper.id)]["source_citation"] == "2024年浦东一模"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_candidates_preserve_candidate_history(client, db_session):
+    question, _, job = await _make_question_with_source(db_session)
+    candidate = QuestionCandidate(
+        import_job_id=job.id,
+        source_order=9,
+        question_no="9",
+        question_type=question.question_type,
+        stem_text="重复导入时的原始候选",
+        options_json=question.options_json,
+        content_fingerprint="e" * 64,
+        status=CandidateStatus.duplicate,
+        duplicate_of_question_id=question.id,
+        duplicate_evidence={"similarity": 0.999},
+    )
+    db_session.add(candidate)
+    await db_session.flush()
+
+    response = await client.get(
+        f"/api/v1/questions/{question.id}/duplicate-candidates"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["id"] == str(candidate.id)
+    assert response.json()["items"][0]["stem_text"] == "重复导入时的原始候选"
+    assert response.json()["items"][0]["duplicate_evidence"] == {
+        "similarity": 0.999
+    }
+
+
+@pytest.mark.asyncio
+async def test_similar_questions_use_same_embedding_version(client, db_session):
+    source, _, _ = await _make_question_with_source(db_session)
+    target, _, _ = await _make_question_with_source(
+        db_session,
+        stem_text="同版本的相似题",
+    )
+    other_version, _, _ = await _make_question_with_source(
+        db_session,
+        stem_text="不同版本不参与比较",
+    )
+    version = f"test:{uuid.uuid4()}"
+    db_session.add_all(
+        [
+            QuestionEmbedding(
+                question_id=source.id,
+                embedding_model="BAAI/bge-m3",
+                embedding_dimension=1024,
+                output_dtype="float32",
+                embedding_version=version,
+                content_hash=source.content_fingerprint,
+                embedding=[1.0] + [0.0] * 1023,
+            ),
+            QuestionEmbedding(
+                question_id=target.id,
+                embedding_model="BAAI/bge-m3",
+                embedding_dimension=1024,
+                output_dtype="float32",
+                embedding_version=version,
+                content_hash=target.content_fingerprint,
+                embedding=[0.99, 0.01] + [0.0] * 1022,
+            ),
+            QuestionEmbedding(
+                question_id=other_version.id,
+                embedding_model="BAAI/bge-m3",
+                embedding_dimension=1024,
+                output_dtype="float32",
+                embedding_version=f"{version}:other",
+                content_hash=other_version.content_fingerprint,
+                embedding=[1.0] + [0.0] * 1023,
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    response = await client.get(
+        f"/api/v1/questions/{source.id}/similar", params={"limit": 5}
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [str(target.id)]
+    assert response.json()["items"][0]["similarity"] > 0.99
+    assert response.json()["items"][0]["structural_match"] is True
+
+
+@pytest.mark.asyncio
+async def test_question_audit_events_include_editor_identity(client, db_session):
+    question, _, _ = await _make_question_with_source(db_session)
+    update = await client.patch(
+        f"/api/v1/questions/{question.id}",
+        json={"version": question.version, "stem_text": "写入审计的题干"},
+    )
+
+    response = await client.get(f"/api/v1/questions/{question.id}/audit-events")
+
+    assert update.status_code == 200
+    assert response.status_code == 200
+    event = response.json()["items"][0]
+    assert event["action"] == "question.updated"
+    assert event["actor_user_id"] == str(USER_ID)
+    assert event["actor_role"] == "admin"
+    assert event["changes"]["stem_text"]["new"] == "写入审计的题干"
