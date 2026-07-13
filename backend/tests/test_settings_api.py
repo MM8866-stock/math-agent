@@ -1582,12 +1582,27 @@ async def test_failed_key_replacement_keeps_old_key_and_url(http_client):
         "authorization": "Bearer sk-replacement-sensitive-5678",
     }
     assert "sk-replacement-sensitive-5678" not in response.text
+    assert "sk-provider-sensitive-1234" not in response.text
     async with TestSessionLocal() as session:
         stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+        revisions = (
+            await session.scalars(
+                select(ModelProviderRevision)
+                .where(ModelProviderRevision.provider_id == stored.id)
+                .order_by(ModelProviderRevision.provider_version)
+            )
+        ).all()
     assert stored is not None
+    assert stored.version == 2
     assert stored.api_base_url == "https://api.siliconflow.cn/v1"
     assert decrypt_secret(stored.api_key_ciphertext) == "sk-provider-sensitive-1234"
     assert stored.api_key_mask == "****1234"
+    assert [revision.provider_version for revision in revisions] == [1, 2]
+    assert all(
+        revision.api_base_url == "https://api.siliconflow.cn/v1"
+        and decrypt_secret(revision.api_key_ciphertext) == "sk-provider-sensitive-1234"
+        for revision in revisions
+    )
 
 
 async def _insert_binding(

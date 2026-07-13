@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
 from app.models import (
     ImportBatch,
+    File,
     ImportJob,
     ImportJobStatus,
     ModelBinding,
@@ -27,7 +29,12 @@ from app.services.imports.submission import (
     persist_local_pdf_submission,
 )
 from app.services.imports.zjw_discovery import DiscoveredPaper
-from app.services.secrets import encrypt_secret
+from app.services.secrets import decrypt_secret, encrypt_secret
+from app.services.settings.model_providers import (
+    ProviderConnectionProbe,
+    update_model_provider,
+)
+from app.schemas.settings import ModelProviderUpdate
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -142,6 +149,91 @@ async def test_new_import_uses_latest_provider_revision_without_secret_snapshot(
     assert second_snapshot["provider_revision_version"] == 2
     assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
     assert all("key" not in key and "url" not in key for key in second_snapshot)
+
+
+@pytest.mark.asyncio
+async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions(
+    db_session,
+):
+    binding = await _seed_active_binding(db_session, version="embedding-v1")
+    identity = Identity(user_id=USER_ID, role=UserRole.admin)
+    first = await persist_local_pdf_submission(
+        db_session,
+        upload=_upload("failed-replacement-first.pdf", "1" * 64),
+        metadata=LocalPdfMetadata(),
+        identity=identity,
+    )
+
+    result = await update_model_provider(
+        db_session,
+        provider_id=binding.provider_id,
+        body=ModelProviderUpdate(
+            version=1,
+            api_url="https://replacement.example/v1",
+            replace_api_key=True,
+            confirm_replace_api_key=True,
+            api_key="replacement-key",
+        ),
+        actor=identity,
+        gateway=_FailedProviderGateway(),
+    )
+
+    provider = await db_session.get(ModelProvider, binding.provider_id)
+    revisions = (
+        await db_session.scalars(
+            select(ModelProviderRevision)
+            .where(ModelProviderRevision.provider_id == binding.provider_id)
+            .order_by(ModelProviderRevision.provider_version)
+        )
+    ).all()
+    second = await persist_local_pdf_submission(
+        db_session,
+        upload=_upload("failed-replacement-second.pdf", "2" * 64),
+        metadata=LocalPdfMetadata(),
+        identity=identity,
+    )
+    first_job = await db_session.get(ImportJob, first.job_id)
+    second_job = await db_session.get(ImportJob, second.job_id)
+    first_snapshot = first_job.stage_inputs["embedding_binding_snapshot"]
+    second_snapshot = second_job.stage_inputs["embedding_binding_snapshot"]
+
+    assert result.connection_test is not None
+    assert result.connection_test.status == "failed"
+    assert provider.version == 2
+    assert provider.api_base_url == "https://api.siliconflow.cn/v1"
+    assert decrypt_secret(provider.api_key_ciphertext) == "test-key"
+    assert [revision.provider_version for revision in revisions] == [1, 2]
+    assert all(
+        revision.api_base_url == "https://api.siliconflow.cn/v1"
+        and decrypt_secret(revision.api_key_ciphertext) == "test-key"
+        for revision in revisions
+    )
+    assert first_snapshot["provider_revision_version"] == 1
+    assert second_snapshot["provider_revision_version"] == 2
+    assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
+    assert all("key" not in key and "url" not in key for key in first_snapshot)
+    assert all("key" not in key and "url" not in key for key in second_snapshot)
+    await db_session.execute(
+        delete(ImportBatch).where(ImportBatch.id.in_([first.batch_id, second.batch_id]))
+    )
+    await db_session.execute(
+        delete(Paper).where(Paper.id.in_([first.paper_id, second.paper_id]))
+    )
+    await db_session.execute(
+        delete(File).where(
+            File.storage_key.in_(
+                [
+                    "uploads/failed-replacement-first.pdf",
+                    "uploads/failed-replacement-second.pdf",
+                ]
+            )
+        )
+    )
+    await db_session.execute(delete(ModelBinding).where(ModelBinding.id == binding.id))
+    await db_session.execute(
+        delete(ModelProvider).where(ModelProvider.id == binding.provider_id)
+    )
+    await db_session.commit()
 
 
 @pytest.mark.asyncio
@@ -343,3 +435,13 @@ def _upload(filename: str, sha256: str) -> StoredUpload:
         size_bytes=1,
         sha256=sha256,
     )
+
+
+class _FailedProviderGateway:
+    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+        return ProviderConnectionProbe(
+            status="failed",
+            latency_ms=1,
+            tested_at=datetime.now(timezone.utc),
+            failure_reason="request_failed",
+        )

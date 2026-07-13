@@ -850,6 +850,8 @@ async def update_model_provider(
         if decrypted.needs_rotation:
             changes["key_reencrypted"] = True
             changes["key_mask"] = provider.api_key_mask
+        db.add(_record_provider_revision(provider))
+        await db.flush()
         await _append_connection_test_audit(
             db,
             provider=provider,
