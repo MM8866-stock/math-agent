@@ -338,7 +338,7 @@ export interface CandidateDto {
   hard_gate_failed: boolean
   duplicate_of_question_id: UUID | null
   question_no?: string | null
-  page_range?: number[] | null
+  page_range?: JsonObject | number[] | null
   markdown_span?: JsonObject | null
   block_ids?: string[] | null
   split_evidence?: JsonObject | null
@@ -366,7 +366,7 @@ export interface ReviewContextDto {
   }
   formal_question: ReviewQuestionDto | null
   source: {
-    page_range: number[] | null
+    page_range: JsonObject | number[] | null
     markdown_span: JsonObject | null
     block_ids: string[] | null
   }
