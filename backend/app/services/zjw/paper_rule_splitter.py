@@ -2,14 +2,39 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
+import hashlib
 import re
+from typing import Iterable, Protocol
+import uuid
 
 
-RULE_VERSION = "stable-markdown-rules-v1"
+RULE_VERSION = "zjw-paper-rules-v1"
 _SECTION_HEADING_RE = re.compile(
     r"^(?:单项|多项|不定项)?选择题|填空题|解答题|证明题|判断题|计算题|综合题"
 )
+
+
+class ZjwSourceQuestionLike(Protocol):
+    id: uuid.UUID
+    source_order: int
+    question_no: str | None
+    question_no_norm: int | None
+    section_title: str | None
+    question_type_norm: str | None
+    answer_html_path: str | None
+    solution_html_path: str | None
+    status: str
+    error_code: str | None
+    error_message: str | None
+
+
+class OcrBlockLike(Protocol):
+    id: uuid.UUID
+    page_no: int
+    markdown_text: str | None
+    text: str | None
 
 
 @dataclass(frozen=True)
@@ -19,6 +44,103 @@ class StableSplitChunk:
     question_no: str | None
     content_markdown: str
     markdown_span: dict[str, int]
+
+
+@dataclass(frozen=True)
+class ZjwRuleSplitMatch:
+    """一条来源题与 Markdown 区间的纯策略匹配结果。"""
+
+    source_question: ZjwSourceQuestionLike
+    stem_markdown: str
+    markdown_span: dict[str, int]
+    page_range: list[int]
+    block_ids: list[str]
+    confidence: Decimal
+    evidence: dict
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def markdown_hash(self) -> str:
+        return hashlib.sha256(self.stem_markdown.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class ZjwRuleSplitResult:
+    """一次纯试卷规则切题的纯策略结果。"""
+
+    matches: list[ZjwRuleSplitMatch]
+    unmatched_source_question_ids: list[uuid.UUID]
+    report: dict
+
+    @property
+    def status(self) -> str:
+        if not self.matches:
+            return "failed"
+        if self.unmatched_source_question_ids:
+            return "partial"
+        return "succeeded"
+
+
+def split_pure_paper_questions(
+    *,
+    source_questions: Iterable[ZjwSourceQuestionLike],
+    full_markdown: str,
+    ocr_blocks: Iterable[OcrBlockLike] = (),
+) -> ZjwRuleSplitResult:
+    """按来源题顺序和题号锚点切分纯试卷，不依赖 ORM 持久化。"""
+
+    ordered_questions = sorted(source_questions, key=lambda question: question.source_order)
+    anchors = _find_question_anchors(full_markdown, ordered_questions)
+    blocks = list(ocr_blocks)
+    matches: list[ZjwRuleSplitMatch] = []
+    unmatched: list[uuid.UUID] = []
+
+    for index, question in enumerate(ordered_questions):
+        start = anchors.get(question.id)
+        if start is None:
+            question.status = "failed"
+            question.error_code = "ZJW_SPLIT_LOW_CONFIDENCE"
+            question.error_message = "未在整卷 Markdown 中匹配到题号 anchor"
+            unmatched.append(question.id)
+            continue
+        next_start = _next_anchor_position(anchors, ordered_questions[index + 1 :])
+        end = next_start if next_start is not None else len(full_markdown)
+        stem_markdown = full_markdown[start:end].strip()
+        page_range, block_ids = _locate_blocks(question, blocks)
+        confidence = _confidence_for(question, stem_markdown, page_range)
+        warnings = [] if confidence >= Decimal("0.80") else ["low_confidence"]
+        matches.append(
+            ZjwRuleSplitMatch(
+                source_question=question,
+                stem_markdown=stem_markdown,
+                markdown_span={"start": start, "end": end},
+                page_range=page_range,
+                block_ids=block_ids,
+                confidence=confidence,
+                evidence={
+                    "rule_version": RULE_VERSION,
+                    "anchor": question.question_no,
+                    "source_order": question.source_order,
+                    "section_title": question.section_title,
+                    "question_type": question.question_type_norm,
+                    "answer_html_available": bool(question.answer_html_path),
+                    "solution_html_available": bool(question.solution_html_path),
+                },
+                warnings=warnings,
+            )
+        )
+
+    return ZjwRuleSplitResult(
+        matches=matches,
+        unmatched_source_question_ids=unmatched,
+        report={
+            "rule_version": RULE_VERSION,
+            "expected": len(ordered_questions),
+            "matched": len(matches),
+            "unmatched": len(unmatched),
+            "strategy": "rule",
+        },
+    )
 
 
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
@@ -89,3 +211,67 @@ def _trailing_unnumbered_start(chunk: str) -> int | None:
     if not text or re.match(r"^[A-HＡ-Ｈ]\s*[.．、:)）]", text) or text.startswith(("$", "\\[", "![]")):
         return None
     return last.start(1)
+
+
+def _find_question_anchors(
+    full_markdown: str,
+    questions: list[ZjwSourceQuestionLike],
+) -> dict[uuid.UUID, int]:
+    anchors: dict[uuid.UUID, int] = {}
+    for question in questions:
+        if question.question_no_norm is None:
+            continue
+        question_no = re.escape(str(question.question_no_norm))
+        pattern = re.compile(
+            rf"(?m)^[^\S\n]*(?:(?:第[^\S\n]*)?{question_no}[^\S\n]*[\.．、)]|"
+            rf"[（(][^\S\n]*{question_no}[^\S\n]*[）)]|"
+            rf"【题号】[^\S\n]*{question_no})[^\S\n]*"
+        )
+        match = pattern.search(full_markdown)
+        if match:
+            anchors[question.id] = match.start()
+    return anchors
+
+
+def _next_anchor_position(
+    anchors: dict[uuid.UUID, int],
+    later_questions: list[ZjwSourceQuestionLike],
+) -> int | None:
+    for question in later_questions:
+        if question.id in anchors:
+            return anchors[question.id]
+    return None
+
+
+def _locate_blocks(
+    question: ZjwSourceQuestionLike,
+    blocks: list[OcrBlockLike],
+) -> tuple[list[int], list[str]]:
+    if not blocks:
+        return [], []
+    needles = [str(question.question_no_norm or ""), getattr(question, "raw_text", "") or ""]
+    matched_blocks: list[OcrBlockLike] = []
+    for block in blocks:
+        text = block.markdown_text or block.text or ""
+        if any(needle and needle in text for needle in needles):
+            matched_blocks.append(block)
+    page_range = sorted({block.page_no for block in matched_blocks})
+    block_ids = [str(block.id) for block in matched_blocks]
+    return page_range, block_ids
+
+
+def _confidence_for(
+    question: ZjwSourceQuestionLike,
+    stem_markdown: str,
+    page_range: list[int],
+) -> Decimal:
+    score = Decimal("0.72")
+    if question.question_no_norm is not None:
+        score += Decimal("0.12")
+    if question.question_type_norm and question.question_type_norm != "unknown":
+        score += Decimal("0.06")
+    if page_range:
+        score += Decimal("0.06")
+    if 8 <= len(stem_markdown) <= 4000:
+        score += Decimal("0.04")
+    return min(score, Decimal("0.99"))

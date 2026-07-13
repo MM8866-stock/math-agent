@@ -5,14 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from app.models.ocr_block import OcrBlock
-from app.models.zjw_source_question import ZjwSourceQuestion
 from app.services.zjw.handout_llm_splitter import (
     HandoutLlmSplitCall,
     HandoutSplitRequest,
     split_handout_with_llm,
 )
-from app.services.zjw.paper_rule_splitter import ZjwRuleSplitMatch, split_pure_paper_questions
+from app.services.zjw.paper_rule_splitter import (
+    OcrBlockLike,
+    ZjwRuleSplitMatch,
+    ZjwSourceQuestionLike,
+    split_pure_paper_questions,
+)
 
 
 SplitRoute = Literal["paper_rule", "handout_llm"]
@@ -24,9 +27,9 @@ class ZjwSplitRequest:
 
     document_type: str
     split_strategy: str
-    source_questions: list[ZjwSourceQuestion]
+    source_questions: list[ZjwSourceQuestionLike]
     full_markdown: str
-    ocr_blocks: list[OcrBlock]
+    ocr_blocks: list[OcrBlockLike]
 
 
 @dataclass(frozen=True)

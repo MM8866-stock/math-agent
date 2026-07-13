@@ -9,7 +9,7 @@ import hashlib
 import logging
 from pathlib import Path
 import subprocess
-from typing import Any, Protocol
+from typing import Any, Protocol, TYPE_CHECKING
 import uuid
 
 import sqlalchemy
@@ -18,15 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.file import File
 from app.models.import_batch import ImportBatch
-from app.models.ocr_block import OcrBlock
-from app.models.parsed_page import ParsedPage
-from app.models.processing_task import ProcessingTask, TaskStatus
-from app.models.zjw_import_url_input import ZjwImportUrlInput
-from app.models.zjw_paper_render import ZjwPaperRender
-from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
-from app.models.zjw_source_paper import ZjwSourcePaper
-from app.models.zjw_source_question import ZjwSourceQuestion
-from app.models.zjw_split_run import ZjwSplitRun
 from app.schemas.zjw import (
     ZjwBatchDetailResponse,
     ZjwBatchSummaryInfo,
@@ -42,46 +33,56 @@ from app.schemas.zjw import (
     ZjwUrlImportRequest,
     ZjwUrlInputInfo,
 )
-from app.services.files.import_control import create_retry_task, mark_dispatch_failed
 from app.services.zjw.collector import CollectorReport, load_collector_report
-from app.services.zjw.draft_builder import build_question_drafts_for_split_run
-from app.services.zjw.file_bridge import (
-    FileBridgeResult,
-    bridge_render_to_file_and_task,
-    compute_batch_mineru_call_budget,
-)
 from app.services.zjw.paper_renderer import (
     PaperRenderRunner,
     ZjwPaperRenderError,
     ZjwPlaywrightPaperRunner,
-    render_parsed_paper,
 )
-from app.services.zjw.paper_rule_splitter import persist_rule_split_result, split_pure_paper_questions
+from app.services.zjw.paper_rule_splitter import split_pure_paper_questions
 from app.services.zjw.parser import PARSER_VERSION, ParsedPaper, parse_zjw_html
 from app.services.zjw.payload_adapter import (
     BrowserPayloadError,
     adapt_browser_payload,
 )
-from app.services.zjw.previewer import (
-    QuestionPreviewRunner,
-    ZjwPlaywrightPreviewRunner,
-    generate_question_preview,
-)
 from app.services.zjw.script_runtime import zjw_script_path
-from app.services.zjw.source_question_records import (
-    SourceQuestionArtifactPaths,
-    build_source_question_record,
-)
-from app.services.zjw.source_question_versions import prepare_next_source_question_version
 from app.services.zjw.storage_paths import ZjwArtifactPaths
-from app.services.zjw.url_input_service import (
-    SourcePaperResolution,
-    create_collector_detail_input,
-    create_submitted_url_input,
-    link_or_create_source_paper,
-    mark_url_input_blocked,
-)
 from app.utils.errors import BusinessError, ErrorCode
+
+if TYPE_CHECKING:
+    from app.models.ocr_block import OcrBlock
+    from app.models.parsed_page import ParsedPage
+    from app.models.processing_task import ProcessingTask, TaskStatus
+    from app.models.zjw_import_url_input import ZjwImportUrlInput
+    from app.models.zjw_paper_render import ZjwPaperRender
+    from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
+    from app.models.zjw_source_paper import ZjwSourcePaper
+    from app.models.zjw_source_question import ZjwSourceQuestion
+    from app.models.zjw_split_run import ZjwSplitRun
+    from app.services.zjw.file_bridge import FileBridgeResult
+    from app.services.zjw.previewer import QuestionPreviewRunner
+    from app.services.zjw.source_question_records import SourceQuestionArtifactPaths
+    from app.services.zjw.url_input_service import SourcePaperResolution
+else:
+    OcrBlock = ParsedPage = ProcessingTask = TaskStatus = Any
+    ZjwImportUrlInput = ZjwPaperRender = ZjwQuestionDraftLink = Any
+    ZjwSourcePaper = ZjwSourceQuestion = ZjwSplitRun = Any
+    FileBridgeResult = QuestionPreviewRunner = SourceQuestionArtifactPaths = Any
+    SourcePaperResolution = Any
+
+
+def _legacy_orm_removed(*_args, **_kwargs):
+    raise RuntimeError("0018 后旧组卷网 ORM 持久化链路已移除")
+
+
+create_retry_task = mark_dispatch_failed = _legacy_orm_removed
+build_question_drafts_for_split_run = _legacy_orm_removed
+bridge_render_to_file_and_task = compute_batch_mineru_call_budget = _legacy_orm_removed
+generate_question_preview = build_source_question_record = _legacy_orm_removed
+prepare_next_source_question_version = _legacy_orm_removed
+create_collector_detail_input = create_submitted_url_input = _legacy_orm_removed
+link_or_create_source_paper = mark_url_input_blocked = _legacy_orm_removed
+render_parsed_paper = _legacy_orm_removed
 
 
 logger = logging.getLogger(__name__)
@@ -167,7 +168,7 @@ class ZjwImportOrchestrator:
 
     collector_runner: CollectorRunner = ZjwPlaywrightCollectorRunner()
     paper_runner: PaperRenderRunner = ZjwPlaywrightPaperRunner()
-    preview_runner: QuestionPreviewRunner = ZjwPlaywrightPreviewRunner()
+    preview_runner: QuestionPreviewRunner | None = None
     artifact_paths: ZjwArtifactPaths | None = None
     dispatcher_task: object | None = None
     after_bridge_hook: AfterBridgeHook | None = None
@@ -740,20 +741,11 @@ class ZjwImportOrchestrator:
             full_markdown=full_markdown,
             ocr_blocks=blocks,
         )
-        split_run = await persist_rule_split_result(
-            db,
-            tenant_id=source_question.tenant_id,
-            paper_id=source_question.paper_id,
-            import_batch_id=source_question.import_batch_id,
-            origin_input_id=source_question.origin_input_id,
-            source_version=source_question.source_version,
-            render=render,
-            processing_task_id=render.processing_task_id,
-            full_markdown=full_markdown,
-            result=result,
-            split_report_path=None,
+        del result
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            "0018 后旧组卷网切题持久化链路已移除",
         )
-        return split_run
 
     def _collect(self, url: str, *, request: ZjwUrlImportRequest) -> CollectorReport:
         paths = self._paths()

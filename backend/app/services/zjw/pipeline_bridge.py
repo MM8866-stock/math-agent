@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 import hashlib
 import json
+from typing import Any, TYPE_CHECKING
 import uuid
 
 from sqlalchemy import func, select
@@ -14,23 +15,26 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.file import File
-from app.models.ocr_block import OcrBlock
-from app.models.parsed_page import ParsedPage
-from app.models.processing_task import ProcessingTask
-from app.models.question_draft import QuestionDraft
-from app.models.zjw_paper_render import ZjwPaperRender
-from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
-from app.models.zjw_source_paper import ZjwSourcePaper
-from app.models.zjw_source_question import ZjwSourceQuestion
-from app.models.zjw_split_run import ZjwSplitRun
 from app.pipeline.llm_splitter import split_pages_with_llm
 from app.pipeline.markdown_splitter import QuestionCandidate
-from app.services.zjw.draft_builder import (
-    build_question_drafts_for_split_run_sync,
-)
 from app.services.zjw.paper_rule_splitter import RULE_VERSION, ZjwRuleSplitMatch
 from app.services.zjw.split_strategy_router import ZjwSplitRequest, ZjwRoutedSplit, run_zjw_split
 from app.services.zjw.storage_paths import ZjwArtifactPaths
+
+if TYPE_CHECKING:
+    from app.models.ocr_block import OcrBlock
+    from app.models.parsed_page import ParsedPage
+    from app.models.processing_task import ProcessingTask
+    from app.models.question_draft import QuestionDraft
+    from app.models.zjw_paper_render import ZjwPaperRender
+    from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
+    from app.models.zjw_source_paper import ZjwSourcePaper
+    from app.models.zjw_source_question import ZjwSourceQuestion
+    from app.models.zjw_split_run import ZjwSplitRun
+else:
+    OcrBlock = ParsedPage = ProcessingTask = QuestionDraft = Any
+    ZjwPaperRender = ZjwQuestionDraftLink = ZjwSourcePaper = Any
+    ZjwSourceQuestion = ZjwSplitRun = Any
 
 
 class ZjwPipelineContextAmbiguousError(RuntimeError):
@@ -149,7 +153,7 @@ def try_run_zjw_split_stage(
         full_markdown=full_markdown,
         routed=routed,
     )
-    draft_result = build_question_drafts_for_split_run_sync(
+    draft_result = _build_question_drafts_for_split_run_sync(
         session,
         tenant_id=file.tenant_id,
         split_run_id=split_run.id,
@@ -161,6 +165,12 @@ def try_run_zjw_split_stage(
         failed_link_ids=draft_result.failed_link_ids,
         route=routed.route,
     )
+
+
+def _build_question_drafts_for_split_run_sync(*args, **kwargs):
+    from app.services.zjw.draft_builder import build_question_drafts_for_split_run_sync
+
+    return build_question_drafts_for_split_run_sync(*args, **kwargs)
 
 
 def _current_render_for_task(
