@@ -1,0 +1,151 @@
+import uuid
+
+import pytest
+
+from app.api.dependencies import Identity, UserRole, get_current_identity
+from app.main import app
+from app.models import (
+    ImportBatch,
+    ImportJob,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    PaperQuestion,
+    Question,
+    QuestionQuality,
+    QuestionType,
+)
+from tests.conftest import USER_ID
+
+
+async def _jobs(db_session):
+    batch = ImportBatch(
+        created_by=USER_ID,
+        source="local_upload",
+        input_payload={},
+    )
+    paper = Paper(
+        paper_title=f"删除接口-{uuid.uuid4().hex[:8]}",
+        source_provider="local_upload",
+    )
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+    current = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.succeeded,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    historical = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.resplit,
+        status=ImportJobStatus.failed,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add_all([current, historical])
+    await db_session.flush()
+    paper.created_by_job_id = current.id
+    paper.current_result_job_id = current.id
+    await db_session.flush()
+    return paper, current, historical
+
+
+@pytest.mark.asyncio
+async def test_delete_historical_result_and_reject_current_result(client, db_session):
+    _, current, historical = await _jobs(db_session)
+
+    deleted = await client.delete(
+        f"/api/v1/import-jobs/{historical.id}/result"
+    )
+    current_result = await client.delete(
+        f"/api/v1/import-jobs/{current.id}/result"
+    )
+
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted_candidates"] == 0
+    assert current_result.status_code == 409
+    assert current_result.json()["error"]["code"] == "RESULT_IS_CURRENT"
+
+
+@pytest.mark.asyncio
+async def test_delete_all_historical_results_for_paper(client, db_session):
+    paper, _, historical = await _jobs(db_session)
+
+    response = await client.delete(
+        f"/api/v1/papers/{paper.id}/historical-results"
+    )
+
+    assert response.status_code == 200
+    assert (await db_session.get(ImportJob, historical.id)).status is ImportJobStatus.result_deleted
+
+
+@pytest.mark.asyncio
+async def test_delete_import_removes_owned_paper(client, db_session):
+    paper, current, historical = await _jobs(db_session)
+    historical.status = ImportJobStatus.result_deleted
+    await db_session.flush()
+
+    response = await client.delete(f"/api/v1/imports/{current.id}")
+
+    assert response.status_code == 200
+    assert response.json()["deleted_papers"] == 1
+    assert await db_session.get(Paper, paper.id) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_question_api_blocks_referenced_question(client, db_session):
+    paper, current, _ = await _jobs(db_session)
+    question = Question(
+        question_type=QuestionType.subjective,
+        stem_text="删除接口受保护题",
+        content_fingerprint="f" * 64,
+        quality_status=QuestionQuality.active,
+    )
+    db_session.add(question)
+    await db_session.flush()
+    db_session.add(
+        PaperQuestion(
+            paper_id=paper.id,
+            question_id=question.id,
+            source_order=1,
+            linked_by_job_id=current.id,
+        )
+    )
+    await db_session.flush()
+
+    response = await client.delete(f"/api/v1/questions/{question.id}")
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "RESOURCE_IN_USE"
+
+
+@pytest.mark.asyncio
+async def test_non_admin_cannot_use_deletion_endpoints(client, db_session):
+    paper, current, historical = await _jobs(db_session)
+    question = Question(
+        question_type=QuestionType.subjective,
+        stem_text="普通用户不能删除",
+        content_fingerprint="9" * 64,
+        quality_status=QuestionQuality.active,
+    )
+    db_session.add(question)
+    await db_session.commit()
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=USER_ID,
+        role=UserRole.user,
+    )
+
+    responses = [
+        await client.delete(f"/api/v1/import-jobs/{historical.id}/result"),
+        await client.delete(f"/api/v1/imports/{current.id}"),
+        await client.delete(f"/api/v1/papers/{paper.id}/historical-results"),
+        await client.delete(f"/api/v1/questions/{question.id}"),
+    ]
+
+    assert [response.status_code for response in responses] == [403, 403, 403, 403]

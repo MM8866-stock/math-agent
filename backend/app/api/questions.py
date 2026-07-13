@@ -2,14 +2,15 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import Identity, get_current_identity
+from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import QuestionQuality, QuestionType
 from app.schemas.question import QuestionPatch
 from app.services.questions.editing import assert_version, update_question
+from app.services.questions.deletion import delete_question
 from app.services.questions.queries import (
     duplicate_candidates,
     list_questions,
@@ -125,3 +126,13 @@ async def get_question_audit_events(
 ):
     del identity
     return await question_audit_events(db, question_id)
+
+
+@router.delete("/{question_id}", status_code=204)
+async def remove_question(
+    question_id: uuid.UUID,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    await delete_question(db, question_id, actor=identity)
+    return Response(status_code=204)

@@ -28,6 +28,7 @@ app.add_middleware(
 
 app.include_router(settings_api.router, prefix="/api/v1")
 app.include_router(imports_api.router, prefix="/api/v1")
+app.include_router(imports_api.result_router, prefix="/api/v1")
 app.include_router(papers_api.router, prefix="/api/v1")
 app.include_router(questions_api.router, prefix="/api/v1")
 app.include_router(reviews_api.router, prefix="/api/v1")

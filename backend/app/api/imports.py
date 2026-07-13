@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import Identity, UserRole, get_current_identity
+from app.api.dependencies import Identity, UserRole, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import ImportBatch, ImportBatchDiscoveryStatus
 from app.schemas.imports import FileImportResponse
@@ -25,11 +25,13 @@ from app.tasks.discovery_tasks import (
 from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.control import cancel_job, retry_job
+from app.services.imports.deletion import delete_import, delete_job_result
 from app.services.imports.queries import get_import_job, list_import_jobs
 from app.services.imports.reprocessing import create_reprocess_job
 from app.tasks.parse_tasks import dispatch_import_job
 
 router = APIRouter(prefix="/imports", tags=["imports"])
+result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
 
 
 class ZjwBatchRequest(BaseModel):
@@ -117,6 +119,26 @@ async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identi
     job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id)
     dispatch_import_job.delay(str(job.id))
     return await get_import_job(db, job.id)
+
+
+@router.delete("/{job_id}")
+async def delete_import_job(
+    job_id: uuid.UUID,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    summary = await delete_import(db, job_id, actor=identity)
+    return summary.to_dict()
+
+
+@result_router.delete("/{job_id}/result")
+async def delete_import_job_result(
+    job_id: uuid.UUID,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    summary = await delete_job_result(db, job_id, actor=identity)
+    return summary.to_dict()
 
 
 @router.post("/file", response_model=FileImportResponse)

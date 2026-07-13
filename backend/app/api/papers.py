@@ -5,10 +5,11 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import Identity, get_current_identity
+from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
 from app.schemas.papers import PaperPatch
 from app.services.papers.editing import assert_version, update_paper
+from app.services.imports.deletion import delete_historical_results
 from app.services.papers.queries import (
     list_papers,
     paper_audit_events,
@@ -110,3 +111,13 @@ async def get_paper_audit_events(
 ):
     del identity
     return await paper_audit_events(db, paper_id)
+
+
+@router.delete("/{paper_id}/historical-results")
+async def remove_historical_results(
+    paper_id: uuid.UUID,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    summary = await delete_historical_results(db, paper_id, actor=identity)
+    return summary.to_dict()
