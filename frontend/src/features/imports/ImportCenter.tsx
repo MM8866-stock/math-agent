@@ -1,6 +1,7 @@
 'use client'
 
-import { RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
+import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -22,6 +23,10 @@ import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
 import { ImportSummary } from './ImportSummary'
 import { JobTimeline } from './JobTimeline'
+import {
+  NewImportDialog,
+  type ImportSubmissionResult,
+} from './NewImportDialog'
 
 
 interface Confirmation {
@@ -44,6 +49,8 @@ export function ImportCenter() {
   const [success, setSuccess] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
+  const [newImportOpen, setNewImportOpen] = useState(false)
+  const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string } | null>(null)
 
   const load = useCallback(async (
     nextFilters: ImportListParams,
@@ -139,6 +146,24 @@ export function ImportCenter() {
     }
   }
 
+  const imported = async (submission: ImportSubmissionResult) => {
+    setDuplicatePaper(null)
+    if (submission.kind === 'zjw') {
+      setSuccess('已提交组卷网采集任务。')
+      return
+    }
+    if (submission.result.duplicate) {
+      setSuccess('检测到重复试卷，本次未重复导入。')
+      setDuplicatePaper({
+        id: submission.result.paper_id,
+        title: submission.result.paper_title,
+      })
+      return
+    }
+    setSuccess('PDF 已提交，任务将在后台继续处理。')
+    await load(filters, true, submission.result.job_id)
+  }
+
   return (
     <main className="mx-auto max-w-[1500px] space-y-5 p-4 sm:p-6 lg:p-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -147,15 +172,25 @@ export function ImportCenter() {
           <h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">导入中心</h1>
           <p className="mt-2 text-sm text-slate-600">任务在后台持续执行，可随时查看阶段、取消或重试。</p>
         </div>
-        <button
-          type="button"
-          disabled={refreshing}
-          onClick={() => void load(filters, true, selectedId)}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-        >
-          <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
-          {refreshing ? '刷新中' : '刷新'}
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setNewImportOpen(true)}
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            新建导入
+          </button>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void load(filters, true, selectedId)}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? '刷新中' : '刷新'}
+          </button>
+        </div>
       </header>
 
       {loading && jobs.length === 0 ? (
@@ -180,6 +215,14 @@ export function ImportCenter() {
           {success ? (
             <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
               {success}
+            </p>
+          ) : null}
+          {duplicatePaper ? (
+            <p className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+              已有试卷：
+              <Link href={`/papers/${duplicatePaper.id}`} className="ml-1 font-medium underline">
+                {duplicatePaper.title}
+              </Link>
             </p>
           ) : null}
 
@@ -231,6 +274,11 @@ export function ImportCenter() {
         danger={confirmation?.danger}
         onCancel={() => setConfirmation(null)}
         onConfirm={runConfirmedAction}
+      />
+      <NewImportDialog
+        open={newImportOpen}
+        onClose={() => setNewImportOpen(false)}
+        onImported={imported}
       />
     </main>
   )

@@ -1,0 +1,80 @@
+'use client'
+
+interface PdfUploadFormProps {
+  file: File | null
+  paperTitle: string
+  subject: string
+  disabled: boolean
+  localError: string | null
+  onFileChange: (file: File | null) => void
+  onPaperTitleChange: (value: string) => void
+  onSubjectChange: (value: string) => void
+}
+
+export function PdfUploadForm({
+  file,
+  paperTitle,
+  subject,
+  disabled,
+  localError,
+  onFileChange,
+  onPaperTitleChange,
+  onSubjectChange,
+}: PdfUploadFormProps) {
+  return (
+    <div className="space-y-4">
+      <label className="grid cursor-pointer gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-600 hover:border-slate-400">
+        <span className="font-medium text-slate-800">选择 PDF 文件</span>
+        <span>支持点击选择，当前版本仅接收 PDF</span>
+        <input
+          type="file"
+          aria-label="选择 PDF 文件"
+          accept=".pdf,application/pdf"
+          disabled={disabled}
+          className="sr-only"
+          onChange={(event) => onFileChange(event.target.files?.[0] || null)}
+        />
+      </label>
+      {file ? (
+        <dl className="grid grid-cols-[80px_1fr] gap-2 rounded-lg border border-slate-200 p-3 text-sm">
+          <dt className="text-slate-500">文件名</dt>
+          <dd className="break-all text-slate-900">{file.name}</dd>
+          <dt className="text-slate-500">大小</dt>
+          <dd className="text-slate-900">{formatBytes(file.size)}</dd>
+          <dt className="text-slate-500">类型</dt>
+          <dd className="text-slate-900">PDF</dd>
+        </dl>
+      ) : null}
+      {localError ? <p role="alert" className="text-sm text-red-700">{localError}</p> : null}
+      <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+        试卷标题（可选）
+        <input
+          value={paperTitle}
+          disabled={disabled}
+          onChange={(event) => onPaperTitleChange(event.target.value)}
+          placeholder="默认使用文件名（不含 .pdf）"
+          className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900"
+        />
+      </label>
+      <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+        学科
+        <select
+          value={subject}
+          disabled={disabled}
+          onChange={(event) => onSubjectChange(event.target.value)}
+          className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-900"
+        >
+          <option value="math">数学</option>
+          <option value="physics">物理</option>
+          <option value="chemistry">化学</option>
+        </select>
+      </label>
+    </div>
+  )
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}

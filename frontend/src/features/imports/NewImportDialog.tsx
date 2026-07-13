@@ -1,0 +1,191 @@
+'use client'
+
+import { useId, useMemo, useState } from 'react'
+
+import type { FileImportDto, ZjwBatchDto } from '@/lib/api'
+import { createZjwBatch, uploadPdf } from '@/lib/api'
+import { toErrorView } from '@/lib/view-models/errors'
+import { classifyUrls } from './classifyUrls'
+import { PdfUploadForm } from './PdfUploadForm'
+import { ZjwUrlForm } from './ZjwUrlForm'
+
+
+export type ImportSubmissionResult =
+  | { kind: 'zjw'; result: ZjwBatchDto }
+  | { kind: 'pdf'; result: FileImportDto }
+
+interface NewImportDialogProps {
+  open: boolean
+  onClose?: () => void
+  onImported?: (result: ImportSubmissionResult) => void | Promise<void>
+}
+
+export function NewImportDialog({
+  open,
+  onClose = () => undefined,
+  onImported = () => undefined,
+}: NewImportDialogProps) {
+  const titleId = useId()
+  const [mode, setMode] = useState<'zjw' | 'pdf'>('zjw')
+  const [urls, setUrls] = useState('')
+  const [autoPaginate, setAutoPaginate] = useState(true)
+  const [subject, setSubject] = useState(lastSubject)
+  const [file, setFile] = useState<File | null>(null)
+  const [paperTitle, setPaperTitle] = useState('')
+  const [localError, setLocalError] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const classification = useMemo(() => classifyUrls(urls), [urls])
+
+  if (!open) return null
+
+  const updateSubject = (value: string) => {
+    setSubject(value)
+    if (typeof window !== 'undefined') localStorage.setItem('question-bank:last-subject', value)
+  }
+
+  const selectFile = (nextFile: File | null) => {
+    setSubmitError(null)
+    if (
+      nextFile &&
+      (!nextFile.name.toLowerCase().endsWith('.pdf') ||
+        (nextFile.type !== '' && nextFile.type !== 'application/pdf'))
+    ) {
+      setFile(null)
+      setLocalError('当前仅支持 PDF 文件。')
+      return
+    }
+    setFile(nextFile)
+    setLocalError(null)
+  }
+
+  const canSubmit = mode === 'zjw'
+    ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
+    : file !== null && localError === null
+
+  const submit = async () => {
+    if (!canSubmit || submitting) return
+    setSubmitting(true)
+    setSubmitError(null)
+    try {
+      if (mode === 'zjw') {
+        const result = await createZjwBatch({
+          urls: classification.acceptedUrls,
+          subject,
+          auto_paginate: autoPaginate,
+        })
+        await onImported({ kind: 'zjw', result })
+      } else if (file) {
+        const result = await uploadPdf(file, {
+          paper_title: paperTitle.trim() || undefined,
+          subject,
+        })
+        await onImported({ kind: 'pdf', result })
+      }
+      onClose()
+    } catch (error) {
+      setSubmitError(toErrorView(error).message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+      >
+        <header className="flex items-start justify-between border-b border-slate-200 px-6 py-5">
+          <div>
+            <h2 id={titleId} className="text-xl font-semibold text-slate-950">新建导入</h2>
+            <p className="mt-1 text-sm text-slate-500">提交后任务会在后台继续运行。</p>
+          </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+            className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+          >
+            关闭
+          </button>
+        </header>
+
+        <div className="px-6 py-5">
+          <div className="mb-5 grid grid-cols-2 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setMode('zjw')}
+              className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'zjw' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
+            >
+              组卷网链接
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setMode('pdf')}
+              className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'pdf' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
+            >
+              PDF 文件
+            </button>
+          </div>
+
+          {mode === 'zjw' ? (
+            <ZjwUrlForm
+              urls={urls}
+              subject={subject}
+              autoPaginate={autoPaginate}
+              classification={classification}
+              disabled={submitting}
+              onUrlsChange={(value) => {
+                setUrls(value)
+                setSubmitError(null)
+              }}
+              onSubjectChange={updateSubject}
+              onAutoPaginateChange={setAutoPaginate}
+            />
+          ) : (
+            <PdfUploadForm
+              file={file}
+              paperTitle={paperTitle}
+              subject={subject}
+              disabled={submitting}
+              localError={localError}
+              onFileChange={selectFile}
+              onPaperTitleChange={setPaperTitle}
+              onSubjectChange={updateSubject}
+            />
+          )}
+          {submitError ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p> : null}
+        </div>
+
+        <footer className="flex justify-end gap-3 border-t border-slate-200 px-6 py-4">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            返回
+          </button>
+          <button
+            type="button"
+            disabled={!canSubmit || submitting}
+            onClick={() => void submit()}
+            className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {submitting ? '提交中' : '开始导入'}
+          </button>
+        </footer>
+      </section>
+    </div>
+  )
+}
+
+function lastSubject() {
+  if (typeof window === 'undefined') return 'math'
+  return localStorage.getItem('question-bank:last-subject') || 'math'
+}
