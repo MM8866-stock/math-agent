@@ -236,6 +236,7 @@ def _candidate(candidate, *, detail=False):
         "formulas": candidate.formulas,
         "figures": candidate.figures,
         "content_fingerprint": candidate.content_fingerprint,
+        "embedding_status": candidate.embedding_status,
         "version": candidate.version,
         "hard_gate_failed": candidate.hard_gate_failed,
         "duplicate_of_question_id": candidate.duplicate_of_question_id,

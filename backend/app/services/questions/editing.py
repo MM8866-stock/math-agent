@@ -1,7 +1,9 @@
 """共享正式题编辑事务。"""
 
 from app.api.dependencies import Identity
-from app.models import Question, QuestionType
+from sqlalchemy import delete
+
+from app.models import Question, QuestionEmbedding, QuestionType
 from app.services.audit import append_audit_event
 from app.services.questions.fingerprint import question_fingerprint
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
@@ -39,7 +41,10 @@ async def update_question(
             ErrorCode.VALIDATION_ERROR,
             "Choice questions require options",
         )
-    if changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}:
+    vector_content_changed = bool(
+        changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}
+    )
+    if vector_content_changed:
         question.content_fingerprint = question_fingerprint(
             {
                 "question_type": question.question_type,
@@ -47,6 +52,11 @@ async def update_question(
                 "options_json": question.options_json,
                 "formulas": question.formulas,
             }
+        )
+        await db.execute(
+            delete(QuestionEmbedding).where(
+                QuestionEmbedding.question_id == question.id
+            )
         )
     question.updated_by = identity.user_id
     await append_audit_event(

@@ -116,6 +116,17 @@ async def _make_provisional(db_session):
     )
     db_session.add(question)
     await db_session.flush()
+    db_session.add(
+        QuestionEmbedding(
+            question_id=question.id,
+            embedding_model="BAAI/bge-m3",
+            embedding_dimension=1024,
+            output_dtype="float32",
+            embedding_version="siliconflow:bge-m3:v1",
+            content_hash=question.content_fingerprint,
+            embedding=[0.0] * 1024,
+        )
+    )
     relation = PaperQuestion(
         paper_id=paper.id,
         question_id=question.id,
@@ -241,6 +252,13 @@ async def test_patch_candidate_updates_fingerprint_and_keeps_nullable_content(
     assert response.json()["solution_text"] is None
     assert response.json()["content_fingerprint"] != old_fingerprint
     assert response.json()["version"] == 2
+    assert response.json()["embedding_status"] == "stale"
+    embedding = await db_session.scalar(
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.candidate_id == candidate.id
+        )
+    )
+    assert embedding is None
 
 
 @pytest.mark.asyncio
@@ -302,6 +320,34 @@ async def test_approve_required_candidate_creates_active_question_and_relation(
 
 
 @pytest.mark.asyncio
+async def test_approve_edited_required_candidate_never_copies_stale_embedding(
+    client, db_session
+):
+    _, _, candidate = await _make_candidate(db_session)
+    edited = await client.patch(
+        f"/api/v1/question-candidates/{candidate.id}",
+        json={"version": candidate.version, "stem_text": "人工修正后的必审题"},
+    )
+
+    response = await client.post(
+        f"/api/v1/question-candidates/{candidate.id}/approve",
+        json={"version": edited.json()["version"]},
+    )
+
+    assert edited.status_code == 200
+    assert response.status_code == 200
+    question_id = uuid.UUID(response.json()["id"])
+    question = await db_session.get(Question, question_id)
+    assert question.stem_text == "人工修正后的必审题"
+    embedding = await db_session.scalar(
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.question_id == question_id
+        )
+    )
+    assert embedding is None
+
+
+@pytest.mark.asyncio
 async def test_approve_provisional_candidate_upgrades_existing_question(
     client, db_session
 ):
@@ -336,6 +382,12 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
     assert saved.answer_text == "A"
     assert saved.solution_text == "人工确认解析"
     assert saved.content_fingerprint == candidate.content_fingerprint
+    embedding = await db_session.scalar(
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.question_id == question.id
+        )
+    )
+    assert embedding is None
 
 
 @pytest.mark.asyncio

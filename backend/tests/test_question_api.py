@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from sqlalchemy import select
 
 from app.models import (
     CandidateStatus,
@@ -159,6 +160,18 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
 ):
     question, _, _ = await _make_question_with_source(db_session)
     old_fingerprint = question.content_fingerprint
+    db_session.add(
+        QuestionEmbedding(
+            question_id=question.id,
+            embedding_model="BAAI/bge-m3",
+            embedding_dimension=1024,
+            output_dtype="float32",
+            embedding_version="siliconflow:bge-m3:v1",
+            content_hash=question.content_fingerprint,
+            embedding=[1.0] + [0.0] * 1023,
+        )
+    )
+    await db_session.flush()
 
     response = await client.patch(
         f"/api/v1/questions/{question.id}",
@@ -175,6 +188,12 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
     assert response.json()["content_fingerprint"] != old_fingerprint
     assert response.json()["answer_text"] is None
     assert response.json()["solution_text"] is None
+    embedding = await db_session.scalar(
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.question_id == question.id
+        )
+    )
+    assert embedding is None
 
 
 @pytest.mark.asyncio

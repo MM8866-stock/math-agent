@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
@@ -73,7 +73,10 @@ async def update_candidate(
             ErrorCode.VALIDATION_ERROR,
             "Choice questions require options",
         )
-    if changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}:
+    vector_content_changed = bool(
+        changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}
+    )
+    if vector_content_changed:
         candidate.content_fingerprint = question_fingerprint(
             {
                 "question_type": candidate.question_type,
@@ -81,6 +84,12 @@ async def update_candidate(
                 "options_json": candidate.options_json,
                 "formulas": candidate.formulas,
             }
+        )
+        candidate.embedding_status = "stale"
+        await db.execute(
+            delete(QuestionEmbedding).where(
+                QuestionEmbedding.candidate_id == candidate.id
+            )
         )
     await append_review_audit(
         db,
@@ -104,6 +113,13 @@ async def approve_candidate(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
+        content_changed = existing.content_fingerprint != candidate.content_fingerprint
+        if content_changed:
+            await db.execute(
+                delete(QuestionEmbedding).where(
+                    QuestionEmbedding.question_id == existing.id
+                )
+            )
         _copy_candidate_content(candidate, existing)
         if existing.quality_status is QuestionQuality.provisional:
             existing.quality_status = QuestionQuality.active
@@ -134,11 +150,6 @@ async def approve_candidate(
         .order_by(QuestionEmbedding.created_at.desc())
         .limit(1)
     )
-    if embedding_version is None:
-        raise BusinessError(
-            ErrorCode.DRAFT_NOT_PUBLISHABLE,
-            "Candidate embedding is unavailable",
-        )
     try:
         publication = await db.run_sync(
             lambda sync_db: publish_candidate(
@@ -148,6 +159,7 @@ async def approve_candidate(
                 job_id=job.id,
                 kind="active",
                 embedding_version=embedding_version,
+                copy_embedding=embedding_version is not None,
             )
         )
     except PublishingError as exc:
@@ -169,7 +181,10 @@ async def approve_candidate(
         action="review.approved",
         question_id=question.id,
         paper_id=job.paper_id,
-        evidence={"route": "required"},
+        evidence={
+            "route": "required",
+            "embedding_pending": embedding_version is None,
+        },
     )
     await db.flush()
     return question

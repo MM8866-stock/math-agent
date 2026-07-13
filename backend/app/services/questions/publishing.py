@@ -28,11 +28,12 @@ def publish_candidate(
     paper_id: uuid.UUID,
     job_id: uuid.UUID,
     kind: str,
-    embedding_version: str,
+    embedding_version: str | None,
     duplicate_question_id: uuid.UUID | None = None,
     duplicate_evidence: dict | None = None,
     review_policy_version: int | None = None,
     link_relation: bool = True,
+    copy_embedding: bool = True,
 ) -> Publication:
     if kind == "review_required":
         candidate.status = CandidateStatus.review_required
@@ -80,7 +81,10 @@ def publish_candidate(
     )
     db.add(question)
     db.flush()
-    _copy_embedding(db, candidate.id, question.id, embedding_version)
+    if copy_embedding:
+        if embedding_version is None:
+            raise PublishingError("candidate embedding is unavailable")
+        _copy_embedding(db, candidate.id, question.id, embedding_version)
     candidate.status = CandidateStatus.approved
     candidate.duplicate_evidence = duplicate_evidence
     relation = (
