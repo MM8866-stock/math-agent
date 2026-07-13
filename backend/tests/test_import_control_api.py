@@ -33,7 +33,7 @@ async def test_import_list_and_detail_project_safe_job_fields(client, db_session
 
 async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(client, db_session, monkeypatch):
     import uuid
-    from sqlalchemy import select, update
+    from sqlalchemy import select
     from app.api.dependencies import Identity, UserRole, get_current_identity
     from app.main import app
     from app.models import AuditEvent, ImportBatch, ImportBatchDiscoveryStatus, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
@@ -94,7 +94,7 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
         ProcessingArtifact(import_job_id=parent.id, file_id=files[3].id, stage=ImportJobStage.mineru, artifact_type="mineru_raw_json", artifact_version="v1:raw", checksum=digest),
     ])
     await db_session.commit()
-    parent_id, markdown_id = parent.id, files[1].id
+    parent_id = parent.id
     calls = []
     monkeypatch.setattr("app.api.imports.dispatch_import_job.delay", lambda job_id: calls.append(job_id))
     async def snapshot(_db):
