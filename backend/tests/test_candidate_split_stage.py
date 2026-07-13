@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -36,7 +37,7 @@ from app.services.imports.stages.split import (
     run_split,
 )
 from app.services.questions.fingerprint import question_fingerprint
-from app.services.questions.normalization import extract_options, normalize_stem
+from app.services.questions.normalization import extract_formulas, extract_options, normalize_question, normalize_stem
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
 from tests.conftest import TEST_DB_SYNC_URL
 
@@ -173,6 +174,59 @@ def test_same_line_answer_words_in_ordinary_sentences_are_not_section_boundaries
 
     assert normalize_stem(content) == "选择关于答案与解析方法的正确说法"
     assert extract_options(content) == ("答案需要验证", "解析几何方法有效")
+
+
+def test_answer_section_changes_do_not_affect_any_normalized_fingerprint_input():
+    baseline = "1. 求 $x+1$ 的值。\n答案：$x=2$\n解析：证明结果成立。"
+    changed = "1. 求 $x+1$ 的值。\n答案：$x=3$\n解析：直接计算即可。"
+
+    baseline_normalized = normalize_question(
+        {"stem": baseline, "options": extract_options(baseline), "formulas": extract_formulas(baseline)}
+    )
+    changed_normalized = normalize_question(
+        {"stem": changed, "options": extract_options(changed), "formulas": extract_formulas(changed)}
+    )
+
+    assert baseline_normalized == changed_normalized
+    assert baseline_normalized.question_type.value == "unknown"
+    assert baseline_normalized.stem == "求 $x+1$ 的值。"
+    assert baseline_normalized.options == ()
+    assert baseline_normalized.formulas == ("x+1",)
+    assert question_fingerprint(
+        {"stem": baseline, "options": extract_options(baseline), "formulas": extract_formulas(baseline)}
+    ) == question_fingerprint(
+        {"stem": changed, "options": extract_options(changed), "formulas": extract_formulas(changed)}
+    )
+
+
+def test_question_body_formula_and_type_changes_still_affect_normalization_and_fingerprint():
+    baseline = "1. 求 $x+1$ 的值。\n答案：$x=2$"
+    changed_formula = "1. 求 $x+2$ 的值。\n答案：$x=2$"
+    changed_type = "1. 证明 $x+1>0$。\n答案：成立"
+
+    baseline_normalized = normalize_question({"stem": baseline})
+    formula_normalized = normalize_question({"stem": changed_formula})
+    type_normalized = normalize_question({"stem": changed_type})
+
+    assert baseline_normalized.formulas != formula_normalized.formulas
+    assert baseline_normalized.question_type != type_normalized.question_type
+    assert question_fingerprint({"stem": baseline}) != question_fingerprint({"stem": changed_formula})
+    assert question_fingerprint({"stem": baseline}) != question_fingerprint({"stem": changed_type})
+
+
+def test_build_candidates_uses_question_body_but_preserves_full_markdown():
+    content = "1. 求 $x+1$ 的值。\n答案：$x=2$\n解析：证明结果成立。"
+    chunk = StableSplitChunk("1", content, {"start": 0, "end": len(content)})
+    attempt = SimpleNamespace(job_id=uuid.uuid4(), image_artifacts={}, mineru_quality={})
+
+    [candidate] = split_stage._build_candidates(attempt, content, [], [chunk])
+
+    assert candidate.split_evidence["content_markdown"] == content
+    assert candidate.question_type.value == "unknown"
+    assert candidate.stem_text == "求 $x+1$ 的值。"
+    assert candidate.options_json is None
+    assert candidate.formulas == ["x+1"]
+    assert candidate.content_fingerprint == question_fingerprint({"stem": "1. 求 $x+1$ 的值。"})
 
 
 def test_incomplete_mineru_evidence_uses_real_quality_field_names():

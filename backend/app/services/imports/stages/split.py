@@ -33,6 +33,7 @@ from app.services.questions.normalization import (
     extract_formulas,
     extract_options,
     normalize_question,
+    question_body,
 )
 from app.services.zjw.paper_rule_splitter import StableSplitChunk, split_markdown_candidates
 
@@ -208,15 +209,16 @@ def _build_candidates(
     rows: list[QuestionCandidate] = []
     for source_order, chunk in enumerate(chunks, start=1):
         interval_reasons = candidate_interval_reasons[source_order - 1]
-        options = extract_options(chunk.content_markdown)
-        formulas = extract_formulas(chunk.content_markdown)
+        body = question_body(chunk.content_markdown)
+        options = extract_options(body)
+        formulas = extract_formulas(body)
         figure_paths = _extract_figure_paths(chunk.content_markdown)
         figures = [
             {"path": path, "artifact_id": str(attempt.image_artifacts[path].artifact_id)}
             for path in figure_paths
             if path in attempt.image_artifacts
         ]
-        normalized = normalize_question({"stem": chunk.content_markdown, "options": options, "formulas": formulas})
+        normalized = normalize_question({"stem": body, "options": options, "formulas": formulas})
         page_range, block_ids = _locate_evidence(chunk, content_list)
         reasons = sorted(
             interval_reasons

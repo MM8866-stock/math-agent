@@ -34,18 +34,20 @@ class NormalizedQuestion:
 
 def normalize_question(content: Mapping[str, object]) -> NormalizedQuestion:
     stem = _text(content.get("stem") or content.get("stem_text") or "")
-    question_body = _without_answer_section(stem)
+    body = question_body(stem)
     options = normalize_options(content.get("options") or content.get("options_json"))
-    formulas = normalize_formulas(content.get("formulas"), fallback_text=question_body)
+    formula_value = None if body != stem else content.get("formulas")
+    formulas = normalize_formulas(formula_value, fallback_text=body)
     return NormalizedQuestion(
-        question_type=normalize_question_type(content.get("question_type") or content.get("type"), stem, options),
-        stem=normalize_stem(stem),
+        question_type=normalize_question_type(content.get("question_type") or content.get("type"), body, options),
+        stem=normalize_stem(body),
         options=options,
         formulas=formulas,
     )
 
 
 def normalize_question_type(value: object, stem: str = "", options: Iterable[str] = ()) -> QuestionType:
+    stem = question_body(stem)
     raw = _text(value).lower().replace("-", "_").replace(" ", "_")
     aliases = {
         "choice": QuestionType.choice,
@@ -75,7 +77,7 @@ def normalize_question_type(value: object, stem: str = "", options: Iterable[str
 
 def normalize_stem(value: str) -> str:
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n").replace("\r", "\n")
-    text = _without_answer_section(text)
+    text = question_body(text)
     text = _QUESTION_NO_RE.sub("", text, count=1)
     option_markers = list(_OPTION_MARKER_RE.finditer(text))
     if option_markers:
@@ -91,7 +93,7 @@ def normalize_options(value: object) -> tuple[str, ...]:
     if isinstance(value, Mapping):
         items = [value[key] for key in sorted(value, key=lambda item: str(item))]
     elif isinstance(value, str):
-        text = _without_answer_section(unicodedata.normalize("NFKC", value))
+        text = question_body(unicodedata.normalize("NFKC", value))
         matches = list(_OPTION_MARKER_RE.finditer(text))
         items = [
             text[match.end() : matches[index + 1].start() if index + 1 < len(matches) else len(text)]
@@ -105,7 +107,7 @@ def normalize_options(value: object) -> tuple[str, ...]:
 
 def normalize_formulas(value: object, *, fallback_text: str = "") -> tuple[str, ...]:
     if value is None:
-        items = [next(group for group in match if group is not None) for match in _FORMULA_RE.findall(fallback_text)]
+        items = [next(group for group in match if group) for match in _FORMULA_RE.findall(question_body(fallback_text))]
     elif isinstance(value, Mapping):
         items = [value[key] for key in sorted(value, key=lambda item: str(item))]
     elif isinstance(value, str):
@@ -128,6 +130,11 @@ def answer_section_start(value: str) -> int | None:
     return match.start() if match else None
 
 
+def question_body(value: str) -> str:
+    start = answer_section_start(value)
+    return value[:start] if start is not None else value
+
+
 def _normalize_formula(value: str) -> str:
     text = unicodedata.normalize("NFKC", value).strip()
     return re.sub(r"\s+", "", text)
@@ -141,11 +148,6 @@ def _normalize_formula_match(match: re.Match[str]) -> str:
 def _normalize_option(value: str) -> str:
     text = _collapse(value)
     return re.sub(r"^[A-H]\s*[.、:)）]\s*", "", text)
-
-
-def _without_answer_section(value: str) -> str:
-    start = answer_section_start(value)
-    return value[:start] if start is not None else value
 
 
 def _collapse(value: str) -> str:
