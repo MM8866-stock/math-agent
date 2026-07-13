@@ -1,0 +1,153 @@
+"""硅基流动题目向量客户端。"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+import math
+from typing import Any
+
+import httpx
+
+from app.services.settings.model_providers import ModelProviderHttpGateway
+
+EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
+EMBEDDING_DIMENSION = 1024
+EMBEDDING_ENCODING_FORMAT = "float"
+MAX_BATCH_SIZE = 64
+MAX_ATTEMPTS = 3
+REQUEST_TIMEOUT_SECONDS = 60.0
+RETRY_DELAYS_SECONDS = (0.5, 1.0)
+
+
+class EmbeddingError(RuntimeError):
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+@dataclass(frozen=True)
+class EmbeddingClientConfig:
+    api_url: str
+    api_key: str
+    model_name: str = EMBEDDING_MODEL
+    api_path: str = "/embeddings"
+    max_input_tokens: int = 8192
+    batch_token_budget: int = 16384
+
+
+class EmbeddingClient:
+    def __init__(
+        self,
+        *,
+        config: EmbeddingClientConfig,
+        gateway: ModelProviderHttpGateway,
+    ) -> None:
+        self._config = config
+        self._gateway = gateway
+
+    async def embed(self, inputs: list[str]) -> list[list[float]]:
+        self._validate_config()
+        batches = self._batches(inputs)
+        vectors: list[list[float]] = []
+        for batch in batches:
+            payload = await self._request_batch(batch)
+            vectors.extend(_validated_vectors(payload, expected_count=len(batch)))
+        return vectors
+
+    def _validate_config(self) -> None:
+        if self._config.model_name != EMBEDDING_MODEL:
+            raise EmbeddingError("embedding model must be Qwen/Qwen3-Embedding-8B", retryable=False)
+        if not self._config.api_key.strip():
+            raise EmbeddingError("embedding API key is not configured", retryable=False)
+        if self._config.max_input_tokens <= 0 or self._config.batch_token_budget <= 0:
+            raise EmbeddingError("embedding token limits must be positive", retryable=False)
+
+    def _batches(self, inputs: list[str]) -> list[list[str]]:
+        if not inputs:
+            raise EmbeddingError("embedding input is empty", retryable=False)
+        batches: list[list[str]] = []
+        batch: list[str] = []
+        batch_tokens = 0
+        for input_text in inputs:
+            if not isinstance(input_text, str) or not input_text.strip():
+                raise EmbeddingError("embedding input is empty", retryable=False)
+            tokens = _estimated_tokens(input_text)
+            if tokens > self._config.max_input_tokens:
+                raise EmbeddingError("embedding input is too long", retryable=False)
+            if batch and (
+                len(batch) >= MAX_BATCH_SIZE
+                or batch_tokens + tokens > self._config.batch_token_budget
+            ):
+                batches.append(batch)
+                batch = []
+                batch_tokens = 0
+            if tokens > self._config.batch_token_budget:
+                raise EmbeddingError("embedding input exceeds batch token budget", retryable=False)
+            batch.append(input_text)
+            batch_tokens += tokens
+        if batch:
+            batches.append(batch)
+        return batches
+
+    async def _request_batch(self, inputs: list[str]) -> Any:
+        last_error: EmbeddingError | None = None
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                return await self._gateway.embed(
+                    api_url=self._config.api_url,
+                    api_key=self._config.api_key,
+                    model=EMBEDDING_MODEL,
+                    input_texts=inputs,
+                    dimensions=EMBEDDING_DIMENSION,
+                    encoding_format=EMBEDDING_ENCODING_FORMAT,
+                    api_path=self._config.api_path,
+                    timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:
+                last_error = _request_error(exc)
+                if not last_error.retryable or attempt == MAX_ATTEMPTS - 1:
+                    raise last_error from exc
+                await asyncio.sleep(RETRY_DELAYS_SECONDS[attempt])
+        assert last_error is not None
+        raise last_error
+
+
+def _estimated_tokens(input_text: str) -> int:
+    """字节数是 tokenizer token 数的保守上界，避免批量预算被低估。"""
+
+    return len(input_text.encode("utf-8"))
+
+
+def _request_error(error: Exception) -> EmbeddingError:
+    if isinstance(error, httpx.HTTPStatusError):
+        status_code = error.response.status_code
+        retryable = status_code in {408, 425, 429} or status_code >= 500
+        return EmbeddingError(f"embedding HTTP {status_code}", retryable=retryable)
+    if isinstance(error, (httpx.NetworkError, httpx.TimeoutException, TimeoutError)):
+        return EmbeddingError("embedding network request failed", retryable=True)
+    return EmbeddingError("embedding request failed", retryable=False)
+
+
+def _validated_vectors(payload: Any, *, expected_count: int) -> list[list[float]]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise EmbeddingError("invalid embedding response", retryable=False)
+    data = payload["data"]
+    if len(data) != expected_count:
+        raise EmbeddingError("invalid embedding response", retryable=False)
+    vectors: list[list[float]] = []
+    for expected_index, item in enumerate(data):
+        if not isinstance(item, dict) or item.get("index") != expected_index:
+            raise EmbeddingError("invalid embedding response", retryable=False)
+        raw_vector = item.get("embedding")
+        if not isinstance(raw_vector, list) or len(raw_vector) != EMBEDDING_DIMENSION:
+            raise EmbeddingError("invalid embedding response", retryable=False)
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            for value in raw_vector
+        ):
+            raise EmbeddingError("invalid embedding response", retryable=False)
+        vectors.append([float(value) for value in raw_vector])
+    return vectors

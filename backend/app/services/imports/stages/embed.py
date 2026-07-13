@@ -1,0 +1,337 @@
+"""为候选题生成向量的可恢复导入阶段。"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+import uuid
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.clients.embedding import EmbeddingClient, EmbeddingError
+from app.models import (
+    AuditEvent,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    QuestionCandidate,
+    QuestionEmbedding,
+)
+from app.services.imports.stages.mineru import _lease_expired
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.questions.embedding_text import build_embedding_text
+from app.services.questions.embeddings import (
+    EmbeddingRepositoryError,
+    ResolvedEmbeddingBinding,
+    resolve_embedding_binding,
+    upsert_candidate_embeddings,
+)
+from app.services.settings.model_providers import get_model_http_gateway
+
+ATTEMPT_LEASE_SECONDS = 300
+EMBED_PROGRESS = Decimal("0.6500")
+
+
+@dataclass(frozen=True)
+class _CandidateSnapshot:
+    id: uuid.UUID
+    content: dict[str, object]
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    job_id: uuid.UUID
+    token: str
+    candidates: tuple[_CandidateSnapshot, ...]
+    binding: ResolvedEmbeddingBinding
+
+
+def run_embedding(
+    db: Session,
+    job_id: uuid.UUID,
+    *,
+    client_factory=None,
+) -> list[QuestionCandidate]:
+    try:
+        claimed = _claim(db, job_id)
+    except ImportStageError as error:
+        if error.code not in {"EMBEDDING_IN_PROGRESS", "EMBEDDING_CANCELLED"}:
+            _fail_claim(db, job_id, error)
+        raise
+    if isinstance(claimed, list):
+        return claimed
+    attempt = claimed
+    try:
+        factory = client_factory or _default_client
+        client = factory(attempt.binding.client_config)
+        texts = [build_embedding_text(candidate.content) for candidate in attempt.candidates]
+        vectors = asyncio.run(client.embed(texts))
+        return _publish(db, attempt, vectors)
+    except ImportStageError as error:
+        _fail_if_current(db, attempt, error)
+        raise
+    except EmbeddingError as error:
+        stage_error = _error("EMBEDDING_REQUEST_FAILED", str(error), retryable=error.retryable)
+        _fail_if_current(db, attempt, stage_error)
+        raise stage_error from error
+    except Exception as exc:
+        stage_error = _error("EMBEDDING_FAILED", "题目向量生成失败")
+        _fail_if_current(db, attempt, stage_error)
+        raise stage_error from exc
+
+
+def _default_client(config):
+    return EmbeddingClient(config=config, gateway=get_model_http_gateway())
+
+
+def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    state = dict((job.stage_states or {}).get("embedding") or {})
+    candidates = _candidate_rows(db, job.id)
+    if state.get("status") == "succeeded" and _has_all_embeddings(db, candidates, state):
+        db.commit()
+        return candidates
+    if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
+        db.commit()
+        raise _error("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
+    if job.cancel_requested:
+        error = _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+        _mark_failed(db, job, error)
+        db.commit()
+        raise error
+    if dict((job.stage_states or {}).get("splitting") or {}).get("status") != "succeeded":
+        db.rollback()
+        raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
+    if not candidates:
+        db.rollback()
+        raise _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
+    saved_snapshot = state.get("binding_snapshot")
+    if saved_snapshot is not None and not isinstance(saved_snapshot, dict):
+        db.rollback()
+        raise _error("EMBEDDING_SNAPSHOT_INVALID", "题目向量配置快照无效", retryable=False)
+    try:
+        binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
+    except EmbeddingRepositoryError as exc:
+        db.rollback()
+        raise _error("EMBEDDING_BINDING_UNAVAILABLE", "题目向量配置不可用", retryable=False) from exc
+    now = datetime.now(timezone.utc)
+    token = str(uuid.uuid4())
+    states = dict(job.stage_states or {})
+    states["embedding"] = {
+        "status": "running",
+        "progress": 0.0,
+        "attempt_token": token,
+        "attempt_expires_at": datetime.fromtimestamp(
+            now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
+        ).isoformat(),
+        "binding_snapshot": binding.snapshot.to_stage_state(),
+        "started_at": now.isoformat(),
+        "finished_at": None,
+        "error": None,
+    }
+    job.stage_states = states
+    job.status = ImportJobStatus.running
+    job.current_stage = ImportJobStage.embedding
+    job.finished_at = None
+    job.error_code = None
+    job.error_detail = None
+    _audit(db, job, "import.embedding_started", embedding_version=binding.snapshot.embedding_version)
+    db.commit()
+    return _Attempt(
+        job_id=job.id,
+        token=token,
+        candidates=tuple(_candidate_snapshot(candidate) for candidate in candidates),
+        binding=binding,
+    )
+
+
+def _publish(
+    db: Session,
+    attempt: _Attempt,
+    vectors: list[list[float]],
+) -> list[QuestionCandidate]:
+    if len(vectors) != len(attempt.candidates):
+        raise _error("EMBEDDING_RESPONSE_INVALID", "题目向量数量与候选题不一致", retryable=False)
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    _assert_current(job, attempt)
+    candidates = _candidate_rows(db, attempt.job_id)
+    if [candidate.id for candidate in candidates] != [candidate.id for candidate in attempt.candidates]:
+        raise _error("EMBEDDING_CANDIDATES_CHANGED", "候选题在向量生成期间发生变化", retryable=False)
+    upsert_candidate_embeddings(db, candidates, vectors, attempt.binding.snapshot)
+    for candidate in candidates:
+        candidate.embedding_status = "succeeded"
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    state = dict(states["embedding"])
+    state.update(
+        {
+            "status": "succeeded",
+            "progress": 1.0,
+            "finished_at": now.isoformat(),
+            "candidate_count": len(candidates),
+            "error": None,
+        }
+    )
+    states["embedding"] = state
+    job.stage_states = states
+    outputs = dict(job.stage_outputs or {})
+    outputs["embedding"] = {
+        "candidate_count": len(candidates),
+        "embedding_version": attempt.binding.snapshot.embedding_version,
+    }
+    job.stage_outputs = outputs
+    job.current_stage = ImportJobStage.deduplicating
+    job.progress = max(job.progress or Decimal("0"), EMBED_PROGRESS)
+    _audit(
+        db,
+        job,
+        "import.embedding_succeeded",
+        embedding_version=attempt.binding.snapshot.embedding_version,
+        evidence={"candidate_count": len(candidates)},
+    )
+    db.commit()
+    return candidates
+
+
+def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
+    return list(
+        db.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job_id)
+            .order_by(QuestionCandidate.source_order)
+        )
+    )
+
+
+def _candidate_snapshot(candidate: QuestionCandidate) -> _CandidateSnapshot:
+    return _CandidateSnapshot(
+        id=candidate.id,
+        content={
+            "question_type": candidate.question_type.value,
+            "stem_text": candidate.stem_text,
+            "options_json": candidate.options_json,
+            "formulas": candidate.formulas,
+        },
+    )
+
+
+def _has_all_embeddings(
+    db: Session,
+    candidates: list[QuestionCandidate],
+    state: dict,
+) -> bool:
+    snapshot = state.get("binding_snapshot")
+    if not isinstance(snapshot, dict):
+        return False
+    version = snapshot.get("embedding_version")
+    if not isinstance(version, str):
+        return False
+    count = db.scalar(
+        select(func.count(QuestionEmbedding.id)).where(
+            QuestionEmbedding.candidate_id.in_([candidate.id for candidate in candidates]),
+            QuestionEmbedding.embedding_version == version,
+        )
+    )
+    return count == len(candidates)
+
+
+def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
+    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
+    if job is None or state.get("attempt_token") != attempt.token:
+        raise _error("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
+    if job.cancel_requested:
+        raise _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+
+
+def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
+    db.rollback()
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
+    if job is None or state.get("attempt_token") != attempt.token:
+        db.rollback()
+        return
+    _mark_failed(db, job, error)
+    db.commit()
+
+
+def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
+    db.rollback()
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        return
+    _mark_failed(db, job, error)
+    db.commit()
+
+
+def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    state = dict(states.get("embedding") or {})
+    cancelled = error.code == "EMBEDDING_CANCELLED"
+    state.update(
+        {
+            "status": "cancelled" if cancelled else "failed",
+            "finished_at": now.isoformat(),
+            "error": {
+                "code": error.code,
+                "message": error.safe_message,
+                "retryable": error.retryable,
+            },
+        }
+    )
+    states["embedding"] = state
+    job.stage_states = states
+    job.status = ImportJobStatus.cancelled if cancelled else ImportJobStatus.failed
+    job.current_stage = ImportJobStage.embedding
+    job.finished_at = now
+    job.error_code = error.code
+    job.error_detail = {"message": error.safe_message, "retryable": error.retryable}
+    _audit(
+        db,
+        job,
+        "import.embedding_cancelled" if cancelled else "import.embedding_failed",
+        reason=error.code,
+        embedding_version=_embedding_version(state),
+        evidence={"retryable": error.retryable},
+    )
+    db.flush()
+
+
+def _audit(
+    db: Session,
+    job: ImportJob,
+    action: str,
+    *,
+    reason: str | None = None,
+    embedding_version: str | None = None,
+    evidence: dict | None = None,
+) -> None:
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action=action,
+            actor_role="system",
+            reason=reason,
+            evidence=evidence,
+            import_job_id=job.id,
+            paper_id=job.paper_id,
+            embedding_version=embedding_version,
+        )
+    )
+
+
+def _embedding_version(state: dict) -> str | None:
+    snapshot = state.get("binding_snapshot")
+    return snapshot.get("embedding_version") if isinstance(snapshot, dict) else None
+
+
+def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
+    return ImportStageError(code, message, retryable=retryable)

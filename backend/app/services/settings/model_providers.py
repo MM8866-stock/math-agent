@@ -323,7 +323,7 @@ class ModelProviderHttpGateway:
         target: ResolvedProviderTarget,
         api_key: str,
         model: str,
-        input_text: str,
+        input_text: str | list[str],
         dimensions: int,
         encoding_format: str,
         api_path: str,
@@ -340,7 +340,7 @@ class ModelProviderHttpGateway:
             ),
             follow_redirects=False,
             trust_env=False,
-        ) as client:
+            ) as client:
             async with client.stream(
                 "POST",
                 f"{target.api_url}{api_path}",
@@ -366,6 +366,36 @@ class ModelProviderHttpGateway:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
         return json.loads(b"".join(chunks))
+
+    async def embed(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        model: str,
+        input_texts: list[str],
+        dimensions: int,
+        encoding_format: str,
+        api_path: str = "/embeddings",
+        timeout_seconds: float = 60.0,
+    ) -> object:
+        target = await asyncio.wait_for(
+            validate_provider_target(api_url, resolver=self.resolver),
+            timeout=timeout_seconds,
+        )
+        return await asyncio.wait_for(
+            self._request_embedding(
+                target=target,
+                api_key=api_key,
+                model=model,
+                input_text=input_texts,
+                dimensions=dimensions,
+                encoding_format=encoding_format,
+                api_path=api_path,
+                timeout_seconds=timeout_seconds,
+            ),
+            timeout=timeout_seconds,
+        )
 
     async def probe_embedding(
         self,
