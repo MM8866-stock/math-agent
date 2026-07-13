@@ -1,5 +1,12 @@
 # Question Bank Import Backend Implementation Plan
 
+## 执行状态（2026-07-14）
+
+- 后端 Task 1–13 已完成并按独立边界提交。
+- 一次性切换已完成，旧草稿、文件、刷新和兼容运行时已删除。
+- 最终门禁：`ruff check app/`、`670 passed`、`alembic upgrade head`。
+- 真实联调补齐本地 PDF 自动派发和试卷标准 PDF 下载，记录见 `docs/reports/集成测试记录.md`。
+
 > **For agentic workers:** 本计划继续使用 Superpowers，但剩余任务必须同时遵守 `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md`。不再为每个 Task 固定创建 fresh implementer、规格 reviewer 和质量 reviewer；按里程碑复用实现上下文并合并审查。Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the one-way backend pipeline from file or Zujuan URLs through immutable PDF, MinerU Markdown, rule splitting, embedding deduplication, quality routing, review, resource APIs, reprocessing, and protected deletion.
