@@ -1,0 +1,57 @@
+import { api, definedParams } from './client'
+import type {
+  AuditEventDto,
+  DeletionSummaryDto,
+  PaginatedResponse,
+  PaperDto,
+  PaperListParams,
+  PaperPatchDto,
+  PaperQuestionDto,
+  ProcessingHistoryDto,
+} from './types'
+
+
+export async function listPapers(params: PaperListParams = {}) {
+  const { data } = await api.get<PaginatedResponse<PaperDto>>('/papers', {
+    params: definedParams({ page: 1, page_size: 20, ...params }),
+  })
+  return data
+}
+
+export async function getPaper(paperId: string) {
+  const { data } = await api.get<PaperDto>(`/papers/${paperId}`)
+  return data
+}
+
+export async function updatePaper(paperId: string, payload: PaperPatchDto) {
+  const { data } = await api.patch<PaperDto>(`/papers/${paperId}`, payload)
+  return data
+}
+
+export async function getPaperQuestions(paperId: string) {
+  const { data } = await api.get<{ items: PaperQuestionDto[] }>(
+    `/papers/${paperId}/questions`,
+  )
+  return data
+}
+
+export async function getPaperProcessingHistory(paperId: string) {
+  const { data } = await api.get<{ items: ProcessingHistoryDto[] }>(
+    `/papers/${paperId}/processing-history`,
+  )
+  return data
+}
+
+export async function getPaperAuditEvents(paperId: string) {
+  const { data } = await api.get<{ items: AuditEventDto[] }>(
+    `/papers/${paperId}/audit-events`,
+  )
+  return data
+}
+
+export async function deletePaperHistoricalResults(paperId: string) {
+  const { data } = await api.delete<DeletionSummaryDto>(
+    `/papers/${paperId}/historical-results`,
+  )
+  return data
+}
