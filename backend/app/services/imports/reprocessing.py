@@ -1,5 +1,7 @@
 """管理员受控创建重新处理任务。"""
 
+from datetime import datetime, timezone
+
 from sqlalchemy import select
 
 from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, ProcessingArtifact
@@ -33,18 +35,88 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
             raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated MinerU artifacts are required")
     snapshot = await freeze_embedding_binding_snapshot(db)
     inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
-    if standard is not None:
-        inputs["standard_file_id"] = str(standard.file_id)
-    if markdown is not None:
-        inputs["mineru_markdown_artifact_id"] = str(markdown.id)
-        inputs["mineru_content_list_artifact_id"] = str(content.id)
-        inputs["mineru_raw_json_artifact_id"] = str(raw.id)
-    child = ImportJob(batch_id=parent.batch_id, paper_id=parent.paper_id, job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit, parent_job_id=parent.id, status=ImportJobStatus.queued, current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting, stage_inputs=inputs, stage_states={}, stage_outputs={})
+    states = {}
+    if mode == "resplit":
+        states["mineru"] = {
+            "status": "succeeded",
+            "progress": 1.0,
+            "artifact_version": "1",
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "error": None,
+        }
+    child = ImportJob(batch_id=parent.batch_id, paper_id=parent.paper_id, job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit, parent_job_id=parent.id, status=ImportJobStatus.queued, current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting, stage_inputs=inputs, stage_states=states, stage_outputs={})
     db.add(child)
     await db.flush()
+    if mode == "reparse":
+        copied_standard = _copy_artifact(
+            child.id,
+            standard,
+            artifact_version="1",
+        )
+        db.add(copied_standard)
+        await db.flush()
+        inputs["standard_file_id"] = str(copied_standard.file_id)
+    else:
+        copied_markdown = _copy_artifact(
+            child.id,
+            markdown,
+            artifact_version="1",
+        )
+        copied_content = _copy_artifact(
+            child.id,
+            content,
+            artifact_version="1",
+        )
+        copied_raw = _copy_artifact(
+            child.id,
+            raw,
+            artifact_version="1:raw",
+        )
+        db.add_all([copied_markdown, copied_content, copied_raw])
+        source_base_version = markdown.artifact_version
+        images = (
+            await db.scalars(
+                select(ProcessingArtifact).where(
+                    ProcessingArtifact.import_job_id == artifact_job.id,
+                    ProcessingArtifact.artifact_type == "mineru_image",
+                    ProcessingArtifact.artifact_version.like(
+                        f"{source_base_version}:%"
+                    ),
+                )
+            )
+        ).all()
+        for index, image in enumerate(images, start=1):
+            db.add(
+                _copy_artifact(
+                    child.id,
+                    image,
+                    artifact_version=f"1:image:{index}",
+                )
+            )
+        await db.flush()
+        inputs.update(
+            {
+                "mineru_markdown_artifact_id": str(copied_markdown.id),
+                "mineru_content_list_artifact_id": str(copied_content.id),
+                "mineru_raw_json_artifact_id": str(copied_raw.id),
+            }
+        )
+    child.stage_inputs = inputs
     db.add(AuditEvent(entity_type="import_job", entity_id=child.id, action="import.reprocess_created", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=child.id, paper_id=child.paper_id, evidence={"mode": mode, "parent_job_id": str(parent.id)}))
     await db.commit()
     return child
+
+
+def _copy_artifact(job_id, source, *, artifact_version):
+    return ProcessingArtifact(
+        import_job_id=job_id,
+        file_id=source.file_id,
+        stage=source.stage,
+        artifact_type=source.artifact_type,
+        artifact_version=artifact_version,
+        checksum=source.checksum,
+        artifact_metadata=source.artifact_metadata,
+    )
 
 
 async def _artifact(db, job_id, artifact_type, artifact_id=None):

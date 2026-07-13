@@ -115,3 +115,92 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
     assert calls == [reparse.json()["id"], resplit.json()["id"]]
     events = (await db_session.scalars(select(AuditEvent).where(AuditEvent.action == "import.reprocess_created"))).all()
     assert {event.evidence["mode"] for event in events} == {"reparse", "resplit"}
+    reparse_artifacts = (
+        await db_session.scalars(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == uuid.UUID(reparse.json()["id"])
+            )
+        )
+    ).all()
+    resplit_artifacts = (
+        await db_session.scalars(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == uuid.UUID(resplit.json()["id"])
+            )
+        )
+    ).all()
+    assert {(item.artifact_type, item.artifact_version) for item in reparse_artifacts} == {
+        ("standard_pdf", "1")
+    }
+    assert {(item.artifact_type, item.artifact_version) for item in resplit_artifacts} == {
+        ("mineru_markdown", "1"),
+        ("mineru_content_list", "1"),
+        ("mineru_raw_json", "1:raw"),
+    }
+    resplit_job = await db_session.get(ImportJob, uuid.UUID(resplit.json()["id"]))
+    assert resplit_job.stage_states["mineru"]["status"] == "succeeded"
+    assert resplit_job.stage_states["mineru"]["artifact_version"] == "1"
+
+
+async def test_non_admin_cannot_control_admin_reprocess_job(client, db_session):
+    import uuid
+
+    from app.api.dependencies import Identity, UserRole, get_current_identity
+    from app.main import app
+    from app.models import (
+        ImportBatch,
+        ImportBatchDiscoveryStatus,
+        ImportJob,
+        ImportJobStage,
+        ImportJobStatus,
+        ImportJobType,
+        Paper,
+    )
+
+    owner = uuid.uuid4()
+    batch = ImportBatch(
+        created_by=owner,
+        source="local_upload",
+        input_payload={},
+        discovery_status=ImportBatchDiscoveryStatus.completed,
+    )
+    paper = Paper(paper_title="管理员重新处理", source_provider="local_upload")
+    retry_paper = Paper(
+        paper_title="管理员重新解析重试",
+        source_provider="local_upload",
+    )
+    db_session.add_all([batch, paper, retry_paper])
+    await db_session.flush()
+    running = ImportJob(
+        batch_id=batch.id,
+        paper_id=retry_paper.id,
+        job_type=ImportJobType.resplit,
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.splitting,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    failed = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        status=ImportJobStatus.failed,
+        current_stage=ImportJobStage.mineru,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add_all([running, failed])
+    await db_session.commit()
+    running_id, failed_id = running.id, failed.id
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=owner,
+        role=UserRole.user,
+    )
+
+    cancel = await client.post(f"/api/v1/imports/{running_id}/cancel")
+    retry = await client.post(f"/api/v1/imports/{failed_id}/retry")
+
+    assert cancel.status_code == 403
+    assert retry.status_code == 403
