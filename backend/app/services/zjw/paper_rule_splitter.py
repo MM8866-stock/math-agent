@@ -14,6 +14,16 @@ RULE_VERSION = "zjw-paper-rules-v1"
 _SECTION_HEADING_RE = re.compile(
     r"^(?:单项|多项|不定项)?选择题|填空题|解答题|证明题|判断题|计算题|综合题"
 )
+_SECTION_BOUNDARY_RE = re.compile(
+    r"(?m)^[^\S\n]*(?:#{1,6}[^\S\n]*)?"
+    r"(?:[一二三四五六七八九十]+[^\S\n]*[、.．][^\S\n]*)?"
+    r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)"
+    r"[^\S\n]*$"
+)
+_ANSWER_SECTION_RE = re.compile(
+    r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?"
+    r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)[^\S\n]*[:：]?[^\S\n]*$"
+)
 
 
 class ZjwSourceQuestionLike(Protocol):
@@ -146,6 +156,9 @@ def split_pure_paper_questions(
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
     """按行首题号切分，并保留末尾无题号的独立正文块。"""
 
+    answer_section = _ANSWER_SECTION_RE.search(full_markdown)
+    question_region_end = answer_section.start() if answer_section else len(full_markdown)
+    question_region = full_markdown[:question_region_end]
     anchor_pattern = re.compile(
         r"(?m)^[^\S\n]*(?![A-HＡ-Ｈ][^\S\n]*[.．、:)）])(?!!\[)(?:"
         r"【题号】[^\S\n]*([^\s]+)|"
@@ -153,19 +166,25 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
         r"(?:第[^\S\n]*)?([^\s.．、)）]+)[^\S\n]*[.．、)）]"
         r")[^\S\n]*"
     )
-    markers = list(anchor_pattern.finditer(full_markdown))
-    anchors = [marker for marker in markers if not _is_section_heading(full_markdown, marker)]
+    markers = list(anchor_pattern.finditer(question_region))
+    anchors = [marker for marker in markers if not _is_section_heading(question_region, marker)]
     if not anchors:
-        stripped = full_markdown.strip()
+        stripped = question_region.strip()
         if not stripped:
             return []
-        start = full_markdown.index(stripped)
+        start = question_region.index(stripped)
         return [StableSplitChunk(None, stripped, {"start": start, "end": start + len(stripped)})]
 
+    section_boundaries = [match.start() for match in _SECTION_BOUNDARY_RE.finditer(question_region)]
     chunks: list[StableSplitChunk] = []
     for index, anchor in enumerate(anchors):
         start = anchor.start()
-        end = _next_marker_start(markers, anchor, len(full_markdown))
+        end = _next_boundary_start(
+            anchor,
+            anchors=anchors,
+            section_boundaries=section_boundaries,
+            fallback=question_region_end,
+        )
         split_tail = _trailing_unnumbered_start(full_markdown[start:end]) if index == len(anchors) - 1 else None
         if split_tail is not None:
             end = start + split_tail
@@ -195,11 +214,16 @@ def _is_section_heading(markdown: str, marker: re.Match[str]) -> bool:
     return bool(_SECTION_HEADING_RE.match(remainder))
 
 
-def _next_marker_start(markers: list[re.Match[str]], current: re.Match[str], fallback: int) -> int:
-    for marker in markers:
-        if marker.start() > current.start():
-            return marker.start()
-    return fallback
+def _next_boundary_start(
+    current: re.Match[str],
+    *,
+    anchors: list[re.Match[str]],
+    section_boundaries: list[int],
+    fallback: int,
+) -> int:
+    candidates = [anchor.start() for anchor in anchors if anchor.start() > current.start()]
+    candidates.extend(position for position in section_boundaries if position > current.start())
+    return min(candidates, default=fallback)
 
 
 def _trailing_unnumbered_start(chunk: str) -> int | None:

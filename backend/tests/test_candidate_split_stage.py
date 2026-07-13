@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import threading
 import uuid
 
 import pytest
@@ -14,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+import app.services.imports.stages.split as split_stage
 from app.models import (
     AuditEvent,
     File,
@@ -29,6 +31,7 @@ from app.models import (
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.imports.stages.split import _interval_reasons, _mineru_reasons, run_split
 from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.normalization import extract_options, normalize_stem
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
 from tests.conftest import TEST_DB_SYNC_URL
 
@@ -99,6 +102,22 @@ def test_fingerprint_normalizes_type_aliases_and_option_labels():
     }
 
     assert question_fingerprint(baseline) == question_fingerprint(equivalent)
+
+
+def test_inline_options_exclude_trailing_answer_and_solution_from_fingerprint():
+    baseline = (
+        "1. 下列结论正确的是（ ）\n"
+        "A. 甲 B. 乙 C. 丙 D. 丁\n\n"
+        "## 答案\nB\n\n"
+        "## 解析\n由定义可知选 B。"
+    )
+    changed = baseline.replace("\nB\n\n", "\nC\n\n").replace("由定义可知选 B。", "另一种解析。")
+
+    assert extract_options(baseline) == ("甲", "乙", "丙", "丁")
+    assert normalize_stem(baseline) == "下列结论正确的是( )"
+    assert question_fingerprint({"stem": baseline, "options": extract_options(baseline)}) == question_fingerprint(
+        {"stem": changed, "options": extract_options(changed)}
+    )
 
 
 def test_incomplete_mineru_evidence_uses_real_quality_field_names():
@@ -223,6 +242,64 @@ def test_interval_hard_gates_cover_overlap_and_gap():
     assert _interval_reasons("1. 第一题2. 第二题遗漏3. 第三题", chunks) == {"overlap", "gap"}
 
 
+def test_leading_title_and_section_heading_do_not_gate_all_candidates(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "# 测试卷\n\n## 一、选择题\n\n1. 第一题\n\n2. 第二题"
+    content_list = [
+        {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
+        {"page_idx": 0, "type": "text", "text": "2. 第二题", "id": "b2"},
+    ]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
+        )
+
+        candidates = run_split(session, job_id)
+
+        assert len(candidates) == 2
+        assert all("gap" not in item.split_evidence["hard_gate_reasons"] for item in candidates)
+
+
+def test_real_gap_only_gates_adjacent_candidates(sync_session_factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 第一题\n\n遗漏正文\n\n2. 第二题\n\n3. 第三题"
+    second_start = markdown.index("2.")
+    third_start = markdown.index("3.")
+    chunks = [
+        StableSplitChunk("1", "1. 第一题", {"start": 0, "end": len("1. 第一题")}),
+        StableSplitChunk("2", "2. 第二题", {"start": second_start, "end": second_start + len("2. 第二题")}),
+        StableSplitChunk("3", "3. 第三题", {"start": third_start, "end": len(markdown)}),
+    ]
+    monkeypatch.setattr(split_stage, "split_markdown_candidates", lambda _markdown: chunks)
+    content_list = [
+        {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
+        {"page_idx": 0, "type": "text", "text": "2. 第二题", "id": "b2"},
+        {"page_idx": 0, "type": "text", "text": "3. 第三题", "id": "b3"},
+    ]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
+        )
+
+        candidates = run_split(session, job_id)
+
+        assert ["gap" in item.split_evidence["hard_gate_reasons"] for item in candidates] == [
+            True,
+            True,
+            False,
+        ]
+
+
 def test_split_is_idempotent_and_stale_attempt_cannot_replace_valid_candidates(
     sync_session_factory, tmp_path, monkeypatch
 ):
@@ -318,6 +395,99 @@ def test_missing_mineru_artifact_fails_once_and_writes_one_audit(
                 AuditEvent.action == "import.split_failed",
             )
         ) == 1
+
+
+def test_split_reads_artifacts_without_holding_import_job_lock(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            "1. 第一题",
+            [{"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"}],
+            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
+        )
+
+    entered_read = threading.Event()
+    release_read = threading.Event()
+    original_read = split_stage._read_artifact
+
+    def blocking_read(*args, **kwargs):
+        if not entered_read.is_set():
+            entered_read.set()
+            if not release_read.wait(timeout=5):
+                raise TimeoutError("artifact read was not released")
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(split_stage, "_read_artifact", blocking_read)
+    worker_errors: list[BaseException] = []
+
+    def run_worker():
+        with sync_session_factory() as worker_session:
+            try:
+                run_split(worker_session, job_id)
+            except BaseException as exc:
+                worker_errors.append(exc)
+
+    worker = threading.Thread(target=run_worker)
+    worker.start()
+    assert entered_read.wait(timeout=5)
+    try:
+        with sync_session_factory() as contender:
+            locked_job = contender.scalar(
+                select(ImportJob).where(ImportJob.id == job_id).with_for_update(nowait=True)
+            )
+            assert locked_job is not None
+            contender.rollback()
+    finally:
+        release_read.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert worker_errors == []
+
+
+def test_split_rejects_artifact_changed_after_claim(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            "1. 第一题",
+            [{"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"}],
+            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
+        )
+        artifact = session.scalar(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id,
+                ProcessingArtifact.artifact_type == "mineru_markdown",
+            )
+        )
+        file_rec = session.get(File, artifact.file_id)
+        markdown_path = settings.STORAGE_ROOT / file_rec.storage_key
+
+        original_claim = split_stage._claim
+
+        def claim_then_change(*args, **kwargs):
+            claimed = original_claim(*args, **kwargs)
+            markdown_path.write_text("1. 已被篡改的题目", encoding="utf-8")
+            return claimed
+
+        monkeypatch.setattr(split_stage, "_claim", claim_then_change)
+
+        with pytest.raises(ImportStageError) as raised:
+            run_split(session, job_id)
+
+        assert raised.value.code == "SPLIT_ARTIFACT_CHANGED"
+        assert session.scalar(
+            select(func.count()).select_from(QuestionCandidate).where(
+                QuestionCandidate.import_job_id == job_id
+            )
+        ) == 0
 
 
 def _fingerprint_input() -> dict:

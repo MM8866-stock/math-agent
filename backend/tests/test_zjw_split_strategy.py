@@ -27,6 +27,16 @@ def test_rule_splitter_matches_real_zjw_pure_paper_fixture_without_llm():
     assert all(item.content_markdown == markdown[item.markdown_span["start"] : item.markdown_span["end"]].strip() for item in chunks)
 
 
+def test_rule_splitter_stops_before_real_mock_mineru_answer_sections():
+    markdown = (FIXTURE_DIR / "mock_mineru" / "full.md").read_text(encoding="utf-8")
+
+    chunks = split_markdown_candidates(markdown)
+
+    assert [item.question_no for item in chunks] == ["1", "2", "3", "9", "10", "15", "16"]
+    assert all("## 答案" not in item.content_markdown for item in chunks)
+    assert all("## 解析" not in item.content_markdown for item in chunks)
+
+
 def test_rule_splitter_matches_common_anchor_variants_without_llm():
     markdown = "【题号】1 第一题题干\n\n（2）第二题题干\n\n3. 第三题题干"
 

@@ -39,16 +39,35 @@ from app.services.zjw.paper_rule_splitter import StableSplitChunk, split_markdow
 DEFAULT_ARTIFACT_VERSION = "mineru-v1"
 ATTEMPT_LEASE_SECONDS = 300
 SPLIT_PROGRESS = Decimal("0.5000")
+_STRUCTURAL_HEADING_RE = re.compile(
+    r"^(?:#{1,6}\s+.+|"
+    r"(?:[一二三四五六七八九十]+\s*[、.．]\s*)?"
+    r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题))$"
+)
+_ANSWER_SECTION_START_RE = re.compile(
+    r"^(?:#{1,6}\s*)?(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)\s*[:：]?",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class _ArtifactSnapshot:
+    artifact_id: uuid.UUID
+    file_id: uuid.UUID
+    storage_key: str
+    size_bytes: int
+    checksum: str
 
 
 @dataclass(frozen=True)
 class _Attempt:
     job_id: uuid.UUID
     token: str
-    markdown_artifact_id: uuid.UUID
-    content_artifact_id: uuid.UUID
+    markdown_artifact: _ArtifactSnapshot
+    content_artifact: _ArtifactSnapshot
+    raw_artifact: _ArtifactSnapshot
     mineru_quality: dict
-    image_artifacts: dict[str, uuid.UUID]
+    image_artifacts: dict[str, _ArtifactSnapshot]
 
 
 def run_split(
@@ -69,8 +88,8 @@ def run_split(
         return claimed
     attempt = claimed
     try:
-        markdown = _read_artifact(db, attempt.markdown_artifact_id).decode("utf-8")
-        content_list = json.loads(_read_artifact(db, attempt.content_artifact_id))
+        markdown = _read_artifact(attempt.markdown_artifact).decode("utf-8")
+        content_list = json.loads(_read_artifact(attempt.content_artifact))
         if not isinstance(content_list, list):
             raise ValueError("content-list must be a list")
         chunks = split_markdown_candidates(markdown)
@@ -127,9 +146,10 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | list[Ques
         error = _error("MINERU_OUTPUT_INCOMPLETE", "当前任务 MinerU 产物不完整", retryable=False)
         db.rollback()
         raise error
-    for artifact in (markdown, content, raw):
-        _validate_artifact(db, artifact)
-    image_artifacts: dict[str, uuid.UUID] = {}
+    markdown_snapshot = _snapshot_artifact(db, markdown)
+    content_snapshot = _snapshot_artifact(db, content)
+    raw_snapshot = _snapshot_artifact(db, raw)
+    image_artifacts: dict[str, _ArtifactSnapshot] = {}
     images = db.scalars(
         select(ProcessingArtifact).where(
             ProcessingArtifact.import_job_id == job.id,
@@ -138,10 +158,10 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | list[Ques
         )
     ).all()
     for artifact in images:
-        _validate_artifact(db, artifact)
+        snapshot = _snapshot_artifact(db, artifact)
         relative_path = (artifact.artifact_metadata or {}).get("relative_path")
         if isinstance(relative_path, str) and relative_path:
-            image_artifacts[relative_path] = artifact.id
+            image_artifacts[relative_path] = snapshot
     token = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
@@ -166,8 +186,9 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | list[Ques
     return _Attempt(
         job.id,
         token,
-        markdown.id,
-        content.id,
+        markdown_snapshot,
+        content_snapshot,
+        raw_snapshot,
         dict(mineru_state.get("quality") or {}),
         image_artifacts,
     )
@@ -179,14 +200,15 @@ def _build_candidates(
     content_list: list[dict],
     chunks: list[StableSplitChunk],
 ) -> list[QuestionCandidate]:
-    interval_reasons = _interval_reasons(markdown, chunks)
+    candidate_interval_reasons, document_interval_evidence = _interval_analysis(markdown, chunks)
     rows: list[QuestionCandidate] = []
     for source_order, chunk in enumerate(chunks, start=1):
+        interval_reasons = candidate_interval_reasons[source_order - 1]
         options = extract_options(chunk.content_markdown)
         formulas = extract_formulas(chunk.content_markdown)
         figure_paths = _extract_figure_paths(chunk.content_markdown)
         figures = [
-            {"path": path, "artifact_id": str(attempt.image_artifacts[path])}
+            {"path": path, "artifact_id": str(attempt.image_artifacts[path].artifact_id)}
             for path in figure_paths
             if path in attempt.image_artifacts
         ]
@@ -235,6 +257,7 @@ def _build_candidates(
                     "page_evidence": page_range,
                     "block_ids": block_ids,
                     "hard_gate_reasons": reasons,
+                    "document_interval_evidence": document_interval_evidence,
                 },
                 question_type=normalized.question_type,
                 stem_text=normalized.stem,
@@ -313,19 +336,84 @@ def _content_blocks(content_list: list) -> list[tuple[dict, int]]:
 
 
 def _interval_reasons(markdown: str, chunks: list[StableSplitChunk]) -> set[str]:
-    reasons: set[str] = set()
-    ordered = sorted(chunks, key=lambda item: item.markdown_span["start"])
+    candidate_reasons, _document_evidence = _interval_analysis(markdown, chunks)
+    return set().union(*candidate_reasons) if candidate_reasons else set()
+
+
+def _interval_analysis(
+    markdown: str,
+    chunks: list[StableSplitChunk],
+) -> tuple[list[set[str]], list[dict]]:
+    candidate_reasons = [set() for _chunk in chunks]
+    document_evidence: list[dict] = []
+    ordered = sorted(enumerate(chunks), key=lambda item: item[1].markdown_span["start"])
+    previous_index: int | None = None
     previous_end = 0
-    for chunk in ordered:
+    for original_index, chunk in ordered:
         start, end = chunk.markdown_span["start"], chunk.markdown_span["end"]
-        if start < previous_end:
-            reasons.add("overlap")
-        if start > previous_end and markdown[previous_end:start].strip():
-            reasons.add("gap")
+        if previous_index is None:
+            _assign_interval_gap(
+                markdown,
+                start=0,
+                end=start,
+                adjacent_indices=(original_index,),
+                candidate_reasons=candidate_reasons,
+                document_evidence=document_evidence,
+            )
+        else:
+            if start < previous_end:
+                candidate_reasons[previous_index].add("overlap")
+                candidate_reasons[original_index].add("overlap")
+            elif start > previous_end:
+                _assign_interval_gap(
+                    markdown,
+                    start=previous_end,
+                    end=start,
+                    adjacent_indices=(previous_index, original_index),
+                    candidate_reasons=candidate_reasons,
+                    document_evidence=document_evidence,
+                )
+        previous_index = original_index
         previous_end = max(previous_end, end)
-    if previous_end < len(markdown) and markdown[previous_end:].strip():
-        reasons.add("gap")
-    return reasons
+    if previous_index is not None:
+        _assign_interval_gap(
+            markdown,
+            start=previous_end,
+            end=len(markdown),
+            adjacent_indices=(previous_index,),
+            candidate_reasons=candidate_reasons,
+            document_evidence=document_evidence,
+        )
+    return candidate_reasons, document_evidence
+
+
+def _assign_interval_gap(
+    markdown: str,
+    *,
+    start: int,
+    end: int,
+    adjacent_indices: tuple[int, ...],
+    candidate_reasons: list[set[str]],
+    document_evidence: list[dict],
+) -> None:
+    text = markdown[start:end]
+    if not text.strip():
+        return
+    if _is_ignorable_document_interval(text):
+        document_evidence.append(
+            {"kind": "ignored_structure", "markdown_span": {"start": start, "end": end}}
+        )
+        return
+    for index in adjacent_indices:
+        candidate_reasons[index].add("gap")
+
+
+def _is_ignorable_document_interval(value: str) -> bool:
+    stripped = value.strip()
+    if _ANSWER_SECTION_START_RE.match(stripped):
+        return True
+    lines = [line.strip() for line in stripped.splitlines() if line.strip()]
+    return bool(lines) and all(_STRUCTURAL_HEADING_RE.match(line) for line in lines)
 
 
 def _content_reasons(
@@ -333,7 +421,7 @@ def _content_reasons(
     question_type: str,
     options: tuple[str, ...],
     figure_paths: tuple[str, ...],
-    image_artifacts: dict[str, uuid.UUID],
+    image_artifacts: dict[str, _ArtifactSnapshot],
 ) -> set[str]:
     reasons: set[str] = set()
     stripped = markdown.strip()
@@ -366,27 +454,34 @@ def _confidence(reasons: list[str]) -> Decimal:
     return max(Decimal("0"), Decimal("0.98") - Decimal("0.12") * len(reasons))
 
 
-def _read_artifact(db: Session, artifact_id: uuid.UUID) -> bytes:
-    artifact = db.get(ProcessingArtifact, artifact_id)
-    if artifact is None:
-        raise _error("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物引用失效", retryable=False)
+def _snapshot_artifact(db: Session, artifact: ProcessingArtifact) -> _ArtifactSnapshot:
     file_rec = db.get(File, artifact.file_id)
-    if file_rec is None:
-        raise _error("MINERU_OUTPUT_INCOMPLETE", "MinerU 文件引用失效", retryable=False)
-    fd = _open_file_record(file_rec)
+    if file_rec is None or not artifact.checksum or artifact.checksum != file_rec.sha256:
+        raise _error("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物校验摘要无效", retryable=False)
+    return _ArtifactSnapshot(
+        artifact_id=artifact.id,
+        file_id=file_rec.id,
+        storage_key=file_rec.storage_key,
+        size_bytes=file_rec.size_bytes,
+        checksum=artifact.checksum,
+    )
+
+
+def _read_artifact(snapshot: _ArtifactSnapshot) -> bytes:
+    fd = _open_file_record(snapshot)
     try:
         chunks: list[bytes] = []
+        digest = hashlib.sha256()
+        size_bytes = 0
         while chunk := os.read(fd, 1024 * 1024):
             chunks.append(chunk)
-        return b"".join(chunks)
+            digest.update(chunk)
+            size_bytes += len(chunk)
     finally:
         os.close(fd)
-
-
-def _validate_artifact(db: Session, artifact: ProcessingArtifact) -> None:
-    content = _read_artifact(db, artifact.id)
-    if hashlib.sha256(content).hexdigest() != artifact.checksum:
-        raise _error("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物校验失败", retryable=False)
+    if size_bytes != snapshot.size_bytes or digest.hexdigest() != snapshot.checksum:
+        raise _error("SPLIT_ARTIFACT_CHANGED", "切题产物在领取后发生变化", retryable=False)
+    return b"".join(chunks)
 
 
 def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:

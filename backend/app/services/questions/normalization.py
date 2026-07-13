@@ -11,8 +11,12 @@ from app.models.question import QuestionType
 
 
 _FORMULA_RE = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$|\\\[(.+?)\\\]|\\\((.+?)\\\)", re.DOTALL)
-_OPTION_RE = re.compile(r"(?m)^\s*([A-HＡ-Ｈ])\s*[\.．、:)）]\s*(.+?)(?=\n\s*[A-HＡ-Ｈ]\s*[\.．、:)）]|\Z)", re.DOTALL)
+_OPTION_MARKER_RE = re.compile(r"(?<![A-Za-z0-9])([A-HＡ-Ｈ])\s*[\.．、:)）]\s*")
 _QUESTION_NO_RE = re.compile(r"^\s*(?:(?:第\s*)?([^\s.．、)）]+)\s*[.．、)）]\s*)")
+_ANSWER_SECTION_RE = re.compile(
+    r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?"
+    r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)[^\S\n]*[:：]?[^\S\n]*$"
+)
 
 
 @dataclass(frozen=True)
@@ -65,8 +69,11 @@ def normalize_question_type(value: object, stem: str = "", options: Iterable[str
 
 def normalize_stem(value: str) -> str:
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n").replace("\r", "\n")
+    text = _without_answer_section(text)
     text = _QUESTION_NO_RE.sub("", text, count=1)
-    text = _OPTION_RE.sub("", text)
+    option_markers = list(_OPTION_MARKER_RE.finditer(text))
+    if option_markers:
+        text = text[: option_markers[0].start()]
     text = _FORMULA_RE.sub(_normalize_formula_match, text)
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     return "\n".join(line for line in lines if line).strip()
@@ -78,8 +85,12 @@ def normalize_options(value: object) -> tuple[str, ...]:
     if isinstance(value, Mapping):
         items = [value[key] for key in sorted(value, key=lambda item: str(item))]
     elif isinstance(value, str):
-        matches = _OPTION_RE.findall(value)
-        items = [body for _label, body in matches]
+        text = _without_answer_section(unicodedata.normalize("NFKC", value))
+        matches = list(_OPTION_MARKER_RE.finditer(text))
+        items = [
+            text[match.end() : matches[index + 1].start() if index + 1 < len(matches) else len(text)]
+            for index, match in enumerate(matches)
+        ]
     else:
         items = list(value) if isinstance(value, Iterable) else [value]
     normalized = [_normalize_option(_text(item)) for item in items]
@@ -119,6 +130,11 @@ def _normalize_formula_match(match: re.Match[str]) -> str:
 def _normalize_option(value: str) -> str:
     text = _collapse(value)
     return re.sub(r"^[A-H]\s*[.、:)）]\s*", "", text)
+
+
+def _without_answer_section(value: str) -> str:
+    match = _ANSWER_SECTION_RE.search(value)
+    return value[: match.start()] if match else value
 
 
 def _collapse(value: str) -> str:
