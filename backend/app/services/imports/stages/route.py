@@ -10,7 +10,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
+from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
@@ -91,6 +91,8 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     job = db.get(ImportJob, attempt.job_id, with_for_update=True)
     _assert_current(job, attempt)
     candidates = _candidates(db, attempt.job_id)
+    defer_relations = job.job_type is not ImportJobType.initial_import
+    pending_relations = []
     for candidate in candidates:
         embedding = db.scalar(select(QuestionEmbedding).where(QuestionEmbedding.candidate_id == candidate.id, QuestionEmbedding.embedding_version == attempt.embedding_version))
         if embedding is None:
@@ -98,12 +100,19 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         matches = _matches(db, embedding.embedding, attempt.embedding_version)
         duplicate = decide_duplicate(candidate, matches)
         if duplicate.kind == "must_review":
-            publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="review_required", embedding_version=attempt.embedding_version, duplicate_evidence={"reason": duplicate.reason}, review_policy_version=attempt.policy.version)
+            publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="review_required", embedding_version=attempt.embedding_version, duplicate_evidence={"reason": duplicate.reason}, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
         elif duplicate.kind == "duplicate":
-            publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="duplicate", embedding_version=attempt.embedding_version, duplicate_question_id=duplicate.question_id, duplicate_evidence=duplicate.evidence, review_policy_version=attempt.policy.version)
+            publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="duplicate", embedding_version=attempt.embedding_version, duplicate_question_id=duplicate.question_id, duplicate_evidence=duplicate.evidence, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
         else:
             decision = route_quality(candidate, attempt.policy)
-            publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind=decision.kind, embedding_version=attempt.embedding_version, review_policy_version=decision.review_policy_version, duplicate_evidence={"reason": decision.reason, **(duplicate.evidence or {})})
+            publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind=decision.kind, embedding_version=attempt.embedding_version, review_policy_version=decision.review_policy_version, duplicate_evidence={"reason": decision.reason, **(duplicate.evidence or {})}, link_relation=not defer_relations)
+        if defer_relations and publication.question_id is not None:
+            pending_relations.append(
+                {
+                    "candidate_id": str(candidate.id),
+                    "question_id": str(publication.question_id),
+                }
+            )
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
     state = dict(states["routing"])
@@ -111,7 +120,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     states["routing"] = state
     job.stage_states = states
     outputs = dict(job.stage_outputs or {})
-    outputs["routing"] = {"candidate_count": len(candidates), "review_policy_version": attempt.policy.version}
+    outputs["routing"] = {"candidate_count": len(candidates), "review_policy_version": attempt.policy.version, "relations": pending_relations if defer_relations else None}
     job.stage_outputs = outputs
     job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.routing_succeeded", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, embedding_version=attempt.embedding_version, review_policy_version=attempt.policy.version, evidence={"candidate_count": len(candidates)}))

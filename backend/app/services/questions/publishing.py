@@ -32,6 +32,7 @@ def publish_candidate(
     duplicate_question_id: uuid.UUID | None = None,
     duplicate_evidence: dict | None = None,
     review_policy_version: int | None = None,
+    link_relation: bool = True,
 ) -> Publication:
     if kind == "review_required":
         candidate.status = CandidateStatus.review_required
@@ -45,7 +46,18 @@ def publish_candidate(
         candidate.duplicate_of_question_id = duplicate_question_id
         candidate.duplicate_similarity = (duplicate_evidence or {}).get("similarity")
         candidate.duplicate_evidence = duplicate_evidence
-        relation = _paper_question(db, candidate, paper_id, job_id, duplicate_question_id, duplicate_evidence)
+        relation = (
+            _paper_question(
+                db,
+                candidate,
+                paper_id,
+                job_id,
+                duplicate_question_id,
+                duplicate_evidence,
+            )
+            if link_relation
+            else None
+        )
         _audit(db, candidate, paper_id, job_id, "question.duplicate_routed", review_policy_version, duplicate_evidence, duplicate_question_id)
         return Publication(duplicate_question_id, relation)
     if kind not in {"active", "provisional"}:
@@ -71,7 +83,18 @@ def publish_candidate(
     _copy_embedding(db, candidate.id, question.id, embedding_version)
     candidate.status = CandidateStatus.approved
     candidate.duplicate_evidence = duplicate_evidence
-    relation = _paper_question(db, candidate, paper_id, job_id, question.id, {"route": kind})
+    relation = (
+        _paper_question(
+            db,
+            candidate,
+            paper_id,
+            job_id,
+            question.id,
+            {"route": kind},
+        )
+        if link_relation
+        else None
+    )
     _audit(db, candidate, paper_id, job_id, "question.published", review_policy_version, {"route": kind}, question.id)
     return Publication(question.id, relation)
 

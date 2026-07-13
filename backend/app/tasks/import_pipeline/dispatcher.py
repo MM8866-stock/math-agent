@@ -8,7 +8,7 @@ import uuid
 
 from sqlalchemy import delete
 
-from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, Paper, PaperQuestion
+from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import prepare_standard_pdf
@@ -73,12 +73,54 @@ def _finalize(db, job):
     paper = db.get(Paper, job.paper_id, with_for_update=True)
     if paper is None:
         raise RuntimeError("import paper is unavailable")
+    pending = _pending_relations(db, job)
     db.execute(delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id, PaperQuestion.linked_by_job_id.is_distinct_from(job.id)))
+    for candidate, question in pending:
+        db.add(
+            PaperQuestion(
+                paper_id=paper.id,
+                question_id=question.id,
+                candidate_id=candidate.id,
+                source_order=candidate.source_order,
+                question_no=candidate.question_no,
+                page_range=candidate.page_range,
+                markdown_span=candidate.markdown_span,
+                block_ids=candidate.block_ids,
+                source_evidence={"route": "reprocess"},
+                linked_by_job_id=job.id,
+            )
+        )
     paper.current_result_job_id = job.id
     job.status = ImportJobStatus.succeeded
     job.finished_at = datetime.now(timezone.utc)
     job.progress = 1
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.result_switched", actor_role="system", import_job_id=job.id, paper_id=paper.id))
+
+
+def _pending_relations(db, job):
+    if job.job_type is ImportJobType.initial_import:
+        return []
+    routing = (job.stage_outputs or {}).get("routing")
+    raw_relations = routing.get("relations") if isinstance(routing, dict) else None
+    if not isinstance(raw_relations, list):
+        raise RuntimeError("reprocess routing relations are unavailable")
+    pending = []
+    for item in raw_relations:
+        try:
+            candidate_id = uuid.UUID(item["candidate_id"])
+            question_id = uuid.UUID(item["question_id"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("reprocess routing relation is invalid") from exc
+        candidate = db.get(QuestionCandidate, candidate_id, with_for_update=True)
+        question = db.get(Question, question_id, with_for_update=True)
+        if (
+            candidate is None
+            or candidate.import_job_id != job.id
+            or question is None
+        ):
+            raise RuntimeError("reprocess routing relation is invalid")
+        pending.append((candidate, question))
+    return pending
 
 
 def _cancel(db, job):
