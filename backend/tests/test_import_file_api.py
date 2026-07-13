@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+from app.api import imports as imports_api
 from app.models import (
     AuditEvent,
     File,
@@ -135,6 +136,53 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
     assert file_rec.file_type == "standard_pdf"
     assert not Path(file_rec.storage_key).is_absolute()
     assert (settings.STORAGE_ROOT / file_rec.storage_key).read_bytes() == content
+
+
+@pytest.mark.asyncio
+async def test_new_pdf_upload_dispatches_the_import_pipeline_once(
+    unauthenticated_client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        imports_api.dispatch_import_job,
+        "delay",
+        lambda job_id: dispatched.append(job_id),
+    )
+
+    response = await _upload(
+        unauthenticated_client,
+        content=_pdf("dispatch-new-import"),
+    )
+
+    assert response.status_code == 202
+    assert dispatched == [response.json()["job_id"]]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_pdf_upload_does_not_dispatch_a_second_pipeline(
+    unauthenticated_client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        imports_api.dispatch_import_job,
+        "delay",
+        lambda job_id: dispatched.append(job_id),
+    )
+    content = _pdf("dispatch-duplicate-import")
+
+    first = await _upload(unauthenticated_client, content=content)
+    duplicate = await _upload(unauthenticated_client, content=content)
+
+    assert first.status_code == 202
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+    assert dispatched == [first.json()["job_id"]]
 
 
 @pytest.mark.asyncio

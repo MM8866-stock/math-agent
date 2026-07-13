@@ -156,7 +156,7 @@ async def import_local_pdf(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ) -> FileImportResponse:
-    """普通登录用户提交本地 PDF，不启动后续 Celery 管线。"""
+    """普通登录用户提交本地 PDF，并为新试卷启动后续 Celery 管线。"""
 
     try:
         result = await submit_local_pdf(
@@ -182,6 +182,8 @@ async def import_local_pdf(
             ErrorCode.INTERNAL_ERROR,
             "File import could not be created",
         ) from exc
+    if not result.duplicate:
+        dispatch_import_job.delay(str(result.job_id))
     response.status_code = 200 if result.duplicate else 202
     return result
 
