@@ -29,7 +29,12 @@ from app.models import (
     QuestionCandidate,
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError
-from app.services.imports.stages.split import _interval_reasons, _mineru_reasons, run_split
+from app.services.imports.stages.split import (
+    _interval_analysis,
+    _interval_reasons,
+    _mineru_reasons,
+    run_split,
+)
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import extract_options, normalize_stem
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
@@ -112,6 +117,26 @@ def test_inline_options_exclude_trailing_answer_and_solution_from_fingerprint():
         "## 解析\n由定义可知选 B。"
     )
     changed = baseline.replace("\nB\n\n", "\nC\n\n").replace("由定义可知选 B。", "另一种解析。")
+
+    assert extract_options(baseline) == ("甲", "乙", "丙", "丁")
+    assert normalize_stem(baseline) == "下列结论正确的是( )"
+    assert question_fingerprint({"stem": baseline, "options": extract_options(baseline)}) == question_fingerprint(
+        {"stem": changed, "options": extract_options(changed)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("baseline_tail", "changed_tail"),
+    [
+        ("答案：A\n解析：第一种过程", "答案：B\n解析：另一种过程"),
+        ("** 答案 ： A **\n\n** 解析 ： 第一种过程 **", "** 答案 ： B **\n\n** 解析 ： 另一种过程 **"),
+        ("答案：$$x=1$$\n解析：代入", "答案：$$x=2$$\n解析：换元"),
+    ],
+)
+def test_inline_answer_heading_variants_do_not_change_fingerprint(baseline_tail, changed_tail):
+    prefix = "1. 下列结论正确的是（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n"
+    baseline = prefix + baseline_tail
+    changed = prefix + changed_tail
 
     assert extract_options(baseline) == ("甲", "乙", "丙", "丁")
     assert normalize_stem(baseline) == "下列结论正确的是( )"
@@ -300,6 +325,56 @@ def test_real_gap_only_gates_adjacent_candidates(sync_session_factory, tmp_path,
         ]
 
 
+@pytest.mark.parametrize("gap_text", ["解析几何专题遗漏", "## 这是一段遗漏正文"])
+def test_unrecognized_answer_like_or_markdown_heading_gap_is_not_ignored(
+    sync_session_factory, tmp_path, monkeypatch, gap_text
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = f"1. 第一题\n\n{gap_text}\n\n2. 第二题\n\n3. 第三题"
+    second_start = markdown.index("2.")
+    third_start = markdown.index("3.")
+    chunks = [
+        StableSplitChunk("1", "1. 第一题", {"start": 0, "end": len("1. 第一题")}),
+        StableSplitChunk("2", "2. 第二题", {"start": second_start, "end": second_start + len("2. 第二题")}),
+        StableSplitChunk("3", "3. 第三题", {"start": third_start, "end": len(markdown)}),
+    ]
+    monkeypatch.setattr(split_stage, "split_markdown_candidates", lambda _markdown: chunks)
+    content_list = [
+        {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
+        {"page_idx": 0, "type": "text", "text": "2. 第二题", "id": "b2"},
+        {"page_idx": 0, "type": "text", "text": "3. 第三题", "id": "b3"},
+    ]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
+        )
+
+        candidates = run_split(session, job_id)
+
+        assert ["gap" in item.split_evidence["hard_gate_reasons"] for item in candidates] == [
+            True,
+            True,
+            False,
+        ]
+
+
+def test_overlap_owner_tracks_candidate_with_maximum_end_for_following_gap():
+    markdown = "A" * 100 + "遗漏正文十字" + "C" * 20
+    chunks = [
+        StableSplitChunk("1", markdown[0:100], {"start": 0, "end": 100}),
+        StableSplitChunk("2", markdown[10:20], {"start": 10, "end": 20}),
+        StableSplitChunk("3", markdown[106:116], {"start": 106, "end": 116}),
+    ]
+
+    reasons, _evidence = _interval_analysis(markdown, chunks)
+
+    assert ["gap" in item for item in reasons] == [True, False, True]
+
+
 def test_split_is_idempotent_and_stale_attempt_cannot_replace_valid_candidates(
     sync_session_factory, tmp_path, monkeypatch
 ):
@@ -483,6 +558,70 @@ def test_split_rejects_artifact_changed_after_claim(
             run_split(session, job_id)
 
         assert raised.value.code == "SPLIT_ARTIFACT_CHANGED"
+        assert session.scalar(
+            select(func.count()).select_from(QuestionCandidate).where(
+                QuestionCandidate.import_job_id == job_id
+            )
+        ) == 0
+
+
+@pytest.mark.parametrize("artifact_kind", ["raw", "image"])
+@pytest.mark.parametrize("mutation", ["delete", "replace", "corrupt"])
+def test_split_rejects_changed_raw_or_referenced_image_after_claim(
+    sync_session_factory, tmp_path, monkeypatch, artifact_kind, mutation
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 如图求值\n\n![](images/p1.png)" if artifact_kind == "image" else "1. 第一题"
+    content_list = [{"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"}]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(
+            session,
+            settings.STORAGE_ROOT,
+            markdown,
+            content_list,
+            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
+        )
+        if artifact_kind == "image":
+            artifact = _add_artifact(
+                session,
+                settings.STORAGE_ROOT,
+                job_id,
+                "mineru_image",
+                b"original-image",
+                ".png",
+                version="mineru-v1:image",
+                artifact_metadata={"relative_path": "images/p1.png"},
+            )
+        else:
+            artifact = session.scalar(
+                select(ProcessingArtifact).where(
+                    ProcessingArtifact.import_job_id == job_id,
+                    ProcessingArtifact.artifact_type == "mineru_raw_json",
+                )
+            )
+        session.commit()
+        file_rec = session.get(File, artifact.file_id)
+        artifact_path = settings.STORAGE_ROOT / file_rec.storage_key
+
+        original_claim = split_stage._claim
+
+        def claim_then_change(*args, **kwargs):
+            claimed = original_claim(*args, **kwargs)
+            if mutation == "delete":
+                artifact_path.unlink()
+            elif mutation == "replace":
+                replacement = artifact_path.with_suffix(artifact_path.suffix + ".replacement")
+                replacement.write_bytes(b"replacement-content")
+                replacement.replace(artifact_path)
+            else:
+                artifact_path.write_bytes(b"corrupted-content")
+            return claimed
+
+        monkeypatch.setattr(split_stage, "_claim", claim_then_change)
+
+        with pytest.raises(ImportStageError):
+            run_split(session, job_id)
+
         assert session.scalar(
             select(func.count()).select_from(QuestionCandidate).where(
                 QuestionCandidate.import_job_id == job_id

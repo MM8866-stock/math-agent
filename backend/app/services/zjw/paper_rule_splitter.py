@@ -9,6 +9,8 @@ import re
 from typing import Iterable, Protocol
 import uuid
 
+from app.services.questions.normalization import answer_section_start
+
 
 RULE_VERSION = "zjw-paper-rules-v1"
 _SECTION_HEADING_RE = re.compile(
@@ -20,12 +22,6 @@ _SECTION_BOUNDARY_RE = re.compile(
     r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)"
     r"[^\S\n]*$"
 )
-_ANSWER_SECTION_RE = re.compile(
-    r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?"
-    r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)[^\S\n]*[:：]?[^\S\n]*$"
-)
-
-
 class ZjwSourceQuestionLike(Protocol):
     id: uuid.UUID
     source_order: int
@@ -156,8 +152,8 @@ def split_pure_paper_questions(
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
     """按行首题号切分，并保留末尾无题号的独立正文块。"""
 
-    answer_section = _ANSWER_SECTION_RE.search(full_markdown)
-    question_region_end = answer_section.start() if answer_section else len(full_markdown)
+    answer_start = answer_section_start(full_markdown)
+    question_region_end = answer_start if answer_start is not None else len(full_markdown)
     question_region = full_markdown[:question_region_end]
     anchor_pattern = re.compile(
         r"(?m)^[^\S\n]*(?![A-HＡ-Ｈ][^\S\n]*[.．、:)）])(?!!\[)(?:"
@@ -193,7 +189,7 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
         chunks.append(StableSplitChunk(question_no, content, {"start": start, "end": end}))
         if split_tail is not None:
             trailing_start = start + split_tail
-            trailing = full_markdown[trailing_start:].strip()
+            trailing = full_markdown[trailing_start:question_region_end].strip()
             actual_start = full_markdown.index(trailing, trailing_start)
             chunks.append(
                 StableSplitChunk(

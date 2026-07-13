@@ -29,6 +29,7 @@ from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import (
+    answer_section_start,
     extract_formulas,
     extract_options,
     normalize_question,
@@ -39,14 +40,12 @@ from app.services.zjw.paper_rule_splitter import StableSplitChunk, split_markdow
 DEFAULT_ARTIFACT_VERSION = "mineru-v1"
 ATTEMPT_LEASE_SECONDS = 300
 SPLIT_PROGRESS = Decimal("0.5000")
-_STRUCTURAL_HEADING_RE = re.compile(
-    r"^(?:#{1,6}\s+.+|"
-    r"(?:[一二三四五六七八九十]+\s*[、.．]\s*)?"
-    r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题))$"
+_PAPER_TITLE_RE = re.compile(
+    r"^#{1,6}\s+.*(?:试卷|测试卷|考试|练习卷|单元卷|模拟卷|期中|期末).*$"
 )
-_ANSWER_SECTION_START_RE = re.compile(
-    r"^(?:#{1,6}\s*)?(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)\s*[:：]?",
-    re.IGNORECASE,
+_SECTION_STRUCTURE_RE = re.compile(
+    r"^(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+\s*[、.．]\s*)?"
+    r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)$"
 )
 
 
@@ -90,8 +89,13 @@ def run_split(
     try:
         markdown = _read_artifact(attempt.markdown_artifact).decode("utf-8")
         content_list = json.loads(_read_artifact(attempt.content_artifact))
+        json.loads(_read_artifact(attempt.raw_artifact))
         if not isinstance(content_list, list):
             raise ValueError("content-list must be a list")
+        for path in set(_extract_figure_paths(markdown)):
+            snapshot = attempt.image_artifacts.get(path)
+            if snapshot is not None:
+                _read_artifact(snapshot)
         chunks = split_markdown_candidates(markdown)
         if not chunks:
             raise _error("SPLIT_EMPTY", "规则切题未生成候选题", retryable=False)
@@ -347,11 +351,11 @@ def _interval_analysis(
     candidate_reasons = [set() for _chunk in chunks]
     document_evidence: list[dict] = []
     ordered = sorted(enumerate(chunks), key=lambda item: item[1].markdown_span["start"])
-    previous_index: int | None = None
+    previous_owner_index: int | None = None
     previous_end = 0
     for original_index, chunk in ordered:
         start, end = chunk.markdown_span["start"], chunk.markdown_span["end"]
-        if previous_index is None:
+        if previous_owner_index is None:
             _assign_interval_gap(
                 markdown,
                 start=0,
@@ -362,25 +366,34 @@ def _interval_analysis(
             )
         else:
             if start < previous_end:
-                candidate_reasons[previous_index].add("overlap")
+                candidate_reasons[previous_owner_index].add("overlap")
                 candidate_reasons[original_index].add("overlap")
+                if end > previous_end:
+                    previous_owner_index = original_index
+                    previous_end = end
             elif start > previous_end:
                 _assign_interval_gap(
                     markdown,
                     start=previous_end,
                     end=start,
-                    adjacent_indices=(previous_index, original_index),
+                    adjacent_indices=(previous_owner_index, original_index),
                     candidate_reasons=candidate_reasons,
                     document_evidence=document_evidence,
                 )
-        previous_index = original_index
-        previous_end = max(previous_end, end)
-    if previous_index is not None:
+                previous_owner_index = original_index
+                previous_end = end
+            else:
+                previous_owner_index = original_index
+                previous_end = end
+        if previous_owner_index is None:
+            previous_owner_index = original_index
+            previous_end = end
+    if previous_owner_index is not None:
         _assign_interval_gap(
             markdown,
             start=previous_end,
             end=len(markdown),
-            adjacent_indices=(previous_index,),
+            adjacent_indices=(previous_owner_index,),
             candidate_reasons=candidate_reasons,
             document_evidence=document_evidence,
         )
@@ -410,10 +423,12 @@ def _assign_interval_gap(
 
 def _is_ignorable_document_interval(value: str) -> bool:
     stripped = value.strip()
-    if _ANSWER_SECTION_START_RE.match(stripped):
+    if answer_section_start(stripped) == 0:
         return True
     lines = [line.strip() for line in stripped.splitlines() if line.strip()]
-    return bool(lines) and all(_STRUCTURAL_HEADING_RE.match(line) for line in lines)
+    return bool(lines) and all(
+        _PAPER_TITLE_RE.match(line) or _SECTION_STRUCTURE_RE.match(line) for line in lines
+    )
 
 
 def _content_reasons(

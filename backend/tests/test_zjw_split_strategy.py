@@ -37,6 +37,21 @@ def test_rule_splitter_stops_before_real_mock_mineru_answer_sections():
     assert all("## 解析" not in item.content_markdown for item in chunks)
 
 
+def test_trailing_unnumbered_candidate_stops_at_answer_region():
+    markdown = (
+        "1. 第一题题干\nA. 甲 B. 乙\n\n"
+        "补充条件与说明。\n\n"
+        "无题号附加题正文。\n\n"
+        "## 答案\nA\n\n## 解析\n第一题解析。"
+    )
+
+    chunks = split_markdown_candidates(markdown)
+
+    assert [item.question_no for item in chunks] == ["1", None]
+    assert chunks[-1].content_markdown == "无题号附加题正文。"
+    assert chunks[-1].markdown_span["end"] <= markdown.index("## 答案")
+
+
 def test_rule_splitter_matches_common_anchor_variants_without_llm():
     markdown = "【题号】1 第一题题干\n\n（2）第二题题干\n\n3. 第三题题干"
 

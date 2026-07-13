@@ -13,9 +13,10 @@ from app.models.question import QuestionType
 _FORMULA_RE = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$|\\\[(.+?)\\\]|\\\((.+?)\\\)", re.DOTALL)
 _OPTION_MARKER_RE = re.compile(r"(?<![A-Za-z0-9])([A-HＡ-Ｈ])\s*[\.．、:)）]\s*")
 _QUESTION_NO_RE = re.compile(r"^\s*(?:(?:第\s*)?([^\s.．、)）]+)\s*[.．、)）]\s*)")
-_ANSWER_SECTION_RE = re.compile(
-    r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?"
-    r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)[^\S\n]*[:：]?[^\S\n]*$"
+_ANSWER_SECTION_START_RE = re.compile(
+    r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:(?:\*\*|__)[^\S\n]*)?"
+    r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)"
+    r"[^\S\n]*(?:(?:\*\*|__)[^\S\n]*)?(?=$|[:：])"
 )
 
 
@@ -29,8 +30,9 @@ class NormalizedQuestion:
 
 def normalize_question(content: Mapping[str, object]) -> NormalizedQuestion:
     stem = _text(content.get("stem") or content.get("stem_text") or "")
+    question_body = _without_answer_section(stem)
     options = normalize_options(content.get("options") or content.get("options_json"))
-    formulas = normalize_formulas(content.get("formulas"), fallback_text=stem)
+    formulas = normalize_formulas(content.get("formulas"), fallback_text=question_body)
     return NormalizedQuestion(
         question_type=normalize_question_type(content.get("question_type") or content.get("type"), stem, options),
         stem=normalize_stem(stem),
@@ -117,6 +119,11 @@ def extract_formulas(markdown: str) -> tuple[str, ...]:
     return normalize_formulas(None, fallback_text=markdown)
 
 
+def answer_section_start(value: str) -> int | None:
+    match = _ANSWER_SECTION_START_RE.search(value)
+    return match.start() if match else None
+
+
 def _normalize_formula(value: str) -> str:
     text = unicodedata.normalize("NFKC", value).strip()
     return re.sub(r"\s+", "", text)
@@ -133,8 +140,8 @@ def _normalize_option(value: str) -> str:
 
 
 def _without_answer_section(value: str) -> str:
-    match = _ANSWER_SECTION_RE.search(value)
-    return value[: match.start()] if match else value
+    start = answer_section_start(value)
+    return value[:start] if start is not None else value
 
 
 def _collapse(value: str) -> str:
