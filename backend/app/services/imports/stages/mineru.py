@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -45,6 +46,7 @@ from app.utils.security import sanitize_filename
 DEFAULT_ARTIFACT_VERSION = "mineru-v1"
 MINERU_PROGRESS = Decimal("0.3000")
 ATTEMPT_LEASE_SECONDS = 600
+MAX_RAW_JSON_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -127,10 +129,19 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     markdown = find_artifact(db, job.id, "mineru_markdown", version)
     content = find_artifact(db, job.id, "mineru_content_list", version)
+    raw_artifacts = db.scalars(
+        select(ProcessingArtifact).where(
+            ProcessingArtifact.import_job_id == job.id,
+            ProcessingArtifact.artifact_type == "mineru_raw_json",
+            ProcessingArtifact.artifact_version.like(f"{version}:%"),
+        )
+    ).all()
     state = dict((job.stage_states or {}).get("mineru") or {})
-    if markdown and content and state.get("status") == "succeeded":
+    if markdown and content and raw_artifacts and state.get("status") == "succeeded":
         _validate_existing_artifact(db, markdown)
         _validate_existing_artifact(db, content)
+        for artifact in raw_artifacts:
+            _validate_existing_artifact(db, artifact)
         db.commit()
         return markdown
     if state.get("status") == "running" and state.get("attempt_token"):
@@ -286,6 +297,24 @@ def _publish(
             )
             image_artifact_ids.append(str(artifact.id))
     markdown_artifact, content_artifact = artifacts
+    raw_json_artifact_ids: list[str] = []
+    for raw_path, relative, content in _raw_json_files(result):
+        artifact = _persist_bytes(
+            db,
+            job,
+            created_assets,
+            content,
+            suffix=".json",
+            artifact_type="mineru_raw_json",
+            artifact_version=(
+                f"{attempt.version}:{hashlib.sha256(relative.encode()).hexdigest()[:16]}"
+            ),
+            filename=raw_path.name,
+            mime_type="application/json",
+            file_type="mineru_raw_json",
+            metadata={"relative_path": relative, "batch_id": result.batch_id},
+        )
+        raw_json_artifact_ids.append(str(artifact.id))
     now = datetime.now(timezone.utc)
     state = dict((job.stage_states or {}).get("mineru") or {})
     state.update(
@@ -300,6 +329,7 @@ def _publish(
                 "markdown": str(markdown_artifact.id),
                 "content_list": str(content_artifact.id),
                 "images": image_artifact_ids,
+                "raw_json": raw_json_artifact_ids,
             },
             "error": None,
         }
@@ -389,6 +419,30 @@ def _persist_bytes(
         raise
     finally:
         os.close(file_fd)
+
+
+def _raw_json_files(result: MinerUResult) -> list[tuple[Path, str, bytes]]:
+    if result.asset_dir is None:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 原始 JSON 缺少产物根目录")
+    root = result.asset_dir.resolve()
+    files: list[tuple[Path, str, bytes]] = []
+    for path in result.raw_json_paths:
+        try:
+            resolved = path.resolve(strict=True)
+            relative = resolved.relative_to(root).as_posix()
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".json":
+                raise ValueError("invalid raw json file")
+            size = path.stat().st_size
+            if size > MAX_RAW_JSON_BYTES:
+                raise ValueError("raw json too large")
+            content = path.read_bytes()
+            json.loads(content.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise _local_error(
+                "MINERU_OUTPUT_INCOMPLETE", "MinerU 原始 JSON 产物无效"
+            ) from exc
+        files.append((path, relative, content))
+    return files
 
 
 def _standard_file(db: Session, artifact_id: uuid.UUID) -> File:

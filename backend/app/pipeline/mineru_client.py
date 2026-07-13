@@ -18,12 +18,20 @@ import zipfile
 import httpx
 
 from app.config import settings
+from app.services.safe_http import (
+    PinnedAsyncHTTPTransport,
+    PublicResolver,
+    ResolvedHttpsTarget,
+    SystemPublicResolver,
+    resolve_public_https_target,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
 DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ARCHIVE_FILES = 2000
 DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 _ALLOWED_ROOT_FILES = {"full.md"}
 _ALLOWED_JSON_SUFFIXES = ("content_list.json", "content_list_v2.json", "model.json")
 _ALLOWED_ASSET_DIRS = {"images", "page_images", "pages"}
@@ -53,6 +61,7 @@ class MinerUResult:
     full_md: str = ""
     content_list_v2: list[Any] = field(default_factory=list)
     model_json: list[Any] = field(default_factory=list)
+    raw_json_paths: tuple[Path, ...] = ()
     total_pages: int = 0
 
 
@@ -70,6 +79,8 @@ class MinerUClient:
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_archive_files: int = DEFAULT_MAX_ARCHIVE_FILES,
         max_archive_uncompressed_bytes: int = DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        resolver: PublicResolver | None = None,
+        transport_factory: Callable[[ResolvedHttpsTarget], httpx.AsyncBaseTransport] | None = None,
     ) -> None:
         self.base_url = (settings.MINERU_BASE_URL if base_url is None else base_url).rstrip("/")
         self.token = settings.MINERU_TOKEN if token is None else token
@@ -79,11 +90,13 @@ class MinerUClient:
         self.max_response_bytes = max_response_bytes
         self.max_archive_files = max_archive_files
         self.max_archive_uncompressed_bytes = max_archive_uncompressed_bytes
+        self._resolver = resolver or SystemPublicResolver()
+        self._transport_factory = transport_factory or PinnedAsyncHTTPTransport
 
     def _require_configured(self) -> None:
         if not isinstance(self.token, str) or not self.token.strip():
             raise MinerUError("MINERU_NOT_CONFIGURED", "MinerU token is not configured", retryable=False)
-        self._validate_url(self.base_url, require_base_host=True)
+        self._validate_url_syntax(self.base_url, require_base_host=True)
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token.strip()}"}
@@ -99,41 +112,37 @@ class MinerUClient:
             raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
         if not file_path.is_file():
             raise MinerUError("MINERU_INPUT_INVALID", "标准 PDF 不可读取", retryable=False)
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False
-        ) as client:
-            response = await self._request_with_retry(
-                client,
-                "POST",
-                f"{self.base_url}/api/v4/file-urls/batch",
-                headers={**self._headers(), "Content-Type": "application/json"},
-                json={
-                    "files": [{"name": file_path.name, "is_ocr": True}],
-                    "model_version": self.model_version,
-                },
-                cancel_requested=cancel_requested,
-            )
-            body = self._json_response(response)
-            data = body.get("data") if body.get("code") == 0 else None
-            batch_id = str((data or {}).get("batch_id") or "").strip()
-            urls = (data or {}).get("file_urls") or []
-            if not batch_id or not urls:
-                raise MinerUError("MINERU_SUBMIT_FAILED", "MinerU 提交响应不完整")
-            upload_url = str(urls[0])
-            self._validate_url(upload_url)
-            if cancel_requested and cancel_requested():
-                raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
-            with file_path.open("rb") as source:
-                upload = await self._request_with_retry(
-                    client,
-                    "PUT",
-                    upload_url,
-                    content=source.read(),
-                    cancel_requested=cancel_requested,
-                )
-            if upload.status_code not in {200, 201, 204}:
-                raise MinerUError("MINERU_UPLOAD_FAILED", "MinerU 文件上传失败")
-            return batch_id
+        response = await self._request_with_retry(
+            None,
+            "POST",
+            f"{self.base_url}/api/v4/file-urls/batch",
+            headers={**self._headers(), "Content-Type": "application/json"},
+            json={
+                "files": [{"name": file_path.name, "is_ocr": True}],
+                "model_version": self.model_version,
+            },
+            cancel_requested=cancel_requested,
+        )
+        body = self._json_response(response)
+        data = body.get("data") if body.get("code") == 0 else None
+        batch_id = str((data or {}).get("batch_id") or "").strip()
+        urls = (data or {}).get("file_urls") or []
+        if not batch_id or not urls:
+            raise MinerUError("MINERU_SUBMIT_FAILED", "MinerU 提交响应不完整")
+        upload_url = str(urls[0])
+        self._validate_url_syntax(upload_url)
+        if cancel_requested and cancel_requested():
+            raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
+        upload = await self._request_with_retry(
+            None,
+            "PUT",
+            upload_url,
+            content_factory=lambda: self._file_chunks(file_path),
+            cancel_requested=cancel_requested,
+        )
+        if upload.status_code not in {200, 201, 204}:
+            raise MinerUError("MINERU_UPLOAD_FAILED", "MinerU 文件上传失败")
+        return batch_id
 
     async def poll_result(
         self,
@@ -145,38 +154,37 @@ class MinerUClient:
         self._require_configured()
         deadline = time.monotonic() + float(self.poll_timeout)
         url = f"{self.base_url}/api/v4/extract-results/batch/{batch_id}"
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=False
-        ) as client:
-            while time.monotonic() < deadline:
-                if cancel_requested and cancel_requested():
-                    raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
-                response = await self._request_with_retry(
-                    client, "GET", url, headers=self._headers(), cancel_requested=cancel_requested
+        while time.monotonic() < deadline:
+            if cancel_requested and cancel_requested():
+                raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
+            response = await self._request_with_retry(
+                None, "GET", url, headers=self._headers(), cancel_requested=cancel_requested
+            )
+            body = self._json_response(response)
+            items = (body.get("data") or {}).get("extract_result") or []
+            item = items[0] if items else {}
+            state = item.get("state")
+            if state == "done":
+                archive_url = str(item.get("full_zip_url") or "")
+                if not archive_url:
+                    raise MinerUError("MINERU_OUTPUT_INCOMPLETE", "MinerU 结果缺少归档")
+                self._validate_url_syntax(archive_url)
+                archive_path = await self._download_bounded(
+                    None, archive_url, cancel_requested, output_dir.parent
                 )
-                body = self._json_response(response)
-                items = (body.get("data") or {}).get("extract_result") or []
-                item = items[0] if items else {}
-                state = item.get("state")
-                if state == "done":
-                    archive_url = str(item.get("full_zip_url") or "")
-                    if not archive_url:
-                        raise MinerUError("MINERU_OUTPUT_INCOMPLETE", "MinerU 结果缺少归档")
-                    self._validate_url(archive_url)
-                    archive_path = await self._download_bounded(
-                        client, archive_url, cancel_requested, output_dir.parent
-                    )
-                    return self.extract_archive_file(
-                        archive_path,
-                        output_dir,
-                        batch_id=batch_id,
-                        request_id=str(item.get("request_id") or "") or None,
-                    )
-                if state == "failed":
-                    raise MinerUError(
-                        "MINERU_REMOTE_FAILED", "MinerU 解析失败", retryable=False
-                    )
-                await asyncio.sleep(min(float(self.poll_interval), max(0.0, deadline - time.monotonic())))
+                return self.extract_archive_file(
+                    archive_path,
+                    output_dir,
+                    batch_id=batch_id,
+                    request_id=str(item.get("request_id") or "") or None,
+                )
+            if state == "failed":
+                raise MinerUError(
+                    "MINERU_REMOTE_FAILED", "MinerU 解析失败", retryable=False
+                )
+            await asyncio.sleep(
+                min(float(self.poll_interval), max(0.0, deadline - time.monotonic()))
+            )
         raise MinerUError("MINERU_POLL_TIMEOUT", "MinerU 轮询超过总时限")
 
     async def _download_bounded(
@@ -186,7 +194,7 @@ class MinerUClient:
         cancel_requested: Callable[[], bool] | None,
         destination_dir: Path,
     ) -> Path:
-        self._validate_url(url)
+        self._validate_url_syntax(url)
         destination_dir.mkdir(parents=True, exist_ok=True)
         destination = destination_dir / f".{uuid.uuid4()}.mineru.zip"
         try:
@@ -194,42 +202,43 @@ class MinerUClient:
                 if cancel_requested and cancel_requested():
                     raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
                 try:
-                    async with client.stream("GET", url) as response:
-                        if response.status_code in {408, 425, 429} or response.status_code >= 500:
-                            if attempt < 2:
-                                await asyncio.sleep(0.05 * (attempt + 1))
-                                continue
-                            raise MinerUError(
-                                "MINERU_HTTP_TEMPORARY",
-                                "MinerU 临时 HTTP 错误",
-                                retryable=True,
-                            )
-                        if 400 <= response.status_code < 500:
-                            raise MinerUError(
-                                "MINERU_HTTP_REJECTED",
-                                "MinerU 拒绝请求",
-                                retryable=False,
-                            )
-                        declared = int(response.headers.get("content-length") or 0)
-                        if declared > self.max_response_bytes:
-                            raise MinerUError(
-                                "MINERU_RESPONSE_TOO_LARGE", "MinerU 响应超过大小限制"
-                            )
-                        total = 0
-                        with destination.open("xb") as archive_file:
-                            async for chunk in response.aiter_bytes():
-                                if cancel_requested and cancel_requested():
-                                    raise MinerUError(
-                                        "MINERU_CANCELLED", "MinerU 阶段已取消"
-                                    )
-                                total += len(chunk)
-                                if total > self.max_response_bytes:
-                                    raise MinerUError(
-                                        "MINERU_RESPONSE_TOO_LARGE",
-                                        "MinerU 响应超过大小限制",
-                                    )
-                                archive_file.write(chunk)
-                        return destination
+                    async with await self._safe_client(url) as safe_client:
+                        async with safe_client.stream("GET", url) as response:
+                            if response.status_code in {408, 425, 429} or response.status_code >= 500:
+                                if attempt < 2:
+                                    await asyncio.sleep(0.05 * (attempt + 1))
+                                    continue
+                                raise MinerUError(
+                                    "MINERU_HTTP_TEMPORARY",
+                                    "MinerU 临时 HTTP 错误",
+                                    retryable=True,
+                                )
+                            if 400 <= response.status_code < 500:
+                                raise MinerUError(
+                                    "MINERU_HTTP_REJECTED",
+                                    "MinerU 拒绝请求",
+                                    retryable=False,
+                                )
+                            declared = int(response.headers.get("content-length") or 0)
+                            if declared > self.max_response_bytes:
+                                raise MinerUError(
+                                    "MINERU_RESPONSE_TOO_LARGE", "MinerU 响应超过大小限制"
+                                )
+                            total = 0
+                            with destination.open("xb") as archive_file:
+                                async for chunk in response.aiter_bytes():
+                                    if cancel_requested and cancel_requested():
+                                        raise MinerUError(
+                                            "MINERU_CANCELLED", "MinerU 阶段已取消"
+                                        )
+                                    total += len(chunk)
+                                    if total > self.max_response_bytes:
+                                        raise MinerUError(
+                                            "MINERU_RESPONSE_TOO_LARGE",
+                                            "MinerU 响应超过大小限制",
+                                        )
+                                    archive_file.write(chunk)
+                            return destination
                 except (httpx.TimeoutException, httpx.NetworkError) as exc:
                     destination.unlink(missing_ok=True)
                     if attempt == 2:
@@ -246,12 +255,20 @@ class MinerUClient:
 
     async def _request_with_retry(self, client, method: str, url: str, **kwargs):
         cancel_requested = kwargs.pop("cancel_requested", None)
-        self._validate_url(url, require_base_host=url.startswith(self.base_url))
+        content_factory = kwargs.pop("content_factory", None)
+        require_base_host = url.startswith(self.base_url)
+        self._validate_url_syntax(url, require_base_host=require_base_host)
         for attempt in range(3):
             if cancel_requested and cancel_requested():
                 raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
             try:
-                response = await client.request(method, url, **kwargs)
+                attempt_kwargs = dict(kwargs)
+                if content_factory is not None:
+                    attempt_kwargs["content"] = content_factory()
+                async with await self._safe_client(
+                    url, require_base_host=require_base_host
+                ) as safe_client:
+                    response = await safe_client.request(method, url, **attempt_kwargs)
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 if attempt == 2:
                     raise MinerUError(
@@ -275,6 +292,38 @@ class MinerUClient:
             response.raise_for_status()
             return response
         raise AssertionError("unreachable")
+
+    async def _safe_client(
+        self, url: str, *, require_base_host: bool = False
+    ) -> httpx.AsyncClient:
+        try:
+            target = await resolve_public_https_target(
+                url,
+                resolver=self._resolver,
+                approved_hosts={urlsplit(self.base_url).hostname}
+                if require_base_host
+                else None,
+            )
+        except socket.gaierror as exc:
+            retryable = exc.errno in _TRANSIENT_DNS_ERRNOS
+            raise MinerUError(
+                "MINERU_DNS_FAILED", "MinerU 域名解析失败", retryable=retryable
+            ) from exc
+        except ValueError as exc:
+            raise MinerUError(
+                "MINERU_URL_UNSAFE", "MinerU URL 不安全", retryable=False
+            ) from exc
+        return httpx.AsyncClient(
+            transport=self._transport_factory(target),
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+    async def _file_chunks(self, file_path: Path):
+        with file_path.open("rb") as source:
+            while chunk := source.read(UPLOAD_CHUNK_BYTES):
+                yield chunk
 
     def _json_response(self, response: httpx.Response) -> dict[str, Any]:
         if len(response.content) > min(self.max_response_bytes, 4 * 1024 * 1024):
@@ -355,9 +404,23 @@ class MinerUClient:
                 if content:
                     result.content_list_v2 = json.loads(content.read_text(encoding="utf-8"))
                     result.total_pages = len(result.content_list_v2)
-                model = next((p for p in output_dir.rglob("*.json") if p.name.endswith("model.json")), None)
-                if model:
-                    result.model_json = json.loads(model.read_text(encoding="utf-8"))
+                raw_json_paths = tuple(
+                    sorted(
+                        path
+                        for path in output_dir.rglob("*.json")
+                        if path != content
+                    )
+                )
+                result.raw_json_paths = raw_json_paths
+                model = next(
+                    (path for path in raw_json_paths if path.name.endswith("model.json")),
+                    None,
+                )
+                if model is None:
+                    raise MinerUError(
+                        "MINERU_OUTPUT_INCOMPLETE", "MinerU 结果缺少 model.json"
+                    )
+                result.model_json = json.loads(model.read_text(encoding="utf-8"))
                 return result
         except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
             shutil.rmtree(output_dir, ignore_errors=True)
@@ -376,12 +439,8 @@ class MinerUClient:
         return any(part in _ALLOWED_ASSET_DIRS for part in path.parts[:-1])
 
     def _validate_url(self, url: str, *, require_base_host: bool = False) -> None:
+        self._validate_url_syntax(url, require_base_host=require_base_host)
         parsed = urlsplit(url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-            raise MinerUError("MINERU_URL_UNSAFE", "MinerU URL 不安全", retryable=False)
-        base_host = urlsplit(self.base_url).hostname
-        if require_base_host and parsed.hostname != base_host:
-            raise MinerUError("MINERU_URL_UNSAFE", "MinerU API 主机不匹配", retryable=False)
         try:
             addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
@@ -395,3 +454,11 @@ class MinerUClient:
             ip = ipaddress.ip_address(address[4][0])
             if not ip.is_global:
                 raise MinerUError("MINERU_URL_UNSAFE", "MinerU URL 指向非公网地址", retryable=False)
+
+    def _validate_url_syntax(self, url: str, *, require_base_host: bool = False) -> None:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise MinerUError("MINERU_URL_UNSAFE", "MinerU URL 不安全", retryable=False)
+        base_host = urlsplit(self.base_url).hostname
+        if require_base_host and parsed.hostname != base_host:
+            raise MinerUError("MINERU_URL_UNSAFE", "MinerU API 主机不匹配", retryable=False)

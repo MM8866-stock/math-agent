@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import fitz
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -72,12 +72,15 @@ def _result(tmp_path: Path, *, markdown: str = "# 试卷\n\n第 1 题：$x+1=2$\
         ),
         encoding="utf-8",
     )
+    model_path = root / "model.json"
+    model_path.write_text('[{"layout": "question"}]', encoding="utf-8")
     return MinerUResult(
         batch_id="batch-1",
         request_id="request-1",
         markdown_path=markdown_path,
         content_list_path=content_path,
         asset_dir=root,
+        raw_json_paths=(model_path,),
     )
 
 
@@ -394,11 +397,54 @@ def test_run_mineru_persists_complete_result_and_is_idempotent(
             "mineru_markdown",
             "mineru_content_list",
             "mineru_image",
+            "mineru_raw_json",
         }
+        raw_artifacts = [
+            item for item in artifacts if item.artifact_type == "mineru_raw_json"
+        ]
+        assert len(raw_artifacts) == 1
+        assert raw_artifacts[0].artifact_metadata["relative_path"] == "model.json"
         job = session.get(ImportJob, job_id)
         assert job.current_stage == ImportJobStage.splitting
         assert job.status == ImportJobStatus.running
         assert job.stage_states["mineru"]["quality"]["covered_pages"] == [1]
+        assert job.stage_outputs["mineru"]["raw_json"] == [
+            str(raw_artifacts[0].id)
+        ]
+
+
+def test_mineru_commit_failure_cleans_raw_json_rows_and_files(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        baseline_files = session.scalar(select(func.count()).select_from(File))
+        real_commit = session.commit
+        commit_calls = 0
+
+        def fail_publish_commit():
+            nonlocal commit_calls
+            commit_calls += 1
+            if commit_calls == 4:
+                raise RuntimeError("forced publish commit failure")
+            return real_commit()
+
+        monkeypatch.setattr(session, "commit", fail_publish_commit)
+
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=FakeClient(_result(tmp_path)))
+
+        assert raised.value.code == "MINERU_COMMIT_FAILED"
+        assert session.scalar(select(func.count()).select_from(File)) == baseline_files
+        assert session.scalars(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id,
+                ProcessingArtifact.artifact_type != "standard_pdf",
+            )
+        ).all() == []
+        assert not list(settings.STORAGE_ROOT.rglob("*.json"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.md"))
 
 
 def test_submit_success_then_poll_failure_keeps_external_call_marker(

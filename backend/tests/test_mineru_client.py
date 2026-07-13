@@ -11,6 +11,17 @@ from app.config import settings
 from app.pipeline.mineru_client import MinerUClient, MinerUError
 
 
+class SequencedResolver:
+    def __init__(self, batches):
+        self.batches = list(batches)
+        self.calls = 0
+
+    async def resolve(self, hostname, port):
+        result = self.batches[self.calls]
+        self.calls += 1
+        return tuple(result)
+
+
 @pytest.mark.asyncio
 async def test_mineru_submit_rejects_empty_token_before_http(tmp_path, monkeypatch):
     monkeypatch.delenv("E2E_TEST", raising=False)
@@ -74,6 +85,41 @@ def test_extract_archive_rejects_compression_bomb(tmp_path):
     assert raised.value.retryable is False
 
 
+def test_extract_archive_exposes_raw_json_paths(tmp_path):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("full.md", "# 试卷\n\n完整内容")
+        zipped.writestr(
+            "content_list.json",
+            '[{"page_idx": 0, "type": "text", "text": "完整内容"}]',
+        )
+        zipped.writestr("model.json", '[{"layout": "question"}]')
+
+    result = MinerUClient(token="token").extract_archive(
+        archive.getvalue(), tmp_path / "out", batch_id="batch"
+    )
+
+    assert [path.name for path in result.raw_json_paths] == ["model.json"]
+
+
+def test_extract_archive_requires_model_json(tmp_path):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("full.md", "# 试卷\n\n完整内容")
+        zipped.writestr(
+            "content_list.json",
+            '[{"page_idx": 0, "type": "text", "text": "完整内容"}]',
+        )
+
+    with pytest.raises(MinerUError) as raised:
+        MinerUClient(token="token").extract_archive(
+            archive.getvalue(), tmp_path / "out", batch_id="batch"
+        )
+
+    assert raised.value.code == "MINERU_OUTPUT_INCOMPLETE"
+    assert raised.value.retryable is False
+
+
 def test_invalid_json_response_is_not_retryable():
     response = httpx.Response(
         200,
@@ -121,16 +167,18 @@ async def test_temporary_http_failure_remains_retryable(monkeypatch):
         request=httpx.Request("GET", "https://mineru.example/result"),
     )
 
-    class FakeHttpClient:
-        async def request(self, method, url, **kwargs):
-            return response
-
-    client = MinerUClient(base_url="https://mineru.example", token="token")
-    monkeypatch.setattr(client, "_validate_url", lambda *args, **kwargs: None)
+    client = MinerUClient(
+        base_url="https://mineru.example",
+        token="token",
+        resolver=SequencedResolver([["93.184.216.34"]] * 3),
+        transport_factory=lambda target: httpx.MockTransport(
+            lambda request: response
+        ),
+    )
 
     with pytest.raises(MinerUError) as raised:
         await client._request_with_retry(
-            FakeHttpClient(), "GET", "https://mineru.example/result"
+            None, "GET", "https://mineru.example/result"
         )
 
     assert raised.value.code == "MINERU_HTTP_TEMPORARY"
@@ -138,39 +186,125 @@ async def test_temporary_http_failure_remains_retryable(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_retry_revalidates_dns_and_blocks_rebinding_before_connect():
+    resolver = SequencedResolver([["93.184.216.34"], ["127.0.0.1"]])
+    requests = 0
+
+    def transport_factory(target):
+        async def handler(request):
+            nonlocal requests
+            requests += 1
+            return httpx.Response(503, request=request)
+
+        return httpx.MockTransport(handler)
+
+    client = MinerUClient(
+        base_url="https://mineru.example",
+        token="token",
+        resolver=resolver,
+        transport_factory=transport_factory,
+    )
+
+    with pytest.raises(MinerUError) as raised:
+        await client._request_with_retry(
+            None, "GET", "https://mineru.example/result"
+        )
+
+    assert raised.value.code == "MINERU_URL_UNSAFE"
+    assert requests == 1
+    assert resolver.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_pdf_upload_uses_bounded_chunk_reads():
+    class BoundedSource:
+        def __init__(self):
+            self.read_sizes = []
+            self.chunks = iter([b"pdf-data", b""])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self, size=-1):
+            self.read_sizes.append(size)
+            assert size > 0
+            return next(self.chunks)
+
+    class FakePath:
+        name = "paper.pdf"
+
+        def __init__(self, source):
+            self.source = source
+
+        def is_file(self):
+            return True
+
+        def open(self, mode):
+            assert mode == "rb"
+            return self.source
+
+    source = BoundedSource()
+
+    async def handler(request):
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "batch_id": "batch",
+                        "file_urls": ["https://upload.example/file"],
+                    },
+                },
+                request=request,
+            )
+        assert await request.aread() == b"pdf-data"
+        return httpx.Response(200, request=request)
+
+    client = MinerUClient(
+        base_url="https://mineru.example",
+        token="token",
+        resolver=SequencedResolver(
+            [["93.184.216.34"], ["93.184.216.35"]]
+        ),
+        transport_factory=lambda target: httpx.MockTransport(handler),
+    )
+
+    assert await client.submit_file(FakePath(source)) == "batch"
+    assert source.read_sizes
+    assert all(size > 0 for size in source.read_sizes)
+
+
+@pytest.mark.asyncio
 async def test_result_archive_download_streams_and_stops_at_size_limit(
     tmp_path, monkeypatch
 ):
-    class StreamingResponse:
-        status_code = 200
-        headers = {}
-
-        async def aiter_bytes(self):
+    class StreamingResponse(httpx.AsyncByteStream):
+        async def __aiter__(self):
             yield b"a" * 6
             yield b"b" * 6
 
-        @property
-        def content(self):
-            raise AssertionError("streaming download must not access response.content")
+    class StreamingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            return httpx.Response(
+                200,
+                stream=StreamingResponse(),
+                request=request,
+            )
 
-    class StreamContext:
-        async def __aenter__(self):
-            return StreamingResponse()
-
-        async def __aexit__(self, exc_type, exc, traceback):
-            return False
-
-    class FakeHttpClient:
-        def stream(self, method, url, **kwargs):
-            assert method == "GET"
-            return StreamContext()
-
-    client = MinerUClient(token="token", max_response_bytes=10)
-    monkeypatch.setattr(client, "_validate_url", lambda *args, **kwargs: None)
+    client = MinerUClient(
+        token="token",
+        max_response_bytes=10,
+        resolver=SequencedResolver([["93.184.216.34"]]),
+        transport_factory=lambda target: StreamingTransport(),
+    )
 
     with pytest.raises(MinerUError) as raised:
         await client._download_bounded(
-            FakeHttpClient(), "https://files.example/result.zip", None, tmp_path
+            None, "https://files.example/result.zip", None, tmp_path
         )
 
     assert raised.value.code == "MINERU_RESPONSE_TOO_LARGE"
@@ -189,19 +323,14 @@ async def test_remote_failed_state_is_not_retryable(tmp_path, monkeypatch):
         request=httpx.Request("GET", "https://mineru.example/result"),
     )
 
-    class FakeHttpClient:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, traceback):
-            return False
-
-        async def request(self, method, url, **kwargs):
-            return response
-
-    monkeypatch.setattr("app.pipeline.mineru_client.httpx.AsyncClient", lambda **kwargs: FakeHttpClient())
-    client = MinerUClient(base_url="https://mineru.example", token="token")
-    monkeypatch.setattr(client, "_validate_url", lambda *args, **kwargs: None)
+    client = MinerUClient(
+        base_url="https://mineru.example",
+        token="token",
+        resolver=SequencedResolver([["93.184.216.34"]]),
+        transport_factory=lambda target: httpx.MockTransport(
+            lambda request: response
+        ),
+    )
 
     with pytest.raises(MinerUError) as raised:
         await client.poll_result("batch", tmp_path / "out")
