@@ -19,6 +19,7 @@ class CandidatePatch(BaseModel):
 
 class ReviewAction(BaseModel):
     version: int = Field(ge=1)
+    question_version: int | None = Field(default=None, ge=1)
 
 
 class DuplicateLink(ReviewAction):

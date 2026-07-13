@@ -107,12 +107,18 @@ async def approve_candidate(
     *,
     candidate: QuestionCandidate,
     identity: Identity,
+    question_version: int | None = None,
 ) -> Question:
     job = await db.get(ImportJob, candidate.import_job_id)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
+        if question_version is None or existing.version != question_version:
+            raise BusinessError(
+                ErrorCode.VERSION_CONFLICT,
+                "Formal question version conflict",
+            )
         content_changed = existing.content_fingerprint != candidate.content_fingerprint
         if content_changed:
             await db.execute(

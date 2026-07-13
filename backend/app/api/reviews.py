@@ -127,7 +127,12 @@ async def approve(
 ):
     candidate = await candidate_or_404(db, candidate_id, for_update=True)
     assert_version(candidate, body.version)
-    question = await approve_candidate(db, candidate=candidate, identity=identity)
+    question = await approve_candidate(
+        db,
+        candidate=candidate,
+        identity=identity,
+        question_version=body.question_version,
+    )
     await db.commit()
     return _question(question)
 

@@ -348,10 +348,35 @@ async def test_approve_edited_required_candidate_never_copies_stale_embedding(
 
 
 @pytest.mark.asyncio
+async def test_approve_provisional_rejects_stale_formal_question_version(
+    client, db_session
+):
+    _, _, candidate, question = await _make_provisional(db_session)
+    question_id = question.id
+    stale_version = question.version
+    question.stem_text = "其他用户已更新的正式题"
+    await db_session.commit()
+
+    response = await client.post(
+        f"/api/v1/question-candidates/{candidate.id}/approve",
+        json={
+            "version": candidate.version,
+            "question_version": stale_version,
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "VERSION_CONFLICT"
+    current = await db_session.get(Question, question_id)
+    assert current.stem_text == "其他用户已更新的正式题"
+
+
+@pytest.mark.asyncio
 async def test_approve_provisional_candidate_upgrades_existing_question(
     client, db_session
 ):
     _, _, candidate, question = await _make_provisional(db_session)
+    formal_version = question.version
     edited = await client.patch(
         f"/api/v1/question-candidates/{candidate.id}",
         json={
@@ -368,7 +393,10 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
 
     response = await client.post(
         f"/api/v1/question-candidates/{candidate.id}/approve",
-        json={"version": edited.json()["version"]},
+        json={
+            "version": edited.json()["version"],
+            "question_version": formal_version,
+        },
     )
 
     assert edited.status_code == 200
