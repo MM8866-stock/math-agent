@@ -1,11 +1,12 @@
 import type { Metadata } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'
+import { AppShell } from '@/components/AppShell'
 import { ToastProvider } from '@/components/ToastProvider'
 
 export const metadata: Metadata = {
-  title: '题库 MVP',
-  description: '智能题库解析与入库',
+  title: '共享题库控制台',
+  description: '试卷导入、题目管理与审核控制台',
 }
 
 /**
@@ -25,7 +26,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-slate-50 text-slate-800 font-sans selection:bg-blue-200 selection:text-blue-900">
-        {children}
+        <AppShell>{children}</AppShell>
         <ToastProvider />
       </body>
     </html>
