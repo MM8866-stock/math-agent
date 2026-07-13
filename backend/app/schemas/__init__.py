@@ -1,62 +1,7 @@
-"""Pydantic schemas — re-export for convenience."""
+"""共享题库 API 请求模型。"""
 
-from app.schemas.common import PaginatedResponse, PaginationParams
-from app.schemas.file import (
-    FileInfo,
-    FileLatestTaskInfo,
-    FilePagesResponse,
-    FileRetryRequest,
-    FileTaskStageInfo,
-    FileUploadMeta,
-    FileUploadResponse,
-    PageInfo,
-    RetryResponse,
-)
-from app.schemas.task import TaskStatusResponse
-from app.schemas.draft import (
-    BatchPublishRequest,
-    BatchPublishResponse,
-    DraftDetail,
-    DraftListQuery,
-    DraftMergeRequest,
-    DraftMergeResponse,
-    DraftPatchRequest,
-    DraftPatchResponse,
-    DraftSplitRequest,
-    DraftSplitResponse,
-    DraftSummary,
-    LlmCorrectResponse,
-    PublishRequest,
-    PublishResponse,
-)
+from app.schemas.candidates import CandidatePatch
+from app.schemas.papers import PaperPatch
 from app.schemas.question import QuestionPatch
 
-__all__ = [
-    "PaginatedResponse",
-    "PaginationParams",
-    "FileInfo",
-    "FileLatestTaskInfo",
-    "FilePagesResponse",
-    "FileRetryRequest",
-    "FileTaskStageInfo",
-    "FileUploadMeta",
-    "FileUploadResponse",
-    "PageInfo",
-    "RetryResponse",
-    "TaskStatusResponse",
-    "BatchPublishRequest",
-    "BatchPublishResponse",
-    "DraftDetail",
-    "DraftListQuery",
-    "DraftMergeRequest",
-    "DraftMergeResponse",
-    "DraftPatchRequest",
-    "DraftPatchResponse",
-    "DraftSplitRequest",
-    "DraftSplitResponse",
-    "DraftSummary",
-    "LlmCorrectResponse",
-    "PublishRequest",
-    "PublishResponse",
-    "QuestionPatch",
-]
+__all__ = ["CandidatePatch", "PaperPatch", "QuestionPatch"]

@@ -29,6 +29,12 @@ from sqlalchemy.ext.asyncio import (
 
 from app.config import settings
 from app.database import get_async_session
+from app.models import (
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderRevision,
+)
 import app.models  # noqa: F401 - register ORM models on Base.metadata
 
 # Use a separate test database to avoid polluting dev data.
@@ -95,6 +101,25 @@ def _ensure_test_database_exists() -> None:
         admin_engine.dispose()
 
 
+def _truncate_business_tables() -> None:
+    cleanup_engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    try:
+        with cleanup_engine.begin() as connection:
+            table_names = connection.execute(
+                text(
+                    "SELECT tablename FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                )
+            ).scalars()
+            quoted_names = ", ".join(f'"{name}"' for name in table_names)
+            if quoted_names:
+                connection.execute(
+                    text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
+                )
+    finally:
+        cleanup_engine.dispose()
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     """Create a session-scoped event loop."""
@@ -121,6 +146,71 @@ async def setup_database():
     finally:
         await _reset_test_schema()
         await engine.dispose()
+
+
+@pytest.fixture
+def clean_business_tables(setup_database):
+    """Isolate tests whose application code commits its own transactions."""
+
+    _truncate_business_tables()
+    yield
+    _truncate_business_tables()
+
+
+@pytest_asyncio.fixture
+async def active_embedding_binding(clean_business_tables):
+    """Persist the minimal active binding required when an import job is created."""
+
+    provider = ModelProvider(
+        display_name=f"test-provider-{uuid.uuid4()}",
+        provider_type="siliconflow",
+        api_base_url="https://api.siliconflow.cn/v1",
+        api_key_ciphertext=b"test-ciphertext",
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    async with TestSessionLocal() as session:
+        session.add(provider)
+        await session.flush()
+        session.add(
+            ModelProviderRevision(
+                provider_id=provider.id,
+                provider_version=provider.version,
+                provider_type=provider.provider_type,
+                api_base_url=provider.api_base_url,
+                api_key_ciphertext=provider.api_key_ciphertext,
+                api_key_mask=provider.api_key_mask,
+                created_by=USER_ID,
+            )
+        )
+        binding = ModelBinding(
+            purpose="question_embedding",
+            provider_id=provider.id,
+            model_name="Qwen/Qwen3-Embedding-8B",
+            parameters={
+                "dimension": 1024,
+                "encoding_format": "float",
+                "batch_size": 16,
+                "max_concurrency": 1,
+                "timeout_seconds": 60,
+                "max_attempts": 3,
+                "max_input_tokens": 8192,
+                "batch_token_budget": 32768,
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+            },
+            config_version=1,
+            status=ModelBindingStatus.active,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(binding)
+        await session.commit()
+        yield binding.id
 
 
 @pytest_asyncio.fixture

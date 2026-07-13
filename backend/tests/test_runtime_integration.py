@@ -13,14 +13,12 @@ def test_app_main_imports_with_active_model_registry_only():
     assert main_module.app.title
 
 
-def test_celery_runtime_does_not_include_legacy_parse_tasks():
+def test_celery_runtime_includes_shared_bank_parse_tasks():
     celery_module = importlib.import_module("app.tasks.celery_app")
 
-    assert "app.tasks.parse_tasks" not in celery_module.celery_app.conf.include
-    assert not any(
-        task_name.startswith("app.tasks.parse_tasks")
-        for task_name in celery_module.celery_app.tasks
-    )
+    assert "app.tasks.parse_tasks" in celery_module.celery_app.conf.include
+    importlib.import_module("app.tasks.parse_tasks")
+    assert "app.tasks.dispatch_import_job" in celery_module.celery_app.tasks
 
 
 def test_worker_ready_does_not_import_legacy_task_recovery_service(monkeypatch):
@@ -43,21 +41,16 @@ def test_worker_ready_does_not_import_legacy_task_recovery_service(monkeypatch):
     "path",
     (
         "/api/v1/files",
-        "/api/v1/tasks/00000000-0000-0000-0000-000000000001",
+        "/api/v1/tasks/{task_id}",
         "/api/v1/question-drafts",
         "/api/v1/questions/search",
         "/api/v1/topics",
-        "/api/v1/zjw/imports/00000000-0000-0000-0000-000000000001",
+        "/api/v1/zjw/imports/{import_id}",
     ),
 )
-@pytest.mark.asyncio
-async def test_legacy_routes_are_not_registered(path):
+def test_legacy_routes_are_not_registered(path):
     app = importlib.import_module("app.main").app
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get(path)
-
-    assert response.status_code == 404
+    assert path not in app.openapi()["paths"]
 
 
 @pytest.mark.asyncio

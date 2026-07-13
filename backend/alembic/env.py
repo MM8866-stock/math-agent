@@ -1,6 +1,7 @@
 """Alembic environment configuration for QuestionBank MVP."""
 
 from logging.config import fileConfig
+import os
 
 from sqlalchemy import engine_from_config, pool
 from alembic import context
@@ -9,6 +10,15 @@ from app.database import Base
 import app.models  # noqa: F401 - register active ORM models on Base.metadata
 
 config = context.config
+default_database_url = (
+    "postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank"
+)
+runtime_database_url = os.getenv("DATABASE_URL_SYNC")
+if (
+    runtime_database_url
+    and config.get_main_option("sqlalchemy.url") == default_database_url
+):
+    config.set_main_option("sqlalchemy.url", runtime_database_url.replace("%", "%%"))
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 

@@ -29,6 +29,7 @@ LIST_1 = "https://zujuan.xkw.com/gzsx/shijuan/?worker=1"
 LIST_2 = "https://zujuan.xkw.com/gzsx/shijuan/?worker=2"
 DETAIL_1 = "https://zujuan.xkw.com/gzsx/shijuan/960001p1.html"
 DETAIL_2 = "https://zujuan.xkw.com/gzsx/shijuan/960002p1.html"
+pytestmark = pytest.mark.usefixtures("active_embedding_binding")
 
 
 def test_celery_app_includes_discovery_task_module():

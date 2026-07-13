@@ -28,6 +28,7 @@ from app.utils.security import create_jwt_token
 
 
 FAKE_PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+pytestmark = pytest.mark.usefixtures("active_embedding_binding")
 
 
 def _auth_headers(

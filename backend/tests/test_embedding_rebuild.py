@@ -25,6 +25,7 @@ from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
+pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 
 @pytest.fixture
