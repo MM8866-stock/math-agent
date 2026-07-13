@@ -8,7 +8,7 @@ celery_app = Celery(
     "questionbank",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
-    include=["app.tasks.discovery_tasks", "app.tasks.storage_tasks"],
+    include=["app.tasks.discovery_tasks", "app.tasks.storage_tasks", "app.tasks.parse_tasks"],
 )
 
 celery_app.conf.update(

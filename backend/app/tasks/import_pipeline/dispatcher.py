@@ -1,212 +1,87 @@
-"""导入流水线调度判断工具。"""
+"""按 ImportJob 阶段调度新导入流水线。"""
 
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import delete
 
-from app.models.ocr_block import OcrBlock
-from app.models.parsed_page import ParsedPage
-from app.models.processing_task import (
-    PipelineStep,
-    ProcessingTask,
-    STAGE_ORDER,
-    TaskStatus,
-)
-from app.models.question_draft import QuestionDraft
-from app.services.zjw.pipeline_bridge import has_zjw_render_context, load_current_zjw_draft_ids
-from app.tasks.import_pipeline.stage_state import ensure_stages, set_stage
+from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, Paper, PaperQuestion
+from app.services.imports.stages.embed import run_embedding
+from app.services.imports.stages.mineru import run_mineru
+from app.services.imports.stages.prepare_pdf import prepare_standard_pdf
+from app.services.imports.stages.route import run_route
+from app.services.imports.stages.split import run_split
+
+STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
+_RUNNERS = {"preparing_pdf": prepare_standard_pdf, "mineru": run_mineru, "splitting": run_split, "embedding": run_embedding, "routing": run_route}
 
 
-def has_mineru_artifacts(session, file_uuid: uuid.UUID) -> bool:
-    """判断文件是否已有可继续切题的 MinerU 产物。
-
-    参数:
-        session: 当前数据库会话。
-        file_uuid: 文件 id。
-
-    返回:
-        同时存在 OCR 块和页级记录时返回 True。
-    """
-
-    # 判断是否可从切题阶段继续：必须同时存在 OCR 块和页级 ParsedPage。
-    block_count = session.execute(
-        select(func.count(OcrBlock.id)).where(OcrBlock.file_id == file_uuid)
-    ).scalar_one()
-    page_count = session.execute(
-        select(func.count(ParsedPage.id)).where(ParsedPage.file_id == file_uuid)
-    ).scalar_one()
-    return bool(block_count and page_count)
-
-
-def load_draft_ids(session, file_uuid: uuid.UUID) -> list[str]:
-    """读取某个文件下的草稿 id 列表。
-
-    参数:
-        session: 当前数据库会话。
-        file_uuid: 文件 id。
-
-    返回:
-        草稿 id 字符串列表。
-    """
-
-    # 分类阶段只需要草稿 id 列表，真正草稿内容由批次线程自己的 session 读取。
-    return [
-        str(draft_id)
-        for draft_id in session.execute(
-            select(QuestionDraft.id).where(QuestionDraft.file_id == file_uuid)
-        ).scalars().all()
-    ]
-
-
-def load_classification_draft_ids(
-    session,
-    *,
-    task: ProcessingTask,
-    file_uuid: uuid.UUID,
-) -> list[str]:
-    """Load the draft ids that should be classified for this task."""
-
-    if has_zjw_render_context(session, tenant_id=task.tenant_id, file_id=file_uuid):
-        return load_current_zjw_draft_ids(
-            session,
-            tenant_id=task.tenant_id,
-            file_id=file_uuid,
-            task_id=task.id,
-        )
-    return load_draft_ids(session, file_uuid)
-
-
-def target_step_reached(task: ProcessingTask, step: PipelineStep) -> bool:
-    """判断当前阶段是否已经达到用户指定的目标阶段。
-
-    参数:
-        task: 当前处理任务。
-        step: 刚完成或正在判断的三阶段。
-
-    返回:
-        当前阶段顺序大于等于 target_step 时返回 True。
-    """
-
-    # target_step 让用户只跑到某一阶段停住，例如先完成 MinerU 再稍后切题。
-    target_raw = (task.target_step or "").strip().lower()
-    if not target_raw:
-        return False
+def next_stage(stage: str | None, *, status: str | None = None) -> str | None:
+    if status in {"succeeded", "cancelled", "failed", "skipped_duplicate"}:
+        return None
+    if stage is None:
+        return STAGE_ORDER[0]
     try:
-        target = PipelineStep(target_raw)
-    except ValueError:
+        return STAGE_ORDER[STAGE_ORDER.index(stage) + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+def run_import_job(db, job_id: uuid.UUID) -> bool:
+    """Run at most one stage; caller queues another job only after return."""
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None or job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
+        db.commit()
         return False
-    return STAGE_ORDER.index(step) >= STAGE_ORDER.index(target)
+    if job.cancel_requested:
+        _cancel(db, job)
+        db.commit()
+        return False
+    stage = job.current_stage.value if job.current_stage else "preparing_pdf"
+    if stage == "deduplicating":
+        _complete_deduplicating(db, job)
+        db.commit()
+        return True
+    db.commit()
+    _RUNNERS[stage](db, job_id)
+    db = db
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
+        db.commit()
+        return False
+    if job.current_stage == ImportJobStage.routing and (job.stage_states or {}).get("routing", {}).get("status") == "succeeded":
+        _finalize(db, job)
+        db.commit()
+        return False
+    db.commit()
+    return True
 
 
-def resolve_dispatch_step(
-    session,
-    task: ProcessingTask,
-    file_uuid: uuid.UUID,
-) -> PipelineStep | None:
-    """根据断点参数和现有产物决定下一步调度阶段。
-
-    参数:
-        session: 当前数据库会话。
-        task: 当前处理任务。
-        file_uuid: 文件 id。
-
-    返回:
-        下一步要执行的三阶段；全部完成时返回 None。
-    """
-
-    # 调度器根据“用户想从哪一步开始”和“数据库里已有哪类产物”决定下一步。
-    # 这让暂停/重试可以安全地从 split 或 classify 继续，而不是盲目重跑全流程。
-    stages = ensure_stages(task)
-    retry_from = (task.retry_from or "").strip().lower()
-
-    if retry_from == PipelineStep.classify.value:
-        if str((stages.get(PipelineStep.classify.value) or {}).get("status")) == TaskStatus.succeeded.value:
-            return None
-        if load_classification_draft_ids(session, task=task, file_uuid=file_uuid):
-            return PipelineStep.classify
-        if has_mineru_artifacts(session, file_uuid):
-            return PipelineStep.split
-        return PipelineStep.mineru
-
-    if retry_from == PipelineStep.split.value:
-        if str((stages.get(PipelineStep.split.value) or {}).get("status")) == TaskStatus.succeeded.value:
-            return PipelineStep.classify
-        if has_mineru_artifacts(session, file_uuid):
-            return PipelineStep.split
-        return PipelineStep.mineru
-
-    if str((stages.get(PipelineStep.mineru.value) or {}).get("status")) != TaskStatus.succeeded.value:
-        return PipelineStep.mineru
-    if str((stages.get(PipelineStep.split.value) or {}).get("status")) != TaskStatus.succeeded.value:
-        return PipelineStep.split
-    if str((stages.get(PipelineStep.classify.value) or {}).get("status")) != TaskStatus.succeeded.value:
-        return PipelineStep.classify
-    return None
+def _complete_deduplicating(db, job):
+    states = dict(job.stage_states or {})
+    states["deduplicating"] = {"status": "succeeded", "progress": 1.0, "finished_at": datetime.now(timezone.utc).isoformat(), "error": None}
+    job.stage_states = states
+    job.current_stage = ImportJobStage.routing
+    job.progress = max(job.progress, Decimal("0.7200"))
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.deduplicating_succeeded", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))
 
 
-def queue_stage_task(
-    session,
-    task: ProcessingTask,
-    *,
-    step: PipelineStep,
-    file_id: str,
-    task_id: str,
-    stage_tasks: dict[PipelineStep, object],
-):
-    """把某个单阶段任务加入 Celery 队列。
-
-    参数:
-        session: 当前数据库会话。
-        task: 当前处理任务。
-        step: 要入队的三阶段。
-        file_id: 文件 id 字符串。
-        task_id: 处理任务 id 字符串。
-        stage_tasks: 三阶段到 Celery task 对象的映射。
-
-    返回:
-        Celery 入队结果对象。
-    """
-
-    # 阶段任务单独入队，便于暂停/重试时只重跑当前阶段而非整条流水线。
-    stage_task = stage_tasks.get(step)
-    if stage_task is None:
-        raise ValueError(f"Unsupported next step: {step}")
-    result = stage_task.delay(file_id, task_id)
-    task.celery_task_id = result.id
-    set_stage(
-        session,
-        task,
-        step,
-        status=TaskStatus.queued,
-        celery_task_id=result.id,
-    )
-    session.commit()
-    return result
+def _finalize(db, job):
+    paper = db.get(Paper, job.paper_id, with_for_update=True)
+    if paper is None:
+        raise RuntimeError("import paper is unavailable")
+    db.execute(delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id, PaperQuestion.linked_by_job_id.is_distinct_from(job.id)))
+    paper.current_result_job_id = job.id
+    job.status = ImportJobStatus.succeeded
+    job.finished_at = datetime.now(timezone.utc)
+    job.progress = 1
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.result_switched", actor_role="system", import_job_id=job.id, paper_id=paper.id))
 
 
-def queue_dispatcher(
-    session,
-    task: ProcessingTask,
-    *,
-    file_id: str,
-    task_id: str,
-    dispatcher_task,
-):
-    """把调度任务加入 Celery 队列。
-
-    参数:
-        session: 当前数据库会话。
-        task: 当前处理任务。
-        file_id: 文件 id 字符串。
-        task_id: 处理任务 id 字符串。
-        dispatcher_task: 调度器 Celery task 对象。
-
-    返回:
-        Celery 入队结果对象。
-    """
-
-    # dispatcher 用来串联三阶段；阶段任务完成后会再次入队 dispatcher 决定下一步。
-    result = dispatcher_task.delay(file_id, task_id)
-    task.celery_task_id = result.id
-    session.commit()
-    return result
+def _cancel(db, job):
+    job.status = ImportJobStatus.cancelled
+    job.finished_at = datetime.now(timezone.utc)
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))
