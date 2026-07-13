@@ -1,12 +1,17 @@
-"""组卷网完整 HTML 页面到 PDF 的可注入渲染边界。"""
+"""组卷网完整 HTML 页面到 PDF 的隔离渲染边界。"""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
+import stat
 import subprocess
+import time
 from typing import Protocol
 
 import fitz
@@ -21,10 +26,16 @@ DEFAULT_VIEWPORT = {
     "font_family": "Microsoft YaHei, Noto Sans CJK SC, sans-serif",
     "background": "white",
 }
+DEFAULT_RENDER_TIMEOUT_SECONDS = 180.0
+DEFAULT_TERMINATE_GRACE_SECONDS = 2.0
 
 
 class ZjwPaperRenderError(RuntimeError):
     """完整页面无法生成有效 PDF。"""
+
+
+class ProcessGroupCancelled(RuntimeError):
+    """渲染进程组收到取消请求。"""
 
 
 @dataclass(frozen=True)
@@ -45,42 +56,44 @@ class RenderedPdf:
 
 
 class PaperRenderRunner(Protocol):
-    """生产 Playwright 与测试 fake 共用的同步边界。"""
+    """生产 Playwright 与测试 fake 共用的同步 FD 边界。"""
 
     def render_pdf(
         self,
         *,
-        html_path: Path,
-        pdf_path: Path,
+        html_fd: int,
+        pdf_fd: int,
         viewport: dict,
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> PaperRenderScriptReport:
-        """把一个完整 HTML 页面渲染到指定 PDF staging 文件。"""
+        """从继承 HTML fd 渲染，并写入继承 PDF fd。"""
 
 
 @dataclass(frozen=True)
 class ZjwPlaywrightPaperRunner:
-    """调用显式 Node Playwright 脚本渲染完整页面。"""
+    """调用显式 Node Playwright 脚本隔离渲染完整页面。"""
 
     script_path: Path = zjw_script_path("render-paper.mjs")
     cwd: Path = Path(".")
+    env: Mapping[str, str] | None = None
+    timeout_seconds: float = DEFAULT_RENDER_TIMEOUT_SECONDS
+    terminate_grace_seconds: float = DEFAULT_TERMINATE_GRACE_SECONDS
 
     def render_pdf(
         self,
         *,
-        html_path: Path,
-        pdf_path: Path,
+        html_fd: int,
+        pdf_fd: int,
         viewport: dict,
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> PaperRenderScriptReport:
-        report_path = pdf_path.with_suffix(".render-report.json")
         command = [
             "node",
             str(self.script_path),
-            "--input",
-            str(html_path),
-            "--output",
-            str(pdf_path),
-            "--report",
-            str(report_path),
+            "--html-fd",
+            str(html_fd),
+            "--pdf-fd",
+            str(pdf_fd),
             "--viewport-width",
             str(viewport["width"]),
             "--viewport-height",
@@ -88,51 +101,127 @@ class ZjwPlaywrightPaperRunner:
             "--device-scale-factor",
             str(viewport["device_scale_factor"]),
         ]
+        active_env = os.environ.copy()
+        if self.env:
+            active_env.update(self.env)
         try:
-            subprocess.run(
+            completed = run_process_group(
                 command,
                 cwd=self.cwd,
-                check=True,
-                text=True,
-                capture_output=True,
-                timeout=180,
+                env=active_env,
+                pass_fds=(html_fd, pdf_fd),
+                timeout_seconds=self.timeout_seconds,
+                terminate_grace_seconds=self.terminate_grace_seconds,
+                cancel_requested=cancel_requested,
             )
-            raw = (
-                json.loads(report_path.read_text(encoding="utf-8"))
-                if report_path.exists()
-                else {}
-            )
+            raw = json.loads(completed.stdout or "{}")
             return PaperRenderScriptReport(page_count=raw.get("page_count"), raw=raw)
+        except (ProcessGroupCancelled, subprocess.TimeoutExpired) as exc:
+            raise ZjwPaperRenderError("组卷网页面渲染已取消或超时") from exc
         except Exception as exc:
             raise ZjwPaperRenderError("组卷网页面渲染失败") from exc
-        finally:
-            report_path.unlink(missing_ok=True)
+
+
+def run_process_group(
+    command: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    pass_fds: tuple[int, ...] = (),
+    timeout_seconds: float,
+    terminate_grace_seconds: float,
+    cancel_requested: Callable[[], bool] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """启动独立进程组，并在超时/取消时清理整个子进程树。"""
+
+    process = subprocess.Popen(
+        list(command),
+        cwd=cwd,
+        env=None if env is None else dict(env),
+        pass_fds=pass_fds,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        if cancel_requested is not None and cancel_requested():
+            _terminate_process_group(process, terminate_grace_seconds)
+            raise ProcessGroupCancelled("render_cancelled")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _terminate_process_group(process, terminate_grace_seconds)
+            raise subprocess.TimeoutExpired(command, timeout_seconds)
+        try:
+            stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    completed = subprocess.CompletedProcess(
+        args=list(command),
+        returncode=process.returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(
+            completed.returncode,
+            completed.args,
+            output=completed.stdout,
+            stderr=completed.stderr,
+        )
+    return completed
+
+
+def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: float) -> None:
+    if process.poll() is not None:
+        process.wait()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        process.wait()
+        return
+    try:
+        process.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
 
 
 def render_html_to_pdf(
     *,
-    html_path: Path,
-    pdf_path: Path,
+    html_fd: int,
+    pdf_fd: int,
     runner: PaperRenderRunner,
     viewport: dict | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
 ) -> RenderedPdf:
-    """渲染完整页面并使用 PyMuPDF 验证真实 PDF。"""
+    """通过同一组安全 fd 渲染并验证真实 PDF。"""
 
+    _require_regular_fd(html_fd)
+    _require_regular_fd(pdf_fd)
     active_viewport = dict(DEFAULT_VIEWPORT | (viewport or {}))
     try:
         report = runner.render_pdf(
-            html_path=html_path,
-            pdf_path=pdf_path,
+            html_fd=html_fd,
+            pdf_fd=pdf_fd,
             viewport=active_viewport,
+            cancel_requested=cancel_requested,
         )
-        page_count = validate_pdf_readable(
-            pdf_path,
+        page_count = validate_pdf_readable_fd(
+            pdf_fd,
             reported_page_count=report.page_count,
         )
+        file_stat = os.fstat(pdf_fd)
         return RenderedPdf(
             page_count=page_count,
-            size_bytes=pdf_path.stat().st_size,
-            sha256=_sha256_file(pdf_path),
+            size_bytes=file_stat.st_size,
+            sha256=_sha256_fd(pdf_fd),
         )
     except ZjwPaperRenderError:
         raise
@@ -140,17 +229,18 @@ def render_html_to_pdf(
         raise ZjwPaperRenderError("组卷网页面渲染失败") from exc
 
 
-def validate_pdf_readable(
-    path: Path,
+def validate_pdf_readable_fd(
+    file_fd: int,
     *,
     reported_page_count: int | None = None,
 ) -> int:
-    """使用 PyMuPDF 严格验证 PDF 结构和页数。"""
+    """使用 PyMuPDF 验证同一已打开 PDF inode。"""
 
-    if not path.exists() or path.stat().st_size == 0:
+    file_stat = _require_regular_fd(file_fd)
+    if file_stat.st_size == 0:
         raise ZjwPaperRenderError("渲染结果不是有效 PDF")
     try:
-        with fitz.open(path) as document:
+        with fitz.open(f"/proc/self/fd/{file_fd}") as document:
             page_count = int(document.page_count)
             if (
                 not document.is_pdf
@@ -169,9 +259,17 @@ def validate_pdf_readable(
     return page_count
 
 
-def _sha256_file(path: Path) -> str:
+def _require_regular_fd(file_fd: int) -> os.stat_result:
+    file_stat = os.fstat(file_fd)
+    if not stat.S_ISREG(file_stat.st_mode):
+        raise ZjwPaperRenderError("渲染文件句柄无效")
+    return file_stat
+
+
+def _sha256_fd(file_fd: int) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as file_obj:
-        for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
-            digest.update(chunk)
+    offset = 0
+    while chunk := os.pread(file_fd, 1024 * 1024, offset):
+        digest.update(chunk)
+        offset += len(chunk)
     return digest.hexdigest()

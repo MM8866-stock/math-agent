@@ -1,6 +1,13 @@
 """组卷网完整页面 PDF 渲染边界测试。"""
 
+from __future__ import annotations
+
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import time
 
 import fitz
 import pytest
@@ -8,8 +15,10 @@ import pytest
 from app.services.zjw.paper_renderer import (
     PaperRenderScriptReport,
     ZjwPaperRenderError,
+    ZjwPlaywrightPaperRunner,
     render_html_to_pdf,
-    validate_pdf_readable,
+    run_process_group,
+    validate_pdf_readable_fd,
 )
 
 
@@ -18,51 +27,200 @@ class FakePaperRenderRunner:
         self.calls = 0
         self.reported_page_count = reported_page_count
 
-    def render_pdf(self, *, html_path: Path, pdf_path: Path, viewport: dict):
+    def render_pdf(
+        self,
+        *,
+        html_fd: int,
+        pdf_fd: int,
+        viewport: dict,
+        cancel_requested=None,
+    ):
         self.calls += 1
-        assert html_path.read_text(encoding="utf-8") == "<html>完整页面</html>"
+        assert os.pread(html_fd, 1024, 0).decode() == "<html>完整页面</html>"
         assert viewport["width"] == 960
-        pdf_path.write_bytes(_pdf_bytes())
+        content = _pdf_bytes()
+        os.ftruncate(pdf_fd, 0)
+        os.pwrite(pdf_fd, content, 0)
+        os.fsync(pdf_fd)
         return PaperRenderScriptReport(page_count=self.reported_page_count, raw={})
 
 
-def test_render_html_to_pdf_uses_injected_runner_and_returns_verified_summary(tmp_path):
-    html_path = tmp_path / "source.html"
-    pdf_path = tmp_path / "paper.pdf"
-    html_path.write_text("<html>完整页面</html>", encoding="utf-8")
-    runner = FakePaperRenderRunner()
-
-    result = render_html_to_pdf(
-        html_path=html_path,
-        pdf_path=pdf_path,
-        runner=runner,
+def test_render_html_to_pdf_uses_inherited_fds_and_returns_verified_summary(tmp_path):
+    html_fd = _open_secure_file(
+        tmp_path / "source.html",
+        "<html>完整页面</html>".encode(),
     )
+    pdf_fd = _open_secure_file(tmp_path / "paper.pdf", b"")
+    runner = FakePaperRenderRunner()
+    try:
+        result = render_html_to_pdf(
+            html_fd=html_fd,
+            pdf_fd=pdf_fd,
+            runner=runner,
+        )
+    finally:
+        os.close(html_fd)
+        os.close(pdf_fd)
 
     assert runner.calls == 1
     assert result.page_count == 1
-    assert result.size_bytes == pdf_path.stat().st_size
+    assert result.size_bytes > 0
     assert len(result.sha256) == 64
 
 
-def test_validate_pdf_readable_rejects_fake_pdf(tmp_path):
-    pdf_path = tmp_path / "paper.pdf"
-    pdf_path.write_bytes(b"%PDF-1.4\nnot a real pdf\n%%EOF\n")
-
-    with pytest.raises(ZjwPaperRenderError):
-        validate_pdf_readable(pdf_path)
+def test_validate_pdf_readable_fd_rejects_fake_pdf(tmp_path):
+    pdf_fd = _open_secure_file(
+        tmp_path / "paper.pdf",
+        b"%PDF-1.4\nnot a real pdf\n%%EOF\n",
+    )
+    try:
+        with pytest.raises(ZjwPaperRenderError):
+            validate_pdf_readable_fd(pdf_fd)
+    finally:
+        os.close(pdf_fd)
 
 
 def test_render_html_to_pdf_rejects_reported_page_mismatch(tmp_path):
-    html_path = tmp_path / "source.html"
-    pdf_path = tmp_path / "paper.pdf"
-    html_path.write_text("<html>完整页面</html>", encoding="utf-8")
+    html_fd = _open_secure_file(
+        tmp_path / "source.html",
+        "<html>完整页面</html>".encode(),
+    )
+    pdf_fd = _open_secure_file(tmp_path / "paper.pdf", b"")
+    try:
+        with pytest.raises(ZjwPaperRenderError):
+            render_html_to_pdf(
+                html_fd=html_fd,
+                pdf_fd=pdf_fd,
+                runner=FakePaperRenderRunner(reported_page_count=2),
+            )
+    finally:
+        os.close(html_fd)
+        os.close(pdf_fd)
 
-    with pytest.raises(ZjwPaperRenderError):
-        render_html_to_pdf(
-            html_path=html_path,
-            pdf_path=pdf_path,
-            runner=FakePaperRenderRunner(reported_page_count=2),
+
+def test_render_script_disables_javascript_and_blocks_all_network_protocols(tmp_path):
+    script_dir = tmp_path / "runtime"
+    script_dir.mkdir()
+    source_script = Path(__file__).parents[2] / "scripts" / "zjw" / "render-paper.mjs"
+    source_args = source_script.with_name("args.mjs")
+    (script_dir / "render-paper.mjs").write_text(source_script.read_text(encoding="utf-8"))
+    (script_dir / "args.mjs").write_text(source_args.read_text(encoding="utf-8"))
+    _write_fake_playwright(script_dir)
+    trace_path = tmp_path / "trace.json"
+    malicious_html = b"""<html><body>
+    <script>fetch('http://127.0.0.1:65530/secret')</script>
+    <img src="http://169.254.169.254/latest/meta-data/">
+    <img src="https://example.com/tracker.png">
+    </body></html>"""
+    html_fd = _open_secure_file(tmp_path / "source.html", malicious_html)
+    pdf_fd = _open_secure_file(tmp_path / "paper.pdf", b"")
+    runner = ZjwPlaywrightPaperRunner(
+        script_path=script_dir / "render-paper.mjs",
+        env={"FAKE_PLAYWRIGHT_TRACE": str(trace_path)},
+    )
+    try:
+        runner.render_pdf(
+            html_fd=html_fd,
+            pdf_fd=pdf_fd,
+            viewport={"width": 960, "height": 1400, "device_scale_factor": 2},
         )
+    finally:
+        os.close(html_fd)
+        os.close(pdf_fd)
+
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert trace["javaScriptEnabled"] is False
+    assert "fetch('http://127.0.0.1:65530/secret')" in trace["html"]
+    assert trace["decisions"] == {
+        "blob:https://local.test/id": "continue",
+        "data:image/png;base64,AA==": "continue",
+        "http://127.0.0.1/private": "abort",
+        "https://example.com/a.png": "abort",
+        "ws://127.0.0.1/socket": "abort",
+    }
+
+
+def test_process_group_timeout_terminates_child_tree(tmp_path):
+    child_pid_path = tmp_path / "child.pid"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import pathlib,subprocess,sys,time; "
+            "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+            f"pathlib.Path({str(child_pid_path)!r}).write_text(str(p.pid)); "
+            "time.sleep(60)"
+        ),
+    ]
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_process_group(command, timeout_seconds=0.3, terminate_grace_seconds=0.1)
+
+    child_pid = int(child_pid_path.read_text())
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and _pid_exists(child_pid):
+        time.sleep(0.05)
+    assert not _pid_exists(child_pid)
+
+
+def _open_secure_file(path: Path, content: bytes) -> int:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    if content:
+        os.write(fd, content)
+        os.fsync(fd)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def _write_fake_playwright(script_dir: Path) -> None:
+    package_dir = script_dir / "node_modules" / "playwright"
+    package_dir.mkdir(parents=True)
+    (package_dir / "package.json").write_text(
+        json.dumps({"name": "playwright", "type": "module", "exports": "./index.mjs"}),
+        encoding="utf-8",
+    )
+    (package_dir / "index.mjs").write_text(
+        """import { writeFileSync } from 'node:fs';
+const trace = { decisions: {} };
+const page = {
+  async route(_pattern, handler) {
+    for (const url of [
+      'http://127.0.0.1/private',
+      'https://example.com/a.png',
+      'ws://127.0.0.1/socket',
+      'data:image/png;base64,AA==',
+      'blob:https://local.test/id'
+    ]) {
+      const route = {
+        request: () => ({ url: () => url }),
+        abort: async () => { trace.decisions[url] = 'abort'; },
+        continue: async () => { trace.decisions[url] = 'continue'; }
+      };
+      await handler(route);
+    }
+  },
+  async setContent(html) { trace.html = html; },
+  async pdf() { return Buffer.from('%PDF-1.4\\n%%EOF\\n'); }
+};
+export const chromium = {
+  async launch() {
+    return {
+      async newPage(options) { trace.javaScriptEnabled = options.javaScriptEnabled; return page; },
+      async close() { writeFileSync(process.env.FAKE_PLAYWRIGHT_TRACE, JSON.stringify(trace)); }
+    };
+  }
+};
+""",
+        encoding="utf-8",
+    )
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _pdf_bytes() -> bytes:

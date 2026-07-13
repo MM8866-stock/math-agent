@@ -1,56 +1,54 @@
 import { chromium } from "playwright";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { intArg, parseArgs, requireArg } from "./args.mjs";
+import { ftruncateSync, fsyncSync, readFileSync, writeSync } from "node:fs";
+import { intArg, parseArgs } from "./args.mjs";
 
 const args = parseArgs(process.argv.slice(2));
-const inputPath = resolve(requireArg(args, "input"));
-const outputPath = resolve(requireArg(args, "output"));
-const reportPath = args.report ? resolve(String(args.report)) : null;
+const htmlFd = intArg(args, "html-fd", -1);
+const pdfFd = intArg(args, "pdf-fd", -1);
+if (htmlFd < 0 || pdfFd < 0) {
+  throw new Error("inherited html-fd and pdf-fd are required");
+}
 const viewportWidth = intArg(args, "viewport-width", 960);
 const viewportHeight = intArg(args, "viewport-height", 1400);
 const deviceScaleFactor = intArg(args, "device-scale-factor", 2);
-
-await mkdir(dirname(outputPath), { recursive: true });
-if (reportPath) {
-  await mkdir(dirname(reportPath), { recursive: true });
-}
+const html = readFileSync(htmlFd, "utf8");
 
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({
     viewport: { width: viewportWidth, height: viewportHeight },
-    deviceScaleFactor
+    deviceScaleFactor,
+    javaScriptEnabled: false
   });
-  await page.goto(pathToFileURL(inputPath).href, { waitUntil: "networkidle" });
-  await page.pdf({
-    path: outputPath,
+  await page.route("**/*", async (route) => {
+    const protocol = new URL(route.request().url()).protocol;
+    if (["data:", "blob:", "about:"].includes(protocol)) {
+      await route.continue();
+      return;
+    }
+    await route.abort("blockedbyclient");
+  });
+  await page.setContent(html, { waitUntil: "load" });
+  const pdf = await page.pdf({
     format: "A4",
     printBackground: true,
     margin: { top: "16mm", right: "14mm", bottom: "16mm", left: "14mm" }
   });
-  if (reportPath) {
-    await writeFile(
-      reportPath,
-      JSON.stringify(
-        {
-          source: "playwright_render_paper",
-          input: inputPath,
-          output: outputPath,
-          page_count: null,
-          viewport: {
-            width: viewportWidth,
-            height: viewportHeight,
-            device_scale_factor: deviceScaleFactor
-          }
-        },
-        null,
-        2
-      ),
-      "utf8"
-    );
+  ftruncateSync(pdfFd, 0);
+  let offset = 0;
+  while (offset < pdf.length) {
+    offset += writeSync(pdfFd, pdf, offset, pdf.length - offset, offset);
   }
+  fsyncSync(pdfFd);
+  process.stdout.write(JSON.stringify({
+    source: "playwright_render_paper_fd",
+    page_count: null,
+    viewport: {
+      width: viewportWidth,
+      height: viewportHeight,
+      device_scale_factor: deviceScaleFactor
+    }
+  }));
 } finally {
   await browser.close();
 }

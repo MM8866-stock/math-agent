@@ -8,7 +8,7 @@ celery_app = Celery(
     "questionbank",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
-    include=["app.tasks.discovery_tasks"],
+    include=["app.tasks.discovery_tasks", "app.tasks.storage_tasks"],
 )
 
 celery_app.conf.update(
@@ -27,6 +27,10 @@ celery_app.conf.update(
         "reconcile-zjw-discovery-batches": {
             "task": "app.tasks.reconcile_discovery_batches",
             "schedule": 60.0,
-        }
+        },
+        "reconcile-import-storage": {
+            "task": "app.tasks.reconcile_import_storage",
+            "schedule": 300.0,
+        },
     },
 )

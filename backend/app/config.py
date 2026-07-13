@@ -39,6 +39,7 @@ class Settings(BaseSettings):
 
     # 文件存储和上传限制。
     STORAGE_ROOT: Path = Path("storage")
+    IMPORT_STORAGE_RECONCILE_GRACE_SECONDS: int = 3600
     MAX_FILE_SIZE_MB: int = 100
     MAX_PAGES: int = 200
 

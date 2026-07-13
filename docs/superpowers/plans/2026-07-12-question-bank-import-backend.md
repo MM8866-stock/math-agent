@@ -126,8 +126,13 @@ git commit -m "采集：支持组卷网自动翻页与重复跳过"
 **Files:**
 - Create: `backend/app/services/imports/artifacts.py`
 - Create: `backend/app/services/imports/stages/prepare_pdf.py`
+- Create: `backend/app/services/imports/storage_reconciliation.py`
+- Create: `backend/app/tasks/storage_tasks.py`
 - Modify: `backend/app/services/zjw/paper_renderer.py`
+- Modify: `backend/app/tasks/celery_app.py`
+- Modify: `scripts/zjw/render-paper.mjs`
 - Create: `backend/tests/test_prepare_pdf_stage.py`
+- Create: `backend/tests/test_import_storage_reconciliation.py`
 
 - [ ] **Step 1: Write failing stage idempotency test**
 
@@ -149,11 +154,17 @@ Expected: FAIL on missing stage.
 
 Create artifacts through `get_or_create_artifact(job_id, artifact_type, version)`. Local uploads reuse their standard PDF; Zujuan jobs render collected HTML to a new immutable PDF, calculate hash and page count, update paper immutable source fields only when first created, and emit stage start/success/failure audit events.
 
+安全加固：准备阶段以短事务写入 attempt token、artifact version 和 paper version 后释放行锁；HTTP、HTML 校验和渲染均在事务外执行，发布时重新加锁并仅接受匹配 attempt。HTML 必须在 staging 内通过大小、限制页、登录态和基础试卷结构校验。Python 与 Node 仅通过继承 fd 传输 HTML/PDF，Playwright 禁用 JavaScript 并拦截网络请求；超时或取消清理整个进程组。周期对账仅删除超过宽限期、名称合法且数据库未引用的 final/staging 文件。
+
 - [ ] **Step 4: Run stage tests**
 
 Run: `cd backend && python -m pytest tests/test_prepare_pdf_stage.py -v`
 
 Expected: PASS.
+
+Run: `cd backend && python -m pytest tests/test_zjw_paper_renderer.py tests/test_import_storage_reconciliation.py -v`
+
+Expected: PASS，覆盖恶意 HTML 断网、进程组清理、FD 同 inode 发布和硬崩孤儿引用保护。
 
 - [ ] **Step 5: Commit**
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import threading
 import uuid
@@ -12,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import fitz
 import pytest
 from sqlalchemy import create_engine, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -31,7 +33,7 @@ from app.services.imports.stages.prepare_pdf import prepare_standard_pdf
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.imports.artifacts import get_or_create_artifact
 from app.services.zjw.collector import FetchedHtml
-from app.services.zjw.paper_renderer import PaperRenderScriptReport
+from app.services.zjw.paper_renderer import PaperRenderScriptReport, ZjwPaperRenderError
 from tests.conftest import TEST_DB_SYNC_URL
 
 
@@ -65,11 +67,22 @@ class FakeRenderer:
         self.calls = 0
         self._lock = threading.Lock()
 
-    def render_pdf(self, *, html_path: Path, pdf_path: Path, viewport: dict):
+    def render_pdf(
+        self,
+        *,
+        html_fd: int,
+        pdf_fd: int,
+        viewport: dict,
+        cancel_requested=None,
+    ):
         with self._lock:
             self.calls += 1
-        assert "完整页面试卷" in html_path.read_text(encoding="utf-8")
-        pdf_path.write_bytes(_pdf_bytes("rendered"))
+        html = os.pread(html_fd, 2 * 1024 * 1024, 0).decode("utf-8")
+        assert "完整页面试卷" in html
+        content = _pdf_bytes("rendered")
+        os.ftruncate(pdf_fd, 0)
+        os.pwrite(pdf_fd, content, 0)
+        os.fsync(pdf_fd)
         return PaperRenderScriptReport(page_count=1, raw={"fake": True})
 
 
@@ -88,9 +101,17 @@ class FailingRenderer:
         self.message = message
         self.calls = 0
 
-    def render_pdf(self, *, html_path: Path, pdf_path: Path, viewport: dict):
+    def render_pdf(
+        self,
+        *,
+        html_fd: int,
+        pdf_fd: int,
+        viewport: dict,
+        cancel_requested=None,
+    ):
         self.calls += 1
-        pdf_path.write_bytes(b"partial secret output")
+        os.ftruncate(pdf_fd, 0)
+        os.pwrite(pdf_fd, b"partial secret output", 0)
         raise RuntimeError(self.message)
 
 
@@ -296,7 +317,7 @@ def test_local_upload_reuses_existing_pdf_without_copy_or_render(
         assert paper.standard_file_id == file_rec.id
 
 
-def test_zjw_renderer_failure_keeps_source_html_and_retry_skips_http(
+def test_zjw_renderer_failure_persists_nothing_and_retry_refetches(
     sync_session_factory,
     tmp_path,
     monkeypatch,
@@ -335,7 +356,7 @@ def test_zjw_renderer_failure_keeps_source_html_and_retry_skips_http(
         serialized_error = json.dumps(job.error_detail, ensure_ascii=False)
         assert str(tmp_path) not in serialized_error
         assert html not in serialized_error
-        assert list((settings.STORAGE_ROOT / "uploads").glob("*.html"))
+        assert not list((settings.STORAGE_ROOT / "uploads").glob("*.html"))
         assert not list((settings.STORAGE_ROOT / "uploads").glob("*.pdf"))
         assert not list((settings.STORAGE_ROOT / "uploads").glob("*.staging"))
 
@@ -347,7 +368,7 @@ def test_zjw_renderer_failure_keeps_source_html_and_retry_skips_http(
         )
 
         assert artifact.artifact_type == "standard_pdf"
-        assert fetcher.calls == 1
+        assert fetcher.calls == 2
         session.refresh(paper)
         assert paper.standard_file_id == artifact.file_id
 
@@ -532,7 +553,6 @@ def test_pdf_staging_symlink_is_rejected_and_cleaned(
             storage_key="uploads/attacked.pdf",
             staging_name=staging_name,
             final_name="attacked.pdf",
-            absolute_staging_path=uploads / staging_name,
         )
 
     monkeypatch.setattr(prepare_pdf_module, "_new_asset", attacked_asset)
@@ -669,7 +689,7 @@ def test_commit_failure_rolls_back_rows_and_removes_new_final_assets(
         def fail_first_commit():
             nonlocal commit_calls
             commit_calls += 1
-            if commit_calls == 1:
+            if commit_calls == 2:
                 raise RuntimeError("forced commit failure")
             return real_commit()
 
@@ -745,3 +765,209 @@ def test_exception_after_artifact_flush_rolls_back_and_cleans_new_assets(
         assert not list(settings.STORAGE_ROOT.rglob("*.staging"))
         assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
         assert not list(settings.STORAGE_ROOT.rglob("*.html"))
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><body>请输入验证码</body></html>",
+        "<html><body>请先登录后查看试卷</body></html>",
+        "<html><head><title>空页面</title></head><body></body></html>",
+    ],
+)
+def test_restricted_or_invalid_html_is_not_persisted_and_retry_refetches(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+    html,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = f"https://zujuan.xkw.com/gzsx/shijuan/{uuid.uuid4().int % 10**12}p1.html"
+    fetcher = FakeFetcher(html)
+    with sync_session_factory() as session:
+        _, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 invalid",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+
+        for _ in range(2):
+            with pytest.raises(ImportStageError) as raised:
+                prepare_standard_pdf(
+                    session,
+                    job.id,
+                    fetcher=fetcher,
+                    renderer=FakeRenderer(),
+                )
+            assert raised.value.code == "ZJW_HTML_INVALID"
+
+        assert fetcher.calls == 2
+        assert session.scalar(
+            select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job.id)
+        ) is None
+        assert not list(settings.STORAGE_ROOT.rglob("*.html"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.staging"))
+
+
+def test_prepare_releases_job_and_paper_locks_before_http_and_render(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/81008p1.html"
+    lock_checks: list[str] = []
+    with sync_session_factory() as session:
+        _, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 lockcheck",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        job_id = job.id
+        paper_id = job.paper_id
+
+    def assert_locks_available(label: str) -> None:
+        with sync_session_factory() as other:
+            try:
+                other.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update(nowait=True))
+                other.scalar(select(Paper).where(Paper.id == paper_id).with_for_update(nowait=True))
+            except OperationalError as exc:
+                pytest.fail(f"{label} still holds a database row lock: {exc}")
+            finally:
+                other.rollback()
+        lock_checks.append(label)
+
+    class LockCheckingFetcher(FakeFetcher):
+        async def __call__(self, url: str) -> FetchedHtml:
+            assert_locks_available("http")
+            return await super().__call__(url)
+
+    class LockCheckingRenderer(FakeRenderer):
+        def render_pdf(self, **kwargs):
+            assert_locks_available("render")
+            return super().render_pdf(**kwargs)
+
+    fetcher = LockCheckingFetcher(
+        "<html><head><title>无长锁试卷</title></head><body>完整页面试卷</body></html>"
+    )
+    with sync_session_factory() as session:
+        prepare_standard_pdf(
+            session,
+            job_id,
+            fetcher=fetcher,
+            renderer=LockCheckingRenderer(),
+        )
+
+    assert lock_checks == ["http", "render"]
+
+
+def test_stale_attempt_token_discards_rendered_assets_without_publishing(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/91009p1.html"
+    with sync_session_factory() as session:
+        _, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 stale",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        job_id = job.id
+
+    class SupersedingRenderer(FakeRenderer):
+        def render_pdf(self, **kwargs):
+            result = super().render_pdf(**kwargs)
+            with sync_session_factory() as other:
+                current = other.get(ImportJob, job_id, with_for_update=True)
+                states = dict(current.stage_states)
+                preparing = dict(states["preparing_pdf"])
+                preparing["attempt_token"] = str(uuid.uuid4())
+                states["preparing_pdf"] = preparing
+                current.stage_states = states
+                other.commit()
+            return result
+
+    with sync_session_factory() as session:
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job_id,
+                fetcher=FakeFetcher(
+                    "<html><head><title>旧尝试试卷</title></head><body>完整页面试卷</body></html>"
+                ),
+                renderer=SupersedingRenderer(),
+            )
+
+        assert raised.value.code == "PREPARE_PDF_ATTEMPT_STALE"
+        assert session.scalar(
+            select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job_id)
+        ) is None
+        assert not list(settings.STORAGE_ROOT.rglob("*.html"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.staging"))
+
+
+def test_cancelled_attempt_cleans_assets_and_retry_can_claim_new_token(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/92009p1.html"
+    fetcher = FakeFetcher(
+        "<html><head><title>取消重试试卷</title></head><body>完整页面试卷</body></html>"
+    )
+    with sync_session_factory() as session:
+        _, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 92009",
+            source_external_id="92009",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        job_id = job.id
+
+    class CancellingRenderer(FakeRenderer):
+        def render_pdf(self, *, cancel_requested=None, **kwargs):
+            with sync_session_factory() as other:
+                current = other.get(ImportJob, job_id, with_for_update=True)
+                current.cancel_requested = True
+                other.commit()
+            assert cancel_requested is not None and cancel_requested()
+            raise ZjwPaperRenderError("cancelled")
+
+    with sync_session_factory() as session:
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job_id,
+                fetcher=fetcher,
+                renderer=CancellingRenderer(),
+            )
+        assert raised.value.code == "PREPARE_PDF_CANCELLED"
+        assert not list(settings.STORAGE_ROOT.rglob("*.html"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
+
+    with sync_session_factory() as session:
+        current = session.get(ImportJob, job_id, with_for_update=True)
+        current.cancel_requested = False
+        session.commit()
+        artifact = prepare_standard_pdf(
+            session,
+            job_id,
+            fetcher=fetcher,
+            renderer=FakeRenderer(),
+        )
+
+    assert artifact.artifact_type == "standard_pdf"
+    assert fetcher.calls == 2

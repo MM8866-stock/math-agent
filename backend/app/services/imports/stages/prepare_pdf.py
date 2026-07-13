@@ -8,16 +8,17 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import stat
+import time
 from urllib.parse import urlsplit
 import uuid
 
 import fitz
+from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.models import (
     AuditEvent,
     File,
@@ -30,11 +31,8 @@ from app.models import (
 from app.services.imports.artifacts import find_artifact, get_or_create_artifact
 from app.services.imports.files import (
     PDF_MIME_TYPE,
-    _close_file,
-    _open_staging_file,
     _open_uploads_directory,
     _promote_staging_file,
-    _sync_and_close,
     _unlink_upload_names,
     _validate_pdf_document,
     _write_chunk,
@@ -57,6 +55,8 @@ from app.utils.security import sanitize_filename
 DEFAULT_ARTIFACT_VERSION = "1"
 SOURCE_HTML_MIME_TYPE = "text/html; charset=utf-8"
 PREPARE_PDF_PROGRESS = Decimal("0.1000")
+ATTEMPT_LEASE_SECONDS = 600
+ATTEMPT_WAIT_SECONDS = 30.0
 
 
 class ImportStageError(RuntimeError):
@@ -74,7 +74,6 @@ class _StagedAsset:
     storage_key: str
     staging_name: str
     final_name: str
-    absolute_staging_path: Path
 
 
 @dataclass(frozen=True)
@@ -82,6 +81,50 @@ class _FileInspection:
     size_bytes: int
     sha256: str
     page_count: int | None = None
+
+
+@dataclass(frozen=True)
+class _AttemptSnapshot:
+    job_id: uuid.UUID
+    paper_id: uuid.UUID
+    attempt_token: str
+    artifact_version: str
+    paper_version: int
+    source_provider: str
+    source_external_id: str | None
+    source_url: str | None
+    canonical_url: str | None
+    source_title: str | None
+    paper_title: str
+    original_filename: str | None
+    standard_file_id: uuid.UUID | None
+    content_hash: str | None
+    source_html_file_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class _AttemptClaim:
+    snapshot: _AttemptSnapshot | None = None
+    existing_artifact_id: uuid.UUID | None = None
+    waiting_for_token: str | None = None
+
+
+@dataclass
+class _OpenStagedAsset:
+    asset: _StagedAsset
+    file_fd: int
+    device: int
+    inode: int
+
+
+@dataclass
+class _PreparedZjw:
+    source_html: _OpenStagedAsset | None
+    source_html_inspection: _FileInspection | None
+    source_title: str | None
+    pdf: _OpenStagedAsset
+    pdf_inspection: _FileInspection
+    original_filename: str
 
 
 def prepare_standard_pdf(
@@ -92,95 +135,166 @@ def prepare_standard_pdf(
     fetcher=None,
     renderer: PaperRenderRunner | None = None,
 ) -> ProcessingArtifact:
-    """同步 Celery 阶段：复用本地 PDF 或渲染组卷网页面。"""
+    """同步 Celery 阶段：短事务 claim，外部处理，再条件发布。"""
 
-    job = db.get(ImportJob, job_id, with_for_update=True)
-    if job is None:
-        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
-    paper = db.get(Paper, job.paper_id, with_for_update=True)
-    if paper is None:
-        raise ImportStageError("PAPER_NOT_FOUND", "试卷不存在", retryable=False)
+    claim = _claim_prepare_attempt(db, job_id, version)
+    if claim.existing_artifact_id is not None:
+        artifact = db.get(ProcessingArtifact, claim.existing_artifact_id)
+        if artifact is None:
+            raise ImportStageError("STANDARD_FILE_MISSING", "标准 PDF 产物不存在")
+        file_rec = db.get(File, artifact.file_id)
+        db.commit()
+        if file_rec is None:
+            raise ImportStageError("STANDARD_FILE_MISSING", "标准 PDF 产物不存在")
+        inspection = _inspect_pdf_file(file_rec)
+        if artifact.checksum != inspection.sha256:
+            raise ImportStageError("STANDARD_ARTIFACT_MISMATCH", "标准 PDF 产物校验失败")
+        return artifact
+    if claim.waiting_for_token is not None:
+        return _wait_for_active_attempt(db, job_id, version, claim.waiting_for_token)
+    snapshot = claim.snapshot
+    if snapshot is None:
+        raise ImportStageError("PREPARE_PDF_FAILED", "标准 PDF 准备失败")
 
-    existing = find_artifact(db, job.id, "standard_pdf", version)
-    if existing is not None and _stage_succeeded(job):
-        _validate_standard_artifact(db, paper, existing)
-        db.rollback()
-        return existing
-
-    _mark_started(db, job)
-    created_assets: list[_StagedAsset] = []
+    prepared_zjw: _PreparedZjw | None = None
     try:
-        if paper.source_provider == "local_upload":
-            artifact = _prepare_local_pdf(db, job, paper, version, existing)
-        elif paper.source_provider == "zjw":
-            artifact = _prepare_zjw_pdf(
+        if snapshot.source_provider == "local_upload":
+            file_rec, inspection = _prepare_local_external(db, snapshot)
+            return _publish_local_attempt(db, snapshot, file_rec, inspection)
+        if snapshot.source_provider == "zjw":
+            prepared_zjw = _prepare_zjw_external(
                 db,
-                job,
-                paper,
-                version,
-                created_assets=created_assets,
+                snapshot,
                 fetcher=fetcher or SafeHtmlFetcher(),
                 renderer=renderer or ZjwPlaywrightPaperRunner(),
             )
-        else:
-            raise ImportStageError(
-                "UNSUPPORTED_SOURCE_PROVIDER",
-                "当前来源不能生成标准 PDF",
-                retryable=False,
-            )
+            return _publish_zjw_attempt(db, snapshot, prepared_zjw)
+        raise ImportStageError(
+            "UNSUPPORTED_SOURCE_PROVIDER",
+            "当前来源不能生成标准 PDF",
+            retryable=False,
+        )
     except ImportStageError as exc:
-        try:
-            _mark_failed(db, job, exc)
-            db.commit()
-        except Exception as commit_exc:
-            _rollback_and_cleanup_created_assets(db, created_assets)
-            commit_error = ImportStageError(
-                "PREPARE_PDF_COMMIT_FAILED",
-                "标准 PDF 阶段提交失败",
-            )
-            _persist_failure_after_rollback(db, job_id, commit_error)
-            raise commit_error from commit_exc
+        if prepared_zjw is not None:
+            _discard_prepared_zjw(prepared_zjw)
+        _fail_attempt_if_current(db, snapshot, exc)
         raise
     except Exception as exc:
+        if prepared_zjw is not None:
+            _discard_prepared_zjw(prepared_zjw)
         stage_error = ImportStageError("PREPARE_PDF_FAILED", "标准 PDF 准备失败")
-        _rollback_and_cleanup_created_assets(db, created_assets)
-        _persist_failure_after_rollback(db, job_id, stage_error)
+        _fail_attempt_if_current(db, snapshot, stage_error)
         raise stage_error from exc
 
-    try:
-        _mark_succeeded(db, job, artifact)
-    except Exception as exc:
-        stage_error = ImportStageError("PREPARE_PDF_FAILED", "标准 PDF 准备失败")
-        _rollback_and_cleanup_created_assets(db, created_assets)
-        _persist_failure_after_rollback(db, job_id, stage_error)
-        raise stage_error from exc
-    try:
-        db.commit()
-    except Exception as exc:
-        stage_error = ImportStageError(
-            "PREPARE_PDF_COMMIT_FAILED",
-            "标准 PDF 阶段提交失败",
-        )
-        _rollback_and_cleanup_created_assets(db, created_assets)
-        _persist_failure_after_rollback(db, job_id, stage_error)
-        raise stage_error from exc
-    return artifact
 
-
-def _prepare_local_pdf(
+def _claim_prepare_attempt(
     db: Session,
-    job: ImportJob,
-    paper: Paper,
+    job_id: uuid.UUID,
     version: str,
-    existing: ProcessingArtifact | None,
+) -> _AttemptClaim:
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    paper = db.get(Paper, job.paper_id, with_for_update=True)
+    if paper is None:
+        db.rollback()
+        raise ImportStageError("PAPER_NOT_FOUND", "试卷不存在", retryable=False)
+    existing = find_artifact(db, job.id, "standard_pdf", version)
+    if existing is not None and _stage_succeeded(job):
+        artifact_id = existing.id
+        db.commit()
+        return _AttemptClaim(existing_artifact_id=artifact_id)
+    state = dict((job.stage_states or {}).get("preparing_pdf") or {})
+    active_token = state.get("attempt_token")
+    if state.get("status") == "running" and active_token and not _attempt_expired(state):
+        db.commit()
+        return _AttemptClaim(waiting_for_token=str(active_token))
+    if job.cancel_requested:
+        error = ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+        _mark_failed(db, job, error)
+        db.commit()
+        raise error
+    attempt_token = str(uuid.uuid4())
+    _mark_started(
+        db,
+        job,
+        attempt_token=attempt_token,
+        artifact_version=version,
+        paper_version=paper.version,
+    )
+    source_artifact = find_artifact(db, job.id, "source_html", version)
+    snapshot = _AttemptSnapshot(
+        job_id=job.id,
+        paper_id=paper.id,
+        attempt_token=attempt_token,
+        artifact_version=version,
+        paper_version=paper.version,
+        source_provider=paper.source_provider,
+        source_external_id=paper.source_external_id,
+        source_url=paper.source_url,
+        canonical_url=paper.canonical_url,
+        source_title=paper.source_title,
+        paper_title=paper.paper_title,
+        original_filename=paper.original_filename,
+        standard_file_id=paper.standard_file_id,
+        content_hash=paper.content_hash,
+        source_html_file_id=None if source_artifact is None else source_artifact.file_id,
+    )
+    db.commit()
+    return _AttemptClaim(snapshot=snapshot)
+
+
+def _attempt_expired(state: dict) -> bool:
+    raw = state.get("attempt_expires_at")
+    if not isinstance(raw, str):
+        return True
+    try:
+        return datetime.fromisoformat(raw) <= datetime.now(timezone.utc)
+    except ValueError:
+        return True
+
+
+def _wait_for_active_attempt(
+    db: Session,
+    job_id: uuid.UUID,
+    version: str,
+    attempt_token: str,
 ) -> ProcessingArtifact:
-    if paper.standard_file_id is None:
+    deadline = time.monotonic() + ATTEMPT_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        db.rollback()
+        artifact = find_artifact(db, job_id, "standard_pdf", version)
+        if artifact is not None:
+            db.rollback()
+            return artifact
+        job = db.get(ImportJob, job_id)
+        state = dict((job.stage_states or {}).get("preparing_pdf") or {}) if job else {}
+        db.rollback()
+        if state.get("attempt_token") != attempt_token:
+            raise ImportStageError("PREPARE_PDF_ATTEMPT_STALE", "标准 PDF 尝试已失效")
+        if state.get("status") == "failed":
+            error = state.get("error") or {}
+            raise ImportStageError(
+                str(error.get("code") or "PREPARE_PDF_FAILED"),
+                str(error.get("message") or "标准 PDF 准备失败"),
+            )
+        time.sleep(0.05)
+    raise ImportStageError("PREPARE_PDF_IN_PROGRESS", "标准 PDF 阶段仍在处理中")
+
+
+def _prepare_local_external(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+) -> tuple[File, _FileInspection]:
+    if snapshot.standard_file_id is None:
         raise ImportStageError(
             "LOCAL_STANDARD_FILE_MISSING",
             "本地上传缺少标准 PDF",
             retryable=False,
         )
-    file_rec = db.get(File, paper.standard_file_id)
+    file_rec = db.get(File, snapshot.standard_file_id)
+    db.commit()
     if file_rec is None:
         raise ImportStageError(
             "LOCAL_STANDARD_FILE_MISSING",
@@ -188,17 +302,28 @@ def _prepare_local_pdf(
             retryable=False,
         )
     inspection = _inspect_pdf_file(file_rec)
-    if paper.content_hash != inspection.sha256:
+    if snapshot.content_hash != inspection.sha256:
         raise ImportStageError(
             "LOCAL_CONTENT_HASH_MISMATCH",
             "本地标准 PDF 校验失败",
             retryable=False,
         )
+    return file_rec, inspection
+
+
+def _publish_local_attempt(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+    file_rec: File,
+    inspection: _FileInspection,
+) -> ProcessingArtifact:
+    job, paper = _lock_current_attempt(db, snapshot)
+    existing = find_artifact(db, job.id, "standard_pdf", snapshot.artifact_version)
     artifact = existing or get_or_create_artifact(
         db,
         job.id,
         "standard_pdf",
-        version,
+        snapshot.artifact_version,
         file_id=file_rec.id,
         checksum=inspection.sha256,
         artifact_metadata={
@@ -207,76 +332,232 @@ def _prepare_local_pdf(
             "page_count": inspection.page_count,
         },
     )
-    if artifact.file_id != file_rec.id or artifact.checksum != inspection.sha256:
-        raise ImportStageError(
-            "STANDARD_ARTIFACT_MISMATCH",
-            "标准 PDF 产物关联不一致",
-            retryable=False,
-        )
+    if paper.standard_file_id != file_rec.id or paper.content_hash != inspection.sha256:
+        db.rollback()
+        raise ImportStageError("STANDARD_ARTIFACT_MISMATCH", "标准 PDF 产物关联不一致")
+    _mark_succeeded(db, job, artifact)
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        error = ImportStageError("PREPARE_PDF_COMMIT_FAILED", "标准 PDF 阶段提交失败")
+        raise error from exc
     return artifact
 
 
-def _prepare_zjw_pdf(
+def _lock_current_attempt(
     db: Session,
-    job: ImportJob,
+    snapshot: _AttemptSnapshot,
+) -> tuple[ImportJob, Paper]:
+    db.rollback()
+    job = db.get(ImportJob, snapshot.job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    paper = db.get(Paper, snapshot.paper_id, with_for_update=True)
+    state = dict((job.stage_states or {}).get("preparing_pdf") or {})
+    if (
+        paper is None
+        or state.get("attempt_token") != snapshot.attempt_token
+        or state.get("artifact_version") != snapshot.artifact_version
+        or paper.version != snapshot.paper_version
+    ):
+        db.rollback()
+        raise ImportStageError("PREPARE_PDF_ATTEMPT_STALE", "标准 PDF 尝试已失效")
+    if job.cancel_requested:
+        db.rollback()
+        raise ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+    return job, paper
+
+
+def _fail_attempt_if_current(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+    error: ImportStageError,
+) -> None:
+    db.rollback()
+    job = db.get(ImportJob, snapshot.job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        return
+    state = dict((job.stage_states or {}).get("preparing_pdf") or {})
+    if state.get("attempt_token") != snapshot.attempt_token:
+        db.rollback()
+        return
+    try:
+        _mark_failed(db, job, error)
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def _attempt_cancel_requested(db: Session, snapshot: _AttemptSnapshot) -> bool:
+    db.rollback()
+    job = db.get(ImportJob, snapshot.job_id)
+    cancelled = job is None or bool(job.cancel_requested)
+    db.rollback()
+    return cancelled
+
+
+def _validate_zjw_html_fd(
+    file_fd: int,
+    snapshot: _AttemptSnapshot,
+    source_url: str,
+) -> tuple[str, str | None]:
+    file_stat = os.fstat(file_fd)
+    if (
+        not stat.S_ISREG(file_stat.st_mode)
+        or file_stat.st_size <= 0
+        or file_stat.st_size > DEFAULT_MAX_RESPONSE_BYTES
+    ):
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
+    content = os.pread(file_fd, file_stat.st_size + 1, 0)
+    try:
+        html = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面编码无效") from exc
+    soup = BeautifulSoup(html, "html.parser")
+    visible_text = " ".join(soup.stripped_strings)
+    lowered = visible_text.lower()
+    restricted_markers = (
+        "请输入验证码",
+        "captcha",
+        "人机验证",
+        "请先登录",
+        "登录已失效",
+        "login required",
+        "session expired",
+        "访问过于频繁",
+        "access denied",
+        "forbidden",
+    )
+    if any(marker in lowered for marker in restricted_markers):
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面受限或未登录")
+    if soup.body is None or len(" ".join(soup.body.stripped_strings)) < 4:
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面缺少试卷内容")
+    try:
+        parsed = parse_detail_page(html, source_url)
+    except Exception as exc:
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面结构无效") from exc
+    if snapshot.canonical_url and parsed.canonical_url != snapshot.canonical_url:
+        raise ImportStageError(
+            "ZJW_SOURCE_IDENTITY_CONFLICT",
+            "组卷网页面来源身份不一致",
+            retryable=False,
+        )
+    if (
+        snapshot.source_external_id
+        and parsed.source_external_id
+        and parsed.source_external_id != snapshot.source_external_id
+    ):
+        raise ImportStageError(
+            "ZJW_SOURCE_IDENTITY_CONFLICT",
+            "组卷网页面来源身份不一致",
+            retryable=False,
+        )
+    return html, parsed.source_title
+
+
+def _apply_source_title_snapshot(
     paper: Paper,
-    version: str,
+    snapshot: _AttemptSnapshot,
+    source_title: str | None,
+) -> None:
+    if not source_title:
+        return
+    if (
+        not snapshot.paper_title.strip()
+        or snapshot.paper_title == _system_fallback_title_from_snapshot(snapshot)
+        or snapshot.source_title is not None
+        and snapshot.paper_title == snapshot.source_title
+    ):
+        paper.paper_title = source_title
+    paper.source_title = source_title
+
+
+def _system_fallback_title_from_snapshot(snapshot: _AttemptSnapshot) -> str:
+    if snapshot.source_external_id:
+        return f"组卷网试卷 {snapshot.source_external_id}"
+    source_url = snapshot.canonical_url or snapshot.source_url or ""
+    stem = urlsplit(source_url).path.rsplit("/", 1)[-1]
+    return f"组卷网试卷 {stem[:128]}"
+
+
+def _zjw_filename_from_snapshot(snapshot: _AttemptSnapshot) -> str:
+    raw = str(snapshot.source_external_id or snapshot.paper_id)
+    safe_stem = "".join(
+        character for character in raw if character.isalnum() or character in "-_"
+    )
+    return sanitize_filename(f"{safe_stem or snapshot.paper_id}.pdf")
+
+
+def _prepare_zjw_external(
+    db: Session,
+    snapshot: _AttemptSnapshot,
     *,
-    created_assets: list[_StagedAsset],
     fetcher,
     renderer: PaperRenderRunner,
-) -> ProcessingArtifact:
-    source_url = paper.canonical_url or paper.source_url
+) -> _PreparedZjw:
+    source_url = snapshot.canonical_url or snapshot.source_url
     if not source_url:
         raise ImportStageError(
             "ZJW_SOURCE_URL_MISSING",
             "组卷网试卷缺少来源地址",
             retryable=False,
         )
-    if paper.standard_file_id is not None:
+    if snapshot.standard_file_id is not None:
         raise ImportStageError(
             "ZJW_STANDARD_FILE_CONFLICT",
             "组卷网试卷已关联其他标准文件",
             retryable=False,
         )
-
-    source_artifact = find_artifact(db, job.id, "source_html", version)
-    if source_artifact is None:
+    source_asset: _OpenStagedAsset | None = None
+    source_inspection: _FileInspection | None = None
+    source_fd: int | None = None
+    if snapshot.source_html_file_id is None:
         fetched = _run_fetch(fetcher, source_url)
         html_bytes = fetched.html.encode("utf-8")
         if not html_bytes or len(html_bytes) > DEFAULT_MAX_RESPONSE_BYTES:
             raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
-        source_artifact = _persist_bytes_artifact(
-            db,
-            job,
-            created_assets=created_assets,
-            version=version,
-            artifact_type="source_html",
-            suffix=".html",
-            content=html_bytes,
-            original_filename=f"{paper.source_external_id or paper.id}.html",
-            mime_type=SOURCE_HTML_MIME_TYPE,
-            file_type="source_html",
-            artifact_metadata={
-                "mime_type": SOURCE_HTML_MIME_TYPE,
-                "size_bytes": len(html_bytes),
-            },
+        source_asset = _stage_bytes_open(html_bytes, ".html")
+        source_fd = source_asset.file_fd
+        source_inspection = _FileInspection(
+            size_bytes=len(html_bytes),
+            sha256=hashlib.sha256(html_bytes).hexdigest(),
         )
-    source_file = db.get(File, source_artifact.file_id)
-    if source_file is None:
-        raise ImportStageError("SOURCE_HTML_MISSING", "来源页面产物不存在")
-    html = _read_html_file(source_file)
-    _apply_source_metadata(paper, html, source_url)
-
-    pdf_asset = _reserve_asset(".pdf")
+    else:
+        source_file = db.get(File, snapshot.source_html_file_id)
+        db.commit()
+        if source_file is None:
+            raise ImportStageError("SOURCE_HTML_MISSING", "来源页面产物不存在")
+        if (
+            source_file.file_type != "source_html"
+            or source_file.mime_type != SOURCE_HTML_MIME_TYPE
+        ):
+            raise ImportStageError("INVALID_SOURCE_HTML", "来源页面文件用途无效")
+        source_fd = _open_file_record(source_file)
     try:
-        source_path = _absolute_file_path(source_file)
+        html, source_title = _validate_zjw_html_fd(source_fd, snapshot, source_url)
+        if snapshot.source_html_file_id is not None and (
+            source_file.size_bytes != len(html.encode("utf-8"))
+            or source_file.sha256 != hashlib.sha256(html.encode("utf-8")).hexdigest()
+        ):
+            raise ImportStageError("INVALID_SOURCE_HTML", "来源页面校验失败")
+        pdf_asset = _reserve_open_asset(".pdf")
+    except Exception:
+        if source_asset is not None:
+            _discard_open_asset(source_asset)
+        elif source_fd is not None:
+            os.close(source_fd)
+        raise
+    try:
         rendered = render_html_to_pdf(
-            html_path=source_path,
-            pdf_path=pdf_asset.absolute_staging_path,
+            html_fd=source_fd,
+            pdf_fd=pdf_asset.file_fd,
             runner=renderer,
+            cancel_requested=lambda: _attempt_cancel_requested(db, snapshot),
         )
-        inspection = _inspect_staged_pdf(pdf_asset)
+        inspection = _inspect_pdf_fd(pdf_asset.file_fd)
         if (
             rendered.sha256 != inspection.sha256
             or rendered.size_bytes != inspection.size_bytes
@@ -284,41 +565,113 @@ def _prepare_zjw_pdf(
         ):
             raise ImportStageError("ZJW_RENDER_VALIDATION_FAILED", "渲染 PDF 校验失败")
     except ZjwPaperRenderError as exc:
-        _cleanup_asset(pdf_asset)
+        _discard_open_asset(pdf_asset)
+        if source_asset is not None:
+            _discard_open_asset(source_asset)
+        else:
+            os.close(source_fd)
+        if _attempt_cancel_requested(db, snapshot):
+            raise ImportStageError(
+                "PREPARE_PDF_CANCELLED",
+                "标准 PDF 阶段已取消",
+            ) from exc
         raise ImportStageError("ZJW_RENDER_FAILED", "组卷网页面渲染失败") from exc
     except Exception:
-        _cleanup_asset(pdf_asset)
+        _discard_open_asset(pdf_asset)
+        if source_asset is not None:
+            _discard_open_asset(source_asset)
+        else:
+            os.close(source_fd)
         raise
-    original_filename = paper.original_filename or _zjw_filename(paper)
-    artifact = _persist_staged_artifact(
-        db,
-        job,
-        created_assets=created_assets,
-        version=version,
-        artifact_type="standard_pdf",
-        asset=pdf_asset,
-        original_filename=original_filename,
-        mime_type=PDF_MIME_TYPE,
-        file_type="standard_pdf",
-        inspection=inspection,
-        artifact_metadata={
-            "mime_type": PDF_MIME_TYPE,
-            "size_bytes": inspection.size_bytes,
-            "page_count": inspection.page_count,
-        },
+    if source_asset is None:
+        os.close(source_fd)
+    return _PreparedZjw(
+        source_html=source_asset,
+        source_html_inspection=source_inspection,
+        source_title=source_title,
+        pdf=pdf_asset,
+        pdf_inspection=inspection,
+        original_filename=snapshot.original_filename or _zjw_filename_from_snapshot(snapshot),
     )
 
-    if paper.standard_file_id is None:
+
+def _publish_zjw_attempt(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+    prepared: _PreparedZjw,
+) -> ProcessingArtifact:
+    created_assets: list[_StagedAsset] = []
+    job, paper = _lock_current_attempt(db, snapshot)
+    existing = find_artifact(db, job.id, "standard_pdf", snapshot.artifact_version)
+    if existing is not None:
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            raise ImportStageError(
+                "PREPARE_PDF_COMMIT_FAILED",
+                "标准 PDF 阶段提交失败",
+            ) from exc
+        _discard_prepared_zjw(prepared)
+        return existing
+    try:
+        if prepared.source_html is not None:
+            source_inspection = prepared.source_html_inspection
+            if source_inspection is None:
+                raise ImportStageError("INVALID_SOURCE_HTML", "来源页面校验失败")
+            _persist_open_staged_artifact(
+                db,
+                job,
+                created_assets=created_assets,
+                version=snapshot.artifact_version,
+                artifact_type="source_html",
+                open_asset=prepared.source_html,
+                original_filename=f"{snapshot.source_external_id or snapshot.paper_id}.html",
+                mime_type=SOURCE_HTML_MIME_TYPE,
+                file_type="source_html",
+                inspection=source_inspection,
+                artifact_metadata={
+                    "mime_type": SOURCE_HTML_MIME_TYPE,
+                    "size_bytes": source_inspection.size_bytes,
+                },
+            )
+        artifact = _persist_open_staged_artifact(
+            db,
+            job,
+            created_assets=created_assets,
+            version=snapshot.artifact_version,
+            artifact_type="standard_pdf",
+            open_asset=prepared.pdf,
+            original_filename=prepared.original_filename,
+            mime_type=PDF_MIME_TYPE,
+            file_type="standard_pdf",
+            inspection=prepared.pdf_inspection,
+            artifact_metadata={
+                "mime_type": PDF_MIME_TYPE,
+                "size_bytes": prepared.pdf_inspection.size_bytes,
+                "page_count": prepared.pdf_inspection.page_count,
+            },
+        )
         paper.standard_file_id = artifact.file_id
         paper.content_hash = artifact.checksum
-    elif paper.standard_file_id != artifact.file_id or paper.content_hash != artifact.checksum:
-        raise ImportStageError(
-            "ZJW_STANDARD_FILE_CONFLICT",
-            "组卷网试卷已关联其他标准文件",
-            retryable=False,
-        )
-    if paper.original_filename is None:
-        paper.original_filename = _zjw_filename(paper)
+        if paper.original_filename is None:
+            paper.original_filename = prepared.original_filename
+        _apply_source_title_snapshot(paper, snapshot, prepared.source_title)
+        _mark_succeeded(db, job, artifact)
+    except ImportStageError:
+        db.rollback()
+        raise
+    except Exception as exc:
+        _rollback_and_cleanup_created_assets(db, created_assets)
+        error = ImportStageError("PREPARE_PDF_FAILED", "标准 PDF 准备失败")
+        raise error from exc
+    try:
+        db.commit()
+    except Exception as exc:
+        _rollback_and_cleanup_created_assets(db, created_assets)
+        error = ImportStageError("PREPARE_PDF_COMMIT_FAILED", "标准 PDF 阶段提交失败")
+        raise error from exc
+    _close_prepared_zjw(prepared)
     return artifact
 
 
@@ -344,93 +697,63 @@ def _run_fetch(fetcher, source_url: str) -> FetchedHtml:
     return fetched
 
 
-def _apply_source_metadata(paper: Paper, html: str, source_url: str) -> None:
+def _stage_bytes_open(content: bytes, suffix: str) -> _OpenStagedAsset:
+    asset = _new_asset(suffix)
+    file_fd = -1
     try:
-        parsed = parse_detail_page(html, source_url)
-    except Exception as exc:
-        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面结构无效") from exc
-    if paper.canonical_url and parsed.canonical_url != paper.canonical_url:
-        raise ImportStageError(
-            "ZJW_SOURCE_IDENTITY_CONFLICT",
-            "组卷网页面来源身份不一致",
-            retryable=False,
+        file_fd = _open_staging_readwrite(asset.staging_name)
+        _write_chunk(file_fd, content)
+        os.fsync(file_fd)
+        os.lseek(file_fd, 0, os.SEEK_SET)
+        file_stat = os.fstat(file_fd)
+        return _OpenStagedAsset(
+            asset=asset,
+            file_fd=file_fd,
+            device=file_stat.st_dev,
+            inode=file_stat.st_ino,
         )
-    if (
-        paper.source_external_id
-        and parsed.source_external_id
-        and parsed.source_external_id != paper.source_external_id
-    ):
-        raise ImportStageError(
-            "ZJW_SOURCE_IDENTITY_CONFLICT",
-            "组卷网页面来源身份不一致",
-            retryable=False,
-        )
-    if not parsed.source_title:
-        return
-    previous_source_title = paper.source_title
-    if (
-        not paper.paper_title.strip()
-        or paper.paper_title == _system_fallback_title(paper)
-        or previous_source_title is not None
-        and paper.paper_title == previous_source_title
-    ):
-        paper.paper_title = parsed.source_title
-    paper.source_title = parsed.source_title
+    except Exception:
+        if file_fd >= 0:
+            os.close(file_fd)
+        _cleanup_asset(asset)
+        raise
 
 
-def _persist_bytes_artifact(
+def _reserve_open_asset(suffix: str) -> _OpenStagedAsset:
+    asset = _new_asset(suffix)
+    file_fd = -1
+    try:
+        file_fd = _open_staging_readwrite(asset.staging_name)
+        file_stat = os.fstat(file_fd)
+        return _OpenStagedAsset(
+            asset=asset,
+            file_fd=file_fd,
+            device=file_stat.st_dev,
+            inode=file_stat.st_ino,
+        )
+    except Exception:
+        if file_fd >= 0:
+            os.close(file_fd)
+        _cleanup_asset(asset)
+        raise
+
+
+def _persist_open_staged_artifact(
     db: Session,
     job: ImportJob,
     *,
     created_assets: list[_StagedAsset],
     version: str,
     artifact_type: str,
-    suffix: str,
-    content: bytes,
-    original_filename: str,
-    mime_type: str,
-    file_type: str,
-    artifact_metadata: dict,
-) -> ProcessingArtifact:
-    asset = _stage_bytes(content, suffix)
-    inspection = _FileInspection(
-        size_bytes=len(content),
-        sha256=hashlib.sha256(content).hexdigest(),
-    )
-    return _persist_staged_artifact(
-        db,
-        job,
-        created_assets=created_assets,
-        version=version,
-        artifact_type=artifact_type,
-        asset=asset,
-        original_filename=original_filename,
-        mime_type=mime_type,
-        file_type=file_type,
-        inspection=inspection,
-        artifact_metadata=artifact_metadata,
-    )
-
-
-def _persist_staged_artifact(
-    db: Session,
-    job: ImportJob,
-    *,
-    created_assets: list[_StagedAsset],
-    version: str,
-    artifact_type: str,
-    asset: _StagedAsset,
+    open_asset: _OpenStagedAsset,
     original_filename: str,
     mime_type: str,
     file_type: str,
     inspection: _FileInspection,
     artifact_metadata: dict,
 ) -> ProcessingArtifact:
-    try:
-        _promote_staging_file(asset.staging_name, asset.final_name)
-    except Exception:
-        _cleanup_asset(asset)
-        raise
+    _promote_open_asset(open_asset)
+    asset = open_asset.asset
     created_assets.append(asset)
     file_rec = File(
         storage_key=asset.storage_key,
@@ -459,30 +782,62 @@ def _persist_staged_artifact(
     return artifact
 
 
-def _stage_bytes(content: bytes, suffix: str) -> _StagedAsset:
-    asset = _new_asset(suffix)
-    file_fd = _open_staging_file(asset.staging_name)
+def _open_staging_readwrite(staging_name: str) -> int:
+    uploads_fd = _open_uploads_directory(create=True)
     try:
-        _write_chunk(file_fd, content)
-        _sync_and_close(file_fd)
-        file_fd = -1
-        return asset
-    except Exception:
-        if file_fd >= 0:
-            _close_file(file_fd)
-        _cleanup_asset(asset)
-        raise
+        return os.open(
+            staging_name,
+            os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=uploads_fd,
+        )
+    finally:
+        os.close(uploads_fd)
 
 
-def _reserve_asset(suffix: str) -> _StagedAsset:
-    asset = _new_asset(suffix)
+def _promote_open_asset(open_asset: _OpenStagedAsset) -> None:
+    before = os.fstat(open_asset.file_fd)
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or before.st_dev != open_asset.device
+        or before.st_ino != open_asset.inode
+    ):
+        raise ImportStageError("UNSAFE_STAGING_FILE", "staging 文件身份已变化")
+    _promote_staging_file(open_asset.asset.staging_name, open_asset.asset.final_name)
+    uploads_fd = _open_uploads_directory(create=False)
     try:
-        file_fd = _open_staging_file(asset.staging_name)
-        _sync_and_close(file_fd)
-        return asset
-    except Exception:
-        _cleanup_asset(asset)
-        raise
+        final_fd = os.open(
+            open_asset.asset.final_name,
+            os.O_RDONLY | os.O_NOFOLLOW,
+            dir_fd=uploads_fd,
+        )
+    finally:
+        os.close(uploads_fd)
+    try:
+        after = os.fstat(final_fd)
+    finally:
+        os.close(final_fd)
+    if after.st_dev != before.st_dev or after.st_ino != before.st_ino:
+        raise ImportStageError("UNSAFE_STAGING_FILE", "发布文件身份校验失败")
+
+
+def _discard_open_asset(open_asset: _OpenStagedAsset) -> None:
+    try:
+        os.close(open_asset.file_fd)
+    finally:
+        _cleanup_asset(open_asset.asset)
+
+
+def _discard_prepared_zjw(prepared: _PreparedZjw) -> None:
+    if prepared.source_html is not None:
+        _discard_open_asset(prepared.source_html)
+    _discard_open_asset(prepared.pdf)
+
+
+def _close_prepared_zjw(prepared: _PreparedZjw) -> None:
+    if prepared.source_html is not None:
+        os.close(prepared.source_html.file_fd)
+    os.close(prepared.pdf.file_fd)
 
 
 def _new_asset(suffix: str) -> _StagedAsset:
@@ -493,24 +848,7 @@ def _new_asset(suffix: str) -> _StagedAsset:
         storage_key=f"uploads/{final_name}",
         staging_name=staging_name,
         final_name=final_name,
-        absolute_staging_path=settings.STORAGE_ROOT / "uploads" / staging_name,
     )
-
-
-def _inspect_staged_pdf(asset: _StagedAsset) -> _FileInspection:
-    uploads_fd = _open_uploads_directory(create=False)
-    try:
-        file_fd = os.open(
-            asset.staging_name,
-            os.O_RDONLY | os.O_NOFOLLOW,
-            dir_fd=uploads_fd,
-        )
-    finally:
-        os.close(uploads_fd)
-    try:
-        return _inspect_pdf_fd(file_fd)
-    finally:
-        os.close(file_fd)
 
 
 def _inspect_pdf_file(file_rec: File) -> _FileInspection:
@@ -551,28 +889,6 @@ def _inspect_pdf_fd(file_fd: int) -> _FileInspection:
         raise ImportStageError("INVALID_PDF", "标准 PDF 结构无效") from exc
 
 
-def _read_html_file(file_rec: File) -> str:
-    if file_rec.file_type != "source_html" or file_rec.mime_type != SOURCE_HTML_MIME_TYPE:
-        raise ImportStageError("INVALID_SOURCE_HTML", "来源页面文件用途无效")
-    file_fd = _open_file_record(file_rec)
-    try:
-        file_stat = os.fstat(file_fd)
-        if file_stat.st_size != file_rec.size_bytes or file_stat.st_size > DEFAULT_MAX_RESPONSE_BYTES:
-            raise ImportStageError("INVALID_SOURCE_HTML", "来源页面校验失败")
-        digest = hashlib.sha256()
-        content = bytearray()
-        while chunk := os.read(file_fd, 1024 * 1024):
-            digest.update(chunk)
-            content.extend(chunk)
-        if digest.hexdigest() != file_rec.sha256:
-            raise ImportStageError("INVALID_SOURCE_HTML", "来源页面校验失败")
-        return bytes(content).decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ImportStageError("INVALID_SOURCE_HTML", "来源页面编码无效") from exc
-    finally:
-        os.close(file_fd)
-
-
 def _open_file_record(file_rec: File) -> int:
     storage_path = PurePosixPath(file_rec.storage_key)
     if len(storage_path.parts) != 2 or storage_path.parts[0] != "uploads":
@@ -590,33 +906,27 @@ def _open_file_record(file_rec: File) -> int:
         raise ImportStageError("FILE_NOT_READABLE", "不可变文件无法读取") from exc
 
 
-def _absolute_file_path(file_rec: File) -> Path:
-    storage_path = PurePosixPath(file_rec.storage_key)
-    return settings.STORAGE_ROOT.joinpath(*storage_path.parts)
-
-
-def _validate_standard_artifact(
+def _mark_started(
     db: Session,
-    paper: Paper,
-    artifact: ProcessingArtifact,
+    job: ImportJob,
+    *,
+    attempt_token: str,
+    artifact_version: str,
+    paper_version: int,
 ) -> None:
-    file_rec = db.get(File, artifact.file_id)
-    if file_rec is None:
-        raise ImportStageError("STANDARD_FILE_MISSING", "标准 PDF 产物不存在")
-    inspection = _inspect_pdf_file(file_rec)
-    if artifact.checksum != inspection.sha256:
-        raise ImportStageError("STANDARD_ARTIFACT_MISMATCH", "标准 PDF 产物校验失败")
-    if paper.standard_file_id != file_rec.id or paper.content_hash != inspection.sha256:
-        raise ImportStageError("STANDARD_ARTIFACT_MISMATCH", "试卷标准 PDF 关联不一致")
-
-
-def _mark_started(db: Session, job: ImportJob) -> None:
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
     states["preparing_pdf"] = {
         "status": "running",
         "progress": 0.0,
         "started_at": now.isoformat(),
+        "attempt_token": attempt_token,
+        "attempt_expires_at": datetime.fromtimestamp(
+            now.timestamp() + ATTEMPT_LEASE_SECONDS,
+            tz=timezone.utc,
+        ).isoformat(),
+        "artifact_version": artifact_version,
+        "paper_version": paper_version,
         "finished_at": None,
         "error": None,
     }
@@ -737,20 +1047,6 @@ def _stage_succeeded(job: ImportJob) -> bool:
     return (job.stage_states or {}).get("preparing_pdf", {}).get("status") == "succeeded"
 
 
-def _system_fallback_title(paper: Paper) -> str:
-    if paper.source_external_id:
-        return f"组卷网试卷 {paper.source_external_id}"
-    source_url = paper.canonical_url or paper.source_url or ""
-    stem = urlsplit(source_url).path.rsplit("/", 1)[-1]
-    return f"组卷网试卷 {stem[:128]}"
-
-
-def _zjw_filename(paper: Paper) -> str:
-    raw = str(paper.source_external_id or paper.id)
-    safe_stem = "".join(character for character in raw if character.isalnum() or character in "-_")
-    return sanitize_filename(f"{safe_stem or paper.id}.pdf")
-
-
 def _cleanup_asset(asset: _StagedAsset) -> None:
     _unlink_upload_names((asset.staging_name, asset.final_name))
 
@@ -777,19 +1073,3 @@ def _asset_has_database_reference(db: Session, asset: _StagedAsset) -> bool:
         .where(File.storage_key == asset.storage_key)
     )
     return file_id is not None or artifact_id is not None
-
-
-def _persist_failure_after_rollback(
-    db: Session,
-    job_id: uuid.UUID,
-    error: ImportStageError,
-) -> None:
-    job = db.get(ImportJob, job_id, with_for_update=True)
-    if job is None:
-        db.rollback()
-        return
-    try:
-        _mark_failed(db, job, error)
-        db.commit()
-    except Exception:
-        db.rollback()
