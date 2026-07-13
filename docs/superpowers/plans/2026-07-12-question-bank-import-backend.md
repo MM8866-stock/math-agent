@@ -1,6 +1,6 @@
 # Question Bank Import Backend Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** 本计划继续使用 Superpowers，但剩余任务必须同时遵守 `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md`。不再为每个 Task 固定创建 fresh implementer、规格 reviewer 和质量 reviewer；按里程碑复用实现上下文并合并审查。Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the one-way backend pipeline from file or Zujuan URLs through immutable PDF, MinerU Markdown, rule splitting, embedding deduplication, quality routing, review, resource APIs, reprocessing, and protected deletion.
 
