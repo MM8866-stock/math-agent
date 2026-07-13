@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import hashlib
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import fitz
 import pytest
@@ -15,6 +16,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.models import (
+    AuditEvent,
     File,
     ImportBatch,
     ImportJob,
@@ -26,7 +28,8 @@ from app.models import (
 )
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports.mineru_quality import validate_mineru_result
-from app.services.imports.stages.mineru import run_mineru
+from app.services.imports.mineru_quality import _formula_delimiters_balanced
+from app.services.imports.stages.mineru import _lease_expired, run_mineru
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from tests.conftest import TEST_DB_SYNC_URL
 
@@ -125,6 +128,97 @@ def test_invalid_mineru_outputs_fail_quality_gate(tmp_path, mutate, code):
     assert raised.value.code == code
 
 
+def test_content_list_with_only_page_metadata_fails(tmp_path):
+    result = _result(tmp_path)
+    result.content_list_path.write_text(
+        json.dumps(
+            [
+                {
+                    "page_idx": 0,
+                    "type": "page_info",
+                    "page_size": [1000, 1400],
+                    "page_no": 1,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+
+
+def test_last_page_text_missing_from_markdown_is_silent_truncation(tmp_path):
+    result = _result(tmp_path, markdown="# 试卷\n\n第 1 页完整内容。\n")
+    result.content_list_path.write_text(
+        json.dumps(
+            [
+                {"page_idx": 0, "type": "text", "text": "第 1 页完整内容。"},
+                {
+                    "page_idx": 1,
+                    "type": "text",
+                    "text": "第 2 页最后一道题完整结束。",
+                    "bbox": [20, 100, 900, 500],
+                    "page_size": [1000, 1400],
+                },
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=2)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+
+
+@pytest.mark.parametrize("flag", ["is_truncated", "truncated"])
+def test_content_list_explicit_truncation_marker_fails(tmp_path, flag):
+    result = _result(tmp_path)
+    result.content_list_path.write_text(
+        json.dumps(
+            [{"page_idx": 0, "type": "text", "text": "第 1 题完整内容", flag: True}],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "# 试卷\n\n公式 $x+1=2",
+        "# 试卷\n\n公式 \\(x+1=2",
+        "# 试卷\n\n公式 \\[x+1=2\\)",
+        "# 试卷\n\n公式 \\)x+1=2\\(",
+        "# 试卷\n\n公式 $x \\(y$ z\\)",
+    ],
+)
+def test_all_markdown_formula_delimiters_must_be_balanced(tmp_path, markdown):
+    result = _result(tmp_path, markdown=markdown)
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+
+
+def test_naive_lease_timestamp_is_recoverable():
+    assert _lease_expired({"attempt_expires_at": "2026-01-01T00:00:00"}) is True
+
+
+def test_crossed_formula_delimiters_are_rejected():
+    assert _formula_delimiters_balanced("$x \\(y$ z\\)") is False
+
+
 class FakeClient:
     def __init__(self, result: MinerUResult, *, poll_error: Exception | None = None):
         self.result = result
@@ -193,6 +287,117 @@ def test_submit_success_then_poll_failure_keeps_external_call_marker(
         assert job.stage_states["mineru"]["batch_id"] == "batch-1"
         assert "/tmp/private" not in str(job.error_detail)
         assert "secret" not in str(job.error_detail)
+
+
+def test_active_mineru_lease_cannot_be_reclaimed(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeClient(_result(tmp_path))
+    token = str(uuid.uuid4())
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        job.stage_states = {
+            **job.stage_states,
+            "mineru": {
+                "status": "running",
+                "attempt_token": token,
+                "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            },
+        }
+        session.commit()
+
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+
+        assert raised.value.code == "MINERU_IN_PROGRESS"
+        assert client.submit_calls == 0
+        session.refresh(job)
+        assert job.stage_states["mineru"]["attempt_token"] == token
+
+
+def test_expired_mineru_lease_can_be_reclaimed(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeClient(_result(tmp_path))
+    old_token = str(uuid.uuid4())
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        job.stage_states = {
+            **job.stage_states,
+            "mineru": {
+                "status": "running",
+                "attempt_token": old_token,
+                "attempt_expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+            },
+        }
+        session.commit()
+
+        run_mineru(session, job_id, client=client)
+
+        session.refresh(job)
+        assert job.stage_states["mineru"]["attempt_token"] != old_token
+        assert job.stage_states["mineru"]["status"] == "succeeded"
+
+
+def test_submit_then_cancel_still_persists_external_call_evidence(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    result = _result(tmp_path)
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+
+        class CancellingAfterSubmit(FakeClient):
+            async def submit_file(self, file_path, *, cancel_requested=None):
+                batch_id = await super().submit_file(
+                    file_path, cancel_requested=cancel_requested
+                )
+                with sync_session_factory() as other:
+                    job = other.get(ImportJob, job_id, with_for_update=True)
+                    job.cancel_requested = True
+                    other.commit()
+                return batch_id
+
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=CancellingAfterSubmit(result))
+
+        assert raised.value.code == "MINERU_CANCELLED"
+        job = session.get(ImportJob, job_id)
+        assert job.stage_states["mineru"]["external_call_started"] is True
+        assert job.stage_states["mineru"]["mineru_batch_id"] == "batch-1"
+
+
+def test_pdf_validation_failure_marks_job_failed_and_audited(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        artifact = session.scalar(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id,
+                ProcessingArtifact.artifact_type == "standard_pdf",
+            )
+        )
+        file_rec = session.get(File, artifact.file_id)
+        (settings.STORAGE_ROOT / file_rec.storage_key).write_bytes(b"not a pdf")
+
+        with pytest.raises(ImportStageError):
+            run_mineru(session, job_id, client=FakeClient(_result(tmp_path)))
+
+        job = session.get(ImportJob, job_id)
+        assert job.status == ImportJobStatus.failed
+        assert job.current_stage == ImportJobStage.mineru
+        assert session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.import_job_id == job_id,
+                AuditEvent.action == "import.mineru_failed",
+            )
+        ) is not None
 
 
 def _create_ready_job(session, storage_root: Path) -> uuid.UUID:

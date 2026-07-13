@@ -4,6 +4,7 @@ import io
 import zipfile
 
 import pytest
+import httpx
 
 from app.config import settings
 from app.pipeline.mineru_client import MinerUClient, MinerUError
@@ -68,3 +69,75 @@ def test_extract_archive_rejects_compression_bomb(tmp_path):
         client.extract_archive(archive.getvalue(), tmp_path / "out", batch_id="batch")
 
     assert raised.value.code == "MINERU_ARCHIVE_TOO_LARGE"
+
+
+@pytest.mark.asyncio
+async def test_result_archive_download_streams_and_stops_at_size_limit(
+    tmp_path, monkeypatch
+):
+    class StreamingResponse:
+        status_code = 200
+        headers = {}
+
+        async def aiter_bytes(self):
+            yield b"a" * 6
+            yield b"b" * 6
+
+        @property
+        def content(self):
+            raise AssertionError("streaming download must not access response.content")
+
+    class StreamContext:
+        async def __aenter__(self):
+            return StreamingResponse()
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+    class FakeHttpClient:
+        def stream(self, method, url, **kwargs):
+            assert method == "GET"
+            return StreamContext()
+
+    client = MinerUClient(token="token", max_response_bytes=10)
+    monkeypatch.setattr(client, "_validate_url", lambda *args, **kwargs: None)
+
+    with pytest.raises(MinerUError) as raised:
+        await client._download_bounded(
+            FakeHttpClient(), "https://files.example/result.zip", None, tmp_path
+        )
+
+    assert raised.value.code == "MINERU_RESPONSE_TOO_LARGE"
+    assert not list(tmp_path.glob("*.zip"))
+
+
+@pytest.mark.asyncio
+async def test_remote_failed_state_is_not_retryable(tmp_path, monkeypatch):
+    response = httpx.Response(
+        200,
+        json={
+            "code": 0,
+            "data": {"extract_result": [{"state": "failed"}]},
+        },
+        request=httpx.Request("GET", "https://mineru.example/result"),
+    )
+
+    class FakeHttpClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+        async def request(self, method, url, **kwargs):
+            return response
+
+    monkeypatch.setattr("app.pipeline.mineru_client.httpx.AsyncClient", lambda **kwargs: FakeHttpClient())
+    client = MinerUClient(base_url="https://mineru.example", token="token")
+    monkeypatch.setattr(client, "_validate_url", lambda *args, **kwargs: None)
+
+    with pytest.raises(MinerUError) as raised:
+        await client.poll_result("batch", tmp_path / "out")
+
+    assert raised.value.code == "MINERU_REMOTE_FAILED"
+    assert raised.value.retryable is False

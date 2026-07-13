@@ -44,6 +44,7 @@ from app.utils.security import sanitize_filename
 
 DEFAULT_ARTIFACT_VERSION = "mineru-v1"
 MINERU_PROGRESS = Decimal("0.3000")
+ATTEMPT_LEASE_SECONDS = 600
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,12 @@ def run_mineru(
 ) -> ProcessingArtifact:
     """短事务领取尝试，锁外调用 MinerU，最后按 attempt token 条件发布。"""
 
-    existing = _claim(db, job_id, version)
+    try:
+        existing = _claim(db, job_id, version)
+    except ImportStageError as exc:
+        if exc.code != "MINERU_IN_PROGRESS":
+            _fail_claim(db, job_id, exc)
+        raise
     if isinstance(existing, ProcessingArtifact):
         return existing
     attempt = existing
@@ -121,6 +127,10 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         _validate_existing_artifact(db, content)
         db.commit()
         return markdown
+    if state.get("status") == "running" and state.get("attempt_token"):
+        if not _lease_expired(state):
+            db.commit()
+            raise ImportStageError("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中")
     if job.cancel_requested:
         error = ImportStageError("MINERU_CANCELLED", "MinerU 阶段已取消")
         _mark_failed(db, job, error)
@@ -155,6 +165,9 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         "status": "running",
         "progress": 0.0,
         "attempt_token": token,
+        "attempt_expires_at": datetime.fromtimestamp(
+            now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
+        ).isoformat(),
         "artifact_version": version,
         "started_at": now.isoformat(),
         "finished_at": None,
@@ -176,14 +189,34 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
 
 def _mark_external_started(db: Session, attempt: _Attempt, batch_id: str) -> None:
     job = db.get(ImportJob, attempt.job_id, with_for_update=True)
-    _assert_current(job, attempt)
+    if job is None:
+        db.rollback()
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    db.refresh(job)
     state = dict((job.stage_states or {}).get("mineru") or {})
-    state.update({"external_call_started": True, "batch_id": batch_id})
+    evidence = list(state.get("external_calls") or [])
+    evidence.append(
+        {
+            "attempt_token": attempt.token,
+            "mineru_batch_id": batch_id,
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    state.update(
+        {
+            "external_call_started": True,
+            "batch_id": batch_id,
+            "mineru_batch_id": batch_id,
+            "external_calls": evidence,
+        }
+    )
     states = dict(job.stage_states or {})
     states["mineru"] = state
     job.stage_states = states
     _audit(db, job, "import.mineru_submitted", evidence={"batch_id": batch_id})
     db.commit()
+    db.refresh(job)
+    _assert_current(job, attempt)
 
 
 def _publish(
@@ -407,6 +440,16 @@ def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) ->
     db.commit()
 
 
+def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
+    db.rollback()
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        return
+    _mark_failed(db, job, error)
+    db.commit()
+
+
 def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
@@ -454,3 +497,16 @@ def _run_async(awaitable):
 
 def _image_mime(path: Path) -> str:
     return {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(path.suffix.lower(), "application/octet-stream")
+
+
+def _lease_expired(state: dict) -> bool:
+    raw = state.get("attempt_expires_at")
+    if not isinstance(raw, str):
+        return True
+    try:
+        expires_at = datetime.fromisoformat(raw)
+        if expires_at.tzinfo is None:
+            return True
+        return expires_at <= datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        return True

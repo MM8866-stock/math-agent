@@ -12,6 +12,7 @@ import shutil
 import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
+import uuid
 import zipfile
 
 import httpx
@@ -157,15 +158,19 @@ class MinerUClient:
                     if not archive_url:
                         raise MinerUError("MINERU_OUTPUT_INCOMPLETE", "MinerU 结果缺少归档")
                     self._validate_url(archive_url)
-                    archive = await self._download_bounded(client, archive_url, cancel_requested)
-                    return self.extract_archive(
-                        archive,
+                    archive_path = await self._download_bounded(
+                        client, archive_url, cancel_requested, output_dir.parent
+                    )
+                    return self.extract_archive_file(
+                        archive_path,
                         output_dir,
                         batch_id=batch_id,
                         request_id=str(item.get("request_id") or "") or None,
                     )
                 if state == "failed":
-                    raise MinerUError("MINERU_REMOTE_FAILED", "MinerU 解析失败")
+                    raise MinerUError(
+                        "MINERU_REMOTE_FAILED", "MinerU 解析失败", retryable=False
+                    )
                 await asyncio.sleep(min(float(self.poll_interval), max(0.0, deadline - time.monotonic())))
         raise MinerUError("MINERU_POLL_TIMEOUT", "MinerU 轮询超过总时限")
 
@@ -174,14 +179,61 @@ class MinerUClient:
         client: httpx.AsyncClient,
         url: str,
         cancel_requested: Callable[[], bool] | None,
-    ) -> bytes:
-        response = await self._request_with_retry(
-            client, "GET", url, cancel_requested=cancel_requested
-        )
-        declared = int(response.headers.get("content-length") or 0)
-        if declared > self.max_response_bytes or len(response.content) > self.max_response_bytes:
-            raise MinerUError("MINERU_RESPONSE_TOO_LARGE", "MinerU 响应超过大小限制")
-        return response.content
+        destination_dir: Path,
+    ) -> Path:
+        self._validate_url(url)
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        destination = destination_dir / f".{uuid.uuid4()}.mineru.zip"
+        try:
+            for attempt in range(3):
+                if cancel_requested and cancel_requested():
+                    raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
+                try:
+                    async with client.stream("GET", url) as response:
+                        if response.status_code in {408, 425, 429} or response.status_code >= 500:
+                            if attempt < 2:
+                                await asyncio.sleep(0.05 * (attempt + 1))
+                                continue
+                            raise MinerUError(
+                                "MINERU_HTTP_TEMPORARY", "MinerU 临时 HTTP 错误"
+                            )
+                        if 400 <= response.status_code < 500:
+                            raise MinerUError(
+                                "MINERU_HTTP_REJECTED",
+                                "MinerU 拒绝请求",
+                                retryable=False,
+                            )
+                        declared = int(response.headers.get("content-length") or 0)
+                        if declared > self.max_response_bytes:
+                            raise MinerUError(
+                                "MINERU_RESPONSE_TOO_LARGE", "MinerU 响应超过大小限制"
+                            )
+                        total = 0
+                        with destination.open("xb") as archive_file:
+                            async for chunk in response.aiter_bytes():
+                                if cancel_requested and cancel_requested():
+                                    raise MinerUError(
+                                        "MINERU_CANCELLED", "MinerU 阶段已取消"
+                                    )
+                                total += len(chunk)
+                                if total > self.max_response_bytes:
+                                    raise MinerUError(
+                                        "MINERU_RESPONSE_TOO_LARGE",
+                                        "MinerU 响应超过大小限制",
+                                    )
+                                archive_file.write(chunk)
+                        return destination
+                except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                    destination.unlink(missing_ok=True)
+                    if attempt == 2:
+                        raise MinerUError(
+                            "MINERU_HTTP_TEMPORARY", "MinerU 临时网络错误"
+                        ) from exc
+                    await asyncio.sleep(0.05 * (attempt + 1))
+            raise AssertionError("unreachable")
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
 
     async def _request_with_retry(self, client, method: str, url: str, **kwargs):
         cancel_requested = kwargs.pop("cancel_requested", None)
@@ -226,9 +278,24 @@ class MinerUClient:
         batch_id: str,
         request_id: str | None = None,
     ) -> MinerUResult:
-        output_dir.mkdir(parents=True, exist_ok=False)
         archive_path = output_dir.parent / f".{output_dir.name}.zip"
         archive_path.write_bytes(archive)
+        return self.extract_archive_file(
+            archive_path,
+            output_dir,
+            batch_id=batch_id,
+            request_id=request_id,
+        )
+
+    def extract_archive_file(
+        self,
+        archive_path: Path,
+        output_dir: Path,
+        *,
+        batch_id: str,
+        request_id: str | None = None,
+    ) -> MinerUResult:
+        output_dir.mkdir(parents=True, exist_ok=False)
         try:
             with zipfile.ZipFile(archive_path) as zipped:
                 infos = zipped.infolist()
