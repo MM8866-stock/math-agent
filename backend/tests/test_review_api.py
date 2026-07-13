@@ -306,16 +306,36 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
     client, db_session
 ):
     _, _, candidate, question = await _make_provisional(db_session)
+    edited = await client.patch(
+        f"/api/v1/question-candidates/{candidate.id}",
+        json={
+            "version": candidate.version,
+            "stem_text": "人工修正后的建议复核题",
+            "options_json": [
+                {"key": "A", "text": "2"},
+                {"key": "B", "text": "3"},
+            ],
+            "answer_text": "A",
+            "solution_text": "人工确认解析",
+        },
+    )
 
     response = await client.post(
         f"/api/v1/question-candidates/{candidate.id}/approve",
-        json={"version": 1},
+        json={"version": edited.json()["version"]},
     )
 
+    assert edited.status_code == 200
     assert response.status_code == 200
     assert response.json()["id"] == str(question.id)
     assert response.json()["quality_status"] == "active"
-    assert (await db_session.get(Question, question.id)).quality_status is QuestionQuality.active
+    saved = await db_session.get(Question, question.id)
+    assert saved.quality_status is QuestionQuality.active
+    assert saved.stem_text == "人工修正后的建议复核题"
+    assert saved.options_json[0]["text"] == "2"
+    assert saved.answer_text == "A"
+    assert saved.solution_text == "人工确认解析"
+    assert saved.content_fingerprint == candidate.content_fingerprint
 
 
 @pytest.mark.asyncio

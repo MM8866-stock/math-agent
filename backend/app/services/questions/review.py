@@ -104,6 +104,7 @@ async def approve_candidate(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
+        _copy_candidate_content(candidate, existing)
         if existing.quality_status is QuestionQuality.provisional:
             existing.quality_status = QuestionQuality.active
         existing.reviewed_by = identity.user_id
@@ -310,3 +311,17 @@ async def append_review_audit(
 
 def _audit_value(value):
     return value.value if hasattr(value, "value") else value
+
+
+def _copy_candidate_content(candidate, question):
+    for field in (
+        "question_type",
+        "stem_text",
+        "options_json",
+        "answer_text",
+        "solution_text",
+        "formulas",
+        "figures",
+        "content_fingerprint",
+    ):
+        setattr(question, field, getattr(candidate, field))
