@@ -16,6 +16,7 @@ from sqlalchemy import delete, func, select
 from app.config import settings
 from app.database import get_async_session
 from app.models.audit_event import AuditEvent
+from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
@@ -94,6 +95,7 @@ def _policy_update(version: int, **overrides) -> dict:
 async def clean_settings_tables(setup_database):
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
+        await session.execute(delete(EmbeddingRebuildJob))
         await session.execute(delete(ModelBinding))
         await session.execute(delete(ModelProvider))
         await session.execute(delete(ReviewPolicy))
@@ -101,6 +103,7 @@ async def clean_settings_tables(setup_database):
     yield
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
+        await session.execute(delete(EmbeddingRebuildJob))
         await session.execute(delete(ModelBinding))
         await session.execute(delete(ModelProvider))
         await session.execute(delete(ReviewPolicy))
@@ -1483,7 +1486,7 @@ async def test_embedding_binding_test_leaves_active_binding_unchanged(http_clien
 
 
 @pytest.mark.asyncio
-async def test_model_binding_activate_route_is_not_available(http_client):
+async def test_model_binding_activate_missing_binding_returns_not_found(http_client):
     response = await http_client.post(
         f"/api/v1/settings/model-bindings/{uuid.uuid4()}/activate",
         headers=_authorization(ADMIN_ID, "admin"),

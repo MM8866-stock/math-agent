@@ -43,6 +43,15 @@ from app.services.settings.review_policy import (
     restore_default_review_policy,
     update_review_policy,
 )
+from app.services.settings.embedding_rebuilds import (
+    cancel_embedding_rebuild,
+    cleanup_binding_vectors,
+    create_embedding_rebuild,
+    rebuild_status,
+    retry_embedding_rebuild,
+    serialize_rebuild,
+)
+from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
 from app.utils.errors import ErrorCode, error_response
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -132,6 +141,90 @@ async def post_model_binding_test(
             details={"status": "failed"},
         )
     return result
+
+
+@router.post("/model-bindings/{binding_id}/activate", status_code=202)
+async def activate_model_binding(
+    binding_id: uuid.UUID,
+    body: ModelProviderVersionRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    rebuild = await db.run_sync(
+        lambda sync_db: create_embedding_rebuild(
+            sync_db,
+            binding_id,
+            expected_version=body.version,
+            actor=actor,
+        )
+    )
+    if rebuild is None:
+        return {"binding_id": binding_id, "activated": True, "rebuild": None}
+    dispatch_embedding_rebuild.delay(str(rebuild.id))
+    return {
+        "binding_id": binding_id,
+        "activated": False,
+        "rebuild": serialize_rebuild(rebuild),
+    }
+
+
+@router.get("/embedding-rebuilds/{rebuild_id}")
+async def get_embedding_rebuild(
+    rebuild_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await db.run_sync(lambda sync_db: rebuild_status(sync_db, rebuild_id))
+
+
+@router.post("/embedding-rebuilds/{rebuild_id}/cancel")
+async def cancel_embedding_rebuild_route(
+    rebuild_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    rebuild = await db.run_sync(
+        lambda sync_db: cancel_embedding_rebuild(
+            sync_db,
+            rebuild_id,
+            actor=actor,
+        )
+    )
+    dispatch_embedding_rebuild.delay(str(rebuild.id))
+    return serialize_rebuild(rebuild)
+
+
+@router.post("/embedding-rebuilds/{rebuild_id}/retry-failures", status_code=202)
+async def retry_embedding_rebuild_route(
+    rebuild_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    rebuild = await db.run_sync(
+        lambda sync_db: retry_embedding_rebuild(
+            sync_db,
+            rebuild_id,
+            actor=actor,
+        )
+    )
+    dispatch_embedding_rebuild.delay(str(rebuild.id))
+    return serialize_rebuild(rebuild)
+
+
+@router.delete("/embedding-versions/{binding_id}/vectors")
+async def delete_embedding_version_vectors(
+    binding_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    deleted = await db.run_sync(
+        lambda sync_db: cleanup_binding_vectors(
+            sync_db,
+            binding_id,
+            actor=actor,
+        )
+    )
+    return {"binding_id": binding_id, "deleted_vectors": deleted}
 
 
 @router.get("/model-providers", response_model=list[ModelProviderResponse])
