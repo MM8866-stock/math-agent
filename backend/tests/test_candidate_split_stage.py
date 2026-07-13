@@ -145,6 +145,36 @@ def test_inline_answer_heading_variants_do_not_change_fingerprint(baseline_tail,
     )
 
 
+@pytest.mark.parametrize(
+    ("baseline_tail", "changed_tail"),
+    [
+        ("答案：A 解析：第一种过程", "答案：B 解析：另一种过程"),
+        ("参考答案 : A 解答 : 第一种过程", "参考答案 : B 解答 : 另一种过程"),
+        ("解析：第一种过程", "解析：另一种过程"),
+        ("解答 : 第一种过程", "解答 : 另一种过程"),
+        ("** 答案 ： A ** ** 解析 ： 第一种过程 **", "** 答案 ： B ** ** 解析 ： 另一种过程 **"),
+        ("**参考答案**: A **解答**: 第一种过程", "**参考答案**: B **解答**: 另一种过程"),
+    ],
+)
+def test_same_line_answer_labels_do_not_change_normalized_content_or_fingerprint(baseline_tail, changed_tail):
+    prefix = "1. 下列结论正确的是（ ） A. 甲 B. 乙 "
+    baseline = prefix + baseline_tail
+    changed = prefix + changed_tail
+
+    assert normalize_stem(baseline) == normalize_stem(changed) == "下列结论正确的是( )"
+    assert extract_options(baseline) == extract_options(changed) == ("甲", "乙")
+    assert question_fingerprint({"stem": baseline, "options": extract_options(baseline)}) == question_fingerprint(
+        {"stem": changed, "options": extract_options(changed)}
+    )
+
+
+def test_same_line_answer_words_in_ordinary_sentences_are_not_section_boundaries():
+    content = "1. 选择关于答案与解析方法的正确说法 A. 答案需要验证 B. 解析几何方法有效"
+
+    assert normalize_stem(content) == "选择关于答案与解析方法的正确说法"
+    assert extract_options(content) == ("答案需要验证", "解析几何方法有效")
+
+
 def test_incomplete_mineru_evidence_uses_real_quality_field_names():
     reasons = _mineru_reasons(
         {"covered_pages": [1], "pdf_pages": 2},

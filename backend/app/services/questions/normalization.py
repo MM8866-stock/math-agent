@@ -13,10 +13,14 @@ from app.models.question import QuestionType
 _FORMULA_RE = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$|\\\[(.+?)\\\]|\\\((.+?)\\\)", re.DOTALL)
 _OPTION_MARKER_RE = re.compile(r"(?<![A-Za-z0-9])([A-HＡ-Ｈ])\s*[\.．、:)）]\s*")
 _QUESTION_NO_RE = re.compile(r"^\s*(?:(?:第\s*)?([^\s.．、)）]+)\s*[.．、)）]\s*)")
+_ANSWER_LABEL_PATTERN = r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析|解答)"
 _ANSWER_SECTION_START_RE = re.compile(
-    r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:(?:\*\*|__)[^\S\n]*)?"
-    r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析)"
-    r"[^\S\n]*(?:(?:\*\*|__)[^\S\n]*)?(?=$|[:：])"
+    rf"(?mi)(?:"
+    rf"^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?(?:(?:\*\*|__)[^\S\n]*)?"
+    rf"{_ANSWER_LABEL_PATTERN}[^\S\n]*(?:(?:\*\*|__)[^\S\n]*)?(?=$|[:：])"
+    rf"|(?<=[^\S\n])(?:(?:\*\*|__)[^\S\n]*)?{_ANSWER_LABEL_PATTERN}"
+    rf"[^\S\n]*(?:(?:\*\*|__)[^\S\n]*)?[:：]"
+    rf")"
 )
 
 
