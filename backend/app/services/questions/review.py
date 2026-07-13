@@ -1,0 +1,312 @@
+"""候选题人工审核事务。"""
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import Identity
+from app.models import (
+    AuditEvent,
+    CandidateStatus,
+    ImportJob,
+    PaperQuestion,
+    Question,
+    QuestionCandidate,
+    QuestionEmbedding,
+    QuestionQuality,
+    QuestionType,
+)
+from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.publishing import PublishingError, publish_candidate
+from app.utils.errors import BusinessError, ErrorCode, coerce_enum
+
+
+async def candidate_or_404(
+    db: AsyncSession,
+    candidate_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> QuestionCandidate:
+    statement = select(QuestionCandidate).where(QuestionCandidate.id == candidate_id)
+    if for_update:
+        statement = statement.with_for_update()
+    candidate = await db.scalar(statement)
+    if candidate is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question candidate not found")
+    return candidate
+
+
+def assert_version(candidate: QuestionCandidate, version: int) -> None:
+    if candidate.version != version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Question candidate version conflict",
+        )
+
+
+async def update_candidate(
+    db: AsyncSession,
+    *,
+    candidate: QuestionCandidate,
+    values: dict,
+    identity: Identity,
+) -> QuestionCandidate:
+    changes: dict[str, dict[str, object]] = {}
+    if "question_type" in values and values["question_type"] is not None:
+        values["question_type"] = coerce_enum(
+            QuestionType,
+            values["question_type"],
+            "question_type",
+        )
+    for field, value in values.items():
+        old_value = getattr(candidate, field)
+        if old_value != value:
+            changes[field] = {
+                "old": _audit_value(old_value),
+                "new": _audit_value(value),
+            }
+            setattr(candidate, field, value)
+    if candidate.question_type is QuestionType.choice and not candidate.options_json:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Choice questions require options",
+        )
+    if changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}:
+        candidate.content_fingerprint = question_fingerprint(
+            {
+                "question_type": candidate.question_type,
+                "stem_text": candidate.stem_text,
+                "options_json": candidate.options_json,
+                "formulas": candidate.formulas,
+            }
+        )
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.edited",
+        changes=changes or None,
+    )
+    await db.flush()
+    return candidate
+
+
+async def approve_candidate(
+    db: AsyncSession,
+    *,
+    candidate: QuestionCandidate,
+    identity: Identity,
+) -> Question:
+    job = await db.get(ImportJob, candidate.import_job_id)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    existing = await linked_question(db, candidate.id, for_update=True)
+    if existing is not None:
+        if existing.quality_status is QuestionQuality.provisional:
+            existing.quality_status = QuestionQuality.active
+        existing.reviewed_by = identity.user_id
+        existing.reviewed_at = datetime.now(timezone.utc)
+        existing.updated_by = identity.user_id
+        candidate.reviewed_by = identity.user_id
+        candidate.reviewed_at = datetime.now(timezone.utc)
+        await append_review_audit(
+            db,
+            candidate=candidate,
+            identity=identity,
+            action="review.approved",
+            question_id=existing.id,
+            paper_id=job.paper_id,
+            evidence={"route": "provisional"},
+        )
+        await db.flush()
+        return existing
+    if candidate.status is not CandidateStatus.review_required:
+        raise BusinessError(
+            ErrorCode.DRAFT_NOT_PUBLISHABLE,
+            "Candidate is not awaiting review",
+        )
+    embedding_version = await db.scalar(
+        select(QuestionEmbedding.embedding_version)
+        .where(QuestionEmbedding.candidate_id == candidate.id)
+        .order_by(QuestionEmbedding.created_at.desc())
+        .limit(1)
+    )
+    if embedding_version is None:
+        raise BusinessError(
+            ErrorCode.DRAFT_NOT_PUBLISHABLE,
+            "Candidate embedding is unavailable",
+        )
+    try:
+        publication = await db.run_sync(
+            lambda sync_db: publish_candidate(
+                sync_db,
+                candidate=candidate,
+                paper_id=job.paper_id,
+                job_id=job.id,
+                kind="active",
+                embedding_version=embedding_version,
+            )
+        )
+    except PublishingError as exc:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+    question = await db.get(Question, publication.question_id)
+    if question is None:
+        raise BusinessError(ErrorCode.INTERNAL_ERROR, "Published question not found")
+    now = datetime.now(timezone.utc)
+    question.created_by = identity.user_id
+    question.reviewed_by = identity.user_id
+    question.reviewed_at = now
+    question.updated_by = identity.user_id
+    candidate.reviewed_by = identity.user_id
+    candidate.reviewed_at = now
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.approved",
+        question_id=question.id,
+        paper_id=job.paper_id,
+        evidence={"route": "required"},
+    )
+    await db.flush()
+    return question
+
+
+async def link_duplicate(
+    db: AsyncSession,
+    *,
+    candidate: QuestionCandidate,
+    question_id: uuid.UUID,
+    identity: Identity,
+) -> QuestionCandidate:
+    question = await db.get(Question, question_id)
+    if question is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    job = await db.get(ImportJob, candidate.import_job_id)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    relation = await db.scalar(
+        select(PaperQuestion)
+        .where(PaperQuestion.candidate_id == candidate.id)
+        .with_for_update()
+    )
+    if relation is None:
+        relation = await db.scalar(
+            select(PaperQuestion)
+            .where(
+                PaperQuestion.paper_id == job.paper_id,
+                PaperQuestion.source_order == candidate.source_order,
+            )
+            .with_for_update()
+        )
+        if relation is not None and relation.candidate_id != candidate.id:
+            raise BusinessError(
+                ErrorCode.DUPLICATE_PUBLISH,
+                "Paper question source order is already linked",
+            )
+    if relation is None:
+        relation = PaperQuestion(
+            paper_id=job.paper_id,
+            question_id=question.id,
+            candidate_id=candidate.id,
+            source_order=candidate.source_order,
+            question_no=candidate.question_no,
+            page_range=candidate.page_range,
+            markdown_span=candidate.markdown_span,
+            block_ids=candidate.block_ids,
+            source_evidence={"review_link": True},
+            linked_by_job_id=job.id,
+        )
+        db.add(relation)
+    else:
+        relation.question_id = question.id
+        relation.source_evidence = {"review_link": True}
+    candidate.status = CandidateStatus.duplicate
+    candidate.duplicate_of_question_id = question.id
+    candidate.duplicate_evidence = {"review_link": True}
+    candidate.reviewed_by = identity.user_id
+    candidate.reviewed_at = datetime.now(timezone.utc)
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.duplicate_linked",
+        question_id=question.id,
+        paper_id=job.paper_id,
+        evidence={"question_id": str(question.id)},
+    )
+    await db.flush()
+    return candidate
+
+
+async def reject_candidate(
+    db: AsyncSession,
+    *,
+    candidate: QuestionCandidate,
+    reason: str,
+    identity: Identity,
+) -> QuestionCandidate:
+    candidate.status = CandidateStatus.rejected
+    candidate.reviewed_by = identity.user_id
+    candidate.reviewed_at = datetime.now(timezone.utc)
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.rejected",
+        reason=reason,
+    )
+    await db.flush()
+    return candidate
+
+
+async def linked_question(
+    db: AsyncSession,
+    candidate_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> Question | None:
+    statement = (
+        select(Question)
+        .join(PaperQuestion, PaperQuestion.question_id == Question.id)
+        .where(PaperQuestion.candidate_id == candidate_id)
+    )
+    if for_update:
+        statement = statement.with_for_update(of=Question)
+    return await db.scalar(statement)
+
+
+async def append_review_audit(
+    db: AsyncSession,
+    *,
+    candidate: QuestionCandidate,
+    identity: Identity,
+    action: str,
+    changes: dict | None = None,
+    evidence: dict | None = None,
+    reason: str | None = None,
+    question_id: uuid.UUID | None = None,
+    paper_id: uuid.UUID | None = None,
+) -> None:
+    db.add(
+        AuditEvent(
+            entity_type="question_candidate",
+            entity_id=candidate.id,
+            action=action,
+            actor_user_id=identity.user_id,
+            actor_role=identity.role.value,
+            changes=changes,
+            evidence=evidence,
+            reason=reason,
+            candidate_id=candidate.id,
+            import_job_id=candidate.import_job_id,
+            question_id=question_id,
+            paper_id=paper_id,
+        )
+    )
+
+
+def _audit_value(value):
+    return value.value if hasattr(value, "value") else value
