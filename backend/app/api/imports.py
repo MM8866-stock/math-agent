@@ -76,6 +76,8 @@ class ZjwBatchResponse(BaseModel):
 
 class ReprocessRequest(BaseModel):
     mode: str
+    source_job_id: uuid.UUID | None = None
+    markdown_artifact_id: uuid.UUID | None = None
 
 
 @router.get("")
@@ -88,7 +90,8 @@ async def list_jobs(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    return {"items": await list_import_jobs(db, status=status, source=source, title=title, page=page, page_size=page_size), "page": page, "page_size": page_size}
+    result = await list_import_jobs(db, status=status, source=source, title=title, page=page, page_size=page_size)
+    return {**result, "page": page, "page_size": page_size}
 
 
 @router.get("/{job_id}")
@@ -111,7 +114,7 @@ async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_c
 
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
-    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity)
+    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id)
     dispatch_import_job.delay(str(job.id))
     return await get_import_job(db, job.id)
 
