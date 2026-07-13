@@ -1,0 +1,236 @@
+"""试卷资源查询投影。"""
+
+import uuid
+
+from sqlalchemy import func, or_, select
+
+from app.models import (
+    AuditEvent,
+    ImportJob,
+    Paper,
+    PaperQuestion,
+    Question,
+    QuestionCandidate,
+)
+from app.utils.errors import BusinessError, ErrorCode
+
+
+async def paper_or_404(db, paper_id: uuid.UUID, *, for_update: bool = False) -> Paper:
+    statement = select(Paper).where(Paper.id == paper_id)
+    if for_update:
+        statement = statement.with_for_update()
+    paper = await db.scalar(statement)
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    return paper
+
+
+async def list_papers(
+    db,
+    *,
+    q=None,
+    subject=None,
+    grade=None,
+    exam_year=None,
+    region=None,
+    exam_type=None,
+    source=None,
+    page=1,
+    page_size=20,
+):
+    counts = (
+        select(
+            PaperQuestion.paper_id.label("paper_id"),
+            func.count(PaperQuestion.id).label("question_count"),
+        )
+        .group_by(PaperQuestion.paper_id)
+        .subquery()
+    )
+    statement = select(
+        Paper,
+        func.coalesce(counts.c.question_count, 0),
+    ).outerjoin(counts, counts.c.paper_id == Paper.id)
+    if q:
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        statement = statement.where(
+            or_(
+                Paper.paper_title.ilike(pattern, escape="\\"),
+                Paper.source_title.ilike(pattern, escape="\\"),
+                Paper.original_filename.ilike(pattern, escape="\\"),
+            )
+        )
+    filters = {
+        Paper.subject: subject,
+        Paper.grade: grade,
+        Paper.exam_year: exam_year,
+        Paper.region: region,
+        Paper.exam_type: exam_type,
+        Paper.source_provider: source,
+    }
+    for column, value in filters.items():
+        if value is not None:
+            statement = statement.where(column == value)
+    total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    rows = (
+        await db.execute(
+            statement.order_by(Paper.created_at.desc(), Paper.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return {
+        "items": [serialize_paper(paper, question_count=count) for paper, count in rows],
+        "total": total or 0,
+    }
+
+
+async def paper_detail(db, paper_id: uuid.UUID):
+    paper = await paper_or_404(db, paper_id)
+    question_count = await db.scalar(
+        select(func.count(PaperQuestion.id)).where(PaperQuestion.paper_id == paper.id)
+    )
+    return serialize_paper(paper, detail=True, question_count=question_count or 0)
+
+
+async def paper_questions(db, paper_id: uuid.UUID):
+    await paper_or_404(db, paper_id)
+    rows = (
+        await db.execute(
+            select(PaperQuestion, Question, QuestionCandidate)
+            .join(Question, Question.id == PaperQuestion.question_id)
+            .outerjoin(
+                QuestionCandidate,
+                QuestionCandidate.id == PaperQuestion.candidate_id,
+            )
+            .where(PaperQuestion.paper_id == paper_id)
+            .order_by(PaperQuestion.source_order, PaperQuestion.id)
+        )
+    ).all()
+    return {
+        "items": [
+            {
+                "question_id": question.id,
+                "question_number": question.question_number,
+                "source_order": relation.source_order,
+                "question_no": relation.question_no,
+                "question_type": question.question_type.value,
+                "stem_text": question.stem_text,
+                "quality_status": question.quality_status.value,
+                "candidate_id": candidate.id if candidate is not None else None,
+                "candidate_status": (
+                    candidate.status.value if candidate is not None else None
+                ),
+                "duplicate_of_question_id": (
+                    candidate.duplicate_of_question_id
+                    if candidate is not None
+                    else None
+                ),
+            }
+            for relation, question, candidate in rows
+        ]
+    }
+
+
+async def processing_history(db, paper_id: uuid.UUID):
+    paper = await paper_or_404(db, paper_id)
+    jobs = (
+        await db.scalars(
+            select(ImportJob)
+            .where(ImportJob.paper_id == paper.id)
+            .order_by(ImportJob.created_at.desc(), ImportJob.id.desc())
+        )
+    ).all()
+    return {
+        "items": [
+            {
+                "id": job.id,
+                "job_type": job.job_type.value,
+                "status": job.status.value,
+                "stage": job.current_stage.value if job.current_stage else None,
+                "progress": float(job.progress),
+                "error_code": job.error_code,
+                "parent_job_id": job.parent_job_id,
+                "is_current_result": job.id == paper.current_result_job_id,
+                "started_at": job.started_at,
+                "finished_at": job.finished_at,
+                "created_at": job.created_at,
+            }
+            for job in jobs
+        ]
+    }
+
+
+async def paper_audit_events(db, paper_id: uuid.UUID):
+    await paper_or_404(db, paper_id)
+    events = (
+        await db.scalars(
+            select(AuditEvent)
+            .where(
+                or_(
+                    AuditEvent.paper_id == paper_id,
+                    (AuditEvent.entity_type == "paper")
+                    & (AuditEvent.entity_id == paper_id),
+                )
+            )
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        )
+    ).all()
+    return {
+        "items": [
+            {
+                "id": event.id,
+                "action": event.action,
+                "actor_user_id": event.actor_user_id,
+                "actor_role": event.actor_role,
+                "changes": event.changes,
+                "reason": event.reason,
+                "evidence": event.evidence,
+                "created_at": event.created_at,
+            }
+            for event in events
+        ]
+    }
+
+
+def serialize_paper(paper: Paper, *, detail=False, question_count=0):
+    result = {
+        "id": paper.id,
+        "paper_title": paper.paper_title,
+        "source_provider": paper.source_provider,
+        "subject": paper.subject,
+        "stage": paper.stage,
+        "grade": paper.grade,
+        "semester": paper.semester,
+        "exam_year": paper.exam_year,
+        "region": paper.region,
+        "exam_type": paper.exam_type,
+        "source_citation": source_citation(paper),
+        "question_count": question_count,
+        "current_result_job_id": paper.current_result_job_id,
+        "version": paper.version,
+        "created_at": paper.created_at,
+        "updated_at": paper.updated_at,
+    }
+    if detail:
+        result["source_info"] = {
+            "source_external_id": paper.source_external_id,
+            "source_title": paper.source_title,
+            "original_filename": paper.original_filename,
+            "source_url": paper.source_url,
+            "canonical_url": paper.canonical_url,
+            "standard_file_id": paper.standard_file_id,
+            "content_hash": paper.content_hash,
+        }
+    return result
+
+
+def source_citation(paper: Paper) -> str | None:
+    parts = []
+    if paper.exam_year is not None:
+        parts.append(f"{paper.exam_year}年")
+    if paper.region:
+        parts.append(paper.region)
+    if paper.exam_type:
+        parts.append(paper.exam_type)
+    return "".join(parts) or None
