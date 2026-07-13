@@ -56,6 +56,7 @@ def test_extract_archive_rejects_zip_slip(tmp_path):
         client.extract_archive(archive.getvalue(), tmp_path / "out", batch_id="batch")
 
     assert raised.value.code == "MINERU_ARCHIVE_UNSAFE"
+    assert raised.value.retryable is False
     assert not (tmp_path / "escape.md").exists()
 
 
@@ -69,6 +70,44 @@ def test_extract_archive_rejects_compression_bomb(tmp_path):
         client.extract_archive(archive.getvalue(), tmp_path / "out", batch_id="batch")
 
     assert raised.value.code == "MINERU_ARCHIVE_TOO_LARGE"
+    assert raised.value.retryable is False
+
+
+def test_invalid_json_response_is_not_retryable():
+    response = httpx.Response(
+        200,
+        content=b"not-json",
+        request=httpx.Request("GET", "https://mineru.example/result"),
+    )
+
+    with pytest.raises(MinerUError) as raised:
+        MinerUClient(token="token")._json_response(response)
+
+    assert raised.value.code == "MINERU_RESPONSE_INVALID"
+    assert raised.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_temporary_http_failure_remains_retryable(monkeypatch):
+    response = httpx.Response(
+        503,
+        request=httpx.Request("GET", "https://mineru.example/result"),
+    )
+
+    class FakeHttpClient:
+        async def request(self, method, url, **kwargs):
+            return response
+
+    client = MinerUClient(base_url="https://mineru.example", token="token")
+    monkeypatch.setattr(client, "_validate_url", lambda *args, **kwargs: None)
+
+    with pytest.raises(MinerUError) as raised:
+        await client._request_with_retry(
+            FakeHttpClient(), "GET", "https://mineru.example/result"
+        )
+
+    assert raised.value.code == "MINERU_HTTP_TEMPORARY"
+    assert raised.value.retryable is True
 
 
 @pytest.mark.asyncio
@@ -108,6 +147,7 @@ async def test_result_archive_download_streams_and_stops_at_size_limit(
         )
 
     assert raised.value.code == "MINERU_RESPONSE_TOO_LARGE"
+    assert raised.value.retryable is False
     assert not list(tmp_path.glob("*.zip"))
 
 

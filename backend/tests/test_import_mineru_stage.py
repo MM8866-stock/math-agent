@@ -126,6 +126,7 @@ def test_invalid_mineru_outputs_fail_quality_gate(tmp_path, mutate, code):
         validate_mineru_result(result, pdf_page_count=1)
 
     assert raised.value.code == code
+    assert raised.value.retryable is False
 
 
 def test_content_list_with_only_page_metadata_fails(tmp_path):
@@ -173,6 +174,80 @@ def test_last_page_text_missing_from_markdown_is_silent_truncation(tmp_path):
         validate_mineru_result(result, pdf_page_count=2)
 
     assert raised.value.code == "MINERU_QUALITY_FAILED"
+
+
+def test_middle_page_metadata_only_does_not_count_as_page_coverage(tmp_path):
+    result = _result(
+        tmp_path,
+        markdown="# 试卷\n\n第 1 页完整内容。\n\n第 3 页完整内容。\n",
+    )
+    result.content_list_path.write_text(
+        json.dumps(
+            [
+                {"page_idx": 0, "type": "text", "text": "第 1 页完整内容。"},
+                {"page_idx": 1, "type": "page_info", "page_size": [1000, 1400]},
+                {"page_idx": 2, "type": "text", "text": "第 3 页完整内容。"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=3)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+    assert raised.value.retryable is False
+
+
+@pytest.mark.parametrize("reference", ["images/missing.png", "../outside.png"])
+def test_content_list_image_reference_must_be_safe_existing_file(
+    tmp_path, reference
+):
+    result = _result(tmp_path, markdown="# 试卷\n\n第 1 页图片题。\n")
+    result.content_list_path.write_text(
+        json.dumps(
+            [{"page_idx": 0, "type": "image", "img_path": reference}],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+    assert raised.value.retryable is False
+
+
+@pytest.mark.parametrize("reference", ["images/missing.png", "../outside.png"])
+def test_markdown_image_reference_must_be_safe_existing_file(tmp_path, reference):
+    result = _result(
+        tmp_path,
+        markdown=f"# 试卷\n\n第 1 题：$x+1=2$\n\n![]({reference})\n",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+    assert raised.value.retryable is False
+
+
+def test_markdown_image_symlink_outside_unpack_root_fails(tmp_path):
+    result = _result(
+        tmp_path,
+        markdown="# 试卷\n\n第 1 题：$x+1=2$\n\n![](images/link.png)\n",
+    )
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"png")
+    (result.asset_dir / "images" / "link.png").symlink_to(outside)
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+    assert raised.value.retryable is False
 
 
 @pytest.mark.parametrize("flag", ["is_truncated", "truncated"])

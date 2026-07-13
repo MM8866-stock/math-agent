@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
+import stat
 
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports.stages.prepare_pdf import ImportStageError
@@ -32,43 +33,39 @@ def validate_mineru_result(result: MinerUResult, *, pdf_page_count: int) -> dict
     markdown_path = result.markdown_path
     content_path = result.content_list_path
     if not markdown_path or not markdown_path.is_file() or not content_path or not content_path.is_file():
-        raise ImportStageError("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出缺少 Markdown 或结构化 JSON")
+        raise _quality_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出缺少 Markdown 或结构化 JSON")
     try:
         markdown = markdown_path.read_text(encoding="utf-8")
         content = json.loads(content_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ImportStageError("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出损坏") from exc
+        raise _quality_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出损坏") from exc
     if len(markdown.strip()) < 12 or not isinstance(content, list) or not content:
-        raise ImportStageError("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出内容不完整")
-    pages = _page_numbers(content)
-    if not pages or min(pages) < 1 or max(pages) > pdf_page_count or pages != set(range(1, pdf_page_count + 1)):
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 页码覆盖不完整")
+        raise _quality_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出内容不完整")
+    asset_root = (result.asset_dir or markdown_path.parent).resolve()
     blocks = _content_blocks(content)
-    meaningful = [block for block in blocks if _is_meaningful(block)]
+    meaningful = [block for block in blocks if _is_meaningful(block, asset_root)]
     if not meaningful:
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 结构化结果缺少有效题面内容")
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 结构化结果缺少有效题面内容")
+    pages = {_block_page(block) for block in meaningful}
+    if not pages or min(pages) < 1 or max(pages) > pdf_page_count or pages != set(range(1, pdf_page_count + 1)):
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 页码覆盖不完整")
     if any(_explicitly_truncated(block) for block in blocks):
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 结构化结果标记为截断")
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 结构化结果标记为截断")
     last_page_blocks = [block for block in meaningful if _block_page(block) == pdf_page_count]
     if not last_page_blocks:
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 末页缺少有效内容证据")
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 末页缺少有效内容证据")
     last_block = last_page_blocks[-1]
     last_text = _block_text(last_block)
     if last_text and not _tail_present(markdown, last_text):
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU Markdown 缺少末页最终内容")
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU Markdown 缺少末页最终内容")
     if _TRUNCATION_RE.search(markdown.rstrip()) or _last_block_looks_cut(last_block):
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU Markdown 疑似被截断")
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU Markdown 疑似被截断")
     if not _formula_delimiters_balanced(markdown):
-        raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 公式引用损坏")
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 公式引用损坏")
     image_count = 0
     for raw_reference in _IMAGE_RE.findall(markdown):
         reference = raw_reference.split()[0].strip("<>")
-        path = PurePosixPath(reference)
-        if path.is_absolute() or ".." in path.parts or ":" in reference:
-            raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 图片引用路径不安全")
-        target = (result.asset_dir or markdown_path.parent).joinpath(*path.parts)
-        if not target.is_file():
-            raise ImportStageError("MINERU_QUALITY_FAILED", "MinerU 图片引用不存在")
+        _validate_image_reference(reference, asset_root)
         image_count += 1
     return {
         "markdown_chars": len(markdown),
@@ -132,16 +129,39 @@ def _block_text(block: dict) -> str:
     return ""
 
 
-def _is_meaningful(block: dict) -> bool:
+def _is_meaningful(block: dict, asset_root: Path) -> bool:
     block_type = str(block.get("type") or block.get("category") or "").lower()
     if block_type not in _MEANINGFUL_TYPES:
         return False
     if _block_text(block):
         return True
-    return any(
-        isinstance(block.get(key), str) and block[key].strip()
-        for key in ("img_path", "image_path", "path")
-    )
+    if block_type not in {"image", "figure"}:
+        return False
+    for key in ("img_path", "image_path", "path"):
+        reference = block.get(key)
+        if isinstance(reference, str) and reference.strip():
+            _validate_image_reference(reference.strip(), asset_root)
+            return True
+    return False
+
+
+def _validate_image_reference(reference: str, asset_root: Path) -> None:
+    path = PurePosixPath(reference)
+    if path.is_absolute() or ".." in path.parts or ":" in reference:
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 图片引用路径不安全")
+    target = asset_root.joinpath(*path.parts)
+    try:
+        resolved = target.resolve(strict=True)
+        resolved.relative_to(asset_root)
+        mode = target.lstat().st_mode
+    except (FileNotFoundError, OSError, ValueError):
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 图片引用不存在或越界") from None
+    if not stat.S_ISREG(mode):
+        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 图片引用不是普通文件")
+
+
+def _quality_error(code: str, message: str) -> ImportStageError:
+    return ImportStageError(code, message, retryable=False)
 
 
 def _explicitly_truncated(block: dict) -> bool:

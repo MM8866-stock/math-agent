@@ -32,7 +32,7 @@ _ALLOWED_ASSET_DIRS = {"images", "page_images", "pages"}
 class MinerUError(BusinessError):
     """可安全上抛且不包含凭据或本地绝对路径的 MinerU 错误。"""
 
-    def __init__(self, code: str, message: str, *, retryable: bool = True) -> None:
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
         self.retryable = retryable
         super().__init__(ErrorCode.OCR_SERVICE_UNAVAILABLE, message)
         self.code = code
@@ -195,7 +195,9 @@ class MinerUClient:
                                 await asyncio.sleep(0.05 * (attempt + 1))
                                 continue
                             raise MinerUError(
-                                "MINERU_HTTP_TEMPORARY", "MinerU 临时 HTTP 错误"
+                                "MINERU_HTTP_TEMPORARY",
+                                "MinerU 临时 HTTP 错误",
+                                retryable=True,
                             )
                         if 400 <= response.status_code < 500:
                             raise MinerUError(
@@ -227,7 +229,9 @@ class MinerUClient:
                     destination.unlink(missing_ok=True)
                     if attempt == 2:
                         raise MinerUError(
-                            "MINERU_HTTP_TEMPORARY", "MinerU 临时网络错误"
+                            "MINERU_HTTP_TEMPORARY",
+                            "MinerU 临时网络错误",
+                            retryable=True,
                         ) from exc
                     await asyncio.sleep(0.05 * (attempt + 1))
             raise AssertionError("unreachable")
@@ -245,12 +249,20 @@ class MinerUClient:
                 response = await client.request(method, url, **kwargs)
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 if attempt == 2:
-                    raise MinerUError("MINERU_HTTP_TEMPORARY", "MinerU 临时网络错误") from exc
+                    raise MinerUError(
+                        "MINERU_HTTP_TEMPORARY",
+                        "MinerU 临时网络错误",
+                        retryable=True,
+                    ) from exc
                 await asyncio.sleep(0.05 * (attempt + 1))
                 continue
             if response.status_code in {408, 425, 429} or 500 <= response.status_code < 600:
                 if attempt == 2:
-                    raise MinerUError("MINERU_HTTP_TEMPORARY", "MinerU 临时 HTTP 错误")
+                    raise MinerUError(
+                        "MINERU_HTTP_TEMPORARY",
+                        "MinerU 临时 HTTP 错误",
+                        retryable=True,
+                    )
                 await asyncio.sleep(0.05 * (attempt + 1))
                 continue
             if 400 <= response.status_code < 500:
