@@ -175,22 +175,31 @@ def run_process_group(
 
 
 def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: float) -> None:
-    if process.poll() is not None:
-        process.wait()
-        return
+    process_group_id = process.pid
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        os.killpg(process_group_id, signal.SIGTERM)
     except ProcessLookupError:
-        process.wait()
-        return
-    try:
-        process.wait(timeout=grace_seconds)
-    except subprocess.TimeoutExpired:
+        pass
+    deadline = time.monotonic() + grace_seconds
+    while time.monotonic() < deadline and _process_group_exists(process_group_id):
+        time.sleep(0.02)
+    if _process_group_exists(process_group_id):
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(process_group_id, signal.SIGKILL)
         except ProcessLookupError:
             pass
+    try:
         process.wait()
+    except ProcessLookupError:
+        pass
+
+
+def _process_group_exists(process_group_id: int) -> bool:
+    try:
+        os.killpg(process_group_id, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def render_html_to_pdf(

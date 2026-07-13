@@ -14,6 +14,7 @@ import pytest
 
 from app.services.zjw.paper_renderer import (
     PaperRenderScriptReport,
+    ProcessGroupCancelled,
     ZjwPaperRenderError,
     ZjwPlaywrightPaperRunner,
     render_html_to_pdf,
@@ -155,6 +156,40 @@ def test_process_group_timeout_terminates_child_tree(tmp_path):
 
     with pytest.raises(subprocess.TimeoutExpired):
         run_process_group(command, timeout_seconds=0.3, terminate_grace_seconds=0.1)
+
+    child_pid = int(child_pid_path.read_text())
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and _pid_exists(child_pid):
+        time.sleep(0.05)
+    assert not _pid_exists(child_pid)
+
+
+def test_process_group_cancel_cleans_descendant_after_leader_already_exited(tmp_path):
+    child_pid_path = tmp_path / "orphan-child.pid"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import pathlib,subprocess,sys; "
+            "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+            f"pathlib.Path({str(child_pid_path)!r}).write_text(str(p.pid))"
+        ),
+    ]
+
+    def cancel_after_leader_exit() -> bool:
+        deadline = time.monotonic() + 2
+        while not child_pid_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        return True
+
+    with pytest.raises(ProcessGroupCancelled):
+        run_process_group(
+            command,
+            timeout_seconds=5,
+            terminate_grace_seconds=0.1,
+            cancel_requested=cancel_after_leader_exit,
+        )
 
     child_pid = int(child_pid_path.read_text())
     deadline = time.monotonic() + 2
