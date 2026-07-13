@@ -6,6 +6,7 @@ Revises: 0018_shared_bank_foundation
 
 from __future__ import annotations
 
+import re
 import uuid
 
 from alembic import op
@@ -20,6 +21,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    _require_pgvector_0_8(op.get_bind())
     op.create_table(
         "model_provider_revisions",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
@@ -73,6 +75,18 @@ def upgrade() -> None:
                 api_key_mask=provider["api_key_mask"],
                 created_by=provider["updated_by"],
             )
+        )
+
+
+def _require_pgvector_0_8(connection) -> None:
+    version = connection.execute(
+        sa.text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+    ).scalar_one_or_none()
+    matched = re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)?", version or "")
+    if matched is None or tuple(map(int, matched.groups())) < (0, 8):
+        raise RuntimeError(
+            "pgvector 0.8 or later is required; upgrade pgvector before applying "
+            "the provider revisions migration"
         )
 
 

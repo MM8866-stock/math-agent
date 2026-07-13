@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-import math
 from typing import Any, Callable
 
 import httpx
 
+from app.clients.embedding_validation import (
+    is_degenerate_embedding_vector,
+    is_valid_embedding_vector,
+)
 from app.services.settings.model_providers import ModelProviderHttpGateway
 
 EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
@@ -18,7 +21,6 @@ MAX_BATCH_SIZE = 64
 MAX_ATTEMPTS = 3
 REQUEST_TIMEOUT_SECONDS = 60.0
 RETRY_DELAYS_SECONDS = (0.5, 1.0)
-MIN_EMBEDDING_L2_NORM = 1e-12
 
 
 class EmbeddingError(RuntimeError):
@@ -202,15 +204,16 @@ def _validated_vectors(payload: Any, *, expected_count: int) -> list[list[float]
         raw_vector = item.get("embedding")
         if not isinstance(raw_vector, list) or len(raw_vector) != EMBEDDING_DIMENSION:
             raise EmbeddingError("invalid embedding response", retryable=False)
-        if any(
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            for value in raw_vector
-        ):
+        if not is_valid_embedding_vector(raw_vector, dimension=EMBEDDING_DIMENSION):
+            if is_degenerate_embedding_vector(
+                raw_vector,
+                dimension=EMBEDDING_DIMENSION,
+            ):
+                raise EmbeddingError(
+                    "embedding vector norm is too small",
+                    retryable=False,
+                )
             raise EmbeddingError("invalid embedding response", retryable=False)
         vector = [float(value) for value in raw_vector]
-        if math.sqrt(sum(value * value for value in vector)) <= MIN_EMBEDDING_L2_NORM:
-            raise EmbeddingError("embedding vector norm is too small", retryable=False)
         vectors.append(vector)
     return vectors

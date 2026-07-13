@@ -147,6 +147,102 @@ def test_top_twenty_uses_formal_owner_active_version_and_stable_limit(sync_sessi
         )
 
 
+def test_top_twenty_falls_back_to_exact_search_after_ann_filtering(
+    sync_session_factory,
+):
+    query_vector = [1.0, *([0.0] * 1023)]
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        for _ in range(80):
+            _add_question_embedding_with_vector(
+                session,
+                embedding_version="nearer-legacy-version",
+                vector=query_vector,
+            )
+        expected_questions = [
+            _add_question_embedding_with_vector(
+                session,
+                embedding_version=snapshot.embedding_version,
+                vector=[1.0, float(index + 1) / 100, *([0.0] * 1022)],
+            )
+            for index in range(20)
+        ]
+        session.commit()
+        session.execute(text("ANALYZE question_embeddings"))
+        session.execute(text("SET LOCAL enable_seqscan = off"))
+        session.execute(text("SET LOCAL hnsw.ef_search = 1"))
+        session.execute(text("SET LOCAL hnsw.max_scan_tuples = 1"))
+
+        matches = find_similar_questions(
+            session,
+            query_vector,
+            embedding_version=snapshot.embedding_version,
+            limit=20,
+        )
+
+        assert [match.question_id for match in matches] == [
+            question.id for question in expected_questions
+        ]
+        assert [match.distance for match in matches] == sorted(
+            match.distance for match in matches
+        )
+
+
+def test_top_twenty_reruns_exact_search_when_strict_ann_is_short():
+    expected_id = uuid.uuid4()
+    exact_id = uuid.uuid4()
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+    class StrictAnnSession:
+        def __init__(self):
+            self.statements = []
+            self.searches = 0
+
+        def execute(self, statement):
+            self.statements.append(str(statement))
+            if getattr(statement, "text", "").startswith("SET LOCAL"):
+                return Result([])
+            self.searches += 1
+            if self.searches == 1:
+                return Result(
+                    [
+                        SimpleNamespace(
+                            question_id=expected_id,
+                            embedding_version="embedding-v1",
+                            distance=0.01,
+                        )
+                    ]
+                )
+            return Result(
+                [
+                    SimpleNamespace(
+                        question_id=exact_id,
+                        embedding_version="embedding-v1",
+                        distance=0.02,
+                    )
+                ]
+            )
+
+    session = StrictAnnSession()
+    matches = find_similar_questions(
+        session,
+        VECTOR,
+        embedding_version="embedding-v1",
+        limit=2,
+    )
+
+    assert [match.question_id for match in matches] == [exact_id]
+    assert any("enable_indexscan = off" in statement for statement in session.statements)
+    assert any("enable_indexonlyscan = off" in statement for statement in session.statements)
+    assert any("enable_bitmapscan = off" in statement for statement in session.statements)
+
+
 def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_factory):
     with sync_session_factory() as session:
         job, candidates, snapshot = _seed_job(session, candidate_count=1)
@@ -573,6 +669,19 @@ def _seed_job(session, *, candidate_count: int):
 
 
 def _add_question_embedding(session, *, embedding_version: str) -> Question:
+    return _add_question_embedding_with_vector(
+        session,
+        embedding_version=embedding_version,
+        vector=VECTOR,
+    )
+
+
+def _add_question_embedding_with_vector(
+    session,
+    *,
+    embedding_version: str,
+    vector: list[float],
+) -> Question:
     question = Question(
         question_type=QuestionType.choice,
         stem_text=f"正式题 {uuid.uuid4()}",
@@ -588,7 +697,7 @@ def _add_question_embedding(session, *, embedding_version: str) -> Question:
             output_dtype="float",
             embedding_version=embedding_version,
             content_hash=uuid.uuid4().hex,
-            embedding=VECTOR,
+            embedding=vector,
         )
     )
     return question

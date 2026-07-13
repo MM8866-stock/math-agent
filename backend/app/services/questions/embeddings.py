@@ -236,7 +236,7 @@ def find_similar_questions(
         return []
     db.execute(text("SET LOCAL hnsw.iterative_scan = 'strict_order'"))
     distance = QuestionEmbedding.embedding.cosine_distance(candidate_embedding)
-    rows = db.execute(
+    statement = (
         select(
             QuestionEmbedding.question_id,
             QuestionEmbedding.embedding_version,
@@ -248,7 +248,13 @@ def find_similar_questions(
         )
         .order_by(distance, QuestionEmbedding.question_id)
         .limit(effective_limit)
-    ).all()
+    )
+    rows = db.execute(statement).all()
+    if len(rows) < effective_limit:
+        db.execute(text("SET LOCAL enable_indexscan = off"))
+        db.execute(text("SET LOCAL enable_indexonlyscan = off"))
+        db.execute(text("SET LOCAL enable_bitmapscan = off"))
+        rows = db.execute(statement).all()
     return [
         SimilarQuestion(
             question_id=row.question_id,

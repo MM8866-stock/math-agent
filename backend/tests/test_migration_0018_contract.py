@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+import importlib.util
+import json
 import os
 from pathlib import Path
 import uuid
@@ -162,6 +165,42 @@ def test_0019_declares_provider_revision_cutover():
     assert 'revision = "0019_provider_revisions"' in migration
     assert 'down_revision = "0018_shared_bank_foundation"' in migration
     assert "model_provider_revisions" in migration
+
+
+def test_0019_requires_pgvector_0_8_or_newer():
+    migration = Path(
+        BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
+    ).read_text()
+
+    assert "extversion" in migration
+    assert "0.8" in migration
+    assert "upgrade pgvector" in migration.lower()
+
+
+def test_0019_rejects_pgvector_older_than_0_8():
+    migration = _load_0019_migration_module()
+
+    class Result:
+        def scalar_one_or_none(self):
+            return "0.7.4"
+
+    class Connection:
+        def execute(self, statement):
+            assert "extversion" in str(statement)
+            return Result()
+
+    with pytest.raises(RuntimeError, match="upgrade pgvector"):
+        migration._require_pgvector_0_8(Connection())
+
+
+def _load_0019_migration_module():
+    path = BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
+    spec = importlib.util.spec_from_file_location("migration_0019", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
@@ -351,6 +390,111 @@ def test_0019_backfills_revision_for_existing_provider():
                 admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
             )
         admin_engine.dispose()
+
+
+def test_0019_downgrade_rejects_import_job_snapshot_references():
+    with _temporary_migration_database("provider_revision_downgrade_blocked") as (
+        alembic_config,
+        database_engine,
+    ):
+        batch_id = uuid.uuid4()
+        paper_id = uuid.uuid4()
+        job_id = uuid.uuid4()
+        actor_id = uuid.uuid4()
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO import_batches (id, created_by, source, input_payload)
+                    VALUES (:id, :created_by, 'local_upload', '{}'::jsonb)
+                    """
+                ),
+                {"id": batch_id, "created_by": actor_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO papers (id, paper_title, source_provider)
+                    VALUES (:id, '迁移回退引用试卷', 'local_upload')
+                    """
+                ),
+                {"id": paper_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO import_jobs (id, batch_id, paper_id, job_type, stage_inputs)
+                    VALUES (
+                        :id, :batch_id, :paper_id, 'initial_import',
+                        CAST(:stage_inputs AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "id": job_id,
+                    "batch_id": batch_id,
+                    "paper_id": paper_id,
+                    "stage_inputs": json.dumps(
+                        {
+                            "embedding_binding_snapshot": {
+                                "provider_revision_id": str(uuid.uuid4())
+                            }
+                        }
+                    ),
+                },
+            )
+
+        with pytest.raises(RuntimeError, match="snapshots reference"):
+            command.downgrade(alembic_config, "0018_shared_bank_foundation")
+
+
+def test_0019_downgrade_succeeds_without_snapshot_references():
+    with _temporary_migration_database("provider_revision_downgrade_allowed") as (
+        alembic_config,
+        database_engine,
+    ):
+        command.downgrade(alembic_config, "0018_shared_bank_foundation")
+
+        with database_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == "0018_shared_bank_foundation"
+            assert connection.execute(
+                text("SELECT to_regclass('public.model_provider_revisions')")
+            ).scalar_one() is None
+
+
+@contextmanager
+def _temporary_migration_database(prefix):
+    admin_url = _admin_database_url()
+    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    database_name = f"questionbank_{prefix}_{uuid.uuid4().hex}"
+    database_url = admin_url.set(database=database_name)
+    database_engine = None
+    database_created = False
+    try:
+        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
+        database_created = True
+        alembic_config = Config()
+        alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+        alembic_config.set_main_option(
+            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
+        )
+        command.upgrade(alembic_config, "head")
+        database_engine = create_engine(database_url, pool_pre_ping=True)
+        yield alembic_config, database_engine
+    finally:
+        if database_engine is not None:
+            database_engine.dispose()
+        if database_created:
+            _execute_database_ddl(
+                admin_engine,
+                "DROP DATABASE {} WITH (FORCE)",
+                database_name,
+            )
+        admin_engine.dispose()
+
+
 def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
     expected_delete_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",

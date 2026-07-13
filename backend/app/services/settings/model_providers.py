@@ -3,7 +3,6 @@
 import asyncio
 import ipaddress
 import json
-import math
 import socket
 import ssl
 import time
@@ -20,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.clients.embedding_validation import is_valid_embedding_vector
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
@@ -708,15 +708,16 @@ async def _rotate_provider_secret_if_needed(
 ) -> None:
     if decrypted.needs_rotation:
         provider.api_key_ciphertext = encrypt_secret(decrypted.plaintext)
-        revisions = (
-            await db.scalars(
-                select(ModelProviderRevision).where(
-                    ModelProviderRevision.provider_id == provider.id
-                )
+    revisions = (
+        await db.scalars(
+            select(ModelProviderRevision).where(
+                ModelProviderRevision.provider_id == provider.id
             )
-        ).all()
-        for revision in revisions:
-            revision_secret = _decrypt_provider_secret(revision.api_key_ciphertext)
+        )
+    ).all()
+    for revision in revisions:
+        revision_secret = _decrypt_provider_secret(revision.api_key_ciphertext)
+        if revision_secret.needs_rotation:
             revision.api_key_ciphertext = encrypt_secret(revision_secret.plaintext)
 
 
@@ -727,16 +728,7 @@ def _embedding_is_valid(payload: object, *, expected_dimension: int) -> bool:
     if not isinstance(data, list) or not data or not isinstance(data[0], dict):
         return False
     embedding = data[0].get("embedding")
-    return (
-        isinstance(embedding, list)
-        and len(embedding) == expected_dimension
-        and all(
-            not isinstance(value, bool)
-            and isinstance(value, (int, float))
-            and math.isfinite(value)
-            for value in embedding
-        )
-    )
+    return is_valid_embedding_vector(embedding, dimension=expected_dimension)
 
 
 def _connection_test_response(
@@ -895,8 +887,7 @@ async def update_model_provider(
         assert body.api_key is not None
         provider.api_key_ciphertext = encrypt_secret(body.api_key)
         provider.api_key_mask = mask_secret(body.api_key)
-    else:
-        await _rotate_provider_secret_if_needed(db, provider, decrypted)
+    await _rotate_provider_secret_if_needed(db, provider, decrypted)
     provider.updated_by = actor.user_id
     try:
         async with db.begin_nested():

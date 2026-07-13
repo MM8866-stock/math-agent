@@ -706,6 +706,17 @@ def _embedding_response(dimension: int = 1024) -> httpx.Response:
     )
 
 
+def _embedding_response_with_vector(vector: list[float]) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": "embedding-request-123",
+            "model": "provider-response-model",
+            "data": [{"embedding": vector}],
+        },
+    )
+
+
 async def _create_provider(http_client, **overrides) -> dict:
     response = await http_client.post(
         "/api/v1/settings/model-providers",
@@ -1523,6 +1534,8 @@ async def test_provider_connection_test_uses_backend_key_and_validates_1024_vect
     "handler",
     [
         lambda request: _embedding_response(3),
+        lambda request: _embedding_response_with_vector([0.0] * 1024),
+        lambda request: _embedding_response_with_vector([1e-15] * 1024),
         lambda request: httpx.Response(
             401,
             json={"error": "rejected sk-provider-sensitive-1234"},
