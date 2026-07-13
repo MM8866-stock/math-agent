@@ -18,6 +18,7 @@ from app.database import get_async_session
 from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.model_provider_revision import ModelProviderRevision
 from app.models.review_policy import ReviewPolicy
 from app.services.secrets import decrypt_secret, encrypt_secret
 from app.utils.errors import BusinessError
@@ -1741,6 +1742,41 @@ async def test_provider_audit_events_never_store_plaintext_keys(http_client):
     assert "sk-provider-sensitive-1234" not in serialized
     assert "sk-audit-sensitive-9876" not in serialized
     assert "****9876" in serialized
+
+
+@pytest.mark.asyncio
+async def test_provider_key_replacement_creates_immutable_runtime_revision(http_client):
+    _install_model_http_mock(lambda request: _embedding_response())
+    provider = await _create_provider(http_client)
+
+    updated = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "version": provider["version"],
+            "api_url": "https://replacement.example/v1",
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-replacement-sensitive-5678",
+        },
+    )
+
+    assert updated.status_code == 200
+    assert "api_key_ciphertext" not in updated.text
+    async with TestSessionLocal() as session:
+        revisions = (
+            await session.scalars(
+                select(ModelProviderRevision)
+                .where(ModelProviderRevision.provider_id == uuid.UUID(provider["id"]))
+                .order_by(ModelProviderRevision.provider_version)
+            )
+        ).all()
+
+    assert [revision.provider_version for revision in revisions] == [1, 2]
+    assert revisions[0].api_base_url == "https://api.siliconflow.cn/v1"
+    assert decrypt_secret(revisions[0].api_key_ciphertext) == "sk-provider-sensitive-1234"
+    assert revisions[1].api_base_url == "https://replacement.example/v1"
+    assert decrypt_secret(revisions[1].api_key_ciphertext) == "sk-replacement-sensitive-5678"
 
 
 @pytest.mark.asyncio

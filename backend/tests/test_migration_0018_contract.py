@@ -24,6 +24,7 @@ EXPECTED_BUSINESS_TABLES = {
     "import_jobs",
     "model_bindings",
     "model_providers",
+    "model_provider_revisions",
     "paper_questions",
     "papers",
     "processing_artifacts",
@@ -153,6 +154,16 @@ def test_0018_declares_one_way_shared_bank_cutover():
     assert "CREATE EXTENSION IF NOT EXISTS vector" in migration
 
 
+def test_0019_declares_provider_revision_cutover():
+    migration = Path(
+        BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
+    ).read_text()
+
+    assert 'revision = "0019_provider_revisions"' in migration
+    assert 'down_revision = "0018_shared_bank_foundation"' in migration
+    assert "model_provider_revisions" in migration
+
+
 def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
     revision = migrated_database.execute(
         text("SELECT version_num FROM alembic_version")
@@ -175,7 +186,7 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
         ).scalars()
     )
 
-    assert revision == "0018_shared_bank_foundation"
+    assert revision == "0019_provider_revisions"
     assert EXPECTED_BUSINESS_TABLES <= tables
     assert not OBSOLETE_TABLES & tables
     assert not EXPECTED_BUSINESS_TABLES & tenant_tables
@@ -261,6 +272,85 @@ def test_0018_embeddings_use_vector_and_exactly_one_owner(migrated_database):
     assert "<>" in owner_check
 
 
+def test_0019_backfills_revision_for_existing_provider():
+    admin_url = _admin_database_url()
+    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    database_name = f"questionbank_provider_revision_{uuid.uuid4().hex}"
+    database_url = admin_url.set(database=database_name)
+    database_engine = None
+    database_created = False
+    provider_id = uuid.uuid4()
+    actor_id = uuid.uuid4()
+
+    try:
+        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
+        database_created = True
+        alembic_config = Config()
+        alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+        alembic_config.set_main_option(
+            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
+        )
+        command.upgrade(alembic_config, "0018_shared_bank_foundation")
+        database_engine = create_engine(database_url, pool_pre_ping=True)
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_providers (
+                        id, display_name, provider_type, api_base_url,
+                        api_key_ciphertext, api_key_mask, is_enabled, version,
+                        created_by, updated_by
+                    ) VALUES (
+                        :id, :display_name, :provider_type, :api_base_url,
+                        :api_key_ciphertext, :api_key_mask, true, 7,
+                        :created_by, :updated_by
+                    )
+                    """
+                ),
+                {
+                    "id": provider_id,
+                    "display_name": "迁移服务商",
+                    "provider_type": "siliconflow",
+                    "api_base_url": "https://api.example.com/v1",
+                    "api_key_ciphertext": b"legacy-ciphertext",
+                    "api_key_mask": "****1234",
+                    "created_by": actor_id,
+                    "updated_by": actor_id,
+                },
+            )
+        command.upgrade(alembic_config, "head")
+        with database_engine.connect() as connection:
+            revision = connection.execute(
+                text(
+                    """
+                    SELECT provider_version, provider_type, api_base_url,
+                           api_key_ciphertext, api_key_mask, created_by
+                    FROM model_provider_revisions
+                    WHERE provider_id = :provider_id
+                    """
+                ),
+                {"provider_id": provider_id},
+            ).mappings().one()
+
+        assert {
+            **dict(revision),
+            "api_key_ciphertext": bytes(revision["api_key_ciphertext"]),
+        } == {
+            "provider_version": 7,
+            "provider_type": "siliconflow",
+            "api_base_url": "https://api.example.com/v1",
+            "api_key_ciphertext": b"legacy-ciphertext",
+            "api_key_mask": "****1234",
+            "created_by": actor_id,
+        }
+    finally:
+        if database_engine is not None:
+            database_engine.dispose()
+        if database_created:
+            _execute_database_ddl(
+                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
+            )
+        admin_engine.dispose()
 def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
     expected_delete_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",

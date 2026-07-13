@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.model_provider_revision import ModelProviderRevision
 from app.schemas.settings import (
     ModelProviderCreate,
     ModelProviderResponse,
@@ -65,6 +66,18 @@ class ModelProviderSnapshot:
     api_key_ciphertext: bytes
     api_key_mask: str
     version: int
+
+
+def _record_provider_revision(provider: ModelProvider) -> ModelProviderRevision:
+    return ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=provider.updated_by,
+    )
 
 
 @dataclass(frozen=True)
@@ -607,6 +620,8 @@ async def create_model_provider(
         async with db.begin_nested():
             db.add(provider)
             await db.flush()
+            db.add(_record_provider_revision(provider))
+            await db.flush()
     except IntegrityError as exc:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
@@ -778,6 +793,8 @@ async def test_model_provider(
     if decrypted.needs_rotation:
         changes["key_reencrypted"] = True
         changes["key_mask"] = provider.api_key_mask
+    db.add(_record_provider_revision(provider))
+    await db.flush()
     await _append_connection_test_audit(
         db,
         provider=provider,
@@ -885,6 +902,8 @@ async def update_model_provider(
             key_mask=provider.api_key_mask,
             changes=build_changes(old_values, _auditable_values(provider)),
         )
+    db.add(_record_provider_revision(provider))
+    await db.flush()
     await append_audit_event(
         db,
         entity_type="model_provider",
@@ -953,6 +972,8 @@ async def disable_model_provider(
         if decrypted.needs_rotation:
             changes["key_reencrypted"] = True
             changes["key_mask"] = provider.api_key_mask
+        db.add(_record_provider_revision(provider))
+        await db.flush()
         await append_audit_event(
             db,
             entity_type="model_provider",

@@ -183,6 +183,35 @@ async def test_client_stops_before_next_batch_when_cancel_requested():
 
 
 @pytest.mark.asyncio
+async def test_client_prioritizes_cancellation_when_heartbeat_stops():
+    cancel_checks = 0
+    heartbeat_checks = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(2)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    def cancel_requested() -> bool:
+        nonlocal cancel_checks
+        cancel_checks += 1
+        return cancel_checks >= 3
+
+    def heartbeat() -> bool:
+        nonlocal heartbeat_checks
+        heartbeat_checks += 1
+        return heartbeat_checks == 1
+
+    with pytest.raises(EmbeddingError) as raised:
+        await _client(handler).embed(
+            ["题干"],
+            cancel_requested=cancel_requested,
+            heartbeat=heartbeat,
+        )
+
+    assert raised.value.code == "EMBEDDING_CANCELLED"
+
+
+@pytest.mark.asyncio
 async def test_client_rejects_overlong_single_input_before_http():
     calls = 0
 

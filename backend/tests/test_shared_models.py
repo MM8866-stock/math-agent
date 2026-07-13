@@ -31,6 +31,7 @@ from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.model_provider_revision import ModelProviderRevision
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.processing_artifact import ProcessingArtifact
@@ -54,6 +55,7 @@ ACTIVE_MODELS = (
     AuditEvent,
     ReviewPolicy,
     ModelProvider,
+    ModelProviderRevision,
     ModelBinding,
     EmbeddingRebuildJob,
 )
@@ -88,6 +90,7 @@ ACTIVE_MODEL_TABLES = {
     "import_jobs",
     "model_bindings",
     "model_providers",
+    "model_provider_revisions",
     "paper_questions",
     "papers",
     "processing_artifacts",
@@ -281,7 +284,7 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
 
-    assert revision == "0018_shared_bank_foundation"
+    assert revision == "0019_provider_revisions"
 
 
 def test_active_business_models_have_no_tenant_id():
@@ -395,7 +398,8 @@ def test_foreign_key_ondelete_actions_match_migration():
         ("import_jobs", "batch_id"): "CASCADE",
         ("import_jobs", "paper_id"): "RESTRICT",
         ("import_jobs", "parent_job_id"): "SET NULL",
-        ("model_bindings", "provider_id"): "RESTRICT",
+            ("model_bindings", "provider_id"): "RESTRICT",
+            ("model_provider_revisions", "provider_id"): "CASCADE",
         ("paper_questions", "candidate_id"): "SET NULL",
         ("paper_questions", "linked_by_job_id"): "SET NULL",
         ("paper_questions", "paper_id"): "CASCADE",

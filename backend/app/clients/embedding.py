@@ -141,6 +141,12 @@ class EmbeddingClient:
         if cancel_requested is not None and cancel_requested():
             raise EmbeddingError("embedding request cancelled", retryable=False, code="EMBEDDING_CANCELLED")
         if heartbeat is not None and not heartbeat():
+            if cancel_requested is not None and cancel_requested():
+                raise EmbeddingError(
+                    "embedding request cancelled",
+                    retryable=False,
+                    code="EMBEDDING_CANCELLED",
+                )
             raise EmbeddingError("embedding attempt is stale", retryable=False, code="EMBEDDING_ATTEMPT_STALE")
 
 

@@ -20,6 +20,7 @@ from app.models import (
     ImportJob,
     ModelBinding,
     ModelProvider,
+    ModelProviderRevision,
     QuestionCandidate,
     QuestionEmbedding,
 )
@@ -42,9 +43,8 @@ class EmbeddingRepositoryError(RuntimeError):
 class EmbeddingBindingSnapshot:
     binding_id: uuid.UUID
     binding_config_version: int
-    provider_id: uuid.UUID
-    provider_version: int
-    api_url: str
+    provider_revision_id: uuid.UUID
+    provider_revision_version: int
     model_name: str
     embedding_version: str
     api_path: str
@@ -55,7 +55,7 @@ class EmbeddingBindingSnapshot:
     def from_models(
         cls,
         binding: ModelBinding,
-        provider: ModelProvider,
+        provider_revision: ModelProviderRevision,
     ) -> "EmbeddingBindingSnapshot":
         parameters = dict(binding.parameters or {})
         if (
@@ -72,9 +72,8 @@ class EmbeddingBindingSnapshot:
         return cls(
             binding_id=binding.id,
             binding_config_version=binding.config_version,
-            provider_id=provider.id,
-            provider_version=provider.version,
-            api_url=provider.api_base_url,
+            provider_revision_id=provider_revision.id,
+            provider_revision_version=provider_revision.provider_version,
             model_name=binding.model_name,
             embedding_version=parameters["vector_text_version"],
             api_path=parameters["api_path"],
@@ -86,9 +85,8 @@ class EmbeddingBindingSnapshot:
         return {
             "binding_id": str(self.binding_id),
             "binding_config_version": self.binding_config_version,
-            "provider_id": str(self.provider_id),
-            "provider_version": self.provider_version,
-            "api_url": self.api_url,
+            "provider_revision_id": str(self.provider_revision_id),
+            "provider_revision_version": self.provider_revision_version,
             "model_name": self.model_name,
             "embedding_version": self.embedding_version,
             "api_path": self.api_path,
@@ -102,9 +100,8 @@ class EmbeddingBindingSnapshot:
             snapshot = cls(
                 binding_id=_snapshot_uuid(state, "binding_id"),
                 binding_config_version=_snapshot_int(state, "binding_config_version"),
-                provider_id=_snapshot_uuid(state, "provider_id"),
-                provider_version=_snapshot_int(state, "provider_version"),
-                api_url=_snapshot_string(state, "api_url"),
+                provider_revision_id=_snapshot_uuid(state, "provider_revision_id"),
+                provider_revision_version=_snapshot_int(state, "provider_revision_version"),
                 model_name=_snapshot_string(state, "model_name"),
                 embedding_version=_snapshot_string(state, "embedding_version"),
                 api_path=_snapshot_string(state, "api_path"),
@@ -115,7 +112,6 @@ class EmbeddingBindingSnapshot:
             raise
         if (
             snapshot.model_name != EMBEDDING_MODEL
-            or not snapshot.api_url
             or not snapshot.embedding_version
             or not snapshot.api_path.startswith("/")
             or snapshot.max_input_tokens <= 0
@@ -146,15 +142,26 @@ def resolve_embedding_binding(
     if saved_snapshot is None:
         raise EmbeddingRepositoryError("embedding stage snapshot is required")
     snapshot = EmbeddingBindingSnapshot.from_stage_state(saved_snapshot)
-    provider = db.scalar(
-        select(ModelProvider)
-        .where(ModelProvider.id == snapshot.provider_id)
+    provider_revision = db.scalar(
+        select(ModelProviderRevision)
+        .where(ModelProviderRevision.id == snapshot.provider_revision_id)
         .with_for_update()
     )
-    if provider is None or not provider.is_enabled or not provider.api_key_ciphertext:
+    if (
+        provider_revision is None
+        or provider_revision.provider_version != snapshot.provider_revision_version
+        or not provider_revision.api_key_ciphertext
+    ):
+        raise EmbeddingRepositoryError("embedding provider revision is unavailable")
+    provider = db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == provider_revision.provider_id)
+        .with_for_update()
+    )
+    if provider is None or not provider.is_enabled:
         raise EmbeddingRepositoryError("embedding provider is unavailable")
     try:
-        secret = decrypt_secret_with_rotation(provider.api_key_ciphertext)
+        secret = decrypt_secret_with_rotation(provider_revision.api_key_ciphertext)
     except (
         ModelSecretConfigurationError,
         ModelSecretDecryptionError,
@@ -166,7 +173,7 @@ def resolve_embedding_binding(
     return ResolvedEmbeddingBinding(
         snapshot=snapshot,
         client_config=EmbeddingClientConfig(
-            api_url=snapshot.api_url,
+            api_url=provider_revision.api_base_url,
             api_key=secret.plaintext,
             model_name=snapshot.model_name,
             api_path=snapshot.api_path,

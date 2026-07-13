@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import asyncio
+import threading
 from types import SimpleNamespace
 import uuid
 
@@ -19,6 +22,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderRevision,
     Paper,
     Question,
     QuestionCandidate,
@@ -26,7 +30,9 @@ from app.models import (
     QuestionType,
 )
 from app.config import settings
+import app.services.imports.stages.embed as embedding_stage
 from app.services.imports.stages.embed import (
+    _cancel_requested,
     _claim,
     _publish,
     renew_embedding_lease,
@@ -34,7 +40,7 @@ from app.services.imports.stages.embed import (
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.embedding_text import build_embedding_text
-from app.clients.embedding import EmbeddingError
+from app.clients.embedding import EmbeddingClient, EmbeddingError
 from app.services.questions.embeddings import (
     EmbeddingBindingSnapshot,
     find_similar_questions_for_candidate,
@@ -218,9 +224,11 @@ def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch
     with sync_session_factory() as session:
         job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         old_binding = session.get(ModelBinding, snapshot.binding_id)
-        old_provider = session.get(ModelProvider, snapshot.provider_id)
+        provider_revision = session.get(ModelProviderRevision, snapshot.provider_revision_id)
+        old_provider = session.get(ModelProvider, provider_revision.provider_id)
         old_binding.status = ModelBindingStatus.retired
         old_provider.api_base_url = "https://changed-old-provider.example/v1"
+        old_provider.api_key_ciphertext = encrypt_secret("changed-old-key")
         old_provider.version += 1
         replacement_provider = ModelProvider(
             display_name="替代服务商",
@@ -255,7 +263,8 @@ def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch
 
         run_embedding(session, job.id, client_factory=CapturingClient)
 
-        assert configs[0].api_url == snapshot.api_url
+        assert configs[0].api_url == "https://api.siliconflow.cn/v1"
+        assert configs[0].api_key == "test-key"
         assert configs[0].max_input_tokens == snapshot.max_input_tokens
         assert configs[0].batch_token_budget == snapshot.batch_token_budget
 
@@ -385,6 +394,109 @@ def test_embedding_stage_cancellation_during_client_publishes_no_vectors(sync_se
         assert session.get(ImportJob, job.id).stage_states["embedding"]["status"] == "cancelled"
 
 
+def test_embedding_stage_observes_cross_session_cancellation_during_remote_call(
+    sync_session_factory,
+):
+    started = threading.Event()
+    request_cancelled = threading.Event()
+
+    class SlowGateway:
+        async def embed(self, **_kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(3)
+            except asyncio.CancelledError:
+                request_cancelled.set()
+                raise
+            return {"data": [{"index": 0, "embedding": VECTOR}]}
+
+    def client_factory(config):
+        return EmbeddingClient(config=config, gateway=SlowGateway())
+
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        job_id = job.id
+
+    def run_in_worker():
+        with sync_session_factory() as worker_session:
+            return run_embedding(worker_session, job_id, client_factory=client_factory)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(run_in_worker)
+        assert started.wait(timeout=2)
+        with sync_session_factory() as cancelling_session:
+            cancelling_job = cancelling_session.get(ImportJob, job_id, with_for_update=True)
+            cancelling_job.cancel_requested = True
+            cancelling_session.commit()
+
+        with pytest.raises(ImportStageError) as raised:
+            future.result(timeout=5)
+
+    assert raised.value.code == "EMBEDDING_CANCELLED"
+    assert request_cancelled.is_set()
+    with sync_session_factory() as session:
+        job = session.get(ImportJob, job_id)
+        assert job.status is ImportJobStatus.cancelled
+        assert job.stage_states["embedding"]["status"] == "cancelled"
+        assert session.scalar(select(func.count(QuestionEmbedding.id))) == 0
+        assert session.scalar(
+            select(func.count(AuditEvent.id)).where(
+                AuditEvent.import_job_id == job_id,
+                AuditEvent.action == "import.embedding_cancelled",
+            )
+        ) == 1
+
+
+def test_cancel_check_ignores_stale_identity_map_state(sync_session_factory):
+    with sync_session_factory() as first_session:
+        job, _candidates, _snapshot = _seed_job(first_session, candidate_count=1)
+        attempt = _claim(first_session, job.id)
+        assert first_session.get(ImportJob, job.id).cancel_requested is False
+
+        with sync_session_factory() as second_session:
+            cancelled = second_session.get(ImportJob, job.id, with_for_update=True)
+            cancelled.cancel_requested = True
+            second_session.commit()
+
+        assert _cancel_requested(first_session, attempt) is True
+
+
+def test_heartbeat_renews_slow_remote_call_before_second_worker_claims(
+    sync_session_factory,
+    monkeypatch,
+):
+    started = threading.Event()
+    monkeypatch.setattr(embedding_stage, "ATTEMPT_LEASE_SECONDS", 1)
+
+    class SlowGateway:
+        async def embed(self, **_kwargs):
+            started.set()
+            await asyncio.sleep(2.2)
+            return {"data": [{"index": 0, "embedding": VECTOR}]}
+
+    def client_factory(config):
+        return EmbeddingClient(config=config, gateway=SlowGateway())
+
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        job_id = job.id
+
+    def run_in_worker():
+        with sync_session_factory() as worker_session:
+            return run_embedding(worker_session, job_id, client_factory=client_factory)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(run_in_worker)
+        assert started.wait(timeout=2)
+        threading.Event().wait(1.25)
+        with sync_session_factory() as second_session:
+            with pytest.raises(ImportStageError) as raised:
+                _claim(second_session, job_id)
+
+        assert raised.value.code == "EMBEDDING_IN_PROGRESS"
+        future.result(timeout=5)
+
+
 def _seed_job(session, *, candidate_count: int):
     batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
     paper = Paper(paper_title="向量测试卷", source_provider="local_upload")
@@ -442,8 +554,19 @@ def _seed_job(session, *, candidate_count: int):
         for index in range(candidate_count)
     ]
     session.add_all([binding, *candidates])
-    session.commit()
-    snapshot = EmbeddingBindingSnapshot.from_models(binding, provider)
+    session.flush()
+    provider_revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(provider_revision)
+    session.flush()
+    snapshot = EmbeddingBindingSnapshot.from_models(binding, provider_revision)
     job.stage_inputs = {"embedding_binding_snapshot": snapshot.to_stage_state()}
     session.commit()
     return job, candidates, snapshot

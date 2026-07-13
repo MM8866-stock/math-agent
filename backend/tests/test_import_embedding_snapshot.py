@@ -15,6 +15,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderRevision,
     Paper,
 )
 from app.services.imports.files import StoredUpload
@@ -66,6 +67,9 @@ async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
     assert snapshot["embedding_version"] == "embedding-v1"
     assert snapshot["max_input_tokens"] == 128
     assert snapshot["batch_token_budget"] == 256
+    assert "api_url" not in snapshot
+    assert "api_key" not in snapshot
+    assert "api_key_ciphertext" not in snapshot
 
 
 @pytest.mark.asyncio
@@ -92,6 +96,52 @@ async def test_zjw_discovered_import_job_freezes_active_embedding_snapshot(db_se
 
     assert result == "created"
     assert job.stage_inputs["embedding_binding_snapshot"]["binding_id"] == str(binding.id)
+
+
+@pytest.mark.asyncio
+async def test_new_import_uses_latest_provider_revision_without_secret_snapshot(db_session):
+    binding = await _seed_active_binding(db_session, version="embedding-v1")
+    identity = Identity(user_id=USER_ID, role=UserRole.admin)
+    first = await persist_local_pdf_submission(
+        db_session,
+        upload=_upload("revision-first.pdf", "e" * 64),
+        metadata=LocalPdfMetadata(),
+        identity=identity,
+    )
+    provider = await db_session.get(ModelProvider, binding.provider_id)
+    provider.api_base_url = "https://replacement.example/v1"
+    provider.api_key_ciphertext = encrypt_secret("replacement-key")
+    provider.api_key_mask = "***-key"
+    provider.version += 1
+    await db_session.flush()
+    db_session.add(
+        ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
+        )
+    )
+    await db_session.flush()
+
+    second = await persist_local_pdf_submission(
+        db_session,
+        upload=_upload("revision-second.pdf", "f" * 64),
+        metadata=LocalPdfMetadata(),
+        identity=identity,
+    )
+    first_job = await db_session.get(ImportJob, first.job_id)
+    second_job = await db_session.get(ImportJob, second.job_id)
+    first_snapshot = first_job.stage_inputs["embedding_binding_snapshot"]
+    second_snapshot = second_job.stage_inputs["embedding_binding_snapshot"]
+
+    assert first_snapshot["provider_revision_version"] == 1
+    assert second_snapshot["provider_revision_version"] == 2
+    assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
+    assert all("key" not in key and "url" not in key for key in second_snapshot)
 
 
 @pytest.mark.asyncio
@@ -243,6 +293,18 @@ async def _seed_active_binding(db_session, *, version: str, config_version: int 
     )
     db_session.add(provider)
     await db_session.flush()
+    db_session.add(
+        ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
+        )
+    )
+    await db_session.flush()
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
@@ -269,3 +331,15 @@ async def _seed_active_binding(db_session, *, version: str, config_version: int 
     db_session.add(binding)
     await db_session.flush()
     return binding
+
+
+def _upload(filename: str, sha256: str) -> StoredUpload:
+    return StoredUpload(
+        storage_key=f"uploads/{filename}",
+        staging_name=f"{filename}.staging",
+        final_name=filename,
+        original_filename=filename,
+        mime_type="application/pdf",
+        size_bytes=1,
+        sha256=sha256,
+    )

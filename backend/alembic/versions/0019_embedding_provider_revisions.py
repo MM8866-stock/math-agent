@@ -1,0 +1,86 @@
+"""Version immutable embedding provider runtime credentials.
+
+Revision ID: 0019_provider_revisions
+Revises: 0018_shared_bank_foundation
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+
+
+revision = "0019_provider_revisions"
+down_revision = "0018_shared_bank_foundation"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.create_table(
+        "model_provider_revisions",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column(
+            "provider_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("model_providers.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("provider_version", sa.Integer(), nullable=False),
+        sa.Column("provider_type", sa.String(64), nullable=False),
+        sa.Column("api_base_url", sa.String(2048), nullable=False),
+        sa.Column("api_key_ciphertext", sa.LargeBinary(), nullable=False),
+        sa.Column("api_key_mask", sa.String(32), nullable=False),
+        sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.func.now(),
+        ),
+        sa.UniqueConstraint("provider_id", "provider_version", name="uq_provider_revision_version"),
+    )
+    op.create_index(
+        "idx_provider_revisions_provider_version",
+        "model_provider_revisions",
+        ["provider_id", "provider_version"],
+    )
+    connection = op.get_bind()
+    providers = connection.execute(
+        sa.text(
+            "SELECT id, version, provider_type, api_base_url, api_key_ciphertext, "
+            "api_key_mask, updated_by FROM model_providers"
+        )
+    ).mappings()
+    revision_table = sa.table(
+        "model_provider_revisions",
+        sa.column("id", postgresql.UUID(as_uuid=True)),
+        sa.column("provider_id", postgresql.UUID(as_uuid=True)),
+        sa.column("provider_version", sa.Integer()),
+        sa.column("provider_type", sa.String()),
+        sa.column("api_base_url", sa.String()),
+        sa.column("api_key_ciphertext", sa.LargeBinary()),
+        sa.column("api_key_mask", sa.String()),
+        sa.column("created_by", postgresql.UUID(as_uuid=True)),
+    )
+    for provider in providers:
+        connection.execute(
+            sa.insert(revision_table).values(
+                id=uuid.uuid4(),
+                provider_id=provider["id"],
+                provider_version=provider["version"],
+                provider_type=provider["provider_type"],
+                api_base_url=provider["api_base_url"],
+                api_key_ciphertext=provider["api_key_ciphertext"],
+                api_key_mask=provider["api_key_mask"],
+                created_by=provider["updated_by"],
+            )
+        )
+
+
+def downgrade() -> None:
+    op.drop_index("idx_provider_revisions_provider_version", table_name="model_provider_revisions")
+    op.drop_table("model_provider_revisions")

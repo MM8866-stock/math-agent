@@ -164,7 +164,7 @@ def _publish(
 ) -> list[QuestionCandidate]:
     if len(vectors) != len(attempt.candidates):
         raise _error("EMBEDDING_RESPONSE_INVALID", "题目向量数量与候选题不一致", retryable=False)
-    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    job = _locked_job(db, attempt.job_id)
     _assert_current(job, attempt)
     candidates = _candidate_rows(db, attempt.job_id)
     if [candidate.id for candidate in candidates] != [candidate.id for candidate in attempt.candidates]:
@@ -256,7 +256,7 @@ def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
 
 
 def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
-    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    job = _locked_job(db, attempt.job_id)
     state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
     if (
         job is None
@@ -279,20 +279,21 @@ def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
 
 
 def _cancel_requested(db: Session, attempt: _Attempt) -> bool:
-    job = db.get(ImportJob, attempt.job_id)
-    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
-    cancelled = (
-        job is None
-        or job.cancel_requested
-        or state.get("attempt_token") != attempt.token
-    )
+    row = db.execute(
+        select(ImportJob.cancel_requested, ImportJob.stage_states).where(
+            ImportJob.id == attempt.job_id
+        )
+    ).one_or_none()
     db.rollback()
-    return cancelled
+    if row is None:
+        return True
+    state = dict((row.stage_states or {}).get("embedding") or {})
+    return row.cancel_requested or state.get("attempt_token") != attempt.token
 
 
 def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
     db.rollback()
-    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    job = _locked_job(db, attempt.job_id)
     state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
     if job is None or state.get("attempt_token") != attempt.token:
         db.rollback()
@@ -303,7 +304,7 @@ def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) ->
 
 def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
     db.rollback()
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = _locked_job(db, job_id)
     if job is None:
         db.rollback()
         return
@@ -372,6 +373,15 @@ def _audit(
 def _embedding_version(state: dict) -> str | None:
     snapshot = state.get("binding_snapshot")
     return snapshot.get("embedding_version") if isinstance(snapshot, dict) else None
+
+
+def _locked_job(db: Session, job_id: uuid.UUID) -> ImportJob | None:
+    return db.scalar(
+        select(ImportJob)
+        .where(ImportJob.id == job_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:

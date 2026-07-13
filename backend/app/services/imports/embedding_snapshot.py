@@ -5,7 +5,12 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ModelBinding, ModelBindingStatus, ModelProvider
+from app.models import (
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderRevision,
+)
 from app.services.questions.embeddings import (
     EmbeddingBindingSnapshot,
     EmbeddingRepositoryError,
@@ -39,11 +44,23 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
             ErrorCode.VERSION_CONFLICT,
             "Active question embedding provider is unavailable",
         )
+    provider_revision = await db.scalar(
+        select(ModelProviderRevision)
+        .where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+        .with_for_update()
+    )
+    if provider_revision is None:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Active question embedding provider revision is unavailable",
+        )
     try:
-        return EmbeddingBindingSnapshot.from_models(binding, provider).to_stage_state()
+        return EmbeddingBindingSnapshot.from_models(binding, provider_revision).to_stage_state()
     except EmbeddingRepositoryError as exc:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             "Active question embedding binding is invalid",
         ) from exc
-
