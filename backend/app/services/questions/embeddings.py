@@ -251,10 +251,14 @@ def find_similar_questions(
     )
     rows = db.execute(statement).all()
     if len(rows) < effective_limit:
-        db.execute(text("SET LOCAL enable_indexscan = off"))
-        db.execute(text("SET LOCAL enable_indexonlyscan = off"))
-        db.execute(text("SET LOCAL enable_bitmapscan = off"))
-        rows = db.execute(statement).all()
+        fallback_transaction = db.begin_nested()
+        try:
+            db.execute(text("SET LOCAL enable_indexscan = off"))
+            db.execute(text("SET LOCAL enable_indexonlyscan = off"))
+            db.execute(text("SET LOCAL enable_bitmapscan = off"))
+            rows = db.execute(statement).all()
+        finally:
+            fallback_transaction.rollback()
     return [
         SimilarQuestion(
             question_id=row.question_id,

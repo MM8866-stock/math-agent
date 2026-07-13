@@ -203,6 +203,15 @@ def test_top_twenty_reruns_exact_search_when_strict_ann_is_short():
         def __init__(self):
             self.statements = []
             self.searches = 0
+            self.fallback_transaction = SimpleNamespace(rolled_back=False)
+
+        def begin_nested(self):
+            self.fallback_transaction.rollback = lambda: setattr(
+                self.fallback_transaction,
+                "rolled_back",
+                True,
+            )
+            return self.fallback_transaction
 
         def execute(self, statement):
             self.statements.append(str(statement))
@@ -241,6 +250,90 @@ def test_top_twenty_reruns_exact_search_when_strict_ann_is_short():
     assert any("enable_indexscan = off" in statement for statement in session.statements)
     assert any("enable_indexonlyscan = off" in statement for statement in session.statements)
     assert any("enable_bitmapscan = off" in statement for statement in session.statements)
+    assert session.fallback_transaction.rolled_back is True
+
+
+def test_exact_fallback_restores_planner_settings_in_same_transaction(
+    sync_session_factory,
+    monkeypatch,
+):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        expected = _add_question_embedding(session, embedding_version=snapshot.embedding_version)
+        session.commit()
+        original_execute = session.execute
+        original_settings = {
+            setting: original_execute(text(f"SHOW {setting}")).scalar_one()
+            for setting in (
+                "enable_indexscan",
+                "enable_indexonlyscan",
+                "enable_bitmapscan",
+            )
+        }
+        searches = 0
+
+        def execute(statement, *args, **kwargs):
+            nonlocal searches
+            if getattr(statement, "is_select", False):
+                searches += 1
+                if searches == 1:
+                    return SimpleNamespace(all=lambda: [])
+            return original_execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", execute)
+        matches = find_similar_questions(
+            session,
+            VECTOR,
+            embedding_version=snapshot.embedding_version,
+        )
+
+        assert [match.question_id for match in matches] == [expected.id]
+        assert {
+            setting: original_execute(text(f"SHOW {setting}")).scalar_one()
+            for setting in original_settings
+        } == original_settings
+        assert original_execute(text("SELECT 1")).scalar_one() == 1
+
+
+def test_exact_fallback_restores_planner_settings_after_query_error(
+    sync_session_factory,
+    monkeypatch,
+):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        session.commit()
+        original_execute = session.execute
+        original_settings = {
+            setting: original_execute(text(f"SHOW {setting}")).scalar_one()
+            for setting in (
+                "enable_indexscan",
+                "enable_indexonlyscan",
+                "enable_bitmapscan",
+            )
+        }
+        searches = 0
+
+        def execute(statement, *args, **kwargs):
+            nonlocal searches
+            if getattr(statement, "is_select", False):
+                searches += 1
+                if searches == 1:
+                    return SimpleNamespace(all=lambda: [])
+                raise RuntimeError("fallback query failed")
+            return original_execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", execute)
+        with pytest.raises(RuntimeError, match="fallback query failed"):
+            find_similar_questions(
+                session,
+                VECTOR,
+                embedding_version=snapshot.embedding_version,
+            )
+
+        assert {
+            setting: original_execute(text(f"SHOW {setting}")).scalar_one()
+            for setting in original_settings
+        } == original_settings
 
 
 def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_factory):

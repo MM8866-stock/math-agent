@@ -701,13 +701,18 @@ def _decrypt_provider_secret(ciphertext: bytes) -> DecryptedModelSecret:
     return decrypt_secret_with_rotation(ciphertext)
 
 
-async def _rotate_provider_secret_if_needed(
-    db: AsyncSession,
+def _rewrap_provider_secret_if_needed(
     provider: ModelProvider,
     decrypted: DecryptedModelSecret,
 ) -> None:
     if decrypted.needs_rotation:
         provider.api_key_ciphertext = encrypt_secret(decrypted.plaintext)
+
+
+async def _rewrap_provider_revisions_if_needed(
+    db: AsyncSession,
+    provider: ModelProvider,
+) -> None:
     revisions = (
         await db.scalars(
             select(ModelProviderRevision).where(
@@ -797,7 +802,8 @@ async def test_model_provider(
     provider.connection_status = probe.status
     provider.last_connection_tested_at = probe.tested_at
     provider.updated_by = actor.user_id
-    await _rotate_provider_secret_if_needed(db, provider, decrypted)
+    _rewrap_provider_secret_if_needed(provider, decrypted)
+    await _rewrap_provider_revisions_if_needed(db, provider)
     await db.flush()
     changes = build_changes(old_values, _auditable_values(provider))
     if decrypted.needs_rotation:
@@ -854,7 +860,8 @@ async def update_model_provider(
         provider.last_connection_tested_at = probe.tested_at
     if probe is not None and probe.status == "failed":
         provider.updated_by = actor.user_id
-        await _rotate_provider_secret_if_needed(db, provider, decrypted)
+        _rewrap_provider_secret_if_needed(provider, decrypted)
+        await _rewrap_provider_revisions_if_needed(db, provider)
         await db.flush()
         changes = build_changes(old_values, _auditable_values(provider))
         if decrypted.needs_rotation:
@@ -887,7 +894,9 @@ async def update_model_provider(
         assert body.api_key is not None
         provider.api_key_ciphertext = encrypt_secret(body.api_key)
         provider.api_key_mask = mask_secret(body.api_key)
-    await _rotate_provider_secret_if_needed(db, provider, decrypted)
+    else:
+        _rewrap_provider_secret_if_needed(provider, decrypted)
+    await _rewrap_provider_revisions_if_needed(db, provider)
     provider.updated_by = actor.user_id
     try:
         async with db.begin_nested():
@@ -977,7 +986,8 @@ async def disable_model_provider(
         old_values = _auditable_values(provider)
         provider.is_enabled = False
         provider.updated_by = actor.user_id
-        await _rotate_provider_secret_if_needed(db, provider, decrypted)
+        _rewrap_provider_secret_if_needed(provider, decrypted)
+        await _rewrap_provider_revisions_if_needed(db, provider)
         await db.flush()
         changes = build_changes(old_values, _auditable_values(provider))
         if decrypted.needs_rotation:

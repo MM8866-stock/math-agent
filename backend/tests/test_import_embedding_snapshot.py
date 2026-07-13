@@ -317,6 +317,80 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
 
 
 @pytest.mark.asyncio
+async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history(
+    db_session,
+    monkeypatch,
+):
+    await db_session.execute(delete(ImportBatch))
+    await db_session.execute(delete(Paper))
+    await db_session.execute(delete(File))
+    await db_session.execute(delete(ModelBinding))
+    await db_session.execute(delete(ModelProvider))
+    await db_session.commit()
+    current_key = Fernet.generate_key().decode()
+    previous_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
+    monkeypatch.setattr(settings, "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS", [previous_key])
+    binding = await _seed_active_binding(db_session, version="embedding-v1")
+    identity = Identity(user_id=USER_ID, role=UserRole.admin)
+    created = await persist_local_pdf_submission(
+        db_session,
+        upload=_upload("replace-previous-key.pdf", "8" * 64),
+        metadata=LocalPdfMetadata(),
+        identity=identity,
+    )
+    job = await db_session.get(ImportJob, created.job_id)
+    historical_revision_id = uuid.UUID(
+        job.stage_inputs["embedding_binding_snapshot"]["provider_revision_id"]
+    )
+    historical_revision = await db_session.get(
+        ModelProviderRevision,
+        historical_revision_id,
+    )
+    provider = await db_session.get(ModelProvider, binding.provider_id)
+    provider.api_key_ciphertext = encrypt_secret(
+        "old-provider-key",
+        encryption_key=previous_key,
+    )
+    historical_revision.api_key_ciphertext = encrypt_secret(
+        "historical-provider-key",
+        encryption_key=previous_key,
+    )
+    await db_session.flush()
+
+    result = await update_model_provider(
+        db_session,
+        provider_id=binding.provider_id,
+        body=ModelProviderUpdate(
+            version=provider.version,
+            replace_api_key=True,
+            confirm_replace_api_key=True,
+            api_key="new-provider-key",
+        ),
+        actor=identity,
+        gateway=_SuccessfulProviderGateway(),
+    )
+
+    monkeypatch.setattr(settings, "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS", [])
+    stored_provider = await db_session.get(ModelProvider, binding.provider_id)
+    stored_history = await db_session.get(
+        ModelProviderRevision,
+        historical_revision_id,
+    )
+
+    assert decrypt_secret(stored_provider.api_key_ciphertext) == "new-provider-key"
+    assert stored_provider.api_key_mask == "****-key"
+    assert decrypt_secret(stored_history.api_key_ciphertext) == "historical-provider-key"
+    assert result.provider.key_mask == "****-key"
+    await db_session.execute(delete(ImportBatch))
+    await db_session.execute(delete(Paper))
+    await db_session.execute(delete(File))
+    await db_session.execute(delete(ModelBinding))
+    await db_session.execute(delete(ModelProvider))
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
 async def test_import_job_creation_requires_active_embedding_binding(db_session):
     upload = StoredUpload(
         storage_key="uploads/paper.pdf",
