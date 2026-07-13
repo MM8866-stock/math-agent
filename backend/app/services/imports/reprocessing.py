@@ -24,12 +24,13 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
     standard = await _artifact(db, parent.id, "standard_pdf")
     if mode == "reparse" and standard is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated standard PDF is required")
-    markdown = content = None
+    markdown = content = raw = None
     if mode == "resplit":
         markdown = await _artifact(db, artifact_job.id, "mineru_markdown", markdown_artifact_id)
         content = await _artifact(db, artifact_job.id, "mineru_content_list")
-        if markdown is None or content is None:
-            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated Markdown and content-list artifacts are required")
+        raw = await _artifact(db, artifact_job.id, "mineru_raw_json")
+        if markdown is None or content is None or raw is None:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated MinerU artifacts are required")
     snapshot = await freeze_embedding_binding_snapshot(db)
     inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
     if standard is not None:
@@ -37,6 +38,7 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
     if markdown is not None:
         inputs["mineru_markdown_artifact_id"] = str(markdown.id)
         inputs["mineru_content_list_artifact_id"] = str(content.id)
+        inputs["mineru_raw_json_artifact_id"] = str(raw.id)
     child = ImportJob(batch_id=parent.batch_id, paper_id=parent.paper_id, job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit, parent_job_id=parent.id, status=ImportJobStatus.queued, current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting, stage_inputs=inputs, stage_states={}, stage_outputs={})
     db.add(child)
     await db.flush()
@@ -50,6 +52,13 @@ async def _artifact(db, job_id, artifact_type, artifact_id=None):
     if artifact_id is not None:
         statement = statement.where(ProcessingArtifact.id == artifact_id)
     artifact = await db.scalar(statement.order_by(ProcessingArtifact.created_at.desc()).limit(1))
-    if artifact is None or not artifact.checksum or await db.get(File, artifact.file_id) is None:
+    file_rec = await db.get(File, artifact.file_id) if artifact is not None else None
+    if (
+        artifact is None
+        or file_rec is None
+        or file_rec.size_bytes <= 0
+        or artifact.checksum != file_rec.sha256
+        or len(file_rec.sha256) != 64
+    ):
         return None
     return artifact

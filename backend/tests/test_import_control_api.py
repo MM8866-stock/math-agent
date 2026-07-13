@@ -33,7 +33,7 @@ async def test_import_list_and_detail_project_safe_job_fields(client, db_session
 
 async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(client, db_session, monkeypatch):
     import uuid
-    from sqlalchemy import select
+    from sqlalchemy import select, update
     from app.api.dependencies import Identity, UserRole, get_current_identity
     from app.main import app
     from app.models import AuditEvent, ImportBatch, ImportBatchDiscoveryStatus, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
@@ -68,3 +68,50 @@ async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(clie
     assert calls == [str(failed_id)]
     actions = set((await db_session.scalars(select(AuditEvent.action))).all())
     assert {"import.cancel_requested", "import.retry_requested"} <= actions
+
+
+async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_commit(client, db_session, monkeypatch):
+    import hashlib
+    import uuid
+    from sqlalchemy import select, update
+    from app.models import AuditEvent, File, ImportBatch, ImportBatchDiscoveryStatus, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, ProcessingArtifact
+
+    digest = hashlib.sha256(b"asset").hexdigest()
+    batch = ImportBatch(created_by=uuid.uuid4(), source="local_upload", input_payload={}, discovery_status=ImportBatchDiscoveryStatus.completed)
+    paper = Paper(paper_title="重新处理", source_provider="local_upload")
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+    parent = ImportJob(batch_id=batch.id, paper_id=paper.id, job_type=ImportJobType.initial_import, status=ImportJobStatus.succeeded, current_stage=ImportJobStage.routing, stage_states={}, stage_inputs={}, stage_outputs={})
+    db_session.add(parent)
+    await db_session.flush()
+    files = [File(storage_key=f"assets/{kind}", original_filename=f"{kind}.json", mime_type="application/octet-stream", size_bytes=5, sha256=digest, file_type="artifact") for kind in ("pdf", "markdown", "content", "raw")]
+    db_session.add_all(files)
+    await db_session.flush()
+    db_session.add_all([
+        ProcessingArtifact(import_job_id=parent.id, file_id=files[0].id, stage=ImportJobStage.preparing_pdf, artifact_type="standard_pdf", artifact_version="1", checksum=digest),
+        ProcessingArtifact(import_job_id=parent.id, file_id=files[1].id, stage=ImportJobStage.mineru, artifact_type="mineru_markdown", artifact_version="v1", checksum=digest),
+        ProcessingArtifact(import_job_id=parent.id, file_id=files[2].id, stage=ImportJobStage.mineru, artifact_type="mineru_content_list", artifact_version="v1", checksum=digest),
+        ProcessingArtifact(import_job_id=parent.id, file_id=files[3].id, stage=ImportJobStage.mineru, artifact_type="mineru_raw_json", artifact_version="v1:raw", checksum=digest),
+    ])
+    await db_session.commit()
+    parent_id, markdown_id = parent.id, files[1].id
+    calls = []
+    monkeypatch.setattr("app.api.imports.dispatch_import_job.delay", lambda job_id: calls.append(job_id))
+    async def snapshot(_db):
+        return {"embedding_version": "v-test"}
+    monkeypatch.setattr("app.services.imports.reprocessing.freeze_embedding_binding_snapshot", snapshot)
+
+    reparse = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse"})
+    await db_session.execute(update(ImportJob).where(ImportJob.id == reparse.json()["id"]).values(status=ImportJobStatus.failed))
+    await db_session.commit()
+    resplit = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "resplit", "source_job_id": str(parent_id)})
+    invalid = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "resplit", "markdown_artifact_id": str(uuid.uuid4())})
+
+    assert reparse.status_code == 202
+    assert reparse.json()["stage"] == "mineru"
+    assert resplit.status_code == 202
+    assert resplit.json()["stage"] == "splitting"
+    assert invalid.status_code == 422
+    assert calls == [reparse.json()["id"], resplit.json()["id"]]
+    events = (await db_session.scalars(select(AuditEvent).where(AuditEvent.action == "import.reprocess_created"))).all()
+    assert {event.evidence["mode"] for event in events} == {"reparse", "resplit"}
