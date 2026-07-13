@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,10 @@ from app.tasks.discovery_tasks import (
 )
 from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.control import cancel_job, retry_job
+from app.services.imports.queries import get_import_job, list_import_jobs
+from app.services.imports.reprocessing import create_reprocess_job
+from app.tasks.parse_tasks import dispatch_import_job
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -68,6 +72,48 @@ class ZjwBatchResponse(BaseModel):
     cancel_requested: bool
     polling_url: str
     dispatch_pending: bool = False
+
+
+class ReprocessRequest(BaseModel):
+    mode: str
+
+
+@router.get("")
+async def list_jobs(
+    status: str | None = None,
+    source: str | None = None,
+    title: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    return {"items": await list_import_jobs(db, status=status, source=source, title=title, page=page, page_size=page_size), "page": page, "page_size": page_size}
+
+
+@router.get("/{job_id}")
+async def import_job_detail(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    return await get_import_job(db, job_id)
+
+
+@router.post("/{job_id}/cancel")
+async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    job = await cancel_job(db, job_id=job_id, identity=identity)
+    return await get_import_job(db, job.id)
+
+
+@router.post("/{job_id}/retry", status_code=202)
+async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    job = await retry_job(db, job_id=job_id, identity=identity)
+    dispatch_import_job.delay(str(job.id))
+    return await get_import_job(db, job.id)
+
+
+@router.post("/{job_id}/reprocess", status_code=202)
+async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity)
+    dispatch_import_job.delay(str(job.id))
+    return await get_import_job(db, job.id)
 
 
 @router.post("/file", response_model=FileImportResponse)
