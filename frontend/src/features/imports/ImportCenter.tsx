@@ -5,11 +5,13 @@ import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import type { ImportJobDto, ImportListParams } from '@/lib/api'
+import type { ImportJobDto, ImportListParams, ZjwBatchDto } from '@/lib/api'
 import {
+  cancelZjwDiscovery,
   cancelImport,
   deleteImport,
   deleteImportResult,
+  getZjwBatch,
   getImport,
   listImports,
   reprocessImport,
@@ -19,6 +21,7 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toImportView } from '@/lib/view-models/imports'
 import { ImportActions, type ImportAction } from './ImportActions'
+import { DiscoveryProgress } from './DiscoveryProgress'
 import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
 import { ImportSummary } from './ImportSummary'
@@ -51,6 +54,18 @@ export function ImportCenter() {
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
   const [newImportOpen, setNewImportOpen] = useState(false)
   const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string } | null>(null)
+  const [discovery, setDiscovery] = useState<ZjwBatchDto | null>(null)
+  const [cancellingDiscovery, setCancellingDiscovery] = useState(false)
+
+  useEffect(() => {
+    if (!discovery || !['pending', 'running'].includes(discovery.status)) return
+    const timer = window.setTimeout(() => {
+      void getZjwBatch(discovery.batch_id)
+        .then(setDiscovery)
+        .catch((pollError) => setError(toErrorView(pollError).message))
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [discovery])
 
   const load = useCallback(async (
     nextFilters: ImportListParams,
@@ -150,6 +165,7 @@ export function ImportCenter() {
     setDuplicatePaper(null)
     if (submission.kind === 'zjw') {
       setSuccess('已提交组卷网采集任务。')
+      setDiscovery(submission.result)
       return
     }
     if (submission.result.duplicate) {
@@ -162,6 +178,19 @@ export function ImportCenter() {
     }
     setSuccess('PDF 已提交，任务将在后台继续处理。')
     await load(filters, true, submission.result.job_id)
+  }
+
+  const cancelDiscovery = async () => {
+    if (!discovery) return
+    setCancellingDiscovery(true)
+    setError(null)
+    try {
+      setDiscovery(await cancelZjwDiscovery(discovery.batch_id))
+    } catch (cancelError) {
+      setError(toErrorView(cancelError).message)
+    } finally {
+      setCancellingDiscovery(false)
+    }
   }
 
   return (
@@ -217,6 +246,7 @@ export function ImportCenter() {
               {success}
             </p>
           ) : null}
+          {discovery ? <DiscoveryProgress batch={discovery} cancelling={cancellingDiscovery} onCancel={() => void cancelDiscovery()} /> : null}
           {duplicatePaper ? (
             <p className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
               已有试卷：
