@@ -1,0 +1,290 @@
+'use client'
+
+import { RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import type { ImportJobDto, ImportListParams } from '@/lib/api'
+import {
+  cancelImport,
+  deleteImport,
+  deleteImportResult,
+  getImport,
+  listImports,
+  reprocessImport,
+  retryImport,
+} from '@/lib/api'
+import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { toErrorView } from '@/lib/view-models/errors'
+import { toImportView } from '@/lib/view-models/imports'
+import { ImportActions, type ImportAction } from './ImportActions'
+import { ImportFilters } from './ImportFilters'
+import { ImportList } from './ImportList'
+import { ImportSummary } from './ImportSummary'
+import { JobTimeline } from './JobTimeline'
+
+
+interface Confirmation {
+  action: ImportAction
+  title: string
+  description: string
+  confirmLabel: string
+  danger?: boolean
+}
+
+export function ImportCenter() {
+  const user = useCurrentUser()
+  const [filters, setFilters] = useState<ImportListParams>({})
+  const [jobs, setJobs] = useState<ImportJobDto[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [detail, setDetail] = useState<ImportJobDto | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
+
+  const load = useCallback(async (
+    nextFilters: ImportListParams,
+    refresh = false,
+    preferredId: string | null = null,
+  ) => {
+    if (refresh) setRefreshing(true)
+    setError(null)
+    try {
+      const result = await listImports(nextFilters)
+      setJobs(result.items)
+      const nextSelected =
+        (preferredId && result.items.some((job) => job.id === preferredId) && preferredId) ||
+        result.items[0]?.id ||
+        null
+      setSelectedId(nextSelected)
+      if (nextSelected) {
+        setDetail(await getImport(nextSelected))
+      } else {
+        setDetail(null)
+      }
+    } catch (loadError) {
+      setError(toErrorView(loadError).message)
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const initialize = async () => {
+      try {
+        const result = await listImports({})
+        if (cancelled) return
+        setJobs(result.items)
+        const firstId = result.items[0]?.id || null
+        setSelectedId(firstId)
+        if (firstId) {
+          const initialDetail = await getImport(firstId)
+          if (!cancelled) setDetail(initialDetail)
+        }
+      } catch (loadError) {
+        if (!cancelled) setError(toErrorView(loadError).message)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void initialize()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const selectJob = async (jobId: string) => {
+    setSelectedId(jobId)
+    setError(null)
+    try {
+      setDetail(await getImport(jobId))
+    } catch (selectError) {
+      setError(toErrorView(selectError).message)
+    }
+  }
+
+  const runConfirmedAction = async () => {
+    if (!confirmation || !detail) return
+    const action = confirmation.action
+    setBusyAction(action)
+    setError(null)
+    setSuccess(null)
+    try {
+      let updated: ImportJobDto | null = null
+      if (action === 'cancel') updated = await cancelImport(detail.id)
+      if (action === 'retry') updated = await retryImport(detail.id)
+      if (action === 'reparse') updated = await reprocessImport(detail.id, { mode: 'reparse' })
+      if (action === 'resplit') updated = await reprocessImport(detail.id, { mode: 'resplit' })
+      if (action === 'delete-result') await deleteImportResult(detail.id)
+      if (action === 'delete-import') await deleteImport(detail.id)
+
+      if (updated) {
+        setDetail(updated)
+        setSelectedId(updated.id)
+        setJobs((current) => current.map((job) => (job.id === detail.id ? updated : job)))
+      } else {
+        await load(filters, true, selectedId)
+      }
+      setSuccess(successMessage(action))
+      setConfirmation(null)
+    } catch (actionError) {
+      setError(toErrorView(actionError).message)
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  return (
+    <main className="mx-auto max-w-[1500px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium text-slate-500">持续运营工作区</p>
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">导入中心</h1>
+          <p className="mt-2 text-sm text-slate-600">任务在后台持续执行，可随时查看阶段、取消或重试。</p>
+        </div>
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={() => void load(filters, true, selectedId)}
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+        >
+          <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+          {refreshing ? '刷新中' : '刷新'}
+        </button>
+      </header>
+
+      {loading && jobs.length === 0 ? (
+        <div aria-label="正在加载导入任务" className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,0.8fr)]">
+          <div className="h-64 animate-pulse rounded-xl bg-slate-200" />
+          <div className="h-64 animate-pulse rounded-xl bg-slate-200" />
+        </div>
+      ) : (
+        <>
+          <ImportSummary jobs={jobs} />
+          <ImportFilters
+            value={filters}
+            disabled={refreshing}
+            onChange={setFilters}
+            onSubmit={() => void load(filters, true, selectedId)}
+          />
+          {error ? (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {error}
+            </p>
+          ) : null}
+          {success ? (
+            <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+              {success}
+            </p>
+          ) : null}
+
+          {jobs.length === 0 ? (
+            <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
+              <h2 className="text-lg font-semibold text-slate-950">还没有导入任务</h2>
+              <p className="mt-2 text-sm text-slate-500">新建导入后，处理进度会显示在这里。</p>
+            </section>
+          ) : (
+            <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.2fr)]">
+              <ImportList jobs={jobs} selectedId={selectedId} onSelect={(id) => void selectJob(id)} />
+              {detail ? (
+                <section aria-label="任务详情" className="space-y-5 rounded-xl border border-slate-200 bg-white p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-slate-500">任务详情</p>
+                      <h2 className="mt-1 text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
+                      <p className="mt-1 text-sm text-slate-500">
+                        {toImportView(detail).status.label} · {toImportView(detail).progressLabel}
+                      </p>
+                    </div>
+                    <ImportActions
+                      job={detail}
+                      admin={user.role === 'admin'}
+                      busyAction={busyAction}
+                      onAction={(action) => setConfirmation(confirmAction(action))}
+                    />
+                  </div>
+                  <JobTimeline job={detail} />
+                  {detail.error_code ? (
+                    <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
+                      当前阶段处理失败，请查看审计记录或重试失败阶段。
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </div>
+          )}
+        </>
+      )}
+
+      <ConfirmDialog
+        open={confirmation !== null}
+        title={confirmation?.title || ''}
+        description={confirmation?.description || ''}
+        confirmLabel={confirmation?.confirmLabel || '确认'}
+        busyLabel={busyAction === 'cancel' ? '取消中' : busyAction?.startsWith('delete') ? '删除中' : '提交中'}
+        busy={busyAction !== null}
+        danger={confirmation?.danger}
+        onCancel={() => setConfirmation(null)}
+        onConfirm={runConfirmedAction}
+      />
+    </main>
+  )
+}
+
+function confirmAction(action: ImportAction): Confirmation {
+  const configurations: Record<ImportAction, Confirmation> = {
+    cancel: {
+      action,
+      title: '取消当前任务？',
+      description: '取消后将停止当前及后续处理，已生成的排错信息会保留。',
+      confirmLabel: '确认取消',
+      danger: true,
+    },
+    retry: {
+      action,
+      title: '重试失败阶段？',
+      description: '系统将从失败阶段继续处理，并保留已有有效产物。',
+      confirmLabel: '确认重试',
+    },
+    reparse: {
+      action,
+      title: '重新解析试卷？',
+      description: '将重新调用 MinerU，并在完成后重建后续处理结果。',
+      confirmLabel: '确认重新解析',
+    },
+    resplit: {
+      action,
+      title: '重新切题？',
+      description: '将使用已有 Markdown 重新切题，并重建后续处理结果。',
+      confirmLabel: '确认重新切题',
+    },
+    'delete-result': {
+      action,
+      title: '删除历史结果？',
+      description: '此操作删除该次历史处理产物，但不会自动删除共享正式题。',
+      confirmLabel: '确认删除结果',
+      danger: true,
+    },
+    'delete-import': {
+      action,
+      title: '删除整次导入？',
+      description: '将删除本次导入及可删除的关联内容；仍被其他试卷引用的题目会保留。',
+      confirmLabel: '确认删除导入',
+      danger: true,
+    },
+  }
+  return configurations[action]
+}
+
+function successMessage(action: ImportAction) {
+  if (action === 'cancel') return '任务已取消。'
+  if (action === 'retry') return '任务已重新提交。'
+  if (action === 'reparse') return '已创建重新解析任务。'
+  if (action === 'resplit') return '已创建重新切题任务。'
+  return '删除操作已完成。'
+}
