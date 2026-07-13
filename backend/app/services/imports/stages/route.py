@@ -1,0 +1,197 @@
+"""对已向量化候选题执行去重确认和质量分流。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
+from app.services.imports.stages.mineru import _lease_expired
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
+from app.services.questions.embeddings import find_similar_questions
+from app.services.questions.publishing import publish_candidate
+from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
+
+ATTEMPT_LEASE_SECONDS = 300
+ROUTE_PROGRESS = Decimal("0.8000")
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    job_id: uuid.UUID
+    token: str
+    embedding_version: str
+    policy: ReviewPolicySnapshot
+
+
+def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
+    try:
+        claimed = _claim(db, job_id)
+    except ImportStageError as error:
+        if error.code not in {"ROUTING_IN_PROGRESS", "ROUTING_CANCELLED"}:
+            _fail_claim(db, job_id, error)
+        raise
+    if isinstance(claimed, list):
+        return claimed
+    try:
+        return _publish(db, claimed)
+    except ImportStageError as error:
+        _fail_current(db, claimed, error)
+        raise
+    except Exception as exc:
+        error = _error("ROUTING_FAILED", "题目去重与质量分流失败")
+        _fail_current(db, claimed, error)
+        raise error from exc
+
+
+def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    state = dict((job.stage_states or {}).get("routing") or {})
+    candidates = _candidates(db, job.id)
+    if state.get("status") == "succeeded":
+        db.commit()
+        return candidates
+    if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
+        db.commit()
+        raise _error("ROUTING_IN_PROGRESS", "题目分流阶段仍在处理中")
+    if job.cancel_requested:
+        error = _error("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
+        _mark_failed(db, job, error)
+        db.commit()
+        raise error
+    if dict((job.stage_states or {}).get("embedding") or {}).get("status") != "succeeded":
+        db.rollback()
+        raise _error("EMBEDDING_OUTPUT_INCOMPLETE", "当前任务缺少已验证题目向量", retryable=False)
+    version = _embedding_version(job)
+    policy = _policy_snapshot(db, job)
+    token = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    states["routing"] = {"status": "running", "progress": 0.0, "attempt_token": token, "attempt_expires_at": datetime.fromtimestamp(now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc).isoformat(), "review_policy_version": policy.version, "started_at": now.isoformat(), "finished_at": None, "error": None}
+    job.stage_states = states
+    job.status = ImportJobStatus.running
+    job.current_stage = ImportJobStage.routing
+    job.error_code = None
+    job.error_detail = None
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.routing_started", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, embedding_version=version, review_policy_version=policy.version))
+    db.commit()
+    return _Attempt(job.id, token, version, policy)
+
+
+def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    _assert_current(job, attempt)
+    candidates = _candidates(db, attempt.job_id)
+    for candidate in candidates:
+        embedding = db.scalar(select(QuestionEmbedding).where(QuestionEmbedding.candidate_id == candidate.id, QuestionEmbedding.embedding_version == attempt.embedding_version))
+        if embedding is None:
+            raise _error("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
+        matches = _matches(db, embedding.embedding, attempt.embedding_version)
+        duplicate = decide_duplicate(candidate, matches)
+        if duplicate.kind == "must_review":
+            publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="review_required", embedding_version=attempt.embedding_version, duplicate_evidence={"reason": duplicate.reason}, review_policy_version=attempt.policy.version)
+        elif duplicate.kind == "duplicate":
+            publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="duplicate", embedding_version=attempt.embedding_version, duplicate_question_id=duplicate.question_id, duplicate_evidence=duplicate.evidence, review_policy_version=attempt.policy.version)
+        else:
+            decision = route_quality(candidate, attempt.policy)
+            publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind=decision.kind, embedding_version=attempt.embedding_version, review_policy_version=decision.review_policy_version, duplicate_evidence={"reason": decision.reason, **(duplicate.evidence or {})})
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    state = dict(states["routing"])
+    state.update({"status": "succeeded", "progress": 1.0, "finished_at": now.isoformat(), "candidate_count": len(candidates), "error": None})
+    states["routing"] = state
+    job.stage_states = states
+    outputs = dict(job.stage_outputs or {})
+    outputs["routing"] = {"candidate_count": len(candidates), "review_policy_version": attempt.policy.version}
+    job.stage_outputs = outputs
+    job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.routing_succeeded", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, embedding_version=attempt.embedding_version, review_policy_version=attempt.policy.version, evidence={"candidate_count": len(candidates)}))
+    db.commit()
+    return candidates
+
+
+def _matches(db: Session, vector, version: str) -> list[DuplicateMatch]:
+    similar = find_similar_questions(db, vector, embedding_version=version)
+    ids = [item.question_id for item in similar]
+    questions = {item.id: item for item in db.scalars(select(Question).where(Question.id.in_(ids))).all()}
+    return [DuplicateMatch(item.question_id, 1 - item.distance, questions[item.question_id]) for item in similar if item.question_id in questions]
+
+
+def _policy_snapshot(db: Session, job: ImportJob) -> ReviewPolicySnapshot:
+    stored = (job.stage_inputs or {}).get("review_policy_snapshot")
+    if isinstance(stored, dict):
+        return ReviewPolicySnapshot.from_state(stored)
+    policy = db.scalar(select(ReviewPolicy).where(ReviewPolicy.is_current.is_(True)).with_for_update())
+    if policy is None:
+        raise _error("REVIEW_POLICY_MISSING", "当前审核策略不可用", retryable=False)
+    snapshot = ReviewPolicySnapshot.from_policy(policy)
+    inputs = dict(job.stage_inputs or {})
+    inputs["review_policy_snapshot"] = snapshot.to_state()
+    job.stage_inputs = inputs
+    return snapshot
+
+
+def _embedding_version(job: ImportJob) -> str:
+    snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+    version = snapshot.get("embedding_version") if isinstance(snapshot, dict) else None
+    if not isinstance(version, str) or not version:
+        raise _error("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
+    return version
+
+
+def _candidates(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
+    return list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id).order_by(QuestionCandidate.source_order)))
+
+
+def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
+    state = dict((job.stage_states or {}).get("routing") or {}) if job else {}
+    if job is None or state.get("attempt_token") != attempt.token:
+        raise _error("ROUTING_ATTEMPT_STALE", "题目分流尝试已失效")
+    if job.cancel_requested:
+        raise _error("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
+
+
+def _fail_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
+    db.rollback()
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    if job is None or dict((job.stage_states or {}).get("routing") or {}).get("attempt_token") != attempt.token:
+        db.rollback()
+        return
+    _mark_failed(db, job, error)
+    db.commit()
+
+
+def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
+    db.rollback()
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is not None:
+        _mark_failed(db, job, error)
+        db.commit()
+
+
+def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    state = dict(states.get("routing") or {})
+    cancelled = error.code == "ROUTING_CANCELLED"
+    state.update({"status": "cancelled" if cancelled else "failed", "finished_at": now.isoformat(), "error": {"code": error.code, "message": error.safe_message, "retryable": error.retryable}})
+    states["routing"] = state
+    job.stage_states = states
+    job.status = ImportJobStatus.cancelled if cancelled else ImportJobStatus.failed
+    job.current_stage = ImportJobStage.routing
+    job.finished_at = now
+    job.error_code = error.code
+    job.error_detail = {"message": error.safe_message, "retryable": error.retryable}
+
+
+def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
+    return ImportStageError(code, message, retryable=retryable)

@@ -1,0 +1,75 @@
+"""根据冻结的审核策略为新候选题选择质量路径。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+import hashlib
+from typing import Mapping
+
+
+@dataclass(frozen=True)
+class ReviewPolicySnapshot:
+    version: int
+    auto_approve_enabled: bool
+    auto_approve_min_confidence: Decimal
+    provisional_min_confidence: Decimal
+    random_sample_rate: Decimal
+
+    @classmethod
+    def from_policy(cls, policy: object) -> "ReviewPolicySnapshot":
+        return cls(
+            version=int(policy.version),
+            auto_approve_enabled=bool(policy.auto_approve_enabled),
+            auto_approve_min_confidence=Decimal(str(policy.auto_approve_min_confidence)),
+            provisional_min_confidence=Decimal(str(policy.provisional_min_confidence)),
+            random_sample_rate=Decimal(str(policy.random_sample_rate)),
+        )
+
+    @classmethod
+    def from_state(cls, value: Mapping[str, object]) -> "ReviewPolicySnapshot":
+        return cls(
+            version=int(value["version"]),
+            auto_approve_enabled=bool(value["auto_approve_enabled"]),
+            auto_approve_min_confidence=Decimal(str(value["auto_approve_min_confidence"])),
+            provisional_min_confidence=Decimal(str(value["provisional_min_confidence"])),
+            random_sample_rate=Decimal(str(value["random_sample_rate"])),
+        )
+
+    def to_state(self) -> dict[str, object]:
+        return {key: str(value) if isinstance(value, Decimal) else value for key, value in self.__dict__.items()}
+
+
+@dataclass(frozen=True)
+class QualityDecision:
+    kind: str
+    reason: str
+    review_policy_version: int
+
+
+def route_quality(candidate: object, policy: object) -> QualityDecision:
+    snapshot = policy if isinstance(policy, ReviewPolicySnapshot) else ReviewPolicySnapshot.from_policy(policy)
+    if bool(getattr(candidate, "hard_gate_failed", False)):
+        return QualityDecision("review_required", "hard_gate_failed", snapshot.version)
+    confidence = getattr(candidate, "confidence", None)
+    if confidence is None:
+        return QualityDecision("review_required", "confidence_unavailable", snapshot.version)
+    confidence = Decimal(str(confidence))
+    if confidence < snapshot.provisional_min_confidence:
+        return QualityDecision("review_required", "confidence_below_provisional", snapshot.version)
+    if (
+        snapshot.auto_approve_enabled
+        and confidence >= snapshot.auto_approve_min_confidence
+        and not _sampled(candidate, snapshot.random_sample_rate)
+    ):
+        return QualityDecision("active", "auto_approved", snapshot.version)
+    return QualityDecision("provisional", "provisional_review", snapshot.version)
+
+
+def _sampled(candidate: object, rate: Decimal) -> bool:
+    if rate <= 0:
+        return False
+    if rate >= 1:
+        return True
+    digest = hashlib.sha256(str(getattr(candidate, "id", "")).encode()).digest()
+    return Decimal(int.from_bytes(digest[:8], "big")) / Decimal(2**64) < rate
