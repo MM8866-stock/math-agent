@@ -2,8 +2,10 @@ import uuid
 
 import pytest
 
+from app.config import settings
 from app.models import (
     CandidateStatus,
+    File,
     ImportBatch,
     ImportJob,
     ImportJobStatus,
@@ -99,6 +101,72 @@ async def _add_question(db_session, paper, job):
     db_session.add(relation)
     await db_session.flush()
     return question, candidate
+
+
+@pytest.mark.asyncio
+async def test_paper_standard_pdf_streams_only_the_associated_file(
+    client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    storage_root = tmp_path / "storage"
+    pdf_path = storage_root / "uploads" / "standard.pdf"
+    pdf_path.parent.mkdir(parents=True)
+    pdf_path.write_bytes(b"%PDF-1.4\nshared-paper\n%%EOF")
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    file_record = File(
+        storage_key="uploads/standard.pdf",
+        original_filename="2026年徐汇期末.pdf",
+        mime_type="application/pdf",
+        size_bytes=pdf_path.stat().st_size,
+        sha256="d" * 64,
+        file_type="standard_pdf",
+    )
+    paper, _ = await _make_paper(db_session)
+    db_session.add(file_record)
+    await db_session.flush()
+    paper.standard_file_id = file_record.id
+    await db_session.flush()
+
+    response = await client.get(f"/api/v1/papers/{paper.id}/standard-pdf")
+
+    assert response.status_code == 200
+    assert response.content == pdf_path.read_bytes()
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert response.headers["content-disposition"].startswith("inline;")
+
+
+@pytest.mark.asyncio
+async def test_paper_standard_pdf_rejects_storage_path_escape(
+    client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    storage_root = tmp_path / "storage"
+    storage_root.mkdir()
+    secret_path = tmp_path / "secret.pdf"
+    secret_path.write_bytes(b"not-public")
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    file_record = File(
+        storage_key="../secret.pdf",
+        original_filename="secret.pdf",
+        mime_type="application/pdf",
+        size_bytes=secret_path.stat().st_size,
+        sha256="e" * 64,
+        file_type="standard_pdf",
+    )
+    paper, _ = await _make_paper(db_session)
+    db_session.add(file_record)
+    await db_session.flush()
+    paper.standard_file_id = file_record.id
+    await db_session.flush()
+
+    response = await client.get(f"/api/v1/papers/{paper.id}/standard-pdf")
+
+    assert response.status_code == 404
+    assert response.content != secret_path.read_bytes()
 
 
 @pytest.mark.asyncio

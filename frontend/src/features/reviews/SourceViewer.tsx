@@ -41,7 +41,7 @@ export function SourceViewer({ context }: { context: ReviewContextDto }) {
           <iframe
             key={pdfKey}
             title="试卷 PDF"
-            src={`${API_BASE_URL}/files/${fileId}`}
+            src={`${API_BASE_URL}/papers/${context.paper.id}/standard-pdf`}
             onError={() => setPdfFailed(true)}
             className="h-full min-h-[32rem] w-full rounded-md bg-white"
           />
