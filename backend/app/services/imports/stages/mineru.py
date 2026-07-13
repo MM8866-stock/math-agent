@@ -106,7 +106,7 @@ def run_mineru(
         _fail_if_current(db, attempt, error)
         raise error from exc
     except Exception as exc:
-        error = ImportStageError("MINERU_FAILED", "MinerU 阶段失败")
+        error = _local_error("MINERU_FAILED", "MinerU 阶段失败")
         _fail_if_current(db, attempt, error)
         raise error from exc
     finally:
@@ -130,9 +130,9 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     if state.get("status") == "running" and state.get("attempt_token"):
         if not _lease_expired(state):
             db.commit()
-            raise ImportStageError("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中")
+            raise _local_error("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中")
     if job.cancel_requested:
-        error = ImportStageError("MINERU_CANCELLED", "MinerU 阶段已取消")
+        error = _local_error("MINERU_CANCELLED", "MinerU 阶段已取消")
         _mark_failed(db, job, error)
         db.commit()
         raise error
@@ -229,7 +229,7 @@ def _publish(
     job = db.get(ImportJob, attempt.job_id, with_for_update=True)
     _assert_current(job, attempt)
     if job.cancel_requested:
-        raise ImportStageError("MINERU_CANCELLED", "MinerU 阶段已取消")
+        raise _local_error("MINERU_CANCELLED", "MinerU 阶段已取消")
     assert result.markdown_path and result.content_list_path
     artifacts = [
         _persist_bytes(
@@ -321,7 +321,7 @@ def _publish(
     except Exception:
         _rollback_and_cleanup_created_assets(db, created_assets)
         created_assets.clear()
-        raise ImportStageError("MINERU_COMMIT_FAILED", "MinerU 产物提交失败")
+        raise _local_error("MINERU_COMMIT_FAILED", "MinerU 产物提交失败")
     created_assets.clear()
     return markdown_artifact
 
@@ -400,7 +400,7 @@ def _standard_file(db: Session, artifact_id: uuid.UUID) -> File:
 def _validate_existing_artifact(db: Session, artifact: ProcessingArtifact) -> None:
     file_rec = db.get(File, artifact.file_id)
     if file_rec is None or file_rec.sha256 != artifact.checksum:
-        raise ImportStageError("MINERU_OUTPUT_INCOMPLETE", "已有 MinerU 产物引用失效")
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "已有 MinerU 产物引用失效")
     fd = _open_file_record(file_rec)
     try:
         digest = hashlib.sha256()
@@ -409,15 +409,15 @@ def _validate_existing_artifact(db: Session, artifact: ProcessingArtifact) -> No
     finally:
         os.close(fd)
     if digest.hexdigest() != file_rec.sha256:
-        raise ImportStageError("MINERU_OUTPUT_INCOMPLETE", "已有 MinerU 产物损坏")
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "已有 MinerU 产物损坏")
 
 
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
     state = dict((job.stage_states or {}).get("mineru") or {}) if job else {}
     if job is None or state.get("attempt_token") != attempt.token:
-        raise ImportStageError("MINERU_ATTEMPT_STALE", "MinerU 尝试已失效")
+        raise _local_error("MINERU_ATTEMPT_STALE", "MinerU 尝试已失效")
     if job.cancel_requested:
-        raise ImportStageError("MINERU_CANCELLED", "MinerU 阶段已取消")
+        raise _local_error("MINERU_CANCELLED", "MinerU 阶段已取消")
 
 
 def _cancelled(db: Session, attempt: _Attempt) -> bool:
@@ -510,3 +510,7 @@ def _lease_expired(state: dict) -> bool:
         return expires_at <= datetime.now(timezone.utc)
     except (TypeError, ValueError):
         return True
+
+
+def _local_error(code: str, message: str) -> ImportStageError:
+    return ImportStageError(code, message, retryable=False)

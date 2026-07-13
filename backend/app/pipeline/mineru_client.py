@@ -27,6 +27,11 @@ DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 _ALLOWED_ROOT_FILES = {"full.md"}
 _ALLOWED_JSON_SUFFIXES = ("content_list.json", "content_list_v2.json", "model.json")
 _ALLOWED_ASSET_DIRS = {"images", "page_images", "pages"}
+_TRANSIENT_DNS_ERRNOS = {
+    value
+    for name in ("EAI_AGAIN", "WSATRY_AGAIN")
+    if isinstance(value := getattr(socket, name, None), int)
+}
 
 
 class MinerUError(BusinessError):
@@ -380,7 +385,12 @@ class MinerUClient:
         try:
             addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
-            raise MinerUError("MINERU_DNS_FAILED", "MinerU 域名解析失败") from exc
+            retryable = exc.errno in _TRANSIENT_DNS_ERRNOS
+            raise MinerUError(
+                "MINERU_DNS_FAILED",
+                "MinerU 域名解析失败",
+                retryable=retryable,
+            ) from exc
         for address in addresses:
             ip = ipaddress.ip_address(address[4][0])
             if not ip.is_global:

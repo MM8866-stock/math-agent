@@ -133,16 +133,13 @@ def _is_meaningful(block: dict, asset_root: Path) -> bool:
     block_type = str(block.get("type") or block.get("category") or "").lower()
     if block_type not in _MEANINGFUL_TYPES:
         return False
-    if _block_text(block):
-        return True
-    if block_type not in {"image", "figure"}:
-        return False
-    for key in ("img_path", "image_path", "path"):
-        reference = block.get(key)
-        if isinstance(reference, str) and reference.strip():
-            _validate_image_reference(reference.strip(), asset_root)
-            return True
-    return False
+    if block_type in {"image", "figure"}:
+        for key in ("img_path", "image_path", "path"):
+            reference = block.get(key)
+            if isinstance(reference, str) and reference.strip():
+                _validate_image_reference(reference.strip(), asset_root)
+                return True
+    return bool(_block_text(block))
 
 
 def _validate_image_reference(reference: str, asset_root: Path) -> None:

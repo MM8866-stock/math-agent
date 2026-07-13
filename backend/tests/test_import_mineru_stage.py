@@ -29,7 +29,7 @@ from app.models import (
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports.mineru_quality import validate_mineru_result
 from app.services.imports.mineru_quality import _formula_delimiters_balanced
-from app.services.imports.stages.mineru import _lease_expired, run_mineru
+from app.services.imports.stages.mineru import _lease_expired, _local_error, run_mineru
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from tests.conftest import TEST_DB_SYNC_URL
 
@@ -250,6 +250,30 @@ def test_markdown_image_symlink_outside_unpack_root_fails(tmp_path):
     assert raised.value.retryable is False
 
 
+def test_image_block_caption_does_not_bypass_invalid_reference(tmp_path):
+    result = _result(tmp_path, markdown="# 试卷\n\n第 1 页图片题说明。\n")
+    result.content_list_path.write_text(
+        json.dumps(
+            [
+                {
+                    "page_idx": 0,
+                    "type": "image",
+                    "caption": "第 1 页图片题说明。",
+                    "img_path": "images/missing.png",
+                }
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_mineru_result(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_QUALITY_FAILED"
+    assert raised.value.retryable is False
+
+
 @pytest.mark.parametrize("flag", ["is_truncated", "truncated"])
 def test_content_list_explicit_truncation_marker_fails(tmp_path, flag):
     result = _result(tmp_path)
@@ -292,6 +316,20 @@ def test_naive_lease_timestamp_is_recoverable():
 
 def test_crossed_formula_delimiters_are_rejected():
     assert _formula_delimiters_balanced("$x \\(y$ z\\)") is False
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "MINERU_FAILED",
+        "MINERU_CANCELLED",
+        "MINERU_COMMIT_FAILED",
+        "MINERU_OUTPUT_INCOMPLETE",
+        "MINERU_ATTEMPT_STALE",
+    ],
+)
+def test_local_mineru_stage_errors_are_not_retryable(code):
+    assert _local_error(code, "本地错误").retryable is False
 
 
 class FakeClient:
