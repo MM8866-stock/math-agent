@@ -1,6 +1,6 @@
 # Math Agent 工具无关的 Multi-agent 管理设计
 
-**日期：** 2026-07-14
+**日期：** 2026-07-14（2026-07-15 补充模型调度设计）
 
 **状态：** 已完成设计确认，待用户最终评审
 
@@ -56,6 +56,7 @@ Math Agent 已经以 Superpowers 作为需求讨论、设计、实施计划、TD
 10. 通过轻量执行账本和 Git 支持上下文压缩、会话重启、工具切换和 Agent 重建。
 11. 同一 `task_key` 在所有工具之间保持唯一，不重复派发。
 12. 公共规则只有一份事实源，工具目录只保存薄适配。
+13. Supervisor 在用户当前模型和推理等级上限内按任务质量优先调度子 Agent，不由项目配置覆盖用户选择。
 
 ## 4. 非目标
 
@@ -67,7 +68,8 @@ Math Agent 已经以 Superpowers 作为需求讨论、设计、实施计划、TD
 - 不要求 Codex、Claude Code 和 Cursor 具备完全相同的原生能力；
 - 不改变已经批准的业务功能、数据模型、导入流程或运行架构；
 - 不重写已经完成的历史设计和实施计划；
-- 不锁定某个模型、厂商或推理等级；
+- 不在项目配置或角色文件中预设 Supervisor、厂商、模型或推理等级；
+- 不建设模型路由服务、评分引擎、模型配置数据库或多套模型角色文件；
 - 不进入本设计的实施计划或代码实现阶段。
 
 由于本期不包含前端页面或交互界面，不需要 Visual Companion 原型。若后续决定建设 Agent 管理页面，必须作为独立功能重新进行 brainstorming，并补齐页面、控件、状态和 API 契约。
@@ -154,6 +156,7 @@ Supervisor 是唯一调度者和完成裁决者，负责：
 - 维护设计、计划和 Goal 执行账本；
 - 领取和释放 Supervisor 占用；
 - 判断是否派发或由自己直接实现；
+- 在用户当前模型和推理等级上限内选择子 Agent 档位；
 - 定义 `task_key`、写入范围、验收证据和提交边界；
 - 集成 worktree 提交、解决冲突并更新任务状态；
 - 判断 Review 意见是否为当前 V1 blocker；
@@ -252,6 +255,51 @@ goal_key
 
 派发前必须先查执行账本。同一 `task_key` 已处于“执行中”“待审查”“修复中”或“已完成”时，不得再次派发。
 
+### 10.1 质量优先的模型与推理等级调度
+
+模型调度是 Supervisor 派发时执行的轻量规则，不新增服务、脚本、数据库或独立调度 Agent。Supervisor 只在创建或安全重建 Agent 时选择档位；Agent 创建后保持模型和推理等级不变，普通续派不重复决策。
+
+用户在当前 Codex 会话、CLI 或个人配置中实际生效的模型和推理等级是绝对上限。模型上限与推理等级上限分别计算：
+
+- 当前模型是 Terra 时，子 Agent 不得使用 Sol；
+- 当前模型是 Sol 时，子 Agent 可以使用 Terra 或 Sol；
+- 当前推理等级是 `xhigh` 时，子 Agent 不得使用 `max`；
+- 当前推理等级是 `max` 时，`max` 只是允许上限，不是默认档位；
+- 项目 `.codex/config.toml` 不设置 `model` 或 `model_reasoning_effort`，避免项目层覆盖用户直观选择；
+- 无法可靠确认父会话上限时，不传模型或推理等级覆盖参数，直接继承。
+
+Codex 中的建议档位使用一张固定短矩阵：
+
+| 任务特征 | 建议档位 | 典型任务 |
+|---|---|---|
+| 只读、确定、低风险 | `Terra high` | 文件定位、调用链搜索、文档整理、状态核对 |
+| 范围明确的低风险实现 | `Terra xhigh` | 单模块修改、机械重构、明确测试、普通配置和文档 |
+| 跨模块或明显不确定 | `Sol xhigh` | 前后端契约、复杂调试、导入流程、异步任务、多个模块联动 |
+| 高风险或完成裁决 | `Sol max` | 数据模型与迁移、批量删除、权限与安全、不可逆操作、架构决策、里程碑 Review |
+
+文件数量不是唯一标准。单文件任务只要涉及权限、数据删除或核心契约，也使用高风险建议档；只读任务涉及安全调查、复杂故障或高度不确定性时，至少建议 `Sol xhigh`。无法准确分类时选择更高建议档，不先用弱模型试错。
+
+实际模型和推理等级分别取建议值与用户上限的交集，不会因为用户上限较高而把普通任务反向升档：
+
+```text
+effective_model = min(recommended_model, user_model_ceiling)
+effective_effort = min(recommended_effort, user_effort_ceiling)
+```
+
+| 用户当前设置 | 任务建议 | 实际使用 |
+|---|---|---|
+| `Sol max` | `Terra high` | `Terra high` |
+| `Sol max` | `Sol max` | `Sol max` |
+| `Sol xhigh` | `Sol max` | `Sol xhigh` |
+| `Terra xhigh` | `Sol max` | `Terra xhigh` |
+| `Terra high` | `Terra xhigh` | `Terra high` |
+
+正常建议不主动选择 `low`、`medium` 或 `ultra`。如果用户上限本身是 `low` 或 `medium`，它们可以作为裁剪后的实际档位；`ultra` 只有当前用户上限允许，并且用户明确指定或已有 `Sol max` 失败证据时才可使用。建议档位超过用户上限时，按建议值与上限的交集继续执行，不暂停任务，并记录 `constraint_reason: user_ceiling`。
+
+已有 Agent 后续遇到超出其档位的任务时，Supervisor 根据上下文价值二选一：自身档位满足实际要求时直接接管；否则在当前写入已经提交、验证或可安全取消的边界关闭原 Agent，再按实际允许档重建。不得让同一任务的新旧写入 Agent 同时工作，也不得在未完成写入中途直接替换。
+
+Goal 账本只在 Agent 创建或重建时记录实际 `model`、`reasoning_effort` 和可选 `constraint_reason`。普通续派只引用 Agent 与 `task_key`，不记录推荐档位、评分过程或完整判断理由。
+
 ## 11. Agent 生命周期与故障回退
 
 Agent 以 Goal 为生命周期：
@@ -304,7 +352,10 @@ supervisor:
   takeover_reason: null
 ```
 
-账本还包含 Agent 映射和任务表：
+账本还包含 Agent 映射和任务表。Agent 映射只增加实际模型、推理等级和可选约束原因，不保存模型评分过程：
+
+| 角色 | 工具 | 运行时 ID | 模型 | 推理等级 | 约束原因 | 状态 | worktree | 当前 task_key |
+|---|---|---|---|---|---|---|---|---|
 
 | task_key | 负责人 | 工具 | worktree | 写入范围 | 状态 | 提交 | 验证证据 |
 |---|---|---|---|---|---|---|---|
@@ -587,14 +638,22 @@ Goal 状态：
 
 | 层级 | 内容 | 事实源 |
 |---|---|---|
-| 公共协议 | 角色、并发、派发、账本、审查、测试、交接 | `AGENTS.md` |
-| 长期说明 | 角色契约、上下文包、返回格式、能力映射 | `docs/engineering/agent-management/README.md` |
+| 公共协议 | 角色、并发、派发、用户模型上限、账本、审查、测试、交接 | `AGENTS.md` |
+| 长期说明 | 角色契约、模型短矩阵、上下文包、返回格式、能力映射 | `docs/engineering/agent-management/README.md` |
 | Goal 状态 | 当前负责人、任务、提交、验证和下一步 | `docs/superpowers/runs/*.md` |
-| Codex 适配 | Agent 定义、并发深度、沙箱权限 | `.codex/` |
+| Codex 适配 | Agent 定义、并发深度、沙箱权限，不设置项目模型默认值 | `.codex/` |
 | Claude Code 适配 | 启动指引、角色定义、工具白名单 | `CLAUDE.md`、`.claude/agents/` |
 | Cursor 适配 | 项目规则和角色提示映射 | `.cursor/rules/` 或当前版本支持的 Agent 配置 |
 
-适配文件只说明：如何加载公共协议、如何映射四个角色、如何落实权限。不得复制整套流程。
+适配文件只说明：如何加载公共协议、如何映射四个角色、如何落实权限。不得复制整套流程或模型矩阵。
+
+Codex 官方配置优先级中，项目 `.codex/config.toml` 高于用户 `~/.codex/config.toml`。因此项目文件不得设置 `model` 或 `model_reasoning_effort`，并应删除历史遗留的 `model = "gpt-5-codex"`，避免项目默认值覆盖用户在 Codex 中设置的直观上限。四个 `.codex/agents/*.toml` 角色文件同样不固定模型或推理等级；省略这些字段时继承父会话，Supervisor 只有在能够确认上限时才通过运行时派发参数向下选择。参考 Codex 官方 [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic) 与 [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)。
+
+Claude Code 的角色继续使用 `model: inherit`，Cursor 继续继承当前会话。若工具不能读取当前模型上限或不能按 Agent 覆盖模型，只继承，不创建模型角色变体。该能力降级保留用户上限和质量标准，不视为阻塞。
+
+模型选择与现有 Multi-agent 调用正交：角色名称、`task_key`、长期复用、最大线程数、单写者、worktree 和 Review 节奏都不改变；运行时模型参数只是 Agent 首次创建或安全重建时的可选输入，不改变已有 Agent，也不引入新的派发入口。当前 Codex 角色文件已经省略模型字段，Claude Code 已使用 `model: inherit`，因此不会与既有角色调用产生配置覆盖冲突。
+
+复杂度控制为：`AGENTS.md` 只保存用户上限等四条硬规则，操作手册只保存一张四档矩阵，Goal 账本只增加三个实际字段，工具目录不复制矩阵、不增加模型角色副本。该设计没有运行时组件或额外状态机，复杂度低于在角色文件中固定模型、按档位复制角色或建设评分路由器的方案。
 
 能力降级规则：
 
@@ -603,7 +662,7 @@ Goal 状态：
 - 不支持子 Agent 时，由 Supervisor 承担对应角色；
 - 不支持长期 Agent 时，按逻辑批次从账本恢复，不退化成每个小步骤创建 Agent；
 - 不支持自动唤醒时，人工或外部自动化读取账本恢复；
-- 角色默认继承当前工具和会话的模型配置，不在项目文件中锁定厂商或模型。
+- 角色默认继承当前工具和会话的模型配置；能够确认上限的工具只允许按公共短矩阵向下选择。
 
 ## 20. 与 Superpowers 的关系
 
@@ -631,6 +690,7 @@ docs/engineering/agent-management/README.md
 docs/superpowers/runs/README.md
 docs/superpowers/runs/<goal>.md
 .codex/agents/{backend,frontend,explorer,reviewer}.toml
+.codex/config.toml
 .claude/agents/{backend,frontend,explorer,reviewer}.md
 .cursor/rules/multi-agent.mdc
 ```
@@ -641,6 +701,8 @@ docs/superpowers/runs/<goal>.md
 - `agent-management/README.md` 保存可复用的详细角色与通信契约；
 - `runs/README.md` 保存账本模板和恢复说明；
 - 三个工具目录只做薄适配；
+- `.codex/config.toml` 只保留并发、嵌套、沙箱和环境设置，不保存模型或推理等级；
+- Codex 角色文件不固定模型，Claude Code 与 Cursor 保持继承，不创建 Sol/Terra 角色副本；
 - ADR-0007 继续有效；ADR-0005、Trellis 和历史计划保持只读；
 - 只修订仍会继续执行的活动计划；
 - 当前 V1 执行规则中的“最多两个活跃 Agent”需在实施时与本设计的“日常一至两个、最多三个活跃子 Agent，Supervisor 另计”对齐，同时保留“并发是上限而非目标”；
@@ -681,6 +743,10 @@ Cursor 仍可领取 Supervisor，按公共角色契约使用当前可用 Agent�
 
 Supervisor 停止新派发，在安全边界停止当前写入，记录提交、未提交文件、测试和下一步。暂停时释放占用以便后续恢复；取消时保留 worktree 和审计记录，不自动删除。
 
+### 场景九：用户模型上限裁剪
+
+用户当前设置为 `Sol xhigh` 时，高风险任务虽然建议 `Sol max`，实际只能创建 `Sol xhigh` Agent；用户设置为 `Terra xhigh` 时，任何任务都不得创建 Sol Agent。Supervisor 按建议值与用户上限的交集继续执行并记录 `constraint_reason: user_ceiling`。若无法确认当前上限，则不传模型覆盖参数，子 Agent 继承父会话。
+
 ## 23. 最终验收标准
 
 设计实施完成后必须满足：
@@ -697,9 +763,12 @@ Supervisor 停止新派发，在安全边界停止当前写入，记录提交、
 10. 每个里程碑至多一次综合 Review，修复后只复核原问题。
 11. 小任务定向测试、里程碑模块验证和最终完整门禁边界一致。
 12. Agent 不可用时 Supervisor 可以接管，不触发重复审计或错误阻塞。
-13. 项目角色不锁定模型和厂商。
-14. 不引入业务代码、数据库、API、管理页面或常驻协调服务。
-15. 用户本地未跟踪的 Codex hooks 保持不变。
+13. 项目 `.codex/config.toml` 和角色文件不设置模型或推理等级，不覆盖用户当前设置。
+14. Supervisor 只在能够确认用户上限时按短矩阵向下调度，任何子 Agent 都不能超过当前模型或推理等级上限。
+15. Agent 创建后保持档位；模型能力不足时只允许由满足实际要求的 Supervisor 接管，或在安全边界重建。
+16. Goal 账本只记录实际模型、推理等级和可选约束原因，不保存评分过程或重复决策。
+17. 不引入业务代码、数据库、API、管理页面、模型路由服务或常驻协调服务。
+18. 用户本地未跟踪的 Codex hooks 保持不变。
 
 ## 24. 已确认决策摘要
 
@@ -713,5 +782,9 @@ Supervisor 停止新派发，在安全边界停止当前写入，记录提交、
 - Project Goal 完全工具无关；
 - Codex、Claude Code、Cursor 均可担任 Supervisor；
 - 每个 Goal 同一时刻只能有一个活动 Supervisor；
+- 用户当前模型和推理等级是子 Agent 的绝对上限，项目配置不得覆盖；
+- Codex 只在可确认上限时按 Terra/Sol 短矩阵向下选择，Claude Code 与 Cursor 保持继承；
+- Agent 创建后保持档位，特殊难题由合格 Supervisor 接管或在安全边界重建；
+- 模型审计仅记录实际模型、推理等级和可选约束原因；
 - 不建设管理后台或数据库；
 - 在用户明确批准本设计文档前，不进入 writing-plans 或实现阶段。
