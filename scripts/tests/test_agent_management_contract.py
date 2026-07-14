@@ -97,3 +97,17 @@ class AgentManagementContractTests(unittest.TestCase):
         self.assertIn("docs/superpowers/runs/", claude)
         self.assertIn("释放提交", claude)
         self.assertIn("领取提交", claude)
+
+    def test_cursor_rule_loads_common_protocol_without_assuming_native_agents(
+        self,
+    ) -> None:
+        rule = read_text(".cursor/rules/multi-agent.mdc")
+        self.assertTrue(rule.startswith("---\n"))
+        self.assertRegex(rule, r"(?m)^alwaysApply: true$")
+        self.assertRegex(rule, r'(?m)^globs: "\*\*/\*"$')
+        self.assertIn("AGENTS.md", rule)
+        self.assertIn("docs/superpowers/runs/", rule)
+        self.assertIn("一个活动 Supervisor", rule)
+        self.assertIn("最多三个活跃子 Agent", rule)
+        self.assertIn("工具不支持长期 Agent", rule)
+        self.assertNotIn("Cursor 必须支持自定义子 Agent", rule)
