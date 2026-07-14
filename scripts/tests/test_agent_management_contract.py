@@ -56,3 +56,24 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn(role, manual)
         self.assertIn("最小上下文包", manual)
         self.assertIn("Supervisor 立即接管", manual)
+
+    def test_codex_adapter_enables_three_children_and_four_role_categories(
+        self,
+    ) -> None:
+        config = tomllib.loads(read_text(".codex/config.toml"))
+        self.assertTrue(config["features"]["multi_agent"])
+        self.assertEqual(config["agents"]["max_threads"], 3)
+        self.assertEqual(config["agents"]["max_depth"], 1)
+
+        expected = {
+            "backend_implementer.toml": "workspace-write",
+            "frontend_implementer.toml": "workspace-write",
+            "repo_explorer.toml": "read-only",
+            "milestone_reviewer.toml": "read-only",
+        }
+        for filename, sandbox_mode in expected.items():
+            agent = tomllib.loads(read_text(f".codex/agents/{filename}"))
+            self.assertEqual(agent["sandbox_mode"], sandbox_mode)
+            self.assertNotIn("model", agent)
+            self.assertIn("AGENTS.md", agent["developer_instructions"])
+            self.assertIn("不创建或调度子 Agent", agent["developer_instructions"])

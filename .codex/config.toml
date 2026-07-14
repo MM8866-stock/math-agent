@@ -4,11 +4,18 @@
 # Superpowers 通过 Codex 全局插件加载；项目内不再维护 Trellis agent、skill 或 workflow hook。
 # 工程规范见 docs/engineering/standards/，安全清单见其中 backend/security-guidelines.md。
 #
-# 本文件只保留项目级 Codex 安全底座和 UTF-8 子进程环境。
+# 本文件保留项目级安全底座、UTF-8 子进程环境和可选 Multi-agent 角色入口。
 
 model = "gpt-5-codex"
 approval_policy = "on-request"
 sandbox_mode = "read-only"
+
+[features]
+multi_agent = true
+
+[agents]
+max_threads = 3
+max_depth = 1
 
 [sandbox_workspace_write]
 # 即便切到可写沙箱，默认禁止网络访问，避免把项目代码/密钥外发（供应链与泄露风险）。
