@@ -296,7 +296,12 @@ supervisor:
   runtime_id: optional
   status: active
   claimed_at: 2026-07-14T20:00:00+08:00
+  claimed_from_commit: optional-release-commit
   last_activity_at: 2026-07-14T20:35:00+08:00
+  handoff_to: null
+  released_at: null
+  previous_supervisor: null
+  takeover_reason: null
 ```
 
 账本还包含 Agent 映射和任务表：
@@ -314,36 +319,115 @@ supervisor:
 - `已取消`
 - `真实阻塞`
 
-账本不记录完整思考过程、每条命令或高频心跳。只在任务领取、交接、提交、阻塞、里程碑审查和完成时更新，并跟随对应小任务提交，不单独制造大量状态提交。
+账本不记录完整思考过程、每条命令或高频心跳。只在任务领取、交接、提交、阻塞、里程碑审查和完成时更新，普通状态变化跟随对应小任务提交，不单独制造大量状态提交。Supervisor 的释放、领取和异常接管是跨工具互斥边界，必须创建独立协调提交，属于必要审计证据。
 
 ## 13. 跨工具 Supervisor 占用与交接
 
 一个 Goal 同一时刻只能有一个活动 Supervisor。Supervisor 可以是 Codex、Claude Code、Cursor 或后续工具。
 
-### 13.1 领取
+### 13.1 正常交接：释放阶段
+
+假设当前 Supervisor 从 Claude Code 切换到 Cursor。原 Supervisor 先在本地把状态改为 `releasing`，但不为该中间状态单独提交，然后执行：
+
+1. 停止派发新任务；
+2. 等待当前写入 Agent 到达可提交或可安全停止的边界；
+3. 停止无法继续的 Agent，确认没有 Agent 仍在写共享工作区；
+4. 记录所有进行中的 `task_key`、Agent、worktree、分支、最新提交、测试证据和未提交文件；
+5. 写入唯一 `next_action`；
+6. 将 Supervisor 状态改为 `released`，并把 `handoff_to` 设置为目标工具。
+
+释放状态示例：
+
+```yaml
+supervisor:
+  tool: claude-code
+  runtime_id: session-123
+  status: released
+  handoff_to: cursor
+  released_at: 2026-07-14T21:00:00+08:00
+next_action: 继续 Task 6 的 discovery worker 定向测试
+```
+
+原 Supervisor 创建独立释放提交：
+
+```bash
+git commit -m "协作：释放 <goal_key>"
+```
+
+如果两个工具位于不同设备或不同克隆，原 Supervisor 必须先推送释放提交；目标工具必须获取该提交后才能领取。`handoff_to` 默认写明确工具，只有用户明确要求任意工具接管时才允许写 `any`。
+
+### 13.2 正常交接：领取阶段
 
 新 Supervisor 必须：
 
 1. 读取 `AGENTS.md`、设计、计划、账本和 Git 状态；
-2. 核对当前 Supervisor、正在执行的 `task_key`、Agent、worktree 和未提交改动；
-3. 确认原 Supervisor 已经 `released`，或获得用户明确的接管批准；
-4. 写入新的工具、运行时 ID、领取时间和唯一下一步；
-5. 完成领取后才能派发 Agent 或修改业务代码。
+2. 确认账本状态为 `released`；
+3. 确认 `handoff_to` 是当前工具或 `any`；
+4. 确认当前 HEAD 包含释放提交，且没有更新的领取提交；
+5. 核对正在执行的 `task_key`、Agent、worktree 和未提交改动；
+6. 确认 `next_action` 唯一且可执行；
+7. 写入新工具、运行时 ID、领取时间，并把释放提交记录为 `claimed_from_commit`。
 
-### 13.2 正常交接
+领取状态示例：
 
-原 Supervisor：
+```yaml
+supervisor:
+  tool: cursor
+  runtime_id: cursor-session-456
+  status: active
+  claimed_from_commit: abc1234
+  claimed_at: 2026-07-14T21:05:00+08:00
+  handoff_to: null
+```
 
-- 停止新派发；
-- 等待或中止当前写入 Agent；
-- 记录任务、worktree、提交、测试和下一步；
-- 将占用状态改为 `released` 并提交账本。
+新 Supervisor 创建独立领取提交：
 
-新 Supervisor 根据账本领取 Goal。Codex、Claude Code 和 Cursor 的 Agent 运行时上下文不能直接互相转移；跨工具只传递账本、提交、diff 和定向文件列表。
+```bash
+git commit -m "协作：Cursor 领取 <goal_key>"
+```
 
-### 13.3 异常失联
+领取提交成功后才能派发 Agent 或修改业务代码。跨设备时应先推送领取提交，使其他工具能够看到新的活动 Supervisor。
 
-不根据固定超时自动抢占。若原工具异常退出，先检查 worktree、进程、未提交改动和 Agent 状态，再由用户或明确恢复命令批准接管。该约束避免两个工具同时继续同一个 Goal。
+### 13.3 Agent 上下文处理
+
+- 同一工具且原 Agent 仍可用时，可以根据账本续派；
+- 跨工具时，原 Agent ID 和运行时上下文不可继承，按需重建当前工具中的角色实例；
+- 已完成的 `task_key` 不重建、不重复派发；
+- 未完成任务只传递账本、当前 diff、提交、文件范围和测试结果，不传递完整聊天记录。
+
+### 13.4 同工具恢复
+
+同一 Supervisor 会话仍然有效时，不需要释放和重新领取，普通活动时间跟随下一个任务提交更新。若账本仍为 `active`，但原会话已经确认关闭，用户在同一工具中明确执行“恢复 Goal”即视为接管批准；新会话记录原运行时 ID、恢复原因和检查结果，创建一次恢复协调提交后继续。
+
+### 13.5 异常失联与接管
+
+不根据固定超时自动抢占。若原工具异常退出而账本仍为 `active`，候选 Supervisor 必须：
+
+1. 检查原工具进程、Agent 状态、worktree、分支和未提交改动；
+2. 确认没有原 Agent 仍在写入；
+3. 获得用户或明确恢复命令的接管批准；
+4. 记录 `previous_supervisor`、`takeover_reason`、恢复到的提交、保留的脏文件和唯一下一步；
+5. 创建一次独立接管提交；
+6. 提交成功后才能继续业务修改或派发 Agent。
+
+接管状态示例：
+
+```yaml
+supervisor:
+  tool: cursor
+  status: active
+  previous_supervisor: claude-code
+  takeover_reason: claude-code-session-lost
+  claimed_at: 2026-07-14T21:20:00+08:00
+```
+
+原 Supervisor 后续恢复时必须先读取最新账本；发现已经被接管后立即停止，不得继续旧任务。
+
+### 13.6 并发领取冲突
+
+`claimed_from_commit` 把领取动作绑定到具体释放提交，Git 提交承担轻量乐观锁作用。若领取提交出现非快进、HEAD 变化或账本已经被其他工具改为 `active`，当前工具必须停止并重新读取账本，不得自动重复领取。
+
+该机制不是强分布式锁。如果多个工具无视账本和 Git 同时工作，仍可能冲突；当前个人项目不为此增加数据库、心跳服务或锁服务器。
 
 ## 14. 上下文包与通信契约
 
