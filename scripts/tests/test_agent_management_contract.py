@@ -24,6 +24,8 @@ class AgentManagementContractTests(unittest.TestCase):
             "共享工作区默认单写者",
             "每个里程碑至多一次综合 Review",
             "同一 `task_key` 不重复派发",
+            "V1 阻塞标准",
+            "主流程无法运行或结果明显错误",
         ):
             self.assertIn(phrase, agents)
 
@@ -43,7 +45,11 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn(field, template)
         self.assertIn("释放提交", template)
         self.assertIn("领取提交", template)
+        self.assertIn("首次领取提交", template)
         self.assertIn("异常接管", template)
+        self.assertIn("status: unclaimed", template)
+        for state in ("执行中", "待审查", "修复中", "已完成"):
+            self.assertIn(f"`{state}` 状态不得重复派发", template)
 
     def test_operational_manual_defines_all_role_categories(self) -> None:
         manual = read_text("docs/engineering/agent-management/README.md")
@@ -56,6 +62,8 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn(role, manual)
         self.assertIn("最小上下文包", manual)
         self.assertIn("Supervisor 立即接管", manual)
+        self.assertIn("首次领取", manual)
+        self.assertIn("执行中、待审查、修复中或已完成", manual)
 
     def test_codex_adapter_enables_three_children_and_four_role_categories(
         self,

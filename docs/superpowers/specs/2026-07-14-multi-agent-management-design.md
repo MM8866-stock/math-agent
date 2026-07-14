@@ -296,7 +296,7 @@ supervisor:
   runtime_id: optional
   status: active
   claimed_at: 2026-07-14T20:00:00+08:00
-  claimed_from_commit: optional-release-commit
+  claimed_from_commit: ledger-creation-or-release-commit
   last_activity_at: 2026-07-14T20:35:00+08:00
   handoff_to: null
   released_at: null
@@ -319,13 +319,25 @@ supervisor:
 - `已取消`
 - `真实阻塞`
 
-账本不记录完整思考过程、每条命令或高频心跳。只在任务领取、交接、提交、阻塞、里程碑审查和完成时更新，普通状态变化跟随对应小任务提交，不单独制造大量状态提交。Supervisor 的释放、领取和异常接管是跨工具互斥边界，必须创建独立协调提交，属于必要审计证据。
+账本不记录完整思考过程、每条命令或高频心跳。只在任务领取、交接、提交、阻塞、里程碑审查和完成时更新，普通状态变化跟随对应小任务提交，不单独制造大量状态提交。Supervisor 的首次领取、释放、交接领取和异常接管是互斥边界，必须创建独立协调提交，属于必要审计证据。
 
 ## 13. 跨工具 Supervisor 占用与交接
 
 一个 Goal 同一时刻只能有一个活动 Supervisor。Supervisor 可以是 Codex、Claude Code、Cursor 或后续工具。
 
-### 13.1 正常交接：释放阶段
+### 13.1 新 Goal 首次领取
+
+新 Goal 没有原 Supervisor 和释放提交，使用独立首次领取路径：
+
+1. 先创建 Goal 账本，设置 `status: 待启动`、`supervisor.status: unclaimed`、`tool: null`，并提交账本；
+2. 候选 Supervisor 确认没有执行中任务、`runtime_id` 为空且 HEAD 包含账本创建提交；
+3. 写入 `active`、当前工具、运行时 ID 和领取时间，并将账本创建提交记录为 `claimed_from_commit`；
+4. 创建 `协作：<tool> 首次领取 <goal_key>` 协调提交；
+5. 首次领取提交成功后才能派发 Agent 或修改业务代码。
+
+首次领取不检查 `handoff_to`，也不要求不存在的释放提交。
+
+### 13.2 正常交接：释放阶段
 
 假设当前 Supervisor 从 Claude Code 切换到 Cursor。原 Supervisor 先在本地把状态改为 `releasing`，但不为该中间状态单独提交，然后执行：
 
@@ -356,7 +368,7 @@ git commit -m "协作：释放 <goal_key>"
 
 如果两个工具位于不同设备或不同克隆，原 Supervisor 必须先推送释放提交；目标工具必须获取该提交后才能领取。`handoff_to` 默认写明确工具，只有用户明确要求任意工具接管时才允许写 `any`。
 
-### 13.2 正常交接：领取阶段
+### 13.3 正常交接：领取阶段
 
 新 Supervisor 必须：
 
@@ -388,18 +400,18 @@ git commit -m "协作：Cursor 领取 <goal_key>"
 
 领取提交成功后才能派发 Agent 或修改业务代码。跨设备时应先推送领取提交，使其他工具能够看到新的活动 Supervisor。
 
-### 13.3 Agent 上下文处理
+### 13.4 Agent 上下文处理
 
 - 同一工具且原 Agent 仍可用时，可以根据账本续派；
 - 跨工具时，原 Agent ID 和运行时上下文不可继承，按需重建当前工具中的角色实例；
 - 已完成的 `task_key` 不重建、不重复派发；
 - 未完成任务只传递账本、当前 diff、提交、文件范围和测试结果，不传递完整聊天记录。
 
-### 13.4 同工具恢复
+### 13.5 同工具恢复
 
 同一 Supervisor 会话仍然有效时，不需要释放和重新领取，普通活动时间跟随下一个任务提交更新。若账本仍为 `active`，但原会话已经确认关闭，用户在同一工具中明确执行“恢复 Goal”即视为接管批准；新会话记录原运行时 ID、恢复原因和检查结果，创建一次恢复协调提交后继续。
 
-### 13.5 异常失联与接管
+### 13.6 异常失联与接管
 
 不根据固定超时自动抢占。若原工具异常退出而账本仍为 `active`，候选 Supervisor 必须：
 
@@ -423,7 +435,7 @@ supervisor:
 
 原 Supervisor 后续恢复时必须先读取最新账本；发现已经被接管后立即停止，不得继续旧任务。
 
-### 13.6 并发领取冲突
+### 13.7 并发领取冲突
 
 `claimed_from_commit` 把领取动作绑定到具体释放提交，Git 提交承担轻量乐观锁作用。若领取提交出现非快进、HEAD 变化或账本已经被其他工具改为 `active`，当前工具必须停止并重新读取账本，不得自动重复领取。
 

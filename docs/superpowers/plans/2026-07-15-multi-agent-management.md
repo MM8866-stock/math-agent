@@ -6,7 +6,7 @@
 
 **Goal:** 建立一套由 `AGENTS.md` 和 Goal 执行账本驱动、同时兼容 Codex、Claude Code 与 Cursor 的轻量 Multi-agent 管理机制。
 
-**Architecture:** 公共角色、并发、派发、交接、测试和审查规则只保存在 `AGENTS.md` 与 `docs/engineering/agent-management/README.md`；Codex、Claude Code、Cursor 目录只做权限和启动适配。`docs/superpowers/runs/` 提供工具无关的 Goal 账本模板，Git 的释放提交、领取提交和接管提交承担轻量乐观锁与审计边界。
+**Architecture:** 公共角色、并发、派发、交接、测试和审查规则只保存在 `AGENTS.md` 与 `docs/engineering/agent-management/README.md`；Codex、Claude Code、Cursor 目录只做权限和启动适配。`docs/superpowers/runs/` 提供工具无关的 Goal 账本模板，Git 的首次领取提交、释放提交、交接领取提交和接管提交承担轻量乐观锁与审计边界。
 
 **Tech Stack:** Markdown、TOML、Claude Code Agent frontmatter、Cursor MDC rules、Python 3.11 `unittest`/`tomllib`、Git。
 
@@ -27,7 +27,7 @@
 
 ### 新建文件
 
-- `docs/engineering/agent-management/README.md`：跨工具角色、派发、上下文包、两阶段 Supervisor 交接、故障回退和能力降级操作手册。
+- `docs/engineering/agent-management/README.md`：跨工具角色、派发、上下文包、Supervisor 首次领取与两阶段交接、故障回退和能力降级操作手册。
 - `docs/superpowers/runs/README.md`：Goal 账本模板、状态、更新时机和恢复顺序。
 - `scripts/tests/test_agent_management_contract.py`：使用 Python 标准库验证公共协议、三工具适配和活动计划一致性。
 - `.codex/agents/backend_implementer.toml`：长期后端实现者，工作区写权限。
@@ -89,6 +89,8 @@ class AgentManagementContractTests(unittest.TestCase):
             "共享工作区默认单写者",
             "每个里程碑至多一次综合 Review",
             "同一 `task_key` 不重复派发",
+            "V1 阻塞标准",
+            "主流程无法运行或结果明显错误",
         ):
             self.assertIn(phrase, agents)
 
@@ -108,7 +110,11 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn(field, template)
         self.assertIn("释放提交", template)
         self.assertIn("领取提交", template)
+        self.assertIn("首次领取提交", template)
         self.assertIn("异常接管", template)
+        self.assertIn("status: unclaimed", template)
+        for state in ("执行中", "待审查", "修复中", "已完成"):
+            self.assertIn(f"`{state}` 状态不得重复派发", template)
 
     def test_operational_manual_defines_all_role_categories(self) -> None:
         manual = read_text("docs/engineering/agent-management/README.md")
@@ -121,6 +127,8 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn(role, manual)
         self.assertIn("最小上下文包", manual)
         self.assertIn("Supervisor 立即接管", manual)
+        self.assertIn("首次领取", manual)
+        self.assertIn("执行中、待审查、修复中或已完成", manual)
 ```
 
 `tomllib` 会在后续 Codex 适配测试中使用，当前保留导入以避免重复改动文件头。
@@ -149,6 +157,7 @@ Expected: FAIL，至少报告 `docs/superpowers/runs/README.md` 或 `docs/engine
 - Project Goal 的事实源是 `docs/superpowers/runs/<goal>.md` 与 Git，不是任何工具的原生任务状态。
 - 一个 Goal 同一时刻只能有一个活动 Supervisor；Supervisor 可以来自任意支持工具。
 - Supervisor 是唯一调度者和完成裁决者。子 Agent 只返回提交、测试、探索或 Review 证据。
+- 新 Goal 先以 `unclaimed` 状态提交账本；首个 Supervisor 创建首次领取提交后才能派发 Agent 或修改业务代码，不要求不存在的释放提交。
 - 跨工具交接必须按 `docs/engineering/agent-management/README.md` 执行释放提交和领取提交；异常接管必须记录原因并创建接管提交。
 
 ### 角色与容量
@@ -165,6 +174,12 @@ Expected: FAIL，至少报告 `docs/superpowers/runs/README.md` 或 `docs/engine
 - 每个里程碑至多一次综合 Review；修复交回原实现上下文，之后只复核原问题。
 - 小任务只跑定向测试，逻辑批次跑模块检查，最终交付才运行完整质量门禁。
 - 同一 `task_key` 不重复派发；派发前先查 Goal 账本，有副作用的操作继续执行 check-before-write。
+
+### V1 阻塞标准
+
+只有以下问题阻塞当前实现或审查通过：主流程无法运行或结果明显错误；与已批准设计、数据契约、API 契约或权限规则直接冲突；数据丢失、不可恢复覆盖、确定性脏数据或错误关联；可直接利用的权限绕过、密钥泄露、SQL 注入、SSRF 或任意文件访问；支持环境无法启动、升级或执行当前主链。
+
+极端并发、未来规模、长期密钥退役、罕见外部异常、增强监控和运维便利性记录为后续加固，不阻塞 V1。Reviewer 只能依据本节要求当前修复。
 ```
 
 保留现有 Superpowers、提交、服务启动、安全和 CI 规则，不删除或降级任何既有约束。
@@ -196,7 +211,7 @@ Expected: FAIL，至少报告 `docs/superpowers/runs/README.md` 或 `docs/engine
 - 后端或前端多文件逻辑批次派发对应长期 Implementer。
 - 大量日志、历史文档或独立调用链探索派发 repo_explorer。
 - 里程碑冻结后至多派发一次 milestone_reviewer。
-- 派发前必须检查 Goal 账本；相同 task_key 已执行、待审或完成时不得重复派发。
+- 派发前必须检查 Goal 账本；相同 task_key 处于执行中、待审查、修复中或已完成时不得重复派发。
 - 日常一至两个、最多三个活跃子 Agent，Supervisor 另计；容量不是派发目标。
 
 ## 4. 最小上下文包
@@ -209,7 +224,18 @@ Expected: FAIL，至少报告 `docs/superpowers/runs/README.md` 或 `docs/engine
 - Agent 不可用时恢复一次；目标不存在时重建同角色一次，只传账本、diff 和验证证据。
 - 仍失败时 Supervisor 立即接管，不高频轮询、不要求重启客户端、不把工具故障标记为真实阻塞。
 
-## 6. 两阶段 Supervisor 交接
+## 6. Supervisor 首次领取与两阶段交接
+
+### 6.1 首次领取
+
+1. 创建 Goal 账本，设置 `status: 待启动`、`supervisor.status: unclaimed`、`tool: null`，并先提交账本。
+2. 候选 Supervisor 确认没有执行中任务、`runtime_id` 为空且 HEAD 包含账本创建提交。
+3. 写入 `active`、当前工具、`runtime_id`、`claimed_at`，并将账本创建提交记录为 `claimed_from_commit`。
+4. 创建“协作：<tool> 首次领取 <goal_key>”提交；提交成功后才能派发 Agent 或修改业务代码。
+
+首次领取不检查 `handoff_to`，也不要求不存在的释放提交。
+
+### 6.2 释放与交接领取
 
 1. 原 Supervisor 停止派发并进入 releasing。
 2. 等待或停止写入 Agent，记录 task_key、worktree、提交、测试、脏文件和唯一 next_action。
@@ -255,7 +281,7 @@ next_action: 领取 Supervisor 后执行计划中的第一个未完成任务
 supervisor:
   tool: null
   runtime_id: null
-  status: released
+  status: unclaimed
   claimed_at: null
   claimed_from_commit: null
   last_activity_at: null
@@ -265,7 +291,7 @@ supervisor:
   takeover_reason: null
 ```
 
-模板下方增加 Agent 映射表、任务表，以及 `待执行`、`执行中`、`待审查`、`修复中`、`已完成`、`已取消`、`真实阻塞` 状态说明。明确普通更新跟随任务提交，释放、领取、恢复和异常接管使用独立协调提交。
+模板下方增加 Agent 映射表、任务表，以及 `待执行`、`执行中`、`待审查`、`修复中`、`已完成`、`已取消`、`真实阻塞` 状态说明。明确 `执行中`、`待审查`、`修复中`、`已完成` 都不得重复派发；普通更新跟随任务提交，首次领取、释放、交接领取、恢复和异常接管使用独立协调提交。
 
 - [ ] **Step 5: 验证并提交公共协议**
 
@@ -860,7 +886,7 @@ git commit -m "协作：对齐共享题库活动计划的 Agent 规则"
 - 三工具适配是否只做薄映射；
 - 只读角色是否没有写工具；
 - 三个活跃子 Agent 上限、Goal 级复用和单 Supervisor 是否一致；
-- 两阶段交接、异常接管和 `task_key` 防重复是否完整；
+- 首次领取、两阶段交接、异常接管和四种执行状态的 `task_key` 防重复是否完整；
 - 契约测试是否能检测工具配置漂移；
 - 是否意外修改业务代码、现有 hook 或已完成历史计划。
 
@@ -886,7 +912,7 @@ Expected: 七个契约测试通过；`git diff --check` 无输出；工作区只
 - 四种角色类别在 Codex 和 Claude Code 中有对应定义，Cursor 有不依赖特定版本 Agent API 的薄适配。
 - 日常一至两个、最多三个活跃子 Agent，Supervisor 另计；嵌套深度一层。
 - 共享工作区单写者、Goal 级复用、一个 Goal 一个 Supervisor、一个里程碑一次 Review 均有契约测试。
-- Goal 账本模板覆盖释放、领取、同工具恢复、异常接管和唯一下一步。
+- Goal 账本模板覆盖新 Goal 首次领取、释放、交接领取、同工具恢复、异常接管和唯一下一步。
 - 活动共享题库计划不再保留旧的两 Agent 上限或固定串行执行约束。
 - 用户本地未跟踪 Codex hooks 未被修改、暂存或提交。
 - 没有修改 `backend/`、`frontend/`、数据库、API 或业务运行流程。

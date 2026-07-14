@@ -7,8 +7,8 @@
 - 每个 Goal 创建一个 `YYYY-MM-DD-<goal-name>.md`。
 - 只记录恢复执行需要的事实，不记录完整思考、每条命令或高频心跳。
 - 普通状态更新跟随对应任务提交。
-- Supervisor 的释放提交、领取提交、同工具恢复和异常接管使用独立协调提交。
-- 派发前先检查 `task_key`；已执行、待审或完成的任务不得重复派发。
+- Supervisor 的首次领取提交、释放提交、领取提交、同工具恢复和异常接管使用独立协调提交。
+- 派发前先检查 `task_key`；处于执行中、待审查、修复中或已完成的任务不得重复派发。
 - `next_action` 始终只保留一个可执行动作。
 
 ## 可复制模板
@@ -25,7 +25,7 @@ next_action: 领取 Supervisor 后执行计划中的第一个未完成任务
 supervisor:
   tool: null
   runtime_id: null
-  status: released
+  status: unclaimed
   claimed_at: null
   claimed_from_commit: null
   last_activity_at: null
@@ -62,7 +62,24 @@ supervisor:
 - `已取消`：保留历史，不再执行；
 - `真实阻塞`：Supervisor 也无法继续，且缺少用户决策、外部依赖或必要环境。
 
-## 两阶段交接
+防重复规则：
+
+- `执行中` 状态不得重复派发；
+- `待审查` 状态不得重复派发；
+- `修复中` 状态不得重复派发；
+- `已完成` 状态不得重复派发。
+
+## 首次领取与两阶段交接
+
+### 首次领取提交
+
+新 Goal 没有原 Supervisor 和释放提交。先用模板创建账本并以 `supervisor.status: unclaimed` 提交；候选 Supervisor 确认没有执行中任务，写入当前工具、`runtime_id`、`claimed_at`、`active`，并将账本创建提交记录为 `claimed_from_commit`，然后创建：
+
+```bash
+git commit -m "协作：<tool> 首次领取 <goal_key>"
+```
+
+首次领取提交成功前不得派发 Agent 或修改业务代码，不检查 `handoff_to`，也不要求释放提交。
 
 ### 释放提交
 

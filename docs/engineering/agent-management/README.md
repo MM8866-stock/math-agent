@@ -23,7 +23,7 @@
 - 后端或前端多文件逻辑批次派发对应长期 Implementer。
 - 大量日志、历史文档或独立调用链探索派发 `repo_explorer`。
 - 里程碑冻结后至多派发一次 `milestone_reviewer`。
-- 派发前必须检查 Goal 账本；相同 `task_key` 已执行、待审或完成时不得重复派发。
+- 派发前必须检查 Goal 账本；相同 `task_key` 处于执行中、待审查、修复中或已完成时不得重复派发。
 - 日常使用一至两个子 Agent，最多三个活跃子 Agent，Supervisor 另计；容量不是派发目标。
 
 共享工作区默认单写者。两个实现者只有在独立 worktree、文件所有权不重叠且依赖契约已经冻结时才可并行写入。
@@ -56,9 +56,24 @@ Goal 账本摘要
 
 不得高频轮询、要求重启客户端或仅因 Agent 工具故障把 Goal 标记为真实阻塞。
 
-## 6. 两阶段 Supervisor 交接
+## 6. Supervisor 首次领取与两阶段交接
 
-### 6.1 释放
+### 6.1 首次领取
+
+新 Goal 不存在原 Supervisor 和释放提交，必须使用独立首次领取路径：
+
+1. 创建 Goal 账本，设置 `status: 待启动`、`supervisor.status: unclaimed`、`tool: null`，并先提交账本。
+2. 候选 Supervisor 确认没有执行中任务、`runtime_id` 为空且 HEAD 包含账本创建提交。
+3. 写入 `active`、当前工具、`runtime_id`、`claimed_at`，并将账本创建提交记录为 `claimed_from_commit`。
+4. 创建首次领取提交：
+
+```bash
+git commit -m "协作：<tool> 首次领取 <goal_key>"
+```
+
+首次领取提交成功后才能派发 Agent 或修改业务代码，不要求 `handoff_to` 或释放提交。
+
+### 6.2 释放
 
 1. 原 Supervisor 停止派发并进入 `releasing`。
 2. 等待或停止写入 Agent，确认没有 Agent 继续写共享工作区。
@@ -72,7 +87,7 @@ git commit -m "协作：释放 <goal_key>"
 
 跨设备或不同克隆时，必须先推送释放提交。
 
-### 6.2 领取
+### 6.3 交接领取
 
 1. 新工具确认 Goal 状态为 `released`。
 2. 确认 `handoff_to` 是当前工具或 `any`。
