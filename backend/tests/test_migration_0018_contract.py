@@ -1,0 +1,583 @@
+from contextlib import contextmanager
+import importlib.util
+import json
+import os
+from pathlib import Path
+import uuid
+
+from alembic import command
+from alembic.config import Config
+from psycopg2 import sql
+import pytest
+from sqlalchemy import URL, create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_BUSINESS_TABLES = {
+    "audit_events",
+    "difficulty_dimensions",
+    "difficulty_grade_mapping",
+    "difficulty_levels",
+    "difficulty_rubrics",
+    "embedding_rebuild_jobs",
+    "files",
+    "import_batches",
+    "import_jobs",
+    "model_bindings",
+    "model_providers",
+    "model_provider_revisions",
+    "paper_questions",
+    "papers",
+    "processing_artifacts",
+    "question_candidates",
+    "question_embeddings",
+    "questions",
+    "review_policies",
+}
+OBSOLETE_TABLES = {
+    "llm_call_logs",
+    "ocr_blocks",
+    "parsed_pages",
+    "processing_tasks",
+    "question_drafts",
+    "question_ingestion_issues",
+    "question_lineage",
+    "question_metadata_suggestions",
+    "topics",
+    "zjw_import_url_inputs",
+    "zjw_paper_renders",
+    "zjw_question_draft_links",
+    "zjw_source_papers",
+    "zjw_source_questions",
+    "zjw_split_runs",
+}
+
+
+def _admin_database_url():
+    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
+    if configured_url:
+        admin_url = make_url(configured_url)
+    else:
+        admin_url = URL.create(
+            "postgresql+psycopg2",
+            username=os.getenv("POSTGRES_USER", "postgres"),
+            password=os.getenv("POSTGRES_PASSWORD", "postgres"),
+            host=os.getenv("POSTGRES_HOST", "127.0.0.1"),
+            port=int(os.getenv("POSTGRES_PORT", "5432")),
+            database="postgres",
+        )
+
+    return admin_url.update_query_dict(
+        {
+            "connect_timeout": os.getenv(
+                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS", "3"
+            )
+        }
+    )
+
+
+def _postgres_is_unreachable(error):
+    message = str(error).lower()
+    return any(
+        marker in message
+        for marker in (
+            "connection refused",
+            "connection timed out",
+            "timeout expired",
+            "could not connect to server",
+            "could not translate host name",
+            "network is unreachable",
+            "no route to host",
+        )
+    )
+
+
+def _execute_database_ddl(engine, statement, database_name):
+    raw_connection = engine.raw_connection()
+    try:
+        raw_connection.autocommit = True
+        with raw_connection.cursor() as cursor:
+            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
+    finally:
+        raw_connection.close()
+
+
+@pytest.fixture(scope="module")
+def migrated_database():
+    admin_url = _admin_database_url()
+    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    database_name = f"questionbank_migration_contract_{uuid.uuid4().hex}"
+    database_url = admin_url.set(database=database_name)
+    database_engine = None
+    database_created = False
+
+    try:
+        try:
+            with admin_engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except OperationalError as exc:
+            if _postgres_is_unreachable(exc):
+                pytest.skip("PostgreSQL 完全不可连接，跳过迁移元数据契约测试")
+            raise
+
+        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
+        database_created = True
+
+        alembic_config = Config()
+        alembic_config.set_main_option(
+            "script_location", str(BACKEND_ROOT / "alembic")
+        )
+        alembic_config.set_main_option(
+            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
+        )
+        command.upgrade(alembic_config, "head")
+
+        database_engine = create_engine(database_url, pool_pre_ping=True)
+        with database_engine.connect() as connection:
+            yield connection
+    finally:
+        if database_engine is not None:
+            database_engine.dispose()
+        if database_created:
+            _execute_database_ddl(
+                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
+            )
+        admin_engine.dispose()
+
+
+def test_0018_declares_one_way_shared_bank_cutover():
+    migration = Path(
+        BACKEND_ROOT / "alembic/versions/0018_shared_question_bank_foundation.py"
+    ).read_text()
+
+    assert 'revision = "0018_shared_bank_foundation"' in migration
+    assert 'down_revision = "0017_fix_zjw_render_hash"' in migration
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in migration
+
+
+def test_0019_declares_provider_revision_cutover():
+    migration = Path(
+        BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
+    ).read_text()
+
+    assert 'revision = "0019_provider_revisions"' in migration
+    assert 'down_revision = "0018_shared_bank_foundation"' in migration
+    assert "model_provider_revisions" in migration
+
+
+def test_0019_requires_pgvector_0_8_or_newer():
+    migration = Path(
+        BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
+    ).read_text()
+
+    assert "extversion" in migration
+    assert "0.8" in migration
+    assert "upgrade pgvector" in migration.lower()
+
+
+def test_0019_rejects_pgvector_older_than_0_8():
+    migration = _load_0019_migration_module()
+
+    class Result:
+        def scalar_one_or_none(self):
+            return "0.7.4"
+
+    class Connection:
+        def execute(self, statement):
+            assert "extversion" in str(statement)
+            return Result()
+
+    with pytest.raises(RuntimeError, match="upgrade pgvector"):
+        migration._require_pgvector_0_8(Connection())
+
+
+def _load_0019_migration_module():
+    path = BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
+    spec = importlib.util.spec_from_file_location("migration_0019", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
+    revision = migrated_database.execute(
+        text("SELECT version_num FROM alembic_version")
+    ).scalar_one()
+    tables = set(
+        migrated_database.execute(
+            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        ).scalars()
+    )
+    tenant_tables = set(
+        migrated_database.execute(
+            text(
+                """
+                SELECT table_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND column_name = 'tenant_id'
+                """
+            )
+        ).scalars()
+    )
+
+    assert revision == "0019_provider_revisions"
+    assert EXPECTED_BUSINESS_TABLES <= tables
+    assert not OBSOLETE_TABLES & tables
+    assert not EXPECTED_BUSINESS_TABLES & tenant_tables
+
+
+def test_0018_import_batches_have_discovery_lease_columns_and_index(migrated_database):
+    columns = set(
+        migrated_database.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name='import_batches'"
+            )
+        ).scalars()
+    )
+    indexes = set(
+        migrated_database.execute(
+            text(
+                "SELECT indexname FROM pg_indexes "
+                "WHERE schemaname='public' AND tablename='import_batches'"
+            )
+        ).scalars()
+    )
+    assert {"discovery_run_token", "discovery_lease_expires_at"} <= columns
+    assert "idx_import_batches_discovery_lease" in indexes
+
+
+def test_0018_questions_use_identity_without_legacy_difficulty(migrated_database):
+    question_columns = {
+        row.column_name: row
+        for row in migrated_database.execute(
+            text(
+                """
+                SELECT column_name, data_type, is_identity, identity_generation
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'questions'
+                """
+            )
+        )
+    }
+    question_number = question_columns["question_number"]
+
+    assert question_number.data_type == "bigint"
+    assert question_number.is_identity == "YES"
+    assert question_number.identity_generation == "BY DEFAULT"
+    assert "difficulty" not in question_columns
+    assert {
+        "difficulty_score",
+        "difficulty_label",
+        "difficulty_rubric_id",
+        "current_difficulty_assessment_id",
+    } <= question_columns.keys()
+
+
+def test_0018_embeddings_use_vector_and_exactly_one_owner(migrated_database):
+    embedding_type = migrated_database.execute(
+        text(
+            """
+            SELECT format_type(attribute.atttypid, attribute.atttypmod)
+            FROM pg_attribute AS attribute
+            JOIN pg_class AS table_row ON table_row.oid = attribute.attrelid
+            JOIN pg_namespace AS namespace ON namespace.oid = table_row.relnamespace
+            WHERE namespace.nspname = 'public'
+              AND table_row.relname = 'question_embeddings'
+              AND attribute.attname = 'embedding'
+              AND attribute.attnum > 0
+            """
+        )
+    ).scalar_one()
+    owner_check = migrated_database.execute(
+        text(
+            """
+            SELECT pg_get_constraintdef(oid)
+            FROM pg_constraint
+            WHERE conname = 'ck_question_embeddings_exactly_one_owner'
+            """
+        )
+    ).scalar_one()
+
+    assert embedding_type == "vector(1024)"
+    assert "question_id IS NOT NULL" in owner_check
+    assert "candidate_id IS NOT NULL" in owner_check
+    assert "<>" in owner_check
+
+
+def test_0019_backfills_revision_for_existing_provider():
+    admin_url = _admin_database_url()
+    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    database_name = f"questionbank_provider_revision_{uuid.uuid4().hex}"
+    database_url = admin_url.set(database=database_name)
+    database_engine = None
+    database_created = False
+    provider_id = uuid.uuid4()
+    actor_id = uuid.uuid4()
+
+    try:
+        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
+        database_created = True
+        alembic_config = Config()
+        alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+        alembic_config.set_main_option(
+            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
+        )
+        command.upgrade(alembic_config, "0018_shared_bank_foundation")
+        database_engine = create_engine(database_url, pool_pre_ping=True)
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_providers (
+                        id, display_name, provider_type, api_base_url,
+                        api_key_ciphertext, api_key_mask, is_enabled, version,
+                        created_by, updated_by
+                    ) VALUES (
+                        :id, :display_name, :provider_type, :api_base_url,
+                        :api_key_ciphertext, :api_key_mask, true, 7,
+                        :created_by, :updated_by
+                    )
+                    """
+                ),
+                {
+                    "id": provider_id,
+                    "display_name": "迁移服务商",
+                    "provider_type": "siliconflow",
+                    "api_base_url": "https://api.example.com/v1",
+                    "api_key_ciphertext": b"legacy-ciphertext",
+                    "api_key_mask": "****1234",
+                    "created_by": actor_id,
+                    "updated_by": actor_id,
+                },
+            )
+        command.upgrade(alembic_config, "head")
+        with database_engine.connect() as connection:
+            revision = connection.execute(
+                text(
+                    """
+                    SELECT provider_version, provider_type, api_base_url,
+                           api_key_ciphertext, api_key_mask, created_by
+                    FROM model_provider_revisions
+                    WHERE provider_id = :provider_id
+                    """
+                ),
+                {"provider_id": provider_id},
+            ).mappings().one()
+
+        assert {
+            **dict(revision),
+            "api_key_ciphertext": bytes(revision["api_key_ciphertext"]),
+        } == {
+            "provider_version": 7,
+            "provider_type": "siliconflow",
+            "api_base_url": "https://api.example.com/v1",
+            "api_key_ciphertext": b"legacy-ciphertext",
+            "api_key_mask": "****1234",
+            "created_by": actor_id,
+        }
+    finally:
+        if database_engine is not None:
+            database_engine.dispose()
+        if database_created:
+            _execute_database_ddl(
+                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
+            )
+        admin_engine.dispose()
+
+
+def test_0019_downgrade_rejects_import_job_snapshot_references():
+    with _temporary_migration_database("provider_revision_downgrade_blocked") as (
+        alembic_config,
+        database_engine,
+    ):
+        batch_id = uuid.uuid4()
+        paper_id = uuid.uuid4()
+        job_id = uuid.uuid4()
+        actor_id = uuid.uuid4()
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO import_batches (id, created_by, source, input_payload)
+                    VALUES (:id, :created_by, 'local_upload', '{}'::jsonb)
+                    """
+                ),
+                {"id": batch_id, "created_by": actor_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO papers (id, paper_title, source_provider)
+                    VALUES (:id, '迁移回退引用试卷', 'local_upload')
+                    """
+                ),
+                {"id": paper_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO import_jobs (id, batch_id, paper_id, job_type, stage_inputs)
+                    VALUES (
+                        :id, :batch_id, :paper_id, 'initial_import',
+                        CAST(:stage_inputs AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "id": job_id,
+                    "batch_id": batch_id,
+                    "paper_id": paper_id,
+                    "stage_inputs": json.dumps(
+                        {
+                            "embedding_binding_snapshot": {
+                                "provider_revision_id": str(uuid.uuid4())
+                            }
+                        }
+                    ),
+                },
+            )
+
+        with pytest.raises(RuntimeError, match="snapshots reference"):
+            command.downgrade(alembic_config, "0018_shared_bank_foundation")
+
+
+def test_0019_downgrade_succeeds_without_snapshot_references():
+    with _temporary_migration_database("provider_revision_downgrade_allowed") as (
+        alembic_config,
+        database_engine,
+    ):
+        command.downgrade(alembic_config, "0018_shared_bank_foundation")
+
+        with database_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == "0018_shared_bank_foundation"
+            assert connection.execute(
+                text("SELECT to_regclass('public.model_provider_revisions')")
+            ).scalar_one() is None
+
+
+@contextmanager
+def _temporary_migration_database(prefix):
+    admin_url = _admin_database_url()
+    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    database_name = f"questionbank_{prefix}_{uuid.uuid4().hex}"
+    database_url = admin_url.set(database=database_name)
+    database_engine = None
+    database_created = False
+    try:
+        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
+        database_created = True
+        alembic_config = Config()
+        alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+        alembic_config.set_main_option(
+            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
+        )
+        command.upgrade(alembic_config, "head")
+        database_engine = create_engine(database_url, pool_pre_ping=True)
+        yield alembic_config, database_engine
+    finally:
+        if database_engine is not None:
+            database_engine.dispose()
+        if database_created:
+            _execute_database_ddl(
+                admin_engine,
+                "DROP DATABASE {} WITH (FORCE)",
+                database_name,
+            )
+        admin_engine.dispose()
+
+
+def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
+    expected_delete_actions = {
+        ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
+        ("embedding_rebuild_jobs", "old_binding_id"): "RESTRICT",
+        ("import_jobs", "batch_id"): "CASCADE",
+        ("import_jobs", "paper_id"): "RESTRICT",
+        ("model_bindings", "provider_id"): "RESTRICT",
+        ("paper_questions", "candidate_id"): "SET NULL",
+        ("paper_questions", "linked_by_job_id"): "SET NULL",
+        ("paper_questions", "paper_id"): "CASCADE",
+        ("paper_questions", "question_id"): "RESTRICT",
+        ("papers", "created_by_job_id"): "SET NULL",
+        ("papers", "current_result_job_id"): "SET NULL",
+        ("papers", "standard_file_id"): "RESTRICT",
+        ("processing_artifacts", "file_id"): "RESTRICT",
+        ("processing_artifacts", "import_job_id"): "CASCADE",
+        ("question_candidates", "import_job_id"): "CASCADE",
+        ("question_embeddings", "candidate_id"): "CASCADE",
+        ("question_embeddings", "question_id"): "CASCADE",
+        ("questions", "created_by_job_id"): "SET NULL",
+    }
+    delete_actions = {
+        (row.table_name, row.column_name): row.delete_action
+        for row in migrated_database.execute(
+            text(
+                """
+                SELECT source_table.relname AS table_name,
+                       source_column.attname AS column_name,
+                       CASE foreign_key.confdeltype
+                           WHEN 'c' THEN 'CASCADE'
+                           WHEN 'r' THEN 'RESTRICT'
+                           WHEN 'n' THEN 'SET NULL'
+                           WHEN 'd' THEN 'SET DEFAULT'
+                           ELSE 'NO ACTION'
+                       END AS delete_action
+                FROM pg_constraint AS foreign_key
+                JOIN pg_class AS source_table
+                  ON source_table.oid = foreign_key.conrelid
+                JOIN LATERAL unnest(foreign_key.conkey) WITH ORDINALITY
+                  AS key_column(attnum, ordinality) ON true
+                JOIN pg_attribute AS source_column
+                  ON source_column.attrelid = source_table.oid
+                 AND source_column.attnum = key_column.attnum
+                WHERE foreign_key.contype = 'f'
+                """
+            )
+        )
+    }
+
+    for foreign_key, delete_action in expected_delete_actions.items():
+        assert delete_actions[foreign_key] == delete_action
+
+
+def test_0018_creates_partial_uniqueness_and_hnsw_cosine_index(migrated_database):
+    index_definitions = {
+        row.indexname: " ".join(row.indexdef.lower().split())
+        for row in migrated_database.execute(
+            text(
+                """
+                SELECT indexname, indexdef
+                FROM pg_indexes
+                WHERE schemaname = 'public'
+                """
+            )
+        )
+    }
+    expected_partial_unique_indexes = {
+        "uq_import_jobs_one_running_per_paper": "where",
+        "uq_model_bindings_active_purpose": "where",
+        "uq_papers_canonical_url": "where",
+        "uq_papers_local_content_hash": "where",
+        "uq_papers_source_external_id": "where",
+        "uq_question_embeddings_candidate_version": "where",
+        "uq_question_embeddings_question_version": "where",
+        "uq_review_policies_current": "where",
+    }
+
+    for index_name, partial_marker in expected_partial_unique_indexes.items():
+        index_definition = index_definitions[index_name]
+        assert "create unique index" in index_definition
+        assert partial_marker in index_definition
+
+    hnsw_definition = index_definitions["idx_question_embeddings_question_hnsw"]
+    assert "using hnsw" in hnsw_definition
+    assert "vector_cosine_ops" in hnsw_definition
+    assert "where (question_id is not null)" in hnsw_definition

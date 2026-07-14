@@ -27,6 +27,7 @@
 
 **Files:**
 - Modify: `backend/requirements.txt`
+- Modify: `.github/workflows/ci.yml`
 - Create: `backend/tests/test_migration_0018_contract.py`
 - Create: `backend/alembic/versions/0018_shared_question_bank_foundation.py`
 
@@ -35,7 +36,7 @@
 ```python
 def test_0018_declares_one_way_shared_bank_cutover():
     migration = Path("alembic/versions/0018_shared_question_bank_foundation.py").read_text()
-    assert 'revision = "0018_shared_question_bank_foundation"' in migration
+    assert 'revision = "0018_shared_bank_foundation"' in migration
     assert 'down_revision = "0017_fix_zjw_render_hash"' in migration
     assert 'CREATE EXTENSION IF NOT EXISTS vector' in migration
     assert 'op.drop_table("processing_tasks")' in migration
@@ -47,11 +48,11 @@ def test_0018_declares_one_way_shared_bank_cutover():
 
 Run: `cd backend && python -m pytest tests/test_migration_0018_contract.py -v`
 
-Expected: FAIL because the migration does not exist.
+Expected: FAIL because the migration does not exist. The database contract fixture must connect to the configured PostgreSQL admin database, create a uniquely named temporary database, run Alembic from `0001` to `head`, and drop the temporary database in `finally`. It may skip only when PostgreSQL is completely unreachable; a reachable server without pgvector must fail.
 
 - [ ] **Step 3: Add pgvector and the complete one-way migration**
 
-Add direct dependencies `pgvector>=0.3.6` and `cryptography>=42.0.0` to `backend/requirements.txt`. In revision `0018`, execute `CREATE EXTENSION IF NOT EXISTS vector`, drop foreign keys and all draft/refresh tables, rebuild retained tables without `tenant_id`, and create every table, enum, foreign key, CHECK, partial unique index, full-text index, and HNSW index listed in design sections 5.11–5.13. Use this exact vector declaration and ownership constraint:
+Add direct dependencies `pgvector>=0.3.6` and `cryptography>=42.0.0` to `backend/requirements.txt`. Change the backend CI PostgreSQL service to `pgvector/pgvector:pg16` so the migration contract runs without extra environment variables. In revision `0018_shared_bank_foundation`, execute `CREATE EXTENSION IF NOT EXISTS vector`, drop foreign keys and all draft/refresh tables, rebuild retained tables without `tenant_id`, and create every table, enum, foreign key, CHECK, partial unique index, full-text index, and HNSW index listed in design sections 5.11–5.13. Use this exact vector declaration and ownership constraint:
 
 ```python
 sa.Column("embedding", Vector(1024), nullable=False),
@@ -65,14 +66,14 @@ Create `questions.question_number` as `sa.BigInteger(), sa.Identity(), nullable=
 
 - [ ] **Step 4: Run migration validation**
 
-Run: `cd backend && alembic upgrade head && python -m pytest tests/test_migration_0018_contract.py -v`
+Run: `cd backend && python -m pytest tests/test_migration_0018_contract.py -v && alembic upgrade head`
 
-Expected: migration succeeds and test passes.
+Expected: the test creates and drops its own isolated database, performs a full `0001 → head` migration, and passes without skips; the separate Alembic gate also succeeds against the CI `questionbank` database.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add backend/requirements.txt backend/alembic/versions/0018_shared_question_bank_foundation.py backend/tests/test_migration_0018_contract.py
+git add backend/requirements.txt backend/alembic/versions/0018_shared_question_bank_foundation.py backend/tests/test_migration_0018_contract.py .github/workflows/ci.yml docs/superpowers/plans/2026-07-12-question-bank-foundation.md
 git commit -m "数据库：切换共享题库基础结构"
 ```
 
@@ -94,7 +95,12 @@ git commit -m "数据库：切换共享题库基础结构"
 - Create: `backend/app/models/model_binding.py`
 - Create: `backend/app/models/embedding_rebuild_job.py`
 - Rewrite: `backend/app/models/__init__.py`
+- Modify: `backend/alembic/env.py`
+- Rewrite: `backend/app/main.py`
 - Test: `backend/tests/test_shared_models.py`
+- Create: `backend/tests/test_runtime_integration.py`
+
+> **提前切换说明：** Task 2 重写活动模型注册后，Alembic 环境和应用入口若继续显式导入旧 draft/processing/ZJW 模型与路由，会使正常迁移和 `import app.main` 立即失败。因此本任务同步把 Alembic metadata 注册切到活动 `app.models`，并临时只保留应用基础、全局错误处理、中间件和健康检查；新 API 仍由后续任务实现，旧文件留待 Task 7/后端 Task 13 物理删除。
 
 - [ ] **Step 1: Write failing ORM constraint tests**
 
@@ -142,6 +148,8 @@ class CandidateStatus(str, enum.Enum):
 ```
 
 `File` contains only immutable asset metadata. `Paper` owns source identity and structured exam metadata. `QuestionCandidate` references only `import_job_id`. `PaperQuestion` contains `paper_id`, `question_id`, optional `candidate_id`, `source_order`, `question_no`, and source evidence. `QuestionEmbedding` uses `Vector(1024)`. Remove every import/export of old draft, processing-task, and ZJW models from `models/__init__.py`.
+
+All PostgreSQL enums use dialect `ENUM(..., create_type=False)` because Alembic owns enum type lifecycle. Editable asset entities configure SQLAlchemy optimistic locking and `updated_at` updates; `ReviewPolicy.version` remains an immutable business configuration version supplied explicitly by future services and is never mapper-incremented. The two paper-to-job foreign keys use named `use_alter` constraints so metadata DDL has no unresolved cycle. Alembic imports only `app.models`, while `app.main` registers no legacy business routers during the one-way cutover.
 
 - [ ] **Step 4: Run model tests**
 
@@ -357,6 +365,15 @@ Expected: FAIL on missing endpoints/services.
 
 Add required `MODEL_SECRET_ENCRYPTION_KEY` without a weak default. `secrets.py` uses `cryptography.fernet.Fernet` to encrypt/decrypt values and masks only the last four characters. Provider create/patch accepts `api_key`; responses expose only `has_api_key` and `key_mask`. Empty replacement keeps the old key; explicit replacement runs through a separate request flag. Binding drafts support only purpose `question_embedding` in this release and validate model, `dimension=1024`, `encoding_format="float"`, timeout, retry, batch-size, concurrency, and vector-text version. All settings routes use `require_admin` and write audit events.
 
+Task 6A 安全加固约束：
+
+- Provider URL 仅允许 HTTPS 公网目标；每次连接前重新解析全部 A/AAAA，任一地址非公网即拒绝。
+- 实际 TCP 连接固定到本次校验通过的 IP，HTTP Host 与 TLS SNI 保留原域名；禁止 redirect，避免 DNS 重绑定绕过。
+- DNS 解析、目标验证与外部 streaming 响应共享同一个整次请求 deadline；响应限制为 1 MiB，并同时设置 connect/read/write/pool timeout。
+- 外部 HTTP 前结束数据库读事务；响应后短事务 `FOR UPDATE` 并复核 provider version，冲突返回 409。
+- PATCH/test/disable/delete 必须携带 version；密钥支持 current key 加密、previous keys 解密，并在下一次写入时重加密。
+- 审计、业务错误与外部响应处理不得记录 Authorization、API Key 或 Fernet key。
+
 - [ ] **Step 4: Run settings and security tests**
 
 Run: `cd backend && python -m pytest tests/test_settings_api.py tests/test_security.py -v`
@@ -381,8 +398,19 @@ git commit -m "设置：增加安全模型服务配置"
 - Delete: `backend/app/models/zjw_source_paper.py`
 - Delete: `backend/app/models/zjw_source_question.py`
 - Delete: `backend/app/models/zjw_split_run.py`
-- Delete: obsolete draft/source-only metadata models identified by `rg 'QuestionDraft|ProcessingTask|Zjw' backend/app/models backend/app/schemas`
+- Delete: `backend/app/models/parsed_page.py`
+- Delete: `backend/app/models/ocr_block.py`
+- Delete: `backend/app/models/question_metadata_suggestion.py`
+- Delete: `backend/app/models/question_ingestion_issue.py`
+- Delete: `backend/app/models/question_lineage.py`
+- Delete: `backend/app/models/llm_call_log.py`
+- Delete: `backend/app/models/topic.py`
+- Delete: `backend/tests/test_zjw_models.py`
+- Modify: `backend/app/tasks/celery_app.py`
 - Modify: `backend/tests/conftest.py`
+- Modify: `backend/tests/test_runtime_integration.py`
+- Modify: `backend/tests/test_shared_models.py`
+- Modify: `docs/superpowers/plans/2026-07-12-question-bank-foundation.md`
 
 - [ ] **Step 1: Add an active-model import smoke test**
 
@@ -403,7 +431,9 @@ Expected: FAIL while legacy models are still registered.
 
 - [ ] **Step 3: Delete legacy model files and rebuild fixtures**
 
-Remove legacy model imports and update `conftest.py` seed helpers to create shared files, papers, jobs, candidates, questions, and paper relations. The fixture identity is `Identity(user_id=USER_ID, role=UserRole.admin)`.
+Remove legacy model imports and obsolete `seed_file` / `seed_drafts` helpers from `conftest.py`; retain the Alembic-initialized test database, shared session/client fixtures, and `Identity(user_id=USER_ID, role=UserRole.admin)`. Delete `test_zjw_models.py`, which only verifies removed models; leave other legacy backend tests for backend Task 13.
+
+Disable the active Celery entry points for the removed processing model: keep `parse_tasks.py` for Task 8 to rewrite, but remove it from `celery_app.conf.include` and remove the `worker_ready` recovery hook that imports `task_recovery_service`. Task 7 does not register replacement tasks.
 
 - [ ] **Step 4: Run foundation gate**
 

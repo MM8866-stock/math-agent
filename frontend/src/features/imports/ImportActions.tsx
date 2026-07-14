@@ -1,0 +1,53 @@
+import type { ImportJobDto } from '@/lib/api'
+
+
+export type ImportAction = 'cancel' | 'retry' | 'reparse' | 'resplit' | 'delete-result' | 'delete-import'
+
+interface ImportActionsProps {
+  job: ImportJobDto
+  admin: boolean
+  busyAction: ImportAction | null
+  onAction: (action: ImportAction) => void
+}
+
+export function ImportActions({ job, admin, busyAction, onAction }: ImportActionsProps) {
+  const running = job.status === 'queued' || job.status === 'running'
+  const terminal = !running
+  const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
+  if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
+  if (job.status === 'failed') buttons.push({ action: 'retry', label: '重试失败阶段' })
+  if (admin && terminal) {
+    buttons.push({ action: 'reparse', label: '重新解析' })
+    buttons.push({ action: 'resplit', label: '重新切题' })
+    if (job.status !== 'result_deleted') {
+      buttons.push({ action: 'delete-result', label: '删除历史结果', danger: true })
+    }
+    buttons.push({ action: 'delete-import', label: '删除导入', danger: true })
+  }
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      {buttons.map((button) => (
+        <button
+          key={button.action}
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => onAction(button.action)}
+          className={`rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50 ${
+            button.danger
+              ? 'border-red-200 text-red-700 hover:bg-red-50'
+              : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          {busyAction === button.action ? busyLabel(button.action) : button.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function busyLabel(action: ImportAction) {
+  if (action === 'cancel') return '取消中'
+  if (action === 'delete-import' || action === 'delete-result') return '删除中'
+  return '提交中'
+}

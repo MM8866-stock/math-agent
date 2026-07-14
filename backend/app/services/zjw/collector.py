@@ -1,18 +1,327 @@
-"""Collector report helpers for ZJW imports.
-
-The real collector is a low-frequency Playwright script. This module keeps the
-backend-side contract small: read reports, normalize discovered URLs, and build
-skip lists. It does not perform network access.
-"""
+"""Safe HTTP and HTML parsing primitives for ZJW collection."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any, Literal
+from urllib.parse import urljoin
 
-from app.services.zjw.url_rules import UnsupportedSourceUrl, make_collector_detail_url, normalize_url
+from bs4 import BeautifulSoup
+from bs4.element import Tag
+import httpx
+
+from app.services.safe_http import (
+    PinnedAsyncHTTPTransport,
+    PublicResolver,
+    SystemPublicResolver,
+    resolve_public_https_target,
+)
+
+from app.services.zjw.url_rules import (
+    UnsupportedSourceUrl,
+    classify_source_url,
+    extract_source_external_id,
+    make_collector_detail_url,
+    normalize_url,
+    require_detail_url,
+)
+
+
+DEFAULT_USER_AGENT = "MathAgent-ZJW-Discovery/1.0"
+DEFAULT_TIMEOUT_SECONDS = 20.0
+DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_REDIRECTS = 5
+
+
+class CollectorFetchError(RuntimeError):
+    """Base failure for bounded source HTML fetching."""
+
+
+class UnsafeRedirect(CollectorFetchError):
+    """A redirect attempted to leave the approved HTTPS host."""
+
+
+class ResponseTooLarge(CollectorFetchError):
+    """The decompressed response exceeded the configured byte budget."""
+
+
+class UnexpectedContentType(CollectorFetchError):
+    """The source response is not HTML."""
+
+
+@dataclass(frozen=True)
+class FetchedHtml:
+    """One safely fetched HTML response."""
+
+    url: str
+    html: str
+    status_code: int
+    headers: dict[str, str]
+
+
+@dataclass(frozen=True)
+class CollectedDetail:
+    """One canonical detail URL parsed from a list page."""
+
+    source_url: str
+    canonical_url: str
+    source_external_id: str | None
+    source_title: str | None
+
+
+@dataclass(frozen=True)
+class ParsedListPage:
+    """List-page parsing result used by serialized discovery."""
+
+    details: tuple[CollectedDetail, ...]
+    next_url: str | None
+    fingerprint: str
+    restriction_reason: str | None
+
+
+@dataclass(frozen=True)
+class ParsedDetailPage:
+    """Identity fields available from a detail-page HTML document."""
+
+    source_url: str
+    canonical_url: str
+    source_external_id: str | None
+    source_title: str | None
+
+
+class SafeHtmlFetcher:
+    """Fetch approved ZJW HTML with redirect, timeout and size bounds."""
+
+    def __init__(
+        self,
+        *,
+        client: httpx.AsyncClient | None = None,
+        resolver: PublicResolver | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+        user_agent: str = DEFAULT_USER_AGENT,
+    ) -> None:
+        self._client = client
+        self._resolver = resolver or SystemPublicResolver()
+        self._transport = transport
+        self._total_timeout = timeout_seconds
+        self._timeout = httpx.Timeout(timeout_seconds)
+        self._max_response_bytes = max_response_bytes
+        self._headers = {
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Encoding": "identity",
+            "User-Agent": user_agent,
+        }
+
+    async def __call__(self, url: str) -> FetchedHtml:
+        normalized = normalize_url(url)
+        if self._client is not None:
+            return await self._fetch(self._client, normalized)
+        target = await resolve_public_https_target(
+            normalized,
+            resolver=self._resolver,
+            approved_hosts={"zujuan.xkw.com"},
+        )
+        transport = self._transport or PinnedAsyncHTTPTransport(target)
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=self._timeout,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            return await asyncio.wait_for(
+                self._fetch(client, normalized),
+                timeout=self._total_timeout,
+            )
+
+    async def _fetch(self, client: httpx.AsyncClient, url: str) -> FetchedHtml:
+        current_url = url
+        for redirect_count in range(MAX_REDIRECTS + 1):
+            client.cookies.clear()
+            async with client.stream(
+                "GET",
+                current_url,
+                auth=None,
+                headers=self._headers,
+                timeout=self._timeout,
+                follow_redirects=False,
+            ) as response:
+                if response.is_redirect:
+                    raise UnsafeRedirect("redirects_are_not_allowed")
+
+                response.raise_for_status()
+                content_type = response.headers.get("content-type", "text/html").lower()
+                if "html" not in content_type:
+                    raise UnexpectedContentType(content_type)
+                content_encoding = response.headers.get("content-encoding", "identity").lower()
+                if content_encoding not in {"", "identity"}:
+                    raise ResponseTooLarge("compressed_responses_are_rejected")
+                content_length = response.headers.get("content-length")
+                if content_length:
+                    try:
+                        declared_length = int(content_length)
+                    except ValueError as exc:
+                        raise CollectorFetchError("invalid_content_length") from exc
+                    if declared_length > self._max_response_bytes:
+                        raise ResponseTooLarge("content_length_exceeded")
+
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > self._max_response_bytes:
+                        raise ResponseTooLarge("decompressed_body_exceeded")
+                encoding = response.encoding or "utf-8"
+                return FetchedHtml(
+                    url=current_url,
+                    html=bytes(body).decode(encoding, errors="replace"),
+                    status_code=response.status_code,
+                    headers={key.lower(): value for key, value in response.headers.items()},
+                )
+        raise UnsafeRedirect("redirect_limit_exceeded")
+
+
+def get_zjw_html_fetcher() -> SafeHtmlFetcher:
+    """FastAPI dependency factory for background-capable discovery workers."""
+
+    return SafeHtmlFetcher()
+
+
+def parse_list_page(html: str, page_url: str) -> ParsedListPage:
+    """Parse details, real next link, fingerprint and restriction markers."""
+
+    soup = BeautifulSoup(html, "html.parser")
+    restriction_reason = _restriction_reason(soup)
+    if restriction_reason:
+        return ParsedListPage(
+            details=(),
+            next_url=None,
+            fingerprint=_page_fingerprint(soup, ()),
+            restriction_reason=restriction_reason,
+        )
+    details: list[CollectedDetail] = []
+    seen: set[str] = set()
+    for anchor in soup.select("a[href]"):
+        if not isinstance(anchor, Tag):
+            continue
+        href = urljoin(page_url, str(anchor.get("href") or ""))
+        try:
+            classification = make_collector_detail_url(href)
+        except UnsupportedSourceUrl:
+            continue
+        canonical = classification.normalized_url
+        if not canonical or canonical in seen:
+            continue
+        seen.add(canonical)
+        details.append(
+            CollectedDetail(
+                source_url=canonical,
+                canonical_url=canonical,
+                source_external_id=extract_source_external_id(canonical),
+                source_title=_clean_title(anchor.get_text(" ", strip=True)),
+            )
+        )
+    next_url = _next_page_url(soup, page_url)
+    return ParsedListPage(
+        details=tuple(details),
+        next_url=next_url,
+        fingerprint=_page_fingerprint(soup, details),
+        restriction_reason=None,
+    )
+
+
+def parse_detail_page(html: str, source_url: str) -> ParsedDetailPage:
+    """Parse title and canonical identity from a detail-page document."""
+
+    normalized_source = require_detail_url(source_url).normalized_url
+    if normalized_source is None:
+        raise UnsupportedSourceUrl("UNSUPPORTED_INPUT_URL_TYPE", "详情页 URL 无法规范化")
+    soup = BeautifulSoup(html, "html.parser")
+    canonical = normalized_source
+    canonical_link = soup.select_one('link[rel="canonical"][href]')
+    if isinstance(canonical_link, Tag):
+        candidate = urljoin(normalized_source, str(canonical_link.get("href") or ""))
+        canonical = require_detail_url(candidate).normalized_url or normalized_source
+    heading = soup.select_one("h1")
+    title = _clean_title(heading.get_text(" ", strip=True)) if isinstance(heading, Tag) else None
+    if not title and soup.title:
+        title = _clean_title(soup.title.get_text(" ", strip=True))
+    return ParsedDetailPage(
+        source_url=normalized_source,
+        canonical_url=canonical,
+        source_external_id=extract_source_external_id(canonical),
+        source_title=title,
+    )
+
+
+def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
+    candidates = list(soup.select('a[rel~="next"][href], a.next[href], a.page-next[href]'))
+    candidates.extend(
+        anchor
+        for anchor in soup.select("a[href]")
+        if anchor.get_text(" ", strip=True) in {"下一页", "下页", "下一頁"}
+    )
+    for anchor in candidates:
+        classes = {str(value).lower() for value in anchor.get("class", [])}
+        if "disabled" in classes or anchor.get("aria-disabled") == "true":
+            continue
+        candidate = urljoin(page_url, str(anchor.get("href") or ""))
+        try:
+            normalized = normalize_url(candidate)
+        except UnsupportedSourceUrl as exc:
+            raise UnsafeRedirect("next_link_to_unapproved_host") from exc
+        classification = classify_source_url(normalized)
+        if not classification.accepted or classification.page_type != "list":
+            raise UnsafeRedirect("next_link_is_not_an_approved_list_page")
+        return normalized
+    return None
+
+
+def _restriction_reason(soup: BeautifulSoup) -> str | None:
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).lower()
+    if any(marker in text for marker in ("请输入验证码", "captcha", "人机验证")):
+        return "captcha_required"
+    if any(marker in text for marker in ("登录已失效", "请先登录", "login required", "session expired")):
+        return "login_expired"
+    if any(
+        marker in text
+        for marker in ("访问过于频繁", "访问限制", "请求已受限", "access denied", "forbidden")
+    ):
+        return "access_restricted"
+    return None
+
+
+def _page_fingerprint(
+    soup: BeautifulSoup,
+    details: tuple[CollectedDetail, ...] | list[CollectedDetail],
+) -> str:
+    identities = sorted({detail.canonical_url for detail in details})
+    pagination = sorted(
+        " ".join(sorted(str(value) for value in anchor.get("class", [])))
+        for anchor in soup.select("a[href]")
+        if anchor.get("rel") or "page" in " ".join(anchor.get("class", [])).lower()
+    )
+    structure = sorted(
+        str(node.get("data-page-structure") or "")
+        for node in soup.select("[data-page-structure]")
+    )
+    payload = (
+        f"{'|'.join(identities)}\n{'|'.join(pagination)}\n{'|'.join(structure)}"
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _clean_title(value: str | None) -> str | None:
+    if not value:
+        return None
+    title = re.sub(r"\s+", " ", value).strip()
+    title = re.sub(r"\s*[-_|]\s*组卷网.*$", "", title).strip()
+    return title[:512] or None
 
 
 CollectorInputStatus = Literal["discovered", "blocked", "failed", "skipped"]

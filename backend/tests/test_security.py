@@ -1,7 +1,25 @@
-import pytest
+import asyncio
+import json
+import time
 
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import ValidationError
+
+from app.config import Settings
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.security import validate_file, validate_file_metadata
+
+
+class FakeProviderResolver:
+    def __init__(self, addresses: list[str]):
+        self.addresses = addresses
+        self.calls: list[tuple[str, int]] = []
+
+    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        self.calls.append((hostname, port))
+        return tuple(self.addresses)
 
 
 def test_validate_file_accepts_docx():
@@ -21,3 +39,267 @@ def test_validate_file_metadata_rejects_mismatched_header():
         validate_file_metadata(18, "worksheet.pdf", b"\x89PNG fake bytes")
 
     assert exc_info.value.code == ErrorCode.MIME_MISMATCH
+
+
+def test_model_secret_encryption_key_may_be_empty_in_development():
+    configured = Settings(
+        _env_file=None,
+        ENV="development",
+        MODEL_SECRET_ENCRYPTION_KEY="",
+    )
+
+    assert configured.MODEL_SECRET_ENCRYPTION_KEY == ""
+
+
+def test_production_rejects_empty_model_secret_encryption_key():
+    with pytest.raises(ValidationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
+        Settings(
+            _env_file=None,
+            ENV="production",
+            JWT_SECRET="production-jwt-secret-at-least-64-bytes-long-1234567890",
+            MODEL_SECRET_ENCRYPTION_KEY="",
+        )
+
+
+def test_production_rejects_invalid_model_secret_encryption_key_format():
+    with pytest.raises(ValidationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
+        Settings(
+            _env_file=None,
+            ENV="production",
+            JWT_SECRET="production-jwt-secret-at-least-64-bytes-long-1234567890",
+            MODEL_SECRET_ENCRYPTION_KEY="not-a-fernet-key",
+        )
+
+
+def test_settings_declares_previous_model_secret_encryption_keys():
+    assert "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS" in Settings.model_fields
+
+
+def test_settings_rejects_invalid_previous_model_secret_encryption_key():
+    with pytest.raises(ValidationError, match="MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS"):
+        Settings(
+            _env_file=None,
+            ENV="development",
+            MODEL_SECRET_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+            MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS=["not-a-fernet-key"],
+        )
+
+
+def test_model_secret_encrypts_roundtrip_and_masks_only_last_four():
+    from app.services.secrets import decrypt_secret, encrypt_secret, mask_secret
+
+    encryption_key = Fernet.generate_key().decode()
+    ciphertext = encrypt_secret("sk-live-sensitive-1234", encryption_key=encryption_key)
+
+    assert ciphertext != b"sk-live-sensitive-1234"
+    assert decrypt_secret(ciphertext, encryption_key=encryption_key) == "sk-live-sensitive-1234"
+    assert mask_secret("sk-live-sensitive-1234") == "****1234"
+
+
+def test_model_secret_operations_reject_missing_or_invalid_keys():
+    from app.services.secrets import ModelSecretConfigurationError, encrypt_secret
+
+    with pytest.raises(ModelSecretConfigurationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
+        encrypt_secret("sk-live-sensitive-1234", encryption_key="")
+    with pytest.raises(ModelSecretConfigurationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
+        encrypt_secret("sk-live-sensitive-1234", encryption_key="not-a-fernet-key")
+
+
+def test_model_secret_decryption_rejects_a_different_key_without_leaking_plaintext():
+    from app.services.secrets import (
+        ModelSecretDecryptionError,
+        decrypt_secret,
+        encrypt_secret,
+    )
+
+    ciphertext = encrypt_secret(
+        "sk-live-sensitive-1234",
+        encryption_key=Fernet.generate_key().decode(),
+    )
+
+    with pytest.raises(ModelSecretDecryptionError) as exc_info:
+        decrypt_secret(ciphertext, encryption_key=Fernet.generate_key().decode())
+
+    assert "sk-live-sensitive-1234" not in str(exc_info.value)
+
+
+def test_model_secret_decrypts_with_previous_key_and_marks_rotation_needed():
+    from app.services.secrets import decrypt_secret_with_rotation, encrypt_secret
+
+    current_key = Fernet.generate_key().decode()
+    previous_key = Fernet.generate_key().decode()
+    ciphertext = encrypt_secret(
+        "sk-live-sensitive-1234",
+        encryption_key=previous_key,
+    )
+
+    decrypted = decrypt_secret_with_rotation(
+        ciphertext,
+        encryption_key=current_key,
+        previous_encryption_keys=[previous_key],
+    )
+
+    assert decrypted.plaintext == "sk-live-sensitive-1234"
+    assert decrypted.needs_rotation is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "api_url",
+    [
+        "http://api.example.com/v1",
+        "ftp://api.example.com/v1",
+        "https://localhost/v1",
+        "https://127.0.0.1/v1",
+        "https://10.0.0.1/v1",
+        "https://169.254.169.254/v1",
+        "https://224.0.0.1/v1",
+        "https://[::1]/v1",
+        "https://user:password@api.example.com/v1",
+    ],
+)
+async def test_provider_target_rejects_non_https_or_non_public_destinations(api_url):
+    from app.services.settings.model_providers import validate_provider_target
+
+    with pytest.raises(BusinessError) as exc_info:
+        await validate_provider_target(
+            api_url,
+            resolver=FakeProviderResolver(["93.184.216.34"]),
+        )
+
+    assert exc_info.value.code == ErrorCode.VALIDATION_ERROR
+
+
+@pytest.mark.asyncio
+async def test_provider_target_rejects_dns_when_any_address_is_not_public():
+    from app.services.settings.model_providers import validate_provider_target
+
+    resolver = FakeProviderResolver(["93.184.216.34", "10.0.0.8"])
+
+    with pytest.raises(BusinessError) as exc_info:
+        await validate_provider_target(
+            "https://api.example.com/v1",
+            resolver=resolver,
+        )
+
+    assert exc_info.value.code == ErrorCode.VALIDATION_ERROR
+    assert resolver.calls == [("api.example.com", 443)]
+
+
+@pytest.mark.asyncio
+async def test_provider_target_returns_all_validated_public_addresses():
+    from app.services.settings.model_providers import validate_provider_target
+
+    resolver = FakeProviderResolver(["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"])
+
+    target = await validate_provider_target(
+        "https://api.example.com/v1",
+        resolver=resolver,
+    )
+
+    assert target.hostname == "api.example.com"
+    assert target.port == 443
+    assert target.addresses == (
+        "93.184.216.34",
+        "2606:2800:220:1:248:1893:25c8:1946",
+    )
+
+
+@pytest.mark.asyncio
+async def test_pinned_network_backend_connects_to_validated_ip_not_hostname():
+    from app.services.settings.model_providers import PinnedNetworkBackend
+
+    class RecordingBackend:
+        def __init__(self):
+            self.hosts: list[str] = []
+
+        async def connect_tcp(self, host, port, **kwargs):
+            self.hosts.append(host)
+            return object()
+
+        async def connect_unix_socket(self, path, **kwargs):
+            raise AssertionError("unix sockets are not allowed")
+
+        async def sleep(self, seconds):
+            await asyncio.sleep(seconds)
+
+    delegate = RecordingBackend()
+    backend = PinnedNetworkBackend(
+        hostname="api.example.com",
+        addresses=("93.184.216.34",),
+        delegate=delegate,
+    )
+
+    await backend.connect_tcp("api.example.com", 443)
+
+    assert delegate.hosts == ["93.184.216.34"]
+
+
+def _provider_gateway(handler, *, total_timeout=1.0, max_response_bytes=1024 * 1024):
+    from app.services.settings.model_providers import ModelProviderHttpGateway
+
+    return ModelProviderHttpGateway(
+        resolver=FakeProviderResolver(["93.184.216.34"]),
+        transport=httpx.MockTransport(handler),
+        total_timeout=total_timeout,
+        max_response_bytes=max_response_bytes,
+    )
+
+
+@pytest.mark.asyncio
+async def test_provider_gateway_rejects_redirect_without_following_location():
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://127.0.0.1/private"})
+
+    result = await _provider_gateway(handler).probe(
+        api_url="https://api.example.com/v1",
+        api_key="sk-sensitive-1234",
+    )
+
+    assert result.status == "failed"
+    assert requested_urls == ["https://api.example.com/v1/embeddings"]
+    assert "sk-sensitive-1234" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_provider_gateway_rejects_response_larger_than_limit():
+    payload = json.dumps(
+        {
+            "data": [{"embedding": [0.25] * 1024}],
+            "padding": "x" * 4096,
+        }
+    ).encode()
+
+    result = await _provider_gateway(
+        lambda request: httpx.Response(200, content=payload),
+        max_response_bytes=1024,
+    ).probe(
+        api_url="https://api.example.com/v1",
+        api_key="sk-sensitive-1234",
+    )
+
+    assert result.status == "failed"
+    assert result.failure_reason == "response_too_large"
+
+
+@pytest.mark.asyncio
+async def test_provider_gateway_applies_total_request_deadline():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return httpx.Response(
+            200,
+            json={"data": [{"embedding": [0.25] * 1024}]},
+        )
+
+    started_at = time.perf_counter()
+    result = await _provider_gateway(handler, total_timeout=0.01).probe(
+        api_url="https://api.example.com/v1",
+        api_key="sk-sensitive-1234",
+    )
+
+    assert result.status == "failed"
+    assert result.failure_reason == "timeout"
+    assert time.perf_counter() - started_at < 0.05

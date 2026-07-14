@@ -1,0 +1,730 @@
+import asyncio
+import hashlib
+import io
+import time
+from pathlib import Path
+
+import fitz
+import pytest
+from fastapi import UploadFile
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.api import imports as imports_api
+from app.models import (
+    AuditEvent,
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    Paper,
+    ProcessingArtifact,
+)
+from app.utils.security import create_jwt_token
+
+
+FAKE_PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+pytestmark = pytest.mark.usefixtures("active_embedding_binding")
+
+
+def _auth_headers(
+    user_id: str = "00000000-0000-0000-0000-000000000001",
+) -> dict[str, str]:
+    token = create_jwt_token(
+        user_id,
+        "user",
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _upload(client, content: bytes | None = None, **data):
+    if content is None:
+        content = _pdf("default")
+    user_id = data.pop("user_id", "00000000-0000-0000-0000-000000000001")
+    return await client.post(
+        "/api/v1/imports/file",
+        headers=_auth_headers(user_id),
+        files={"file": (data.pop("filename", "2026徐汇期末.pdf"), content, data.pop("mime", "application/pdf"))},
+        data=data,
+    )
+
+
+def _pdf(label: str) -> bytes:
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 72), label)
+    document.set_metadata({"title": label})
+    content = document.tobytes()
+    document.close()
+    return content
+
+
+async def _counts(db_session) -> dict[type, int]:
+    models = (File, ImportBatch, Paper, ImportJob, ProcessingArtifact, AuditEvent)
+    return {
+        model: await db_session.scalar(select(func.count()).select_from(model))
+        for model in models
+    }
+
+
+@pytest.mark.asyncio
+async def test_pdf_upload_creates_complete_immutable_relationships(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    content = _pdf("complete-relationships")
+
+    response = await _upload(unauthenticated_client, content=content)
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["duplicate"] is False
+    assert payload["paper_title"] == "2026徐汇期末"
+    assert payload["job_status"] == "queued"
+    assert payload["polling_url"] == f"/api/v1/import-jobs/{payload['job_id']}"
+
+    batch = await db_session.get(ImportBatch, payload["batch_id"])
+    paper = await db_session.get(Paper, payload["paper_id"])
+    job = await db_session.get(ImportJob, payload["job_id"])
+    file_rec = await db_session.get(File, paper.standard_file_id)
+    artifact = await db_session.scalar(
+        select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job.id)
+    )
+
+    assert batch.source == "local_upload"
+    assert str(batch.created_by) == "00000000-0000-0000-0000-000000000001"
+    assert batch.input_payload == {
+        "original_filename": "2026徐汇期末.pdf",
+        "paper_title": "2026徐汇期末",
+        "subject": "math",
+        "stage": None,
+        "grade": None,
+        "semester": None,
+        "exam_year": None,
+        "region": None,
+        "exam_type": None,
+        "content_hash": file_rec.sha256,
+        "size_bytes": len(content),
+    }
+    assert paper.source_provider == "local_upload"
+    assert paper.original_filename == "2026徐汇期末.pdf"
+    assert paper.paper_title == "2026徐汇期末"
+    assert paper.subject == "math"
+    assert paper.content_hash == file_rec.sha256
+    assert paper.created_by_job_id == job.id
+    assert paper.current_result_job_id is None
+    assert job.batch_id == batch.id
+    assert job.paper_id == paper.id
+    assert job.status is ImportJobStatus.queued
+    assert job.current_stage is ImportJobStage.preparing_pdf
+    assert job.celery_task_id is None
+    assert artifact.file_id == file_rec.id
+    assert artifact.stage is ImportJobStage.preparing_pdf
+    assert artifact.artifact_type == "standard_pdf"
+    assert artifact.artifact_version == "1"
+    assert file_rec.original_filename == "2026徐汇期末.pdf"
+    assert file_rec.mime_type == "application/pdf"
+    assert file_rec.size_bytes == len(content)
+    assert file_rec.file_type == "standard_pdf"
+    assert not Path(file_rec.storage_key).is_absolute()
+    assert (settings.STORAGE_ROOT / file_rec.storage_key).read_bytes() == content
+
+
+@pytest.mark.asyncio
+async def test_new_pdf_upload_dispatches_the_import_pipeline_once(
+    unauthenticated_client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        imports_api.dispatch_import_job,
+        "delay",
+        lambda job_id: dispatched.append(job_id),
+    )
+
+    response = await _upload(
+        unauthenticated_client,
+        content=_pdf("dispatch-new-import"),
+    )
+
+    assert response.status_code == 202
+    assert dispatched == [response.json()["job_id"]]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_pdf_upload_does_not_dispatch_a_second_pipeline(
+    unauthenticated_client,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        imports_api.dispatch_import_job,
+        "delay",
+        lambda job_id: dispatched.append(job_id),
+    )
+    content = _pdf("dispatch-duplicate-import")
+
+    first = await _upload(unauthenticated_client, content=content)
+    duplicate = await _upload(unauthenticated_client, content=content)
+
+    assert first.status_code == 202
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+    assert dispatched == [first.json()["job_id"]]
+
+
+@pytest.mark.asyncio
+async def test_pdf_upload_accepts_custom_title_and_structured_fields(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+
+    response = await _upload(
+        unauthenticated_client,
+        content=_pdf("custom-fields"),
+        filename="模拟卷.final.PDF",
+        paper_title="自定义标题",
+        subject="math",
+        stage="high_school",
+        grade="grade_12",
+        semester="spring",
+        exam_year="2026",
+        region="上海",
+        exam_type="期末",
+    )
+
+    assert response.status_code == 202
+    paper = await db_session.get(Paper, response.json()["paper_id"])
+    assert paper.paper_title == "自定义标题"
+    assert paper.original_filename == "模拟卷.final.PDF"
+    assert paper.stage == "high_school"
+    assert paper.grade == "grade_12"
+    assert paper.semester == "spring"
+    assert paper.exam_year == 2026
+    assert paper.region == "上海"
+    assert paper.exam_type == "期末"
+
+
+@pytest.mark.asyncio
+async def test_same_local_hash_creates_skip_job_without_second_file_or_paper(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    content = _pdf("duplicate")
+    baseline = await _counts(db_session)
+    first = await _upload(
+        unauthenticated_client,
+        content=content,
+        user_id="00000000-0000-0000-0000-000000000001",
+    )
+
+    second = await _upload(
+        unauthenticated_client,
+        content=content,
+        filename="另一个名字.pdf",
+        user_id="00000000-0000-0000-0000-000000000002",
+    )
+
+    assert second.status_code == 200
+    payload = second.json()
+    assert payload["duplicate"] is True
+    assert payload["paper_id"] == first.json()["paper_id"]
+    assert "existing_job_id" not in payload
+    assert "existing_batch_id" not in payload
+    assert payload["batch_id"] != first.json()["batch_id"]
+    assert payload["job_id"] != first.json()["job_id"]
+    skip_job = await db_session.get(ImportJob, payload["job_id"])
+    duplicate_batch = await db_session.get(ImportBatch, payload["batch_id"])
+    assert skip_job.status is ImportJobStatus.skipped_duplicate
+    assert skip_job.paper_id == (await db_session.get(Paper, payload["paper_id"])).id
+    assert str(duplicate_batch.created_by) == "00000000-0000-0000-0000-000000000002"
+    assert await db_session.scalar(select(func.count()).select_from(File)) == baseline[File] + 1
+    assert await db_session.scalar(select(func.count()).select_from(Paper)) == baseline[Paper] + 1
+    assert await db_session.scalar(select(func.count()).select_from(ImportBatch)) == baseline[ImportBatch] + 2
+    assert await db_session.scalar(select(func.count()).select_from(ImportJob)) == baseline[ImportJob] + 2
+    assert len(list((settings.STORAGE_ROOT / "uploads").glob("*.pdf"))) == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_cleanup_failure_creates_no_batch_job_or_audit(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    from app.services.imports import submission
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    content = _pdf("cleanup-failure")
+    first = await _upload(unauthenticated_client, content=content)
+    baseline = await _counts(db_session)
+
+    async def fail_remove(upload):
+        raise OSError("forced staging cleanup failure")
+
+    monkeypatch.setattr(submission, "remove_stored_upload", fail_remove)
+    second = await _upload(
+        unauthenticated_client,
+        content=content,
+        user_id="00000000-0000-0000-0000-000000000002",
+    )
+
+    assert first.status_code == 202
+    assert second.status_code == 500
+    assert second.json()["error"]["code"] == "STORAGE_CLEANUP_FAILED"
+    assert await _counts(db_session) == baseline
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_cleanup_failure_commits_only_new_import(
+    setup_database,
+    tmp_path,
+    monkeypatch,
+):
+    from app.database import get_async_session
+    from app.main import app
+    from app.services.imports import submission
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    database_url = make_url(settings.DATABASE_URL_ASYNC)
+    test_url = database_url.set(database=f"{database_url.database}_test")
+    engine = create_async_engine(test_url, poolclass=NullPool)
+    session_factory = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    async def independent_session():
+        async with session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def fail_remove(upload):
+        raise OSError("forced staging cleanup failure")
+
+    monkeypatch.setattr(submission, "remove_stored_upload", fail_remove)
+    async with session_factory() as session:
+        baseline_batches = await session.scalar(
+            select(func.count()).select_from(ImportBatch)
+        )
+        baseline_jobs = await session.scalar(select(func.count()).select_from(ImportJob))
+        baseline_audits = await session.scalar(
+            select(func.count()).select_from(AuditEvent)
+        )
+    app.dependency_overrides[get_async_session] = independent_session
+    transport = ASGITransport(app=app)
+    content = _pdf("concurrent-cleanup-failure")
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            responses = await asyncio.gather(
+                _upload(client, content=content, filename="并发甲.pdf"),
+                _upload(client, content=content, filename="并发乙.pdf"),
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert sorted(response.status_code for response in responses) == [202, 500]
+    failed = next(response for response in responses if response.status_code == 500)
+    assert failed.json()["error"]["code"] == "STORAGE_CLEANUP_FAILED"
+    async with session_factory() as session:
+        content_hash = hashlib.sha256(content).hexdigest()
+        paper_id = await session.scalar(
+            select(Paper.id).where(Paper.content_hash == content_hash)
+        )
+        assert paper_id is not None
+        assert await session.scalar(
+            select(func.count()).select_from(ImportBatch)
+        ) == baseline_batches + 1
+        assert await session.scalar(
+            select(func.count()).select_from(ImportJob)
+        ) == baseline_jobs + 1
+        assert await session.scalar(
+            select(func.count()).select_from(AuditEvent)
+        ) == baseline_audits + 1
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_hash_is_protected_by_database_unique_constraint(
+    setup_database,
+    tmp_path,
+    monkeypatch,
+):
+    from app.database import get_async_session
+    from app.main import app
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    database_url = make_url(settings.DATABASE_URL_ASYNC)
+    test_url = database_url.set(database=f"{database_url.database}_test")
+    engine = create_async_engine(test_url, poolclass=NullPool)
+    session_factory = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    async def independent_session():
+        async with session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    app.dependency_overrides[get_async_session] = independent_session
+    transport = ASGITransport(app=app)
+    content = _pdf("concurrent-unique")
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            responses = await asyncio.gather(
+                _upload(client, content=content, filename="并发甲.pdf"),
+                _upload(client, content=content, filename="并发乙.pdf"),
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert sorted(response.status_code for response in responses) == [200, 202]
+    assert sorted(response.json()["duplicate"] for response in responses) == [False, True]
+    paper_ids = {response.json()["paper_id"] for response in responses}
+    assert len(paper_ids) == 1
+    async with session_factory() as session:
+        paper_count = await session.scalar(
+            select(func.count()).select_from(Paper).where(
+                Paper.content_hash == hashlib.sha256(content).hexdigest()
+            )
+        )
+    await engine.dispose()
+    assert paper_count == 1
+    assert len(list((settings.STORAGE_ROOT / "uploads").glob("*.pdf"))) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filename", "mime", "content", "expected_code"),
+    [
+        ("试卷.txt", "application/pdf", FAKE_PDF_BYTES, "UNSUPPORTED_FORMAT"),
+        ("试卷.pdf", "text/plain", FAKE_PDF_BYTES, "MIME_MISMATCH"),
+        ("试卷.pdf", "application/pdf", b"not a pdf", "INVALID_FILE"),
+        ("试卷.pdf", "application/pdf", FAKE_PDF_BYTES, "INVALID_FILE"),
+        (
+            "试卷.pdf",
+            "application/pdf",
+            _pdf("broken-xref").replace(b"startxref\n", b"startxref\n9999999999", 1),
+            "INVALID_FILE",
+        ),
+        (
+            "试卷.pdf",
+            "application/pdf",
+            _pdf("polyglot") + b"<script>alert(1)</script>",
+            "INVALID_FILE",
+        ),
+    ],
+)
+async def test_invalid_pdf_creates_no_business_rows(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+    filename,
+    mime,
+    content,
+    expected_code,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    baseline = await _counts(db_session)
+
+    response = await _upload(
+        unauthenticated_client,
+        filename=filename,
+        mime=mime,
+        content=content,
+    )
+
+    assert response.status_code == 415
+    assert response.json()["error"]["code"] == expected_code
+    assert await _counts(db_session) == baseline
+    assert not list((settings.STORAGE_ROOT).rglob("*"))
+
+
+@pytest.mark.asyncio
+async def test_path_traversal_is_sanitized_and_never_used_as_storage_path(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+
+    response = await _upload(
+        unauthenticated_client,
+        content=_pdf("traversal"),
+        filename="../../../../敏感目录/试卷.pdf",
+    )
+
+    assert response.status_code == 202
+    paper = await db_session.get(Paper, response.json()["paper_id"])
+    file_rec = await db_session.get(File, paper.standard_file_id)
+    assert paper.original_filename == "试卷.pdf"
+    assert file_rec.original_filename == "试卷.pdf"
+    assert "试卷.pdf" not in file_rec.storage_key
+    assert (settings.STORAGE_ROOT / file_rec.storage_key).resolve().is_relative_to(
+        settings.STORAGE_ROOT.resolve()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symlink_target", ["root", "uploads"])
+async def test_symlinked_storage_directories_are_rejected_without_writing_outside(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+    symlink_target,
+):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "sentinel.txt"
+    sentinel.write_text("keep")
+    storage_root = tmp_path / "storage"
+    if symlink_target == "root":
+        storage_root.symlink_to(outside, target_is_directory=True)
+    else:
+        storage_root.mkdir()
+        (storage_root / "uploads").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    baseline = await _counts(db_session)
+
+    response = await _upload(
+        unauthenticated_client,
+        content=_pdf(f"symlink-{symlink_target}"),
+    )
+
+    assert response.status_code == 500
+    assert str(outside.resolve()) not in response.text
+    assert sentinel.read_text() == "keep"
+    assert list(outside.iterdir()) == [sentinel]
+    assert await _counts(db_session) == baseline
+
+
+@pytest.mark.asyncio
+async def test_preexisting_staging_symlink_is_not_followed_or_overwritten(
+    tmp_path,
+    monkeypatch,
+):
+    from app.services.imports import files as import_files
+
+    fixed_id = "11111111-1111-1111-1111-111111111111"
+    storage_root = tmp_path / "storage"
+    uploads = storage_root / "uploads"
+    uploads.mkdir(parents=True)
+    outside_file = tmp_path / "outside.pdf"
+    outside_file.write_bytes(b"do-not-overwrite")
+    (uploads / f".{fixed_id}.staging").symlink_to(outside_file)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
+    monkeypatch.setattr(import_files.uuid, "uuid4", lambda: fixed_id)
+    upload = UploadFile(
+        filename="paper.pdf",
+        file=io.BytesIO(_pdf("preexisting-symlink")),
+        headers={"content-type": "application/pdf"},
+    )
+
+    with pytest.raises(Exception):
+        await import_files.save_pdf_upload(upload)
+
+    assert outside_file.read_bytes() == b"do-not-overwrite"
+    assert (uploads / f".{fixed_id}.staging").is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_slow_disk_write_does_not_block_event_loop(tmp_path, monkeypatch):
+    from app.services.imports import files as import_files
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    original_write = import_files._write_chunk
+    write_finished_at: list[float] = []
+    marker_at: list[float] = []
+
+    def slow_write(file_fd, chunk):
+        time.sleep(0.15)
+        original_write(file_fd, chunk)
+        write_finished_at.append(time.monotonic())
+
+    async def mark_progress():
+        await asyncio.sleep(0.02)
+        marker_at.append(time.monotonic())
+
+    monkeypatch.setattr(import_files, "_write_chunk", slow_write)
+    upload_file = UploadFile(
+        filename="paper.pdf",
+        file=io.BytesIO(_pdf("non-blocking-write")),
+        headers={"content-type": "application/pdf"},
+    )
+
+    upload, _ = await asyncio.gather(
+        import_files.save_pdf_upload(upload_file),
+        mark_progress(),
+    )
+
+    assert marker_at[0] < write_finished_at[0]
+    await import_files.remove_stored_upload(upload)
+
+
+@pytest.mark.asyncio
+async def test_oversized_stream_stops_reading_and_removes_partial_file(
+    tmp_path,
+    monkeypatch,
+):
+    from app.services.imports.files import save_pdf_upload
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    monkeypatch.setattr(settings, "MAX_FILE_SIZE_MB", 1)
+    stream = io.BytesIO(_pdf("large") + b"x" * (3 * 1024 * 1024))
+    upload = UploadFile(filename="large.pdf", file=stream, headers={"content-type": "application/pdf"})
+
+    with pytest.raises(Exception) as exc_info:
+        await save_pdf_upload(upload)
+
+    assert getattr(exc_info.value, "code", None).value == "FILE_TOO_LARGE"
+    assert stream.tell() < len(stream.getvalue())
+    assert not list(settings.STORAGE_ROOT.rglob("*"))
+
+
+@pytest.mark.asyncio
+async def test_database_failure_removes_unreferenced_physical_file(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    from app.services.imports import submission
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    baseline = await _counts(db_session)
+
+    async def fail_persist(*args, **kwargs):
+        raise RuntimeError("forced database failure")
+
+    monkeypatch.setattr(submission, "persist_local_pdf_submission", fail_persist)
+    response = await _upload(unauthenticated_client)
+
+    assert response.status_code == 500
+    assert str(settings.STORAGE_ROOT.resolve()) not in response.text
+    assert not list(settings.STORAGE_ROOT.rglob("*"))
+    assert await _counts(db_session) == baseline
+
+
+@pytest.mark.asyncio
+async def test_commit_failure_removes_unreferenced_physical_file(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    baseline = await _counts(db_session)
+    session_type = type(db_session)
+    original_commit = session_type.commit
+    calls = 0
+
+    async def fail_first_commit(session):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("forced commit failure")
+        return await original_commit(session)
+
+    monkeypatch.setattr(session_type, "commit", fail_first_commit)
+
+    response = await _upload(
+        unauthenticated_client,
+        content=_pdf("commit-failure"),
+    )
+
+    assert response.status_code == 500
+    assert not list(settings.STORAGE_ROOT.rglob("*"))
+    assert await _counts(db_session) == baseline
+
+
+@pytest.mark.asyncio
+async def test_anonymous_upload_is_rejected_without_side_effects(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    baseline = await _counts(db_session)
+
+    response = await unauthenticated_client.post(
+        "/api/v1/imports/file",
+        files={"file": ("paper.pdf", _pdf("anonymous"), "application/pdf")},
+    )
+
+    assert response.status_code == 401
+    assert await _counts(db_session) == baseline
+    assert not settings.STORAGE_ROOT.exists()
+
+
+@pytest.mark.asyncio
+async def test_upload_and_duplicate_skip_are_audited_without_pdf_body(
+    unauthenticated_client,
+    db_session,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    content = _pdf("audit")
+    first = await _upload(unauthenticated_client, content=content)
+    second = await _upload(unauthenticated_client, content=content)
+
+    batch_ids = [first.json()["batch_id"], second.json()["batch_id"]]
+    events = list(
+        (
+            await db_session.scalars(
+                select(AuditEvent)
+                .where(AuditEvent.entity_id.in_(batch_ids))
+                .order_by(AuditEvent.created_at)
+            )
+        ).all()
+    )
+    assert [event.action for event in events] == [
+        "import.created",
+        "import.duplicate_skipped",
+    ]
+    assert events[0].actor_user_id == events[1].actor_user_id
+    assert events[0].paper_id == events[1].paper_id
+    paper = await db_session.get(Paper, first.json()["paper_id"])
+    file_rec = await db_session.get(File, paper.standard_file_id)
+    serialized = " ".join(str(event.changes) + str(event.evidence) for event in events)
+    assert content.decode() not in serialized
+    assert str(settings.STORAGE_ROOT.resolve()) not in serialized
+    assert file_rec.storage_key not in serialized
+    response_payloads = first.text + second.text
+    assert str(settings.STORAGE_ROOT.resolve()) not in response_payloads
+    assert file_rec.storage_key not in response_payloads
+    assert "storage_key" not in response_payloads
+    assert first.json()["paper_id"] == second.json()["paper_id"]

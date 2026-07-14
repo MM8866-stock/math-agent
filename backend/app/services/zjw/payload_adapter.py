@@ -10,7 +10,11 @@ from typing import Any, Mapping
 from bs4 import BeautifulSoup
 
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
-from app.services.zjw.url_rules import UrlClassification, require_detail_url
+from app.services.zjw.url_rules import (
+    UnsupportedSourceUrl,
+    UrlClassification,
+    require_detail_url,
+)
 
 
 MAX_PAYLOAD_QUESTIONS = 200
@@ -96,7 +100,12 @@ def _render_question(
         raise BrowserPayloadError("题目 payload 必须是对象")
     source_url = _optional_text(question.get("source_url")) or paper_source.normalized_url
     if source_url:
-        question_source = require_detail_url(source_url, browser_payload=True)
+        try:
+            question_source = require_detail_url(source_url, browser_payload=True)
+        except UnsupportedSourceUrl as exc:
+            raise BrowserPayloadError(
+                "题目级 source_url 必须是受支持的同站详情页"
+            ) from exc
         if question_source.source_site != paper_source.source_site:
             raise BrowserPayloadError("题目级 source_url 必须与整页 source_url 同站")
 

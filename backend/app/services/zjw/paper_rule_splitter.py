@@ -1,34 +1,62 @@
-"""Rule-based splitting for ZJW pure-paper imports."""
+"""ZJW 试卷 Markdown 的确定性规则切题。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
 import hashlib
-import json
 import re
-from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Protocol
 import uuid
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.models.ocr_block import OcrBlock
-from app.models.zjw_paper_render import ZjwPaperRender
-from app.models.zjw_question_draft_link import ZjwQuestionDraftLink
-from app.models.zjw_source_question import ZjwSourceQuestion
-from app.models.zjw_split_run import ZjwSplitRun
+from app.services.questions.normalization import answer_section_start
 
 
 RULE_VERSION = "zjw-paper-rules-v1"
+_SECTION_HEADING_RE = re.compile(
+    r"^(?:单项|多项|不定项)?选择题|填空题|解答题|证明题|判断题|计算题|综合题"
+)
+_SECTION_BOUNDARY_RE = re.compile(
+    r"(?m)^[^\S\n]*(?:#{1,6}[^\S\n]*)?"
+    r"(?:[一二三四五六七八九十]+[^\S\n]*[、.．][^\S\n]*)?"
+    r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)"
+    r"[^\S\n]*$"
+)
+class ZjwSourceQuestionLike(Protocol):
+    id: uuid.UUID
+    source_order: int
+    question_no: str | None
+    question_no_norm: int | None
+    section_title: str | None
+    question_type_norm: str | None
+    answer_html_path: str | None
+    solution_html_path: str | None
+    status: str
+    error_code: str | None
+    error_message: str | None
+
+
+class OcrBlockLike(Protocol):
+    id: uuid.UUID
+    page_no: int
+    markdown_text: str | None
+    text: str | None
+
+
+@dataclass(frozen=True)
+class StableSplitChunk:
+    """一个可持久化的 Markdown 切题区间。"""
+
+    question_no: str | None
+    content_markdown: str
+    markdown_span: dict[str, int]
 
 
 @dataclass(frozen=True)
 class ZjwRuleSplitMatch:
-    """One source question matched to a Markdown span."""
+    """一条来源题与 Markdown 区间的纯策略匹配结果。"""
 
-    source_question: ZjwSourceQuestion
+    source_question: ZjwSourceQuestionLike
     stem_markdown: str
     markdown_span: dict[str, int]
     page_range: list[int]
@@ -44,7 +72,7 @@ class ZjwRuleSplitMatch:
 
 @dataclass(frozen=True)
 class ZjwRuleSplitResult:
-    """Result of one pure-paper rule split."""
+    """一次纯试卷规则切题的纯策略结果。"""
 
     matches: list[ZjwRuleSplitMatch]
     unmatched_source_question_ids: list[uuid.UUID]
@@ -61,11 +89,11 @@ class ZjwRuleSplitResult:
 
 def split_pure_paper_questions(
     *,
-    source_questions: Iterable[ZjwSourceQuestion],
+    source_questions: Iterable[ZjwSourceQuestionLike],
     full_markdown: str,
-    ocr_blocks: Iterable[OcrBlock] = (),
+    ocr_blocks: Iterable[OcrBlockLike] = (),
 ) -> ZjwRuleSplitResult:
-    """Split a ZJW pure paper by source question order and Markdown anchors."""
+    """按来源题顺序和题号锚点切分纯试卷，不依赖 ORM 持久化。"""
 
     ordered_questions = sorted(source_questions, key=lambda question: question.source_order)
     anchors = _find_question_anchors(full_markdown, ordered_questions)
@@ -121,80 +149,93 @@ def split_pure_paper_questions(
     )
 
 
-async def persist_rule_split_result(
-    db: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    paper_id: uuid.UUID,
-    import_batch_id: uuid.UUID,
-    origin_input_id: uuid.UUID,
-    source_version: int,
-    render: ZjwPaperRender,
-    processing_task_id: uuid.UUID | None,
-    full_markdown: str,
-    result: ZjwRuleSplitResult,
-    split_report_path: Path | None = None,
-) -> ZjwSplitRun:
-    """Persist split run and source-question link evidence."""
+def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
+    """按行首题号切分，并保留末尾无题号的独立正文块。"""
 
-    if render.file_id is None:
-        raise ValueError("render.file_id is required before persisting a split run")
-    report = dict(result.report)
-    if split_report_path is not None:
-        split_report_path.parent.mkdir(parents=True, exist_ok=True)
-        split_report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        report["split_report_path"] = str(split_report_path)
-
-    split_run = ZjwSplitRun(
-        tenant_id=tenant_id,
-        paper_id=paper_id,
-        import_batch_id=import_batch_id,
-        origin_input_id=origin_input_id,
-        source_version=source_version,
-        render_id=render.id,
-        file_id=render.file_id,
-        processing_task_id=processing_task_id,
-        document_type="pure_paper",
-        split_strategy="rule",
-        rule_version=RULE_VERSION,
-        mineru_markdown_hash=hashlib.sha256(full_markdown.encode("utf-8")).hexdigest(),
-        question_count_expected=report["expected"],
-        question_count_matched=report["matched"],
-        low_confidence_count=sum(1 for match in result.matches if match.warnings),
-        split_report_json=report,
-        status=result.status,
+    answer_start = answer_section_start(full_markdown)
+    question_region_end = answer_start if answer_start is not None else len(full_markdown)
+    question_region = full_markdown[:question_region_end]
+    anchor_pattern = re.compile(
+        r"(?m)^[^\S\n]*(?![A-HＡ-Ｈ][^\S\n]*[.．、:)）])(?!!\[)(?:"
+        r"【题号】[^\S\n]*([^\s]+)|"
+        r"[（(][^\S\n]*([^\s)）]+)[^\S\n]*[）)]|"
+        r"(?:第[^\S\n]*)?([^\s.．、)）]+)[^\S\n]*[.．、)）]"
+        r")[^\S\n]*"
     )
-    db.add(split_run)
-    await db.flush()
+    markers = list(anchor_pattern.finditer(question_region))
+    anchors = [marker for marker in markers if not _is_section_heading(question_region, marker)]
+    if not anchors:
+        stripped = question_region.strip()
+        if not stripped:
+            return []
+        start = question_region.index(stripped)
+        return [StableSplitChunk(None, stripped, {"start": start, "end": start + len(stripped)})]
 
-    for match in result.matches:
-        await _supersede_active_link(db, tenant_id=tenant_id, source_question_id=match.source_question.id)
-        link = ZjwQuestionDraftLink(
-            tenant_id=tenant_id,
-            source_question_id=match.source_question.id,
-            split_run_id=split_run.id,
-            file_id=render.file_id,
-            processing_task_id=processing_task_id,
-            markdown_hash=match.markdown_hash,
-            markdown_span_json=match.markdown_span,
-            page_range_json=match.page_range,
-            block_ids_json=match.block_ids,
-            split_evidence_json={**match.evidence, "warnings": match.warnings},
-            split_confidence=match.confidence,
-            metadata_snapshot=_metadata_snapshot(match.source_question),
-            status="active",
+    section_boundaries = [match.start() for match in _SECTION_BOUNDARY_RE.finditer(question_region)]
+    chunks: list[StableSplitChunk] = []
+    for index, anchor in enumerate(anchors):
+        start = anchor.start()
+        end = _next_boundary_start(
+            anchor,
+            anchors=anchors,
+            section_boundaries=section_boundaries,
+            fallback=question_region_end,
         )
-        db.add(link)
-        match.source_question.status = "matched"
-        match.source_question.current_split_run_id = split_run.id
+        split_tail = _trailing_unnumbered_start(full_markdown[start:end]) if index == len(anchors) - 1 else None
+        if split_tail is not None:
+            end = start + split_tail
+        content = full_markdown[start:end].strip()
+        question_no = next(group for group in anchor.groups() if group is not None)
+        chunks.append(StableSplitChunk(question_no, content, {"start": start, "end": end}))
+        if split_tail is not None:
+            trailing_start = start + split_tail
+            trailing = full_markdown[trailing_start:question_region_end].strip()
+            actual_start = full_markdown.index(trailing, trailing_start)
+            chunks.append(
+                StableSplitChunk(
+                    None,
+                    trailing,
+                    {"start": actual_start, "end": actual_start + len(trailing)},
+                )
+            )
+    return chunks
 
-    await db.flush()
-    return split_run
+
+def _is_section_heading(markdown: str, marker: re.Match[str]) -> bool:
+    question_no = next(group for group in marker.groups() if group is not None)
+    if question_no.isascii() and any(character.isdigit() for character in question_no):
+        return False
+    line_end = markdown.find("\n", marker.end())
+    remainder = markdown[marker.end() : line_end if line_end >= 0 else len(markdown)].strip()
+    return bool(_SECTION_HEADING_RE.match(remainder))
+
+
+def _next_boundary_start(
+    current: re.Match[str],
+    *,
+    anchors: list[re.Match[str]],
+    section_boundaries: list[int],
+    fallback: int,
+) -> int:
+    candidates = [anchor.start() for anchor in anchors if anchor.start() > current.start()]
+    candidates.extend(position for position in section_boundaries if position > current.start())
+    return min(candidates, default=fallback)
+
+
+def _trailing_unnumbered_start(chunk: str) -> int | None:
+    paragraphs = list(re.finditer(r"(?s)(?:^|\n\s*\n)([^\n].*?)(?=\n\s*\n|\Z)", chunk))
+    if len(paragraphs) < 3:
+        return None
+    last = paragraphs[-1]
+    text = last.group(1).strip()
+    if not text or re.match(r"^[A-HＡ-Ｈ]\s*[.．、:)）]", text) or text.startswith(("$", "\\[", "![]")):
+        return None
+    return last.start(1)
 
 
 def _find_question_anchors(
     full_markdown: str,
-    questions: list[ZjwSourceQuestion],
+    questions: list[ZjwSourceQuestionLike],
 ) -> dict[uuid.UUID, int]:
     anchors: dict[uuid.UUID, int] = {}
     for question in questions:
@@ -214,7 +255,7 @@ def _find_question_anchors(
 
 def _next_anchor_position(
     anchors: dict[uuid.UUID, int],
-    later_questions: list[ZjwSourceQuestion],
+    later_questions: list[ZjwSourceQuestionLike],
 ) -> int | None:
     for question in later_questions:
         if question.id in anchors:
@@ -222,11 +263,14 @@ def _next_anchor_position(
     return None
 
 
-def _locate_blocks(question: ZjwSourceQuestion, blocks: list[OcrBlock]) -> tuple[list[int], list[str]]:
+def _locate_blocks(
+    question: ZjwSourceQuestionLike,
+    blocks: list[OcrBlockLike],
+) -> tuple[list[int], list[str]]:
     if not blocks:
         return [], []
-    needles = [str(question.question_no_norm or ""), question.raw_text or ""]
-    matched_blocks: list[OcrBlock] = []
+    needles = [str(question.question_no_norm or ""), getattr(question, "raw_text", "") or ""]
+    matched_blocks: list[OcrBlockLike] = []
     for block in blocks:
         text = block.markdown_text or block.text or ""
         if any(needle and needle in text for needle in needles):
@@ -237,7 +281,7 @@ def _locate_blocks(question: ZjwSourceQuestion, blocks: list[OcrBlock]) -> tuple
 
 
 def _confidence_for(
-    question: ZjwSourceQuestion,
+    question: ZjwSourceQuestionLike,
     stem_markdown: str,
     page_range: list[int],
 ) -> Decimal:
@@ -251,36 +295,3 @@ def _confidence_for(
     if 8 <= len(stem_markdown) <= 4000:
         score += Decimal("0.04")
     return min(score, Decimal("0.99"))
-
-
-async def _supersede_active_link(
-    db: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    source_question_id: uuid.UUID,
-) -> None:
-    result = await db.execute(
-        select(ZjwQuestionDraftLink).where(
-            ZjwQuestionDraftLink.tenant_id == tenant_id,
-            ZjwQuestionDraftLink.source_question_id == source_question_id,
-            ZjwQuestionDraftLink.status == "active",
-        )
-    )
-    for link in result.scalars():
-        link.status = "superseded"
-
-
-def _metadata_snapshot(question: ZjwSourceQuestion) -> dict:
-    return {
-        "source_question_id": str(question.id),
-        "source_version": question.source_version,
-        "question_no": question.question_no,
-        "question_type_source": question.question_type_source,
-        "question_type_norm": question.question_type_norm,
-        "difficulty_coefficient": str(question.difficulty_coefficient)
-        if question.difficulty_coefficient is not None
-        else None,
-        "difficulty_hint": question.difficulty_hint,
-        "knowledge_points": question.knowledge_points_json,
-        "quality_flags": question.quality_flags_json,
-    }

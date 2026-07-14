@@ -1,0 +1,195 @@
+'use client'
+
+import Link from 'next/link'
+import { useEffect, useState } from 'react'
+
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
+import {
+  deleteQuestion,
+  getQuestion,
+  getQuestionDuplicateCandidates,
+  getQuestionPapers,
+  updateQuestion,
+} from '@/lib/api'
+import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { toErrorView } from '@/lib/view-models/errors'
+import { toQuestionView } from '@/lib/view-models/questions'
+import { QuestionEditor } from './QuestionEditor'
+import { SimilarQuestions } from './SimilarQuestions'
+
+
+export function QuestionDetail({ questionId }: { questionId: string }) {
+  const user = useCurrentUser()
+  const [question, setQuestion] = useState<QuestionDto | null>(null)
+  const [papers, setPapers] = useState<QuestionPaperDto[]>([])
+  const [duplicates, setDuplicates] = useState<DuplicateCandidateDto[]>([])
+  const [loading, setLoading] = useState(true)
+  const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleted, setDeleted] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const initialize = async () => {
+      try {
+        const [questionResult, paperResult, duplicateResult] = await Promise.all([
+          getQuestion(questionId),
+          getQuestionPapers(questionId),
+          getQuestionDuplicateCandidates(questionId),
+        ])
+        if (cancelled) return
+        setQuestion(questionResult)
+        setPapers(paperResult.items)
+        setDuplicates(duplicateResult.items)
+      } catch (loadError) {
+        if (!cancelled) setError(toErrorView(loadError).message)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void initialize()
+    return () => {
+      cancelled = true
+    }
+  }, [questionId])
+
+  const save = async (payload: QuestionPatchDto) => {
+    setSaving(true)
+    setError(null)
+    try {
+      setQuestion(await updateQuestion(questionId, payload))
+      setEditing(false)
+    } catch (saveError) {
+      setError(toErrorView(saveError).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const copyNumber = async () => {
+    if (!question) return
+    try {
+      await navigator.clipboard?.writeText(String(question.question_number))
+    } finally {
+      setCopied(true)
+    }
+  }
+
+  const remove = async () => {
+    setDeleting(true)
+    setError(null)
+    try {
+      await deleteQuestion(questionId)
+      setDeleted(true)
+      setDeleteOpen(false)
+    } catch (deleteError) {
+      setError(toErrorView(deleteError).message)
+      setDeleteOpen(false)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  if (loading) {
+    return <main aria-label="正在加载题目详情" className="mx-auto max-w-6xl p-8"><div className="h-96 animate-pulse rounded-xl bg-slate-200" /></main>
+  }
+  if (deleted) {
+    return <main className="mx-auto max-w-6xl p-8"><section className="rounded-xl border border-slate-200 bg-white p-10 text-center"><h1 className="text-2xl font-semibold">题目已删除</h1><Link href="/questions" className="mt-4 inline-block text-sm underline">返回题目库</Link></section></main>
+  }
+  if (!question) {
+    return <main className="mx-auto max-w-6xl p-8"><p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-red-700">{error || '题目不存在。'}</p></main>
+  }
+
+  const view = toQuestionView(question)
+
+  return (
+    <main className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
+      <header>
+        <Link href="/questions" className="text-sm text-slate-500 hover:text-slate-900">← 返回题目库</Link>
+        <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-semibold text-slate-950">{view.title}</h1>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-500">
+              <span>{view.numberLabel}</span>
+              <button type="button" aria-label="复制题目编号" onClick={() => void copyNumber()} className="rounded-md border border-slate-300 px-2 py-1 text-xs">
+                {copied ? '已复制' : '复制'}
+              </button>
+              <span>{view.status.label}</span>
+              <span>{view.typeLabel}</span>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setEditing(true)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">编辑题目</button>
+            {user.role === 'admin' ? (
+              <button type="button" onClick={() => setDeleteOpen(true)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700">删除题目</button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {error ? <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
+
+      {editing ? (
+        <QuestionEditor question={question} saving={saving} onCancel={() => setEditing(false)} onSave={(payload) => void save(payload)} />
+      ) : (
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <p className="whitespace-pre-wrap leading-8 text-slate-950">{question.stem_text}</p>
+          {question.options_json ? (
+            <pre className="mt-4 overflow-x-auto rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{JSON.stringify(question.options_json, null, 2)}</pre>
+          ) : null}
+          <button type="button" onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
+            {expanded ? '收起答案与解析' : '展开答案与解析'}
+          </button>
+          {expanded ? (
+            <div className="mt-4 grid gap-4 md:grid-cols-2">
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">答案</h2><p className="mt-2 whitespace-pre-wrap text-sm">{question.answer_text || '暂无答案'}</p></div>
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">解析</h2><p className="mt-2 whitespace-pre-wrap text-sm">{question.solution_text || '暂无解析'}</p></div>
+            </div>
+          ) : null}
+        </section>
+      )}
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <h2 className="font-semibold text-slate-950">出现过的试卷</h2>
+        {papers.length ? (
+          <ul className="mt-4 space-y-2">
+            {papers.map((paper) => (
+              <li key={paper.paper_id}>
+                <Link href={`/papers/${paper.paper_id}`} className="flex flex-wrap justify-between gap-2 rounded-lg border border-slate-200 p-3 text-sm hover:bg-slate-50">
+                  <span className="font-medium text-slate-900">{paper.paper_title}</span>
+                  <span className="text-slate-500">{paper.question_no ? `原卷题号 ${paper.question_no}` : paper.source_citation}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mt-3 text-sm text-slate-500">暂无试卷引用</p>}
+      </section>
+
+      {duplicates.length ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="font-semibold text-slate-950">重复候选历史</h2>
+          <p className="mt-2 text-sm text-slate-500">共 {duplicates.length} 条候选记录。</p>
+        </section>
+      ) : null}
+      <SimilarQuestions questionId={questionId} />
+
+      <ConfirmDialog
+        open={deleteOpen}
+        title="删除这道题目？"
+        description="只有未被任何试卷引用的题目可以删除。此操作不可撤销。"
+        confirmLabel="确认删除题目"
+        busyLabel="删除中"
+        busy={deleting}
+        danger
+        onCancel={() => setDeleteOpen(false)}
+        onConfirm={remove}
+      />
+    </main>
+  )
+}

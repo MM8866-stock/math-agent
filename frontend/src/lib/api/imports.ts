@@ -1,0 +1,83 @@
+import { api, definedParams } from './client'
+import type {
+  DeletionSummaryDto,
+  FileImportDto,
+  ImportJobDto,
+  ImportListParams,
+  LocalPdfMetadata,
+  PaginatedResponse,
+  ReprocessImportRequest,
+  ZjwBatchDto,
+  ZjwBatchRequest,
+} from './types'
+
+
+export async function listImports(params: ImportListParams = {}) {
+  const { data } = await api.get<PaginatedResponse<ImportJobDto>>('/imports', {
+    params: definedParams({ page: 1, page_size: 20, ...params }),
+  })
+  return data
+}
+
+export async function getImport(jobId: string) {
+  const { data } = await api.get<ImportJobDto>(`/imports/${jobId}`)
+  return data
+}
+
+export async function cancelImport(jobId: string) {
+  const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/cancel`)
+  return data
+}
+
+export async function retryImport(jobId: string) {
+  const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/retry`)
+  return data
+}
+
+export async function reprocessImport(jobId: string, payload: ReprocessImportRequest) {
+  const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/reprocess`, payload)
+  return data
+}
+
+export async function deleteImport(jobId: string) {
+  const { data } = await api.delete<DeletionSummaryDto>(`/imports/${jobId}`)
+  return data
+}
+
+export async function deleteImportResult(jobId: string) {
+  const { data } = await api.delete<DeletionSummaryDto>(`/import-jobs/${jobId}/result`)
+  return data
+}
+
+export async function uploadPdf(file: File, metadata: LocalPdfMetadata = {}) {
+  const form = new FormData()
+  form.append('file', file)
+  Object.entries(metadata).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      form.append(key, String(value))
+    }
+  })
+  const { data } = await api.post<FileImportDto>('/imports/file', form)
+  return data
+}
+
+export async function createZjwBatch(payload: ZjwBatchRequest) {
+  const { data } = await api.post<ZjwBatchDto>('/imports/zjw-batches', {
+    subject: 'math',
+    auto_paginate: true,
+    ...payload,
+  })
+  return data
+}
+
+export async function getZjwBatch(batchId: string) {
+  const { data } = await api.get<ZjwBatchDto>(`/imports/batches/${batchId}`)
+  return data
+}
+
+export async function cancelZjwDiscovery(batchId: string) {
+  const { data } = await api.post<ZjwBatchDto>(
+    `/imports/batches/${batchId}/cancel-discovery`,
+  )
+  return data
+}

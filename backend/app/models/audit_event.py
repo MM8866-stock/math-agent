@@ -1,0 +1,45 @@
+"""Append-only audit events without entity foreign keys."""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, Index, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("idx_audit_events_entity_created", "entity_type", "entity_id", "created_at"),
+        Index("idx_audit_events_actor_created", "actor_user_id", "created_at"),
+        Index("idx_audit_events_action_created", "action", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    actor_role: Mapped[str | None] = mapped_column(String(32))
+    request_id: Mapped[str | None] = mapped_column(String(128))
+    trace_id: Mapped[str | None] = mapped_column(String(128))
+    changes: Mapped[dict | None] = mapped_column(JSONB)
+    identity_summary: Mapped[dict | None] = mapped_column(JSONB)
+    reason: Mapped[str | None] = mapped_column(Text)
+    evidence: Mapped[dict | None] = mapped_column(JSONB)
+    import_job_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    candidate_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    question_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    paper_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    rule_version: Mapped[str | None] = mapped_column(String(64))
+    embedding_model: Mapped[str | None] = mapped_column(String(256))
+    embedding_version: Mapped[str | None] = mapped_column(String(256))
+    review_policy_version: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

@@ -1,6 +1,13 @@
 # Question Bank Import Backend Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## 执行状态（2026-07-14）
+
+- 后端 Task 1–13 已完成并按独立边界提交。
+- 一次性切换已完成，旧草稿、文件、刷新和兼容运行时已删除。
+- 最终门禁：`ruff check app/`、`670 passed`、`alembic upgrade head`。
+- 真实联调补齐本地 PDF 自动派发和试卷标准 PDF 下载，记录见 `docs/reports/集成测试记录.md`。
+
+> **For agentic workers:** 本计划继续使用 Superpowers，但剩余任务必须同时遵守 `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md`。不再为每个 Task 固定创建 fresh implementer、规格 reviewer 和质量 reviewer；按里程碑复用实现上下文并合并审查。Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the one-way backend pipeline from file or Zujuan URLs through immutable PDF, MinerU Markdown, rule splitting, embedding deduplication, quality routing, review, resource APIs, reprocessing, and protected deletion.
 
@@ -106,6 +113,8 @@ Expected: FAIL on missing discovery service.
 
 Classify each submitted line as detail/list/duplicate/invalid. Persist the original lines and options unchanged in `input_payload`. Follow parsed real next links; wait randomly 5–10 seconds between list pages; stop at no-next-link; pause on three empty pages, repeated page fingerprint, captcha, expired login, or access restriction; hard-stop at 1000 pages or 20000 papers. For each detail URL, canonicalize it and atomically create either a new paper+job or a `skipped_duplicate` job pointing at the existing paper.
 
+Use `import_batches.pending` as the durable dispatch intent. API dispatch failures remain HTTP 202 and are recovered by the single `reconcile_discovery_batches` task, triggered by Celery beat and worker startup. Workers atomically claim pending or expired-running batches with a UUID run token and expiring lease; every progress and terminal update must match that token. The shared safe HTTPS client resolves all A/AAAA records on each attempt, rejects any non-public address, pins the validated IP while retaining Host/TLS SNI, disables redirects, and enforces total timeout and response-size limits.
+
 - [ ] **Step 4: Run discovery tests**
 
 Run: `cd backend && python -m pytest tests/test_zjw_discovery.py tests/test_import_zjw_api.py -v`
@@ -124,8 +133,13 @@ git commit -m "采集：支持组卷网自动翻页与重复跳过"
 **Files:**
 - Create: `backend/app/services/imports/artifacts.py`
 - Create: `backend/app/services/imports/stages/prepare_pdf.py`
+- Create: `backend/app/services/imports/storage_reconciliation.py`
+- Create: `backend/app/tasks/storage_tasks.py`
 - Modify: `backend/app/services/zjw/paper_renderer.py`
+- Modify: `backend/app/tasks/celery_app.py`
+- Modify: `scripts/zjw/render-paper.mjs`
 - Create: `backend/tests/test_prepare_pdf_stage.py`
+- Create: `backend/tests/test_import_storage_reconciliation.py`
 
 - [ ] **Step 1: Write failing stage idempotency test**
 
@@ -147,11 +161,17 @@ Expected: FAIL on missing stage.
 
 Create artifacts through `get_or_create_artifact(job_id, artifact_type, version)`. Local uploads reuse their standard PDF; Zujuan jobs render collected HTML to a new immutable PDF, calculate hash and page count, update paper immutable source fields only when first created, and emit stage start/success/failure audit events.
 
+安全加固：准备阶段以短事务写入 attempt token、artifact version 和 paper version 后释放行锁；HTTP、HTML 校验和渲染均在事务外执行，发布时重新加锁并仅接受匹配 attempt。HTML 必须在 staging 内通过大小、限制页、登录态和基础试卷结构校验。Python 与 Node 仅通过继承 fd 传输 HTML/PDF，Playwright 禁用 JavaScript 并拦截网络请求；超时或取消清理整个进程组。周期对账仅删除超过宽限期、名称合法且数据库未引用的 final/staging 文件。
+
 - [ ] **Step 4: Run stage tests**
 
 Run: `cd backend && python -m pytest tests/test_prepare_pdf_stage.py -v`
 
 Expected: PASS.
+
+Run: `cd backend && python -m pytest tests/test_zjw_paper_renderer.py tests/test_import_storage_reconciliation.py -v`
+
+Expected: PASS，覆盖恶意 HTML 断网、进程组清理、FD 同 inode 发布和硬崩孤儿引用保护。
 
 - [ ] **Step 5: Commit**
 

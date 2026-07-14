@@ -1,0 +1,190 @@
+"""全局审核策略的版本化读写服务。"""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import Identity
+from app.models.review_policy import ReviewPolicy
+from app.schemas.settings import ReviewPolicyUpdate, ReviewPolicyValues
+from app.services.audit import append_audit_event, build_changes
+from app.utils.errors import BusinessError, ErrorCode
+
+DEFAULT_REVIEW_POLICY = ReviewPolicyValues(
+    auto_approve_enabled=True,
+    auto_approve_min_confidence=Decimal("0.9500"),
+    provisional_min_confidence=Decimal("0.8000"),
+    random_sample_rate=Decimal("0.1000"),
+    similar_candidate_threshold=Decimal("0.9200"),
+    auto_duplicate_threshold=Decimal("0.9800"),
+)
+
+_POLICY_LOCK_KEY = 0x726576696577
+_POLICY_FIELDS = tuple(ReviewPolicyValues.model_fields)
+
+
+def _policy_values(policy: ReviewPolicy) -> dict[str, bool | float]:
+    return {
+        field: (
+            value
+            if isinstance(value, bool)
+            else float(value)
+        )
+        for field in _POLICY_FIELDS
+        if (value := getattr(policy, field)) is not None
+    }
+
+
+def _new_policy(
+    *,
+    version: int,
+    values: ReviewPolicyValues,
+    actor: Identity,
+) -> ReviewPolicy:
+    payload = values.model_dump()
+    return ReviewPolicy(
+        version=version,
+        auto_approve_enabled=payload["auto_approve_enabled"],
+        auto_approve_min_confidence=Decimal(
+            str(payload["auto_approve_min_confidence"])
+        ),
+        provisional_min_confidence=Decimal(
+            str(payload["provisional_min_confidence"])
+        ),
+        random_sample_rate=Decimal(str(payload["random_sample_rate"])),
+        similar_candidate_threshold=Decimal(
+            str(payload["similar_candidate_threshold"])
+        ),
+        auto_duplicate_threshold=Decimal(
+            str(payload["auto_duplicate_threshold"])
+        ),
+        created_by=actor.user_id,
+    )
+
+
+async def _lock_policy_scope(db: AsyncSession) -> None:
+    await db.execute(select(func.pg_advisory_xact_lock(_POLICY_LOCK_KEY)))
+
+
+async def _select_current(
+    db: AsyncSession,
+    *,
+    for_update: bool = False,
+) -> ReviewPolicy | None:
+    statement = select(ReviewPolicy).where(ReviewPolicy.is_current.is_(True))
+    if for_update:
+        statement = statement.with_for_update()
+    return await db.scalar(statement)
+
+
+async def _create_default_policy(
+    db: AsyncSession,
+    *,
+    actor: Identity,
+) -> ReviewPolicy:
+    policy = _new_policy(version=1, values=DEFAULT_REVIEW_POLICY, actor=actor)
+    db.add(policy)
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="review_policy",
+        entity_id=policy.id,
+        action="review_policy.created",
+        actor=actor,
+        changes=build_changes({}, _policy_values(policy)),
+        context={"review_policy_version": policy.version},
+    )
+    return policy
+
+
+async def get_or_create_review_policy(
+    db: AsyncSession,
+    *,
+    actor: Identity,
+) -> ReviewPolicy:
+    current = await _select_current(db)
+    if current is not None:
+        return current
+
+    await _lock_policy_scope(db)
+    current = await _select_current(db, for_update=True)
+    if current is not None:
+        return current
+    return await _create_default_policy(db, actor=actor)
+
+
+async def _create_policy_version(
+    db: AsyncSession,
+    *,
+    expected_version: int,
+    values: ReviewPolicyValues,
+    actor: Identity,
+    action: str,
+) -> ReviewPolicy:
+    await _lock_policy_scope(db)
+    current = await _select_current(db, for_update=True)
+    if current is None:
+        current = await _create_default_policy(db, actor=actor)
+
+    if current.version != expected_version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Review policy version conflict",
+            details={"current_version": current.version},
+        )
+
+    old_values = _policy_values(current)
+    current.is_current = False
+    current.retired_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    policy = _new_policy(
+        version=current.version + 1,
+        values=values,
+        actor=actor,
+    )
+    db.add(policy)
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="review_policy",
+        entity_id=policy.id,
+        action=action,
+        actor=actor,
+        changes=build_changes(old_values, _policy_values(policy)),
+        context={"review_policy_version": policy.version},
+    )
+    return policy
+
+
+async def update_review_policy(
+    db: AsyncSession,
+    *,
+    body: ReviewPolicyUpdate,
+    actor: Identity,
+) -> ReviewPolicy:
+    values = ReviewPolicyValues.model_validate(body.model_dump(exclude={"version"}))
+    return await _create_policy_version(
+        db,
+        expected_version=body.version,
+        values=values,
+        actor=actor,
+        action="review_policy.updated",
+    )
+
+
+async def restore_default_review_policy(
+    db: AsyncSession,
+    *,
+    expected_version: int,
+    actor: Identity,
+) -> ReviewPolicy:
+    return await _create_policy_version(
+        db,
+        expected_version=expected_version,
+        values=DEFAULT_REVIEW_POLICY,
+        actor=actor,
+        action="review_policy.defaults_restored",
+    )

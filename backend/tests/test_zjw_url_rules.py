@@ -10,13 +10,13 @@ from app.services.zjw.url_rules import (
 
 
 def test_classify_detail_url_normalizes_fragment_and_source_site():
-    result = classify_source_url("https://zujuan.com/gzsx/shijuan/123p1.html?b=2&a=1#top")
+    result = classify_source_url("https://zujuan.xkw.com/gzsx/shijuan/123p1.html?b=2&a=1#top")
 
     assert result.accepted is True
     assert result.page_type == "detail"
     assert result.input_kind == "manual_detail_url"
-    assert result.source_site == "zujuan.com"
-    assert result.normalized_url == "https://zujuan.com/gzsx/shijuan/123p1.html?a=1&b=2"
+    assert result.source_site == "zujuan.xkw.com"
+    assert result.normalized_url == "https://zujuan.xkw.com/gzsx/shijuan/123p1.html?a=1&b=2"
 
 
 def test_classify_list_url_and_browser_payload_detail_requirement():

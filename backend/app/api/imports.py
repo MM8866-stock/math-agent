@@ -1,0 +1,367 @@
+"""共享题库导入提交接口。"""
+
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import Identity, UserRole, get_current_identity, require_admin
+from app.database import get_async_session
+from app.models import ImportBatch, ImportBatchDiscoveryStatus
+from app.schemas.imports import FileImportResponse
+from app.services.audit import append_audit_event
+from app.services.imports.submission import (
+    LocalPdfMetadata,
+    create_zjw_batch,
+    submit_local_pdf,
+)
+from app.tasks.discovery_tasks import (
+    ZjwDiscoveryDispatcher,
+    get_zjw_discovery_dispatcher,
+)
+from app.services.zjw.url_rules import contains_sensitive_query
+from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.control import cancel_job, retry_job
+from app.services.imports.deletion import delete_import, delete_job_result
+from app.services.imports.queries import get_import_job, list_import_jobs
+from app.services.imports.reprocessing import create_reprocess_job
+from app.tasks.parse_tasks import dispatch_import_job
+
+router = APIRouter(prefix="/imports", tags=["imports"])
+result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
+
+
+class ZjwBatchRequest(BaseModel):
+    """Mixed detail/list URL discovery request."""
+
+    urls: str | list[str]
+    subject: str = Field(default="math", max_length=64)
+    auto_paginate: bool = True
+
+    @field_validator("urls")
+    @classmethod
+    def validate_urls(cls, value: str | list[str]) -> str | list[str]:
+        if isinstance(value, str):
+            if not value.splitlines():
+                raise ValueError("urls must contain at least one line")
+            return value
+        if not value:
+            raise ValueError("urls must contain at least one item")
+        return value
+
+    @field_validator("subject")
+    @classmethod
+    def validate_subject(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("subject must not be empty")
+        return value
+
+
+class ZjwBatchResponse(BaseModel):
+    """Current ZJW discovery state and counters."""
+
+    batch_id: uuid.UUID
+    status: str
+    scanned_pages: int
+    discovered: int
+    new: int
+    skipped: int
+    restricted: int
+    reason: str | None
+    cancel_requested: bool
+    polling_url: str
+    dispatch_pending: bool = False
+
+
+class ReprocessRequest(BaseModel):
+    mode: str
+    source_job_id: uuid.UUID | None = None
+    markdown_artifact_id: uuid.UUID | None = None
+
+
+@router.get("")
+async def list_jobs(
+    status: str | None = None,
+    source: str | None = None,
+    title: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    result = await list_import_jobs(db, status=status, source=source, title=title, page=page, page_size=page_size)
+    return {**result, "page": page, "page_size": page_size}
+
+
+@router.get("/{job_id}")
+async def import_job_detail(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    return await get_import_job(db, job_id)
+
+
+@router.post("/{job_id}/cancel")
+async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    job = await cancel_job(db, job_id=job_id, identity=identity)
+    return await get_import_job(db, job.id)
+
+
+@router.post("/{job_id}/retry", status_code=202)
+async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    job = await retry_job(db, job_id=job_id, identity=identity)
+    dispatch_import_job.delay(str(job.id))
+    return await get_import_job(db, job.id)
+
+
+@router.post("/{job_id}/reprocess", status_code=202)
+async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id)
+    dispatch_import_job.delay(str(job.id))
+    return await get_import_job(db, job.id)
+
+
+@router.delete("/{job_id}")
+async def delete_import_job(
+    job_id: uuid.UUID,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    summary = await delete_import(db, job_id, actor=identity)
+    return summary.to_dict()
+
+
+@result_router.delete("/{job_id}/result")
+async def delete_import_job_result(
+    job_id: uuid.UUID,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    summary = await delete_job_result(db, job_id, actor=identity)
+    return summary.to_dict()
+
+
+@router.post("/file", response_model=FileImportResponse)
+async def import_local_pdf(
+    response: Response,
+    file: UploadFile = File(...),
+    paper_title: str | None = Form(None, max_length=512),
+    subject: str = Form("math", max_length=64),
+    stage: str | None = Form(None, max_length=64),
+    grade: str | None = Form(None, max_length=64),
+    semester: str | None = Form(None, max_length=64),
+    exam_year: int | None = Form(None, ge=0, le=9999),
+    region: str | None = Form(None, max_length=128),
+    exam_type: str | None = Form(None, max_length=128),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+) -> FileImportResponse:
+    """普通登录用户提交本地 PDF，并为新试卷启动后续 Celery 管线。"""
+
+    try:
+        result = await submit_local_pdf(
+            db,
+            file=file,
+            metadata=LocalPdfMetadata(
+                paper_title=paper_title,
+                subject=subject,
+                stage=stage,
+                grade=grade,
+                semester=semester,
+                exam_year=exam_year,
+                region=region,
+                exam_type=exam_type,
+            ),
+            identity=identity,
+        )
+    except BusinessError:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        raise BusinessError(
+            ErrorCode.INTERNAL_ERROR,
+            "File import could not be created",
+        ) from exc
+    if not result.duplicate:
+        dispatch_import_job.delay(str(result.job_id))
+    response.status_code = 200 if result.duplicate else 202
+    return result
+
+
+@router.post("/zjw-batches", response_model=ZjwBatchResponse, status_code=202)
+async def import_zjw_batch(
+    request: ZjwBatchRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+    dispatcher: ZjwDiscoveryDispatcher = Depends(get_zjw_discovery_dispatcher),
+) -> ZjwBatchResponse:
+    """Commit a pending batch, then dispatch background discovery."""
+
+    try:
+        raw_lines = request.urls.splitlines() if isinstance(request.urls, str) else request.urls
+        if any(contains_sensitive_query(line) for line in raw_lines):
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "URL query contains forbidden credential fields",
+            )
+        batch = await create_zjw_batch(
+            db,
+            urls=request.urls,
+            raw_subject=request.subject,
+            normalized_subject=request.subject.strip(),
+            auto_paginate=request.auto_paginate,
+            identity=identity,
+        )
+        dispatch_pending = False
+        try:
+            await dispatcher.dispatch(batch.id)
+        except Exception:
+            dispatch_pending = True
+            await append_audit_event(
+                db,
+                entity_type="import_batch",
+                entity_id=batch.id,
+                action="import.zjw_dispatch_failed",
+                actor=identity,
+                evidence={"retryable": True},
+            )
+            await db.commit()
+    except BusinessError:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        raise BusinessError(
+            ErrorCode.INTERNAL_ERROR,
+            "ZJW discovery batch could not be created",
+        ) from exc
+    return _zjw_batch_response(batch, dispatch_pending=dispatch_pending)
+
+
+@router.get("/batches/{batch_id}", response_model=ZjwBatchResponse)
+async def get_import_batch(
+    batch_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+) -> ZjwBatchResponse:
+    """Return one batch visible to its creator or an administrator."""
+
+    batch = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id))
+    if batch is None or (
+        identity.role is not UserRole.admin and batch.created_by != identity.user_id
+    ):
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
+    return _zjw_batch_response(batch)
+
+
+@router.post("/batches/{batch_id}/cancel-discovery", response_model=ZjwBatchResponse)
+async def cancel_import_discovery(
+    batch_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+) -> ZjwBatchResponse:
+    """Request cancellation as the batch creator or an administrator."""
+
+    row = (
+        await db.execute(
+            select(ImportBatch.created_by, ImportBatch.discovery_status).where(
+                ImportBatch.id == batch_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
+    if identity.role is not UserRole.admin and row.created_by != identity.user_id:
+        raise BusinessError(
+            ErrorCode.PERMISSION_DENIED,
+            "Only the batch creator or an administrator may cancel discovery",
+        )
+    active_statuses = {
+        ImportBatchDiscoveryStatus.pending,
+        ImportBatchDiscoveryStatus.running,
+        ImportBatchDiscoveryStatus.paused,
+    }
+    if row.discovery_status not in active_statuses:
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {row.discovery_status.value}",
+        )
+    now = datetime.now(timezone.utc)
+    if row.discovery_status is ImportBatchDiscoveryStatus.paused:
+        batch = await db.scalar(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
+            )
+            .values(
+                cancel_requested=True,
+                discovery_status=ImportBatchDiscoveryStatus.cancelled,
+                discovery_run_token=None,
+                discovery_lease_expires_at=None,
+                error_summary={
+                    "reason": "cancel_requested",
+                    "cancelled_at": now.isoformat(),
+                },
+                updated_at=now,
+                version=ImportBatch.version + 1,
+            )
+            .returning(ImportBatch)
+        )
+        if batch is not None:
+            await append_audit_event(
+                db,
+                entity_type="import_batch",
+                entity_id=batch_id,
+                action="import.zjw_discovery_cancelled",
+                actor=identity,
+                reason="cancel_requested",
+                evidence={"previous_status": "paused", "completed_at": now},
+            )
+    else:
+        batch = await db.scalar(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_status.in_({
+                    ImportBatchDiscoveryStatus.pending,
+                    ImportBatchDiscoveryStatus.running,
+                }),
+            )
+            .values(
+                cancel_requested=True,
+                updated_at=now,
+                version=ImportBatch.version + 1,
+            )
+            .returning(ImportBatch)
+        )
+    if batch is None:
+        current_status = await db.scalar(
+            select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
+        )
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {current_status.value}",
+        )
+    await db.commit()
+    return _zjw_batch_response(batch)
+
+
+def _zjw_batch_response(
+    batch: ImportBatch,
+    *,
+    dispatch_pending: bool = False,
+) -> ZjwBatchResponse:
+    reason = batch.error_summary.get("reason") if batch.error_summary else None
+    return ZjwBatchResponse(
+        batch_id=batch.id,
+        status=batch.discovery_status.value,
+        scanned_pages=batch.pages_scanned,
+        discovered=batch.discovered_count,
+        new=batch.created_count,
+        skipped=batch.duplicate_skipped_count,
+        restricted=batch.restricted_count,
+        reason=reason,
+        cancel_requested=batch.cancel_requested,
+        polling_url=f"/api/v1/imports/batches/{batch.id}",
+        dispatch_pending=dispatch_pending,
+    )
