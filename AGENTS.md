@@ -70,3 +70,29 @@
 
 - 同一 `task_key`（如 `implement:fix-xxx:<commit>`、`review:current-diff:<commit>`）视为同一任务，不重复派发。
 - 有副作用的操作（建 PR、发通知、部署、写库、插 middleware/配置）先 check-before-write，避免重复创建。
+
+## 工具无关 Multi-agent 协作规范
+
+本节是 Codex、Claude Code、Cursor 和后续工具共同遵守的最高事实源。Superpowers 继续负责 brainstorming、writing-plans、TDD、验证和分支收尾；Multi-agent 只负责执行已批准计划，不建立第二套需求或业务任务状态机。
+
+### Project Goal 与 Supervisor
+
+- Project Goal 的事实源是 `docs/superpowers/runs/<goal>.md` 与 Git，不是任何工具的原生任务状态。
+- 一个 Goal 同一时刻只能有一个活动 Supervisor；Supervisor 可以来自任意支持工具。
+- Supervisor 是唯一调度者和完成裁决者。子 Agent 只返回提交、测试、探索或 Review 证据。
+- 跨工具交接必须按 `docs/engineering/agent-management/README.md` 执行释放提交和领取提交；异常接管必须记录原因并创建接管提交。
+
+### 角色与容量
+
+- 四种角色类别为 `backend_implementer`、`frontend_implementer`、`repo_explorer`、`milestone_reviewer`。
+- 日常使用一至两个子 Agent，最多三个活跃子 Agent，Supervisor 不计入该上限；嵌套深度为一层，子 Agent 不再派生 Agent。
+- Agent 按 Goal 复用，不按 Task 创建 fresh Agent；同角色第二实例只用于真正独立且隔离的任务。
+- 子 Agent 是加速器而非前置依赖；创建、恢复或通信失败时 Supervisor 立即接管，不因工具故障把 Goal 标记为阻塞。
+
+### 写入、审查与测试
+
+- 共享工作区默认单写者；只有独立 worktree、互不重叠的文件所有权和稳定契约同时满足时才允许并行写入。
+- 普通搜索、单文件修改、文档和配置由 Supervisor 直接完成。
+- 每个里程碑至多一次综合 Review；修复交回原实现上下文，之后只复核原问题。
+- 小任务只跑定向测试，逻辑批次跑模块检查，最终交付才运行完整质量门禁。
+- 同一 `task_key` 不重复派发；派发前先查 Goal 账本，有副作用的操作继续执行 check-before-write。
