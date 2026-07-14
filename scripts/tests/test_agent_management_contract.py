@@ -111,3 +111,23 @@ class AgentManagementContractTests(unittest.TestCase):
         self.assertIn("最多三个活跃子 Agent", rule)
         self.assertIn("工具不支持长期 Agent", rule)
         self.assertNotIn("Cursor 必须支持自定义子 Agent", rule)
+
+    def test_active_question_bank_plans_use_the_new_agent_budget(self) -> None:
+        execution_rules = read_text(
+            "docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md"
+        )
+        operational_plan = read_text(
+            "docs/superpowers/plans/2026-07-14-question-bank-v1-operational-closure.md"
+        )
+        self.assertNotIn("同时活跃代理最多两个", execution_rules)
+        self.assertIn("日常使用一至两个子 Agent", execution_rules)
+        self.assertIn("最多三个活跃子 Agent", execution_rules)
+        self.assertIn("Supervisor 不计入该上限", execution_rules)
+        self.assertIn("multi-agent-management-design.md", execution_rules)
+        self.assertIn("multi-agent-management-design.md", operational_plan)
+        self.assertIn("复用长期 Agent", operational_plan)
+        self.assertIn("Goal 级复用", operational_plan)
+        self.assertNotIn(
+            "本计划使用 `superpowers:executing-plans` 在当前会话串行执行",
+            operational_plan,
+        )
