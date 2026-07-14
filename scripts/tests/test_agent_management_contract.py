@@ -77,3 +77,23 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertNotIn("model", agent)
             self.assertIn("AGENTS.md", agent["developer_instructions"])
             self.assertIn("不创建或调度子 Agent", agent["developer_instructions"])
+
+    def test_claude_adapter_uses_inherited_model_and_read_only_roles(self) -> None:
+        expected_tools = {
+            "backend_implementer.md": "tools: Read, Edit, Write, Grep, Glob, Bash",
+            "frontend_implementer.md": "tools: Read, Edit, Write, Grep, Glob, Bash",
+            "repo_explorer.md": "tools: Read, Grep, Glob",
+            "milestone_reviewer.md": "tools: Read, Grep, Glob",
+        }
+        for filename, tools_line in expected_tools.items():
+            agent = read_text(f".claude/agents/{filename}")
+            self.assertTrue(agent.startswith("---\n"))
+            self.assertIn(tools_line, agent)
+            self.assertIn("model: inherit", agent)
+            self.assertIn("不创建或调度子 Agent", agent)
+
+        claude = read_text("CLAUDE.md")
+        self.assertIn("Goal 启动与恢复", claude)
+        self.assertIn("docs/superpowers/runs/", claude)
+        self.assertIn("释放提交", claude)
+        self.assertIn("领取提交", claude)

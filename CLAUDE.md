@@ -8,6 +8,7 @@
 2. 读取 `docs/engineering/standards/README.md`，再按改动范围加载后端或前端规范。
 3. 涉及历史决策或踩坑时读取 `docs/decisions/` 与 `docs/教训账本.md`。
 4. 若任务已有 Superpowers 设计或计划，读取 `docs/superpowers/specs/` 与 `docs/superpowers/plans/` 中对应文件。
+5. 执行已批准计划时，读取 `docs/superpowers/runs/` 中对应 Project Goal 账本。
 
 ## 开发流程
 
@@ -16,6 +17,13 @@
 - 设计批准后使用 `writing-plans`，实现时按任务特点选择 `subagent-driven-development` 或 `executing-plans`。
 - 功能和 bug 修复默认走 `test-driven-development`。
 - 完成前执行 `verification-before-completion`，提交或合并前执行代码审查。
+
+## Goal 启动与恢复
+
+- 开始执行前读取 `docs/superpowers/runs/` 中对应 Goal 账本；没有已批准设计和计划时不得进入实现。
+- 账本存在活动 Supervisor 时不得重复领取。跨工具切换按操作手册创建释放提交和领取提交，领取提交成功后才能派发 Agent 或修改业务代码。
+- 优先复用 `.claude/agents/` 中的长期角色；日常使用一至两个、最多三个活跃子 Agent，子 Agent 不再派生 Agent。
+- Claude Code Agent 不可用时由当前 Supervisor 直接接管，不把工具故障标记为项目阻塞。
 
 ## 工程与安全规范
 
