@@ -895,5 +895,5 @@ Expected: 七个契约测试通过；`git diff --check` 无输出；工作区只
 
 计划批准后提供两种执行方式，均遵守本项目的 Goal 级复用规则：
 
-1. **Goal 级 Agent 执行（推荐）**：由一个长期实现上下文连续完成五个逻辑任务，最终只使用一次 `milestone_reviewer`；不按 Task 创建 fresh Agent。
-2. **Supervisor 内联执行**：当前 Supervisor 串行完成五个任务，在每次提交后继续，最终按同一清单综合复核。
+1. **Supervisor 内联执行（推荐）**：本计划主要修改文档、配置和静态契约测试，按公共协议由当前 Supervisor 串行完成五个任务，在每次提交后继续，最终只使用一次 `milestone_reviewer`。
+2. **Goal 级 Agent 执行**：如果执行时确认跨文件配置工作值得隔离，可复用一个长期实现上下文连续完成五个逻辑任务；不按 Task 创建 fresh Agent，最终仍只进行一次综合 Review。
