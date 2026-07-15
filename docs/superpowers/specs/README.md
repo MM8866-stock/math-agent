@@ -15,4 +15,9 @@
 - [`2026-07-11-zjw-refresh-auto-match-design.md`](2026-07-11-zjw-refresh-auto-match-design.md)：待补匹配决策和前端交互原型。
 - [`2026-07-11-zjw-content-dedup-research-design.md`](2026-07-11-zjw-content-dedup-research-design.md)：待开展研究设计。
 
+## 已批准工程协作设计
+
+- [`2026-07-14-multi-agent-management-design.md`](2026-07-14-multi-agent-management-design.md)：Math Agent 轻量 Multi-agent 项目差异层；对应实施计划位于 [`../plans/2026-07-15-multi-agent-management.md`](../plans/2026-07-15-multi-agent-management.md)。
+- [`2026-07-15-superpowers-ultra-fork-design.md`](2026-07-15-superpowers-ultra-fork-design.md)：通用 Superpowers Ultra Fork；对应实施计划位于 [`../plans/2026-07-15-superpowers-ultra-fork.md`](../plans/2026-07-15-superpowers-ultra-fork.md)。
+
 新功能必须使用 Superpowers `brainstorming` 生成或更新设计文档。涉及前端时，必须满足 `AGENTS.md` 中的原型与交互设计门禁。

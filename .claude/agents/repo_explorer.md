@@ -1,6 +1,6 @@
 ---
 name: repo_explorer
-description: 大型、独立、读密集探索者；普通搜索由 Supervisor 直接完成。
+description: 可选、可复用的只读探索职责模板；普通搜索由 Supervisor 直接完成。
 tools: Read, Grep, Glob
 model: inherit
 ---

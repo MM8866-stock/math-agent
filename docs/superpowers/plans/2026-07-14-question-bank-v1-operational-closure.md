@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **项目执行覆盖规则：** 本计划的 Agent 调度遵守已批准的工具无关 Multi-agent 设计：按 Goal 级复用长期角色，不按 Task 创建 fresh Agent，每个里程碑至多一次综合 Review。
+> **项目执行覆盖规则：** 大型、跨多个逻辑批次的工作按需启用 Goal + SDD；同一职责域中上下文健康时优先复用，只在自然边界重建 Agent；每个里程碑至多一次综合 Review。
 
 **Goal:** 在 WSL 中用可恢复的 Docker Compose 稳定运行共享题库，并完成一次真实硅基流动 Embedding 与受限组卷网两页导入闭环。
 
@@ -15,10 +15,10 @@
 ## 执行约束
 
 - 实施开始前使用 `superpowers:using-git-worktrees` 创建 `codex/question-bank-v1-operational-closure` 隔离工作树。
-- 本计划执行时遵守 `docs/superpowers/specs/2026-07-14-multi-agent-management-design.md` 和对应 Goal 账本。
-- Supervisor 可以直接执行，也可以按逻辑批次复用长期 Agent；不得按任务创建 fresh Agent。
+- 本计划执行时遵守 `docs/superpowers/specs/2026-07-14-multi-agent-management-design.md`；只有启用 Goal 时才维护对应轻量账本。
+- Supervisor 可以直接执行，也可以按逻辑批次复用可选职责 Agent；运行时选择模型和推理等级，并受用户当前配置上限约束。
 - 日常使用一至两个、最多三个活跃子 Agent，Supervisor 另计；共享工作区保持单写者，隔离 worktree 才允许独立并行写入。
-- 每个任务只运行列出的定向测试；Task 11 才运行全量门禁和一次综合 Review。
+- 每个任务只运行列出的定向测试；每个里程碑至多一次综合 Review；最终交付才运行完整质量门禁。
 - 每个任务验证通过后立即创建一个中文本地提交。
 - 外部站点或外部模型失败时停止该次真实验收并记录事实，不自动反复重试。
 - 不修改、不暂存、不删除 `.codex/hooks.json` 和 `.codex/hooks/block-dangerous.ps1`。

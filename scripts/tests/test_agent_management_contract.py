@@ -128,7 +128,9 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn("AGENTS.md", agent["developer_instructions"])
             self.assertIn("不创建或调度子 Agent", agent["developer_instructions"])
 
-    def test_claude_adapter_uses_inherited_model_and_read_only_roles(self) -> None:
+    def test_claude_adapter_inherits_models_and_recovers_from_durable_facts(
+        self,
+    ) -> None:
         expected_tools = {
             "backend_implementer.md": "tools: Read, Edit, Write, Grep, Glob, Bash",
             "frontend_implementer.md": "tools: Read, Edit, Write, Grep, Glob, Bash",
@@ -140,13 +142,33 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertTrue(agent.startswith("---\n"))
             self.assertIn(tools_line, agent)
             self.assertIn("model: inherit", agent)
+            self.assertEqual(
+                sum(line.startswith("model:") for line in agent.splitlines()),
+                1,
+            )
+            self.assertIn("可选、可复用", agent)
             self.assertIn("不创建或调度子 Agent", agent)
 
         claude = read_text("CLAUDE.md")
         self.assertIn("Goal 启动与恢复", claude)
-        self.assertIn("docs/superpowers/runs/", claude)
-        self.assertIn("释放提交", claude)
-        self.assertIn("领取提交", claude)
+        for durable_fact in (
+            "已批准设计",
+            "当前实施计划",
+            "docs/superpowers/runs/",
+            "`git status`",
+            "最近提交",
+            "只重建当前职责上下文",
+            "不重做已有提交和验证覆盖的批次",
+        ):
+            self.assertIn(durable_fact, claude)
+        for forbidden in (
+            "首次领取",
+            "释放提交",
+            "领取提交",
+            "动态模型路由",
+            "model router",
+        ):
+            self.assertNotIn(forbidden, claude.lower())
 
     def test_cursor_rule_loads_common_protocol_without_assuming_native_agents(
         self,
@@ -157,27 +179,53 @@ class AgentManagementContractTests(unittest.TestCase):
         self.assertRegex(rule, r'(?m)^globs: "\*\*/\*"$')
         self.assertIn("AGENTS.md", rule)
         self.assertIn("docs/superpowers/runs/", rule)
-        self.assertIn("一个活动 Supervisor", rule)
+        self.assertIn("历史薄兼容", rule)
+        self.assertIn("本期不实现动态调度", rule)
         self.assertIn("最多三个活跃子 Agent", rule)
-        self.assertIn("工具不支持长期 Agent", rule)
+        self.assertIn("共享工作区坚持单写者", rule)
+        self.assertNotIn("释放提交", rule)
+        self.assertNotIn("领取提交", rule)
         self.assertNotIn("Cursor 必须支持自定义子 Agent", rule)
 
-    def test_active_question_bank_plans_use_the_new_agent_budget(self) -> None:
+    def test_active_question_bank_plans_use_lightweight_execution_overlays(
+        self,
+    ) -> None:
         execution_rules = read_text(
             "docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md"
         )
         operational_plan = read_text(
             "docs/superpowers/plans/2026-07-14-question-bank-v1-operational-closure.md"
         )
-        self.assertNotIn("同时活跃代理最多两个", execution_rules)
-        self.assertIn("日常使用一至两个子 Agent", execution_rules)
-        self.assertIn("最多三个活跃子 Agent", execution_rules)
-        self.assertIn("Supervisor 不计入该上限", execution_rules)
-        self.assertIn("multi-agent-management-design.md", execution_rules)
-        self.assertIn("multi-agent-management-design.md", operational_plan)
-        self.assertIn("复用长期 Agent", operational_plan)
-        self.assertIn("Goal 级复用", operational_plan)
-        self.assertNotIn(
-            "本计划使用 `superpowers:executing-plans` 在当前会话串行执行",
-            operational_plan,
+        self.assertIn(
+            "后端 Task 7–13、前端 Task 1–9、联调、E2E 和最终门禁仍全部保留",
+            execution_rules,
         )
+        for scope_fact in ("Docker Compose", "硅基流动 Embedding", "组卷网两页导入闭环"):
+            self.assertIn(scope_fact, operational_plan)
+        for document in (execution_rules, operational_plan):
+            for phrase in (
+                "按需启用 Goal + SDD",
+                "运行时选择模型和推理等级",
+                "上下文健康时优先复用",
+                "每个里程碑至多一次综合 Review",
+                "最终交付才运行完整质量门禁",
+            ):
+                self.assertIn(phrase, document)
+            self.assertIn("最多三个活跃子 Agent", document)
+            self.assertNotIn("fresh Agent", document)
+            self.assertNotIn("长期角色", document)
+
+    def test_superpowers_indexes_list_approved_designs_and_plans(self) -> None:
+        plans_index = read_text("docs/superpowers/plans/README.md")
+        specs_index = read_text("docs/superpowers/specs/README.md")
+        self.assertNotIn("暂时没有可执行计划", plans_index)
+        for filename in (
+            "2026-07-15-multi-agent-management.md",
+            "2026-07-15-superpowers-ultra-fork.md",
+        ):
+            self.assertIn(filename, plans_index)
+        for filename in (
+            "2026-07-14-multi-agent-management-design.md",
+            "2026-07-15-superpowers-ultra-fork-design.md",
+        ):
+            self.assertIn(filename, specs_index)

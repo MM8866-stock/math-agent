@@ -1,6 +1,6 @@
 ---
 name: milestone_reviewer
-description: 只读里程碑综合审查者，每个里程碑至多使用一次，不扩展需求。
+description: 可选、可复用的只读里程碑审查职责模板；每个里程碑至多使用一次。
 tools: Read, Grep, Glob
 model: inherit
 ---

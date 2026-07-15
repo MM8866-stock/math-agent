@@ -1,16 +1,14 @@
 ---
-description: Math Agent 工具无关 Project Goal 与 Multi-agent 薄适配
+description: Math Agent Multi-agent 历史薄兼容规则
 globs: "**/*"
 alwaysApply: true
 ---
 
-# Cursor Multi-agent 适配
+# Cursor 历史薄兼容
 
-- 跨工具公共协议以仓库根 `AGENTS.md` 为最高事实源，详细操作见 `docs/engineering/agent-management/README.md`。
-- 执行已批准计划前必须读取 `docs/superpowers/runs/` 中对应 Goal 账本；一个 Goal 同一时刻只能有一个活动 Supervisor。
-- Cursor 领取 Goal 前必须确认原 Supervisor 已释放，并创建领取提交；领取成功前不得派发 Agent 或修改业务代码。
-- 四种角色类别为 `backend_implementer`、`frontend_implementer`、`repo_explorer`、`milestone_reviewer`；日常一至两个、最多三个活跃子 Agent。
-- 共享工作区默认单写者；并行写入必须使用独立 worktree、互不重叠的文件所有权和稳定契约。
-- 工具不支持长期 Agent 时，在逻辑批次边界通过 Goal 账本恢复；不按小步骤反复创建 Agent。
-- 工具不支持物理只读角色时，由 Supervisor 承担 Explorer 或 Reviewer，不能降低审查标准。
-- Agent 不可用时 Supervisor 立即接管，不因工具差异把 Goal 标记为阻塞。
+- 跨工具公共事实以仓库根 `AGENTS.md` 为准；详细说明见 `docs/engineering/agent-management/README.md`。
+- 普通任务直接完成；大型任务按需读取已批准设计、当前计划和 `docs/superpowers/runs/` 中对应 Goal 账本。
+- 日常一至两个、最多三个活跃子 Agent，子 Agent 不再派生 Agent；容量不是派发目标。
+- 共享工作区坚持单写者；并行写入必须同时具备独立 worktree、稳定契约和互不重叠的文件所有权。
+- Cursor 当前仅保留历史薄兼容，本期不实现动态调度、模型路由或长期 Agent 模拟。
+- 缺少 Agent 或物理只读能力时由 Supervisor 直接执行，不降低功能、验证、安全或完成标准。
