@@ -1,7 +1,7 @@
 # Superpowers GPT-5.6 Ultra Fork 通用设计
 
 **日期：** 2026-07-15
-**状态：** 已完成设计确认，待用户书面评审
+**状态：** 已获用户书面批准
 **上游仓库：** [obra/superpowers](https://github.com/obra/superpowers)
 **初始上游基线：** `v6.1.1` / `d884ae04`
 **适用范围：** 需要使用 Codex 和 GPT-5.6 Ultra 完成长周期软件工程任务的项目
