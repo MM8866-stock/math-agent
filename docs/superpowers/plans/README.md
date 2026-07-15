@@ -7,7 +7,7 @@
 ## 当前工程协作计划
 
 - [`2026-07-15-multi-agent-management.md`](2026-07-15-multi-agent-management.md)：Math Agent 轻量 Multi-agent 项目适配，对应已批准设计 [`../specs/2026-07-14-multi-agent-management-design.md`](../specs/2026-07-14-multi-agent-management-design.md)。
-- [`2026-07-15-superpowers-ultra-fork.md`](2026-07-15-superpowers-ultra-fork.md)：通用 Superpowers Ultra Fork，对应已批准设计 [`../specs/2026-07-15-superpowers-ultra-fork-design.md`](../specs/2026-07-15-superpowers-ultra-fork-design.md)。
+- [`2026-07-15-superpowers-ultra-fork.md`](2026-07-15-superpowers-ultra-fork.md)：已完成的通用 Superpowers Ultra Fork；三类环境验收由用户明确接受为非阻塞延期。对应设计为 [`../specs/2026-07-15-superpowers-ultra-fork-design.md`](../specs/2026-07-15-superpowers-ultra-fork-design.md)。
 
 ## 共享题库 V1
 
