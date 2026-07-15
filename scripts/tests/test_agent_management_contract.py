@@ -102,10 +102,12 @@ class AgentManagementContractTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, active_protocol)
 
-    def test_codex_adapter_enables_three_children_and_four_role_categories(
+    def test_codex_inherits_user_model_and_bounds_agents(
         self,
     ) -> None:
         config = tomllib.loads(read_text(".codex/config.toml"))
+        self.assertNotIn("model", config)
+        self.assertNotIn("model_reasoning_effort", config)
         self.assertTrue(config["features"]["multi_agent"])
         self.assertEqual(config["agents"]["max_threads"], 3)
         self.assertEqual(config["agents"]["max_depth"], 1)
@@ -120,6 +122,9 @@ class AgentManagementContractTests(unittest.TestCase):
             agent = tomllib.loads(read_text(f".codex/agents/{filename}"))
             self.assertEqual(agent["sandbox_mode"], sandbox_mode)
             self.assertNotIn("model", agent)
+            self.assertNotIn("model_reasoning_effort", agent)
+            self.assertIn("可选", agent["description"])
+            self.assertIn("复用", agent["description"])
             self.assertIn("AGENTS.md", agent["developer_instructions"])
             self.assertIn("不创建或调度子 Agent", agent["developer_instructions"])
 
