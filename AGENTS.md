@@ -73,29 +73,34 @@
 
 ## 工具无关 Multi-agent 协作规范
 
-本节是 Codex、Claude Code、Cursor 和后续工具共同遵守的最高事实源。Superpowers 继续负责 brainstorming、writing-plans、TDD、验证和分支收尾；Multi-agent 只负责执行已批准计划，不建立第二套需求或业务任务状态机。
+本节是 Codex、Claude Code、Cursor 和后续工具共同遵守的项目差异层。通用执行方法由已安装的 Superpowers 提供；本节只记录 Math Agent 的容量、写入、验证和 V1 边界，不建立第二套调度状态机。
 
-### Project Goal 与 Supervisor
+### 任务规模与 Goal
 
-- Project Goal 的事实源是 `docs/superpowers/runs/<goal>.md` 与 Git，不是任何工具的原生任务状态。
-- 一个 Goal 同一时刻只能有一个活动 Supervisor；Supervisor 可以来自任意支持工具。
-- Supervisor 是唯一调度者和完成裁决者。子 Agent 只返回提交、测试、探索或 Review 证据。
-- 新 Goal 先以 `unclaimed` 状态提交账本；首个 Supervisor 创建首次领取提交后才能派发 Agent 或修改业务代码，不要求不存在的释放提交。
-- 跨工具交接必须按 `docs/engineering/agent-management/README.md` 执行释放提交和领取提交；异常接管必须记录原因并创建接管提交。
+- 普通搜索、文档与配置、低风险单文件修改和低成本验证由 Supervisor 直接完成，不创建 Goal 或长期 Agent。
+- 大型任务只询问一次是否启用 Goal + SDD；用户确认后持续执行，不在逻辑批次之间重复确认。
+- Goal 的恢复事实源是 `docs/superpowers/runs/<goal>.md`、批准设计、实施计划与 Git，不依赖某个工具的会话记忆。
+- 一个 Goal 同一时刻只保留一个 Supervisor，作为协作原则而非互斥机制；Supervisor 是唯一调度者和完成裁决者。
 
 ### 角色与容量
 
-- 四种角色类别为 `backend_implementer`、`frontend_implementer`、`repo_explorer`、`milestone_reviewer`。
+- 可选职责模板为 `backend_implementer`、`frontend_implementer`、`repo_explorer`、`milestone_reviewer`，不要求每个 Goal 都创建全部角色。
 - 日常使用一至两个子 Agent，最多三个活跃子 Agent，Supervisor 不计入该上限；嵌套深度为一层，子 Agent 不再派生 Agent。
-- Agent 按 Goal 复用，不按 Task 创建 fresh Agent；同角色第二实例只用于真正独立且隔离的任务。
-- 子 Agent 是加速器而非前置依赖；创建、恢复或通信失败时 Supervisor 立即接管，不因工具故障把 Goal 标记为阻塞。
+- 运行时或 Ultra 在用户当前配置上限内选择具体模型和推理等级；项目文件不指定模型，也不声称无法验证的升降档。
+- 同一 Goal、职责域和逻辑批次中，上下文健康的实现 Agent 优先续用；跨职责域、上下文失效、独立审查或隔离并行等自然边界才重建。
+- 子 Agent 是加速器而非前置依赖；创建、恢复或通信失败时由 Supervisor 继续，不因工具故障把 Goal 标记为真实阻塞。
 
-### 写入、审查与测试
+### 派发、写入与等待
 
-- 共享工作区默认单写者；只有独立 worktree、互不重叠的文件所有权和稳定契约同时满足时才允许并行写入。
-- 普通搜索、单文件修改、文档和配置由 Supervisor 直接完成。
+- 派发必须有明确目的和正向净收益，不为填满可用线程创建 Agent。
+- 共享工作区坚持单写者；只有独立 worktree、稳定契约和互不重叠的文件所有权同时满足时才允许并行写入。
+- 一次等待超时或运行时间较长都不构成失败证据；依据提交、文件、测试、报告或明确阻塞判断进展。
+- 不因 Agent 未完全符合偏好而中断仍在产生有效结果的工作。
+
+### 审查与测试
+
 - 每个里程碑至多一次综合 Review；修复交回原实现上下文，之后只复核原问题。
-- 小任务只跑定向测试，逻辑批次跑模块检查，最终交付才运行完整质量门禁。
+- TDD 循环只跑当前测试函数或文件；小任务使用定向验证，逻辑批次运行模块级检查，最终交付才运行完整质量门禁。
 - 同一 `task_key` 不重复派发；派发前先查 Goal 账本，有副作用的操作继续执行 check-before-write。
 
 ### V1 阻塞标准

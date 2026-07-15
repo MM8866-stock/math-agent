@@ -13,57 +13,94 @@ def read_text(relative_path: str) -> str:
 
 
 class AgentManagementContractTests(unittest.TestCase):
-    def test_common_protocol_is_tool_neutral_and_bounded(self) -> None:
+    def test_small_work_is_direct_and_large_work_opts_into_goal_once(self) -> None:
         agents = read_text("AGENTS.md")
         for phrase in (
-            "工具无关 Multi-agent 协作规范",
-            "一个 Goal 同一时刻只能有一个活动 Supervisor",
-            "日常使用一至两个子 Agent",
-            "最多三个活跃子 Agent",
-            "Supervisor 不计入该上限",
-            "共享工作区默认单写者",
-            "每个里程碑至多一次综合 Review",
-            "同一 `task_key` 不重复派发",
-            "V1 阻塞标准",
-            "主流程无法运行或结果明显错误",
+            "普通搜索、文档与配置、低风险单文件修改和低成本验证",
+            "由 Supervisor 直接完成",
+            "大型任务只询问一次是否启用 Goal + SDD",
+            "不在逻辑批次之间重复确认",
+            "一个 Goal 同一时刻只保留一个 Supervisor",
         ):
             self.assertIn(phrase, agents)
 
-    def test_goal_ledger_template_contains_recovery_and_handoff_fields(self) -> None:
-        template = read_text("docs/superpowers/runs/README.md")
-        for field in (
-            "goal_key:",
-            "next_action:",
-            "tool:",
-            "runtime_id:",
-            "status:",
-            "claimed_from_commit:",
-            "handoff_to:",
-            "previous_supervisor:",
-            "takeover_reason:",
+    def test_project_agent_budget_and_single_writer_are_bounded(self) -> None:
+        agents = read_text("AGENTS.md")
+        for phrase in (
+            "日常使用一至两个子 Agent",
+            "最多三个活跃子 Agent",
+            "Supervisor 不计入该上限",
+            "嵌套深度为一层",
+            "运行时或 Ultra",
+            "项目文件不指定模型",
+            "上下文健康",
+            "自然边界",
+            "共享工作区坚持单写者",
+            "独立 worktree、稳定契约和互不重叠的文件所有权",
+            "一次等待超时或运行时间较长都不构成失败证据",
         ):
-            self.assertIn(field, template)
-        self.assertIn("释放提交", template)
-        self.assertIn("领取提交", template)
-        self.assertIn("首次领取提交", template)
-        self.assertIn("异常接管", template)
-        self.assertIn("status: unclaimed", template)
-        for state in ("执行中", "待审查", "修复中", "已完成"):
-            self.assertIn(f"`{state}` 状态不得重复派发", template)
+            self.assertIn(phrase, agents)
 
-    def test_operational_manual_defines_all_role_categories(self) -> None:
-        manual = read_text("docs/engineering/agent-management/README.md")
-        for role in (
-            "backend_implementer",
-            "frontend_implementer",
-            "repo_explorer",
-            "milestone_reviewer",
+    def test_review_testing_and_v1_blockers_are_layered(self) -> None:
+        agents = read_text("AGENTS.md")
+        for phrase in (
+            "每个里程碑至多一次综合 Review",
+            "当前测试函数或文件",
+            "逻辑批次运行模块级检查",
+            "最终交付才运行完整质量门禁",
+            "主流程无法运行或结果明显错误",
+            "数据丢失、不可恢复覆盖、确定性脏数据或错误关联",
+            "可直接利用的权限绕过、密钥泄露、SQL 注入、SSRF 或任意文件访问",
+            "极端并发、未来规模、长期密钥退役、罕见外部异常、增强监控和运维便利性",
         ):
-            self.assertIn(role, manual)
-        self.assertIn("最小上下文包", manual)
-        self.assertIn("Supervisor 立即接管", manual)
-        self.assertIn("首次领取", manual)
-        self.assertIn("执行中、待审查、修复中或已完成", manual)
+            self.assertIn(phrase, agents)
+
+    def test_goal_ledger_contains_only_seven_recovery_facts(self) -> None:
+        template = read_text("docs/superpowers/runs/README.md")
+        self.assertEqual(
+            [line.removeprefix("## ") for line in template.splitlines() if line.startswith("## ")],
+            [
+                "目标",
+                "当前里程碑",
+                "已完成提交与验证",
+                "活跃 Agent 及职责",
+                "当前真实问题",
+                "唯一下一步",
+                "后续事项",
+            ],
+        )
+        for boundary in (
+            "里程碑完成",
+            "用户暂停",
+            "上下文压缩",
+            "任务或工具交接",
+            "Goal 完成或取消",
+        ):
+            self.assertIn(boundary, template)
+
+    def test_goal_protocol_has_no_claim_release_or_takeover_state_machine(self) -> None:
+        active_protocol = "\n".join(
+            read_text(path)
+            for path in (
+                "AGENTS.md",
+                "docs/engineering/agent-management/README.md",
+                "docs/superpowers/runs/README.md",
+            )
+        ).lower()
+        for forbidden in (
+            "unclaimed",
+            "claimed_from_commit",
+            "handoff_to",
+            "首次领取",
+            "释放提交",
+            "领取提交",
+            "claim commit",
+            "automatic takeover",
+            "自动接管",
+            "git 作为锁",
+            "git as a lock",
+        ):
+            self.assertNotIn(forbidden, active_protocol)
 
     def test_codex_adapter_enables_three_children_and_four_role_categories(
         self,
