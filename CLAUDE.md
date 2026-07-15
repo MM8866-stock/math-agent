@@ -8,7 +8,7 @@
 2. 读取 `docs/engineering/standards/README.md`，再按改动范围加载后端或前端规范。
 3. 涉及历史决策或踩坑时读取 `docs/decisions/` 与 `docs/教训账本.md`。
 4. 若任务已有 Superpowers 设计或计划，读取 `docs/superpowers/specs/` 与 `docs/superpowers/plans/` 中对应文件。
-5. 执行已批准计划时，读取 `docs/superpowers/runs/` 中对应 Project Goal 账本。
+5. 若已启用 Goal，读取 `docs/superpowers/runs/` 中对应 Project Goal 账本。
 
 ## 开发流程
 
@@ -21,7 +21,7 @@
 ## Goal 启动与恢复
 
 - 普通任务直接完成；大型任务只询问一次是否启用 Goal + SDD，没有已批准设计和当前实施计划时不得进入实现。
-- 新会话或跨工具恢复时依次读取已批准设计、当前实施计划、`docs/superpowers/runs/` 中对应 Goal 账本、`git status` 和最近提交。
+- 若已启用 Goal，新会话或跨工具恢复时依次读取已批准设计、当前实施计划、`docs/superpowers/runs/` 中对应 Goal 账本、`git status` 和最近提交。
 - 已有实现上下文健康时优先复用；不可复用时只重建当前职责上下文，不重做已有提交和验证覆盖的批次。
 - `.claude/agents/` 仅提供可选职责模板；日常使用一至两个、最多三个活跃子 Agent，子 Agent 不再派生 Agent。
 - 具体模型继承当前 Claude Code 会话配置，项目不增加额外路由规则。

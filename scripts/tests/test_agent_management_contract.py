@@ -151,6 +151,7 @@ class AgentManagementContractTests(unittest.TestCase):
 
         claude = read_text("CLAUDE.md")
         self.assertIn("Goal 启动与恢复", claude)
+        self.assertIn("若已启用 Goal", claude)
         for durable_fact in (
             "已批准设计",
             "当前实施计划",
@@ -214,6 +215,8 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn("最多三个活跃子 Agent", document)
             self.assertNotIn("fresh Agent", document)
             self.assertNotIn("长期角色", document)
+        self.assertNotIn("后端全量 pytest", execution_rules)
+        self.assertNotIn("前端 lint、Vitest、build", execution_rules)
 
     def test_superpowers_indexes_list_approved_designs_and_plans(self) -> None:
         plans_index = read_text("docs/superpowers/plans/README.md")

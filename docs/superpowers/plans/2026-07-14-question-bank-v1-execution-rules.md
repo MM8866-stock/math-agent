@@ -46,8 +46,8 @@
 - 开发红绿循环：只运行当前测试函数或当前测试文件。
 - 单个 Task 完成：运行该 Task 明确列出的定向测试。
 - 里程碑完成：运行相关模块集成测试和对应 lint。
-- 后端 Task 13：运行一次 `ruff check app/`、后端全量 pytest 和 Alembic upgrade。
-- 前端 Task 9：运行一次前端 lint、Vitest、build 和 Playwright E2E。
+- 后端 Task 13：运行 Task 11–13 定向测试、受影响模块 Ruff 和 Alembic upgrade。
+- 前端 Task 9：运行 Task 8–9 定向 Vitest、相关 lint 和共享题库 Playwright E2E。
 - 最终交付才运行完整质量门禁：按 CI 和联调指南执行一次全量检查。
 
 局部修复不得反复运行百余项无关测试；只有迁移、共享模型或公共安全网关变化时才扩大到对应契约测试。
