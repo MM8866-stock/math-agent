@@ -13,16 +13,12 @@
 - 提交信息应清晰说明本次小任务的变更目的；如无其他要求，默认使用简体中文。
 - 本规范对在本仓库中工作的所有 agent、子 agent 和并行 agent 均生效。
 
-## 开发服务启动约定
+## 开发服务与联调
 
-- 需要启动本仓库本地开发服务时，默认优先使用项目根目录脚本：`.\scripts\start-dev-services.ps1`
-- 该脚本会检查 PostgreSQL (`5432`) 和 Redis (`6379`) 是否已就绪，执行 `alembic upgrade head`，并按需启动或复用：
-  - FastAPI 后端：`http://127.0.0.1:8000/api/v1/health`
-  - Celery worker
-  - Next.js 前端：`http://127.0.0.1:3000`
-- 除非用户明确要求手动分步启动或需要特殊启动参数，否则 agent 不应再分别手工启动后端、worker、前端。
-- 运行摘要默认写入：`C:\WINDOWS\TEMP\math-agent-dev-services\service-summary.json`
-- 做前后端联调、导入三阶段实测、上传控件或任务状态排查时，必须参考：`docs/guides/前后端联调测试指南.md`
+- 仓库当前不维护一键开发服务启动脚本；不要引用或临时重建不存在的统一脚本。
+- 需要启动服务时，按 `README.md` 的手工步骤和当前运行环境依次确认 PostgreSQL、Redis、数据库迁移、FastAPI、Celery worker 与 Next.js。
+- 必须记录实际启动命令、持续终端或进程标识及日志位置，不得把“端口已监听”等同于服务属于当前仓库且可用。
+- 做前后端联调、导入实测、上传控件或任务状态排查时，必须参考 `docs/guides/前后端联调测试指南.md`。
 
 ## 开发协作规范
 

@@ -391,7 +391,7 @@ npm test
 npm run build
 ```
 
-联调/导入实测遵守 `docs/guides/前后端联调测试指南.md`，默认通过 `scripts/start-dev-services.ps1` 启动本地服务。
+联调/导入实测遵守 `docs/guides/前后端联调测试指南.md`，按其中现行步骤启动本地服务。
 
 ## 11. 完整交付验收重点
 

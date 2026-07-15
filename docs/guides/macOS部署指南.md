@@ -2,7 +2,7 @@
 
 本指南讲清楚如何在 macOS（Apple Silicon / Intel 均适用）上从零把 Math Agent 跑起来。参数含义与 [README 的环境变量参数详解](../../README.md#环境变量参数详解) 一致，这里只把命令换成 macOS / zsh 写法，并补充 Mac 特有的注意事项。
 
-> 项目根目录的一键脚本 `scripts/start-dev-services.ps1` 仅适用于 Windows / PowerShell。macOS 下按本指南手工分步启动，或自行封装 shell 脚本。
+> 仓库当前不维护一键启动脚本。macOS 下按本指南手工分步启动。
 
 ## 1. 准备系统依赖
 

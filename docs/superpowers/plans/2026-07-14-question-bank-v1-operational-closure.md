@@ -1519,7 +1519,7 @@ Expected: 输出具体 IP + 3000 端口，局域网地址返回 HTTP 200。
 6. 局域网 `http://<WSL-IP>:3000` 与本机 `http://127.0.0.1:3000`。
 7. Compose 数据卷、`backend/storage` 和旧 55432/6380 容器不自动清理的边界。
 
-README 与联调指南把 WSL 默认命令指向该指南；Windows 仍保留 `scripts/start-dev-services.ps1`，不删除旧说明。
+README 与联调指南把 WSL 默认命令指向该指南；其他平台保留手工启动说明，不再维护专用 Windows 启动脚本。
 
 - [ ] **Step 7: 提交运行文档**
 

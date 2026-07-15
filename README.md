@@ -148,7 +148,7 @@ celery -A app.tasks.celery_app worker --loglevel=info
 
 后端健康检查：<http://127.0.0.1:8000/api/v1/health>，返回正常即代表 API 与数据库连接就绪。
 
-> Windows 上 Celery 默认 prefork 池可能不稳定，建议加 `--pool=solo`（一键脚本已默认使用）。
+> Windows 上 Celery 默认 prefork 池可能不稳定，建议手工启动时加 `--pool=solo`。
 
 ### 6. 启动前端
 
@@ -164,22 +164,6 @@ npm run dev
 ### 7. 验证
 
 打开前端导入页上传一份样例资料，观察任务状态推进；或参考 `docs/guides/前后端联调测试指南.md` 做导入三阶段实测。
-
-## 一键启动（Windows）
-
-Windows / PowerShell 环境下，完成上面第 1–4 步（依赖就绪、`.env` 配好、迁移已执行）后，可直接运行：
-
-```powershell
-.\scripts\start-dev-services.ps1
-```
-
-脚本会先检查 PostgreSQL(5432) 和 Redis(6379) 是否已就绪，自动执行 `alembic upgrade head`，并按需启动或复用：
-
-- FastAPI 后端：`http://127.0.0.1:8000/api/v1/health`
-- Celery worker（默认 `--pool=solo`）
-- Next.js 前端：`http://127.0.0.1:3000`（自动注入 `NEXT_PUBLIC_API_BASE_URL`）
-
-可用 `-SkipBackend` / `-SkipWorker` / `-SkipFrontend` 跳过对应服务。运行日志与摘要写到系统临时目录下的 `math-agent-dev-services`（摘要默认在 `service-summary.json`）。
 
 ## 环境变量参数详解
 
