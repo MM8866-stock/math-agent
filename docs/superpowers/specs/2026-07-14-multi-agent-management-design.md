@@ -1,790 +1,438 @@
-# Math Agent 工具无关的 Multi-agent 管理设计
+# Math Agent 轻量 Multi-agent 管理设计
 
-**日期：** 2026-07-14（2026-07-15 补充模型调度设计）
-
-**状态：** 已完成设计确认，待用户最终评审
-
-**适用范围：** Math Agent 仓库中的 Codex、Claude Code、Cursor 及后续兼容工具
-
-**参考实现：** `/home/meng/projects/FinsightTrader/docs/superpowers/specs/2026-07-14-lightweight-multi-agent-workflow-design.md`
+**日期：** 2026-07-14（2026-07-15 按 GPT-5.6 Ultra Fork 方案重写）
+**状态：** 已完成设计确认，待用户书面评审
+**通用流程事实源：** `docs/superpowers/specs/2026-07-15-superpowers-ultra-fork-design.md`
+**适用范围：** Math Agent 的 Codex 长周期开发任务；Claude Code 可按同一工程事实恢复
 
 ## 1. 背景
 
-Math Agent 已经以 Superpowers 作为需求讨论、设计、实施计划、TDD、审查和完成验证的开发主线，但此前的长任务暴露出明显的执行成本问题：
+Math Agent 已将 Superpowers 作为需求讨论、设计、实施计划、TDD、调试、验证和分支收尾主线。一次大型共享题库重构暴露出默认执行流程过重：
 
-- 一个 Goal 内按小任务重复创建子 Agent，导致相同代码、设计和历史决策被多次读取；
-- 前端、后端、探索、规格审查、质量审查和修复角色被过度拆分，产生大量交接与等待；
-- 每个小任务重复运行大测试集和多轮审查，墙钟时间远高于实际实现时间；
-- 子 Agent 或调度工具失效时，主会话反复尝试恢复，甚至把工具故障误判为项目阻塞；
-- 上下文压缩、会话切换或工具切换后，没有一份稳定、简洁的执行事实源，容易重新探索仓库或重复派发任务；
-- Codex、Claude Code 和 Cursor 各自有不同的 Agent、任务和自动化能力，若分别维护完整流程，规则会快速漂移。
+- 一个 Goal 内大量创建 fresh Agent；
+- 每个小 Task 重复审查和运行大测试集；
+- 生产级边界问题不断进入 V1；
+- 实现、审查、修复和探索角色被过度拆分；
+- Goal 占用、交接和状态提交比实际协作需要更复杂；
+- 项目计划和设计文档过长，执行者需要重复构建上下文；
+- 用户多次要求暂停或核对完成范围，说明恢复事实和完成裁决不够直接。
 
-本设计参考 FinsightTrader 2026-07-14 的最新轻量 Multi-agent 工作流，但根据 Math Agent 的既有决策做出关键调整：
+原设计试图同时覆盖 Codex、Claude Code、Cursor、跨设备占用和固定模型矩阵，复杂度超过 V1 实际需要。本次重写以通用 Superpowers Ultra Fork 为方法层，Math Agent 只保留项目差异。
 
-1. FinsightTrader 将 Superpowers 降为按需工具箱；Math Agent 继续遵守 ADR-0007，以 Superpowers 作为开发主线。
-2. FinsightTrader 主要面向 Codex 与 Claude Code；Math Agent 的公共协议必须同时兼容 Codex、Claude Code 和 Cursor，且不指定默认主力工具。
-3. FinsightTrader 依赖工具自身的 Agent 生命周期；Math Agent 增加工具无关的 Goal 执行账本，以支持跨会话、跨工具恢复。
-4. Math Agent 选择完整四角色结构和最多三个活跃子 Agent 的容量，Supervisor 不计入该上限；日常目标为一至两个子 Agent，同时仍坚持默认单写者、按需创建和里程碑综合审查，避免重新演变为无序并行。
+## 2. 与通用 Fork 的关系
 
-## 2. 已核对的项目事实
+通用 Fork 负责：
 
-截至设计日期，仓库现状如下：
+- GPT-5.6 Ultra 优先的 SDD；
+- brainstorming 交付成熟度门禁；
+- writing-plans 逻辑批次；
+- Agent 目的、复用和自然重建原则；
+- 异常循环收敛；
+- 里程碑 Review 和分层测试；
+- 轻量 Goal 协议；
+- 上游同步与通用评测。
 
-- `AGENTS.md` 和 `docs/decisions/0007-迁移到-superpowers-开发主线.md` 明确 Superpowers 是唯一开发主线。
-- `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md` 已经规定长期复用实现上下文、里程碑综合审查和分层测试，但仍采用“最多两个活跃代理”的旧上限。
-- `.codex/config.toml` 当前没有启用项目级四角色 Multi-agent 配置。
-- `.claude/agents/` 当前不存在；`CLAUDE.md` 已经要求先读取 `AGENTS.md`。
-- `.cursor/` 当前不存在。
-- ADR-0005 的旧五角色架构已被替代，只能作为历史参考；本设计不是恢复 ADR-0005，而是在 ADR-0007 下重新定义轻量、可恢复、跨工具的执行层。
-- `.codex/hooks.json` 与 `.codex/hooks/block-dangerous.ps1` 是用户本地未跟踪文件，后续实施不得修改、删除或提交。
+Math Agent 负责：
 
-因此，本设计需要新增的是“已批准计划如何被多个工具和 Agent 稳定执行”，而不是再建立一套需求、计划或业务任务状态机。
+- 项目角色和目录边界；
+- 当前并发安全上限；
+- 单写者和 worktree 使用方式；
+- 后端、前端、迁移和联调命令；
+- V1 阻塞标准；
+- Goal 的具体里程碑、提交和验证证据；
+- 与当前业务设计、数据模型和 API 契约的对应关系。
 
-## 3. 目标
+两层冲突时：用户当前指令优先，Math Agent 项目规则其次，通用 Fork 再次，上游原始 Superpowers 默认行为最后。
 
-本设计必须满足：
+## 3. 已核对的项目事实
 
-1. Codex、Claude Code、Cursor 中任意一个都可以担任当前 Goal 的 Supervisor。
-2. 一个 Goal 同一时刻只能有一个活动 Supervisor。
-3. 使用后端实现者、前端实现者、仓库探索者和里程碑审查者四种稳定角色类别。
-4. Agent 在一个 Goal 内持续复用，不按 Task 重建。
-5. 最大容量为三个活跃子 Agent，Supervisor 不计入该上限；最多可以同时存在四个执行参与者，日常目标为一至两个子 Agent，嵌套深度为一层。
-6. 子 Agent 是加速器而非前置依赖；不可用时 Supervisor 必须接管。
-7. 共享工作区默认单写者，只有隔离 worktree 才允许独立任务并行写入。
-8. 每个里程碑至多一次综合审查，不拆成规格、质量、安全多个 Reviewer。
-9. 小任务运行定向测试，完整门禁只在里程碑或最终交付边界执行。
-10. 通过轻量执行账本和 Git 支持上下文压缩、会话重启、工具切换和 Agent 重建。
-11. 同一 `task_key` 在所有工具之间保持唯一，不重复派发。
-12. 公共规则只有一份事实源，工具目录只保存薄适配。
-13. Supervisor 在用户当前模型和推理等级上限内按任务质量优先调度子 Agent，不由项目配置覆盖用户选择。
+- `AGENTS.md` 和 ADR-0007 明确 Superpowers 是开发主线；
+- 仓库已经存在 Codex、Claude Code 和 Cursor 的 Multi-agent 薄适配；
+- `.codex/agents/` 已定义后端实现者、前端实现者、仓库探索者和里程碑审查者；
+- `.codex/config.toml` 不应固定项目模型和推理等级；
+- 当前项目质量门禁与 `.github/workflows/ci.yml` 对齐；
+- `docs/superpowers/runs/` 目前只有模板，没有活跃 Goal 账本；
+- 原设计要求 Supervisor 首次领取、释放和接管提交，但当前 V1 不需要用 Git 模拟分布式锁；
+- 共享题库 V1 已经定义里程碑审查、分层测试和后续加固边界，这些规则继续有效。
 
-## 4. 非目标
+## 4. 目标
 
-本期不做：
+1. 让 Codex GPT-5.6 Ultra 成为大型开发任务的首选执行环境；
+2. 小任务由 Supervisor 直接完成，不创建 Goal 和子 Agent；
+3. 大型任务只询问一次是否启用 Goal + SDD；
+4. Ultra 根据任务需要主动调度，项目规则提供角色、写入和质量边界；
+5. 同职责域、同逻辑批次的实现上下文优先复用；
+6. 日常使用一至两个子 Agent，最多三个活跃子 Agent，Supervisor 不计入该上限；
+7. 嵌套深度为一层，子 Agent 不再创建子 Agent；
+8. 共享工作区默认单写者；
+9. 每个里程碑至多一次综合 Review；
+10. 小任务运行定向测试，最终交付运行完整门禁；
+11. Goal 账本只在大型任务和关键恢复边界更新；
+12. 一个 Goal 同一时刻只有一个 Supervisor，但不建设锁和领取提交；
+13. 完成前明确回答批准范围、提交和验证证据是否全部闭合。
 
-- 不把组卷网采集、MinerU、Embedding、Celery worker 或审核流程包装成开发 Agent；
-- 不建设 Agent 管理数据库、API、Web 管理后台或常驻协调服务；
-- 不实现自动分布式锁、跨设备心跳或基于固定超时的 Supervisor 自动抢占；
-- 不要求 Codex、Claude Code 和 Cursor 具备完全相同的原生能力；
-- 不改变已经批准的业务功能、数据模型、导入流程或运行架构；
-- 不重写已经完成的历史设计和实施计划；
-- 不在项目配置或角色文件中预设 Supervisor、厂商、模型或推理等级；
-- 不建设模型路由服务、评分引擎、模型配置数据库或多套模型角色文件；
-- 不进入本设计的实施计划或代码实现阶段。
+## 5. 非目标
 
-由于本期不包含前端页面或交互界面，不需要 Visual Companion 原型。若后续决定建设 Agent 管理页面，必须作为独立功能重新进行 brainstorming，并补齐页面、控件、状态和 API 契约。
+- 不管理组卷网采集、MinerU、Embedding、Celery 等业务运行任务；
+- 不建设 Agent 管理数据库、API、前端页面或常驻服务；
+- 不维护项目固定 Sol/Terra/Luna 矩阵；
+- 不自动关闭 Ultra 创建的 Agent；
+- 不基于固定时间、Token 或等待次数中断长任务；
+- 不要求 Codex、Claude Code 和 Cursor 能力完全一致；
+- 不为 Cursor 建设动态调度；
+- 不为 Claude Code 建设动态模型路由；
+- 不建设跨设备自动锁、心跳、抢占和接管；
+- 不改变已经批准的题库业务功能、数据模型和 API；
+- 不把后续生产加固重新升级为当前 V1 blocker。
 
-## 5. 方案比较与决策
+## 6. 任务规模判断
 
-### 5.1 方案一：Supervisor + 单个通用执行者
+### 6.1 Supervisor 直接完成
 
-优点是角色最少、配置简单。缺点是前后端上下文混在一起，长 Goal 中容易积累无关信息，也无法清晰隔离前端与后端写入范围。
+以下任务默认不启用 Goal 和 Multi-agent：
 
-### 5.2 方案二：Supervisor + 前后端长期执行者
+- 普通搜索、状态核对和单文件阅读；
+- 文档和配置的局部修改；
+- 单文件、低风险、低上下文成本的代码修改；
+- Agent 创建与交接成本高于直接完成成本的任务；
+- 明确且可快速验证的运维操作。
 
-优点是实现上下文清晰、并发和管理成本较低。缺点是大型只读探索和里程碑独立审查仍由 Supervisor 承担，不利于隔离大量日志、历史代码和审查噪声。
+直接完成不等于跳过质量要求。行为变化仍按适用 Skill 执行最小 TDD、定向验证和提交。
 
-### 5.3 方案三：Supervisor + 四个专业角色
+### 6.2 大型工程模式
 
-角色类别包括后端实现者、前端实现者、仓库探索者和里程碑审查者。该方案能力最完整，但如果把三个活跃子 Agent 的上限误当成启动目标，仍可能重新出现 Agent 数量膨胀。
+以下信号出现时，Supervisor 可以建议 Goal + SDD：
 
-**已确认选择方案三。** 通过“按需创建、Goal 级复用、默认单写者、一个里程碑一次审查、Supervisor 立即回退”控制复杂度。三个活跃子 Agent 是硬上限，日常只使用一至两个，不以填满容量为目标。
+- 已批准计划包含多个逻辑批次或里程碑；
+- 前端、后端、数据模型或基础设施需要协同；
+- 预计跨上下文、跨 Codex 任务或多次暂停恢复；
+- 大量只读探索可能污染主上下文；
+- 两个真正独立的任务存在明确并行收益。
 
-## 6. 总体架构
+Supervisor 只询问一次是否启用。用户确认后持续执行，不在 Task 之间重复询问是否继续。
 
-```mermaid
-flowchart TD
-    S["Supervisor<br/>唯一调度与完成裁决"]
-    B["backend_implementer<br/>长期后端上下文"]
-    F["frontend_implementer<br/>长期前端上下文"]
-    E["repo_explorer<br/>大型只读探索"]
-    R["milestone_reviewer<br/>里程碑综合审查"]
+## 7. 角色
 
-    S --> B
-    S --> F
-    S --> E
-    S --> R
-```
+Math Agent 提供四类项目角色作为 Ultra 可选的稳定职责域，不要求每个 Goal 全部创建。
 
-公共执行流程：
+### 7.1 Supervisor
 
-```text
-批准的设计与实施计划
-→ 创建或恢复 Project Goal 账本
-→ 唯一 Supervisor 领取 Goal
-→ Supervisor 判断是否值得派发
-→ Supervisor 或长期 Implementer 完成逻辑批次
-→ 定向或模块级验证
-→ 里程碑冻结
-→ 一次综合 Review
-→ 原实现者修复并复核原问题
-→ 最终完整门禁
-→ Supervisor 裁决完成并释放 Goal
-```
+Supervisor 负责：
 
-任何工具或 Agent 路径失效时，流程退化为：
-
-```text
-Supervisor 实现
-→ 分层验证
-→ Supervisor 按同一清单综合复核
-→ 完整门禁
-```
-
-退化只减少并行与上下文隔离收益，不降低功能、测试和安全标准。
-
-## 7. Project Goal 与工具运行时的关系
-
-`Project Goal` 是本项目定义的工具无关执行单元，不等同于 Codex Goal、Claude Code Task 或 Cursor Background Agent。
-
-| 层级 | 职责 | 是否为事实源 |
-|---|---|---|
-| Project Goal 账本 | 目标、任务、负责人、提交、验证、下一步 | 是 |
-| Git | 代码、提交、分支、worktree 和审计历史 | 是 |
-| Codex Goal / Agent | 当前 Codex 会话中的调度与自动化 | 否 |
-| Claude Code Task / Subagent | 当前 Claude Code 会话中的执行映射 | 否 |
-| Cursor Agent | 当前 Cursor 会话中的执行映射 | 否 |
-
-任意工具都可以创建、恢复和完成 Project Goal。工具原生状态与账本不一致时，以 Git 事实核对并修正账本，再继续执行。不得用某个工具的原生“已完成”直接替代项目完成裁决。
-
-## 8. 角色与权限
-
-### 8.1 Supervisor
-
-Supervisor 是唯一调度者和完成裁决者，负责：
-
-- 维护设计、计划和 Goal 执行账本；
-- 领取和释放 Supervisor 占用；
-- 判断是否派发或由自己直接实现；
-- 在用户当前模型和推理等级上限内选择子 Agent 档位；
-- 定义 `task_key`、写入范围、验收证据和提交边界；
-- 集成 worktree 提交、解决冲突并更新任务状态；
+- 保持批准设计、计划、Git 和 Goal 账本一致；
+- 判断直接完成、续派或创建 Agent；
+- 定义任务目的、写入范围、验收证据和提交边界；
+- 维护单写者和 worktree 所有权；
 - 判断 Review 意见是否为当前 V1 blocker；
-- 运行最终门禁并裁决 Task、里程碑和 Goal 状态。
+- 执行里程碑和最终完成裁决。
 
-Supervisor 可以直接完成简单任务，也可以在 Agent 不可用或派发收益不足时完成复杂实现。
+Supervisor 不为填满线程创建 Agent，也不因 Ultra 的合理动态调度偏离预设角色而自动中断任务。
 
-### 8.2 backend_implementer
+### 7.2 `backend_implementer`
 
-后端实现者负责一个逻辑批次或一个里程碑中的连续后端任务：
+负责连续的后端逻辑批次，包括模型、迁移、服务、API、任务和定向测试。上下文仍有价值时优先续派；跨架构边界或明显路径依赖时允许重建。
 
-- 在一个 Goal 内持续复用上下文；
-- 按批准设计和计划实现后端行为；
-- 对行为变化保留最小 RED-GREEN-REFACTOR；
-- 运行当前批次需要的定向或模块测试；
-- 按仓库规范创建中文本地提交；
-- 返回提交、改动范围、验证结果和真实遗留问题。
+### 7.3 `frontend_implementer`
 
-它不得调度子 Agent、推送远端、合并主分支或宣布任务完成。
+负责连续的前端逻辑批次，包括 ViewModel、页面、交互、API 映射、组件测试和 E2E。页面视觉设计仍需遵守项目的 Visual Companion 和交互契约要求。
 
-### 8.3 frontend_implementer
+### 7.4 `repo_explorer`
 
-前端实现者遵循与后端实现者相同的生命周期和提交规则，负责前端页面、组件、交互、状态和 API 映射。涉及页面设计时必须以已批准的 Visual Companion 原型和交互契约为输入，不得在实现阶段重新发明产品方案。
+只用于大型、独立、读密集探索。普通 `rg`、单文件定位和短调用链由 Supervisor 完成。Explorer 在工具支持时保持只读。
 
-### 8.4 repo_explorer
+### 7.5 `milestone_reviewer`
 
-仓库探索者是只读角色，只在以下情况使用：
+只在里程碑提交和验证证据冻结后使用，综合检查批准范围、主要行为、数据语义、前后端契约、直接安全风险和验证证据。它不提出新功能、不扩大 V1 范围、不宣布 Goal 完成。
 
-- 存在大型、独立、读密集的代码范围；
-- 需要消化大量日志、历史文档或调用链，可能污染主上下文；
-- 独立探索确实可以缩短等待时间。
+这些角色是职责模板，不是固定实例槽位。Ultra 可以在明确目的下创建其他临时 Agent，只要不突破项目写入和并发安全边界。
 
-普通 `rg`、单文件阅读和小范围定位由 Supervisor 完成。Explorer 只返回路径、行号、调用链、确定事实和未知点，不修改文件。
+## 8. 并发与写入
 
-### 8.5 milestone_reviewer
+- 日常目标为一至两个子 Agent；
+- 最多三个活跃子 Agent，Supervisor 不计入；
+- 嵌套深度为一层；
+- 容量是安全上限，不是派发目标；
+- 一个实现 Agent 写共享工作区时，其他 Agent 只能进行不重叠的只读工作；
+- 前后端并行写入必须位于独立 worktree；
+- 并行写入必须同时满足任务独立、文件不重叠、依赖契约稳定和集成收益明确；
+- 数据模型、迁移、API 契约和共享类型变化时，依赖方不得并行猜测；
+- worktree 集成和冲突裁决由 Supervisor 完成；
+- 普通串行任务不创建 worktree。
 
-里程碑审查者是只读综合 Reviewer，每个里程碑至多使用一次，同时检查：
+## 9. 派发与复用
 
-- 已批准设计和计划的一致性；
-- 主流程正确性和数据语义；
-- 前后端 API 与状态映射；
-- 架构边界；
-- 验证证据是否匹配冻结提交；
-- 数据丢失、污染和直接安全风险。
-
-Reviewer 不提出未批准的新功能，不扩大威胁模型，不裁决完成状态。问题交回原实现者修复，之后只复核原问题。
-
-## 9. 并发与单写者规则
-
-最大容量为三个活跃子 Agent，Supervisor 不计入该上限，因此最多可以同时存在一个 Supervisor 和三个子 Agent；日常目标为一至两个子 Agent。后端实现者、前端实现者、仓库探索者和里程碑审查者是四种角色类别，不是四个固定实例槽位；嵌套深度固定为一层。工具实际容量更低时按更低上限运行，不视为阻塞。
-
-并发规则：
-
-1. 子 Agent 不在 Goal 开始时按容量一次性创建，而是在首次需要对应角色时创建。
-2. 一个实现 Agent 写共享工作区时，Supervisor 和 Explorer 只能做不重叠的只读工作。
-3. Reviewer 只审冻结的提交范围；审查期间该范围不得继续写入。
-4. 前后端同时写入必须位于独立 worktree，任务互不依赖，文件范围不重叠，并在账本中明确所有权。
-5. 数据模型、迁移、API 契约、共享类型或公共配置变化时，依赖方不得并行猜测契约。
-6. Agent 不得修改其他 Agent 的 worktree，也不得处理其他分支的合并冲突。
-7. 所有 worktree 集成和冲突裁决由 Supervisor 完成。
-8. 默认每种角色复用一个长期实例；只有两个任务真正独立、写入范围或只读探索范围明确隔离时，才允许同一角色存在第二个实例，且所有活跃子 Agent 总数不得超过三个。
-
-普通串行任务不创建 worktree。只有并行收益明确超过创建、同步和合并成本时才使用隔离工作树。
-
-## 10. 派发规则
-
-以下任务默认由 Supervisor 直接完成：
-
-- 文档、配置和状态查询；
-- 普通搜索和单文件阅读；
-- 单文件、低风险、低上下文成本的修改；
-- Agent 创建或续派成本高于直接完成的任务。
-
-以下任务可以派发：
-
-- 后端或前端多文件逻辑批次；
-- 同一实现者连续完成多个紧密相关任务能明显复用上下文；
-- 大型独立只读探索；
-- 冻结里程碑的一次综合审查。
-
-每次派发必须提供：
+派发信息保持简洁，只需要：
 
 ```text
-task_key
-goal_key
+任务目的
 所属里程碑
-批准设计和实施计划位置
-起始提交与 worktree
-允许修改的文件或目录
-禁止修改的范围
-依赖的契约版本
+批准设计和计划位置
+当前提交与工作区
+允许和禁止修改范围
+依赖的稳定契约
 定向测试与验收证据
 提交边界
 返回格式
 ```
 
-派发前必须先查执行账本。同一 `task_key` 已处于“执行中”“待审查”“修复中”或“已完成”时，不得再次派发。
+优先续派已有 Agent 的条件：
 
-### 10.1 质量优先的模型与推理等级调度
+- 属于同一职责域和逻辑批次；
+- 共享主要代码和业务决策；
+- 上一阶段已经形成可验证提交；
+- 当前工作区和依赖状态仍一致；
+- 没有连续同类失败或明显路径依赖。
 
-模型调度是 Supervisor 派发时执行的轻量规则，不新增服务、脚本、数据库或独立调度 Agent。Supervisor 只在创建或安全重建 Agent 时选择档位；Agent 创建后保持模型和推理等级不变，普通续派不重复决策。
+需要重建时在自然边界进行，不因为普通续派重新选择模型和推理等级。具体模型由 Ultra 或当前 Codex 运行时决定，项目不固定默认值。
 
-用户在当前 Codex 会话、CLI 或个人配置中实际生效的模型和推理等级是绝对上限。模型上限与推理等级上限分别计算：
+## 10. Agent 存活与等待
 
-- 当前模型是 Terra 时，子 Agent 不得使用 Sol；
-- 当前模型是 Sol 时，子 Agent 可以使用 Terra 或 Sol；
-- 当前推理等级是 `xhigh` 时，子 Agent 不得使用 `max`；
-- 当前推理等级是 `max` 时，`max` 只是允许上限，不是默认档位；
-- 项目 `.codex/config.toml` 不设置 `model` 或 `model_reasoning_effort`，避免项目层覆盖用户直观选择；
-- 无法可靠确认父会话上限时，不传模型或推理等级覆盖参数，直接继承。
+- `wait` 超时不代表 Agent 阻塞；
+- 不根据运行时长或单次等待超时推断任务失败，应依据实际进展和结果判断；
+- 不高频轮询文件、Agent 列表或状态；
+- Agent 可以在 RED、首个可运行结果、提交完成等自然阶段返回进度；
+- 只有 Agent 明确报告上下文不足、阻塞或运行时错误时，才进入对应处理；
+- 当前 Agent 仍有价值时补充上下文或续派；
+- 运行状态明确失效或策略需要重建时才创建替代 Agent；
+- 不因策略偏离自动关闭正在有效工作的 Agent。
 
-Codex 中的建议档位使用一张固定短矩阵：
+## 11. 异常循环收敛
 
-| 任务特征 | 建议档位 | 典型任务 |
-|---|---|---|
-| 只读、确定、低风险 | `Terra high` | 文件定位、调用链搜索、文档整理、状态核对 |
-| 范围明确的低风险实现 | `Terra xhigh` | 单模块修改、机械重构、明确测试、普通配置和文档 |
-| 跨模块或明显不确定 | `Sol xhigh` | 前后端契约、复杂调试、导入流程、异步任务、多个模块联动 |
-| 高风险或完成裁决 | `Sol max` | 数据模型与迁移、批量删除、权限与安全、不可逆操作、架构决策、里程碑 Review |
+同类问题连续多轮修复仍不收敛、任务范围异常扩张或执行策略长期不变化时，Supervisor 应停止继续添加局部补丁，将症状归并为根因、状态不变量或接口约束，并重新组织当前逻辑批次。
 
-文件数量不是唯一标准。单文件任务只要涉及权限、数据删除或核心契约，也使用高风险建议档；只读任务涉及安全调查、复杂故障或高度不确定性时，至少建议 `Sol xhigh`。无法准确分类时选择更高建议档，不先用弱模型试错。
+该过程：
 
-实际模型和推理等级分别取建议值与用户上限的交集，不会因为用户上限较高而把普通任务反向升档：
+- 保留已有提交、测试和 Agent 成果；
+- 不停止整个 Goal；
+- 不依赖固定时间、Token 或压缩次数；
+- 不改变批准需求时自动继续；
+- 只有需要修改业务范围、设计或数据契约时才请求用户决策。
 
-```text
-effective_model = min(recommended_model, user_model_ceiling)
-effective_effort = min(recommended_effort, user_effort_ceiling)
-```
+## 12. Review
 
-| 用户当前设置 | 任务建议 | 实际使用 |
-|---|---|---|
-| `Sol max` | `Terra high` | `Terra high` |
-| `Sol max` | `Sol max` | `Sol max` |
-| `Sol xhigh` | `Sol max` | `Sol xhigh` |
-| `Terra xhigh` | `Sol max` | `Terra xhigh` |
-| `Terra high` | `Terra xhigh` | `Terra high` |
+- 每个里程碑至多一次综合 Review；
+- Review 范围必须绑定冻结提交和已有验证证据；
+- 阻塞问题交回原实现上下文；
+- 修复后只复核原问题，不开启新的发散审查；
+- 每个问题必须说明真实触发路径、违反的批准契约和是否满足 V1 阻塞标准；
+- 纯理论风险、未来规模、增强监控和运维便利性写入后续加固；
+- 最终分支审查只在整个 Goal 交付边界执行一次。
 
-正常建议不主动选择 `low`、`medium` 或 `ultra`。如果用户上限本身是 `low` 或 `medium`，它们可以作为裁剪后的实际档位；`ultra` 只有当前用户上限允许，并且用户明确指定或已有 `Sol max` 失败证据时才可使用。建议档位超过用户上限时，按建议值与上限的交集继续执行，不暂停任务，并记录 `constraint_reason: user_ceiling`。
+## 13. 测试分层
 
-已有 Agent 后续遇到超出其档位的任务时，Supervisor 根据上下文价值二选一：自身档位满足实际要求时直接接管；否则在当前写入已经提交、验证或可安全取消的边界关闭原 Agent，再按实际允许档重建。不得让同一任务的新旧写入 Agent 同时工作，也不得在未完成写入中途直接替换。
+### 13.1 开发循环
 
-Goal 账本只在 Agent 创建或重建时记录实际 `model`、`reasoning_effort` 和可选 `constraint_reason`。普通续派只引用 Agent 与 `task_key`，不记录推荐档位、评分过程或完整判断理由。
+只运行当前测试函数或当前测试文件。
 
-## 11. Agent 生命周期与故障回退
+### 13.2 逻辑批次
 
-Agent 以 Goal 为生命周期：
+运行覆盖当前行为的定向测试。局部修复不得反复运行百余项无关测试。
 
-1. 首次需要某角色时创建一次。
-2. 完成当前逻辑批次后保持可续派状态。
-3. 后续相关任务复用原 Agent，只补充增量上下文。
-4. Goal 完成或取消后关闭全部子 Agent，释放并发容量。
+### 13.3 里程碑
 
-统一故障回退：
+运行相关模块测试、lint 和必要集成验证。迁移、共享模型、公共安全网关和 API 契约变化时扩大到对应契约测试。
 
-1. Agent 存在且可用时续派一次。
-2. Agent 被关闭时尝试恢复一次。
-3. Agent 不存在时允许重建同角色一次，只提供账本、当前 diff、必要设计和验证证据。
-4. 合法恢复或重建仍失败时，Supervisor 立即接管。
-5. 不进行连续入口审计，不高频轮询，不要求用户重启客户端。
-6. Agent 工具故障本身不能让 Goal 进入“真实阻塞”。
+### 13.4 最终交付
 
-等待 Agent 时使用较长等待或等待多个 Agent 中任一完成，禁止为了展示进度高频查询状态。
+按照仓库质量门禁执行：
 
-## 12. Goal 执行账本
+- 后端：`ruff check app/`、`python -m pytest tests/`；
+- 模型和迁移：额外执行 `alembic upgrade head`；
+- 前端：`npm run lint`、`npm test`、`npm run build`；
+- 联调和导入：按照 `docs/guides/前后端联调测试指南.md`；
+- 只验证当前交付内容，遵守教训账本 L-0001。
 
-每个 Goal 使用一个轻量 Markdown 文件：
+Reviewer 不重复运行 Implementer 已提供且仍与当前提交匹配的同一测试。
 
-```text
-docs/superpowers/runs/YYYY-MM-DD-<goal-name>.md
-```
+## 14. V1 阻塞标准
 
-建议的头部结构：
+只有以下问题阻塞当前实现或审查通过：
 
-```yaml
-goal_key: implement:question-bank-v1
-status: 执行中
-milestone: 后端导入闭环
-design: docs/superpowers/specs/example-design.md
-plan: docs/superpowers/plans/example-plan.md
-base_branch: main
-base_commit: abc1234
-next_action: 续派后端实现者完成导入控制 API
-supervisor:
-  tool: claude-code
-  runtime_id: optional
-  status: active
-  claimed_at: 2026-07-14T20:00:00+08:00
-  claimed_from_commit: ledger-creation-or-release-commit
-  last_activity_at: 2026-07-14T20:35:00+08:00
-  handoff_to: null
-  released_at: null
-  previous_supervisor: null
-  takeover_reason: null
-```
-
-账本还包含 Agent 映射和任务表。Agent 映射只增加实际模型、推理等级和可选约束原因，不保存模型评分过程：
-
-| 角色 | 工具 | 运行时 ID | 模型 | 推理等级 | 约束原因 | 状态 | worktree | 当前 task_key |
-|---|---|---|---|---|---|---|---|---|
-
-| task_key | 负责人 | 工具 | worktree | 写入范围 | 状态 | 提交 | 验证证据 |
-|---|---|---|---|---|---|---|---|
-
-任务状态只使用：
-
-- `待执行`
-- `执行中`
-- `待审查`
-- `修复中`
-- `已完成`
-- `已取消`
-- `真实阻塞`
-
-账本不记录完整思考过程、每条命令或高频心跳。只在任务领取、交接、提交、阻塞、里程碑审查和完成时更新，普通状态变化跟随对应小任务提交，不单独制造大量状态提交。Supervisor 的首次领取、释放、交接领取和异常接管是互斥边界，必须创建独立协调提交，属于必要审计证据。
-
-## 13. 跨工具 Supervisor 占用与交接
-
-一个 Goal 同一时刻只能有一个活动 Supervisor。Supervisor 可以是 Codex、Claude Code、Cursor 或后续工具。
-
-### 13.1 新 Goal 首次领取
-
-新 Goal 没有原 Supervisor 和释放提交，使用独立首次领取路径：
-
-1. 先创建 Goal 账本，设置 `status: 待启动`、`supervisor.status: unclaimed`、`tool: null`，并提交账本；
-2. 候选 Supervisor 确认没有执行中任务、`runtime_id` 为空且 HEAD 包含账本创建提交；
-3. 写入 `active`、当前工具、运行时 ID 和领取时间，并将账本创建提交记录为 `claimed_from_commit`；
-4. 创建 `协作：<tool> 首次领取 <goal_key>` 协调提交；
-5. 首次领取提交成功后才能派发 Agent 或修改业务代码。
-
-首次领取不检查 `handoff_to`，也不要求不存在的释放提交。
-
-### 13.2 正常交接：释放阶段
-
-假设当前 Supervisor 从 Claude Code 切换到 Cursor。原 Supervisor 先在本地把状态改为 `releasing`，但不为该中间状态单独提交，然后执行：
-
-1. 停止派发新任务；
-2. 等待当前写入 Agent 到达可提交或可安全停止的边界；
-3. 停止无法继续的 Agent，确认没有 Agent 仍在写共享工作区；
-4. 记录所有进行中的 `task_key`、Agent、worktree、分支、最新提交、测试证据和未提交文件；
-5. 写入唯一 `next_action`；
-6. 将 Supervisor 状态改为 `released`，并把 `handoff_to` 设置为目标工具。
-
-释放状态示例：
-
-```yaml
-supervisor:
-  tool: claude-code
-  runtime_id: session-123
-  status: released
-  handoff_to: cursor
-  released_at: 2026-07-14T21:00:00+08:00
-next_action: 继续 Task 6 的 discovery worker 定向测试
-```
-
-原 Supervisor 创建独立释放提交：
-
-```bash
-git commit -m "协作：释放 <goal_key>"
-```
-
-如果两个工具位于不同设备或不同克隆，原 Supervisor 必须先推送释放提交；目标工具必须获取该提交后才能领取。`handoff_to` 默认写明确工具，只有用户明确要求任意工具接管时才允许写 `any`。
-
-### 13.3 正常交接：领取阶段
-
-新 Supervisor 必须：
-
-1. 读取 `AGENTS.md`、设计、计划、账本和 Git 状态；
-2. 确认账本状态为 `released`；
-3. 确认 `handoff_to` 是当前工具或 `any`；
-4. 确认当前 HEAD 包含释放提交，且没有更新的领取提交；
-5. 核对正在执行的 `task_key`、Agent、worktree 和未提交改动；
-6. 确认 `next_action` 唯一且可执行；
-7. 写入新工具、运行时 ID、领取时间，并把释放提交记录为 `claimed_from_commit`。
-
-领取状态示例：
-
-```yaml
-supervisor:
-  tool: cursor
-  runtime_id: cursor-session-456
-  status: active
-  claimed_from_commit: abc1234
-  claimed_at: 2026-07-14T21:05:00+08:00
-  handoff_to: null
-```
-
-新 Supervisor 创建独立领取提交：
-
-```bash
-git commit -m "协作：Cursor 领取 <goal_key>"
-```
-
-领取提交成功后才能派发 Agent 或修改业务代码。跨设备时应先推送领取提交，使其他工具能够看到新的活动 Supervisor。
-
-### 13.4 Agent 上下文处理
-
-- 同一工具且原 Agent 仍可用时，可以根据账本续派；
-- 跨工具时，原 Agent ID 和运行时上下文不可继承，按需重建当前工具中的角色实例；
-- 已完成的 `task_key` 不重建、不重复派发；
-- 未完成任务只传递账本、当前 diff、提交、文件范围和测试结果，不传递完整聊天记录。
-
-### 13.5 同工具恢复
-
-同一 Supervisor 会话仍然有效时，不需要释放和重新领取，普通活动时间跟随下一个任务提交更新。若账本仍为 `active`，但原会话已经确认关闭，用户在同一工具中明确执行“恢复 Goal”即视为接管批准；新会话记录原运行时 ID、恢复原因和检查结果，创建一次恢复协调提交后继续。
-
-### 13.6 异常失联与接管
-
-不根据固定超时自动抢占。若原工具异常退出而账本仍为 `active`，候选 Supervisor 必须：
-
-1. 检查原工具进程、Agent 状态、worktree、分支和未提交改动；
-2. 确认没有原 Agent 仍在写入；
-3. 获得用户或明确恢复命令的接管批准；
-4. 记录 `previous_supervisor`、`takeover_reason`、恢复到的提交、保留的脏文件和唯一下一步；
-5. 创建一次独立接管提交；
-6. 提交成功后才能继续业务修改或派发 Agent。
-
-接管状态示例：
-
-```yaml
-supervisor:
-  tool: cursor
-  status: active
-  previous_supervisor: claude-code
-  takeover_reason: claude-code-session-lost
-  claimed_at: 2026-07-14T21:20:00+08:00
-```
-
-原 Supervisor 后续恢复时必须先读取最新账本；发现已经被接管后立即停止，不得继续旧任务。
-
-### 13.7 并发领取冲突
-
-`claimed_from_commit` 把领取动作绑定到具体释放提交，Git 提交承担轻量乐观锁作用。若领取提交出现非快进、HEAD 变化或账本已经被其他工具改为 `active`，当前工具必须停止并重新读取账本，不得自动重复领取。
-
-该机制不是强分布式锁。如果多个工具无视账本和 Git 同时工作，仍可能冲突；当前个人项目不为此增加数据库、心跳服务或锁服务器。
-
-## 14. 上下文包与通信契约
-
-新 Agent 默认不继承完整聊天历史，也不接收整个仓库说明。首次创建或跨里程碑续派时，使用最小上下文包：
-
-```text
-角色契约
-goal_key 与 task_key
-设计文档及相关章节
-实施计划及当前任务
-执行账本摘要
-起始提交与 worktree
-允许和禁止修改范围
-已有验证证据
-明确交付格式
-```
-
-返回格式：
-
-- Implementer：提交哈希、改动文件、行为变化、测试命令与结果、真实遗留问题；
-- Explorer：`路径:行号`、调用链、确定事实、未知点和建议改动范围；
-- Reviewer：冻结提交范围、当前阻塞、后续加固和证据位置；
-- Supervisor：只把已验证事实写入账本，不保存 Agent 的完整推理。
-
-禁止：
-
-- 高频轮询 Agent 状态；
-- 向多个 Agent 重复发送相同任务；
-- 每轮重新注入完整聊天、所有设计或全仓库 diff；
-- 子 Agent 重新进行需求 brainstorming；
-- 实现 Agent 因普通实现细节频繁暂停等待用户。
-
-只有改变功能范围、数据语义、API 契约、权限规则或验收标准的问题才返回 Supervisor 裁决。
-
-## 15. 上下文压缩与恢复
-
-会话压缩、工具重启、Agent 重建或工具切换后，固定只读取：
-
-1. 根 `AGENTS.md`；
-2. 已批准设计；
-3. 当前实施计划；
-4. 当前 Goal 账本；
-5. `git status` 和账本记录的最新提交。
-
-只有这些信息不足以确定下一步时，才做定向代码探索。禁止把“恢复上下文”理解成重新扫描整个仓库。
-
-若账本和 Git 不一致，以 Git 事实为依据：先核对未提交改动、提交范围和测试证据，再修正账本。不得在状态不清楚时直接重新派发相同 `task_key`。
-
-## 16. 测试分层
-
-### 16.1 开发循环
-
-- 行为变化运行当前测试函数或测试文件；
-- 保留最小 RED-GREEN-REFACTOR；
-- 纯文档、配置和无行为机械修改不制造无意义 RED。
-
-### 16.2 小任务提交
-
-- 运行计划指定的定向测试；
-- 运行直接受影响的 lint、类型、契约或安全检查；
-- 记录命令、提交哈希、结果和时间。
-
-### 16.3 里程碑
-
-- 运行相关模块集成测试和对应质量检查；
-- 冻结提交范围；
-- 进行一次综合 Review；
-- Reviewer 默认复用已有新鲜证据，不机械重复完整门禁。
-
-### 16.4 Goal 最终交付
-
-Supervisor 按 `AGENTS.md` 和 CI 执行一次完整门禁：
-
-- 后端：Ruff、全量 pytest；模型或迁移变化额外执行 Alembic upgrade；
-- 前端：lint、Vitest、build；
-- 联调和导入：按 `docs/guides/前后端联调测试指南.md` 执行；
-- 直接安全风险按 `docs/engineering/standards/backend/security-guidelines.md` 核对。
-
-代码变化后只失效受影响范围的验证证据，不机械重跑所有测试。
-
-## 17. Review 节奏与 V1 阻塞标准
-
-每个里程碑至多一次综合 Review。Review 结果分类为：
-
-- `当前阻塞`
-- `后续加固`
-- `无问题`
-
-只有以下问题阻塞当前 V1：
-
-1. 主流程无法运行或结果明显错误；
+1. 主流程无法运行、结果明显错误或批准验收场景失败；
 2. 与批准设计、数据契约、API 契约或权限规则直接冲突；
 3. 数据丢失、不可恢复覆盖、确定性脏数据或错误关联；
 4. 可直接利用的权限绕过、密钥泄露、SQL 注入、SSRF 或任意文件访问；
 5. 支持环境无法启动、升级或执行当前主链。
 
-极端并发、未来规模、长期密钥退役、罕见外部异常、增强监控和运维便利性默认记录为后续加固，不阻塞 V1。
+极端并发、未来规模、长期密钥退役、罕见外部异常、增强监控和运维便利性记录为后续加固，不阻塞 V1。该边界不裁剪用户已经批准的业务功能。
 
-阻塞问题由原实现上下文修复；Reviewer 只复核原问题，不重新发散审查，也不创建 fresh fix Agent。
+## 15. 轻量 Goal 账本
 
-## 18. Goal 生命周期
-
-Goal 状态：
+### 15.1 内容
 
 ```text
-待启动 → 执行中 → 待审查 → 已完成
-             ↘ 已暂停
-             ↘ 等待用户
-             ↘ 真实阻塞
-             ↘ 已取消
+Goal 目标
+当前里程碑
+已完成提交与验证
+活跃 Agent 及职责
+当前真实问题
+唯一下一步
+后续事项
 ```
 
-### 18.1 启动或恢复
+不再记录完整上下文包、每次领取、每次等待、模型评分过程和高频状态变化。
 
-- 读取公共协议、设计、计划、账本和 Git；
-- 领取唯一 Supervisor；
-- 核对 Agent、worktree、未提交改动和执行中的 `task_key`；
-- 只执行账本中的唯一下一步。
+### 15.2 更新时机
 
-### 18.2 暂停
+只在：
 
-- 停止新派发；
-- 让当前写入 Agent 到达安全边界，必要时中止；
-- 可独立验证的改动正常提交，不强行为半成品创建提交；
-- 记录未提交文件、测试状态和恢复入口；
-- 关闭不需要的 Agent 并释放 Supervisor。
+- 里程碑完成；
+- 用户暂停；
+- 上下文压缩；
+- Codex 任务或工具交接；
+- Goal 完成或取消。
 
-### 18.3 取消
+普通状态跟随功能提交，不创建协调提交。
 
-- 停止全部 Agent；
-- 将未完成任务标记为 `已取消`；
-- 保留已有提交、worktree 和审计记录；
-- 不自动删除分支、worktree 或未提交改动。
+### 15.3 Supervisor 原则
 
-### 18.4 完成
+一个 Goal 同一时刻只有一个 Supervisor，但不再使用：
 
-- 所有批准任务达到完成状态；
-- 里程碑审查问题已经关闭；
-- 最终门禁证据与当前提交匹配；
-- 账本记录最终提交和后续加固项；
-- 关闭全部 Agent并释放 Supervisor；
-- 再按用户要求合并或推送。
+- `unclaimed` 初始化提交；
+- 首次领取提交；
+- 释放提交；
+- 固定超时接管；
+- Git 模拟分布式锁。
 
-## 19. 单一事实源与工具适配
+同一台机器切换工具时直接读取工作区、Git 和账本。只有跨设备、跨分支或明确需要审计时才创建独立交接提交。发现可能存在两个活动 Supervisor 时，不自动抢占，由用户明确当前执行者。
 
-| 层级 | 内容 | 事实源 |
-|---|---|---|
-| 公共协议 | 角色、并发、派发、用户模型上限、账本、审查、测试、交接 | `AGENTS.md` |
-| 长期说明 | 角色契约、模型短矩阵、上下文包、返回格式、能力映射 | `docs/engineering/agent-management/README.md` |
-| Goal 状态 | 当前负责人、任务、提交、验证和下一步 | `docs/superpowers/runs/*.md` |
-| Codex 适配 | Agent 定义、并发深度、沙箱权限，不设置项目模型默认值 | `.codex/` |
-| Claude Code 适配 | 启动指引、角色定义、工具白名单 | `CLAUDE.md`、`.claude/agents/` |
-| Cursor 适配 | 项目规则和角色提示映射 | `.cursor/rules/` 或当前版本支持的 Agent 配置 |
+## 16. 上下文压缩与恢复
 
-适配文件只说明：如何加载公共协议、如何映射四个角色、如何落实权限。不得复制整套流程或模型矩阵。
+恢复只读取：
 
-Codex 官方配置优先级中，项目 `.codex/config.toml` 高于用户 `~/.codex/config.toml`。因此项目文件不得设置 `model` 或 `model_reasoning_effort`，并应删除历史遗留的 `model = "gpt-5-codex"`，避免项目默认值覆盖用户在 Codex 中设置的直观上限。四个 `.codex/agents/*.toml` 角色文件同样不固定模型或推理等级；省略这些字段时继承父会话，Supervisor 只有在能够确认上限时才通过运行时派发参数向下选择。参考 Codex 官方 [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic) 与 [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)。
+1. 当前用户目标和批准设计；
+2. 当前实施计划中的相关逻辑批次；
+3. Goal 账本；
+4. `git status`、最近提交和必要差异；
+5. 当前唯一下一步涉及的代码和测试。
 
-Claude Code 的角色继续使用 `model: inherit`，Cursor 继续继承当前会话。若工具不能读取当前模型上限或不能按 Agent 覆盖模型，只继承，不创建模型角色变体。该能力降级保留用户上限和质量标准，不视为阻塞。
+不得因为上下文压缩重新阅读全仓、重新派发已完成任务或重建所有 Agent。缺少信息时只做定向探索。
 
-模型选择与现有 Multi-agent 调用正交：角色名称、`task_key`、长期复用、最大线程数、单写者、worktree 和 Review 节奏都不改变；运行时模型参数只是 Agent 首次创建或安全重建时的可选输入，不改变已有 Agent，也不引入新的派发入口。当前 Codex 角色文件已经省略模型字段，Claude Code 已使用 `model: inherit`，因此不会与既有角色调用产生配置覆盖冲突。
+## 17. 完成裁决
 
-复杂度控制为：`AGENTS.md` 只保存用户上限等四条硬规则，操作手册只保存一张四档矩阵，Goal 账本只增加三个实际字段，工具目录不复制矩阵、不增加模型角色副本。该设计没有运行时组件或额外状态机，复杂度低于在角色文件中固定模型、按档位复制角色或建设评分路由器的方案。
-
-能力降级规则：
-
-- 支持沙箱或工具白名单时，Explorer 和 Reviewer 物理只读；
-- 只支持通用 Agent 时，将公共角色契约随任务发送；
-- 不支持子 Agent 时，由 Supervisor 承担对应角色；
-- 不支持长期 Agent 时，按逻辑批次从账本恢复，不退化成每个小步骤创建 Agent；
-- 不支持自动唤醒时，人工或外部自动化读取账本恢复；
-- 角色默认继承当前工具和会话的模型配置；能够确认上限的工具只允许按公共短矩阵向下选择。
-
-## 20. 与 Superpowers 的关系
-
-Math Agent 不照搬 FinsightTrader 禁用部分 Superpowers skill 的做法。继续保留：
-
-- `brainstorming`：新增功能和行为变化的需求澄清与设计确认；
-- `writing-plans`：设计批准后的文件级实施计划；
-- `test-driven-development`：行为变化的最小 TDD；
-- `systematic-debugging`：真实缺陷和测试失败排查；
-- `receiving-code-review`：严谨核验审查意见；
-- `verification-before-completion`：完成声明前的新鲜证据；
-- `using-git-worktrees`：需要隔离并行写入时使用；
-- 分支收尾能力：整个 Goal 交付时使用。
-
-实施阶段如果 Superpowers 默认流程要求“每 Task fresh Agent”“每 Task 双 Reviewer”或“小任务全量门禁”，以本项目的 Goal 级复用、里程碑综合 Review 和分层测试规则为项目约束。无法适配时由 Supervisor 串行执行已批准计划，而不是增加更多 Agent。
-
-## 21. 建议的仓库落点
-
-后续实施预计落点如下，但本节不是实施计划：
+最终门禁前建立：
 
 ```text
-AGENTS.md
-CLAUDE.md
-docs/engineering/agent-management/README.md
-docs/superpowers/runs/README.md
-docs/superpowers/runs/<goal>.md
-.codex/agents/{backend,frontend,explorer,reviewer}.toml
-.codex/config.toml
-.claude/agents/{backend,frontend,explorer,reviewer}.md
-.cursor/rules/multi-agent.mdc
+批准需求 → 实现提交 → 验证证据 → 未完成或延期项
 ```
 
-实施边界：
+只有以下条件同时满足才能宣布完成：
 
-- `AGENTS.md` 是公共协议最高事实源；
-- `agent-management/README.md` 保存可复用的详细角色与通信契约；
-- `runs/README.md` 保存账本模板和恢复说明；
-- 三个工具目录只做薄适配；
-- `.codex/config.toml` 只保留并发、嵌套、沙箱和环境设置，不保存模型或推理等级；
-- Codex 角色文件不固定模型，Claude Code 与 Cursor 保持继承，不创建 Sol/Terra 角色副本；
-- ADR-0007 继续有效；ADR-0005、Trellis 和历史计划保持只读；
-- 只修订仍会继续执行的活动计划；
-- 当前 V1 执行规则中的“最多两个活跃 Agent”需在实施时与本设计的“日常一至两个、最多三个活跃子 Agent，Supervisor 另计”对齐，同时保留“并发是上限而非目标”；
-- 不修改、不暂存、不删除 `.codex/hooks.json` 和 `.codex/hooks/block-dangerous.ps1`；
-- 不修改业务代码、数据库、API 或现有数据流程。
+- 批准功能全部有对应提交；
+- 里程碑 Review 的当前阻塞问题已经关闭；
+- 最终门禁证据对应当前提交；
+- 后续加固与当前未完成项明确区分；
+- Goal 账本记录最终结果和唯一后续入口。
 
-## 22. 验收场景
+完成裁决由 Supervisor 执行，不能由子 Agent 的“DONE”直接替代。
 
-### 场景一：Codex 启动后端逻辑批次
+## 18. 跨工具边界
 
-Codex 领取 Supervisor，创建后端实现者，派发唯一 `task_key`。实现者完成提交和定向测试，账本记录结果。后续相关后端任务续派同一个 Agent，不新建实现者。
+### 18.1 Codex
 
-### 场景二：切换到 Claude Code
+V1 主环境。GPT-5.6 Ultra 负责具体 Agent 和模型调度；项目 `.codex/config.toml` 不设置 `model` 或 `model_reasoning_effort`，避免覆盖用户当前选择。
 
-Codex 停止派发、记录状态并释放 Supervisor。Claude Code 读取账本和 Git，领取 Goal；无法复用 Codex Agent ID 时，根据账本创建自己的后端实现者，不重新探索整个仓库，也不重复已完成的 `task_key`。
+### 18.2 Claude Code
+
+可以根据 Git、计划和 Goal 账本恢复同一工程任务。V1 不建设动态模型路由，角色默认继承当前会话。不能复用 Codex Agent 实例时重建对应职责域，不重新执行已完成逻辑批次。
+
+### 18.3 Cursor
+
+本期不作为动态 Multi-agent 目标。历史薄适配可以保留，但不是验收条件，也不在通用 Fork V1 中投入适配成本。
+
+## 19. 需要在实施阶段同步简化的项目事实源
+
+后续实施需要保持以下内容一致，但本节不是实施计划：
+
+- `AGENTS.md`：删除强制领取/释放/接管提交和固定模型矩阵，保留轻量 Goal、角色、并发、单写者、Review、测试和 V1 边界；
+- `docs/engineering/agent-management/README.md`：改为 Codex Ultra 优先的项目操作说明；
+- `docs/superpowers/runs/README.md`：缩减为七项轻量账本；
+- `.codex/config.toml`：保留并发和深度，不设置模型；
+- `.codex/agents/`：角色作为可选职责模板，不固定模型；
+- `CLAUDE.md` 和 `.claude/agents/`：保留继承和恢复说明，不复制调度流程；
+- `.cursor/`：保持历史薄适配，不继续扩展；
+- 活动计划：删除与复杂占用、fresh Agent、每 Task Review 和重复全量测试冲突的旧规则。
+
+## 20. 验收场景
+
+### 场景一：单文件小修改
+
+Supervisor 直接定位、修改、运行定向测试并提交。不创建 Goal、worktree、子 Agent 或 Reviewer。
+
+### 场景二：大型后端批次
+
+用户确认 Goal + SDD 后，Ultra 创建或续派后端实现者。相关任务继续复用同一职责域上下文，达到里程碑后运行模块测试和一次综合 Review。
 
 ### 场景三：前后端独立并行
 
-Supervisor 确认任务无共享契约变化，为前后端建立独立 worktree，记录文件所有权。两个实现者分别提交，Supervisor 集成。若出现 API 契约冲突，暂停依赖方并统一裁决。
+契约冻结、任务独立且文件不重叠时，Supervisor 建立隔离 worktree。两个实现者分别提交，Supervisor 集成。条件不满足时串行执行。
 
-### 场景四：Agent 工具失效
+### 场景四：Ultra 创建临时 Agent
 
-续派失败后尝试恢复一次；目标不存在时重建一次；仍失败则 Supervisor 接管。Goal 保持执行中，不因工具故障进入真实阻塞。
+Ultra 为合理探索创建了未预设的临时 Agent。只要不突破并发、权限和写入边界，项目不自动关闭它；结果有价值则正常使用。
 
-### 场景五：里程碑审查
+### 场景五：Agent 长时间执行
 
-Supervisor 冻结提交范围并运行模块验证，Reviewer 只审该范围和已有证据。发现 blocker 后交回原实现者，修复后只复核原问题，不开启第二轮发散审查。
+单次等待超时不被解释为阻塞。Supervisor 根据提交、验证、阶段产物和 Agent 明确状态判断是否继续。
 
-### 场景六：上下文压缩恢复
+### 场景六：同类修复反复出现
 
-新会话只读取公共协议、设计、计划、账本和 Git 状态，直接执行唯一下一步。缺少信息时只做定向探索，不全仓重读。
+Supervisor 不继续增加局部补丁，将问题重构为状态不变量或接口约束，调整当前逻辑批次后继续，不中断整个 Goal。
 
-### 场景七：Cursor 不支持等价长期 Agent
+### 场景七：上下文压缩
 
-Cursor 仍可领取 Supervisor，按公共角色契约使用当前可用 Agent；若无法长期续派，则在逻辑批次边界从账本恢复。能力差异不改变项目状态和验收标准。
+恢复只读取设计、相关计划、账本、Git 和唯一下一步，不重建全仓上下文或重复派发已完成任务。
 
-### 场景八：暂停或取消
+### 场景八：切换 Claude Code
 
-Supervisor 停止新派发，在安全边界停止当前写入，记录提交、未提交文件、测试和下一步。暂停时释放占用以便后续恢复；取消时保留 worktree 和审计记录，不自动删除。
+新工具读取同一工作区、Git 和账本后继续。无需领取或释放提交；不能复用 Agent 实例时只重建当前职责域。
 
-### 场景九：用户模型上限裁剪
+### 场景九：最终完成核对
 
-用户当前设置为 `Sol xhigh` 时，高风险任务虽然建议 `Sol max`，实际只能创建 `Sol xhigh` Agent；用户设置为 `Terra xhigh` 时，任何任务都不得创建 Sol Agent。Supervisor 按建议值与用户上限的交集继续执行并记录 `constraint_reason: user_ceiling`。若无法确认当前上限，则不传模型覆盖参数，子 Agent 继承父会话。
+Supervisor 能明确列出每项批准需求对应的提交和验证证据，并区分当前完成、真实未完成和后续加固。
 
-## 23. 最终验收标准
+## 21. 最终验收标准
 
-设计实施完成后必须满足：
+1. Math Agent 使用通用 Superpowers Ultra Fork 作为方法层；
+2. Codex GPT-5.6 Ultra 是大型工程首选环境；
+3. 项目不固定模型和推理等级；
+4. 小任务不启用 Goal 和 Multi-agent；
+5. 大型任务只询问一次是否启用；
+6. 日常一至两个、最多三个活跃子 Agent，Supervisor 另计；
+7. 嵌套深度为一层；
+8. 实现 Agent 在同职责域和逻辑批次内优先复用；
+9. Ultra 合理创建的临时 Agent 不被自动关闭；
+10. 共享工作区保持单写者；
+11. 每个里程碑至多一次综合 Review；
+12. 测试按开发循环、逻辑批次、里程碑和最终交付分层；
+13. V1 后续加固不阻塞当前交付；
+14. 运行时长和单次等待超时不被单独视为失败；
+15. 异常循环通过根因收敛，不使用固定时间或 Token 熔断；
+16. Goal 账本只包含七类核心事实；
+17. 不再要求首次领取、释放和接管协调提交；
+18. 单 Goal 保留单 Supervisor 原则；
+19. 上下文压缩后不重复探索和派发；
+20. 完成前建立批准范围、提交和验证证据映射；
+21. Cursor 不作为 V1 动态调度验收目标；
+22. 当前题库业务功能、数据模型和 API 不因本次协作流程重构而改变。
 
-1. Codex、Claude Code 和 Cursor 都从同一个公共协议和 Goal 账本恢复任务。
-2. 四种角色类别职责一致，日常一至两个、最多三个活跃子 Agent，Supervisor 另计，嵌套深度一层。
-3. Agent 按需创建并在 Goal 内复用，不按 Task 创建 fresh Agent。
-4. Explorer 与 Reviewer 在工具支持时物理只读。
-5. 共享工作区保持单写者，隔离 worktree 才允许独立并行写入。
-6. 同一 `task_key` 不会跨工具重复派发。
-7. 一个 Goal 同一时刻只有一个 Supervisor。
-8. 工具切换有明确释放、领取和异常接管流程。
-9. 上下文恢复不要求重新扫描整个仓库。
-10. 每个里程碑至多一次综合 Review，修复后只复核原问题。
-11. 小任务定向测试、里程碑模块验证和最终完整门禁边界一致。
-12. Agent 不可用时 Supervisor 可以接管，不触发重复审计或错误阻塞。
-13. 项目 `.codex/config.toml` 和角色文件不设置模型或推理等级，不覆盖用户当前设置。
-14. Supervisor 只在能够确认用户上限时按短矩阵向下调度，任何子 Agent 都不能超过当前模型或推理等级上限。
-15. Agent 创建后保持档位；模型能力不足时只允许由满足实际要求的 Supervisor 接管，或在安全边界重建。
-16. Goal 账本只记录实际模型、推理等级和可选约束原因，不保存评分过程或重复决策。
-17. 不引入业务代码、数据库、API、管理页面、模型路由服务或常驻协调服务。
-18. 用户本地未跟踪的 Codex hooks 保持不变。
+## 22. 已确认决策摘要
 
-## 24. 已确认决策摘要
-
-- 只管理开发 Agent，不管理业务运行任务；
-- 采用 Supervisor 加四种子 Agent 角色的完整结构；
-- 日常使用一至两个子 Agent，最大容量为三个活跃子 Agent，Supervisor 另计，嵌套深度一层；
-- 默认单写者，独立 worktree 才允许并行写；
-- Agent 按 Goal 保留；
-- 每个 Goal 使用轻量执行账本；
-- 每个里程碑一次综合 Review；
-- Project Goal 完全工具无关；
-- Codex、Claude Code、Cursor 均可担任 Supervisor；
-- 每个 Goal 同一时刻只能有一个活动 Supervisor；
-- 用户当前模型和推理等级是子 Agent 的绝对上限，项目配置不得覆盖；
-- Codex 只在可确认上限时按 Terra/Sol 短矩阵向下选择，Claude Code 与 Cursor 保持继承；
-- Agent 创建后保持档位，特殊难题由合格 Supervisor 接管或在安全边界重建；
-- 模型审计仅记录实际模型、推理等级和可选约束原因；
-- 不建设管理后台或数据库；
-- 在用户明确批准本设计文档前，不进入 writing-plans 或实现阶段。
+- Superpowers 继续作为开发主线；
+- 通用能力进入独立 Fork，Math Agent 只保存项目差异；
+- Fork 直接改写原 SDD；
+- GPT-5.6 Ultra 优先；
+- Ultra 负责具体模型选择；
+- SDD 提供策略，不追求百分百控制 Ultra；
+- 不自动关闭 Agent；
+- 不设置时间和 Token 硬熔断；
+- 小任务直接完成；
+- writing-plans 使用逻辑批次；
+- brainstorming 使用 V1 成熟度门禁；
+- 实现 Agent 在有价值时复用；
+- Review 和测试按里程碑分层；
+- Goal 账本大幅简化；
+- 当前项目同步删除复杂领取、释放和接管协议；
+- 保留单 Goal 单 Supervisor 原则；
+- Codex 为主，Claude Code 可恢复，Cursor 暂不投入动态适配；
+- 在用户书面评审本设计前，不进入 writing-plans 或实现阶段。
