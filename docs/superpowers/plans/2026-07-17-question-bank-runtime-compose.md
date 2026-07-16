@@ -1,5 +1,7 @@
 # 共享题库 Compose 运行基线 Implementation Plan
 
+> **状态：已被 [Mac 环境基线计划](2026-07-17-question-bank-macos-environment.md) 与 [同源 API 计划](2026-07-17-question-bank-same-origin-api.md) 替代，仅供历史追溯。**
+
 > **For agentic workers:** Follow the approved spec and repository instructions. Use `superpowers:subagent-driven-development` for an approved large Goal, or `superpowers:executing-plans` for inline execution.
 
 **Goal:** 在 WSL 中提供可安全初始化、可构建、可通过同源前端访问的基础 Compose 运行栈。

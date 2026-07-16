@@ -1,5 +1,7 @@
 # 共享题库 WSL 运行运维 Implementation Plan
 
+> **状态：已被 [Mac 环境基线计划](2026-07-17-question-bank-macos-environment.md) 替代，仅供历史追溯。**
+
 > **For agentic workers:** Follow the approved spec and repository instructions. Use `superpowers:subagent-driven-development` for an approved large Goal, or `superpowers:executing-plans` for inline execution.
 
 **Goal:** 在已建立 Compose 运行基线后，提供显式开发模式、非破坏性服务生命周期命令和 WSL 用户级自动恢复。
