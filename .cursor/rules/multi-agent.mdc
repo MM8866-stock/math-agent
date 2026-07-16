@@ -4,11 +4,9 @@ globs: "**/*"
 alwaysApply: true
 ---
 
-# Cursor 历史薄兼容
+# Cursor 薄兼容
 
-- 跨工具公共事实以仓库根 `AGENTS.md` 为准；详细说明见 `docs/engineering/agent-management/README.md`。
-- 普通任务直接完成；大型任务按需读取已批准设计、当前计划和 `docs/superpowers/runs/` 中对应 Goal 账本。
-- 日常一至两个、最多三个活跃子 Agent，子 Agent 不再派生 Agent；容量不是派发目标。
-- 共享工作区坚持单写者；并行写入必须同时具备独立 worktree、稳定契约和互不重叠的文件所有权。
+- 跨工具公共政策以仓库根 `AGENTS.md` 为准，本文件不重复定义工作流。
+- 已启用 Multi-agent 或 Goal 时，读取 `docs/engineering/agent-management/README.md` 及对应 Goal 账本。
 - Cursor 当前仅保留历史薄兼容，本期不实现动态调度、模型路由或长期 Agent 模拟。
 - 缺少 Agent 或物理只读能力时由 Supervisor 直接执行，不降低功能、验证、安全或完成标准。

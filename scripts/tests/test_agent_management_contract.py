@@ -13,44 +13,46 @@ def read_text(relative_path: str) -> str:
 
 
 class AgentManagementContractTests(unittest.TestCase):
-    def test_small_work_is_direct_and_large_work_opts_into_goal_once(self) -> None:
+    def test_workflow_selection_is_advisory(self) -> None:
         agents = read_text("AGENTS.md")
         for phrase in (
-            "普通搜索、文档与配置、低风险单文件修改和低成本验证",
-            "由 Supervisor 直接完成",
-            "只有用户明确指定 Superpowers、Goal 或 SDD 时才启用对应流程",
-            "不在逻辑批次之间重复确认",
-            "一个 Goal 同一时刻只保留一个 Supervisor",
+            "默认直接完成任务",
+            "Agent 可以主动建议或询问是否使用 Superpowers",
+            "不设置固定的文件数、时长或任务规模门槛",
+            "用户不启用时继续按常规流程完成",
+            "避免在任务范围不变时反复询问",
+            "按任务需要选择对应 skill，不机械执行完整链路",
         ):
             self.assertIn(phrase, agents)
 
     def test_project_agent_budget_and_single_writer_are_bounded(self) -> None:
-        agents = read_text("AGENTS.md")
+        manual = read_text("docs/engineering/agent-management/README.md")
         for phrase in (
+            "一个 Goal 同一时刻只有一个 Supervisor",
             "日常使用一至两个子 Agent",
             "最多三个活跃子 Agent",
-            "Supervisor 不计入该上限",
+            "Supervisor 不计入上限",
             "嵌套深度为一层",
-            "运行时或 Ultra",
-            "项目文件不指定模型",
+            "运行时在用户当前配置上限内选择模型和推理等级",
+            "项目模板不固定模型",
             "上下文健康",
             "自然边界",
-            "共享工作区坚持单写者",
-            "独立 worktree、稳定契约和互不重叠的文件所有权",
-            "一次等待超时或运行时间较长都不构成失败证据",
+            "共享 checkout 默认单写者",
+            "独立 worktree、稳定接口契约、互不重叠的文件及生成物所有权",
+            "一次等待超时或运行时间较长不代表失败",
         ):
-            self.assertIn(phrase, agents)
+            self.assertIn(phrase, manual)
 
     def test_review_testing_and_v1_blockers_are_layered(self) -> None:
         agents = read_text("AGENTS.md")
         for phrase in (
-            "每个里程碑至多一次综合 Review",
+            "每个里程碑至多进行一次综合 Review",
             "当前测试函数或文件",
-            "逻辑批次运行模块级检查",
-            "最终交付才运行完整质量门禁",
-            "主流程无法运行或结果明显错误",
-            "数据丢失、不可恢复覆盖、确定性脏数据或错误关联",
-            "可直接利用的权限绕过、密钥泄露、SQL 注入、SSRF 或任意文件访问",
+            "逻辑批次运行相关模块检查",
+            "最终交付才按受影响范围运行完整质量门禁",
+            "主流程错误",
+            "数据丢失或确定性脏数据",
+            "可直接利用的高风险安全问题",
             "极端并发、未来规模、长期密钥退役、罕见外部异常、增强监控和运维便利性",
         ):
             self.assertIn(phrase, agents)
@@ -128,7 +130,7 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn("AGENTS.md", agent["developer_instructions"])
             self.assertIn("不创建或调度子 Agent", agent["developer_instructions"])
 
-    def test_claude_adapter_inherits_models_and_recovers_from_durable_facts(
+    def test_claude_adapter_is_thin_and_inherits_models(
         self,
     ) -> None:
         expected_tools = {
@@ -150,24 +152,19 @@ class AgentManagementContractTests(unittest.TestCase):
             self.assertIn("不创建或调度子 Agent", agent)
 
         claude = read_text("CLAUDE.md")
-        self.assertIn("Goal 启动与恢复", claude)
-        self.assertIn("若已启用 Goal", claude)
-        for durable_fact in (
-            "已批准设计",
-            "当前实施计划",
-            "docs/superpowers/runs/",
-            "`git status`",
-            "最近提交",
-            "只重建当前职责上下文",
-            "不重做已有提交和验证覆盖的批次",
-        ):
-            self.assertIn(durable_fact, claude)
+        self.assertIn("AGENTS.md` 为唯一事实源", claude)
+        self.assertIn("docs/engineering/agent-management/README.md", claude)
+        self.assertIn("已启用 Multi-agent 或 Goal", claude)
+        self.assertIn("只重建当前职责上下文", claude)
+        self.assertIn("不重做已有提交和验证覆盖的批次", claude)
         for forbidden in (
             "首次领取",
             "释放提交",
             "领取提交",
             "动态模型路由",
             "model router",
+            "开发主线是",
+            "大型任务只询问一次",
         ):
             self.assertNotIn(forbidden, claude.lower())
 
@@ -179,14 +176,23 @@ class AgentManagementContractTests(unittest.TestCase):
         self.assertRegex(rule, r"(?m)^alwaysApply: true$")
         self.assertRegex(rule, r'(?m)^globs: "\*\*/\*"$')
         self.assertIn("AGENTS.md", rule)
-        self.assertIn("docs/superpowers/runs/", rule)
+        self.assertIn("docs/engineering/agent-management/README.md", rule)
         self.assertIn("历史薄兼容", rule)
         self.assertIn("本期不实现动态调度", rule)
-        self.assertIn("最多三个活跃子 Agent", rule)
-        self.assertIn("共享工作区坚持单写者", rule)
         self.assertNotIn("释放提交", rule)
         self.assertNotIn("领取提交", rule)
         self.assertNotIn("Cursor 必须支持自定义子 Agent", rule)
+
+    def test_tool_adapters_do_not_redefine_workflow_selection(self) -> None:
+        for path in (
+            "CLAUDE.md",
+            ".cursor/rules/multi-agent.mdc",
+            ".codex/config.toml",
+        ):
+            adapter = read_text(path)
+            self.assertNotIn("默认开发主线", adapter)
+            self.assertNotIn("大型任务只询问一次", adapter)
+            self.assertNotIn("新功能、行为变化和页面设计先使用", adapter)
 
     def test_active_question_bank_plans_use_lightweight_execution_overlays(
         self,
