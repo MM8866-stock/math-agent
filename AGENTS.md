@@ -31,7 +31,6 @@
 - 任何新增功能、行为变化或前端页面设计，在写代码前必须先使用 `brainstorming` 完成需求澄清、方案比较和设计确认。
 - 用户确认设计后，将设计保存到 `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` 并提交。
 - 实施前使用 `writing-plans` 生成 `docs/superpowers/plans/YYYY-MM-DD-<topic>.md`，明确文件、接口、测试步骤和提交边界。
-- 实现阶段优先使用 `subagent-driven-development`；紧耦合任务可使用 `executing-plans` 在当前会话执行。
 - 功能、bug 修复和行为变化默认执行 `test-driven-development`；原型、生成代码和配置变更若需例外，必须先得到用户同意。
 - 宣布完成前必须执行 `verification-before-completion`；提交或合并前执行代码审查和 `finishing-a-development-branch`。
 
