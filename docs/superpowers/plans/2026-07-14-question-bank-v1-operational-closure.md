@@ -1,4 +1,15 @@
-# 共享题库 V1 运行闭环 Implementation Plan
+# 历史：共享题库 V1 运行闭环总计划
+
+> **状态：已迁移，不再执行。** 本文保留 2026-07-14 的原始计划、测试样例和验收背景，供历史追溯；它把多个独立子系统写成 70 个微步骤，已不符合当前 `superpowers:writing-plans` 的逻辑批次要求。
+>
+> **当前实施入口：**
+> - [`2026-07-17-question-bank-runtime-compose.md`](2026-07-17-question-bank-runtime-compose.md)：安全运行配置、稳定 Compose 和同源前端。
+> - [`2026-07-17-question-bank-wsl-operations.md`](2026-07-17-question-bank-wsl-operations.md)：开发覆盖、服务生命周期和 systemd 恢复。
+> - [`2026-07-17-question-bank-runtime-model.md`](2026-07-17-question-bank-runtime-model.md)：临时 Embedding 初始化。
+> - [`2026-07-17-question-bank-zjw-bounded-import.md`](2026-07-17-question-bank-zjw-bounded-import.md)：受限组卷网批次发现与详情访问。
+> - [`2026-07-17-question-bank-v1-operational-acceptance.md`](2026-07-17-question-bank-v1-operational-acceptance.md)：真实外部验收、质量门禁和发布证据。
+>
+> 已完成且无需在上述计划中重复实施：WSL GitHub credential helper 修复和 `main` 的普通推送。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
