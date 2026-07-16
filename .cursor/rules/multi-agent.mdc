@@ -7,6 +7,5 @@ alwaysApply: true
 # Cursor 薄兼容
 
 - 跨工具公共政策以仓库根 `AGENTS.md` 为准，本文件不重复定义工作流。
-- 已启用 Goal 时，读取对应 Goal 账本。
 - Cursor 当前仅保留历史薄兼容，本期不实现动态调度、模型路由或长期 Agent 模拟。
 - 缺少 Agent 或物理只读能力时由 Supervisor 直接执行，不降低功能、验证、安全或完成标准。
