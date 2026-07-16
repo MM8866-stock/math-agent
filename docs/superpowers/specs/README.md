@@ -17,7 +17,8 @@
 
 ## 已批准运行设计
 
-- [`2026-07-17-question-bank-v1-macos-operational-closure-design.md`](2026-07-17-question-bank-v1-macos-operational-closure-design.md)：已批准的 Mac 本机 Docker Desktop + launchd 运行、模型、受限真实导入与验收设计；实施计划将在设计复核后重写。
+- [`2026-07-17-question-bank-macos-environment-design.md`](2026-07-17-question-bank-macos-environment-design.md)：已批准的 Mac Docker Desktop、Compose、LaunchAgent、运行密钥与运维环境基线；不修改应用业务代码。
+- [`2026-07-17-question-bank-v1-macos-operational-closure-design.md`](2026-07-17-question-bank-v1-macos-operational-closure-design.md)：已批准的 Mac 应用接入、模型、受限真实导入与验收设计；依赖 Mac 环境基线完成后再生成实施计划。
 - [`2026-07-14-question-bank-v1-operational-closure-design.md`](2026-07-14-question-bank-v1-operational-closure-design.md)：已替代的 WSL 运行设计，仅供历史追溯。
 
 ## 已批准工程协作设计
