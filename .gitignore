@@ -23,6 +23,9 @@ wheels/
 .installed.cfg
 *.egg
 .env
+.env.runtime
+.env.runtime.*
+!.env.runtime.example
 .venv
 venv/
 ENV/
