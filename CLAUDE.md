@@ -8,7 +8,7 @@
 2. 按改动范围读取 `docs/engineering/standards/README.md` 及后端、前端或跨层规范。
 3. 涉及历史决策或已知教训时读取 `docs/decisions/` 与 `docs/教训账本.md`。
 4. 继续已有任务时读取对应的已批准设计、实施计划和最近提交。
-5. 已启用 Multi-agent 或 Goal 时，再读取 `docs/engineering/agent-management/README.md` 与对应的 `docs/superpowers/runs/<goal>.md`。
+5. 已启用 Goal 时，再读取对应的 `docs/superpowers/runs/<goal>.md`。
 
 ## Claude Code 能力边界
 

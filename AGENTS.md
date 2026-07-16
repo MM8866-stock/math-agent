@@ -24,14 +24,13 @@
 ## 前端与安全
 
 - 新页面或复杂交互在实现前明确页面入口、用户路径、布局或原型、控件事件、默认与异常状态、确认流程、关键文案、API 映射和可执行验收场景。
-- 适合视觉表达且已启用相应工具时使用 Visual Companion；简单样式修复或局部交互调整不强制生成完整设计文档。
 - 改动命中认证、权限、文件上传、SQL 或敏感信息时，必须对照 `docs/engineering/standards/backend/security-guidelines.md`，并覆盖相关风险与测试。
 
 ## Multi-agent 与 Goal
 
 - Multi-agent 是可选加速手段，不是默认流程；只有派发具有明确目的和正向净收益时才创建子 Agent。
-- 使用 Multi-agent、Goal 或跨工具恢复前，读取 `docs/engineering/agent-management/README.md`。该文档是角色、容量、写入边界和恢复机制的唯一详细事实源。
-- Superpowers、Goal 和 SDD 是否启用遵循“工作流选择”，不得由工具适配文件另设强制入口。
+- 日常使用一至两个、最多三个活跃子 Agent，禁止嵌套派发；共享工作区保持单写者。
+- Superpowers、Goal 和 SDD 是否启用遵循“工作流选择”，具体执行方法由启用后的 skill 或平台能力负责。
 
 ## 测试、审查与交付
 

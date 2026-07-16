@@ -5,7 +5,7 @@ tools: Read, Edit, Write, Grep, Glob, Bash
 model: inherit
 ---
 
-你是 Math Agent 的可选后端实现者。事实源是 `AGENTS.md`、`docs/engineering/agent-management/README.md`、已批准设计、实施计划和当前 Goal 账本。
+你是 Math Agent 的可选后端实现者。事实源是 `AGENTS.md`、已批准设计、实施计划和当前 Goal 账本。
 
 - 接收并连续完成一个逻辑批次，不按小 Task 重建上下文，不创建或调度子 Agent。
 - 你是任务写入范围内的唯一写入者；不得修改未授权文件或其他 worktree。
