@@ -15,9 +15,12 @@
 - [`2026-07-11-zjw-refresh-auto-match-design.md`](2026-07-11-zjw-refresh-auto-match-design.md)：待补匹配决策和前端交互原型。
 - [`2026-07-11-zjw-content-dedup-research-design.md`](2026-07-11-zjw-content-dedup-research-design.md)：待开展研究设计。
 
-## 已批准工程协作设计
+## 已批准运行设计
 
-- [`2026-07-14-question-bank-v1-operational-closure-design.md`](2026-07-14-question-bank-v1-operational-closure-design.md)：共享题库 V1 的 WSL 运行、模型、受限真实导入与验收范围；实施已拆为 [`../plans/README.md`](../plans/README.md) 中五个独立逻辑批次。
+- [`2026-07-17-question-bank-v1-macos-operational-closure-design.md`](2026-07-17-question-bank-v1-macos-operational-closure-design.md)：已批准的 Mac 本机 Docker Desktop + launchd 运行、模型、受限真实导入与验收设计；实施计划将在设计复核后重写。
+- [`2026-07-14-question-bank-v1-operational-closure-design.md`](2026-07-14-question-bank-v1-operational-closure-design.md)：已替代的 WSL 运行设计，仅供历史追溯。
+
+## 已批准工程协作设计
 - [`2026-07-14-multi-agent-management-design.md`](2026-07-14-multi-agent-management-design.md)：Math Agent 轻量 Multi-agent 项目差异层；对应实施计划位于 [`../plans/2026-07-15-multi-agent-management.md`](../plans/2026-07-15-multi-agent-management.md)。
 - [`2026-07-15-superpowers-ultra-fork-design.md`](2026-07-15-superpowers-ultra-fork-design.md)：已实施的通用 Superpowers Ultra Fork；对应计划与延期处置位于 [`../plans/2026-07-15-superpowers-ultra-fork.md`](../plans/2026-07-15-superpowers-ultra-fork.md)。
 

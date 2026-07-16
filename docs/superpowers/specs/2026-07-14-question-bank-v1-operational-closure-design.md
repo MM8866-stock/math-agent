@@ -1,4 +1,7 @@
-# 共享题库 V1 运行闭环设计
+# 历史：共享题库 V1 WSL 运行闭环设计
+
+> **状态：已被 `2026-07-17-question-bank-v1-macos-operational-closure-design.md` 替代。**
+> 本文保留 WSL、systemd 和 Windows GitHub CLI 的原始决策，以便追溯；不得将其作为当前 Mac 本机运行的实施依据。
 
 ## 1. 背景与目标
 
