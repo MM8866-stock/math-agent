@@ -17,6 +17,9 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 ├── AGENTS.md                         # 跨工具协作规则、开发流程和质量门禁
 ├── CLAUDE.md                         # Claude Code 入口说明，指向 AGENTS.md
 ├── README.md                         # 项目入口说明、启动方式和目录总览
+├── compose.yml                       # Mac 稳定 Docker Compose 栈
+├── compose.dev.yml                   # Mac 开发模式源码挂载覆盖
+├── .env.runtime.example              # Compose 运行配置键名示例（不含真实秘密）
 ├── backend/                          # FastAPI 后端、Celery 任务、SQLAlchemy 模型与 Alembic 迁移
 │   ├── alembic/                      # 数据库迁移脚本
 │   ├── app/
@@ -51,13 +54,12 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
 │   └── 教训账本.md                    # 已验证问题和规避规则
-├── scripts/                          # 本地开发服务启动和辅助脚本
+├── scripts/                          # Mac 服务入口、LaunchAgent 安装器和辅助脚本
 ├── storage/                          # 项目级本地数据与导入产物
 ├── test-results/                     # Playwright 等测试输出
 ├── 高中讲义/                         # 本地讲义资料样例或导入素材
 ├── .claude/                          # Claude Code 配置
 ├── .github/                          # CI 工作流
-├── .qoder/                           # Qoder 本地配置
 └── .vscode/                          # VS Code 工作区配置
 ```
 
@@ -77,11 +79,40 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 
 > 系统级依赖可能还需要 `libmagic`（`python-magic` 依赖）。Windows 上 `python-magic-bin` 已自带，Linux 需 `apt install libmagic1`，macOS 需 `brew install libmagic`。
 
+## Mac 本机运行（推荐）
+
+Apple Silicon Mac 的当前主路径是 Docker Desktop + Compose；Node、PostgreSQL、
+Redis、Playwright、中文字体和后端依赖均由镜像提供。宿主机仍需 Python 3.11+
+执行安全运行配置初始化，并需完成 Docker Desktop 的安装、首次许可和 Documents
+目录访问授权。
+
+准备 `backend/.env` 后，在仓库根目录执行：
+
+```bash
+./scripts/dev-services.sh start   # 稳定模式
+./scripts/dev-services.sh status
+```
+
+首次启动会从 `backend/.env` 安全初始化被 Git 忽略的 `.env.runtime`；已有值不会
+被覆盖。开发时使用 `./scripts/dev-services.sh dev`，停止服务使用
+`./scripts/dev-services.sh stop`，后者保留 PostgreSQL/Redis 命名卷和
+`backend/storage`。
+
+需要登录后自动恢复稳定栈时安装用户级 LaunchAgent：
+
+```bash
+./scripts/install-macos-launch-agent.sh install
+```
+
+完整的权限前置、日志、局域网边界和故障处理见
+[Mac Docker Compose 运行指南](docs/guides/Mac-Docker-Compose运行指南.md)。
+
 ## 从零开始部署
 
-下面是在一台干净机器上把项目完整跑起来的步骤。开发态推荐用[一键启动脚本](#一键启动windows)，下面先讲清楚每一步在做什么，便于排错或迁移到其他环境。
+下面是非 Mac Docker 主路径的通用手工部署步骤，用于排错或迁移到其他环境。
 
-> macOS 用户请参考 [macOS 部署指南](docs/guides/macOS部署指南.md)，命令已换成 zsh / Homebrew 写法并补充了 Mac 特有的坑。
+> macOS 用户应优先使用上面的 Compose 入口；简明入口见
+> [macOS 部署指南](docs/guides/macOS部署指南.md)。
 
 ### 1. 获取代码
 

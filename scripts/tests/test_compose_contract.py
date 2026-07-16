@@ -22,8 +22,21 @@ def _command_text(service: dict[str, object]) -> str:
 
 
 class ComposeContractTests(unittest.TestCase):
-    def _compose_config(self, bind_address: str = "127.0.0.1") -> dict[str, object]:
+    def _compose_config(
+        self,
+        bind_address: str = "127.0.0.1",
+        *,
+        development: bool = False,
+    ) -> dict[str, object]:
         self.assertTrue(COMPOSE_FILE.is_file(), "compose.yml is missing")
+        compose_files = (COMPOSE_FILE,)
+        if development:
+            development_file = REPO_ROOT / "compose.dev.yml"
+            self.assertTrue(
+                development_file.is_file(),
+                "compose.dev.yml is missing",
+            )
+            compose_files = (*compose_files, development_file)
         with tempfile.TemporaryDirectory() as directory:
             env_file = Path(directory) / "runtime.env"
             fernet_key = base64.urlsafe_b64encode(b"k" * 32).decode("ascii")
@@ -45,18 +58,12 @@ class ComposeContractTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            command = ["docker", "compose", "--env-file", str(env_file)]
+            for compose_file in compose_files:
+                command.extend(("-f", str(compose_file)))
+            command.extend(("config", "--format", "json"))
             completed = subprocess.run(
-                (
-                    "docker",
-                    "compose",
-                    "--env-file",
-                    str(env_file),
-                    "-f",
-                    str(COMPOSE_FILE),
-                    "config",
-                    "--format",
-                    "json",
-                ),
+                command,
                 cwd=REPO_ROOT,
                 check=False,
                 capture_output=True,
@@ -233,6 +240,64 @@ class ComposeContractTests(unittest.TestCase):
             "test-results",
         }
         self.assertTrue(required_patterns.issubset(ignored))
+
+    def test_development_override_mounts_only_application_sources(self) -> None:
+        config = self._compose_config(development=True)
+        services = config["services"]
+        self.assertEqual(
+            set(services),
+            {"db", "redis", "migrate", "backend", "celery", "frontend"},
+        )
+
+        backend_command = _command_text(services["backend"])
+        self.assertIn("uvicorn", backend_command)
+        self.assertIn("--reload", backend_command)
+
+        celery_command = _command_text(services["celery"])
+        self.assertIn("watchfiles", celery_command)
+        self.assertIn("celery", celery_command)
+        self.assertIn("--beat", celery_command)
+
+        frontend = services["frontend"]
+        self.assertEqual(frontend["image"], "math-agent-frontend-dev:local")
+        self.assertEqual(frontend["build"]["target"], "dependencies")
+        self.assertIn("npm run dev", _command_text(frontend))
+
+        for service_name in ("backend", "celery"):
+            volumes = {
+                volume["target"]: volume
+                for volume in services[service_name]["volumes"]
+            }
+            self.assertEqual(volumes["/app/backend"]["type"], "bind")
+            self.assertTrue(volumes["/app/backend"]["source"].endswith("/backend"))
+            self.assertEqual(volumes["/app/scripts/zjw"]["type"], "bind")
+            self.assertTrue(
+                volumes["/app/scripts/zjw"]["source"].endswith("/scripts/zjw")
+            )
+            self.assertIn("/app/scripts/zjw/node_modules", volumes)
+            self.assertEqual(
+                volumes["/app/scripts/zjw/node_modules"]["type"],
+                "volume",
+            )
+            self.assertEqual(volumes["/app/backend/storage"]["type"], "bind")
+
+        frontend_volumes = {
+            volume["target"]: volume for volume in frontend["volumes"]
+        }
+        self.assertEqual(frontend_volumes["/app"]["type"], "bind")
+        self.assertTrue(frontend_volumes["/app"]["source"].endswith("/frontend"))
+        self.assertEqual(frontend_volumes["/app/node_modules"]["type"], "volume")
+
+        self.assertEqual(
+            services["db"]["volumes"][0]["source"],
+            "postgres_data",
+        )
+        self.assertEqual(
+            services["redis"]["volumes"][0]["source"],
+            "redis_data",
+        )
+        self.assertEqual(services["backend"]["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(services["frontend"]["ports"][0]["host_ip"], "127.0.0.1")
 
 
 if __name__ == "__main__":

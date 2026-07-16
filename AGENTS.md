@@ -14,5 +14,7 @@
 - 未启用 Superpowers 的直接执行也按逻辑批次提交，不提交未完成或未验证的中间态。
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
 - 最终质量门禁以 `.github/workflows/ci.yml` 为准；联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
-- 仓库当前不维护一键开发服务启动脚本；按 `README.md` 和联调指南启动与核对服务。
+- Mac 本机运行统一使用 `scripts/dev-services.sh`，稳定/开发 Compose 与 LaunchAgent
+  细节见 `docs/guides/Mac-Docker-Compose运行指南.md`；脚本只检查 Docker Desktop，
+  不负责安装、许可接受或系统权限授权。
 - `.trellis/` 仅用于历史追溯，不再作为活动事实源。
