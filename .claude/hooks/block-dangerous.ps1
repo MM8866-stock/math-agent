@@ -10,7 +10,6 @@
 #   - exit 0 = allow.
 #
 # Design: prompt rules are soft and get ignored; hooks are the hard guardrail.
-# See AGENTS.md "multi-agent collaboration spec" and CLAUDE.md.
 #
 # NOTE: keep this script ASCII-only. Windows PowerShell 5.1 reads .ps1 as the
 # system ANSI codepage; non-ASCII string literals get mangled and break parsing.

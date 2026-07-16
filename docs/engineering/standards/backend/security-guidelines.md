@@ -1,13 +1,8 @@
 # Security Guidelines
 
-> Security review checklist for backend development. The Superpowers design,
-> implementation, and code-review stages MUST run through this checklist whenever a change touches authentication,
-> authorization, file upload, SQL, or sensitive-data handling.
->
-> Background: this checklist replaces the retired standalone `security-reviewer`
-> sub-agent. Security review is part of the normal Superpowers design, plan,
-> implementation review, and completion verification flow. See
-> `docs/decisions/0007-迁移到-superpowers-开发主线.md`.
+> Security review checklist for backend development. Use this checklist whenever
+> a change touches authentication, authorization, file upload, SQL, or
+> sensitive-data handling.
 
 ---
 

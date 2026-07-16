@@ -50,14 +50,12 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── planning/                     # 阶段计划和实施路线
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
-│   ├── 文档管理指南.md                # 文档管理指南
-│   ├── 记忆系统使用指南.md            # 记忆系统使用指南
 │   └── 教训账本.md                    # 已验证问题和规避规则
 ├── scripts/                          # 本地开发服务启动和辅助脚本
 ├── storage/                          # 项目级本地数据与导入产物
 ├── test-results/                     # Playwright 等测试输出
 ├── 高中讲义/                         # 本地讲义资料样例或导入素材
-├── .claude/                          # Claude Code 配置和项目知识层
+├── .claude/                          # Claude Code 配置
 ├── .github/                          # CI 工作流
 ├── .qoder/                           # Qoder 本地配置
 └── .vscode/                          # VS Code 工作区配置
@@ -286,9 +284,7 @@ npm run test:e2e
 - `POST /api/v1/question-drafts/{draft_id}/publish`：发布草稿为正式题目。
 - `GET /api/v1/questions/search`：检索正式题库。
 
-## 📚 文档与 AI 协作
-
-### 文档中心
+## 📚 文档
 
 所有项目文档位于 [docs/](./docs/) 目录：
 - **架构设计**: `docs/architecture/` - 系统架构文档
@@ -297,27 +293,6 @@ npm run test:e2e
 - **代码审查**: `docs/reviews/` - 审查报告和修复记录
 - **架构决策**: `docs/decisions/` - 重大技术决策（ADR）
 - **使用指南**: `docs/guides/` - 开发指南和最佳实践
-
-📖 查看 [文档中心导航](./docs/文档中心.md) 了解完整的文档结构。
-
-### 记忆系统
-
-项目使用 [claude-mem](https://github.com/anthropics/claude-mem) 记忆系统，持久化项目知识：
-- **位置**: `.claude/memory/` - 记忆文件
-- **索引**: `.claude/MEMORY.md` - 记忆清单（每个会话自动加载）
-- **用途**: 记录架构决策原因、代码约定、测试策略等不易从代码推断的上下文
-
-🧠 查看 [记忆系统使用指南](./docs/记忆系统使用指南.md) 了解如何使用。
-
-### AI 协作指南
-
-本项目支持与 Claude Code 高效协作开发：
-- 使用 `/make-plan` 生成实施计划
-- 使用 `/code-review` 进行代码审查
-- 使用 `/mem-search` 检索历史知识
-- 使用 `/verify` 验证功能实现
-
-🤝 查看 [AI 协作指南](./docs/guides/人工智能协作指南.md) 了解最佳实践。
 
 ## 清理说明
 
