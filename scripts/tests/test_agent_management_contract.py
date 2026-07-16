@@ -18,7 +18,7 @@ class AgentManagementContractTests(unittest.TestCase):
         for phrase in (
             "普通搜索、文档与配置、低风险单文件修改和低成本验证",
             "由 Supervisor 直接完成",
-            "大型任务只询问一次是否启用 Goal + SDD",
+            "只有用户明确指定 Superpowers、Goal 或 SDD 时才启用对应流程",
             "不在逻辑批次之间重复确认",
             "一个 Goal 同一时刻只保留一个 Supervisor",
         ):

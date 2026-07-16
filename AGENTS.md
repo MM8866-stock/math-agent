@@ -20,19 +20,19 @@
 - 必须记录实际启动命令、持续终端或进程标识及日志位置，不得把“端口已监听”等同于服务属于当前仓库且可用。
 - 做前后端联调、导入实测、上传控件或任务状态排查时，必须参考 `docs/guides/前后端联调测试指南.md`。
 
-## 开发协作规范
+## Superpowers 可选流程
 
-开发主线是 **Superpowers**。需求讨论、设计确认、实施计划、测试驱动开发、代码审查和分支收尾，默认使用 Superpowers 对应 skill。
+仅当用户明确指定使用 **Superpowers** 时，才启用本节流程。未明确指定时，不自动进入 `brainstorming`、`writing-plans`、Goal 或 SDD，按任务规模和用户要求直接执行。
 
-> 历史说明：项目曾使用 Trellis 管理任务和工程规范。2026-07-11 起改用 Superpowers，原因和迁移边界见 `docs/decisions/0007-迁移到-superpowers-开发主线.md`。`.trellis/` 仅保留为历史档案，不再作为活动任务、规范或流程事实源。
+> 历史说明：项目曾使用 Trellis，并于 2026-07-11 将 Superpowers 设为默认开发主线；当前已改为用户显式启用。历史迁移原因见 `docs/decisions/0007-迁移到-superpowers-开发主线.md`，`.trellis/` 仅保留为历史档案。
 
-### Superpowers 开发流程
+### 启用后的开发流程
 
 - 任何新增功能、行为变化或前端页面设计，在写代码前必须先使用 `brainstorming` 完成需求澄清、方案比较和设计确认。
 - 用户确认设计后，将设计保存到 `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` 并提交。
 - 实施前使用 `writing-plans` 生成 `docs/superpowers/plans/YYYY-MM-DD-<topic>.md`，明确文件、接口、测试步骤和提交边界。
 - 功能、bug 修复和行为变化默认执行 `test-driven-development`；原型、生成代码和配置变更若需例外，必须先得到用户同意。
-- 宣布完成前必须执行 `verification-before-completion`；提交或合并前执行代码审查和 `finishing-a-development-branch`。
+- 宣布完成前执行 `verification-before-completion`；合并或关闭开发分支时执行 `finishing-a-development-branch`。
 
 ### 前端原型与交互设计
 
@@ -52,15 +52,6 @@
 
 改动命中认证、权限、文件上传、SQL 或敏感信息时，设计、实施和审查阶段必须额外对照 `docs/engineering/standards/backend/security-guidelines.md` 逐项核对，并把相关测试和风险写入设计及实施计划。
 
-### 质量门禁（最终一致性靠工程事实）
-
-门禁命令与 `.github/workflows/ci.yml` 保持一致，避免两套标准：
-
-- 改 `backend/`：`ruff check app/` → `python -m pytest tests/`
-- 改模型 / 迁移：额外 `alembic upgrade head`
-- 改 `frontend/`：`npm run lint` → `npm test`（vitest run）→ `npm run build`
-- 联调 / 导入实测：按 `docs/guides/前后端联调测试指南.md`，并遵守教训账本 L-0001（验交付内容而非管道流动）
-
 ### 防重复与幂等
 
 - 同一 `task_key`（如 `implement:fix-xxx:<commit>`、`review:current-diff:<commit>`）视为同一任务，不重复派发。
@@ -68,12 +59,12 @@
 
 ## 工具无关 Multi-agent 协作规范
 
-本节是 Codex、Claude Code、Cursor 和后续工具共同遵守的项目差异层。通用执行方法由已安装的 Superpowers 提供；本节只记录 Math Agent 的容量、写入、验证和 V1 边界，不建立第二套调度状态机。
+本节是 Codex、Claude Code、Cursor 和后续工具共同遵守的项目差异层，只记录 Math Agent 的容量、写入、验证和 V1 边界，不建立第二套调度状态机。用户明确启用 Superpowers 时，再由其提供具体执行方法。
 
 ### 任务规模与 Goal
 
 - 普通搜索、文档与配置、低风险单文件修改和低成本验证由 Supervisor 直接完成，不创建 Goal 或长期 Agent。
-- 大型任务只询问一次是否启用 Goal + SDD；用户确认后持续执行，不在逻辑批次之间重复确认。
+- 只有用户明确指定 Superpowers、Goal 或 SDD 时才启用对应流程；启用后持续执行，不在逻辑批次之间重复确认。
 - Goal 的恢复事实源是 `docs/superpowers/runs/<goal>.md`、批准设计、实施计划与 Git，不依赖某个工具的会话记忆。
 - 一个 Goal 同一时刻只保留一个 Supervisor，作为协作原则而非互斥机制；Supervisor 是唯一调度者和完成裁决者。
 
@@ -96,7 +87,8 @@
 
 - 每个里程碑至多一次综合 Review；修复交回原实现上下文，之后只复核原问题。
 - TDD 循环只跑当前测试函数或文件；小任务使用定向验证，逻辑批次运行模块级检查，最终交付才运行完整质量门禁。
-- 同一 `task_key` 不重复派发；派发前先查 Goal 账本，有副作用的操作继续执行 check-before-write。
+- 最终质量门禁与 `.github/workflows/ci.yml` 保持一致：后端运行 `ruff check app/` 和 `python -m pytest tests/`；模型或迁移改动额外运行 `alembic upgrade head`；前端运行 `npm run lint`、`npm test` 和 `npm run build`。
+- 联调或导入实测按 `docs/guides/前后端联调测试指南.md` 执行，并遵守教训账本 L-0001：验交付内容，而非只看管道流动。
 
 ### V1 阻塞标准
 
