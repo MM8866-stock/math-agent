@@ -110,6 +110,16 @@ class ComposeContractTests(unittest.TestCase):
             "service_healthy",
         )
 
+    def test_prefers_local_images_before_pulling(self) -> None:
+        config = self._compose_config()
+        for service_name, service in config["services"].items():
+            if "image" in service:
+                self.assertEqual(
+                    service["pull_policy"],
+                    "missing",
+                    service_name,
+                )
+
     def test_limits_published_ports_and_frontend_bind_override(self) -> None:
         local_config = self._compose_config()
         local_services = local_config["services"]
@@ -133,10 +143,14 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(lan_services["frontend"]["ports"][0]["host_ip"], "0.0.0.0")
         self.assertEqual(lan_services["backend"]["ports"][0]["host_ip"], "127.0.0.1")
 
-    def test_uses_named_data_volumes_and_shared_storage_bind(self) -> None:
+    def test_uses_named_data_volumes_for_all_runtime_state(self) -> None:
         config = self._compose_config()
         services = config["services"]
-        self.assertEqual(set(config["volumes"]), {"postgres_data", "redis_data"})
+        self.assertEqual(
+            set(config["volumes"]),
+            {"postgres_data", "redis_data", "storage_data"},
+        )
+        self.assertTrue(config["volumes"]["storage_data"]["external"])
 
         db_volume = services["db"]["volumes"][0]
         redis_volume = services["redis"]["volumes"][0]
@@ -149,10 +163,10 @@ class ComposeContractTests(unittest.TestCase):
             storage = next(
                 volume
                 for volume in services[service_name]["volumes"]
-                if volume["target"] == "/app/backend/storage"
+                if volume["target"] == "/workspace/backend/storage"
             )
-            self.assertEqual(storage["type"], "bind")
-            self.assertTrue(storage["source"].endswith("/backend/storage"))
+            self.assertEqual(storage["type"], "volume")
+            self.assertEqual(storage["source"], "storage_data")
 
     def test_passes_only_runtime_contract_to_application_services(self) -> None:
         config = self._compose_config()
@@ -173,7 +187,7 @@ class ComposeContractTests(unittest.TestCase):
             self.assertTrue(required_runtime_keys.issubset(environment))
             self.assertEqual(environment["ENV"], "development")
             self.assertEqual(environment["AUTH_BYPASS_FOR_TEST"], "1")
-            self.assertEqual(environment["STORAGE_ROOT"], "/app/backend/storage")
+            self.assertEqual(environment["STORAGE_ROOT"], "/workspace/backend/storage")
 
         migrate_environment = services["migrate"]["environment"]
         self.assertIn("DATABASE_URL_SYNC", migrate_environment)
@@ -202,12 +216,32 @@ class ComposeContractTests(unittest.TestCase):
             "scripts/zjw/package",
             "npm ci",
             "playwright install chromium",
+            "/workspace/backend/.venv",
+            "WORKDIR /workspace/scripts/zjw",
             "USER mathagent",
         ):
             self.assertIn(required, backend_dockerfile)
+        self.assertNotIn(
+            "chown -R mathagent:mathagent /workspace",
+            backend_dockerfile,
+        )
+        self.assertIn(
+            "chown mathagent:mathagent /workspace/backend/storage",
+            backend_dockerfile,
+        )
+        self.assertIn(
+            "COPY --chown=10001:10001 scripts/zjw/ ./",
+            backend_dockerfile,
+        )
+        self.assertIn(
+            "COPY --chown=10001:10001 backend/ ./",
+            backend_dockerfile,
+        )
 
         for required in (
             "npm ci",
+            "WORKDIR /workspace/frontend",
+            "FROM dependencies AS development",
             "npm run build",
             ".next/standalone",
             ".next/static",
@@ -215,6 +249,12 @@ class ComposeContractTests(unittest.TestCase):
             'CMD ["node", "server.js"]',
         ):
             self.assertIn(required, frontend_dockerfile)
+        self.assertIn("COPY --chown=node:node frontend/ ./", frontend_dockerfile)
+        self.assertIn("mkdir -p .next", frontend_dockerfile)
+        self.assertNotIn(
+            "chown -R node:node /workspace/frontend",
+            frontend_dockerfile,
+        )
         self.assertRegex(next_config, re.compile(r"output:\s*[\"']standalone[\"']"))
 
     def test_dockerignore_excludes_secrets_worktrees_data_and_caches(self) -> None:
@@ -254,39 +294,33 @@ class ComposeContractTests(unittest.TestCase):
         self.assertIn("--reload", backend_command)
 
         celery_command = _command_text(services["celery"])
-        self.assertIn("watchfiles", celery_command)
         self.assertIn("celery", celery_command)
         self.assertIn("--beat", celery_command)
 
         frontend = services["frontend"]
         self.assertEqual(frontend["image"], "math-agent-frontend-dev:local")
-        self.assertEqual(frontend["build"]["target"], "dependencies")
+        self.assertEqual(frontend["build"]["target"], "development")
         self.assertIn("npm run dev", _command_text(frontend))
 
         for service_name in ("backend", "celery"):
-            volumes = {
-                volume["target"]: volume
-                for volume in services[service_name]["volumes"]
-            }
-            self.assertEqual(volumes["/app/backend"]["type"], "bind")
-            self.assertTrue(volumes["/app/backend"]["source"].endswith("/backend"))
-            self.assertEqual(volumes["/app/scripts/zjw"]["type"], "bind")
-            self.assertTrue(
-                volumes["/app/scripts/zjw"]["source"].endswith("/scripts/zjw")
-            )
-            self.assertIn("/app/scripts/zjw/node_modules", volumes)
-            self.assertEqual(
-                volumes["/app/scripts/zjw/node_modules"]["type"],
-                "volume",
-            )
-            self.assertEqual(volumes["/app/backend/storage"]["type"], "bind")
+            volumes = services[service_name]["volumes"]
+            self.assertEqual(len(volumes), 1)
+            self.assertEqual(volumes[0]["source"], "storage_data")
+            self.assertEqual(volumes[0]["target"], "/workspace/backend/storage")
+            watch = services[service_name]["develop"]["watch"]
+            self.assertTrue(any(item["path"].endswith("/backend/app") for item in watch))
+            self.assertTrue(any(item["path"].endswith("/scripts/zjw") for item in watch))
+            self.assertTrue(any(item["action"] == "rebuild" for item in watch))
 
-        frontend_volumes = {
-            volume["target"]: volume for volume in frontend["volumes"]
-        }
-        self.assertEqual(frontend_volumes["/app"]["type"], "bind")
-        self.assertTrue(frontend_volumes["/app"]["source"].endswith("/frontend"))
-        self.assertEqual(frontend_volumes["/app/node_modules"]["type"], "volume")
+        self.assertNotIn("volumes", frontend)
+        frontend_watch = frontend["develop"]["watch"]
+        self.assertTrue(any(item["path"].endswith("/frontend/src") for item in frontend_watch))
+        self.assertTrue(any(item["action"] == "rebuild" for item in frontend_watch))
+
+        self.assertEqual(
+            set(config["volumes"]),
+            {"postgres_data", "redis_data", "storage_data"},
+        )
 
         self.assertEqual(
             services["db"]["volumes"][0]["source"],

@@ -3,6 +3,10 @@ name: math-agent
 x-backend-build: &backend-build
   context: .
   dockerfile: backend/Dockerfile
+  args:
+    NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:20-bookworm-slim}"
+    NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
+    PIP_INDEX_URL: "${MATH_AGENT_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 
 x-backend-environment: &backend-environment
   AUTH_BYPASS_FOR_TEST: "1"
@@ -13,11 +17,12 @@ x-backend-environment: &backend-environment
   MODEL_SECRET_ENCRYPTION_KEY: "${MODEL_SECRET_ENCRYPTION_KEY:?MODEL_SECRET_ENCRYPTION_KEY is required}"
   REDIS_URL: "${REDIS_URL:?REDIS_URL is required}"
   SILICONFLOW_API_KEY: "${SILICONFLOW_API_KEY-}"
-  STORAGE_ROOT: /app/backend/storage
+  STORAGE_ROOT: /workspace/backend/storage
 
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: "${MATH_AGENT_POSTGRES_IMAGE:-pgvector/pgvector:pg16}"
+    pull_policy: missing
     environment:
       POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB is required}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
@@ -34,7 +39,8 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7
+    image: "${MATH_AGENT_REDIS_IMAGE:-redis:7}"
+    pull_policy: missing
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:6379:6379"
@@ -49,6 +55,7 @@ services:
 
   migrate:
     image: math-agent-backend:local
+    pull_policy: missing
     build: *backend-build
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -63,6 +70,7 @@ services:
 
   backend:
     image: math-agent-backend:local
+    pull_policy: missing
     build: *backend-build
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *backend-environment
@@ -74,9 +82,9 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      - type: bind
-        source: ./backend/storage
-        target: /app/backend/storage
+      - type: volume
+        source: storage_data
+        target: /workspace/backend/storage
     healthcheck:
       test:
         - CMD
@@ -91,6 +99,7 @@ services:
 
   celery:
     image: math-agent-backend:local
+    pull_policy: missing
     build: *backend-build
     command:
       - celery
@@ -106,9 +115,9 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - type: bind
-        source: ./backend/storage
-        target: /app/backend/storage
+      - type: volume
+        source: storage_data
+        target: /workspace/backend/storage
     healthcheck:
       test:
         - CMD-SHELL
@@ -121,9 +130,13 @@ services:
 
   frontend:
     image: math-agent-frontend:local
+    pull_policy: missing
     build:
       context: .
       dockerfile: frontend/Dockerfile
+      args:
+        NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:20-bookworm-slim}"
+        NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
     environment:
       BACKEND_INTERNAL_URL: http://backend:8000
     depends_on:
@@ -148,3 +161,6 @@ volumes:
     name: math-agent-postgres-data
   redis_data:
     name: math-agent-redis-data
+  storage_data:
+    name: "${MATH_AGENT_STORAGE_VOLUME:-math-agent-storage-data}"
+    external: true

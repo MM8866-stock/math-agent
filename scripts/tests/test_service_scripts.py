@@ -36,6 +36,8 @@ class ServiceScriptTests(unittest.TestCase):
             command_log = root / "commands.log"
             runtime_file = root / ".env.runtime"
             source_file = root / "backend.env"
+            legacy_storage = root / "storage"
+            legacy_storage.mkdir()
             if source_exists:
                 source_file.write_text(
                     f"MINERU_TOKEN={FIXTURE_SECRETS[0]}\n"
@@ -89,6 +91,8 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
                     "MATH_AGENT_DOCKER_READY_POLL_SECONDS": "0",
                     "MATH_AGENT_RUNTIME_ENV_FILE": str(runtime_file),
                     "MATH_AGENT_TEST_COMMAND_LOG": str(command_log),
+                    "MATH_AGENT_LEGACY_STORAGE_DIR": str(legacy_storage),
+                    "MATH_AGENT_STORAGE_VOLUME": "fixture-storage-volume",
                     "MATH_AGENT_TEST_DOCKER_INFO_EXIT": (
                         "0" if docker_ready else "1"
                     ),
@@ -135,6 +139,19 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
             start_compose[-6:],
             ["up", "-d", "--build", "--pull", "missing", "--remove-orphans"],
         )
+        start_volume_create = next(
+            index
+            for index, parts in enumerate(start_commands)
+            if parts[:2] == ["volume", "create"]
+        )
+        self.assertLess(start_volume_create, start_commands.index(start_compose))
+        start_storage_prepare = next(
+            index
+            for index, parts in enumerate(start_commands)
+            if any(part.endswith("/runtime_storage.py") for part in parts)
+            and "migrate" in parts
+        )
+        self.assertLess(start_storage_prepare, start_commands.index(start_compose))
         self._assert_no_fixture_secret(start)
 
         development, development_commands = self._run_service("dev")
@@ -150,7 +167,53 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
             development_compose[-6:],
             ["up", "-d", "--build", "--pull", "missing", "--remove-orphans"],
         )
+        development_volume_create = next(
+            index
+            for index, parts in enumerate(development_commands)
+            if parts[:2] == ["volume", "create"]
+        )
+        self.assertLess(
+            development_volume_create,
+            development_commands.index(development_compose),
+        )
+        development_storage_prepare = next(
+            index
+            for index, parts in enumerate(development_commands)
+            if any(part.endswith("/runtime_storage.py") for part in parts)
+            and "migrate" in parts
+        )
+        self.assertLess(
+            development_storage_prepare,
+            development_commands.index(development_compose),
+        )
+        watch_commands = [
+            parts
+            for parts in development_commands
+            if parts[0] == "compose" and "watch" in parts
+        ]
+        self.assertTrue(watch_commands, "dev must start Compose Watch")
+        watch_compose = watch_commands[0]
+        self.assertEqual(watch_compose[-2:], ["watch", "--no-up"])
         self._assert_no_fixture_secret(development)
+
+    def test_migrate_storage_uses_runtime_tools_and_named_volume(self) -> None:
+        completed, logged_commands = self._run_service("migrate-storage")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(
+            any(parts[:2] == ["volume", "create"] for parts in logged_commands)
+        )
+        migration_commands = [
+            parts
+            for parts in logged_commands
+            if parts[0] == "run"
+            and any(part.endswith("/runtime_storage.py") for part in parts)
+        ]
+        self.assertTrue(migration_commands, "storage migration tool was not invoked")
+        migration = migration_commands[0]
+        self.assertIn("/source", migration)
+        self.assertIn("/target", migration)
+        self._assert_no_fixture_secret(completed)
 
     def test_start_does_not_require_a_host_python_or_source_env(self) -> None:
         completed, logged_commands = self._run_service(
@@ -177,6 +240,13 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
             2,
         )
         self.assertFalse(any("up" in parts for parts in compose_commands))
+        self.assertTrue(
+            any(
+                any(part.endswith("/runtime_storage.py") for part in parts)
+                and "check" in parts
+                for parts in logged_commands
+            )
+        )
         self.assertGreaterEqual(completed.stdout.count("[PASS]"), 5)
         self._assert_no_fixture_secret(completed)
 
@@ -246,11 +316,12 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
 
-    def test_runtime_tools_image_contains_only_the_runtime_initializer(self) -> None:
+    def test_runtime_tools_image_contains_only_standard_library_runtime_tools(self) -> None:
         self.assertTrue(RUNTIME_TOOLS_DOCKERFILE.is_file())
         dockerfile = RUNTIME_TOOLS_DOCKERFILE.read_text(encoding="utf-8")
         self.assertIn("python:3.11-slim", dockerfile)
         self.assertIn("runtime_env.py", dockerfile)
+        self.assertIn("runtime_storage.py", dockerfile)
         self.assertNotIn("requirements.txt", dockerfile)
         self.assertNotIn("node_modules", dockerfile)
 

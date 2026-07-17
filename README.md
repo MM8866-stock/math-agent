@@ -17,8 +17,8 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 ├── AGENTS.md                         # 跨工具协作规则、开发流程和质量门禁
 ├── CLAUDE.md                         # Claude Code 入口说明，指向 AGENTS.md
 ├── README.md                         # 项目入口说明、启动方式和目录总览
-├── compose.yml                       # Mac 稳定 Docker Compose 栈
-├── compose.dev.yml                   # Mac 开发模式源码挂载覆盖
+├── compose.yml                       # 平台无关的稳定 Docker Compose 栈
+├── compose.dev.yml                   # Compose Watch 开发模式覆盖
 ├── .env.runtime.example              # Compose 运行配置键名示例（不含真实秘密）
 ├── backend/                          # FastAPI 后端、Celery 任务、SQLAlchemy 模型与 Alembic 迁移
 │   ├── alembic/                      # 数据库迁移脚本
@@ -37,7 +37,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   │   │   └── import_pipeline/      # 导入三阶段任务编排和状态写入
 │   │   └── utils/                    # 通用工具函数
 │   ├── logs/                         # 本地后端日志
-│   ├── storage/                      # 后端本地运行产物
+│   ├── storage/                      # 旧本地产物迁移源；容器运行使用命名卷
 │   └── tests/                        # 后端单元与集成测试
 ├── frontend/                         # Next.js 前端工作台
 │   ├── src/app/                      # 页面路由：导入、审核、题库、文件详情
@@ -54,7 +54,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
 │   └── 教训账本.md                    # 已验证问题和规避规则
-├── scripts/                          # Mac 服务入口、LaunchAgent 安装器和辅助脚本
+├── scripts/                          # 平台无关服务入口、运行工具和 Mac 适配器
 ├── storage/                          # 项目级本地数据与导入产物
 ├── test-results/                     # Playwright 等测试输出
 ├── 高中讲义/                         # 本地讲义资料样例或导入素材
@@ -65,38 +65,46 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 
 ## 环境要求
 
-部署本项目前需要先准备好以下依赖：
+推荐的容器运行路径只要求宿主安装 Docker Engine/Desktop 与 Docker Compose。
+Python、Node.js、PostgreSQL、Redis、ZJW Playwright、中文字体及项目依赖均由镜像和
+锁文件提供，不读取宿主 `.venv` 或 `node_modules`。
 
 | 依赖 | 版本 | 用途 | 是否必需 |
 |------|------|------|----------|
-| Python | 3.11+ | 后端 FastAPI + Celery 运行时 | 必需 |
-| Node.js | 20+ | 前端 Next.js 构建与运行 | 必需 |
-| PostgreSQL | 16+ | 主数据库（题库、草稿、任务状态） | 必需 |
-| Redis | 7+ | Celery 消息队列与结果后端 | 必需 |
+| Docker Engine/Desktop | 当前受支持版本 | 构建并运行完整项目环境 | 容器路径必需 |
+| Docker Compose | 支持 `develop.watch` 的版本 | 稳定栈与开发源码同步 | 容器路径必需 |
+| Python 3.11+ | 仅手工宿主部署 | 后端 FastAPI + Celery 运行时 | 容器路径不需要 |
+| Node.js 20+ | 仅手工宿主部署 | 前端 Next.js 构建与运行 | 容器路径不需要 |
+| PostgreSQL 16+ / Redis 7+ | 仅手工宿主部署 | 数据库与任务队列 | 容器路径不需要 |
 | MinerU API Token | — | 真实文档解析（无 Token 只能跑不依赖解析的流程） | 真实解析时必需 |
-| LibreOffice | — | DOCX 原生解析失败后的 PDF 兜底转换 | 可选（处理 DOCX 时建议安装） |
+| LibreOffice | — | 手工宿主部署中的 DOCX 转 PDF 兜底 | 可选 |
 | 兼容 OpenAI 协议的 LLM 接口 | — | 切题、分类、复核等 LLM 能力 | LLM 流程必需 |
 
-> 系统级依赖可能还需要 `libmagic`（`python-magic` 依赖）。Windows 上 `python-magic-bin` 已自带，Linux 需 `apt install libmagic1`，macOS 需 `brew install libmagic`。
+手工宿主部署还需自行准备 `libmagic` 等系统库；容器镜像已包含运行所需版本。
 
 ## Mac 本机运行（推荐）
 
-Apple Silicon Mac 的当前主路径是 Docker Desktop + Compose；Node、PostgreSQL、
-Redis、Playwright、中文字体和后端依赖均由镜像提供。宿主机仍需 Python 3.11+
-执行安全运行配置初始化，并需完成 Docker Desktop 的安装、首次许可和 Documents
-目录访问授权。
+Mac 的当前主路径是 Docker Desktop + Compose。宿主不需要安装 Python、Node、
+PostgreSQL、Redis 或 Playwright；只需完成 Docker Desktop 安装、首次许可和仓库目录
+访问授权。
 
-准备 `backend/.env` 后，在仓库根目录执行：
+在仓库根目录执行：
 
 ```bash
 ./scripts/dev-services.sh start   # 稳定模式
 ./scripts/dev-services.sh status
 ```
 
-首次启动会从 `backend/.env` 安全初始化被 Git 忽略的 `.env.runtime`；已有值不会
-被覆盖。开发时使用 `./scripts/dev-services.sh dev`，停止服务使用
-`./scripts/dev-services.sh stop`，后者保留 PostgreSQL/Redis 命名卷和
-`backend/storage`。
+首次 `start` 或 `dev` 由 runtime-tools 镜像创建被 Git 忽略、权限为 `0600` 的
+`.env.runtime`，它是 Compose 的唯一配置输入；`backend/.env` 不存在也可启动，存在
+时仅作为可选旧 Token 迁移源。启动过程会自动运行聚合、脱敏的 doctor；初始化完成后
+也可单独执行 `./scripts/dev-services.sh doctor`。开发时执行
+`./scripts/dev-services.sh dev`，命令会在前台运行 Compose Watch；Ctrl-C 只结束
+Watch，容器继续运行。停止服务使用
+`./scripts/dev-services.sh stop`，它保留 PostgreSQL、Redis 和应用 storage 三个命名卷。
+
+旧 `backend/storage` 非空时，先显式执行
+`./scripts/dev-services.sh migrate-storage`。迁移只向空目标复制并校验，不删除源目录。
 
 需要登录后自动恢复稳定栈时安装用户级 LaunchAgent：
 
@@ -109,9 +117,10 @@ Redis、Playwright、中文字体和后端依赖均由镜像提供。宿主机�
 
 ## 从零开始部署
 
-下面是非 Mac Docker 主路径的通用手工部署步骤，用于排错或迁移到其他环境。
+核心 Compose 在 Mac、Linux 和 WSL 上使用同一份服务拓扑。下面的步骤是绕过
+Compose 的手工宿主部署，仅用于排错或迁移，不是推荐开发环境。
 
-> macOS 用户应优先使用上面的 Compose 入口；简明入口见
+> 各平台应优先使用上面的 Compose 入口；Mac 的简明适配说明见
 > [macOS 部署指南](docs/guides/macOS部署指南.md)。
 
 ### 1. 获取代码

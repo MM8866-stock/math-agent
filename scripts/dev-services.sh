@@ -6,11 +6,13 @@ RUNTIME_ENV_FILE="${MATH_AGENT_RUNTIME_ENV_FILE:-${ROOT_DIR}/.env.runtime}"
 SOURCE_ENV_FILE="${MATH_AGENT_SOURCE_ENV_FILE-${ROOT_DIR}/backend/.env}"
 RUNTIME_TOOLS_IMAGE="${MATH_AGENT_RUNTIME_TOOLS_IMAGE:-math-agent-runtime-tools:local}"
 RUNTIME_TOOLS_DOCKERFILE="${ROOT_DIR}/scripts/runtime-tools.Dockerfile"
+LEGACY_STORAGE_DIR="${MATH_AGENT_LEGACY_STORAGE_DIR:-${ROOT_DIR}/backend/storage}"
+STORAGE_VOLUME="${MATH_AGENT_STORAGE_VOLUME:-math-agent-storage-data}"
 DOCKER_READY_TIMEOUT_SECONDS="${MATH_AGENT_DOCKER_READY_TIMEOUT_SECONDS:-180}"
 DOCKER_READY_POLL_SECONDS="${MATH_AGENT_DOCKER_READY_POLL_SECONDS:-2}"
 
 usage() {
-  echo "用法: $0 {doctor|start|dev|stop|status|logs}" >&2
+  echo "用法: $0 {doctor|migrate-storage|start|dev|stop|status|logs}" >&2
 }
 
 validate_wait_settings() {
@@ -90,6 +92,55 @@ initialize_runtime() {
   "${docker_args[@]}" "${RUNTIME_TOOLS_IMAGE}" "${runtime_args[@]}"
 }
 
+run_storage_tool() {
+  local target_mode=${1}
+  local storage_command=${2}
+  shift 2
+  local volume_mount="type=volume,source=${STORAGE_VOLUME},target=/target"
+  local source_mount
+  if [[ "${target_mode}" == "readonly" ]]; then
+    volume_mount="${volume_mount},readonly"
+  fi
+  if [[ -d "${LEGACY_STORAGE_DIR}" ]]; then
+    source_mount="type=bind,source=${LEGACY_STORAGE_DIR},target=/source,readonly"
+  else
+    source_mount="type=tmpfs,target=/source,readonly"
+  fi
+  docker run --rm \
+    --mount "${source_mount}" \
+    --mount "${volume_mount}" \
+    --entrypoint python \
+    "${RUNTIME_TOOLS_IMAGE}" \
+    /opt/math-agent/runtime_storage.py \
+    "${storage_command}" \
+    --source /source \
+    --target /target \
+    "$@"
+}
+
+ensure_storage_volume() {
+  docker volume create "${STORAGE_VOLUME}" >/dev/null
+}
+
+migrate_storage() {
+  mkdir -p "${LEGACY_STORAGE_DIR}"
+  ensure_storage_volume
+  run_storage_tool writable migrate --target-uid 10001 --target-gid 10001
+}
+
+storage_migration_is_ready() {
+  local source_has_entries=0
+  if [[ -d "${LEGACY_STORAGE_DIR}" ]] \
+    && [[ -n "$(find "${LEGACY_STORAGE_DIR}" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
+    source_has_entries=1
+  fi
+  if ! docker volume inspect "${STORAGE_VOLUME}" >/dev/null 2>&1; then
+    (( source_has_entries == 0 ))
+    return
+  fi
+  run_storage_tool readonly check >/dev/null 2>&1
+}
+
 runtime_file_is_valid() {
   [[ -f "${RUNTIME_ENV_FILE}" ]] || return 1
 
@@ -136,6 +187,7 @@ run_doctor() {
   doctor_check "Docker Engine" docker info
   doctor_check "runtime-tools image" docker image inspect "${RUNTIME_TOOLS_IMAGE}"
   doctor_check "runtime configuration" runtime_file_is_valid
+  doctor_check "runtime storage" storage_migration_is_ready
   doctor_check "stable Compose contract" "${compose_base[@]}" config --quiet
   doctor_check \
     "development Compose contract" \
@@ -162,7 +214,7 @@ compose_base=(
 
 command_name="${1-}"
 case "${command_name}" in
-  doctor|start|dev|stop|status|logs)
+  doctor|migrate-storage|start|dev|stop|status|logs)
     ;;
   *)
     usage
@@ -174,12 +226,19 @@ case "${command_name}" in
   doctor)
     run_doctor
     ;;
+  migrate-storage)
+    validate_wait_settings
+    wait_for_docker
+    build_runtime_tools
+    migrate_storage
+    ;;
   start)
     validate_wait_settings
     wait_for_docker
     build_runtime_tools
     initialize_runtime
     run_doctor
+    migrate_storage
     warn_for_lan_binding
     "${compose_base[@]}" up -d --build --pull missing --remove-orphans
     ;;
@@ -189,10 +248,14 @@ case "${command_name}" in
     build_runtime_tools
     initialize_runtime
     run_doctor
+    migrate_storage
     warn_for_lan_binding
-    "${compose_base[@]}" \
-      -f "${ROOT_DIR}/compose.dev.yml" \
-      up -d --build --pull missing --remove-orphans
+    dev_compose=(
+      "${compose_base[@]}"
+      -f "${ROOT_DIR}/compose.dev.yml"
+    )
+    "${dev_compose[@]}" up -d --build --pull missing --remove-orphans
+    exec "${dev_compose[@]}" watch --no-up
     ;;
   stop)
     "${compose_base[@]}" down --remove-orphans

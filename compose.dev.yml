@@ -8,41 +8,53 @@ services:
       - --port
       - "8000"
       - --reload
-    volumes:
-      - type: bind
-        source: ./backend
-        target: /app/backend
-      - type: bind
-        source: ./scripts/zjw
-        target: /app/scripts/zjw
-      - type: volume
-        source: zjw_node_modules
-        target: /app/scripts/zjw/node_modules
+    develop:
+      watch:
+        - action: sync
+          path: ./backend/app
+          target: /workspace/backend/app
+          ignore:
+            - "**/__pycache__/"
+        - action: sync
+          path: ./scripts/zjw
+          target: /workspace/scripts/zjw
+          ignore:
+            - node_modules/
+            - package.json
+            - package-lock.json
+        - action: rebuild
+          path: ./backend/requirements.txt
+        - action: rebuild
+          path: ./scripts/zjw/package.json
+        - action: rebuild
+          path: ./scripts/zjw/package-lock.json
 
   celery:
-    command:
-      - watchfiles
-      - --filter
-      - python
-      - celery -A app.tasks.celery_app worker --beat --loglevel=info
-      - /app/backend/app
-    volumes:
-      - type: bind
-        source: ./backend
-        target: /app/backend
-      - type: bind
-        source: ./scripts/zjw
-        target: /app/scripts/zjw
-      - type: volume
-        source: zjw_node_modules
-        target: /app/scripts/zjw/node_modules
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./backend/app
+          target: /workspace/backend/app
+          ignore:
+            - "**/__pycache__/"
+        - action: sync+restart
+          path: ./scripts/zjw
+          target: /workspace/scripts/zjw
+          ignore:
+            - node_modules/
+            - package.json
+            - package-lock.json
+        - action: rebuild
+          path: ./backend/requirements.txt
+        - action: rebuild
+          path: ./scripts/zjw/package.json
+        - action: rebuild
+          path: ./scripts/zjw/package-lock.json
 
   frontend:
     image: math-agent-frontend-dev:local
     build:
-      context: .
-      dockerfile: frontend/Dockerfile
-      target: dependencies
+      target: development
     command:
       - npm
       - run
@@ -55,16 +67,16 @@ services:
     environment:
       NEXT_TELEMETRY_DISABLED: "1"
       NODE_ENV: development
-    volumes:
-      - type: bind
-        source: ./frontend
-        target: /app
-      - type: volume
-        source: frontend_node_modules
-        target: /app/node_modules
-
-volumes:
-  frontend_node_modules:
-    name: math-agent-frontend-node-modules
-  zjw_node_modules:
-    name: math-agent-zjw-node-modules
+    develop:
+      watch:
+        - action: sync
+          path: ./frontend/src
+          target: /workspace/frontend/src
+        - action: rebuild
+          path: ./frontend/package.json
+        - action: rebuild
+          path: ./frontend/package-lock.json
+        - action: rebuild
+          path: ./frontend/next.config.ts
+        - action: rebuild
+          path: ./frontend/tsconfig.json
