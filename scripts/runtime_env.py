@@ -26,6 +26,7 @@ _RUNTIME_KEYS = (
     "SILICONFLOW_API_KEY",
     "MODEL_SECRET_ENCRYPTION_KEY",
 )
+_SOURCE_KEYS = ("MINERU_TOKEN", "SILICONFLOW_API_KEY")
 
 
 @dataclass(frozen=True)
@@ -169,13 +170,17 @@ def _atomic_write(path: Path, content: str) -> None:
 
 def initialize_runtime_env(
     runtime_path: Path,
-    source_path: Path,
+    source_path: Path | None,
 ) -> RuntimeEnvResult:
     runtime_path = Path(runtime_path)
-    source_path = Path(source_path)
+    source_path = None if source_path is None else Path(source_path)
     created = not runtime_path.exists()
-    source_values = _read_env_file(source_path)
     runtime_values = {} if created else _read_env_file(runtime_path)
+    source_values: dict[str, str] = {}
+    if source_path is not None and (
+        created or any(key not in runtime_values for key in _SOURCE_KEYS)
+    ):
+        source_values = _read_env_file(source_path)
     missing_values = _missing_runtime_values(runtime_values, source_values)
 
     if missing_values:
@@ -196,7 +201,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     init_parser = subparsers.add_parser("init", help="create or complete runtime env")
     init_parser.add_argument("--runtime", type=Path, required=True)
-    init_parser.add_argument("--source", type=Path, required=True)
+    init_parser.add_argument("--source", type=Path)
     return parser
 
 

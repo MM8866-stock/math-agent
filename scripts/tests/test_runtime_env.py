@@ -155,6 +155,48 @@ class RuntimeEnvTests(unittest.TestCase):
             self.assertEqual(second_result.initialized_keys, ())
             self.assertEqual(runtime.read_bytes(), first_bytes)
 
+    def test_reuses_complete_runtime_when_source_is_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "backend.env"
+            runtime = root / ".env.runtime"
+            source.write_text(
+                "MINERU_TOKEN=fixture-mineru-secret\n"
+                "LLM_ANALYZER_API_KEY=fixture-model-secret\n",
+                encoding="utf-8",
+            )
+            initialize_runtime_env(runtime, source)
+            original = runtime.read_bytes()
+            source.unlink()
+            runtime.chmod(0o644)
+
+            try:
+                result = initialize_runtime_env(runtime, source)
+            except FileNotFoundError:
+                self.fail("a complete runtime must not require the source file")
+
+            self.assertFalse(result.created)
+            self.assertEqual(result.initialized_keys, ())
+            self.assertEqual(runtime.read_bytes(), original)
+            self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o600)
+
+    def test_initializes_without_source_using_blank_external_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / ".env.runtime"
+
+            try:
+                result = initialize_runtime_env(runtime, None)
+            except TypeError:
+                self.fail("runtime initialization must accept an absent source")
+
+            self.assertTrue(result.created)
+            self.assertEqual(result.initialized_keys, EXPECTED_KEYS)
+            values = _read_env(runtime)
+            self.assertEqual(values["MINERU_TOKEN"], "")
+            self.assertEqual(values["SILICONFLOW_API_KEY"], "")
+            self.assertGreaterEqual(len(values["POSTGRES_PASSWORD"]), 32)
+            self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o600)
+
     def test_failed_atomic_replace_keeps_original_and_removes_temp_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -208,6 +250,28 @@ class RuntimeEnvTests(unittest.TestCase):
             combined_output = completed.stdout + completed.stderr
             for secret in secrets:
                 self.assertNotIn(secret, combined_output)
+
+    def test_cli_accepts_an_absent_optional_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / ".env.runtime"
+
+            completed = subprocess.run(
+                (
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "init",
+                    "--runtime",
+                    str(runtime),
+                ),
+                cwd=REPO_ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(set(_read_env(runtime)), set(EXPECTED_KEYS))
+            self.assertNotIn("secret", completed.stdout + completed.stderr)
 
     def test_cli_fails_safely_for_missing_source_or_unwritable_target(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

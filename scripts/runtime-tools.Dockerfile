@@ -1,0 +1,9 @@
+FROM python:3.11-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /opt/math-agent
+COPY scripts/runtime_env.py ./runtime_env.py
+
+ENTRYPOINT ["python", "/opt/math-agent/runtime_env.py"]

@@ -12,6 +12,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICE_SCRIPT = REPO_ROOT / "scripts" / "dev-services.sh"
 LAUNCH_AGENT_SCRIPT = REPO_ROOT / "scripts" / "install-macos-launch-agent.sh"
+RUNTIME_TOOLS_DOCKERFILE = REPO_ROOT / "scripts" / "runtime-tools.Dockerfile"
 FIXTURE_SECRETS = (
     "fixture-mineru-value-that-must-not-leak",
     "fixture-model-value-that-must-not-leak",
@@ -24,6 +25,8 @@ class ServiceScriptTests(unittest.TestCase):
         command: str,
         *,
         docker_ready: bool = True,
+        runtime_initialized: bool = True,
+        source_exists: bool = True,
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         self.assertTrue(SERVICE_SCRIPT.is_file(), "dev-services.sh is missing")
         with tempfile.TemporaryDirectory() as directory:
@@ -33,11 +36,26 @@ class ServiceScriptTests(unittest.TestCase):
             command_log = root / "commands.log"
             runtime_file = root / ".env.runtime"
             source_file = root / "backend.env"
-            source_file.write_text(
-                f"MINERU_TOKEN={FIXTURE_SECRETS[0]}\n"
-                f"LLM_ANALYZER_API_KEY={FIXTURE_SECRETS[1]}\n",
-                encoding="utf-8",
-            )
+            if source_exists:
+                source_file.write_text(
+                    f"MINERU_TOKEN={FIXTURE_SECRETS[0]}\n"
+                    f"LLM_ANALYZER_API_KEY={FIXTURE_SECRETS[1]}\n",
+                    encoding="utf-8",
+                )
+            if runtime_initialized:
+                runtime_file.write_text(
+                    "POSTGRES_USER=postgres\n"
+                    "POSTGRES_PASSWORD=fixture-password\n"
+                    "POSTGRES_DB=questionbank\n"
+                    "DATABASE_URL_ASYNC=fixture-async-url\n"
+                    "DATABASE_URL_SYNC=fixture-sync-url\n"
+                    "REDIS_URL=redis://redis:6379/0\n"
+                    f"MINERU_TOKEN={FIXTURE_SECRETS[0]}\n"
+                    f"SILICONFLOW_API_KEY={FIXTURE_SECRETS[1]}\n"
+                    "MODEL_SECRET_ENCRYPTION_KEY=fixture-fernet-key\n",
+                    encoding="utf-8",
+                )
+                runtime_file.chmod(0o600)
 
             docker_stub = bin_dir / "docker"
             docker_stub.write_text(
@@ -70,12 +88,14 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
                     "MATH_AGENT_DOCKER_READY_TIMEOUT_SECONDS": "0",
                     "MATH_AGENT_DOCKER_READY_POLL_SECONDS": "0",
                     "MATH_AGENT_RUNTIME_ENV_FILE": str(runtime_file),
-                    "MATH_AGENT_SOURCE_ENV_FILE": str(source_file),
                     "MATH_AGENT_TEST_COMMAND_LOG": str(command_log),
                     "MATH_AGENT_TEST_DOCKER_INFO_EXIT": (
                         "0" if docker_ready else "1"
                     ),
                 }
+            )
+            environment["MATH_AGENT_SOURCE_ENV_FILE"] = (
+                str(source_file) if source_exists else ""
             )
             completed = subprocess.run(
                 (str(SERVICE_SCRIPT), command),
@@ -102,24 +122,81 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
     def test_start_and_dev_select_the_expected_compose_files(self) -> None:
         start, start_commands = self._run_service("start")
         self.assertEqual(start.returncode, 0, start.stderr)
-        start_compose = next(parts for parts in start_commands if parts[0] == "compose")
+        self.assertTrue(any(parts[0] == "build" for parts in start_commands))
+        self.assertTrue(any(parts[0] == "run" for parts in start_commands))
+        start_compose = next(
+            parts
+            for parts in start_commands
+            if parts[0] == "compose" and "up" in parts
+        )
         self.assertIn(str(REPO_ROOT / "compose.yml"), start_compose)
         self.assertNotIn(str(REPO_ROOT / "compose.dev.yml"), start_compose)
-        self.assertEqual(start_compose[-4:], ["up", "-d", "--build", "--remove-orphans"])
+        self.assertEqual(
+            start_compose[-6:],
+            ["up", "-d", "--build", "--pull", "missing", "--remove-orphans"],
+        )
         self._assert_no_fixture_secret(start)
 
         development, development_commands = self._run_service("dev")
         self.assertEqual(development.returncode, 0, development.stderr)
         development_compose = next(
-            parts for parts in development_commands if parts[0] == "compose"
+            parts
+            for parts in development_commands
+            if parts[0] == "compose" and "up" in parts
         )
         self.assertIn(str(REPO_ROOT / "compose.yml"), development_compose)
         self.assertIn(str(REPO_ROOT / "compose.dev.yml"), development_compose)
         self.assertEqual(
-            development_compose[-4:],
-            ["up", "-d", "--build", "--remove-orphans"],
+            development_compose[-6:],
+            ["up", "-d", "--build", "--pull", "missing", "--remove-orphans"],
         )
         self._assert_no_fixture_secret(development)
+
+    def test_start_does_not_require_a_host_python_or_source_env(self) -> None:
+        completed, logged_commands = self._run_service(
+            "start",
+            source_exists=False,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(any(parts[0] == "build" for parts in logged_commands))
+        runtime_run = next(parts for parts in logged_commands if parts[0] == "run")
+        self.assertNotIn("--source", runtime_run)
+        self.assertNotIn("python", {parts[0] for parts in logged_commands})
+        self._assert_no_fixture_secret(completed)
+
+    def test_doctor_aggregates_checks_without_starting_services(self) -> None:
+        completed, logged_commands = self._run_service("doctor")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        compose_commands = [
+            parts for parts in logged_commands if parts[0] == "compose"
+        ]
+        self.assertGreaterEqual(
+            sum("config" in parts for parts in compose_commands),
+            2,
+        )
+        self.assertFalse(any("up" in parts for parts in compose_commands))
+        self.assertGreaterEqual(completed.stdout.count("[PASS]"), 5)
+        self._assert_no_fixture_secret(completed)
+
+    def test_doctor_reports_all_checks_before_returning_failure(self) -> None:
+        completed, logged_commands = self._run_service(
+            "doctor",
+            docker_ready=False,
+            runtime_initialized=False,
+        )
+
+        self.assertNotEqual(completed.returncode, 0)
+        compose_commands = [
+            parts for parts in logged_commands if parts[0] == "compose"
+        ]
+        self.assertGreaterEqual(
+            sum("config" in parts for parts in compose_commands),
+            2,
+        )
+        self.assertGreaterEqual(completed.stdout.count("[FAIL]"), 2)
+        self._assert_no_fixture_secret(completed)
 
     def test_stop_status_and_logs_are_non_destructive(self) -> None:
         stopped, stop_commands = self._run_service("stop")
@@ -168,6 +245,14 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
                 text=True,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_runtime_tools_image_contains_only_the_runtime_initializer(self) -> None:
+        self.assertTrue(RUNTIME_TOOLS_DOCKERFILE.is_file())
+        dockerfile = RUNTIME_TOOLS_DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn("python:3.11-slim", dockerfile)
+        self.assertIn("runtime_env.py", dockerfile)
+        self.assertNotIn("requirements.txt", dockerfile)
+        self.assertNotIn("node_modules", dockerfile)
 
 
 class LaunchAgentTests(unittest.TestCase):
