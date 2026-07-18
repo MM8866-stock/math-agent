@@ -1,6 +1,10 @@
 # 共享题库 Mac 环境基线设计
 
-> **状态：已批准（2026-07-17）。**
+> **状态：已替代（2026-07-18）。**
+> **替代设计：**
+> [`2026-07-18-question-bank-native-macos-development-design.md`](2026-07-18-question-bank-native-macos-development-design.md)
+> 已将 Mac 日常开发改为原生应用进程、项目本地依赖与 Docker 基础设施。本文件仅供
+> 追溯最初的全应用 Compose + LaunchAgent 方案。
 > **从属关系：** 本设计是 [`2026-07-17-question-bank-v1-macos-operational-closure-design.md`](2026-07-17-question-bank-v1-macos-operational-closure-design.md) 的独立环境前置，不包含应用业务行为改动。
 
 ## 1. 目标与范围

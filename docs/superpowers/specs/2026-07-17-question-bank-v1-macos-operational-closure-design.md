@@ -2,7 +2,10 @@
 
 > **状态：已批准（2026-07-17）。**
 > **替代：** `2026-07-14-question-bank-v1-operational-closure-design.md` 中所有 WSL、systemd 和 Windows GitHub CLI 运行假设。
-> **环境前置：** [`2026-07-17-question-bank-macos-environment-design.md`](2026-07-17-question-bank-macos-environment-design.md) 单独负责 Docker Desktop、Compose、LaunchAgent、运行密钥和本机运维；本设计不再将这些环境改动与应用行为改动放在同一实施批次。
+> **环境修订：**
+> [`2026-07-18-question-bank-native-macos-development-design.md`](2026-07-18-question-bank-native-macos-development-design.md)
+> 替代本文件第 2、3、4.1 节及第 8 节中的全应用 Compose、LaunchAgent 和环境验收
+> 假设；同源 API、模型、受限导入、GitHub 同步及其授权边界继续有效。
 
 ## 1. 目标与交付成熟度
 

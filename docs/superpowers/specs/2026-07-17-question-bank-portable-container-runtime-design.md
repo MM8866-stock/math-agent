@@ -1,6 +1,10 @@
 # 共享题库平台无关容器运行环境设计
 
-> **状态：已批准（2026-07-17）。**
+> **状态：已替代（2026-07-18）。**
+> **替代设计：**
+> [`2026-07-18-question-bank-native-macos-development-design.md`](2026-07-18-question-bank-native-macos-development-design.md)
+> 已将全应用容器栈降级为可选集成/交付工具。本文件与对应提交仍作为容器实现历史和
+> 数据卷证据保留，不再定义 Mac 日常开发环境。
 > **替代范围：** 本设计替代
 > `2026-07-17-question-bank-macos-environment-design.md` 中将核心运行环境限定为
 > Apple Silicon Mac、使用源码 bind mount 叠加依赖卷以及要求 `backend/.env`
