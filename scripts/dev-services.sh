@@ -157,6 +157,7 @@ case "${command_name}" in
     ensure_storage_ready
     "${compose_base[@]}" config --quiet
     "${compose_base[@]}" up -d --wait db redis
+    "${NATIVE_ENV_SCRIPT}" doctor
     ;;
   stop)
     "${compose_base[@]}" stop db redis

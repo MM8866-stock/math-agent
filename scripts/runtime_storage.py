@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -37,6 +38,21 @@ class StorageMigrationResult:
 class _StorageFingerprint:
     summary: StorageSummary
     sha256: str
+
+
+@dataclass(frozen=True)
+class _PublishedIdentity:
+    device: int
+    inode: int
+    kind: str
+    size: int | None = None
+    sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class _PublishedExportEntry:
+    path: Path
+    identity: _PublishedIdentity
 
 
 def _summarize(root: Path) -> StorageSummary:
@@ -245,21 +261,108 @@ def _copy_export_source(source: Path, staging: Path) -> None:
             raise StorageMigrationError("storage_unsupported_entry")
 
 
-def _remove_export_entry(path: Path) -> None:
+def _regular_file_identity(path: Path) -> _PublishedIdentity:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        if path.is_symlink() or path.is_file():
-            path.unlink(missing_ok=True)
-        elif path.is_dir():
-            path.rmdir()
+        file_fd = os.open(path, flags)
+    except OSError as error:
+        raise StorageMigrationError("storage_target_conflict") from error
+    try:
+        before = os.fstat(file_fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise StorageMigrationError("storage_target_conflict")
+        digest = hashlib.sha256()
+        offset = 0
+        while chunk := os.pread(file_fd, 1024 * 1024, offset):
+            digest.update(chunk)
+            offset += len(chunk)
+        after = os.fstat(file_fd)
+        if (
+            before.st_dev != after.st_dev
+            or before.st_ino != after.st_ino
+            or before.st_size != after.st_size
+        ):
+            raise StorageMigrationError("storage_target_conflict")
+        return _PublishedIdentity(
+            device=before.st_dev,
+            inode=before.st_ino,
+            kind="file",
+            size=before.st_size,
+            sha256=digest.hexdigest(),
+        )
+    finally:
+        os.close(file_fd)
+
+
+def _published_identity(path: Path) -> _PublishedIdentity:
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise StorageMigrationError("storage_target_conflict") from error
+    if stat.S_ISLNK(metadata.st_mode):
+        raise StorageMigrationError("storage_symlink_rejected")
+    if stat.S_ISDIR(metadata.st_mode):
+        return _PublishedIdentity(
+            device=metadata.st_dev,
+            inode=metadata.st_ino,
+            kind="directory",
+        )
+    if stat.S_ISREG(metadata.st_mode):
+        return _regular_file_identity(path)
+    raise StorageMigrationError("storage_unsupported_entry")
+
+
+def _remove_export_entry(entry: _PublishedExportEntry) -> None:
+    path = entry.path
+    try:
+        quarantine_root = Path(
+            tempfile.mkdtemp(
+                dir=path.parent,
+                prefix=".math-agent-storage-rollback.",
+            )
+        )
     except OSError:
-        # Never recurse into a directory that another process may have changed.
+        return
+    quarantined = quarantine_root / path.name
+    try:
+        # Rename first so identity validation and deletion apply to the same inode.
+        # A concurrent replacement is captured in quarantine and is never unlinked.
+        os.rename(path, quarantined)
+        try:
+            current = _published_identity(quarantined)
+        except StorageMigrationError:
+            return
+        if current != entry.identity:
+            if current.kind == "file":
+                try:
+                    os.link(quarantined, path, follow_symlinks=False)
+                    quarantined.unlink()
+                except OSError:
+                    # If the original name was recreated concurrently, keep the
+                    # captured local file in quarantine instead of overwriting it.
+                    pass
+            return
+        if entry.identity.kind == "file":
+            quarantined.unlink()
+        elif entry.identity.kind == "directory":
+            if any(quarantined.iterdir()):
+                return
+            quarantined.rmdir()
+    except OSError:
+        # Never recurse into or overwrite an entry changed by another process.
         pass
+    finally:
+        try:
+            quarantine_root.rmdir()
+        except OSError:
+            # A non-empty quarantine is retained as recovery evidence.
+            pass
 
 
 def _publish_export_entry(
     source: Path,
     destination: Path,
-    published: list[Path],
+    published: list[_PublishedExportEntry],
 ) -> None:
     if source.is_symlink():
         raise StorageMigrationError("storage_symlink_rejected")
@@ -268,7 +371,9 @@ def _publish_export_entry(
             destination.mkdir()
         except FileExistsError as error:
             raise StorageMigrationError("storage_target_conflict") from error
-        published.append(destination)
+        published.append(
+            _PublishedExportEntry(destination, _published_identity(destination))
+        )
         for child in sorted(source.iterdir(), key=lambda item: item.name):
             _publish_export_entry(child, destination / child.name, published)
         shutil.copystat(source, destination, follow_symlinks=False)
@@ -276,11 +381,14 @@ def _publish_export_entry(
         return
     if not source.is_file():
         raise StorageMigrationError("storage_unsupported_entry")
+    expected = _published_identity(source)
     try:
         os.link(source, destination, follow_symlinks=False)
     except FileExistsError as error:
         raise StorageMigrationError("storage_target_conflict") from error
-    published.append(destination)
+    if _published_identity(destination) != expected:
+        raise StorageMigrationError("storage_target_conflict")
+    published.append(_PublishedExportEntry(destination, expected))
     source.unlink()
 
 
@@ -330,7 +438,7 @@ def export_storage(source: Path, target: Path) -> StorageMigrationResult:
         if staged_fingerprint != source_before:
             raise StorageMigrationError("storage_verification_failed")
 
-        published: list[Path] = []
+        published: list[_PublishedExportEntry] = []
         try:
             if any(entry != staging for entry in target.iterdir()):
                 raise StorageMigrationError("storage_target_conflict")

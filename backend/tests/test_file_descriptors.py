@@ -73,6 +73,24 @@ def test_read_fd_bytes_supports_empty_files_and_preserves_offset(tmp_path):
         os.close(value_fd)
 
 
+def test_iter_fd_chunks_replays_from_zero_and_preserves_offset(tmp_path):
+    file_fd = _open_file(tmp_path / "value.bin", b"abcdefghij")
+    try:
+        os.lseek(file_fd, 4, os.SEEK_SET)
+        first = b"".join(
+            file_descriptors.iter_fd_chunks(file_fd, chunk_size=3)
+        )
+        second = b"".join(
+            file_descriptors.iter_fd_chunks(file_fd, chunk_size=4)
+        )
+
+        assert first == b"abcdefghij"
+        assert second == first
+        assert os.lseek(file_fd, 0, os.SEEK_CUR) == 4
+    finally:
+        os.close(file_fd)
+
+
 def test_verified_fd_path_rejects_size_and_inode_changes(tmp_path):
     size_fd = _open_file(tmp_path / "size.bin", b"before")
     try:

@@ -31,6 +31,7 @@ class ServiceScriptTests(unittest.TestCase):
         *,
         docker_ready: bool = True,
         storage_ready: bool = True,
+        native_exit: int = 0,
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         self.assertTrue(script.is_file(), f"{script.name} is missing")
         with tempfile.TemporaryDirectory() as directory:
@@ -89,7 +90,8 @@ class ServiceScriptTests(unittest.TestCase):
             native_stub.write_text(
                 "#!/usr/bin/env bash\n"
                 "set -eu\n"
-                "printf 'native %s\\n' \"$*\" >> \"$MATH_AGENT_TEST_COMMAND_LOG\"\n",
+                "printf 'native %s\\n' \"$*\" >> \"$MATH_AGENT_TEST_COMMAND_LOG\"\n"
+                "exit \"${MATH_AGENT_TEST_NATIVE_EXIT:-0}\"\n",
                 encoding="utf-8",
             )
             native_stub.chmod(0o755)
@@ -111,6 +113,7 @@ class ServiceScriptTests(unittest.TestCase):
                     "MATH_AGENT_DOCKER_READY_POLL_SECONDS": "0",
                     "MATH_AGENT_TEST_COMMAND_LOG": str(command_log),
                     "MATH_AGENT_TEST_DOCKER_INFO_EXIT": "0" if docker_ready else "1",
+                    "MATH_AGENT_TEST_NATIVE_EXIT": str(native_exit),
                 }
             )
             completed = subprocess.run(
@@ -164,6 +167,22 @@ class ServiceScriptTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertFalse(any(parts[0] == "compose" and "up" in parts for parts in logged))
         self.assertIn("export-storage", completed.stderr)
+
+    def test_default_start_fails_when_native_doctor_rejects_credentials(self) -> None:
+        completed, logged = self._run_script(
+            DEFAULT_SCRIPT,
+            "start",
+            native_exit=1,
+        )
+
+        self.assertNotEqual(completed.returncode, 0)
+        compose_index = next(
+            index
+            for index, parts in enumerate(logged)
+            if parts[0] == "compose" and "up" in parts
+        )
+        doctor_index = logged.index(["native", "doctor"])
+        self.assertLess(compose_index, doctor_index)
 
     def test_default_stop_status_and_logs_are_service_scoped(self) -> None:
         stopped, stop_log = self._run_script(DEFAULT_SCRIPT, "stop")
@@ -264,6 +283,24 @@ class ServiceScriptTests(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "compose.dev.yml").exists())
 
     def test_scripts_are_executable_and_docker_wait_is_bounded(self) -> None:
+        tracked_mode = subprocess.run(
+            (
+                "git",
+                "ls-files",
+                "--stage",
+                "--",
+                str(NATIVE_ENV_SCRIPT.relative_to(REPO_ROOT)),
+            ),
+            cwd=REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(tracked_mode.returncode, 0, tracked_mode.stderr)
+        self.assertTrue(
+            tracked_mode.stdout.startswith("100755 "),
+            "native-env.sh must be executable in a clean checkout",
+        )
         for script in (DEFAULT_SCRIPT, INTEGRATION_SCRIPT, NATIVE_ENV_SCRIPT):
             self.assertTrue(script.is_file(), f"{script.name} is missing")
             self.assertTrue(os.access(script, os.X_OK), f"{script.name} is not executable")

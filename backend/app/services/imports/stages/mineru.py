@@ -40,7 +40,7 @@ from app.services.imports.stages.prepare_pdf import (
     _OpenStagedAsset,
     _StagedAsset,
 )
-from app.utils.file_descriptors import verified_fd_path
+from app.utils.file_descriptors import iter_fd_chunks, verified_fd_path
 from app.utils.security import sanitize_filename
 
 
@@ -48,6 +48,16 @@ DEFAULT_ARTIFACT_VERSION = "mineru-v1"
 MINERU_PROGRESS = Decimal("0.3000")
 ATTEMPT_LEASE_SECONDS = 600
 MAX_RAW_JSON_BYTES = 64 * 1024 * 1024
+
+
+def _fd_content_factory(file_fd: int):
+    """Create a fresh offset-zero async stream for every upload retry."""
+
+    async def chunks():
+        for chunk in iter_fd_chunks(file_fd):
+            yield chunk
+
+    return chunks
 
 
 @dataclass(frozen=True)
@@ -89,7 +99,11 @@ def run_mineru(
         try:
             with verified_fd_path(file_fd) as pdf_path:
                 batch_id = _run_async(
-                    remote.submit_file(pdf_path, cancel_requested=lambda: _cancelled(db, attempt))
+                    remote.submit_file(
+                        pdf_path,
+                        content_factory=_fd_content_factory(file_fd),
+                        cancel_requested=lambda: _cancelled(db, attempt),
+                    )
                 )
                 _mark_external_started(db, attempt, batch_id)
                 with tempfile.TemporaryDirectory(prefix="mineru-") as temp_dir:

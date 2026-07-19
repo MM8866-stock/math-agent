@@ -1,7 +1,10 @@
 """MinerU 安全客户端测试。"""
 
 import io
+import os
+from pathlib import Path
 import socket
+import sys
 import zipfile
 
 import pytest
@@ -276,6 +279,60 @@ async def test_pdf_upload_uses_bounded_chunk_reads():
     assert await client.submit_file(FakePath(source)) == "batch"
     assert source.read_sizes
     assert all(size > 0 for size in source.read_sizes)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires Darwin /dev/fd semantics")
+@pytest.mark.asyncio
+async def test_pdf_upload_retry_replays_darwin_fd_from_offset_zero(tmp_path):
+    payload = b"%PDF-1.7\nretry-payload\n%%EOF\n"
+    pdf_path = tmp_path / "paper.pdf"
+    file_fd = os.open(
+        pdf_path,
+        os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+        0o600,
+    )
+    os.write(file_fd, payload)
+    os.lseek(file_fd, 5, os.SEEK_SET)
+    uploads: list[bytes] = []
+
+    async def fd_content():
+        for chunk in __import__(
+            "app.utils.file_descriptors",
+            fromlist=["iter_fd_chunks"],
+        ).iter_fd_chunks(file_fd, chunk_size=7):
+            yield chunk
+
+    async def handler(request):
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "batch_id": "batch",
+                        "file_urls": ["https://upload.example/file"],
+                    },
+                },
+                request=request,
+            )
+        uploads.append(await request.aread())
+        return httpx.Response(503 if len(uploads) == 1 else 200, request=request)
+
+    client = MinerUClient(
+        base_url="https://mineru.example",
+        token="token",
+        resolver=SequencedResolver([["93.184.216.34"]] * 3),
+        transport_factory=lambda target: httpx.MockTransport(handler),
+    )
+    try:
+        assert await client.submit_file(
+            Path(f"/dev/fd/{file_fd}"),
+            content_factory=fd_content,
+        ) == "batch"
+        assert uploads == [payload, payload]
+        assert os.lseek(file_fd, 0, os.SEEK_CUR) == 5
+    finally:
+        os.close(file_fd)
 
 
 @pytest.mark.asyncio

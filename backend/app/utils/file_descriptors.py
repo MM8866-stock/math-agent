@@ -93,9 +93,30 @@ def read_fd_bytes(file_fd: int, *, max_bytes: int | None = None) -> bytes:
     return b"".join(chunks)
 
 
+def iter_fd_chunks(file_fd: int, *, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+    """Yield a repeatable descriptor snapshot without changing its file offset."""
+
+    if not isinstance(chunk_size, int) or chunk_size <= 0:
+        raise FileDescriptorValidationError("chunk size must be positive")
+    before = validate_regular_fd(file_fd)
+    offset = 0
+    try:
+        while offset < before.st_size:
+            chunk = os.pread(file_fd, min(chunk_size, before.st_size - offset), offset)
+            if not chunk:
+                raise FileDescriptorValidationError("file descriptor read was incomplete")
+            offset += len(chunk)
+            yield chunk
+        if offset != before.st_size:
+            raise FileDescriptorValidationError("file descriptor read was incomplete")
+    finally:
+        _validate_unchanged(file_fd, before)
+
+
 __all__ = [
     "FileDescriptorValidationError",
     "fd_path",
+    "iter_fd_chunks",
     "read_fd_bytes",
     "validate_regular_fd",
     "verified_fd_path",

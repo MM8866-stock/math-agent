@@ -49,6 +49,30 @@ jobs:
         working-directory: backend
         run: alembic upgrade head
 
+  macos-platform:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run environment script contracts
+        run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+      - name: Run Darwin file and process regressions
+        working-directory: backend
+        run: >-
+          python -m pytest
+          tests/test_file_descriptors.py
+          tests/test_mineru_client.py
+          tests/test_zjw_paper_renderer.py
+          -q
+
   frontend:
     runs-on: ubuntu-latest
     steps:

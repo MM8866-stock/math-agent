@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import socket
 import shutil
 import time
+from collections.abc import AsyncIterator
 from typing import Any, Callable
 from urllib.parse import urlsplit
 import uuid
@@ -105,6 +106,7 @@ class MinerUClient:
         self,
         file_path: Path,
         *,
+        content_factory: Callable[[], AsyncIterator[bytes]] | None = None,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> str:
         self._require_configured()
@@ -137,7 +139,7 @@ class MinerUClient:
             None,
             "PUT",
             upload_url,
-            content_factory=lambda: self._file_chunks(file_path),
+            content_factory=content_factory or (lambda: self._file_chunks(file_path)),
             cancel_requested=cancel_requested,
         )
         if upload.status_code not in {200, 201, 204}:

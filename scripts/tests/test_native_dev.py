@@ -116,11 +116,13 @@ class FakeRunner:
         fail_python_create: bool = False,
         fail_zjw_install: bool = False,
         storage_volume_exists: bool = True,
+        storage_live_action: str = "ready",
     ) -> None:
         self.fail_python_install = fail_python_install
         self.fail_python_create = fail_python_create
         self.fail_zjw_install = fail_zjw_install
         self.storage_volume_exists = storage_volume_exists
+        self.storage_live_action = storage_live_action
         self.calls: list[tuple[tuple[str, ...], Path | None]] = []
         self.command_envs: list[dict[str, str]] = []
 
@@ -163,6 +165,11 @@ class FakeRunner:
             and not self.storage_volume_exists
         ):
             returncode = 1
+        elif executable == "docker" and len(parts) > 1 and parts[1] == "run":
+            if self.storage_live_action == "conflict":
+                returncode = 1
+            else:
+                stdout = f"action={self.storage_live_action} files=1 bytes=5\n"
         elif executable == "npm" and "ci" in parts:
             assert workdir is not None
             manifest = json.loads((workdir / "package.json").read_text(encoding="utf-8"))
@@ -312,10 +319,17 @@ class NativeDevContractTests(unittest.TestCase):
             _write_project_layout(root)
             storage = root / "backend" / "storage"
 
-            def storage_check(*, volume_exists: bool = True):
+            def storage_check(
+                *,
+                volume_exists: bool = True,
+                live_action: str = "ready",
+            ):
                 report = native_dev.run_doctor(
                     root,
-                    runner=FakeRunner(storage_volume_exists=volume_exists),
+                    runner=FakeRunner(
+                        storage_volume_exists=volume_exists,
+                        storage_live_action=live_action,
+                    ),
                     environ={"HOME": str(root / "home")},
                 )
                 return next(
@@ -329,7 +343,7 @@ class NativeDevContractTests(unittest.TestCase):
             self.assertFalse(conflict.ok)
 
             (storage / "sentinel.txt").unlink()
-            export_required = storage_check()
+            export_required = storage_check(live_action="export_required")
             self.assertEqual(export_required.label, "storage status: export_required")
             self.assertFalse(export_required.ok)
 
@@ -672,6 +686,135 @@ class NativeDevContractTests(unittest.TestCase):
 
             env_check = next(check for check in report.checks if check.label == "backend/.env")
             self.assertFalse(env_check.ok)
+
+    def test_doctor_rejects_unexpected_database_and_redis_url_schemes(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            env_path = root / "backend" / ".env"
+            content = env_path.read_text(encoding="utf-8")
+            content = content.replace("postgresql+asyncpg://", "postgresql://")
+            content = content.replace("redis://", "http://")
+            env_path.write_text(content, encoding="utf-8")
+            env_path.chmod(0o600)
+
+            report = native_dev.run_doctor(
+                root,
+                runner=FakeRunner(),
+                environ={"HOME": str(root / "home")},
+            )
+
+            env_check = next(check for check in report.checks if check.label == "backend/.env")
+            self.assertFalse(env_check.ok)
+
+    def test_doctor_aggregates_malformed_database_port_as_a_failed_check(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            env_path = root / "backend" / ".env"
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    ":5432/questionbank",
+                    ":not-a-port/questionbank",
+                ),
+                encoding="utf-8",
+            )
+            env_path.chmod(0o600)
+
+            report = native_dev.run_doctor(
+                root,
+                runner=FakeRunner(),
+                environ={"HOME": str(root / "home")},
+            )
+
+            labels = {check.label for check in report.checks}
+            self.assertIn("backend/.env", labels)
+            self.assertIn("Python 3.14", labels)
+            self.assertFalse(
+                next(
+                    check for check in report.checks if check.label == "backend/.env"
+                ).ok
+            )
+
+    def test_doctor_compares_live_storage_volume_after_local_export(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            storage = root / "backend" / "storage"
+            (storage / "sentinel.txt").unlink()
+            source = root / "export-source"
+            source.mkdir()
+            (source / "value.txt").write_text("ready", encoding="utf-8")
+            runtime_storage.export_storage(source, storage)
+
+            runner = FakeRunner(storage_live_action="conflict")
+            report = native_dev.run_doctor(
+                root,
+                runner=runner,
+                environ={"HOME": str(root / "home")},
+            )
+
+            storage_check = next(
+                check
+                for check in report.checks
+                if check.label.startswith("storage status:")
+            )
+            self.assertEqual(storage_check.label, "storage status: conflict")
+            self.assertFalse(storage_check.ok)
+            live_command = next(
+                command
+                for command, _ in runner.calls
+                if command[:2] == ("docker", "run")
+            )
+            self.assertIn(
+                "type=volume,source=math-agent-storage-data,target=/source,readonly",
+                live_command,
+            )
+            self.assertTrue(
+                any(
+                    argument.startswith("type=bind,source=")
+                    and argument.endswith(",target=/target,readonly")
+                    for argument in live_command
+                )
+            )
+
+    def test_init_env_without_default_runtime_source_bootstraps_a_fresh_clone(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            env_path = root / "backend" / ".env"
+            env_path.unlink()
+
+            with mock.patch.dict(os.environ, {}, clear=True):
+                exit_code = native_dev.main(["init-env", "--root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            self.assertTrue(env_path.is_file())
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(native_dev._env_file_status(root / "backend"))
+
+    def test_init_env_rejects_an_explicit_missing_runtime_source(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            env_path = root / "backend" / ".env"
+            env_path.unlink()
+            missing_source = root / "explicit-missing.env"
+
+            with mock.patch.dict(
+                os.environ,
+                {"MATH_AGENT_RUNTIME_SOURCE": str(missing_source)},
+                clear=True,
+            ):
+                exit_code = native_dev.main(["init-env", "--root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse(env_path.exists())
 
     def test_generated_dependency_paths_and_native_env_are_git_ignored(self) -> None:
         gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")

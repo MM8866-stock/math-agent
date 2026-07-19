@@ -150,33 +150,37 @@ def run_process_group(
         text=True,
     )
     deadline = time.monotonic() + timeout_seconds
-    while True:
-        if cancel_requested is not None and cancel_requested():
-            _terminate_process_group(process, terminate_grace_seconds)
-            raise ProcessGroupCancelled("render_cancelled")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            _terminate_process_group(process, terminate_grace_seconds)
-            raise subprocess.TimeoutExpired(command, timeout_seconds)
-        try:
-            stdout, stderr = process.communicate(timeout=min(0.1, remaining))
-            break
-        except subprocess.TimeoutExpired:
-            continue
-    completed = subprocess.CompletedProcess(
-        args=list(command),
-        returncode=process.returncode,
-        stdout=stdout,
-        stderr=stderr,
-    )
-    if completed.returncode != 0:
-        raise subprocess.CalledProcessError(
-            completed.returncode,
-            completed.args,
-            output=completed.stdout,
-            stderr=completed.stderr,
+    try:
+        while True:
+            if cancel_requested is not None and cancel_requested():
+                _terminate_process_group(process, terminate_grace_seconds)
+                raise ProcessGroupCancelled("render_cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _terminate_process_group(process, terminate_grace_seconds)
+                raise subprocess.TimeoutExpired(command, timeout_seconds)
+            try:
+                stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        completed = subprocess.CompletedProcess(
+            args=list(command),
+            returncode=process.returncode,
+            stdout=stdout,
+            stderr=stderr,
         )
-    return completed
+        if completed.returncode != 0:
+            raise subprocess.CalledProcessError(
+                completed.returncode,
+                completed.args,
+                output=completed.stdout,
+                stderr=completed.stderr,
+            )
+        return completed
+    finally:
+        if _process_group_exists(process.pid):
+            _terminate_process_group(process, terminate_grace_seconds)
 
 
 def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: float) -> None:

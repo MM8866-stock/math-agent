@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -371,6 +372,113 @@ class RuntimeStorageTests(unittest.TestCase):
 
             self.assertEqual((target / "value.bin").read_bytes(), b"local")
             self.assertFalse((target / runtime_storage.EXPORT_MARKER_NAME).exists())
+
+    def test_export_rollback_preserves_target_changed_after_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            (source / "value.bin").write_bytes(b"source")
+            real_fingerprint = runtime_storage._fingerprint_export_tree
+            changed = False
+
+            def change_published_target(
+                fingerprint_root: Path,
+                **kwargs,
+            ):
+                nonlocal changed
+                published = target / "value.bin"
+                if fingerprint_root == target and published.exists() and not changed:
+                    published.write_bytes(b"LOCAL!")
+                    changed = True
+                return real_fingerprint(fingerprint_root, **kwargs)
+
+            with mock.patch(
+                "scripts.runtime_storage._fingerprint_export_tree",
+                side_effect=change_published_target,
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_target_conflict",
+                ):
+                    runtime_storage.export_storage(source, target)
+
+            self.assertTrue(changed)
+            self.assertEqual(
+                (target / "value.bin").read_bytes(),
+                b"LOCAL!",
+            )
+            self.assertFalse((target / runtime_storage.EXPORT_MARKER_NAME).exists())
+
+    def test_export_rollback_preserves_target_replaced_after_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            (source / "value.bin").write_bytes(b"source")
+            real_fingerprint = runtime_storage._fingerprint_export_tree
+            replaced = False
+
+            def replace_published_target(
+                fingerprint_root: Path,
+                **kwargs,
+            ):
+                nonlocal replaced
+                published = target / "value.bin"
+                if fingerprint_root == target and published.exists() and not replaced:
+                    replacement = target / ".local-replacement"
+                    replacement.write_bytes(b"local")
+                    os.replace(replacement, published)
+                    replaced = True
+                return real_fingerprint(fingerprint_root, **kwargs)
+
+            with mock.patch(
+                "scripts.runtime_storage._fingerprint_export_tree",
+                side_effect=replace_published_target,
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_target_conflict",
+                ):
+                    runtime_storage.export_storage(source, target)
+
+            self.assertTrue(replaced)
+            self.assertEqual((target / "value.bin").read_bytes(), b"local")
+            self.assertFalse((target / runtime_storage.EXPORT_MARKER_NAME).exists())
+
+    def test_export_rollback_preserves_replacement_after_identity_check(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            published = root / "value.bin"
+            replacement = root / "replacement.bin"
+            published.write_bytes(b"published")
+            replacement.write_bytes(b"new-local")
+            entry = runtime_storage._PublishedExportEntry(
+                published,
+                runtime_storage._published_identity(published),
+            )
+            real_rename = os.rename
+            replaced = False
+
+            def replace_before_quarantine(source: Path, destination: Path):
+                nonlocal replaced
+                if Path(source) == published and not replaced:
+                    os.replace(replacement, published)
+                    replaced = True
+                return real_rename(source, destination)
+
+            with mock.patch(
+                "scripts.runtime_storage.os.rename",
+                side_effect=replace_before_quarantine,
+            ):
+                runtime_storage._remove_export_entry(entry)
+
+            self.assertTrue(replaced)
+            self.assertEqual(published.read_bytes(), b"new-local")
 
     def test_export_status_reports_four_explicit_states(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

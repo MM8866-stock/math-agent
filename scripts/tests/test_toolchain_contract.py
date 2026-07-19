@@ -144,6 +144,20 @@ class ToolchainContractTests(unittest.TestCase):
 
         self.assertIn("backend/celerybeat-schedule*", gitignore)
 
+    def test_ci_runs_platform_fd_and_process_group_regressions_on_macos(self) -> None:
+        ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertRegex(ci, re.compile(r"runs-on:\s*macos"))
+        self.assertIn("tests/test_file_descriptors.py", ci)
+        self.assertIn("tests/test_mineru_client.py", ci)
+        self.assertIn("tests/test_zjw_paper_renderer.py", ci)
+        self.assertIn(
+            "python -m unittest discover -s scripts/tests -p 'test_*.py' -v",
+            ci,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

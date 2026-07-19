@@ -6,6 +6,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -232,6 +233,36 @@ def test_process_group_cancel_cleans_descendant_after_leader_already_exited(tmp_
     while time.monotonic() < deadline and _pid_exists(child_pid):
         time.sleep(0.05)
     assert not _pid_exists(child_pid)
+
+
+def test_process_group_cleans_detached_stdio_child_after_leader_success(tmp_path):
+    child_pid_path = tmp_path / "normal-exit-child.pid"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import pathlib,subprocess,sys; "
+            "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'], "
+            "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
+            f"pathlib.Path({str(child_pid_path)!r}).write_text(str(p.pid))"
+        ),
+    ]
+
+    run_process_group(
+        command,
+        timeout_seconds=5,
+        terminate_grace_seconds=0.1,
+    )
+
+    child_pid = int(child_pid_path.read_text())
+    try:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and _pid_exists(child_pid):
+            time.sleep(0.05)
+        assert not _pid_exists(child_pid)
+    finally:
+        if _pid_exists(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
 
 
 def test_process_group_exists_treats_eperm_as_existing(monkeypatch):

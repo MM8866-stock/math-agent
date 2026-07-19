@@ -361,9 +361,21 @@ class FakeClient:
         self.submit_calls = 0
         self.poll_calls = 0
 
-    async def submit_file(self, file_path, *, cancel_requested=None):
+    async def submit_file(
+        self,
+        file_path,
+        *,
+        content_factory=None,
+        cancel_requested=None,
+    ):
         self.submit_calls += 1
-        assert file_path.read_bytes().startswith(b"%PDF")
+        if content_factory is None:
+            content = file_path.read_bytes()
+        else:
+            content = b"".join([chunk async for chunk in content_factory()])
+            replay = b"".join([chunk async for chunk in content_factory()])
+            assert replay == content
+        assert content.startswith(b"%PDF")
         assert cancel_requested is None or not cancel_requested()
         return self.result.batch_id
 
@@ -530,9 +542,17 @@ def test_submit_then_cancel_still_persists_external_call_evidence(
         job_id = _create_ready_job(session, settings.STORAGE_ROOT)
 
         class CancellingAfterSubmit(FakeClient):
-            async def submit_file(self, file_path, *, cancel_requested=None):
+            async def submit_file(
+                self,
+                file_path,
+                *,
+                content_factory=None,
+                cancel_requested=None,
+            ):
                 batch_id = await super().submit_file(
-                    file_path, cancel_requested=cancel_requested
+                    file_path,
+                    content_factory=content_factory,
+                    cancel_requested=cancel_requested,
                 )
                 with sync_session_factory() as other:
                     job = other.get(ImportJob, job_id, with_for_update=True)

@@ -187,24 +187,33 @@ def _env_file_status(backend: Path) -> bool:
         return False
     if any(key not in values for key in _NATIVE_ENV_KEYS):
         return False
-    for key in ("DATABASE_URL_ASYNC", "DATABASE_URL_SYNC"):
+    database_schemes = {
+        "DATABASE_URL_ASYNC": "postgresql+asyncpg",
+        "DATABASE_URL_SYNC": "postgresql+psycopg2",
+    }
+    for key, expected_scheme in database_schemes.items():
         try:
             parsed = urlsplit(values[key])
-        except ValueError:
-            return False
-        if (
-            parsed.hostname != "127.0.0.1"
-            or parsed.port != 5432
-            or unquote(parsed.username or "") != values["POSTGRES_USER"]
-            or unquote(parsed.password or "") != values["POSTGRES_PASSWORD"]
-            or unquote(parsed.path.lstrip("/")) != values["POSTGRES_DB"]
-        ):
+            if (
+                parsed.scheme != expected_scheme
+                or parsed.hostname != "127.0.0.1"
+                or parsed.port != 5432
+                or unquote(parsed.username or "") != values["POSTGRES_USER"]
+                or unquote(parsed.password or "") != values["POSTGRES_PASSWORD"]
+                or unquote(parsed.path.lstrip("/")) != values["POSTGRES_DB"]
+            ):
+                return False
+        except (UnicodeError, ValueError):
             return False
     try:
         redis_url = urlsplit(values["REDIS_URL"])
-    except ValueError:
-        return False
-    if redis_url.hostname != "127.0.0.1" or redis_url.port != 6379:
+        if (
+            redis_url.scheme != "redis"
+            or redis_url.hostname != "127.0.0.1"
+            or redis_url.port != 6379
+        ):
+            return False
+    except (UnicodeError, ValueError):
         return False
     if values["AUTH_BYPASS_FOR_TEST"] not in {"0", "1"}:
         return False
@@ -447,10 +456,53 @@ def _service_checks(
     )
     storage = zjw.parent.parent / "backend" / "storage"
     try:
-        storage_state = check_local_export_status(
+        local_state = check_local_export_status(
             storage,
             source_available=volume,
         ).action
+        if volume:
+            runtime_tools_image = env.get(
+                "MATH_AGENT_RUNTIME_TOOLS_IMAGE",
+                "math-agent-runtime-tools:local",
+            )
+            live_check = _invoke(
+                runner,
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--mount",
+                    f"type=volume,source={storage_volume},target=/source,readonly",
+                    "--mount",
+                    f"type=bind,source={storage},target=/target,readonly",
+                    "--entrypoint",
+                    "python",
+                    runtime_tools_image,
+                    "/opt/math-agent/runtime_storage.py",
+                    "check-export",
+                    "--source",
+                    "/source",
+                    "--target",
+                    "/target",
+                ],
+                env=env,
+            )
+            storage_state = "conflict"
+            if live_check.returncode == 0:
+                first_line = next(
+                    (
+                        line.strip()
+                        for line in (live_check.stdout or "").splitlines()
+                        if line.strip()
+                    ),
+                    "",
+                )
+                if first_line.startswith("action="):
+                    candidate = first_line.partition(" ")[0].removeprefix("action=")
+                    if candidate in {"no_data", "export_required", "ready"}:
+                        storage_state = candidate
+        else:
+            storage_state = local_state
     except (OSError, StorageMigrationError):
         storage_state = "conflict"
     checks.append(
@@ -805,9 +857,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = arguments.root.resolve()
     try:
         if arguments.command == "init-env":
-            source = Path(
-                os.environ.get("MATH_AGENT_RUNTIME_SOURCE", str(root / ".env.runtime"))
-            )
+            configured_source = os.environ.get("MATH_AGENT_RUNTIME_SOURCE")
+            if configured_source is None:
+                default_source = root / ".env.runtime"
+                source = default_source if default_source.is_file() else None
+            else:
+                source = Path(configured_source)
             result = initialize_native_env(root / "backend" / ".env", source)
             if result.initialized_keys:
                 print("Initialized native environment keys: " + ", ".join(result.initialized_keys))
