@@ -21,7 +21,10 @@ CMD ["npm", "run", "dev", "--", "--hostname", "0.0.0.0", "--port", "3000"]
 
 FROM dependencies AS builder
 
-ENV NEXT_TELEMETRY_DISABLED=1
+ARG BACKEND_INTERNAL_URL=http://127.0.0.1:8000
+
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    BACKEND_INTERNAL_URL=${BACKEND_INTERNAL_URL}
 
 COPY frontend/ ./
 RUN npm run build

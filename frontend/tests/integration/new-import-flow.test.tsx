@@ -7,7 +7,7 @@ import { ImportCenter } from '@/features/imports/ImportCenter'
 import { server } from '../msw/server'
 
 
-const BASE = 'http://127.0.0.1:8000/api/v1'
+const BASE = 'http://localhost:3000/api/v1'
 let submittedPayload: Record<string, unknown> | null
 
 beforeEach(() => {

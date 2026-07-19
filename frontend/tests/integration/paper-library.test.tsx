@@ -8,7 +8,7 @@ import { PaperLibrary } from '@/features/papers/PaperLibrary'
 import { server } from '../msw/server'
 
 
-const BASE = 'http://127.0.0.1:8000/api/v1'
+const BASE = 'http://localhost:3000/api/v1'
 const paper = {
   id: 'paper-1',
   paper_title: '2026年徐汇期末',

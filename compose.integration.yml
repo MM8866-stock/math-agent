@@ -140,8 +140,7 @@ services:
       args:
         NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:24-bookworm-slim}"
         NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
-    environment:
-      BACKEND_INTERNAL_URL: http://backend:8000
+        BACKEND_INTERNAL_URL: http://backend:8000
     depends_on:
       backend:
         condition: service_healthy

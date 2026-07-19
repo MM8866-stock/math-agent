@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 
-const BASE = 'http://127.0.0.1:8000/api/v1'
+const BASE = 'http://localhost:3000/api/v1'
 const listUrl = 'https://zujuan.xkw.com/gzsx/shijuan/?grade=10'
 
 async function mockEmptyImports(page: Page) {

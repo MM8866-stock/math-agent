@@ -7,7 +7,7 @@ import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
 import { server } from '../msw/server'
 
 
-const BASE = 'http://127.0.0.1:8000/api/v1'
+const BASE = 'http://localhost:3000/api/v1'
 const provider = {
   id: 'provider-1',
   name: '硅基流动',

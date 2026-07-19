@@ -7,7 +7,7 @@ import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import { server } from '../msw/server'
 
 
-const BASE = 'http://127.0.0.1:8000/api/v1'
+const BASE = 'http://localhost:3000/api/v1'
 const detailUrl = 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html'
 const listUrl = 'https://zujuan.xkw.com/gzsx/shijuan/?grade=10'
 

@@ -7,7 +7,7 @@ import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
 import { server } from '../msw/server'
 
 
-const BASE = 'http://127.0.0.1:8000/api/v1'
+const BASE = 'http://localhost:3000/api/v1'
 const reviewItem = {
   id: 'candidate-1',
   review_route: 'required',

@@ -119,6 +119,11 @@ class ComposeContractTests(unittest.TestCase):
             self.assertEqual(services[name]["depends_on"]["migrate"]["condition"], "service_completed_successfully")
             self.assertEqual(services[name]["depends_on"]["redis"]["condition"], "service_healthy")
         self.assertEqual(services["frontend"]["depends_on"]["backend"]["condition"], "service_healthy")
+        frontend = services["frontend"]
+        self.assertEqual(
+            frontend["build"]["args"]["BACKEND_INTERNAL_URL"], "http://backend:8000"
+        )
+        self.assertNotIn("BACKEND_INTERNAL_URL", frontend.get("environment", {}))
         for name, port in (("db", 5432), ("redis", 6379), ("backend", 8000), ("frontend", 3000)):
             self.assertEqual(services[name]["ports"][0]["host_ip"], "127.0.0.1")
             self.assertEqual(services[name]["ports"][0]["target"], port)
@@ -169,9 +174,11 @@ class ComposeContractTests(unittest.TestCase):
             "node:24-bookworm-slim", "npm ci", "WORKDIR /workspace/frontend",
             "FROM dependencies AS development", "npm run build", ".next/standalone",
             ".next/static", "USER nextjs", 'CMD ["node", "server.js"]',
+            "ARG BACKEND_INTERNAL_URL=http://127.0.0.1:8000",
         ):
             self.assertIn(required, frontend_dockerfile)
         self.assertRegex(next_config, re.compile(r"output:\s*[\"']standalone[\"']"))
+        self.assertRegex(next_config, re.compile(r"async rewrites\(\)"))
         ignored = {
             line.strip()
             for line in (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
