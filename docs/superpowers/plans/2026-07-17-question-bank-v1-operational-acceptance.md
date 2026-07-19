@@ -27,6 +27,8 @@
 **Outcome:** 原生前端同源 health/API 可用；在单次授权下已有 active binding 保持零写，或真实模型探测返回 1024 维并激活临时 binding。
 
 **Files:**
+- Create: `scripts/repository_preflight.py`
+- Create: `scripts/tests/test_repository_preflight.py`
 - Modify: `docs/reports/集成测试记录.md`
 
 **Interfaces:**
@@ -85,15 +87,19 @@
 - 前端门禁：Node 24/npm 11 下 lint、全量 Vitest、build、Playwright 1.60.0 E2E。
 - 环境门禁：scripts 全测、默认/integration Compose config、doctor、原生服务 health、卷/storage 保留。
 - 发布前只读检查：敏感文件、`git diff --check`、fetch、`origin/main` 祖先关系、`ls-remote`；push 必须另获授权且禁止 force。
+- `repository_preflight.py` 拒绝跟踪 `.env`/`.env.runtime`、私钥、常见真实 Token 形态和包含值的敏感配置，输出只含规则名与路径，不回显匹配内容；fixture 测试覆盖允许的 example/假值和拒绝的真实形态。
 
 **Acceptance behavior:**
 - 任一失败回到所属批次修复并重新跑覆盖门禁；非阻塞加固进入 backlog，不伪装为完成。
 - 最终 review 覆盖批准设计、提交范围、文件上传/秘密/SQL安全与证据完整性。
 
 **Focused verification:**
+- RED: `python3 -m unittest scripts.tests.test_repository_preflight -v` — expected failure: repository preflight is absent.
+- GREEN: `python3 -m unittest scripts.tests.test_repository_preflight -v && python3 scripts/repository_preflight.py` — expected: PASS without secret values in output.
 - GREEN: `cd backend && ruff check app && python -m pytest tests -q && alembic upgrade head` — expected: PASS.
 - GREEN: `cd frontend && npm run lint && npm test && npm run build && npm run test:e2e -- tests/e2e/shared-question-bank.spec.ts` — expected: PASS.
-- Batch check: `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v && docker compose --env-file backend/.env -f compose.yml config --quiet && docker compose --env-file .env.runtime -f compose.integration.yml -f compose.integration.dev.yml config --quiet && git diff --check` — expected: PASS before any authorized network publish.
+- Local batch check: `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v && python3 scripts/repository_preflight.py && docker compose --env-file backend/.env -f compose.yml config --quiet && docker compose --env-file .env.runtime -f compose.integration.yml -f compose.integration.dev.yml config --quiet && git diff --check` — expected: PASS before any network publish check.
+- Authorized release check: `git fetch origin && git merge-base --is-ancestor origin/main HEAD && test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse origin/main)"` — expected: remote head matches fetched tracking head and current branch is a fast-forward descendant; ordinary push remains a separate explicitly authorized action.
 
 **Commit:**
 

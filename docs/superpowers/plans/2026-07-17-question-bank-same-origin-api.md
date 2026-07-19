@@ -4,7 +4,7 @@
 
 **Goal:** 让浏览器、Vitest/MSW 和 Playwright 统一经 Mac 原生 Next.js 的 `/api/v1` 访问原生 FastAPI，不再直接访问浏览器可配置的 8000 端口。
 
-**Architecture:** 前端 API 客户端固定使用相对同源基址；Node 24 上运行的 Next.js server-only rewrite 将请求转给回环后端。内部目标不进入浏览器 bundle，不出现 Docker 服务名、Mac 局域网 IP、WSL 地址或 `NEXT_PUBLIC_API_BASE_URL`。
+**Architecture:** 前端 API 客户端固定使用相对同源基址；Next.js server-only rewrite 在本机 build 时使用回环后端，在可选集成镜像 build 时显式使用 `backend:8000`。内部目标只进入服务端 routes manifest，不进入浏览器客户端 chunk 或 `NEXT_PUBLIC_*` 配置。
 
 **Tech Stack:** Node.js 24 LTS, npm 11, Next.js 16, TypeScript, Axios, Vitest, MSW, Playwright 1.60.0.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- 依赖 Mac 原生环境计划完成；Docker 只提供 PostgreSQL/Redis，本计划不修改 Compose、卷、Python 环境、模型或导入策略。
+- 依赖 Mac 原生环境计划完成；日常 Docker 仍只提供 PostgreSQL/Redis。本计划只允许为可选集成前端镜像补充 build-time rewrite 参数，不改变默认 Compose、卷、Python 环境、模型或导入策略。
 - 浏览器默认 API 基址精确为 `/api/v1`；不得把 `127.0.0.1:8000`、Docker 服务名、局域网 IP 或 `NEXT_PUBLIC_API_BASE_URL` 作为浏览器默认/覆盖路径。
 - server-only `BACKEND_INTERNAL_URL` 缺省和正常本机目标均为 `http://127.0.0.1:8000`；它只能在 Next.js rewrite 配置中读取。
 - 后端 `/api/v1` 路由、CORS、认证和管理员旁路不在本计划修改范围。
@@ -40,15 +40,19 @@
 - Modify: `frontend/tests/integration/review-workbench.test.tsx`
 - Modify: `frontend/tests/integration/settings.test.tsx`
 - Modify: `frontend/tests/e2e/shared-question-bank.spec.ts`
+- Modify: `frontend/Dockerfile`
+- Modify: `compose.integration.yml`
+- Modify: `scripts/tests/test_compose_contract.py`
 
 **Interfaces:**
 - `runtime.ts` 导出 `BROWSER_API_BASE_URL='/api/v1'`、`resolveBackendInternalUrl(value?)` 和 `buildApiRewriteDestination(value?)`；去除尾斜杠，空值返回 `http://127.0.0.1:8000`。
 - Axios 实例只使用 `BROWSER_API_BASE_URL`；Next rewrite 将 `/api/v1/:path*` 映射到内部目标的同路径。
 - Vitest jsdom URL 固定 `http://localhost:3000`；MSW/Playwright 拦截统一为 `http://localhost:3000/api/v1`。
+- `frontend/Dockerfile` 的 builder 接受 `BACKEND_INTERNAL_URL` build arg；`compose.integration.yml` 固定传入 `http://backend:8000`，本机无该环境变量的 `npm run build` 继续使用 `http://127.0.0.1:8000`。运行时环境变量不冒充可覆盖静态 rewrite。
 
 **Acceptance behavior:**
 - health、imports 和带查询参数的请求均保留路径/查询串；空/尾斜杠内部目标不会生成双重 `/api/v1`。
-- 源码与 production bundle 不出现 `backend:8000`、动态宿主地址或 `NEXT_PUBLIC_API_BASE_URL`。
+- `.next/static` 浏览器客户端产物不出现 `backend:8000`、`127.0.0.1:8000` 或 `NEXT_PUBLIC_API_BASE_URL`；服务端 routes manifest 分别包含本机回环目标或集成 build 的容器目标。
 - 现有组件测试和共享题库 Playwright mock 只改变请求入口，业务断言保持。
 
 **Implementation notes:**
@@ -57,7 +61,7 @@
 **Focused verification:**
 - RED: `cd frontend && npm test -- tests/unit/runtime-routing.test.ts` — expected failure: runtime helper/rewrite contract absent.
 - GREEN: `cd frontend && npm test -- tests/unit/runtime-routing.test.ts tests/unit/api.test.ts tests/unit/NewImportDialog.test.tsx tests/integration/import-center.test.tsx tests/integration/new-import-flow.test.tsx` — expected: PASS.
-- Batch check: `cd frontend && npm run lint && npm test && npm run build && npm run test:e2e -- tests/e2e/shared-question-bank.spec.ts` — expected: PASS under Node 24/Playwright 1.60.0.
+- Batch check: `cd frontend && npm run lint && npm test && npm run build && npm run test:e2e -- tests/e2e/shared-question-bank.spec.ts && grep -F 'http://127.0.0.1:8000/api/v1' .next/routes-manifest.json && ! rg 'backend:8000|127.0.0.1:8000|NEXT_PUBLIC_API_BASE_URL' .next/static`；then `docker compose --env-file .env.runtime -f compose.integration.yml build frontend && docker run --rm --entrypoint grep math-agent-frontend:local -F 'http://backend:8000/api/v1' .next/routes-manifest.json` — expected: native/integration server targets differ while browser chunks remain same-origin.
 
 **Commit:**
 

@@ -14,12 +14,12 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 
 ## 当前里程碑
 
-Mac 原生开发环境设计已在 `369859b` 落盘，并已由用户批准。五份当前实施计划已在
-本工作树按该设计重写；旧计划继续保留为历史追溯，不能作为执行入口。下一批从环境
-Task 1 的工具链契约 RED/GREEN 开始，之后按六个环境批次顺序推进。
+Mac 原生开发环境设计已批准，五份当前实施计划已提交并经只读 Reviewer 修正执行
+闭环。当前正在执行环境 Task 1：工具链契约已完成 RED/GREEN，Python/Node 锁图、CI、
+Dockerfile 与本机 Node 24 正在完成批次级验证；之后按剩余五个环境批次顺序推进。
 
-隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍健康可用，并作为迁移期间的
-可回退集成环境保留；当前工作树在本账本修改前无未提交变更。
+隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍作为迁移期间的可回退集成
+环境保留；三个命名卷未删除或重建。当前工作树包含 Task 1 的未提交实现。
 
 ## 已完成提交与验证
 
@@ -37,6 +37,8 @@ Task 1 的工具链契约 RED/GREEN 开始，之后按六个环境批次顺序�
   回环端口验证通过。
 - `369859b`：写入 Python 3.14、Node 24 LTS、Playwright 1.60.0、项目本地依赖、
   Docker 基础设施与 macOS 文件描述符/进程组兼容的新设计；旧环境设计已标为历史。
+- `722df5d`：按批准设计重写五份 Mac 原生实施计划并更新索引/账本。
+- `a00dc40`：补齐 `init-env`、宿主 Node 24、失败传播、原生进程顺序与模型状态契约。
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
@@ -47,20 +49,18 @@ Task 1 的工具链契约 RED/GREEN 开始，之后按六个环境批次顺序�
 ## 活跃 Agent 及职责
 
 - `/root`：Goal 控制与当前环境批次唯一写者；仅写隔离 worktree。
-- `/root/plan_review`：只读审查当前五份计划与批准设计的一致性、链接和历史入口；不修改文件。
 
 ## 当前真实问题
 
-当前没有新的设计阻塞。工作树中的五份计划重写仍待提交；环境实现尚未开始。既有
-原生迁移阻塞（`/proc/self/fd` 与 macOS 进程组 `EPERM` 语义）已明确归入环境 Task 5，
-不是继续执行旧 LaunchAgent 或全应用 Compose 的理由。Docker Desktop、容器、三个命名
-卷和回退栈必须继续保留。
+当前没有设计决策阻塞。Task 1 已安装 keg-only Node 24.18.0，并以显式 PATH 保留系统
+Node 26；Python 3.14 锁图和 Node 24 前端门禁已通过。Docker Desktop 的 root-owned CLI
+链接仍指向旧 AppTranslocation，官方修复命令需要管理员权限；本批次构建用临时无凭据
+配置和 `/Applications/Docker.app` 插件验证，不修改 Keychain、容器或卷。
 
 ## 唯一下一步
 
-提交当前五份已批准的 Mac 原生实施计划；提交后先为环境 Task 1 编写
-`scripts/tests/test_toolchain_contract.py`，运行并记录预期 RED，再实现版本声明与锁定
-依赖图并完成该批次验证。
+完成 Task 1 的应用镜像构建/版本 smoke、Reviewer 修订自检和批次验证，然后提交
+`环境：固定 Python 3.14 与 Node 24 基线`。
 
 ## 后续事项
 
