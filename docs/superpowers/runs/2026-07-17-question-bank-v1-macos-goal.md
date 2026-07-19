@@ -19,8 +19,12 @@ FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis；六服�
 只保留为显式 integration/回退路径，仓库 LaunchAgent 已退出当前方案。
 
 同源 API 里程碑（计划 Task 1）已完成并提交 `47dad3f`：浏览器统一走 Next.js 同源
-`/api/v1` rewrite，内部后端目标只在 server 侧构建期读取。当前进入下一里程碑：
-数据库优先的临时 Embedding bootstrap 计划。
+`/api/v1` rewrite，内部后端目标只在 server 侧构建期读取。
+
+数据库优先临时 Embedding bootstrap 里程碑（两个 Task）已完成并提交 `6a8c3e8`、
+`74bb508`：新增 runtime_model 服务与首个 app/cli，doctor 接入脱敏 model-status 四态
+检查，联调/部署指南补充显式 configure-model 操作。当前进入下一里程碑：受限组卷网
+导入计划（全部测试注入 fetch/sleeper，禁止真实组卷网请求）。
 
 隔离分支为 `codex/mac-runtime-v1`。三个命名卷未删除或重建，默认 `db,redis` 健康，
 Alembic 为 `0019_provider_revisions (head)`，storage 为 `ready`。原生应用健康采样和
@@ -129,10 +133,11 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 
 ## 唯一下一步
 
-读取已批准的临时 Embedding bootstrap spec 与实施计划
-（`docs/superpowers/plans/2026-07-17-question-bank-runtime-model.md`），按当前 Mac
-原生拓扑复核接口、测试和提交边界；确认不触发真实模型调用后，从第一个逻辑批次进入
-聚焦 RED/GREEN。真实模型调用需在执行前另取授权。
+执行受限组卷网导入计划
+（`docs/superpowers/plans/2026-07-17-question-bank-zjw-bounded-import.md`）：Task 1 冻结
+两页/三张/10-20 秒策略到 batch 与审计，Task 2 有限发现并提交后派发，Task 3 限速详情
+并暂停受限 batch。全部测试注入 fetch/sleeper/随机等待，禁止真实组卷网请求。真实组卷网
+batch 与最终验收（真实模型/导入闭环、GitHub push）仍需在执行前另取授权。
 
 ## 后续事项
 
