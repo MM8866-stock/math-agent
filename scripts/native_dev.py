@@ -511,7 +511,45 @@ def _service_checks(
             storage_state in {"no_data", "ready"},
         )
     )
+    checks.append(_model_readiness_check(runner, env, backend))
     return checks
+
+
+def _model_readiness_check(
+    runner: CommandRunner,
+    env: Mapping[str, str],
+    backend: Path,
+) -> DoctorCheck:
+    """只调用脱敏的 model-status，把四态映射为一个就绪类别；不做网络探测或写入。
+
+    bootstrap-required / rebuild-required 属于正常待处理状态，不阻塞无关页面启动；
+    只有 configuration-error 或命令本身失败才算未就绪。
+    """
+
+    dependency_python = backend / ".venv" / "bin" / "python"
+    result = _invoke(
+        runner,
+        [str(dependency_python), "-m", "app.cli", "model-status"],
+        cwd=backend,
+        env=env,
+    )
+    status = "configuration-error"
+    if result.returncode == 0:
+        first_line = next(
+            (line.strip() for line in (result.stdout or "").splitlines() if line.strip()),
+            "",
+        )
+        if first_line in {
+            "active",
+            "bootstrap-required",
+            "rebuild-required",
+            "configuration-error",
+        }:
+            status = first_line
+    return DoctorCheck(
+        f"model readiness: {status}",
+        status != "configuration-error",
+    )
 
 
 def run_doctor(

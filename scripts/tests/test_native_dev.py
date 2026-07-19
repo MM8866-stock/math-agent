@@ -117,12 +117,16 @@ class FakeRunner:
         fail_zjw_install: bool = False,
         storage_volume_exists: bool = True,
         storage_live_action: str = "ready",
+        model_status: str = "bootstrap-required",
+        model_status_fails: bool = False,
     ) -> None:
         self.fail_python_install = fail_python_install
         self.fail_python_create = fail_python_create
         self.fail_zjw_install = fail_zjw_install
         self.storage_volume_exists = storage_volume_exists
         self.storage_live_action = storage_live_action
+        self.model_status = model_status
+        self.model_status_fails = model_status_fails
         self.calls: list[tuple[tuple[str, ...], Path | None]] = []
         self.command_envs: list[dict[str, str]] = []
 
@@ -189,6 +193,11 @@ class FakeRunner:
             stdout = "Version 1.60.0\n"
         elif executable == "celery" and "--version" in parts:
             stdout = "5.6.3\n"
+        elif executable == "python" and "app.cli" in parts and "model-status" in parts:
+            if self.model_status_fails:
+                returncode = 1
+            else:
+                stdout = f"{self.model_status}\n"
         elif executable == "python" and "-c" in parts:
             stdout = "3.14|Darwin|arm64\n"
         elif executable == "python" and "--version" in parts:
@@ -358,6 +367,71 @@ class NativeDevContractTests(unittest.TestCase):
             ready = storage_check()
             self.assertEqual(ready.label, "storage status: ready")
             self.assertTrue(ready.ok)
+
+    def test_doctor_reports_model_readiness_without_network_or_writes(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            before = _snapshot(root)
+
+            def model_check(*, status: str = "bootstrap-required", fails: bool = False):
+                report = native_dev.run_doctor(
+                    root,
+                    runner=FakeRunner(model_status=status, model_status_fails=fails),
+                    environ={"HOME": str(root / "home")},
+                )
+                return next(
+                    check
+                    for check in report.checks
+                    if check.label.startswith("model readiness:")
+                )
+
+            active = model_check(status="active")
+            self.assertEqual(active.label, "model readiness: active")
+            self.assertTrue(active.ok)
+
+            bootstrap = model_check(status="bootstrap-required")
+            self.assertEqual(bootstrap.label, "model readiness: bootstrap-required")
+            self.assertTrue(bootstrap.ok)
+
+            rebuild = model_check(status="rebuild-required")
+            self.assertEqual(rebuild.label, "model readiness: rebuild-required")
+            self.assertTrue(rebuild.ok)
+
+            broken = model_check(status="configuration-error")
+            self.assertEqual(broken.label, "model readiness: configuration-error")
+            self.assertFalse(broken.ok)
+
+            failed = model_check(fails=True)
+            self.assertEqual(failed.label, "model readiness: configuration-error")
+            self.assertFalse(failed.ok)
+
+            self.assertEqual(_snapshot(root), before)
+
+    def test_doctor_model_readiness_only_calls_readonly_status(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            runner = FakeRunner(model_status="active")
+
+            native_dev.run_doctor(
+                root,
+                runner=runner,
+                environ={"HOME": str(root / "home")},
+            )
+
+            model_calls = [
+                command
+                for command, _ in runner.calls
+                if "app.cli" in command
+            ]
+            self.assertTrue(model_calls, "doctor must invoke the model CLI")
+            for command in model_calls:
+                self.assertIn("model-status", command)
+                self.assertNotIn("configure-model", command)
+                self.assertNotIn("--replace-temporary-key", command)
 
     def test_doctor_reports_storage_io_errors_as_conflicts(self) -> None:
         native_dev = self._module()

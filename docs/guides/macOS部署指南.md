@@ -69,6 +69,25 @@ cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
 应用日志留在各自终端。结束应用用 Ctrl-C；基础设施使用
 `./scripts/dev-services.sh stop`，不得执行 `docker compose down -v`。
 
+## 初始化题目向量模型
+
+`./scripts/dev-services.sh doctor` 会显示 `model readiness:` 类别。空库首次运行为
+`bootstrap-required`，不阻塞无关页面，但导入前必须先在 `backend/.env` 填好
+`SILICONFLOW_API_KEY`，再在后端原生 venv 中显式初始化：
+
+```bash
+cd backend
+source .venv/bin/activate
+python -m app.cli model-status                     # 只读查看状态
+python -m app.cli configure-model                  # 空库创建并激活 1024 维临时绑定
+python -m app.cli configure-model --replace-temporary-key  # 仅替换临时 provider 密钥
+```
+
+`configure-model` 幂等：已有 active 绑定时零写入零网络零密钥替换。重跑不会停止
+PostgreSQL/Redis/前端，也不删除卷；密钥替换必须显式执行，绝不作为 `start` 或
+bootstrap 的隐式副作用。若库中已有正式题却无 active 绑定，命令返回
+`rebuild-required`，此时应走 `/settings/models` 的重建流程而非临时初始化。
+
 ## 登录启动与集成路径
 
 Docker Engine 的登录启动由 Docker Desktop 自身设置。仓库不再提供 LaunchAgent；
