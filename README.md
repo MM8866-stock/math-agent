@@ -17,9 +17,11 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 ├── AGENTS.md                         # 跨工具协作规则、开发流程和质量门禁
 ├── CLAUDE.md                         # Claude Code 入口说明，指向 AGENTS.md
 ├── README.md                         # 项目入口说明、启动方式和目录总览
-├── compose.yml                       # 平台无关的稳定 Docker Compose 栈
-├── compose.dev.yml                   # Compose Watch 开发模式覆盖
-├── .env.runtime.example              # Compose 运行配置键名示例（不含真实秘密）
+├── compose.yml                       # 默认 PostgreSQL/Redis 基础设施
+├── compose.integration.yml           # 可选六服务集成栈
+├── compose.integration.dev.yml       # 可选集成栈 Compose Watch 覆盖
+├── .python-version / .nvmrc          # Python 3.14 / Node 24 项目基线
+├── .env.runtime.example              # 可选集成栈配置示例（不含真实秘密）
 ├── backend/                          # FastAPI 后端、Celery 任务、SQLAlchemy 模型与 Alembic 迁移
 │   ├── alembic/                      # 数据库迁移脚本
 │   ├── app/
@@ -37,7 +39,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   │   │   └── import_pipeline/      # 导入三阶段任务编排和状态写入
 │   │   └── utils/                    # 通用工具函数
 │   ├── logs/                         # 本地后端日志
-│   ├── storage/                      # 旧本地产物迁移源；容器运行使用命名卷
+│   ├── storage/                      # Mac 原生应用文件与解析产物
 │   └── tests/                        # 后端单元与集成测试
 ├── frontend/                         # Next.js 前端工作台
 │   ├── src/app/                      # 页面路由：导入、审核、题库、文件详情
@@ -54,7 +56,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
 │   └── 教训账本.md                    # 已验证问题和规避规则
-├── scripts/                          # 平台无关服务入口、运行工具和 Mac 适配器
+├── scripts/                          # 原生环境、基础设施、集成栈与 ZJW 工具
 ├── storage/                          # 项目级本地数据与导入产物
 ├── test-results/                     # Playwright 等测试输出
 ├── 高中讲义/                         # 本地讲义资料样例或导入素材
@@ -65,143 +67,130 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 
 ## 环境要求
 
-推荐的容器运行路径只要求宿主安装 Docker Engine/Desktop 与 Docker Compose。
-Python、Node.js、PostgreSQL、Redis、ZJW Playwright、中文字体及项目依赖均由镜像和
-锁文件提供，不读取宿主 `.venv` 或 `node_modules`。
+Mac 日常开发使用共享语言运行时、项目本地依赖和 Docker 基础设施：
 
 | 依赖 | 版本 | 用途 | 是否必需 |
 |------|------|------|----------|
-| Docker Engine/Desktop | 当前受支持版本 | 构建并运行完整项目环境 | 容器路径必需 |
-| Docker Compose | 支持 `develop.watch` 的版本 | 稳定栈与开发源码同步 | 容器路径必需 |
-| Python 3.11+ | 仅手工宿主部署 | 后端 FastAPI + Celery 运行时 | 容器路径不需要 |
-| Node.js 20+ | 仅手工宿主部署 | 前端 Next.js 构建与运行 | 容器路径不需要 |
-| PostgreSQL 16+ / Redis 7+ | 仅手工宿主部署 | 数据库与任务队列 | 容器路径不需要 |
+| Python | `3.14.x` | 创建 `backend/.venv`，运行 FastAPI/Celery/Alembic | 必需 |
+| Node.js / npm | `24.x` / `11.x` | 生成两个 `node_modules`，运行 Next.js/ZJW | 必需 |
+| Playwright | `1.60.0` | frontend/ZJW 项目本地包；浏览器缓存可共享 | 必需 |
+| Docker Desktop / Compose | 当前受支持版本 | 运行 PostgreSQL 16 + pgvector 与 Redis 7 | 必需 |
+| `libmagic` | Homebrew 当前版本 | 后端真实 MIME 检查 | 必需 |
 | MinerU API Token | — | 真实文档解析（无 Token 只能跑不依赖解析的流程） | 真实解析时必需 |
 | LibreOffice | — | 手工宿主部署中的 DOCX 转 PDF 兜底 | 可选 |
 | 兼容 OpenAI 协议的 LLM 接口 | — | 切题、分类、复核等 LLM 能力 | LLM 流程必需 |
 
-手工宿主部署还需自行准备 `libmagic` 等系统库；容器镜像已包含运行所需版本。
+项目依赖固定生成到 `backend/.venv`、`frontend/node_modules` 和
+`scripts/zjw/node_modules`，不复制 WSL/Linux 原生产物。Docker Desktop、Python、
+Node、`libmagic` 和 Playwright 浏览器缓存属于共享开发机能力，仓库只声明和检查版本。
 
 ## Mac 本机运行（推荐）
 
-Mac 的当前主路径是 Docker Desktop + Compose。宿主不需要安装 Python、Node、
-PostgreSQL、Redis 或 Playwright；只需完成 Docker Desktop 安装、首次许可和仓库目录
-访问授权。
-
-在仓库根目录执行：
+先确保 Node 24 位于当前 shell 的 PATH，然后从仓库根目录准备配置与依赖：
 
 ```bash
-./scripts/dev-services.sh start   # 稳定模式
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+./scripts/dev-services.sh init-env
+./scripts/dev-services.sh bootstrap
+```
+
+`backend/.env` 是原生应用和默认基础设施的本机配置，权限为 `0600`；
+`.env.runtime` 只服务可选全应用 Compose。两者均被 Git 和 Docker build context 忽略。
+如果 doctor 报 `storage status: export_required`，先显式导出旧命名卷：
+
+```bash
+./scripts/dev-services.sh export-storage
+```
+
+导出把 `math-agent-storage-data` 作为只读源，只接受空目标或摘要一致的
+`backend/storage`，冲突时停止且不删除源卷。
+
+启动 PostgreSQL/Redis 并检查环境：
+
+```bash
+./scripts/dev-services.sh start
 ./scripts/dev-services.sh status
+./scripts/dev-services.sh doctor
 ```
 
-首次 `start` 或 `dev` 由 runtime-tools 镜像创建被 Git 忽略、权限为 `0600` 的
-`.env.runtime`，它是 Compose 的唯一配置输入；`backend/.env` 不存在也可启动，存在
-时仅作为可选旧 Token 迁移源。启动过程会自动运行聚合、脱敏的 doctor；初始化完成后
-也可单独执行 `./scripts/dev-services.sh doctor`。开发时执行
-`./scripts/dev-services.sh dev`，命令会在前台运行 Compose Watch；Ctrl-C 只结束
-Watch，容器继续运行。停止服务使用
-`./scripts/dev-services.sh stop`，它保留 PostgreSQL、Redis 和应用 storage 三个命名卷。
-
-旧 `backend/storage` 非空时，先显式执行
-`./scripts/dev-services.sh migrate-storage`。迁移只向空目标复制并校验，不删除源目录。
-
-需要登录后自动恢复稳定栈时安装用户级 LaunchAgent：
+默认 `compose.yml` 只包含 `db,redis`。FastAPI、Celery 和 Next.js 分别在三个终端运行：
 
 ```bash
-./scripts/install-macos-launch-agent.sh install
+# 终端 A
+cd backend
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-完整的权限前置、日志、局域网边界和故障处理见
-[Mac Docker Compose 运行指南](docs/guides/Mac-Docker-Compose运行指南.md)。
+```bash
+# 终端 B
+cd backend
+.venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo --loglevel=info
+```
 
-## 从零开始部署
+```bash
+# 终端 C
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+cd frontend
+npm run dev -- --hostname 127.0.0.1 --port 3000
+```
 
-核心 Compose 在 Mac、Linux 和 WSL 上使用同一份服务拓扑。下面的步骤是绕过
-Compose 的手工宿主部署，仅用于排错或迁移，不是推荐开发环境。
+应用日志留在各自终端；Ctrl-C 结束应用。基础设施停止使用
+`./scripts/dev-services.sh stop`，禁止 `down -v`。Docker Engine 登录启动由 Docker
+Desktop 自身负责，仓库不安装 LaunchAgent。完整说明见
+[Mac 原生开发与 Docker 基础设施运行指南](docs/guides/Mac-Docker-Compose运行指南.md)。
 
-> 各平台应优先使用上面的 Compose 入口；Mac 的简明适配说明见
-> [macOS 部署指南](docs/guides/macOS部署指南.md)。
+## 可选全应用 Compose
 
-### 1. 获取代码
+Linux/容器交付验证、完整镜像构建或原生环境回退使用独立入口：
+
+```bash
+./scripts/integration-services.sh doctor
+./scripts/integration-services.sh start
+./scripts/integration-services.sh status
+./scripts/integration-services.sh logs
+./scripts/integration-services.sh stop
+```
+
+`integration-services.sh dev` 使用 `compose.integration.dev.yml` 运行 Compose Watch。
+integration `stop` 移除容器和网络但不带 `-v`，三个命名卷保持。默认入口不会分派
+integration 命令，也不会管理应用进程。
+
+## 从零开始准备 Mac 工作树
+
+### 1. 获取代码并确认工具
 
 ```bash
 git clone <仓库地址> math-agent
 cd math-agent
+python3.14 --version
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+node --version
+docker version
+docker compose version
 ```
 
-### 2. 启动 PostgreSQL 与 Redis
-
-确保两者在本机监听默认端口（PostgreSQL `5432`、Redis `6379`），并创建数据库：
+### 2. 生成配置和依赖
 
 ```bash
-# 以 psql 为例，创建空库（库名需与 DATABASE_URL 一致，默认 questionbank）
-createdb questionbank
-# 或在 psql 中： CREATE DATABASE questionbank;
+./scripts/dev-services.sh init-env
+./scripts/dev-services.sh bootstrap
+./scripts/dev-services.sh export-storage  # 仅在 doctor 要求时
 ```
 
-Docker 起依赖的最小示例：
+### 3. 启动与验证
 
 ```bash
-docker run -d --name math-pg  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=questionbank -p 5432:5432 postgres:16
-docker run -d --name math-redis -p 6379:6379 redis:7
-```
-
-### 3. 配置后端环境变量
-
-项目已提供 `backend/.env.example`，复制为 `.env` 后按需修改（每项含义见[环境变量参数详解](#环境变量参数详解)）：
-
-```bash
+./scripts/dev-services.sh start
+./scripts/dev-services.sh doctor
 cd backend
-cp .env.example .env   # Windows PowerShell: Copy-Item .env.example .env
+.venv/bin/python -m alembic upgrade head
 ```
 
-至少要确认 / 填写以下几项：
-
-- `DATABASE_URL_ASYNC` / `DATABASE_URL_SYNC`：指向第 2 步创建的库。
-- `REDIS_URL`：Redis 地址。
-- `MINERU_TOKEN`：真实解析所需，留空则解析阶段不可用。
-- `LLM_API_URL` / `LLM_API_KEY`：LLM 能力所需（单模型场景只配这组即可）。
-- `JWT_SECRET`：生产环境务必改成随机强密钥。
-
-### 4. 安装后端依赖并初始化数据库
-
-```bash
-# 仍在 backend/ 目录下
-python -m venv .venv
-source .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-alembic upgrade head             # 建表 / 迁移到最新版本
-```
-
-### 5. 启动后端与 Celery Worker
-
-```bash
-# 终端 A：API 服务
-uvicorn app.main:app --reload
-
-# 终端 B：异步解析 Worker（同样先激活 .venv）
-celery -A app.tasks.celery_app worker --loglevel=info
-```
-
-后端健康检查：<http://127.0.0.1:8000/api/v1/health>，返回正常即代表 API 与数据库连接就绪。
-
-> Windows 上 Celery 默认 prefork 池可能不稳定，建议手工启动时加 `--pool=solo`。
-
-### 6. 启动前端
-
-```bash
-cd ../frontend
-npm ci
-# 如后端不在默认地址，需先设置 NEXT_PUBLIC_API_BASE_URL（见参数详解）
-npm run dev
-```
-
-默认访问地址：<http://127.0.0.1:3000>，前端默认请求 `http://127.0.0.1:8000/api/v1`。
-
-### 7. 验证
-
-打开前端导入页上传一份样例资料，观察任务状态推进；或参考 `docs/guides/前后端联调测试指南.md` 做导入三阶段实测。
+再按上面的三个终端命令启动应用。默认地址为前端
+<http://127.0.0.1:3000/imports>、API
+<http://127.0.0.1:8000/api/v1/health>。真实导入前阅读
+[前后端联调测试指南](docs/guides/前后端联调测试指南.md)。
 
 ## 环境变量参数详解
 
@@ -229,7 +218,7 @@ npm run dev
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `STORAGE_ROOT` | `storage` | 上传文件与解析产物的本地根目录 |
+| `STORAGE_ROOT` | `storage` | 从 `backend/` 运行时对应 `backend/storage` |
 | `MAX_FILE_SIZE_MB` | `100` | 单文件大小上限（MB） |
 | `MAX_PAGES` | `200` | 单文件页数上限 |
 | `LIBREOFFICE_PATH` | 空 | `soffice` 可执行文件路径，DOCX 转 PDF 兜底用；留空则尝试从 PATH 查找 |
@@ -288,7 +277,7 @@ npm run dev
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `NEXT_PUBLIC_API_BASE_URL` | `http://127.0.0.1:8000/api/v1` | 前端请求的后端 API 基址；后端非默认地址时需设置（一键脚本会自动注入） |
+| `NEXT_PUBLIC_API_BASE_URL` | `http://127.0.0.1:8000/api/v1` | 前端请求后端的 API 基址；未设置时浏览器直连该回环地址，可显式覆盖 |
 
 ## 常用测试与检查
 
@@ -296,15 +285,19 @@ npm run dev
 
 ```bash
 cd backend
-python -m pytest tests/ -v
-ruff check app/ tests/
-alembic upgrade head
+.venv/bin/ruff check app/ tests/
+AUTH_BYPASS_FOR_TEST=0 .venv/bin/python -m pytest tests/ -v
+.venv/bin/python -m alembic upgrade head
 ```
+
+后端数据库测试只允许使用自动派生的 `questionbank_test`。本机存在后台并发 fixture 时，
+按测试文件串行执行，禁止把清理事务指向 `questionbank`。
 
 ### 前端
 
 ```bash
 cd frontend
+export PATH="$(brew --prefix node@24)/bin:$PATH"
 npm run lint
 npm test
 npm run build

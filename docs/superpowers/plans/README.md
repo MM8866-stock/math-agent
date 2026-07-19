@@ -18,6 +18,7 @@
 
 ## 已替代的运行计划
 
+- [2026-07-17-question-bank-portable-container-runtime.md](2026-07-17-question-bank-portable-container-runtime.md)：已由 Mac 原生环境计划替代，仅保留可选集成实现证据与历史追溯。
 - [2026-07-17-question-bank-runtime-compose.md](2026-07-17-question-bank-runtime-compose.md)：已由 Mac 环境基线与同源 API 计划替代，仅供历史追溯。
 - [2026-07-17-question-bank-wsl-operations.md](2026-07-17-question-bank-wsl-operations.md)：已由 Mac 环境基线计划替代，仅供历史追溯。
 - [2026-07-14-question-bank-v1-operational-closure.md](2026-07-14-question-bank-v1-operational-closure.md)：已迁移的历史总计划，仅供追溯。

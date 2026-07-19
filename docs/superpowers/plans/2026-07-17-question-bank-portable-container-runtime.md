@@ -1,5 +1,9 @@
 # 共享题库平台无关容器运行环境 Implementation Plan
 
+> **状态：已由 Mac 原生环境计划替代，仅供历史追溯。** 本计划中的全应用 Compose
+> 资产仍可作为可选集成实现证据，但“宿主只需 Docker”、`compose.dev.yml`、默认
+> `dev-services.sh dev`、`migrate-storage` 与仓库 LaunchAgent 不再是当前执行入口。
+
 > **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for this approved Goal.
 
 **Goal:** 建立依赖归属项目、宿主只需 Docker、稳定与开发模式一致且由 Mac launchd 可选恢复的平台无关运行环境。

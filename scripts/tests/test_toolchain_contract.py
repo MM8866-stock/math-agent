@@ -124,6 +124,26 @@ class ToolchainContractTests(unittest.TestCase):
         self.assertIn("DEBIAN_MIRROR:", compose)
         self.assertIn("DEBIAN_SECURITY_MIRROR:", compose)
 
+    def test_alembic_default_url_uses_project_settings_without_overriding_explicit_urls(
+        self,
+    ) -> None:
+        alembic_env = (REPO_ROOT / "backend" / "alembic" / "env.py").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("from app.config import settings", alembic_env)
+        self.assertIn("runtime_database_url = settings.DATABASE_URL_SYNC", alembic_env)
+        self.assertIn(
+            'config.get_main_option("sqlalchemy.url") == default_database_url',
+            alembic_env,
+        )
+        self.assertNotIn('os.getenv("DATABASE_URL_SYNC")', alembic_env)
+
+    def test_celery_beat_schedule_is_ignored_as_a_native_runtime_artifact(self) -> None:
+        gitignore = _non_comment_lines(REPO_ROOT / ".gitignore")
+
+        self.assertIn("backend/celerybeat-schedule*", gitignore)
+
 
 if __name__ == "__main__":
     unittest.main()

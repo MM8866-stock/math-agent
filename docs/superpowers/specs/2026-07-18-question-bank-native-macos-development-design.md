@@ -188,8 +188,9 @@ Watch 覆盖只与该文件配套。它用于：
 
 集成栈继续使用 `.env.runtime` 和三个命名卷，但不能覆盖、移动或删除 Mac 原生
 `backend/.env`、`.venv`、`node_modules` 或 `backend/storage`。文档必须把它标为可选
-集成模式，不能再写成 Mac 推荐开发路径。现有 `dev-services.sh` 和 LaunchAgent 安装器
-须从默认文档移除；保留的集成入口必须以 `integration` 命名，避免误导。
+集成模式，不能再写成 Mac 推荐开发路径。旧全应用 `dev-services.sh` 的命令语义和
+LaunchAgent 安装器须从默认文档移除；`dev-services.sh` 只保留原生环境与默认
+db/redis 基础设施职责，可选全应用入口必须以 `integration` 命名，避免误导。
 
 ## 6. Bootstrap 与 Doctor
 

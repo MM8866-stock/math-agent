@@ -1,157 +1,198 @@
-# Mac Docker Compose 运行指南
+# Mac 原生开发与 Docker 基础设施运行指南
 
-本指南说明 Math Agent 的平台无关容器环境在 Mac 上如何运行。核心
-`compose.yml`、`compose.dev.yml`、Dockerfile 和 `.env.runtime` 不包含 Mac 设备、
-CPU 架构或用户目录假设；Docker Desktop 是 Mac 运行时，LaunchAgent 只是可选的
-登录恢复适配层。
+本指南是 Math Agent 在 Mac 上的日常开发事实源。FastAPI、Celery、Next.js 和 ZJW
+Playwright 在宿主运行；Docker Desktop 只提供 PostgreSQL 与 Redis。六服务 Compose
+仍可用于集成、交付和回退，但不承担日常源码开发。
 
-## 1. 前置条件
-
-1. 安装并启动 Docker Desktop，完成首次许可与特权授权。
-2. 确认 `docker version` 与 `docker compose version` 成功。宿主不需要安装 Python、
-   Node.js、PostgreSQL、Redis、Playwright、`libmagic` 或项目包。
-3. 允许 Docker Desktop 访问仓库目录。仓库位于 `~/Documents` 时，在 macOS
-   “系统设置 -> 隐私与安全性 -> 文件与文件夹”中允许 Docker 访问 Documents，
-   并确认 Docker Desktop 文件共享覆盖该目录。
-
-脚本等待 Docker Engine 的默认上限为 180 秒。Engine 未就绪时，Mac 适配逻辑会
-通过 `open -gja Docker` 请求启动 Docker Desktop，但不会绕过 GUI 许可或系统权限。
-
-## 2. 项目归属的运行环境
-
-镜像内保持与仓库一致的目录边界：
+## 1. 运行拓扑
 
 ```text
-/workspace/backend/.venv
-/workspace/frontend/node_modules
-/workspace/scripts/zjw/node_modules
+Docker Desktop
+  PostgreSQL 16 + pgvector  -> 127.0.0.1:5432
+  Redis 7                   -> 127.0.0.1:6379
+
+Mac 原生进程
+  FastAPI                   -> 127.0.0.1:8000
+  Celery worker + beat      -> PostgreSQL / Redis
+  Next.js                   -> 127.0.0.1:3000
+  ZJW Playwright            -> 项目本地包 + 共享 Chromium 缓存
 ```
 
-这些依赖分别由 `backend/requirements.txt`、`frontend/package-lock.json` 和
-`scripts/zjw/package-lock.json` 构建。宿主 `.venv`、`.next` 与 `node_modules` 不进入
-构建上下文，也不挂载到容器。稳定与开发模式使用相同的 backend/ZJW 依赖。
+默认 `compose.yml` 的服务集合精确为 `db,redis`。完整容器拓扑位于
+`compose.integration.yml`，Watch 覆盖位于 `compose.integration.dev.yml`。
 
-基础镜像和包源是非秘密构建参数，可按网络环境覆盖；默认 npm 与 PyPI 使用当前国内
-镜像，已有本地镜像优先使用，缺失时才拉取。项目不会修改 `~/.docker/config.json`。
+## 2. 共享工具与项目依赖
 
-## 3. 运行配置与预检
+Mac 共享能力：
 
-`start` 和 `dev` 先构建轻量 runtime-tools 镜像，再创建或复用仓库根目录的
-`.env.runtime`。该文件是 Compose 的唯一配置输入，权限为 `0600`，已被 Git 和
-Docker 构建上下文忽略。首次初始化会生成数据库、Redis 和加密所需配置，外部 Token
-保持为空；已有值不会被覆盖。
+- Python `3.14.x`；
+- Node.js `24.x` LTS 与 npm `11.x`；
+- Docker Desktop 与 Docker Compose；
+- `libmagic`；
+- `~/Library/Caches/ms-playwright` 中的 Chromium revision `1223`。
 
-`backend/.env` 不是启动前置。若它存在，初始化器只迁移受支持的旧 Token 字段；若要
-指定其他旧配置文件，可设置 `MATH_AGENT_SOURCE_ENV_FILE`。不要打印运行文件内容：
+项目本地生成依赖：
+
+```text
+backend/.venv
+frontend/node_modules
+scripts/zjw/node_modules
+```
+
+版本分别由 `backend/requirements-dev.txt`、两个 `package-lock.json` 和精确的
+Playwright `1.60.0` 决定。WSL/Linux 生成的 `.venv`、SWC 或 Playwright 原生模块
+不能复制到 Mac。浏览器缓存可以跨项目共享，`node_modules` 和 `.venv` 不共享。
+
+仓库脚本不安装或升级 Homebrew，不修改用户 npm/pip registry、Docker daemon、
+Keychain 或系统隐私权限。使用 Homebrew Node 24 时先在当前 shell 执行：
 
 ```bash
-stat -f '%Lp' .env.runtime
-git check-ignore .env.runtime
+export PATH="$(brew --prefix node@24)/bin:$PATH"
 ```
 
-`start` 和 `dev` 会自动执行聚合预检。环境已初始化后也可单独运行：
+## 3. 配置职责
+
+`backend/.env` 是原生 FastAPI、Celery、Alembic、测试和默认 db/redis Compose 的本机
+配置，权限必须为 `0600`。数据库和 Redis URL 使用 `127.0.0.1`。该文件被 Git 与
+Docker build context 忽略，不得打印或提交。
+
+`.env.runtime` 只属于可选全应用 Compose。它使用容器网络主机名 `db`、`redis`，不能
+与 `backend/.env` 混用。初始化只补缺失键，不覆盖已有配置：
+
+```bash
+./scripts/dev-services.sh init-env
+stat -f '%Lp' backend/.env
+git check-ignore backend/.env .env.runtime
+```
+
+如果现有 `.env.runtime` 可用，`init-env` 会保留批准的秘密键并生成本机 URL；输出只
+报告键名和动作，不显示值。
+
+## 4. Storage 无损导出
+
+原生应用使用 `backend/storage`。旧容器数据保留在
+`math-agent-storage-data`，显式导出命令为：
+
+```bash
+./scripts/dev-services.sh export-storage
+```
+
+导出契约：
+
+- 源卷只读挂载，不创建、删除或 chown 源卷；
+- 目标使用当前 Mac 用户 UID/GID；
+- 只接受空目标或摘要完全一致的目标；
+- 比较路径、文件内容、文件数和总字节数；
+- 拒绝符号链接、源变化、复制校验失败和并发目标冲突；
+- 写入 `.math-agent-storage-export.json` 后重复执行幂等。
+
+doctor 的 storage 状态为 `no_data|export_required|ready|conflict`。只有 `no_data` 和
+`ready` 能启动基础设施；不得通过删除目标或数据卷绕过 `conflict`。
+
+## 5. Bootstrap 与 Doctor
+
+首次准备：
+
+```bash
+./scripts/dev-services.sh init-env
+./scripts/dev-services.sh bootstrap
+```
+
+`bootstrap` 先一次检查全部共享前置，再原子准备 Python、frontend、ZJW 三个依赖域。
+失败不会替换上一套有效依赖，也不会触碰 `.env`、storage 或数据卷。
+
+只读检查：
 
 ```bash
 ./scripts/dev-services.sh doctor
 ```
 
-doctor 一次检查 Docker CLI、Compose、Engine、runtime-tools、运行配置权限、storage
-迁移状态、稳定和开发 Compose 契约，完成全部检查后统一返回。它不创建或删除应用
-容器和数据卷，输出不包含 Token、密码、连接串或完整容器环境。
+doctor 聚合报告 Python/Node/npm、Docker、`libmagic`、venv/lock、SWC、Playwright、
+Chromium、配置权限、数据库/Redis 端口与凭据和 storage 状态。它不显示秘密，也不启动
+应用进程。
 
-## 4. Storage 初始化与旧数据迁移
+## 6. 默认基础设施命令
 
-应用 storage 使用外部命名卷 `math-agent-storage-data`。空的旧目录会在首次
-`start/dev` 中自动初始化卷和 UID/GID；如果旧 `backend/storage` 非空，doctor 会阻止
-服务启动，必须先显式执行：
-
-```bash
-./scripts/dev-services.sh migrate-storage
-```
-
-迁移仅在目标卷为空时复制，拒绝符号链接和未知非空目标，完成后校验文件数与总字节数
-并写入幂等标记。源目录不会被删除。迁移完成后，业务运行产生的新文件可以正常变化；
-标记只保证旧迁移源没有被悄悄替换。
-
-## 5. 服务命令
-
-所有命令都在仓库根目录执行：
+所有命令在仓库根目录执行：
 
 ```bash
 ./scripts/dev-services.sh start
-./scripts/dev-services.sh dev
 ./scripts/dev-services.sh status
 ./scripts/dev-services.sh logs
 ./scripts/dev-services.sh stop
 ```
 
-- `start`：构建并启动稳定镜像。
-- `dev`：先在后台启动开发栈，再在当前终端前台运行 `docker compose watch --no-up`。
-- `status`：读取六个固定服务的状态。
-- `logs`：跟随最近 200 行 Compose 日志；日志可能包含业务输入，不要提交到 Git。
-- `stop`：移除容器与孤儿容器，不删除三个数据卷。
+- `start`：只创建或启动 `db,redis`，先执行 storage 门禁；
+- `status`：只读取 `db,redis`；
+- `logs`：只跟随 PostgreSQL/Redis 最近 200 行；
+- `stop`：只停止 `db,redis`，不删除容器或卷。
 
-固定服务为 `db`、`redis`、`migrate`、`backend`、`celery` 和 `frontend`。
-`migrate` 成功退出属于正常状态，其余五个长期服务应为 healthy。
+默认入口不接受 `dev`、`migrate-storage` 或 `integration-*` 通配命令，不启动 Uvicorn、
+Celery 或 Next.js，也不使用 `--remove-orphans`。切换期间出现 stopped integration
+orphan 提示属于预期，禁止用 volume 删除参数“清理”。
 
-开发模式不使用源码 bind mount 或依赖卷。Compose Watch 按职责同步：
+Docker Desktop 的登录启动由 Docker Desktop 自身负责。仓库不安装 LaunchAgent；
+访问 `~/Documents` 的 LaunchAgent 已实测会被 TCC 拒绝。
 
-- backend app：同步后由 Uvicorn reload 加载；依赖清单变化时重建。
-- Celery：backend 或 ZJW 源码变化后同步并重启。
-- ZJW：同步脚本源码；package manifest/lockfile 变化时重建。
-- frontend：同步 `frontend/src`；package manifest、lockfile 或顶层构建配置变化时重建。
+## 7. 原生应用命令
 
-运行 `dev` 的终端必须保持打开。Ctrl-C 只结束 Watch，不停止容器；随后可执行
-`status`、重新运行 `dev`，或用统一的 `stop` 停止服务。LaunchAgent 永远只调用稳定
-`start`，不会运行 Watch。
-
-默认访问地址：
-
-- 前端：<http://127.0.0.1:3000>
-- 后端健康检查：<http://127.0.0.1:8000/api/v1/health>
-- PostgreSQL：`127.0.0.1:5432`
-- Redis：`127.0.0.1:6379`
-
-## 6. 局域网前端
-
-默认所有发布端口只绑定 `127.0.0.1`。确需从可信局域网访问前端时，可显式执行：
+基础设施和 doctor 通过后，在三个独立终端运行：
 
 ```bash
-MATH_AGENT_FRONTEND_BIND_ADDRESS=0.0.0.0 \
-  ./scripts/dev-services.sh start
+# 终端 A：迁移与 API
+cd backend
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
-
-该设置只开放前端 `3000`，后端 `8000` 仍绑定本机。当前开发环境使用管理员旁路，
-因此能访问该前端的局域网用户将拥有管理员能力；不要在不可信网络开启此选项。
-
-## 7. LaunchAgent 登录恢复
-
-安装前先检查生成的 plist：
 
 ```bash
-./scripts/install-macos-launch-agent.sh --print-plist | plutil -lint -
+# 终端 B：worker + beat
+cd backend
+.venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo --loglevel=info
 ```
-
-管理用户级 LaunchAgent：
 
 ```bash
-./scripts/install-macos-launch-agent.sh install
-./scripts/install-macos-launch-agent.sh status
-./scripts/install-macos-launch-agent.sh restart
-./scripts/install-macos-launch-agent.sh uninstall
+# 终端 C：前端
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+cd frontend
+npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-单元名为 `com.math-agent.compose`，登录时只调用当前仓库绝对路径下的
-`dev-services.sh start`。它不传入秘密，不安装项目依赖，也不执行源码同步。日志位于：
+ZJW 脚本从 `scripts/zjw/node_modules` 加载本地 Playwright，不允许裸
+`npm exec playwright` 临时下载新版本。健康检查：
 
-```text
-~/Library/Logs/math-agent/compose.out.log
-~/Library/Logs/math-agent/compose.err.log
+```bash
+curl --fail http://127.0.0.1:8000/api/v1/health
+curl --fail --head http://127.0.0.1:3000/imports
+cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
 ```
 
-## 8. 数据保留与升级
+应用日志留在对应终端。结束时分别 Ctrl-C，再按需停止基础设施。
 
-稳定状态只使用三个业务数据卷：
+## 8. 可选全应用 Compose 与回退
+
+需要 Linux/容器交付、完整镜像构建或原生环境回退时使用独立入口：
+
+```bash
+./scripts/integration-services.sh doctor
+./scripts/integration-services.sh start
+./scripts/integration-services.sh status
+./scripts/integration-services.sh logs
+./scripts/integration-services.sh stop
+```
+
+开发 Watch 使用 `./scripts/integration-services.sh dev`，只匹配 integration 两份
+Compose 文件。`stop` 执行不带 `-v` 的 `down`，会移除集成容器和网络，但保留三个
+命名卷。默认入口与 integration 入口不能混用通配命令。
+
+回退顺序：停止三个原生终端 → `dev-services.sh stop` →
+`integration-services.sh start`。恢复日常路径时执行
+`integration-services.sh stop` → `dev-services.sh start`，并复核卷创建时间和
+Alembic head。
+
+## 9. 数据保护与升级
+
+必须长期保留：
 
 ```text
 math-agent-postgres-data
@@ -159,20 +200,28 @@ math-agent-redis-data
 math-agent-storage-data
 ```
 
-拉取代码后再次执行 `start` 或 `dev` 会按锁文件重建变更镜像，并在应用服务启动前
-运行 `alembic upgrade head`。`.env.runtime` 已有值和三个数据卷保持不变。常规操作
-只使用 `stop`，不得执行 `down -v`。旧的 frontend/ZJW 依赖卷不再使用，确认新镜像
-运行无误后才可由操作人员显式清理。
+常规命令不得执行 `down -v`、`docker volume rm` 或重建上述卷。升级前后记录：
 
-## 9. 常见问题
+```bash
+docker volume inspect math-agent-postgres-data math-agent-redis-data \
+  math-agent-storage-data --format '{{.Name}} {{.CreatedAt}}'
+cd backend && .venv/bin/python -m alembic current
+```
 
-| 现象 | 原因与处理 |
+后端测试使用派生库 `questionbank_test`，不得把 fixture `TRUNCATE` 指向
+`questionbank`。本机全量测试若涉及后台线程，应按独立串行批次运行，避免测试库清理
+事务互相死锁。
+
+## 10. 常见问题
+
+| 现象 | 处理 |
 | --- | --- |
-| 容器停在 `created`，仓库目录不可访问 | 为 Docker Desktop 授予 Documents/仓库目录访问权限，然后重试。 |
-| 拉取公共镜像时出现 Keychain `-25293` | 解锁当前 Mac 用户会话并重新运行；不要把凭据写进仓库。 |
-| `Docker Desktop 未在 180 秒内就绪` | 打开 Docker Desktop，完成许可或系统授权，再执行原命令。 |
-| doctor 的 `runtime storage` 失败 | 非空旧目录先运行 `migrate-storage`；未知非空目标必须人工核对，不要删除卷绕过。 |
-| `cannot take exclusive lock` | 另一个 Compose Watch 仍在运行；回到原终端 Ctrl-C，确认进程退出后重试。 |
-| `migrate` 服务非零退出 | 用 `logs` 查看 Alembic 错误；不要删除 PostgreSQL 卷规避迁移。 |
-| 端口已被占用 | 停止来源明确的占用服务；不要复用来源不明的数据库或应用进程。 |
-| `.env.runtime` 初始化失败 | 确认仓库目录可写且 Docker 可访问；显式指定旧配置时还需确认该文件存在。 |
+| `node` 不是 24.x | 在当前 shell 把 `$(brew --prefix node@24)/bin` 放到 PATH 首位。 |
+| doctor 报 `export_required` | 执行一次 `dev-services.sh export-storage`；不要删除源卷。 |
+| doctor 报 `conflict` | 停止并核对本机目标/marker；禁止自动覆盖。 |
+| Docker Desktop 未就绪 | 打开 Docker Desktop，完成许可与目录授权后重试。 |
+| 公共镜像出现 Keychain 错误 | 解锁当前用户会话；不要把凭据写入仓库。 |
+| 8000/3000 被占用 | 先确认来源，再停止旧 integration 应用或原生进程。 |
+| Alembic 连接到默认凭据 | 从 `backend/` 运行项目 venv 的 Alembic，并确认 `backend/.env` 为 `0600`。 |
+| pytest 出现 `TRUNCATE` deadlock | 确认使用 `questionbank_test`，关闭残留测试进程，按测试文件串行运行。 |
+| 需要容器应用日志 | 使用 `integration-services.sh logs`，不要让默认入口管理应用日志。 |

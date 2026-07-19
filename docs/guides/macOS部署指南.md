@@ -1,56 +1,87 @@
 # macOS 部署指南
 
-Math Agent 在当前 Mac 上统一采用 Docker Desktop + Docker Compose 运行，用户级
-LaunchAgent 负责登录后的稳定栈恢复。宿主机需要 Python 3.11+ 执行运行配置
-初始化；Node、PostgreSQL、Redis、Playwright、`libmagic` 和应用依赖均在容器内。
+Math Agent 的 Mac 日常开发采用原生 FastAPI、Celery、Next.js 和项目本地依赖；
+Docker Desktop 只运行 PostgreSQL 16 + pgvector 与 Redis 7。全应用 Compose 保留为
+可选集成/交付路径，不是默认开发环境。
 
-## 快速启动
+## 快速准备
 
-1. 安装并打开 Docker Desktop，完成首次许可与系统授权。
-2. 安装 Python 3.11+。
-3. 允许 Docker Desktop 访问仓库所在的 Documents 目录。
-4. 准备本机 `backend/.env`。
-5. 在仓库根目录执行：
+共享工具链基线为 Python 3.14.x、Node 24.x、npm 11.x、Docker Desktop、
+`libmagic` 和 Playwright 1.60.0 对应的 Chromium 缓存。仓库不会自动修改 Homebrew、
+npm/pip 全局配置、Docker daemon、Keychain 或 macOS 权限。
+
+在仓库根目录执行：
 
 ```bash
-python3 --version
-docker version
-docker compose version
-./scripts/dev-services.sh start
-./scripts/dev-services.sh status
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+./scripts/dev-services.sh init-env
+./scripts/dev-services.sh bootstrap
+./scripts/dev-services.sh doctor
 ```
 
-访问 <http://127.0.0.1:3000>，并用下列命令核对后端：
+如果 doctor 报告 `storage status: export_required`，在启动基础设施前显式运行：
+
+```bash
+./scripts/dev-services.sh export-storage
+```
+
+导出以 `math-agent-storage-data` 为只读源，只写 `backend/storage`；重复执行幂等，
+冲突时停止，源卷不会删除。
+
+storage 为 `ready` 或 `no_data` 后启动基础设施并复检：
+
+```bash
+./scripts/dev-services.sh start
+./scripts/dev-services.sh doctor
+```
+
+## 启动应用
+
+基础设施健康后，在三个独立终端运行：
+
+```bash
+# 终端 A
+cd backend
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# 终端 B
+cd backend
+.venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo --loglevel=info
+```
+
+```bash
+# 终端 C
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+cd frontend
+npm run dev -- --hostname 127.0.0.1 --port 3000
+```
+
+访问 <http://127.0.0.1:3000/imports>，并验证：
 
 ```bash
 curl --fail http://127.0.0.1:8000/api/v1/health
+cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
 ```
 
-开发模式、日志和停止命令：
+应用日志留在各自终端。结束应用用 Ctrl-C；基础设施使用
+`./scripts/dev-services.sh stop`，不得执行 `docker compose down -v`。
+
+## 登录启动与集成路径
+
+Docker Engine 的登录启动由 Docker Desktop 自身设置。仓库不再提供 LaunchAgent；
+实际验证表明 `~/Documents` 下的仓库 LaunchAgent 会受 macOS TCC 限制。
+
+需要验证完整容器交付拓扑时使用：
 
 ```bash
-./scripts/dev-services.sh dev
-./scripts/dev-services.sh logs
-./scripts/dev-services.sh stop
+./scripts/integration-services.sh start
+./scripts/integration-services.sh status
+./scripts/integration-services.sh stop
 ```
 
-`stop` 保留 PostgreSQL/Redis 命名卷与 `backend/storage`，不得改用
-`docker compose down -v`。
-
-## 登录恢复
-
-```bash
-./scripts/install-macos-launch-agent.sh --print-plist | plutil -lint -
-./scripts/install-macos-launch-agent.sh install
-./scripts/install-macos-launch-agent.sh status
-```
-
-LaunchAgent 只请求 Docker Desktop 启动并有界等待，不会绕过 GUI 许可或 macOS
-隐私权限。完整的运行配置、局域网边界、日志、卸载和排错说明见
-[Mac Docker Compose 运行指南](./Mac-Docker-Compose运行指南.md)。
-
-## 测试与联调
-
-自动化命令以 [CI 工作流](../../.github/workflows/ci.yml) 为准；真实导入与页面验收
-遵循[前后端联调测试指南](./前后端联调测试指南.md)。真实 MinerU、模型和组卷网
-调用需要单独配置与授权，不属于环境启动检查。
+完整配置、依赖归属、回退和排错见
+[Mac 原生开发与 Docker 基础设施运行指南](./Mac-Docker-Compose运行指南.md)。真实
+MinerU、模型和组卷网调用需要单独配置与授权，不属于环境启动检查。

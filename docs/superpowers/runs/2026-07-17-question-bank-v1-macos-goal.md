@@ -14,14 +14,14 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 
 ## 当前里程碑
 
-Mac 原生开发环境设计已批准，五份当前实施计划已提交并经只读 Reviewer 修正执行
-闭环。环境 Task 1 至 Task 5 已完成；当前进入 Task 6：切换原生进程并独立验收 Mac
-环境，同时把日常文档与可选 integration 路径对齐。
+Mac 原生开发环境 Task 1 至 Task 6 已完成独立验收：日常路径固定为 Mac 原生
+FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis；六服务 Compose
+只保留为显式 integration/回退路径，仓库 LaunchAgent 已退出当前方案。当前进入下一
+里程碑：复核并执行同源 API 计划。
 
-隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍作为迁移期间的可回退集成
-环境保留；三个命名卷未删除或重建。Task 2 的原生依赖已完成实机 bootstrap，现有
-五个容器仍健康运行；Task 4 只执行了 storage 只读源导出与 doctor，Task 6 才执行
-真实 Compose 生命周期切换。
+隔离分支为 `codex/mac-runtime-v1`。三个命名卷未删除或重建，默认 `db,redis` 健康，
+Alembic 为 `0019_provider_revisions (head)`，storage 为 `ready`。原生应用健康采样和
+integration 回退演练均已完成，三类原生应用进程已停止且 8000/3000 端口释放。
 
 ## 已完成提交与验证
 
@@ -72,6 +72,13 @@ Mac 原生开发环境设计已批准，五份当前实施计划已提交并经�
   Renderer 15 项、全 app Ruff、编译检查和服务路径扫描通过；实际 timeout/cancel
   子树无残留。全量 pytest 曾有 664 项通过，但其余运行受现有测试库 fixture 并发
   `TRUNCATE` 锁竞争影响，未把该不稳定门禁计为 Task 5 通过。
+- 环境 Task 6（本提交）：Alembic 默认入口改为安全读取项目 Settings，同时保留显式
+  测试 URL；Mac 原生 Uvicorn、Celery worker + beat、Next.js 与 Chromium smoke
+  通过，integration 六服务回退和恢复默认 `db,redis` 通过。scripts 66 项、后端按
+  文件隔离串行的 683 项 pytest、Ruff、前端 lint/34 项 Vitest/build、Compose 展开与
+  Doctor 20/20 通过；三卷创建时间、两份 env 哈希、Alembic head 和 storage 摘要保持。
+  README、AGENTS、三份活动指南和历史计划状态已对齐当前原生入口；验收未提交真实
+  外部请求或执行 GitHub push。
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
@@ -85,27 +92,22 @@ Mac 原生开发环境设计已批准，五份当前实施计划已提交并经�
 
 ## 当前真实问题
 
-当前没有设计决策阻塞。Task 6 必须在不停止现有健康容器的前提下完成 native API、
-Celery、Next.js 健康验收，并保留 integration 回退；默认端口、卷、Alembic head 与
-storage marker 都要有前后证据。
+当前没有环境设计决策阻塞。下一里程碑必须以当前前端事实为起点：浏览器客户端仍默认
+直连 `http://127.0.0.1:8000/api/v1`，`next.config.ts` 尚无同源 rewrite；不得把计划
+目标误写成已实现状态。
 
 ## 唯一下一步
 
-先复核 Task 6 的安全 env 加载入口与当前 Docker Desktop/端口状态，完成 Alembic head
-核对；随后按计划启动原生 FastAPI、Celery（macOS `--pool=solo`）和 Next.js，运行
-健康、回退与文档验收。
+读取已批准的同源 API spec 与实施计划，按当前 Mac 原生拓扑复核接口、测试和提交
+边界；无阻塞后从第一个逻辑批次进入聚焦 RED/GREEN。
 
 ## 后续事项
 
 - 真实模型调用、真实组卷网 batch 与 GitHub push 均在执行前另行取得授权。
-- 当前全应用 Compose、三个命名卷和 `.env.runtime` 在原生迁移完成前不得删除。
-- 原生迁移必须先生成 `backend/.env`、安全导出 storage、准备三套项目依赖，再停止
-  8000/3000 容器进程；失败时恢复旧集成栈，不重建数据库或删除卷。
-- Task 6 原生 Alembic 命令必须安全加载 `backend/.env`：当前 `alembic/env.py` 只读取
-  已导出的 `DATABASE_URL_SYNC`，直接运行命令会回退到 ini；需在切换验收前固定入口，
-  且不得把连接串写入命令输出或仓库。
+- 可选全应用 Compose、三个命名卷和 `.env.runtime` 继续保留；任何常规命令都不得
+  `down -v`、删除卷或输出秘密。
 - 后端全量 pytest 在 Mac 上需要串行隔离 `questionbank_test` 的清理事务；并发后台
-  fixture 会造成 `TRUNCATE` deadlock。Task 6 最终门禁应使用隔离测试数据库/串行批次，
-  不得连接或清理 `questionbank` 业务库。
-- 同源 API、临时 Embedding、受限导入与最终验收计划在环境计划之后按最新拓扑复核，
-  仅修改因环境职责变化而失效的接口，不扩大既有业务范围。
+  fixture 会造成 `TRUNCATE` deadlock；继续使用按测试文件隔离的串行门禁，不得连接
+  或清理 `questionbank` 业务库。
+- 同源 API、临时 Embedding、受限导入与最终验收按五份当前计划顺序执行，只修改因
+  环境职责变化而失效的接口，不扩大既有业务范围。

@@ -46,6 +46,7 @@ backend/*.db
 backend/*.sqlite
 backend/*.sqlite3
 backend/dump.rdb
+backend/celerybeat-schedule*
 storage/
 mineru_extracted/
 playwright-report/
