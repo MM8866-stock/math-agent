@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
+import scripts.runtime_env as runtime_env_module
 from scripts.runtime_env import RuntimeEnvResult, initialize_runtime_env
 
 
@@ -26,6 +27,19 @@ EXPECTED_KEYS = (
     "REDIS_URL",
     "MINERU_TOKEN",
     "SILICONFLOW_API_KEY",
+    "MODEL_SECRET_ENCRYPTION_KEY",
+)
+NATIVE_EXPECTED_KEYS = (
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_DB",
+    "DATABASE_URL_ASYNC",
+    "DATABASE_URL_SYNC",
+    "REDIS_URL",
+    "AUTH_BYPASS_FOR_TEST",
+    "MINERU_TOKEN",
+    "SILICONFLOW_API_KEY",
+    "LLM_ANALYZER_API_KEY",
     "MODEL_SECRET_ENCRYPTION_KEY",
 )
 
@@ -196,6 +210,196 @@ class RuntimeEnvTests(unittest.TestCase):
             self.assertEqual(values["SILICONFLOW_API_KEY"], "")
             self.assertGreaterEqual(len(values["POSTGRES_PASSWORD"]), 32)
             self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o600)
+
+    def test_initializes_native_env_from_runtime_with_loopback_urls(self) -> None:
+        native_initializer = getattr(
+            runtime_env_module,
+            "initialize_native_env",
+            None,
+        )
+        self.assertIsNotNone(
+            native_initializer,
+            "initialize_native_env is missing",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / ".env.runtime"
+            target = root / "backend.env"
+            runtime.write_text(
+                "POSTGRES_USER=runtime_user\n"
+                "POSTGRES_PASSWORD='runtime password:/?'\n"
+                "POSTGRES_DB=runtime_db\n"
+                "DATABASE_URL_ASYNC=postgresql+asyncpg://ignored@db:5432/ignored\n"
+                "DATABASE_URL_SYNC=postgresql+psycopg2://ignored@db:5432/ignored\n"
+                "REDIS_URL=redis://redis:6379/0\n"
+                "MINERU_TOKEN=fixture-mineru-native\n"
+                "SILICONFLOW_API_KEY=fixture-silicon-native\n"
+                "MODEL_SECRET_ENCRYPTION_KEY=fixture-fernet-native\n"
+                "UNAPPROVED_RUNTIME_SECRET=must-not-migrate\n",
+                encoding="utf-8",
+            )
+
+            result = native_initializer(target, runtime)
+
+            self.assertIsInstance(result, RuntimeEnvResult)
+            self.assertEqual(result.runtime_path, target)
+            self.assertTrue(result.created)
+            values = _read_env(target)
+            self.assertEqual(tuple(values), NATIVE_EXPECTED_KEYS)
+            self.assertEqual(values["POSTGRES_USER"], "runtime_user")
+            self.assertEqual(values["POSTGRES_PASSWORD"], "runtime password:/?")
+            self.assertEqual(values["POSTGRES_DB"], "runtime_db")
+            encoded_password = quote("runtime password:/?", safe="")
+            self.assertEqual(
+                values["DATABASE_URL_ASYNC"],
+                "postgresql+asyncpg://runtime_user:"
+                f"{encoded_password}@127.0.0.1:5432/runtime_db",
+            )
+            self.assertEqual(
+                values["DATABASE_URL_SYNC"],
+                "postgresql+psycopg2://runtime_user:"
+                f"{encoded_password}@127.0.0.1:5432/runtime_db",
+            )
+            self.assertEqual(values["REDIS_URL"], "redis://127.0.0.1:6379/0")
+            self.assertEqual(values["AUTH_BYPASS_FOR_TEST"], "1")
+            self.assertEqual(values["MINERU_TOKEN"], "fixture-mineru-native")
+            self.assertEqual(
+                values["SILICONFLOW_API_KEY"],
+                "fixture-silicon-native",
+            )
+            self.assertEqual(
+                values["LLM_ANALYZER_API_KEY"],
+                "fixture-silicon-native",
+            )
+            self.assertEqual(
+                values["MODEL_SECRET_ENCRYPTION_KEY"],
+                "fixture-fernet-native",
+            )
+            self.assertNotIn("UNAPPROVED_RUNTIME_SECRET", values)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_native_env_preserves_values_and_only_normalizes_container_hosts(self) -> None:
+        native_initializer = getattr(
+            runtime_env_module,
+            "initialize_native_env",
+            None,
+        )
+        self.assertIsNotNone(
+            native_initializer,
+            "initialize_native_env is missing",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / ".env.runtime"
+            target = root / "backend.env"
+            runtime.write_text(
+                "POSTGRES_USER=runtime_user\n"
+                "POSTGRES_PASSWORD=runtime_password\n"
+                "POSTGRES_DB=runtime_db\n"
+                "MINERU_TOKEN=runtime-mineru\n"
+                "SILICONFLOW_API_KEY=runtime-silicon\n"
+                "MODEL_SECRET_ENCRYPTION_KEY=runtime-fernet\n",
+                encoding="utf-8",
+            )
+            target.write_text(
+                "POSTGRES_USER=existing_user\n"
+                "POSTGRES_PASSWORD='existing password'\n"
+                "POSTGRES_DB=existing_db\n"
+                "DATABASE_URL_ASYNC=postgresql+asyncpg://existing_user:existing%20password@db:5432/existing_db\n"
+                "DATABASE_URL_SYNC=postgresql+psycopg2://existing_user:existing%20password@db:5432/existing_db\n"
+                "REDIS_URL=redis://redis:6379/0\n"
+                "AUTH_BYPASS_FOR_TEST=0\n"
+                "MINERU_TOKEN=existing-mineru\n"
+                "SILICONFLOW_API_KEY=existing-silicon\n"
+                "LLM_ANALYZER_API_KEY=existing-analyzer\n"
+                "MODEL_SECRET_ENCRYPTION_KEY=existing-fernet\n"
+                "UNRELATED_LOCAL_VALUE='keep me'\n",
+                encoding="utf-8",
+            )
+            target.chmod(0o644)
+
+            native_initializer(target, runtime)
+
+            values = _read_env(target)
+            self.assertEqual(values["POSTGRES_USER"], "existing_user")
+            self.assertEqual(values["POSTGRES_PASSWORD"], "existing password")
+            self.assertEqual(values["POSTGRES_DB"], "existing_db")
+            self.assertEqual(
+                values["DATABASE_URL_ASYNC"],
+                "postgresql+asyncpg://existing_user:existing%20password"
+                "@127.0.0.1:5432/existing_db",
+            )
+            self.assertEqual(
+                values["DATABASE_URL_SYNC"],
+                "postgresql+psycopg2://existing_user:existing%20password"
+                "@127.0.0.1:5432/existing_db",
+            )
+            self.assertEqual(values["REDIS_URL"], "redis://127.0.0.1:6379/0")
+            self.assertEqual(values["AUTH_BYPASS_FOR_TEST"], "0")
+            self.assertEqual(values["MINERU_TOKEN"], "existing-mineru")
+            self.assertEqual(values["SILICONFLOW_API_KEY"], "existing-silicon")
+            self.assertEqual(
+                values["LLM_ANALYZER_API_KEY"],
+                "existing-analyzer",
+            )
+            self.assertEqual(
+                values["MODEL_SECRET_ENCRYPTION_KEY"],
+                "existing-fernet",
+            )
+            self.assertEqual(values["UNRELATED_LOCAL_VALUE"], "keep me")
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_native_env_requires_an_explicit_missing_runtime_source(self) -> None:
+        native_initializer = getattr(
+            runtime_env_module,
+            "initialize_native_env",
+            None,
+        )
+        self.assertIsNotNone(native_initializer)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "backend.env"
+            missing_source = root / ".env.runtime"
+            original = b"MINERU_TOKEN=keep-existing\n"
+            target.write_bytes(original)
+
+            with self.assertRaises(FileNotFoundError):
+                native_initializer(target, missing_source)
+
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_complete_native_env_is_reusable_after_runtime_source_is_removed(self) -> None:
+        native_initializer = getattr(
+            runtime_env_module,
+            "initialize_native_env",
+            None,
+        )
+        self.assertIsNotNone(native_initializer)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / ".env.runtime"
+            target = root / "backend.env"
+            runtime.write_text(
+                "POSTGRES_USER=runtime_user\n"
+                "POSTGRES_PASSWORD=runtime_password\n"
+                "POSTGRES_DB=runtime_db\n"
+                "REDIS_URL=redis://redis:6379/0\n"
+                "MINERU_TOKEN=fixture-mineru\n"
+                "SILICONFLOW_API_KEY=fixture-silicon\n"
+                "MODEL_SECRET_ENCRYPTION_KEY=fixture-fernet\n",
+                encoding="utf-8",
+            )
+            native_initializer(target, runtime)
+            original = target.read_bytes()
+            runtime.unlink()
+            target.chmod(0o644)
+
+            result = native_initializer(target, runtime)
+
+            self.assertFalse(result.created)
+            self.assertEqual(result.initialized_keys, ())
+            self.assertEqual(target.read_bytes(), original)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
     def test_failed_atomic_replace_keeps_original_and_removes_temp_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

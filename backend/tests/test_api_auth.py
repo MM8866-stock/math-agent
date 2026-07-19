@@ -42,6 +42,7 @@ def _encode(claims: dict, secret: str = TEST_JWT_SECRET) -> str:
 @pytest.fixture(autouse=True)
 def _jwt_secret(monkeypatch):
     monkeypatch.setattr(settings, "JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "0")
     monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
 
 
@@ -162,6 +163,30 @@ async def test_auth_bypass_strict_one_returns_fixed_admin(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_auth_bypass_falls_back_to_settings_when_process_env_is_absent(
+    monkeypatch,
+):
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
+
+    identity = await get_current_identity(_Request())
+
+    assert identity.role == UserRole.admin
+    assert identity.user_id == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_process_env_explicitly_disables_settings_auth_bypass(monkeypatch):
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "1")
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
+
+    with pytest.raises(BusinessError) as exc_info:
+        await get_current_identity(_Request())
+
+    assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "environment",
     ["production", "Production", "PRODUCTION", " production "],
@@ -214,6 +239,59 @@ def test_strong_jwt_secret_allowed_in_production():
     )
 
     assert production_settings.JWT_SECRET == TEST_JWT_SECRET
+
+
+def test_settings_accept_complete_native_env_without_extra_fields(tmp_path, monkeypatch):
+    from app.config import Settings
+
+    for key in (
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_DB",
+        "DATABASE_URL_ASYNC",
+        "DATABASE_URL_SYNC",
+        "REDIS_URL",
+        "AUTH_BYPASS_FOR_TEST",
+        "MINERU_TOKEN",
+        "SILICONFLOW_API_KEY",
+        "LLM_ANALYZER_API_KEY",
+        "MODEL_SECRET_ENCRYPTION_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "POSTGRES_USER=postgres\n"
+        "POSTGRES_PASSWORD=fixture-password\n"
+        "POSTGRES_DB=questionbank\n"
+        "DATABASE_URL_ASYNC=postgresql+asyncpg://postgres:fixture-password@127.0.0.1:5432/questionbank\n"
+        "DATABASE_URL_SYNC=postgresql+psycopg2://postgres:fixture-password@127.0.0.1:5432/questionbank\n"
+        "REDIS_URL=redis://127.0.0.1:6379/0\n"
+        "AUTH_BYPASS_FOR_TEST=1\n"
+        "MINERU_TOKEN=fixture-mineru\n"
+        "SILICONFLOW_API_KEY=fixture-siliconflow\n"
+        "LLM_ANALYZER_API_KEY=fixture-siliconflow\n"
+        f"MODEL_SECRET_ENCRYPTION_KEY={Fernet.generate_key().decode()}\n",
+        encoding="utf-8",
+    )
+
+    native_settings = Settings(_env_file=env_path)
+
+    assert native_settings.POSTGRES_USER == "postgres"
+    assert native_settings.POSTGRES_PASSWORD == "fixture-password"
+    assert native_settings.POSTGRES_DB == "questionbank"
+    assert native_settings.AUTH_BYPASS_FOR_TEST == "1"
+    assert native_settings.SILICONFLOW_API_KEY == "fixture-siliconflow"
+
+
+def test_settings_still_reject_unknown_env_keys(tmp_path):
+    from app.config import Settings
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("MISSPELLED_DATABASE_SETTING=value\n", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        Settings(_env_file=env_path)
 
 
 @pytest.fixture

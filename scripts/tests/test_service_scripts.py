@@ -11,6 +11,7 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICE_SCRIPT = REPO_ROOT / "scripts" / "dev-services.sh"
+NATIVE_ENV_SCRIPT = REPO_ROOT / "scripts" / "native-env.sh"
 LAUNCH_AGENT_SCRIPT = REPO_ROOT / "scripts" / "install-macos-launch-agent.sh"
 RUNTIME_TOOLS_DOCKERFILE = REPO_ROOT / "scripts" / "runtime-tools.Dockerfile"
 FIXTURE_SECRETS = (
@@ -315,6 +316,73 @@ printf 'open %s\\n' "$*" >> "$MATH_AGENT_TEST_COMMAND_LOG"
                 text=True,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_native_entrypoint_exposes_only_task2_commands(self) -> None:
+        self.assertTrue(NATIVE_ENV_SCRIPT.is_file(), "native-env.sh is missing")
+        self.assertTrue(os.access(NATIVE_ENV_SCRIPT, os.X_OK))
+        syntax = subprocess.run(
+            ("bash", "-n", str(NATIVE_ENV_SCRIPT)),
+            cwd=REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python_stub = root / "python3.14"
+            command_log = root / "commands.log"
+            python_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -eu\n"
+                "if [[ \"${1-}\" == \"-c\" ]]; then\n"
+                "  echo 3.14\n"
+                "  exit 0\n"
+                "fi\n"
+                "printf '%s\\n' \"$*\" >> \"$MATH_AGENT_TEST_COMMAND_LOG\"\n",
+                encoding="utf-8",
+            )
+            python_stub.chmod(0o755)
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "MATH_AGENT_PYTHON": str(python_stub),
+                    "MATH_AGENT_TEST_COMMAND_LOG": str(command_log),
+                }
+            )
+
+            for command in ("doctor", "init-env", "bootstrap"):
+                completed = subprocess.run(
+                    (str(NATIVE_ENV_SCRIPT), command),
+                    cwd=REPO_ROOT,
+                    env=environment,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+
+            logged = command_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(logged), 3)
+            for command, line in zip(("doctor", "init-env", "bootstrap"), logged):
+                self.assertIn(str(REPO_ROOT / "scripts" / "native_dev.py"), line)
+                self.assertIn(f" {command} --root ", line)
+
+            for command in ("export-storage", "integration-start", "start"):
+                completed = subprocess.run(
+                    (str(NATIVE_ENV_SCRIPT), command),
+                    cwd=REPO_ROOT,
+                    env=environment,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(completed.returncode, 0)
+
+        script = NATIVE_ENV_SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("export-storage", script)
+        self.assertNotIn("integration-", script)
 
     def test_runtime_tools_image_contains_only_standard_library_runtime_tools(self) -> None:
         self.assertTrue(RUNTIME_TOOLS_DOCKERFILE.is_file())

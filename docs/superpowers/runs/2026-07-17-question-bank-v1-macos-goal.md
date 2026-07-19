@@ -15,11 +15,12 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 ## 当前里程碑
 
 Mac 原生开发环境设计已批准，五份当前实施计划已提交并经只读 Reviewer 修正执行
-闭环。当前正在执行环境 Task 1：工具链契约已完成 RED/GREEN，Python/Node 锁图、CI、
-Dockerfile 与本机 Node 24 正在完成批次级验证；之后按剩余五个环境批次顺序推进。
+闭环。环境 Task 1、Task 2 已完成；当前进入 Task 3：以测试先行把默认 Compose 收敛
+为 PostgreSQL/Redis，并把现有六服务栈与 Watch 保留为明确的 integration 入口。
 
 隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍作为迁移期间的可回退集成
-环境保留；三个命名卷未删除或重建。当前工作树包含 Task 1 的未提交实现。
+环境保留；三个命名卷未删除或重建。Task 2 的原生依赖已完成实机 bootstrap，现有
+五个容器仍健康运行，尚未执行 Task 3 的 Compose 生命周期切换。
 
 ## 已完成提交与验证
 
@@ -39,12 +40,24 @@ Dockerfile 与本机 Node 24 正在完成批次级验证；之后按剩余五个
   Docker 基础设施与 macOS 文件描述符/进程组兼容的新设计；旧环境设计已标为历史。
 - `722df5d`：按批准设计重写五份 Mac 原生实施计划并更新索引/账本。
 - `a00dc40`：补齐 `init-env`、宿主 Node 24、失败传播、原生进程顺序与模型状态契约。
+- `6483470`：关闭稳定 venv、秘密迁移、Next 构建期 rewrite、冷启动顺序、命令边界、
+  发布检查和 Goal 恢复状态七项计划阻塞；原 Reviewer 逐项复核通过。
+- `e0ebd1d`：固定 Python 3.14、Node 24/npm 11、Playwright 1.60.0、Python/Node 锁图、
+  CI 与集成镜像基线。13 项工具链/Compose 契约、Python 3.14 锁安装、Linux/ARM64
+  Ruff 与 670 项 pytest、Node 24 lint/34 项 Vitest/build、两个镜像版本 smoke 和 Mac
+  Chromium 启动均通过。
+- 环境 Task 2（本提交）：建立显式 `init-env`、有限超时的聚合 doctor、稳定锁哈希
+  venv 与两个 Node 依赖域的统一原子 bootstrap，并补齐 Settings/鉴权配置契约。62 项
+  scripts 回归、29 项鉴权、Ruff、Linux/ARM64 Python 3.14 下 674 项 pytest，以及 Mac
+  实机 bootstrap/20 项 doctor 全部通过；三个卷创建时间和五个健康容器状态未变化。
+- Task 2 只读初审定位的子进程超时、损坏锁聚合、`init-env` 动作提示与无源幂等问题
+  均以聚焦 RED/GREEN 修复；额外覆盖部分 venv 创建失败后的清理与旧依赖保留。
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
-- 新版本候选证据：Python 3.14 能解析全部后端依赖，临时环境已有 619 项测试通过，
-  数据库契约在正确凭据下 33 项通过；Node 24.18.0 下 34 项 Vitest 与 production
-  build 通过。剩余原生 Mac 阻塞定位为 `/proc/self/fd` 与进程组权限语义。
+- 原生 Mac 全量后端验证已有 619 项通过；剩余失败定位为计划 Task 5 负责的
+  `/proc/self/fd` 与进程组 `EPERM` 语义。相同 Python 3.14 锁图在 Linux/ARM64 上
+  670 项全过，证明 Task 1 依赖图本身没有回归。
 
 ## 活跃 Agent 及职责
 
@@ -52,15 +65,17 @@ Dockerfile 与本机 Node 24 正在完成批次级验证；之后按剩余五个
 
 ## 当前真实问题
 
-当前没有设计决策阻塞。Task 1 已安装 keg-only Node 24.18.0，并以显式 PATH 保留系统
-Node 26；Python 3.14 锁图和 Node 24 前端门禁已通过。Docker Desktop 的 root-owned CLI
-链接仍指向旧 AppTranslocation，官方修复命令需要管理员权限；本批次构建用临时无凭据
-配置和 `/Applications/Docker.app` 插件验证，不修改 Keychain、容器或卷。
+当前没有设计决策阻塞。Task 3 必须保持 Compose project name `math-agent` 和三个现有
+命名卷不变；默认两服务入口不得使用 `--remove-orphans` 或项目级 `down`，否则会误删
+仍作为回退路径的 integration 应用容器。默认配置使用 `backend/.env`，integration 使用
+`.env.runtime`，两套网络地址不能混用。Docker Desktop 的 root-owned CLI 链接仍指向
+旧 AppTranslocation；当前继续使用临时无凭据 Docker 配置验证，不修改 Keychain。
 
 ## 唯一下一步
 
-完成 Task 1 的应用镜像构建/版本 smoke、Reviewer 修订自检和批次验证，然后提交
-`环境：固定 Python 3.14 与 Node 24 基线`。
+先修改 `test_compose_contract.py` 与 `test_service_scripts.py` 并确认 RED，固定默认
+`db,redis`、完整 integration 栈、Watch 文件改名、回环端口、共享卷名和服务限定的默认
+生命周期；测试阶段不启动、停止或重建任何真实容器。
 
 ## 后续事项
 

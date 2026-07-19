@@ -1,0 +1,644 @@
+from __future__ import annotations
+
+import hashlib
+import importlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+NATIVE_DEV_PATH = REPO_ROOT / "scripts" / "native_dev.py"
+NATIVE_ENV_SCRIPT = REPO_ROOT / "scripts" / "native-env.sh"
+
+
+def _write_project_layout(root: Path) -> dict[str, bytes]:
+    backend = root / "backend"
+    frontend = root / "frontend"
+    zjw = root / "scripts" / "zjw"
+    for directory in (backend, frontend, zjw):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    (root / ".python-version").write_text("3.14\n", encoding="utf-8")
+    (root / ".nvmrc").write_text("24\n", encoding="utf-8")
+    (backend / "requirements-dev.txt").write_text(
+        "celery==5.6.3\npytest==9.1.1\nruff==0.15.22\n",
+        encoding="utf-8",
+    )
+    (frontend / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "frontend",
+                "engines": {"node": "24.x", "npm": "11.x"},
+                "devDependencies": {"@playwright/test": "1.60.0"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (frontend / "package-lock.json").write_text(
+        json.dumps({"name": "frontend", "lockfileVersion": 3, "packages": {}}),
+        encoding="utf-8",
+    )
+    (zjw / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "math-agent-zjw-scripts",
+                "engines": {"node": "24.x", "npm": "11.x"},
+                "dependencies": {"playwright": "1.60.0"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (zjw / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "name": "math-agent-zjw-scripts",
+                "lockfileVersion": 3,
+                "packages": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    env_bytes = (
+        "POSTGRES_USER=postgres\n"
+        "POSTGRES_PASSWORD=fixture-password\n"
+        "POSTGRES_DB=questionbank\n"
+        "DATABASE_URL_ASYNC=postgresql+asyncpg://postgres:fixture-password@127.0.0.1:5432/questionbank\n"
+        "DATABASE_URL_SYNC=postgresql+psycopg2://postgres:fixture-password@127.0.0.1:5432/questionbank\n"
+        "REDIS_URL=redis://127.0.0.1:6379/0\n"
+        "AUTH_BYPASS_FOR_TEST=1\n"
+        "MINERU_TOKEN=fixture-mineru\n"
+        "SILICONFLOW_API_KEY=fixture-siliconflow\n"
+        "LLM_ANALYZER_API_KEY=fixture-siliconflow\n"
+        "MODEL_SECRET_ENCRYPTION_KEY=fixture-fernet\n"
+    ).encode()
+    (backend / ".env").write_bytes(env_bytes)
+    (backend / ".env").chmod(0o600)
+
+    storage = backend / "storage"
+    storage.mkdir()
+    storage_bytes = b"do-not-touch-storage"
+    (storage / "sentinel.txt").write_bytes(storage_bytes)
+
+    browser = root / "home" / "Library" / "Caches" / "ms-playwright" / "chromium_headless_shell-1223"
+    browser.mkdir(parents=True)
+    browser_binary = browser / "chrome-headless-shell"
+    browser_binary.write_text("browser", encoding="utf-8")
+    browser_binary.chmod(0o755)
+
+    for target in (
+        backend / ".venv",
+        frontend / "node_modules",
+        zjw / "node_modules",
+    ):
+        target.mkdir()
+        (target / "old-marker.txt").write_text("old", encoding="utf-8")
+
+    return {"env": env_bytes, "storage": storage_bytes}
+
+
+class FakeRunner:
+    def __init__(
+        self,
+        *,
+        fail_python_install: bool = False,
+        fail_python_create: bool = False,
+        fail_zjw_install: bool = False,
+    ) -> None:
+        self.fail_python_install = fail_python_install
+        self.fail_python_create = fail_python_create
+        self.fail_zjw_install = fail_zjw_install
+        self.calls: list[tuple[tuple[str, ...], Path | None]] = []
+        self.command_envs: list[dict[str, str]] = []
+
+    def __call__(
+        self,
+        command: list[str] | tuple[str, ...],
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        parts = tuple(str(part) for part in command)
+        workdir = None if cwd is None else Path(cwd)
+        self.calls.append((parts, workdir))
+        self.command_envs.append({} if env is None else dict(env))
+
+        executable = Path(parts[0]).name
+        stdout = ""
+        returncode = 0
+
+        if executable == "python3.14" and parts[1:3] == ("-m", "venv"):
+            target = Path(parts[-1])
+            (target / "bin").mkdir(parents=True)
+            (target / "bin" / "python").write_text("python", encoding="utf-8")
+            (target / "bin" / "celery").write_text(
+                f"#!{target / 'bin' / 'python'}\n",
+                encoding="utf-8",
+            )
+            (target / "bin" / "celery").chmod(0o755)
+            if self.fail_python_create:
+                returncode = 1
+        elif executable == "python3.14" and "--version" in parts:
+            stdout = "Python 3.14.6\n"
+        elif executable == "node" and "--version" in parts:
+            stdout = "v24.18.0\n"
+        elif executable == "npm" and "--version" in parts:
+            stdout = "11.16.0\n"
+        elif executable == "npm" and "ci" in parts:
+            assert workdir is not None
+            manifest = json.loads((workdir / "package.json").read_text(encoding="utf-8"))
+            if self.fail_zjw_install and manifest["name"] == "math-agent-zjw-scripts":
+                returncode = 1
+            else:
+                modules = workdir / "node_modules"
+                (modules / ".bin").mkdir(parents=True)
+                (modules / ".package-lock.json").write_text("{}", encoding="utf-8")
+                (modules / "installed-marker.txt").write_text(
+                    manifest["name"], encoding="utf-8"
+                )
+                playwright = modules / ".bin" / "playwright"
+                playwright.write_text("playwright", encoding="utf-8")
+                playwright.chmod(0o755)
+        elif executable == "playwright" and "--version" in parts:
+            stdout = "Version 1.60.0\n"
+        elif executable == "celery" and "--version" in parts:
+            stdout = "5.6.3\n"
+        elif executable == "python" and "-c" in parts:
+            stdout = "3.14|Darwin|arm64\n"
+        elif executable == "python" and "--version" in parts:
+            stdout = "Python 3.14.6\n"
+        elif (
+            executable == "python"
+            and "pip" in parts
+            and "install" in parts
+            and self.fail_python_install
+        ):
+            returncode = 1
+
+        return subprocess.CompletedProcess(parts, returncode, stdout, "")
+
+
+def _snapshot(root: Path) -> tuple[tuple[str, str], ...]:
+    entries: list[tuple[str, str]] = []
+    for path in sorted(root.rglob("*")):
+        relative = str(path.relative_to(root))
+        if path.is_symlink():
+            entries.append((relative, f"link:{os.readlink(path)}"))
+        elif path.is_file():
+            entries.append((relative, hashlib.sha256(path.read_bytes()).hexdigest()))
+        else:
+            entries.append((relative, "directory"))
+    return tuple(entries)
+
+
+class NativeDevContractTests(unittest.TestCase):
+    def _module(self):
+        self.assertTrue(NATIVE_DEV_PATH.is_file(), "scripts/native_dev.py is missing")
+        return importlib.import_module("scripts.native_dev")
+
+    def test_native_module_and_entrypoint_are_present(self) -> None:
+        self.assertTrue(NATIVE_DEV_PATH.is_file(), "scripts/native_dev.py is missing")
+        self.assertTrue(NATIVE_ENV_SCRIPT.is_file(), "scripts/native-env.sh is missing")
+        self.assertTrue(os.access(NATIVE_ENV_SCRIPT, os.X_OK))
+
+    def test_default_runner_bounds_a_stalled_subprocess(self) -> None:
+        native_dev = self._module()
+        env = dict(os.environ)
+        env["MATH_AGENT_COMMAND_TIMEOUT_SECONDS"] = "0.05"
+
+        started = time.monotonic()
+        result = native_dev._invoke(
+            native_dev._default_runner,
+            [sys.executable, "-c", "import time; time.sleep(1)"],
+            env=env,
+        )
+        elapsed = time.monotonic() - started
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(elapsed, 0.5)
+
+    def test_doctor_reports_all_failures_without_mutating_the_project(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            (root / "backend" / ".env").unlink()
+            for target in (
+                root / "backend" / ".venv",
+                root / "frontend" / "node_modules",
+                root / "scripts" / "zjw" / "node_modules",
+            ):
+                for child in target.iterdir():
+                    child.unlink()
+                target.rmdir()
+            before = _snapshot(root)
+            runner = FakeRunner()
+
+            report = native_dev.run_doctor(
+                root,
+                runner=runner,
+                environ={"HOME": str(root / "home")},
+            )
+
+            self.assertFalse(report.ok)
+            failed_labels = {check.label for check in report.checks if not check.ok}
+            self.assertIn("backend/.env", failed_labels)
+            self.assertIn("Python dependencies", failed_labels)
+            self.assertIn("frontend dependencies", failed_labels)
+            self.assertIn("ZJW dependencies", failed_labels)
+            self.assertGreaterEqual(len(failed_labels), 4)
+            self.assertEqual(_snapshot(root), before)
+            forbidden = {"install", "ci", "up", "create", "start", "rm"}
+            for command, _ in runner.calls:
+                self.assertTrue(forbidden.isdisjoint(command), command)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                native_dev._print_report(report)
+            self.assertIn("init-env", output.getvalue())
+
+    def test_doctor_continues_after_unreadable_dependency_locks(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+
+            with (
+                mock.patch(
+                    "scripts.native_dev._lock_hash",
+                    side_effect=OSError("fixture unreadable Python lock"),
+                ),
+                mock.patch(
+                    "scripts.native_dev._node_lock_hash",
+                    side_effect=OSError("fixture unreadable Node lock"),
+                ),
+            ):
+                report = native_dev.run_doctor(
+                    root,
+                    runner=FakeRunner(),
+                    environ={"HOME": str(root / "home")},
+                )
+
+            checks = {check.label: check.ok for check in report.checks}
+            self.assertFalse(checks["Python dependencies"])
+            self.assertFalse(checks["Python dependency runtime"])
+            self.assertFalse(checks["frontend dependencies"])
+            self.assertFalse(checks["ZJW dependencies"])
+            self.assertIn("Playwright Chromium cache", checks)
+            self.assertIn("storage status", checks)
+
+    def test_bootstrap_switches_all_dependency_domains_only_after_smoke(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = _write_project_layout(root)
+            runner = FakeRunner()
+
+            native_dev.bootstrap_dependencies(
+                root,
+                runner=runner,
+                environ={"HOME": str(root / "home")},
+            )
+
+            backend = root / "backend"
+            active_venv = backend / ".venv"
+            lock_hash = hashlib.sha256(
+                (backend / "requirements-dev.txt").read_bytes()
+            ).hexdigest()
+            stable_venv = backend / ".venvs" / lock_hash
+            self.assertTrue(active_venv.is_symlink())
+            self.assertEqual(active_venv.resolve(), stable_venv.resolve())
+            celery_shebang = (stable_venv / "bin" / "celery").read_text(
+                encoding="utf-8"
+            )
+            self.assertEqual(
+                celery_shebang,
+                f"#!{stable_venv.resolve() / 'bin' / 'python'}\n",
+            )
+            self.assertTrue(
+                (root / "frontend" / "node_modules" / "installed-marker.txt").is_file()
+            )
+            self.assertTrue(
+                (
+                    root
+                    / "scripts"
+                    / "zjw"
+                    / "node_modules"
+                    / "installed-marker.txt"
+                ).is_file()
+            )
+            self.assertEqual((backend / ".env").read_bytes(), original["env"])
+            self.assertEqual(
+                (backend / "storage" / "sentinel.txt").read_bytes(),
+                original["storage"],
+            )
+            for project in (
+                root / "frontend",
+                root / "scripts" / "zjw",
+            ):
+                self.assertEqual(
+                    (project / "node_modules" / ".math-agent-lock-sha256").read_text(
+                        encoding="utf-8"
+                    ),
+                    hashlib.sha256((project / "package-lock.json").read_bytes()).hexdigest()
+                    + "\n",
+                )
+            (root / "frontend" / "package-lock.json").write_text(
+                (root / "frontend" / "package-lock.json").read_text(encoding="utf-8")
+                + "\n",
+                encoding="utf-8",
+            )
+            stale_checks = native_dev._node_project_checks(
+                root / "frontend",
+                "frontend",
+                "node",
+                "npm",
+                FakeRunner(),
+                {"HOME": str(root / "home")},
+            )
+            self.assertFalse(stale_checks[0].ok)
+            npm_staging_dirs = [
+                cwd
+                for command, cwd in runner.calls
+                if Path(command[0]).name == "npm" and "ci" in command
+            ]
+            self.assertEqual(len(npm_staging_dirs), 2)
+            for staging_dir in npm_staging_dirs:
+                self.assertIsNotNone(staging_dir)
+                self.assertTrue(staging_dir.name.startswith(".node_modules."))
+
+    def test_failed_final_install_preserves_all_previous_targets(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = _write_project_layout(root)
+            before_targets = {
+                relative: _snapshot(root / relative)
+                for relative in (
+                    Path("backend/.venv"),
+                    Path("frontend/node_modules"),
+                    Path("scripts/zjw/node_modules"),
+                )
+            }
+
+            with self.assertRaises(native_dev.BootstrapError):
+                native_dev.bootstrap_dependencies(
+                    root,
+                    runner=FakeRunner(fail_zjw_install=True),
+                    environ={"HOME": str(root / "home")},
+                )
+
+            for relative, snapshot in before_targets.items():
+                self.assertEqual(_snapshot(root / relative), snapshot)
+            self.assertEqual((root / "backend" / ".env").read_bytes(), original["env"])
+            self.assertEqual(
+                (root / "backend" / "storage" / "sentinel.txt").read_bytes(),
+                original["storage"],
+            )
+            self.assertEqual(list((root / "backend" / ".venvs").iterdir()), [])
+            self.assertEqual(list((root / "frontend").glob(".node_modules.*")), [])
+            self.assertEqual(list((root / "scripts" / "zjw").glob(".node_modules.*")), [])
+
+    def test_bootstrap_missing_env_runs_no_dependency_install(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            (root / "backend" / ".env").unlink()
+            targets = {
+                relative: _snapshot(root / relative)
+                for relative in (
+                    Path("backend/.venv"),
+                    Path("frontend/node_modules"),
+                    Path("scripts/zjw/node_modules"),
+                )
+            }
+            runner = FakeRunner()
+
+            with self.assertRaises(native_dev.BootstrapError):
+                native_dev.bootstrap_dependencies(
+                    root,
+                    runner=runner,
+                    environ={"HOME": str(root / "home")},
+                )
+
+            for relative, snapshot in targets.items():
+                self.assertEqual(_snapshot(root / relative), snapshot)
+            for command, _ in runner.calls:
+                self.assertNotIn("ci", command)
+                self.assertFalse("pip" in command and "install" in command)
+
+    def test_python_install_failure_preserves_all_previous_targets(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = _write_project_layout(root)
+            targets = {
+                relative: _snapshot(root / relative)
+                for relative in (
+                    Path("backend/.venv"),
+                    Path("frontend/node_modules"),
+                    Path("scripts/zjw/node_modules"),
+                )
+            }
+
+            with self.assertRaises(native_dev.BootstrapError):
+                native_dev.bootstrap_dependencies(
+                    root,
+                    runner=FakeRunner(fail_python_install=True),
+                    environ={"HOME": str(root / "home")},
+                )
+
+            for relative, snapshot in targets.items():
+                self.assertEqual(_snapshot(root / relative), snapshot)
+            self.assertEqual((root / "backend" / ".env").read_bytes(), original["env"])
+            self.assertEqual(
+                (root / "backend" / "storage" / "sentinel.txt").read_bytes(),
+                original["storage"],
+            )
+
+    def test_python_venv_creation_failure_removes_partial_install(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = _write_project_layout(root)
+            targets = {
+                relative: _snapshot(root / relative)
+                for relative in (
+                    Path("backend/.venv"),
+                    Path("frontend/node_modules"),
+                    Path("scripts/zjw/node_modules"),
+                )
+            }
+
+            with self.assertRaises(native_dev.BootstrapError):
+                native_dev.bootstrap_dependencies(
+                    root,
+                    runner=FakeRunner(fail_python_create=True),
+                    environ={"HOME": str(root / "home")},
+                )
+
+            self.assertEqual(list((root / "backend" / ".venvs").iterdir()), [])
+            self.assertEqual((root / "backend" / ".env").read_bytes(), original["env"])
+            self.assertEqual(
+                (root / "backend" / "storage" / "sentinel.txt").read_bytes(),
+                original["storage"],
+            )
+            for relative, snapshot in targets.items():
+                self.assertEqual(_snapshot(root / relative), snapshot)
+
+    def test_atomic_switch_failure_rolls_back_all_previous_targets(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            targets = {
+                relative: _snapshot(root / relative)
+                for relative in (
+                    Path("backend/.venv"),
+                    Path("frontend/node_modules"),
+                    Path("scripts/zjw/node_modules"),
+                )
+            }
+            real_replace = os.replace
+
+            def fail_zjw_switch(source, target):
+                source_path = Path(source)
+                target_path = Path(target)
+                if (
+                    source_path.name == "node_modules"
+                    and target_path == (root / "scripts" / "zjw" / "node_modules").resolve()
+                ):
+                    raise OSError("fixture swap failure")
+                return real_replace(source, target)
+
+            with mock.patch("scripts.native_dev.os.replace", side_effect=fail_zjw_switch):
+                with self.assertRaises(native_dev.BootstrapError):
+                    native_dev.bootstrap_dependencies(
+                        root,
+                        runner=FakeRunner(),
+                        environ={"HOME": str(root / "home")},
+                    )
+
+            for relative, snapshot in targets.items():
+                self.assertEqual(_snapshot(root / relative), snapshot)
+
+    def test_doctor_authenticates_with_env_values_without_putting_them_in_commands(
+        self,
+    ) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            bootstrap_runner = FakeRunner()
+            native_dev.bootstrap_dependencies(
+                root,
+                runner=bootstrap_runner,
+                environ={"HOME": str(root / "home")},
+            )
+            runner = FakeRunner()
+
+            report = native_dev.run_doctor(
+                root,
+                runner=runner,
+                environ={"HOME": str(root / "home")},
+            )
+
+            credential_index = next(
+                index
+                for index, (command, _) in enumerate(runner.calls)
+                if any("psycopg2.connect" in part for part in command)
+            )
+            command = runner.calls[credential_index][0]
+            command_env = runner.command_envs[credential_index]
+            self.assertNotIn("fixture-password", " ".join(command))
+            self.assertTrue(any("asyncpg.connect" in part for part in command))
+            self.assertIn("fixture-password", command_env["DATABASE_URL_ASYNC"])
+            self.assertIn("fixture-password", command_env["DATABASE_URL_SYNC"])
+            credential_check = next(
+                check
+                for check in report.checks
+                if check.label == "PostgreSQL/Redis credentials"
+            )
+            self.assertTrue(credential_check.ok)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                native_dev._print_report(report)
+            self.assertNotIn("fixture-password", output.getvalue())
+
+    def test_doctor_rejects_inconsistent_postgres_primitives_and_urls(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            env_path = root / "backend" / ".env"
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8").replace(
+                    "postgresql+asyncpg://postgres:fixture-password",
+                    "postgresql+asyncpg://postgres:different-password",
+                ),
+                encoding="utf-8",
+            )
+            env_path.chmod(0o600)
+
+            report = native_dev.run_doctor(
+                root,
+                runner=FakeRunner(),
+                environ={"HOME": str(root / "home")},
+            )
+
+            env_check = next(check for check in report.checks if check.label == "backend/.env")
+            self.assertFalse(env_check.ok)
+
+    def test_generated_dependency_paths_and_native_env_are_git_ignored(self) -> None:
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+        env_example = (REPO_ROOT / "backend" / ".env.example").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("backend/.venvs/", gitignore)
+        self.assertIn("backend/.venv.*", gitignore)
+        self.assertIn("backend/.env.*.tmp", gitignore)
+        self.assertIn("frontend/.node_modules.*", gitignore)
+        self.assertIn("scripts/zjw/.node_modules.*", gitignore)
+        for key in (
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "POSTGRES_DB",
+            "AUTH_BYPASS_FOR_TEST",
+            "SILICONFLOW_API_KEY",
+        ):
+            self.assertIn(f"{key}=", env_example)
+
+        ignored_candidates = (
+            "backend/.venvs/fixture/bin/python",
+            "backend/.venv.link-fixture",
+            "backend/.env.fixture.tmp",
+            "frontend/.node_modules.fixture/package.json",
+            "scripts/zjw/.node_modules.fixture/package.json",
+        )
+        completed = subprocess.run(
+            ("git", "check-ignore", "--stdin"),
+            cwd=REPO_ROOT,
+            input="\n".join(ignored_candidates) + "\n",
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            set(completed.stdout.splitlines()),
+            set(ignored_candidates),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

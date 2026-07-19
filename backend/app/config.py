@@ -24,11 +24,17 @@ class Settings(BaseSettings):
     """
 
     # 数据库连接：FastAPI 使用异步连接，Celery 任务使用同步连接。
+    POSTGRES_USER: str = "postgres"
+    POSTGRES_PASSWORD: str = Field(default="postgres", repr=False)
+    POSTGRES_DB: str = "questionbank"
     DATABASE_URL_ASYNC: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank"
     DATABASE_URL_SYNC: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank"
 
     # Redis 用于 Celery 队列和任务状态通信。
     REDIS_URL: str = "redis://localhost:6379/0"
+
+    # 本机开发的显式鉴权旁路；保持字符串以确保只有严格值 "1" 才开启。
+    AUTH_BYPASS_FOR_TEST: str = "0"
 
     # MinerU 负责把上传资料解析成 Markdown、页面图片和结构化块。
     MINERU_BASE_URL: str = "https://mineru.net"
@@ -76,6 +82,7 @@ class Settings(BaseSettings):
     LLM_ANALYZER_MAX_TOKENS: int | None = None
     LLM_ANALYZER_TIMEOUT: int | None = None
     LLM_ANALYZER_MAX_ATTEMPTS: int | None = None
+    SILICONFLOW_API_KEY: str = Field(default="", repr=False)
 
     # 复核角色：用于分类复核和冲突检测。
     LLM_AUDITOR_API_URL: str = ""
@@ -101,7 +108,10 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
     ]  # Next.js 本地开发地址。
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {
+        "env_file": ".env",
+        "env_file_encoding": "utf-8",
+    }
 
     @model_validator(mode="after")
     def _reject_weak_jwt_secret(self) -> "Settings":
