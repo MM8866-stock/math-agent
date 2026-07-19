@@ -16,8 +16,11 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 
 Mac 原生开发环境 Task 1 至 Task 6 已完成独立验收：日常路径固定为 Mac 原生
 FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis；六服务 Compose
-只保留为显式 integration/回退路径，仓库 LaunchAgent 已退出当前方案。当前进入下一
-里程碑：复核并执行同源 API 计划。
+只保留为显式 integration/回退路径，仓库 LaunchAgent 已退出当前方案。
+
+同源 API 里程碑（计划 Task 1）已完成并提交 `47dad3f`：浏览器统一走 Next.js 同源
+`/api/v1` rewrite，内部后端目标只在 server 侧构建期读取。当前进入下一里程碑：
+数据库优先的临时 Embedding bootstrap 计划。
 
 隔离分支为 `codex/mac-runtime-v1`。三个命名卷未删除或重建，默认 `db,redis` 健康，
 Alembic 为 `0019_provider_revisions (head)`，storage 为 `ready`。原生应用健康采样和
@@ -82,6 +85,21 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
+- `386f6a5`：加固 Mac 原生文件与进程语义并补平台 CI（承接上个会话未提交的
+  Task 5/6 后续硬化）。MinerU 上传改用可重复 fd `content_factory` 重试从偏移 0
+  重读、`iter_fd_chunks` 快照读取、`paper_renderer` 进程组 `finally` 兜底清理、
+  `runtime_storage` 发布身份幂等、`native_dev` 收紧连接串/凭据校验、`dev-services
+  start` 追加 native doctor 门禁、新增 macOS CI 作业。72 项后端受影响测试、58 项
+  scripts 契约、backend/scripts Ruff 全过。
+- `47dad3f`：同源 API Task 1。新增 `frontend/src/lib/api/runtime.ts`（浏览器固定
+  `/api/v1`、server-only 归一化后端目标），`next.config.ts` server-only rewrite，
+  axios client 改同源基址，vitest jsdom URL 固定 `localhost:3000`，八个测试文件与
+  e2e mock 迁移到同源入口，`Dockerfile` builder 接受 `BACKEND_INTERNAL_URL` build
+  arg，`compose.integration` 将后端内部目标改为 build arg，补 runtime-routing 单测
+  与 compose 契约断言。runtime-routing RED→GREEN，Node 24 下 39 项 Vitest、lint、
+  production build、compose 契约 5 项全过；`.next` server routes-manifest 含
+  `http://127.0.0.1:8000/api/v1`，浏览器 `.next/static` 无 `backend:8000`/
+  `127.0.0.1:8000`/`NEXT_PUBLIC_API_BASE_URL`。
 - 原生 Mac 全量后端验证已有 619 项通过；剩余失败定位为计划 Task 5 负责的
   `/proc/self/fd` 与进程组 `EPERM` 语义。相同 Python 3.14 锁图在 Linux/ARM64 上
   670 项全过，证明 Task 1 依赖图本身没有回归。
@@ -92,14 +110,29 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 
 ## 当前真实问题
 
-当前没有环境设计决策阻塞。下一里程碑必须以当前前端事实为起点：浏览器客户端仍默认
-直连 `http://127.0.0.1:8000/api/v1`，`next.config.ts` 尚无同源 rewrite；不得把计划
-目标误写成已实现状态。
+当前没有环境设计决策阻塞。同源 API 已落地：浏览器默认基址为 `/api/v1`，
+`next.config.ts` 有 server-only rewrite；下一里程碑必须以数据库当前事实为起点，
+不得把临时 Embedding bootstrap 目标误写成已实现状态。
+
+前端本机验证的两个环境约束（非代码缺陷，需照此执行）：
+
+- 本机默认 `node` 为 v26，会触发内置实验性 `localStorage` 覆盖 jsdom，导致
+  Vitest 报 `localStorage undefined`。前端 lint/test/build 必须用符合 `.node-version`
+  的 Node 24：`export PATH="/opt/homebrew/opt/node@24/bin:$PATH"`。
+- Playwright e2e 在本沙箱无法启动：`os.networkInterfaces()` 触发
+  `uv_interface_addresses returned Unknown system error 1`，`next dev` 无法监听；
+  改用 standalone production server（`HOSTNAME=127.0.0.1 node .next/standalone/
+  server.js`）可服务页面，但 Playwright 的 host-platform 探测仍错误解析为
+  `mac-x64`，找不到已装的 `mac-arm64` 浏览器。e2e 只能在具备正常网络/浏览器的机器
+  或 CI 上执行；同源行为已由构建产物、routes-manifest、静态 chunk 扫描和 39 项
+  Vitest 覆盖验证。
 
 ## 唯一下一步
 
-读取已批准的同源 API spec 与实施计划，按当前 Mac 原生拓扑复核接口、测试和提交
-边界；无阻塞后从第一个逻辑批次进入聚焦 RED/GREEN。
+读取已批准的临时 Embedding bootstrap spec 与实施计划
+（`docs/superpowers/plans/2026-07-17-question-bank-runtime-model.md`），按当前 Mac
+原生拓扑复核接口、测试和提交边界；确认不触发真实模型调用后，从第一个逻辑批次进入
+聚焦 RED/GREEN。真实模型调用需在执行前另取授权。
 
 ## 后续事项
 
