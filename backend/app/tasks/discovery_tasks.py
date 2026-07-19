@@ -24,7 +24,11 @@ from sqlalchemy.pool import NullPool
 from app.config import settings
 from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportJob
 from app.services.audit import append_audit_event
-from app.services.imports.submission import persist_zjw_discovered_papers
+from app.services.imports.submission import (
+    ZjwBatchPolicy,
+    persist_zjw_discovered_papers,
+    restore_zjw_batch_policy,
+)
 from app.services.imports.zjw_discovery import (
     ClassifiedInput,
     DiscoveredPaper,
@@ -39,6 +43,7 @@ from app.services.zjw.collector import (
 )
 from app.services.zjw.url_rules import extract_source_external_id
 from app.tasks.celery_app import celery_app
+from app.tasks.parse_tasks import dispatch_import_job
 
 
 logger = logging.getLogger(__name__)
@@ -52,8 +57,6 @@ TERMINAL_STATUSES = (
     ImportBatchDiscoveryStatus.failed,
     ImportBatchDiscoveryStatus.cancelled,
 )
-MAX_PAGES = 1_000
-MAX_DETAILS = 20_000
 LEASE_SECONDS = 120
 
 
@@ -192,8 +195,11 @@ async def run_zjw_discovery_worker(
     session_factory: async_sessionmaker[AsyncSession],
     sleeper: Callable[[float], Awaitable[None] | None] = asyncio.sleep,
     random_wait: Callable[[], float] | None = None,
+    dispatch: Callable[[tuple[uuid.UUID, ...]], None] | None = None,
 ) -> None:
     """Discover one batch with a fresh transaction for every control/page update."""
+
+    dispatch_created = dispatch or _dispatch_created_jobs
 
     try:
         claimed = await claim_discovery_batch(batch_id, session_factory)
@@ -211,6 +217,8 @@ async def run_zjw_discovery_worker(
             or str(claimed.input_payload.get("subject") or "math").strip()
             or "math"
         )
+        # 从不可变快照恢复受限策略；旧 batch 缺失策略会抛错并转 failed。
+        policy = restore_zjw_batch_policy(claimed.input_payload)
         checkpoint = _normalize_checkpoint(claimed.checkpoint, list_urls)
 
         if not direct_papers and not list_urls:
@@ -226,14 +234,17 @@ async def run_zjw_discovery_worker(
             return
 
         if direct_papers:
-            continued = await _persist_detail_batch(
+            continued, created_job_ids = await _persist_detail_batch(
                 batch_id,
                 direct_papers,
                 normalized_subject,
                 checkpoint,
                 session_factory,
                 claimed.run_token,
+                policy,
             )
+            # 事务成功提交后才派发新 job；暂停/取消/失败路径零派发。
+            dispatch_created(created_job_ids)
             if not continued:
                 return
 
@@ -261,7 +272,7 @@ async def run_zjw_discovery_worker(
             snapshot = await _read_batch(batch_id, session_factory, claimed.run_token)
             if snapshot is None or snapshot.discovery_status in TERMINAL_STATUSES:
                 return
-            if snapshot.pages_scanned >= MAX_PAGES:
+            if snapshot.pages_scanned >= policy.max_pages:
                 await _mark_terminal(
                     batch_id,
                     ImportBatchDiscoveryStatus.paused,
@@ -334,7 +345,7 @@ async def run_zjw_discovery_worker(
                 )
                 return
 
-            outcome, next_checkpoint = await _persist_page(
+            outcome, next_checkpoint, page_job_ids = await _persist_page(
                 batch_id,
                 current_url=current_url,
                 parsed=parsed,
@@ -344,8 +355,11 @@ async def run_zjw_discovery_worker(
                 auto_paginate=bool(claimed.input_payload.get("auto_paginate", True)),
                 session_factory=session_factory,
                 run_token=claimed.run_token,
+                policy=policy,
             )
             checkpoint = next_checkpoint
+            # 事务成功提交后才派发；paused/stop 也派发本页已提交的新 job。
+            dispatch_created(page_job_ids)
             if outcome != "continue":
                 return
 
@@ -461,7 +475,8 @@ async def _persist_detail_batch(
     checkpoint: dict,
     session_factory: async_sessionmaker[AsyncSession],
     run_token: uuid.UUID,
-) -> bool:
+    policy: ZjwBatchPolicy,
+) -> tuple[bool, tuple[uuid.UUID, ...]]:
     async with session_factory() as session, session.begin():
         batch = await session.scalar(
             select(ImportBatch).where(
@@ -470,35 +485,36 @@ async def _persist_detail_batch(
             ).with_for_update()
         )
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
-            return False
+            return False, ()
         if batch.cancel_requested:
             batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
             batch.discovery_run_token = None
             batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
-            return False
-        remaining = max(0, MAX_DETAILS - batch.discovered_count)
+            return False, ()
+        # 预算按“新建试卷”计：重复只计入 skipped，不占用新试卷预算。
+        remaining = max(0, policy.max_new_papers - batch.created_count)
         unrecorded = await _unrecorded_papers(session, batch_id, papers)
-        selected = unrecorded[:remaining]
-        created, skipped, _ = await persist_zjw_discovered_papers(
+        summary = await persist_zjw_discovered_papers(
             session,
             batch_id=batch_id,
-            papers=selected,
+            papers=unrecorded,
             normalized_subject=normalized_subject,
             identity=None,
+            max_new_papers=remaining,
+            source_request_policy=policy.payload_source_request_policy(),
         )
-        newly_recorded = created + skipped
-        batch.discovered_count += newly_recorded
-        batch.created_count += created
-        batch.duplicate_skipped_count += skipped
+        batch.discovered_count += summary.created_count + summary.skipped_count
+        batch.created_count += summary.created_count
+        batch.duplicate_skipped_count += summary.skipped_count
         batch.error_summary = {"checkpoint": checkpoint}
         batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
-        if len(unrecorded) > remaining:
+        if batch.created_count >= policy.max_new_papers:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
-            batch.error_summary = {"reason": "detail_limit_reached", "checkpoint": checkpoint}
-            await _audit_pause(session, batch_id, "detail_limit_reached", batch)
-            return False
-        return True
+            batch.error_summary = {"reason": "new_paper_limit_reached", "checkpoint": checkpoint}
+            await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
+            return False, summary.created_job_ids
+        return True, summary.created_job_ids
 
 
 async def _persist_page(
@@ -512,7 +528,8 @@ async def _persist_page(
     auto_paginate: bool,
     session_factory: async_sessionmaker[AsyncSession],
     run_token: uuid.UUID,
-) -> tuple[str, dict]:
+    policy: ZjwBatchPolicy,
+) -> tuple[str, dict, tuple[uuid.UUID, ...]]:
     next_checkpoint = deepcopy(checkpoint)
     next_checkpoint["has_fetched"] = True
     async with session_factory() as session, session.begin():
@@ -523,7 +540,7 @@ async def _persist_page(
             ).with_for_update()
         )
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
-            return "stop", next_checkpoint
+            return "stop", next_checkpoint, ()
         if batch.cancel_requested:
             batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
             batch.discovery_run_token = None
@@ -537,7 +554,7 @@ async def _persist_page(
                 actor=None,
                 reason="cancel_requested",
             )
-            return "stop", next_checkpoint
+            return "stop", next_checkpoint, ()
 
         batch.pages_scanned += 1
         if parsed.restriction_reason:
@@ -550,7 +567,7 @@ async def _persist_page(
                 "checkpoint": next_checkpoint,
             }
             await _audit_pause(session, batch_id, parsed.restriction_reason, batch)
-            return "paused", next_checkpoint
+            return "paused", next_checkpoint, ()
         if parsed.fingerprint in next_checkpoint["page_fingerprints"]:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.discovery_run_token = None
@@ -560,7 +577,7 @@ async def _persist_page(
                 "checkpoint": next_checkpoint,
             }
             await _audit_pause(session, batch_id, "repeated_page_fingerprint", batch)
-            return "paused", next_checkpoint
+            return "paused", next_checkpoint, ()
 
         next_checkpoint["visited_page_urls"].append(current_url)
         next_checkpoint["page_fingerprints"].append(parsed.fingerprint)
@@ -568,7 +585,8 @@ async def _persist_page(
             next_checkpoint["consecutive_empty_pages"] + 1 if not parsed.details else 0
         )
 
-        remaining = max(0, MAX_DETAILS - batch.discovered_count)
+        # 预算按“新建试卷”计：重复只计入 skipped，不占用新试卷预算。
+        remaining = max(0, policy.max_new_papers - batch.created_count)
         page_papers = [
             DiscoveredPaper(
                 source_url=detail.source_url,
@@ -580,28 +598,29 @@ async def _persist_page(
             for detail in parsed.details
         ]
         unrecorded = await _unrecorded_papers(session, batch_id, page_papers)
-        selected = unrecorded[:remaining]
-        created, skipped, _ = await persist_zjw_discovered_papers(
+        summary = await persist_zjw_discovered_papers(
             session,
             batch_id=batch_id,
-            papers=selected,
+            papers=unrecorded,
             normalized_subject=normalized_subject,
             identity=None,
+            max_new_papers=remaining,
+            source_request_policy=policy.payload_source_request_policy(),
         )
-        newly_recorded = created + skipped
-        batch.discovered_count += newly_recorded
-        batch.created_count += created
-        batch.duplicate_skipped_count += skipped
-        if len(unrecorded) > remaining:
+        batch.discovered_count += summary.created_count + summary.skipped_count
+        batch.created_count += summary.created_count
+        batch.duplicate_skipped_count += summary.skipped_count
+        page_job_ids = summary.created_job_ids
+        if batch.created_count >= policy.max_new_papers:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.discovery_run_token = None
             batch.discovery_lease_expires_at = None
             batch.error_summary = {
-                "reason": "detail_limit_reached",
+                "reason": "new_paper_limit_reached",
                 "checkpoint": next_checkpoint,
             }
-            await _audit_pause(session, batch_id, "detail_limit_reached", batch)
-            return "paused", next_checkpoint
+            await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
+            return "paused", next_checkpoint, page_job_ids
         if next_checkpoint["consecutive_empty_pages"] >= 3:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.discovery_run_token = None
@@ -611,12 +630,19 @@ async def _persist_page(
                 "checkpoint": next_checkpoint,
             }
             await _audit_pause(session, batch_id, "consecutive_empty_pages", batch)
-            return "paused", next_checkpoint
+            return "paused", next_checkpoint, page_job_ids
 
         _advance_checkpoint(next_checkpoint, list_urls, parsed.next_url, auto_paginate)
         batch.error_summary = {"checkpoint": next_checkpoint}
         batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
-        return "continue", next_checkpoint
+        return "continue", next_checkpoint, page_job_ids
+
+
+def _dispatch_created_jobs(created_job_ids: tuple[uuid.UUID, ...]) -> None:
+    """事务成功提交后派发新建 job；派发失败由既有 reconcile / 重试机制兜底。"""
+
+    for job_id in created_job_ids:
+        dispatch_import_job.delay(str(job_id))
 
 
 async def _pause_restricted(

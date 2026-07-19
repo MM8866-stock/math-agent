@@ -386,6 +386,43 @@ class ZjwBatchPolicy:
         }
 
 
+def restore_zjw_batch_policy(input_payload: Mapping[str, object]) -> ZjwBatchPolicy:
+    """从不可变 batch 快照恢复受限策略并再次校验。
+
+    旧 batch 缺失 limits/source_request_policy 时拒绝自动恢复，绝不回退到无界全局常量。
+    """
+
+    limits = input_payload.get("limits")
+    source_request_policy = input_payload.get("source_request_policy")
+    if not isinstance(limits, Mapping) or not isinstance(source_request_policy, Mapping):
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "ZJW batch snapshot is missing the required bounded policy",
+        )
+    try:
+        return ZjwBatchPolicy(
+            max_pages=int(limits["max_pages"]),
+            max_new_papers=int(limits["max_new_papers"]),
+            request_interval_min_seconds=int(source_request_policy["min_seconds"]),
+            request_interval_max_seconds=int(source_request_policy["max_seconds"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "ZJW batch snapshot policy is invalid",
+        ) from exc
+
+
+@dataclass(frozen=True)
+class ZjwPersistenceSummary:
+    """一次发现批次的持久化结果，携带提交后待派发的新 job id。"""
+
+    created_count: int
+    skipped_count: int
+    already_recorded_count: int
+    created_job_ids: tuple[uuid.UUID, ...]
+
+
 async def create_zjw_batch(
     db: AsyncSession,
     *,
@@ -443,27 +480,47 @@ async def persist_zjw_discovered_papers(
     papers: Sequence[DiscoveredPaper],
     normalized_subject: str,
     identity: Identity | None,
-) -> tuple[int, int, int]:
-    """Persist one discovered detail batch idempotently in the caller transaction."""
+    max_new_papers: int | None = None,
+    source_request_policy: Mapping[str, int] | None = None,
+) -> ZjwPersistenceSummary:
+    """Persist one discovered detail batch idempotently in the caller transaction.
+
+    预算按“新建试卷”计，重复只计入 skipped / already_recorded，不消耗新试卷预算；
+    达到 max_new_papers 后不再创建，交由调用方停止翻页。
+    """
 
     created = 0
     skipped = 0
     already_recorded = 0
+    created_job_ids: list[uuid.UUID] = []
     for paper in papers:
-        outcome = await _persist_zjw_paper(
+        allow_create = max_new_papers is None or created < max_new_papers
+        outcome, job_id = await _persist_zjw_paper(
             db,
             batch_id=batch_id,
             paper=paper,
             subject=normalized_subject,
             identity=identity,
+            allow_create=allow_create,
+            source_request_policy=source_request_policy,
         )
         if outcome == "created":
             created += 1
+            if job_id is not None:
+                created_job_ids.append(job_id)
         elif outcome == "skipped":
             skipped += 1
+        elif outcome == "budget_exhausted":
+            # 预算已满，后续 paper 只能是重复或同样超预算，直接停止本批。
+            break
         else:
             already_recorded += 1
-    return created, skipped, already_recorded
+    return ZjwPersistenceSummary(
+        created_count=created,
+        skipped_count=skipped,
+        already_recorded_count=already_recorded,
+        created_job_ids=tuple(created_job_ids),
+    )
 
 
 async def _persist_zjw_paper(
@@ -473,7 +530,12 @@ async def _persist_zjw_paper(
     paper: DiscoveredPaper,
     subject: str,
     identity: Identity | None,
-) -> Literal["created", "skipped", "already_recorded"]:
+    allow_create: bool = True,
+    source_request_policy: Mapping[str, int] | None = None,
+) -> tuple[
+    Literal["created", "skipped", "already_recorded", "budget_exhausted"],
+    uuid.UUID | None,
+]:
     recorded = await db.scalar(
         select(ImportJob.id).where(
             ImportJob.batch_id == batch_id,
@@ -481,7 +543,7 @@ async def _persist_zjw_paper(
         )
     )
     if recorded is not None:
-        return "already_recorded"
+        return "already_recorded", None
 
     existing = await _find_existing_zjw_paper(db, paper)
     if existing is not None:
@@ -492,7 +554,11 @@ async def _persist_zjw_paper(
             existing=existing,
             identity=identity,
         )
-        return "skipped"
+        return "skipped", None
+
+    if not allow_create:
+        # 新试卷预算已耗尽：不创建、不记录、不派发，交由调用方停止翻页。
+        return "budget_exhausted", None
 
     snapshot = await freeze_embedding_binding_snapshot(db)
     new_paper = Paper(
@@ -519,8 +585,18 @@ async def _persist_zjw_paper(
             existing=existing,
             identity=identity,
         )
-        return "skipped"
+        return "skipped", None
 
+    stage_inputs: dict[str, object] = {
+        "source_url": paper.source_url,
+        "canonical_url": paper.canonical_url,
+        "embedding_binding_snapshot": snapshot,
+    }
+    if source_request_policy is not None:
+        stage_inputs["source_request_policy"] = {
+            "min_seconds": int(source_request_policy["min_seconds"]),
+            "max_seconds": int(source_request_policy["max_seconds"]),
+        }
     job = ImportJob(
         batch_id=batch_id,
         paper_id=new_paper.id,
@@ -530,17 +606,13 @@ async def _persist_zjw_paper(
         status=ImportJobStatus.queued,
         current_stage=ImportJobStage.preparing_pdf,
         stage_states={},
-        stage_inputs={
-            "source_url": paper.source_url,
-            "canonical_url": paper.canonical_url,
-            "embedding_binding_snapshot": snapshot,
-        },
+        stage_inputs=stage_inputs,
         stage_outputs={},
     )
     db.add(job)
     await db.flush()
     new_paper.created_by_job_id = job.id
-    return "created"
+    return "created", job.id
 
 
 async def _find_existing_zjw_paper(

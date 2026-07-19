@@ -32,6 +32,21 @@ DETAIL_2 = "https://zujuan.xkw.com/gzsx/shijuan/960002p1.html"
 pytestmark = pytest.mark.usefixtures("active_embedding_binding")
 
 
+@pytest.fixture(autouse=True)
+def _capture_dispatch(monkeypatch):
+    """拦截 Celery 派发，避免测试连真实 broker，同时记录派发的新 job id。"""
+
+    dispatched: list[str] = []
+    from app.tasks import discovery_tasks as task_module
+
+    monkeypatch.setattr(
+        task_module.dispatch_import_job,
+        "delay",
+        lambda job_id: dispatched.append(job_id),
+    )
+    return dispatched
+
+
 def test_celery_app_includes_discovery_task_module():
     assert "app.tasks.discovery_tasks" in celery_app.conf.include
     assert celery_app.conf.task_reject_on_worker_lost is True
@@ -116,7 +131,13 @@ class FakeFetcher:
         return FetchedHtml(url=url, html=value, status_code=200, headers={})
 
 
-async def _create_batch(urls, *, subject=" math ") -> uuid.UUID:
+async def _create_batch(
+    urls,
+    *,
+    subject=" math ",
+    max_pages: int = 2,
+    max_new_papers: int = 3,
+) -> uuid.UUID:
     async with TestSessionLocal() as session:
         batch = ImportBatch(
             created_by=USER_ID,
@@ -125,6 +146,11 @@ async def _create_batch(urls, *, subject=" math ") -> uuid.UUID:
                 "urls": urls,
                 "subject": subject,
                 "auto_paginate": True,
+                "limits": {
+                    "max_pages": max_pages,
+                    "max_new_papers": max_new_papers,
+                },
+                "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
             },
             discovery_status=ImportBatchDiscoveryStatus.pending,
         )
@@ -282,6 +308,78 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
     assert len(jobs) == 2
     assert {job.status for job in jobs} == {ImportJobStatus.queued}
     assert {paper.subject for paper in papers} == {"math"}
+
+
+@pytest.mark.asyncio
+async def test_worker_caps_new_papers_and_dispatches_after_commit(
+    setup_database,
+    _capture_dispatch,
+):
+    # 一页三张、上限两张：第二页不再抓取，只派发已提交的两个新 job。
+    detail_a = "https://zujuan.xkw.com/gzsx/shijuan/980001p1.html"
+    detail_b = "https://zujuan.xkw.com/gzsx/shijuan/980002p1.html"
+    detail_c = "https://zujuan.xkw.com/gzsx/shijuan/980003p1.html"
+    batch_id = await _create_batch([LIST_1], max_new_papers=2)
+    page_html = (
+        "<html><body>"
+        f'<a href="{detail_a}">甲</a>'
+        f'<a href="{detail_b}">乙</a>'
+        f'<a href="{detail_c}">丙</a>'
+        f'<a rel="next" href="{LIST_2}">下一页</a>'
+        "</body></html>"
+    )
+    fetcher = FakeFetcher({LIST_1: page_html, LIST_2: _page(DETAIL_2)})
+
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=fetcher,
+        session_factory=TestSessionLocal,
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        created_jobs = (
+            await session.scalars(
+                select(ImportJob).where(
+                    ImportJob.batch_id == batch_id,
+                    ImportJob.status == ImportJobStatus.queued,
+                )
+            )
+        ).all()
+    assert batch is not None
+    assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
+    assert batch.error_summary["reason"] == "new_paper_limit_reached"
+    assert batch.created_count == 2
+    # 达到上限即停止，不抓取第二页。
+    assert fetcher.calls == [LIST_1]
+    assert len(created_jobs) == 2
+    # 提交后派发的 job id 与已创建 job 精确一致。
+    assert sorted(_capture_dispatch) == sorted(str(job.id) for job in created_jobs)
+    # 每个新 job 冻结了本 batch 的访问等待策略。
+    for job in created_jobs:
+        assert job.stage_inputs["source_request_policy"] == {
+            "min_seconds": 10,
+            "max_seconds": 20,
+        }
+
+
+@pytest.mark.asyncio
+async def test_worker_does_not_dispatch_when_batch_fails(
+    setup_database,
+    _capture_dispatch,
+):
+    batch_id = await _create_batch([LIST_1])
+
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=FakeFetcher({LIST_1: RuntimeError("boom")}),
+        session_factory=TestSessionLocal,
+        sleeper=lambda _: None,
+    )
+
+    assert _capture_dispatch == []
 
 
 @pytest.mark.asyncio
