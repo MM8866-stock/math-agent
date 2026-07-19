@@ -14,10 +14,9 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 
 ## 当前里程碑
 
-Mac 原生开发环境设计已在 `369859b` 落盘并完成自审，当前等待用户对书面设计的
-Superpowers 评审确认。确认后须先用 `writing-plans` 生成新的环境实施计划，再按 TDD
-迁移；不得继续执行旧计划中的 LaunchAgent、全应用默认 Compose 或 Compose Watch
-日常开发任务。
+Mac 原生开发环境设计已在 `369859b` 落盘，并已由用户批准。五份当前实施计划已在
+本工作树按该设计重写；旧计划继续保留为历史追溯，不能作为执行入口。下一批从环境
+Task 1 的工具链契约 RED/GREEN 开始，之后按六个环境批次顺序推进。
 
 隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍健康可用，并作为迁移期间的
 可回退集成环境保留；当前工作树在本账本修改前无未提交变更。
@@ -48,24 +47,20 @@ Superpowers 评审确认。确认后须先用 `writing-plans` 生成新的环境
 ## 活跃 Agent 及职责
 
 - `/root`：Goal 控制与当前环境批次唯一写者；仅写隔离 worktree。
+- `/root/plan_review`：只读审查当前五份计划与批准设计的一致性、链接和历史入口；不修改文件。
 
 ## 当前真实问题
 
-旧的五份 Mac 计划与最新环境设计不一致：旧环境计划要求六服务默认 Compose、
-Compose Watch 和 LaunchAgent，最新设计要求原生应用、项目本地 `.venv/node_modules`、
-默认 Compose 仅 PostgreSQL/Redis，并取消仓库 LaunchAgent。直接继续旧计划会逆转用户
-已经确认的架构与版本基线。
-
-`369859b` 文档状态仍为“待用户评审”。根据 brainstorming 门禁，在用户批准这份
-落盘设计前不能创建新的实施计划或开始环境代码迁移。这是当前唯一需要用户决定的
-设计门禁；Docker Desktop、容器、三个命名卷和回退栈当前均可用。
+当前没有新的设计阻塞。工作树中的五份计划重写仍待提交；环境实现尚未开始。既有
+原生迁移阻塞（`/proc/self/fd` 与 macOS 进程组 `EPERM` 语义）已明确归入环境 Task 5，
+不是继续执行旧 LaunchAgent 或全应用 Compose 的理由。Docker Desktop、容器、三个命名
+卷和回退栈必须继续保留。
 
 ## 唯一下一步
 
-用户评审并批准
-`docs/superpowers/specs/2026-07-18-question-bank-native-macos-development-design.md`。
-批准后立即用 `superpowers:writing-plans` 生成原生环境实施计划，更新旧计划状态，
-然后以共享工具审计/安装为第一个逻辑批次执行。
+提交当前五份已批准的 Mac 原生实施计划；提交后先为环境 Task 1 编写
+`scripts/tests/test_toolchain_contract.py`，运行并记录预期 RED，再实现版本声明与锁定
+依赖图并完成该批次验证。
 
 ## 后续事项
 

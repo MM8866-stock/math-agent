@@ -1,6 +1,6 @@
 # 共享题库 Mac 原生开发环境设计
 
-> **状态：待用户评审（2026-07-18）。**
+> **状态：已批准（2026-07-19）。**
 > **成熟度：V1 可用。**
 > **替代范围：** 本设计替代
 > [`2026-07-17-question-bank-macos-environment-design.md`](2026-07-17-question-bank-macos-environment-design.md)

@@ -15,12 +15,9 @@
 - [`2026-07-11-zjw-refresh-auto-match-design.md`](2026-07-11-zjw-refresh-auto-match-design.md)：待补匹配决策和前端交互原型。
 - [`2026-07-11-zjw-content-dedup-research-design.md`](2026-07-11-zjw-content-dedup-research-design.md)：待开展研究设计。
 
-## 待用户评审的运行设计
-
-- [`2026-07-18-question-bank-native-macos-development-design.md`](2026-07-18-question-bank-native-macos-development-design.md)：Mac 原生 FastAPI/Celery/Next.js、Python 3.14、Node 24、项目本地依赖与 Docker PostgreSQL/Redis 环境设计。
-
 ## 已批准运行设计
 
+- [`2026-07-18-question-bank-native-macos-development-design.md`](2026-07-18-question-bank-native-macos-development-design.md)：已批准的 Mac 原生 FastAPI/Celery/Next.js、Python 3.14、Node 24、项目本地依赖与 Docker PostgreSQL/Redis 环境设计。
 - [`2026-07-17-question-bank-v1-macos-operational-closure-design.md`](2026-07-17-question-bank-v1-macos-operational-closure-design.md)：已批准的同源 API、模型、受限真实导入与验收设计；环境章节已由 2026-07-18 原生开发设计替代。
 - [`2026-07-17-question-bank-macos-environment-design.md`](2026-07-17-question-bank-macos-environment-design.md)：已替代的全应用 Compose + LaunchAgent Mac 设计，仅供历史追溯。
 - [`2026-07-17-question-bank-portable-container-runtime-design.md`](2026-07-17-question-bank-portable-container-runtime-design.md)：已替代的平台无关全容器开发设计，仅供历史追溯与保留集成实现证据。

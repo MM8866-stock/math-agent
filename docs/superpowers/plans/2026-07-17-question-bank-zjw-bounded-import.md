@@ -4,9 +4,9 @@
 
 **Goal:** 将 V1 真实组卷网验收的页数、新试卷数和访问间隔冻结到批次快照，并在限制、超时或循环出现时停止自动访问。
 
-**Architecture:** API 把严格受限策略和审计证据写入 ImportBatch.input_payload；发现 worker 从不可变快照执行分页、预算、等待和提交后派发；标准 PDF 阶段只在首次拉取来源 HTML 前按 job 快照等待，外部限制会暂停父 batch 且禁止自动重试。
+**Architecture:** API 把严格受限策略和审计证据写入 ImportBatch.input_payload；Mac 原生 Python 3.14 Celery worker 从不可变快照执行分页、预算、等待和提交后派发；标准 PDF 阶段使用 Node 24 + Playwright 1.60.0，只在首次拉取来源 HTML 前按 job 快照等待，外部限制会暂停父 batch 且禁止自动重试。
 
-**Tech Stack:** FastAPI, Pydantic, SQLAlchemy 2, Celery, httpx, pytest.
+**Tech Stack:** Python 3.14, FastAPI, Pydantic, SQLAlchemy 2, Celery, httpx, Node.js 24, Playwright 1.60.0, pytest.
 
 **Approved Spec:** [2026-07-17-question-bank-v1-macos-operational-closure-design.md](../specs/2026-07-17-question-bank-v1-macos-operational-closure-design.md)
 
@@ -16,7 +16,7 @@
 - V1 受限 batch 的 max_pages 上限为 2，max_new_papers 上限为 3，访问等待范围只能是 10 至 20 秒；后续扩容必须有单独批准设计。
 - 401、403、429、登录/验证码页面、超时、重复页面或下一页循环必须停止当前 batch；错误和审计不能保存 Cookie、Authorization、敏感 URL 查询或 HTML 正文。
 - 测试必须注入 fetch、sleeper 与随机等待；任何自动化测试都不得请求真实组卷网。
-- 本计划不修改 Compose、Docker、LaunchAgent、前端页面或模型 bootstrap 行为。
+- Docker 只提供 PostgreSQL/Redis；本计划不修改基础设施 Compose、前端页面或模型 bootstrap，worker/渲染均使用环境计划生成的本机依赖。
 
 ---
 
