@@ -40,6 +40,7 @@ from app.services.imports.stages.prepare_pdf import (
     _OpenStagedAsset,
     _StagedAsset,
 )
+from app.utils.file_descriptors import verified_fd_path
 from app.utils.security import sanitize_filename
 
 
@@ -86,21 +87,21 @@ def run_mineru(
         file_rec = _standard_file(db, attempt.standard_artifact_id)
         file_fd = _open_file_record(file_rec)
         try:
-            pdf_path = Path(f"/proc/self/fd/{file_fd}")
-            batch_id = _run_async(
-                remote.submit_file(pdf_path, cancel_requested=lambda: _cancelled(db, attempt))
-            )
-            _mark_external_started(db, attempt, batch_id)
-            with tempfile.TemporaryDirectory(prefix="mineru-") as temp_dir:
-                result = _run_async(
-                    remote.poll_result(
-                        batch_id,
-                        Path(temp_dir) / "result",
-                        cancel_requested=lambda: _cancelled(db, attempt),
-                    )
+            with verified_fd_path(file_fd) as pdf_path:
+                batch_id = _run_async(
+                    remote.submit_file(pdf_path, cancel_requested=lambda: _cancelled(db, attempt))
                 )
-                quality = validate_mineru_result(result, pdf_page_count=attempt.pdf_page_count)
-                return _publish(db, attempt, result, quality, created_assets)
+                _mark_external_started(db, attempt, batch_id)
+                with tempfile.TemporaryDirectory(prefix="mineru-") as temp_dir:
+                    result = _run_async(
+                        remote.poll_result(
+                            batch_id,
+                            Path(temp_dir) / "result",
+                            cancel_requested=lambda: _cancelled(db, attempt),
+                        )
+                    )
+                    quality = validate_mineru_result(result, pdf_page_count=attempt.pdf_page_count)
+                    return _publish(db, attempt, result, quality, created_assets)
         finally:
             os.close(file_fd)
     except ImportStageError as exc:

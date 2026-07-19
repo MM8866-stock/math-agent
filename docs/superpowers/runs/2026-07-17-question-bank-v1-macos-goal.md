@@ -15,13 +15,13 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 ## 当前里程碑
 
 Mac 原生开发环境设计已批准，五份当前实施计划已提交并经只读 Reviewer 修正执行
-闭环。环境 Task 1 至 Task 4 已完成；当前进入 Task 5：集中修复 macOS 文件描述符路径
-与进程组探测语义，同时保持上传校验和进程清理契约不变。
+闭环。环境 Task 1 至 Task 5 已完成；当前进入 Task 6：切换原生进程并独立验收 Mac
+环境，同时把日常文档与可选 integration 路径对齐。
 
 隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍作为迁移期间的可回退集成
 环境保留；三个命名卷未删除或重建。Task 2 的原生依赖已完成实机 bootstrap，现有
-五个容器仍健康运行；Task 4 只执行了 storage 只读源导出与 doctor，没有执行真实
-Compose 生命周期切换。
+五个容器仍健康运行；Task 4 只执行了 storage 只读源导出与 doctor，Task 6 才执行
+真实 Compose 生命周期切换。
 
 ## 已完成提交与验证
 
@@ -65,6 +65,13 @@ Compose 生命周期切换。
   两次返回 `already_exported files=0 bytes=0`，doctor 20/20 且 storage 为 `ready`。
   三个卷创建时间、五个健康容器、`.env.runtime` 哈希和 `0600` 权限保持，数据库内
   Alembic 仍为 `0019_provider_revisions`；未调用 `up/down/stop`。
+- 环境 Task 5（本提交）：新增统一 `file_descriptors` 适配，Darwin 使用 `/dev/fd`、
+  Linux 使用 `/proc/self/fd`，调用前后校验普通文件的 device/inode/size；文件上传、
+  MinerU、标准 PDF、ZJW Renderer 均移除分散平台路径，进程组探测固定 `EPERM=True`、
+  `ESRCH=False` 并回收已退出 leader。Mac 串行受影响测试 98 项、Linux/ARM64 fd/
+  Renderer 15 项、全 app Ruff、编译检查和服务路径扫描通过；实际 timeout/cancel
+  子树无残留。全量 pytest 曾有 664 项通过，但其余运行受现有测试库 fixture 并发
+  `TRUNCATE` 锁竞争影响，未把该不稳定门禁计为 Task 5 通过。
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
@@ -78,16 +85,15 @@ Compose 生命周期切换。
 
 ## 当前真实问题
 
-当前没有设计决策阻塞。Task 5 必须将 Linux `/proc/self/fd` 与 Darwin `/dev/fd`
-差异收敛到一个安全适配模块，并以调用前后 `fstat` 保持现有 TOCTOU 防护；进程组探测
-只把 `EPERM` 解释为存在、`ESRCH` 解释为不存在，不能改变超时、取消、SIGTERM/SIGKILL
-顺序或稳定业务错误码。
+当前没有设计决策阻塞。Task 6 必须在不停止现有健康容器的前提下完成 native API、
+Celery、Next.js 健康验收，并保留 integration 回退；默认端口、卷、Alembic head 与
+storage marker 都要有前后证据。
 
 ## 唯一下一步
 
-先新增 `backend/tests/test_file_descriptors.py` 并扩展 ZJW renderer 进程组测试，确认
-Darwin fd 适配与 `EPERM` 语义的聚焦 RED；随后统一替换四处 `/proc/self/fd` 调用并运行
-上传、MinerU、PDF 准备与 ZJW renderer 回归。
+先复核 Task 6 的安全 env 加载入口与当前 Docker Desktop/端口状态，完成 Alembic head
+核对；随后按计划启动原生 FastAPI、Celery（macOS `--pool=solo`）和 Next.js，运行
+健康、回退与文档验收。
 
 ## 后续事项
 
@@ -98,5 +104,8 @@ Darwin fd 适配与 `EPERM` 语义的聚焦 RED；随后统一替换四处 `/pro
 - Task 6 原生 Alembic 命令必须安全加载 `backend/.env`：当前 `alembic/env.py` 只读取
   已导出的 `DATABASE_URL_SYNC`，直接运行命令会回退到 ini；需在切换验收前固定入口，
   且不得把连接串写入命令输出或仓库。
+- 后端全量 pytest 在 Mac 上需要串行隔离 `questionbank_test` 的清理事务；并发后台
+  fixture 会造成 `TRUNCATE` deadlock。Task 6 最终门禁应使用隔离测试数据库/串行批次，
+  不得连接或清理 `questionbank` 业务库。
 - 同源 API、临时 Embedding、受限导入与最终验收计划在环境计划之后按最新拓扑复核，
   仅修改因环境职责变化而失效的接口，不扩大既有业务范围。

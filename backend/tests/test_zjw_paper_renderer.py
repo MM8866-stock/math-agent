@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -12,11 +13,13 @@ import time
 import fitz
 import pytest
 
+import app.services.zjw.paper_renderer as paper_renderer
 from app.services.zjw.paper_renderer import (
     PaperRenderScriptReport,
     ProcessGroupCancelled,
     ZjwPaperRenderError,
     ZjwPlaywrightPaperRunner,
+    _process_group_exists,
     render_html_to_pdf,
     run_process_group,
     validate_pdf_readable_fd,
@@ -93,6 +96,39 @@ def test_render_html_to_pdf_rejects_reported_page_mismatch(tmp_path):
                 html_fd=html_fd,
                 pdf_fd=pdf_fd,
                 runner=FakePaperRenderRunner(reported_page_count=2),
+            )
+    finally:
+        os.close(html_fd)
+        os.close(pdf_fd)
+
+
+def test_render_html_to_pdf_rejects_pdf_changed_after_validation(tmp_path, monkeypatch):
+    html_fd = _open_secure_file(
+        tmp_path / "source.html",
+        "<html>完整页面</html>".encode(),
+    )
+    pdf_fd = _open_secure_file(tmp_path / "paper.pdf", b"")
+    original_validate = paper_renderer.validate_pdf_readable_fd
+
+    def validate_then_truncate(file_fd: int, *, reported_page_count=None) -> int:
+        page_count = original_validate(
+            file_fd,
+            reported_page_count=reported_page_count,
+        )
+        os.ftruncate(file_fd, 0)
+        return page_count
+
+    monkeypatch.setattr(
+        paper_renderer,
+        "validate_pdf_readable_fd",
+        validate_then_truncate,
+    )
+    try:
+        with pytest.raises(ZjwPaperRenderError):
+            render_html_to_pdf(
+                html_fd=html_fd,
+                pdf_fd=pdf_fd,
+                runner=FakePaperRenderRunner(),
             )
     finally:
         os.close(html_fd)
@@ -196,6 +232,34 @@ def test_process_group_cancel_cleans_descendant_after_leader_already_exited(tmp_
     while time.monotonic() < deadline and _pid_exists(child_pid):
         time.sleep(0.05)
     assert not _pid_exists(child_pid)
+
+
+def test_process_group_exists_treats_eperm_as_existing(monkeypatch):
+    def permission_denied(_process_group_id, _signal_number):
+        raise PermissionError(errno.EPERM, "fixture permission denied")
+
+    monkeypatch.setattr(os, "killpg", permission_denied)
+
+    assert _process_group_exists(12345) is True
+
+
+def test_process_group_exists_treats_esrch_as_missing(monkeypatch):
+    def process_missing(_process_group_id, _signal_number):
+        raise ProcessLookupError(errno.ESRCH, "fixture process missing")
+
+    monkeypatch.setattr(os, "killpg", process_missing)
+
+    assert _process_group_exists(12345) is False
+
+
+def test_process_group_exists_propagates_unexpected_errors(monkeypatch):
+    def invalid_probe(_process_group_id, _signal_number):
+        raise OSError(errno.EINVAL, "fixture invalid probe")
+
+    monkeypatch.setattr(os, "killpg", invalid_probe)
+
+    with pytest.raises(OSError, match="fixture invalid probe"):
+        _process_group_exists(12345)
 
 
 def _open_secure_file(path: Path, content: bytes) -> int:

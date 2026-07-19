@@ -13,6 +13,7 @@ from fastapi import UploadFile
 
 from app.config import settings
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.file_descriptors import verified_fd_path
 from app.utils.security import sanitize_filename
 
 UPLOAD_CHUNK_SIZE = 1024 * 1024
@@ -121,25 +122,26 @@ def _close_file(file_fd: int) -> None:
 
 def _validate_pdf_document(file_fd: int) -> None:
     try:
-        size = os.lseek(file_fd, 0, os.SEEK_END)
-        os.lseek(file_fd, max(0, size - 4096), os.SEEK_SET)
-        tail = os.read(file_fd, min(size, 4096))
-        if not tail.rstrip(_TRAILING_WHITESPACE).endswith(b"%%EOF"):
-            raise ValueError("invalid PDF trailer")
-        with fitz.open(f"/proc/self/fd/{file_fd}") as document:
-            if (
-                not document.is_pdf
-                or document.is_repaired
-                or document.page_count < 1
-                or document.xref_length() < 2
-            ):
-                raise ValueError("invalid PDF structure")
-            if not document.pdf_trailer():
-                raise ValueError("missing PDF trailer dictionary")
-            for page_number in range(document.page_count):
-                page = document.load_page(page_number)
-                if page.xref < 1 or not document.xref_object(page.xref):
-                    raise ValueError("invalid PDF page xref")
+        with verified_fd_path(file_fd) as descriptor_path:
+            size = os.lseek(file_fd, 0, os.SEEK_END)
+            os.lseek(file_fd, max(0, size - 4096), os.SEEK_SET)
+            tail = os.read(file_fd, min(size, 4096))
+            if not tail.rstrip(_TRAILING_WHITESPACE).endswith(b"%%EOF"):
+                raise ValueError("invalid PDF trailer")
+            with fitz.open(descriptor_path) as document:
+                if (
+                    not document.is_pdf
+                    or document.is_repaired
+                    or document.page_count < 1
+                    or document.xref_length() < 2
+                ):
+                    raise ValueError("invalid PDF structure")
+                if not document.pdf_trailer():
+                    raise ValueError("missing PDF trailer dictionary")
+                for page_number in range(document.page_count):
+                    page = document.load_page(page_number)
+                    if page.xref < 1 or not document.xref_object(page.xref):
+                        raise ValueError("invalid PDF page xref")
     except Exception as exc:
         raise BusinessError(
             ErrorCode.INVALID_FILE,

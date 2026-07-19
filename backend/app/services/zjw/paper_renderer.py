@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import signal
-import stat
 import subprocess
 import time
 from typing import Protocol
@@ -17,6 +17,11 @@ from typing import Protocol
 import fitz
 
 from app.services.zjw.script_runtime import zjw_script_path
+from app.utils.file_descriptors import (
+    FileDescriptorValidationError,
+    validate_regular_fd,
+    verified_fd_path,
+)
 
 
 DEFAULT_VIEWPORT = {
@@ -180,9 +185,14 @@ def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: floa
         os.killpg(process_group_id, signal.SIGTERM)
     except ProcessLookupError:
         pass
+    process.poll()
     deadline = time.monotonic() + grace_seconds
-    while time.monotonic() < deadline and _process_group_exists(process_group_id):
+    while time.monotonic() < deadline:
+        process.poll()
+        if not _process_group_exists(process_group_id):
+            break
         time.sleep(0.02)
+    process.poll()
     if _process_group_exists(process_group_id):
         try:
             os.killpg(process_group_id, signal.SIGKILL)
@@ -197,8 +207,12 @@ def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: floa
 def _process_group_exists(process_group_id: int) -> bool:
     try:
         os.killpg(process_group_id, 0)
-    except ProcessLookupError:
-        return False
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return False
+        if exc.errno == errno.EPERM:
+            return True
+        raise
     return True
 
 
@@ -222,15 +236,17 @@ def render_html_to_pdf(
             viewport=active_viewport,
             cancel_requested=cancel_requested,
         )
-        page_count = validate_pdf_readable_fd(
-            pdf_fd,
-            reported_page_count=report.page_count,
-        )
-        file_stat = os.fstat(pdf_fd)
+        with verified_fd_path(pdf_fd):
+            page_count = validate_pdf_readable_fd(
+                pdf_fd,
+                reported_page_count=report.page_count,
+            )
+            file_stat = validate_regular_fd(pdf_fd)
+            digest = _sha256_fd(pdf_fd)
         return RenderedPdf(
             page_count=page_count,
             size_bytes=file_stat.st_size,
-            sha256=_sha256_fd(pdf_fd),
+            sha256=digest,
         )
     except ZjwPaperRenderError:
         raise
@@ -249,16 +265,17 @@ def validate_pdf_readable_fd(
     if file_stat.st_size == 0:
         raise ZjwPaperRenderError("渲染结果不是有效 PDF")
     try:
-        with fitz.open(f"/proc/self/fd/{file_fd}") as document:
-            page_count = int(document.page_count)
-            if (
-                not document.is_pdf
-                or document.is_repaired
-                or page_count < 1
-                or document.xref_length() < 2
-                or not document.pdf_trailer()
-            ):
-                raise ZjwPaperRenderError("渲染结果不是有效 PDF")
+        with verified_fd_path(file_fd) as descriptor_path:
+            with fitz.open(descriptor_path) as document:
+                page_count = int(document.page_count)
+                if (
+                    not document.is_pdf
+                    or document.is_repaired
+                    or page_count < 1
+                    or document.xref_length() < 2
+                    or not document.pdf_trailer()
+                ):
+                    raise ZjwPaperRenderError("渲染结果不是有效 PDF")
     except ZjwPaperRenderError:
         raise
     except Exception as exc:
@@ -269,10 +286,10 @@ def validate_pdf_readable_fd(
 
 
 def _require_regular_fd(file_fd: int) -> os.stat_result:
-    file_stat = os.fstat(file_fd)
-    if not stat.S_ISREG(file_stat.st_mode):
-        raise ZjwPaperRenderError("渲染文件句柄无效")
-    return file_stat
+    try:
+        return validate_regular_fd(file_fd)
+    except FileDescriptorValidationError as exc:
+        raise ZjwPaperRenderError("渲染文件句柄无效") from exc
 
 
 def _sha256_fd(file_fd: int) -> str:

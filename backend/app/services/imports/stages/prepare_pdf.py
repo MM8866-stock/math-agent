@@ -49,6 +49,12 @@ from app.services.zjw.paper_renderer import (
     ZjwPlaywrightPaperRunner,
     render_html_to_pdf,
 )
+from app.utils.file_descriptors import (
+    FileDescriptorValidationError,
+    read_fd_bytes,
+    validate_regular_fd,
+    verified_fd_path,
+)
 from app.utils.security import sanitize_filename
 
 
@@ -404,14 +410,13 @@ def _validate_zjw_html_fd(
     snapshot: _AttemptSnapshot,
     source_url: str,
 ) -> tuple[str, str | None]:
-    file_stat = os.fstat(file_fd)
-    if (
-        not stat.S_ISREG(file_stat.st_mode)
-        or file_stat.st_size <= 0
-        or file_stat.st_size > DEFAULT_MAX_RESPONSE_BYTES
-    ):
+    try:
+        file_stat = validate_regular_fd(file_fd)
+        content = read_fd_bytes(file_fd, max_bytes=DEFAULT_MAX_RESPONSE_BYTES)
+    except FileDescriptorValidationError:
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
-    content = os.pread(file_fd, file_stat.st_size + 1, 0)
+    if file_stat.st_size <= 0:
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
     try:
         html = content.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -868,21 +873,20 @@ def _inspect_pdf_file(file_rec: File) -> _FileInspection:
 
 def _inspect_pdf_fd(file_fd: int) -> _FileInspection:
     try:
-        file_stat = os.fstat(file_fd)
-        if not stat.S_ISREG(file_stat.st_mode):
-            raise ValueError("not regular")
-        _validate_pdf_document(file_fd)
-        digest = hashlib.sha256()
-        os.lseek(file_fd, 0, os.SEEK_SET)
-        while chunk := os.read(file_fd, 1024 * 1024):
-            digest.update(chunk)
-        with fitz.open(f"/proc/self/fd/{file_fd}") as document:
-            page_count = int(document.page_count)
-        return _FileInspection(
-            size_bytes=file_stat.st_size,
-            sha256=digest.hexdigest(),
-            page_count=page_count,
-        )
+        with verified_fd_path(file_fd) as descriptor_path:
+            file_stat = validate_regular_fd(file_fd)
+            _validate_pdf_document(file_fd)
+            digest = hashlib.sha256()
+            os.lseek(file_fd, 0, os.SEEK_SET)
+            while chunk := os.read(file_fd, 1024 * 1024):
+                digest.update(chunk)
+            with fitz.open(descriptor_path) as document:
+                page_count = int(document.page_count)
+            return _FileInspection(
+                size_bytes=file_stat.st_size,
+                sha256=digest.hexdigest(),
+                page_count=page_count,
+            )
     except ImportStageError:
         raise
     except Exception as exc:
