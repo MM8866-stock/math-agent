@@ -1,8 +1,12 @@
-ARG NODE_BASE_IMAGE=node:20-bookworm-slim
-FROM ${NODE_BASE_IMAGE}
+ARG NODE_BASE_IMAGE=node:24-bookworm-slim
+ARG PYTHON_BASE_IMAGE=python:3.14-slim-bookworm
+FROM ${NODE_BASE_IMAGE} AS node-runtime
+FROM ${PYTHON_BASE_IMAGE}
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian
+ARG DEBIAN_SECURITY_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian-security
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -10,21 +14,25 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     VIRTUAL_ENV=/workspace/backend/.venv \
-    PATH=/workspace/backend/.venv/bin:$PATH
+    PATH=/workspace/backend/.venv/bin:/opt/node/bin:$PATH
 
-RUN apt-get update \
+COPY --from=node-runtime /usr/local/ /opt/node/
+
+RUN sed -i \
+        -e "s|http://deb.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
+        -e "s|http://deb.debian.org/debian|${DEBIAN_MIRROR}|g" \
+        /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         fonts-noto-cjk \
         libmagic1 \
-        python3 \
-        python3-venv \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace/backend
 COPY backend/requirements.txt ./requirements.txt
-RUN python3 -m venv "$VIRTUAL_ENV" \
+RUN python -m venv "$VIRTUAL_ENV" \
     && pip install --index-url "$PIP_INDEX_URL" -r requirements.txt
 
 WORKDIR /workspace/scripts/zjw

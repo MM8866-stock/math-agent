@@ -4,9 +4,12 @@ x-backend-build: &backend-build
   context: .
   dockerfile: backend/Dockerfile
   args:
-    NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:20-bookworm-slim}"
+    NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:24-bookworm-slim}"
+    PYTHON_BASE_IMAGE: "${MATH_AGENT_PYTHON_BASE_IMAGE:-python:3.14-slim-bookworm}"
     NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
     PIP_INDEX_URL: "${MATH_AGENT_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+    DEBIAN_MIRROR: "${MATH_AGENT_DEBIAN_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian}"
+    DEBIAN_SECURITY_MIRROR: "${MATH_AGENT_DEBIAN_SECURITY_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian-security}"
 
 x-backend-environment: &backend-environment
   AUTH_BYPASS_FOR_TEST: "1"
@@ -135,7 +138,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile
       args:
-        NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:20-bookworm-slim}"
+        NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:24-bookworm-slim}"
         NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
     environment:
       BACKEND_INTERNAL_URL: http://backend:8000

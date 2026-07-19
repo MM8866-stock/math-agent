@@ -208,8 +208,9 @@ class ComposeContractTests(unittest.TestCase):
         )
 
         for required in (
-            "node:20-bookworm-slim",
-            "python3 -m venv",
+            "node:24-bookworm-slim",
+            "python:3.14-slim-bookworm",
+            "python -m venv",
             "libmagic1",
             "fonts-noto-cjk",
             "requirements.txt",
@@ -239,6 +240,7 @@ class ComposeContractTests(unittest.TestCase):
         )
 
         for required in (
+            "node:24-bookworm-slim",
             "npm ci",
             "WORKDIR /workspace/frontend",
             "FROM dependencies AS development",

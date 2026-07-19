@@ -1,4 +1,4 @@
-ARG NODE_BASE_IMAGE=node:20-bookworm-slim
+ARG NODE_BASE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_BASE_IMAGE} AS dependencies
 
 ARG NPM_REGISTRY=https://registry.npmmirror.com
@@ -26,7 +26,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY frontend/ ./
 RUN npm run build
 
-ARG NODE_BASE_IMAGE=node:20-bookworm-slim
+ARG NODE_BASE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_BASE_IMAGE} AS runner
 
 ENV HOSTNAME=0.0.0.0 \
