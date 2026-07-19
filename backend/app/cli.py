@@ -1,0 +1,114 @@
+"""共享题库后端命令行入口。
+
+当前只提供数据库优先的临时向量模型初始化与只读状态查询，供 Mac 原生运维显式执行；
+命令从项目 Settings 读取 `SILICONFLOW_API_KEY` / `SILICONFLOW_API_URL`，使用固定系统
+Identity 记录审计，成功只输出 action / binding id / dimension，失败输出稳定错误码并以
+非零退出。任何路径都不读出或打印明文密钥。
+"""
+
+import argparse
+import asyncio
+import sys
+import uuid
+
+from app.api.dependencies import Identity, UserRole
+from app.config import settings
+from app.database import AsyncSessionLocal
+from app.services.settings.model_providers import get_model_http_gateway
+from app.services.settings.runtime_model import (
+    RuntimeModelResult,
+    configure_runtime_embedding,
+    replace_temporary_provider_key,
+    runtime_model_status,
+)
+from app.utils.errors import BusinessError
+
+# 固定系统操作者身份；审计的 created_by 列非空，需要一个稳定 UUID。
+_SYSTEM_IDENTITY = Identity(
+    user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+    role=UserRole.admin,
+)
+
+
+def _print_result(result: RuntimeModelResult) -> None:
+    fields = [f"action={result.action}", f"status={result.status}"]
+    if result.binding_id is not None:
+        fields.append(f"binding_id={result.binding_id}")
+    if result.dimension is not None:
+        fields.append(f"dimension={result.dimension}")
+    print(" ".join(fields))
+
+
+async def _run_model_status() -> int:
+    async with AsyncSessionLocal() as session:
+        status = await runtime_model_status(session)
+    print(status)
+    return 0
+
+
+async def _run_configure(*, replace_temporary_key: bool) -> int:
+    api_key = settings.SILICONFLOW_API_KEY
+    api_url = settings.SILICONFLOW_API_URL
+    gateway = get_model_http_gateway()
+    async with AsyncSessionLocal() as session:
+        if replace_temporary_key:
+            result = await replace_temporary_provider_key(
+                session,
+                api_key=api_key,
+                actor=_SYSTEM_IDENTITY,
+                gateway=gateway,
+            )
+        else:
+            result = await configure_runtime_embedding(
+                session,
+                api_key=api_key,
+                api_url=api_url,
+                actor=_SYSTEM_IDENTITY,
+                gateway=gateway,
+            )
+    _print_result(result)
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="app.cli", description="共享题库后端运维命令。")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser(
+        "model-status",
+        help="只读返回题目向量模型状态：active / bootstrap-required / "
+        "rebuild-required / configuration-error。",
+    )
+
+    configure = subparsers.add_parser(
+        "configure-model",
+        help="在空库中创建并激活临时向量绑定；已有 active 绑定时零副作用。",
+    )
+    configure.add_argument(
+        "--replace-temporary-key",
+        action="store_true",
+        help="只替换固定名称临时 provider 的密钥，不创建或激活绑定。",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "model-status":
+            return asyncio.run(_run_model_status())
+        if args.command == "configure-model":
+            return asyncio.run(
+                _run_configure(replace_temporary_key=args.replace_temporary_key)
+            )
+    except BusinessError as exc:
+        # 只输出稳定错误码，绝不泄露密钥或底层 provider 异常。
+        print(f"error={exc.code.value}", file=sys.stderr)
+        return 2
+    parser.error("unknown command")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

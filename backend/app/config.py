@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     LLM_ANALYZER_TIMEOUT: int | None = None
     LLM_ANALYZER_MAX_ATTEMPTS: int | None = None
     SILICONFLOW_API_KEY: str = Field(default="", repr=False)
+    # 临时向量绑定初始化使用的硅基流动 embedding 接口地址（完整 base URL）。
+    SILICONFLOW_API_URL: str = "https://api.siliconflow.cn/v1"
 
     # 复核角色：用于分类复核和冲突检测。
     LLM_AUDITOR_API_URL: str = ""
