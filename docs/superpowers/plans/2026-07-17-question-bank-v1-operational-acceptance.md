@@ -38,7 +38,7 @@
 - 模型维度精确 1024，provider/revision/binding/审计一致；失败不替换旧 active binding。
 
 **Focused verification:**
-- GREEN: `./scripts/dev-services.sh doctor; curl --fail http://127.0.0.1:8000/api/v1/health; curl --fail http://127.0.0.1:3000/api/v1/health` — expected: PASS.
+- GREEN: `./scripts/dev-services.sh doctor && curl --fail http://127.0.0.1:8000/api/v1/health && curl --fail http://127.0.0.1:3000/api/v1/health` — expected: PASS.
 - Authorized batch check: `cd backend && python -m app.cli configure-model` — expected: active/created with dimension 1024 or a redacted external failure.
 
 **Commit:**
@@ -93,7 +93,7 @@
 **Focused verification:**
 - GREEN: `cd backend && ruff check app && python -m pytest tests -q && alembic upgrade head` — expected: PASS.
 - GREEN: `cd frontend && npm run lint && npm test && npm run build && npm run test:e2e -- tests/e2e/shared-question-bank.spec.ts` — expected: PASS.
-- Batch check: `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v; docker compose --env-file backend/.env -f compose.yml config --quiet; docker compose --env-file .env.runtime -f compose.integration.yml -f compose.integration.dev.yml config --quiet; git diff --check` — expected: PASS before any authorized network publish.
+- Batch check: `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v && docker compose --env-file backend/.env -f compose.yml config --quiet && docker compose --env-file .env.runtime -f compose.integration.yml -f compose.integration.dev.yml config --quiet && git diff --check` — expected: PASS before any authorized network publish.
 
 **Commit:**
 

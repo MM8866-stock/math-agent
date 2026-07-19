@@ -25,7 +25,7 @@
 
 **Spec:** [Mac 原生开发环境设计](../specs/2026-07-18-question-bank-native-macos-development-design.md)，第 2、3.1、3.2、8 节。
 
-**Outcome:** 仓库、CI 和可选镜像统一声明 Python 3.14、Node 24、npm 11 与 Playwright 1.60.0；Python/Node 依赖可从锁文件重复安装，不再随安装日期漂移。
+**Outcome:** 先在一个共享前置步骤中审计并补齐本机 Python 3.14、Node 24/npm 11、Docker、libmagic 与 Playwright 浏览器缓存，再让仓库、CI 和可选镜像使用同一版本与可重复依赖图。
 
 **Files:**
 - Create: `.python-version`
@@ -57,10 +57,12 @@
 **Implementation notes:**
 - pip-tools 只用于显式更新锁文件，不加入运行时锁；日常 bootstrap 只消费锁文件。
 - Dockerfile 仍只属于集成路径，但版本不能与原生/CI形成双重基线。
+- 共享前置先一次运行 `python3.14 -V`、`node -v`、`npm -v`、`docker version`、`docker compose version`、`file --version` 和浏览器缓存检查，再统一补齐缺项。当前 Homebrew Mac 的 Node 24 补齐步骤为 `brew install node@24`，随后在当前 shell 执行 `export PATH="$(brew --prefix node@24)/bin:$PATH"`；已有 nvm/mise 时可用其等价共享安装。项目脚本不得后台执行这些宿主修改。
 
 **Focused verification:**
 - RED: `python3 -m unittest scripts.tests.test_toolchain_contract -v` — expected failure: version declarations, exact locks and Python 3.14/Node 24 image contracts are absent.
 - GREEN: `python3 -m unittest scripts.tests.test_toolchain_contract -v` — expected: PASS.
+- Host check: `test "$(python3.14 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" = 3.14 && test "$(node -p 'process.versions.node.split(".")[0]')" = 24 && test "$(npm --version | cut -d. -f1)" = 11 && docker info >/dev/null && docker compose version >/dev/null` — expected: PASS before project dependency installation.
 - Batch check: `python3.14 -m pip install --dry-run -r backend/requirements-dev.txt && cd frontend && npm ci && npm run lint && npm test && npm run build && cd ../scripts/zjw && npm ci && npm exec -- playwright --version` — expected: PASS and Playwright `1.60.0`.
 
 **Commit:**
@@ -71,7 +73,7 @@
 
 **Spec:** [Mac 原生开发环境设计](../specs/2026-07-18-question-bank-native-macos-development-design.md)，第 3、6、8 节。
 
-**Outcome:** 操作人员可先一次获得全部共享/项目依赖问题，再原子生成 `backend/.env`、`backend/.venv` 和两个 `node_modules`；失败不破坏上一套有效依赖。
+**Outcome:** 操作人员可先一次获得全部共享/项目依赖问题，通过独立 `init-env` 原子生成或补齐 `backend/.env`，再由 bootstrap 只生成 `backend/.venv` 和两个 `node_modules`；任一步失败都不破坏上一套有效配置或依赖。
 
 **Files:**
 - Create: `scripts/native_dev.py`
@@ -85,14 +87,16 @@
 
 **Interfaces:**
 - `runtime_env.py` 新增 `initialize_native_env(target_path, runtime_source_path)`；只补缺失键，保留已有秘密，将 `POSTGRES_*` 生成的数据库 URL 和 Redis URL规范化为 `127.0.0.1`，映射 `SILICONFLOW_API_KEY -> LLM_ANALYZER_API_KEY`，原子写入 `0600`。
+- `native_dev.py init-env` 是唯一配置写入口，调用 `initialize_native_env(backend/.env, .env.runtime)`；它不安装依赖、不启动容器，且可重复执行。
 - `native_dev.py doctor` 聚合 Python/Node/npm、Docker/Compose/Engine、libmagic、三套依赖平台与 lock 一致性、Playwright/Chromium、`backend/.env`、回环端口和 storage 状态；全部检查结束后统一返回成功/失败，输出不含值。
-- `native_dev.py bootstrap` 只在共享前置通过后，分别在临时兄弟目录创建 `.venv` 和两个 `node_modules`，执行 import/version smoke 后原子替换生成目录，再运行 doctor。
-- `dev-services.sh` 公开 `doctor|bootstrap|start|stop|status|logs|export-storage|integration-*`；默认 `start/stop/status/logs` 只管理 db/redis，绝不启动 FastAPI/Celery/Next.js。
+- `native_dev.py bootstrap` 只在共享前置与 `backend/.env` 状态通过后，分别在临时兄弟目录创建 `.venv` 和两个 `node_modules`，执行 import/version smoke 后原子替换生成目录，再运行 doctor；它绝不创建或修改 `.env`。
+- `dev-services.sh` 公开 `doctor|init-env|bootstrap|start|stop|status|logs|export-storage|integration-*`；默认 `start/stop/status/logs` 只管理 db/redis，绝不启动 FastAPI/Celery/Next.js。
 
 **Acceptance behavior:**
 - Python/Node/Docker/libmagic/浏览器任意多项缺失时 doctor 一次列全；doctor 不创建、删除或修改依赖、配置、容器和卷。
 - WSL/Linux `.venv` 或 SWC/Playwright 原生模块被识别为不兼容生成产物；bootstrap 只在新安装 smoke 成功后替换。
 - 已有 `backend/.env` 值保持，容器 host `db`/`redis` 被安全转换为回环地址；输出和 Git 差异不含 fixture 秘密。
+- 缺少 `backend/.env` 时 doctor 报告 `init-env` 动作但不代为写入；bootstrap 明确拒绝并保持所有依赖目录不变。
 
 **Implementation notes:**
 - shell 入口先检查能否找到 Python 3.14，再调用 Python helper；不要在项目脚本中执行 Homebrew、nvm 或全局 registry 修改。
@@ -101,7 +105,7 @@
 **Focused verification:**
 - RED: `python3 -m unittest scripts.tests.test_native_dev scripts.tests.test_runtime_env scripts.tests.test_service_scripts -v` — expected failure: native env/doctor/bootstrap contracts are absent.
 - GREEN: `python3 -m unittest scripts.tests.test_native_dev scripts.tests.test_runtime_env scripts.tests.test_service_scripts -v` — expected: PASS with fake runners and no fixture secret output.
-- Batch check: `./scripts/dev-services.sh doctor; ./scripts/dev-services.sh bootstrap; stat -f '%Lp' backend/.env; backend/.venv/bin/python -V; frontend/node_modules/.bin/playwright --version; scripts/zjw/node_modules/.bin/playwright --version` — expected: `0600`, Python 3.14.x and Playwright 1.60.0.
+- Batch check: `./scripts/dev-services.sh init-env && ./scripts/dev-services.sh bootstrap && ./scripts/dev-services.sh doctor && test "$(stat -f '%Lp' backend/.env)" = 600 && backend/.venv/bin/python -V && frontend/node_modules/.bin/playwright --version && scripts/zjw/node_modules/.bin/playwright --version` — expected: Python 3.14.x and Playwright `1.60.0`.
 
 **Commit:**
 
@@ -178,7 +182,7 @@
 **Focused verification:**
 - RED: `python3 -m unittest scripts.tests.test_runtime_storage scripts.tests.test_native_dev scripts.tests.test_service_scripts -v` — expected failure: volume-to-host export and ready/conflict states are absent.
 - GREEN: `python3 -m unittest scripts.tests.test_runtime_storage scripts.tests.test_native_dev scripts.tests.test_service_scripts -v` — expected: PASS.
-- Batch check: `./scripts/dev-services.sh export-storage; ./scripts/dev-services.sh doctor; stat -f '%Lp' backend/.env; docker volume inspect math-agent-postgres-data math-agent-redis-data math-agent-storage-data` — expected: ready, `0600`, all source volumes retained.
+- Batch check: `./scripts/dev-services.sh export-storage && ./scripts/dev-services.sh doctor && test "$(stat -f '%Lp' backend/.env)" = 600 && docker volume inspect math-agent-postgres-data math-agent-redis-data math-agent-storage-data` — expected: ready, `0600`, all source volumes retained.
 
 **Commit:**
 
@@ -253,8 +257,9 @@
 - 本任务不调用真实模型或组卷网；它只证明本机环境与现有应用可运行。
 
 **Focused verification:**
-- GREEN: `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v; cd backend && ruff check app && python -m pytest tests -q; cd ../frontend && npm run lint && npm test && npm run build` — expected: PASS.
-- GREEN: `./scripts/dev-services.sh start; ./scripts/dev-services.sh doctor; curl --fail http://127.0.0.1:8000/api/v1/health; curl --fail --head http://127.0.0.1:3000/; backend/.venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5` — expected: infrastructure and native processes healthy.
+- GREEN: `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v && (cd backend && .venv/bin/ruff check app && .venv/bin/python -m pytest tests -q) && (cd frontend && npm run lint && npm test && npm run build)` — expected: PASS.
+- Native process setup: run `cd backend && .venv/bin/python -m alembic upgrade head`, then keep `cd backend && .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000`, `cd backend && .venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo`, and `cd frontend && npm run dev -- --hostname 127.0.0.1 --port 3000` visible in three independent terminals.
+- GREEN: after the three native processes are running, execute `./scripts/dev-services.sh start && ./scripts/dev-services.sh doctor && curl --fail http://127.0.0.1:8000/api/v1/health && curl --fail --head http://127.0.0.1:3000/ && (cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5)` — expected: infrastructure and native processes healthy.
 - Batch check: record volume creation times and Alembic head before/after stop/start and one integration fallback cycle — expected: unchanged data and reversible cutover.
 
 **Commit:**

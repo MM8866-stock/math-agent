@@ -37,7 +37,7 @@
 **Interfaces:**
 - `RuntimeModelResult` 与 `configure_runtime_embedding(db, *, api_key, api_url, actor, gateway)` 返回 action/provider_id/binding_id/dimension/changed，不含秘密。
 - `replace_temporary_provider_key(db, *, api_key, actor, gateway)` 只更新固定名称临时 provider；不存在时返回稳定业务错误。
-- `python -m app.cli configure-model` 与 `configure-model --replace-temporary-key` 成功只输出 action/binding id/dimension，失败输出稳定错误码并非零退出。
+- `python -m app.cli model-status` 只读返回 `active|bootstrap-required|rebuild-required|configuration-error`；`configure-model` 与 `configure-model --replace-temporary-key` 成功只输出 action/binding id/dimension，失败输出稳定错误码并非零退出。
 - Settings 新增 `SILICONFLOW_API_KEY`/`SILICONFLOW_API_URL`；CLI 从 `backend/.env` 读取，使用固定系统 Identity 记录审计。
 
 **Acceptance behavior:**
@@ -51,7 +51,7 @@
 **Focused verification:**
 - RED: `cd backend && python -m pytest tests/test_runtime_model_config.py -q` — expected failure: service/CLI absent.
 - GREEN: `cd backend && python -m pytest tests/test_runtime_model_config.py tests/test_settings_api.py tests/test_api_auth.py -q` — expected: PASS with fake gateway.
-- Batch check: `cd backend && python -m app.cli configure-model --help` — expected: only explicit configure/replacement semantics, no secret read/output.
+- Batch check: `cd backend && python -m app.cli model-status --help && python -m app.cli configure-model --help` — expected: explicit read-only status/configure/replacement semantics, no secret read/output.
 
 **Commit:**
 
@@ -70,7 +70,7 @@
 - Modify: `docs/guides/macOS部署指南.md`
 
 **Interfaces:**
-- Doctor 只读查询 active binding 状态或调用脱敏 CLI status 子命令，不执行网络探测/写入。
+- Doctor 只调用脱敏的 `python -m app.cli model-status`，不执行网络探测/写入。
 - 操作文档在原生 venv 中显式运行 configure/replace，密钥替换不会成为 `start`/bootstrap 的隐式副作用。
 
 **Acceptance behavior:**
@@ -79,7 +79,7 @@
 
 **Focused verification:**
 - RED: `python3 -m unittest scripts.tests.test_native_dev -v` — expected failure: model readiness check absent.
-- GREEN: `python3 -m unittest scripts.tests.test_native_dev -v; cd backend && python -m pytest tests/test_runtime_model_config.py -q` — expected: PASS.
+- GREEN: `python3 -m unittest scripts.tests.test_native_dev -v && (cd backend && python -m pytest tests/test_runtime_model_config.py -q)` — expected: PASS.
 - Batch check: `./scripts/dev-services.sh doctor` — expected: one redacted model readiness category.
 
 **Commit:**

@@ -13,7 +13,7 @@
 
 本期必须完成：
 
-1. 先完成独立的 Mac 环境基线，使现有应用可在 Docker Desktop 中健康启动和恢复。
+1. 先完成独立的 Mac 原生环境基线，使 Docker Desktop 中的 PostgreSQL/Redis 与宿主应用进程健康启动和恢复。
 2. 在环境基线上继续使用非生产固定管理员身份、数据库优先的临时硅基流动 Embedding 配置和同源前端接入。
 3. 从真实组卷网列表页完成一次两页、最多三张新试卷的低频受限导入验收。
 4. 使用 Mac 本机 GitHub HTTPS 凭据链完成普通 Git 同步，不依赖 WSL、`gh.exe` 或 Windows Keyring。
@@ -41,21 +41,21 @@ Docker Desktop 的首次安装、许可接受和特权组件授权已由本机 G
 
 ## 4. Mac 应用接入架构
 
-本节描述应用接入依赖的环境契约；Compose 拓扑、Docker Desktop 与 LaunchAgent 的文件级设计见环境基线设计，不在本设计重复定义实施细节。
+本节描述应用接入依赖的环境契约；运行拓扑以 2026-07-18 Mac 原生环境设计为唯一事实源，本设计不再重复定义 LaunchAgent 或全应用 Compose。
 
 ### 4.1 环境前置契约
 
-环境基线完成后，Compose 将提供 `db`、`redis`、`migrate`、`backend`、`celery` 和 `frontend`，默认仅绑定 Mac 回环地址，使用命名卷并由 LaunchAgent 恢复稳定栈。应用接入不重新定义 Dockerfile、Compose 依赖、端口、卷、`.env.runtime`、开发覆盖或 LaunchAgent；这些内容以环境设计为唯一事实源。
+环境基线完成后，默认 Compose 只提供 `db` 与 `redis`；Alembic、FastAPI、Celery、Next.js 和 Playwright 在 Mac 原生运行。应用接入不重新定义 Dockerfile、Compose 依赖、端口、卷、`backend/.env` 或可选集成栈；这些内容以 2026-07-18 环境设计为唯一事实源。
 
 ### 4.2 应用接入边界
 
-本设计后续允许的应用变更仅为：将浏览器 API 切换为同源 `/api/v1`、接入数据库优先的临时 Embedding bootstrap、冻结组卷网批次策略并执行真实验收。前端同源代理的内部目标使用环境基线已提供的 `backend:8000`；后端端口不作为浏览器正常入口。
+本设计后续允许的应用变更仅为：将浏览器 API 切换为同源 `/api/v1`、接入数据库优先的临时 Embedding bootstrap、冻结组卷网批次策略并执行真实验收。Mac 原生 Next.js 同源代理的内部目标为 `127.0.0.1:8000`；后端端口不作为浏览器正常入口。
 
 ## 5. 应用身份与模型
 
 个人开发环境继续使用现有 `AUTH_BYPASS_FOR_TEST=1` 旁路，且只在 `ENV != production` 时生效。`backend/tests/test_api_auth.py` 继续证明 production 环境无法启用旁路。
 
-环境基线提供权限受限且不泄露内容的 `.env.runtime`。本设计只消费其中的 `SILICONFLOW_API_KEY` 与模型主密钥，不改变其初始化、权限、忽略规则或 Docker 注入方式。
+环境基线提供权限受限且不泄露内容的 `backend/.env`。本设计只消费其中的 `SILICONFLOW_API_KEY` 与模型主密钥，不改变其初始化、权限、忽略规则或原生 Settings 读取方式。
 
 模型初始化继续复用现有 provider、revision、binding、连接测试和审计服务：已有 active `question_embedding` binding 时保持不变；空库且非生产环境时才创建 `Qwen/Qwen3-Embedding-8B` 的 1024 维临时 binding。密钥替换必须是显式 CLI 操作，且只作用于命名临时服务商。
 
@@ -77,7 +77,7 @@ Docker Desktop 的首次安装、许可接受和特权组件授权已由本机 G
 1. 安装 GitHub CLI 并执行交互式 `gh auth login --git-protocol https`，让 Git 使用 macOS Keychain；或
 2. 在 Keychain 中已有可用的 HTTPS Git 凭据时直接验证 `git ls-remote origin refs/heads/main`。
 
-项目脚本不保存 token、不调用 WSL 的 `gh.exe`，也不把凭据写入 `.env.runtime`。发布前必须 fetch、确认 `origin/main` 是本地 `main` 的祖先、检查敏感文件和质量门禁，再普通 push；分叉、认证失败或扫描失败时停止，禁止 force push。
+项目脚本不保存 token、不调用 WSL 的 `gh.exe`，也不把凭据写入 `backend/.env` 或 `.env.runtime`。发布前必须 fetch、确认 `origin/main` 是本地 `main` 的祖先、检查敏感文件和质量门禁，再普通 push；分叉、认证失败或扫描失败时停止，禁止 force push。
 
 ## 8. 测试、验收与完成定义
 
@@ -90,7 +90,7 @@ Docker Desktop 的首次安装、许可接受和特权组件授权已由本机 G
 
 手工验收包含：
 
-1. 环境基线已验证 `docker version`、`docker compose version`、稳定 Compose、容器重启、数据保持与 LaunchAgent 恢复。
+1. 环境基线已验证 Python 3.14、Node 24、Docker/Compose、默认 db/redis、原生应用进程、数据保持与可选集成栈回退。
 2. Mac 本机前端、同源 API 和应用级安全边界正常；显式局域网绑定仅在需要时测试。
 3. 真实硅基流动返回 1024 维向量；受限组卷网 batch 成功形成至少一张正式题，或以真实外部限制安全暂停。
 4. `docs/reports/集成测试记录.md` 记录脱敏证据、未覆盖项和外部失败事实。
