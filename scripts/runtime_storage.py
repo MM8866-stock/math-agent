@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ import tempfile
 
 MARKER_NAME = ".math-agent-storage-migration.json"
 MARKER_VERSION = 1
+EXPORT_MARKER_NAME = ".math-agent-storage-export.json"
+EXPORT_MARKER_VERSION = 1
 
 
 class StorageMigrationError(RuntimeError):
@@ -28,6 +31,12 @@ class StorageSummary:
 class StorageMigrationResult:
     action: str
     summary: StorageSummary
+
+
+@dataclass(frozen=True)
+class _StorageFingerprint:
+    summary: StorageSummary
+    sha256: str
 
 
 def _summarize(root: Path) -> StorageSummary:
@@ -109,6 +118,306 @@ def _chown_tree(root: Path, uid: int | None, gid: int | None) -> None:
         os.chown(path, uid, gid, follow_symlinks=False)
 
 
+def _fingerprint_export_tree(
+    root: Path,
+    *,
+    ignore_legacy_marker: bool = False,
+    ignore_export_marker: bool = False,
+) -> _StorageFingerprint:
+    if root.is_symlink() or not root.is_dir():
+        raise StorageMigrationError("storage_directory_missing")
+
+    digest = hashlib.sha256()
+    files = 0
+    total_bytes = 0
+    for path in sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root)
+        if path.is_symlink():
+            raise StorageMigrationError("storage_symlink_rejected")
+        if len(relative.parts) == 1 and (
+            (ignore_legacy_marker and path.name == MARKER_NAME)
+            or (ignore_export_marker and path.name == EXPORT_MARKER_NAME)
+        ):
+            if not path.is_file():
+                raise StorageMigrationError("storage_reserved_marker_rejected")
+            continue
+
+        encoded_path = relative.as_posix().encode("utf-8")
+        if path.is_dir():
+            digest.update(b"D\0" + encoded_path + b"\0")
+            continue
+        if not path.is_file():
+            raise StorageMigrationError("storage_unsupported_entry")
+
+        size = path.stat().st_size
+        digest.update(b"F\0" + encoded_path + b"\0" + str(size).encode("ascii") + b"\0")
+        with path.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+        digest.update(b"\0")
+        files += 1
+        total_bytes += size
+    return _StorageFingerprint(
+        summary=StorageSummary(files=files, bytes=total_bytes),
+        sha256=digest.hexdigest(),
+    )
+
+
+def _export_marker_path(target: Path) -> Path:
+    marker = target / EXPORT_MARKER_NAME
+    if marker.is_symlink():
+        raise StorageMigrationError("storage_symlink_rejected")
+    return marker
+
+
+def _read_export_marker(path: Path) -> _StorageFingerprint:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload["version"] != EXPORT_MARKER_VERSION:
+            raise ValueError("unsupported export marker version")
+        source = payload["source"]
+        sha256 = str(source["sha256"])
+        if len(sha256) != 64 or any(character not in "0123456789abcdef" for character in sha256):
+            raise ValueError("invalid export digest")
+        return _StorageFingerprint(
+            summary=StorageSummary(
+                files=int(source["files"]),
+                bytes=int(source["bytes"]),
+            ),
+            sha256=sha256,
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError, OSError) as error:
+        raise StorageMigrationError("storage_export_marker_invalid") from error
+
+
+def _write_export_marker(path: Path, fingerprint: _StorageFingerprint) -> None:
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{EXPORT_MARKER_NAME}.",
+        suffix=".tmp",
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(
+                {
+                    "version": EXPORT_MARKER_VERSION,
+                    "source": {
+                        "files": fingerprint.summary.files,
+                        "bytes": fingerprint.summary.bytes,
+                        "sha256": fingerprint.sha256,
+                    },
+                },
+                handle,
+                sort_keys=True,
+            )
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def _validate_export_source(source: Path) -> None:
+    marker = source / EXPORT_MARKER_NAME
+    if marker.is_symlink() or marker.exists():
+        raise StorageMigrationError("storage_reserved_marker_rejected")
+
+
+def _copy_export_source(source: Path, staging: Path) -> None:
+    for path in sorted(source.rglob("*"), key=lambda item: item.relative_to(source).as_posix()):
+        relative = path.relative_to(source)
+        if path.is_symlink():
+            raise StorageMigrationError("storage_symlink_rejected")
+        if len(relative.parts) == 1 and path.name == MARKER_NAME:
+            if not path.is_file():
+                raise StorageMigrationError("storage_reserved_marker_rejected")
+            continue
+
+        destination = staging / relative
+        if path.is_dir():
+            destination.mkdir(parents=True, exist_ok=True)
+        elif path.is_file():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination, follow_symlinks=False)
+        else:
+            raise StorageMigrationError("storage_unsupported_entry")
+
+
+def _remove_export_entry(path: Path) -> None:
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink(missing_ok=True)
+        elif path.is_dir():
+            path.rmdir()
+    except OSError:
+        # Never recurse into a directory that another process may have changed.
+        pass
+
+
+def _publish_export_entry(
+    source: Path,
+    destination: Path,
+    published: list[Path],
+) -> None:
+    if source.is_symlink():
+        raise StorageMigrationError("storage_symlink_rejected")
+    if source.is_dir():
+        try:
+            destination.mkdir()
+        except FileExistsError as error:
+            raise StorageMigrationError("storage_target_conflict") from error
+        published.append(destination)
+        for child in sorted(source.iterdir(), key=lambda item: item.name):
+            _publish_export_entry(child, destination / child.name, published)
+        shutil.copystat(source, destination, follow_symlinks=False)
+        source.rmdir()
+        return
+    if not source.is_file():
+        raise StorageMigrationError("storage_unsupported_entry")
+    try:
+        os.link(source, destination, follow_symlinks=False)
+    except FileExistsError as error:
+        raise StorageMigrationError("storage_target_conflict") from error
+    published.append(destination)
+    source.unlink()
+
+
+def export_storage(source: Path, target: Path) -> StorageMigrationResult:
+    source = Path(source)
+    target = Path(target)
+    if source.is_symlink() or target.is_symlink() or not source.is_dir() or not target.is_dir():
+        raise StorageMigrationError("storage_directory_missing")
+
+    _validate_export_source(source)
+    source_before = _fingerprint_export_tree(source, ignore_legacy_marker=True)
+    marker_path = _export_marker_path(target)
+    target_fingerprint = _fingerprint_export_tree(target, ignore_export_marker=True)
+
+    if marker_path.exists():
+        marker_fingerprint = _read_export_marker(marker_path)
+        if marker_fingerprint != source_before:
+            raise StorageMigrationError("storage_source_changed")
+        if target_fingerprint != source_before:
+            raise StorageMigrationError("storage_target_conflict")
+        return StorageMigrationResult(
+            action="already_exported",
+            summary=source_before.summary,
+        )
+
+    if any(target.iterdir()):
+        if target_fingerprint != source_before:
+            raise StorageMigrationError("storage_target_conflict")
+        _write_export_marker(marker_path, source_before)
+        return StorageMigrationResult(
+            action="already_exported",
+            summary=source_before.summary,
+        )
+
+    staging = Path(
+        tempfile.mkdtemp(
+            dir=target,
+            prefix=".math-agent-storage-export.",
+        )
+    )
+    try:
+        _copy_export_source(source, staging)
+        staged_fingerprint = _fingerprint_export_tree(staging)
+        source_after = _fingerprint_export_tree(source, ignore_legacy_marker=True)
+        if source_after != source_before:
+            raise StorageMigrationError("storage_source_changed")
+        if staged_fingerprint != source_before:
+            raise StorageMigrationError("storage_verification_failed")
+
+        published: list[Path] = []
+        try:
+            if any(entry != staging for entry in target.iterdir()):
+                raise StorageMigrationError("storage_target_conflict")
+            for entry in sorted(staging.iterdir(), key=lambda item: item.name):
+                _publish_export_entry(entry, target / entry.name, published)
+            staging.rmdir()
+            source_after_publish = _fingerprint_export_tree(
+                source,
+                ignore_legacy_marker=True,
+            )
+            if source_after_publish != source_before:
+                raise StorageMigrationError("storage_source_changed")
+            if _fingerprint_export_tree(target) != source_before:
+                raise StorageMigrationError("storage_target_conflict")
+        except StorageMigrationError:
+            for destination in reversed(published):
+                _remove_export_entry(destination)
+            raise
+        except OSError as error:
+            for destination in reversed(published):
+                _remove_export_entry(destination)
+            raise StorageMigrationError("storage_export_publish_failed") from error
+
+        _write_export_marker(marker_path, source_before)
+        return StorageMigrationResult(
+            action="exported",
+            summary=source_before.summary,
+        )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def check_export_storage(source: Path, target: Path) -> StorageMigrationResult:
+    source = Path(source)
+    target = Path(target)
+    if source.is_symlink() or target.is_symlink() or not source.is_dir() or not target.is_dir():
+        raise StorageMigrationError("storage_directory_missing")
+
+    _validate_export_source(source)
+    source_fingerprint = _fingerprint_export_tree(source, ignore_legacy_marker=True)
+    target_fingerprint = _fingerprint_export_tree(target, ignore_export_marker=True)
+    marker_path = _export_marker_path(target)
+    if marker_path.exists():
+        marker_fingerprint = _read_export_marker(marker_path)
+        if marker_fingerprint != source_fingerprint:
+            raise StorageMigrationError("storage_source_changed")
+        if target_fingerprint != source_fingerprint:
+            raise StorageMigrationError("storage_target_conflict")
+        action = "ready"
+    elif not any(target.iterdir()):
+        empty_digest = hashlib.sha256().hexdigest()
+        action = (
+            "no_data"
+            if source_fingerprint.summary.files == 0
+            and source_fingerprint.sha256 == empty_digest
+            else "export_required"
+        )
+    elif target_fingerprint == source_fingerprint:
+        action = "ready"
+    else:
+        raise StorageMigrationError("storage_target_conflict")
+    return StorageMigrationResult(action=action, summary=source_fingerprint.summary)
+
+
+def check_local_export_status(
+    target: Path,
+    *,
+    source_available: bool,
+) -> StorageMigrationResult:
+    target = Path(target)
+    if target.is_symlink() or not target.is_dir():
+        raise StorageMigrationError("storage_directory_missing")
+
+    target_fingerprint = _fingerprint_export_tree(target, ignore_export_marker=True)
+    marker_path = _export_marker_path(target)
+    if marker_path.exists():
+        marker_fingerprint = _read_export_marker(marker_path)
+        if marker_fingerprint != target_fingerprint:
+            raise StorageMigrationError("storage_target_conflict")
+        action = "ready"
+    elif any(target.iterdir()):
+        raise StorageMigrationError("storage_target_conflict")
+    else:
+        action = "export_required" if source_available else "no_data"
+    return StorageMigrationResult(action=action, summary=target_fingerprint.summary)
+
+
 def migrate_storage(
     source: Path,
     target: Path,
@@ -181,6 +490,21 @@ def _build_parser() -> argparse.ArgumentParser:
     check = subparsers.add_parser("check", help="check storage migration state")
     check.add_argument("--source", type=Path, required=True)
     check.add_argument("--target", type=Path, required=True)
+    export = subparsers.add_parser("export", help="export volume storage to the host")
+    export.add_argument("--source", type=Path, required=True)
+    export.add_argument("--target", type=Path, required=True)
+    check_export = subparsers.add_parser(
+        "check-export",
+        help="check volume-to-host export state",
+    )
+    check_export.add_argument("--source", type=Path, required=True)
+    check_export.add_argument("--target", type=Path, required=True)
+    local_status = subparsers.add_parser(
+        "local-status",
+        help="check the local export marker without mounting the source",
+    )
+    local_status.add_argument("--target", type=Path, required=True)
+    local_status.add_argument("--source-available", action="store_true")
     return parser
 
 
@@ -194,8 +518,17 @@ def main(argv: list[str] | None = None) -> int:
                 target_uid=arguments.target_uid,
                 target_gid=arguments.target_gid,
             )
-        else:
+        elif arguments.command == "check":
             result = check_storage(arguments.source, arguments.target)
+        elif arguments.command == "export":
+            result = export_storage(arguments.source, arguments.target)
+        elif arguments.command == "check-export":
+            result = check_export_storage(arguments.source, arguments.target)
+        else:
+            result = check_local_export_status(
+                arguments.target,
+                source_available=arguments.source_available,
+            )
     except StorageMigrationError as error:
         print(str(error), file=sys.stderr)
         return 1

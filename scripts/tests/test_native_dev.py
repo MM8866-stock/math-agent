@@ -14,6 +14,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
+import scripts.runtime_storage as runtime_storage
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NATIVE_DEV_PATH = REPO_ROOT / "scripts" / "native_dev.py"
@@ -113,10 +115,12 @@ class FakeRunner:
         fail_python_install: bool = False,
         fail_python_create: bool = False,
         fail_zjw_install: bool = False,
+        storage_volume_exists: bool = True,
     ) -> None:
         self.fail_python_install = fail_python_install
         self.fail_python_create = fail_python_create
         self.fail_zjw_install = fail_zjw_install
+        self.storage_volume_exists = storage_volume_exists
         self.calls: list[tuple[tuple[str, ...], Path | None]] = []
         self.command_envs: list[dict[str, str]] = []
 
@@ -153,6 +157,12 @@ class FakeRunner:
             stdout = "v24.18.0\n"
         elif executable == "npm" and "--version" in parts:
             stdout = "11.16.0\n"
+        elif (
+            executable == "docker"
+            and parts[1:3] == ("volume", "inspect")
+            and not self.storage_volume_exists
+        ):
+            returncode = 1
         elif executable == "npm" and "ci" in parts:
             assert workdir is not None
             manifest = json.loads((workdir / "package.json").read_text(encoding="utf-8"))
@@ -293,7 +303,72 @@ class NativeDevContractTests(unittest.TestCase):
             self.assertFalse(checks["frontend dependencies"])
             self.assertFalse(checks["ZJW dependencies"])
             self.assertIn("Playwright Chromium cache", checks)
-            self.assertIn("storage status", checks)
+            self.assertTrue(any(label.startswith("storage status:") for label in checks))
+
+    def test_doctor_reports_four_explicit_storage_states(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+            storage = root / "backend" / "storage"
+
+            def storage_check(*, volume_exists: bool = True):
+                report = native_dev.run_doctor(
+                    root,
+                    runner=FakeRunner(storage_volume_exists=volume_exists),
+                    environ={"HOME": str(root / "home")},
+                )
+                return next(
+                    check
+                    for check in report.checks
+                    if check.label.startswith("storage status:")
+                )
+
+            conflict = storage_check()
+            self.assertEqual(conflict.label, "storage status: conflict")
+            self.assertFalse(conflict.ok)
+
+            (storage / "sentinel.txt").unlink()
+            export_required = storage_check()
+            self.assertEqual(export_required.label, "storage status: export_required")
+            self.assertFalse(export_required.ok)
+
+            no_data = storage_check(volume_exists=False)
+            self.assertEqual(no_data.label, "storage status: no_data")
+            self.assertTrue(no_data.ok)
+
+            source = root / "export-source"
+            source.mkdir()
+            (source / "value.txt").write_text("ready", encoding="utf-8")
+            runtime_storage.export_storage(source, storage)
+            ready = storage_check()
+            self.assertEqual(ready.label, "storage status: ready")
+            self.assertTrue(ready.ok)
+
+    def test_doctor_reports_storage_io_errors_as_conflicts(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+
+            with mock.patch.object(
+                native_dev,
+                "check_local_export_status",
+                side_effect=PermissionError("fixture storage is unreadable"),
+            ):
+                report = native_dev.run_doctor(
+                    root,
+                    runner=FakeRunner(),
+                    environ={"HOME": str(root / "home")},
+                )
+
+            storage = next(
+                check
+                for check in report.checks
+                if check.label.startswith("storage status:")
+            )
+            self.assertEqual(storage.label, "storage status: conflict")
+            self.assertFalse(storage.ok)
 
     def test_bootstrap_switches_all_dependency_domains_only_after_smoke(self) -> None:
         native_dev = self._module()

@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
+import scripts.runtime_storage as runtime_storage
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -225,6 +228,178 @@ class RuntimeStorageTests(unittest.TestCase):
             self.assertEqual(
                 outside.read_text(encoding="utf-8"),
                 '{"summary":{"bytes":0,"files":0},"version":1}',
+            )
+
+    def test_exports_volume_storage_without_copying_legacy_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            (source / "papers").mkdir(parents=True)
+            target.mkdir()
+            (source / "papers" / "one.pdf").write_bytes(b"pdf-one")
+            (source / runtime_storage.MARKER_NAME).write_text(
+                "legacy migration metadata",
+                encoding="utf-8",
+            )
+
+            first = runtime_storage.export_storage(source, target)
+            second = runtime_storage.export_storage(source, target)
+
+            self.assertEqual(first.action, "exported")
+            self.assertEqual(second.action, "already_exported")
+            self.assertEqual(first.summary.files, 1)
+            self.assertEqual(first.summary.bytes, len(b"pdf-one"))
+            self.assertEqual((target / "papers" / "one.pdf").read_bytes(), b"pdf-one")
+            self.assertFalse((target / runtime_storage.MARKER_NAME).exists())
+            self.assertTrue((target / runtime_storage.EXPORT_MARKER_NAME).is_file())
+            self.assertTrue((source / runtime_storage.MARKER_NAME).is_file())
+
+    def test_export_adopts_identical_target_and_rejects_same_size_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            identical = root / "identical"
+            conflict = root / "conflict"
+            for path in (source, identical, conflict):
+                path.mkdir()
+            (source / "value.bin").write_bytes(b"source")
+            (identical / "value.bin").write_bytes(b"source")
+            (conflict / "value.bin").write_bytes(b"target")
+
+            adopted = runtime_storage.export_storage(source, identical)
+
+            self.assertEqual(adopted.action, "already_exported")
+            self.assertEqual((identical / "value.bin").read_bytes(), b"source")
+            with self.assertRaisesRegex(
+                runtime_storage.StorageMigrationError,
+                "storage_target_conflict",
+            ):
+                runtime_storage.export_storage(source, conflict)
+            self.assertEqual((source / "value.bin").read_bytes(), b"source")
+            self.assertEqual((conflict / "value.bin").read_bytes(), b"target")
+            self.assertFalse((conflict / runtime_storage.EXPORT_MARKER_NAME).exists())
+
+    def test_export_rejects_symlinks_without_touching_external_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            outside = root / "outside.txt"
+            outside.write_text("keep", encoding="utf-8")
+            (source / "linked.txt").symlink_to(outside)
+
+            with self.assertRaisesRegex(
+                runtime_storage.StorageMigrationError,
+                "storage_symlink_rejected",
+            ):
+                runtime_storage.export_storage(source, target)
+
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_export_source_change_or_bad_copy_never_publishes_partial_target(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            source_file = source / "value.bin"
+            source_file.write_bytes(b"before")
+            real_copy = runtime_storage._copy_export_source
+
+            def copy_then_change(copy_source: Path, staging: Path) -> None:
+                real_copy(copy_source, staging)
+                source_file.write_bytes(b"after")
+
+            with mock.patch(
+                "scripts.runtime_storage._copy_export_source",
+                side_effect=copy_then_change,
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_source_changed",
+                ):
+                    runtime_storage.export_storage(source, target)
+
+            self.assertEqual(list(target.iterdir()), [])
+
+            source_file.write_bytes(b"stable")
+
+            def copy_then_corrupt(copy_source: Path, staging: Path) -> None:
+                real_copy(copy_source, staging)
+                (staging / "value.bin").write_bytes(b"broken")
+
+            with mock.patch(
+                "scripts.runtime_storage._copy_export_source",
+                side_effect=copy_then_corrupt,
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_verification_failed",
+                ):
+                    runtime_storage.export_storage(source, target)
+
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_export_rejects_target_changes_during_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            (source / "value.bin").write_bytes(b"source")
+            real_copy = runtime_storage._copy_export_source
+
+            def copy_then_create_conflict(copy_source: Path, staging: Path) -> None:
+                real_copy(copy_source, staging)
+                (target / "value.bin").write_bytes(b"local")
+
+            with mock.patch(
+                "scripts.runtime_storage._copy_export_source",
+                side_effect=copy_then_create_conflict,
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_target_conflict",
+                ):
+                    runtime_storage.export_storage(source, target)
+
+            self.assertEqual((target / "value.bin").read_bytes(), b"local")
+            self.assertFalse((target / runtime_storage.EXPORT_MARKER_NAME).exists())
+
+    def test_export_status_reports_four_explicit_states(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+
+            self.assertEqual(
+                runtime_storage.check_export_storage(source, target).action,
+                "no_data",
+            )
+            (source / "value.txt").write_text("source", encoding="utf-8")
+            self.assertEqual(
+                runtime_storage.check_export_storage(source, target).action,
+                "export_required",
+            )
+            (target / "value.txt").write_text("different", encoding="utf-8")
+            with self.assertRaisesRegex(
+                runtime_storage.StorageMigrationError,
+                "storage_target_conflict",
+            ):
+                runtime_storage.check_export_storage(source, target)
+            (target / "value.txt").unlink()
+            runtime_storage.export_storage(source, target)
+            self.assertEqual(
+                runtime_storage.check_export_storage(source, target).action,
+                "ready",
             )
 
 

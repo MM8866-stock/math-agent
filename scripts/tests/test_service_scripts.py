@@ -4,8 +4,11 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+
+import scripts.runtime_storage as runtime_storage
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +30,7 @@ class ServiceScriptTests(unittest.TestCase):
         command: str,
         *,
         docker_ready: bool = True,
+        storage_ready: bool = True,
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         self.assertTrue(script.is_file(), f"{script.name} is missing")
         with tempfile.TemporaryDirectory() as directory:
@@ -38,6 +42,10 @@ class ServiceScriptTests(unittest.TestCase):
             runtime_env = root / "runtime.env"
             storage = root / "storage"
             storage.mkdir()
+            if storage_ready:
+                storage_source = root / "storage-source"
+                storage_source.mkdir()
+                runtime_storage.export_storage(storage_source, storage)
             for env_file, database_host, redis_host in (
                 (backend_env, "127.0.0.1", "127.0.0.1"),
                 (runtime_env, "db", "redis"),
@@ -93,9 +101,12 @@ class ServiceScriptTests(unittest.TestCase):
                     "MATH_AGENT_BACKEND_ENV_FILE": str(backend_env),
                     "MATH_AGENT_RUNTIME_ENV_FILE": str(runtime_env),
                     "MATH_AGENT_NATIVE_ENV_SCRIPT": str(native_stub),
+                    "MATH_AGENT_PYTHON": sys.executable,
                     "MATH_AGENT_SOURCE_ENV_FILE": "",
                     "MATH_AGENT_LEGACY_STORAGE_DIR": str(storage),
                     "MATH_AGENT_STORAGE_VOLUME": "fixture-storage-volume",
+                    "MATH_AGENT_STORAGE_DIR": str(storage),
+                    "MATH_AGENT_RUNTIME_TOOLS_IMAGE": "fixture-runtime-tools:local",
                     "MATH_AGENT_DOCKER_READY_TIMEOUT_SECONDS": "0",
                     "MATH_AGENT_DOCKER_READY_POLL_SECONDS": "0",
                     "MATH_AGENT_TEST_COMMAND_LOG": str(command_log),
@@ -142,6 +153,17 @@ class ServiceScriptTests(unittest.TestCase):
         self.assertNotIn("--build", compose)
         self.assertFalse(any(parts[0] in {"build", "run", "volume"} for parts in logged))
         self._assert_no_fixture_secret(completed)
+
+    def test_default_start_stops_before_compose_when_storage_requires_export(self) -> None:
+        completed, logged = self._run_script(
+            DEFAULT_SCRIPT,
+            "start",
+            storage_ready=False,
+        )
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertFalse(any(parts[0] == "compose" and "up" in parts for parts in logged))
+        self.assertIn("export-storage", completed.stderr)
 
     def test_default_stop_status_and_logs_are_service_scoped(self) -> None:
         stopped, stop_log = self._run_script(DEFAULT_SCRIPT, "stop")
@@ -203,8 +225,34 @@ class ServiceScriptTests(unittest.TestCase):
             ["logs", "--follow", "--tail=200"],
         )
 
+    def test_default_export_storage_uses_readonly_source_and_current_user(self) -> None:
+        completed, logged = self._run_script(DEFAULT_SCRIPT, "export-storage")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(any(parts[0] == "build" for parts in logged))
+        export = next(
+            parts
+            for parts in logged
+            if parts[0] == "run" and "runtime_storage.py" in " ".join(parts)
+        )
+        self.assertIn("--user", export)
+        self.assertTrue(
+            any(
+                part
+                == "type=volume,source=fixture-storage-volume,target=/source,readonly"
+                for part in export
+            )
+        )
+        self.assertTrue(
+            any(part.startswith("type=bind,source=") and part.endswith(",target=/target") for part in export)
+        )
+        self.assertIn("export", export)
+        self.assertFalse(any(parts[:2] == ["volume", "create"] for parts in logged))
+        self.assertNotIn("chown", " ".join(export))
+        self._assert_no_fixture_secret(completed)
+
     def test_command_boundaries_and_legacy_entrypoints(self) -> None:
-        for command in ("dev", "migrate-storage", "export-storage", "integration-start"):
+        for command in ("dev", "migrate-storage", "integration-start"):
             completed, logged = self._run_script(DEFAULT_SCRIPT, command)
             self.assertNotEqual(completed.returncode, 0)
             self.assertEqual(logged, [])
@@ -234,15 +282,15 @@ class ServiceScriptTests(unittest.TestCase):
             self.assertFalse(any(parts[0] == "compose" for parts in logged))
             self.assertIn("Docker Desktop", completed.stderr)
 
-    def test_runtime_tools_image_is_not_on_the_default_path(self) -> None:
+    def test_runtime_tools_image_is_only_used_by_explicit_export(self) -> None:
         dockerfile = RUNTIME_TOOLS_DOCKERFILE.read_text(encoding="utf-8")
         self.assertIn("python:3.11-slim", dockerfile)
         self.assertIn("runtime_env.py", dockerfile)
         self.assertIn("runtime_storage.py", dockerfile)
         default_script = DEFAULT_SCRIPT.read_text(encoding="utf-8")
         integration_script = INTEGRATION_SCRIPT.read_text(encoding="utf-8")
-        self.assertNotIn("runtime-tools", default_script)
-        self.assertNotIn("runtime_storage", default_script)
+        self.assertIn("runtime-tools", default_script)
+        self.assertIn("runtime_storage", default_script)
         self.assertNotIn("runtime-tools", integration_script)
         self.assertNotIn("runtime_storage", integration_script)
         self.assertNotIn("backend/.env", integration_script)

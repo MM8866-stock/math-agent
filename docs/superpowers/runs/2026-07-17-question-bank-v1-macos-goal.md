@@ -15,12 +15,12 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 ## 当前里程碑
 
 Mac 原生开发环境设计已批准，五份当前实施计划已提交并经只读 Reviewer 修正执行
-闭环。环境 Task 1 至 Task 3 已完成；当前进入 Task 4：把 storage 命名卷以只读源、
-幂等校验的方式导出到 `backend/storage`，保留源卷并在冲突时停止。
+闭环。环境 Task 1 至 Task 4 已完成；当前进入 Task 5：集中修复 macOS 文件描述符路径
+与进程组探测语义，同时保持上传校验和进程清理契约不变。
 
 隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍作为迁移期间的可回退集成
 环境保留；三个命名卷未删除或重建。Task 2 的原生依赖已完成实机 bootstrap，现有
-五个容器仍健康运行；Task 3 只完成配置展开与只读 doctor/status，尚未执行真实
+五个容器仍健康运行；Task 4 只执行了 storage 只读源导出与 doctor，没有执行真实
 Compose 生命周期切换。
 
 ## 已完成提交与验证
@@ -58,6 +58,13 @@ Compose 生命周期切换。
   LaunchAgent 入口删除。13 项 Compose/脚本契约、54 项 scripts 回归、Ruff、Bash
   语法、两份真实 Compose 展开、默认 20 项 doctor/status 与 integration 7 项 doctor
   均通过；验证过程未调用 `up/down/stop`，现有容器与卷未变。
+- 环境 Task 4（本提交）：新增基于路径与内容摘要的 volume-to-host 显式导出、原生
+  marker、四态 doctor 和默认 `start` 门禁；源卷只读挂载，目标使用当前 Mac 用户，
+  发布不覆盖复制期间出现的本机文件。41 项聚焦测试与 64 项 scripts 回归、Ruff、
+  Bash 语法、两份 Compose 展开、秘密扫描及 Docker bind fixture 通过；真实导出连续
+  两次返回 `already_exported files=0 bytes=0`，doctor 20/20 且 storage 为 `ready`。
+  三个卷创建时间、五个健康容器、`.env.runtime` 哈希和 `0600` 权限保持，数据库内
+  Alembic 仍为 `0019_provider_revisions`；未调用 `up/down/stop`。
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
@@ -71,17 +78,16 @@ Compose 生命周期切换。
 
 ## 当前真实问题
 
-当前没有设计决策阻塞。Task 4 必须把 `math-agent-storage-data` 作为只读源，只向空的
-`backend/storage` 或已验证一致的目标导出；冲突、符号链接、源变化或摘要不一致都必须
-停止，不能删除源卷或覆盖本机业务文件。PostgreSQL/Redis 两个卷只做 inspect，不参与
-导出。Docker Desktop 的 root-owned CLI 链接仍指向旧 AppTranslocation；当前继续使用
-临时无凭据 Docker 配置验证，不修改 Keychain。
+当前没有设计决策阻塞。Task 5 必须将 Linux `/proc/self/fd` 与 Darwin `/dev/fd`
+差异收敛到一个安全适配模块，并以调用前后 `fstat` 保持现有 TOCTOU 防护；进程组探测
+只把 `EPERM` 解释为存在、`ESRCH` 解释为不存在，不能改变超时、取消、SIGTERM/SIGKILL
+顺序或稳定业务错误码。
 
 ## 唯一下一步
 
-先修改 `test_runtime_storage.py`、`test_native_dev.py` 与 `test_service_scripts.py` 并确认
-RED，固定只读源卷导出、空目标/已一致幂等、冲突停止、符号链接拒绝、摘要校验和
-`no_data|export_required|ready|conflict` doctor 状态；测试不读取或打印真实 storage 内容。
+先新增 `backend/tests/test_file_descriptors.py` 并扩展 ZJW renderer 进程组测试，确认
+Darwin fd 适配与 `EPERM` 语义的聚焦 RED；随后统一替换四处 `/proc/self/fd` 调用并运行
+上传、MinerU、PDF 准备与 ZJW renderer 回归。
 
 ## 后续事项
 
@@ -89,5 +95,8 @@ RED，固定只读源卷导出、空目标/已一致幂等、冲突停止、符�
 - 当前全应用 Compose、三个命名卷和 `.env.runtime` 在原生迁移完成前不得删除。
 - 原生迁移必须先生成 `backend/.env`、安全导出 storage、准备三套项目依赖，再停止
   8000/3000 容器进程；失败时恢复旧集成栈，不重建数据库或删除卷。
+- Task 6 原生 Alembic 命令必须安全加载 `backend/.env`：当前 `alembic/env.py` 只读取
+  已导出的 `DATABASE_URL_SYNC`，直接运行命令会回退到 ini；需在切换验收前固定入口，
+  且不得把连接串写入命令输出或仓库。
 - 同源 API、临时 Embedding、受限导入与最终验收计划在环境计划之后按最新拓扑复核，
   仅修改因环境职责变化而失效的接口，不扩大既有业务范围。

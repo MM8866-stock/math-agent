@@ -22,6 +22,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.runtime_env import _read_env_file, initialize_native_env
+from scripts.runtime_storage import StorageMigrationError, check_local_export_status
 
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -438,12 +439,24 @@ def _service_checks(
     except (KeyError, OSError, ValueError):
         credentials_ok = False
     checks.append(DoctorCheck("PostgreSQL/Redis credentials", credentials_ok))
-    volume = _command_ok(runner, ["docker", "volume", "inspect", "math-agent-storage-data"], env=env)
+    storage_volume = env.get("MATH_AGENT_STORAGE_VOLUME", "math-agent-storage-data")
+    volume = _command_ok(
+        runner,
+        ["docker", "volume", "inspect", storage_volume],
+        env=env,
+    )
     storage = zjw.parent.parent / "backend" / "storage"
+    try:
+        storage_state = check_local_export_status(
+            storage,
+            source_available=volume,
+        ).action
+    except (OSError, StorageMigrationError):
+        storage_state = "conflict"
     checks.append(
         DoctorCheck(
-            "storage status",
-            volume and storage.is_dir() and not storage.is_symlink(),
+            f"storage status: {storage_state}",
+            storage_state in {"no_data", "ready"},
         )
     )
     return checks
