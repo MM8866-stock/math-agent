@@ -82,6 +82,8 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         "urls": raw_urls,
         "subject": raw_subject,
         "auto_paginate": True,
+        "limits": {"max_pages": 2, "max_new_papers": 3},
+        "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
     }
     assert (
         await db_session.scalar(
@@ -89,6 +91,83 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_explicit_v1_policy_is_persisted_and_audited(
+    unauthenticated_client,
+    db_session,
+):
+    dispatcher = CommitCheckingDispatcher()
+    _override_dispatcher(dispatcher)
+
+    response = await unauthenticated_client.post(
+        "/api/v1/imports/zjw-batches",
+        headers=_headers(USER_ID),
+        json={
+            "urls": [DETAIL_URL],
+            "max_pages": 2,
+            "max_new_papers": 3,
+            "request_interval_min_seconds": 12,
+            "request_interval_max_seconds": 18,
+        },
+    )
+
+    assert response.status_code == 202
+    payload = response.json()
+    batch = await db_session.get(ImportBatch, payload["batch_id"])
+    assert batch.input_payload["limits"] == {"max_pages": 2, "max_new_papers": 3}
+    assert batch.input_payload["source_request_policy"] == {
+        "min_seconds": 12,
+        "max_seconds": 18,
+    }
+    audit = await db_session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == batch.id,
+            AuditEvent.action == "import.zjw_batch_created",
+        )
+    )
+    assert audit is not None
+    assert audit.evidence["limits"] == {"max_pages": 2, "max_new_papers": 3}
+    assert audit.evidence["source_request_policy"] == {
+        "min_seconds": 12,
+        "max_seconds": 18,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_pages": 3},
+        {"max_new_papers": 4},
+        {"request_interval_min_seconds": 9},
+        {"request_interval_max_seconds": 21},
+        {"request_interval_min_seconds": 18, "request_interval_max_seconds": 12},
+        {"max_pages": 0},
+        {"unknown_field": 1},
+    ],
+)
+async def test_invalid_policy_rejected_without_creating_batch(
+    unauthenticated_client,
+    db_session,
+    overrides,
+):
+    dispatcher = CommitCheckingDispatcher()
+    _override_dispatcher(dispatcher)
+    before = len((await db_session.scalars(select(ImportBatch))).all())
+
+    response = await unauthenticated_client.post(
+        "/api/v1/imports/zjw-batches",
+        headers=_headers(USER_ID),
+        json={"urls": [DETAIL_URL], **overrides},
+    )
+    await db_session.rollback()
+    after = len((await db_session.scalars(select(ImportBatch))).all())
+
+    assert response.status_code == 422
+    assert after == before
+    assert dispatcher.calls == []
 
 
 @pytest.mark.asyncio

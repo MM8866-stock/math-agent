@@ -346,6 +346,46 @@ async def submit_local_pdf(
         raise
 
 
+# V1 受限验收上限；扩容必须有单独批准设计后再放宽。
+_V1_MAX_PAGES_CAP = 2
+_V1_MAX_NEW_PAPERS_CAP = 3
+_V1_INTERVAL_MIN_SECONDS = 10
+_V1_INTERVAL_MAX_SECONDS = 20
+
+
+@dataclass(frozen=True)
+class ZjwBatchPolicy:
+    """冻结到 batch 快照的受限采集策略；worker 只从快照恢复，不读全局常量。"""
+
+    max_pages: int = 2
+    max_new_papers: int = 3
+    request_interval_min_seconds: int = 10
+    request_interval_max_seconds: int = 20
+
+    def __post_init__(self) -> None:
+        if not (1 <= self.max_pages <= _V1_MAX_PAGES_CAP):
+            raise ValueError("max_pages is out of the V1 accepted range")
+        if not (1 <= self.max_new_papers <= _V1_MAX_NEW_PAPERS_CAP):
+            raise ValueError("max_new_papers is out of the V1 accepted range")
+        for seconds in (
+            self.request_interval_min_seconds,
+            self.request_interval_max_seconds,
+        ):
+            if not (_V1_INTERVAL_MIN_SECONDS <= seconds <= _V1_INTERVAL_MAX_SECONDS):
+                raise ValueError("request interval is out of the V1 accepted range")
+        if self.request_interval_min_seconds > self.request_interval_max_seconds:
+            raise ValueError("request interval min must not exceed max")
+
+    def payload_limits(self) -> dict[str, int]:
+        return {"max_pages": self.max_pages, "max_new_papers": self.max_new_papers}
+
+    def payload_source_request_policy(self) -> dict[str, int]:
+        return {
+            "min_seconds": self.request_interval_min_seconds,
+            "max_seconds": self.request_interval_max_seconds,
+        }
+
+
 async def create_zjw_batch(
     db: AsyncSession,
     *,
@@ -354,10 +394,14 @@ async def create_zjw_batch(
     normalized_subject: str,
     auto_paginate: bool,
     identity: Identity,
+    policy: ZjwBatchPolicy | None = None,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
+    policy = policy or ZjwBatchPolicy()
     payload_urls = urls if isinstance(urls, str) else list(urls)
+    limits = policy.payload_limits()
+    source_request_policy = policy.payload_source_request_policy()
     batch = ImportBatch(
         created_by=identity.user_id,
         source="zjw",
@@ -365,6 +409,8 @@ async def create_zjw_batch(
             "urls": payload_urls,
             "subject": raw_subject,
             "auto_paginate": auto_paginate,
+            "limits": limits,
+            "source_request_policy": source_request_policy,
         },
         discovery_status=ImportBatchDiscoveryStatus.pending,
     )
@@ -380,6 +426,10 @@ async def create_zjw_batch(
             "source": "zjw",
             "normalized_subject": normalized_subject,
             "auto_paginate": auto_paginate,
+        },
+        evidence={
+            "limits": limits,
+            "source_request_policy": source_request_policy,
         },
     )
     await db.commit()

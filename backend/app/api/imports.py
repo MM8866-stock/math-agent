@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
 from app.services.imports.submission import (
     LocalPdfMetadata,
+    ZjwBatchPolicy,
     create_zjw_batch,
     submit_local_pdf,
 )
@@ -35,11 +36,21 @@ result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
 
 
 class ZjwBatchRequest(BaseModel):
-    """Mixed detail/list URL discovery request."""
+    """Mixed detail/list URL discovery request.
+
+    V1 受限验收：页数上限 2、新试卷上限 3、访问等待区间只能落在 10 至 20 秒；
+    未知字段一律拒绝，禁止通过默认值重新获得旧的无界扫描预算。
+    """
+
+    model_config = {"extra": "forbid"}
 
     urls: str | list[str]
     subject: str = Field(default="math", max_length=64)
     auto_paginate: bool = True
+    max_pages: int = Field(default=2, ge=1, le=2)
+    max_new_papers: int = Field(default=3, ge=1, le=3)
+    request_interval_min_seconds: int = Field(default=10, ge=10, le=20)
+    request_interval_max_seconds: int = Field(default=20, ge=10, le=20)
 
     @field_validator("urls")
     @classmethod
@@ -58,6 +69,15 @@ class ZjwBatchRequest(BaseModel):
         if not value.strip():
             raise ValueError("subject must not be empty")
         return value
+
+    @model_validator(mode="after")
+    def validate_request_interval(self) -> "ZjwBatchRequest":
+        if self.request_interval_min_seconds > self.request_interval_max_seconds:
+            raise ValueError(
+                "request_interval_min_seconds must not exceed "
+                "request_interval_max_seconds"
+            )
+        return self
 
 
 class ZjwBatchResponse(BaseModel):
@@ -211,6 +231,12 @@ async def import_zjw_batch(
             normalized_subject=request.subject.strip(),
             auto_paginate=request.auto_paginate,
             identity=identity,
+            policy=ZjwBatchPolicy(
+                max_pages=request.max_pages,
+                max_new_papers=request.max_new_papers,
+                request_interval_min_seconds=request.request_interval_min_seconds,
+                request_interval_max_seconds=request.request_interval_max_seconds,
+            ),
         )
         dispatch_pending = False
         try:
