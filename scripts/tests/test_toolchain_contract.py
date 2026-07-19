@@ -110,7 +110,7 @@ class ToolchainContractTests(unittest.TestCase):
         backend_dockerfile = (REPO_ROOT / "backend" / "Dockerfile").read_text(
             encoding="utf-8"
         )
-        compose = (REPO_ROOT / "compose.yml").read_text(encoding="utf-8")
+        compose = (REPO_ROOT / "compose.integration.yml").read_text(encoding="utf-8")
 
         self.assertIn(
             "ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian",

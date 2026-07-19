@@ -15,12 +15,13 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 ## 当前里程碑
 
 Mac 原生开发环境设计已批准，五份当前实施计划已提交并经只读 Reviewer 修正执行
-闭环。环境 Task 1、Task 2 已完成；当前进入 Task 3：以测试先行把默认 Compose 收敛
-为 PostgreSQL/Redis，并把现有六服务栈与 Watch 保留为明确的 integration 入口。
+闭环。环境 Task 1 至 Task 3 已完成；当前进入 Task 4：把 storage 命名卷以只读源、
+幂等校验的方式导出到 `backend/storage`，保留源卷并在冲突时停止。
 
 隔离分支为 `codex/mac-runtime-v1`。既有六服务容器栈仍作为迁移期间的可回退集成
 环境保留；三个命名卷未删除或重建。Task 2 的原生依赖已完成实机 bootstrap，现有
-五个容器仍健康运行，尚未执行 Task 3 的 Compose 生命周期切换。
+五个容器仍健康运行；Task 3 只完成配置展开与只读 doctor/status，尚未执行真实
+Compose 生命周期切换。
 
 ## 已完成提交与验证
 
@@ -46,12 +47,17 @@ Mac 原生开发环境设计已批准，五份当前实施计划已提交并经�
   CI 与集成镜像基线。13 项工具链/Compose 契约、Python 3.14 锁安装、Linux/ARM64
   Ruff 与 670 项 pytest、Node 24 lint/34 项 Vitest/build、两个镜像版本 smoke 和 Mac
   Chromium 启动均通过。
-- 环境 Task 2（本提交）：建立显式 `init-env`、有限超时的聚合 doctor、稳定锁哈希
+- `62c3b16`：建立显式 `init-env`、有限超时的聚合 doctor、稳定锁哈希
   venv 与两个 Node 依赖域的统一原子 bootstrap，并补齐 Settings/鉴权配置契约。62 项
   scripts 回归、29 项鉴权、Ruff、Linux/ARM64 Python 3.14 下 674 项 pytest，以及 Mac
   实机 bootstrap/20 项 doctor 全部通过；三个卷创建时间和五个健康容器状态未变化。
 - Task 2 只读初审定位的子进程超时、损坏锁聚合、`init-env` 动作提示与无源幂等问题
   均以聚焦 RED/GREEN 修复；额外覆盖部分 venv 创建失败后的清理与旧依赖保留。
+- 环境 Task 3（本提交）：默认 Compose 精确收敛为 `db,redis`，原六服务与 Watch
+  迁入 integration 文件；默认生命周期按服务限定且不使用 `--remove-orphans`，旧仓库
+  LaunchAgent 入口删除。13 项 Compose/脚本契约、54 项 scripts 回归、Ruff、Bash
+  语法、两份真实 Compose 展开、默认 20 项 doctor/status 与 integration 7 项 doctor
+  均通过；验证过程未调用 `up/down/stop`，现有容器与卷未变。
 - 后端基线：Linux Python 3.11、Node、init 环境中 Ruff 通过，670 项 pytest
   全部通过，Alembic 升级到 `0019`。
 - 前端基线：Node 20 下 34 项 Vitest 全部通过，lint 与 production build 通过。
@@ -65,17 +71,17 @@ Mac 原生开发环境设计已批准，五份当前实施计划已提交并经�
 
 ## 当前真实问题
 
-当前没有设计决策阻塞。Task 3 必须保持 Compose project name `math-agent` 和三个现有
-命名卷不变；默认两服务入口不得使用 `--remove-orphans` 或项目级 `down`，否则会误删
-仍作为回退路径的 integration 应用容器。默认配置使用 `backend/.env`，integration 使用
-`.env.runtime`，两套网络地址不能混用。Docker Desktop 的 root-owned CLI 链接仍指向
-旧 AppTranslocation；当前继续使用临时无凭据 Docker 配置验证，不修改 Keychain。
+当前没有设计决策阻塞。Task 4 必须把 `math-agent-storage-data` 作为只读源，只向空的
+`backend/storage` 或已验证一致的目标导出；冲突、符号链接、源变化或摘要不一致都必须
+停止，不能删除源卷或覆盖本机业务文件。PostgreSQL/Redis 两个卷只做 inspect，不参与
+导出。Docker Desktop 的 root-owned CLI 链接仍指向旧 AppTranslocation；当前继续使用
+临时无凭据 Docker 配置验证，不修改 Keychain。
 
 ## 唯一下一步
 
-先修改 `test_compose_contract.py` 与 `test_service_scripts.py` 并确认 RED，固定默认
-`db,redis`、完整 integration 栈、Watch 文件改名、回环端口、共享卷名和服务限定的默认
-生命周期；测试阶段不启动、停止或重建任何真实容器。
+先修改 `test_runtime_storage.py`、`test_native_dev.py` 与 `test_service_scripts.py` 并确认
+RED，固定只读源卷导出、空目标/已一致幂等、冲突停止、符号链接拒绝、摘要校验和
+`no_data|export_required|ready|conflict` doctor 状态；测试不读取或打印真实 storage 内容。
 
 ## 后续事项
 

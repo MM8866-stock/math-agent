@@ -1,27 +1,5 @@
 name: math-agent
 
-x-backend-build: &backend-build
-  context: .
-  dockerfile: backend/Dockerfile
-  args:
-    NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:24-bookworm-slim}"
-    PYTHON_BASE_IMAGE: "${MATH_AGENT_PYTHON_BASE_IMAGE:-python:3.14-slim-bookworm}"
-    NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
-    PIP_INDEX_URL: "${MATH_AGENT_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
-    DEBIAN_MIRROR: "${MATH_AGENT_DEBIAN_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian}"
-    DEBIAN_SECURITY_MIRROR: "${MATH_AGENT_DEBIAN_SECURITY_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian-security}"
-
-x-backend-environment: &backend-environment
-  AUTH_BYPASS_FOR_TEST: "1"
-  DATABASE_URL_ASYNC: "${DATABASE_URL_ASYNC:?DATABASE_URL_ASYNC is required}"
-  DATABASE_URL_SYNC: "${DATABASE_URL_SYNC:?DATABASE_URL_SYNC is required}"
-  ENV: development
-  MINERU_TOKEN: "${MINERU_TOKEN-}"
-  MODEL_SECRET_ENCRYPTION_KEY: "${MODEL_SECRET_ENCRYPTION_KEY:?MODEL_SECRET_ENCRYPTION_KEY is required}"
-  REDIS_URL: "${REDIS_URL:?REDIS_URL is required}"
-  SILICONFLOW_API_KEY: "${SILICONFLOW_API_KEY-}"
-  STORAGE_ROOT: /workspace/backend/storage
-
 services:
   db:
     image: "${MATH_AGENT_POSTGRES_IMAGE:-pgvector/pgvector:pg16}"
@@ -56,114 +34,8 @@ services:
       retries: 12
     restart: unless-stopped
 
-  migrate:
-    image: math-agent-backend:local
-    pull_policy: missing
-    build: *backend-build
-    command: ["alembic", "upgrade", "head"]
-    environment:
-      DATABASE_URL_ASYNC: "${DATABASE_URL_ASYNC:?DATABASE_URL_ASYNC is required}"
-      DATABASE_URL_SYNC: "${DATABASE_URL_SYNC:?DATABASE_URL_SYNC is required}"
-      ENV: development
-      MODEL_SECRET_ENCRYPTION_KEY: "${MODEL_SECRET_ENCRYPTION_KEY:?MODEL_SECRET_ENCRYPTION_KEY is required}"
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: "no"
-
-  backend:
-    image: math-agent-backend:local
-    pull_policy: missing
-    build: *backend-build
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-    environment: *backend-environment
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8000:8000"
-    volumes:
-      - type: volume
-        source: storage_data
-        target: /workspace/backend/storage
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3).read()
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    restart: unless-stopped
-
-  celery:
-    image: math-agent-backend:local
-    pull_policy: missing
-    build: *backend-build
-    command:
-      - celery
-      - -A
-      - app.tasks.celery_app
-      - worker
-      - --beat
-      - --loglevel=info
-    environment: *backend-environment
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    volumes:
-      - type: volume
-        source: storage_data
-        target: /workspace/backend/storage
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - celery -A app.tasks.celery_app inspect ping --destination celery@$$HOSTNAME --timeout 5 | grep -q pong
-      interval: 15s
-      timeout: 10s
-      retries: 8
-      start_period: 15s
-    restart: unless-stopped
-
-  frontend:
-    image: math-agent-frontend:local
-    pull_policy: missing
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-      args:
-        NODE_BASE_IMAGE: "${MATH_AGENT_NODE_BASE_IMAGE:-node:24-bookworm-slim}"
-        NPM_REGISTRY: "${MATH_AGENT_NPM_REGISTRY:-https://registry.npmmirror.com}"
-    environment:
-      BACKEND_INTERNAL_URL: http://backend:8000
-    depends_on:
-      backend:
-        condition: service_healthy
-    ports:
-      - "${MATH_AGENT_FRONTEND_BIND_ADDRESS:-127.0.0.1}:3000:3000"
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - fetch('http://127.0.0.1:3000/').then(response => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-    restart: unless-stopped
-
 volumes:
   postgres_data:
     name: math-agent-postgres-data
   redis_data:
     name: math-agent-redis-data
-  storage_data:
-    name: "${MATH_AGENT_STORAGE_VOLUME:-math-agent-storage-data}"
-    external: true
