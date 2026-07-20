@@ -74,4 +74,33 @@ describe('NewImportDialog', () => {
     expect(screen.getByText('当前仅支持 PDF 文件。')).toBeVisible()
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
   })
+
+  it('explains that PDF imports require an active embedding model', async () => {
+    server.use(
+      http.post(`${BASE}/imports/file`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'MODEL_NOT_CONFIGURED',
+              message: 'Active question embedding binding is required',
+            },
+          },
+          { status: 422 },
+        ),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<NewImportDialog open />)
+    await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
+    await user.upload(
+      screen.getByLabelText('选择 PDF 文件'),
+      new File(['%PDF-1.7'], '试卷.pdf', { type: 'application/pdf' }),
+    )
+
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+
+    expect(
+      await screen.findByText('尚未配置题目向量模型，请先在模型设置中完成配置。'),
+    ).toBeVisible()
+  })
 })

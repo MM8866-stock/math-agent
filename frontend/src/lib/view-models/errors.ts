@@ -22,6 +22,7 @@ const messages: Record<string, string> = {
   INVALID_FILE: '文件内容无效，请重新选择 PDF。',
   RATE_LIMITED: '请求过于频繁，请稍后重试。',
   BINDING_FAILED: '模型连接测试失败，请检查服务地址和配置。',
+  MODEL_NOT_CONFIGURED: '尚未配置题目向量模型，请先在模型设置中完成配置。',
 }
 
 export function toErrorView(error: unknown): ErrorView {

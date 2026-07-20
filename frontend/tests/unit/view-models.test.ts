@@ -87,4 +87,20 @@ describe('Chinese view model mappings', () => {
     expect(view.message).toBe('数据已被其他操作更新，请刷新后重试。')
     expect(JSON.stringify(view)).not.toContain('VERSION_CONFLICT')
   })
+
+  it('explains that imports require an active embedding model', () => {
+    const view = toErrorView({
+      response: {
+        data: {
+          error: {
+            code: 'MODEL_NOT_CONFIGURED',
+            message: 'Active question embedding binding is required',
+          },
+        },
+      },
+    })
+
+    expect(view.message).toBe('尚未配置题目向量模型，请先在模型设置中完成配置。')
+    expect(view.conflict).toBe(false)
+  })
 })

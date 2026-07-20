@@ -31,7 +31,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
     )
     if binding is None:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.MODEL_NOT_CONFIGURED,
             "Active question embedding binding is required before creating an import job",
         )
     provider = await db.scalar(
@@ -41,7 +41,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
     )
     if provider is None or not provider.is_enabled:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.MODEL_NOT_CONFIGURED,
             "Active question embedding provider is unavailable",
         )
     provider_revision = await db.scalar(
@@ -54,7 +54,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
     )
     if provider_revision is None:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.MODEL_NOT_CONFIGURED,
             "Active question embedding provider revision is unavailable",
         )
     try:

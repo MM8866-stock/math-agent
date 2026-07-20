@@ -35,7 +35,7 @@ from app.services.settings.model_providers import (
     update_model_provider,
 )
 from app.schemas.settings import ModelProviderUpdate
-from app.utils.errors import BusinessError, ErrorCode
+from app.utils.errors import BusinessError, http_status_for
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -413,7 +413,8 @@ async def test_import_job_creation_requires_active_embedding_binding(db_session)
             identity=Identity(user_id=USER_ID, role=UserRole.admin),
         )
 
-    assert raised.value.code is ErrorCode.VERSION_CONFLICT
+    assert raised.value.code.value == "MODEL_NOT_CONFIGURED"
+    assert http_status_for(raised.value.code) == 422
     assert await db_session.scalar(select(func.count(ImportJob.id))) == 0
 
 
