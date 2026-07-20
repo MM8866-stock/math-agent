@@ -157,12 +157,10 @@ e2e 受本机网络/浏览器探测限制未作为证据。
 
 ## 唯一下一步
 
-本地提交已完成（`a8d5a98`）。普通 push 因本会话无 GitHub HTTPS 凭据且 SSH
-公钥未授权失败；请在本机终端执行：
-
-`git -C .worktrees/mac-runtime-v1 push -u origin codex/mac-runtime-v1`
-
-（禁止 force）。成功后若需合并 main 或真实模型/组卷网验收，再另取指令。
+在本机 Terminal（非 Cursor 沙箱）执行
+`./scripts/zjw/run_bounded_acceptance.sh` 完成真实组卷网抓取验收；或把终端输出
+中的终态 batch 摘要贴回会话以便写入完整闭环证据。当前会话已证实策略冻结与
+DNS 失败时的安全失败路径，但外站访问被沙箱阻断。
 
 ## 后续事项
 
