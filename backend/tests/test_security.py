@@ -206,6 +206,86 @@ async def test_provider_target_returns_all_validated_public_addresses():
 
 
 @pytest.mark.asyncio
+async def test_system_resolver_uses_doh_only_for_clash_fake_ip(monkeypatch):
+    from app.services.settings.model_providers import SystemProviderResolver
+
+    fallback = FakeProviderResolver(["47.239.184.63", "47.239.215.199"])
+    resolver = SystemProviderResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        return ("198.18.0.99",)
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    addresses = await resolver.resolve("api.siliconflow.cn", 443)
+
+    assert addresses == ("47.239.184.63", "47.239.215.199")
+    assert fallback.calls == [("api.siliconflow.cn", 443)]
+
+
+@pytest.mark.asyncio
+async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch):
+    from app.services.settings.model_providers import SystemProviderResolver
+
+    fallback = FakeProviderResolver(["93.184.216.34"])
+    resolver = SystemProviderResolver(fallback=fallback)
+
+    async def private_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        return ("10.0.0.8",)
+
+    monkeypatch.setattr(resolver, "_resolve_system", private_system_lookup)
+
+    addresses = await resolver.resolve("internal.example.com", 443)
+
+    assert addresses == ("10.0.0.8",)
+    assert fallback.calls == []
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_doh_resolver_returns_only_address_answers():
+    from app.services.settings.model_providers import CloudflareDohProviderResolver
+
+    requested_types: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_types.append(request.url.params["type"])
+        if request.url.params["type"] == "A":
+            return httpx.Response(
+                200,
+                json={
+                    "Status": 0,
+                    "Answer": [
+                        {"name": "api.example.com", "type": 1, "data": "93.184.216.34"},
+                        {"name": "api.example.com", "type": 5, "data": "ignored.example.com"},
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "Status": 0,
+                "Answer": [
+                    {
+                        "name": "api.example.com",
+                        "type": 28,
+                        "data": "2606:2800:220:1:248:1893:25c8:1946",
+                    }
+                ],
+            },
+        )
+
+    resolver = CloudflareDohProviderResolver(transport=httpx.MockTransport(handler))
+
+    addresses = await resolver.resolve("api.example.com", 443)
+
+    assert addresses == (
+        "93.184.216.34",
+        "2606:2800:220:1:248:1893:25c8:1946",
+    )
+    assert requested_types == ["A", "AAAA"]
+
+
+@pytest.mark.asyncio
 async def test_pinned_network_backend_connects_to_validated_ip_not_hostname():
     from app.services.settings.model_providers import PinnedNetworkBackend
 

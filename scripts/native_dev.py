@@ -535,17 +535,19 @@ def _model_readiness_check(
     )
     status = "configuration-error"
     if result.returncode == 0:
-        first_line = next(
-            (line.strip() for line in (result.stdout or "").splitlines() if line.strip()),
-            "",
-        )
-        if first_line in {
+        valid_statuses = {
             "active",
             "bootstrap-required",
             "rebuild-required",
             "configuration-error",
-        }:
-            status = first_line
+        }
+        reported = [
+            line.strip()
+            for line in (result.stdout or "").splitlines()
+            if line.strip() in valid_statuses
+        ]
+        if reported:
+            status = reported[-1]
     return DoctorCheck(
         f"model readiness: {status}",
         status != "configuration-error",

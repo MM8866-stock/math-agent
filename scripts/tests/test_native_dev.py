@@ -433,6 +433,30 @@ class NativeDevContractTests(unittest.TestCase):
                 self.assertNotIn("configure-model", command)
                 self.assertNotIn("--replace-temporary-key", command)
 
+    def test_doctor_model_readiness_ignores_cli_log_lines(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project_layout(root)
+
+            def noisy_runner(command, *, cwd=None, env=None):
+                del cwd, env
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    "INFO sqlalchemy.engine.Engine BEGIN\nactive\n",
+                    "",
+                )
+
+            check = native_dev._model_readiness_check(
+                noisy_runner,
+                {},
+                root / "backend",
+            )
+
+            self.assertEqual(check.label, "model readiness: active")
+            self.assertTrue(check.ok)
+
     def test_doctor_reports_storage_io_errors_as_conflicts(self) -> None:
         native_dev = self._module()
         with tempfile.TemporaryDirectory() as directory:
