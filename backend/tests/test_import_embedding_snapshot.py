@@ -101,7 +101,10 @@ async def test_zjw_discovered_import_job_freezes_active_embedding_snapshot(db_se
     )
     job = await db_session.scalar(select(ImportJob).where(ImportJob.batch_id == batch.id))
 
-    assert result == "created"
+    assert result[0] == "created"
+    assert isinstance(result[1], uuid.UUID)
+    assert job is not None
+    assert result[1] == job.id
     assert job.stage_inputs["embedding_binding_snapshot"]["binding_id"] == str(binding.id)
 
 
@@ -462,13 +465,15 @@ async def test_zjw_duplicate_job_reuses_original_embedding_snapshot(db_session):
         source_title="试卷",
         discovered_from_url=None,
     )
-    assert await _persist_zjw_paper(
+    first = await _persist_zjw_paper(
         db_session,
         batch_id=batch.id,
         paper=paper,
         subject="math",
         identity=Identity(user_id=USER_ID, role=UserRole.admin),
-    ) == "created"
+    )
+    assert first[0] == "created"
+    assert isinstance(first[1], uuid.UUID)
     original = await db_session.scalar(select(ImportJob).where(ImportJob.batch_id == batch.id))
     existing = await db_session.get(Paper, original.paper_id)
     duplicate_batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})

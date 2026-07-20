@@ -14,6 +14,10 @@ Next.js 与项目本地依赖，Docker Desktop 只提供 PostgreSQL/Redis；随�
 
 ## 当前里程碑
 
+本地验收门禁与发布准备已完成：新增 `repository_preflight`、scripts/前端/后端聚焦与
+全量自动化门禁通过（测试环境需 `AUTH_BYPASS_FOR_TEST=0` 并从 Settings 注入
+`POSTGRES_*`）。真实模型、真实组卷网仍待授权；用户已授权当前分支普通 push。
+
 Mac 原生开发环境 Task 1 至 Task 6 已完成独立验收：日常路径固定为 Mac 原生
 FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis；六服务 Compose
 只保留为显式 integration/回退路径，仓库 LaunchAgent 已退出当前方案。
@@ -28,12 +32,10 @@ FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis；六服�
 受限组卷网导入里程碑（三个 Task）已完成并提交 `c553018`、`bae0c62`、`611bfcd`：
 批次策略冻结到 batch/审计；发现 worker 两页/三张上限与提交后派发；标准 PDF 阶段
 按 job 快照限速详情，401/403/429/超时/登录验证码 HTML 映射为不可重试错误并暂停
-父 batch。全部测试注入 fetch/sleeper/随机等待，未请求真实组卷网。当前进入下一
-里程碑：最终运行验收计划（真实模型/导入闭环与 GitHub push 执行前须另取授权）。
+父 batch。全部测试注入 fetch/sleeper/随机等待，未请求真实组卷网。
 
 隔离分支为 `codex/mac-runtime-v1`。三个命名卷未删除或重建，默认 `db,redis` 健康，
-Alembic 为 `0019_provider_revisions (head)`，storage 为 `ready`。原生应用健康采样和
-integration 回退演练均已完成，三类原生应用进程已停止且 8000/3000 端口释放。
+Alembic 为 `0019_provider_revisions (head)`，storage 为 `ready`。
 
 ## 已完成提交与验证
 
@@ -124,6 +126,11 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
   并暂停父 batch、递增 restricted_count、写脱敏审计。聚焦验证：
   `tests/test_prepare_pdf_stage.py` + `tests/test_zjw_collector.py` +
   `tests/test_security.py` 共 59 项通过，Ruff 通过；未请求真实组卷网。
+- 本地验收（本提交）：新增 `repository_preflight`；scripts 84、preflight PASS、
+  Compose config PASS、前端 lint/39 Vitest/build PASS、后端 Ruff、聚焦 112、全量
+  **714 pytest** 通过（`AUTH_BYPASS_FOR_TEST=0` + Settings 注入 `POSTGRES_*`）；
+  修复 embedding snapshot 对 `_persist_zjw_paper` 新返回值的断言。未做真实模型/
+  组卷网；用户授权普通 push。
 
 ## 活跃 Agent 及职责
 
@@ -131,9 +138,9 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 
 ## 当前真实问题
 
-当前没有环境或受限导入实现阻塞。下一里程碑为最终运行验收，其中真实硅基流动
-调用、真实组卷网 batch 与 GitHub push 均须在执行前另行取得用户授权；在未授权前
-只能准备验收清单、脱敏报告模板与本地可重复门禁。
+本地门禁已通过。真实模型与真实组卷网仍需授权。本会话 doctor 因 Docker CLI 套接字
+权限无法完整 PASS，但 PostgreSQL/Redis 端口监听与 Settings 连接可用；Playwright
+e2e 受本机网络/浏览器探测限制未作为证据。
 
 前端本机验证的两个环境约束（非代码缺陷，需照此执行）：
 
@@ -150,18 +157,16 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 
 ## 唯一下一步
 
-执行最终运行验收计划
-（`docs/superpowers/plans/2026-07-17-question-bank-v1-operational-acceptance.md`）：
-在未获用户授权前，只做本地可重复门禁与验收准备；真实模型调用、真实组卷网 batch
-与 GitHub push 必须在执行前另行取得明确授权。
+在已获用户授权的前提下，对 `codex/mac-runtime-v1` 执行普通 `git push`
+（禁止 force）；push 后若需合并 main 或执行真实模型/组卷网验收，再另取指令。
 
 ## 后续事项
 
-- 真实模型调用、真实组卷网 batch 与 GitHub push 均在执行前另行取得授权。
+- 真实模型调用、真实组卷网 batch 均在执行前另行取得授权。
 - 可选全应用 Compose、三个命名卷和 `.env.runtime` 继续保留；任何常规命令都不得
   `down -v`、删除卷或输出秘密。
 - 后端全量 pytest 在 Mac 上需要串行隔离 `questionbank_test` 的清理事务；并发后台
   fixture 会造成 `TRUNCATE` deadlock；继续使用按测试文件隔离的串行门禁，不得连接
-  或清理 `questionbank` 业务库。
+  或清理 `questionbank` 业务库。迁移契约测试需注入与 Settings 一致的 `POSTGRES_*`。
 - 同源 API、临时 Embedding、受限导入与最终验收按五份当前计划顺序执行，只修改因
   环境职责变化而失效的接口，不扩大既有业务范围。

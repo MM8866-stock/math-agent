@@ -1,0 +1,409 @@
+"""仓库发布前敏感文件与明文密钥预检。
+
+输出只含规则名与路径，不回显匹配内容或密钥值。
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# 禁止被 Git 跟踪的敏感文件名（basename 精确匹配）。
+_FORBIDDEN_BASENAMES = frozenset(
+    {
+        ".env",
+        ".env.runtime",
+        ".env.local",
+        ".env.production",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+    }
+)
+
+# 允许的示例/占位文件 basename 后缀；匹配时跳过内容扫描。
+_ALLOWED_EXAMPLE_SUFFIXES = (
+    ".example",
+    ".sample",
+    ".template",
+)
+
+# 私钥头：只报告规则与路径。
+_PRIVATE_KEY_HEADER = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
+)
+
+# 常见真实 Token 形态；fixture/假值用更短或不匹配前缀绕过。
+_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "github_pat",
+        re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+    ),
+    (
+        "github_oauth",
+        re.compile(r"\bgho_[A-Za-z0-9]{20,}\b"),
+    ),
+    (
+        "github_user_token",
+        re.compile(r"\bghu_[A-Za-z0-9]{20,}\b"),
+    ),
+    (
+        "github_server_token",
+        re.compile(r"\bghs_[A-Za-z0-9]{20,}\b"),
+    ),
+    (
+        "github_fine_grained",
+        re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    ),
+    (
+        "openai_live_key",
+        re.compile(r"\bsk-live-[A-Za-z0-9_\-]{16,}\b"),
+    ),
+    (
+        "openai_proj_key",
+        re.compile(r"\bsk-proj-[A-Za-z0-9_\-]{16,}\b"),
+    ),
+    (
+        "openai_generic_key",
+        re.compile(r"\bsk-[A-Za-z0-9]{32,}\b"),
+    ),
+    (
+        "aws_access_key_id",
+        re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    ),
+    (
+        "slack_bot_token",
+        re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b"),
+    ),
+)
+
+# shell/env 赋值形态：仅大写键 + KEY=value（无空格），避免 api_key= 等源码 kwargs。
+_SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?m)^[ \t]*(?:export[ \t]+)?(?P<key>"
+    r"MINERU_TOKEN|SILICONFLOW_API_KEY|LLM_ANALYZER_API_KEY|"
+    r"MODEL_SECRET_ENCRYPTION_KEY|JWT_SECRET|POSTGRES_PASSWORD|"
+    r"DATABASE_URL(?:_ASYNC|_SYNC)?|REDIS_URL|API_KEY|AUTH_TOKEN|"
+    r"ACCESS_TOKEN|SECRET_KEY|PRIVATE_KEY"
+    r")=(?P<value>.+?)\s*$"
+)
+
+# 仅在 env/shell 配置类路径上检查敏感赋值；源码与文档用 Token/私钥规则覆盖。
+_ASSIGNMENT_SCAN_SUFFIXES = frozenset(
+    {
+        ".env",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".ps1",
+        ".conf",
+        ".cfg",
+        ".ini",
+        ".properties",
+    }
+)
+_ASSIGNMENT_SCAN_NAMES = frozenset(
+    {
+        ".env",
+        ".env.runtime",
+        ".env.local",
+        ".env.production",
+        ".env.development",
+        ".env.test",
+    }
+)
+
+# 明确允许的占位值（小写比较）。
+_PLACEHOLDER_VALUES = frozenset(
+    {
+        "",
+        '""',
+        "''",
+        "changeme",
+        "change-me",
+        "replace-me",
+        "your-token-here",
+        "your_api_key_here",
+        "todo",
+        "tbd",
+        "none",
+        "null",
+        "example",
+        "example-value",
+        "fixture",
+        "fixture-value",
+        "dummy",
+        "placeholder",
+        "not-a-secret",
+        "not-configured",
+    }
+)
+
+_PLACEHOLDER_PREFIXES = (
+    "fixture-",
+    "example-",
+    "dummy-",
+    "placeholder-",
+    "test-",
+    "sample-",
+    "your-",
+    "replace-",
+    "replace_with_",
+    "xxx",
+    "<",
+    "${",
+)
+
+_TEXT_SUFFIXES = frozenset(
+    {
+        "",
+        ".py",
+        ".pyi",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".md",
+        ".txt",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".env",
+        ".example",
+        ".sample",
+        ".template",
+        ".sql",
+        ".css",
+        ".scss",
+        ".html",
+        ".xml",
+        ".svg",
+        ".plist",
+        ".service",
+        ".ps1",
+        ".dockerfile",
+    }
+)
+
+_SKIP_DIR_PARTS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".next",
+        "dist",
+        "build",
+        "coverage",
+        "playwright-report",
+        "test-results",
+        ".venvs",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule: str
+    path: str
+
+
+def _is_allowed_example_name(name: str) -> bool:
+    lowered = name.lower()
+    return any(lowered.endswith(suffix) for suffix in _ALLOWED_EXAMPLE_SUFFIXES)
+
+
+def _is_placeholder_value(raw_value: str) -> bool:
+    value = raw_value.strip()
+    if not value:
+        return True
+    if (value.startswith('"') and value.endswith('"')) or (
+        value.startswith("'") and value.endswith("'")
+    ):
+        value = value[1:-1].strip()
+    if not value:
+        return True
+    lowered = value.lower()
+    if lowered in _PLACEHOLDER_VALUES:
+        return True
+    if any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES):
+        return True
+    # 纯占位星号/点号。
+    if re.fullmatch(r"[*.•·\-_]{3,}", value):
+        return True
+    return False
+
+
+def _should_scan_assignments(path: Path) -> bool:
+    name = path.name.lower()
+    if name in _ASSIGNMENT_SCAN_NAMES:
+        return True
+    if name.startswith(".env.") and not _is_allowed_example_name(name):
+        return True
+    if name.endswith(".env") or name.endswith(".env.local"):
+        return True
+    suffix = path.suffix.lower()
+    if suffix in _ASSIGNMENT_SCAN_SUFFIXES:
+        return True
+    # 例如 local.env.txt、compose 旁的 secrets.env.txt
+    if ".env." in name or name.endswith(".env.txt"):
+        return True
+    return False
+
+
+def _should_scan_content(path: Path) -> bool:
+    name = path.name.lower()
+    if _is_allowed_example_name(name):
+        return False
+    suffix = path.suffix.lower()
+    if suffix in _TEXT_SUFFIXES or name in {".env", ".env.runtime", "dockerfile"}:
+        return True
+    if name.startswith("dockerfile"):
+        return True
+    # 无后缀脚本/配置常见于 hooks。
+    if suffix == "" and path.is_file():
+        return True
+    return False
+
+
+def _relative_posix(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _list_tracked_paths(root: Path) -> list[Path]:
+    completed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"],
+        check=True,
+        capture_output=True,
+    )
+    raw = completed.stdout.split(b"\0")
+    paths: list[Path] = []
+    for item in raw:
+        if not item:
+            continue
+        try:
+            text = item.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        paths.append(root / text)
+    return paths
+
+
+def _scan_forbidden_basename(path: Path, root: Path) -> list[Finding]:
+    if path.name in _FORBIDDEN_BASENAMES and not _is_allowed_example_name(path.name):
+        return [
+            Finding(
+                rule="forbidden_tracked_basename",
+                path=_relative_posix(path, root),
+            )
+        ]
+    return []
+
+
+def _scan_file_content(path: Path, root: Path) -> list[Finding]:
+    if not _should_scan_content(path):
+        return []
+    try:
+        # 限制体积，避免误读大二进制。
+        if path.stat().st_size > 2 * 1024 * 1024:
+            return []
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    findings: list[Finding] = []
+    relative = _relative_posix(path, root)
+
+    if _PRIVATE_KEY_HEADER.search(content):
+        findings.append(Finding(rule="private_key_header", path=relative))
+
+    for rule_name, pattern in _TOKEN_PATTERNS:
+        if pattern.search(content):
+            findings.append(Finding(rule=rule_name, path=relative))
+
+    if _should_scan_assignments(path):
+        for match in _SENSITIVE_ASSIGNMENT.finditer(content):
+            value = match.group("value")
+            if _is_placeholder_value(value):
+                continue
+            findings.append(
+                Finding(rule="sensitive_assignment_with_value", path=relative)
+            )
+            # 同一文件同类问题只报一次，避免噪声。
+            break
+
+    return findings
+
+
+def collect_findings(
+    root: Path,
+    *,
+    paths: list[Path] | None = None,
+) -> list[Finding]:
+    """扫描仓库路径，返回稳定排序的 Finding 列表。"""
+
+    candidates = paths if paths is not None else _list_tracked_paths(root)
+    findings: list[Finding] = []
+    for path in candidates:
+        if not path.is_file():
+            continue
+        if any(part in _SKIP_DIR_PARTS for part in path.parts):
+            continue
+        findings.extend(_scan_forbidden_basename(path, root))
+        findings.extend(_scan_file_content(path, root))
+
+    # 去重并稳定排序。
+    unique = sorted({(item.rule, item.path) for item in findings})
+    return [Finding(rule=rule, path=path) for rule, path in unique]
+
+
+def format_report(findings: list[Finding]) -> str:
+    if not findings:
+        return "repository_preflight: PASS (0 findings)\n"
+    lines = [f"repository_preflight: FAIL ({len(findings)} findings)"]
+    for finding in findings:
+        lines.append(f"{finding.rule}\t{finding.path}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Scan tracked files for secrets without printing match values."
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=REPO_ROOT,
+        help="Repository root (default: parent of scripts/).",
+    )
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    findings = collect_findings(root)
+    sys.stdout.write(format_report(findings))
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
