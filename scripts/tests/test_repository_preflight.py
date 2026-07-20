@@ -69,10 +69,13 @@ class RepositoryPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             secret_body = "SECRET_PRIVATE_KEY_BODY_MUST_NOT_APPEAR"
+            # 动态拼接，避免源文件本身被 preflight 命中 private_key_header。
+            private_key_header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+            private_key_footer = "-----END " + "RSA PRIVATE KEY-----"
             path = self._write(
                 root,
                 "deploy/id_rsa_backup.txt",
-                f"-----BEGIN RSA PRIVATE KEY-----\n{secret_body}\n-----END RSA PRIVATE KEY-----\n",
+                f"{private_key_header}\n{secret_body}\n{private_key_footer}\n",
             )
 
             findings = collect_findings(root, paths=[path])
