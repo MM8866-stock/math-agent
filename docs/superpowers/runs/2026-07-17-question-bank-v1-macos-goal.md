@@ -157,8 +157,12 @@ e2e 受本机网络/浏览器探测限制未作为证据。
 
 ## 唯一下一步
 
-在已获用户授权的前提下，对 `codex/mac-runtime-v1` 执行普通 `git push`
-（禁止 force）；push 后若需合并 main 或执行真实模型/组卷网验收，再另取指令。
+本地提交已完成（`a8d5a98`）。普通 push 因本会话无 GitHub HTTPS 凭据且 SSH
+公钥未授权失败；请在本机终端执行：
+
+`git -C .worktrees/mac-runtime-v1 push -u origin codex/mac-runtime-v1`
+
+（禁止 force）。成功后若需合并 main 或真实模型/组卷网验收，再另取指令。
 
 ## 后续事项
 
