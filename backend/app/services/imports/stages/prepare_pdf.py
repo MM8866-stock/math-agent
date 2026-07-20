@@ -9,12 +9,14 @@ from decimal import Decimal
 import hashlib
 import os
 from pathlib import PurePosixPath
+import random
 import stat
 import time
 from urllib.parse import urlsplit
 import uuid
 
 import fitz
+import httpx
 from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,6 +24,8 @@ from sqlalchemy.orm import Session
 from app.models import (
     AuditEvent,
     File,
+    ImportBatch,
+    ImportBatchDiscoveryStatus,
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
@@ -106,6 +110,8 @@ class _AttemptSnapshot:
     standard_file_id: uuid.UUID | None
     content_hash: str | None
     source_html_file_id: uuid.UUID | None
+    batch_id: uuid.UUID | None = None
+    source_request_policy: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,8 @@ def prepare_standard_pdf(
     version: str = DEFAULT_ARTIFACT_VERSION,
     fetcher=None,
     renderer: PaperRenderRunner | None = None,
+    sleeper=time.sleep,
+    random_wait=None,
 ) -> ProcessingArtifact:
     """同步 Celery 阶段：短事务 claim，外部处理，再条件发布。"""
 
@@ -173,6 +181,8 @@ def prepare_standard_pdf(
                 snapshot,
                 fetcher=fetcher or SafeHtmlFetcher(),
                 renderer=renderer or ZjwPlaywrightPaperRunner(),
+                sleeper=sleeper,
+                random_wait=random_wait,
             )
             return _publish_zjw_attempt(db, snapshot, prepared_zjw)
         raise ImportStageError(
@@ -246,9 +256,27 @@ def _claim_prepare_attempt(
         standard_file_id=paper.standard_file_id,
         content_hash=paper.content_hash,
         source_html_file_id=None if source_artifact is None else source_artifact.file_id,
+        batch_id=job.batch_id,
+        source_request_policy=_frozen_source_request_policy(job),
     )
     db.commit()
     return _AttemptClaim(snapshot=snapshot)
+
+
+def _frozen_source_request_policy(job: ImportJob) -> dict | None:
+    """从 job.stage_inputs 读取冻结的访问等待策略；缺失或非法返回 None。"""
+
+    raw = (job.stage_inputs or {}).get("source_request_policy")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        min_seconds = int(raw["min_seconds"])
+        max_seconds = int(raw["max_seconds"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if min_seconds <= 0 or max_seconds < min_seconds:
+        return None
+    return {"min_seconds": min_seconds, "max_seconds": max_seconds}
 
 
 def _attempt_expired(state: dict) -> bool:
@@ -406,6 +434,7 @@ def _attempt_cancel_requested(db: Session, snapshot: _AttemptSnapshot) -> bool:
 
 
 def _validate_zjw_html_fd(
+    db: Session,
     file_fd: int,
     snapshot: _AttemptSnapshot,
     source_url: str,
@@ -423,21 +452,10 @@ def _validate_zjw_html_fd(
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面编码无效") from exc
     soup = BeautifulSoup(html, "html.parser")
     visible_text = " ".join(soup.stripped_strings)
-    lowered = visible_text.lower()
-    restricted_markers = (
-        "请输入验证码",
-        "captcha",
-        "人机验证",
-        "请先登录",
-        "登录已失效",
-        "login required",
-        "session expired",
-        "访问过于频繁",
-        "access denied",
-        "forbidden",
-    )
-    if any(marker in lowered for marker in restricted_markers):
-        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面受限或未登录")
+    restriction_reason = _html_restriction_reason(visible_text)
+    if restriction_reason is not None:
+        # 登录/验证码/限制页：不可重试，并暂停父 batch，禁止自动再访问。
+        raise _restricted_fetch_error(db, snapshot, restriction_reason)
     if soup.body is None or len(" ".join(soup.body.stripped_strings)) < 4:
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面缺少试卷内容")
     try:
@@ -461,6 +479,27 @@ def _validate_zjw_html_fd(
             retryable=False,
         )
     return html, parsed.source_title
+
+
+def _html_restriction_reason(visible_text: str) -> str | None:
+    """从可见文本识别详情页访问限制原因；非限制页返回 None。"""
+
+    lowered = visible_text.lower()
+    if any(
+        marker in lowered for marker in ("请输入验证码", "captcha", "人机验证")
+    ):
+        return "captcha_required"
+    if any(
+        marker in lowered
+        for marker in ("请先登录", "登录已失效", "login required", "session expired")
+    ):
+        return "login_required"
+    if any(
+        marker in lowered
+        for marker in ("访问过于频繁", "access denied", "forbidden")
+    ):
+        return "access_restricted"
+    return None
 
 
 def _apply_source_title_snapshot(
@@ -502,6 +541,8 @@ def _prepare_zjw_external(
     *,
     fetcher,
     renderer: PaperRenderRunner,
+    sleeper=time.sleep,
+    random_wait=None,
 ) -> _PreparedZjw:
     source_url = snapshot.canonical_url or snapshot.source_url
     if not source_url:
@@ -520,7 +561,9 @@ def _prepare_zjw_external(
     source_inspection: _FileInspection | None = None
     source_fd: int | None = None
     if snapshot.source_html_file_id is None:
-        fetched = _run_fetch(fetcher, source_url)
+        # 仅在即将首次抓取来源 HTML 前按 job 快照等待；复用缓存 HTML 时不等待不联网。
+        _wait_before_source_fetch(db, snapshot, sleeper=sleeper, random_wait=random_wait)
+        fetched = _run_zjw_source_fetch(db, snapshot, fetcher, source_url)
         html_bytes = fetched.html.encode("utf-8")
         if not html_bytes or len(html_bytes) > DEFAULT_MAX_RESPONSE_BYTES:
             raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
@@ -542,7 +585,9 @@ def _prepare_zjw_external(
             raise ImportStageError("INVALID_SOURCE_HTML", "来源页面文件用途无效")
         source_fd = _open_file_record(source_file)
     try:
-        html, source_title = _validate_zjw_html_fd(source_fd, snapshot, source_url)
+        html, source_title = _validate_zjw_html_fd(
+            db, source_fd, snapshot, source_url
+        )
         if snapshot.source_html_file_id is not None and (
             source_file.size_bytes != len(html.encode("utf-8"))
             or source_file.sha256 != hashlib.sha256(html.encode("utf-8")).hexdigest()
@@ -678,6 +723,120 @@ def _publish_zjw_attempt(
         raise error from exc
     _close_prepared_zjw(prepared)
     return artifact
+
+
+_RESTRICTED_STATUS_REASONS = {
+    401: "login_required",
+    403: "access_restricted",
+    429: "rate_limited",
+}
+
+
+def _wait_before_source_fetch(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+    *,
+    sleeper,
+    random_wait,
+) -> None:
+    """首次抓取来源 HTML 前按 job 快照等待；等待前后都检查取消。"""
+
+    if _attempt_cancel_requested(db, snapshot):
+        raise ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+    policy = snapshot.source_request_policy
+    if policy:
+        if random_wait is not None:
+            seconds = float(random_wait())
+        else:
+            seconds = random.uniform(
+                float(policy["min_seconds"]), float(policy["max_seconds"])
+            )
+        if seconds > 0:
+            sleeper(seconds)
+    if _attempt_cancel_requested(db, snapshot):
+        raise ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+
+
+def _run_zjw_source_fetch(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+    fetcher,
+    source_url: str,
+) -> FetchedHtml:
+    """抓取来源 HTML，把受限/登录/验证码/超时映射为不可重试安全错误并暂停父 batch。"""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise ImportStageError(
+            "ASYNC_CONTEXT_UNSUPPORTED",
+            "同步 PDF 阶段不能在运行中的事件循环内调用",
+            retryable=False,
+        )
+    try:
+        fetched = asyncio.run(fetcher(source_url))
+    except ImportStageError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        reason = _RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
+        if reason is not None:
+            raise _restricted_fetch_error(db, snapshot, reason) from None
+        raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
+    except (httpx.TimeoutException, TimeoutError, asyncio.TimeoutError):
+        raise _restricted_fetch_error(db, snapshot, "request_timeout") from None
+    except Exception:
+        # 不把外站原始异常字符串传出，避免泄露敏感 URL 或响应体。
+        raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
+    if not isinstance(fetched, FetchedHtml):
+        raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败")
+    return fetched
+
+
+def _restricted_fetch_error(
+    db: Session,
+    snapshot: _AttemptSnapshot,
+    reason: str,
+) -> ImportStageError:
+    """暂停父 batch 并返回不可重试的脱敏受限错误。"""
+
+    _pause_parent_batch(db, snapshot, reason)
+    return ImportStageError("ZJW_ACCESS_RESTRICTED", "组卷网详情访问受限", retryable=False)
+
+
+def _pause_parent_batch(db: Session, snapshot: _AttemptSnapshot, reason: str) -> None:
+    """原子把父 batch 置为 paused 并写脱敏审计；不保存正文、Cookie 或敏感查询。"""
+
+    if snapshot.batch_id is None:
+        return
+    db.rollback()
+    try:
+        batch = db.get(ImportBatch, snapshot.batch_id, with_for_update=True)
+        if batch is None:
+            db.rollback()
+            return
+        batch.discovery_status = ImportBatchDiscoveryStatus.paused
+        batch.discovery_run_token = None
+        batch.discovery_lease_expires_at = None
+        batch.restricted_count = int(batch.restricted_count or 0) + 1
+        summary = dict(batch.error_summary or {})
+        summary["reason"] = reason
+        summary["paused_by_detail_job"] = str(snapshot.job_id)
+        batch.error_summary = summary
+        db.add(
+            AuditEvent(
+                entity_type="import_batch",
+                entity_id=batch.id,
+                action="import.zjw_detail_restricted",
+                actor_role="system",
+                reason=reason,
+                evidence={"retryable": False},
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 def _run_fetch(fetcher, source_url: str) -> FetchedHtml:

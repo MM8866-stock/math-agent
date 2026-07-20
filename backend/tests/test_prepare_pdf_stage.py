@@ -11,6 +11,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import fitz
+import httpx
 import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.exc import OperationalError
@@ -22,6 +23,7 @@ from app.models import (
     AuditEvent,
     File,
     ImportBatch,
+    ImportBatchDiscoveryStatus,
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
@@ -770,12 +772,11 @@ def test_exception_after_artifact_flush_rolls_back_and_cleans_new_assets(
 @pytest.mark.parametrize(
     "html",
     [
-        "<html><body>请输入验证码</body></html>",
-        "<html><body>请先登录后查看试卷</body></html>",
         "<html><head><title>空页面</title></head><body></body></html>",
+        "<html><body>ab</body></html>",
     ],
 )
-def test_restricted_or_invalid_html_is_not_persisted_and_retry_refetches(
+def test_invalid_html_is_not_persisted_and_retry_refetches(
     sync_session_factory,
     tmp_path,
     monkeypatch,
@@ -806,6 +807,69 @@ def test_restricted_or_invalid_html_is_not_persisted_and_retry_refetches(
         assert fetcher.calls == 2
         assert session.scalar(
             select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job.id)
+        ) is None
+        assert not list(settings.STORAGE_ROOT.rglob("*.html"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
+        assert not list(settings.STORAGE_ROOT.rglob("*.staging"))
+
+
+@pytest.mark.parametrize(
+    ("html", "reason"),
+    [
+        ("<html><body>请输入验证码</body></html>", "captcha_required"),
+        ("<html><body>请先登录后查看试卷</body></html>", "login_required"),
+    ],
+)
+def test_restricted_html_pauses_batch_and_is_not_retryable(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+    html,
+    reason,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = f"https://zujuan.xkw.com/gzsx/shijuan/{uuid.uuid4().int % 10**12}p1.html"
+    fetcher = FakeFetcher(html)
+    with sync_session_factory() as session:
+        _, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网试卷 restricted",
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        batch_id = job.batch_id
+        job_id = job.id
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+                sleeper=lambda _: None,
+            )
+        assert raised.value.code == "ZJW_ACCESS_RESTRICTED"
+        assert raised.value.retryable is False
+        assert fetcher.calls == 1
+        session.refresh(job)
+        assert job.error_code == "ZJW_ACCESS_RESTRICTED"
+        assert job.error_detail == {
+            "message": "组卷网详情访问受限",
+            "retryable": False,
+        }
+        detail_dump = json.dumps(job.error_detail, ensure_ascii=False)
+        assert "请输入" not in detail_dump
+        assert "请先登录" not in detail_dump
+
+    with sync_session_factory() as session:
+        batch = session.get(ImportBatch, batch_id)
+        assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
+        assert batch.error_summary["reason"] == reason
+        assert batch.restricted_count == 1
+        assert session.scalar(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id
+            )
         ) is None
         assert not list(settings.STORAGE_ROOT.rglob("*.html"))
         assert not list(settings.STORAGE_ROOT.rglob("*.pdf"))
@@ -971,3 +1035,352 @@ def test_cancelled_attempt_cleans_assets_and_retry_can_claim_new_token(
 
     assert artifact.artifact_type == "standard_pdf"
     assert fetcher.calls == 2
+
+
+def _create_zjw_job_with_policy(
+    session: Session,
+    *,
+    source_external_id: str,
+    source_url: str,
+    min_seconds: int = 10,
+    max_seconds: int = 20,
+) -> tuple[Paper, ImportJob]:
+    """创建带冻结访问等待策略的组卷网 job。"""
+
+    paper, job = _create_job(
+        session,
+        source_provider="zjw",
+        paper_title=f"组卷网试卷 {source_external_id}",
+        source_external_id=source_external_id,
+        source_url=source_url,
+        canonical_url=source_url,
+    )
+    locked = session.get(ImportJob, job.id, with_for_update=True)
+    locked.stage_inputs = {
+        "source_request_policy": {"min_seconds": min_seconds, "max_seconds": max_seconds}
+    }
+    session.commit()
+    return paper, job
+
+
+def _seed_source_html_artifact(
+    session: Session,
+    job: ImportJob,
+    storage_root: Path,
+    html: str,
+) -> File:
+    """预置已保存的来源 HTML 产物，用于验证缓存复用路径。"""
+
+    content = html.encode("utf-8")
+    file_id = uuid.uuid4()
+    storage_key = f"uploads/{file_id}.html"
+    path = storage_root / storage_key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    file_rec = File(
+        id=file_id,
+        storage_key=storage_key,
+        original_filename=f"{job.id}.html",
+        mime_type="text/html; charset=utf-8",
+        size_bytes=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        file_type="source_html",
+    )
+    session.add(file_rec)
+    session.flush()
+    session.add(
+        ProcessingArtifact(
+            import_job_id=job.id,
+            file_id=file_rec.id,
+            stage=ImportJobStage.preparing_pdf,
+            artifact_type="source_html",
+            artifact_version="1",
+            checksum=file_rec.sha256,
+            artifact_metadata={
+                "mime_type": "text/html; charset=utf-8",
+                "size_bytes": file_rec.size_bytes,
+            },
+        )
+    )
+    session.commit()
+    return file_rec
+
+
+class _RestrictedFetcher:
+    """首次抓取即抛出注入的 httpx 异常，用于验证受限映射。"""
+
+    def __init__(self, error: Exception):
+        self.error = error
+        self.calls = 0
+
+    async def __call__(self, url: str) -> FetchedHtml:
+        self.calls += 1
+        raise self.error
+
+
+def test_zjw_waits_per_job_policy_before_first_fetch(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50501p1.html"
+    fetcher = FakeFetcher(
+        "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
+    )
+    waits: list[float] = []
+
+    with sync_session_factory() as session:
+        _, job = _create_zjw_job_with_policy(
+            session,
+            source_external_id="50501",
+            source_url=source_url,
+        )
+        prepare_standard_pdf(
+            session,
+            job.id,
+            fetcher=fetcher,
+            renderer=FakeRenderer(),
+            sleeper=lambda seconds: waits.append(seconds),
+            random_wait=lambda: 12.0,
+        )
+
+    # 首次抓取前恰好等待一次，使用注入值；抓取真实发生。
+    assert waits == [12.0]
+    assert fetcher.calls == 1
+
+
+def test_zjw_reuses_cached_source_html_without_waiting_or_fetching(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50502p1.html"
+    html = "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
+    fetcher = FakeFetcher(html)
+    waits: list[float] = []
+
+    with sync_session_factory() as session:
+        _, job = _create_zjw_job_with_policy(
+            session,
+            source_external_id="50502",
+            source_url=source_url,
+        )
+        _seed_source_html_artifact(session, job, settings.STORAGE_ROOT, html)
+        artifact = prepare_standard_pdf(
+            session,
+            job.id,
+            fetcher=fetcher,
+            renderer=FakeRenderer(),
+            sleeper=lambda seconds: waits.append(seconds),
+            random_wait=lambda: 15.0,
+        )
+
+    assert artifact.artifact_type == "standard_pdf"
+    # 复用已保存 source HTML：不等待、不联网。
+    assert waits == []
+    assert fetcher.calls == 0
+
+
+def test_zjw_cancel_during_wait_before_fetch(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50503p1.html"
+    fetcher = FakeFetcher(
+        "<html><head><title>取消等待</title></head><body>完整页面试卷</body></html>"
+    )
+
+    with sync_session_factory() as session:
+        _, job = _create_zjw_job_with_policy(
+            session,
+            source_external_id="50503",
+            source_url=source_url,
+        )
+        job_id = job.id
+
+        def cancel_during_wait(_seconds: float) -> None:
+            current = session.get(ImportJob, job_id, with_for_update=True)
+            current.cancel_requested = True
+            session.commit()
+
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job_id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+                sleeper=cancel_during_wait,
+                random_wait=lambda: 10.0,
+            )
+        assert raised.value.code == "PREPARE_PDF_CANCELLED"
+        assert fetcher.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("status_code", "reason"),
+    [(401, "login_required"), (403, "access_restricted"), (429, "rate_limited")],
+)
+def test_zjw_restricted_status_pauses_batch_and_is_not_retryable(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+    status_code,
+    reason,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    external_id = f"5060{status_code}"
+    source_url = (
+        f"https://zujuan.xkw.com/gzsx/shijuan/{external_id}p1.html?token=secret-token"
+    )
+    request = httpx.Request("GET", source_url)
+    response = httpx.Response(status_code, request=request)
+    fetcher = _RestrictedFetcher(
+        httpx.HTTPStatusError(
+            "blocked secret-body",
+            request=request,
+            response=response,
+        )
+    )
+
+    with sync_session_factory() as session:
+        _, job = _create_zjw_job_with_policy(
+            session,
+            source_external_id=external_id,
+            source_url=source_url,
+        )
+        batch_id = job.batch_id
+        job_id = job.id
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+                sleeper=lambda _: None,
+            )
+        assert raised.value.code == "ZJW_ACCESS_RESTRICTED"
+        assert raised.value.retryable is False
+        assert fetcher.calls == 1
+        session.refresh(job)
+        assert job.error_code == "ZJW_ACCESS_RESTRICTED"
+        assert job.error_detail == {
+            "message": "组卷网详情访问受限",
+            "retryable": False,
+        }
+        serialized = json.dumps(
+            {
+                "error_detail": job.error_detail,
+                "exception": str(raised.value),
+            },
+            ensure_ascii=False,
+        )
+        assert "secret-token" not in serialized
+        assert "secret-body" not in serialized
+        assert "Cookie" not in serialized
+        assert "Authorization" not in serialized
+
+    with sync_session_factory() as session:
+        batch = session.get(ImportBatch, batch_id)
+        assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
+        assert batch.error_summary["reason"] == reason
+        assert batch.error_summary["paused_by_detail_job"] == str(job_id)
+        assert batch.restricted_count == 1
+        audit = session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.entity_id == batch_id,
+                AuditEvent.action == "import.zjw_detail_restricted",
+            )
+        )
+        assert audit is not None
+        assert audit.reason == reason
+        assert audit.evidence == {"retryable": False}
+        audit_dump = json.dumps(audit.evidence, ensure_ascii=False)
+        assert "secret" not in audit_dump
+        assert "token" not in audit_dump
+
+
+def test_zjw_timeout_pauses_batch_and_is_not_retryable(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50701p1.html"
+    fetcher = _RestrictedFetcher(httpx.TimeoutException("slow-secret-path"))
+
+    with sync_session_factory() as session:
+        _, job = _create_zjw_job_with_policy(
+            session,
+            source_external_id="50701",
+            source_url=source_url,
+        )
+        batch_id = job.batch_id
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+                sleeper=lambda _: None,
+            )
+        assert raised.value.code == "ZJW_ACCESS_RESTRICTED"
+        assert raised.value.retryable is False
+        assert "slow-secret-path" not in str(raised.value)
+        session.refresh(job)
+        assert job.error_detail == {
+            "message": "组卷网详情访问受限",
+            "retryable": False,
+        }
+
+    with sync_session_factory() as session:
+        batch = session.get(ImportBatch, batch_id)
+        assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
+        assert batch.error_summary["reason"] == "request_timeout"
+        assert batch.restricted_count == 1
+
+
+def test_zjw_detail_restriction_pauses_completed_discovery_batch(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+):
+    """发现阶段已完成后，详情受限仍能把父 batch 标为 paused。"""
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50801p1.html"
+    request = httpx.Request("GET", source_url)
+    response = httpx.Response(403, request=request)
+    fetcher = _RestrictedFetcher(
+        httpx.HTTPStatusError("blocked", request=request, response=response)
+    )
+
+    with sync_session_factory() as session:
+        _, job = _create_zjw_job_with_policy(
+            session,
+            source_external_id="50801",
+            source_url=source_url,
+        )
+        batch = session.get(ImportBatch, job.batch_id, with_for_update=True)
+        batch.discovery_status = ImportBatchDiscoveryStatus.completed
+        batch.created_count = 1
+        session.commit()
+        batch_id = batch.id
+
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+                sleeper=lambda _: None,
+            )
+        assert raised.value.code == "ZJW_ACCESS_RESTRICTED"
+
+    with sync_session_factory() as session:
+        batch = session.get(ImportBatch, batch_id)
+        assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
+        assert batch.error_summary["reason"] == "access_restricted"

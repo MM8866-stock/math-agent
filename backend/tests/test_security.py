@@ -303,3 +303,32 @@ async def test_provider_gateway_applies_total_request_deadline():
     assert result.status == "failed"
     assert result.failure_reason == "timeout"
     assert time.perf_counter() - started_at < 0.05
+
+
+def test_zjw_access_restricted_stage_error_is_stable_and_secret_free():
+    """详情受限错误只暴露稳定 code/文案，不携带外站异常或敏感查询。"""
+
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+
+    error = ImportStageError(
+        "ZJW_ACCESS_RESTRICTED",
+        "组卷网详情访问受限",
+        retryable=False,
+    )
+    payload = {
+        "code": error.code,
+        "message": error.safe_message,
+        "retryable": error.retryable,
+        "exception": str(error),
+    }
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert payload == {
+        "code": "ZJW_ACCESS_RESTRICTED",
+        "message": "组卷网详情访问受限",
+        "retryable": False,
+        "exception": "组卷网详情访问受限",
+    }
+    assert "token=" not in serialized
+    assert "Cookie" not in serialized
+    assert "Authorization" not in serialized
+    assert "secret" not in serialized.lower()
