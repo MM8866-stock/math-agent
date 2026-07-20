@@ -23,8 +23,13 @@ FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis；六服�
 
 数据库优先临时 Embedding bootstrap 里程碑（两个 Task）已完成并提交 `6a8c3e8`、
 `74bb508`：新增 runtime_model 服务与首个 app/cli，doctor 接入脱敏 model-status 四态
-检查，联调/部署指南补充显式 configure-model 操作。当前进入下一里程碑：受限组卷网
-导入计划（全部测试注入 fetch/sleeper，禁止真实组卷网请求）。
+检查，联调/部署指南补充显式 configure-model 操作。
+
+受限组卷网导入里程碑（三个 Task）已完成并提交 `c553018`、`bae0c62`、`611bfcd`：
+批次策略冻结到 batch/审计；发现 worker 两页/三张上限与提交后派发；标准 PDF 阶段
+按 job 快照限速详情，401/403/429/超时/登录验证码 HTML 映射为不可重试错误并暂停
+父 batch。全部测试注入 fetch/sleeper/随机等待，未请求真实组卷网。当前进入下一
+里程碑：最终运行验收计划（真实模型/导入闭环与 GitHub push 执行前须另取授权）。
 
 隔离分支为 `codex/mac-runtime-v1`。三个命名卷未删除或重建，默认 `db,redis` 健康，
 Alembic 为 `0019_provider_revisions (head)`，storage 为 `ready`。原生应用健康采样和
@@ -107,6 +112,18 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 - 原生 Mac 全量后端验证已有 619 项通过；剩余失败定位为计划 Task 5 负责的
   `/proc/self/fd` 与进程组 `EPERM` 语义。相同 Python 3.14 锁图在 Linux/ARM64 上
   670 项全过，证明 Task 1 依赖图本身没有回归。
+- `c553018`：受限导入 Task 1。`ZjwBatchRequest` 冻结两页/三张/10–20 秒策略，
+  `create_zjw_batch` 持久化 limits 与 source_request_policy，审计 evidence 与
+  payload 快照一致；越界与未知字段 422。
+- `bae0c62`：受限导入 Task 2。发现 worker 从 batch 快照恢复策略，最多两页/三张
+  新试卷；事务成功后才派发 `created_job_ids`；403/429/限制页/超时/重复页暂停且
+  不自动恢复。
+- `611bfcd`：受限导入 Task 3。`prepare_standard_pdf` 注入 sleeper/random_wait，
+  仅首次抓取 source HTML 前按 job 快照等待；复用缓存 HTML 不等待不联网；401/
+  403/429/超时/登录验证码 HTML 映射为 `ZJW_ACCESS_RESTRICTED`（retryable=false）
+  并暂停父 batch、递增 restricted_count、写脱敏审计。聚焦验证：
+  `tests/test_prepare_pdf_stage.py` + `tests/test_zjw_collector.py` +
+  `tests/test_security.py` 共 59 项通过，Ruff 通过；未请求真实组卷网。
 
 ## 活跃 Agent 及职责
 
@@ -114,9 +131,9 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 
 ## 当前真实问题
 
-当前没有环境设计决策阻塞。同源 API 已落地：浏览器默认基址为 `/api/v1`，
-`next.config.ts` 有 server-only rewrite；下一里程碑必须以数据库当前事实为起点，
-不得把临时 Embedding bootstrap 目标误写成已实现状态。
+当前没有环境或受限导入实现阻塞。下一里程碑为最终运行验收，其中真实硅基流动
+调用、真实组卷网 batch 与 GitHub push 均须在执行前另行取得用户授权；在未授权前
+只能准备验收清单、脱敏报告模板与本地可重复门禁。
 
 前端本机验证的两个环境约束（非代码缺陷，需照此执行）：
 
@@ -133,11 +150,10 @@ integration 回退演练均已完成，三类原生应用进程已停止且 8000
 
 ## 唯一下一步
 
-执行受限组卷网导入计划
-（`docs/superpowers/plans/2026-07-17-question-bank-zjw-bounded-import.md`）：Task 1 冻结
-两页/三张/10-20 秒策略到 batch 与审计，Task 2 有限发现并提交后派发，Task 3 限速详情
-并暂停受限 batch。全部测试注入 fetch/sleeper/随机等待，禁止真实组卷网请求。真实组卷网
-batch 与最终验收（真实模型/导入闭环、GitHub push）仍需在执行前另取授权。
+执行最终运行验收计划
+（`docs/superpowers/plans/2026-07-17-question-bank-v1-operational-acceptance.md`）：
+在未获用户授权前，只做本地可重复门禁与验收准备；真实模型调用、真实组卷网 batch
+与 GitHub push 必须在执行前另行取得明确授权。
 
 ## 后续事项
 
