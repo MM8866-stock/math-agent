@@ -30,30 +30,35 @@ export function ProviderTab({ providers, boundProviderIds, onRefresh }: Provider
     setBusyId(providerId)
     setError(null)
     setMessage(null)
-    try { await action(); await onRefresh(); setMessage(success); return true }
-    catch (actionError) {
+    try {
+      await action()
+    } catch (actionError) {
       const view = toErrorView(actionError)
       if (view.conflict) {
         await onRefresh().catch(() => undefined)
         setError('配置已被其他管理员更新，已刷新列表并保留当前输入，请确认后重试。')
       } else setError(view.message)
+      setBusyId(null)
       return false
     }
-    finally { setBusyId(null) }
+    setMessage(success)
+    try {
+      await onRefresh()
+    } catch {
+      setError('操作已完成，但服务商列表刷新失败，请刷新页面确认最新状态。')
+    } finally {
+      setBusyId(null)
+    }
+    return true
   }
 
   const add = async () => {
     if (!form.name.trim() || !form.apiUrl.trim() || !form.apiKey.trim()) { setError('名称、API 地址和 API Key 均为必填项。'); return }
-    setBusyId('new')
-    setError(null)
-    try {
-      await createModelProvider({ name: form.name.trim(), provider_type: 'siliconflow', api_url: form.apiUrl.trim(), api_key: form.apiKey, enabled: true })
-      await onRefresh()
+    const succeeded = await run('new', () => createModelProvider({ name: form.name.trim(), provider_type: 'siliconflow', api_url: form.apiUrl.trim(), api_key: form.apiKey, enabled: true }), '服务商连接已添加并完成连接检查。')
+    if (succeeded) {
       setAdding(false)
       setForm(emptyForm)
-      setMessage('服务商连接已添加并完成连接检查。')
-    } catch (createError) { setError(toErrorView(createError).message) }
-    finally { setBusyId(null) }
+    }
   }
 
   const saveEdit = async (provider: ModelProviderDto) => {

@@ -21,6 +21,7 @@ const statuses: Record<string, StatusView> = {
   cancelled: { label: '已取消', tone: 'neutral' },
   failed: { label: '处理失败', tone: 'danger' },
   succeeded: { label: '已完成', tone: 'success' },
+  success: { label: '成功', tone: 'success' },
   completed: { label: '已完成', tone: 'success' },
   skipped_duplicate: { label: '已跳过重复试卷', tone: 'info' },
   result_deleted: { label: '结果已删除', tone: 'neutral' },

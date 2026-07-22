@@ -14,6 +14,7 @@ describe('Chinese view model mappings', () => {
     ['duplicate', '已判定重复'],
     ['cancelled', '已取消'],
     ['succeeded', '已完成'],
+    ['success', '成功'],
   ])('maps %s to Chinese UI text', (status, label) => {
     expect(toStatusView(status).label).toBe(label)
   })

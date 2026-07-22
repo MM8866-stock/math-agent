@@ -1,8 +1,10 @@
-import { render, screen } from '@testing-library/react'
-import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { delay, http, HttpResponse } from 'msw'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ModelServiceSettings } from '@/features/settings/ModelServiceSettings'
+import { ProviderTab } from '@/features/settings/ProviderTab'
 import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
 import { server } from '../msw/server'
 
@@ -55,6 +57,7 @@ const failedBinding = {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   server.use(
     http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([provider])),
     http.get(`${BASE}/settings/model-bindings`, () =>
@@ -104,4 +107,102 @@ describe('administrator settings', () => {
     expect(screen.getByRole('heading', { name: '无权访问' })).toBeVisible()
     expect(screen.queryByLabelText('自动入库最低置信度')).not.toBeInTheDocument()
   })
+
+  it('restores a failed rebuild after remounting and exposes retry', async () => {
+    localStorage.setItem('question-bank:embedding-rebuild-id', 'rebuild-1')
+    let status = 'failed'
+    let retryRequested = false
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () =>
+        HttpResponse.json(rebuild(status, status === 'failed' ? 0.5 : 0.5)),
+      ),
+      http.post(`${BASE}/settings/embedding-rebuilds/rebuild-1/retry-failures`, () => {
+        retryRequested = true
+        status = 'queued'
+        return HttpResponse.json(rebuild('queued', 0.5))
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+
+    expect(await screen.findByText('重新向量化')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '重试失败项' }))
+
+    await waitFor(() => expect(retryRequested).toBe(true))
+    expect(screen.getByRole('button', { name: '取消重建' })).toBeEnabled()
+  })
+
+  it('retries polling after a transient status failure', async () => {
+    localStorage.setItem('question-bank:embedding-rebuild-id', 'rebuild-1')
+    let requestCount = 0
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () => {
+        requestCount += 1
+        if (requestCount === 2) {
+          return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'temporary' } }, { status: 500 })
+        }
+        return HttpResponse.json(rebuild(requestCount >= 3 ? 'completed' : 'running', requestCount >= 3 ? 1 : 0.4))
+      }),
+    )
+    render(<ModelServiceSettings />)
+
+    expect(await screen.findByText('重新向量化')).toBeVisible()
+    await waitFor(() => expect(requestCount).toBeGreaterThanOrEqual(3), { timeout: 6500 })
+    expect(screen.getByText('100%')).toBeVisible()
+  }, 8000)
+
+  it('does not let an old poll response overwrite cancellation', async () => {
+    localStorage.setItem('question-bank:embedding-rebuild-id', 'rebuild-1')
+    let requestCount = 0
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, async () => {
+        requestCount += 1
+        if (requestCount > 1) await delay(500)
+        return HttpResponse.json(rebuild('running', requestCount > 1 ? 0.8 : 0.2))
+      }),
+      http.post(`${BASE}/settings/embedding-rebuilds/rebuild-1/cancel`, () =>
+        HttpResponse.json(rebuild('cancelled', 0.2)),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+
+    expect(await screen.findByText('20%')).toBeVisible()
+    await delay(2100)
+    await user.click(screen.getByRole('button', { name: '取消重建' }))
+    await delay(600)
+
+    expect(screen.getByText('20%')).toBeVisible()
+    expect(screen.queryByText('80%')).not.toBeInTheDocument()
+  }, 6000)
+
+  it('reports a successful provider mutation separately from refresh failure', async () => {
+    server.use(
+      http.patch(`${BASE}/settings/model-providers/provider-1`, () =>
+        HttpResponse.json({ ...provider, name: '新名称', version: 3 }),
+      ),
+    )
+    const user = userEvent.setup()
+    const onRefresh = vi.fn().mockRejectedValue(new Error('refresh failed'))
+    render(<ProviderTab providers={[provider]} boundProviderIds={new Set()} onRefresh={onRefresh} />)
+
+    await user.click(screen.getByRole('button', { name: '编辑' }))
+    await user.clear(screen.getByLabelText('显示名称'))
+    await user.type(screen.getByLabelText('显示名称'), '新名称')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+
+    expect(await screen.findByText('服务商信息已更新。')).toBeVisible()
+    expect(screen.getByText('操作已完成，但服务商列表刷新失败，请刷新页面确认最新状态。')).toBeVisible()
+    expect(screen.queryByRole('heading', { name: /编辑/ })).not.toBeInTheDocument()
+  })
 })
+
+function rebuild(status: string, progress: number) {
+  return {
+    id: 'rebuild-1', old_binding_id: 'binding-active', new_binding_id: 'binding-failed',
+    status, total_count: 10, processed_count: Math.round(progress * 10), failed_count: status === 'failed' ? 1 : 0,
+    progress, current_error: status === 'failed' ? 'one item failed' : null,
+    cancel_requested: false, retry_count: 0, started_at: '2026-07-14T00:00:00Z',
+    completed_at: ['completed', 'cancelled'].includes(status) ? '2026-07-14T00:01:00Z' : null,
+  }
+}
