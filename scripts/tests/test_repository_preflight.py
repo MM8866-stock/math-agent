@@ -93,6 +93,80 @@ class RepositoryPreflightTests(unittest.TestCase):
                 ],
             )
 
+    def test_env_references_only_allow_safe_parameter_forms(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            safe = self._write(
+                root,
+                "compose.safe.yml",
+                "services:\n"
+                "  backend:\n"
+                "    environment:\n"
+                '      JWT_SECRET: "${JWT_SECRET}"\n'
+                '      DATABASE_URL: "${DATABASE_URL:?required}"\n',
+            )
+            unsafe = self._write(
+                root,
+                "compose.unsafe.yml",
+                "services:\n"
+                "  backend:\n"
+                "    environment:\n"
+                '      JWT_SECRET: "${JWT_SECRET:-real-production-secret}"\n'
+                '      DATABASE_URL: "${DATABASE_URL:-postgresql://user:live-password@db:5432/app}"\n',
+            )
+
+            self.assertEqual(collect_findings(root, paths=[safe]), [])
+            self.assertEqual(
+                collect_findings(root, paths=[unsafe]),
+                [
+                    Finding(
+                        rule="sensitive_assignment_with_value",
+                        path="compose.unsafe.yml",
+                    )
+                ],
+            )
+
+    def test_shell_parameter_fallback_is_checked_too(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            safe = self._write(
+                root,
+                "safe.env",
+                'JWT_SECRET="${JWT_SECRET}"\n'
+                'DATABASE_URL="${DATABASE_URL:?required}"\n',
+            )
+            unsafe = self._write(
+                root,
+                "unsafe.env",
+                'JWT_SECRET="${JWT_SECRET:-real-production-secret}"\n',
+            )
+
+            self.assertEqual(collect_findings(root, paths=[safe]), [])
+            self.assertEqual(
+                collect_findings(root, paths=[unsafe]),
+                [Finding(rule="sensitive_assignment_with_value", path="unsafe.env")],
+            )
+
+    def test_all_shell_substitution_operators_check_embedded_values(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index, operator in enumerate((":-", "-", ":=", "=", ":+", "+")):
+                with self.subTest(operator=operator):
+                    path = self._write(
+                        root,
+                        f"unsafe-{index}.env",
+                        f'JWT_SECRET="${{JWT_SECRET{operator}real-production-secret}}"\n',
+                    )
+                    self.assertEqual(
+                        collect_findings(root, paths=[path]),
+                        [
+                            Finding(
+                                rule="sensitive_assignment_with_value",
+                                path=f"unsafe-{index}.env",
+                            )
+                        ],
+                    )
+
     def test_allows_unauthenticated_redis_url_but_not_embedded_password(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

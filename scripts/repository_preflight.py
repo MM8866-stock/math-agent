@@ -168,7 +168,6 @@ _PLACEHOLDER_PREFIXES = (
     "replace_with_",
     "xxx",
     "<",
-    "${",
 )
 
 _TEXT_SUFFIXES = frozenset(
@@ -242,7 +241,7 @@ def _is_allowed_example_name(name: str) -> bool:
     return any(lowered.endswith(suffix) for suffix in _ALLOWED_EXAMPLE_SUFFIXES)
 
 
-def _is_placeholder_value(raw_value: str) -> bool:
+def _is_placeholder_value(raw_value: str, *, _depth: int = 0) -> bool:
     value = raw_value.strip()
     if not value:
         return True
@@ -255,6 +254,8 @@ def _is_placeholder_value(raw_value: str) -> bool:
     lowered = value.lower()
     if lowered in _PLACEHOLDER_VALUES:
         return True
+    if _depth < 4 and _is_safe_env_parameter_reference(value, depth=_depth):
+        return True
     if any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES):
         return True
     if any(
@@ -265,6 +266,28 @@ def _is_placeholder_value(raw_value: str) -> bool:
     # 纯占位星号/点号。
     if re.fullmatch(r"[*.•·\-_]{3,}", value):
         return True
+    return False
+
+
+def _is_safe_env_parameter_reference(value: str, *, depth: int) -> bool:
+    """Validate shell ``${...}`` references without trusting fallback literals."""
+
+    if not (value.startswith("${") and value.endswith("}")):
+        return False
+    body = value[2:-1]
+    variable_match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", body)
+    if variable_match is None:
+        return False
+    remainder = body[variable_match.end() :]
+    if not remainder:
+        return True
+    # Required-value assertions do not embed a credential fallback.
+    if remainder.startswith((":?", "?")):
+        return True
+    for operator in (":-", "-", ":=", "=", ":+", "+"):
+        if remainder.startswith(operator):
+            fallback = remainder[len(operator) :]
+            return _is_placeholder_value(fallback, _depth=depth + 1)
     return False
 
 

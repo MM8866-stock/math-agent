@@ -124,8 +124,10 @@ services:
         target: /workspace/backend/storage
     healthcheck:
       test:
-        - CMD-SHELL
-        - python -c "import os; os.kill(1, 0)"
+        - CMD
+        - python
+        - -m
+        - app.tasks.celery_healthcheck
       interval: 15s
       timeout: 10s
       retries: 8
