@@ -315,6 +315,82 @@ describe('administrator settings', () => {
     expect(screen.getByRole('button', { name: '取消重建' })).toBeEnabled()
   })
 
+  it('does not let a deferred poll from an older retry overwrite newer props', async () => {
+    let requestCount = 0
+    let releasePoll: (() => void) | null = null
+    const pollReleased = new Promise<void>((resolve) => {
+      releasePoll = resolve
+    })
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, async () => {
+        requestCount += 1
+        await pollReleased
+        return HttpResponse.json(rebuild('running', 0.8, 'rebuild-1', 0))
+      }),
+    )
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const view = render(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('running', 0.1, 'rebuild-1', 0))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    await waitFor(() => expect(requestCount).toBe(1), { timeout: 3000 })
+    view.rerender(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('running', 0.2, 'rebuild-1', 1))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    )
+    expect(await screen.findByText('20%')).toBeVisible()
+
+    releasePoll?.()
+    await delay(100)
+
+    expect(screen.getByText('20%')).toBeVisible()
+    expect(screen.queryByText('80%')).not.toBeInTheDocument()
+    expect(onRefresh).not.toHaveBeenCalled()
+  }, 4500)
+
+  it('stops polling after an authoritative terminal response', async () => {
+    let requestCount = 0
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () => {
+        requestCount += 1
+        return HttpResponse.json(rebuild('completed', 1))
+      }),
+    )
+    const view: { rerender: ReturnType<typeof render>['rerender'] | null } = {
+      rerender: null,
+    }
+    const onRefresh = vi.fn(async () => {
+      view.rerender?.(
+        <EmbeddingTab
+          purpose={bindingPurpose(rebuild('running', 0.4))}
+          providers={[provider]}
+          onRefresh={onRefresh}
+        />,
+      )
+    })
+    view.rerender = render(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('running', 0.4))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    ).rerender
+
+    await waitFor(() => expect(screen.getByText('100%')).toBeVisible(), { timeout: 3000 })
+    expect(requestCount).toBe(1)
+    await delay(2200)
+
+    expect(requestCount).toBe(1)
+    expect(screen.getByText('100%')).toBeVisible()
+  }, 5500)
+
   it('does not let an old poll response overwrite cancellation', async () => {
     localStorage.setItem('question-bank:embedding-rebuild-id', 'rebuild-1')
     let requestCount = 0

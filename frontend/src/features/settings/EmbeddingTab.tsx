@@ -52,6 +52,9 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const supersededRebuildIdsRef = useRef(new Set<string>())
   const restoreRequestRef = useRef(0)
   const pollRequestRef = useRef(0)
+  const maxRetryRef = useRef(
+    rebuild ? { id: rebuild.id, retryCount: rebuild.retry_count } : null,
+  )
   const authoritativeRebuildRef = useRef<{ id: string; retryCount: number } | null>(null)
   const active = purpose?.active || null
   const candidate = purpose?.ready
@@ -62,6 +65,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
   const adoptLatestRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
+    if (isBelowRetryWatermark(maxRetryRef.current, incoming)) return false
     if (current?.id === incoming.id) {
       const authoritative = authoritativeRebuildRef.current
       if (
@@ -76,6 +80,8 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
         storeRebuildId(current.id)
         return false
       }
+      pollRequestRef.current += 1
+      maxRetryRef.current = raiseRetryWatermark(maxRetryRef.current, incoming)
       rebuildRef.current = next
       setRebuild(next)
       storeRebuildId(next.id)
@@ -84,6 +90,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     if (supersededRebuildIdsRef.current.has(incoming.id)) return false
     if (current) supersededRebuildIdsRef.current.add(current.id)
     pollRequestRef.current += 1
+    maxRetryRef.current = { id: incoming.id, retryCount: incoming.retry_count }
     rebuildRef.current = incoming
     setRebuild(incoming)
     storeRebuildId(incoming.id)
@@ -92,10 +99,19 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
   const adoptAuthoritativeRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
+    if (isBelowRetryWatermark(maxRetryRef.current, incoming)) return false
     if (current && current.id !== incoming.id) return false
-    authoritativeRebuildRef.current = {
-      id: incoming.id,
-      retryCount: incoming.retry_count,
+    maxRetryRef.current = raiseRetryWatermark(maxRetryRef.current, incoming)
+    const authoritative = authoritativeRebuildRef.current
+    if (
+      !authoritative
+      || authoritative.id !== incoming.id
+      || incoming.retry_count > authoritative.retryCount
+    ) {
+      authoritativeRebuildRef.current = {
+        id: incoming.id,
+        retryCount: incoming.retry_count,
+      }
     }
     rebuildRef.current = incoming
     setRebuild(incoming)
@@ -326,6 +342,26 @@ function newerRebuildSnapshot(
   const firstDifference = comparisons.find((value) => value !== 0) || 0
   if (firstDifference > 0 || (firstDifference === 0 && acceptEqual)) return incoming
   return current
+}
+
+function isBelowRetryWatermark(
+  watermark: { id: string; retryCount: number } | null,
+  incoming: EmbeddingRebuildDto,
+) {
+  return watermark?.id === incoming.id && incoming.retry_count < watermark.retryCount
+}
+
+function raiseRetryWatermark(
+  watermark: { id: string; retryCount: number } | null,
+  incoming: EmbeddingRebuildDto,
+) {
+  if (watermark?.id !== incoming.id) {
+    return { id: incoming.id, retryCount: incoming.retry_count }
+  }
+  return {
+    id: incoming.id,
+    retryCount: Math.max(watermark.retryCount, incoming.retry_count),
+  }
 }
 
 function readStoredRebuildId() {
