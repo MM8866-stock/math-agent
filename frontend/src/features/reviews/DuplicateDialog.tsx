@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react'
 
 import { getQuestion, type QuestionDto, type ReviewContextDto } from '@/lib/api'
+import { QuestionContent } from '@/components/QuestionContent'
 import { toErrorView } from '@/lib/view-models/errors'
 
 
@@ -53,13 +54,11 @@ export function DuplicateDialog({ open, context, busy, onCancel, onConfirm }: Du
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <article className="rounded-xl border border-slate-200 p-4">
             <h3 className="text-sm font-semibold text-slate-700">当前候选题</h3>
-            <p className="mt-3 whitespace-pre-wrap text-sm leading-7">{context.candidate.stem_text}</p>
+            <QuestionContent text={context.candidate.stem_text} className="mt-3 text-sm leading-7" />
           </article>
           <article className="rounded-xl border border-slate-200 p-4">
             <h3 className="text-sm font-semibold text-slate-700">目标正式题</h3>
-            <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-slate-700">
-              {target ? target.stem_text : '输入目标题目 UUID 并查询后确认关联。'}
-            </p>
+            <QuestionContent text={target ? target.stem_text : '输入目标题目 UUID 并查询后确认关联。'} className="mt-3 text-sm leading-7 text-slate-700" />
             {target ? <p className="mt-3 text-xs text-slate-500">题目编号 {target.question_number}</p> : null}
           </article>
         </div>

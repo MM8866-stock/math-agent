@@ -1,8 +1,9 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { Pagination } from '@/components/Pagination'
 import type { PaperDto } from '@/lib/api'
 import { listPapers } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -15,35 +16,38 @@ export function PaperLibrary() {
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const requestRef = useRef(0)
 
-  useEffect(() => {
-    let cancelled = false
-    const initialize = async () => {
-      try {
-        const result = await listPapers()
-        if (!cancelled) setPapers(result.items)
-      } catch (loadError) {
-        if (!cancelled) setError(toErrorView(loadError).message)
-      } finally {
-        if (!cancelled) setLoading(false)
+  const load = useCallback(async (q: string, page: number, initial = false) => {
+    const request = ++requestRef.current
+    if (!initial) setSearching(true)
+    setError(null)
+    try {
+      const result = await listPapers({ q, page })
+      if (request !== requestRef.current) return
+      setPapers(result.items)
+      setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
+    } catch (loadError) {
+      if (request === requestRef.current) setError(toErrorView(loadError).message)
+    } finally {
+      if (request === requestRef.current) {
+        setLoading(false)
+        setSearching(false)
       }
-    }
-    void initialize()
-    return () => {
-      cancelled = true
     }
   }, [])
 
-  const search = async () => {
-    setSearching(true)
-    setError(null)
-    try {
-      setPapers((await listPapers({ q: query })).items)
-    } catch (searchError) {
-      setError(toErrorView(searchError).message)
-    } finally {
-      setSearching(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load('', 1, true), 0)
+    return () => {
+      window.clearTimeout(timer)
+      requestRef.current += 1
     }
+  }, [load])
+
+  const search = async () => {
+    await load(query, 1)
   }
 
   return (
@@ -105,6 +109,13 @@ export function PaperLibrary() {
           })}
         </section>
       )}
+      <Pagination
+        page={pagination.page}
+        pageSize={pagination.pageSize}
+        total={pagination.total}
+        disabled={searching}
+        onPageChange={(page) => void load(query, page)}
+      />
     </main>
   )
 }

@@ -51,6 +51,7 @@ beforeEach(() => {
     http.get(`${BASE}/papers/:paperId/processing-history`, () =>
       HttpResponse.json({ items: [] }),
     ),
+    http.get(`${BASE}/papers/:paperId/audit-events`, () => HttpResponse.json({ items: [] })),
   )
 })
 
@@ -95,5 +96,93 @@ describe('paper library and detail', () => {
     expect(await screen.findByText('数据已被其他操作更新，请刷新后重试。')).toBeVisible()
     await waitFor(() => expect(screen.getByLabelText('试卷标题')).toHaveValue('本地修改后的标题'))
     expect(screen.getByRole('button', { name: '刷新最新数据' })).toBeVisible()
+  })
+
+  it('loads later pages instead of stopping at the first twenty papers', async () => {
+    const secondPaper = { ...paper, id: 'paper-2', paper_title: '第 21 张试卷' }
+    server.use(
+      http.get(`${BASE}/papers`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') || '1')
+        return HttpResponse.json({ items: [page === 1 ? paper : secondPaper], total: 21, page, page_size: 20 })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<PaperLibrary />)
+
+    await screen.findByText('2026年徐汇期末')
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+
+    expect(await screen.findByText('第 21 张试卷')).toBeVisible()
+    expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
+  })
+
+  it('keeps a missing subject visibly empty', async () => {
+    server.use(
+      http.get(`${BASE}/papers/:paperId`, () =>
+        HttpResponse.json({ ...paper, subject: null, source_info: null }),
+      ),
+    )
+    render(<PaperDetail paperId="paper-1" />)
+
+    expect(await screen.findByLabelText('学科')).toHaveValue('')
+    expect(screen.getByRole('option', { name: '未填写' })).toBeVisible()
+  })
+
+  it('exposes question, PDF, audit, and administrator cleanup entry points', async () => {
+    let cleaned = false
+    const current = {
+      id: 'job-current', job_type: 'initial_import', status: 'succeeded', stage: 'routing',
+      progress: 1, error_code: null, parent_job_id: null, is_current_result: true,
+      started_at: null, finished_at: null, created_at: '2026-07-12T00:00:00Z',
+    }
+    const historical = { ...current, id: 'job-old', status: 'failed', is_current_result: false }
+    server.use(
+      http.get(`${BASE}/papers/:paperId/questions`, () => HttpResponse.json({ items: [{
+        question_id: 'question-1', question_number: 1, source_order: 1, question_no: '1',
+        question_type: 'choice', stem_text: '可跳转题目', quality_status: 'active',
+        candidate_id: null, candidate_status: null, duplicate_of_question_id: null,
+      }] })),
+      http.get(`${BASE}/papers/:paperId/processing-history`, () =>
+        HttpResponse.json({ items: cleaned ? [current] : [current, historical] }),
+      ),
+      http.get(`${BASE}/papers/:paperId/audit-events`, () => HttpResponse.json({ items: [{
+        id: 'audit-1', action: 'paper.updated', actor_user_id: null, actor_role: 'admin',
+        changes: null, reason: '修正标题', evidence: null, created_at: '2026-07-12T00:00:00Z',
+      }] })),
+      http.delete(`${BASE}/papers/:paperId/historical-results`, () => {
+        cleaned = true
+        return HttpResponse.json({ deleted: { import_jobs: 1 } })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<PaperDetail paperId="paper-1" user={{ name: '管理员', role: 'admin' }} />)
+
+    expect(await screen.findByRole('link', { name: '可跳转题目' })).toHaveAttribute('href', '/questions/question-1')
+    expect(screen.getByRole('link', { name: '打开标准 PDF' })).toHaveAttribute('href', '/api/v1/papers/paper-1/standard-pdf')
+    await user.click(screen.getByRole('tab', { name: '审计记录' }))
+    expect(screen.getByText('paper.updated')).toBeVisible()
+    expect(screen.getByText('修正标题')).toBeVisible()
+
+    await user.click(screen.getByRole('tab', { name: '处理记录' }))
+    await user.click(screen.getByRole('button', { name: '清理全部历史结果' }))
+    await user.click(screen.getByRole('button', { name: '确认清理' }))
+    await waitFor(() => expect(cleaned).toBe(true))
+    expect(screen.queryByRole('button', { name: '清理全部历史结果' })).not.toBeInTheDocument()
+  })
+
+  it('hides historical deletion controls from a regular user', async () => {
+    server.use(
+      http.get(`${BASE}/papers/:paperId/processing-history`, () => HttpResponse.json({ items: [{
+        id: 'job-old', job_type: 'initial_import', status: 'failed', stage: 'routing',
+        progress: 0.5, error_code: 'FAILED', parent_job_id: null, is_current_result: false,
+        started_at: null, finished_at: null, created_at: '2026-07-12T00:00:00Z',
+      }] })),
+    )
+    const user = userEvent.setup()
+    render(<PaperDetail paperId="paper-1" user={{ name: '普通用户', role: 'user' }} />)
+
+    await user.click(await screen.findByRole('tab', { name: '处理记录' }))
+    expect(screen.queryByRole('button', { name: '删除结果' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '清理全部历史结果' })).not.toBeInTheDocument()
   })
 })

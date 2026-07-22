@@ -5,10 +5,11 @@ import { toStatusView } from '@/lib/view-models/status'
 interface ProcessingHistoryProps {
   items: ProcessingHistoryDto[]
   deletingId: string | null
+  canDelete: boolean
   onDelete: (item: ProcessingHistoryDto) => void
 }
 
-export function ProcessingHistory({ items, deletingId, onDelete }: ProcessingHistoryProps) {
+export function ProcessingHistory({ items, deletingId, canDelete, onDelete }: ProcessingHistoryProps) {
   if (items.length === 0) {
     return <p className="rounded-lg bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无处理记录</p>
   }
@@ -23,7 +24,7 @@ export function ProcessingHistory({ items, deletingId, onDelete }: ProcessingHis
               {item.is_current_result ? '当前结果' : '历史结果'} · {Math.round(item.progress * 100)}%
             </p>
           </div>
-          {!item.is_current_result ? (
+          {!item.is_current_result && canDelete ? (
             <button
               type="button"
               disabled={deletingId !== null}

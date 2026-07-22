@@ -5,31 +5,40 @@ import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import type {
+  AuditEventDto,
   PaperDto,
   PaperPatchDto,
   PaperQuestionDto,
   ProcessingHistoryDto,
 } from '@/lib/api'
 import {
+  API_BASE_URL,
+  deletePaperHistoricalResults,
   deleteImportResult,
   getPaper,
+  getPaperAuditEvents,
   getPaperProcessingHistory,
   getPaperQuestions,
   updatePaper,
 } from '@/lib/api'
+import type { CurrentUser } from '@/lib/auth/types'
+import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { PaperMetadataForm } from './PaperMetadataForm'
 import { ProcessingHistory } from './ProcessingHistory'
 
 
-type DetailTab = 'questions' | 'source' | 'history'
+type DetailTab = 'questions' | 'source' | 'history' | 'audit'
 
-export function PaperDetail({ paperId }: { paperId: string }) {
+export function PaperDetail({ paperId, user }: { paperId: string; user?: CurrentUser }) {
+  const detectedUser = useCurrentUser()
+  const currentUser = user ?? detectedUser
   const [paper, setPaper] = useState<PaperDto | null>(null)
   const [draft, setDraft] = useState<PaperPatchDto | null>(null)
   const [questions, setQuestions] = useState<PaperQuestionDto[]>([])
   const [history, setHistory] = useState<ProcessingHistoryDto[]>([])
+  const [auditEvents, setAuditEvents] = useState<AuditEventDto[]>([])
   const [tab, setTab] = useState<DetailTab>('questions')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -37,6 +46,8 @@ export function PaperDetail({ paperId }: { paperId: string }) {
   const [conflict, setConflict] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ProcessingHistoryDto | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [cleanupOpen, setCleanupOpen] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
 
   const applyPaper = (nextPaper: PaperDto) => {
     setPaper(nextPaper)
@@ -57,16 +68,18 @@ export function PaperDetail({ paperId }: { paperId: string }) {
     let cancelled = false
     const initialize = async () => {
       try {
-        const [paperResult, questionResult, historyResult] = await Promise.all([
+        const [paperResult, questionResult, historyResult, auditResult] = await Promise.all([
           getPaper(paperId),
           getPaperQuestions(paperId),
           getPaperProcessingHistory(paperId),
+          getPaperAuditEvents(paperId),
         ])
         if (cancelled) return
         setPaper(paperResult)
         setDraft(toPatch(paperResult))
         setQuestions(questionResult.items)
         setHistory(historyResult.items)
+        setAuditEvents(auditResult.items)
       } catch (loadError) {
         if (!cancelled) setError(toErrorView(loadError).message)
       } finally {
@@ -110,6 +123,25 @@ export function PaperDetail({ paperId }: { paperId: string }) {
     }
   }
 
+  const cleanupHistory = async () => {
+    setCleaning(true)
+    setError(null)
+    try {
+      await deletePaperHistoricalResults(paperId)
+      const [historyResult, auditResult] = await Promise.all([
+        getPaperProcessingHistory(paperId),
+        getPaperAuditEvents(paperId),
+      ])
+      setHistory(historyResult.items)
+      setAuditEvents(auditResult.items)
+      setCleanupOpen(false)
+    } catch (cleanupError) {
+      setError(toErrorView(cleanupError).message)
+    } finally {
+      setCleaning(false)
+    }
+  }
+
   if (loading) {
     return <main aria-label="正在加载试卷详情" className="mx-auto max-w-7xl p-8"><div className="h-96 animate-pulse rounded-xl bg-slate-200" /></main>
   }
@@ -122,10 +154,17 @@ export function PaperDetail({ paperId }: { paperId: string }) {
 
   return (
     <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
-      <header>
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
         <Link href="/papers" className="text-sm text-slate-500 hover:text-slate-900">← 返回试卷库</Link>
         <h1 className="mt-3 text-3xl font-semibold text-slate-950">{view.title}</h1>
         {view.sourceLabel ? <p className="mt-2 text-sm text-slate-600">{view.sourceLabel}</p> : null}
+        </div>
+        {paper.source_info?.standard_file_id ? (
+          <a href={`${API_BASE_URL}/papers/${paper.id}/standard-pdf`} target="_blank" rel="noreferrer" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+            打开标准 PDF
+          </a>
+        ) : null}
       </header>
 
       {error ? (
@@ -147,6 +186,7 @@ export function PaperDetail({ paperId }: { paperId: string }) {
             ['questions', '题目'],
             ['source', '来源信息'],
             ['history', '处理记录'],
+            ['audit', '审计记录'],
           ] as const).map(([value, label]) => (
             <button
               key={value}
@@ -164,8 +204,18 @@ export function PaperDetail({ paperId }: { paperId: string }) {
           {tab === 'questions' ? <QuestionRelations items={questions} /> : null}
           {tab === 'source' ? <SourceInformation paper={paper} /> : null}
           {tab === 'history' ? (
-            <ProcessingHistory items={history} deletingId={deletingId} onDelete={setDeleteTarget} />
+            <div className="space-y-4">
+              {currentUser.role === 'admin' && history.some((item) => !item.is_current_result) ? (
+                <div className="flex justify-end">
+                  <button type="button" disabled={deletingId !== null || cleaning} onClick={() => setCleanupOpen(true)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
+                    清理全部历史结果
+                  </button>
+                </div>
+              ) : null}
+              <ProcessingHistory items={history} deletingId={deletingId} canDelete={currentUser.role === 'admin'} onDelete={setDeleteTarget} />
+            </div>
           ) : null}
+          {tab === 'audit' ? <AuditEvents items={auditEvents} /> : null}
         </div>
       </section>
 
@@ -179,6 +229,17 @@ export function PaperDetail({ paperId }: { paperId: string }) {
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={removeHistory}
+      />
+      <ConfirmDialog
+        open={cleanupOpen}
+        title="清理全部历史处理结果？"
+        description="当前结果会保留；历史任务产物删除后不可恢复。"
+        confirmLabel="确认清理"
+        busyLabel="清理中"
+        busy={cleaning}
+        danger
+        onCancel={() => setCleanupOpen(false)}
+        onConfirm={cleanupHistory}
       />
     </main>
   )
@@ -194,7 +255,7 @@ function QuestionRelations({ items }: { items: PaperQuestionDto[] }) {
             <span>{item.question_type === 'choice' ? '选择题' : '题目'}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
           </div>
-          <p className="mt-2 text-sm text-slate-900">{item.stem_text}</p>
+          <Link href={`/questions/${item.question_id}`} className="mt-2 block text-sm text-slate-900 hover:underline">{item.stem_text}</Link>
         </li>
       ))}
     </ol>
@@ -211,6 +272,7 @@ function SourceInformation({ paper }: { paper: PaperDto }) {
   ].filter((row): row is [string, string] => Boolean(row[1]))
   if (rows.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无可展示的来源信息</p>
   return (
+    <div className="space-y-5">
     <dl className="grid grid-cols-[90px_1fr] gap-3 text-sm">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
@@ -219,6 +281,28 @@ function SourceInformation({ paper }: { paper: PaperDto }) {
         </div>
       ))}
     </dl>
+    {source.standard_file_id ? (
+      <iframe title="标准试卷 PDF" src={`${API_BASE_URL}/papers/${paper.id}/standard-pdf`} className="h-[36rem] w-full rounded-lg border border-slate-200 bg-slate-50" />
+    ) : null}
+    </div>
+  )
+}
+
+function AuditEvents({ items }: { items: AuditEventDto[] }) {
+  if (!items.length) return <p className="py-8 text-center text-sm text-slate-500">暂无审计记录</p>
+  return (
+    <ol className="space-y-3">
+      {items.map((item) => (
+        <li key={item.id} className="rounded-lg border border-slate-200 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-medium text-slate-900">{item.action}</p>
+            <time className="text-xs text-slate-500" dateTime={item.created_at}>{new Date(item.created_at).toLocaleString('zh-CN')}</time>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">操作者：{item.actor_role || 'system'}</p>
+          {item.reason ? <p className="mt-2 text-sm text-slate-700">{item.reason}</p> : null}
+        </li>
+      ))}
+    </ol>
   )
 }
 

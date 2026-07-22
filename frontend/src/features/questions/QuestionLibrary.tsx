@@ -1,8 +1,9 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { Pagination } from '@/components/Pagination'
 import type { QuestionDto, QuestionListParams } from '@/lib/api'
 import { listQuestions } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -15,35 +16,40 @@ export function QuestionLibrary() {
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const requestRef = useRef(0)
 
-  useEffect(() => {
-    let cancelled = false
-    const initialize = async () => {
-      try {
-        const result = await listQuestions()
-        if (!cancelled) setQuestions(result.items)
-      } catch (loadError) {
-        if (!cancelled) setError(toErrorView(loadError).message)
-      } finally {
-        if (!cancelled) setLoading(false)
+  const load = useCallback(async (params: QuestionListParams, initial = false) => {
+    const request = ++requestRef.current
+    if (!initial) setSearching(true)
+    setError(null)
+    try {
+      const result = await listQuestions(params)
+      if (request !== requestRef.current) return
+      setQuestions(result.items)
+      setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
+    } catch (loadError) {
+      if (request === requestRef.current) setError(toErrorView(loadError).message)
+    } finally {
+      if (request === requestRef.current) {
+        setLoading(false)
+        setSearching(false)
       }
-    }
-    void initialize()
-    return () => {
-      cancelled = true
     }
   }, [])
 
-  const search = async () => {
-    setSearching(true)
-    setError(null)
-    try {
-      setQuestions((await listQuestions(filters)).items)
-    } catch (searchError) {
-      setError(toErrorView(searchError).message)
-    } finally {
-      setSearching(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load({}, true), 0)
+    return () => {
+      window.clearTimeout(timer)
+      requestRef.current += 1
     }
+  }, [load])
+
+  const search = async () => {
+    const nextFilters = { ...filters, page: 1 }
+    setFilters(nextFilters)
+    await load(nextFilters)
   }
 
   return (
@@ -127,6 +133,17 @@ export function QuestionLibrary() {
           })}
         </section>
       )}
+      <Pagination
+        page={pagination.page}
+        pageSize={pagination.pageSize}
+        total={pagination.total}
+        disabled={searching}
+        onPageChange={(page) => {
+          const nextFilters = { ...filters, page }
+          setFilters(nextFilters)
+          void load(nextFilters)
+        }}
+      />
     </main>
   )
 }

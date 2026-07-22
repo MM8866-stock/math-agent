@@ -104,4 +104,49 @@ describe('question library and detail', () => {
     )
     expect(screen.queryByText('自动修复引用')).not.toBeInTheDocument()
   })
+
+  it('loads later pages instead of stopping at the first twenty questions', async () => {
+    const secondQuestion = { ...question, id: 'q-21', question_number: 10251, stem_text: '第 21 道题' }
+    server.use(
+      http.get(`${BASE}/questions`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') || '1')
+        return HttpResponse.json({ items: [page === 1 ? question : secondQuestion], total: 21, page, page_size: 20 })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+
+    await screen.findByRole('heading', { name: '已知集合 A…' })
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+
+    expect(await screen.findByRole('heading', { name: '第 21 道题' })).toBeVisible()
+    expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
+  })
+
+  it('renders math and exposes figure evidence without printing raw JSON', async () => {
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json({
+        ...question,
+        stem_text: '求 $x^2+1$ 的值。',
+        options_json: { A: '$1$', B: '$2$' },
+        figures: [{ artifact_id: 'artifact-1', path: 'images/p1.png' }],
+      })),
+    )
+    const { container } = render(<QuestionDetail questionId="q-1" />)
+
+    await screen.findByRole('heading', { name: '题目详情' })
+    expect(container.querySelector('.katex')).not.toBeNull()
+    expect(screen.getByText('images/p1.png')).toBeVisible()
+    expect(screen.getByText('请在来源 PDF 中查看题图')).toBeVisible()
+    expect(screen.queryByText(/"artifact_id"/)).not.toBeInTheDocument()
+  })
+
+  it('labels a missing subject instead of presenting it as mathematics', async () => {
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json({ ...question, subject: null })),
+    )
+    render(<QuestionDetail questionId="q-1" />)
+
+    expect(await screen.findByText('学科未填写')).toBeVisible()
+  })
 })

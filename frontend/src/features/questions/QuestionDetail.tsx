@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
   deleteQuestion,
@@ -122,6 +123,7 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
               </button>
               <span>{view.status.label}</span>
               <span>{view.typeLabel}</span>
+              <span>{subjectLabel(question.subject)}</span>
             </div>
           </div>
           <div className="flex gap-2">
@@ -139,17 +141,16 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
         <QuestionEditor question={question} saving={saving} onCancel={() => setEditing(false)} onSave={(payload) => void save(payload)} />
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-5">
-          <p className="whitespace-pre-wrap leading-8 text-slate-950">{question.stem_text}</p>
-          {question.options_json ? (
-            <pre className="mt-4 overflow-x-auto rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{JSON.stringify(question.options_json, null, 2)}</pre>
-          ) : null}
+          <QuestionContent text={question.stem_text} className="leading-8 text-slate-950" />
+          <QuestionOptions value={question.options_json} />
+          <QuestionFigures value={question.figures} />
           <button type="button" onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
             {expanded ? '收起答案与解析' : '展开答案与解析'}
           </button>
           {expanded ? (
             <div className="mt-4 grid gap-4 md:grid-cols-2">
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">答案</h2><p className="mt-2 whitespace-pre-wrap text-sm">{question.answer_text || '暂无答案'}</p></div>
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">解析</h2><p className="mt-2 whitespace-pre-wrap text-sm">{question.solution_text || '暂无解析'}</p></div>
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">答案</h2><QuestionContent text={question.answer_text || '暂无答案'} className="mt-2 text-sm" /></div>
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" /></div>
             </div>
           ) : null}
         </section>
@@ -192,4 +193,9 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
       />
     </main>
   )
+}
+
+function subjectLabel(subject: string | null) {
+  const labels: Record<string, string> = { math: '数学', physics: '物理', chemistry: '化学' }
+  return subject ? labels[subject] || subject : '学科未填写'
 }

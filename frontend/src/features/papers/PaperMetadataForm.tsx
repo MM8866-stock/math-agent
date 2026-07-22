@@ -59,11 +59,12 @@ export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMeta
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           学科
           <select
-            value={value.subject || 'math'}
+            value={value.subject || ''}
             disabled={saving}
-            onChange={(event) => onChange({ ...value, subject: event.target.value })}
+            onChange={(event) => onChange({ ...value, subject: event.target.value || null })}
             className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950"
           >
+            <option value="">未填写</option>
             <option value="math">数学</option>
             <option value="physics">物理</option>
             <option value="chemistry">化学</option>

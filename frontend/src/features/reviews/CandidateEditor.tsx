@@ -3,6 +3,7 @@
 import { useState } from 'react'
 
 import type { ReviewContextDto } from '@/lib/api'
+import { QuestionContent, QuestionFigures } from '@/components/QuestionContent'
 
 
 export interface CandidateDraft {
@@ -77,6 +78,10 @@ export function CandidateEditor({
             <option value="unknown">题型待确认</option>
           </select>
         </label>
+        <div aria-label="题干预览" className="rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
+          <QuestionContent text={draft.stem || '暂无题干'} />
+          <QuestionFigures value={context.candidate.figures} />
+        </div>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           题干
           <textarea value={draft.stem} disabled={disabled} onChange={(event) => change({ stem: event.target.value })} rows={7} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
