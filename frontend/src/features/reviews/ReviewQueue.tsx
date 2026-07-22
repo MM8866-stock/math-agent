@@ -1,6 +1,7 @@
 'use client'
 
 import type { ReviewItemDto, ReviewListParams } from '@/lib/api'
+import { Pagination } from '@/components/Pagination'
 import { toCandidateView } from '@/lib/view-models/candidates'
 
 
@@ -9,7 +10,12 @@ interface ReviewQueueProps {
   selectedId: string | null
   filters: ReviewListParams
   loading: boolean
+  busy: boolean
+  page: number
+  pageSize: number
+  total: number
   onFiltersChange: (filters: ReviewListParams) => void
+  onPageChange: (page: number) => void
   onSelect: (candidateId: string) => void
 }
 
@@ -18,7 +24,12 @@ export function ReviewQueue({
   selectedId,
   filters,
   loading,
+  busy,
+  page,
+  pageSize,
+  total,
   onFiltersChange,
+  onPageChange,
   onSelect,
 }: ReviewQueueProps) {
   const paperOptions = Array.from(
@@ -44,6 +55,7 @@ export function ReviewQueue({
           审核级别
           <select
             value={filters.route || ''}
+            disabled={loading || busy}
             onChange={(event) => onFiltersChange({ ...filters, route: event.target.value as ReviewListParams['route'] || undefined })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
           >
@@ -56,6 +68,7 @@ export function ReviewQueue({
           试卷
           <select
             value={filters.paper_id || ''}
+            disabled={loading || busy}
             onChange={(event) => onFiltersChange({ ...filters, paper_id: event.target.value || undefined })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
           >
@@ -67,6 +80,7 @@ export function ReviewQueue({
           题型
           <select
             value={filters.question_type || ''}
+            disabled={loading || busy}
             onChange={(event) => onFiltersChange({ ...filters, question_type: event.target.value || undefined })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
           >
@@ -99,8 +113,9 @@ export function ReviewQueue({
                     <button
                       key={item.id}
                       type="button"
+                      disabled={busy}
                       onClick={() => onSelect(item.id)}
-                      className={`w-full rounded-lg border p-3 text-left ${selectedId === item.id ? 'border-slate-950 bg-slate-50' : 'border-slate-200 hover:border-slate-400'}`}
+                      className={`w-full rounded-lg border p-3 text-left disabled:opacity-60 ${selectedId === item.id ? 'border-slate-950 bg-slate-50' : 'border-slate-200 hover:border-slate-400'}`}
                     >
                       <span className="text-xs text-slate-500">{view.paperTitle}{view.questionNumberText ? ` · ${view.questionNumberText}` : ''}</span>
                       <span className="mt-1 block line-clamp-3 text-sm font-medium leading-6 text-slate-900">{view.stem}</span>
@@ -111,6 +126,9 @@ export function ReviewQueue({
             </section>
           )
         })}
+      </div>
+      <div className="mt-5 border-t border-slate-200 pt-4">
+        <Pagination page={page} pageSize={pageSize} total={total} disabled={loading || busy} onPageChange={onPageChange} />
       </div>
     </aside>
   )

@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { http, HttpResponse } from 'msw'
+import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
@@ -61,6 +61,25 @@ const reviewContext = {
   relation_id: null,
 }
 
+const secondReviewItem = {
+  ...reviewItem,
+  id: 'candidate-2',
+  stem_text: '第二道候选题',
+  question_no: '13',
+}
+
+function contextFor(id: string, stem: string) {
+  return {
+    ...reviewContext,
+    candidate: {
+      ...reviewContext.candidate,
+      id,
+      stem_text: stem,
+      question_no: id === 'candidate-1' ? '12' : '13',
+    },
+  }
+}
+
 beforeEach(() => {
   server.use(
     http.get(`${BASE}/reviews`, () =>
@@ -92,5 +111,120 @@ describe('review workbench', () => {
     expect(screen.getByText('当前修改尚未保存')).toBeVisible()
     expect(screen.getByRole('button', { name: '保存并继续' })).toBeVisible()
     expect(screen.getByRole('button', { name: '放弃修改' })).toBeVisible()
+  })
+
+  it('ignores a stale detail response after selecting another candidate', async () => {
+    server.use(
+      http.get(`${BASE}/reviews`, () =>
+        HttpResponse.json({ items: [reviewItem, secondReviewItem], total: 2, page: 1, page_size: 20 }),
+      ),
+      http.get(`${BASE}/question-candidates/:candidateId/review-context`, async ({ params }) => {
+        if (params.candidateId === 'candidate-1') await delay(150)
+        return HttpResponse.json(
+          contextFor(String(params.candidateId), params.candidateId === 'candidate-1' ? '第一道候选题' : '第二道候选题'),
+        )
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+
+    await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
+    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
+    await delay(180)
+
+    expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题')
+  })
+
+  it('resets the rejection form when the selected candidate changes', async () => {
+    server.use(
+      http.get(`${BASE}/reviews`, () =>
+        HttpResponse.json({ items: [reviewItem, secondReviewItem], total: 2, page: 1, page_size: 20 }),
+      ),
+      http.get(`${BASE}/question-candidates/:candidateId/review-context`, ({ params }) =>
+        HttpResponse.json(contextFor(String(params.candidateId), String(params.candidateId) === 'candidate-1' ? '第一道候选题' : '第二道候选题')),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+
+    await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
+    await user.type(screen.getByLabelText('拒绝原因'), '只属于第一题')
+    await user.click(screen.getByRole('button', { name: /第二道候选题/ }))
+
+    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
+    expect(screen.queryByLabelText('拒绝原因')).not.toBeInTheDocument()
+  })
+
+  it('requires looking up a different formal question before linking a duplicate', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:candidateId/review-context`, () =>
+        HttpResponse.json({
+          ...reviewContext,
+          formal_question: {
+            id: 'current-question',
+            question_number: 10,
+            question_type: 'choice',
+            stem_text: '当前候选对应的正式题',
+            options_json: null,
+            answer_text: null,
+            solution_text: null,
+            quality_status: 'provisional',
+            version: 1,
+          },
+        }),
+      ),
+      http.get(`${BASE}/questions/target-question`, () =>
+        HttpResponse.json({
+          id: 'target-question',
+          question_number: 99,
+          question_type: 'choice',
+          stem_text: '真正的重复目标题',
+          quality_status: 'active',
+          subject: 'math',
+          stage: null,
+          grade: null,
+          difficulty_score: null,
+          difficulty_label: null,
+          paper_count: 1,
+          version: 1,
+          created_at: '2026-07-12T00:00:00Z',
+          updated_at: '2026-07-12T00:00:00Z',
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+
+    await user.click(await screen.findByRole('button', { name: '关联相似题' }))
+    expect(screen.getByLabelText('目标题目 UUID')).toHaveValue('')
+    expect(screen.getByRole('button', { name: '确认关联重复题' })).toBeDisabled()
+
+    await user.type(screen.getByLabelText('目标题目 UUID'), 'target-question')
+    await user.click(screen.getByRole('button', { name: '查询题目' }))
+
+    expect(await screen.findByText('真正的重复目标题')).toBeVisible()
+    expect(screen.getByText('题目编号 99')).toBeVisible()
+    expect(screen.getByRole('button', { name: '确认关联重复题' })).toBeEnabled()
+  })
+
+  it('loads the requested review page instead of stopping at the first twenty items', async () => {
+    server.use(
+      http.get(`${BASE}/reviews`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') || '1')
+        const item = page === 1 ? reviewItem : secondReviewItem
+        return HttpResponse.json({ items: [item], total: 21, page, page_size: 20 })
+      }),
+      http.get(`${BASE}/question-candidates/:candidateId/review-context`, ({ params }) =>
+        HttpResponse.json(contextFor(String(params.candidateId), String(params.candidateId) === 'candidate-1' ? reviewItem.stem_text : secondReviewItem.stem_text)),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+
+    await screen.findByRole('button', { name: /已知集合 A/ })
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+
+    expect(await screen.findByRole('button', { name: /第二道候选题/ })).toBeVisible()
+    expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
   })
 })

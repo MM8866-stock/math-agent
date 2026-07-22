@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CandidateDto, CandidatePatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams } from '@/lib/api'
 import { approveCandidate, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, updateCandidate } from '@/lib/api'
@@ -30,34 +30,50 @@ export function ReviewWorkbench() {
   const [conflictOpen, setConflictOpen] = useState(false)
   const [submissionDisabled, setSubmissionDisabled] = useState(false)
   const [mobileTab, setMobileTab] = useState<MobileTab>('editor')
+  const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const selectedIdRef = useRef<string | null>(null)
+  const queueRequestRef = useRef(0)
+  const contextRequestRef = useRef(0)
 
   const dirty = draft ? serializeDraft(draft) !== baseline : false
 
+  const selectId = useCallback((candidateId: string | null) => {
+    selectedIdRef.current = candidateId
+    setSelectedId(candidateId)
+  }, [])
+
   const loadContext = useCallback(async (candidateId: string) => {
+    const request = ++contextRequestRef.current
+    setContextLoading(true)
     try {
       const result = await getReviewContext(candidateId)
+      if (request !== contextRequestRef.current || selectedIdRef.current !== candidateId) return
       const nextDraft = toDraft(result.candidate)
       setContext(result)
       setDraft(nextDraft)
       setBaseline(serializeDraft(nextDraft))
       setSubmissionDisabled(false)
     } catch (loadError) {
+      if (request !== contextRequestRef.current || selectedIdRef.current !== candidateId) return
       setContext(null)
       setDraft(null)
       setError(toErrorView(loadError).message)
     } finally {
-      setContextLoading(false)
+      if (request === contextRequestRef.current) setContextLoading(false)
     }
   }, [])
 
   const loadQueue = useCallback(async (nextFilters: ReviewListParams) => {
+    const request = ++queueRequestRef.current
+    setQueueLoading(true)
     try {
       const result = await listReviews(nextFilters)
+      if (request !== queueRequestRef.current) return
       const nextId = result.items[0]?.id || null
       setItems(result.items)
-      setSelectedId(nextId)
+      setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
+      selectId(nextId)
       if (nextId) {
-        setContextLoading(true)
         await loadContext(nextId)
       } else {
         setContext(null)
@@ -65,43 +81,27 @@ export function ReviewWorkbench() {
         setBaseline('')
       }
     } catch (loadError) {
-      setError(toErrorView(loadError).message)
+      if (request === queueRequestRef.current) setError(toErrorView(loadError).message)
     } finally {
-      setQueueLoading(false)
+      if (request === queueRequestRef.current) setQueueLoading(false)
     }
-  }, [loadContext])
+  }, [loadContext, selectId])
 
   useEffect(() => {
-    let cancelled = false
-    void listReviews({})
-      .then(async (result) => {
-        if (cancelled) return
-        const nextId = result.items[0]?.id || null
-        setItems(result.items)
-        setSelectedId(nextId)
-        if (nextId) {
-          setContextLoading(true)
-          await loadContext(nextId)
-        }
-      })
-      .catch((loadError) => {
-        if (!cancelled) setError(toErrorView(loadError).message)
-      })
-      .finally(() => {
-        if (!cancelled) setQueueLoading(false)
-      })
+    const timer = window.setTimeout(() => void loadQueue({}), 0)
     return () => {
-      cancelled = true
+      window.clearTimeout(timer)
+      queueRequestRef.current += 1
+      contextRequestRef.current += 1
     }
-  }, [loadContext])
+  }, [loadQueue])
 
   const moveTo = (candidateId: string | null) => {
     setLeaveOpen(false)
     setPendingId(null)
-    setSelectedId(candidateId)
+    selectId(candidateId)
     setMobileTab(candidateId ? 'editor' : 'queue')
     if (candidateId) {
-      setContextLoading(true)
       setError(null)
       void loadContext(candidateId)
     } else {
@@ -112,6 +112,7 @@ export function ReviewWorkbench() {
   }
 
   const requestMove = (candidateId: string | null) => {
+    if (busy) return
     if (candidateId === selectedId) return
     if (dirty) {
       setPendingId(candidateId)
@@ -168,11 +169,8 @@ export function ReviewWorkbench() {
     if (candidate) moveTo(pendingId ?? nextId)
   }
 
-  const finishCurrent = () => {
-    const remaining = items.filter((item) => item.id !== selectedId)
-    const currentIndex = items.findIndex((item) => item.id === selectedId)
-    setItems(remaining)
-    moveTo(remaining[currentIndex]?.id || remaining[currentIndex - 1]?.id || null)
+  const finishCurrent = async () => {
+    await loadQueue(filters)
   }
 
   const approve = async () => {
@@ -186,7 +184,7 @@ export function ReviewWorkbench() {
         version: candidate.version,
         question_version: context.formal_question?.version,
       })
-      finishCurrent()
+      await finishCurrent()
     } catch (approveError) {
       const view = toErrorView(approveError)
       if (view.conflict) await handleConflict()
@@ -203,7 +201,7 @@ export function ReviewWorkbench() {
     try {
       await linkDuplicateCandidate(context.candidate.id, { version: context.candidate.version, question_id: questionId })
       setDuplicateOpen(false)
-      finishCurrent()
+      await finishCurrent()
     } catch (linkError) {
       const view = toErrorView(linkError)
       if (view.conflict) await handleConflict()
@@ -219,7 +217,7 @@ export function ReviewWorkbench() {
     setError(null)
     try {
       await rejectCandidate(context.candidate.id, { version: context.candidate.version, reason })
-      finishCurrent()
+      await finishCurrent()
     } catch (rejectError) {
       const view = toErrorView(rejectError)
       if (view.conflict) await handleConflict()
@@ -234,17 +232,18 @@ export function ReviewWorkbench() {
       setError('请先保存或放弃当前修改，再切换筛选条件。')
       return
     }
-    setFilters(nextFilters)
+    const pagedFilters = { ...nextFilters, page: 1 }
+    setFilters(pagedFilters)
     setQueueLoading(true)
     setError(null)
-    void loadQueue(nextFilters)
+    void loadQueue(pagedFilters)
   }
 
   return (
     <main className="mx-auto max-w-[1800px] p-3 sm:p-5 lg:h-screen lg:p-6">
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div><h1 className="text-2xl font-semibold text-slate-950">审核中心</h1><p className="mt-1 text-sm text-slate-600">对照来源，确认候选题后入库。</p></div>
-        <span className="text-sm text-slate-500">待处理 {items.length} 题</span>
+        <span className="text-sm text-slate-500">待处理 {pagination.total} 题</span>
       </header>
 
       <nav aria-label="小屏审核视图" className="mb-3 grid grid-cols-3 gap-2 lg:hidden">
@@ -255,7 +254,24 @@ export function ReviewWorkbench() {
 
       <div className="grid gap-4 lg:h-[calc(100vh-8rem)] lg:grid-cols-[minmax(16rem,0.8fr)_minmax(22rem,1.25fr)_minmax(24rem,1.35fr)]">
         <div className={mobileTab === 'queue' ? 'block' : 'hidden lg:block'}>
-          <ReviewQueue items={items} selectedId={selectedId} filters={filters} loading={queueLoading} onFiltersChange={changeFilters} onSelect={requestMove} />
+          <ReviewQueue
+            items={items}
+            selectedId={selectedId}
+            filters={filters}
+            loading={queueLoading}
+            busy={busy}
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            total={pagination.total}
+            onFiltersChange={changeFilters}
+            onPageChange={(page) => {
+              const nextFilters = { ...filters, page }
+              setFilters(nextFilters)
+              setError(null)
+              void loadQueue(nextFilters)
+            }}
+            onSelect={requestMove}
+          />
         </div>
         <div className={mobileTab === 'source' ? 'block' : 'hidden lg:block'}>
           {context ? <SourceViewer context={context} /> : <PanelPlaceholder ariaLabel="来源对照" label={contextLoading ? '正在加载来源' : '请选择候选题'} />}
@@ -263,6 +279,7 @@ export function ReviewWorkbench() {
         <div className={mobileTab === 'editor' ? 'block' : 'hidden lg:block'}>
           {context && draft ? (
             <CandidateEditor
+              key={context.candidate.id}
               context={context}
               draft={draft}
               busy={busy}
@@ -279,7 +296,7 @@ export function ReviewWorkbench() {
         </div>
       </div>
 
-      {context ? <DuplicateDialog open={duplicateOpen} context={context} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
+      {context && duplicateOpen ? <DuplicateDialog key={context.candidate.id} open context={context} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
       {leaveOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
           <section role="dialog" aria-modal="true" aria-labelledby="leave-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
