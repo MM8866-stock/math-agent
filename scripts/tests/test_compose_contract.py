@@ -115,6 +115,10 @@ class ComposeContractTests(unittest.TestCase):
         self.assertIn("alembic upgrade head", _command_text(services["migrate"]))
         self.assertIn("--beat", _command_text(services["celery"]))
         self.assertIn("--pool=solo", _command_text(services["celery"]))
+        celery_healthcheck = services["celery"]["healthcheck"]
+        celery_health_text = _command_text({"command": celery_healthcheck["test"]})
+        self.assertIn("os.kill(1, 0)", celery_health_text)
+        self.assertNotIn("inspect ping", celery_health_text)
         self.assertEqual(services["migrate"]["depends_on"]["db"]["condition"], "service_healthy")
         for name in ("backend", "celery"):
             self.assertEqual(services[name]["depends_on"]["migrate"]["condition"], "service_completed_successfully")

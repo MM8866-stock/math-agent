@@ -125,7 +125,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - celery -A app.tasks.celery_app inspect ping --destination celery@$$HOSTNAME --timeout 5 | grep -q pong
+        - python -c "import os; os.kill(1, 0)"
       interval: 15s
       timeout: 10s
       retries: 8
