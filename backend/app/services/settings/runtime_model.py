@@ -139,7 +139,12 @@ async def configure_runtime_embedding(
     actor: Identity,
     gateway: _EmbeddingGateway,
 ) -> RuntimeModelResult:
-    """在空库中创建并激活 1024 维临时题目向量绑定；已有 active 绑定则零副作用。"""
+    """在空库中创建并激活 1024 维临时题目向量绑定；已有 active 绑定则零副作用。
+
+    这是可恢复的多阶段流程，不承诺单事务原子性。连接测试会先提交 provider、
+    draft 和 ``testing`` 状态，再执行外部请求，随后分别提交测试结果与激活结果；
+    重试会复用已持久化的临时资源和失败绑定。
+    """
 
     active = await _active_binding(db)
     if active is not None:
@@ -256,7 +261,11 @@ async def replace_temporary_provider_key(
     actor: Identity,
     gateway: _EmbeddingGateway,
 ) -> RuntimeModelResult:
-    """只更新固定名称临时 provider 的密钥；provider 不存在时返回稳定业务错误。"""
+    """只更新固定名称临时 provider 的密钥；provider 不存在时返回稳定业务错误。
+
+    ``update_model_provider`` 会先提交只读快照以释放数据库事务，再探测外部服务；
+    本函数负责提交探测成功后的密钥版本、revision 与审计记录。
+    """
 
     _require_non_production()
     if not api_key.strip():
