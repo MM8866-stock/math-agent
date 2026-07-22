@@ -255,7 +255,7 @@ export function ImportCenter() {
         </div>
       ) : (
         <>
-          <ImportSummary jobs={jobs} total={pagination.total} />
+          <ImportSummary jobs={jobs} />
           <ImportFilters
             value={filters}
             disabled={refreshing}

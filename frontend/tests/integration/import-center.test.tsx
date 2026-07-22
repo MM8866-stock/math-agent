@@ -118,7 +118,7 @@ describe('ImportCenter', () => {
       http.get(`${BASE}/imports`, ({ request }) => {
         const page = Number(new URL(request.url).searchParams.get('page') || '1')
         const item = page === 1
-          ? { ...runningJob, stage_states: { routing: { status: 'succeeded', candidate_count: 7 } } }
+          ? { ...runningJob, stage_states: { routing: { status: 'succeeded', candidate_count: 7, review_required_count: 2, created_count: 3, duplicate_count: 4 } } }
           : secondJob
         return HttpResponse.json({ items: [item], total: 21, page, page_size: 20 })
       }),
@@ -131,7 +131,9 @@ describe('ImportCenter', () => {
 
     expect(await screen.findByText('当前页已路由题')).toBeVisible()
     expect(screen.getByText('7')).toBeVisible()
-    expect(screen.queryByText('待审核')).not.toBeInTheDocument()
+    expect(screen.getByText('当前页待审核')).toBeVisible()
+    expect(screen.getByText('当前页新增题')).toBeVisible()
+    expect(screen.getByText('当前页重复复用')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '下一页' }))
 
     expect(await screen.findByRole('button', { name: /2026年黄浦期末/ })).toBeVisible()
