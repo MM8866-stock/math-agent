@@ -43,7 +43,7 @@ from app.services.zjw.collector import (
 )
 from app.services.zjw.url_rules import extract_source_external_id
 from app.tasks.celery_app import celery_app
-from app.tasks.parse_tasks import dispatch_import_job
+from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 
 
 logger = logging.getLogger(__name__)
@@ -248,7 +248,12 @@ async def run_zjw_discovery_worker(
             if not continued:
                 return
 
-        wait_seconds = random_wait or (lambda: random.uniform(5.0, 10.0))
+        wait_seconds = random_wait or (
+            lambda: random.uniform(
+                float(policy.request_interval_min_seconds),
+                float(policy.request_interval_max_seconds),
+            )
+        )
         while checkpoint.get("next_url"):
             if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
                 return
@@ -642,7 +647,7 @@ def _dispatch_created_jobs(created_job_ids: tuple[uuid.UUID, ...]) -> None:
     """事务成功提交后派发新建 job；派发失败由既有 reconcile / 重试机制兜底。"""
 
     for job_id in created_job_ids:
-        dispatch_import_job.delay(str(job_id))
+        try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
 
 
 async def _pause_restricted(

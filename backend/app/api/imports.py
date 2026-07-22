@@ -29,7 +29,7 @@ from app.services.imports.control import cancel_job, retry_job
 from app.services.imports.deletion import delete_import, delete_job_result
 from app.services.imports.queries import get_import_job, list_import_jobs
 from app.services.imports.reprocessing import create_reprocess_job
-from app.tasks.parse_tasks import dispatch_import_job
+from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
@@ -130,14 +130,14 @@ async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_
 @router.post("/{job_id}/retry", status_code=202)
 async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     job = await retry_job(db, job_id=job_id, identity=identity)
-    dispatch_import_job.delay(str(job.id))
+    try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id)
 
 
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id)
-    dispatch_import_job.delay(str(job.id))
+    try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id)
 
 
@@ -203,7 +203,7 @@ async def import_local_pdf(
             "File import could not be created",
         ) from exc
     if not result.duplicate:
-        dispatch_import_job.delay(str(result.job_id))
+        try_dispatch_import_job(result.job_id, dispatcher=dispatch_import_job.delay)
     response.status_code = 200 if result.duplicate else 202
     return result
 

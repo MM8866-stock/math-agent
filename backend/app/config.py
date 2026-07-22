@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings
 
 # 开发用弱密钥占位；生产环境必须覆盖，否则令牌可被任何人伪造。
 WEAK_JWT_SECRET = "dev-secret-change-in-production"
+MIN_PRODUCTION_JWT_SECRET_BYTES = 32
 
 
 class Settings(BaseSettings):
@@ -129,10 +130,14 @@ class Settings(BaseSettings):
         # 只认显式的 ENV=production，不再搭 DEBUG 便车：DEBUG 默认 True 时
         # 生产忘设会静默放行弱密钥，而独立标识默认非生产、需显式声明才收紧。
         is_production = self.ENV.strip().lower() == "production"
-        if is_production and self.JWT_SECRET == WEAK_JWT_SECRET:
+        jwt_secret = self.JWT_SECRET.strip()
+        if is_production and (
+            self.JWT_SECRET == WEAK_JWT_SECRET
+            or len(jwt_secret.encode("utf-8")) < MIN_PRODUCTION_JWT_SECRET_BYTES
+        ):
             raise ValueError(
-                "JWT_SECRET is still the insecure development default; "
-                "set a strong JWT_SECRET before running in production."
+                "JWT_SECRET must contain at least 32 bytes of non-whitespace "
+                "secret material before running in production."
             )
         if is_production and not self.MODEL_SECRET_ENCRYPTION_KEY.strip():
             raise ValueError(

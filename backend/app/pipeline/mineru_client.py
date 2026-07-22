@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-import ipaddress
 import json
 from pathlib import Path, PurePosixPath
 import socket
@@ -439,23 +438,6 @@ class MinerUClient:
         if path.name in _ALLOWED_ROOT_FILES or path.name.endswith(_ALLOWED_JSON_SUFFIXES):
             return True
         return any(part in _ALLOWED_ASSET_DIRS for part in path.parts[:-1])
-
-    def _validate_url(self, url: str, *, require_base_host: bool = False) -> None:
-        self._validate_url_syntax(url, require_base_host=require_base_host)
-        parsed = urlsplit(url)
-        try:
-            addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            retryable = exc.errno in _TRANSIENT_DNS_ERRNOS
-            raise MinerUError(
-                "MINERU_DNS_FAILED",
-                "MinerU 域名解析失败",
-                retryable=retryable,
-            ) from exc
-        for address in addresses:
-            ip = ipaddress.ip_address(address[4][0])
-            if not ip.is_global:
-                raise MinerUError("MINERU_URL_UNSAFE", "MinerU URL 指向非公网地址", retryable=False)
 
     def _validate_url_syntax(self, url: str, *, require_base_host: bool = False) -> None:
         parsed = urlsplit(url)

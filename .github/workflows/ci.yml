@@ -9,12 +9,15 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:test-password@127.0.0.1:5432/questionbank
+      DATABASE_URL_SYNC: postgresql+psycopg2://postgres:test-password@127.0.0.1:5432/questionbank
     services:
       postgres:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_PASSWORD: test-password
           POSTGRES_DB: questionbank
         ports: ['5432:5432']
         options: >-
@@ -36,6 +39,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+      - name: Run repository preflight
+        run: python scripts/repository_preflight.py
+      - name: Run Compose contracts
+        run: python -m unittest scripts.tests.test_compose_contract -v
       - name: Install dependencies
         working-directory: backend
         run: pip install -r requirements-dev.txt
@@ -60,7 +67,15 @@ jobs:
         with:
           node-version: '24'
       - name: Run environment script contracts
-        run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
+        run: >-
+          python -m unittest -v
+          scripts.tests.test_native_dev
+          scripts.tests.test_repository_preflight
+          scripts.tests.test_runtime_env
+          scripts.tests.test_runtime_storage
+          scripts.tests.test_service_scripts
+          scripts.tests.test_start_all_services
+          scripts.tests.test_toolchain_contract
       - name: Install backend dependencies
         working-directory: backend
         run: pip install -r requirements-dev.txt
@@ -92,6 +107,12 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+      - name: Install Playwright browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run browser tests
+        working-directory: frontend
+        run: npm run test:e2e -- tests/e2e/shared-question-bank.spec.ts
       - name: Install ZJW runtime
         working-directory: scripts/zjw
         run: npm ci

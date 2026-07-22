@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+import app.services.imports.stages.prepare_pdf as prepare_pdf_module
 from app.models import (
     AuditEvent,
     File,
@@ -40,6 +41,11 @@ from tests.conftest import TEST_DB_SYNC_URL
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+@pytest.fixture(autouse=True)
+def _disable_real_source_waits(monkeypatch):
+    monkeypatch.setattr(prepare_pdf_module.time, "sleep", lambda _seconds: None)
 
 
 @pytest.fixture
@@ -157,7 +163,11 @@ def _create_job(
         status=ImportJobStatus.queued,
         current_stage=ImportJobStage.preparing_pdf,
         stage_states={},
-        stage_inputs={},
+        stage_inputs=(
+            {"source_request_policy": {"min_seconds": 10, "max_seconds": 20}}
+            if source_provider == "zjw"
+            else {}
+        ),
         stage_outputs={},
     )
     session.add(job)
@@ -1148,6 +1158,59 @@ def test_zjw_waits_per_job_policy_before_first_fetch(
     # 首次抓取前恰好等待一次，使用注入值；抓取真实发生。
     assert waits == [12.0]
     assert fetcher.calls == 1
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        None,
+        {},
+        {"min_seconds": 0, "max_seconds": 20},
+        {"min_seconds": 10, "max_seconds": 21},
+        {"min_seconds": 20, "max_seconds": 10},
+    ],
+)
+def test_zjw_invalid_or_missing_policy_fails_closed_before_fetch(
+    sync_session_factory,
+    tmp_path,
+    monkeypatch,
+    policy,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    external_id = str(uuid.uuid4().int % 1_000_000_000_000)
+    source_url = f"https://zujuan.xkw.com/gzsx/shijuan/{external_id}p1.html"
+    fetcher = FakeFetcher("<html><body>完整页面试卷</body></html>")
+
+    with sync_session_factory() as session:
+        _, job = _create_job(
+            session,
+            source_provider="zjw",
+            paper_title="组卷网策略损坏",
+            source_external_id=external_id,
+            source_url=source_url,
+            canonical_url=source_url,
+        )
+        current = session.get(ImportJob, job.id, with_for_update=True)
+        current.stage_inputs = (
+            {} if policy is None else {"source_request_policy": policy}
+        )
+        session.commit()
+
+        with pytest.raises(ImportStageError) as raised:
+            prepare_standard_pdf(
+                session,
+                job.id,
+                fetcher=fetcher,
+                renderer=FakeRenderer(),
+                sleeper=lambda _: None,
+            )
+
+        assert raised.value.code == "ZJW_REQUEST_POLICY_INVALID"
+        assert raised.value.retryable is False
+        assert fetcher.calls == 0
+        session.refresh(current)
+        assert current.status is ImportJobStatus.failed
+        assert current.error_code == "ZJW_REQUEST_POLICY_INVALID"
 
 
 def test_zjw_reuses_cached_source_html_without_waiting_or_fetching(

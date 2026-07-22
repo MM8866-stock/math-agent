@@ -53,6 +53,62 @@ class RepositoryPreflightTests(unittest.TestCase):
 
             self.assertEqual(findings, [])
 
+    def test_example_files_still_reject_real_tokens_and_private_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            github_token = "ghp_" + ("A" * 36)
+            private_key_header = "-----BEGIN " + "PRIVATE KEY-----"
+            path = self._write(
+                root,
+                ".env.example",
+                f"GITHUB_TOKEN={github_token}\n{private_key_header}\n",
+            )
+
+            findings = collect_findings(root, paths=[path])
+            rules = {finding.rule for finding in findings}
+
+            self.assertEqual(rules, {"github_pat", "private_key_header"})
+
+    def test_rejects_yaml_sensitive_assignment_with_real_value(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = self._write(
+                root,
+                "compose.production.yml",
+                "services:\n"
+                "  backend:\n"
+                "    environment:\n"
+                "      POSTGRES_PASSWORD: prod-database-value-9f3c\n",
+            )
+
+            findings = collect_findings(root, paths=[path])
+
+            self.assertEqual(
+                findings,
+                [
+                    Finding(
+                        rule="sensitive_assignment_with_value",
+                        path="compose.production.yml",
+                    )
+                ],
+            )
+
+    def test_allows_unauthenticated_redis_url_but_not_embedded_password(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            safe = self._write(root, "safe.env", "REDIS_URL=redis://redis:6379/0\n")
+            unsafe = self._write(
+                root,
+                "unsafe.env",
+                "REDIS_URL=redis://user:live-password@redis:6379/0\n",
+            )
+
+            self.assertEqual(collect_findings(root, paths=[safe]), [])
+            self.assertEqual(
+                collect_findings(root, paths=[unsafe]),
+                [Finding(rule="sensitive_assignment_with_value", path="unsafe.env")],
+            )
+
     def test_rejects_tracked_env_basename(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

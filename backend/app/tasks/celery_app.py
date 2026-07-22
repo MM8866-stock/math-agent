@@ -8,7 +8,13 @@ celery_app = Celery(
     "questionbank",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
-    include=["app.tasks.discovery_tasks", "app.tasks.storage_tasks", "app.tasks.parse_tasks", "app.tasks.embedding_rebuild_tasks"],
+    include=[
+        "app.tasks.discovery_tasks",
+        "app.tasks.storage_tasks",
+        "app.tasks.parse_tasks",
+        "app.tasks.embedding_rebuild_tasks",
+        "app.tasks.question_embedding_tasks",
+    ],
 )
 
 celery_app.conf.update(
@@ -31,6 +37,14 @@ celery_app.conf.update(
         "reconcile-import-storage": {
             "task": "app.tasks.reconcile_import_storage",
             "schedule": 300.0,
+        },
+        "reconcile-import-jobs": {
+            "task": "app.tasks.reconcile_import_jobs",
+            "schedule": 60.0,
+        },
+        "reconcile-stale-embeddings": {
+            "task": "app.tasks.reconcile_stale_embeddings",
+            "schedule": 60.0,
         },
     },
 )

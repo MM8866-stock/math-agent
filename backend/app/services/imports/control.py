@@ -36,6 +36,7 @@ async def retry_job(db, *, job_id, identity):
     job.cancel_requested = False
     job.retry_count += 1
     job.finished_at = None
+    job.celery_task_id = None
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
     await db.commit()
     return job

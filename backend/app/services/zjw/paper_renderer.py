@@ -187,7 +187,7 @@ def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: floa
     process_group_id = process.pid
     try:
         os.killpg(process_group_id, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     process.poll()
     deadline = time.monotonic() + grace_seconds
@@ -200,11 +200,11 @@ def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: floa
     if _process_group_exists(process_group_id):
         try:
             os.killpg(process_group_id, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     try:
         process.wait()
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 

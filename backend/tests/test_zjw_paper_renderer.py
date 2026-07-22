@@ -283,6 +283,28 @@ def test_process_group_exists_treats_esrch_as_missing(monkeypatch):
     assert _process_group_exists(12345) is False
 
 
+def test_terminate_process_group_does_not_mask_permission_errors(monkeypatch):
+    class FakeProcess:
+        pid = 12345
+
+        def poll(self):
+            return None
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(
+        os,
+        "killpg",
+        lambda _group, _signal: (_ for _ in ()).throw(
+            PermissionError(errno.EPERM, "permission denied")
+        ),
+    )
+    monkeypatch.setattr(paper_renderer, "_process_group_exists", lambda _group: True)
+
+    paper_renderer._terminate_process_group(FakeProcess(), 0)
+
+
 def test_process_group_exists_propagates_unexpected_errors(monkeypatch):
     def invalid_probe(_process_group_id, _signal_number):
         raise OSError(errno.EINVAL, "fixture invalid probe")

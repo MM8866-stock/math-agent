@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,7 @@ _FORBIDDEN_BASENAMES = frozenset(
     }
 )
 
-# 允许的示例/占位文件 basename 后缀；匹配时跳过内容扫描。
+# 允许被 Git 跟踪的示例/占位文件 basename 后缀；内容仍需扫描真实秘密。
 _ALLOWED_EXAMPLE_SUFFIXES = (
     ".example",
     ".sample",
@@ -93,6 +94,15 @@ _SENSITIVE_ASSIGNMENT = re.compile(
     r"DATABASE_URL(?:_ASYNC|_SYNC)?|REDIS_URL|API_KEY|AUTH_TOKEN|"
     r"ACCESS_TOKEN|SECRET_KEY|PRIVATE_KEY"
     r")=(?P<value>.+?)\s*$"
+)
+
+_SENSITIVE_YAML_ASSIGNMENT = re.compile(
+    r"(?m)^[ \t]*(?:-[ \t]+)?[\"']?(?P<key>"
+    r"MINERU_TOKEN|SILICONFLOW_API_KEY|LLM_ANALYZER_API_KEY|"
+    r"MODEL_SECRET_ENCRYPTION_KEY|JWT_SECRET|POSTGRES_PASSWORD|"
+    r"DATABASE_URL(?:_ASYNC|_SYNC)?|REDIS_URL|API_KEY|AUTH_TOKEN|"
+    r"ACCESS_TOKEN|SECRET_KEY|PRIVATE_KEY"
+    r")[\"']?[ \t]*:[ \t]*(?P<value>[^\r\n]+?)\s*$"
 )
 
 # 仅在 env/shell 配置类路径上检查敏感赋值；源码与文档用 Token/私钥规则覆盖。
@@ -247,9 +257,29 @@ def _is_placeholder_value(raw_value: str) -> bool:
         return True
     if any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES):
         return True
+    if any(
+        marker in lowered
+        for marker in ("replace-with-", "test-password", "change-me")
+    ):
+        return True
     # 纯占位星号/点号。
     if re.fullmatch(r"[*.•·\-_]{3,}", value):
         return True
+    return False
+
+
+def _is_safe_sensitive_assignment(key: str, raw_value: str) -> bool:
+    """Allow non-secret connection URLs while still requiring credential placeholders."""
+
+    if _is_placeholder_value(raw_value):
+        return True
+    if key == "REDIS_URL":
+        value = raw_value.strip().strip("\"'")
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            return False
+        return parsed.username is None and parsed.password is None
     return False
 
 
@@ -257,7 +287,7 @@ def _should_scan_assignments(path: Path) -> bool:
     name = path.name.lower()
     if name in _ASSIGNMENT_SCAN_NAMES:
         return True
-    if name.startswith(".env.") and not _is_allowed_example_name(name):
+    if name.startswith(".env."):
         return True
     if name.endswith(".env") or name.endswith(".env.local"):
         return True
@@ -272,8 +302,6 @@ def _should_scan_assignments(path: Path) -> bool:
 
 def _should_scan_content(path: Path) -> bool:
     name = path.name.lower()
-    if _is_allowed_example_name(name):
-        return False
     suffix = path.suffix.lower()
     if suffix in _TEXT_SUFFIXES or name in {".env", ".env.runtime", "dockerfile"}:
         return True
@@ -346,12 +374,21 @@ def _scan_file_content(path: Path, root: Path) -> list[Finding]:
     if _should_scan_assignments(path):
         for match in _SENSITIVE_ASSIGNMENT.finditer(content):
             value = match.group("value")
-            if _is_placeholder_value(value):
+            if _is_safe_sensitive_assignment(match.group("key"), value):
                 continue
             findings.append(
                 Finding(rule="sensitive_assignment_with_value", path=relative)
             )
             # 同一文件同类问题只报一次，避免噪声。
+            break
+
+    if path.suffix.lower() in {".yml", ".yaml"}:
+        for match in _SENSITIVE_YAML_ASSIGNMENT.finditer(content):
+            if _is_safe_sensitive_assignment(match.group("key"), match.group("value")):
+                continue
+            findings.append(
+                Finding(rule="sensitive_assignment_with_value", path=relative)
+            )
             break
 
     return findings

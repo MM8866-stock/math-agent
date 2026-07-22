@@ -1,10 +1,22 @@
-"""仅以 job_id 驱动的 Celery 导入入口。"""
+"""仅以 job_id 驱动的 Celery 导入入口及持久状态对账。"""
 
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+import logging
 import uuid
 
+from celery.signals import worker_ready
+from sqlalchemy import select
+
 from app.database import SyncSessionLocal
+from app.models import ImportJob, ImportJobStatus
 from app.tasks.celery_app import celery_app
 from app.tasks.import_pipeline.dispatcher import run_import_job
+
+
+logger = logging.getLogger(__name__)
+IMPORT_DISPATCH_RECONCILE_AGE_SECONDS = 60
+IMPORT_DISPATCH_RECONCILE_LIMIT = 100
 
 
 @celery_app.task(name="app.tasks.dispatch_import_job")
@@ -12,4 +24,97 @@ def dispatch_import_job(job_id: str):
     with SyncSessionLocal() as session:
         queue_next = run_import_job(session, uuid.UUID(job_id))
     if queue_next:
-        dispatch_import_job.delay(job_id)
+        try_dispatch_import_job(job_id)
+
+
+def try_dispatch_import_job(
+    job_id: str | uuid.UUID,
+    *,
+    dispatcher: Callable[[str], object] | None = None,
+) -> bool:
+    """尽力即时派发；失败由数据库状态对账恢复，调用方仍返回已提交结果。"""
+
+    send = dispatcher or dispatch_import_job.delay
+    try:
+        send(str(job_id))
+    except Exception:
+        logger.exception("import job dispatch failed; reconciliation will retry")
+        return False
+    return True
+
+
+def reconcile_import_jobs(
+    db,
+    *,
+    dispatcher: Callable[[str], object] | None = None,
+    now: datetime | None = None,
+    minimum_age_seconds: int = IMPORT_DISPATCH_RECONCILE_AGE_SECONDS,
+    limit: int = IMPORT_DISPATCH_RECONCILE_LIMIT,
+) -> dict[str, int]:
+    """重新派发长时间未推进且没有有效阶段租约的导入任务。"""
+
+    current_time = now or datetime.now(timezone.utc)
+    cutoff = current_time - timedelta(seconds=minimum_age_seconds)
+    jobs = list(
+        db.scalars(
+            select(ImportJob)
+            .where(
+                ImportJob.status.in_(
+                    (ImportJobStatus.queued, ImportJobStatus.running)
+                ),
+                ImportJob.updated_at <= cutoff,
+            )
+            .order_by(ImportJob.updated_at, ImportJob.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        ).all()
+    )
+    dispatched = 0
+    skipped_active = 0
+    failed = 0
+    for job in jobs:
+        if not _job_requires_dispatch(job, now=current_time):
+            skipped_active += 1
+            continue
+        if try_dispatch_import_job(job.id, dispatcher=dispatcher):
+            dispatched += 1
+        else:
+            failed += 1
+    db.commit()
+    return {
+        "scanned": len(jobs),
+        "dispatched": dispatched,
+        "skipped_active": skipped_active,
+        "failed": failed,
+    }
+
+
+def _job_requires_dispatch(job: ImportJob, *, now: datetime) -> bool:
+    if job.status is ImportJobStatus.queued:
+        return True
+    stage = job.current_stage.value if job.current_stage is not None else None
+    state = dict((job.stage_states or {}).get(stage) or {}) if stage else {}
+    if state.get("status") != "running":
+        return True
+    raw_expiry = state.get("attempt_expires_at")
+    if not isinstance(raw_expiry, str):
+        return True
+    try:
+        expiry = datetime.fromisoformat(raw_expiry)
+    except ValueError:
+        return True
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    return expiry <= now
+
+
+@celery_app.task(name="app.tasks.reconcile_import_jobs")
+def reconcile_import_jobs_task() -> dict[str, int]:
+    with SyncSessionLocal() as session:
+        return reconcile_import_jobs(session)
+
+
+@worker_ready.connect
+def _reconcile_import_jobs_on_worker_ready(**kwargs) -> None:
+    del kwargs
+    reconcile_import_jobs_task.delay()

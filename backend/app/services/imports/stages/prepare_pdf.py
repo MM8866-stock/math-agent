@@ -146,7 +146,7 @@ def prepare_standard_pdf(
     version: str = DEFAULT_ARTIFACT_VERSION,
     fetcher=None,
     renderer: PaperRenderRunner | None = None,
-    sleeper=time.sleep,
+    sleeper=None,
     random_wait=None,
 ) -> ProcessingArtifact:
     """同步 Celery 阶段：短事务 claim，外部处理，再条件发布。"""
@@ -181,7 +181,7 @@ def prepare_standard_pdf(
                 snapshot,
                 fetcher=fetcher or SafeHtmlFetcher(),
                 renderer=renderer or ZjwPlaywrightPaperRunner(),
-                sleeper=sleeper,
+                sleeper=sleeper or time.sleep,
                 random_wait=random_wait,
             )
             return _publish_zjw_attempt(db, snapshot, prepared_zjw)
@@ -231,6 +231,15 @@ def _claim_prepare_attempt(
         _mark_failed(db, job, error)
         db.commit()
         raise error
+    try:
+        source_request_policy = _frozen_source_request_policy(
+            job,
+            source_provider=paper.source_provider,
+        )
+    except ImportStageError as error:
+        _mark_failed(db, job, error)
+        db.commit()
+        raise
     attempt_token = str(uuid.uuid4())
     _mark_started(
         db,
@@ -257,25 +266,44 @@ def _claim_prepare_attempt(
         content_hash=paper.content_hash,
         source_html_file_id=None if source_artifact is None else source_artifact.file_id,
         batch_id=job.batch_id,
-        source_request_policy=_frozen_source_request_policy(job),
+        source_request_policy=source_request_policy,
     )
     db.commit()
     return _AttemptClaim(snapshot=snapshot)
 
 
-def _frozen_source_request_policy(job: ImportJob) -> dict | None:
-    """从 job.stage_inputs 读取冻结的访问等待策略；缺失或非法返回 None。"""
+def _frozen_source_request_policy(
+    job: ImportJob,
+    *,
+    source_provider: str,
+) -> dict | None:
+    """读取冻结访问策略；组卷网任务缺失或损坏时禁止继续联网。"""
+
+    if source_provider != "zjw":
+        return None
 
     raw = (job.stage_inputs or {}).get("source_request_policy")
     if not isinstance(raw, dict):
-        return None
+        raise ImportStageError(
+            "ZJW_REQUEST_POLICY_INVALID",
+            "组卷网访问策略缺失或无效",
+            retryable=False,
+        )
     try:
         min_seconds = int(raw["min_seconds"])
         max_seconds = int(raw["max_seconds"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if min_seconds <= 0 or max_seconds < min_seconds:
-        return None
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ImportStageError(
+            "ZJW_REQUEST_POLICY_INVALID",
+            "组卷网访问策略缺失或无效",
+            retryable=False,
+        ) from exc
+    if min_seconds < 10 or max_seconds > 20 or max_seconds < min_seconds:
+        raise ImportStageError(
+            "ZJW_REQUEST_POLICY_INVALID",
+            "组卷网访问策略缺失或无效",
+            retryable=False,
+        )
     return {"min_seconds": min_seconds, "max_seconds": max_seconds}
 
 

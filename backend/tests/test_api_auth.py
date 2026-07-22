@@ -221,6 +221,21 @@ def test_weak_jwt_secret_rejected_in_production():
     assert "JWT_SECRET" in str(exc_info.value)
 
 
+@pytest.mark.parametrize("secret", ["", "   ", "short-secret"])
+def test_empty_or_short_jwt_secret_rejected_in_production(secret):
+    from app.config import Settings
+
+    with pytest.raises(ValueError) as exc_info:
+        Settings(
+            _env_file=None,
+            ENV="production",
+            JWT_SECRET=secret,
+            MODEL_SECRET_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+        )
+
+    assert "JWT_SECRET" in str(exc_info.value)
+
+
 def test_weak_jwt_secret_allowed_in_development():
     from app.config import Settings, WEAK_JWT_SECRET
 

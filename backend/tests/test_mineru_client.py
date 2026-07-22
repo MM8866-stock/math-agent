@@ -3,7 +3,6 @@
 import io
 import os
 from pathlib import Path
-import socket
 import sys
 import zipfile
 
@@ -135,32 +134,6 @@ def test_invalid_json_response_is_not_retryable():
 
     assert raised.value.code == "MINERU_RESPONSE_INVALID"
     assert raised.value.retryable is False
-
-
-@pytest.mark.parametrize(
-    ("errno", "retryable"),
-    [
-        pytest.param(socket.EAI_AGAIN, True, id="temporary")
-        if hasattr(socket, "EAI_AGAIN")
-        else pytest.param(0, True, marks=pytest.mark.skip, id="temporary-unavailable"),
-        pytest.param(socket.EAI_NONAME, False, id="permanent")
-        if hasattr(socket, "EAI_NONAME")
-        else pytest.param(0, False, marks=pytest.mark.skip, id="permanent-unavailable"),
-    ],
-)
-def test_dns_failure_retryability_follows_errno(monkeypatch, errno, retryable):
-    def fail_dns(*args, **kwargs):
-        raise socket.gaierror(errno, "dns failed")
-
-    monkeypatch.setattr("app.pipeline.mineru_client.socket.getaddrinfo", fail_dns)
-
-    with pytest.raises(MinerUError) as raised:
-        MinerUClient(base_url="https://mineru.example", token="token")._validate_url(
-            "https://mineru.example"
-        )
-
-    assert raised.value.code == "MINERU_DNS_FAILED"
-    assert raised.value.retryable is retryable
 
 
 @pytest.mark.asyncio

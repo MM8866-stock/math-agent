@@ -1,3 +1,6 @@
+from datetime import datetime, timedelta, timezone
+import uuid
+
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -21,6 +24,8 @@ from app.models import (
 from app.services.questions.publishing import publish_candidate
 from app.tasks.import_pipeline.dispatcher import STAGE_ORDER, next_stage
 from app.tasks.import_pipeline.dispatcher import _finalize
+from app.tasks.parse_tasks import reconcile_import_jobs, try_dispatch_import_job
+from app.services.imports.stages.route import _routing_counts
 from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 
@@ -47,9 +52,104 @@ def test_pipeline_uses_approved_job_stage_order():
     assert next_stage("routing") is None
 
 
+def test_routing_summary_uses_persisted_candidate_outcomes():
+    class Candidate:
+        def __init__(self, status):
+            self.status = status
+
+    candidates = [
+        Candidate(CandidateStatus.approved),
+        Candidate(CandidateStatus.approved),
+        Candidate(CandidateStatus.review_required),
+        Candidate(CandidateStatus.duplicate),
+    ]
+
+    assert _routing_counts(candidates) == {
+        "candidate_count": 4,
+        "review_required_count": 1,
+        "created_count": 2,
+        "duplicate_count": 1,
+    }
+
+
 @pytest.mark.parametrize("status", ["succeeded", "cancelled"])
 def test_terminal_jobs_have_no_next_stage(status):
     assert next_stage(None, status=status) is None
+
+
+def test_dispatch_failure_is_deferred_to_reconciliation():
+    def unavailable(_job_id: str):
+        raise ConnectionError("broker unavailable")
+
+    assert try_dispatch_import_job(uuid.uuid4(), dispatcher=unavailable) is False
+
+
+def test_reconciler_dispatches_queued_and_recoverable_running_jobs(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        batch = ImportBatch(
+            created_by=USER_ID,
+            source="local_upload",
+            input_payload={},
+        )
+        papers = [
+            Paper(paper_title=f"派发恢复 {index}", source_provider="local_upload")
+            for index in range(3)
+        ]
+        session.add_all([batch, *papers])
+        session.flush()
+        now = datetime.now(timezone.utc)
+        queued = ImportJob(
+            batch_id=batch.id,
+            paper_id=papers[0].id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.queued,
+            current_stage=ImportJobStage.preparing_pdf,
+            stage_states={},
+        )
+        recoverable = ImportJob(
+            batch_id=batch.id,
+            paper_id=papers[1].id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.running,
+            current_stage=ImportJobStage.mineru,
+            stage_states={"mineru": {"status": "succeeded"}},
+        )
+        active = ImportJob(
+            batch_id=batch.id,
+            paper_id=papers[2].id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.running,
+            current_stage=ImportJobStage.embedding,
+            stage_states={
+                "embedding": {
+                    "status": "running",
+                    "attempt_expires_at": (now + timedelta(minutes=5)).isoformat(),
+                }
+            },
+        )
+        session.add_all([queued, recoverable, active])
+        session.commit()
+        queued_id = str(queued.id)
+        recoverable_id = str(recoverable.id)
+
+    calls: list[str] = []
+    with sync_session_factory() as session:
+        result = reconcile_import_jobs(
+            session,
+            dispatcher=lambda job_id: calls.append(job_id),
+            now=datetime.now(timezone.utc),
+            minimum_age_seconds=0,
+        )
+
+    assert set(calls) == {queued_id, recoverable_id}
+    assert result == {
+        "scanned": 3,
+        "dispatched": 2,
+        "skipped_active": 1,
+        "failed": 0,
+    }
 
 
 def test_reprocess_defers_relations_until_atomic_result_switch(sync_session_factory):

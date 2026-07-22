@@ -153,10 +153,10 @@ class ToolchainContractTests(unittest.TestCase):
         self.assertIn("tests/test_file_descriptors.py", ci)
         self.assertIn("tests/test_mineru_client.py", ci)
         self.assertIn("tests/test_zjw_paper_renderer.py", ci)
-        self.assertIn(
-            "python -m unittest discover -s scripts/tests -p 'test_*.py' -v",
-            ci,
-        )
+        self.assertIn("scripts.tests.test_native_dev", ci)
+        self.assertIn("scripts.tests.test_start_all_services", ci)
+        self.assertIn("python -m unittest scripts.tests.test_compose_contract -v", ci)
+        self.assertIn("python scripts/repository_preflight.py", ci)
 
 
 if __name__ == "__main__":

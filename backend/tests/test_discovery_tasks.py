@@ -52,6 +52,7 @@ def test_celery_app_includes_discovery_task_module():
     assert celery_app.conf.task_reject_on_worker_lost is True
     assert celery_app.conf.task_acks_on_failure_or_timeout is False
     assert "reconcile-zjw-discovery-batches" in celery_app.conf.beat_schedule
+    assert "reconcile-import-jobs" in celery_app.conf.beat_schedule
 
 
 class RecordingDispatcher:
@@ -255,6 +256,34 @@ async def test_worker_sleeps_before_second_independent_list_entry(setup_database
 
     assert fetcher.calls == [LIST_1, LIST_2]
     assert sleeps == [8]
+
+
+@pytest.mark.asyncio
+async def test_worker_default_wait_uses_frozen_batch_policy(
+    setup_database,
+    monkeypatch,
+):
+    from app.tasks import discovery_tasks as task_module
+
+    batch_id = await _create_batch([LIST_1, LIST_2])
+    fetcher = FakeFetcher({LIST_1: _page(DETAIL_1), LIST_2: _page(DETAIL_2)})
+    sleeps: list[float] = []
+    bounds: list[tuple[float, float]] = []
+
+    def frozen_uniform(lower: float, upper: float) -> float:
+        bounds.append((lower, upper))
+        return 13.0
+
+    monkeypatch.setattr(task_module.random, "uniform", frozen_uniform)
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=fetcher,
+        session_factory=TestSessionLocal,
+        sleeper=lambda seconds: sleeps.append(seconds),
+    )
+
+    assert bounds == [(10.0, 20.0)]
+    assert sleeps == [13.0]
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -114,18 +115,53 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
                 }
             )
     now = datetime.now(timezone.utc)
+    routing_counts = _routing_counts(candidates)
     states = dict(job.stage_states or {})
     state = dict(states["routing"])
-    state.update({"status": "succeeded", "progress": 1.0, "finished_at": now.isoformat(), "candidate_count": len(candidates), "error": None})
+    state.update(
+        {
+            "status": "succeeded",
+            "progress": 1.0,
+            "finished_at": now.isoformat(),
+            **routing_counts,
+            "error": None,
+        }
+    )
     states["routing"] = state
     job.stage_states = states
     outputs = dict(job.stage_outputs or {})
-    outputs["routing"] = {"candidate_count": len(candidates), "review_policy_version": attempt.policy.version, "relations": pending_relations if defer_relations else None}
+    outputs["routing"] = {
+        **routing_counts,
+        "review_policy_version": attempt.policy.version,
+        "relations": pending_relations if defer_relations else None,
+    }
     job.stage_outputs = outputs
     job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
-    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.routing_succeeded", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, embedding_version=attempt.embedding_version, review_policy_version=attempt.policy.version, evidence={"candidate_count": len(candidates)}))
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action="import.routing_succeeded",
+            actor_role="system",
+            import_job_id=job.id,
+            paper_id=job.paper_id,
+            embedding_version=attempt.embedding_version,
+            review_policy_version=attempt.policy.version,
+            evidence=routing_counts,
+        )
+    )
     db.commit()
     return candidates
+
+
+def _routing_counts(candidates: list[QuestionCandidate]) -> dict[str, int]:
+    status_counts = Counter(candidate.status.value for candidate in candidates)
+    return {
+        "candidate_count": len(candidates),
+        "review_required_count": status_counts["review_required"],
+        "created_count": status_counts["approved"],
+        "duplicate_count": status_counts["duplicate"],
+    }
 
 
 def _matches(db: Session, vector, version: str) -> list[DuplicateMatch]:
