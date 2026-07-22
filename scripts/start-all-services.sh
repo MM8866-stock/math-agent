@@ -5,10 +5,25 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+default_lock_root() {
+  local common_dir=""
+  if common_dir="$(git -C "${ROOT_DIR}" rev-parse --git-common-dir 2>/dev/null)"; then
+    if [[ "${common_dir}" != /* ]]; then
+      common_dir="${ROOT_DIR}/${common_dir}"
+    fi
+    if common_dir="$(cd -- "${common_dir}" 2>/dev/null && pwd -P)"; then
+      printf '%s/math-agent-runtime-locks' "${common_dir}"
+      return
+    fi
+  fi
+  printf '%s/.runtime/locks' "${ROOT_DIR}"
+}
+
 RUNTIME_DIR="${MATH_AGENT_RUNTIME_DIR:-${ROOT_DIR}/.runtime}"
 PID_DIR="${RUNTIME_DIR}/pids"
 LOG_DIR="${RUNTIME_DIR}/logs"
-LOCK_ROOT="${MATH_AGENT_APP_LOCK_DIR:-${ROOT_DIR}/.runtime/locks}"
+LOCK_ROOT="${MATH_AGENT_APP_LOCK_DIR:-$(default_lock_root)}"
 OPERATION_LOCK="${LOCK_ROOT}/start-all.operation.lock"
 CELERY_LOCK="${LOCK_ROOT}/celery-beat.lock"
 BACKEND_DIR="${MATH_AGENT_BACKEND_DIR:-${ROOT_DIR}/backend}"
@@ -54,6 +69,7 @@ stop 选项:
 
 环境变量:
   MATH_AGENT_RUNTIME_DIR                 运行时目录（默认 <repo>/.runtime）
+  MATH_AGENT_APP_LOCK_DIR                共享应用锁目录（默认 Git common dir）
   MATH_AGENT_API_HOST / MATH_AGENT_API_PORT
   MATH_AGENT_FRONTEND_HOST / MATH_AGENT_FRONTEND_PORT
   BACKEND_INTERNAL_URL                   Next.js server 访问后端的显式地址
@@ -62,8 +78,22 @@ EOF
 }
 
 ensure_runtime_dirs() {
-  mkdir -p -- "${PID_DIR}" "${LOG_DIR}" "${LOCK_ROOT}"
-  chmod 700 "${RUNTIME_DIR}" "${PID_DIR}" "${LOG_DIR}" "${LOCK_ROOT}" 2>/dev/null || true
+  mkdir -p -- "${PID_DIR}" "${LOG_DIR}"
+  chmod 700 "${RUNTIME_DIR}" "${PID_DIR}" "${LOG_DIR}" 2>/dev/null || true
+  if [[ -L "${LOCK_ROOT}" ]]; then
+    echo "应用锁目录不能是符号链接: ${LOCK_ROOT}" >&2
+    return 1
+  fi
+  if [[ -e "${LOCK_ROOT}" && ! -d "${LOCK_ROOT}" ]]; then
+    echo "应用锁路径不是目录: ${LOCK_ROOT}" >&2
+    return 1
+  fi
+  mkdir -p -- "${LOCK_ROOT}" || return
+  if [[ -L "${LOCK_ROOT}" || ! -d "${LOCK_ROOT}" ]]; then
+    echo "应用锁目录创建后校验失败: ${LOCK_ROOT}" >&2
+    return 1
+  fi
+  chmod 700 "${LOCK_ROOT}" || return
 }
 
 prepend_node24_path() {
@@ -492,14 +522,18 @@ wait_for_http() {
 wait_for_celery() {
   local started_at=${SECONDS}
   while true; do
-    if (
-      cd -- "${BACKEND_DIR}"
-      "${VENV_CELERY}" -A app.tasks.celery_app inspect ping --timeout 5 2>/dev/null
-    ) | grep -q 'pong'; then
+    if service_is_managed_running celery \
+      && grep -Eq 'celery@[^[:space:]]+[[:space:]]+ready\.' "$(log_file_for celery)" 2>/dev/null; then
       return 0
     fi
+    if read_process_record celery \
+      && ! record_matches_process "${MANAGED_PID}" "${MANAGED_PGID}" "${MANAGED_SIGNATURE}"; then
+      echo "Celery worker 在就绪前退出或进程身份已变化。" >&2
+      tail -n 40 -- "$(log_file_for celery)" >&2 || true
+      return 1
+    fi
     if (( SECONDS - started_at >= HEALTH_TIMEOUT_SECONDS )); then
-      echo "Celery worker 未在 ${HEALTH_TIMEOUT_SECONDS}s 内响应 ping。" >&2
+      echo "Celery worker 未在 ${HEALTH_TIMEOUT_SECONDS}s 内记录启动就绪状态。" >&2
       tail -n 40 -- "$(log_file_for celery)" >&2 || true
       return 1
     fi
@@ -520,7 +554,7 @@ validate_api_binding() {
   fi
   local bypass
   if ! bypass="$(cd -- "${BACKEND_DIR}" && "${VENV_PYTHON}" -c \
-    'from app.config import settings; print("1" if settings.AUTH_BYPASS_FOR_TEST else "0")')"; then
+    'from app.config import settings; print("1" if settings.AUTH_BYPASS_FOR_TEST == "1" else "0")')"; then
     echo "无法验证 AUTH_BYPASS_FOR_TEST，拒绝非回环 API 绑定。" >&2
     return 1
   fi

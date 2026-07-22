@@ -129,6 +129,11 @@ Next.js，并把 pid 与日志写到 Git 忽略的 `.runtime/`。若 db/redis �
 `--skip-infra`。默认服务只绑定回环地址；当 `AUTH_BYPASS_FOR_TEST=1` 时，脚本会拒绝
 通过 `MATH_AGENT_API_HOST` 改成非回环 API 地址。
 
+同一仓库的 Git linked worktree 默认共享 Celery worker+beat 锁，锁目录位于 Git common
+dir 下的 `math-agent-runtime-locks`；如需隔离运行空间可显式设置
+`MATH_AGENT_APP_LOCK_DIR`。solo worker 的启动就绪依据是托管进程身份仍有效且日志出现
+`celery@... ready.`，不会用需要 worker 空闲才能响应的 `inspect ping` 误判正在执行的任务。
+
 也可以仍按三个终端手工启动：
 
 ```bash

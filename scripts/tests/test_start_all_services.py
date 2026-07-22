@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -124,19 +125,20 @@ printf 'shell-alive\n'
             self.assertIn("shell-alive", completed.stdout)
             self.assertIn("PID/PGID", completed.stderr)
 
-    def test_persistent_celery_lock_rejects_a_second_runtime(self) -> None:
+    def test_explicit_celery_lock_override_rejects_a_second_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "first"
             second = Path(directory) / "second"
             lock_root = Path(directory) / "global-locks"
             marker = "app.tasks.celery_app"
             body = f"""
+MATH_AGENT_APP_LOCK_DIR={shlex.quote(str(lock_root))}
+export MATH_AGENT_APP_LOCK_DIR
 source {shlex.quote(str(SCRIPT))}
+[[ "${{LOCK_ROOT}}" == {shlex.quote(str(lock_root))} ]]
 RUNTIME_DIR={shlex.quote(str(first))}
 PID_DIR="${{RUNTIME_DIR}}/pids"
 LOG_DIR="${{RUNTIME_DIR}}/logs"
-LOCK_ROOT={shlex.quote(str(lock_root))}
-CELERY_LOCK="${{LOCK_ROOT}}/celery-beat.lock"
 VENV_PYTHON={shlex.quote(sys.executable)}
 ensure_runtime_dirs
 claim_celery_lock
@@ -155,6 +157,109 @@ stop_managed_process celery
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertIn("Celery worker+beat", completed.stderr)
             self.assertFalse((lock_root / "celery-beat.lock").exists())
+
+    def test_default_celery_lock_is_shared_by_real_git_worktrees(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = root / "repository"
+            linked_worktree = root / "linked-worktree"
+            (repository / "scripts").mkdir(parents=True)
+            shutil.copy2(SCRIPT, repository / "scripts" / SCRIPT.name)
+            for command in (
+                ("git", "init", "-q", str(repository)),
+                ("git", "-C", str(repository), "config", "user.name", "Test User"),
+                (
+                    "git",
+                    "-C",
+                    str(repository),
+                    "config",
+                    "user.email",
+                    "test@example.invalid",
+                ),
+                ("git", "-C", str(repository), "add", "scripts/start-all-services.sh"),
+                ("git", "-C", str(repository), "commit", "-q", "-m", "fixture"),
+                (
+                    "git",
+                    "-C",
+                    str(repository),
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    str(linked_worktree),
+                    "HEAD",
+                ),
+            ):
+                completed = subprocess.run(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+
+            first_script = repository / "scripts" / SCRIPT.name
+            second_script = linked_worktree / "scripts" / SCRIPT.name
+            marker = "app.tasks.celery_app"
+            body = f"""
+unset MATH_AGENT_APP_LOCK_DIR MATH_AGENT_RUNTIME_DIR
+source {shlex.quote(str(first_script))}
+VENV_PYTHON={shlex.quote(sys.executable)}
+ensure_runtime_dirs
+claim_celery_lock
+start_managed_process celery /tmp {marker} {shlex.quote(sys.executable)} -c {shlex.quote('import time; time.sleep(300)')} {marker}
+publish_celery_lock
+FIRST_LOCK_ROOT="${{LOCK_ROOT}}"
+FIRST_CELERY_LOCK="${{CELERY_LOCK}}"
+FIRST_PID_DIR="${{PID_DIR}}"
+FIRST_LOG_DIR="${{LOG_DIR}}"
+cleanup_first_worker() {{
+  PID_DIR="${{FIRST_PID_DIR}}"
+  LOG_DIR="${{FIRST_LOG_DIR}}"
+  CELERY_LOCK="${{FIRST_CELERY_LOCK}}"
+  stop_managed_process celery >/dev/null 2>&1 || true
+}}
+trap cleanup_first_worker EXIT
+
+source {shlex.quote(str(second_script))}
+VENV_PYTHON={shlex.quote(sys.executable)}
+printf 'locks=%s\n' "${{LOCK_ROOT}}"
+[[ "${{LOCK_ROOT}}" == "${{FIRST_LOCK_ROOT}}" ]]
+if claim_celery_lock; then exit 22; fi
+
+cleanup_first_worker
+trap - EXIT
+"""
+            completed = self._run_bash(body)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            expected_lock_root = (
+                repository.resolve() / ".git" / "math-agent-runtime-locks"
+            )
+            self.assertIn(f"locks={expected_lock_root}", completed.stdout)
+            self.assertIn("Celery worker+beat", completed.stderr)
+            self.assertEqual(expected_lock_root.stat().st_mode & 0o777, 0o700)
+            self.assertFalse((expected_lock_root / "celery-beat.lock").exists())
+
+    def test_lock_root_symlink_is_rejected_without_touching_target(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.mkdir()
+            lock_link = root / "locks"
+            lock_link.symlink_to(target, target_is_directory=True)
+            body = f"""
+MATH_AGENT_APP_LOCK_DIR={shlex.quote(str(lock_link))}
+export MATH_AGENT_APP_LOCK_DIR
+source {shlex.quote(str(SCRIPT))}
+RUNTIME_DIR={shlex.quote(str(root / 'runtime'))}
+PID_DIR="${{RUNTIME_DIR}}/pids"
+LOG_DIR="${{RUNTIME_DIR}}/logs"
+if ensure_runtime_dirs; then exit 24; fi
+"""
+            completed = self._run_bash(body)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("应用锁目录不能是符号链接", completed.stderr)
+            self.assertEqual(list(target.iterdir()), [])
 
     def test_custom_api_port_is_forwarded_to_next_server(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -203,27 +308,89 @@ cmd_start
         self.assertEqual(completed.returncode, 37)
         self.assertEqual(completed.stdout.strip(), "stopped:api")
 
-    def test_start_flags_and_non_loopback_bypass_guard(self) -> None:
+    def test_start_flags_and_non_loopback_bypass_string_guard(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             backend = root / "backend"
-            backend.mkdir()
-            python_stub = root / "python"
-            python_stub.write_text("#!/usr/bin/env bash\nprintf '1\\n'\n", encoding="utf-8")
-            python_stub.chmod(0o755)
+            app = backend / "app"
+            app.mkdir(parents=True)
+            (app / "__init__.py").write_text("", encoding="utf-8")
+            (app / "config.py").write_text(
+                "import os\n"
+                "settings = type('Settings', (), {\n"
+                "    'AUTH_BYPASS_FOR_TEST': os.environ['TEST_AUTH_BYPASS']\n"
+                "})()\n",
+                encoding="utf-8",
+            )
             body = f"""
 source {shlex.quote(str(SCRIPT))}
 parse_start_options --skip-infra --skip-migrate --skip-frontend
 printf 'flags=%s:%s:%s\n' "${{SKIP_INFRA}}" "${{SKIP_MIGRATE}}" "${{SKIP_FRONTEND}}"
 BACKEND_DIR={shlex.quote(str(backend))}
-VENV_PYTHON={shlex.quote(str(python_stub))}
+VENV_PYTHON={shlex.quote(sys.executable)}
 API_HOST=0.0.0.0
+TEST_AUTH_BYPASS=0
+export TEST_AUTH_BYPASS
+validate_api_binding
+printf 'bypass-zero-allowed\n'
+TEST_AUTH_BYPASS=1
 if validate_api_binding; then exit 23; fi
 """
             completed = self._run_bash(body)
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertIn("flags=1:1:1", completed.stdout)
+            self.assertIn("bypass-zero-allowed", completed.stdout)
             self.assertIn("AUTH_BYPASS_FOR_TEST=1", completed.stderr)
+
+    def test_busy_solo_worker_readiness_uses_process_and_startup_log(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / "runtime"
+            celery_probe = root / "celery-probe"
+            probe_called = root / "probe-called"
+            celery_probe.write_text(
+                "#!/usr/bin/env bash\n"
+                f"touch {shlex.quote(str(probe_called))}\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            celery_probe.chmod(0o755)
+            marker = "app.tasks.celery_app"
+            worker_code = (
+                "import time; "
+                "print('[INFO/MainProcess] celery@fixture ready.', flush=True); "
+                "time.sleep(300)"
+            )
+            body = f"""
+source {shlex.quote(str(SCRIPT))}
+RUNTIME_DIR={shlex.quote(str(runtime))}
+PID_DIR="${{RUNTIME_DIR}}/pids"
+LOG_DIR="${{RUNTIME_DIR}}/logs"
+LOCK_ROOT="${{RUNTIME_DIR}}/locks"
+OPERATION_LOCK="${{LOCK_ROOT}}/operation.lock"
+CELERY_LOCK="${{LOCK_ROOT}}/celery.lock"
+VENV_PYTHON={shlex.quote(sys.executable)}
+VENV_CELERY={shlex.quote(str(celery_probe))}
+HEALTH_TIMEOUT_SECONDS=2
+HEALTH_POLL_SECONDS=0.01
+ensure_runtime_dirs
+start_managed_process celery /tmp {marker} {shlex.quote(sys.executable)} -u -c {shlex.quote(worker_code)} {marker}
+cleanup_worker() {{ stop_managed_process celery >/dev/null 2>&1 || true; }}
+trap cleanup_worker EXIT
+wait_for_celery
+[[ ! -e {shlex.quote(str(probe_called))} ]]
+printf 'busy-worker-ready\n'
+cleanup_worker
+trap - EXIT
+"""
+            completed = self._run_bash(body)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("busy-worker-ready", completed.stdout)
+            self.assertFalse(probe_called.exists())
+            self.assertNotIn(
+                "inspect ping",
+                SCRIPT.read_text(encoding="utf-8"),
+            )
 
     def test_status_works_without_runtime_pid_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

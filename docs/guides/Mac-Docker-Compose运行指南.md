@@ -164,6 +164,10 @@ API / Celery（worker+beat, solo 池）/ Next.js。pid 与日志在 `.runtime/`�
 db/redis 已就绪时可加 `--skip-infra`；不需要前端时加 `--skip-frontend`。
 默认 API/前端只绑定回环地址；`AUTH_BYPASS_FOR_TEST=1` 时，脚本拒绝把 API 绑定到
 `MATH_AGENT_API_HOST=0.0.0.0`、`::` 等非回环地址。
+同一仓库的 Git linked worktree 默认共享 Celery worker+beat 锁（Git common dir 下的
+`math-agent-runtime-locks`）；需要明确隔离时才设置 `MATH_AGENT_APP_LOCK_DIR`。
+solo worker 的一键启动就绪以托管进程身份和日志中的 `celery@... ready.` 为准，不依赖
+`inspect ping`，因此 worker 正在执行任务时不会被健康检查误杀或误报。
 
 也可以继续在三个独立终端手工运行：
 
@@ -193,8 +197,11 @@ ZJW 脚本从 `scripts/zjw/node_modules` 加载本地 Playwright，不允许裸
 ```bash
 curl --fail http://127.0.0.1:8000/api/v1/health
 curl --fail --head http://127.0.0.1:3000/imports
-cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
+grep -Eq 'celery@[^[:space:]]+[[:space:]]+ready\.' .runtime/logs/celery.log
 ```
+
+上面的日志检查适用于一键托管模式；solo worker 忙于执行任务时不应以
+`inspect ping` 作为启动就绪门禁。
 
 手工模式下应用日志留在对应终端，结束时分别 Ctrl-C；一键模式用 `stop`。
 再按需停止基础设施。
