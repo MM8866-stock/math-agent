@@ -224,9 +224,9 @@ def _process_group_descendants(
             text=True,
         )
     except OSError:
-        return None
+        return _proc_process_group_descendants(process_group_id, leader_pid)
     if completed.returncode != 0:
-        return None
+        return _proc_process_group_descendants(process_group_id, leader_pid)
     descendants: set[int] = set()
     for line in completed.stdout.splitlines():
         try:
@@ -236,6 +236,38 @@ def _process_group_descendants(
         if group_id == process_group_id and process_id != leader_pid:
             descendants.add(process_id)
     return descendants
+
+
+def _proc_process_group_descendants(
+    process_group_id: int,
+    leader_pid: int,
+    *,
+    proc_root: Path = Path("/proc"),
+) -> set[int] | None:
+    """Read Linux procfs when the minimal runtime image has no ``ps`` binary."""
+
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    descendants: set[int] = set()
+    leader_observed = False
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            process_id = int(entry.name)
+            raw_stat = (entry / "stat").read_text(encoding="utf-8")
+            fields = raw_stat[raw_stat.rindex(")") + 2 :].split()
+            state = fields[0]
+            group_id = int(fields[2])
+        except (IndexError, OSError, ValueError):
+            continue
+        if process_id == leader_pid and group_id == process_group_id:
+            leader_observed = True
+        elif group_id == process_group_id and state != "Z":
+            descendants.add(process_id)
+    return descendants if leader_observed else None
 
 
 def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: float) -> None:

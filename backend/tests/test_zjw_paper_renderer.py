@@ -290,6 +290,27 @@ def test_process_group_never_signals_after_reaping_leader(monkeypatch):
     assert completed.stdout.strip() == "completed"
 
 
+def test_procfs_fallback_finds_live_descendants_and_ignores_zombies(tmp_path):
+    fixtures = {
+        "123": "123 (leader process) Z 1 123 123 0 0\n",
+        "456": "456 (live child) S 123 123 123 0 0\n",
+        "457": "457 (zombie child) Z 123 123 123 0 0\n",
+        "999": "999 (other group) S 1 999 999 0 0\n",
+    }
+    for process_id, stat in fixtures.items():
+        process_dir = tmp_path / process_id
+        process_dir.mkdir()
+        (process_dir / "stat").write_text(stat, encoding="utf-8")
+
+    descendants = paper_renderer._proc_process_group_descendants(
+        123,
+        123,
+        proc_root=tmp_path,
+    )
+
+    assert descendants == {456}
+
+
 def test_process_group_exists_treats_eperm_as_existing(monkeypatch):
     def permission_denied(_process_group_id, _signal_number):
         raise PermissionError(errno.EPERM, "fixture permission denied")
