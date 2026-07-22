@@ -102,8 +102,9 @@ export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh export-storage
 ```
 
-导出把 `math-agent-storage-data` 作为只读源，只接受空目标或摘要一致的
-`backend/storage`，冲突时停止且不删除源卷。
+导出把 `math-agent-storage-data` 作为只读源，只接受空目标或首次导出时摘要一致的
+`backend/storage`，冲突时停止且不删除源卷。导出 marker 记录旧卷快照；完成后
+`backend/storage` 可由原生应用继续更新，不会因内容偏离旧快照而误报冲突。
 
 启动 PostgreSQL/Redis 并检查环境：
 
@@ -113,7 +114,22 @@ export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh doctor
 ```
 
-默认 `compose.yml` 只包含 `db,redis`。FastAPI、Celery 和 Next.js 分别在三个终端运行：
+默认 `compose.yml` 只包含 `db,redis`。推荐用一键脚本同时托管基础设施与应用进程：
+
+```bash
+./scripts/start-all-services.sh start
+./scripts/start-all-services.sh status
+./scripts/start-all-services.sh logs          # api|celery|frontend|all
+./scripts/start-all-services.sh stop          # 默认只停应用，不停 db/redis
+./scripts/start-all-services.sh stop --stop-infra
+```
+
+脚本会：启动 `db/redis` → `alembic upgrade head` → 后台启动 API / Celery（worker+beat）/
+Next.js，并把 pid 与日志写到 Git 忽略的 `.runtime/`。若 db/redis 已在跑，可加
+`--skip-infra`。默认服务只绑定回环地址；当 `AUTH_BYPASS_FOR_TEST=1` 时，脚本会拒绝
+通过 `MATH_AGENT_API_HOST` 改成非回环 API 地址。
+
+也可以仍按三个终端手工启动：
 
 ```bash
 # 终端 A
@@ -135,7 +151,7 @@ cd frontend
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-应用日志留在各自终端；Ctrl-C 结束应用。基础设施停止使用
+手工模式下应用日志留在各自终端；Ctrl-C 结束应用。基础设施停止使用
 `./scripts/dev-services.sh stop`，禁止 `down -v`。Docker Engine 登录启动由 Docker
 Desktop 自身负责，仓库不安装 LaunchAgent。完整说明见
 [Mac 原生开发与 Docker 基础设施运行指南](docs/guides/Mac-Docker-Compose运行指南.md)。

@@ -68,6 +68,11 @@ git check-ignore backend/.env .env.runtime
 如果现有 `.env.runtime` 可用，`init-env` 会保留批准的秘密键并生成本机 URL；输出只
 报告键名和动作，不显示值。
 
+环境文件遵循 dotenv 注释边界：`TOKEN=value#fragment` 和 `TOKEN=#fragment` 中的
+`#` 属于值，只有未加引号且由空白分隔的 ` # comment` 才被删除。包含空白的值仍建议
+加引号。已有空字符串会在源配置存在非空批准值时补齐；显式
+`SILICONFLOW_API_KEY` 优先于兼容的 `LLM_ANALYZER_API_KEY`。
+
 ## 4. Storage 无损导出
 
 原生应用使用 `backend/storage`。旧容器数据保留在
@@ -86,8 +91,15 @@ git check-ignore backend/.env .env.runtime
 - 拒绝符号链接、源变化、复制校验失败和并发目标冲突；
 - 写入 `.math-agent-storage-export.json` 后重复执行幂等。
 
-doctor 的 storage 状态为 `no_data|export_required|ready|conflict`。只有 `no_data` 和
-`ready` 能启动基础设施；不得通过删除目标或数据卷绕过 `conflict`。
+export marker 只证明“该目标曾从记录的旧卷快照导出”，不是原生 storage 的持续完整性
+哈希。导出后应用新增、修改或删除普通文件属于正常行为；marker 仍须合法，旧源卷变化、
+符号链接和不支持的目录项仍会失败。普通文件的应用写入与外部改写无法仅凭 marker
+区分，因此本机目录权限、备份和操作审计仍是数据保护边界。
+
+doctor 的 storage 状态为
+`no_data|export_required|ready|conflict|tooling-unavailable`。只有 `no_data` 和
+`ready` 能启动基础设施；Docker CLI/Engine 不可用时报告 `tooling-unavailable`，不得
+通过删除目标或数据卷绕过 `conflict`。
 
 ## 5. Bootstrap 与 Doctor
 
@@ -99,7 +111,8 @@ doctor 的 storage 状态为 `no_data|export_required|ready|conflict`。只有 `
 ```
 
 `bootstrap` 先一次检查全部共享前置，再原子准备 Python、frontend、ZJW 三个依赖域。
-失败不会替换上一套有效依赖，也不会触碰 `.env`、storage 或数据卷。
+同一工作树通过 `.runtime/native-bootstrap.lock` 互斥执行；超时命令会终止并回收完整
+进程组。失败不会替换上一套有效依赖，也不会触碰 `.env`、storage 或数据卷。
 
 只读检查：
 
@@ -136,7 +149,23 @@ Docker Desktop 的登录启动由 Docker Desktop 自身负责。仓库不安装 
 
 ## 7. 原生应用命令
 
-基础设施和 doctor 通过后，在三个独立终端运行：
+基础设施和 doctor 通过后，推荐一键托管应用进程：
+
+```bash
+./scripts/start-all-services.sh start
+./scripts/start-all-services.sh status
+./scripts/start-all-services.sh logs api      # 或 celery / frontend / all
+./scripts/start-all-services.sh stop          # 只停应用
+./scripts/start-all-services.sh stop --stop-infra
+```
+
+`start` 会依次：`dev-services.sh start` → `alembic upgrade head` → 后台启动
+API / Celery（worker+beat, solo 池）/ Next.js。pid 与日志在 `.runtime/`。
+db/redis 已就绪时可加 `--skip-infra`；不需要前端时加 `--skip-frontend`。
+默认 API/前端只绑定回环地址；`AUTH_BYPASS_FOR_TEST=1` 时，脚本拒绝把 API 绑定到
+`MATH_AGENT_API_HOST=0.0.0.0`、`::` 等非回环地址。
+
+也可以继续在三个独立终端手工运行：
 
 ```bash
 # 终端 A：迁移与 API
@@ -167,7 +196,8 @@ curl --fail --head http://127.0.0.1:3000/imports
 cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
 ```
 
-应用日志留在对应终端。结束时分别 Ctrl-C，再按需停止基础设施。
+手工模式下应用日志留在对应终端，结束时分别 Ctrl-C；一键模式用 `stop`。
+再按需停止基础设施。
 
 ## 8. 可选全应用 Compose 与回退
 
