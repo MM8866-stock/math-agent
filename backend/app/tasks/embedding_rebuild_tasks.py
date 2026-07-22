@@ -33,7 +33,10 @@ def dispatch_embedding_rebuild(rebuild_id: str):
     parsed_id = uuid.UUID(rebuild_id)
     with SyncSessionLocal() as session:
         rebuild = session.get(EmbeddingRebuildJob, parsed_id)
-        if rebuild is None or rebuild.status is EmbeddingRebuildStatus.completed:
+        if rebuild is None or rebuild.status in {
+            EmbeddingRebuildStatus.completed,
+            EmbeddingRebuildStatus.cancelled,
+        }:
             return
         if rebuild.cancel_requested:
             run_embedding_rebuild(

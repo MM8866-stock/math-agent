@@ -2,7 +2,7 @@ import uuid
 from threading import Event, Thread
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -280,8 +280,17 @@ def test_retired_cleanup_never_deletes_active_binding_vectors(sync_session_facto
         assert versions == {new.embedding_version}
 
 
-def test_retired_cleanup_rejects_nonterminal_frozen_import_reference(
+@pytest.mark.parametrize(
+    "import_status",
+    [
+        ImportJobStatus.queued,
+        ImportJobStatus.running,
+        ImportJobStatus.failed,
+    ],
+)
+def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
     sync_session_factory,
+    import_status,
 ):
     with sync_session_factory() as session:
         old, new = _bindings(session)
@@ -313,7 +322,7 @@ def test_retired_cleanup_rejects_nonterminal_frozen_import_reference(
                 batch_id=batch.id,
                 paper_id=paper.id,
                 job_type=ImportJobType.initial_import,
-                status=ImportJobStatus.queued,
+                status=import_status,
                 stage_inputs={
                     "embedding_binding_snapshot": {"binding_id": str(old.id)}
                 },
@@ -359,6 +368,140 @@ def test_completed_rebuild_is_idempotent_under_duplicate_delivery(sync_session_f
             )
             == 1
         )
+
+
+def test_duplicate_delivery_refreshes_preloaded_completed_state(sync_session_factory):
+    with sync_session_factory() as stale_session:
+        _old, new = _bindings(stale_session)
+        _questions(stale_session, count=1)
+        rebuild = create_embedding_rebuild(
+            stale_session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        rebuild_id = rebuild.id
+        assert rebuild.status is EmbeddingRebuildStatus.queued
+
+        with sync_session_factory() as worker_session:
+            run_embedding_rebuild(
+                worker_session,
+                rebuild_id,
+                embed=lambda _question: [1.0] + [0.0] * 1023,
+            )
+
+        duplicate_calls = 0
+
+        def duplicate_embed(_question):
+            nonlocal duplicate_calls
+            duplicate_calls += 1
+            return [1.0] + [0.0] * 1023
+
+        current = run_embedding_rebuild(
+            stale_session,
+            rebuild_id,
+            embed=duplicate_embed,
+        )
+
+        assert duplicate_calls == 0
+        assert current.status is EmbeddingRebuildStatus.completed
+        assert new.status is ModelBindingStatus.active
+
+
+def test_cancelled_duplicate_cannot_downgrade_completed_takeover(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        old, new = _bindings(session)
+        question = _questions(session, count=1)[0]
+        first = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        cancel_embedding_rebuild(session, first.id, actor=ADMIN)
+        run_embedding_rebuild(
+            session,
+            first.id,
+            embed=lambda _question: [1.0] + [0.0] * 1023,
+        )
+        second = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        run_embedding_rebuild(
+            session,
+            second.id,
+            embed=lambda _question: [0.0, 1.0] + [0.0] * 1022,
+        )
+
+        duplicate_calls = 0
+
+        def duplicate_embed(_question):
+            nonlocal duplicate_calls
+            duplicate_calls += 1
+            return [1.0] + [0.0] * 1023
+
+        run_embedding_rebuild(session, first.id, embed=duplicate_embed)
+
+        assert duplicate_calls == 0
+        assert first.status is EmbeddingRebuildStatus.cancelled
+        assert second.status is EmbeddingRebuildStatus.completed
+        assert old.status is ModelBindingStatus.retired
+        assert new.status is ModelBindingStatus.active
+        assert (
+            session.scalar(
+                select(func.count(QuestionEmbedding.id)).where(
+                    QuestionEmbedding.question_id == question.id,
+                    QuestionEmbedding.embedding_version == new.embedding_version,
+                )
+            )
+            == 1
+        )
+
+
+def test_old_cancel_cannot_reset_binding_owned_by_new_rebuild(sync_session_factory):
+    with sync_session_factory() as session:
+        _old, new = _bindings(session)
+        _questions(session, count=1)
+        first = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+
+        def fail_embedding(_question):
+            raise RuntimeError("failed")
+
+        run_embedding_rebuild(
+            session,
+            first.id,
+            embed=fail_embedding,
+        )
+        new.status = ModelBindingStatus.ready
+        session.commit()
+        second = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        first.cancel_requested = True
+        session.commit()
+
+        run_embedding_rebuild(
+            session,
+            first.id,
+            embed=lambda _question: [1.0] + [0.0] * 1023,
+        )
+
+        assert first.status is EmbeddingRebuildStatus.cancelled
+        assert second.status is EmbeddingRebuildStatus.queued
+        assert new.status is ModelBindingStatus.rebuilding
 
 
 def test_switch_catches_question_created_after_initial_snapshot(sync_session_factory):
@@ -452,11 +595,98 @@ def test_cancel_during_final_catch_up_wins_over_failed_status(sync_session_facto
         assert rebuild.status is EmbeddingRebuildStatus.cancelled
         assert old.status is ModelBindingStatus.active
         assert new.status is ModelBindingStatus.ready
-        assert session.scalar(
-            select(func.count(QuestionEmbedding.id)).where(
-                QuestionEmbedding.embedding_version == new.embedding_version
+        assert (
+            session.scalar(
+                select(func.count(QuestionEmbedding.id)).where(
+                    QuestionEmbedding.embedding_version == new.embedding_version
+                )
             )
-        ) == 0
+            == 0
+        )
+
+
+def test_concurrent_cancel_commits_during_unlocked_final_catch_up(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        old, new = _bindings(session)
+        _questions(session, count=1)
+        rebuild = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        rebuild_id = rebuild.id
+        old_id = old.id
+        new_id = new.id
+        new_version = new.embedding_version
+
+    catch_up_started = Event()
+    release_catch_up = Event()
+    cancel_finished = Event()
+    errors = []
+    calls = 0
+
+    def embed(_question):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            with sync_session_factory() as insert_session:
+                _questions(insert_session, count=1)
+                insert_session.commit()
+        else:
+            catch_up_started.set()
+            if not release_catch_up.wait(timeout=5):
+                raise TimeoutError("final catch-up was not released")
+        return [1.0] + [0.0] * 1023
+
+    def rebuild_worker():
+        try:
+            with sync_session_factory() as worker_session:
+                run_embedding_rebuild(worker_session, rebuild_id, embed=embed)
+        except Exception as exc:  # pragma: no cover - asserted through errors
+            errors.append(exc)
+
+    def cancel_worker():
+        try:
+            with sync_session_factory() as cancel_session:
+                cancel_embedding_rebuild(cancel_session, rebuild_id, actor=ADMIN)
+            cancel_finished.set()
+        except Exception as exc:  # pragma: no cover - asserted through errors
+            errors.append(exc)
+
+    worker = Thread(target=rebuild_worker)
+    worker.start()
+    assert catch_up_started.wait(timeout=5)
+    canceller = Thread(target=cancel_worker)
+    canceller.start()
+    try:
+        assert cancel_finished.wait(timeout=2)
+    finally:
+        release_catch_up.set()
+        worker.join(timeout=5)
+        canceller.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert not canceller.is_alive()
+    assert errors == []
+    assert calls == 2
+    with sync_session_factory() as session:
+        rebuild = session.get(EmbeddingRebuildJob, rebuild_id)
+        old = session.get(ModelBinding, old_id)
+        new = session.get(ModelBinding, new_id)
+        assert rebuild.status is EmbeddingRebuildStatus.cancelled
+        assert old.status is ModelBindingStatus.active
+        assert new.status is ModelBindingStatus.ready
+        assert (
+            session.scalar(
+                select(func.count(QuestionEmbedding.id)).where(
+                    QuestionEmbedding.embedding_version == new_version
+                )
+            )
+            == 0
+        )
 
 
 def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory):
@@ -491,6 +721,21 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
     assert started.wait(timeout=5)
     try:
         with sync_session_factory() as session:
+            lock_states = set(
+                session.scalars(
+                    text(
+                        "SELECT activity.state "
+                        "FROM pg_locks AS locks "
+                        "JOIN pg_stat_activity AS activity "
+                        "ON activity.pid = locks.pid "
+                        "WHERE locks.locktype = 'advisory' "
+                        "AND locks.granted "
+                        "AND activity.datname = current_database()"
+                    )
+                ).all()
+            )
+            assert "idle" in lock_states
+            assert "idle in transaction" not in lock_states
             duplicate_calls = 0
 
             def duplicate_embed(_question):
@@ -515,6 +760,17 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
     with sync_session_factory() as session:
         completed = session.get(EmbeddingRebuildJob, rebuild_id)
         assert completed.status is EmbeddingRebuildStatus.completed
+        remaining_locks = session.scalar(
+            text(
+                "SELECT count(*) "
+                "FROM pg_locks AS locks "
+                "JOIN pg_stat_activity AS activity ON activity.pid = locks.pid "
+                "WHERE locks.locktype = 'advisory' "
+                "AND locks.granted "
+                "AND activity.datname = current_database()"
+            )
+        )
+        assert remaining_locks == 0
 
 
 def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
@@ -545,6 +801,75 @@ def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
 
         assert rebuild.status is EmbeddingRebuildStatus.completed
         assert rebuild.processed_count == 1
+
+
+def test_failed_cancel_requested_rebuild_is_discoverable_for_recovery(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        _old, new = _bindings(session)
+        _questions(session, count=1)
+        rebuild = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        rebuild.status = EmbeddingRebuildStatus.failed
+        rebuild.cancel_requested = True
+        session.commit()
+
+        assert recoverable_embedding_rebuild_ids(session) == [rebuild.id]
+
+        rebuild.cancel_requested = False
+        session.commit()
+        assert recoverable_embedding_rebuild_ids(session) == []
+
+
+@pytest.mark.parametrize(
+    "terminal_status",
+    [
+        EmbeddingRebuildStatus.completed,
+        EmbeddingRebuildStatus.cancelled,
+    ],
+)
+def test_dispatch_task_skips_terminal_rebuilds(
+    sync_session_factory,
+    monkeypatch,
+    terminal_status,
+):
+    with sync_session_factory() as session:
+        _old, new = _bindings(session)
+        _questions(session, count=1)
+        rebuild = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        rebuild_id = rebuild.id
+        if terminal_status is EmbeddingRebuildStatus.cancelled:
+            cancel_embedding_rebuild(session, rebuild_id, actor=ADMIN)
+        run_embedding_rebuild(
+            session,
+            rebuild_id,
+            embed=lambda _question: [1.0] + [0.0] * 1023,
+        )
+        assert rebuild.status is terminal_status
+
+    from app.tasks import embedding_rebuild_tasks as task_module
+
+    calls = []
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    monkeypatch.setattr(
+        task_module,
+        "run_embedding_rebuild",
+        lambda *_args, **_kwargs: calls.append("called"),
+    )
+
+    task_module.dispatch_embedding_rebuild.run(str(rebuild_id))
+
+    assert calls == []
 
 
 def _blocking_vector(started: Event, release: Event):
@@ -611,6 +936,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     db_session.add_all([old, new, question])
     await db_session.commit()
     calls = []
+
     def unavailable_dispatch(rebuild_id):
         calls.append(rebuild_id)
         raise RuntimeError("broker unavailable")
