@@ -242,25 +242,20 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
             or parsed.query
             or parsed.fragment
         ):
-            raise ValueError("api_path must be a relative path without query or fragment")
+            raise ValueError(
+                "api_path must be a relative path without query or fragment"
+            )
         return value.rstrip("/") or "/"
 
 
 class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
     provider_id: uuid.UUID
-    model_name: str = Field(
+    model_name: Literal["Qwen/Qwen3-Embedding-8B"] = Field(
         default="Qwen/Qwen3-Embedding-8B",
-        max_length=256,
-        strict=True,
     )
     parameters: QuestionEmbeddingParameters = Field(
         default_factory=QuestionEmbeddingParameters
     )
-
-    @field_validator("model_name")
-    @classmethod
-    def validate_model_name(cls, value: str) -> str:
-        return _strip_non_empty(value, field_name="model_name")
 
 
 class ModelBindingTestRequest(_StrictSettingsModel):
@@ -280,9 +275,26 @@ class ModelBindingResponse(_StrictSettingsModel):
     updated_at: datetime
 
 
+class EmbeddingRebuildResponse(_StrictSettingsModel):
+    id: uuid.UUID
+    old_binding_id: uuid.UUID
+    new_binding_id: uuid.UUID
+    status: str
+    total_count: int = Field(ge=0)
+    processed_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    progress: float = Field(ge=0, le=1)
+    current_error: str | None
+    cancel_requested: bool
+    retry_count: int = Field(ge=0)
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
 class ModelBindingPurposeResponse(_StrictSettingsModel):
     purpose: str
     active: ModelBindingResponse | None
     ready: ModelBindingResponse | None
     draft: ModelBindingResponse | None
     versions: list[ModelBindingResponse]
+    latest_rebuild: EmbeddingRebuildResponse | None

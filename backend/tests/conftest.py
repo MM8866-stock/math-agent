@@ -202,6 +202,7 @@ async def active_embedding_binding(clean_business_tables):
                 "vector_text_version": "question-v1",
                 "api_path": "/embeddings",
             },
+            embedding_version="question-v1",
             config_version=1,
             status=ModelBindingStatus.active,
             is_enabled=True,

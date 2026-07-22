@@ -18,6 +18,7 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
+from app.services.questions.embeddings import stale_embedding_ids
 from tests.conftest import USER_ID
 
 
@@ -321,8 +322,9 @@ async def test_approve_required_candidate_creates_active_question_and_relation(
 
 @pytest.mark.asyncio
 async def test_approve_edited_required_candidate_never_copies_stale_embedding(
-    client, db_session
+    client, db_session, active_embedding_binding
 ):
+    del active_embedding_binding
     _, _, candidate = await _make_candidate(db_session)
     edited = await client.patch(
         f"/api/v1/question-candidates/{candidate.id}",
@@ -345,6 +347,31 @@ async def test_approve_edited_required_candidate_never_copies_stale_embedding(
         )
     )
     assert embedding is None
+    pending_question_ids, _ = await db_session.run_sync(stale_embedding_ids)
+    assert question_id in pending_question_ids
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_candidate_embedding_refresh_endpoint_dispatches_single_candidate(
+    client,
+    db_session,
+    monkeypatch,
+):
+    _, _, candidate = await _make_candidate(db_session)
+    calls = []
+    monkeypatch.setattr(
+        "app.api.reviews.dispatch_candidate_embedding_refresh.delay",
+        lambda candidate_id: calls.append(candidate_id),
+    )
+
+    response = await client.post(
+        f"/api/v1/question-candidates/{candidate.id}/embedding/refresh"
+    )
+
+    assert response.status_code == 202
+    assert response.json() == {"candidate_id": str(candidate.id), "queued": True}
+    assert calls == [str(candidate.id)]
 
 
 @pytest.mark.asyncio

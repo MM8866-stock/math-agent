@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,7 @@ from app.services.questions.review import (
     reject_candidate,
     update_candidate,
 )
+from app.tasks.question_embedding_tasks import dispatch_candidate_embedding_refresh
 
 router = APIRouter(tags=["reviews"])
 
@@ -135,6 +136,21 @@ async def approve(
     )
     await db.commit()
     return _question(question)
+
+
+@router.post(
+    "/question-candidates/{candidate_id}/embedding/refresh",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def refresh_candidate_vector(
+    candidate_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    del identity
+    await candidate_or_404(db, candidate_id)
+    dispatch_candidate_embedding_refresh.delay(str(candidate_id))
+    return {"candidate_id": candidate_id, "queued": True}
 
 
 @router.post("/question-candidates/{candidate_id}/link-duplicate")

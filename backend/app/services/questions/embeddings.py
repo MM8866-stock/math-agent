@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 import uuid
 
 from sqlalchemy import select, text
@@ -19,12 +19,17 @@ from app.clients.embedding import (
 from app.models import (
     ImportJob,
     ModelBinding,
+    ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
+    Question,
     QuestionCandidate,
     QuestionEmbedding,
 )
-from app.services.questions.embedding_text import embedding_content_hash
+from app.services.questions.embedding_text import (
+    build_embedding_text,
+    embedding_content_hash,
+)
 from app.services.secrets import (
     ModelSecretConfigurationError,
     ModelSecretDecryptionError,
@@ -50,6 +55,10 @@ class EmbeddingBindingSnapshot:
     api_path: str
     max_input_tokens: int
     batch_token_budget: int
+    batch_size: int
+    max_concurrency: int
+    timeout_seconds: int
+    max_attempts: int
 
     @classmethod
     def from_models(
@@ -58,6 +67,10 @@ class EmbeddingBindingSnapshot:
         provider_revision: ModelProviderRevision,
     ) -> "EmbeddingBindingSnapshot":
         parameters = dict(binding.parameters or {})
+        batch_size = _parameter_int(parameters, "batch_size", default=64)
+        max_concurrency = _parameter_int(parameters, "max_concurrency", default=1)
+        timeout_seconds = _parameter_int(parameters, "timeout_seconds", default=60)
+        max_attempts = _parameter_int(parameters, "max_attempts", default=3)
         if (
             binding.purpose != QUESTION_EMBEDDING_PURPOSE
             or binding.model_name != EMBEDDING_MODEL
@@ -67,6 +80,12 @@ class EmbeddingBindingSnapshot:
             or not isinstance(parameters.get("api_path"), str)
             or not isinstance(parameters.get("max_input_tokens"), int)
             or not isinstance(parameters.get("batch_token_budget"), int)
+            or not isinstance(binding.embedding_version, str)
+            or not binding.embedding_version
+            or not 1 <= batch_size <= 64
+            or not 1 <= max_concurrency <= 8
+            or not 1 <= timeout_seconds <= 300
+            or not 1 <= max_attempts <= 5
         ):
             raise EmbeddingRepositoryError("invalid active embedding binding")
         return cls(
@@ -75,10 +94,14 @@ class EmbeddingBindingSnapshot:
             provider_revision_id=provider_revision.id,
             provider_revision_version=provider_revision.provider_version,
             model_name=binding.model_name,
-            embedding_version=parameters["vector_text_version"],
+            embedding_version=binding.embedding_version,
             api_path=parameters["api_path"],
             max_input_tokens=parameters["max_input_tokens"],
             batch_token_budget=parameters["batch_token_budget"],
+            batch_size=batch_size,
+            max_concurrency=max_concurrency,
+            timeout_seconds=timeout_seconds,
+            max_attempts=max_attempts,
         )
 
     def to_stage_state(self) -> dict[str, object]:
@@ -92,21 +115,33 @@ class EmbeddingBindingSnapshot:
             "api_path": self.api_path,
             "max_input_tokens": self.max_input_tokens,
             "batch_token_budget": self.batch_token_budget,
+            "batch_size": self.batch_size,
+            "max_concurrency": self.max_concurrency,
+            "timeout_seconds": self.timeout_seconds,
+            "max_attempts": self.max_attempts,
         }
 
     @classmethod
-    def from_stage_state(cls, state: Mapping[str, object]) -> "EmbeddingBindingSnapshot":
+    def from_stage_state(
+        cls, state: Mapping[str, object]
+    ) -> "EmbeddingBindingSnapshot":
         try:
             snapshot = cls(
                 binding_id=_snapshot_uuid(state, "binding_id"),
                 binding_config_version=_snapshot_int(state, "binding_config_version"),
                 provider_revision_id=_snapshot_uuid(state, "provider_revision_id"),
-                provider_revision_version=_snapshot_int(state, "provider_revision_version"),
+                provider_revision_version=_snapshot_int(
+                    state, "provider_revision_version"
+                ),
                 model_name=_snapshot_string(state, "model_name"),
                 embedding_version=_snapshot_string(state, "embedding_version"),
                 api_path=_snapshot_string(state, "api_path"),
                 max_input_tokens=_snapshot_int(state, "max_input_tokens"),
                 batch_token_budget=_snapshot_int(state, "batch_token_budget"),
+                batch_size=_snapshot_int(state, "batch_size", default=64),
+                max_concurrency=_snapshot_int(state, "max_concurrency", default=1),
+                timeout_seconds=_snapshot_int(state, "timeout_seconds", default=60),
+                max_attempts=_snapshot_int(state, "max_attempts", default=3),
             )
         except EmbeddingRepositoryError:
             raise
@@ -116,6 +151,10 @@ class EmbeddingBindingSnapshot:
             or not snapshot.api_path.startswith("/")
             or snapshot.max_input_tokens <= 0
             or snapshot.batch_token_budget < snapshot.max_input_tokens
+            or not 1 <= snapshot.batch_size <= 64
+            or not 1 <= snapshot.max_concurrency <= 8
+            or not 1 <= snapshot.timeout_seconds <= 300
+            or not 1 <= snapshot.max_attempts <= 5
         ):
             raise EmbeddingRepositoryError("embedding stage snapshot is invalid")
         return snapshot
@@ -132,6 +171,162 @@ class SimilarQuestion:
     question_id: uuid.UUID
     embedding_version: str
     distance: float
+
+
+def active_embedding_snapshot(db: Session) -> EmbeddingBindingSnapshot:
+    binding = db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    )
+    if binding is None:
+        raise EmbeddingRepositoryError("active embedding binding is unavailable")
+    provider = db.get(ModelProvider, binding.provider_id)
+    if provider is None:
+        raise EmbeddingRepositoryError("embedding provider is unavailable")
+    revision = db.scalar(
+        select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    if revision is None:
+        raise EmbeddingRepositoryError("embedding provider revision is unavailable")
+    return EmbeddingBindingSnapshot.from_models(binding, revision)
+
+
+def refresh_question_embedding(
+    db: Session,
+    question_id: uuid.UUID,
+    *,
+    embed: Callable[[str, EmbeddingBindingSnapshot], list[float]],
+) -> bool:
+    question = db.scalar(
+        select(Question).where(Question.id == question_id).with_for_update()
+    )
+    if question is None:
+        return False
+    snapshot = active_embedding_snapshot(db)
+    content = _question_content(question)
+    content_hash = embedding_content_hash(content)
+    existing = db.scalar(
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.question_id == question.id,
+            QuestionEmbedding.embedding_version == snapshot.embedding_version,
+            QuestionEmbedding.content_hash == content_hash,
+        )
+    )
+    if existing is not None:
+        db.rollback()
+        return False
+    vector = embed(build_embedding_text(content), snapshot)
+    _validate_vector(vector)
+    statement = insert(QuestionEmbedding).values(
+        question_id=question.id,
+        embedding_model=snapshot.model_name,
+        embedding_dimension=EMBEDDING_DIMENSION,
+        output_dtype=EMBEDDING_ENCODING_FORMAT,
+        embedding_version=snapshot.embedding_version,
+        content_hash=content_hash,
+        embedding=vector,
+    )
+    db.execute(
+        statement.on_conflict_do_update(
+            index_elements=["question_id", "embedding_version"],
+            index_where=QuestionEmbedding.question_id.is_not(None),
+            set_={
+                "embedding_model": statement.excluded.embedding_model,
+                "embedding_dimension": statement.excluded.embedding_dimension,
+                "output_dtype": statement.excluded.output_dtype,
+                "content_hash": statement.excluded.content_hash,
+                "embedding": statement.excluded.embedding,
+            },
+        )
+    )
+    db.commit()
+    return True
+
+
+def refresh_candidate_embedding(
+    db: Session,
+    candidate_id: uuid.UUID,
+    *,
+    embed: Callable[[str, EmbeddingBindingSnapshot], list[float]],
+) -> bool:
+    candidate = db.scalar(
+        select(QuestionCandidate)
+        .where(QuestionCandidate.id == candidate_id)
+        .with_for_update()
+    )
+    if candidate is None:
+        return False
+    job = db.get(ImportJob, candidate.import_job_id)
+    raw_snapshot = (
+        (job.stage_inputs or {}).get("embedding_binding_snapshot") if job else None
+    )
+    if not isinstance(raw_snapshot, Mapping):
+        raise EmbeddingRepositoryError("candidate embedding snapshot is unavailable")
+    snapshot = EmbeddingBindingSnapshot.from_stage_state(raw_snapshot)
+    content = _candidate_content(candidate)
+    content_hash = embedding_content_hash(content)
+    existing = db.scalar(
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.candidate_id == candidate.id,
+            QuestionEmbedding.embedding_version == snapshot.embedding_version,
+            QuestionEmbedding.content_hash == content_hash,
+        )
+    )
+    if existing is not None:
+        candidate.embedding_status = "succeeded"
+        db.commit()
+        return False
+    vector = embed(build_embedding_text(content), snapshot)
+    _validate_vector(vector)
+    upsert_candidate_embeddings(db, [candidate], [vector], snapshot)
+    candidate.embedding_status = "succeeded"
+    db.commit()
+    return True
+
+
+def stale_embedding_ids(
+    db: Session,
+    *,
+    limit: int = 100,
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    binding = db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    )
+    if binding is None:
+        return [], []
+    has_current_embedding = (
+        select(QuestionEmbedding.id)
+        .where(
+            QuestionEmbedding.question_id == Question.id,
+            QuestionEmbedding.embedding_version == binding.embedding_version,
+        )
+        .exists()
+    )
+    question_ids = list(
+        db.scalars(
+            select(Question.id)
+            .where(~has_current_embedding)
+            .order_by(Question.id)
+            .limit(limit)
+        ).all()
+    )
+    candidate_ids = list(
+        db.scalars(
+            select(QuestionCandidate.id)
+            .where(QuestionCandidate.embedding_status == "stale")
+            .order_by(QuestionCandidate.id)
+            .limit(limit)
+        ).all()
+    )
+    return question_ids, candidate_ids
 
 
 def resolve_embedding_binding(
@@ -167,7 +362,9 @@ def resolve_embedding_binding(
         ModelSecretDecryptionError,
         UnicodeDecodeError,
     ) as exc:
-        raise EmbeddingRepositoryError("embedding provider credential is unavailable") from exc
+        raise EmbeddingRepositoryError(
+            "embedding provider credential is unavailable"
+        ) from exc
     if not secret.plaintext.strip():
         raise EmbeddingRepositoryError("embedding provider credential is unavailable")
     return ResolvedEmbeddingBinding(
@@ -179,6 +376,10 @@ def resolve_embedding_binding(
             api_path=snapshot.api_path,
             max_input_tokens=snapshot.max_input_tokens,
             batch_token_budget=snapshot.batch_token_budget,
+            batch_size=snapshot.batch_size,
+            max_concurrency=snapshot.max_concurrency,
+            timeout_seconds=snapshot.timeout_seconds,
+            max_attempts=snapshot.max_attempts,
         ),
     )
 
@@ -306,6 +507,20 @@ def _candidate_content(candidate: QuestionCandidate) -> dict[str, object]:
     }
 
 
+def _question_content(question: Question) -> dict[str, object]:
+    return {
+        "question_type": question.question_type.value,
+        "stem_text": question.stem_text,
+        "options_json": question.options_json,
+        "formulas": question.formulas,
+    }
+
+
+def _validate_vector(vector: list[float]) -> None:
+    if len(vector) != EMBEDDING_DIMENSION:
+        raise EmbeddingRepositoryError("embedding vector dimension is invalid")
+
+
 def _snapshot_uuid(snapshot: Mapping[str, object], key: str) -> uuid.UUID:
     raw = snapshot.get(key)
     if not isinstance(raw, str):
@@ -316,10 +531,22 @@ def _snapshot_uuid(snapshot: Mapping[str, object], key: str) -> uuid.UUID:
         raise EmbeddingRepositoryError("embedding stage snapshot is invalid") from exc
 
 
-def _snapshot_int(snapshot: Mapping[str, object], key: str) -> int:
-    value = snapshot.get(key)
+def _snapshot_int(
+    snapshot: Mapping[str, object],
+    key: str,
+    *,
+    default: int | None = None,
+) -> int:
+    value = snapshot.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int):
         raise EmbeddingRepositoryError("embedding stage snapshot is invalid")
+    return value
+
+
+def _parameter_int(parameters: Mapping[str, object], key: str, *, default: int) -> int:
+    value = parameters.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise EmbeddingRepositoryError("invalid active embedding binding")
     return value
 
 

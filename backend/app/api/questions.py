@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
@@ -21,6 +21,7 @@ from app.services.questions.queries import (
     serialize_question,
     similar_questions,
 )
+from app.tasks.question_embedding_tasks import dispatch_question_embedding_refresh
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -95,6 +96,18 @@ async def get_question_papers(
 ):
     del identity
     return await question_papers(db, question_id)
+
+
+@router.post("/{question_id}/embedding/refresh", status_code=status.HTTP_202_ACCEPTED)
+async def refresh_question_vector(
+    question_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    del identity
+    await question_or_404(db, question_id)
+    dispatch_question_embedding_refresh.delay(str(question_id))
+    return {"question_id": question_id, "queued": True}
 
 
 @router.get("/{question_id}/duplicate-candidates")

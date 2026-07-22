@@ -1,5 +1,6 @@
 """管理员系统设置接口。"""
 
+import logging
 import uuid
 from typing import Any, TypeVar
 
@@ -56,6 +57,18 @@ from app.utils.errors import ErrorCode, error_response
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
+logger = logging.getLogger(__name__)
+
+
+def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
+    try:
+        dispatch_embedding_rebuild.delay(str(rebuild_id))
+    except Exception:
+        logger.warning(
+            "Embedding rebuild dispatch failed; periodic reconciliation will retry",
+            extra={"rebuild_id": str(rebuild_id)},
+            exc_info=True,
+        )
 
 
 def _validate_sensitive_body(
@@ -160,7 +173,7 @@ async def activate_model_binding(
     )
     if rebuild is None:
         return {"binding_id": binding_id, "activated": True, "rebuild": None}
-    dispatch_embedding_rebuild.delay(str(rebuild.id))
+    _try_dispatch_embedding_rebuild(rebuild.id)
     return {
         "binding_id": binding_id,
         "activated": False,
@@ -190,7 +203,7 @@ async def cancel_embedding_rebuild_route(
             actor=actor,
         )
     )
-    dispatch_embedding_rebuild.delay(str(rebuild.id))
+    _try_dispatch_embedding_rebuild(rebuild.id)
     return serialize_rebuild(rebuild)
 
 
@@ -207,7 +220,7 @@ async def retry_embedding_rebuild_route(
             actor=actor,
         )
     )
-    dispatch_embedding_rebuild.delay(str(rebuild.id))
+    _try_dispatch_embedding_rebuild(rebuild.id)
     return serialize_rebuild(rebuild)
 
 

@@ -284,7 +284,7 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
 
-    assert revision == "0019_provider_revisions"
+    assert revision == "0020_binding_versions"
 
 
 def test_active_business_models_have_no_tenant_id():

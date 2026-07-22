@@ -29,6 +29,9 @@ class ModelBinding(Base):
         UniqueConstraint(
             "purpose", "config_version", name="uq_model_bindings_purpose_version"
         ),
+        UniqueConstraint(
+            "embedding_version", name="uq_model_bindings_embedding_version"
+        ),
         CheckConstraint(
             "config_version > 0", name="ck_model_bindings_config_version_positive"
         ),
@@ -51,6 +54,12 @@ class ModelBinding(Base):
     )
     model_name: Mapped[str] = mapped_column(String(256), nullable=False)
     parameters: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    embedding_version: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+        default=lambda: f"binding:{uuid.uuid4()}",
+        server_default=text("'binding:' || gen_random_uuid()::text"),
+    )
     config_version: Mapped[int] = mapped_column(Integer, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="true"

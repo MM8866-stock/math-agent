@@ -223,6 +223,26 @@ async def test_patch_question_rejects_stale_version(client, db_session):
 
 
 @pytest.mark.asyncio
+async def test_question_embedding_refresh_endpoint_dispatches_single_question(
+    client,
+    db_session,
+    monkeypatch,
+):
+    question, _, _ = await _make_question_with_source(db_session)
+    calls = []
+    monkeypatch.setattr(
+        "app.api.questions.dispatch_question_embedding_refresh.delay",
+        lambda question_id: calls.append(question_id),
+    )
+
+    response = await client.post(f"/api/v1/questions/{question.id}/embedding/refresh")
+
+    assert response.status_code == 202
+    assert response.json() == {"question_id": str(question.id), "queued": True}
+    assert calls == [str(question.id)]
+
+
+@pytest.mark.asyncio
 async def test_question_papers_return_every_occurrence_and_original_number(
     client, db_session
 ):

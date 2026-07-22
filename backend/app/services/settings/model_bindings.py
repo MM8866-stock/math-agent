@@ -11,10 +11,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.audit_event import AuditEvent
 from app.schemas.settings import (
+    EmbeddingRebuildResponse,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     QuestionEmbeddingDraftCreate,
@@ -74,6 +76,28 @@ def _latest_with_status(
     )
 
 
+def _to_rebuild_response(
+    rebuild: EmbeddingRebuildJob | None,
+) -> EmbeddingRebuildResponse | None:
+    if rebuild is None:
+        return None
+    return EmbeddingRebuildResponse(
+        id=rebuild.id,
+        old_binding_id=rebuild.old_binding_id,
+        new_binding_id=rebuild.new_binding_id,
+        status=rebuild.status.value,
+        total_count=rebuild.total_count,
+        processed_count=rebuild.processed_count,
+        failed_count=rebuild.failed_count,
+        progress=float(rebuild.progress),
+        current_error=rebuild.current_error,
+        cancel_requested=rebuild.cancel_requested,
+        retry_count=rebuild.retry_count,
+        started_at=rebuild.started_at,
+        completed_at=rebuild.completed_at,
+    )
+
+
 async def list_model_bindings(
     db: AsyncSession,
 ) -> list[ModelBindingPurposeResponse]:
@@ -85,6 +109,18 @@ async def list_model_bindings(
         )
     ).all()
     binding_list = list(bindings)
+    binding_ids = [binding.id for binding in binding_list]
+    latest_rebuild = None
+    if binding_ids:
+        latest_rebuild = await db.scalar(
+            select(EmbeddingRebuildJob)
+            .where(EmbeddingRebuildJob.new_binding_id.in_(binding_ids))
+            .order_by(
+                EmbeddingRebuildJob.created_at.desc(),
+                EmbeddingRebuildJob.id.desc(),
+            )
+            .limit(1)
+        )
     return [
         ModelBindingPurposeResponse(
             purpose=_QUESTION_EMBEDDING_PURPOSE,
@@ -92,6 +128,7 @@ async def list_model_bindings(
             ready=_latest_with_status(binding_list, ModelBindingStatus.ready),
             draft=_latest_with_status(binding_list, ModelBindingStatus.draft),
             versions=[to_binding_response(binding) for binding in binding_list],
+            latest_rebuild=_to_rebuild_response(latest_rebuild),
         )
     ]
 
@@ -142,11 +179,16 @@ async def create_question_embedding_draft(
             ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE
         )
     )
+    binding_id = uuid.uuid4()
     binding = ModelBinding(
+        id=binding_id,
         purpose=_QUESTION_EMBEDDING_PURPOSE,
         provider_id=provider.id,
         model_name=body.model_name,
         parameters=body.parameters.model_dump(mode="json"),
+        embedding_version=(
+            f"{body.parameters.vector_text_version}:binding:{binding_id}"
+        ),
         config_version=(latest_version or 0) + 1,
         status=ModelBindingStatus.draft,
         created_by=actor.user_id,
@@ -171,7 +213,7 @@ async def create_question_embedding_draft(
         evidence=_audit_evidence(binding, status=ModelBindingStatus.draft.value),
         context={
             "embedding_model": binding.model_name,
-            "embedding_version": binding.parameters["vector_text_version"],
+            "embedding_version": binding.embedding_version,
         },
     )
     await db.refresh(binding)
@@ -234,7 +276,7 @@ async def _begin_binding_test(
         evidence=_audit_evidence(binding, status=ModelBindingStatus.testing.value),
         context={
             "embedding_model": binding.model_name,
-            "embedding_version": binding.parameters["vector_text_version"],
+            "embedding_version": binding.embedding_version,
         },
     )
     snapshot = BindingTestSnapshot(
@@ -339,7 +381,7 @@ async def _finish_binding_test(
         request_id=request_id,
         context={
             "embedding_model": binding.model_name,
-            "embedding_version": binding.parameters["vector_text_version"],
+            "embedding_version": binding.embedding_version,
         },
     )
     await db.refresh(binding)
@@ -395,7 +437,7 @@ async def _fail_owned_binding_test(
         ),
         context={
             "embedding_model": binding.model_name,
-            "embedding_version": binding.parameters["vector_text_version"],
+            "embedding_version": binding.embedding_version,
         },
     )
     await db.commit()

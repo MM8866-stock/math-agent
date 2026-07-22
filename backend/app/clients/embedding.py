@@ -18,13 +18,13 @@ EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
 EMBEDDING_DIMENSION = 1024
 EMBEDDING_ENCODING_FORMAT = "float"
 MAX_BATCH_SIZE = 64
-MAX_ATTEMPTS = 3
-REQUEST_TIMEOUT_SECONDS = 60.0
 RETRY_DELAYS_SECONDS = (0.5, 1.0)
 
 
 class EmbeddingError(RuntimeError):
-    def __init__(self, message: str, *, retryable: bool, code: str = "EMBEDDING_REQUEST_FAILED") -> None:
+    def __init__(
+        self, message: str, *, retryable: bool, code: str = "EMBEDDING_REQUEST_FAILED"
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.code = code
@@ -36,6 +36,10 @@ class EmbeddingClientConfig:
     api_key: str
     max_input_tokens: int
     batch_token_budget: int
+    batch_size: int = 16
+    max_concurrency: int = 4
+    timeout_seconds: float = 30.0
+    max_attempts: int = 3
     model_name: str = EMBEDDING_MODEL
     api_path: str = "/embeddings"
 
@@ -59,21 +63,49 @@ class EmbeddingClient:
     ) -> list[list[float]]:
         self._validate_config()
         batches = self._batches(inputs)
-        vectors: list[list[float]] = []
-        for batch in batches:
+        semaphore = asyncio.Semaphore(self._config.max_concurrency)
+
+        async def request(batch: list[str]) -> list[list[float]]:
             self._check_lifecycle(cancel_requested, heartbeat)
-            payload = await self._request_batch(batch, cancel_requested, heartbeat)
+            async with semaphore:
+                payload = await self._request_batch(
+                    batch,
+                    cancel_requested,
+                    heartbeat,
+                )
             self._check_lifecycle(cancel_requested, heartbeat)
-            vectors.extend(_validated_vectors(payload, expected_count=len(batch)))
-        return vectors
+            return _validated_vectors(payload, expected_count=len(batch))
+
+        tasks = [asyncio.create_task(request(batch)) for batch in batches]
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        return [vector for result in results for vector in result]
 
     def _validate_config(self) -> None:
         if self._config.model_name != EMBEDDING_MODEL:
-            raise EmbeddingError("embedding model must be Qwen/Qwen3-Embedding-8B", retryable=False)
+            raise EmbeddingError(
+                "embedding model must be Qwen/Qwen3-Embedding-8B", retryable=False
+            )
         if not self._config.api_key.strip():
             raise EmbeddingError("embedding API key is not configured", retryable=False)
         if self._config.max_input_tokens <= 0 or self._config.batch_token_budget <= 0:
-            raise EmbeddingError("embedding token limits must be positive", retryable=False)
+            raise EmbeddingError(
+                "embedding token limits must be positive", retryable=False
+            )
+        if not 1 <= self._config.batch_size <= MAX_BATCH_SIZE:
+            raise EmbeddingError("embedding batch size is invalid", retryable=False)
+        if not 1 <= self._config.max_concurrency <= 8:
+            raise EmbeddingError("embedding concurrency is invalid", retryable=False)
+        if self._config.timeout_seconds <= 0:
+            raise EmbeddingError("embedding timeout is invalid", retryable=False)
+        if not 1 <= self._config.max_attempts <= 5:
+            raise EmbeddingError("embedding attempts are invalid", retryable=False)
 
     def _batches(self, inputs: list[str]) -> list[list[str]]:
         if not inputs:
@@ -88,14 +120,16 @@ class EmbeddingClient:
             if tokens > self._config.max_input_tokens:
                 raise EmbeddingError("embedding input is too long", retryable=False)
             if batch and (
-                len(batch) >= MAX_BATCH_SIZE
+                len(batch) >= self._config.batch_size
                 or batch_tokens + tokens > self._config.batch_token_budget
             ):
                 batches.append(batch)
                 batch = []
                 batch_tokens = 0
             if tokens > self._config.batch_token_budget:
-                raise EmbeddingError("embedding input exceeds batch token budget", retryable=False)
+                raise EmbeddingError(
+                    "embedding input exceeds batch token budget", retryable=False
+                )
             batch.append(input_text)
             batch_tokens += tokens
         if batch:
@@ -109,19 +143,19 @@ class EmbeddingClient:
         heartbeat: Callable[[], bool] | None,
     ) -> Any:
         last_error: EmbeddingError | None = None
-        for attempt in range(MAX_ATTEMPTS):
+        for attempt in range(self._config.max_attempts):
             self._check_lifecycle(cancel_requested, heartbeat)
             try:
                 return await _await_with_lifecycle_checks(
                     self._gateway.embed(
                         api_url=self._config.api_url,
                         api_key=self._config.api_key,
-                        model=EMBEDDING_MODEL,
+                        model=self._config.model_name,
                         input_texts=inputs,
                         dimensions=EMBEDDING_DIMENSION,
                         encoding_format=EMBEDDING_ENCODING_FORMAT,
                         api_path=self._config.api_path,
-                        timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                        timeout_seconds=self._config.timeout_seconds,
                     ),
                     cancel_requested,
                     heartbeat,
@@ -130,9 +164,9 @@ class EmbeddingClient:
                 raise
             except Exception as exc:
                 last_error = _request_error(exc)
-                if not last_error.retryable or attempt == MAX_ATTEMPTS - 1:
+                if not last_error.retryable or attempt == self._config.max_attempts - 1:
                     raise last_error from exc
-                await asyncio.sleep(RETRY_DELAYS_SECONDS[attempt])
+                await asyncio.sleep(_retry_delay(attempt))
         assert last_error is not None
         raise last_error
 
@@ -142,7 +176,11 @@ class EmbeddingClient:
         heartbeat: Callable[[], bool] | None,
     ) -> None:
         if cancel_requested is not None and cancel_requested():
-            raise EmbeddingError("embedding request cancelled", retryable=False, code="EMBEDDING_CANCELLED")
+            raise EmbeddingError(
+                "embedding request cancelled",
+                retryable=False,
+                code="EMBEDDING_CANCELLED",
+            )
         if heartbeat is not None and not heartbeat():
             if cancel_requested is not None and cancel_requested():
                 raise EmbeddingError(
@@ -150,7 +188,11 @@ class EmbeddingClient:
                     retryable=False,
                     code="EMBEDDING_CANCELLED",
                 )
-            raise EmbeddingError("embedding attempt is stale", retryable=False, code="EMBEDDING_ATTEMPT_STALE")
+            raise EmbeddingError(
+                "embedding attempt is stale",
+                retryable=False,
+                code="EMBEDDING_ATTEMPT_STALE",
+            )
 
 
 async def _await_with_lifecycle_checks(
@@ -179,6 +221,12 @@ def _estimated_tokens(input_text: str) -> int:
     """字节数是 tokenizer token 数的保守上界，避免批量预算被低估。"""
 
     return len(input_text.encode("utf-8"))
+
+
+def _retry_delay(attempt: int) -> float:
+    if attempt < len(RETRY_DELAYS_SECONDS):
+        return RETRY_DELAYS_SECONDS[attempt]
+    return RETRY_DELAYS_SECONDS[-1] * (2 ** (attempt - len(RETRY_DELAYS_SECONDS) + 1))
 
 
 def _request_error(error: Exception) -> EmbeddingError:

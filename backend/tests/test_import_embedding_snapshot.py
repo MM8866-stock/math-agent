@@ -74,6 +74,10 @@ async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
     assert snapshot["embedding_version"] == "embedding-v1"
     assert snapshot["max_input_tokens"] == 128
     assert snapshot["batch_token_budget"] == 256
+    assert snapshot["batch_size"] == 16
+    assert snapshot["max_concurrency"] == 1
+    assert snapshot["timeout_seconds"] == 60
+    assert snapshot["max_attempts"] == 3
     assert "api_url" not in snapshot
     assert "api_key" not in snapshot
     assert "api_key_ciphertext" not in snapshot
@@ -573,13 +577,13 @@ async def _seed_active_binding(db_session, *, version: str, config_version: int 
             "vector_text_version": "question-v1",
             "api_path": "/embeddings",
         },
+        embedding_version=version,
         config_version=config_version,
         status=ModelBindingStatus.active,
         is_enabled=True,
         created_by=USER_ID,
         updated_by=USER_ID,
     )
-    binding.parameters["vector_text_version"] = version
     db_session.add(binding)
     await db_session.flush()
     return binding

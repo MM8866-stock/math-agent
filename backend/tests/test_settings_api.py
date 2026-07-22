@@ -767,6 +767,7 @@ async def test_admin_lists_empty_model_binding_purposes(http_client):
             "ready": None,
             "draft": None,
             "versions": [],
+            "latest_rebuild": None,
         }
     ]
 
@@ -801,7 +802,7 @@ async def test_admin_creates_immutable_embedding_binding_versions(http_client):
     second = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
         headers=headers,
-        json=_binding_draft(provider["id"], model_name="custom-embedding-model"),
+        json=_binding_draft(provider["id"]),
     )
 
     assert first.status_code == 201
@@ -811,7 +812,7 @@ async def test_admin_creates_immutable_embedding_binding_versions(http_client):
     assert first.json()["status"] == "draft"
     assert first.json()["parameters"] == _binding_draft(provider["id"])["parameters"]
     assert second.json()["config_version"] == 2
-    assert second.json()["model_name"] == "custom-embedding-model"
+    assert second.json()["model_name"] == "Qwen/Qwen3-Embedding-8B"
     assert "api_key" not in first.text
 
     listed = await http_client.get(
@@ -831,8 +832,11 @@ async def test_admin_creates_immutable_embedding_binding_versions(http_client):
         ).all()
     assert [binding.model_name for binding in stored] == [
         "Qwen/Qwen3-Embedding-8B",
-        "custom-embedding-model",
+        "Qwen/Qwen3-Embedding-8B",
     ]
+    assert stored[0].parameters["vector_text_version"] == "question-v1"
+    assert stored[1].parameters["vector_text_version"] == "question-v1"
+    assert stored[0].embedding_version != stored[1].embedding_version
     assert stored[0].status == ModelBindingStatus.draft
 
 
@@ -895,7 +899,7 @@ async def test_embedding_binding_rejects_invalid_strict_parameters(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_name", ["", "   "])
+@pytest.mark.parametrize("model_name", ["", "   ", "custom-embedding-model"])
 async def test_embedding_binding_rejects_empty_model_name(http_client, model_name):
     provider = await _create_provider(http_client)
 
@@ -962,7 +966,7 @@ async def test_concurrent_embedding_drafts_receive_monotonic_versions(http_clien
             http_client.post(
                 "/api/v1/settings/model-bindings/question-embedding/drafts",
                 headers=headers,
-                json=_binding_draft(provider["id"], model_name=f"model-{index}"),
+                json=_binding_draft(provider["id"]),
             )
             for index in range(4)
         ]
@@ -992,7 +996,7 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
     draft = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"], model_name="configured-model"),
+        json=_binding_draft(provider["id"]),
     )
 
     response = await http_client.post(
@@ -1003,12 +1007,12 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
 
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
-    assert response.json()["model_name"] == "configured-model"
+    assert response.json()["model_name"] == "Qwen/Qwen3-Embedding-8B"
     assert captured == {
         "url": "https://api.siliconflow.cn/v1/embeddings",
         "authorization": "Bearer sk-provider-sensitive-1234",
         "payload": {
-            "model": "configured-model",
+            "model": "Qwen/Qwen3-Embedding-8B",
             "input": "求解方程：2x + 3 = 7。",
             "dimensions": 1024,
             "encoding_format": "float",
@@ -1033,7 +1037,7 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
     assert succeeded.request_id is None
     assert "embedding-request-123" not in json.dumps(succeeded.evidence)
     assert succeeded.evidence is not None
-    assert succeeded.evidence["model_name"] == "configured-model"
+    assert succeeded.evidence["model_name"] == "Qwen/Qwen3-Embedding-8B"
     assert "response_model" not in succeeded.evidence
     serialized = json.dumps(
         [{"changes": event.changes, "evidence": event.evidence} for event in events]
@@ -1233,7 +1237,7 @@ async def test_embedding_binding_drops_malicious_response_evidence(
     draft = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"], model_name="configured-model"),
+        json=_binding_draft(provider["id"]),
     )
 
     response = await http_client.post(
@@ -1266,7 +1270,7 @@ async def test_embedding_binding_drops_malicious_response_evidence(
         event for event in events if event.action == "model_binding.test_succeeded"
     )
     assert succeeded.request_id is None
-    assert succeeded.evidence["model_name"] == "configured-model"
+    assert succeeded.evidence["model_name"] == "Qwen/Qwen3-Embedding-8B"
 
 
 @pytest.mark.asyncio
@@ -1334,7 +1338,7 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
-        model_name="configured-model",
+        model_name="Qwen/Qwen3-Embedding-8B",
         parameters=_binding_draft(str(provider.id))["parameters"],
         config_version=1,
         status=ModelBindingStatus.draft,
@@ -1381,7 +1385,7 @@ async def _seed_direct_binding(db_session, *, ciphertext: bytes):
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
-        model_name="configured-model",
+        model_name="Qwen/Qwen3-Embedding-8B",
         parameters=_binding_draft(str(provider.id))["parameters"],
         config_version=1,
         status=ModelBindingStatus.draft,
@@ -1469,7 +1473,7 @@ async def test_embedding_binding_test_leaves_active_binding_unchanged(http_clien
     draft = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"], model_name="candidate-model"),
+        json=_binding_draft(provider["id"]),
     )
 
     await http_client.post(

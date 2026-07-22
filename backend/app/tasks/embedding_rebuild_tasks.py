@@ -21,6 +21,7 @@ from app.services.questions.embeddings import (
 )
 from app.services.settings.embedding_rebuilds import (
     embedding_text,
+    recoverable_embedding_rebuild_ids,
     run_embedding_rebuild,
 )
 from app.services.settings.model_providers import get_model_http_gateway
@@ -42,37 +43,71 @@ def dispatch_embedding_rebuild(rebuild_id: str):
             )
             return
         try:
-            binding = session.get(ModelBinding, rebuild.new_binding_id)
-            provider = session.get(ModelProvider, binding.provider_id)
-            revision = session.scalar(
-                select(ModelProviderRevision).where(
-                    ModelProviderRevision.provider_id == provider.id,
-                    ModelProviderRevision.provider_version == provider.version,
+            client = None
+
+            def embed_many(questions, *, cancel_requested, heartbeat):
+                nonlocal client
+                if client is None:
+                    current = session.get(EmbeddingRebuildJob, parsed_id)
+                    binding = session.get(ModelBinding, current.new_binding_id)
+                    provider = session.get(ModelProvider, binding.provider_id)
+                    revision = session.scalar(
+                        select(ModelProviderRevision).where(
+                            ModelProviderRevision.provider_id == provider.id,
+                            ModelProviderRevision.provider_version == provider.version,
+                        )
+                    )
+                    snapshot = EmbeddingBindingSnapshot.from_models(binding, revision)
+                    resolved = resolve_embedding_binding(
+                        session,
+                        saved_snapshot=snapshot.to_stage_state(),
+                    )
+                    client = EmbeddingClient(
+                        config=resolved.client_config,
+                        gateway=get_model_http_gateway(),
+                    )
+                return asyncio.run(
+                    client.embed(
+                        [embedding_text(question) for question in questions],
+                        cancel_requested=cancel_requested,
+                        heartbeat=heartbeat,
+                    )
                 )
-            )
-            snapshot = EmbeddingBindingSnapshot.from_models(binding, revision)
-            resolved = resolve_embedding_binding(
+
+            run_embedding_rebuild(
                 session,
-                saved_snapshot=snapshot.to_stage_state(),
+                parsed_id,
+                embed_many=embed_many,
             )
-            client = EmbeddingClient(
-                config=resolved.client_config,
-                gateway=get_model_http_gateway(),
-            )
-
-            def embed(question):
-                return asyncio.run(client.embed([embedding_text(question)]))[0]
-
-            run_embedding_rebuild(session, parsed_id, embed=embed)
         except Exception:
             session.rollback()
             rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True)
-            if rebuild is None:
+            if rebuild is None or rebuild.status in {
+                EmbeddingRebuildStatus.completed,
+                EmbeddingRebuildStatus.cancelled,
+            }:
                 return
-            binding = session.get(ModelBinding, rebuild.new_binding_id, with_for_update=True)
+            binding = session.get(
+                ModelBinding, rebuild.new_binding_id, with_for_update=True
+            )
+            if binding is not None and binding.status is ModelBindingStatus.active:
+                session.rollback()
+                return
+            if rebuild.status is EmbeddingRebuildStatus.failed:
+                session.rollback()
+                return
             rebuild.status = EmbeddingRebuildStatus.failed
             rebuild.current_error = "embedding rebuild worker failed"
             rebuild.failed_count = max(rebuild.failed_count, 1)
             if binding is not None:
                 binding.status = ModelBindingStatus.failed
             session.commit()
+
+
+@celery_app.task(name="app.tasks.reconcile_embedding_rebuilds")
+def reconcile_embedding_rebuilds(limit: int = 100):
+    with SyncSessionLocal() as session:
+        rebuild_ids = recoverable_embedding_rebuild_ids(session, limit=limit)
+    for rebuild_id in rebuild_ids:
+        dispatch_embedding_rebuild.delay(str(rebuild_id))
+    return {"dispatched_count": len(rebuild_ids)}

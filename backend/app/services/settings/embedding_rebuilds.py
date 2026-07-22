@@ -5,14 +5,17 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Connection
 
 from app.api.dependencies import Identity, UserRole
 from app.models import (
     AuditEvent,
     EmbeddingRebuildJob,
     EmbeddingRebuildStatus,
+    ImportJob,
+    ImportJobStatus,
     ModelBinding,
     ModelBindingStatus,
     Question,
@@ -34,14 +37,14 @@ def create_embedding_rebuild(
 ):
     _require_admin(actor)
     new_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == binding_id)
-        .with_for_update()
+        select(ModelBinding).where(ModelBinding.id == binding_id).with_for_update()
     )
     if new_binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     if new_binding.config_version != expected_version:
-        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding version conflict")
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT, "Model binding version conflict"
+        )
     if new_binding.status is not ModelBindingStatus.ready:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is not ready")
     old_binding = db.scalar(
@@ -53,6 +56,7 @@ def create_embedding_rebuild(
         )
         .with_for_update()
     )
+    db.execute(text("LOCK TABLE questions IN SHARE MODE"))
     total = db.scalar(select(func.count(Question.id))) or 0
     if total == 0:
         if old_binding is not None:
@@ -74,7 +78,9 @@ def create_embedding_rebuild(
         db.commit()
         return None
     if old_binding is None:
-        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Active embedding binding not found")
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT, "Active embedding binding not found"
+        )
     existing = db.scalar(
         select(EmbeddingRebuildJob).where(
             EmbeddingRebuildJob.new_binding_id == new_binding.id,
@@ -114,7 +120,34 @@ def create_embedding_rebuild(
     return rebuild
 
 
-def run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed):
+def run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed=None, embed_many=None):
+    if embed is None and embed_many is None:
+        raise ValueError("an embedding callback is required")
+    lock_key = _rebuild_lock_key(rebuild_id)
+    bind = db.get_bind()
+    lock_connection = (bind.engine if isinstance(bind, Connection) else bind).connect()
+    acquired = False
+    try:
+        acquired = bool(
+            lock_connection.scalar(select(func.pg_try_advisory_lock(lock_key)))
+        )
+        if not acquired:
+            db.expire_all()
+            return db.get(EmbeddingRebuildJob, rebuild_id)
+        return _run_embedding_rebuild(
+            db,
+            rebuild_id,
+            embed=embed,
+            embed_many=embed_many,
+        )
+    finally:
+        db.rollback()
+        if acquired:
+            lock_connection.scalar(select(func.pg_advisory_unlock(lock_key)))
+        lock_connection.close()
+
+
+def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
         .where(EmbeddingRebuildJob.id == rebuild_id)
@@ -138,37 +171,60 @@ def run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed):
     if rebuild.cancel_requested:
         _cancel(db, rebuild, new_binding, version)
         return rebuild
-    if rebuild.status is EmbeddingRebuildStatus.completed:
+    if rebuild.status in {
+        EmbeddingRebuildStatus.completed,
+        EmbeddingRebuildStatus.cancelled,
+        EmbeddingRebuildStatus.failed,
+    }:
         return rebuild
+    if rebuild.status is EmbeddingRebuildStatus.running:
+        rebuild.processed_count = 0
+        rebuild.progress = Decimal("0")
     rebuild.status = EmbeddingRebuildStatus.running
     rebuild.started_at = rebuild.started_at or datetime.now(timezone.utc)
     new_binding.status = ModelBindingStatus.rebuilding
     db.commit()
     question_ids = _target_question_ids(db, rebuild)
-    failures = []
-    for question_id in question_ids:
+    window_size = _embedding_window_size(new_binding) if embed_many is not None else 1
+    failures: list[str] = []
+    for question_id_window in _chunks(question_ids, window_size):
         db.expire_all()
         rebuild = db.get(EmbeddingRebuildJob, rebuild_id)
         if rebuild.cancel_requested:
             new_binding = db.get(ModelBinding, rebuild.new_binding_id)
             _cancel(db, rebuild, new_binding, version)
             return rebuild
-        question = db.get(Question, question_id)
-        if question is None:
+        questions_by_id = {
+            question.id: question
+            for question in db.scalars(
+                select(Question).where(Question.id.in_(question_id_window))
+            ).all()
+        }
+        questions = [
+            questions_by_id[question_id]
+            for question_id in question_id_window
+            if question_id in questions_by_id
+        ]
+        if not questions:
             continue
         try:
-            vector = embed(question)
-            if len(vector) != 1024:
-                raise ValueError("embedding vector dimension is invalid")
-            _upsert_question_embedding(db, question, new_binding, vector)
-            rebuild.processed_count += 1
+            vectors = _embed_questions(
+                questions,
+                embed=embed,
+                embed_many=embed_many,
+                cancel_requested=lambda: _rebuild_cancel_requested(db, rebuild_id),
+                heartbeat=lambda: _rebuild_heartbeat(db, rebuild_id),
+            )
+            for question, vector in zip(questions, vectors, strict=True):
+                _upsert_question_embedding(db, question, new_binding, vector)
+            rebuild.processed_count += len(questions)
             rebuild.progress = Decimal(rebuild.processed_count) / Decimal(
                 rebuild.total_count
             )
             db.commit()
         except Exception:
             db.rollback()
-            failures.append(str(question_id))
+            failures.extend(str(question.id) for question in questions)
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
         .where(EmbeddingRebuildJob.id == rebuild_id)
@@ -179,6 +235,9 @@ def run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed):
         .where(ModelBinding.id == rebuild.new_binding_id)
         .with_for_update()
     )
+    if rebuild.cancel_requested:
+        _cancel(db, rebuild, new_binding, version)
+        return rebuild
     if failures:
         rebuild.status = EmbeddingRebuildStatus.failed
         rebuild.failed_count = len(failures)
@@ -189,22 +248,30 @@ def run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed):
         new_binding.status = ModelBindingStatus.failed
         db.commit()
         return rebuild
-    vector_count = db.scalar(
-        select(func.count(QuestionEmbedding.id)).where(
-            QuestionEmbedding.question_id.is_not(None),
-            QuestionEmbedding.embedding_version == version,
-        )
+    rebuild.status = EmbeddingRebuildStatus.ready_to_switch
+    db.flush()
+    final_failures = _complete_current_question_set(
+        db,
+        rebuild=rebuild,
+        binding=new_binding,
+        embed=embed,
+        embed_many=embed_many,
     )
-    question_count = db.scalar(select(func.count(Question.id))) or 0
-    if vector_count != question_count:
+    db.refresh(rebuild, attribute_names=["cancel_requested"])
+    if rebuild.cancel_requested:
+        _cancel(db, rebuild, new_binding, version)
+        return rebuild
+    if final_failures:
         rebuild.status = EmbeddingRebuildStatus.failed
-        rebuild.failed_count = question_count - (vector_count or 0)
-        rebuild.current_error = "embedding vector count mismatch"
+        rebuild.failed_count = len(final_failures)
+        rebuild.current_error = json.dumps(
+            {"failed_question_ids": final_failures},
+            ensure_ascii=False,
+        )
         new_binding.status = ModelBindingStatus.failed
         db.commit()
         return rebuild
-    rebuild.status = EmbeddingRebuildStatus.ready_to_switch
-    db.flush()
+    question_count = rebuild.total_count
     old_binding = db.scalar(
         select(ModelBinding)
         .where(ModelBinding.id == rebuild.old_binding_id)
@@ -279,7 +346,9 @@ def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
     if rebuild.status is not EmbeddingRebuildStatus.failed:
-        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Embedding rebuild is not failed")
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE, "Embedding rebuild is not failed"
+        )
     binding = db.get(ModelBinding, rebuild.new_binding_id)
     binding.status = ModelBindingStatus.rebuilding
     rebuild.status = EmbeddingRebuildStatus.queued
@@ -297,7 +366,23 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     if binding.status is not ModelBindingStatus.retired:
-        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Binding vectors are still active")
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE, "Binding vectors are still active"
+        )
+    referenced_job = db.scalar(
+        select(ImportJob.id)
+        .where(
+            ImportJob.status.in_([ImportJobStatus.queued, ImportJobStatus.running]),
+            ImportJob.stage_inputs["embedding_binding_snapshot"]["binding_id"].astext
+            == str(binding.id),
+        )
+        .limit(1)
+    )
+    if referenced_job is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Binding vectors are still referenced by an import job",
+        )
     version = _embedding_version(binding)
     deleted = db.execute(
         delete(QuestionEmbedding).where(
@@ -314,6 +399,24 @@ def rebuild_status(db, rebuild_id: uuid.UUID):
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
     return serialize_rebuild(rebuild)
+
+
+def recoverable_embedding_rebuild_ids(db, *, limit: int = 100) -> list[uuid.UUID]:
+    return list(
+        db.scalars(
+            select(EmbeddingRebuildJob.id)
+            .where(
+                EmbeddingRebuildJob.status.in_(
+                    [
+                        EmbeddingRebuildStatus.queued,
+                        EmbeddingRebuildStatus.running,
+                    ]
+                )
+            )
+            .order_by(EmbeddingRebuildJob.created_at, EmbeddingRebuildJob.id)
+            .limit(limit)
+        ).all()
+    )
 
 
 def serialize_rebuild(rebuild):
@@ -345,12 +448,7 @@ def _target_question_ids(db, rebuild):
 
 
 def _upsert_question_embedding(db, question, binding, vector):
-    content = {
-        "question_type": question.question_type.value,
-        "stem_text": question.stem_text,
-        "options_json": question.options_json,
-        "formulas": question.formulas,
-    }
+    content = _question_embedding_content(question)
     statement = insert(QuestionEmbedding).values(
         question_id=question.id,
         embedding_model=binding.model_name,
@@ -389,21 +487,165 @@ def _cancel(db, rebuild, new_binding, version):
 
 
 def embedding_text(question):
-    return build_embedding_text(
-        {
-            "question_type": question.question_type.value,
-            "stem_text": question.stem_text,
-            "options_json": question.options_json,
-            "formulas": question.formulas,
-        }
-    )
+    return build_embedding_text(_question_embedding_content(question))
 
 
 def _embedding_version(binding):
-    version = (binding.parameters or {}).get("vector_text_version")
+    version = binding.embedding_version
     if not isinstance(version, str) or not version:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Embedding version is invalid")
     return version
+
+
+def _complete_current_question_set(
+    db,
+    *,
+    rebuild,
+    binding,
+    embed,
+    embed_many,
+) -> list[str]:
+    db.execute(text("LOCK TABLE questions IN SHARE MODE"))
+    questions = list(db.scalars(select(Question).order_by(Question.id)).all())
+    version = _embedding_version(binding)
+    stored_hashes = dict(
+        db.execute(
+            select(
+                QuestionEmbedding.question_id,
+                QuestionEmbedding.content_hash,
+            ).where(
+                QuestionEmbedding.question_id.is_not(None),
+                QuestionEmbedding.embedding_version == version,
+            )
+        ).all()
+    )
+    present_ids = {
+        question.id
+        for question in questions
+        if stored_hashes.get(question.id)
+        == embedding_content_hash(_question_embedding_content(question))
+    }
+    missing_questions = [
+        question for question in questions if question.id not in present_ids
+    ]
+    failures: list[str] = []
+    for question_window in _chunks(
+        missing_questions,
+        _embedding_window_size(binding) if embed_many is not None else 1,
+    ):
+        try:
+            vectors = _embed_questions(
+                question_window,
+                embed=embed,
+                embed_many=embed_many,
+                cancel_requested=lambda: _rebuild_cancel_requested(db, rebuild.id),
+                heartbeat=lambda: _rebuild_heartbeat(db, rebuild.id),
+            )
+            with db.begin_nested():
+                for question, vector in zip(
+                    question_window,
+                    vectors,
+                    strict=True,
+                ):
+                    _upsert_question_embedding(db, question, binding, vector)
+                db.flush()
+            present_ids.update(question.id for question in question_window)
+        except Exception:
+            failures.extend(str(question.id) for question in question_window)
+    rebuild.total_count = len(questions)
+    rebuild.processed_count = len(present_ids & {question.id for question in questions})
+    rebuild.progress = (
+        Decimal(rebuild.processed_count) / Decimal(rebuild.total_count)
+        if rebuild.total_count
+        else Decimal("1")
+    )
+    if rebuild.processed_count != rebuild.total_count and not failures:
+        failures = [
+            str(question.id) for question in questions if question.id not in present_ids
+        ]
+    return failures
+
+
+def _rebuild_lock_key(rebuild_id: uuid.UUID) -> int:
+    return int.from_bytes(rebuild_id.bytes[:8], "big") & ((1 << 63) - 1)
+
+
+def _embedding_window_size(binding: ModelBinding) -> int:
+    parameters = dict(binding.parameters or {})
+    batch_size = parameters.get("batch_size", 64)
+    max_concurrency = parameters.get("max_concurrency", 1)
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or not 1 <= batch_size <= 64
+        or isinstance(max_concurrency, bool)
+        or not isinstance(max_concurrency, int)
+        or not 1 <= max_concurrency <= 8
+    ):
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Embedding batch configuration is invalid",
+        )
+    return batch_size * max_concurrency
+
+
+def _chunks(values, size: int):
+    for offset in range(0, len(values), size):
+        yield values[offset : offset + size]
+
+
+def _embed_questions(
+    questions,
+    *,
+    embed,
+    embed_many,
+    cancel_requested,
+    heartbeat,
+):
+    if embed_many is not None:
+        vectors = embed_many(
+            questions,
+            cancel_requested=cancel_requested,
+            heartbeat=heartbeat,
+        )
+    else:
+        vectors = [embed(question) for question in questions]
+    if len(vectors) != len(questions):
+        raise ValueError("embedding vector count is invalid")
+    if any(len(vector) != 1024 for vector in vectors):
+        raise ValueError("embedding vector dimension is invalid")
+    return vectors
+
+
+def _rebuild_cancel_requested(db, rebuild_id: uuid.UUID) -> bool:
+    return bool(
+        db.scalar(
+            select(EmbeddingRebuildJob.cancel_requested).where(
+                EmbeddingRebuildJob.id == rebuild_id
+            )
+        )
+    )
+
+
+def _rebuild_heartbeat(db, rebuild_id: uuid.UUID) -> bool:
+    status = db.scalar(
+        select(EmbeddingRebuildJob.status).where(
+            EmbeddingRebuildJob.id == rebuild_id
+        )
+    )
+    return status in {
+        EmbeddingRebuildStatus.running,
+        EmbeddingRebuildStatus.ready_to_switch,
+    }
+
+
+def _question_embedding_content(question) -> dict[str, object]:
+    return {
+        "question_type": question.question_type.value,
+        "stem_text": question.stem_text,
+        "options_json": question.options_json,
+        "formulas": question.formulas,
+    }
 
 
 def _audit(entity_id, action, actor, *, evidence, binding):
@@ -421,4 +663,6 @@ def _audit(entity_id, action, actor, *, evidence, binding):
 
 def _require_admin(actor):
     if actor.role is not UserRole.admin:
-        raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
+        raise BusinessError(
+            ErrorCode.PERMISSION_DENIED, "Administrator permission required"
+        )

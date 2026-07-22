@@ -46,5 +46,9 @@ celery_app.conf.update(
             "task": "app.tasks.reconcile_stale_embeddings",
             "schedule": 60.0,
         },
+        "reconcile-embedding-rebuilds": {
+            "task": "app.tasks.reconcile_embedding_rebuilds",
+            "schedule": 60.0,
+        },
     },
 )
