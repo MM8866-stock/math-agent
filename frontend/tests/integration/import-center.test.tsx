@@ -99,6 +99,7 @@ describe('ImportCenter', () => {
       ),
       http.get(`${BASE}/imports/:jobId`, async ({ params }) => {
         if (params.jobId === 'import-1') await delay(150)
+        if (params.jobId === 'import-2') await delay(80)
         return HttpResponse.json(params.jobId === 'import-1' ? runningJob : secondJob)
       }),
     )
@@ -106,6 +107,8 @@ describe('ImportCenter', () => {
     render(<ImportCenter />)
 
     await user.click(await screen.findByRole('button', { name: /2026年黄浦期末/ }))
+    expect(screen.queryByRole('heading', { name: '2026年徐汇期末' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '取消任务' })).not.toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: '2026年黄浦期末' })).toBeVisible()
     await delay(180)
 

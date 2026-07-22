@@ -74,6 +74,9 @@ export function ReviewWorkbench() {
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       selectId(nextId)
       if (nextId) {
+        setContext(null)
+        setDraft(null)
+        setBaseline('')
         await loadContext(nextId)
       } else {
         setContext(null)
@@ -103,6 +106,9 @@ export function ReviewWorkbench() {
     setMobileTab(candidateId ? 'editor' : 'queue')
     if (candidateId) {
       setError(null)
+      setContext(null)
+      setDraft(null)
+      setBaseline('')
       void loadContext(candidateId)
     } else {
       setContext(null)

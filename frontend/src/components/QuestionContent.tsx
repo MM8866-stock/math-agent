@@ -74,7 +74,8 @@ function renderMath(text: string): ReactNode[] {
     if (index > cursor) nodes.push(text.slice(cursor, index))
     const token = match[0]
     const block = token.startsWith('$$') || token.startsWith('\\[')
-    const source = token.slice(2, -2)
+    const delimiterLength = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2
+    const source = token.slice(delimiterLength, -delimiterLength)
     nodes.push(
       block ? (
         <BlockMath key={`${index}-${token}`} math={source} renderError={() => <code>{token}</code>} />

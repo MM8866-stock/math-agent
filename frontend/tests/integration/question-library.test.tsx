@@ -136,6 +136,7 @@ describe('question library and detail', () => {
 
     await screen.findByRole('heading', { name: '题目详情' })
     expect(container.querySelector('.katex')).not.toBeNull()
+    expect(container.querySelector('annotation')?.textContent).toBe('x^2+1')
     expect(screen.getByText('images/p1.png')).toBeVisible()
     expect(screen.getByRole('img', { name: '题图 images/p1.png' })).toHaveAttribute(
       'src',

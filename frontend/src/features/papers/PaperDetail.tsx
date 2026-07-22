@@ -39,6 +39,7 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
   const [questions, setQuestions] = useState<PaperQuestionDto[]>([])
   const [history, setHistory] = useState<ProcessingHistoryDto[]>([])
   const [auditEvents, setAuditEvents] = useState<AuditEventDto[]>([])
+  const [auditError, setAuditError] = useState<string | null>(null)
   const [tab, setTab] = useState<DetailTab>('questions')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -72,14 +73,17 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
           getPaper(paperId),
           getPaperQuestions(paperId),
           getPaperProcessingHistory(paperId),
-          getPaperAuditEvents(paperId),
+          getPaperAuditEvents(paperId)
+            .then((result) => ({ result, error: null }))
+            .catch((auditLoadError) => ({ result: { items: [] }, error: toErrorView(auditLoadError).message })),
         ])
         if (cancelled) return
         setPaper(paperResult)
         setDraft(toPatch(paperResult))
         setQuestions(questionResult.items)
         setHistory(historyResult.items)
-        setAuditEvents(auditResult.items)
+        setAuditEvents(auditResult.result.items)
+        setAuditError(auditResult.error)
       } catch (loadError) {
         if (!cancelled) setError(toErrorView(loadError).message)
       } finally {
@@ -128,12 +132,15 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
     setError(null)
     try {
       await deletePaperHistoricalResults(paperId)
-      const [historyResult, auditResult] = await Promise.all([
-        getPaperProcessingHistory(paperId),
-        getPaperAuditEvents(paperId),
-      ])
+      const historyResult = await getPaperProcessingHistory(paperId)
       setHistory(historyResult.items)
-      setAuditEvents(auditResult.items)
+      try {
+        const auditResult = await getPaperAuditEvents(paperId)
+        setAuditEvents(auditResult.items)
+        setAuditError(null)
+      } catch (auditRefreshError) {
+        setAuditError(toErrorView(auditRefreshError).message)
+      }
       setCleanupOpen(false)
     } catch (cleanupError) {
       setError(toErrorView(cleanupError).message)
@@ -215,7 +222,7 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
               <ProcessingHistory items={history} deletingId={deletingId} canDelete={currentUser.role === 'admin'} onDelete={setDeleteTarget} />
             </div>
           ) : null}
-          {tab === 'audit' ? <AuditEvents items={auditEvents} /> : null}
+          {tab === 'audit' ? <AuditEvents items={auditEvents} error={auditError} /> : null}
         </div>
       </section>
 
@@ -270,7 +277,7 @@ function SourceInformation({ paper }: { paper: PaperDto }) {
     ['源文件', source.original_filename],
     ['来源链接', source.source_url],
   ].filter((row): row is [string, string] => Boolean(row[1]))
-  if (rows.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无可展示的来源信息</p>
+  if (rows.length === 0 && !source.standard_file_id) return <p className="py-8 text-center text-sm text-slate-500">暂无可展示的来源信息</p>
   return (
     <div className="space-y-5">
     <dl className="grid grid-cols-[90px_1fr] gap-3 text-sm">
@@ -288,9 +295,11 @@ function SourceInformation({ paper }: { paper: PaperDto }) {
   )
 }
 
-function AuditEvents({ items }: { items: AuditEventDto[] }) {
-  if (!items.length) return <p className="py-8 text-center text-sm text-slate-500">暂无审计记录</p>
+function AuditEvents({ items, error }: { items: AuditEventDto[]; error: string | null }) {
+  if (!items.length) return <p className={`py-8 text-center text-sm ${error ? 'text-red-700' : 'text-slate-500'}`}>{error || '暂无审计记录'}</p>
   return (
+    <div className="space-y-3">
+    {error ? <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
     <ol className="space-y-3">
       {items.map((item) => (
         <li key={item.id} className="rounded-lg border border-slate-200 p-4">
@@ -303,6 +312,7 @@ function AuditEvents({ items }: { items: AuditEventDto[] }) {
         </li>
       ))}
     </ol>
+    </div>
   )
 }
 

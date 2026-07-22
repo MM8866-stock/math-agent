@@ -185,4 +185,18 @@ describe('paper library and detail', () => {
     expect(screen.queryByRole('button', { name: '删除结果' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '清理全部历史结果' })).not.toBeInTheDocument()
   })
+
+  it('keeps the core detail available when audit loading fails', async () => {
+    server.use(
+      http.get(`${BASE}/papers/:paperId/audit-events`, () =>
+        HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'audit unavailable' } }, { status: 500 }),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<PaperDetail paperId="paper-1" />)
+
+    expect(await screen.findByRole('heading', { name: '2026年徐汇期末' })).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: '审计记录' }))
+    expect(screen.getByText('操作失败，请稍后重试。')).toBeVisible()
+  })
 })

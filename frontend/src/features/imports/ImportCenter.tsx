@@ -59,6 +59,7 @@ export function ImportCenter() {
   const [discovery, setDiscovery] = useState<ZjwBatchDto | null>(null)
   const [cancellingDiscovery, setCancellingDiscovery] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const [discoveryPollCycle, setDiscoveryPollCycle] = useState(0)
   const selectedIdRef = useRef<string | null>(null)
   const listRequestRef = useRef(0)
   const detailRequestRef = useRef(0)
@@ -92,14 +93,17 @@ export function ImportCenter() {
           if (request === discoveryRequestRef.current) setDiscovery(result)
         })
         .catch((pollError) => {
-          if (request === discoveryRequestRef.current) setError(toErrorView(pollError).message)
+          if (request === discoveryRequestRef.current) {
+            setError(`${toErrorView(pollError).message}，将自动重试采集状态。`)
+            setDiscoveryPollCycle((value) => value + 1)
+          }
         })
     }, 1000)
     return () => {
       window.clearTimeout(timer)
       discoveryRequestRef.current += 1
     }
-  }, [discovery])
+  }, [discovery, discoveryPollCycle])
 
   const load = useCallback(async (
     nextFilters: ImportListParams,
@@ -118,6 +122,7 @@ export function ImportCenter() {
         (preferredId && result.items.some((job) => job.id === preferredId) && preferredId) ||
         result.items[0]?.id ||
         null
+      if (selectedIdRef.current !== nextSelected) setDetail(null)
       selectId(nextSelected)
       if (nextSelected) {
         await loadDetail(nextSelected)
@@ -146,6 +151,10 @@ export function ImportCenter() {
   }, [load])
 
   const selectJob = async (jobId: string) => {
+    if (selectedIdRef.current !== jobId) {
+      detailRequestRef.current += 1
+      setDetail(null)
+    }
     selectId(jobId)
     setError(null)
     await loadDetail(jobId)
@@ -330,6 +339,10 @@ export function ImportCenter() {
                       当前阶段处理失败，请查看审计记录或重试失败阶段。
                     </div>
                   ) : null}
+                </section>
+              ) : selectedId ? (
+                <section aria-label="正在加载任务详情" className="flex min-h-64 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">
+                  正在加载任务详情
                 </section>
               ) : null}
             </div>

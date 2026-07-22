@@ -120,6 +120,7 @@ describe('review workbench', () => {
       ),
       http.get(`${BASE}/question-candidates/:candidateId/review-context`, async ({ params }) => {
         if (params.candidateId === 'candidate-1') await delay(150)
+        if (params.candidateId === 'candidate-2') await delay(80)
         return HttpResponse.json(
           contextFor(String(params.candidateId), params.candidateId === 'candidate-1' ? '第一道候选题' : '第二道候选题'),
         )
@@ -129,6 +130,7 @@ describe('review workbench', () => {
     render(<ReviewWorkbench />)
 
     await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
+    expect(screen.queryByRole('button', { name: '通过并保存' })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
     await delay(180)
 
