@@ -296,6 +296,22 @@ start_apps
             self.assertIn("http:http://127.0.0.1:3000/imports", completed.stdout)
             self.assertIn("celery-ready", completed.stdout)
 
+    def test_health_hosts_are_connectable_and_ipv6_urls_are_bracketed(self) -> None:
+        body = f"""
+source {shlex.quote(str(SCRIPT))}
+[[ "$(bind_host_for '[::1]')" == '::1' ]]
+[[ "$(probe_host_for '0.0.0.0')" == '127.0.0.1' ]]
+[[ "$(probe_host_for '::')" == '::1' ]]
+[[ "$(http_url_for '0.0.0.0' 8123 '/api/v1/health')" == 'http://127.0.0.1:8123/api/v1/health' ]]
+[[ "$(http_url_for '::' 8123 '/api/v1/health')" == 'http://[::1]:8123/api/v1/health' ]]
+[[ "$(http_url_for '[::1]' 3000 '/imports')" == 'http://[::1]:3000/imports' ]]
+API_HOST='::1'
+API_PORT=8123
+[[ "$(backend_internal_url)" == 'http://[::1]:8123' ]]
+"""
+        completed = self._run_bash(body)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_failed_start_rolls_back_only_this_invocation(self) -> None:
         body = f"""
 source {shlex.quote(str(SCRIPT))}
@@ -335,12 +351,21 @@ validate_api_binding
 printf 'bypass-zero-allowed\n'
 TEST_AUTH_BYPASS=1
 if validate_api_binding; then exit 23; fi
+API_HOST=127.0.0.1
+FRONTEND_HOST=0.0.0.0
+SKIP_FRONTEND=0
+if validate_api_binding; then exit 24; fi
+SKIP_FRONTEND=1
+validate_api_binding
+printf 'skipped-frontend-allowed\n'
 """
             completed = self._run_bash(body)
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertIn("flags=1:1:1", completed.stdout)
             self.assertIn("bypass-zero-allowed", completed.stdout)
+            self.assertIn("skipped-frontend-allowed", completed.stdout)
             self.assertIn("AUTH_BYPASS_FOR_TEST=1", completed.stderr)
+            self.assertIn("同源 API rewrite", completed.stderr)
 
     def test_busy_solo_worker_readiness_uses_process_and_startup_log(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

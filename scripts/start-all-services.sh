@@ -478,7 +478,9 @@ stop_managed_process() {
 }
 
 is_port_listening() {
-  "${VENV_PYTHON}" - "$1" "$2" <<'PY'
+  local probe_host
+  probe_host="$(probe_host_for "$1")"
+  "${VENV_PYTHON}" - "${probe_host}" "$2" <<'PY'
 import socket
 import sys
 
@@ -542,14 +544,54 @@ wait_for_celery() {
 }
 
 is_loopback_host() {
-  case "$1" in
-    127.0.0.1|localhost|::1|'[::1]') return 0 ;;
+  local host
+  host="$(bind_host_for "$1")"
+  case "${host}" in
+    127.0.0.1|localhost|::1) return 0 ;;
     *) return 1 ;;
   esac
 }
 
+bind_host_for() {
+  local host=$1
+  if [[ "${host}" == \[*\] ]]; then
+    host="${host#\[}"
+    host="${host%\]}"
+  fi
+  printf '%s' "${host}"
+}
+
+probe_host_for() {
+  local host
+  host="$(bind_host_for "$1")"
+  case "${host}" in
+    0.0.0.0) host=127.0.0.1 ;;
+    ::) host=::1 ;;
+  esac
+  printf '%s' "${host}"
+}
+
+http_url_for() {
+  local host
+  local port=$2
+  local path=${3-}
+  host="$(probe_host_for "$1")"
+  if [[ "${host}" == *:* ]]; then
+    host="[${host}]"
+  fi
+  printf 'http://%s:%s%s' "${host}" "${port}" "${path}"
+}
+
 validate_api_binding() {
-  if is_loopback_host "${API_HOST}"; then
+  local api_exposed=0
+  local frontend_exposed=0
+  if ! is_loopback_host "${API_HOST}"; then
+    api_exposed=1
+  fi
+  if (( ! SKIP_FRONTEND )) && ! is_loopback_host "${FRONTEND_HOST}"; then
+    frontend_exposed=1
+  fi
+  if (( ! api_exposed && ! frontend_exposed )); then
     return 0
   fi
   local bypass
@@ -559,7 +601,11 @@ validate_api_binding() {
     return 1
   fi
   if [[ "${bypass}" == "1" ]]; then
-    echo "AUTH_BYPASS_FOR_TEST=1 时禁止把 API 绑定到非回环地址 ${API_HOST}。" >&2
+    if (( api_exposed )); then
+      echo "AUTH_BYPASS_FOR_TEST=1 时禁止把 API 绑定到非回环地址 ${API_HOST}。" >&2
+    else
+      echo "AUTH_BYPASS_FOR_TEST=1 时禁止把前端绑定到非回环地址 ${FRONTEND_HOST}；同源 API rewrite 会暴露后端。" >&2
+    fi
     return 1
   fi
 }
@@ -569,14 +615,7 @@ backend_internal_url() {
     printf '%s' "${BACKEND_INTERNAL_URL%/}"
     return
   fi
-  local host=${API_HOST}
-  case "${host}" in
-    0.0.0.0|'::'|'[::]') host=127.0.0.1 ;;
-  esac
-  if [[ "${host}" == *:* && "${host}" != \[*\] ]]; then
-    host="[${host}]"
-  fi
-  printf 'http://%s:%s' "${host}" "${API_PORT}"
+  http_url_for "${API_HOST}" "${API_PORT}"
 }
 
 run_migrate() {
@@ -602,6 +641,8 @@ start_infra() {
 }
 
 start_apps() {
+  local api_health_url
+  local frontend_url
   require_backend_env || return
   require_backend_venv || return
   validate_health_settings || return
@@ -615,8 +656,11 @@ start_apps() {
     echo "[migrate] 跳过（--skip-migrate）"
   fi
 
+  api_health_url="$(http_url_for "${API_HOST}" "${API_PORT}" "/api/v1/health")"
+  frontend_url="$(http_url_for "${FRONTEND_HOST}" "${FRONTEND_PORT}" "/imports")"
+
   if is_port_listening "${API_HOST}" "${API_PORT}" && ! service_is_managed_running api; then
-    if curl --silent --fail --max-time 2 "http://${API_HOST}:${API_PORT}/api/v1/health" >/dev/null 2>&1; then
+    if curl --silent --fail --max-time 2 "${api_health_url}" >/dev/null 2>&1; then
       echo "[skip] api: 已复用健康的非托管服务 ${API_HOST}:${API_PORT}"
     else
       echo "端口 ${API_HOST}:${API_PORT} 已被其他进程占用，且 API 健康检查失败。" >&2
@@ -626,7 +670,7 @@ start_apps() {
     start_managed_process api "${BACKEND_DIR}" "$(signature_for api)" \
       env OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES \
       "${VENV_PYTHON}" -m uvicorn app.main:app \
-      --host "${API_HOST}" --port "${API_PORT}" || return
+      --host "$(bind_host_for "${API_HOST}")" --port "${API_PORT}" || return
   fi
 
   claim_celery_lock || return
@@ -650,7 +694,7 @@ start_apps() {
 
   if (( ! SKIP_FRONTEND )); then
     if is_port_listening "${FRONTEND_HOST}" "${FRONTEND_PORT}" && ! service_is_managed_running frontend; then
-      if curl --silent --fail --max-time 2 "http://${FRONTEND_HOST}:${FRONTEND_PORT}/imports" >/dev/null 2>&1; then
+      if curl --silent --fail --max-time 2 "${frontend_url}" >/dev/null 2>&1; then
         echo "[skip] frontend: 已复用可访问的非托管服务 ${FRONTEND_HOST}:${FRONTEND_PORT}"
       else
         echo "端口 ${FRONTEND_HOST}:${FRONTEND_PORT} 已被其他进程占用，且 /imports 不可访问。" >&2
@@ -663,25 +707,25 @@ start_apps() {
       fi
       start_managed_process frontend "${FRONTEND_DIR}" "$(signature_for frontend)" \
         env "PATH=${PATH}" "BACKEND_INTERNAL_URL=$(backend_internal_url)" \
-        npm run dev -- --hostname "${FRONTEND_HOST}" --port "${FRONTEND_PORT}" || return
+        npm run dev -- --hostname "$(bind_host_for "${FRONTEND_HOST}")" --port "${FRONTEND_PORT}" || return
     fi
   else
     echo "[frontend] 跳过（--skip-frontend）"
   fi
 
   wait_for_port api "${API_HOST}" "${API_PORT}" || return
-  wait_for_http api "http://${API_HOST}:${API_PORT}/api/v1/health" || return
+  wait_for_http api "${api_health_url}" || return
   wait_for_celery || return
   if (( ! SKIP_FRONTEND )); then
     wait_for_port frontend "${FRONTEND_HOST}" "${FRONTEND_PORT}" || return
-    wait_for_http frontend "http://${FRONTEND_HOST}:${FRONTEND_PORT}/imports" || return
+    wait_for_http frontend "${frontend_url}" || return
   fi
 
   echo
   echo "全部服务已就绪："
-  echo "  API      http://${API_HOST}:${API_PORT}/api/v1/health"
+  echo "  API      ${api_health_url}"
   if (( ! SKIP_FRONTEND )); then
-    echo "  Frontend http://${FRONTEND_HOST}:${FRONTEND_PORT}/imports"
+    echo "  Frontend ${frontend_url}"
   fi
   echo "  日志目录 ${LOG_DIR}"
 }
@@ -706,6 +750,7 @@ print_service_status_line() {
   local managed="no"
   local alive="no"
   local listening="no"
+  local probe_host
   if read_process_record "${service_name}"; then
     process_id=${MANAGED_PID}
     managed="yes"
@@ -716,9 +761,10 @@ print_service_status_line() {
     fi
   fi
   if [[ -n "${host}" && -n "${port}" ]]; then
+    probe_host="$(probe_host_for "${host}")"
     if [[ -x "${VENV_PYTHON}" ]] && is_port_listening "${host}" "${port}"; then
       listening="yes"
-    elif (echo >/dev/tcp/"${host}"/"${port}") >/dev/null 2>&1; then
+    elif (echo >/dev/tcp/"${probe_host}"/"${port}") >/dev/null 2>&1; then
       listening="yes"
     fi
   fi
@@ -727,6 +773,8 @@ print_service_status_line() {
 }
 
 cmd_status() {
+  local api_health_url
+  api_health_url="$(http_url_for "${API_HOST}" "${API_PORT}" "/api/v1/health")"
   echo "基础设施（dev-services）:"
   if [[ -x "${DEV_SERVICES_SCRIPT}" ]]; then
     "${DEV_SERVICES_SCRIPT}" status || true
@@ -738,7 +786,7 @@ cmd_status() {
   print_service_status_line api "${API_HOST}" "${API_PORT}"
   print_service_status_line celery "" ""
   print_service_status_line frontend "${FRONTEND_HOST}" "${FRONTEND_PORT}"
-  if curl --silent --fail --max-time 2 "http://${API_HOST}:${API_PORT}/api/v1/health" >/dev/null 2>&1; then
+  if curl --silent --fail --max-time 2 "${api_health_url}" >/dev/null 2>&1; then
     echo "  health    API ok"
   else
     echo "  health    API unreachable"

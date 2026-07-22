@@ -183,6 +183,45 @@ class RepositoryPreflightTests(unittest.TestCase):
                 [Finding(rule="sensitive_assignment_with_value", path="unsafe.env")],
             )
 
+    def test_rejects_redis_query_credentials_but_allows_safe_options(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            safe = self._write(
+                root,
+                "safe.env",
+                "REDIS_URL=rediss://redis:6379/0?socket_timeout=1\n",
+            )
+            placeholder = self._write(
+                root,
+                "placeholder.env",
+                'REDIS_URL="redis://redis:6379/0?password=${REDIS_PASSWORD}"\n',
+            )
+            unsafe = self._write(
+                root,
+                "unsafe.env",
+                "REDIS_URL=redis://redis:6379/0?password=real-production-secret\n",
+            )
+            encoded = self._write(
+                root,
+                "encoded.env",
+                "REDIS_URL=redis://redis:6379/0?password=real%2Dproduction%2Dsecret\n",
+            )
+
+            self.assertEqual(collect_findings(root, paths=[safe, placeholder]), [])
+            self.assertEqual(
+                collect_findings(root, paths=[unsafe, encoded]),
+                [
+                    Finding(
+                        rule="sensitive_assignment_with_value",
+                        path="encoded.env",
+                    ),
+                    Finding(
+                        rule="sensitive_assignment_with_value",
+                        path="unsafe.env",
+                    ),
+                ],
+            )
+
     def test_rejects_tracked_env_basename(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

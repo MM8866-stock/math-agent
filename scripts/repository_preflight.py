@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -302,7 +302,16 @@ def _is_safe_sensitive_assignment(key: str, raw_value: str) -> bool:
             parsed = urlsplit(value)
         except ValueError:
             return False
-        return parsed.username is None and parsed.password is None
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        for query_key, query_value in parse_qsl(
+            parsed.query,
+            keep_blank_values=True,
+        ):
+            is_credential = query_key.lower() in {"password", "username"}
+            if is_credential and not _is_placeholder_value(query_value):
+                return False
+        return True
     return False
 
 
