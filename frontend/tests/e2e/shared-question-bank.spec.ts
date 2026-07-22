@@ -83,8 +83,11 @@ test('routes active, provisional and required questions to their approved views'
     await route.fulfill({ json: reviewContext(candidateId) })
   })
   await page.goto('/reviews')
+  const mobileQueueTab = page.getByRole('button', { name: '队列' })
+  if (await mobileQueueTab.isVisible()) await mobileQueueTab.click()
   await expect(page.getByText('必须审核 · 1')).toBeVisible()
   await expect(page.getByText('建议复核 · 1')).toBeVisible()
+  if (await mobileQueueTab.isVisible()) await page.getByRole('button', { name: '编辑' }).click()
   await expect(page.getByLabel('候选题编辑')).toBeVisible()
   await expect(page.getByText('审核解析正文')).not.toBeVisible()
 })
@@ -127,6 +130,7 @@ test('administrator can resplit a paper and delete a historical result', async (
     historyItem('job-current', true, 'succeeded'),
     historyItem('job-old', false, 'failed'),
   ] } }))
+  await page.route(`${BASE}/papers/paper-1/audit-events`, async (route) => route.fulfill({ json: { items: [] } }))
   await page.route(`${BASE}/import-jobs/job-old/result`, async (route) => {
     historyDeleted = true
     await route.fulfill({ json: { deleted: { artifacts: 2 } } })

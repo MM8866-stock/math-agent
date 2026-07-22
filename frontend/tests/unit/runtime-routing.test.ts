@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import nextConfig from '../../next.config'
-import {
-  BROWSER_API_BASE_URL,
-  buildApiRewriteDestination,
-  resolveBackendInternalUrl,
-} from '@/lib/api/runtime'
+import { BROWSER_API_BASE_URL } from '@/lib/api/runtime'
+import { buildApiRewriteDestination, resolveBackendInternalUrl } from '@/lib/api/runtime.server'
 
 describe('same-origin runtime routing', () => {
   it('keeps the browser API base relative and same-origin', () => {

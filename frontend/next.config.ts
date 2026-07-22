@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-import { buildApiRewriteDestination } from "./src/lib/api/runtime";
+import { buildApiRewriteDestination } from "./src/lib/api/runtime.server";
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: ["127.0.0.1", "localhost"],
