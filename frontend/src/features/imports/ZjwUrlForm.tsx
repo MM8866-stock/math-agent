@@ -64,11 +64,11 @@ export function ZjwUrlForm({
             disabled={disabled}
             onChange={(event) => onAutoPaginateChange(event.target.checked)}
           />
-          自动翻页
+          在预算内自动翻页
         </label>
       </div>
       <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-        列表页会持续自动翻页并采集全部试卷，运行时间可能较长，可在导入中心随时取消。
+        当前受限采集每批最多扫描 2 个列表页、新建 3 张试卷；达到预算后会正常结束，可在导入中心提前取消。
       </p>
     </div>
   )

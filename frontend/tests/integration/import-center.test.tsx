@@ -29,6 +29,13 @@ const runningJob = {
   },
 }
 
+const secondJob = {
+  ...runningJob,
+  id: 'import-2',
+  paper_id: 'paper-2',
+  paper_title: '2026年黄浦期末',
+}
+
 let cancelRequested = false
 let slowRefresh = false
 
@@ -83,5 +90,51 @@ describe('ImportCenter', () => {
 
     await waitFor(() => expect(cancelRequested).toBe(true))
     expect((await screen.findAllByText('已取消')).length).toBeGreaterThan(0)
+  })
+
+  it('ignores a stale detail response after another job is selected', async () => {
+    server.use(
+      http.get(`${BASE}/imports`, () =>
+        HttpResponse.json({ items: [runningJob, secondJob], total: 2, page: 1, page_size: 20 }),
+      ),
+      http.get(`${BASE}/imports/:jobId`, async ({ params }) => {
+        if (params.jobId === 'import-1') await delay(150)
+        return HttpResponse.json(params.jobId === 'import-1' ? runningJob : secondJob)
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ImportCenter />)
+
+    await user.click(await screen.findByRole('button', { name: /2026年黄浦期末/ }))
+    expect(await screen.findByRole('heading', { name: '2026年黄浦期末' })).toBeVisible()
+    await delay(180)
+
+    expect(screen.getByRole('heading', { name: '2026年黄浦期末' })).toBeVisible()
+    expect(screen.queryByRole('heading', { name: '2026年徐汇期末' })).not.toBeInTheDocument()
+  })
+
+  it('loads later pages and reports only counters supplied by the backend', async () => {
+    server.use(
+      http.get(`${BASE}/imports`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') || '1')
+        const item = page === 1
+          ? { ...runningJob, stage_states: { routing: { status: 'succeeded', candidate_count: 7 } } }
+          : secondJob
+        return HttpResponse.json({ items: [item], total: 21, page, page_size: 20 })
+      }),
+      http.get(`${BASE}/imports/:jobId`, ({ params }) =>
+        HttpResponse.json(params.jobId === 'import-1' ? runningJob : secondJob),
+      ),
+    )
+    const user = userEvent.setup()
+    render(<ImportCenter />)
+
+    expect(await screen.findByText('当前页已路由题')).toBeVisible()
+    expect(screen.getByText('7')).toBeVisible()
+    expect(screen.queryByText('待审核')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+
+    expect(await screen.findByRole('button', { name: /2026年黄浦期末/ })).toBeVisible()
+    expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
   })
 })

@@ -63,6 +63,15 @@ export function NewImportDialog({
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : file !== null && localError === null
 
+  const resetForm = () => {
+    setUrls('')
+    setAutoPaginate(true)
+    setFile(null)
+    setPaperTitle('')
+    setLocalError(null)
+    setSubmitError(null)
+  }
+
   const submit = async () => {
     if (!canSubmit || submitting) return
     setSubmitting(true)
@@ -82,6 +91,7 @@ export function NewImportDialog({
         })
         await onImported({ kind: 'pdf', result })
       }
+      resetForm()
       onClose()
     } catch (error) {
       setSubmitError(toErrorView(error).message)

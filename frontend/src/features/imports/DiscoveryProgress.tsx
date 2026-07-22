@@ -8,7 +8,7 @@ export function DiscoveryProgress({ batch, cancelling, onCancel }: { batch: ZjwB
   return (
     <section aria-label="组卷网自动采集进度" className="rounded-xl border border-blue-200 bg-blue-50 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h2 className="font-semibold text-blue-950">{statusLabel(batch.status)}</h2><p className="mt-1 text-sm text-blue-800">列表页会沿真实“下一页”持续采集，重复试卷直接跳过。</p></div>
+        <div><h2 className="font-semibold text-blue-950">{statusLabel(batch.status)}</h2><p className="mt-1 text-sm text-blue-800">在最多 2 个列表页、3 张新试卷的预算内沿“下一页”采集，重复试卷直接跳过。</p></div>
         {active ? <button type="button" disabled={cancelling} onClick={onCancel} className="rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm font-medium text-blue-900 disabled:opacity-50">{cancelling ? '取消中' : '取消自动采集'}</button> : null}
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">

@@ -5,10 +5,11 @@ import { toImportView } from '@/lib/view-models/imports'
 interface ImportListProps {
   jobs: ImportJobDto[]
   selectedId: string | null
+  disabled?: boolean
   onSelect: (jobId: string) => void
 }
 
-export function ImportList({ jobs, selectedId, onSelect }: ImportListProps) {
+export function ImportList({ jobs, selectedId, disabled = false, onSelect }: ImportListProps) {
   return (
     <section aria-label="导入任务列表" className="overflow-hidden rounded-xl border border-slate-200 bg-white">
       {jobs.map((job) => {
@@ -17,9 +18,10 @@ export function ImportList({ jobs, selectedId, onSelect }: ImportListProps) {
           <button
             key={view.id}
             type="button"
+            disabled={disabled}
             aria-pressed={view.id === selectedId}
             onClick={() => onSelect(view.id)}
-            className={`grid w-full gap-2 border-b border-slate-100 p-4 text-left last:border-b-0 hover:bg-slate-50 ${
+            className={`grid w-full gap-2 border-b border-slate-100 p-4 text-left last:border-b-0 hover:bg-slate-50 disabled:opacity-60 ${
               view.id === selectedId ? 'bg-slate-50 ring-1 ring-inset ring-slate-300' : ''
             }`}
           >

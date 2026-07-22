@@ -1,13 +1,13 @@
 import type { ImportJobDto } from '@/lib/api'
 
 
-export function ImportSummary({ jobs }: { jobs: ImportJobDto[] }) {
+export function ImportSummary({ jobs, total }: { jobs: ImportJobDto[]; total: number }) {
   const metrics = [
-    { label: '处理中', value: jobs.filter((job) => ['queued', 'running'].includes(job.status)).length },
-    { label: '失败', value: jobs.filter((job) => job.status === 'failed').length },
-    { label: '待审核', value: sumStageCount(jobs, 'review_required_count') },
-    { label: '新增题', value: sumStageCount(jobs, 'created_count') },
-    { label: '重复复用', value: sumStageCount(jobs, 'duplicate_count') },
+    { label: '任务总数', value: total },
+    { label: '当前页处理中', value: jobs.filter((job) => ['queued', 'running'].includes(job.status)).length },
+    { label: '当前页失败', value: jobs.filter((job) => job.status === 'failed').length },
+    { label: '当前页完成', value: jobs.filter((job) => job.status === 'succeeded').length },
+    { label: '当前页已路由题', value: sumRoutedCandidates(jobs) },
   ]
 
   return (
@@ -22,10 +22,10 @@ export function ImportSummary({ jobs }: { jobs: ImportJobDto[] }) {
   )
 }
 
-function sumStageCount(jobs: ImportJobDto[], key: string) {
+function sumRoutedCandidates(jobs: ImportJobDto[]) {
   return jobs.reduce((total, job) => {
     const routing = job.stage_states.routing
-    const value = routing?.[key]
+    const value = routing?.candidate_count
     return total + (typeof value === 'number' ? value : 0)
   }, 0)
 }

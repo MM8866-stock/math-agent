@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import { server } from '../msw/server'
@@ -27,7 +27,8 @@ describe('NewImportDialog', () => {
     expect(screen.getByText('列表页 1')).toBeVisible()
     expect(screen.getByText('重复 1')).toBeVisible()
     expect(screen.getByText('无效 1')).toBeVisible()
-    expect(screen.getByRole('checkbox', { name: '自动翻页' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '在预算内自动翻页' })).toBeChecked()
+    expect(screen.getByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeVisible()
   })
 
   it('disables close and submit while uploading', async () => {
@@ -57,7 +58,8 @@ describe('NewImportDialog', () => {
 
     expect(screen.getByRole('button', { name: '提交中' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '关闭' })).toBeDisabled()
-    await waitFor(() => expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: '关闭' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
   })
 
   it('rejects a non-PDF filename even when the browser reports a PDF MIME type', async () => {
@@ -102,5 +104,34 @@ describe('NewImportDialog', () => {
     expect(
       await screen.findByText('尚未配置题目向量模型，请先在模型设置中完成配置。'),
     ).toBeVisible()
+  })
+
+  it('clears the submitted URL after a successful import', async () => {
+    server.use(
+      http.post(`${BASE}/imports/zjw-batches`, () =>
+        HttpResponse.json({
+          batch_id: 'batch-1',
+          status: 'pending',
+          scanned_pages: 0,
+          discovered: 0,
+          new: 0,
+          skipped: 0,
+          restricted: 0,
+          reason: null,
+          cancel_requested: false,
+          polling_url: '/api/v1/imports/batches/batch-1',
+          dispatch_pending: false,
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    render(<NewImportDialog open onClose={onClose} />)
+
+    await user.type(screen.getByLabelText('组卷网链接'), detailUrl)
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(screen.getByLabelText('组卷网链接')).toHaveValue('')
   })
 })

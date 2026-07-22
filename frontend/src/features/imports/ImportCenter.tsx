@@ -2,9 +2,10 @@
 
 import { Plus, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { Pagination } from '@/components/Pagination'
 import type { ImportJobDto, ImportListParams, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
@@ -34,6 +35,7 @@ import {
 
 interface Confirmation {
   action: ImportAction
+  jobId: string
   title: string
   description: string
   confirmLabel: string
@@ -56,15 +58,47 @@ export function ImportCenter() {
   const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string } | null>(null)
   const [discovery, setDiscovery] = useState<ZjwBatchDto | null>(null)
   const [cancellingDiscovery, setCancellingDiscovery] = useState(false)
+  const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const selectedIdRef = useRef<string | null>(null)
+  const listRequestRef = useRef(0)
+  const detailRequestRef = useRef(0)
+  const discoveryRequestRef = useRef(0)
+
+  const selectId = useCallback((jobId: string | null) => {
+    selectedIdRef.current = jobId
+    setSelectedId(jobId)
+  }, [])
+
+  const loadDetail = useCallback(async (jobId: string) => {
+    const request = ++detailRequestRef.current
+    try {
+      const result = await getImport(jobId)
+      if (request === detailRequestRef.current && selectedIdRef.current === jobId) {
+        setDetail(result)
+      }
+    } catch (detailError) {
+      if (request === detailRequestRef.current && selectedIdRef.current === jobId) {
+        setError(toErrorView(detailError).message)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     if (!discovery || !['pending', 'running'].includes(discovery.status)) return
     const timer = window.setTimeout(() => {
+      const request = ++discoveryRequestRef.current
       void getZjwBatch(discovery.batch_id)
-        .then(setDiscovery)
-        .catch((pollError) => setError(toErrorView(pollError).message))
+        .then((result) => {
+          if (request === discoveryRequestRef.current) setDiscovery(result)
+        })
+        .catch((pollError) => {
+          if (request === discoveryRequestRef.current) setError(toErrorView(pollError).message)
+        })
     }, 1000)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      discoveryRequestRef.current += 1
+    }
   }, [discovery])
 
   const load = useCallback(async (
@@ -72,85 +106,73 @@ export function ImportCenter() {
     refresh = false,
     preferredId: string | null = null,
   ) => {
+    const request = ++listRequestRef.current
     if (refresh) setRefreshing(true)
     setError(null)
     try {
       const result = await listImports(nextFilters)
+      if (request !== listRequestRef.current) return
       setJobs(result.items)
+      setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       const nextSelected =
         (preferredId && result.items.some((job) => job.id === preferredId) && preferredId) ||
         result.items[0]?.id ||
         null
-      setSelectedId(nextSelected)
+      selectId(nextSelected)
       if (nextSelected) {
-        setDetail(await getImport(nextSelected))
+        await loadDetail(nextSelected)
       } else {
+        detailRequestRef.current += 1
         setDetail(null)
       }
     } catch (loadError) {
-      setError(toErrorView(loadError).message)
+      if (request === listRequestRef.current) setError(toErrorView(loadError).message)
     } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-    const initialize = async () => {
-      try {
-        const result = await listImports({})
-        if (cancelled) return
-        setJobs(result.items)
-        const firstId = result.items[0]?.id || null
-        setSelectedId(firstId)
-        if (firstId) {
-          const initialDetail = await getImport(firstId)
-          if (!cancelled) setDetail(initialDetail)
-        }
-      } catch (loadError) {
-        if (!cancelled) setError(toErrorView(loadError).message)
-      } finally {
-        if (!cancelled) setLoading(false)
+      if (request === listRequestRef.current) {
+        setLoading(false)
+        setRefreshing(false)
       }
     }
-    void initialize()
+  }, [loadDetail, selectId])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load({}), 0)
     return () => {
-      cancelled = true
+      window.clearTimeout(timer)
+      listRequestRef.current += 1
+      detailRequestRef.current += 1
+      discoveryRequestRef.current += 1
     }
-  }, [])
+  }, [load])
 
   const selectJob = async (jobId: string) => {
-    setSelectedId(jobId)
+    selectId(jobId)
     setError(null)
-    try {
-      setDetail(await getImport(jobId))
-    } catch (selectError) {
-      setError(toErrorView(selectError).message)
-    }
+    await loadDetail(jobId)
   }
 
   const runConfirmedAction = async () => {
-    if (!confirmation || !detail) return
+    if (!confirmation) return
     const action = confirmation.action
+    const jobId = confirmation.jobId
     setBusyAction(action)
     setError(null)
     setSuccess(null)
     try {
       let updated: ImportJobDto | null = null
-      if (action === 'cancel') updated = await cancelImport(detail.id)
-      if (action === 'retry') updated = await retryImport(detail.id)
-      if (action === 'reparse') updated = await reprocessImport(detail.id, { mode: 'reparse' })
-      if (action === 'resplit') updated = await reprocessImport(detail.id, { mode: 'resplit' })
-      if (action === 'delete-result') await deleteImportResult(detail.id)
-      if (action === 'delete-import') await deleteImport(detail.id)
+      if (action === 'cancel') updated = await cancelImport(jobId)
+      if (action === 'retry') updated = await retryImport(jobId)
+      if (action === 'reparse') updated = await reprocessImport(jobId, { mode: 'reparse' })
+      if (action === 'resplit') updated = await reprocessImport(jobId, { mode: 'resplit' })
+      if (action === 'delete-result') await deleteImportResult(jobId)
+      if (action === 'delete-import') await deleteImport(jobId)
 
       if (updated) {
         setDetail(updated)
-        setSelectedId(updated.id)
-        setJobs((current) => current.map((job) => (job.id === detail.id ? updated : job)))
+        selectId(updated.id)
+        setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)))
       } else {
-        await load(filters, true, selectedId)
+        await load(filters, true, selectedIdRef.current === jobId ? null : selectedIdRef.current)
       }
       setSuccess(successMessage(action))
       setConfirmation(null)
@@ -165,6 +187,7 @@ export function ImportCenter() {
     setDuplicatePaper(null)
     if (submission.kind === 'zjw') {
       setSuccess('已提交组卷网采集任务。')
+      discoveryRequestRef.current += 1
       setDiscovery(submission.result)
       return
     }
@@ -182,10 +205,13 @@ export function ImportCenter() {
 
   const cancelDiscovery = async () => {
     if (!discovery) return
+    const batchId = discovery.batch_id
+    discoveryRequestRef.current += 1
     setCancellingDiscovery(true)
     setError(null)
     try {
-      setDiscovery(await cancelZjwDiscovery(discovery.batch_id))
+      const result = await cancelZjwDiscovery(batchId)
+      if (result.batch_id === batchId) setDiscovery(result)
     } catch (cancelError) {
       setError(toErrorView(cancelError).message)
     } finally {
@@ -229,12 +255,16 @@ export function ImportCenter() {
         </div>
       ) : (
         <>
-          <ImportSummary jobs={jobs} />
+          <ImportSummary jobs={jobs} total={pagination.total} />
           <ImportFilters
             value={filters}
             disabled={refreshing}
             onChange={setFilters}
-            onSubmit={() => void load(filters, true, selectedId)}
+            onSubmit={() => {
+              const nextFilters = { ...filters, page: 1 }
+              setFilters(nextFilters)
+              void load(nextFilters, true, selectedIdRef.current)
+            }}
           />
           {error ? (
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -263,7 +293,20 @@ export function ImportCenter() {
             </section>
           ) : (
             <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.2fr)]">
-              <ImportList jobs={jobs} selectedId={selectedId} onSelect={(id) => void selectJob(id)} />
+              <div className="space-y-3">
+                <ImportList jobs={jobs} selectedId={selectedId} disabled={refreshing || busyAction !== null || confirmation !== null} onSelect={(id) => void selectJob(id)} />
+                <Pagination
+                  page={pagination.page}
+                  pageSize={pagination.pageSize}
+                  total={pagination.total}
+                  disabled={refreshing || busyAction !== null || confirmation !== null}
+                  onPageChange={(page) => {
+                    const nextFilters = { ...filters, page }
+                    setFilters(nextFilters)
+                    void load(nextFilters, true)
+                  }}
+                />
+              </div>
               {detail ? (
                 <section aria-label="任务详情" className="space-y-5 rounded-xl border border-slate-200 bg-white p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -278,7 +321,7 @@ export function ImportCenter() {
                       job={detail}
                       admin={user.role === 'admin'}
                       busyAction={busyAction}
-                      onAction={(action) => setConfirmation(confirmAction(action))}
+                      onAction={(action) => setConfirmation(confirmAction(action, detail.id))}
                     />
                   </div>
                   <JobTimeline job={detail} />
@@ -314,8 +357,8 @@ export function ImportCenter() {
   )
 }
 
-function confirmAction(action: ImportAction): Confirmation {
-  const configurations: Record<ImportAction, Confirmation> = {
+function confirmAction(action: ImportAction, jobId: string): Confirmation {
+  const configurations: Record<ImportAction, Omit<Confirmation, 'jobId'>> = {
     cancel: {
       action,
       title: '取消当前任务？',
@@ -356,7 +399,7 @@ function confirmAction(action: ImportAction): Confirmation {
       danger: true,
     },
   }
-  return configurations[action]
+  return { ...configurations[action], jobId }
 }
 
 function successMessage(action: ImportAction) {
