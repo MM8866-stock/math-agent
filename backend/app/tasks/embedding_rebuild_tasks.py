@@ -20,6 +20,7 @@ from app.services.questions.embeddings import (
     resolve_embedding_binding,
 )
 from app.services.settings.embedding_rebuilds import (
+    _rebuild_owns_binding,
     embedding_text,
     recoverable_embedding_rebuild_ids,
     run_embedding_rebuild,
@@ -93,11 +94,27 @@ def dispatch_embedding_rebuild(rebuild_id: str):
             binding = session.get(
                 ModelBinding, rebuild.new_binding_id, with_for_update=True
             )
-            if binding is not None and binding.status is ModelBindingStatus.active:
-                session.rollback()
-                return
+            old_binding = session.get(
+                ModelBinding, rebuild.old_binding_id, with_for_update=True
+            )
             if rebuild.status is EmbeddingRebuildStatus.failed:
                 session.rollback()
+                return
+            owns_binding = _rebuild_owns_binding(session, rebuild)
+            if (
+                not owns_binding
+                or old_binding is None
+                or old_binding.status is not ModelBindingStatus.active
+                or (binding is not None and binding.status is ModelBindingStatus.active)
+            ):
+                rebuild.status = EmbeddingRebuildStatus.failed
+                rebuild.failed_count = max(rebuild.failed_count, 1)
+                rebuild.current_error = (
+                    "embedding rebuild was superseded"
+                    if not owns_binding
+                    else "active embedding binding changed"
+                )
+                session.commit()
                 return
             rebuild.status = EmbeddingRebuildStatus.failed
             rebuild.current_error = "embedding rebuild worker failed"
