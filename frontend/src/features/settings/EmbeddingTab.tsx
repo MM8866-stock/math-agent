@@ -52,6 +52,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const supersededRebuildIdsRef = useRef(new Set<string>())
   const restoreRequestRef = useRef(0)
   const pollRequestRef = useRef(0)
+  const authoritativeRebuildRef = useRef<{ id: string; retryCount: number } | null>(null)
   const active = purpose?.active || null
   const candidate = purpose?.ready
     || purpose?.draft
@@ -62,6 +63,14 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const adoptLatestRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
     if (current?.id === incoming.id) {
+      const authoritative = authoritativeRebuildRef.current
+      if (
+        authoritative?.id === incoming.id
+        && incoming.retry_count <= authoritative.retryCount
+      ) {
+        storeRebuildId(current.id)
+        return false
+      }
       const next = newerRebuildSnapshot(current, incoming)
       if (next === current) {
         storeRebuildId(current.id)
@@ -81,19 +90,16 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     return true
   }, [])
 
-  const adoptMatchingRebuild = useCallback((
-    incoming: EmbeddingRebuildDto,
-    authoritative = false,
-  ) => {
+  const adoptAuthoritativeRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
     if (current && current.id !== incoming.id) return false
-    const next = authoritative || !current
-      ? incoming
-      : newerRebuildSnapshot(current, incoming, true)
-    if (next === current) return false
-    rebuildRef.current = next
-    setRebuild(next)
-    storeRebuildId(next.id)
+    authoritativeRebuildRef.current = {
+      id: incoming.id,
+      retryCount: incoming.retry_count,
+    }
+    rebuildRef.current = incoming
+    setRebuild(incoming)
+    storeRebuildId(incoming.id)
     return true
   }, [])
 
@@ -128,7 +134,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       void getEmbeddingRebuild(rebuild.id)
         .then(async (result) => {
           if (request !== pollRequestRef.current) return
-          if (!adoptMatchingRebuild(result)) {
+          if (!adoptAuthoritativeRebuild(result)) {
             if (ACTIVE_REBUILD_STATUSES.has(rebuildRef.current?.status || '')) {
               setPollCycle((value) => value + 1)
             }
@@ -153,7 +159,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       window.clearTimeout(timer)
       pollRequestRef.current += 1
     }
-  }, [adoptMatchingRebuild, onRefresh, pollCycle, rebuild])
+  }, [adoptAuthoritativeRebuild, onRefresh, pollCycle, rebuild])
 
   const refreshAfterMutation = async () => {
     try {
@@ -221,7 +227,6 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
   const mutateRebuild = async (
     action: (rebuildId: string) => Promise<EmbeddingRebuildDto>,
-    authoritative = false,
   ) => {
     if (!rebuild) return
     setBusy(true)
@@ -230,7 +235,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     pollRequestRef.current += 1
     try {
       const result = await action(rebuild.id)
-      adoptMatchingRebuild(result, authoritative)
+      adoptAuthoritativeRebuild(result)
       await refreshAfterMutation()
     } catch (actionError) {
       setError(toErrorView(actionError).message)
@@ -289,8 +294,8 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
           <p className="mt-2 text-sm text-slate-600">总计 {rebuild.total_count} · 已处理 {rebuild.processed_count} · 失败 {rebuild.failed_count}</p>
           {rebuild.current_error ? <p className="mt-2 text-sm text-red-700">{rebuild.current_error}</p> : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <button type="button" disabled={busy || rebuild.cancel_requested || !['queued', 'running'].includes(rebuild.status)} onClick={() => void mutateRebuild(cancelEmbeddingRebuild, true)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{rebuild.cancel_requested ? '正在取消' : '取消重建'}</button>
-            <button type="button" disabled={busy || rebuild.status !== 'failed'} onClick={() => void mutateRebuild(retryEmbeddingFailures, true)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">重试失败项</button>
+            <button type="button" disabled={busy || rebuild.cancel_requested || !['queued', 'running'].includes(rebuild.status)} onClick={() => void mutateRebuild(cancelEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{rebuild.cancel_requested ? '正在取消' : '取消重建'}</button>
+            <button type="button" disabled={busy || rebuild.status !== 'failed'} onClick={() => void mutateRebuild(retryEmbeddingFailures)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">重试失败项</button>
             <button type="button" disabled={busy} onClick={() => void mutateRebuild(getEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">刷新重建状态</button>
           </div>
         </section>

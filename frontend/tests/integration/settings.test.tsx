@@ -109,7 +109,9 @@ describe('administrator settings', () => {
 
     expect(await screen.findByText('50%')).toBeVisible()
     expect(screen.getByRole('button', { name: '重试失败项' })).toBeEnabled()
-    expect(localStorage.getItem('question-bank:embedding-rebuild-id')).toBe('rebuild-1')
+    await waitFor(() => {
+      expect(localStorage.getItem('question-bank:embedding-rebuild-id')).toBe('rebuild-1')
+    })
     expect(rebuildRead).toBe(false)
   })
 
@@ -239,6 +241,79 @@ describe('administrator settings', () => {
     await waitFor(() => expect(requestCount).toBeGreaterThanOrEqual(3), { timeout: 6500 })
     expect(screen.getByText('100%')).toBeVisible()
   }, 8000)
+
+  it('accepts worker-reset progress and terminal status from authoritative polling', async () => {
+    let requestCount = 0
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () => {
+        requestCount += 1
+        return HttpResponse.json(
+          requestCount === 1
+            ? rebuild('running', 0)
+            : rebuild('failed', 0),
+        )
+      }),
+    )
+    const view: { rerender: ReturnType<typeof render>['rerender'] | null } = {
+      rerender: null,
+    }
+    const onRefresh = vi.fn(async () => {
+      if (!view.rerender) throw new Error('view is not mounted')
+      view.rerender(
+        <EmbeddingTab
+          purpose={bindingPurpose(rebuild('running', 0.5))}
+          providers={[provider]}
+          onRefresh={onRefresh}
+        />,
+      )
+    })
+    view.rerender = render(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('running', 0.5))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    ).rerender
+
+    expect(screen.getByText('50%')).toBeVisible()
+    await waitFor(() => expect(requestCount).toBeGreaterThanOrEqual(2), { timeout: 5000 })
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试失败项' })).toBeEnabled())
+    expect(screen.getByText('0%')).toBeVisible()
+    expect(screen.queryByText('50%')).not.toBeInTheDocument()
+  }, 6500)
+
+  it('accepts props when retry count starts a newer rebuild attempt', async () => {
+    let rebuildRead = false
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () => {
+        rebuildRead = true
+        return HttpResponse.json(rebuild('failed', 0))
+      }),
+    )
+    const user = userEvent.setup()
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const view = render(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('failed', 0))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: '刷新重建状态' }))
+    await waitFor(() => expect(rebuildRead).toBe(true))
+
+    view.rerender(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('running', 0.2, 'rebuild-1', 1))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    expect(await screen.findByText('20%')).toBeVisible()
+    expect(screen.getByRole('button', { name: '取消重建' })).toBeEnabled()
+  })
 
   it('does not let an old poll response overwrite cancellation', async () => {
     localStorage.setItem('question-bank:embedding-rebuild-id', 'rebuild-1')
