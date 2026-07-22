@@ -265,6 +265,31 @@ def test_process_group_cleans_detached_stdio_child_after_leader_success(tmp_path
             os.kill(child_pid, signal.SIGKILL)
 
 
+def test_process_group_never_signals_after_reaping_leader(monkeypatch):
+    original_killpg = os.killpg
+
+    def guarded_killpg(process_group_id: int, requested_signal: int) -> None:
+        try:
+            os.waitid(
+                os.P_PID,
+                process_group_id,
+                os.WEXITED | os.WNOHANG | os.WNOWAIT,
+            )
+        except ChildProcessError as exc:
+            raise AssertionError("process group was signalled after leader reap") from exc
+        original_killpg(process_group_id, requested_signal)
+
+    monkeypatch.setattr(os, "killpg", guarded_killpg)
+
+    completed = run_process_group(
+        [sys.executable, "-c", "print('completed')"],
+        timeout_seconds=5,
+        terminate_grace_seconds=0.1,
+    )
+
+    assert completed.stdout.strip() == "completed"
+
+
 def test_process_group_exists_treats_eperm_as_existing(monkeypatch):
     def permission_denied(_process_group_id, _signal_number):
         raise PermissionError(errno.EPERM, "fixture permission denied")
@@ -286,12 +311,14 @@ def test_process_group_exists_treats_esrch_as_missing(monkeypatch):
 def test_terminate_process_group_does_not_mask_permission_errors(monkeypatch):
     class FakeProcess:
         pid = 12345
+        returncode = 0
 
-        def poll(self):
-            return None
-
-        def wait(self):
+        def wait(self, timeout=None):
+            del timeout
             return 0
+
+        def kill(self):
+            return None
 
     monkeypatch.setattr(
         os,
@@ -300,8 +327,6 @@ def test_terminate_process_group_does_not_mask_permission_errors(monkeypatch):
             PermissionError(errno.EPERM, "permission denied")
         ),
     )
-    monkeypatch.setattr(paper_renderer, "_process_group_exists", lambda _group: True)
-
     paper_renderer._terminate_process_group(FakeProcess(), 0)
 
 

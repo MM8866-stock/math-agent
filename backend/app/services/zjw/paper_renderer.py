@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
 import time
 from typing import Protocol
 
@@ -139,48 +140,102 @@ def run_process_group(
 ) -> subprocess.CompletedProcess[str]:
     """启动独立进程组，并在超时/取消时清理整个子进程树。"""
 
-    process = subprocess.Popen(
-        list(command),
-        cwd=cwd,
-        env=None if env is None else dict(env),
-        pass_fds=pass_fds,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    deadline = time.monotonic() + timeout_seconds
-    try:
-        while True:
-            if cancel_requested is not None and cancel_requested():
-                _terminate_process_group(process, terminate_grace_seconds)
-                raise ProcessGroupCancelled("render_cancelled")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _terminate_process_group(process, terminate_grace_seconds)
-                raise subprocess.TimeoutExpired(command, timeout_seconds)
-            try:
-                stdout, stderr = process.communicate(timeout=min(0.1, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        completed = subprocess.CompletedProcess(
-            args=list(command),
-            returncode=process.returncode,
-            stdout=stdout,
-            stderr=stderr,
+    with (
+        tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout_file,
+        tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stderr_file,
+    ):
+        process = subprocess.Popen(
+            list(command),
+            cwd=cwd,
+            env=None if env is None else dict(env),
+            pass_fds=pass_fds,
+            start_new_session=True,
+            stdout=stdout_file,
+            stderr=stderr_file,
+            text=True,
         )
-        if completed.returncode != 0:
-            raise subprocess.CalledProcessError(
-                completed.returncode,
-                completed.args,
-                output=completed.stdout,
-                stderr=completed.stderr,
-            )
-        return completed
-    finally:
-        if _process_group_exists(process.pid):
+        deadline = time.monotonic() + timeout_seconds
+        reaped = False
+        try:
+            while not _process_exited_without_reaping(process):
+                if cancel_requested is not None and cancel_requested():
+                    _terminate_process_group(process, terminate_grace_seconds)
+                    reaped = True
+                    raise ProcessGroupCancelled("render_cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _terminate_process_group(process, terminate_grace_seconds)
+                    reaped = True
+                    raise subprocess.TimeoutExpired(command, timeout_seconds)
+                time.sleep(min(0.02, remaining))
+
+            # Keep the exited leader unreaped while descendants are signalled. Its
+            # PID therefore cannot be reused as an unrelated process-group id.
             _terminate_process_group(process, terminate_grace_seconds)
+            reaped = True
+            stdout_file.seek(0)
+            stderr_file.seek(0)
+            stdout = stdout_file.read()
+            stderr = stderr_file.read()
+            completed = subprocess.CompletedProcess(
+                args=list(command),
+                returncode=process.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            )
+            if completed.returncode != 0:
+                raise subprocess.CalledProcessError(
+                    completed.returncode,
+                    completed.args,
+                    output=completed.stdout,
+                    stderr=completed.stderr,
+                )
+            return completed
+        finally:
+            if not reaped:
+                _terminate_process_group(process, terminate_grace_seconds)
+
+
+def _process_exited_without_reaping(process: subprocess.Popen[str]) -> bool:
+    """Observe child exit while retaining its PID until group cleanup finishes."""
+
+    try:
+        result = os.waitid(
+            os.P_PID,
+            process.pid,
+            os.WEXITED | os.WNOHANG | os.WNOWAIT,
+        )
+    except ChildProcessError:
+        return process.returncode is not None
+    return result is not None and result.si_pid == process.pid
+
+
+def _process_group_descendants(
+    process_group_id: int,
+    leader_pid: int,
+) -> set[int] | None:
+    """Return live group members other than the unreaped leader."""
+
+    try:
+        completed = subprocess.run(
+            ["ps", "-axo", "pid=,pgid="],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if completed.returncode != 0:
+        return None
+    descendants: set[int] = set()
+    for line in completed.stdout.splitlines():
+        try:
+            process_id, group_id = (int(value) for value in line.split())
+        except (TypeError, ValueError):
+            continue
+        if group_id == process_group_id and process_id != leader_pid:
+            descendants.add(process_id)
+    return descendants
 
 
 def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: float) -> None:
@@ -189,22 +244,25 @@ def _terminate_process_group(process: subprocess.Popen[str], grace_seconds: floa
         os.killpg(process_group_id, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass
-    process.poll()
     deadline = time.monotonic() + grace_seconds
+    descendants = _process_group_descendants(process_group_id, process.pid)
     while time.monotonic() < deadline:
-        process.poll()
-        if not _process_group_exists(process_group_id):
+        leader_exited = _process_exited_without_reaping(process)
+        descendants = _process_group_descendants(process_group_id, process.pid)
+        if leader_exited and descendants == set():
             break
         time.sleep(0.02)
-    process.poll()
-    if _process_group_exists(process_group_id):
+    if not _process_exited_without_reaping(process) or descendants is None or descendants:
         try:
             os.killpg(process_group_id, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
     try:
+        process.wait(timeout=max(1.0, grace_seconds))
+    except subprocess.TimeoutExpired:
+        process.kill()
         process.wait()
-    except (ProcessLookupError, PermissionError):
+    except (ProcessLookupError, PermissionError, ChildProcessError):
         pass
 
 
