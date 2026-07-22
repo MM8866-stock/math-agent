@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
+  API_BASE_URL,
   deleteQuestion,
   getQuestion,
   getQuestionDuplicateCandidates,
@@ -143,7 +144,10 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <QuestionContent text={question.stem_text} className="leading-8 text-slate-950" />
           <QuestionOptions value={question.options_json} />
-          <QuestionFigures value={question.figures} />
+          <QuestionFigures
+            value={question.figures}
+            resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
+          />
           <button type="button" onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
             {expanded ? '收起答案与解析' : '展开答案与解析'}
           </button>

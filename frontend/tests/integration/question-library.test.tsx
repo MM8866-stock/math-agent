@@ -137,7 +137,10 @@ describe('question library and detail', () => {
     await screen.findByRole('heading', { name: '题目详情' })
     expect(container.querySelector('.katex')).not.toBeNull()
     expect(screen.getByText('images/p1.png')).toBeVisible()
-    expect(screen.getByText('请在来源 PDF 中查看题图')).toBeVisible()
+    expect(screen.getByRole('img', { name: '题图 images/p1.png' })).toHaveAttribute(
+      'src',
+      '/api/v1/questions/q-1/figures/artifact-1',
+    )
     expect(screen.queryByText(/"artifact_id"/)).not.toBeInTheDocument()
   })
 
