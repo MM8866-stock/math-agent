@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
@@ -21,6 +21,15 @@ import { toErrorView } from '@/lib/view-models/errors'
 const REBUILD_STORAGE_KEY = 'question-bank:embedding-rebuild-id'
 const POLL_INTERVAL_MS = 2000
 const ACTIVE_REBUILD_STATUSES = new Set(['queued', 'running', 'ready_to_switch'])
+const EMBEDDING_MODEL_NAME = 'Qwen/Qwen3-Embedding-8B' as const
+const REBUILD_STATUS_ORDER: Record<string, number> = {
+  queued: 0,
+  running: 1,
+  ready_to_switch: 2,
+  failed: 3,
+  cancelled: 3,
+  completed: 3,
+}
 
 interface EmbeddingTabProps {
   purpose: ModelBindingPurposeDto | null
@@ -31,14 +40,18 @@ interface EmbeddingTabProps {
 export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProps) {
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')
-  const [modelName, setModelName] = useState('Qwen/Qwen3-Embedding-8B')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<'activate' | 'cleanup' | null>(null)
-  const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(null)
+  const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(
+    purpose?.latest_rebuild || null,
+  )
   const [pollCycle, setPollCycle] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const requestRef = useRef(0)
+  const rebuildRef = useRef(rebuild)
+  const supersededRebuildIdsRef = useRef(new Set<string>())
+  const restoreRequestRef = useRef(0)
+  const pollRequestRef = useRef(0)
   const active = purpose?.active || null
   const candidate = purpose?.ready
     || purpose?.draft
@@ -46,55 +59,101 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     || null
   const retired = purpose?.versions.find((item) => item.status === 'retired') || null
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const rebuildId = readStoredRebuildId()
-      if (!rebuildId) return
-      const request = ++requestRef.current
-      void getEmbeddingRebuild(rebuildId)
-        .then((result) => {
-          if (request === requestRef.current) setRebuild(result)
-        })
-        .catch((restoreError) => {
-          if (request === requestRef.current) {
-            setError(`无法恢复重建状态：${toErrorView(restoreError).message}`)
-          }
-        })
-    }, 0)
-    return () => {
-      window.clearTimeout(timer)
-      requestRef.current += 1
+  const adoptLatestRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
+    const current = rebuildRef.current
+    if (current?.id === incoming.id) {
+      const next = newerRebuildSnapshot(current, incoming)
+      if (next === current) {
+        storeRebuildId(current.id)
+        return false
+      }
+      rebuildRef.current = next
+      setRebuild(next)
+      storeRebuildId(next.id)
+      return true
     }
+    if (supersededRebuildIdsRef.current.has(incoming.id)) return false
+    if (current) supersededRebuildIdsRef.current.add(current.id)
+    pollRequestRef.current += 1
+    rebuildRef.current = incoming
+    setRebuild(incoming)
+    storeRebuildId(incoming.id)
+    return true
   }, [])
+
+  const adoptMatchingRebuild = useCallback((
+    incoming: EmbeddingRebuildDto,
+    authoritative = false,
+  ) => {
+    const current = rebuildRef.current
+    if (current && current.id !== incoming.id) return false
+    const next = authoritative || !current
+      ? incoming
+      : newerRebuildSnapshot(current, incoming, true)
+    if (next === current) return false
+    rebuildRef.current = next
+    setRebuild(next)
+    storeRebuildId(next.id)
+    return true
+  }, [])
+
+  useEffect(() => {
+    const serverRebuild = purpose?.latest_rebuild
+    const request = ++restoreRequestRef.current
+    if (serverRebuild) {
+      adoptLatestRebuild(serverRebuild)
+      return
+    }
+    if (rebuildRef.current) return
+    const rebuildId = readStoredRebuildId()
+    if (!rebuildId) return
+    void getEmbeddingRebuild(rebuildId)
+      .then((result) => {
+        if (request === restoreRequestRef.current) adoptLatestRebuild(result)
+      })
+      .catch((restoreError) => {
+        if (request === restoreRequestRef.current) {
+          setError(`无法恢复重建状态：${toErrorView(restoreError).message}`)
+        }
+      })
+    return () => {
+      restoreRequestRef.current += 1
+    }
+  }, [adoptLatestRebuild, purpose?.latest_rebuild])
 
   useEffect(() => {
     if (!rebuild || !ACTIVE_REBUILD_STATUSES.has(rebuild.status)) return
     const timer = window.setTimeout(() => {
-      const request = ++requestRef.current
+      const request = ++pollRequestRef.current
       void getEmbeddingRebuild(rebuild.id)
         .then(async (result) => {
-          if (request !== requestRef.current) return
-          setRebuild(result)
+          if (request !== pollRequestRef.current) return
+          if (!adoptMatchingRebuild(result)) {
+            if (ACTIVE_REBUILD_STATUSES.has(rebuildRef.current?.status || '')) {
+              setPollCycle((value) => value + 1)
+            }
+            return
+          }
           setError(null)
           try {
             await onRefresh()
           } catch {
-            if (request === requestRef.current) {
+            if (request === pollRequestRef.current) {
               setNotice('重建状态已更新，但配置列表刷新失败。')
             }
           }
         })
         .catch((pollError) => {
-          if (request !== requestRef.current) return
+          if (request !== pollRequestRef.current) return
           setError(`重建状态刷新失败，将自动重试：${toErrorView(pollError).message}`)
           setPollCycle((value) => value + 1)
         })
     }, POLL_INTERVAL_MS)
     return () => {
       window.clearTimeout(timer)
-      requestRef.current += 1
+      pollRequestRef.current += 1
     }
-  }, [onRefresh, pollCycle, rebuild])
+  }, [adoptMatchingRebuild, onRefresh, pollCycle, rebuild])
 
   const refreshAfterMutation = async () => {
     try {
@@ -129,7 +188,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
     const succeeded = await run(() => createEmbeddingDraft({
       provider_id: providerId,
-      model_name: modelName,
+      model_name: EMBEDDING_MODEL_NAME,
     }))
     if (succeeded) setEditing(false)
   }
@@ -139,11 +198,18 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     setBusy(true)
     setError(null)
     setNotice(null)
-    requestRef.current += 1
+    pollRequestRef.current += 1
     try {
       const result = await activateModelBinding(candidate.id, candidate.config_version)
-      setRebuild(result.rebuild)
-      storeRebuildId(result.rebuild?.id || null)
+      if (result.rebuild) {
+        adoptLatestRebuild(result.rebuild)
+      } else {
+        const current = rebuildRef.current
+        if (current) supersededRebuildIdsRef.current.add(current.id)
+        rebuildRef.current = null
+        setRebuild(null)
+        storeRebuildId(null)
+      }
       await refreshAfterMutation()
       setConfirm(null)
     } catch (activateError) {
@@ -155,16 +221,16 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
   const mutateRebuild = async (
     action: (rebuildId: string) => Promise<EmbeddingRebuildDto>,
+    authoritative = false,
   ) => {
     if (!rebuild) return
     setBusy(true)
     setError(null)
     setNotice(null)
-    requestRef.current += 1
+    pollRequestRef.current += 1
     try {
       const result = await action(rebuild.id)
-      setRebuild(result)
-      storeRebuildId(result.id)
+      adoptMatchingRebuild(result, authoritative)
       await refreshAfterMutation()
     } catch (actionError) {
       setError(toErrorView(actionError).message)
@@ -199,7 +265,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
           <h3 className="font-semibold">新建题目向量配置草稿</h3>
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             <label className="grid gap-1 text-sm">服务商<select value={providerId} disabled={busy} onChange={(event) => setProviderId(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2"><option value="">请选择</option>{providers.filter((item) => item.enabled).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-            <label className="grid gap-1 text-sm">Embedding 模型<input value={modelName} disabled={busy} onChange={(event) => setModelName(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" /></label>
+            <div className="grid gap-1 text-sm"><span>Embedding 模型</span><p className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700">{EMBEDDING_MODEL_NAME}</p></div>
           </div>
           <p className="mt-3 text-xs text-slate-500">固定输出维度 1024；保存只创建草稿，不修改当前配置。</p>
           <div className="mt-4 flex gap-2">
@@ -223,8 +289,8 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
           <p className="mt-2 text-sm text-slate-600">总计 {rebuild.total_count} · 已处理 {rebuild.processed_count} · 失败 {rebuild.failed_count}</p>
           {rebuild.current_error ? <p className="mt-2 text-sm text-red-700">{rebuild.current_error}</p> : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <button type="button" disabled={busy || rebuild.cancel_requested || !['queued', 'running'].includes(rebuild.status)} onClick={() => void mutateRebuild(cancelEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{rebuild.cancel_requested ? '正在取消' : '取消重建'}</button>
-            <button type="button" disabled={busy || rebuild.status !== 'failed'} onClick={() => void mutateRebuild(retryEmbeddingFailures)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">重试失败项</button>
+            <button type="button" disabled={busy || rebuild.cancel_requested || !['queued', 'running'].includes(rebuild.status)} onClick={() => void mutateRebuild(cancelEmbeddingRebuild, true)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{rebuild.cancel_requested ? '正在取消' : '取消重建'}</button>
+            <button type="button" disabled={busy || rebuild.status !== 'failed'} onClick={() => void mutateRebuild(retryEmbeddingFailures, true)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">重试失败项</button>
             <button type="button" disabled={busy} onClick={() => void mutateRebuild(getEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">刷新重建状态</button>
           </div>
         </section>
@@ -237,6 +303,24 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
 function BindingCard({ title, model, status, version }: { title: string; model: string; status: string; version: number }) {
   return <article className="rounded-xl border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold text-slate-950">{title}</h3><p className="mt-1 text-sm text-slate-600">{model} · 配置版本 {version}</p></div><span className="rounded-full bg-emerald-50 px-3 py-1 text-sm text-emerald-800">{status}</span></div></article>
+}
+
+function newerRebuildSnapshot(
+  current: EmbeddingRebuildDto,
+  incoming: EmbeddingRebuildDto,
+  acceptEqual = false,
+) {
+  const comparisons = [
+    incoming.retry_count - current.retry_count,
+    Number(incoming.cancel_requested) - Number(current.cancel_requested),
+    incoming.processed_count - current.processed_count,
+    incoming.progress - current.progress,
+    (REBUILD_STATUS_ORDER[incoming.status] ?? 0) - (REBUILD_STATUS_ORDER[current.status] ?? 0),
+    incoming.failed_count - current.failed_count,
+  ]
+  const firstDifference = comparisons.find((value) => value !== 0) || 0
+  if (firstDifference > 0 || (firstDifference === 0 && acceptEqual)) return incoming
+  return current
 }
 
 function readStoredRebuildId() {

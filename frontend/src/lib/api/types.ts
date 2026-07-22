@@ -470,6 +470,7 @@ export interface ModelBindingPurposeDto {
   ready: ModelBindingDto | null
   draft: ModelBindingDto | null
   versions: ModelBindingDto[]
+  latest_rebuild: EmbeddingRebuildDto | null
 }
 
 export interface EmbeddingRebuildDto {

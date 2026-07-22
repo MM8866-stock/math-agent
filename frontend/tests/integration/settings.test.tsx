@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { EmbeddingTab } from '@/features/settings/EmbeddingTab'
 import { ModelServiceSettings } from '@/features/settings/ModelServiceSettings'
 import { ProviderTab } from '@/features/settings/ProviderTab'
 import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
@@ -61,15 +62,7 @@ beforeEach(() => {
   server.use(
     http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([provider])),
     http.get(`${BASE}/settings/model-bindings`, () =>
-      HttpResponse.json([
-        {
-          purpose: 'question_embedding',
-          active: activeBinding,
-          ready: null,
-          draft: failedBinding,
-          versions: [failedBinding, activeBinding],
-        },
-      ]),
+      HttpResponse.json([bindingPurpose(null)]),
     ),
     http.get(`${BASE}/settings/review-policy`, () =>
       HttpResponse.json({
@@ -101,6 +94,102 @@ describe('administrator settings', () => {
     expect(screen.getByText('当前检索仍使用原配置')).toBeVisible()
   })
 
+  it('restores the latest rebuild from the server for another administrator', async () => {
+    let rebuildRead = false
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () =>
+        HttpResponse.json([bindingPurpose(rebuild('failed', 0.5))]),
+      ),
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () => {
+        rebuildRead = true
+        return HttpResponse.json(rebuild('failed', 0.5))
+      }),
+    )
+    render(<ModelServiceSettings />)
+
+    expect(await screen.findByText('50%')).toBeVisible()
+    expect(screen.getByRole('button', { name: '重试失败项' })).toBeEnabled()
+    expect(localStorage.getItem('question-bank:embedding-rebuild-id')).toBe('rebuild-1')
+    expect(rebuildRead).toBe(false)
+  })
+
+  it('uses the fixed embedding model contract without an editable field', async () => {
+    let draftPayload: unknown = null
+    server.use(
+      http.post(`${BASE}/settings/model-bindings/question-embedding/drafts`, async ({ request }) => {
+        draftPayload = await request.json()
+        return HttpResponse.json({ ...failedBinding, status: 'draft' })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+
+    await user.click(await screen.findByRole('button', { name: '编辑配置' }))
+    expect(screen.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
+    expect(screen.getAllByText('Qwen/Qwen3-Embedding-8B')).not.toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: '保存草稿' }))
+
+    await waitFor(() => expect(draftPayload).toEqual({
+      provider_id: 'provider-1',
+      model_name: 'Qwen/Qwen3-Embedding-8B',
+    }))
+  })
+
+  it('does not let a delayed local cache restore overwrite refreshed props', async () => {
+    localStorage.setItem('question-bank:embedding-rebuild-id', 'rebuild-old')
+    let restoreStarted = false
+    server.use(
+      http.get(`${BASE}/settings/embedding-rebuilds/rebuild-old`, async () => {
+        restoreStarted = true
+        await delay(100)
+        return HttpResponse.json(rebuild('running', 0.8, 'rebuild-old'))
+      }),
+    )
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      <EmbeddingTab purpose={bindingPurpose(null)} providers={[provider]} onRefresh={onRefresh} />,
+    )
+    await waitFor(() => expect(restoreStarted).toBe(true))
+
+    rerender(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('failed', 0.3, 'rebuild-new'))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    expect(await screen.findByText('30%')).toBeVisible()
+    await delay(150)
+    expect(screen.getByText('30%')).toBeVisible()
+    expect(screen.queryByText('80%')).not.toBeInTheDocument()
+    expect(localStorage.getItem('question-bank:embedding-rebuild-id')).toBe('rebuild-new')
+  })
+
+  it('does not let late older props replace a newer rebuild', async () => {
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const oldPurpose = bindingPurpose(rebuild('failed', 0.2, 'rebuild-old'))
+    const { rerender } = render(
+      <EmbeddingTab purpose={oldPurpose} providers={[provider]} onRefresh={onRefresh} />,
+    )
+    expect(screen.getByText('20%')).toBeVisible()
+
+    rerender(
+      <EmbeddingTab
+        purpose={bindingPurpose(rebuild('failed', 0.4, 'rebuild-new'))}
+        providers={[provider]}
+        onRefresh={onRefresh}
+      />,
+    )
+    expect(await screen.findByText('40%')).toBeVisible()
+
+    rerender(<EmbeddingTab purpose={oldPurpose} providers={[provider]} onRefresh={onRefresh} />)
+    await delay(0)
+    expect(screen.getByText('40%')).toBeVisible()
+    expect(screen.queryByText('20%')).not.toBeInTheDocument()
+    expect(localStorage.getItem('question-bank:embedding-rebuild-id')).toBe('rebuild-new')
+  })
+
   it('does not render review policy controls for a regular user', () => {
     render(<ReviewPolicySettings user={{ name: '普通用户', role: 'user' }} />)
 
@@ -119,7 +208,7 @@ describe('administrator settings', () => {
       http.post(`${BASE}/settings/embedding-rebuilds/rebuild-1/retry-failures`, () => {
         retryRequested = true
         status = 'queued'
-        return HttpResponse.json(rebuild('queued', 0.5))
+        return HttpResponse.json(rebuild('queued', 0.5, 'rebuild-1', 1))
       }),
     )
     const user = userEvent.setup()
@@ -197,12 +286,23 @@ describe('administrator settings', () => {
   })
 })
 
-function rebuild(status: string, progress: number) {
+function bindingPurpose(latestRebuild: ReturnType<typeof rebuild> | null) {
   return {
-    id: 'rebuild-1', old_binding_id: 'binding-active', new_binding_id: 'binding-failed',
+    purpose: 'question_embedding',
+    active: activeBinding,
+    ready: null,
+    draft: failedBinding,
+    versions: [failedBinding, activeBinding],
+    latest_rebuild: latestRebuild,
+  }
+}
+
+function rebuild(status: string, progress: number, id = 'rebuild-1', retryCount = 0) {
+  return {
+    id, old_binding_id: 'binding-active', new_binding_id: 'binding-failed',
     status, total_count: 10, processed_count: Math.round(progress * 10), failed_count: status === 'failed' ? 1 : 0,
     progress, current_error: status === 'failed' ? 'one item failed' : null,
-    cancel_requested: false, retry_count: 0, started_at: '2026-07-14T00:00:00Z',
+    cancel_requested: false, retry_count: retryCount, started_at: '2026-07-14T00:00:00Z',
     completed_at: ['completed', 'cancelled'].includes(status) ? '2026-07-14T00:01:00Z' : null,
   }
 }

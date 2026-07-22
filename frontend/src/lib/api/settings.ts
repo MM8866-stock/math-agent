@@ -79,7 +79,7 @@ export async function getModelBindings() {
 
 export async function createEmbeddingDraft(payload: {
   provider_id: string
-  model_name?: string
+  model_name?: 'Qwen/Qwen3-Embedding-8B'
   parameters?: Partial<EmbeddingParametersDto>
 }) {
   const { data } = await api.post<ModelBindingDto>(

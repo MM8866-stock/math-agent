@@ -147,8 +147,9 @@ test('administrator can resplit a paper and delete a historical result', async (
 test('embedding rebuild keeps the old version active and switches after completion', async ({ page }) => {
   const provider = providerDto()
   const oldBinding = binding('binding-old', 1, 'active', 'Qwen/Qwen3-Embedding-8B')
-  const newBinding = binding('binding-new', 2, 'ready', 'Qwen/Qwen3-Embedding-8B-v2')
+  const newBinding = binding('binding-new', 2, 'ready', 'Qwen/Qwen3-Embedding-8B')
   let switched = false
+  let latestRebuild: ReturnType<typeof rebuild> | null = null
   await page.route(`${BASE}/settings/model-providers`, async (route) => route.fulfill({ json: [provider] }))
   await page.route(`${BASE}/settings/model-bindings`, async (route) => route.fulfill({ json: [{
     purpose: 'question_embedding',
@@ -156,20 +157,25 @@ test('embedding rebuild keeps the old version active and switches after completi
     ready: switched ? null : newBinding,
     draft: null,
     versions: switched ? [{ ...oldBinding, status: 'retired', enabled: false }, newBinding] : [newBinding, oldBinding],
+    latest_rebuild: latestRebuild,
   }] }))
-  await page.route(`${BASE}/settings/model-bindings/binding-new/activate`, async (route) => route.fulfill({ status: 202, json: {
-    binding_id: 'binding-new', activated: false, rebuild: rebuild('running', 0.5),
-  } }))
+  await page.route(`${BASE}/settings/model-bindings/binding-new/activate`, async (route) => {
+    latestRebuild = rebuild('running', 0.5)
+    await route.fulfill({ status: 202, json: {
+      binding_id: 'binding-new', activated: false, rebuild: latestRebuild,
+    } })
+  })
   await page.route(`${BASE}/settings/embedding-rebuilds/rebuild-1`, async (route) => {
     switched = true
-    await route.fulfill({ json: rebuild('completed', 1) })
+    latestRebuild = rebuild('completed', 1)
+    await route.fulfill({ json: latestRebuild })
   })
 
   await page.goto('/settings/models')
   await page.getByRole('button', { name: '启用配置' }).click()
   await page.getByRole('button', { name: '确认启用' }).click()
   await expect(page.getByText('重新向量化')).toBeVisible()
-  await expect(page.getByText('Qwen/Qwen3-Embedding-8B-v2 · 配置版本 2')).toBeVisible()
+  await expect(page.getByText('Qwen/Qwen3-Embedding-8B · 配置版本 2')).toBeVisible()
   await expect(page.getByRole('button', { name: '清理旧向量' })).toBeVisible()
 })
 
