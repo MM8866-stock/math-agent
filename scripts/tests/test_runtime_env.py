@@ -62,6 +62,28 @@ def _read_env(path: Path) -> dict[str, str]:
 
 
 class RuntimeEnvTests(unittest.TestCase):
+    def test_dotenv_parser_preserves_bare_hash_and_strips_real_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "source.env"
+            env_file.write_text(
+                "BARE=token#fragment\n"
+                "LEADING_HASH=#fragment\n"
+                "COMMENTED=token # local comment\n"
+                "LEADING_COMMENT= # local comment\n"
+                "QUOTED='token # fragment'\n"
+                "ESCAPED=token\\ #fragment\n",
+                encoding="utf-8",
+            )
+
+            values = runtime_env_module._read_env_file(env_file)
+
+            self.assertEqual(values["BARE"], "token#fragment")
+            self.assertEqual(values["LEADING_HASH"], "#fragment")
+            self.assertEqual(values["COMMENTED"], "token")
+            self.assertEqual(values["LEADING_COMMENT"], "")
+            self.assertEqual(values["QUOTED"], "token # fragment")
+            self.assertEqual(values["ESCAPED"], "token #fragment")
+
     def test_initializes_new_runtime_file_with_safe_container_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -114,6 +136,55 @@ class RuntimeEnvTests(unittest.TestCase):
             )
             self.assertEqual(len(decoded_key), 32)
             self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o600)
+
+    def test_prefers_explicit_siliconflow_key_over_analyzer_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "backend.env"
+            runtime = root / ".env.runtime"
+            source.write_text(
+                "SILICONFLOW_API_KEY=preferred-model-key\n"
+                "LLM_ANALYZER_API_KEY=fallback-model-key\n",
+                encoding="utf-8",
+            )
+
+            initialize_runtime_env(runtime, source)
+
+            self.assertEqual(
+                runtime_env_module._read_env_file(runtime)["SILICONFLOW_API_KEY"],
+                "preferred-model-key",
+            )
+
+    def test_backfills_blank_values_when_a_nonempty_source_is_available(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "backend.env"
+            runtime = root / ".env.runtime"
+            source.write_text(
+                "MINERU_TOKEN=source-mineru\n"
+                "SILICONFLOW_API_KEY=source-model\n",
+                encoding="utf-8",
+            )
+            runtime.write_text(
+                "POSTGRES_USER=\n"
+                "POSTGRES_PASSWORD=\n"
+                "POSTGRES_DB=\n"
+                "MINERU_TOKEN=\n"
+                "SILICONFLOW_API_KEY=\n"
+                "MODEL_SECRET_ENCRYPTION_KEY=\n",
+                encoding="utf-8",
+            )
+
+            result = initialize_runtime_env(runtime, source)
+            values = runtime_env_module._read_env_file(runtime)
+
+            self.assertEqual(values["POSTGRES_USER"], "postgres")
+            self.assertTrue(values["POSTGRES_PASSWORD"])
+            self.assertEqual(values["POSTGRES_DB"], "questionbank")
+            self.assertEqual(values["MINERU_TOKEN"], "source-mineru")
+            self.assertEqual(values["SILICONFLOW_API_KEY"], "source-model")
+            self.assertTrue(values["MODEL_SECRET_ENCRYPTION_KEY"])
+            self.assertIn("SILICONFLOW_API_KEY", result.initialized_keys)
 
     def test_preserves_existing_values_and_only_fills_missing_keys(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -348,6 +419,27 @@ class RuntimeEnvTests(unittest.TestCase):
             )
             self.assertEqual(values["UNRELATED_LOCAL_VALUE"], "keep me")
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_native_env_replaces_blank_model_aliases_from_runtime(self) -> None:
+        native_initializer = runtime_env_module.initialize_native_env
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / ".env.runtime"
+            target = root / "backend.env"
+            runtime.write_text(
+                "SILICONFLOW_API_KEY=runtime-model-key\n",
+                encoding="utf-8",
+            )
+            target.write_text(
+                "SILICONFLOW_API_KEY=\nLLM_ANALYZER_API_KEY=\n",
+                encoding="utf-8",
+            )
+
+            native_initializer(target, runtime)
+            values = runtime_env_module._read_env_file(target)
+
+            self.assertEqual(values["SILICONFLOW_API_KEY"], "runtime-model-key")
+            self.assertEqual(values["LLM_ANALYZER_API_KEY"], "runtime-model-key")
 
     def test_native_env_requires_an_explicit_missing_runtime_source(self) -> None:
         native_initializer = getattr(

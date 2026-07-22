@@ -5,16 +5,20 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import math
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from urllib.parse import unquote, urlsplit
 
@@ -31,6 +35,17 @@ _PLAYWRIGHT_CHROMIUM_REVISION = "1223"
 _NODE_LOCK_MARKER = ".math-agent-lock-sha256"
 _DEFAULT_COMMAND_TIMEOUT_SECONDS = 120.0
 _DEPENDENCY_INSTALL_TIMEOUT_SECONDS = 1800.0
+_PROCESS_TERMINATE_GRACE_SECONDS = 0.2
+_BOOTSTRAP_LOCK_NAME = "native-bootstrap.lock"
+_STORAGE_CONFLICT_ERRORS = (
+    "storage_directory_missing",
+    "storage_export_marker_invalid",
+    "storage_reserved_marker_rejected",
+    "storage_source_changed",
+    "storage_symlink_rejected",
+    "storage_target_conflict",
+    "storage_unsupported_entry",
+)
 _NATIVE_ENV_KEYS = (
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
@@ -102,15 +117,54 @@ def _default_runner(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        list(command),
+    command_list = list(command)
+    process = subprocess.Popen(
+        command_list,
         cwd=None if cwd is None else str(cwd),
         env=None if env is None else dict(env),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        check=False,
-        timeout=_command_timeout_seconds(command, env),
+        start_new_session=True,
     )
+    timeout = _command_timeout_seconds(command, env)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        _terminate_process_group(process)
+        raise subprocess.TimeoutExpired(
+            command_list,
+            timeout,
+            output=error.output,
+            stderr=error.stderr,
+        ) from error
+    return subprocess.CompletedProcess(command_list, process.returncode, stdout, stderr)
+
+
+def _terminate_process_group(process: subprocess.Popen[str]) -> None:
+    """Terminate and reap the complete session created by ``_default_runner``."""
+
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        process.communicate()
+        return
+    except PermissionError:
+        pass
+
+    # Keep the group leader unreaped while descendants handle SIGTERM. This
+    # reserves the PGID until the final group-wide SIGKILL has been sent.
+    deadline = time.monotonic() + _PROCESS_TERMINATE_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.communicate()
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def _effective_env(environ: Mapping[str, str] | None) -> dict[str, str]:
@@ -449,18 +503,25 @@ def _service_checks(
         credentials_ok = False
     checks.append(DoctorCheck("PostgreSQL/Redis credentials", credentials_ok))
     storage_volume = env.get("MATH_AGENT_STORAGE_VOLUME", "math-agent-storage-data")
-    volume = _command_ok(
+    docker_cli = _invoke(runner, ["docker", "version"], env=env)
+    docker_engine = _invoke(runner, ["docker", "info"], env=env)
+    tooling_available = docker_cli.returncode == 0 and docker_engine.returncode == 0
+    volume = tooling_available and _command_ok(
         runner,
         ["docker", "volume", "inspect", storage_volume],
         env=env,
     )
     storage = zjw.parent.parent / "backend" / "storage"
     try:
-        local_state = check_local_export_status(
-            storage,
-            source_available=volume,
-        ).action
-        if volume:
+        if not tooling_available:
+            storage_state = "tooling-unavailable"
+        else:
+            local_state = check_local_export_status(
+                storage,
+                source_available=volume,
+            ).action
+            storage_state = local_state
+        if tooling_available and volume:
             runtime_tools_image = env.get(
                 "MATH_AGENT_RUNTIME_TOOLS_IMAGE",
                 "math-agent-runtime-tools:local",
@@ -487,7 +548,7 @@ def _service_checks(
                 ],
                 env=env,
             )
-            storage_state = "conflict"
+            storage_state = "tooling-unavailable"
             if live_check.returncode == 0:
                 first_line = next(
                     (
@@ -501,8 +562,11 @@ def _service_checks(
                     candidate = first_line.partition(" ")[0].removeprefix("action=")
                     if candidate in {"no_data", "export_required", "ready"}:
                         storage_state = candidate
-        else:
-            storage_state = local_state
+            elif any(
+                reason in _combined_output(live_check)
+                for reason in _STORAGE_CONFLICT_ERRORS
+            ):
+                storage_state = "conflict"
     except (OSError, StorageMigrationError):
         storage_state = "conflict"
     checks.append(
@@ -809,7 +873,49 @@ def _atomic_swap(replacements: Sequence[tuple[Path, Path]]) -> None:
         _remove_path(backup)
 
 
+@contextmanager
+def _bootstrap_lock(root: Path):
+    runtime_dir = Path(root) / ".runtime"
+    if runtime_dir.is_symlink():
+        raise BootstrapError("native bootstrap lock directory is unsafe")
+    runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    runtime_dir.chmod(0o700)
+    lock_path = runtime_dir / _BOOTSTRAP_LOCK_NAME
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(lock_path, flags, 0o600)
+    except OSError as error:
+        raise BootstrapError("native bootstrap lock could not be opened") from error
+    try:
+        os.fchmod(descriptor, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise BootstrapError("another native dependency bootstrap is running") from error
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
 def bootstrap_dependencies(
+    root: Path,
+    *,
+    runner: CommandRunner | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> BootstrapResult:
+    root = Path(root).resolve()
+    with _bootstrap_lock(root):
+        return _bootstrap_dependencies_locked(
+            root,
+            runner=runner,
+            environ=environ,
+        )
+
+
+def _bootstrap_dependencies_locked(
     root: Path,
     *,
     runner: CommandRunner | None = None,

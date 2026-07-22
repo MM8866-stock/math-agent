@@ -117,6 +117,8 @@ class FakeRunner:
         fail_zjw_install: bool = False,
         storage_volume_exists: bool = True,
         storage_live_action: str = "ready",
+        docker_cli_available: bool = True,
+        docker_engine_available: bool = True,
         model_status: str = "bootstrap-required",
         model_status_fails: bool = False,
     ) -> None:
@@ -125,6 +127,8 @@ class FakeRunner:
         self.fail_zjw_install = fail_zjw_install
         self.storage_volume_exists = storage_volume_exists
         self.storage_live_action = storage_live_action
+        self.docker_cli_available = docker_cli_available
+        self.docker_engine_available = docker_engine_available
         self.model_status = model_status
         self.model_status_fails = model_status_fails
         self.calls: list[tuple[tuple[str, ...], Path | None]] = []
@@ -144,6 +148,7 @@ class FakeRunner:
 
         executable = Path(parts[0]).name
         stdout = ""
+        stderr = ""
         returncode = 0
 
         if executable == "python3.14" and parts[1:3] == ("-m", "venv"):
@@ -163,6 +168,12 @@ class FakeRunner:
             stdout = "v24.18.0\n"
         elif executable == "npm" and "--version" in parts:
             stdout = "11.16.0\n"
+        elif executable == "docker" and parts[1:] == ("version",):
+            if not self.docker_cli_available:
+                returncode = 1
+        elif executable == "docker" and parts[1:] == ("info",):
+            if not self.docker_engine_available:
+                returncode = 1
         elif (
             executable == "docker"
             and parts[1:3] == ("volume", "inspect")
@@ -172,6 +183,7 @@ class FakeRunner:
         elif executable == "docker" and len(parts) > 1 and parts[1] == "run":
             if self.storage_live_action == "conflict":
                 returncode = 1
+                stderr = "storage_target_conflict\n"
             else:
                 stdout = f"action={self.storage_live_action} files=1 bytes=5\n"
         elif executable == "npm" and "ci" in parts:
@@ -210,7 +222,7 @@ class FakeRunner:
         ):
             returncode = 1
 
-        return subprocess.CompletedProcess(parts, returncode, stdout, "")
+        return subprocess.CompletedProcess(parts, returncode, stdout, stderr)
 
 
 def _snapshot(root: Path) -> tuple[tuple[str, str], ...]:
@@ -251,6 +263,57 @@ class NativeDevContractTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertLess(elapsed, 0.5)
+
+    def test_default_runner_terminates_descendants_after_timeout(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            child_pid_path = Path(directory) / "child.pid"
+            child_ready_path = Path(directory) / "child.ready"
+            child_command = (
+                "from pathlib import Path; import signal,time; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                f"Path({str(child_ready_path)!r}).write_text('ready'); "
+                "time.sleep(60)"
+            )
+            command = (
+                "from pathlib import Path; import subprocess,sys,time; "
+                f"ready=Path({str(child_ready_path)!r}); "
+                "child=subprocess.Popen([sys.executable,'-c',"
+                f"{child_command!r}], stdout=subprocess.DEVNULL, "
+                "stderr=subprocess.DEVNULL); "
+                f"Path({str(child_pid_path)!r}).write_text(str(child.pid)); "
+                "[(time.sleep(0.01)) for _ in range(100) if not ready.exists()]; "
+                "time.sleep(60)"
+            )
+            env = dict(os.environ)
+            env["MATH_AGENT_COMMAND_TIMEOUT_SECONDS"] = "0.3"
+
+            result = native_dev._invoke(
+                native_dev._default_runner,
+                [sys.executable, "-c", command],
+                env=env,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(child_pid_path.is_file())
+            child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+            try:
+                for _ in range(50):
+                    state = subprocess.run(
+                        ("ps", "-o", "stat=", "-p", str(child_pid)),
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    ).stdout.strip()
+                    if not state or state.startswith("Z"):
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(not state or state.startswith("Z"), state)
+            finally:
+                try:
+                    os.kill(child_pid, 9)
+                except ProcessLookupError:
+                    pass
 
     def test_doctor_reports_all_failures_without_mutating_the_project(self) -> None:
         native_dev = self._module()
@@ -321,7 +384,7 @@ class NativeDevContractTests(unittest.TestCase):
             self.assertIn("Playwright Chromium cache", checks)
             self.assertTrue(any(label.startswith("storage status:") for label in checks))
 
-    def test_doctor_reports_four_explicit_storage_states(self) -> None:
+    def test_doctor_reports_explicit_storage_and_tooling_states(self) -> None:
         native_dev = self._module()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -358,6 +421,22 @@ class NativeDevContractTests(unittest.TestCase):
 
             no_data = storage_check(volume_exists=False)
             self.assertEqual(no_data.label, "storage status: no_data")
+
+            tooling_unavailable = native_dev.run_doctor(
+                root,
+                runner=FakeRunner(docker_engine_available=False),
+                environ={"HOME": str(root / "home")},
+            )
+            storage_check_result = next(
+                check
+                for check in tooling_unavailable.checks
+                if check.label.startswith("storage status:")
+            )
+            self.assertEqual(
+                storage_check_result.label,
+                "storage status: tooling-unavailable",
+            )
+            self.assertFalse(storage_check_result.ok)
             self.assertTrue(no_data.ok)
 
             source = root / "export-source"
@@ -622,6 +701,31 @@ class NativeDevContractTests(unittest.TestCase):
             for command, _ in runner.calls:
                 self.assertNotIn("ci", command)
                 self.assertFalse("pip" in command and "install" in command)
+
+    def test_bootstrap_rejects_a_competing_dependency_lock(self) -> None:
+        native_dev = self._module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = _write_project_layout(root)
+            runner = FakeRunner()
+
+            with native_dev._bootstrap_lock(root):
+                with self.assertRaisesRegex(
+                    native_dev.BootstrapError,
+                    "another native dependency bootstrap is running",
+                ):
+                    native_dev.bootstrap_dependencies(
+                        root,
+                        runner=runner,
+                        environ={"HOME": str(root / "home")},
+                    )
+
+            self.assertEqual(runner.calls, [])
+            self.assertEqual((root / "backend" / ".env").read_bytes(), original["env"])
+            self.assertEqual(
+                (root / "backend" / "storage" / "sentinel.txt").read_bytes(),
+                original["storage"],
+            )
 
     def test_python_install_failure_preserves_all_previous_targets(self) -> None:
         native_dev = self._module()

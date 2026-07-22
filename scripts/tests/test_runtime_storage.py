@@ -256,6 +256,94 @@ class RuntimeStorageTests(unittest.TestCase):
             self.assertTrue((target / runtime_storage.EXPORT_MARKER_NAME).is_file())
             self.assertTrue((source / runtime_storage.MARKER_NAME).is_file())
 
+    def test_export_marker_allows_native_incremental_work_but_tracks_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            (source / "legacy.txt").write_text("legacy", encoding="utf-8")
+            runtime_storage.export_storage(source, target)
+
+            (target / "legacy.txt").unlink()
+            (target / "native.txt").write_text("native", encoding="utf-8")
+
+            self.assertEqual(
+                runtime_storage.check_local_export_status(
+                    target,
+                    source_available=True,
+                ).action,
+                "ready",
+            )
+            self.assertEqual(
+                runtime_storage.check_export_storage(source, target).action,
+                "ready",
+            )
+            repeated = runtime_storage.export_storage(source, target)
+            self.assertEqual(repeated.action, "already_exported")
+            self.assertEqual((target / "native.txt").read_text(encoding="utf-8"), "native")
+            self.assertFalse((target / "legacy.txt").exists())
+
+            (source / "changed.txt").write_text("changed", encoding="utf-8")
+            for operation in (
+                lambda: runtime_storage.check_export_storage(source, target),
+                lambda: runtime_storage.export_storage(source, target),
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_source_changed",
+                ):
+                    operation()
+
+    def test_export_marker_still_rejects_invalid_metadata_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            source.mkdir()
+            target.mkdir()
+            (source / "legacy.txt").write_text("legacy", encoding="utf-8")
+            runtime_storage.export_storage(source, target)
+
+            marker = target / runtime_storage.EXPORT_MARKER_NAME
+            marker.write_text("{}", encoding="utf-8")
+            for operation in (
+                lambda: runtime_storage.check_local_export_status(
+                    target,
+                    source_available=True,
+                ),
+                lambda: runtime_storage.check_export_storage(source, target),
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_export_marker_invalid",
+                ):
+                    operation()
+
+            runtime_storage._write_export_marker(
+                marker,
+                runtime_storage._fingerprint_export_tree(
+                    source,
+                    ignore_legacy_marker=True,
+                ),
+            )
+            outside = root / "outside.txt"
+            outside.write_text("outside", encoding="utf-8")
+            (target / "unsafe-link").symlink_to(outside)
+            for operation in (
+                lambda: runtime_storage.check_local_export_status(
+                    target,
+                    source_available=True,
+                ),
+                lambda: runtime_storage.check_export_storage(source, target),
+            ):
+                with self.assertRaisesRegex(
+                    runtime_storage.StorageMigrationError,
+                    "storage_symlink_rejected",
+                ):
+                    operation()
+
     def test_export_adopts_identical_target_and_rejects_same_size_conflict(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -479,6 +567,72 @@ class RuntimeStorageTests(unittest.TestCase):
 
             self.assertTrue(replaced)
             self.assertEqual(published.read_bytes(), b"new-local")
+
+    def test_export_rollback_restores_a_directory_with_concurrent_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            published = root / "published"
+            published.mkdir()
+            entry = runtime_storage._PublishedExportEntry(
+                published,
+                runtime_storage._published_identity(published),
+            )
+            (published / "concurrent.txt").write_text("keep", encoding="utf-8")
+
+            runtime_storage._remove_export_entry(entry)
+
+            self.assertTrue(published.is_dir())
+            self.assertEqual(
+                (published / "concurrent.txt").read_text(encoding="utf-8"),
+                "keep",
+            )
+            self.assertEqual(list(root.glob(".math-agent-storage-rollback.*")), [])
+
+    def test_export_rollback_never_overwrites_a_concurrently_recreated_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            published = root / "published.bin"
+            replacement = root / "replacement.bin"
+            published.write_bytes(b"published")
+            replacement.write_bytes(b"changed-before-quarantine")
+            entry = runtime_storage._PublishedExportEntry(
+                published,
+                runtime_storage._published_identity(published),
+            )
+            real_rename = os.rename
+            real_restore = runtime_storage._rename_no_replace
+            replaced = False
+
+            def replace_before_quarantine(source: Path, destination: Path):
+                nonlocal replaced
+                if Path(source) == published and not replaced:
+                    os.replace(replacement, published)
+                    replaced = True
+                return real_rename(source, destination)
+
+            def recreate_before_restore(source: Path, destination: Path) -> None:
+                Path(destination).write_bytes(b"concurrent-owner")
+                real_restore(Path(source), Path(destination))
+
+            with (
+                mock.patch(
+                    "scripts.runtime_storage.os.rename",
+                    side_effect=replace_before_quarantine,
+                ),
+                mock.patch(
+                    "scripts.runtime_storage._rename_no_replace",
+                    side_effect=recreate_before_restore,
+                ),
+            ):
+                runtime_storage._remove_export_entry(entry)
+
+            self.assertEqual(published.read_bytes(), b"concurrent-owner")
+            quarantines = list(root.glob(".math-agent-storage-rollback.*"))
+            self.assertEqual(len(quarantines), 1)
+            self.assertEqual(
+                (quarantines[0] / published.name).read_bytes(),
+                b"changed-before-quarantine",
+            )
 
     def test_export_status_reports_four_explicit_states(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

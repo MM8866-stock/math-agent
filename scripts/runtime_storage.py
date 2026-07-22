@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 from dataclasses import asdict, dataclass
+import errno
 import hashlib
 import json
 import os
@@ -16,6 +18,9 @@ MARKER_NAME = ".math-agent-storage-migration.json"
 MARKER_VERSION = 1
 EXPORT_MARKER_NAME = ".math-agent-storage-export.json"
 EXPORT_MARKER_VERSION = 1
+_AT_FDCWD = -100
+_RENAME_EXCL = 0x00000004
+_RENAME_NOREPLACE = 1
 
 
 class StorageMigrationError(RuntimeError):
@@ -324,39 +329,101 @@ def _remove_export_entry(entry: _PublishedExportEntry) -> None:
     except OSError:
         return
     quarantined = quarantine_root / path.name
+    moved = False
     try:
         # Rename first so identity validation and deletion apply to the same inode.
         # A concurrent replacement is captured in quarantine and is never unlinked.
         os.rename(path, quarantined)
+        moved = True
         try:
             current = _published_identity(quarantined)
         except StorageMigrationError:
+            _restore_quarantined_entry(path, quarantined)
             return
         if current != entry.identity:
-            if current.kind == "file":
-                try:
-                    os.link(quarantined, path, follow_symlinks=False)
-                    quarantined.unlink()
-                except OSError:
-                    # If the original name was recreated concurrently, keep the
-                    # captured local file in quarantine instead of overwriting it.
-                    pass
+            _restore_quarantined_entry(path, quarantined)
             return
         if entry.identity.kind == "file":
             quarantined.unlink()
         elif entry.identity.kind == "directory":
             if any(quarantined.iterdir()):
+                _restore_quarantined_entry(path, quarantined)
                 return
             quarantined.rmdir()
     except OSError:
         # Never recurse into or overwrite an entry changed by another process.
-        pass
+        if moved:
+            _restore_quarantined_entry(path, quarantined)
     finally:
         try:
             quarantine_root.rmdir()
         except OSError:
             # A non-empty quarantine is retained as recovery evidence.
             pass
+
+
+def _restore_quarantined_entry(path: Path, quarantined: Path) -> bool:
+    """Restore a concurrently changed entry unless its original name was recreated."""
+
+    try:
+        if path.exists() or path.is_symlink() or not quarantined.exists():
+            return False
+        _rename_no_replace(quarantined, path)
+        return True
+    except OSError:
+        return False
+
+
+def _rename_no_replace(source: Path, destination: Path) -> None:
+    """Atomically rename without replacing a concurrently created destination."""
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    encoded_source = os.fsencode(source)
+    encoded_destination = os.fsencode(destination)
+    result: int | None = None
+
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        renamex_np = libc.renamex_np
+        renamex_np.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        renamex_np.restype = ctypes.c_int
+        result = renamex_np(encoded_source, encoded_destination, _RENAME_EXCL)
+    elif hasattr(libc, "renameat2"):
+        renameat2 = libc.renameat2
+        renameat2.argtypes = (
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        )
+        renameat2.restype = ctypes.c_int
+        result = renameat2(
+            _AT_FDCWD,
+            encoded_source,
+            _AT_FDCWD,
+            encoded_destination,
+            _RENAME_NOREPLACE,
+        )
+
+    if result is not None:
+        if result == 0:
+            return
+        error_number = ctypes.get_errno()
+        raise OSError(
+            error_number,
+            os.strerror(error_number),
+            os.fspath(destination),
+        )
+
+    if source.is_file():
+        os.link(source, destination, follow_symlinks=False)
+        source.unlink()
+        return
+    raise OSError(
+        errno.ENOTSUP,
+        "atomic no-replace rename is unavailable",
+        os.fspath(destination),
+    )
 
 
 def _publish_export_entry(
@@ -407,11 +474,9 @@ def export_storage(source: Path, target: Path) -> StorageMigrationResult:
         marker_fingerprint = _read_export_marker(marker_path)
         if marker_fingerprint != source_before:
             raise StorageMigrationError("storage_source_changed")
-        if target_fingerprint != source_before:
-            raise StorageMigrationError("storage_target_conflict")
         return StorageMigrationResult(
             action="already_exported",
-            summary=source_before.summary,
+            summary=target_fingerprint.summary,
         )
 
     if any(target.iterdir()):
@@ -481,13 +546,13 @@ def check_export_storage(source: Path, target: Path) -> StorageMigrationResult:
     source_fingerprint = _fingerprint_export_tree(source, ignore_legacy_marker=True)
     target_fingerprint = _fingerprint_export_tree(target, ignore_export_marker=True)
     marker_path = _export_marker_path(target)
+    result_summary = source_fingerprint.summary
     if marker_path.exists():
         marker_fingerprint = _read_export_marker(marker_path)
         if marker_fingerprint != source_fingerprint:
             raise StorageMigrationError("storage_source_changed")
-        if target_fingerprint != source_fingerprint:
-            raise StorageMigrationError("storage_target_conflict")
         action = "ready"
+        result_summary = target_fingerprint.summary
     elif not any(target.iterdir()):
         empty_digest = hashlib.sha256().hexdigest()
         action = (
@@ -500,7 +565,7 @@ def check_export_storage(source: Path, target: Path) -> StorageMigrationResult:
         action = "ready"
     else:
         raise StorageMigrationError("storage_target_conflict")
-    return StorageMigrationResult(action=action, summary=source_fingerprint.summary)
+    return StorageMigrationResult(action=action, summary=result_summary)
 
 
 def check_local_export_status(
@@ -515,9 +580,7 @@ def check_local_export_status(
     target_fingerprint = _fingerprint_export_tree(target, ignore_export_marker=True)
     marker_path = _export_marker_path(target)
     if marker_path.exists():
-        marker_fingerprint = _read_export_marker(marker_path)
-        if marker_fingerprint != target_fingerprint:
-            raise StorageMigrationError("storage_target_conflict")
+        _read_export_marker(marker_path)
         action = "ready"
     elif any(target.iterdir()):
         raise StorageMigrationError("storage_target_conflict")

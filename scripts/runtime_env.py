@@ -50,10 +50,49 @@ class RuntimeEnvResult:
 
 
 def _parse_env_value(raw_value: str) -> str:
-    lexer = shlex.shlex(raw_value, posix=True)
+    value = _strip_unquoted_comment(raw_value)
+    lexer = shlex.shlex(value, posix=True)
     lexer.whitespace_split = True
-    lexer.commenters = "#"
+    lexer.commenters = ""
     return " ".join(lexer)
+
+
+def _strip_unquoted_comment(raw_value: str) -> str:
+    """Apply dotenv comment rules while preserving ``#`` inside bare values."""
+
+    quote_character: str | None = None
+    escaped = False
+    for index, character in enumerate(raw_value):
+        if escaped:
+            escaped = False
+            continue
+        if character == "\\" and quote_character != "'":
+            escaped = True
+            continue
+        if quote_character is not None:
+            if character == quote_character:
+                quote_character = None
+            continue
+        if character in {"'", '"'}:
+            quote_character = character
+            continue
+        comment_boundary = (
+            index > 0
+            and raw_value[index - 1].isspace()
+            and not _character_is_escaped(raw_value, index - 1)
+        )
+        if character == "#" and comment_boundary:
+            return raw_value[:index].rstrip()
+    return raw_value
+
+
+def _character_is_escaped(value: str, index: int) -> bool:
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and value[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 1
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -160,7 +199,8 @@ def _missing_runtime_values(
     missing: dict[str, str] = {}
 
     def add_if_missing(key: str, value: str) -> None:
-        if key not in working_values:
+        existing = working_values.get(key)
+        if existing is None or (not existing.strip() and bool(value.strip())):
             working_values[key] = value
             missing[key] = value
 
@@ -189,7 +229,8 @@ def _missing_runtime_values(
     add_if_missing("MINERU_TOKEN", source_values.get("MINERU_TOKEN", ""))
     add_if_missing(
         "SILICONFLOW_API_KEY",
-        source_values.get("LLM_ANALYZER_API_KEY", ""),
+        source_values.get("SILICONFLOW_API_KEY", "")
+        or source_values.get("LLM_ANALYZER_API_KEY", ""),
     )
     add_if_missing("MODEL_SECRET_ENCRYPTION_KEY", _fernet_key())
     return missing
@@ -237,7 +278,7 @@ def initialize_runtime_env(
     runtime_values = {} if created else _read_env_file(runtime_path)
     source_values: dict[str, str] = {}
     if source_path is not None and (
-        created or any(key not in runtime_values for key in _SOURCE_KEYS)
+        created or any(not runtime_values.get(key, "").strip() for key in _SOURCE_KEYS)
     ):
         source_values = _read_env_file(source_path)
     missing_values = _missing_runtime_values(runtime_values, source_values)
@@ -275,7 +316,7 @@ def initialize_native_env(
 
     source_values: dict[str, str] = {}
     source_needed = created or any(
-        key not in target_values
+        not target_values.get(key, "").strip()
         for key in (
             "POSTGRES_USER",
             "POSTGRES_PASSWORD",
@@ -298,16 +339,17 @@ def initialize_native_env(
     changed_keys: list[str] = []
 
     def add_if_missing(key: str, value: str) -> None:
-        if key not in working_values:
+        existing = working_values.get(key)
+        if existing is None or (not existing.strip() and bool(value.strip())):
             working_values[key] = value
             changed_keys.append(key)
 
-    add_if_missing("POSTGRES_USER", source_values.get("POSTGRES_USER", "postgres"))
+    add_if_missing("POSTGRES_USER", source_values.get("POSTGRES_USER", "") or "postgres")
     add_if_missing(
         "POSTGRES_PASSWORD",
-        source_values.get("POSTGRES_PASSWORD", secrets.token_urlsafe(32)),
+        source_values.get("POSTGRES_PASSWORD", "") or secrets.token_urlsafe(32),
     )
-    add_if_missing("POSTGRES_DB", source_values.get("POSTGRES_DB", "questionbank"))
+    add_if_missing("POSTGRES_DB", source_values.get("POSTGRES_DB", "") or "questionbank")
     add_if_missing(
         "DATABASE_URL_ASYNC",
         _native_database_url(
@@ -326,19 +368,22 @@ def initialize_native_env(
             database=working_values["POSTGRES_DB"],
         ),
     )
-    add_if_missing("REDIS_URL", source_values.get("REDIS_URL", "redis://127.0.0.1:6379/0"))
+    add_if_missing(
+        "REDIS_URL",
+        source_values.get("REDIS_URL", "") or "redis://127.0.0.1:6379/0",
+    )
     add_if_missing("AUTH_BYPASS_FOR_TEST", "1")
     add_if_missing("MINERU_TOKEN", source_values.get("MINERU_TOKEN", ""))
 
     source_siliconflow_key = source_values.get(
         "SILICONFLOW_API_KEY",
-        source_values.get("LLM_ANALYZER_API_KEY", ""),
-    )
+        "",
+    ) or source_values.get("LLM_ANALYZER_API_KEY", "")
     add_if_missing("SILICONFLOW_API_KEY", source_siliconflow_key)
     add_if_missing("LLM_ANALYZER_API_KEY", working_values.get("SILICONFLOW_API_KEY", ""))
     add_if_missing(
         "MODEL_SECRET_ENCRYPTION_KEY",
-        source_values.get("MODEL_SECRET_ENCRYPTION_KEY", _fernet_key()),
+        source_values.get("MODEL_SECRET_ENCRYPTION_KEY", "") or _fernet_key(),
     )
 
     normalized_async = _normalize_loopback_url(
