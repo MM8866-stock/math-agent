@@ -114,6 +114,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertTrue(config["volumes"]["storage_data"]["external"])
         self.assertIn("alembic upgrade head", _command_text(services["migrate"]))
         self.assertIn("--beat", _command_text(services["celery"]))
+        self.assertIn("--pool=solo", _command_text(services["celery"]))
         self.assertEqual(services["migrate"]["depends_on"]["db"]["condition"], "service_healthy")
         for name in ("backend", "celery"):
             self.assertEqual(services[name]["depends_on"]["migrate"]["condition"], "service_completed_successfully")
@@ -137,6 +138,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertIn("npm run dev", _command_text(services["frontend"]))
         self.assertIn("--reload", _command_text(services["backend"]))
         self.assertIn("--beat", _command_text(services["celery"]))
+        self.assertIn("--pool=solo", _command_text(services["celery"]))
         for name in ("backend", "celery"):
             volumes = services[name]["volumes"]
             self.assertEqual(len(volumes), 1)

@@ -110,6 +110,7 @@ services:
       - app.tasks.celery_app
       - worker
       - --beat
+      - --pool=solo
       - --loglevel=info
     environment: *backend-environment
     depends_on:
