@@ -15,10 +15,8 @@
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
 - 最终质量门禁以 `.github/workflows/ci.yml` 为准；联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
 - Mac 日常开发使用宿主 Python 3.14、Node 24 与项目本地依赖；
-  `scripts/dev-services.sh` 只管理环境和 Docker PostgreSQL/Redis。
-  需要一键拉起全栈时使用 `scripts/start-all-services.sh`
-  （基础设施 + API + Celery + 前端，日志与 pid 在 `.runtime/`）；
-  也可继续在独立终端手工跑应用。可选全应用容器入口为
+  `scripts/dev-services.sh` 只管理环境和 Docker PostgreSQL/Redis，应用在独立终端运行。
+  可选全应用容器入口为
   `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
   Homebrew、Docker Desktop 许可或 macOS 系统权限。

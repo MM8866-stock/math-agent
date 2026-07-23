@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.figures import QuestionFigure
+
 
 class QuestionPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -15,7 +17,7 @@ class QuestionPatch(BaseModel):
     answer_text: str | None = None
     solution_text: str | None = None
     formulas: Any | None = None
-    figures: Any | None = None
+    figures: list[QuestionFigure] | None = None
     subject: str | None = Field(default=None, max_length=64)
     stage: str | None = Field(default=None, max_length=64)
     grade: str | None = Field(default=None, max_length=64)

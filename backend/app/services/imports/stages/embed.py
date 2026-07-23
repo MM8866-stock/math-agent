@@ -83,6 +83,10 @@ def run_embedding(
         stage_error = _error(error.code, str(error), retryable=error.retryable)
         _fail_if_current(db, attempt, stage_error)
         raise stage_error from error
+    except EmbeddingRepositoryError as error:
+        stage_error = _error(error.code, str(error), retryable=error.retryable)
+        _fail_if_current(db, attempt, stage_error)
+        raise stage_error from error
     except Exception as exc:
         stage_error = _error("EMBEDDING_FAILED", "题目向量生成失败")
         _fail_if_current(db, attempt, stage_error)
@@ -125,7 +129,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
     except EmbeddingRepositoryError as exc:
         db.rollback()
-        raise _error("EMBEDDING_BINDING_UNAVAILABLE", "题目向量配置不可用", retryable=False) from exc
+        raise _error(exc.code, str(exc), retryable=exc.retryable) from exc
     now = datetime.now(timezone.utc)
     token = str(uuid.uuid4())
     states = dict(job.stage_states or {})

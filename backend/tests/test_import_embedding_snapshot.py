@@ -21,6 +21,7 @@ from app.models import (
     Paper,
 )
 from app.services.imports.files import StoredUpload
+from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.services.imports.submission import (
     LocalPdfMetadata,
     _create_duplicate_submission,
@@ -72,8 +73,8 @@ async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
     snapshot = job.stage_inputs["embedding_binding_snapshot"]
     assert snapshot["binding_id"] == str(binding.id)
     assert snapshot["embedding_version"] == "embedding-v1"
-    assert snapshot["max_input_tokens"] == 128
-    assert snapshot["batch_token_budget"] == 256
+    assert snapshot["max_input_tokens"] == 256
+    assert snapshot["batch_token_budget"] == 512
     assert snapshot["batch_size"] == 16
     assert snapshot["max_concurrency"] == 1
     assert snapshot["timeout_seconds"] == 60
@@ -81,6 +82,19 @@ async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
     assert "api_url" not in snapshot
     assert "api_key" not in snapshot
     assert "api_key_ciphertext" not in snapshot
+
+
+@pytest.mark.asyncio
+async def test_freezing_rejects_quarantined_namespace_with_stable_error(db_session):
+    binding = await _seed_active_binding(db_session, version="embedding-quarantined")
+    binding.embedding_namespace_state = "quarantined"
+    await db_session.flush()
+
+    with pytest.raises(BusinessError) as caught:
+        await freeze_embedding_binding_snapshot(db_session)
+
+    assert caught.value.code.name == "EMBEDDING_NAMESPACE_QUARANTINED"
+    assert caught.value.details == {"retryable": False, "reprocess_required": True}
 
 
 @pytest.mark.asyncio
@@ -572,8 +586,8 @@ async def _seed_active_binding(db_session, *, version: str, config_version: int 
             "max_concurrency": 1,
             "timeout_seconds": 60,
             "max_attempts": 3,
-            "max_input_tokens": 128,
-            "batch_token_budget": 256,
+            "max_input_tokens": 256,
+            "batch_token_budget": 512,
             "vector_text_version": "question-v1",
             "api_path": "/embeddings",
         },

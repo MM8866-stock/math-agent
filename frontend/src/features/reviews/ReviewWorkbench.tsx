@@ -143,6 +143,7 @@ export function ReviewWorkbench() {
 
   const save = async () => {
     if (!context || !draft) return null
+    const candidateId = context.candidate.id
     let payload: CandidatePatchDto
     try {
       payload = toPatch(draft, context.candidate.version)
@@ -153,7 +154,8 @@ export function ReviewWorkbench() {
     setBusy(true)
     setError(null)
     try {
-      const candidate = await updateCandidate(context.candidate.id, payload)
+      const candidate = await updateCandidate(candidateId, payload)
+      if (selectedIdRef.current !== candidateId) return null
       const nextContext = { ...context, candidate }
       const nextDraft = toDraft(candidate)
       setContext(nextContext)
@@ -161,6 +163,7 @@ export function ReviewWorkbench() {
       setBaseline(serializeDraft(nextDraft))
       return candidate
     } catch (saveError) {
+      if (selectedIdRef.current !== candidateId) return null
       const view = toErrorView(saveError)
       if (view.conflict) await handleConflict()
       else setError(view.message)
@@ -181,17 +184,21 @@ export function ReviewWorkbench() {
 
   const approve = async () => {
     if (!context) return
+    const candidateId = context.candidate.id
+    const questionVersion = context.formal_question?.version
     const candidate = dirty ? await save() : context.candidate
-    if (!candidate) return
+    if (!candidate || candidate.id !== candidateId) return
+    if (selectedIdRef.current !== candidateId) return
     setBusy(true)
     setError(null)
     try {
-      await approveCandidate(candidate.id, {
+      await approveCandidate(candidateId, {
         version: candidate.version,
-        question_version: context.formal_question?.version,
+        question_version: questionVersion,
       })
-      await finishCurrent()
+      if (selectedIdRef.current === candidateId) await finishCurrent()
     } catch (approveError) {
+      if (selectedIdRef.current !== candidateId) return
       const view = toErrorView(approveError)
       if (view.conflict) await handleConflict()
       else setError(view.message)
@@ -202,13 +209,17 @@ export function ReviewWorkbench() {
 
   const linkDuplicate = async (questionId: string) => {
     if (!context) return
+    const candidateId = context.candidate.id
+    const version = context.candidate.version
     setBusy(true)
     setError(null)
     try {
-      await linkDuplicateCandidate(context.candidate.id, { version: context.candidate.version, question_id: questionId })
+      await linkDuplicateCandidate(candidateId, { version, question_id: questionId })
+      if (selectedIdRef.current !== candidateId) return
       setDuplicateOpen(false)
       await finishCurrent()
     } catch (linkError) {
+      if (selectedIdRef.current !== candidateId) return
       const view = toErrorView(linkError)
       if (view.conflict) await handleConflict()
       else setError(view.message)
@@ -219,12 +230,15 @@ export function ReviewWorkbench() {
 
   const reject = async (reason: string) => {
     if (!context) return
+    const candidateId = context.candidate.id
+    const version = context.candidate.version
     setBusy(true)
     setError(null)
     try {
-      await rejectCandidate(context.candidate.id, { version: context.candidate.version, reason })
-      await finishCurrent()
+      await rejectCandidate(candidateId, { version, reason })
+      if (selectedIdRef.current === candidateId) await finishCurrent()
     } catch (rejectError) {
+      if (selectedIdRef.current !== candidateId) return
       const view = toErrorView(rejectError)
       if (view.conflict) await handleConflict()
       else setError(view.message)

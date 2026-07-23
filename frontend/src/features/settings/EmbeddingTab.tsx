@@ -277,8 +277,9 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       </div>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
-      {active ? <BindingCard title="当前生效配置" model={active.model_name} status="已生效" version={active.config_version} /> : <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">尚未启用题目向量配置</div>}
-      {candidate?.status === 'failed' ? <div className="rounded-xl border border-red-200 bg-red-50 p-4"><h3 className="font-semibold text-red-800">重建失败</h3><p className="mt-2 text-sm text-red-700">当前检索仍使用原配置</p></div> : null}
+      {active ? <BindingCard title="当前生效配置" model={active.model_name} status={active.namespace_state === 'quarantined' ? '隔离中' : '已生效'} version={active.config_version} /> : <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">尚未启用题目向量配置</div>}
+      {active?.namespace_state === 'quarantined' ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">当前题目向量已隔离，检索将在修复重建完成后恢复。</p> : null}
+      {candidate?.status === 'failed' ? <div className="rounded-xl border border-red-200 bg-red-50 p-4"><h3 className="font-semibold text-red-800">重建失败</h3><p className="mt-2 text-sm text-red-700">{active?.namespace_state === 'quarantined' ? '检索保持暂停，请重试修复任务。' : '当前检索仍使用原配置'}</p></div> : null}
       {candidate && candidate.status !== 'failed' ? <BindingCard title="待启用配置" model={candidate.model_name} status={candidate.status === 'ready' ? '可启用' : '配置草稿'} version={candidate.config_version} /> : null}
 
       {editing ? (

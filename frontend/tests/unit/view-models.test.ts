@@ -104,4 +104,21 @@ describe('Chinese view model mappings', () => {
     expect(view.message).toBe('尚未配置题目向量模型，请先在模型设置中完成配置。')
     expect(view.conflict).toBe(false)
   })
+
+  it('explains that a quarantined embedding namespace is temporarily unavailable', () => {
+    const view = toErrorView({
+      response: {
+        data: {
+          error: {
+            code: 'EMBEDDING_NAMESPACE_QUARANTINED',
+            message: 'Embedding namespace is quarantined',
+          },
+        },
+      },
+    })
+
+    expect(view.message).toBe(
+      '当前题目向量正在修复，检索和新导入暂不可用，请稍后重试。',
+    )
+  })
 })

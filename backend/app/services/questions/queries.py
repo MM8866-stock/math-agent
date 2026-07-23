@@ -7,6 +7,7 @@ from sqlalchemy import exists, func, or_, select
 from app.models import (
     AuditEvent,
     ImportJob,
+    ModelBinding,
     Paper,
     PaperQuestion,
     Question,
@@ -14,6 +15,7 @@ from app.models import (
     QuestionEmbedding,
 )
 from app.services.papers.queries import source_citation
+from app.services.questions.figure_references import question_figure_values
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -103,13 +105,20 @@ async def list_questions(
 
 
 async def question_detail(db, question_id: uuid.UUID):
-    question = await question_or_404(db, question_id)
+    # Keep the question row stable while the projection reads its related
+    # paper count and normalized figure references.
+    question = await question_or_404(db, question_id, for_update=True)
     paper_count = await db.scalar(
         select(func.count(PaperQuestion.id)).where(
             PaperQuestion.question_id == question.id
         )
     )
-    return serialize_question(question, paper_count=paper_count or 0)
+    figures = await question_figure_values(db, question.id)
+    return serialize_question(
+        question,
+        paper_count=paper_count or 0,
+        figures=figures,
+    )
 
 
 async def question_papers(db, question_id: uuid.UUID):
@@ -175,11 +184,29 @@ async def duplicate_candidates(db, question_id: uuid.UUID):
 
 async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
     source_question = await question_or_404(db, question_id)
+    namespace_owner = await db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == "question_embedding",
+            ModelBinding.status == "active",
+        )
+    )
+    if namespace_owner is None:
+        raise BusinessError(
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            "Active embedding binding is unavailable",
+        )
+    if namespace_owner.embedding_namespace_state != "trusted":
+        raise BusinessError(
+            ErrorCode.EMBEDDING_NAMESPACE_QUARANTINED,
+            "Embedding namespace is quarantined; retry after repair completes",
+            details={"retryable": False, "reprocess_required": True},
+        )
     source_embedding = await db.scalar(
-        select(QuestionEmbedding)
-        .where(QuestionEmbedding.question_id == question_id)
-        .order_by(QuestionEmbedding.created_at.desc())
-        .limit(1)
+        select(QuestionEmbedding).where(
+            QuestionEmbedding.question_id == question_id,
+            QuestionEmbedding.embedding_version
+            == namespace_owner.embedding_version,
+        )
     )
     if source_embedding is None:
         return {"items": [], "embedding_version": None}
@@ -258,7 +285,16 @@ async def question_audit_events(db, question_id: uuid.UUID):
     }
 
 
-def serialize_question(question: Question, *, paper_count=0, summary=False):
+_FIGURES_FROM_MODEL = object()
+
+
+def serialize_question(
+    question: Question,
+    *,
+    paper_count=0,
+    summary=False,
+    figures=_FIGURES_FROM_MODEL,
+):
     result = {
         "id": question.id,
         "question_number": question.question_number,
@@ -282,7 +318,11 @@ def serialize_question(question: Question, *, paper_count=0, summary=False):
                 "answer_text": question.answer_text,
                 "solution_text": question.solution_text,
                 "formulas": question.formulas,
-                "figures": question.figures,
+                "figures": (
+                    question.figures
+                    if figures is _FIGURES_FROM_MODEL
+                    else figures or None
+                ),
                 "content_fingerprint": question.content_fingerprint,
                 "knowledge_points": question.knowledge_points,
             }

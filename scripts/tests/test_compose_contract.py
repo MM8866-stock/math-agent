@@ -143,6 +143,10 @@ class ComposeContractTests(unittest.TestCase):
         services = config["services"]
         self.assertEqual(services["frontend"]["image"], "math-agent-frontend-dev:local")
         self.assertIn("npm run dev", _command_text(services["frontend"]))
+        self.assertEqual(
+            services["frontend"]["environment"]["BACKEND_INTERNAL_URL"],
+            "http://backend:8000",
+        )
         self.assertIn("--reload", _command_text(services["backend"]))
         self.assertIn("--beat", _command_text(services["celery"]))
         self.assertIn("--pool=solo", _command_text(services["celery"]))

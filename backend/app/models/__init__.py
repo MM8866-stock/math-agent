@@ -11,6 +11,7 @@ from app.models.embedding_rebuild_job import (
     EmbeddingRebuildJob,
     EmbeddingRebuildStatus,
 )
+from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
@@ -23,6 +24,7 @@ from app.models.processing_artifact import ProcessingArtifact
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
+from app.models.question_figure_reference import QuestionFigureReference
 from app.models.review_policy import ReviewPolicy
 
 __all__ = [
@@ -34,6 +36,7 @@ __all__ = [
     "DifficultyRubric",
     "EmbeddingRebuildJob",
     "EmbeddingRebuildStatus",
+    "EmbeddingRefreshFailure",
     "File",
     "ImportBatch",
     "ImportBatchDiscoveryStatus",
@@ -51,6 +54,7 @@ __all__ = [
     "Question",
     "QuestionCandidate",
     "QuestionEmbedding",
+    "QuestionFigureReference",
     "QuestionQuality",
     "QuestionType",
     "ReviewPolicy",

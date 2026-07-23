@@ -1,12 +1,21 @@
 """缺失或过期单题向量的幂等补偿任务。"""
 
 import asyncio
+from collections.abc import Callable
+import logging
 import uuid
 
-from app.clients.embedding import EmbeddingClient
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+
+from app.clients.embedding import EmbeddingClient, EmbeddingError
 from app.database import SyncSessionLocal
 from app.services.questions.embeddings import (
     EmbeddingBindingSnapshot,
+    EmbeddingRefreshScope,
+    EmbeddingRepositoryError,
+    candidate_embedding_refresh_scope,
+    question_embedding_refresh_scope,
+    record_embedding_refresh_failure,
     refresh_candidate_embedding,
     refresh_question_embedding,
     resolve_embedding_binding,
@@ -14,6 +23,27 @@ from app.services.questions.embeddings import (
 )
 from app.services.settings.model_providers import get_model_http_gateway
 from app.tasks.celery_app import celery_app
+
+
+logger = logging.getLogger(__name__)
+
+
+def try_dispatch_embedding_refresh(
+    entity_id: str | uuid.UUID,
+    *,
+    dispatcher: Callable[[str], object],
+) -> bool:
+    """尽力即时派发；失败时由 stale embedding 定时对账补偿。"""
+
+    try:
+        dispatcher(str(entity_id))
+    except Exception:
+        logger.exception(
+            "embedding refresh dispatch failed; reconciliation will retry",
+            extra={"embedding_entity_id": str(entity_id)},
+        )
+        return False
+    return True
 
 
 def _embed(session, text: str, snapshot: EmbeddingBindingSnapshot) -> list[float]:
@@ -28,49 +58,215 @@ def _embed(session, text: str, snapshot: EmbeddingBindingSnapshot) -> list[float
     return asyncio.run(client.embed([text]))[0]
 
 
-@celery_app.task(
-    name="app.tasks.refresh_question_embedding",
-    autoretry_for=(Exception,),
-    retry_backoff=True,
-    retry_jitter=True,
-    max_retries=5,
-)
+@celery_app.task(name="app.tasks.refresh_question_embedding", acks_late=False)
 def dispatch_question_embedding_refresh(question_id: str):
-    parsed_id = uuid.UUID(question_id)
-    with SyncSessionLocal() as session:
-        return refresh_question_embedding(
+    return _dispatch_embedding_refresh(
+        raw_id=question_id,
+        owner="question",
+        scope_loader=question_embedding_refresh_scope,
+        refresh=lambda session, entity_id: refresh_question_embedding(
             session,
-            parsed_id,
+            entity_id,
             embed=lambda text, snapshot: _embed(session, text, snapshot),
-        )
+        ),
+    )
 
 
-@celery_app.task(
-    name="app.tasks.refresh_candidate_embedding",
-    autoretry_for=(Exception,),
-    retry_backoff=True,
-    retry_jitter=True,
-    max_retries=5,
-)
+@celery_app.task(name="app.tasks.refresh_candidate_embedding", acks_late=False)
 def dispatch_candidate_embedding_refresh(candidate_id: str):
-    parsed_id = uuid.UUID(candidate_id)
-    with SyncSessionLocal() as session:
-        return refresh_candidate_embedding(
+    return _dispatch_embedding_refresh(
+        raw_id=candidate_id,
+        owner="candidate",
+        scope_loader=candidate_embedding_refresh_scope,
+        refresh=lambda session, entity_id: refresh_candidate_embedding(
             session,
-            parsed_id,
+            entity_id,
             embed=lambda text, snapshot: _embed(session, text, snapshot),
+        ),
+    )
+
+
+def _dispatch_embedding_refresh(
+    *,
+    raw_id: str,
+    owner: str,
+    scope_loader: Callable,
+    refresh: Callable,
+):
+    try:
+        entity_id = uuid.UUID(raw_id)
+    except (TypeError, ValueError, AttributeError):
+        return _terminal_result(
+            owner=owner,
+            entity_id=raw_id,
+            code="EMBEDDING_ENTITY_ID_INVALID",
+            detail="embedding refresh entity id is invalid",
+            persisted=False,
+        )
+
+    try:
+        with SyncSessionLocal() as session:
+            scope: EmbeddingRefreshScope | None = None
+            try:
+                scope = scope_loader(session, entity_id)
+                if scope is None:
+                    return {
+                        "status": "not_found",
+                        "owner": owner,
+                        "entity_id": str(entity_id),
+                    }
+                session.rollback()
+                refreshed = bool(refresh(session, entity_id))
+                return {
+                    "status": "succeeded",
+                    "owner": owner,
+                    "entity_id": str(entity_id),
+                    "refreshed": refreshed,
+                }
+            except EmbeddingError as exc:
+                session.rollback()
+                if exc.retryable:
+                    return _retry_later_result(owner, entity_id, exc.code, str(exc))
+                return _persist_terminal_result(
+                    session,
+                    owner=owner,
+                    entity_id=entity_id,
+                    scope=scope,
+                    code=exc.code,
+                    detail=str(exc),
+                )
+            except EmbeddingRepositoryError as exc:
+                session.rollback()
+                if exc.retryable:
+                    return _retry_later_result(owner, entity_id, exc.code, str(exc))
+                return _persist_terminal_result(
+                    session,
+                    owner=owner,
+                    entity_id=entity_id,
+                    scope=exc.scope or scope,
+                    code=exc.code,
+                    detail=str(exc),
+                )
+            except OperationalError as exc:
+                session.rollback()
+                return _retry_later_result(
+                    owner,
+                    entity_id,
+                    "EMBEDDING_DATABASE_UNAVAILABLE",
+                    str(exc),
+                )
+    except OperationalError as exc:
+        return _retry_later_result(
+            owner,
+            entity_id,
+            "EMBEDDING_DATABASE_UNAVAILABLE",
+            str(exc),
         )
 
 
-@celery_app.task(name="app.tasks.reconcile_stale_embeddings")
-def reconcile_stale_embeddings(limit: int = 100):
-    with SyncSessionLocal() as session:
-        question_ids, candidate_ids = stale_embedding_ids(session, limit=limit)
-    for question_id in question_ids:
-        dispatch_question_embedding_refresh.delay(str(question_id))
-    for candidate_id in candidate_ids:
-        dispatch_candidate_embedding_refresh.delay(str(candidate_id))
+def _persist_terminal_result(
+    session,
+    *,
+    owner: str,
+    entity_id: uuid.UUID,
+    scope: EmbeddingRefreshScope | None,
+    code: str,
+    detail: str,
+):
+    persisted = False
+    if scope is not None:
+        try:
+            failure = record_embedding_refresh_failure(
+                session,
+                scope,
+                error_code=code,
+                error_detail=detail,
+            )
+            persisted = failure is not None
+        except (EmbeddingRepositoryError, SQLAlchemyError):
+            session.rollback()
+    return _terminal_result(
+        owner=owner,
+        entity_id=str(entity_id),
+        code=code,
+        detail=detail,
+        persisted=persisted,
+    )
+
+
+def _terminal_result(
+    *,
+    owner: str,
+    entity_id: str,
+    code: str,
+    detail: str,
+    persisted: bool,
+):
     return {
+        "status": "failed",
+        "owner": owner,
+        "entity_id": entity_id,
+        "error": {
+            "code": code,
+            "detail": detail,
+            "retryable": False,
+            "persisted": persisted,
+        },
+    }
+
+
+def _retry_later_result(
+    owner: str,
+    entity_id: uuid.UUID,
+    code: str,
+    detail: str,
+):
+    return {
+        "status": "retry_later",
+        "owner": owner,
+        "entity_id": str(entity_id),
+        "error": {
+            "code": code,
+            "detail": detail,
+            "retryable": True,
+        },
+    }
+
+
+@celery_app.task(name="app.tasks.reconcile_stale_embeddings", acks_late=False)
+def reconcile_stale_embeddings(limit: int = 100):
+    try:
+        with SyncSessionLocal() as session:
+            question_ids, candidate_ids = stale_embedding_ids(session, limit=limit)
+    except OperationalError as exc:
+        return {
+            "status": "retry_later",
+            "question_count": 0,
+            "candidate_count": 0,
+            "error": str(exc),
+        }
+    dispatched_count = 0
+    failed_count = 0
+    for question_id in question_ids:
+        if try_dispatch_embedding_refresh(
+            question_id,
+            dispatcher=dispatch_question_embedding_refresh.delay,
+        ):
+            dispatched_count += 1
+        else:
+            failed_count += 1
+    for candidate_id in candidate_ids:
+        if try_dispatch_embedding_refresh(
+            candidate_id,
+            dispatcher=dispatch_candidate_embedding_refresh.delay,
+        ):
+            dispatched_count += 1
+        else:
+            failed_count += 1
+    return {
+        "status": "dispatched",
         "question_count": len(question_ids),
         "candidate_count": len(candidate_ids),
+        "dispatched_count": dispatched_count,
+        "failed_count": failed_count,
     }

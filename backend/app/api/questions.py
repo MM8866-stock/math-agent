@@ -21,7 +21,11 @@ from app.services.questions.queries import (
     serialize_question,
     similar_questions,
 )
-from app.tasks.question_embedding_tasks import dispatch_question_embedding_refresh
+from app.services.questions.figure_references import question_figure_values
+from app.tasks.question_embedding_tasks import (
+    dispatch_question_embedding_refresh,
+    try_dispatch_embedding_refresh,
+)
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -77,15 +81,25 @@ async def patch_question(
 ):
     question = await question_or_404(db, question_id, for_update=True)
     assert_version(question, body.version)
-    await update_question(
+    question, vector_content_changed = await update_question(
         db,
         question=question,
         values=body.model_dump(exclude={"version"}, exclude_unset=True),
         identity=identity,
     )
-    await db.commit()
     paper_count = len((await question_papers(db, question.id))["items"])
-    return serialize_question(question, paper_count=paper_count)
+    figures = await question_figure_values(db, question.id)
+    await db.commit()
+    if vector_content_changed:
+        try_dispatch_embedding_refresh(
+            question.id,
+            dispatcher=dispatch_question_embedding_refresh.delay,
+        )
+    return serialize_question(
+        question,
+        paper_count=paper_count,
+        figures=figures,
+    )
 
 
 @router.get("/{question_id}/papers")
@@ -106,8 +120,15 @@ async def refresh_question_vector(
 ):
     del identity
     await question_or_404(db, question_id)
-    dispatch_question_embedding_refresh.delay(str(question_id))
-    return {"question_id": question_id, "queued": True}
+    queued = try_dispatch_embedding_refresh(
+        question_id,
+        dispatcher=dispatch_question_embedding_refresh.delay,
+    )
+    return {
+        "question_id": question_id,
+        "queued": queued,
+        "dispatch_pending": not queued,
+    }
 
 
 @router.get("/{question_id}/duplicate-candidates")

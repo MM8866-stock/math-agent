@@ -15,7 +15,10 @@ from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, I
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
-from app.services.questions.embeddings import find_similar_questions
+from app.services.questions.embeddings import (
+    EmbeddingRepositoryError,
+    find_similar_questions,
+)
 from app.services.questions.publishing import publish_candidate
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
 
@@ -45,6 +48,10 @@ def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
     except ImportStageError as error:
         _fail_current(db, claimed, error)
         raise
+    except EmbeddingRepositoryError as exc:
+        error = _error(exc.code, str(exc), retryable=exc.retryable)
+        _fail_current(db, claimed, error)
+        raise error from exc
     except Exception as exc:
         error = _error("ROUTING_FAILED", "题目去重与质量分流失败")
         _fail_current(db, claimed, error)

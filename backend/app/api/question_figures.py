@@ -4,12 +4,13 @@ import uuid
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity
 from app.config import settings
 from app.database import get_async_session
-from app.models import File, ProcessingArtifact, Question
+from app.models import File, ProcessingArtifact, QuestionFigureReference
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -24,8 +25,13 @@ async def get_question_figure(
     db: AsyncSession = Depends(get_async_session),
 ):
     del identity
-    question = await db.get(Question, question_id)
-    if question is None or not _references_artifact(question.figures, artifact_id):
+    reference = await db.scalar(
+        select(QuestionFigureReference).where(
+            QuestionFigureReference.question_id == question_id,
+            QuestionFigureReference.artifact_id == artifact_id,
+        )
+    )
+    if reference is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question figure not found")
     artifact = await db.get(ProcessingArtifact, artifact_id)
     if artifact is None or artifact.artifact_type != "mineru_image":
@@ -42,14 +48,4 @@ async def get_question_figure(
         media_type=file_record.mime_type,
         filename=file_record.original_filename,
         content_disposition_type="inline",
-    )
-
-
-def _references_artifact(figures: object, artifact_id: uuid.UUID) -> bool:
-    if not isinstance(figures, list):
-        return False
-    expected = str(artifact_id)
-    return any(
-        isinstance(figure, dict) and figure.get("artifact_id") == expected
-        for figure in figures
     )

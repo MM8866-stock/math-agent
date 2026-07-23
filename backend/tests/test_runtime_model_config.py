@@ -116,6 +116,29 @@ async def test_keeps_existing_active_binding_without_writes_or_network(
     assert result.binding_id == str(active_embedding_binding)
 
 
+async def test_quarantined_active_binding_reports_rebuild_required(
+    active_embedding_binding,
+):
+    async with TestSessionLocal() as session:
+        binding = await session.get(ModelBinding, active_embedding_binding)
+        binding.embedding_namespace_state = "quarantined"
+        await session.commit()
+
+    async with TestSessionLocal() as session:
+        assert await runtime_model_status(session) == "rebuild-required"
+        result = await configure_runtime_embedding(
+            session,
+            api_key="sk-temporary-embedding-key-1234",
+            api_url=_API_URL,
+            actor=_ACTOR,
+            gateway=_ExplodingGateway(),
+        )
+
+    assert result.status == "rebuild-required"
+    assert result.action == "unchanged"
+    assert result.changed is False
+
+
 async def test_rejects_production_environment(clean_business_tables, monkeypatch):
     from app.services.settings import runtime_model
 

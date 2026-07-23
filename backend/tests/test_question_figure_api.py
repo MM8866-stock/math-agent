@@ -16,6 +16,7 @@ from app.models import (
     Paper,
     ProcessingArtifact,
     Question,
+    QuestionFigureReference,
     QuestionQuality,
     QuestionType,
 )
@@ -73,22 +74,38 @@ async def test_question_figure_requires_reference_and_serves_image(
         stem_text="另一道题",
         content_fingerprint="e" * 64,
         quality_status=QuestionQuality.active,
+        figures=[{"path": "forged.png", "artifact_id": str(artifact.id)}],
     )
     db_session.add_all([question, unrelated])
+    await db_session.flush()
+    db_session.add(
+        QuestionFigureReference(
+            question_id=question.id,
+            position=0,
+            artifact_id=artifact.id,
+            path="images/figure.png",
+        )
+    )
     await db_session.commit()
+    question_id = question.id
+    unrelated_id = unrelated.id
+    artifact_id = artifact.id
+    file_id = file_record.id
     path = storage_root / file_record.storage_key
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
 
     served = await client.get(
-        f"/api/v1/questions/{question.id}/figures/{artifact.id}"
+        f"/api/v1/questions/{str(question_id).upper()}/figures/"
+        f"{str(artifact_id).upper()}"
     )
     denied = await client.get(
-        f"/api/v1/questions/{unrelated.id}/figures/{artifact.id}"
+        f"/api/v1/questions/{str(unrelated_id).upper()}/figures/"
+        f"{str(artifact_id).upper()}"
     )
 
     assert served.status_code == 200
     assert served.headers["content-type"].startswith("image/png")
     assert served.content == content
     assert denied.status_code == 404
-    assert await db_session.scalar(select(File.id).where(File.id == file_record.id))
+    assert await db_session.scalar(select(File.id).where(File.id == file_id))

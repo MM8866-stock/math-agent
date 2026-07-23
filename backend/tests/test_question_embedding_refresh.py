@@ -1,4 +1,7 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+import time
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -6,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.models import (
+    EmbeddingRefreshFailure,
     ImportBatch,
     ImportJob,
     ImportJobStatus,
@@ -21,12 +25,19 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
+from app.clients.embedding import EmbeddingError
 from app.services.questions.embeddings import (
+    EMBEDDING_NAMESPACE_QUARANTINED,
     EmbeddingBindingSnapshot,
+    EmbeddingRepositoryError,
+    candidate_embedding_refresh_scope,
+    question_embedding_refresh_scope,
+    record_embedding_refresh_failure,
     refresh_candidate_embedding,
     refresh_question_embedding,
     stale_embedding_ids,
 )
+from app.tasks import question_embedding_tasks as task_module
 from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 
@@ -102,6 +113,223 @@ def test_candidate_refresh_keeps_frozen_provider_revision(sync_session_factory):
         assert candidate.embedding_status == "succeeded"
 
 
+def test_dispatch_reloads_question_and_provider_after_scope_preflight(
+    sync_session_factory,
+    monkeypatch,
+):
+    with sync_session_factory() as session:
+        provider, _revision_row, _binding = _runtime(session)
+        question = _question(session, "预读时的旧题干")
+        session.commit()
+        provider_id = provider.id
+        question_id = question.id
+
+    updated_revision_id = None
+
+    def scope_loader(session, entity_id):
+        nonlocal updated_revision_id
+        scope = question_embedding_refresh_scope(session, entity_id)
+        with sync_session_factory() as writer:
+            saved_question = writer.get(Question, question_id)
+            saved_provider = writer.get(ModelProvider, provider_id)
+            saved_question.stem_text = "并发提交后的新题干"
+            saved_question.content_fingerprint = "b" * 64
+            saved_provider.version = 2
+            saved_provider.api_base_url = "https://replacement.example/v1"
+            saved_provider.api_key_ciphertext = b"replacement-ciphertext"
+            revision = _revision(writer, saved_provider, version=2)
+            writer.commit()
+            updated_revision_id = revision.id
+        return scope
+
+    seen = []
+
+    def refresh(session, entity_id):
+        return refresh_question_embedding(
+            session,
+            entity_id,
+            embed=lambda text, snapshot: (
+                seen.append((text, snapshot.provider_revision_id))
+                or [1.0]
+                + [0.0] * 1023
+            ),
+        )
+
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    result = task_module._dispatch_embedding_refresh(
+        raw_id=str(question_id),
+        owner="question",
+        scope_loader=scope_loader,
+        refresh=refresh,
+    )
+
+    assert result["status"] == "succeeded"
+    assert len(seen) == 1
+    assert "并发提交后的新题干" in seen[0][0]
+    assert seen[0][1] == updated_revision_id
+
+
+def test_dispatch_persists_terminal_failure_for_the_locked_refresh_scope(
+    sync_session_factory,
+    monkeypatch,
+):
+    with sync_session_factory() as session:
+        provider, _revision_row, _binding = _runtime(session)
+        question = _question(session, "确定性失败前的旧题干")
+        session.commit()
+        provider_id = provider.id
+        question_id = question.id
+
+    updated_revision_id = None
+
+    def scope_loader(session, entity_id):
+        nonlocal updated_revision_id
+        scope = question_embedding_refresh_scope(session, entity_id)
+        with sync_session_factory() as writer:
+            saved_question = writer.get(Question, question_id)
+            saved_provider = writer.get(ModelProvider, provider_id)
+            saved_question.stem_text = "确定性失败时的新题干"
+            saved_question.content_fingerprint = "c" * 64
+            saved_provider.version = 2
+            saved_provider.api_base_url = "https://replacement.example/v1"
+            saved_provider.api_key_ciphertext = b"replacement-ciphertext"
+            revision = _revision(writer, saved_provider, version=2)
+            writer.commit()
+            updated_revision_id = revision.id
+        return scope
+
+    def refresh(session, entity_id):
+        return refresh_question_embedding(
+            session,
+            entity_id,
+            embed=lambda _text, _snapshot: (_ for _ in ()).throw(
+                EmbeddingError(
+                    "embedding input is too long",
+                    retryable=False,
+                    code="EMBEDDING_INPUT_TOO_LONG",
+                )
+            ),
+        )
+
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    result = task_module._dispatch_embedding_refresh(
+        raw_id=str(question_id),
+        owner="question",
+        scope_loader=scope_loader,
+        refresh=refresh,
+    )
+
+    assert result["status"] == "failed"
+    assert result["error"]["persisted"] is True
+    with sync_session_factory() as session:
+        failure = session.scalar(
+            select(EmbeddingRefreshFailure).where(
+                EmbeddingRefreshFailure.question_id == question_id,
+                EmbeddingRefreshFailure.resolved_at.is_(None),
+            )
+        )
+        assert failure.content_fingerprint == "c" * 64
+        assert failure.provider_revision_id == updated_revision_id
+        assert stale_embedding_ids(session) == ([], [])
+
+
+def test_failure_persistence_waits_for_concurrent_success_and_stays_resolved(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        _provider, _revision_row, _binding = _runtime(session)
+        question = _question(session, "成功与失败并发竞态题")
+        session.commit()
+        question_id = question.id
+
+    success_started = Event()
+    failure_started = Event()
+    release_success = Event()
+
+    def run_success():
+        with sync_session_factory() as session:
+            return refresh_question_embedding(
+                session,
+                question_id,
+                embed=lambda _text, _snapshot: (
+                    success_started.set()
+                    or (release_success.wait(5) and [1.0] + [0.0] * 1023)
+                ),
+            )
+
+    def run_failure():
+        with sync_session_factory() as session:
+            scope = question_embedding_refresh_scope(session, question_id)
+            assert scope is not None
+            failure_started.set()
+            return record_embedding_refresh_failure(
+                session,
+                scope,
+                error_code="EMBEDDING_INPUT_TOO_LONG",
+                error_detail="stale failure after concurrent success",
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        success_future = executor.submit(run_success)
+        assert success_started.wait(5)
+        failure_future = executor.submit(run_failure)
+        assert failure_started.wait(5)
+        time.sleep(0.1)
+        assert not failure_future.done()
+        release_success.set()
+        assert success_future.result(timeout=5) is True
+        assert failure_future.result(timeout=5) is None
+
+    with sync_session_factory() as session:
+        unresolved = session.scalar(
+            select(EmbeddingRefreshFailure).where(
+                EmbeddingRefreshFailure.question_id == question_id,
+                EmbeddingRefreshFailure.resolved_at.is_(None),
+            )
+        )
+        assert unresolved is None
+
+
+def test_question_refresh_rechecks_namespace_after_remote_embed(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        _provider, _revision_row, binding = _runtime(session)
+        question = _question(session, "远程调用期间被隔离的正式题")
+        session.commit()
+        question_id = question.id
+        binding_id = binding.id
+
+    embed_started = Event()
+    release_embed = Event()
+
+    def run_refresh():
+        with sync_session_factory() as session:
+            return refresh_question_embedding(
+                session,
+                question_id,
+                embed=lambda _text, _snapshot: (
+                    embed_started.set()
+                    or (release_embed.wait(5) and [1.0] + [0.0] * 1023)
+                ),
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        refresh_future = executor.submit(run_refresh)
+        assert embed_started.wait(5)
+        with sync_session_factory() as quarantine_session:
+            locked_binding = quarantine_session.get(ModelBinding, binding_id)
+            locked_binding.embedding_namespace_state = "quarantined"
+            quarantine_session.commit()
+        release_embed.set()
+        with pytest.raises(EmbeddingRepositoryError) as caught:
+            refresh_future.result(timeout=5)
+
+    assert caught.value.code == EMBEDDING_NAMESPACE_QUARANTINED
+    with sync_session_factory() as session:
+        assert session.scalar(select(QuestionEmbedding.id)) is None
+
+
 def test_reconciliation_finds_missing_formal_and_stale_candidate(
     sync_session_factory,
 ):
@@ -118,6 +346,158 @@ def test_reconciliation_finds_missing_formal_and_stale_candidate(
 
         assert question_ids == [question.id]
         assert candidate_ids == [candidate.id]
+
+
+def test_terminal_failures_suppress_only_the_matching_refresh_scope(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        provider, revision, binding = _runtime(session)
+        question = _question(session, "确定性失败的正式题")
+        candidate = _candidate(
+            session,
+            EmbeddingBindingSnapshot.from_models(binding, revision),
+        )
+        session.commit()
+        question_scope = question_embedding_refresh_scope(session, question.id)
+        candidate_scope = candidate_embedding_refresh_scope(session, candidate.id)
+        assert question_scope is not None
+        assert candidate_scope is not None
+
+        record_embedding_refresh_failure(
+            session,
+            question_scope,
+            error_code="EMBEDDING_INPUT_TOO_LONG",
+            error_detail="question input is too long",
+        )
+        record_embedding_refresh_failure(
+            session,
+            candidate_scope,
+            error_code="EMBEDDING_INPUT_TOO_LONG",
+            error_detail="candidate input is too long",
+        )
+
+        assert stale_embedding_ids(session) == ([], [])
+
+        question.content_fingerprint = "b" * 64
+        candidate.content_fingerprint = "c" * 64
+        session.commit()
+
+        assert stale_embedding_ids(session) == ([question.id], [candidate.id])
+
+        question.content_fingerprint = question_scope.content_fingerprint
+        session.commit()
+        provider.version = 2
+        _revision(session, provider, version=2)
+        session.commit()
+
+        question_ids, candidate_ids = stale_embedding_ids(session)
+        assert question_ids == [question.id]
+        assert candidate_ids == [candidate.id]
+
+
+def test_success_resolves_terminal_failure_and_repeated_failure_upserts(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        _provider, _revision_row, _binding = _runtime(session)
+        question = _question(session, "可手动恢复的正式题")
+        session.commit()
+        scope = question_embedding_refresh_scope(session, question.id)
+        assert scope is not None
+
+        first = record_embedding_refresh_failure(
+            session,
+            scope,
+            error_code="EMBEDDING_RESPONSE_INVALID",
+            error_detail="first failure",
+        )
+        second = record_embedding_refresh_failure(
+            session,
+            scope,
+            error_code="EMBEDDING_RESPONSE_INVALID",
+            error_detail="latest failure",
+        )
+
+        assert first.id == second.id
+        unresolved = list(
+            session.scalars(
+                select(EmbeddingRefreshFailure).where(
+                    EmbeddingRefreshFailure.question_id == question.id,
+                    EmbeddingRefreshFailure.resolved_at.is_(None),
+                )
+            ).all()
+        )
+        assert len(unresolved) == 1
+        assert unresolved[0].error_detail == "latest failure"
+
+        assert refresh_question_embedding(
+            session,
+            question.id,
+            embed=lambda _text, _snapshot: [1.0] + [0.0] * 1023,
+        )
+        session.refresh(unresolved[0])
+        assert unresolved[0].resolved_at is not None
+
+
+def test_quarantined_namespace_blocks_refresh_and_reconciliation(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        _provider, revision, binding = _runtime(session)
+        question = _question(session, "隔离中的正式题")
+        candidate = _candidate(
+            session,
+            EmbeddingBindingSnapshot.from_models(binding, revision),
+        )
+        binding.embedding_namespace_state = "quarantined"
+        session.commit()
+
+        assert stale_embedding_ids(session) == ([], [])
+        with pytest.raises(EmbeddingRepositoryError) as question_error:
+            refresh_question_embedding(
+                session,
+                question.id,
+                embed=lambda *_args: pytest.fail("quarantined namespace was written"),
+            )
+        assert question_error.value.code == EMBEDDING_NAMESPACE_QUARANTINED
+        session.rollback()
+
+        with pytest.raises(EmbeddingRepositoryError) as candidate_error:
+            refresh_candidate_embedding(
+                session,
+                candidate.id,
+                embed=lambda *_args: pytest.fail("quarantined namespace was written"),
+            )
+        assert candidate_error.value.code == EMBEDDING_NAMESPACE_QUARANTINED
+
+
+def test_quarantined_active_keeps_trusted_frozen_candidate_reconciliation(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        provider, revision, old_binding = _runtime(session)
+        old_snapshot = EmbeddingBindingSnapshot.from_models(old_binding, revision)
+        candidate = _candidate(session, old_snapshot)
+        old_binding.status = ModelBindingStatus.retired
+        old_binding.is_enabled = False
+        quarantined = ModelBinding(
+            purpose="question_embedding",
+            provider_id=provider.id,
+            model_name=old_binding.model_name,
+            parameters=dict(old_binding.parameters),
+            embedding_version=f"question-v1:binding:{uuid.uuid4()}",
+            embedding_namespace_state="quarantined",
+            config_version=2,
+            status=ModelBindingStatus.active,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(quarantined)
+        session.commit()
+
+        assert stale_embedding_ids(session) == ([], [candidate.id])
 
 
 def _runtime(session):

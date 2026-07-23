@@ -82,6 +82,17 @@ async def _active_binding(db: AsyncSession) -> ModelBinding | None:
         select(ModelBinding).where(
             ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE,
             ModelBinding.status == ModelBindingStatus.active,
+            ModelBinding.embedding_namespace_state == "trusted",
+        )
+    )
+
+
+async def _quarantined_active_binding(db: AsyncSession) -> ModelBinding | None:
+    return await db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
+            ModelBinding.embedding_namespace_state == "quarantined",
         )
     )
 
@@ -122,6 +133,8 @@ async def runtime_model_status(db: AsyncSession) -> RuntimeModelStatus:
 
     if await _active_binding(db) is not None:
         return "active"
+    if await _quarantined_active_binding(db) is not None:
+        return "rebuild-required"
     if await _has_questions(db):
         return "rebuild-required"
     if settings.ENV.strip().lower() == "production":
@@ -155,6 +168,13 @@ async def configure_runtime_embedding(
             provider_id=str(active.provider_id),
             binding_id=str(active.id),
             dimension=active.parameters.get("dimension"),
+        )
+
+    if await _quarantined_active_binding(db) is not None:
+        return RuntimeModelResult(
+            status="rebuild-required",
+            action="unchanged",
+            changed=False,
         )
 
     _require_non_production()
@@ -293,7 +313,15 @@ async def replace_temporary_provider_key(
     )
     await db.commit()
     return RuntimeModelResult(
-        status="active" if await _active_binding(db) is not None else "bootstrap-required",
+        status=(
+            "active"
+            if await _active_binding(db) is not None
+            else (
+                "rebuild-required"
+                if await _quarantined_active_binding(db) is not None
+                else "bootstrap-required"
+            )
+        ),
         action="key-replaced",
         changed=True,
         provider_id=str(result.provider.id),

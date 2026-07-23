@@ -11,6 +11,7 @@ from app.models import (
     AuditEvent,
     CandidateStatus,
     ImportJob,
+    Paper,
     PaperQuestion,
     Question,
     QuestionCandidate,
@@ -19,6 +20,10 @@ from app.models import (
     QuestionType,
 )
 from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.figure_references import (
+    replace_question_figure_references,
+    validate_question_figures,
+)
 from app.services.questions.publishing import PublishingError, publish_candidate
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 
@@ -31,11 +36,33 @@ async def candidate_or_404(
 ) -> QuestionCandidate:
     statement = select(QuestionCandidate).where(QuestionCandidate.id == candidate_id)
     if for_update:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(
+            populate_existing=True
+        )
     candidate = await db.scalar(statement)
     if candidate is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question candidate not found")
     return candidate
+
+
+async def candidate_for_mutation(
+    db: AsyncSession,
+    candidate_id: uuid.UUID,
+) -> QuestionCandidate:
+    candidate = await candidate_or_404(db, candidate_id)
+    job = await db.scalar(
+        select(ImportJob)
+        .where(ImportJob.id == candidate.import_job_id)
+        .with_for_update()
+    )
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    paper = await db.scalar(
+        select(Paper).where(Paper.id == job.paper_id).with_for_update()
+    )
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    return await candidate_or_404(db, candidate_id, for_update=True)
 
 
 def assert_version(candidate: QuestionCandidate, version: int) -> None:
@@ -52,8 +79,14 @@ async def update_candidate(
     candidate: QuestionCandidate,
     values: dict,
     identity: Identity,
-) -> QuestionCandidate:
+) -> tuple[QuestionCandidate, bool]:
     changes: dict[str, dict[str, object]] = {}
+    if "figures" in values:
+        values["figures"] = await validate_question_figures(
+            db,
+            values["figures"],
+            import_job_id=candidate.import_job_id,
+        )
     if "question_type" in values and values["question_type"] is not None:
         values["question_type"] = coerce_enum(
             QuestionType,
@@ -99,7 +132,7 @@ async def update_candidate(
         changes=changes or None,
     )
     await db.flush()
-    return candidate
+    return candidate, vector_content_changed
 
 
 async def approve_candidate(
@@ -108,7 +141,7 @@ async def approve_candidate(
     candidate: QuestionCandidate,
     identity: Identity,
     question_version: int | None = None,
-) -> Question:
+) -> tuple[Question, bool]:
     job = await db.get(ImportJob, candidate.import_job_id)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
@@ -126,7 +159,17 @@ async def approve_candidate(
                     QuestionEmbedding.question_id == existing.id
                 )
             )
-        _copy_candidate_content(candidate, existing)
+        figures = await validate_question_figures(
+            db,
+            candidate.figures,
+            import_job_id=candidate.import_job_id,
+        )
+        _copy_candidate_content(candidate, existing, figures=figures)
+        await replace_question_figure_references(
+            db,
+            question_id=existing.id,
+            figures=figures,
+        )
         if existing.quality_status is QuestionQuality.provisional:
             existing.quality_status = QuestionQuality.active
         existing.reviewed_by = identity.user_id
@@ -144,7 +187,7 @@ async def approve_candidate(
             evidence={"route": "provisional"},
         )
         await db.flush()
-        return existing
+        return existing, content_changed
     if candidate.status is not CandidateStatus.review_required:
         raise BusinessError(
             ErrorCode.DRAFT_NOT_PUBLISHABLE,
@@ -193,7 +236,7 @@ async def approve_candidate(
         },
     )
     await db.flush()
-    return question
+    return question, embedding_version is None
 
 
 async def link_duplicate(
@@ -334,7 +377,7 @@ def _audit_value(value):
     return value.value if hasattr(value, "value") else value
 
 
-def _copy_candidate_content(candidate, question):
+def _copy_candidate_content(candidate, question, *, figures):
     for field in (
         "question_type",
         "stem_text",
@@ -342,7 +385,7 @@ def _copy_candidate_content(candidate, question):
         "answer_text",
         "solution_text",
         "formulas",
-        "figures",
         "content_fingerprint",
     ):
         setattr(question, field, getattr(candidate, field))
+    question.figures = figures

@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import uuid
 
 import pytest
@@ -9,6 +10,8 @@ from app.models import (
     ImportJob,
     ImportJobStatus,
     ImportJobType,
+    ModelBinding,
+    ModelBindingStatus,
     Paper,
     PaperQuestion,
     Question,
@@ -156,7 +159,7 @@ async def test_question_detail_returns_low_weight_number_and_full_content(
 
 @pytest.mark.asyncio
 async def test_patch_question_updates_fingerprint_and_nullable_content(
-    client, db_session
+    client, db_session, monkeypatch
 ):
     question, _, _ = await _make_question_with_source(db_session)
     old_fingerprint = question.content_fingerprint
@@ -173,6 +176,11 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
     )
     await db_session.flush()
 
+    calls = []
+    monkeypatch.setattr(
+        "app.api.questions.dispatch_question_embedding_refresh.delay",
+        lambda question_id: calls.append(question_id),
+    )
     response = await client.patch(
         f"/api/v1/questions/{question.id}",
         json={
@@ -194,6 +202,7 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
         )
     )
     assert embedding is None
+    assert calls == [str(question.id)]
 
 
 @pytest.mark.asyncio
@@ -238,8 +247,34 @@ async def test_question_embedding_refresh_endpoint_dispatches_single_question(
     response = await client.post(f"/api/v1/questions/{question.id}/embedding/refresh")
 
     assert response.status_code == 202
-    assert response.json() == {"question_id": str(question.id), "queued": True}
+    assert response.json() == {
+        "question_id": str(question.id),
+        "queued": True,
+        "dispatch_pending": False,
+    }
     assert calls == [str(question.id)]
+
+
+@pytest.mark.asyncio
+async def test_question_embedding_refresh_endpoint_survives_broker_failure(
+    client,
+    db_session,
+    monkeypatch,
+):
+    question, _, _ = await _make_question_with_source(db_session)
+    monkeypatch.setattr(
+        "app.api.questions.dispatch_question_embedding_refresh.delay",
+        lambda _question_id: (_ for _ in ()).throw(RuntimeError("broker unavailable")),
+    )
+
+    response = await client.post(f"/api/v1/questions/{question.id}/embedding/refresh")
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "question_id": str(question.id),
+        "queued": False,
+        "dispatch_pending": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -309,7 +344,11 @@ async def test_duplicate_candidates_preserve_candidate_history(client, db_sessio
 
 
 @pytest.mark.asyncio
-async def test_similar_questions_use_same_embedding_version(client, db_session):
+async def test_similar_questions_use_same_embedding_version(
+    client,
+    db_session,
+    active_embedding_binding,
+):
     source, _, _ = await _make_question_with_source(db_session)
     target, _, _ = await _make_question_with_source(
         db_session,
@@ -319,7 +358,22 @@ async def test_similar_questions_use_same_embedding_version(client, db_session):
         db_session,
         stem_text="不同版本不参与比较",
     )
-    version = f"test:{uuid.uuid4()}"
+    binding = await db_session.get(ModelBinding, active_embedding_binding)
+    version = binding.embedding_version
+    retired_version = f"{version}:retired"
+    db_session.add(
+        ModelBinding(
+            purpose="question_embedding",
+            provider_id=binding.provider_id,
+            model_name=binding.model_name,
+            parameters=binding.parameters,
+            embedding_version=retired_version,
+            config_version=binding.config_version + 1,
+            status=ModelBindingStatus.retired,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+    )
     db_session.add_all(
         [
             QuestionEmbedding(
@@ -330,6 +384,17 @@ async def test_similar_questions_use_same_embedding_version(client, db_session):
                 embedding_version=version,
                 content_hash=source.content_fingerprint,
                 embedding=[1.0] + [0.0] * 1023,
+                created_at=datetime.now(timezone.utc) - timedelta(days=1),
+            ),
+            QuestionEmbedding(
+                question_id=source.id,
+                embedding_model="BAAI/bge-m3",
+                embedding_dimension=1024,
+                output_dtype="float32",
+                embedding_version=retired_version,
+                content_hash=source.content_fingerprint,
+                embedding=[0.0, 1.0] + [0.0] * 1022,
+                created_at=datetime.now(timezone.utc),
             ),
             QuestionEmbedding(
                 question_id=target.id,
@@ -361,6 +426,27 @@ async def test_similar_questions_use_same_embedding_version(client, db_session):
     assert [item["id"] for item in response.json()["items"]] == [str(target.id)]
     assert response.json()["items"][0]["similarity"] > 0.99
     assert response.json()["items"][0]["structural_match"] is True
+
+
+@pytest.mark.asyncio
+async def test_similar_questions_reject_quarantined_namespace(
+    client,
+    db_session,
+    active_embedding_binding,
+):
+    source, _, _ = await _make_question_with_source(db_session)
+    binding = await db_session.get(ModelBinding, active_embedding_binding)
+    binding.embedding_namespace_state = "quarantined"
+    await db_session.flush()
+
+    response = await client.get(f"/api/v1/questions/{source.id}/similar")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "EMBEDDING_NAMESPACE_QUARANTINED"
+    assert response.json()["error"]["details"] == {
+        "retryable": False,
+        "reprocess_required": True,
+    }
 
 
 @pytest.mark.asyncio

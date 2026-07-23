@@ -5,6 +5,10 @@ from sqlalchemy import delete
 
 from app.models import Question, QuestionEmbedding, QuestionType
 from app.services.audit import append_audit_event
+from app.services.questions.figure_references import (
+    replace_question_figure_references,
+    validate_question_figures,
+)
 from app.services.questions.fingerprint import question_fingerprint
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 
@@ -20,7 +24,10 @@ async def update_question(
     question: Question,
     values: dict,
     identity: Identity,
-) -> Question:
+) -> tuple[Question, bool]:
+    figures_provided = "figures" in values
+    if figures_provided:
+        values["figures"] = await validate_question_figures(db, values["figures"])
     if "question_type" in values and values["question_type"] is not None:
         values["question_type"] = coerce_enum(
             QuestionType,
@@ -59,6 +66,12 @@ async def update_question(
             )
         )
     question.updated_by = identity.user_id
+    if figures_provided:
+        await replace_question_figure_references(
+            db,
+            question_id=question.id,
+            figures=values["figures"],
+        )
     await append_audit_event(
         db,
         entity_type="question",
@@ -69,7 +82,7 @@ async def update_question(
         context={"question_id": question.id},
     )
     await db.flush()
-    return question
+    return question, vector_content_changed
 
 
 def _audit_value(value):

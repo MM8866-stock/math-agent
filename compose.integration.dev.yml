@@ -67,6 +67,8 @@ services:
     environment:
       NEXT_TELEMETRY_DISABLED: "1"
       NODE_ENV: development
+      # Next.js rewrites 在 dev server 启动时读取；容器内必须指向 compose 服务名。
+      BACKEND_INTERNAL_URL: http://backend:8000
     develop:
       watch:
         - action: sync

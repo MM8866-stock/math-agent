@@ -39,8 +39,8 @@ export function QuestionFigures({
 
   return (
     <section aria-label="题图" className="mt-4 grid gap-3 sm:grid-cols-2">
-      {figures.map((figure) => (
-        <figure key={figure.artifactId} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
+      {figures.map((figure, position) => (
+        <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
           {resolveUrl ? (
             // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
             <img src={resolveUrl(figure)} alt={`题图 ${figure.path}`} className="max-h-96 w-full object-contain" />

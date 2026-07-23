@@ -74,7 +74,6 @@ jobs:
           scripts.tests.test_runtime_env
           scripts.tests.test_runtime_storage
           scripts.tests.test_service_scripts
-          scripts.tests.test_start_all_services
           scripts.tests.test_toolchain_contract
       - name: Install backend dependencies
         working-directory: backend

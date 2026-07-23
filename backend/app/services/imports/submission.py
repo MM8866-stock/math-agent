@@ -118,6 +118,7 @@ async def _create_duplicate_submission(
     paper: Paper,
     identity: Identity,
 ) -> FileImportResponse:
+    paper = await _lock_existing_paper(db, paper.id)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
@@ -638,6 +639,7 @@ async def _create_zjw_skip_job(
     existing: Paper,
     identity: Identity | None,
 ) -> ImportJob:
+    existing = await _lock_existing_paper(db, existing.id)
     existing_job = await _existing_job(db, existing.id)
     job = ImportJob(
         batch_id=batch_id,
@@ -672,6 +674,18 @@ async def _create_zjw_skip_job(
         context={"paper_id": existing.id, "import_job_id": job.id},
     )
     return job
+
+
+async def _lock_existing_paper(db: AsyncSession, paper_id: uuid.UUID) -> Paper:
+    paper = await db.scalar(
+        select(Paper)
+        .where(Paper.id == paper_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    return paper
 
 
 def _safe_zjw_title(paper: DiscoveredPaper) -> str:

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, ProcessingArtifact
+from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, ProcessingArtifact
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -12,16 +12,24 @@ from app.utils.errors import BusinessError, ErrorCode
 async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None, markdown_artifact_id=None):
     if identity.role.value != "admin":
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Only administrators may reprocess imports")
-    parent = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
+    artifact_job_id = source_job_id or job_id
+    parent, artifact_job = await _lock_reprocess_jobs(
+        db,
+        parent_job_id=job_id,
+        artifact_job_id=artifact_job_id,
+    )
     if parent is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    paper = await db.scalar(
+        select(Paper).where(Paper.id == parent.paper_id).with_for_update()
+    )
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
     if parent.status not in {ImportJobStatus.succeeded, ImportJobStatus.failed, ImportJobStatus.cancelled}:
         raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Import job is not terminal")
     if mode not in {"reparse", "resplit"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
-    artifact_job_id = source_job_id or parent.id
-    artifact_job = await db.scalar(select(ImportJob).where(ImportJob.id == artifact_job_id).with_for_update())
-    if artifact_job is None or artifact_job.paper_id != parent.paper_id:
+    if artifact_job is None or artifact_job.paper_id != paper.id:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Selected artifacts must belong to this paper")
     standard = await _artifact(db, parent.id, "standard_pdf")
     if mode == "reparse" and standard is None:
@@ -105,6 +113,19 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
     db.add(AuditEvent(entity_type="import_job", entity_id=child.id, action="import.reprocess_created", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=child.id, paper_id=child.paper_id, evidence={"mode": mode, "parent_job_id": str(parent.id)}))
     await db.commit()
     return child
+
+
+async def _lock_reprocess_jobs(db, *, parent_job_id, artifact_job_id):
+    jobs = list(
+        await db.scalars(
+            select(ImportJob)
+            .where(ImportJob.id.in_({parent_job_id, artifact_job_id}))
+            .order_by(ImportJob.id)
+            .with_for_update()
+        )
+    )
+    jobs_by_id = {job.id: job for job in jobs}
+    return jobs_by_id.get(parent_job_id), jobs_by_id.get(artifact_job_id)
 
 
 def _copy_artifact(job_id, source, *, artifact_version):

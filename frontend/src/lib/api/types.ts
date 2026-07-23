@@ -211,6 +211,11 @@ export interface AuditEventDto {
 export type QuestionType = 'choice' | 'fill_blank' | 'subjective' | 'proof' | 'unknown'
 export type QuestionQuality = 'active' | 'provisional'
 
+export interface QuestionFigureDto {
+  artifact_id: UUID
+  path: string
+}
+
 export interface QuestionDto {
   id: UUID
   question_number: number
@@ -230,7 +235,7 @@ export interface QuestionDto {
   answer_text?: string | null
   solution_text?: string | null
   formulas?: unknown
-  figures?: unknown
+  figures?: QuestionFigureDto[] | null
   content_fingerprint?: string
   knowledge_points?: unknown
 }
@@ -256,7 +261,7 @@ export interface QuestionPatchDto {
   answer_text?: string | null
   solution_text?: string | null
   formulas?: unknown
-  figures?: unknown
+  figures?: QuestionFigureDto[] | null
   subject?: string | null
   stage?: string | null
   grade?: string | null
@@ -331,7 +336,7 @@ export interface CandidateDto {
   answer_text: string | null
   solution_text: string | null
   formulas: unknown
-  figures: unknown
+  figures: QuestionFigureDto[] | null
   content_fingerprint: string
   embedding_status: string | null
   version: number
@@ -381,7 +386,7 @@ export interface CandidatePatchDto {
   answer_text?: string | null
   solution_text?: string | null
   formulas?: unknown
-  figures?: unknown
+  figures?: QuestionFigureDto[] | null
 }
 
 export interface ReviewActionDto {
@@ -459,6 +464,7 @@ export interface ModelBindingDto {
   parameters: EmbeddingParametersDto
   config_version: number
   status: string
+  namespace_state: 'trusted' | 'quarantined'
   enabled: boolean
   created_at: ISODateTime
   updated_at: ISODateTime

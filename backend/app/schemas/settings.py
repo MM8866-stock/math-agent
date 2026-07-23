@@ -270,6 +270,7 @@ class ModelBindingResponse(_StrictSettingsModel):
     parameters: QuestionEmbeddingParameters
     config_version: int = Field(ge=1)
     status: str
+    namespace_state: Literal["trusted", "quarantined"]
     enabled: bool
     created_at: datetime
     updated_at: datetime

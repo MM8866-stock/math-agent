@@ -9,6 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, CandidateStatus, PaperQuestion, Question, QuestionEmbedding, QuestionQuality
+from app.services.questions.figure_references import (
+    replace_question_figure_references_sync,
+    validate_question_figures_sync,
+)
 
 
 class PublishingError(RuntimeError):
@@ -67,6 +71,11 @@ def publish_candidate(
     existing = db.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == candidate.id).with_for_update())
     if existing is not None:
         return Publication(existing.question_id, existing)
+    figures = validate_question_figures_sync(
+        db,
+        candidate.figures,
+        import_job_id=candidate.import_job_id,
+    )
     question = Question(
         question_type=candidate.question_type,
         stem_text=candidate.stem_text,
@@ -74,13 +83,18 @@ def publish_candidate(
         answer_text=candidate.answer_text,
         solution_text=candidate.solution_text,
         formulas=candidate.formulas,
-        figures=candidate.figures,
+        figures=figures,
         content_fingerprint=candidate.content_fingerprint,
         quality_status=QuestionQuality(kind),
         created_by_job_id=job_id,
     )
     db.add(question)
     db.flush()
+    replace_question_figure_references_sync(
+        db,
+        question_id=question.id,
+        figures=figures,
+    )
     if copy_embedding:
         if embedding_version is None:
             raise PublishingError("candidate embedding is unavailable")

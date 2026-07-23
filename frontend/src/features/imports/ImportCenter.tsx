@@ -164,6 +164,7 @@ export function ImportCenter() {
     if (!confirmation) return
     const action = confirmation.action
     const jobId = confirmation.jobId
+    const selectedAtStart = selectedIdRef.current
     setBusyAction(action)
     setError(null)
     setSuccess(null)
@@ -177,11 +178,23 @@ export function ImportCenter() {
       if (action === 'delete-import') await deleteImport(jobId)
 
       if (updated) {
-        setDetail(updated)
-        selectId(updated.id)
         setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)))
+        if (selectedIdRef.current === jobId) {
+          setDetail(updated)
+          selectId(updated.id)
+        }
+      } else if (action === 'delete-import' || action === 'delete-result') {
+        const preferred =
+          selectedIdRef.current === jobId
+            ? null
+            : selectedIdRef.current ?? selectedAtStart
+        await load(filters, true, preferred)
       } else {
-        await load(filters, true, selectedIdRef.current === jobId ? null : selectedIdRef.current)
+        await load(
+          filters,
+          true,
+          selectedIdRef.current === jobId ? null : selectedIdRef.current,
+        )
       }
       setSuccess(successMessage(action))
       setConfirmation(null)

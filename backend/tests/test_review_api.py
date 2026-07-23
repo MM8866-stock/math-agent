@@ -232,10 +232,15 @@ async def test_review_context_returns_candidate_source_and_formal_question(
 
 @pytest.mark.asyncio
 async def test_patch_candidate_updates_fingerprint_and_keeps_nullable_content(
-    client, db_session
+    client, db_session, monkeypatch
 ):
     _, _, candidate = await _make_candidate(db_session)
     old_fingerprint = candidate.content_fingerprint
+    calls = []
+    monkeypatch.setattr(
+        "app.api.reviews.dispatch_candidate_embedding_refresh.delay",
+        lambda candidate_id: calls.append(candidate_id),
+    )
 
     response = await client.patch(
         f"/api/v1/question-candidates/{candidate.id}",
@@ -260,6 +265,7 @@ async def test_patch_candidate_updates_fingerprint_and_keeps_nullable_content(
         )
     )
     assert embedding is None
+    assert calls == [str(candidate.id)]
 
 
 @pytest.mark.asyncio
@@ -322,10 +328,20 @@ async def test_approve_required_candidate_creates_active_question_and_relation(
 
 @pytest.mark.asyncio
 async def test_approve_edited_required_candidate_never_copies_stale_embedding(
-    client, db_session, active_embedding_binding
+    client, db_session, active_embedding_binding, monkeypatch
 ):
     del active_embedding_binding
     _, _, candidate = await _make_candidate(db_session)
+    candidate_refresh_calls = []
+    question_refresh_calls = []
+    monkeypatch.setattr(
+        "app.api.reviews.dispatch_candidate_embedding_refresh.delay",
+        lambda candidate_id: candidate_refresh_calls.append(candidate_id),
+    )
+    monkeypatch.setattr(
+        "app.api.reviews.dispatch_question_embedding_refresh.delay",
+        lambda question_id: question_refresh_calls.append(question_id),
+    )
     edited = await client.patch(
         f"/api/v1/question-candidates/{candidate.id}",
         json={"version": candidate.version, "stem_text": "人工修正后的必审题"},
@@ -349,6 +365,8 @@ async def test_approve_edited_required_candidate_never_copies_stale_embedding(
     assert embedding is None
     pending_question_ids, _ = await db_session.run_sync(stale_embedding_ids)
     assert question_id in pending_question_ids
+    assert candidate_refresh_calls == [str(candidate.id)]
+    assert question_refresh_calls == [str(question_id)]
     await db_session.rollback()
 
 
@@ -370,7 +388,11 @@ async def test_candidate_embedding_refresh_endpoint_dispatches_single_candidate(
     )
 
     assert response.status_code == 202
-    assert response.json() == {"candidate_id": str(candidate.id), "queued": True}
+    assert response.json() == {
+        "candidate_id": str(candidate.id),
+        "queued": True,
+        "dispatch_pending": False,
+    }
     assert calls == [str(candidate.id)]
 
 

@@ -28,11 +28,16 @@ from app.services.questions.review import (
     approve_candidate,
     assert_version,
     candidate_or_404,
+    candidate_for_mutation,
     link_duplicate,
     reject_candidate,
     update_candidate,
 )
-from app.tasks.question_embedding_tasks import dispatch_candidate_embedding_refresh
+from app.tasks.question_embedding_tasks import (
+    dispatch_candidate_embedding_refresh,
+    dispatch_question_embedding_refresh,
+    try_dispatch_embedding_refresh,
+)
 
 router = APIRouter(tags=["reviews"])
 
@@ -107,15 +112,20 @@ async def patch_candidate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_or_404(db, candidate_id, for_update=True)
+    candidate = await candidate_for_mutation(db, candidate_id)
     assert_version(candidate, body.version)
-    await update_candidate(
+    candidate, vector_content_changed = await update_candidate(
         db,
         candidate=candidate,
         values=body.model_dump(exclude={"version"}, exclude_unset=True),
         identity=identity,
     )
     await db.commit()
+    if vector_content_changed:
+        try_dispatch_embedding_refresh(
+            candidate.id,
+            dispatcher=dispatch_candidate_embedding_refresh.delay,
+        )
     return _candidate(candidate, detail=True)
 
 
@@ -126,15 +136,20 @@ async def approve(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_or_404(db, candidate_id, for_update=True)
+    candidate = await candidate_for_mutation(db, candidate_id)
     assert_version(candidate, body.version)
-    question = await approve_candidate(
+    question, needs_embedding_refresh = await approve_candidate(
         db,
         candidate=candidate,
         identity=identity,
         question_version=body.question_version,
     )
     await db.commit()
+    if needs_embedding_refresh:
+        try_dispatch_embedding_refresh(
+            question.id,
+            dispatcher=dispatch_question_embedding_refresh.delay,
+        )
     return _question(question)
 
 
@@ -149,8 +164,15 @@ async def refresh_candidate_vector(
 ):
     del identity
     await candidate_or_404(db, candidate_id)
-    dispatch_candidate_embedding_refresh.delay(str(candidate_id))
-    return {"candidate_id": candidate_id, "queued": True}
+    queued = try_dispatch_embedding_refresh(
+        candidate_id,
+        dispatcher=dispatch_candidate_embedding_refresh.delay,
+    )
+    return {
+        "candidate_id": candidate_id,
+        "queued": queued,
+        "dispatch_pending": not queued,
+    }
 
 
 @router.post("/question-candidates/{candidate_id}/link-duplicate")
@@ -160,7 +182,7 @@ async def duplicate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_or_404(db, candidate_id, for_update=True)
+    candidate = await candidate_for_mutation(db, candidate_id)
     assert_version(candidate, body.version)
     await link_duplicate(
         db,
@@ -179,7 +201,7 @@ async def reject(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_or_404(db, candidate_id, for_update=True)
+    candidate = await candidate_for_mutation(db, candidate_id)
     assert_version(candidate, body.version)
     await reject_candidate(
         db,

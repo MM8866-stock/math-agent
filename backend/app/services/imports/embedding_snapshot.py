@@ -12,6 +12,7 @@ from app.models import (
     ModelProviderRevision,
 )
 from app.services.questions.embeddings import (
+    EMBEDDING_NAMESPACE_QUARANTINED,
     EmbeddingBindingSnapshot,
     EmbeddingRepositoryError,
     QUESTION_EMBEDDING_PURPOSE,
@@ -60,6 +61,12 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
     try:
         return EmbeddingBindingSnapshot.from_models(binding, provider_revision).to_stage_state()
     except EmbeddingRepositoryError as exc:
+        if exc.code == EMBEDDING_NAMESPACE_QUARANTINED:
+            raise BusinessError(
+                ErrorCode.EMBEDDING_NAMESPACE_QUARANTINED,
+                str(exc),
+                details={"retryable": False, "reprocess_required": True},
+            ) from exc
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             "Active question embedding binding is invalid",

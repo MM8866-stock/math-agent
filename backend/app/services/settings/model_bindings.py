@@ -56,6 +56,7 @@ def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
         parameters=binding.parameters,
         config_version=binding.config_version,
         status=binding.status.value,
+        namespace_state=binding.embedding_namespace_state,
         enabled=binding.is_enabled,
         created_at=binding.created_at,
         updated_at=binding.updated_at,
@@ -227,7 +228,12 @@ async def _begin_binding_test(
     expected_version: int,
     actor: Identity,
 ) -> BindingTestSnapshot:
-    binding = await db.get(ModelBinding, binding_id)
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     provider = await db.scalar(
@@ -235,13 +241,6 @@ async def _begin_binding_test(
         .where(ModelProvider.id == binding.provider_id)
         .with_for_update()
     )
-    binding = await db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == binding_id)
-        .with_for_update()
-    )
-    if binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     if binding.config_version != expected_version:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
@@ -301,18 +300,19 @@ async def _finish_binding_test(
     probe: ProviderConnectionProbe,
     actor: Identity,
 ) -> ModelBindingResponse:
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == snapshot.binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     provider = await db.scalar(
         select(ModelProvider)
         .where(ModelProvider.id == snapshot.provider_id)
         .with_for_update()
     )
-    binding = await db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == snapshot.binding_id)
-        .with_for_update()
-    )
-    if binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     latest_test_token = await db.scalar(
         select(AuditEvent.id)
         .where(

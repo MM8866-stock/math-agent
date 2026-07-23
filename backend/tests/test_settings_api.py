@@ -11,7 +11,7 @@ import pytest_asyncio
 import httpx
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 from app.config import settings
 from app.database import get_async_session
@@ -1368,6 +1368,62 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
 
     assert result.status == "ready"
     assert transaction_states == [False]
+
+
+@pytest.mark.asyncio
+async def test_binding_test_locks_binding_before_provider(db_session, monkeypatch):
+    from app.api.dependencies import Identity, UserRole
+    from app.services.settings.model_bindings import _begin_binding_test
+
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
+    binding = await _seed_direct_binding(
+        db_session,
+        ciphertext=encrypt_secret(
+            "sk-provider-sensitive-1234",
+            encryption_key=encryption_key,
+        ),
+    )
+    binding_id = binding.id
+    provider_id = binding.provider_id
+    actor = Identity(user_id=ADMIN_ID, role=UserRole.admin)
+
+    async with TestSessionLocal() as blocker, TestSessionLocal() as test_session:
+        await blocker.execute(
+            select(ModelBinding)
+            .where(ModelBinding.id == binding_id)
+            .with_for_update()
+        )
+        test_task = asyncio.create_task(
+            _begin_binding_test(
+                test_session,
+                binding_id=binding_id,
+                expected_version=1,
+                actor=actor,
+            )
+        )
+        try:
+            await asyncio.sleep(0.05)
+            assert not test_task.done()
+            await blocker.execute(text("SET LOCAL lock_timeout = '1s'"))
+            provider = await blocker.scalar(
+                select(ModelProvider)
+                .where(ModelProvider.id == provider_id)
+                .with_for_update()
+            )
+            assert provider is not None
+            await blocker.rollback()
+            snapshot = await asyncio.wait_for(test_task, timeout=5)
+            assert snapshot.binding_id == binding_id
+        finally:
+            if blocker.in_transaction():
+                await blocker.rollback()
+            if test_session.in_transaction():
+                await test_session.rollback()
+            if not test_task.done():
+                test_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await test_task
 
 
 async def _seed_direct_binding(db_session, *, ciphertext: bytes):

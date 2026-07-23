@@ -144,7 +144,7 @@ class ToolchainContractTests(unittest.TestCase):
 
         self.assertIn("backend/celerybeat-schedule*", gitignore)
 
-    def test_ci_runs_platform_fd_and_process_group_regressions_on_macos(self) -> None:
+    def test_ci_runs_platform_regressions_on_macos(self) -> None:
         ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
@@ -154,7 +154,6 @@ class ToolchainContractTests(unittest.TestCase):
         self.assertIn("tests/test_mineru_client.py", ci)
         self.assertIn("tests/test_zjw_paper_renderer.py", ci)
         self.assertIn("scripts.tests.test_native_dev", ci)
-        self.assertIn("scripts.tests.test_start_all_services", ci)
         self.assertIn("python -m unittest scripts.tests.test_compose_contract -v", ci)
         self.assertIn("python scripts/repository_preflight.py", ci)
 

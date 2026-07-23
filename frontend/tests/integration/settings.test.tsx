@@ -45,6 +45,7 @@ const activeBinding = {
   parameters,
   config_version: 1,
   status: 'active',
+  namespace_state: 'trusted' as const,
   enabled: true,
   created_at: '2026-07-14T00:00:00Z',
   updated_at: '2026-07-14T00:00:00Z',
@@ -92,6 +93,21 @@ describe('administrator settings', () => {
     expect(await screen.findByText('已生效')).toBeVisible()
     expect(screen.getByText('重建失败')).toBeVisible()
     expect(screen.getByText('当前检索仍使用原配置')).toBeVisible()
+  })
+
+  it('does not claim that search remains available while repair is quarantined', async () => {
+    const quarantined = { ...activeBinding, namespace_state: 'quarantined' as const }
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () =>
+        HttpResponse.json([bindingPurpose(rebuild('failed', 0.5), quarantined)]),
+      ),
+    )
+
+    render(<ModelServiceSettings />)
+
+    expect(await screen.findByText('隔离中')).toBeVisible()
+    expect(screen.getByText('检索保持暂停，请重试修复任务。')).toBeVisible()
+    expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
   })
 
   it('restores the latest rebuild from the server for another administrator', async () => {
@@ -437,13 +453,16 @@ describe('administrator settings', () => {
   })
 })
 
-function bindingPurpose(latestRebuild: ReturnType<typeof rebuild> | null) {
+function bindingPurpose(
+  latestRebuild: ReturnType<typeof rebuild> | null,
+  active = activeBinding,
+) {
   return {
     purpose: 'question_embedding',
-    active: activeBinding,
+    active,
     ready: null,
     draft: failedBinding,
-    versions: [failedBinding, activeBinding],
+    versions: [failedBinding, active],
     latest_rebuild: latestRebuild,
   }
 }

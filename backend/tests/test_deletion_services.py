@@ -18,6 +18,7 @@ from app.models import (
     ProcessingArtifact,
     Question,
     QuestionCandidate,
+    QuestionFigureReference,
     QuestionQuality,
     QuestionType,
 )
@@ -84,6 +85,34 @@ async def test_current_result_cannot_be_deleted(db_session):
     assert caught.value.code is ErrorCode.RESULT_IS_CURRENT
     assert (await db_session.get(ImportJob, job.id)).status is ImportJobStatus.succeeded
     assert paper.current_result_job_id == job.id
+
+
+@pytest.mark.asyncio
+async def test_current_reprocess_import_cannot_be_deleted(db_session):
+    batch, paper, initial = await _paper_job(db_session, title="当前重处理结果")
+    reprocess = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        parent_job_id=initial.id,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.routing,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add(reprocess)
+    await db_session.flush()
+    paper.current_result_job_id = reprocess.id
+    await db_session.flush()
+    reprocess_id = reprocess.id
+
+    with pytest.raises(BusinessError) as caught:
+        await delete_import(db_session, reprocess_id, actor=ADMIN)
+
+    assert caught.value.code is ErrorCode.RESULT_IS_CURRENT
+    assert await db_session.get(ImportJob, reprocess_id) is not None
+    assert paper.current_result_job_id == reprocess_id
 
 
 @pytest.mark.asyncio
@@ -222,6 +251,143 @@ async def test_delete_import_removes_only_now_unreferenced_questions(db_session)
     assert summary.deleted_papers == 1
     assert summary.deleted_questions == 1
     assert summary.retained_questions == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_historical_result_rejects_referenced_question_figure(
+    db_session,
+):
+    batch, paper, current = await _paper_job(db_session, title="保留历史题图")
+    historical = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.resplit,
+        parent_job_id=current.id,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.routing,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    file_record = File(
+        storage_key=f"artifacts/{uuid.uuid4()}.png",
+        original_filename="figure.png",
+        mime_type="image/png",
+        size_bytes=8,
+        sha256="b" * 64,
+        file_type="artifact",
+    )
+    db_session.add_all([historical, file_record])
+    await db_session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=historical.id,
+        file_id=file_record.id,
+        stage=ImportJobStage.mineru,
+        artifact_type="mineru_image",
+        artifact_version="1:image:1",
+        checksum=file_record.sha256,
+    )
+    db_session.add(artifact)
+    await db_session.flush()
+    question = _question("当前结果仍引用历史题图", created_by_job_id=historical.id)
+    question.figures = [{"artifact_id": str(artifact.id), "path": "figure.png"}]
+    db_session.add(question)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            QuestionFigureReference(
+                question_id=question.id,
+                position=0,
+                artifact_id=artifact.id,
+                path="figure.png",
+            ),
+            PaperQuestion(
+                paper_id=paper.id,
+                question_id=question.id,
+                source_order=1,
+                linked_by_job_id=current.id,
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    with pytest.raises(BusinessError) as caught:
+        await delete_job_result(db_session, historical.id, actor=ADMIN)
+
+    assert caught.value.code is ErrorCode.RESOURCE_IN_USE
+    saved_job = await db_session.get(ImportJob, historical.id)
+    assert saved_job.status is ImportJobStatus.succeeded
+    assert await db_session.get(ProcessingArtifact, artifact.id) is not None
+    assert await db_session.get(File, file_record.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_delete_import_rejects_figure_used_by_another_paper(db_session):
+    batch, first_paper, first_job = await _paper_job(
+        db_session,
+        title="题图来源试卷",
+    )
+    _, second_paper, second_job = await _paper_job(
+        db_session,
+        title="题图保留试卷",
+        batch=batch,
+    )
+    file_record = File(
+        storage_key=f"artifacts/{uuid.uuid4()}.png",
+        original_filename="shared-figure.png",
+        mime_type="image/png",
+        size_bytes=8,
+        sha256="c" * 64,
+        file_type="artifact",
+    )
+    db_session.add(file_record)
+    await db_session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=first_job.id,
+        file_id=file_record.id,
+        stage=ImportJobStage.mineru,
+        artifact_type="mineru_image",
+        artifact_version="1:image:1",
+        checksum=file_record.sha256,
+    )
+    db_session.add(artifact)
+    await db_session.flush()
+    question = _question("另一试卷仍引用题图", created_by_job_id=first_job.id)
+    question.figures = [{"artifact_id": str(artifact.id), "path": "shared.png"}]
+    db_session.add(question)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            QuestionFigureReference(
+                question_id=question.id,
+                position=0,
+                artifact_id=artifact.id,
+                path="shared.png",
+            ),
+            PaperQuestion(
+                paper_id=first_paper.id,
+                question_id=question.id,
+                source_order=1,
+                linked_by_job_id=first_job.id,
+            ),
+            PaperQuestion(
+                paper_id=second_paper.id,
+                question_id=question.id,
+                source_order=1,
+                linked_by_job_id=second_job.id,
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    with pytest.raises(BusinessError) as caught:
+        await delete_import(db_session, first_job.id, actor=ADMIN)
+
+    assert caught.value.code is ErrorCode.RESOURCE_IN_USE
+    assert await db_session.get(Paper, first_paper.id) is not None
+    assert await db_session.get(Question, question.id) is not None
+    assert await db_session.get(ProcessingArtifact, artifact.id) is not None
+    assert await db_session.get(File, file_record.id) is not None
 
 
 @pytest.mark.asyncio

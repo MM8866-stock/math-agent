@@ -42,9 +42,12 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.embedding_text import build_embedding_text
 from app.clients.embedding import EmbeddingClient, EmbeddingError
 from app.services.questions.embeddings import (
+    EMBEDDING_NAMESPACE_QUARANTINED,
     EmbeddingBindingSnapshot,
+    EmbeddingRepositoryError,
     find_similar_questions_for_candidate,
     find_similar_questions,
+    resolve_embedding_binding,
     upsert_candidate_embeddings,
 )
 from app.services.secrets import encrypt_secret
@@ -100,6 +103,106 @@ def test_embedding_text_keeps_only_normalized_question_content():
     assert "答案" not in text
     assert "试卷甲" not in text
     assert "函数" not in text
+
+
+def test_legacy_binding_parameters_use_public_schema_defaults(sync_session_factory):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        binding = session.get(ModelBinding, snapshot.binding_id)
+        binding.parameters = {
+            "dimension": 1024,
+            "encoding_format": "float",
+            "vector_text_version": "question-v1",
+        }
+        session.commit()
+        session.refresh(binding)
+        revision = session.scalar(
+            select(ModelProviderRevision).where(
+                ModelProviderRevision.provider_id == binding.provider_id,
+                ModelProviderRevision.provider_version == 1,
+            )
+        )
+
+        restored = EmbeddingBindingSnapshot.from_models(binding, revision)
+
+        assert restored.max_input_tokens == 8192
+        assert restored.batch_token_budget == 16384
+        assert restored.api_path == "/embeddings"
+
+
+def test_resolve_rejects_revision_owned_by_another_provider(sync_session_factory):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        other_provider = ModelProvider(
+            display_name=f"other-provider-{uuid.uuid4()}",
+            provider_type="siliconflow",
+            api_base_url="https://other.example/v1",
+            api_key_ciphertext=encrypt_secret("other-key"),
+            api_key_mask="***-key",
+            is_enabled=True,
+            version=1,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(other_provider)
+        session.flush()
+        other_revision = ModelProviderRevision(
+            provider_id=other_provider.id,
+            provider_version=1,
+            provider_type=other_provider.provider_type,
+            api_base_url=other_provider.api_base_url,
+            api_key_ciphertext=other_provider.api_key_ciphertext,
+            api_key_mask=other_provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(other_revision)
+        session.commit()
+        invalid_snapshot = {
+            **snapshot.to_stage_state(),
+            "provider_revision_id": str(other_revision.id),
+        }
+
+        with pytest.raises(EmbeddingRepositoryError) as caught:
+            resolve_embedding_binding(session, saved_snapshot=invalid_snapshot)
+
+        assert caught.value.code == "EMBEDDING_PROVIDER_REVISION_UNAVAILABLE"
+
+
+def test_resolve_locks_provider_before_revision(sync_session_factory):
+    with sync_session_factory() as setup_session:
+        _job, _candidates, snapshot = _seed_job(setup_session, candidate_count=1)
+        binding = setup_session.get(ModelBinding, snapshot.binding_id)
+        provider_id = binding.provider_id
+        revision_id = snapshot.provider_revision_id
+
+    started = threading.Event()
+
+    def resolve_in_worker():
+        with sync_session_factory() as worker_session:
+            started.set()
+            return resolve_embedding_binding(
+                worker_session,
+                saved_snapshot=snapshot.to_stage_state(),
+            )
+
+    with sync_session_factory() as blocker:
+        blocker.get(ModelProvider, provider_id, with_for_update=True)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(resolve_in_worker)
+            assert started.wait(timeout=2)
+            threading.Event().wait(0.1)
+            assert not future.done()
+            blocker.execute(text("SET LOCAL lock_timeout = '1s'"))
+            revision = blocker.get(
+                ModelProviderRevision,
+                revision_id,
+                with_for_update=True,
+            )
+            assert revision is not None
+            blocker.rollback()
+            resolved = future.result(timeout=5)
+
+    assert resolved.snapshot.provider_revision_id == revision_id
 
 
 def test_candidate_embeddings_are_idempotent_per_candidate_and_version(sync_session_factory):
@@ -212,6 +315,9 @@ def test_top_twenty_reruns_exact_search_when_strict_ann_is_short():
                 True,
             )
             return self.fallback_transaction
+
+        def scalar(self, _statement):
+            return SimpleNamespace(embedding_namespace_state="trusted")
 
         def execute(self, statement):
             self.statements.append(str(statement))
@@ -367,6 +473,24 @@ def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_fac
         assert matches[0].embedding_version == snapshot.embedding_version
 
 
+def test_similarity_rejects_quarantined_namespace(sync_session_factory):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        binding = session.get(ModelBinding, snapshot.binding_id)
+        binding.embedding_namespace_state = "quarantined"
+        session.commit()
+
+        with pytest.raises(EmbeddingRepositoryError) as raised:
+            find_similar_questions(
+                session,
+                VECTOR,
+                embedding_version=snapshot.embedding_version,
+            )
+
+        assert raised.value.code == EMBEDDING_NAMESPACE_QUARANTINED
+        assert raised.value.retryable is False
+
+
 def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_factory):
     calls: list[SimpleNamespace] = []
 
@@ -396,6 +520,37 @@ def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_fact
         assert len(calls) == 2
         assert calls[0].config.max_input_tokens == snapshot.max_input_tokens
         assert calls[0].config.batch_token_budget == snapshot.batch_token_budget
+
+
+def test_embedding_stage_rechecks_namespace_before_publishing(
+    sync_session_factory,
+):
+    binding_id = None
+
+    class QuarantiningClient:
+        def __init__(self, _config):
+            pass
+
+        async def embed(self, texts, **_kwargs):
+            with sync_session_factory() as writer:
+                binding = writer.get(ModelBinding, binding_id)
+                binding.embedding_namespace_state = "quarantined"
+                writer.commit()
+            return [VECTOR for _text in texts]
+
+    with sync_session_factory() as session:
+        job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        binding_id = snapshot.binding_id
+
+        with pytest.raises(ImportStageError) as caught:
+            run_embedding(session, job.id, client_factory=QuarantiningClient)
+
+        assert caught.value.code == EMBEDDING_NAMESPACE_QUARANTINED
+        assert caught.value.retryable is False
+        session.expire_all()
+        saved_job = session.get(ImportJob, job.id)
+        assert saved_job.status is ImportJobStatus.failed
+        assert session.scalar(select(func.count(QuestionEmbedding.id))) == 0
 
 
 def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch(

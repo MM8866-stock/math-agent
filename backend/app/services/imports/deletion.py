@@ -3,7 +3,8 @@
 import uuid
 from dataclasses import asdict, dataclass
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.dependencies import Identity, UserRole
 from app.models import (
@@ -17,6 +18,7 @@ from app.models import (
     ProcessingArtifact,
     Question,
     QuestionCandidate,
+    QuestionFigureReference,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -37,88 +39,32 @@ class DeletionSummary:
 
 async def delete_job_result(db, job_id: uuid.UUID, *, actor: Identity):
     _require_admin(actor)
-    job = await db.scalar(
-        select(ImportJob).where(ImportJob.id == job_id).with_for_update()
-    )
-    if job is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    paper = await db.scalar(
-        select(Paper).where(Paper.id == job.paper_id).with_for_update()
-    )
-    if paper is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
-    if paper.current_result_job_id == job.id:
-        raise BusinessError(ErrorCode.RESULT_IS_CURRENT, "Current result cannot be deleted")
-    if job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
-        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Running result cannot be deleted")
-    if job.status is ImportJobStatus.result_deleted:
-        return DeletionSummary()
-    summary = DeletionSummary()
-    question_ids = set(
-        (
-            await db.scalars(
-                select(PaperQuestion.question_id).where(
-                    PaperQuestion.linked_by_job_id == job.id
-                )
-            )
-        ).all()
-    )
-    question_ids.update(
-        (
-            await db.scalars(
-                select(Question.id).where(Question.created_by_job_id == job.id)
-            )
-        ).all()
-    )
-    await db.execute(
-        delete(PaperQuestion).where(PaperQuestion.linked_by_job_id == job.id)
-    )
-    summary.deleted_candidates = await _delete_candidates(db, [job.id])
-    artifact_summary = await _delete_artifacts(db, [job.id])
-    summary.deleted_artifacts = artifact_summary[0]
-    summary.deleted_files = artifact_summary[1]
-    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
-    summary.deleted_questions = deleted
-    summary.retained_questions = retained
-    job.status = ImportJobStatus.result_deleted
-    job.stage_inputs = {}
-    job.stage_states = {}
-    job.stage_outputs = {}
-    job.error_code = None
-    job.error_detail = None
-    job.celery_task_id = None
-    db.add(
-        AuditEvent(
-            entity_type="import_job",
-            entity_id=job.id,
-            action="import.result_deleted",
-            actor_user_id=actor.user_id,
-            actor_role=actor.role.value,
-            import_job_id=job.id,
-            paper_id=paper.id,
-            evidence=summary.to_dict(),
-        )
+    job, paper, _jobs = await _lock_job_and_paper(db, job_id)
+    summaries = await _delete_job_results_locked(
+        db,
+        jobs=[job],
+        paper=paper,
+        actor=actor,
     )
     await db.commit()
-    return summary
+    return summaries[0]
 
 
 async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     _require_admin(actor)
-    root = await db.scalar(
-        select(ImportJob).where(ImportJob.id == job_id).with_for_update()
-    )
-    if root is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    root, paper, jobs = await _lock_job_and_paper(db, job_id)
     if root.status in {ImportJobStatus.queued, ImportJobStatus.running}:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Running import cannot be deleted")
-    paper = await db.scalar(
-        select(Paper).where(Paper.id == root.paper_id).with_for_update()
-    )
-    owns_paper = paper is not None and paper.created_by_job_id == root.id
+    owns_paper = paper.created_by_job_id == root.id
     if root.status is ImportJobStatus.skipped_duplicate:
         owns_paper = False
     if not owns_paper:
+        if paper.current_result_job_id == root.id:
+            raise BusinessError(
+                ErrorCode.RESULT_IS_CURRENT,
+                "Current result cannot be deleted",
+            )
+        await _raise_if_artifacts_referenced_by_retained_questions(db, [root.id])
         summary = DeletionSummary(deleted_jobs=1)
         summary.deleted_candidates = await _delete_candidates(db, [root.id])
         artifacts, files = await _delete_artifacts(db, [root.id])
@@ -131,13 +77,6 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
         await _delete_empty_batch(db, batch_id)
         await db.commit()
         return summary
-    jobs = (
-        await db.scalars(
-            select(ImportJob)
-            .where(ImportJob.paper_id == paper.id)
-            .with_for_update()
-        )
-    ).all()
     if any(job.status in {ImportJobStatus.queued, ImportJobStatus.running} for job in jobs):
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Paper has a running import")
     job_ids = [job.id for job in jobs]
@@ -157,11 +96,21 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
             )
         ).all()
     )
+    await _raise_if_artifacts_referenced_by_retained_questions(
+        db,
+        job_ids,
+        removable_question_ids=question_ids,
+        deleted_paper_id=paper.id,
+    )
     await db.execute(
         delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
     )
     summary = DeletionSummary(deleted_papers=1, deleted_jobs=len(jobs))
     summary.deleted_candidates = await _delete_candidates(db, job_ids)
+    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
+    summary.deleted_questions = deleted
+    summary.retained_questions = retained
+    await db.flush()
     artifacts, files = await _delete_artifacts(db, job_ids, protected_paper_id=paper.id)
     summary.deleted_artifacts = artifacts
     summary.deleted_files = files
@@ -177,9 +126,6 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     await db.flush()
     if standard_file_id is not None:
         summary.deleted_files += await _delete_file_if_unreferenced(db, standard_file_id)
-    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
-    summary.deleted_questions = deleted
-    summary.retained_questions = retained
     for batch_id in batch_ids:
         await _delete_empty_batch(db, batch_id)
     await db.commit()
@@ -188,32 +134,183 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
 
 async def delete_historical_results(db, paper_id: uuid.UUID, *, actor: Identity):
     _require_admin(actor)
+    all_jobs, paper = await _lock_jobs_and_paper(db, paper_id)
+    jobs = [
+        job
+        for job in sorted(all_jobs, key=lambda item: (item.created_at, item.id))
+        if job.id != paper.current_result_job_id
+        and job.status
+        not in {
+            ImportJobStatus.queued,
+            ImportJobStatus.running,
+            ImportJobStatus.result_deleted,
+        }
+    ]
+    summaries = await _delete_job_results_locked(
+        db,
+        jobs=jobs,
+        paper=paper,
+        actor=actor,
+    )
+    totals = DeletionSummary()
+    for summary in summaries:
+        for field in totals.__dataclass_fields__:
+            setattr(totals, field, getattr(totals, field) + getattr(summary, field))
+    await db.commit()
+    return totals
+
+
+async def _lock_job_and_paper(db, job_id):
+    paper_id = await db.scalar(
+        select(ImportJob.paper_id).where(ImportJob.id == job_id)
+    )
+    if paper_id is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    jobs, paper = await _lock_jobs_and_paper(db, paper_id)
+    job = next((item for item in jobs if item.id == job_id), None)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    return job, paper, jobs
+
+
+async def _lock_jobs_and_paper(db, paper_id):
+    jobs = list(
+        await db.scalars(
+            select(ImportJob)
+            .where(ImportJob.paper_id == paper_id)
+            .order_by(ImportJob.id)
+            .with_for_update()
+        )
+    )
     paper = await db.scalar(
         select(Paper).where(Paper.id == paper_id).with_for_update()
     )
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
-    job_ids = (
+    # A reprocess creator can commit a child after the first Job scan while it
+    # is waiting on the same Paper lock. Re-scan after Paper is locked so the
+    # delete path cannot operate on a stale job set and hit an FK error.
+    jobs = list(
         await db.scalars(
-            select(ImportJob.id).where(
-                ImportJob.paper_id == paper.id,
-                ImportJob.id != paper.current_result_job_id,
-                ImportJob.status.notin_(
-                    [
-                        ImportJobStatus.queued,
-                        ImportJobStatus.running,
-                        ImportJobStatus.result_deleted,
-                    ]
-                ),
+            select(ImportJob)
+            .where(ImportJob.paper_id == paper_id)
+            .order_by(ImportJob.id)
+            .with_for_update()
+        )
+    )
+    return jobs, paper
+
+
+async def _delete_job_results_locked(db, *, jobs, paper, actor):
+    if not jobs:
+        return []
+    for job in jobs:
+        if paper.current_result_job_id == job.id:
+            raise BusinessError(
+                ErrorCode.RESULT_IS_CURRENT,
+                "Current result cannot be deleted",
+            )
+        if job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Running result cannot be deleted",
+            )
+
+    active_jobs = [
+        job for job in jobs if job.status is not ImportJobStatus.result_deleted
+    ]
+    if not active_jobs:
+        return [DeletionSummary() for _job in jobs]
+    job_ids = [job.id for job in active_jobs]
+    question_ids_by_job = {
+        job.id: await _result_question_ids(db, job.id) for job in active_jobs
+    }
+    removable_question_ids = set().union(*question_ids_by_job.values())
+    await _raise_if_artifacts_referenced_by_retained_questions(
+        db,
+        job_ids,
+        removable_question_ids=removable_question_ids,
+        deleted_link_job_ids=job_ids,
+    )
+    candidate_counts = dict(
+        (
+            await db.execute(
+                select(
+                    QuestionCandidate.import_job_id,
+                    func.count(QuestionCandidate.id),
+                )
+                .where(QuestionCandidate.import_job_id.in_(job_ids))
+                .group_by(QuestionCandidate.import_job_id)
+            )
+        ).all()
+    )
+    await db.execute(
+        delete(PaperQuestion).where(PaperQuestion.linked_by_job_id.in_(job_ids))
+    )
+    await db.execute(
+        delete(QuestionCandidate).where(QuestionCandidate.import_job_id.in_(job_ids))
+    )
+
+    summaries: dict[uuid.UUID, DeletionSummary] = {}
+    for job in active_jobs:
+        summary = DeletionSummary(
+            deleted_candidates=candidate_counts.get(job.id, 0),
+        )
+        deleted, retained = await _delete_unreferenced_questions(
+            db,
+            question_ids_by_job[job.id],
+        )
+        summary.deleted_questions = deleted
+        summary.retained_questions = retained
+        summaries[job.id] = summary
+    await db.flush()
+
+    for job in active_jobs:
+        summary = summaries[job.id]
+        summary.deleted_artifacts, summary.deleted_files = await _delete_artifacts(
+            db,
+            [job.id],
+        )
+        job.status = ImportJobStatus.result_deleted
+        job.stage_inputs = {}
+        job.stage_states = {}
+        job.stage_outputs = {}
+        job.error_code = None
+        job.error_detail = None
+        job.celery_task_id = None
+        db.add(
+            AuditEvent(
+                entity_type="import_job",
+                entity_id=job.id,
+                action="import.result_deleted",
+                actor_user_id=actor.user_id,
+                actor_role=actor.role.value,
+                import_job_id=job.id,
+                paper_id=paper.id,
+                evidence=summary.to_dict(),
             )
         )
-    ).all()
-    totals = DeletionSummary()
-    for job_id in job_ids:
-        summary = await delete_job_result(db, job_id, actor=actor)
-        for field in totals.__dataclass_fields__:
-            setattr(totals, field, getattr(totals, field) + getattr(summary, field))
-    return totals
+    return [summaries.get(job.id, DeletionSummary()) for job in jobs]
+
+
+async def _result_question_ids(db, job_id):
+    question_ids = set(
+        (
+            await db.scalars(
+                select(PaperQuestion.question_id).where(
+                    PaperQuestion.linked_by_job_id == job_id
+                )
+            )
+        ).all()
+    )
+    question_ids.update(
+        (
+            await db.scalars(
+                select(Question.id).where(Question.created_by_job_id == job_id)
+            )
+        ).all()
+    )
+    return question_ids
 
 
 async def _delete_candidates(db, job_ids):
@@ -228,6 +325,58 @@ async def _delete_candidates(db, job_ids):
     return count or 0
 
 
+async def _raise_if_artifacts_referenced_by_retained_questions(
+    db,
+    job_ids,
+    *,
+    removable_question_ids=(),
+    deleted_link_job_ids=(),
+    deleted_paper_id=None,
+):
+    referenced_question_ids = set(
+        (
+            await db.scalars(
+                select(QuestionFigureReference.question_id)
+                .join(
+                    ProcessingArtifact,
+                    ProcessingArtifact.id == QuestionFigureReference.artifact_id,
+                )
+                .where(ProcessingArtifact.import_job_id.in_(job_ids))
+                .distinct()
+            )
+        ).all()
+    )
+    if not referenced_question_ids:
+        return
+
+    removable_question_ids = set(removable_question_ids)
+    for question_id in referenced_question_ids:
+        if question_id not in removable_question_ids:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Import artifacts are referenced by retained questions",
+            )
+        remaining_reference = select(PaperQuestion.id).where(
+            PaperQuestion.question_id == question_id
+        )
+        if deleted_link_job_ids:
+            remaining_reference = remaining_reference.where(
+                or_(
+                    PaperQuestion.linked_by_job_id.is_(None),
+                    PaperQuestion.linked_by_job_id.notin_(deleted_link_job_ids),
+                )
+            )
+        if deleted_paper_id is not None:
+            remaining_reference = remaining_reference.where(
+                PaperQuestion.paper_id != deleted_paper_id
+            )
+        if await db.scalar(remaining_reference.limit(1)) is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Import artifacts are referenced by retained questions",
+            )
+
+
 async def _delete_artifacts(db, job_ids, *, protected_paper_id=None):
     artifacts = (
         await db.scalars(
@@ -237,11 +386,20 @@ async def _delete_artifacts(db, job_ids, *, protected_paper_id=None):
         )
     ).all()
     file_ids = {artifact.file_id for artifact in artifacts}
-    await db.execute(
-        delete(ProcessingArtifact).where(
-            ProcessingArtifact.import_job_id.in_(job_ids)
+    try:
+        await db.execute(
+            delete(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id.in_(job_ids)
+            )
         )
-    )
+    except IntegrityError as exc:
+        if _constraint_name(exc) == "fk_question_figure_references_artifact":
+            await db.rollback()
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Import artifacts are referenced by retained questions",
+            ) from exc
+        raise
     await db.flush()
     deleted_files = 0
     for file_id in file_ids:
@@ -251,6 +409,21 @@ async def _delete_artifacts(db, job_ids, *, protected_paper_id=None):
             protected_paper_id=protected_paper_id,
         )
     return len(artifacts), deleted_files
+
+
+def _constraint_name(error):
+    candidates = [error.orig, getattr(error.orig, "__cause__", None)]
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        direct = getattr(candidate, "constraint_name", None)
+        if direct:
+            return direct
+        diagnostic = getattr(candidate, "diag", None)
+        diagnostic_name = getattr(diagnostic, "constraint_name", None)
+        if diagnostic_name:
+            return diagnostic_name
+    return None
 
 
 async def _delete_file_if_unreferenced(db, file_id, *, protected_paper_id=None):

@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.figures import QuestionFigure
+
 
 class CandidatePatch(BaseModel):
     version: int = Field(ge=1)
@@ -14,7 +16,7 @@ class CandidatePatch(BaseModel):
     answer_text: str | None = None
     solution_text: str | None = None
     formulas: Any | None = None
-    figures: Any | None = None
+    figures: list[QuestionFigure] | None = None
 
 
 class ReviewAction(BaseModel):

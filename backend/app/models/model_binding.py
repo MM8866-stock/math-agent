@@ -35,6 +35,10 @@ class ModelBinding(Base):
         CheckConstraint(
             "config_version > 0", name="ck_model_bindings_config_version_positive"
         ),
+        CheckConstraint(
+            "embedding_namespace_state IN ('trusted', 'quarantined')",
+            name="ck_model_bindings_embedding_namespace_state",
+        ),
         Index(
             "uq_model_bindings_active_purpose",
             "purpose",
@@ -57,8 +61,14 @@ class ModelBinding(Base):
     embedding_version: Mapped[str] = mapped_column(
         String(256),
         nullable=False,
-        default=lambda: f"binding:{uuid.uuid4()}",
-        server_default=text("'binding:' || gen_random_uuid()::text"),
+        default=lambda: f"question-v1:binding:{uuid.uuid4()}",
+        server_default=text("'question-v1:binding:' || gen_random_uuid()::text"),
+    )
+    embedding_namespace_state: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="trusted",
+        server_default="trusted",
     )
     config_version: Mapped[int] = mapped_column(Integer, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(

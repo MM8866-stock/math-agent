@@ -114,27 +114,7 @@ export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh doctor
 ```
 
-默认 `compose.yml` 只包含 `db,redis`。推荐用一键脚本同时托管基础设施与应用进程：
-
-```bash
-./scripts/start-all-services.sh start
-./scripts/start-all-services.sh status
-./scripts/start-all-services.sh logs          # api|celery|frontend|all
-./scripts/start-all-services.sh stop          # 默认只停应用，不停 db/redis
-./scripts/start-all-services.sh stop --stop-infra
-```
-
-脚本会：启动 `db/redis` → `alembic upgrade head` → 后台启动 API / Celery（worker+beat）/
-Next.js，并把 pid 与日志写到 Git 忽略的 `.runtime/`。若 db/redis 已在跑，可加
-`--skip-infra`。默认服务只绑定回环地址；当 `AUTH_BYPASS_FOR_TEST=1` 时，脚本会拒绝
-通过 `MATH_AGENT_API_HOST` 改成非回环 API 地址。
-
-同一仓库的 Git linked worktree 默认共享 Celery worker+beat 锁，锁目录位于 Git common
-dir 下的 `math-agent-runtime-locks`；如需隔离运行空间可显式设置
-`MATH_AGENT_APP_LOCK_DIR`。solo worker 的启动就绪依据是托管进程身份仍有效且日志出现
-`celery@... ready.`，不会用需要 worker 空闲才能响应的 `inspect ping` 误判正在执行的任务。
-
-也可以仍按三个终端手工启动：
+默认 `compose.yml` 只包含 `db,redis`。FastAPI、Celery 和 Next.js 分别在三个独立终端运行：
 
 ```bash
 # 终端 A
@@ -156,7 +136,7 @@ cd frontend
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-手工模式下应用日志留在各自终端；Ctrl-C 结束应用。基础设施停止使用
+应用日志留在各自终端；Ctrl-C 结束应用。基础设施停止使用
 `./scripts/dev-services.sh stop`，禁止 `down -v`。Docker Engine 登录启动由 Docker
 Desktop 自身负责，仓库不安装 LaunchAgent。完整说明见
 [Mac 原生开发与 Docker 基础设施运行指南](docs/guides/Mac-Docker-Compose运行指南.md)。

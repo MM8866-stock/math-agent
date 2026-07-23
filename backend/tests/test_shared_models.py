@@ -26,6 +26,7 @@ from app.models.embedding_rebuild_job import (
     EmbeddingRebuildJob,
     EmbeddingRebuildStatus,
 )
+from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
@@ -38,6 +39,7 @@ from app.models.processing_artifact import ProcessingArtifact
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
+from app.models.question_figure_reference import QuestionFigureReference
 from app.models.review_policy import ReviewPolicy
 
 
@@ -58,6 +60,8 @@ ACTIVE_MODELS = (
     ModelProviderRevision,
     ModelBinding,
     EmbeddingRebuildJob,
+    EmbeddingRefreshFailure,
+    QuestionFigureReference,
 )
 
 OBSOLETE_MODEL_TABLES = {
@@ -85,6 +89,7 @@ ACTIVE_MODEL_TABLES = {
     "difficulty_levels",
     "difficulty_rubrics",
     "embedding_rebuild_jobs",
+    "embedding_refresh_failures",
     "files",
     "import_batches",
     "import_jobs",
@@ -96,6 +101,7 @@ ACTIVE_MODEL_TABLES = {
     "processing_artifacts",
     "question_candidates",
     "question_embeddings",
+    "question_figure_references",
     "questions",
     "review_policies",
 }
@@ -284,7 +290,7 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
 
-    assert revision == "0020_binding_versions"
+    assert revision == "0022_embedding_namespace_compat"
 
 
 def test_active_business_models_have_no_tenant_id():
@@ -395,11 +401,15 @@ def test_foreign_key_ondelete_actions_match_migration():
     expected_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
         ("embedding_rebuild_jobs", "old_binding_id"): "RESTRICT",
+        ("embedding_refresh_failures", "binding_id"): "RESTRICT",
+        ("embedding_refresh_failures", "candidate_id"): "CASCADE",
+        ("embedding_refresh_failures", "provider_revision_id"): "RESTRICT",
+        ("embedding_refresh_failures", "question_id"): "CASCADE",
         ("import_jobs", "batch_id"): "CASCADE",
         ("import_jobs", "paper_id"): "RESTRICT",
         ("import_jobs", "parent_job_id"): "SET NULL",
-            ("model_bindings", "provider_id"): "RESTRICT",
-            ("model_provider_revisions", "provider_id"): "CASCADE",
+        ("model_bindings", "provider_id"): "RESTRICT",
+        ("model_provider_revisions", "provider_id"): "CASCADE",
         ("paper_questions", "candidate_id"): "SET NULL",
         ("paper_questions", "linked_by_job_id"): "SET NULL",
         ("paper_questions", "paper_id"): "CASCADE",
@@ -409,6 +419,8 @@ def test_foreign_key_ondelete_actions_match_migration():
         ("papers", "standard_file_id"): "RESTRICT",
         ("processing_artifacts", "file_id"): "RESTRICT",
         ("processing_artifacts", "import_job_id"): "CASCADE",
+        ("question_figure_references", "artifact_id"): "RESTRICT",
+        ("question_figure_references", "question_id"): "CASCADE",
         ("question_candidates", "duplicate_of_question_id"): "RESTRICT",
         ("question_candidates", "import_job_id"): "CASCADE",
         ("question_embeddings", "candidate_id"): "CASCADE",

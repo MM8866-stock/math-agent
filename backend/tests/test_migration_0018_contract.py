@@ -22,6 +22,7 @@ EXPECTED_BUSINESS_TABLES = {
     "difficulty_levels",
     "difficulty_rubrics",
     "embedding_rebuild_jobs",
+    "embedding_refresh_failures",
     "files",
     "import_batches",
     "import_jobs",
@@ -33,6 +34,7 @@ EXPECTED_BUSINESS_TABLES = {
     "processing_artifacts",
     "question_candidates",
     "question_embeddings",
+    "question_figure_references",
     "questions",
     "review_policies",
 }
@@ -235,7 +237,7 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
         ).scalars()
     )
 
-    assert revision == "0020_binding_versions"
+    assert revision == "0022_embedding_namespace_compat"
     assert EXPECTED_BUSINESS_TABLES <= tables
     assert not OBSOLETE_TABLES & tables
     assert not EXPECTED_BUSINESS_TABLES & tenant_tables
@@ -644,17 +646,19 @@ def test_0020_preserves_active_namespace_and_isolates_other_bindings():
                 },
             )
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0020_binding_versions")
 
         with database_engine.connect() as connection:
-            versions = dict(
-                connection.execute(
-                    text(
-                        "SELECT id, embedding_version FROM model_bindings "
-                        "ORDER BY config_version"
-                    )
-                ).all()
-            )
+            binding_rows = connection.execute(
+                text(
+                    "SELECT id, embedding_version, embedding_namespace_state "
+                    "FROM model_bindings ORDER BY config_version"
+                )
+            ).mappings().all()
+            versions = {row["id"]: row["embedding_version"] for row in binding_rows}
+            namespace_states = {
+                row["id"]: row["embedding_namespace_state"] for row in binding_rows
+            }
             nullable = connection.execute(
                 text(
                     """
@@ -692,7 +696,11 @@ def test_0020_preserves_active_namespace_and_isolates_other_bindings():
             ).all()
 
         assert versions[active_id] == "question-v1"
-        assert versions[ready_id] == f"binding:{ready_id}"
+        assert versions[ready_id] == f"question-v1:binding:{ready_id}"
+        assert namespace_states == {
+            active_id: "quarantined",
+            ready_id: "trusted",
+        }
         assert len(set(versions.values())) == 2
         assert nullable == "NO"
         assert rebuild["status"] == "queued"
@@ -701,7 +709,567 @@ def test_0020_preserves_active_namespace_and_isolates_other_bindings():
         assert float(rebuild["progress"]) == 0
         assert rebuild["current_error"] is None
         assert rebuild["started_at"] is None
-        assert owners == [(None, candidate_id)]
+        assert set(owners) == {
+            (question_id, None),
+            (None, candidate_id),
+        }
+
+        with database_engine.connect() as connection:
+            quarantine_audit = connection.execute(
+                text(
+                    """
+                    SELECT evidence
+                    FROM audit_events
+                    WHERE entity_id = :active_id
+                      AND action = 'embedding_namespace.quarantined'
+                    """
+                ),
+                {"active_id": active_id},
+            ).scalar_one()
+        assert quarantine_audit["repair_rebuild_id"] == str(rebuild_id)
+        assert quarantine_audit["repair_binding_id"] == str(ready_id)
+
+
+def test_0020_keeps_stable_active_without_paid_rebuild_and_allows_rollback():
+    with _temporary_migration_database(
+        "binding_namespace_repair",
+        target_revision="0019_provider_revisions",
+    ) as (alembic_config, database_engine):
+        provider_id = uuid.uuid4()
+        provider_revision_id = uuid.uuid4()
+        active_id = uuid.uuid4()
+        question_id = uuid.uuid4()
+        actor_id = uuid.uuid4()
+        parameters = json.dumps(
+            {
+                "dimension": 1024,
+                "encoding_format": "float",
+                "batch_size": 16,
+                "max_concurrency": 4,
+                "timeout_seconds": 30,
+                "max_attempts": 3,
+                "max_input_tokens": 8192,
+                "batch_token_budget": 16384,
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+            }
+        )
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_providers (
+                        id, display_name, provider_type, api_base_url,
+                        api_key_ciphertext, api_key_mask, is_enabled, version,
+                        created_by, updated_by
+                    ) VALUES (
+                        :id, '稳定向量服务商', 'siliconflow',
+                        'https://api.example.com/v1', :ciphertext, '****1234',
+                        true, 1, :actor_id, :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": provider_id,
+                    "ciphertext": b"migration-ciphertext",
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_provider_revisions (
+                        id, provider_id, provider_version, provider_type,
+                        api_base_url, api_key_ciphertext, api_key_mask, created_by
+                    ) VALUES (
+                        :id, :provider_id, 1, 'siliconflow',
+                        'https://api.example.com/v1', :ciphertext, '****1234',
+                        :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": provider_revision_id,
+                    "provider_id": provider_id,
+                    "ciphertext": b"migration-ciphertext",
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO questions (
+                        id, question_type, stem_text, content_fingerprint
+                    ) VALUES (
+                        :id, 'subjective', '稳定 active 题目',
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+                    )
+                    """
+                ),
+                {"id": question_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_bindings (
+                        id, purpose, provider_id, model_name, parameters,
+                        config_version, status, created_by, updated_by
+                    ) VALUES (
+                        :id, 'question_embedding', :provider_id,
+                        'Qwen/Qwen3-Embedding-8B', CAST(:parameters AS jsonb),
+                        1, 'active', :actor_id, :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": active_id,
+                    "provider_id": provider_id,
+                    "parameters": parameters,
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO question_embeddings (
+                        id, question_id, embedding_model, embedding_dimension,
+                        output_dtype, embedding_version, content_hash, embedding
+                    ) VALUES (
+                        :id, :question_id, 'Qwen/Qwen3-Embedding-8B', 1024,
+                        'float', 'question-v1',
+                        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        ('[' || array_to_string(
+                            array_fill(0.1::real, ARRAY[1024]), ','
+                        ) || ']')::vector
+                    )
+                    """
+                ),
+                {"id": uuid.uuid4(), "question_id": question_id},
+            )
+
+        command.upgrade(alembic_config, "0020_binding_versions")
+
+        with database_engine.connect() as connection:
+            active = connection.execute(
+                text(
+                    """
+                    SELECT id, status, embedding_version,
+                           embedding_namespace_state, config_version
+                    FROM model_bindings
+                    """
+                )
+            ).mappings().one()
+            rebuild_count = connection.execute(
+                text("SELECT COUNT(*) FROM embedding_rebuild_jobs")
+            ).scalar_one()
+            stored_versions = connection.execute(
+                text(
+                    """
+                    SELECT embedding_version
+                    FROM question_embeddings
+                    WHERE question_id = :question_id
+                    """
+                ),
+                {"question_id": question_id},
+            ).scalars().all()
+            failure_table = connection.execute(
+                text("SELECT to_regclass('public.embedding_refresh_failures')")
+            ).scalar_one()
+
+        assert active["id"] == active_id
+        assert active["status"] == "active"
+        assert active["embedding_version"] == "question-v1"
+        assert active["embedding_namespace_state"] == "trusted"
+        assert rebuild_count == 0
+        assert stored_versions == ["question-v1"]
+        assert failure_table == "embedding_refresh_failures"
+
+        command.downgrade(alembic_config, "0019_provider_revisions")
+
+        with database_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == "0019_provider_revisions"
+            embedding_version_column = connection.execute(
+                text(
+                    """
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'model_bindings'
+                      AND column_name = 'embedding_version'
+                    """
+                )
+            ).scalar_one_or_none()
+            namespace_state_column = connection.execute(
+                text(
+                    """
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'model_bindings'
+                      AND column_name = 'embedding_namespace_state'
+                    """
+                )
+            ).scalar_one_or_none()
+            remaining_versions = connection.execute(
+                text(
+                    """
+                    SELECT embedding_version
+                    FROM question_embeddings
+                    WHERE question_id = :question_id
+                    """
+                ),
+                {"question_id": question_id},
+            ).scalars().all()
+            failure_table = connection.execute(
+                text("SELECT to_regclass('public.embedding_refresh_failures')")
+            ).scalar_one()
+
+        assert embedding_version_column is None
+        assert namespace_state_column is None
+        assert remaining_versions == ["question-v1"]
+        assert failure_table is None
+
+
+def test_0020_quarantines_failed_legacy_rebuild_and_creates_repair_clone():
+    with _temporary_migration_database(
+        "binding_namespace_quarantine",
+        target_revision="0019_provider_revisions",
+    ) as (alembic_config, database_engine):
+        provider_id = uuid.uuid4()
+        active_id = uuid.uuid4()
+        failed_target_id = uuid.uuid4()
+        failed_rebuild_id = uuid.uuid4()
+        actor_id = uuid.uuid4()
+        parameters = {
+            "dimension": 1024,
+            "encoding_format": "float",
+            "vector_text_version": "question-v1",
+        }
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_providers (
+                        id, display_name, provider_type, api_base_url,
+                        api_key_ciphertext, api_key_mask, created_by, updated_by
+                    ) VALUES (
+                        :id, '污染修复服务商', 'siliconflow',
+                        'https://api.example.com/v1', :ciphertext, '****1234',
+                        :actor_id, :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": provider_id,
+                    "ciphertext": b"migration-ciphertext",
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_bindings (
+                        id, purpose, provider_id, model_name, parameters,
+                        config_version, status, created_by, updated_by
+                    ) VALUES
+                        (:active_id, 'question_embedding', :provider_id,
+                         'Qwen/Qwen3-Embedding-8B', CAST(:parameters AS jsonb),
+                         1, 'active', :actor_id, :actor_id),
+                        (:failed_target_id, 'question_embedding', :provider_id,
+                         'Qwen/Qwen3-Embedding-8B', CAST(:parameters AS jsonb),
+                         2, 'failed', :actor_id, :actor_id)
+                    """
+                ),
+                {
+                    "active_id": active_id,
+                    "failed_target_id": failed_target_id,
+                    "provider_id": provider_id,
+                    "parameters": json.dumps(parameters),
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO embedding_rebuild_jobs (
+                        id, old_binding_id, new_binding_id, status,
+                        total_count, current_error, created_by
+                    ) VALUES (
+                        :id, :active_id, :failed_target_id, 'failed',
+                        1, 'legacy rebuild failed', :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": failed_rebuild_id,
+                    "active_id": active_id,
+                    "failed_target_id": failed_target_id,
+                    "actor_id": actor_id,
+                },
+            )
+
+        command.upgrade(alembic_config, "0020_binding_versions")
+
+        with database_engine.connect() as connection:
+            bindings = connection.execute(
+                text(
+                    """
+                    SELECT id, status, parameters, embedding_version,
+                           embedding_namespace_state
+                    FROM model_bindings
+                    ORDER BY config_version
+                    """
+                )
+            ).mappings().all()
+            repair_job = connection.execute(
+                text(
+                    """
+                    SELECT id, old_binding_id, new_binding_id, status
+                    FROM embedding_rebuild_jobs
+                    WHERE id <> :failed_rebuild_id
+                    """
+                ),
+                {"failed_rebuild_id": failed_rebuild_id},
+            ).mappings().one()
+            repair_audit = connection.execute(
+                text(
+                    """
+                    SELECT evidence
+                    FROM audit_events
+                    WHERE action = 'embedding_namespace.repair_created'
+                    """
+                )
+            ).scalar_one()
+
+        assert len(bindings) == 3
+        active, failed_target, repair = bindings
+        assert active["id"] == active_id
+        assert active["embedding_namespace_state"] == "quarantined"
+        assert active["parameters"] == parameters
+        assert failed_target["id"] == failed_target_id
+        assert repair["status"] == "rebuilding"
+        assert repair["parameters"] == parameters
+        assert repair["embedding_namespace_state"] == "trusted"
+        assert repair["embedding_version"] == f"question-v1:binding:{repair['id']}"
+        assert repair_job["old_binding_id"] == active_id
+        assert repair_job["new_binding_id"] == repair["id"]
+        assert repair_job["status"] == "queued"
+        assert repair_audit == {
+            "source_binding_id": str(active_id),
+            "migration_revision": "0020_binding_versions",
+        }
+
+        with pytest.raises(RuntimeError, match="quarantined or binding-specific"):
+            command.downgrade(alembic_config, "0019_provider_revisions")
+
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE model_bindings "
+                    "SET embedding_namespace_state = 'trusted' WHERE id = :id"
+                ),
+                {"id": active_id},
+            )
+            connection.execute(
+                text(
+                    "UPDATE embedding_rebuild_jobs "
+                    "SET status = 'cancelled' WHERE id IN (:failed_id, :repair_id)"
+                ),
+                {
+                    "failed_id": failed_rebuild_id,
+                    "repair_id": repair_job["id"],
+                },
+            )
+
+        command.downgrade(alembic_config, "0019_provider_revisions")
+
+        with database_engine.connect() as connection:
+            remaining_binding_ids = set(
+                connection.execute(text("SELECT id FROM model_bindings")).scalars()
+            )
+            remaining_rebuild_ids = set(
+                connection.execute(
+                    text("SELECT id FROM embedding_rebuild_jobs")
+                ).scalars()
+            )
+        assert repair["id"] not in remaining_binding_ids
+        assert repair_job["id"] not in remaining_rebuild_ids
+        assert {active_id, failed_target_id} <= remaining_binding_ids
+
+
+def test_0020_downgrade_rejects_binding_specific_pending_work():
+    with _temporary_migration_database(
+        "binding_namespace_pending_work",
+        target_revision="0019_provider_revisions",
+    ) as (alembic_config, database_engine):
+        provider_id = uuid.uuid4()
+        active_id = uuid.uuid4()
+        target_id = uuid.uuid4()
+        rebuild_id = uuid.uuid4()
+        actor_id = uuid.uuid4()
+        batch_id = uuid.uuid4()
+        paper_id = uuid.uuid4()
+        import_id = uuid.uuid4()
+        parameters = json.dumps(
+            {
+                "dimension": 1024,
+                "encoding_format": "float",
+                "vector_text_version": "question-v1",
+            }
+        )
+        with database_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_providers (
+                        id, display_name, provider_type, api_base_url,
+                        api_key_ciphertext, api_key_mask, created_by, updated_by
+                    ) VALUES (
+                        :id, '回滚守卫服务商', 'siliconflow',
+                        'https://api.example.com/v1', :ciphertext, '****1234',
+                        :actor_id, :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": provider_id,
+                    "ciphertext": b"migration-ciphertext",
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO model_bindings (
+                        id, purpose, provider_id, model_name, parameters,
+                        config_version, status, created_by, updated_by
+                    ) VALUES
+                        (:active_id, 'question_embedding', :provider_id,
+                         'Qwen/Qwen3-Embedding-8B', CAST(:parameters AS jsonb),
+                         1, 'active', :actor_id, :actor_id),
+                        (:target_id, 'question_embedding', :provider_id,
+                         'Qwen/Qwen3-Embedding-8B', CAST(:parameters AS jsonb),
+                         2, 'ready', :actor_id, :actor_id)
+                    """
+                ),
+                {
+                    "active_id": active_id,
+                    "target_id": target_id,
+                    "provider_id": provider_id,
+                    "parameters": parameters,
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO embedding_rebuild_jobs (
+                        id, old_binding_id, new_binding_id, status,
+                        cancel_requested, created_by
+                    ) VALUES (
+                        :id, :active_id, :target_id, 'queued', true, :actor_id
+                    )
+                    """
+                ),
+                {
+                    "id": rebuild_id,
+                    "active_id": active_id,
+                    "target_id": target_id,
+                    "actor_id": actor_id,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO import_batches (id, created_by, source, input_payload)
+                    VALUES (:id, :actor_id, 'local_upload', '{}'::jsonb)
+                    """
+                ),
+                {"id": batch_id, "actor_id": actor_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO papers (id, paper_title, source_provider)
+                    VALUES (:id, '回滚守卫试卷', 'local_upload')
+                    """
+                ),
+                {"id": paper_id},
+            )
+
+        command.upgrade(alembic_config, "0020_binding_versions")
+
+        with database_engine.connect() as connection:
+            active_state = connection.execute(
+                text(
+                    "SELECT embedding_namespace_state "
+                    "FROM model_bindings WHERE id = :id"
+                ),
+                {"id": active_id},
+            ).scalar_one()
+            cancel_requested = connection.execute(
+                text(
+                    "SELECT cancel_requested "
+                    "FROM embedding_rebuild_jobs WHERE id = :id"
+                ),
+                {"id": rebuild_id},
+            ).scalar_one()
+        assert active_state == "trusted"
+        assert cancel_requested is True
+
+        with pytest.raises(RuntimeError, match="rebuild or import work"):
+            command.downgrade(alembic_config, "0019_provider_revisions")
+
+        with database_engine.begin() as connection:
+            target_version = connection.execute(
+                text("SELECT embedding_version FROM model_bindings WHERE id = :id"),
+                {"id": target_id},
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "UPDATE embedding_rebuild_jobs "
+                    "SET status = 'cancelled' WHERE id = :id"
+                ),
+                {"id": rebuild_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO import_jobs (
+                        id, batch_id, paper_id, job_type, status, stage_inputs
+                    ) VALUES (
+                        :id, :batch_id, :paper_id, 'initial_import', 'failed',
+                        CAST(:stage_inputs AS jsonb)
+                    )
+                    """
+                ),
+                {
+                    "id": import_id,
+                    "batch_id": batch_id,
+                    "paper_id": paper_id,
+                    "stage_inputs": json.dumps(
+                        {
+                            "embedding_binding_snapshot": {
+                                "binding_id": str(target_id),
+                                "embedding_version": target_version,
+                            }
+                        }
+                    ),
+                },
+            )
+
+        with pytest.raises(RuntimeError, match="rebuild or import work"):
+            command.downgrade(alembic_config, "0019_provider_revisions")
+
+        with database_engine.begin() as connection:
+            connection.execute(
+                text("UPDATE import_jobs SET status = 'succeeded' WHERE id = :id"),
+                {"id": import_id},
+            )
+
+        command.downgrade(alembic_config, "0019_provider_revisions")
 
 
 @contextmanager
@@ -739,6 +1307,10 @@ def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
     expected_delete_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
         ("embedding_rebuild_jobs", "old_binding_id"): "RESTRICT",
+        ("embedding_refresh_failures", "binding_id"): "RESTRICT",
+        ("embedding_refresh_failures", "candidate_id"): "CASCADE",
+        ("embedding_refresh_failures", "provider_revision_id"): "RESTRICT",
+        ("embedding_refresh_failures", "question_id"): "CASCADE",
         ("import_jobs", "batch_id"): "CASCADE",
         ("import_jobs", "paper_id"): "RESTRICT",
         ("model_bindings", "provider_id"): "RESTRICT",
