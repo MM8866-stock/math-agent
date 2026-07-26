@@ -9,6 +9,23 @@ import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
 let submittedPayload: Record<string, unknown> | null
+const importedJob = {
+  id: 'job-1',
+  batch_id: 'batch-1',
+  paper_id: 'paper-1',
+  paper_title: '退避后出现的试卷',
+  source: 'zjw',
+  status: 'succeeded',
+  stage: null,
+  progress: 1,
+  error_code: null,
+  created_at: '2026-07-27T00:00:00Z',
+  started_at: '2026-07-27T00:00:01Z',
+  finished_at: '2026-07-27T00:00:02Z',
+  retry_count: 0,
+  cancel_requested: false,
+  stage_states: {},
+}
 
 beforeEach(() => {
   localStorage.clear()
@@ -58,3 +75,63 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
   expect(await screen.findByText('已提交组卷网采集任务。')).toBeVisible()
   expect(screen.queryByRole('dialog', { name: '新建导入' })).not.toBeInTheDocument()
 })
+
+it('retries a failed task refresh before committing terminal discovery state', async () => {
+  let listRequests = 0
+  let batchPollRequests = 0
+  server.use(
+    http.get(`${BASE}/imports`, () => {
+      listRequests += 1
+      if (listRequests === 1) {
+        return HttpResponse.json({ items: [], total: 0, page: 1, page_size: 20 })
+      }
+      if (listRequests === 2) {
+        return HttpResponse.json(
+          { error: { code: 'IMPORT_LIST_UNAVAILABLE', message: 'list unavailable' } },
+          { status: 503 },
+        )
+      }
+      return HttpResponse.json({
+        items: [importedJob],
+        total: 1,
+        page: 1,
+        page_size: 20,
+      })
+    }),
+    http.get(`${BASE}/imports/:jobId`, () => HttpResponse.json(importedJob)),
+    http.get(`${BASE}/imports/batches/batch-1`, () => {
+      batchPollRequests += 1
+      return HttpResponse.json({
+        batch_id: 'batch-1',
+        status: 'completed',
+        scanned_pages: 1,
+        discovered: 1,
+        new: 1,
+        skipped: 0,
+        restricted: 0,
+        reason: null,
+        cancel_requested: false,
+        polling_url: '/api/v1/imports/batches/batch-1',
+        dispatch_pending: false,
+      })
+    }),
+  )
+  const user = userEvent.setup()
+  render(<ImportCenter />)
+  await screen.findByText('还没有导入任务')
+
+  await user.click(screen.getByRole('button', { name: '新建导入' }))
+  await user.type(
+    screen.getByLabelText('组卷网链接'),
+    'https://zujuan.xkw.com/gzsx/shijuan/123p1.html',
+  )
+  await user.click(screen.getByRole('button', { name: '开始导入' }))
+
+  expect(await screen.findByText('已提交组卷网采集任务。')).toBeVisible()
+  await waitFor(() => expect(listRequests).toBeGreaterThanOrEqual(3), {
+    timeout: 8_000,
+  })
+  expect(batchPollRequests).toBe(2)
+  expect(screen.getByText('自动采集已完成')).toBeVisible()
+  expect(screen.getByRole('button', { name: /退避后出现的试卷/ })).toBeVisible()
+}, 10_000)

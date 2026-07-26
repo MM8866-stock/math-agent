@@ -151,10 +151,12 @@ export function ImportCenter() {
       try {
         const result = await getZjwBatch(discovery.batch_id)
         if (!request.isCurrent()) return true
-        setDiscovery(result)
         if (!['pending', 'running'].includes(result.status)) {
-          return await load(filtersRef.current, true, selectedIdRef.current)
+          const loaded = await load(filtersRef.current, true, selectedIdRef.current)
+          if (!request.isCurrent()) return true
+          if (!loaded) return false
         }
+        setDiscovery(result)
         return true
       } catch (pollError) {
         if (request.isCurrent()) {

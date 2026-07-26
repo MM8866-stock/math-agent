@@ -94,7 +94,7 @@ function activeJobPollTick() {
 }
 
 async function runActiveJobPollTick() {
-  let result: boolean | void
+  let result: boolean | void = undefined
   await act(async () => {
     result = await activeJobPollTick()()
   })
