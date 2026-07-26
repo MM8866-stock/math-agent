@@ -3,10 +3,14 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import time
 
+from cryptography.fernet import Fernet
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.services.secrets import encrypt_secret
 
 from app.models import (
     EmbeddingRefreshFailure,
@@ -288,6 +292,84 @@ def test_failure_persistence_waits_for_concurrent_success_and_stays_resolved(
             )
         )
         assert unresolved is None
+
+
+def test_binding_rows_are_not_locked_during_remote_embed(
+    sync_session_factory,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode()
+    )
+    with sync_session_factory() as session:
+        provider, revision, binding = _runtime(session)
+        # 只更新 revision 密文：解析凭据读的是 revision；改 provider 会触发
+        # 乐观锁 version 自增，导致快照找不到匹配版本的 revision。
+        revision.api_key_ciphertext = encrypt_secret("embedding-test-key")
+        question = _question(session, "外部调用期间不应持有配置行锁")
+        session.commit()
+        question_id = question.id
+        binding_id = binding.id
+        provider_id = provider.id
+        revision_id = revision.id
+
+    embed_started = Event()
+    probe_finished = Event()
+
+    class BlockingEmbeddingClient:
+        def __init__(self, *, config, gateway):
+            assert config.api_key == "embedding-test-key"
+
+        async def embed(self, _texts):
+            embed_started.set()
+            assert probe_finished.wait(5)
+            return [[1.0] + [0.0] * 1023]
+
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    monkeypatch.setattr(task_module, "EmbeddingClient", BlockingEmbeddingClient)
+    monkeypatch.setattr(task_module, "get_model_http_gateway", lambda: object())
+
+    def run_refresh():
+        with sync_session_factory() as session:
+            return refresh_question_embedding(
+                session,
+                question_id,
+                embed=lambda text, snapshot: task_module._embed(
+                    session, text, snapshot
+                ),
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        refresh_future = executor.submit(run_refresh)
+        if not embed_started.wait(5):
+            # 未到达 embed 说明线程内更早抛错；result() 把真实异常浮出。
+            refresh_future.result(timeout=1)
+            pytest.fail("remote embed was never reached")
+        # 外部调用挂起期间，binding/provider/revision 三行都必须能被
+        # 其他事务 NOWAIT 锁定；若解析仍在外层事务持锁，这里会抛错。
+        with sync_session_factory() as probe:
+            for row_model, row_id in (
+                (ModelBinding, binding_id),
+                (ModelProvider, provider_id),
+                (ModelProviderRevision, revision_id),
+            ):
+                locked = probe.scalar(
+                    select(row_model)
+                    .where(row_model.id == row_id)
+                    .with_for_update(nowait=True)
+                )
+                assert locked is not None
+            probe.rollback()
+        probe_finished.set()
+        assert refresh_future.result(timeout=5) is True
+
+    with sync_session_factory() as session:
+        stored = session.scalar(
+            select(QuestionEmbedding).where(
+                QuestionEmbedding.question_id == question_id
+            )
+        )
+        assert stored is not None
 
 
 def test_question_refresh_rechecks_namespace_after_remote_embed(

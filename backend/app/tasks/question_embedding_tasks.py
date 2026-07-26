@@ -46,11 +46,20 @@ def try_dispatch_embedding_refresh(
     return True
 
 
-def _embed(session, text: str, snapshot: EmbeddingBindingSnapshot) -> list[float]:
-    resolved = resolve_embedding_binding(
-        session,
-        saved_snapshot=snapshot.to_stage_state(),
-    )
+def _embed(_session, text: str, snapshot: EmbeddingBindingSnapshot) -> list[float]:
+    # 凭据解析放在独立短会话：binding/provider/revision 的 FOR UPDATE 行锁
+    # 在外部 HTTP 调用开始前就释放。active binding 是全局单行，若在外层
+    # refresh 事务里解析，所有刷新任务会在这行锁上串行排队并在 embedding
+    # 服务变慢时占满连接池。外层事务持有的 Question 行锁保持不变——失败
+    # 记录与并发成功的先后契约依赖它。
+    with SyncSessionLocal() as resolve_session:
+        try:
+            resolved = resolve_embedding_binding(
+                resolve_session,
+                saved_snapshot=snapshot.to_stage_state(),
+            )
+        finally:
+            resolve_session.rollback()
     client = EmbeddingClient(
         config=resolved.client_config,
         gateway=get_model_http_gateway(),
