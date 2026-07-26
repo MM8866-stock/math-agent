@@ -2,8 +2,10 @@
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 
 from app.api.dependencies import Identity, UserRole
+from app.config import settings
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.question import Question, QuestionType
@@ -21,6 +23,15 @@ pytestmark = pytest.mark.asyncio
 
 _ACTOR = Identity(user_id=USER_ID, role=UserRole.admin)
 _API_URL = "https://api.siliconflow.cn/v1"
+
+
+@pytest.fixture(autouse=True)
+def model_secret_key(monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "MODEL_SECRET_ENCRYPTION_KEY",
+        Fernet.generate_key().decode(),
+    )
 
 
 class _FakeResolver:
