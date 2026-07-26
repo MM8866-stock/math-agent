@@ -18,6 +18,12 @@ storage
 blob_storage
 mineru_extracted
 
+# 与镜像无关的仓库大目录：讲义素材约 3.8GB，误入构建上下文会拖慢每次 build。
+高中讲义
+docs
+.trellis
+logs
+
 backend/.venv
 frontend/node_modules
 scripts/zjw/node_modules
