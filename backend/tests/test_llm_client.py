@@ -261,6 +261,26 @@ async def test_async_403_is_not_retried(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_async_auditor_retries_transient_proxy_403(monkeypatch):
+    calls = _install_async(
+        monkeypatch,
+        [
+            FakeResponse(403, {"error": {"message": "proxy refreshing"}}),
+            FakeResponse(200, _success_payload()),
+        ],
+    )
+    client = LlmClient(config=_make_config(role=AUDITOR))
+
+    completion = await client.complete(
+        [{"role": "user", "content": "hi"}],
+        stage="test",
+    )
+
+    assert calls["count"] == 2
+    assert completion.content == '{"ok": true}'
+
+
+@pytest.mark.asyncio
 async def test_async_retries_transport_error(monkeypatch):
     calls = _install_async(
         monkeypatch,
@@ -341,6 +361,39 @@ def test_sync_retries_then_raises_after_max_attempts(monkeypatch):
         client.complete([{"role": "user", "content": "hi"}], stage="test")
 
     assert calls["count"] == 3  # exhausted all attempts
+
+
+def test_sync_default_403_is_not_retried(monkeypatch):
+    calls = _install_sync(
+        monkeypatch,
+        [
+            FakeResponse(403, {"error": {"message": "forbidden"}}),
+            FakeResponse(200, _success_payload()),
+        ],
+    )
+    client = SyncLlmClient(config=_make_config())
+
+    with pytest.raises(LlmCallError) as exc_info:
+        client.complete([{"role": "user", "content": "hi"}], stage="test")
+
+    assert calls["count"] == 1
+    assert exc_info.value.metrics.status_code == 403
+
+
+def test_sync_auditor_retries_transient_proxy_403(monkeypatch):
+    calls = _install_sync(
+        monkeypatch,
+        [
+            FakeResponse(403, {"error": {"message": "proxy refreshing"}}),
+            FakeResponse(200, _success_payload()),
+        ],
+    )
+    client = SyncLlmClient(config=_make_config(role=AUDITOR))
+
+    completion = client.complete([{"role": "user", "content": "hi"}], stage="test")
+
+    assert calls["count"] == 2
+    assert completion.content == '{"ok": true}'
 
 
 def test_sync_unconfigured_role_raises():
