@@ -687,6 +687,49 @@ def test_renew_embedding_lease_keeps_active_attempt_claimed(sync_session_factory
         assert state["attempt_expires_at"] >= before
 
 
+def test_throttled_heartbeat_only_renews_after_half_lease(
+    sync_session_factory, monkeypatch
+):
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        attempt = _claim(session, job.id)
+        assert (
+            session.get(ImportJob, job.id)
+            .stage_states["embedding"]
+            .get("last_heartbeat_at")
+            is None
+        )
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(embedding_stage.time, "monotonic", lambda: clock["now"])
+
+        heartbeat = embedding_stage._throttled_lease_heartbeat(session, attempt)
+
+        # 租约刚建立：逐秒回调只返回 True，不应产生续期写入。
+        clock["now"] += 5
+        assert heartbeat() is True
+        session.expire_all()
+        state = session.get(ImportJob, job.id).stage_states["embedding"]
+        assert state.get("last_heartbeat_at") is None
+
+        # 越过半租约后才真正写库续期。
+        clock["now"] += embedding_stage.ATTEMPT_LEASE_SECONDS / 2
+        assert heartbeat() is True
+        session.expire_all()
+        state = session.get(ImportJob, job.id).stage_states["embedding"]
+        assert state.get("last_heartbeat_at") is not None
+
+        # 接管使 attempt 失效后，到期续期返回 False 终止旧尝试。
+        current = session.get(ImportJob, job.id, with_for_update=True)
+        states = dict(current.stage_states)
+        stale = dict(states["embedding"])
+        stale["attempt_token"] = "newer-attempt"
+        states["embedding"] = stale
+        current.stage_states = states
+        session.commit()
+        clock["now"] += embedding_stage.ATTEMPT_LEASE_SECONDS
+        assert heartbeat() is False
+
+
 def test_partial_embedding_failure_publishes_no_vectors_and_audits(sync_session_factory):
     class PartialFailureClient:
         def __init__(self, config):

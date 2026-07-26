@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import time
 import uuid
 
 from sqlalchemy import func, select
@@ -72,7 +73,7 @@ def run_embedding(
             client.embed(
                 texts,
                 cancel_requested=lambda: _cancel_requested(db, attempt),
-                heartbeat=lambda: renew_embedding_lease(db, attempt),
+                heartbeat=_throttled_lease_heartbeat(db, attempt),
             )
         )
         return _publish(db, attempt, vectors)
@@ -257,6 +258,29 @@ def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
         raise _error("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
     if job.cancel_requested:
         raise _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+
+
+def _throttled_lease_heartbeat(db: Session, attempt: _Attempt):
+    """租约剩余不足一半时才真正续期写库。
+
+    生命周期轮询每秒回调一次，而租约有 300 秒；逐秒 FOR UPDATE 重写
+    stage_states 会把 ImportJob 行变成写热点并放大 WAL。attempt_token
+    失效与取消由 _cancel_requested 的只读检查逐秒负责，节流续期不影响
+    取消与接管的响应速度。
+    """
+
+    last_renewed = time.monotonic()
+
+    def heartbeat() -> bool:
+        nonlocal last_renewed
+        if time.monotonic() - last_renewed < ATTEMPT_LEASE_SECONDS / 2:
+            return True
+        if not renew_embedding_lease(db, attempt):
+            return False
+        last_renewed = time.monotonic()
+        return True
+
+    return heartbeat
 
 
 def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
