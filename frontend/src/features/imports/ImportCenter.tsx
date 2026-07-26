@@ -19,6 +19,8 @@ import {
   retryImport,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
+import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toImportView } from '@/lib/view-models/imports'
 import { ImportActions, type ImportAction } from './ImportActions'
@@ -59,11 +61,15 @@ export function ImportCenter() {
   const [discovery, setDiscovery] = useState<ZjwBatchDto | null>(null)
   const [cancellingDiscovery, setCancellingDiscovery] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
-  const [discoveryPollCycle, setDiscoveryPollCycle] = useState(0)
   const selectedIdRef = useRef<string | null>(null)
-  const listRequestRef = useRef(0)
-  const detailRequestRef = useRef(0)
-  const discoveryRequestRef = useRef(0)
+  const filtersRef = useRef(filters)
+  const listRequests = useLatestRequest()
+  const detailRequests = useLatestRequest()
+  const discoveryRequests = useLatestRequest()
+
+  useEffect(() => {
+    filtersRef.current = filters
+  })
 
   const selectId = useCallback((jobId: string | null) => {
     selectedIdRef.current = jobId
@@ -71,51 +77,30 @@ export function ImportCenter() {
   }, [])
 
   const loadDetail = useCallback(async (jobId: string) => {
-    const request = ++detailRequestRef.current
+    const request = detailRequests.next()
     try {
       const result = await getImport(jobId)
-      if (request === detailRequestRef.current && selectedIdRef.current === jobId) {
+      if (request.isCurrent() && selectedIdRef.current === jobId) {
         setDetail(result)
       }
     } catch (detailError) {
-      if (request === detailRequestRef.current && selectedIdRef.current === jobId) {
+      if (request.isCurrent() && selectedIdRef.current === jobId) {
         setError(toErrorView(detailError).message)
       }
     }
-  }, [])
-
-  useEffect(() => {
-    if (!discovery || !['pending', 'running'].includes(discovery.status)) return
-    const timer = window.setTimeout(() => {
-      const request = ++discoveryRequestRef.current
-      void getZjwBatch(discovery.batch_id)
-        .then((result) => {
-          if (request === discoveryRequestRef.current) setDiscovery(result)
-        })
-        .catch((pollError) => {
-          if (request === discoveryRequestRef.current) {
-            setError(`${toErrorView(pollError).message}，将自动重试采集状态。`)
-            setDiscoveryPollCycle((value) => value + 1)
-          }
-        })
-    }, 1000)
-    return () => {
-      window.clearTimeout(timer)
-      discoveryRequestRef.current += 1
-    }
-  }, [discovery, discoveryPollCycle])
+  }, [detailRequests])
 
   const load = useCallback(async (
     nextFilters: ImportListParams,
     refresh = false,
     preferredId: string | null = null,
   ) => {
-    const request = ++listRequestRef.current
+    const request = listRequests.next()
     if (refresh) setRefreshing(true)
     setError(null)
     try {
       const result = await listImports(nextFilters)
-      if (request !== listRequestRef.current) return
+      if (!request.isCurrent()) return
       setJobs(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       const nextSelected =
@@ -127,32 +112,78 @@ export function ImportCenter() {
       if (nextSelected) {
         await loadDetail(nextSelected)
       } else {
-        detailRequestRef.current += 1
+        detailRequests.invalidate()
         setDetail(null)
       }
     } catch (loadError) {
-      if (request === listRequestRef.current) setError(toErrorView(loadError).message)
+      if (request.isCurrent()) setError(toErrorView(loadError).message)
     } finally {
-      if (request === listRequestRef.current) {
+      if (request.isCurrent()) {
         setLoading(false)
         setRefreshing(false)
       }
     }
-  }, [loadDetail, selectId])
+  }, [detailRequests, listRequests, loadDetail, selectId])
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load({}), 0)
     return () => {
       window.clearTimeout(timer)
-      listRequestRef.current += 1
-      detailRequestRef.current += 1
-      discoveryRequestRef.current += 1
+      listRequests.invalidate()
+      detailRequests.invalidate()
+      discoveryRequests.invalidate()
     }
-  }, [load])
+  }, [detailRequests, discoveryRequests, listRequests, load])
+
+  // discovery 活跃时轮询 batch；终态时顺带刷新任务列表，让派发的新任务出现。
+  const discoveryActive = Boolean(
+    discovery && ['pending', 'running'].includes(discovery.status),
+  )
+  usePolling(
+    discoveryActive,
+    useCallback(async () => {
+      if (!discovery) return false
+      const request = discoveryRequests.next()
+      try {
+        const result = await getZjwBatch(discovery.batch_id)
+        if (!request.isCurrent()) return true
+        setDiscovery(result)
+        if (!['pending', 'running'].includes(result.status)) {
+          await load(filtersRef.current, true, selectedIdRef.current)
+        }
+        return true
+      } catch (pollError) {
+        if (request.isCurrent()) {
+          setError(`${toErrorView(pollError).message}，将自动重试采集状态。`)
+        }
+        return false
+      }
+    }, [discovery, discoveryRequests, load]),
+    { intervalMs: 1000 },
+  )
+
+  // 选中任务仍在排队/运行时自动刷新详情与列表，消费后端 polling 语义。
+  const detailActive = Boolean(
+    detail && ['queued', 'running'].includes(detail.status),
+  )
+  usePolling(
+    detailActive && !discoveryActive,
+    useCallback(async () => {
+      const jobId = selectedIdRef.current
+      if (!jobId) return false
+      try {
+        await load(filtersRef.current, false, jobId)
+        return true
+      } catch {
+        return false
+      }
+    }, [load]),
+    { intervalMs: 2000 },
+  )
 
   const selectJob = async (jobId: string) => {
     if (selectedIdRef.current !== jobId) {
-      detailRequestRef.current += 1
+      detailRequests.invalidate()
       setDetail(null)
     }
     selectId(jobId)
@@ -209,7 +240,7 @@ export function ImportCenter() {
     setDuplicatePaper(null)
     if (submission.kind === 'zjw') {
       setSuccess('已提交组卷网采集任务。')
-      discoveryRequestRef.current += 1
+      discoveryRequests.invalidate()
       setDiscovery(submission.result)
       return
     }
@@ -228,7 +259,7 @@ export function ImportCenter() {
   const cancelDiscovery = async () => {
     if (!discovery) return
     const batchId = discovery.batch_id
-    discoveryRequestRef.current += 1
+    discoveryRequests.invalidate()
     setCancellingDiscovery(true)
     setError(null)
     try {

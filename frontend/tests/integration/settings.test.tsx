@@ -293,7 +293,8 @@ describe('administrator settings', () => {
 
     expect(screen.getByText('50%')).toBeVisible()
     await waitFor(() => expect(requestCount).toBeGreaterThanOrEqual(2), { timeout: 5000 })
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2))
+    // 单通道：仅 rebuild 进入终态时刷新一次 bindings，不再每轮 onRefresh。
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByRole('button', { name: '重试失败项' })).toBeEnabled())
     expect(screen.getByText('0%')).toBeVisible()
     expect(screen.queryByText('50%')).not.toBeInTheDocument()

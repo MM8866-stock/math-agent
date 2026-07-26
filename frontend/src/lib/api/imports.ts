@@ -49,7 +49,17 @@ export async function deleteImportResult(jobId: string) {
   return data
 }
 
-export async function uploadPdf(file: File, metadata: LocalPdfMetadata = {}) {
+export async function uploadPdf(
+  file: File,
+  metadata: LocalPdfMetadata = {},
+  options: {
+    onUploadProgress?: (progressEvent: {
+      loaded: number
+      total?: number
+      progress?: number
+    }) => void
+  } = {},
+) {
   const form = new FormData()
   form.append('file', file)
   Object.entries(metadata).forEach(([key, value]) => {
@@ -57,7 +67,11 @@ export async function uploadPdf(file: File, metadata: LocalPdfMetadata = {}) {
       form.append(key, String(value))
     }
   })
-  const { data } = await api.post<FileImportDto>('/imports/file', form)
+  // 上传不受全局 30s 限制；进度通过 onUploadProgress 回传。
+  const { data } = await api.post<FileImportDto>('/imports/file', form, {
+    timeout: 0,
+    onUploadProgress: options.onUploadProgress,
+  })
   return data
 }
 

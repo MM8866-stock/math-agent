@@ -15,6 +15,8 @@ import {
   type ModelBindingPurposeDto,
   type ModelProviderDto,
 } from '@/lib/api'
+import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
+import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 
 
@@ -45,13 +47,12 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(
     purpose?.latest_rebuild || null,
   )
-  const [pollCycle, setPollCycle] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const rebuildRef = useRef(rebuild)
   const supersededRebuildIdsRef = useRef(new Set<string>())
-  const restoreRequestRef = useRef(0)
-  const pollRequestRef = useRef(0)
+  const restoreRequests = useLatestRequest()
+  const pollRequests = useLatestRequest()
   const maxRetryRef = useRef(
     rebuild ? { id: rebuild.id, retryCount: rebuild.retry_count } : null,
   )
@@ -80,7 +81,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
         storeRebuildId(current.id)
         return false
       }
-      pollRequestRef.current += 1
+      pollRequests.invalidate()
       maxRetryRef.current = raiseRetryWatermark(maxRetryRef.current, incoming)
       rebuildRef.current = next
       setRebuild(next)
@@ -89,13 +90,13 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
     if (supersededRebuildIdsRef.current.has(incoming.id)) return false
     if (current) supersededRebuildIdsRef.current.add(current.id)
-    pollRequestRef.current += 1
+    pollRequests.invalidate()
     maxRetryRef.current = { id: incoming.id, retryCount: incoming.retry_count }
     rebuildRef.current = incoming
     setRebuild(incoming)
     storeRebuildId(incoming.id)
     return true
-  }, [])
+  }, [pollRequests])
 
   const adoptAuthoritativeRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
@@ -121,7 +122,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
   useEffect(() => {
     const serverRebuild = purpose?.latest_rebuild
-    const request = ++restoreRequestRef.current
+    const request = restoreRequests.next()
     if (serverRebuild) {
       adoptLatestRebuild(serverRebuild)
       return
@@ -131,51 +132,52 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     if (!rebuildId) return
     void getEmbeddingRebuild(rebuildId)
       .then((result) => {
-        if (request === restoreRequestRef.current) adoptLatestRebuild(result)
+        if (request.isCurrent()) adoptLatestRebuild(result)
       })
       .catch((restoreError) => {
-        if (request === restoreRequestRef.current) {
+        if (request.isCurrent()) {
           setError(`无法恢复重建状态：${toErrorView(restoreError).message}`)
         }
       })
     return () => {
-      restoreRequestRef.current += 1
+      restoreRequests.invalidate()
     }
-  }, [adoptLatestRebuild, purpose?.latest_rebuild])
+  }, [adoptLatestRebuild, purpose?.latest_rebuild, restoreRequests])
 
-  useEffect(() => {
-    if (!rebuild || !ACTIVE_REBUILD_STATUSES.has(rebuild.status)) return
-    const timer = window.setTimeout(() => {
-      const request = ++pollRequestRef.current
-      void getEmbeddingRebuild(rebuild.id)
-        .then(async (result) => {
-          if (request !== pollRequestRef.current) return
-          if (!adoptAuthoritativeRebuild(result)) {
-            if (ACTIVE_REBUILD_STATUSES.has(rebuildRef.current?.status || '')) {
-              setPollCycle((value) => value + 1)
-            }
-            return
-          }
-          setError(null)
+  // 只轮询 rebuild 接口；进入终态后刷新一次 bindings，避免双通道竞态。
+  const rebuildActive = Boolean(
+    rebuild && ACTIVE_REBUILD_STATUSES.has(rebuild.status),
+  )
+  usePolling(
+    rebuildActive,
+    useCallback(async () => {
+      const current = rebuildRef.current
+      if (!current || !ACTIVE_REBUILD_STATUSES.has(current.status)) return true
+      const request = pollRequests.next()
+      try {
+        const result = await getEmbeddingRebuild(current.id)
+        if (!request.isCurrent()) return true
+        if (!adoptAuthoritativeRebuild(result)) return true
+        setError(null)
+        if (!ACTIVE_REBUILD_STATUSES.has(result.status)) {
           try {
             await onRefresh()
           } catch {
-            if (request === pollRequestRef.current) {
+            if (request.isCurrent()) {
               setNotice('重建状态已更新，但配置列表刷新失败。')
             }
           }
-        })
-        .catch((pollError) => {
-          if (request !== pollRequestRef.current) return
+        }
+        return true
+      } catch (pollError) {
+        if (request.isCurrent()) {
           setError(`重建状态刷新失败，将自动重试：${toErrorView(pollError).message}`)
-          setPollCycle((value) => value + 1)
-        })
-    }, POLL_INTERVAL_MS)
-    return () => {
-      window.clearTimeout(timer)
-      pollRequestRef.current += 1
-    }
-  }, [adoptAuthoritativeRebuild, onRefresh, pollCycle, rebuild])
+        }
+        return false
+      }
+    }, [adoptAuthoritativeRebuild, onRefresh, pollRequests]),
+    { intervalMs: POLL_INTERVAL_MS },
+  )
 
   const refreshAfterMutation = async () => {
     try {
@@ -220,7 +222,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     setBusy(true)
     setError(null)
     setNotice(null)
-    pollRequestRef.current += 1
+    pollRequests.invalidate()
     try {
       const result = await activateModelBinding(candidate.id, candidate.config_version)
       if (result.rebuild) {
@@ -248,7 +250,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     setBusy(true)
     setError(null)
     setNotice(null)
-    pollRequestRef.current += 1
+    pollRequests.invalidate()
     try {
       const result = await action(rebuild.id)
       adoptAuthoritativeRebuild(result)

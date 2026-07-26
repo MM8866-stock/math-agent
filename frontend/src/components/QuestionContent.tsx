@@ -1,10 +1,17 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode, useMemo } from 'react'
 import { BlockMath, InlineMath } from 'react-katex'
 
 
-export function QuestionContent({ text, className = '' }: { text: string; className?: string }) {
-  return <div className={`whitespace-pre-wrap ${className}`}>{renderMath(text)}</div>
-}
+export const QuestionContent = memo(function QuestionContent({
+  text,
+  className = '',
+}: {
+  text: string
+  className?: string
+}) {
+  const nodes = useMemo(() => renderMath(text), [text])
+  return <div className={`whitespace-pre-wrap ${className}`}>{nodes}</div>
+})
 
 export function QuestionOptions({ value }: { value: unknown }) {
   const entries = optionEntries(value)

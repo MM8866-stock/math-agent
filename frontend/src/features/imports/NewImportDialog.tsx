@@ -35,6 +35,7 @@ export function NewImportDialog({
   const [localError, setLocalError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const classification = useMemo(() => classifyUrls(urls), [urls])
 
   if (!open) return null
@@ -70,12 +71,14 @@ export function NewImportDialog({
     setPaperTitle('')
     setLocalError(null)
     setSubmitError(null)
+    setUploadProgress(null)
   }
 
   const submit = async () => {
     if (!canSubmit || submitting) return
     setSubmitting(true)
     setSubmitError(null)
+    setUploadProgress(null)
     try {
       if (mode === 'zjw') {
         const result = await createZjwBatch({
@@ -85,10 +88,22 @@ export function NewImportDialog({
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
-        const result = await uploadPdf(file, {
-          paper_title: paperTitle.trim() || undefined,
-          subject,
-        })
+        const result = await uploadPdf(
+          file,
+          {
+            paper_title: paperTitle.trim() || undefined,
+            subject,
+          },
+          {
+            onUploadProgress: (event) => {
+              if (!event.total) {
+                setUploadProgress(null)
+                return
+              }
+              setUploadProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)))
+            },
+          },
+        )
         await onImported({ kind: 'pdf', result })
       }
       resetForm()
@@ -97,6 +112,7 @@ export function NewImportDialog({
       setSubmitError(toErrorView(error).message)
     } finally {
       setSubmitting(false)
+      setUploadProgress(null)
     }
   }
 
@@ -170,6 +186,17 @@ export function NewImportDialog({
             />
           )}
           {submitError ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p> : null}
+          {uploadProgress !== null ? (
+            <div className="mt-4" aria-label="上传进度">
+              <div className="mb-1 flex justify-between text-xs text-slate-600">
+                <span>正在上传 PDF</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-slate-200">
+                <div className="h-full bg-slate-950 transition-[width]" style={{ width: `${uploadProgress}%` }} />
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <footer className="flex justify-end gap-3 border-t border-slate-200 px-6 py-4">
@@ -187,7 +214,11 @@ export function NewImportDialog({
             onClick={() => void submit()}
             className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {submitting ? '提交中' : '开始导入'}
+            {submitting
+              ? uploadProgress !== null
+                ? `上传中 ${uploadProgress}%`
+                : '提交中'
+              : '开始导入'}
           </button>
         </footer>
       </section>
