@@ -444,7 +444,7 @@ export interface ModelProviderTestDto {
 }
 
 export interface EmbeddingParametersDto {
-  dimension: 1024
+  dimension: number
   encoding_format: 'float'
   batch_size: number
   max_concurrency: number

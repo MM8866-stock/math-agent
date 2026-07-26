@@ -1,7 +1,6 @@
 import { api } from './client'
 import type {
   ActivateBindingDto,
-  EmbeddingParametersDto,
   EmbeddingRebuildDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
@@ -79,8 +78,6 @@ export async function getModelBindings() {
 
 export async function createEmbeddingDraft(payload: {
   provider_id: string
-  model_name?: 'Qwen/Qwen3-Embedding-8B'
-  parameters?: Partial<EmbeddingParametersDto>
 }) {
   const { data } = await api.post<ModelBindingDto>(
     '/settings/model-bindings/question-embedding/drafts',

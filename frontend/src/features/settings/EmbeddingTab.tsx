@@ -23,7 +23,6 @@ import { toErrorView } from '@/lib/view-models/errors'
 const REBUILD_STORAGE_KEY = 'question-bank:embedding-rebuild-id'
 const POLL_INTERVAL_MS = 2000
 const ACTIVE_REBUILD_STATUSES = new Set(['queued', 'running', 'ready_to_switch'])
-const EMBEDDING_MODEL_NAME = 'Qwen/Qwen3-Embedding-8B' as const
 const REBUILD_STATUS_ORDER: Record<string, number> = {
   queued: 0,
   running: 1,
@@ -212,7 +211,6 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
     const succeeded = await run(() => createEmbeddingDraft({
       provider_id: providerId,
-      model_name: EMBEDDING_MODEL_NAME,
     }))
     if (succeeded) setEditing(false)
   }
@@ -287,11 +285,10 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       {editing ? (
         <section className="rounded-xl border border-slate-300 bg-slate-50 p-4">
           <h3 className="font-semibold">新建题目向量配置草稿</h3>
-          <div className="mt-4 grid gap-3 md:grid-cols-2">
+          <div className="mt-4 grid gap-3">
             <label className="grid gap-1 text-sm">服务商<select value={providerId} disabled={busy} onChange={(event) => setProviderId(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2"><option value="">请选择</option>{providers.filter((item) => item.enabled).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-            <div className="grid gap-1 text-sm"><span>Embedding 模型</span><p className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700">{EMBEDDING_MODEL_NAME}</p></div>
           </div>
-          <p className="mt-3 text-xs text-slate-500">固定输出维度 1024；保存只创建草稿，不修改当前配置。</p>
+          <p className="mt-3 text-xs text-slate-500">保存只创建草稿，不修改当前配置。</p>
           <div className="mt-4 flex gap-2">
             <button type="button" disabled={busy} onClick={() => void createDraft()} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50">{busy ? '保存中' : '保存草稿'}</button>
             <button type="button" disabled={busy} onClick={() => setEditing(false)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">取消</button>

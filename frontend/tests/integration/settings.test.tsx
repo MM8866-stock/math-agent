@@ -131,7 +131,7 @@ describe('administrator settings', () => {
     expect(rebuildRead).toBe(false)
   })
 
-  it('uses the fixed embedding model contract without an editable field', async () => {
+  it('delegates the embedding model contract to backend defaults', async () => {
     let draftPayload: unknown = null
     server.use(
       http.post(`${BASE}/settings/model-bindings/question-embedding/drafts`, async ({ request }) => {
@@ -144,12 +144,11 @@ describe('administrator settings', () => {
 
     await user.click(await screen.findByRole('button', { name: '编辑配置' }))
     expect(screen.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
-    expect(screen.getAllByText('Qwen/Qwen3-Embedding-8B')).not.toHaveLength(0)
+    expect(screen.queryByText('固定输出维度 1024', { exact: false })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '保存草稿' }))
 
     await waitFor(() => expect(draftPayload).toEqual({
       provider_id: 'provider-1',
-      model_name: 'Qwen/Qwen3-Embedding-8B',
     }))
   })
 
