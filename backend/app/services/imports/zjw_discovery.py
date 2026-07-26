@@ -17,6 +17,7 @@ from app.services.zjw.collector import (
     UnsafeRedirect,
     parse_list_page,
 )
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from app.services.zjw.url_rules import (
     UrlClassification,
     classify_source_url,
@@ -228,11 +229,7 @@ async def discover_zjw_urls(
                     classified,
                 )
             except httpx.HTTPStatusError as exc:
-                reason = {
-                    401: "login_required",
-                    403: "access_restricted",
-                    429: "rate_limited",
-                }.get(exc.response.status_code)
+                reason = RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
                 if reason:
                     return _result(
                         DiscoveryStatus.paused,

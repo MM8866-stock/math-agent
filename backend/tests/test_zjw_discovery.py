@@ -304,7 +304,7 @@ async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
     ("body", "reason"),
     [
         ("<html><body>请输入验证码后继续访问</body></html>", "captcha_required"),
-        ("<html><body>登录已失效，请重新登录</body></html>", "login_expired"),
+        ("<html><body>登录已失效，请重新登录</body></html>", "login_required"),
         ("<html><body>访问过于频繁，当前请求已受限</body></html>", "access_restricted"),
     ],
 )

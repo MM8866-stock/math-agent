@@ -665,8 +665,11 @@ def test_get_or_create_artifact_reuses_unique_job_type_version(
 async def test_sync_fetch_bridge_rejects_running_event_loop():
     from app.services.imports.stages import prepare_pdf as prepare_pdf_module
 
+    # 事件循环守卫在任何 db/snapshot 访问之前触发，因此可以传 None。
     with pytest.raises(ImportStageError) as raised:
-        prepare_pdf_module._run_fetch(
+        prepare_pdf_module._run_zjw_source_fetch(
+            None,
+            None,
             FakeFetcher("<html></html>"),
             "https://zujuan.xkw.com/gzsx/shijuan/70007p1.html",
         )

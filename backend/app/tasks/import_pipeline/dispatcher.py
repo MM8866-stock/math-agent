@@ -47,7 +47,6 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         return True
     db.commit()
     _RUNNERS[stage](db, job_id)
-    db = db
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
         db.commit()

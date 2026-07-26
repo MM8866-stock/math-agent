@@ -22,6 +22,9 @@ from app.services.safe_http import (
     resolve_public_https_target,
 )
 
+from app.services.zjw.restrictions import (
+    restriction_reason as shared_restriction_reason,
+)
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
     classify_source_url,
@@ -283,17 +286,8 @@ def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
 
 
 def _restriction_reason(soup: BeautifulSoup) -> str | None:
-    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).lower()
-    if any(marker in text for marker in ("请输入验证码", "captcha", "人机验证")):
-        return "captcha_required"
-    if any(marker in text for marker in ("登录已失效", "请先登录", "login required", "session expired")):
-        return "login_expired"
-    if any(
-        marker in text
-        for marker in ("访问过于频繁", "访问限制", "请求已受限", "access denied", "forbidden")
-    ):
-        return "access_restricted"
-    return None
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    return shared_restriction_reason(text)
 
 
 def _page_fingerprint(

@@ -47,6 +47,10 @@ from app.services.zjw.collector import (
     SafeHtmlFetcher,
     parse_detail_page,
 )
+from app.services.zjw.restrictions import (
+    RESTRICTED_STATUS_REASONS,
+    restriction_reason as shared_restriction_reason,
+)
 from app.services.zjw.paper_renderer import (
     PaperRenderRunner,
     ZjwPaperRenderError,
@@ -480,10 +484,10 @@ def _validate_zjw_html_fd(
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面编码无效") from exc
     soup = BeautifulSoup(html, "html.parser")
     visible_text = " ".join(soup.stripped_strings)
-    restriction_reason = _html_restriction_reason(visible_text)
-    if restriction_reason is not None:
+    restriction = shared_restriction_reason(visible_text)
+    if restriction is not None:
         # 登录/验证码/限制页：不可重试，并暂停父 batch，禁止自动再访问。
-        raise _restricted_fetch_error(db, snapshot, restriction_reason)
+        raise _restricted_fetch_error(db, snapshot, restriction)
     if soup.body is None or len(" ".join(soup.body.stripped_strings)) < 4:
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面缺少试卷内容")
     try:
@@ -507,27 +511,6 @@ def _validate_zjw_html_fd(
             retryable=False,
         )
     return html, parsed.source_title
-
-
-def _html_restriction_reason(visible_text: str) -> str | None:
-    """从可见文本识别详情页访问限制原因；非限制页返回 None。"""
-
-    lowered = visible_text.lower()
-    if any(
-        marker in lowered for marker in ("请输入验证码", "captcha", "人机验证")
-    ):
-        return "captcha_required"
-    if any(
-        marker in lowered
-        for marker in ("请先登录", "登录已失效", "login required", "session expired")
-    ):
-        return "login_required"
-    if any(
-        marker in lowered
-        for marker in ("访问过于频繁", "access denied", "forbidden")
-    ):
-        return "access_restricted"
-    return None
 
 
 def _apply_source_title_snapshot(
@@ -753,13 +736,6 @@ def _publish_zjw_attempt(
     return artifact
 
 
-_RESTRICTED_STATUS_REASONS = {
-    401: "login_required",
-    403: "access_restricted",
-    429: "rate_limited",
-}
-
-
 def _wait_before_source_fetch(
     db: Session,
     snapshot: _AttemptSnapshot,
@@ -808,7 +784,7 @@ def _run_zjw_source_fetch(
     except ImportStageError:
         raise
     except httpx.HTTPStatusError as exc:
-        reason = _RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
+        reason = RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
         if reason is not None:
             raise _restricted_fetch_error(db, snapshot, reason) from None
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
@@ -865,28 +841,6 @@ def _pause_parent_batch(db: Session, snapshot: _AttemptSnapshot, reason: str) ->
         db.commit()
     except Exception:
         db.rollback()
-
-
-def _run_fetch(fetcher, source_url: str) -> FetchedHtml:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        raise ImportStageError(
-            "ASYNC_CONTEXT_UNSUPPORTED",
-            "同步 PDF 阶段不能在运行中的事件循环内调用",
-            retryable=False,
-        )
-    try:
-        fetched = asyncio.run(fetcher(source_url))
-    except ImportStageError:
-        raise
-    except Exception as exc:
-        raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from exc
-    if not isinstance(fetched, FetchedHtml):
-        raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败")
-    return fetched
 
 
 def _stage_bytes_open(content: bytes, suffix: str) -> _OpenStagedAsset:

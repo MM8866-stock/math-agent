@@ -41,6 +41,7 @@ from app.services.zjw.collector import (
     UnsafeRedirect,
     parse_list_page,
 )
+from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from app.services.zjw.url_rules import extract_source_external_id
 from app.tasks.celery_app import celery_app
 from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
@@ -814,11 +815,7 @@ def _advance_checkpoint(
 
 
 def _http_pause_reason(status_code: int) -> str | None:
-    return {
-        401: "login_required",
-        403: "access_restricted",
-        429: "rate_limited",
-    }.get(status_code)
+    return RESTRICTED_STATUS_REASONS.get(status_code)
 
 
 async def _resolve(value):
