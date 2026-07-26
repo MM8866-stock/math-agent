@@ -24,7 +24,7 @@ export function DiscoveryProgress({ batch, cancelling, onCancel }: { batch: ZjwB
 }
 
 function Counter({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-lg bg-white/80 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 font-semibold text-slate-950">{label} {value}</p></div>
+  return <div className="rounded-lg bg-white/80 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 font-semibold text-slate-950">{value}</p></div>
 }
 
 function statusLabel(status: string) {
