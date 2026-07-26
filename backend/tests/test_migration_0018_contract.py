@@ -237,7 +237,7 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
         ).scalars()
     )
 
-    assert revision == "0022_embedding_namespace_compat"
+    assert revision == "0024_candidate_stale_idx"
     assert EXPECTED_BUSINESS_TABLES <= tables
     assert not OBSOLETE_TABLES & tables
     assert not EXPECTED_BUSINESS_TABLES & tenant_tables
