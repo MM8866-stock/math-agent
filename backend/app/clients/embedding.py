@@ -8,14 +8,13 @@ from typing import Any, Callable
 
 import httpx
 
+from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
 from app.clients.embedding_validation import (
     is_degenerate_embedding_vector,
     is_valid_embedding_vector,
 )
 from app.services.settings.model_providers import ModelProviderHttpGateway
 
-EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
-EMBEDDING_DIMENSION = 1024
 EMBEDDING_ENCODING_FORMAT = "float"
 MAX_BATCH_SIZE = 64
 RETRY_DELAYS_SECONDS = (0.5, 1.0)

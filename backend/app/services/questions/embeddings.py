@@ -18,6 +18,7 @@ from app.clients.embedding import (
     EmbeddingClientConfig,
     EmbeddingError,
 )
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.models import (
     EmbeddingRefreshFailure,
     ImportJob,
@@ -39,7 +40,6 @@ from app.services.secrets import (
     decrypt_secret_with_rotation,
 )
 
-QUESTION_EMBEDDING_PURPOSE = "question_embedding"
 MAX_SIMILAR_QUESTIONS = 20
 TRUSTED_EMBEDDING_NAMESPACE = "trusted"
 QUARANTINED_EMBEDDING_NAMESPACE = "quarantined"

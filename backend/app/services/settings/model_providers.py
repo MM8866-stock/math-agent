@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
 from app.clients.embedding_validation import is_valid_embedding_vector
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
@@ -38,9 +39,9 @@ from app.services.secrets import (
 )
 from app.utils.errors import BusinessError, ErrorCode
 
-_PROVIDER_TEST_MODEL = "Qwen/Qwen3-Embedding-8B"
+_PROVIDER_TEST_MODEL = EMBEDDING_MODEL
 _PROVIDER_TEST_INPUT = "1 + 1 = ?"
-_EXPECTED_EMBEDDING_DIMENSION = 1024
+_EXPECTED_EMBEDDING_DIMENSION = EMBEDDING_DIMENSION
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _TOTAL_REQUEST_TIMEOUT_SECONDS = 30.0
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)

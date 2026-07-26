@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from app.api.dependencies import Identity, UserRole
+from app.clients.embedding_constants import EMBEDDING_DIMENSION
 from app.models import (
     AuditEvent,
     EmbeddingRebuildJob,
@@ -553,7 +554,7 @@ def _upsert_question_embedding(db, question, binding, vector):
     statement = insert(QuestionEmbedding).values(
         question_id=question.id,
         embedding_model=binding.model_name,
-        embedding_dimension=1024,
+        embedding_dimension=EMBEDDING_DIMENSION,
         output_dtype=binding.parameters["encoding_format"],
         embedding_version=_embedding_version(binding),
         content_hash=embedding_content_hash(content),
@@ -960,7 +961,7 @@ def _embed_questions(
         vectors = [embed(question) for question in questions]
     if len(vectors) != len(questions):
         raise ValueError("embedding vector count is invalid")
-    if any(len(vector) != 1024 for vector in vectors):
+    if any(len(vector) != EMBEDDING_DIMENSION for vector in vectors):
         raise ValueError("embedding vector dimension is invalid")
     return vectors
 

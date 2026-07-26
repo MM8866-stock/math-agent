@@ -13,6 +13,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.clients.embedding_constants import (
+    EMBEDDING_DIMENSION,
+    EMBEDDING_MODEL,
+    QUESTION_EMBEDDING_PURPOSE,
+)
 from app.config import settings
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
@@ -36,9 +41,9 @@ from app.utils.errors import BusinessError, ErrorCode
 
 TEMPORARY_PROVIDER_NAME = "本地临时硅基流动"
 _TEMPORARY_PROVIDER_TYPE = "siliconflow"
-_TEMPORARY_MODEL_NAME = "Qwen/Qwen3-Embedding-8B"
-_QUESTION_EMBEDDING_PURPOSE = "question_embedding"
-_EXPECTED_DIMENSION = 1024
+_TEMPORARY_MODEL_NAME = EMBEDDING_MODEL
+_QUESTION_EMBEDDING_PURPOSE = QUESTION_EMBEDDING_PURPOSE
+_EXPECTED_DIMENSION = EMBEDDING_DIMENSION
 
 RuntimeModelStatus = Literal[
     "active",

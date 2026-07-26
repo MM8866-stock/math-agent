@@ -8,11 +8,16 @@ from app.models import (
     AuditEvent,
     ImportJob,
     ModelBinding,
+    ModelBindingStatus,
     Paper,
     PaperQuestion,
     Question,
     QuestionCandidate,
     QuestionEmbedding,
+)
+from app.services.questions.embeddings import (
+    QUESTION_EMBEDDING_PURPOSE,
+    TRUSTED_EMBEDDING_NAMESPACE,
 )
 from app.services.papers.queries import source_citation
 from app.services.questions.figure_references import question_figure_values
@@ -186,8 +191,8 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
     source_question = await question_or_404(db, question_id)
     namespace_owner = await db.scalar(
         select(ModelBinding).where(
-            ModelBinding.purpose == "question_embedding",
-            ModelBinding.status == "active",
+            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
         )
     )
     if namespace_owner is None:
@@ -195,7 +200,7 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
             ErrorCode.MODEL_NOT_CONFIGURED,
             "Active embedding binding is unavailable",
         )
-    if namespace_owner.embedding_namespace_state != "trusted":
+    if namespace_owner.embedding_namespace_state != TRUSTED_EMBEDDING_NAMESPACE:
         raise BusinessError(
             ErrorCode.EMBEDDING_NAMESPACE_QUARANTINED,
             "Embedding namespace is quarantined; retry after repair completes",
