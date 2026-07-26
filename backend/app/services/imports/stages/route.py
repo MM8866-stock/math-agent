@@ -17,6 +17,7 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
+    assert_embedding_namespace_readable,
     find_similar_questions,
 )
 from app.services.questions.publishing import publish_candidate
@@ -99,13 +100,34 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     job = db.get(ImportJob, attempt.job_id, with_for_update=True)
     _assert_current(job, attempt)
     candidates = _candidates(db, attempt.job_id)
+    # 一次取出本 job 全部候选向量，避免循环内 N 次主键查询。
+    embeddings_by_candidate = {
+        row.candidate_id: row
+        for row in db.scalars(
+            select(QuestionEmbedding).where(
+                QuestionEmbedding.candidate_id.in_([c.id for c in candidates]),
+                QuestionEmbedding.embedding_version == attempt.embedding_version,
+            )
+        ).all()
+        if row.candidate_id is not None
+    }
+    # 命名空间可读性只校验一次；循环内 ANN 不再重复查 ModelBinding。
+    if candidates:
+        assert_embedding_namespace_readable(db, attempt.embedding_version)
+    question_cache: dict[uuid.UUID, Question] = {}
     defer_relations = job.job_type is not ImportJobType.initial_import
     pending_relations = []
     for candidate in candidates:
-        embedding = db.scalar(select(QuestionEmbedding).where(QuestionEmbedding.candidate_id == candidate.id, QuestionEmbedding.embedding_version == attempt.embedding_version))
+        embedding = embeddings_by_candidate.get(candidate.id)
         if embedding is None:
             raise _error("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
-        matches = _matches(db, embedding.embedding, attempt.embedding_version)
+        matches = _matches(
+            db,
+            embedding.embedding,
+            attempt.embedding_version,
+            question_cache=question_cache,
+            skip_namespace_check=True,
+        )
         duplicate = decide_duplicate(candidate, matches)
         if duplicate.kind == "must_review":
             publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="review_required", embedding_version=attempt.embedding_version, duplicate_evidence={"reason": duplicate.reason}, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
@@ -171,11 +193,31 @@ def _routing_counts(candidates: list[QuestionCandidate]) -> dict[str, int]:
     }
 
 
-def _matches(db: Session, vector, version: str) -> list[DuplicateMatch]:
-    similar = find_similar_questions(db, vector, embedding_version=version)
+def _matches(
+    db: Session,
+    vector,
+    version: str,
+    *,
+    question_cache: dict[uuid.UUID, Question] | None = None,
+    skip_namespace_check: bool = False,
+) -> list[DuplicateMatch]:
+    similar = find_similar_questions(
+        db,
+        vector,
+        embedding_version=version,
+        skip_namespace_check=skip_namespace_check,
+    )
     ids = [item.question_id for item in similar]
-    questions = {item.id: item for item in db.scalars(select(Question).where(Question.id.in_(ids))).all()}
-    return [DuplicateMatch(item.question_id, 1 - item.distance, questions[item.question_id]) for item in similar if item.question_id in questions]
+    cache = question_cache if question_cache is not None else {}
+    missing_ids = [question_id for question_id in ids if question_id not in cache]
+    if missing_ids:
+        for question in db.scalars(select(Question).where(Question.id.in_(missing_ids))).all():
+            cache[question.id] = question
+    return [
+        DuplicateMatch(item.question_id, 1 - item.distance, cache[item.question_id])
+        for item in similar
+        if item.question_id in cache
+    ]
 
 
 def _policy_snapshot(db: Session, job: ImportJob) -> ReviewPolicySnapshot:

@@ -938,12 +938,14 @@ def find_similar_questions(
     *,
     embedding_version: str,
     limit: int = MAX_SIMILAR_QUESTIONS,
+    skip_namespace_check: bool = False,
 ) -> list[SimilarQuestion]:
     if len(candidate_embedding) != EMBEDDING_DIMENSION:
         raise EmbeddingRepositoryError("candidate embedding dimension is invalid")
     if not embedding_version:
         raise EmbeddingRepositoryError("embedding version is required")
-    _assert_embedding_namespace_readable(db, embedding_version)
+    if not skip_namespace_check:
+        _assert_embedding_namespace_readable(db, embedding_version)
     effective_limit = min(max(limit, 0), MAX_SIMILAR_QUESTIONS)
     if effective_limit == 0:
         return []
@@ -980,6 +982,12 @@ def find_similar_questions(
         )
         for row in rows
     ]
+
+
+def assert_embedding_namespace_readable(db: Session, embedding_version: str) -> None:
+    """校验 embedding_version 对应命名空间可读（非隔离）。"""
+
+    _assert_embedding_namespace_readable(db, embedding_version)
 
 
 def _assert_embedding_namespace_readable(db: Session, embedding_version: str) -> None:

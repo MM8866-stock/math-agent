@@ -44,8 +44,8 @@ from app.llm.models import (
 
 logger = logging.getLogger(__name__)
 
-# 临时性错误才重试；403 纳入重试是为了兼容本地代理刷新鉴权的短暂窗口。
-RETRY_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}
+# 临时性错误才重试。403 是真实鉴权失败，重试只会白等 4s+12s。
+RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 RETRY_DELAYS_SECONDS = (4.0, 12.0)
 
 # 同一角色/地址只校验一次，避免按题创建客户端时重复做配置检查。

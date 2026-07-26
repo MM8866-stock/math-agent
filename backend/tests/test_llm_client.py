@@ -246,6 +246,21 @@ async def test_async_non_retryable_status_raises_with_metrics(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_async_403_is_not_retried(monkeypatch):
+    calls = _install_async(
+        monkeypatch,
+        [FakeResponse(403, {"error": {"message": "forbidden"}})],
+    )
+    client = LlmClient(config=_make_config())
+
+    with pytest.raises(LlmCallError) as exc_info:
+        await client.complete([{"role": "user", "content": "hi"}], stage="test")
+
+    assert calls["count"] == 1
+    assert exc_info.value.metrics.status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_async_retries_transport_error(monkeypatch):
     calls = _install_async(
         monkeypatch,

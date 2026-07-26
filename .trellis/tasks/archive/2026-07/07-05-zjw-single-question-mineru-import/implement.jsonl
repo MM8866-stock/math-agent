@@ -1,6 +1,0 @@
-{"file": ".trellis/spec/backend/index.md", "reason": "Backend spec entry point for API, model, migration, task and service implementation conventions."}
-{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend spec entry point for review/import UI and API client implementation conventions."}
-{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Feature spans URL input, API contracts, service transforms, database rows, storage artifacts and frontend display."}
-{"file": "docs/design/通用题目结构化引擎设计.md", "reason": "Existing MinerU, OCR block, parsed page, draft and classification architecture to preserve."}
-{"file": "docs/planning/导入流程三段式拆分计划-2026-06-18.md", "reason": "Existing three-stage import lifecycle and stage ownership."}
-{"file": "docs/planning/组卷网HTML单题渲染MinerU结构化方案-2026-07-05.md", "reason": "Planning entry for the current ZJW whole-paper MinerU plus rule-splitting path."}
