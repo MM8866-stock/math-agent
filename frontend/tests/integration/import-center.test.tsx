@@ -1,10 +1,14 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ImportCenter } from '@/features/imports/ImportCenter'
+import { usePolling } from '@/lib/hooks/usePolling'
 import { server } from '../msw/server'
+
+
+vi.mock('@/lib/hooks/usePolling', () => ({ usePolling: vi.fn() }))
 
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -38,17 +42,34 @@ const secondJob = {
 
 let cancelRequested = false
 let slowRefresh = false
+let failListRefresh = false
+let failDetailRefresh = false
 
 beforeEach(() => {
+  vi.mocked(usePolling).mockClear()
   cancelRequested = false
   slowRefresh = false
+  failListRefresh = false
+  failDetailRefresh = false
   server.use(
     http.get(`${BASE}/imports`, async () => {
       if (slowRefresh) await delay(120)
+      if (failListRefresh) {
+        return HttpResponse.json(
+          { error: { code: 'IMPORT_LIST_UNAVAILABLE', message: 'list unavailable' } },
+          { status: 503 },
+        )
+      }
       return HttpResponse.json({ items: [runningJob], total: 1, page: 1, page_size: 20 })
     }),
     http.get(`${BASE}/imports/:jobId`, async () => {
       if (slowRefresh) await delay(120)
+      if (failDetailRefresh) {
+        return HttpResponse.json(
+          { error: { code: 'IMPORT_DETAIL_UNAVAILABLE', message: 'detail unavailable' } },
+          { status: 503 },
+        )
+      }
       return HttpResponse.json(runningJob)
     }),
     http.post(`${BASE}/imports/:jobId/cancel`, () => {
@@ -63,6 +84,22 @@ beforeEach(() => {
     }),
   )
 })
+
+function activeJobPollTick() {
+  const call = [...vi.mocked(usePolling).mock.calls].reverse().find(
+    ([enabled, , options]) => enabled && options?.intervalMs === 2000,
+  )
+  expect(call).toBeDefined()
+  return call![1]
+}
+
+async function runActiveJobPollTick() {
+  let result: boolean | void
+  await act(async () => {
+    result = await activeJobPollTick()()
+  })
+  return result
+}
 
 describe('ImportCenter', () => {
   it('keeps old detail visible while refreshing', async () => {
@@ -114,6 +151,28 @@ describe('ImportCenter', () => {
 
     expect(screen.getByRole('heading', { name: '2026年黄浦期末' })).toBeVisible()
     expect(screen.queryByRole('heading', { name: '2026年徐汇期末' })).not.toBeInTheDocument()
+  })
+
+  it('reports a list refresh failure to the polling backoff', async () => {
+    render(<ImportCenter />)
+    expect((await screen.findAllByText('2026年徐汇期末')).length).toBeGreaterThan(0)
+    failListRefresh = true
+
+    const result = await runActiveJobPollTick()
+
+    expect(result).toBe(false)
+    expect(await screen.findByRole('alert')).toBeVisible()
+  })
+
+  it('reports a detail refresh failure to the polling backoff', async () => {
+    render(<ImportCenter />)
+    expect((await screen.findAllByText('2026年徐汇期末')).length).toBeGreaterThan(0)
+    failDetailRefresh = true
+
+    const result = await runActiveJobPollTick()
+
+    expect(result).toBe(false)
+    expect(await screen.findByRole('alert')).toBeVisible()
   })
 
   it('loads later pages and reports only counters supplied by the backend', async () => {

@@ -83,10 +83,11 @@ export function ImportCenter() {
       if (request.isCurrent() && selectedIdRef.current === jobId) {
         setDetail(result)
       }
+      return true
     } catch (detailError) {
-      if (request.isCurrent() && selectedIdRef.current === jobId) {
-        setError(toErrorView(detailError).message)
-      }
+      if (!request.isCurrent() || selectedIdRef.current !== jobId) return true
+      setError(toErrorView(detailError).message)
+      return false
     }
   }, [detailRequests])
 
@@ -100,7 +101,7 @@ export function ImportCenter() {
     setError(null)
     try {
       const result = await listImports(nextFilters)
-      if (!request.isCurrent()) return
+      if (!request.isCurrent()) return true
       setJobs(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       const nextSelected =
@@ -110,13 +111,16 @@ export function ImportCenter() {
       if (selectedIdRef.current !== nextSelected) setDetail(null)
       selectId(nextSelected)
       if (nextSelected) {
-        await loadDetail(nextSelected)
+        return await loadDetail(nextSelected)
       } else {
         detailRequests.invalidate()
         setDetail(null)
+        return true
       }
     } catch (loadError) {
-      if (request.isCurrent()) setError(toErrorView(loadError).message)
+      if (!request.isCurrent()) return true
+      setError(toErrorView(loadError).message)
+      return false
     } finally {
       if (request.isCurrent()) {
         setLoading(false)
@@ -149,7 +153,7 @@ export function ImportCenter() {
         if (!request.isCurrent()) return true
         setDiscovery(result)
         if (!['pending', 'running'].includes(result.status)) {
-          await load(filtersRef.current, true, selectedIdRef.current)
+          return await load(filtersRef.current, true, selectedIdRef.current)
         }
         return true
       } catch (pollError) {
@@ -171,12 +175,7 @@ export function ImportCenter() {
     useCallback(async () => {
       const jobId = selectedIdRef.current
       if (!jobId) return false
-      try {
-        await load(filtersRef.current, false, jobId)
-        return true
-      } catch {
-        return false
-      }
+      return await load(filtersRef.current, false, jobId)
     }, [load]),
     { intervalMs: 2000 },
   )
