@@ -257,17 +257,41 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
         ]
         if not questions:
             continue
-        window_question_ids = [question.id for question in questions]
+        # 断点续跑/重投递时跳过已按当前内容嵌入过的题目：命中
+        # (embedding_version, content_hash) 的直接计入进度，不再重调 API，
+        # 避免 worker 重启后把全库 token 重新花一遍。
+        stored_hashes = dict(
+            db.execute(
+                select(
+                    QuestionEmbedding.question_id,
+                    QuestionEmbedding.content_hash,
+                ).where(
+                    QuestionEmbedding.question_id.in_(
+                        [question.id for question in questions]
+                    ),
+                    QuestionEmbedding.embedding_version
+                    == _embedding_version(new_binding),
+                )
+            ).all()
+        )
+        pending_questions = [
+            question
+            for question in questions
+            if stored_hashes.get(question.id)
+            != embedding_content_hash(_question_embedding_content(question))
+        ]
+        pending_question_ids = [question.id for question in pending_questions]
         try:
-            vectors = _embed_questions(
-                questions,
-                embed=embed,
-                embed_many=embed_many,
-                cancel_requested=lambda: _rebuild_cancel_requested(db, rebuild_id),
-                heartbeat=lambda: _rebuild_heartbeat(db, rebuild_id),
-            )
-            for question, vector in zip(questions, vectors, strict=True):
-                _upsert_question_embedding(db, question, new_binding, vector)
+            if pending_questions:
+                vectors = _embed_questions(
+                    pending_questions,
+                    embed=embed,
+                    embed_many=embed_many,
+                    cancel_requested=lambda: _rebuild_cancel_requested(db, rebuild_id),
+                    heartbeat=lambda: _rebuild_heartbeat(db, rebuild_id),
+                )
+                for question, vector in zip(pending_questions, vectors, strict=True):
+                    _upsert_question_embedding(db, question, new_binding, vector)
             rebuild.processed_count += len(questions)
             rebuild.progress = Decimal(rebuild.processed_count) / Decimal(
                 rebuild.total_count
@@ -276,12 +300,12 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
         except Exception as exc:
             db.rollback()
             if isinstance(exc, IntegrityError) and _deleted_question_ids(
-                db, window_question_ids
+                db, pending_question_ids
             ):
                 db.commit()
                 continue
             db.rollback()
-            failures.extend(str(question_id) for question_id in window_question_ids)
+            failures.extend(str(question_id) for question_id in pending_question_ids)
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
         .where(EmbeddingRebuildJob.id == rebuild_id)

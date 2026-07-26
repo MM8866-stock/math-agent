@@ -25,6 +25,7 @@ from app.models import (
 )
 from app.services.settings.embedding_rebuilds import (
     MAX_FINAL_CATCH_UP_ROUNDS,
+    _upsert_question_embedding,
     cancel_embedding_rebuild,
     cleanup_binding_vectors,
     create_embedding_rebuild,
@@ -483,6 +484,39 @@ def test_completed_rebuild_is_idempotent_under_duplicate_delivery(sync_session_f
             )
             == 1
         )
+
+
+def test_redelivered_running_rebuild_skips_already_embedded_questions(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        old, new = _bindings(session)
+        questions = _questions(session, count=3)
+        rebuild = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        embed_calls = []
+
+        def embed(question):
+            embed_calls.append(question.id)
+            return [1.0] + [0.0] * 1023
+
+        # 模拟 worker 中断后的重投递：前两题的向量已写入，任务停留在 running。
+        _upsert_question_embedding(session, questions[0], new, [1.0] + [0.0] * 1023)
+        _upsert_question_embedding(session, questions[1], new, [1.0] + [0.0] * 1023)
+        rebuild.status = EmbeddingRebuildStatus.running
+        new.status = ModelBindingStatus.rebuilding
+        session.commit()
+
+        completed = run_embedding_rebuild(session, rebuild.id, embed=embed)
+
+        assert embed_calls == [questions[2].id]
+        assert completed.status is EmbeddingRebuildStatus.completed
+        assert completed.processed_count == completed.total_count == 3
+        assert new.status is ModelBindingStatus.active
 
 
 def test_duplicate_delivery_refreshes_preloaded_completed_state(sync_session_factory):
