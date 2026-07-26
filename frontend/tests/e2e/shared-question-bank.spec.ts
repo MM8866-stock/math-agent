@@ -54,11 +54,12 @@ test('Zujuan list import shows automatic pagination and duplicate skip results',
   await expect(page.getByLabel('自动翻页')).toBeChecked()
   await page.getByRole('button', { name: '开始导入' }).click()
 
-  await expect(page.getByText('自动采集已完成')).toBeVisible()
-  await expect(page.getByText('已扫描 3 页')).toBeVisible()
-  await expect(page.getByText('发现 8 张')).toBeVisible()
-  await expect(page.getByText('新增 6 张')).toBeVisible()
-  await expect(page.getByText('跳过 2 张')).toBeVisible()
+  const progress = page.getByRole('region', { name: '组卷网自动采集进度' })
+  await expect(progress.getByText('自动采集已完成')).toBeVisible()
+  await expect(progress.getByText('已扫描', { exact: true }).locator('..')).toContainText('3 页')
+  await expect(progress.getByText('发现', { exact: true }).locator('..')).toContainText('8 张')
+  await expect(progress.getByText('新增', { exact: true }).locator('..')).toContainText('6 张')
+  await expect(progress.getByText('跳过', { exact: true }).locator('..')).toContainText('2 张')
 })
 
 test('routes active, provisional and required questions to their approved views', async ({ page }) => {
