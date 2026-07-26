@@ -290,7 +290,9 @@ def test_0022_is_idempotent_after_enhanced_0020():
                 .all()
             )
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 0022 自身而非 head：本测试验证 0022 的幂等性，
+        # 不应随后续新增迁移改变断言目标。
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             revision = connection.execute(
