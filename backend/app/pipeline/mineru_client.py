@@ -32,6 +32,7 @@ DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ARCHIVE_FILES = 2000
 DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+DEFAULT_RETRY_BACKOFF_SECONDS = 1.0
 _ALLOWED_ROOT_FILES = {"full.md"}
 _ALLOWED_JSON_SUFFIXES = ("content_list.json", "content_list_v2.json", "model.json")
 _ALLOWED_ASSET_DIRS = {"images", "page_images", "pages"}
@@ -79,6 +80,7 @@ class MinerUClient:
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_archive_files: int = DEFAULT_MAX_ARCHIVE_FILES,
         max_archive_uncompressed_bytes: int = DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
         resolver: PublicResolver | None = None,
         transport_factory: Callable[[ResolvedHttpsTarget], httpx.AsyncBaseTransport] | None = None,
     ) -> None:
@@ -90,6 +92,7 @@ class MinerUClient:
         self.max_response_bytes = max_response_bytes
         self.max_archive_files = max_archive_files
         self.max_archive_uncompressed_bytes = max_archive_uncompressed_bytes
+        self.retry_backoff_seconds = retry_backoff_seconds
         self._resolver = resolver or SystemPublicResolver()
         self._transport_factory = transport_factory or PinnedAsyncHTTPTransport
 
@@ -100,6 +103,11 @@ class MinerUClient:
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token.strip()}"}
+
+    async def _sleep_before_retry(self, attempt: int) -> None:
+        # 429/5xx 多为限流或服务端抖动，毫秒级间隔等于立即重发；
+        # 秒级指数退避才能给远端留出恢复窗口。
+        await asyncio.sleep(self.retry_backoff_seconds * (2 ** attempt))
 
     async def submit_file(
         self,
@@ -207,7 +215,7 @@ class MinerUClient:
                         async with safe_client.stream("GET", url) as response:
                             if response.status_code in {408, 425, 429} or response.status_code >= 500:
                                 if attempt < 2:
-                                    await asyncio.sleep(0.05 * (attempt + 1))
+                                    await self._sleep_before_retry(attempt)
                                     continue
                                 raise MinerUError(
                                     "MINERU_HTTP_TEMPORARY",
@@ -248,7 +256,7 @@ class MinerUClient:
                             "MinerU 临时网络错误",
                             retryable=True,
                         ) from exc
-                    await asyncio.sleep(0.05 * (attempt + 1))
+                    await self._sleep_before_retry(attempt)
             raise AssertionError("unreachable")
         except Exception:
             destination.unlink(missing_ok=True)
@@ -277,7 +285,7 @@ class MinerUClient:
                         "MinerU 临时网络错误",
                         retryable=True,
                     ) from exc
-                await asyncio.sleep(0.05 * (attempt + 1))
+                await self._sleep_before_retry(attempt)
                 continue
             if response.status_code in {408, 425, 429} or 500 <= response.status_code < 600:
                 if attempt == 2:
@@ -286,7 +294,7 @@ class MinerUClient:
                         "MinerU 临时 HTTP 错误",
                         retryable=True,
                     )
-                await asyncio.sleep(0.05 * (attempt + 1))
+                await self._sleep_before_retry(attempt)
                 continue
             if 400 <= response.status_code < 500:
                 raise MinerUError("MINERU_HTTP_REJECTED", "MinerU 拒绝请求", retryable=False)

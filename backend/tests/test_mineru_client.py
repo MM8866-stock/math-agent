@@ -146,6 +146,7 @@ async def test_temporary_http_failure_remains_retryable(monkeypatch):
     client = MinerUClient(
         base_url="https://mineru.example",
         token="token",
+        retry_backoff_seconds=0,
         resolver=SequencedResolver([["93.184.216.34"]] * 3),
         transport_factory=lambda target: httpx.MockTransport(
             lambda request: response
@@ -159,6 +160,35 @@ async def test_temporary_http_failure_remains_retryable(monkeypatch):
 
     assert raised.value.code == "MINERU_HTTP_TEMPORARY"
     assert raised.value.retryable is True
+
+
+@pytest.mark.asyncio
+async def test_retry_backoff_waits_seconds_level_exponential_delays(monkeypatch):
+    delays: list[float] = []
+
+    async def recording_sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(
+        "app.pipeline.mineru_client.asyncio.sleep", recording_sleep
+    )
+
+    client = MinerUClient(
+        base_url="https://mineru.example",
+        token="token",
+        resolver=SequencedResolver([["93.184.216.34"]] * 3),
+        transport_factory=lambda target: httpx.MockTransport(
+            lambda request: httpx.Response(429, request=request)
+        ),
+    )
+
+    with pytest.raises(MinerUError) as raised:
+        await client._request_with_retry(
+            None, "GET", "https://mineru.example/result"
+        )
+
+    assert raised.value.code == "MINERU_HTTP_TEMPORARY"
+    assert delays == [1.0, 2.0]
 
 
 @pytest.mark.asyncio
@@ -177,6 +207,7 @@ async def test_retry_revalidates_dns_and_blocks_rebinding_before_connect():
     client = MinerUClient(
         base_url="https://mineru.example",
         token="token",
+        retry_backoff_seconds=0,
         resolver=resolver,
         transport_factory=transport_factory,
     )
@@ -294,6 +325,7 @@ async def test_pdf_upload_retry_replays_darwin_fd_from_offset_zero(tmp_path):
     client = MinerUClient(
         base_url="https://mineru.example",
         token="token",
+        retry_backoff_seconds=0,
         resolver=SequencedResolver([["93.184.216.34"]] * 3),
         transport_factory=lambda target: httpx.MockTransport(handler),
     )
