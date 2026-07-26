@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
+
 
 def _validate_ratio_input(value: object) -> object:
     if isinstance(value, bool):
@@ -213,7 +215,12 @@ class ModelProviderTestResponse(_StrictSettingsModel):
 
 
 class QuestionEmbeddingParameters(_StrictSettingsModel):
-    dimension: int = Field(default=1024, ge=1024, le=1024, strict=True)
+    dimension: int = Field(
+        default=EMBEDDING_DIMENSION,
+        ge=EMBEDDING_DIMENSION,
+        le=EMBEDDING_DIMENSION,
+        strict=True,
+    )
     encoding_format: Literal["float"] = "float"
     batch_size: int = Field(default=16, ge=1, le=64, strict=True)
     max_concurrency: int = Field(default=4, ge=1, le=8, strict=True)
@@ -250,8 +257,8 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
 
 class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
     provider_id: uuid.UUID
-    model_name: Literal["Qwen/Qwen3-Embedding-8B"] = Field(
-        default="Qwen/Qwen3-Embedding-8B",
+    model_name: Literal[EMBEDDING_MODEL] = Field(
+        default=EMBEDDING_MODEL,
     )
     parameters: QuestionEmbeddingParameters = Field(
         default_factory=QuestionEmbeddingParameters

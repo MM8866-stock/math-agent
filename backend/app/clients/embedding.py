@@ -89,7 +89,7 @@ class EmbeddingClient:
     def _validate_config(self) -> None:
         if self._config.model_name != EMBEDDING_MODEL:
             raise EmbeddingError(
-                "embedding model must be Qwen/Qwen3-Embedding-8B", retryable=False
+                f"embedding model must be {EMBEDDING_MODEL}", retryable=False
             )
         if not self._config.api_key.strip():
             raise EmbeddingError("embedding API key is not configured", retryable=False)

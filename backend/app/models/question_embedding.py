@@ -8,6 +8,7 @@ from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, St
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.clients.embedding_constants import EMBEDDING_DIMENSION
 from app.database import Base
 
 
@@ -19,8 +20,8 @@ class QuestionEmbedding(Base):
             name="ck_question_embeddings_exactly_one_owner",
         ),
         CheckConstraint(
-            "embedding_dimension = 1024",
-            name="ck_question_embeddings_dimension_1024",
+            f"embedding_dimension = {EMBEDDING_DIMENSION}",
+            name=f"ck_question_embeddings_dimension_{EMBEDDING_DIMENSION}",
         ),
         Index(
             "uq_question_embeddings_question_version",
@@ -60,7 +61,9 @@ class QuestionEmbedding(Base):
     output_dtype: Mapped[str] = mapped_column(String(32), nullable=False)
     embedding_version: Mapped[str] = mapped_column(String(256), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    embedding: Mapped[list[float]] = mapped_column(Vector(1024), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(EMBEDDING_DIMENSION), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -1,7 +1,7 @@
 """数据库优先的临时向量绑定初始化服务。
 
 该服务只在非生产、空 active 绑定且提供了 API key 时，复用现有 provider / binding /
-连接探测 / 审计 / 激活能力，创建并激活一个 1024 维临时硅基流动题目向量绑定；已有
+连接探测 / 审计 / 激活能力，创建并激活采用统一向量维度的临时硅基流动题目向量绑定；已有
 active 绑定时保持零写入、零网络、零密钥替换。所有返回结构、审计和日志都不含秘密。
 """
 
@@ -157,7 +157,7 @@ async def configure_runtime_embedding(
     actor: Identity,
     gateway: _EmbeddingGateway,
 ) -> RuntimeModelResult:
-    """在空库中创建并激活 1024 维临时题目向量绑定；已有 active 绑定则零副作用。
+    """在空库中创建并激活采用统一向量维度的临时题目向量绑定；已有 active 绑定则零副作用。
 
     这是可恢复的多阶段流程，不承诺单事务原子性。连接测试会先提交 provider、
     draft 和 ``testing`` 状态，再执行外部请求，随后分别提交测试结果与激活结果；

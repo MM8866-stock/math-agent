@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
@@ -29,7 +30,6 @@ from app.services.settings.model_providers import (
 )
 from app.utils.errors import BusinessError, ErrorCode
 
-_QUESTION_EMBEDDING_PURPOSE = "question_embedding"
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
 _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
 
@@ -105,7 +105,7 @@ async def list_model_bindings(
     bindings = (
         await db.scalars(
             select(ModelBinding)
-            .where(ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE)
+            .where(ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE)
             .order_by(ModelBinding.config_version.desc())
         )
     ).all()
@@ -124,7 +124,7 @@ async def list_model_bindings(
         )
     return [
         ModelBindingPurposeResponse(
-            purpose=_QUESTION_EMBEDDING_PURPOSE,
+            purpose=QUESTION_EMBEDDING_PURPOSE,
             active=_latest_with_status(binding_list, ModelBindingStatus.active),
             ready=_latest_with_status(binding_list, ModelBindingStatus.ready),
             draft=_latest_with_status(binding_list, ModelBindingStatus.draft),
@@ -177,13 +177,13 @@ async def create_question_embedding_draft(
         )
     latest_version = await db.scalar(
         select(func.max(ModelBinding.config_version)).where(
-            ModelBinding.purpose == _QUESTION_EMBEDDING_PURPOSE
+            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE
         )
     )
     binding_id = uuid.uuid4()
     binding = ModelBinding(
         id=binding_id,
-        purpose=_QUESTION_EMBEDDING_PURPOSE,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
         provider_id=provider.id,
         model_name=body.model_name,
         parameters=body.parameters.model_dump(mode="json"),
