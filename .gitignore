@@ -89,3 +89,6 @@ docs/**/*.avi
 # Superpowers 本地原型与隔离工作区
 .superpowers/
 .worktrees/
+
+# 历史 Trellis 任务产物，仅作追溯，不再作为活动事实源
+.trellis/
