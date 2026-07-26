@@ -139,7 +139,8 @@ def test_0023_restores_trgm_indexes_and_downgrade_removes_them():
         alembic_config,
         database_engine,
     ):
-        command.upgrade(alembic_config, "head")
+        # 钉在 0023 自身而非 head，避免随后续新增迁移改变断言目标。
+        command.upgrade(alembic_config, "0023_question_trgm")
 
         with database_engine.connect() as connection:
             revision = connection.execute(
@@ -155,7 +156,7 @@ def test_0023_restores_trgm_indexes_and_downgrade_removes_them():
 
         # 幂等：重跑 upgrade 不应因索引已存在而失败。
         command.downgrade(alembic_config, "0022_embedding_namespace_compat")
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0023_question_trgm")
 
         with database_engine.connect() as connection:
             assert set(_question_trgm_indexes(connection)) == set(TRGM_INDEXES)
