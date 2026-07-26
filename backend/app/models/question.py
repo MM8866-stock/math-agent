@@ -33,6 +33,18 @@ class Question(Base):
             "idx_questions_type_subject_grade", "question_type", "subject", "grade"
         ),
         Index("idx_questions_stem_tsv", "stem_tsv", postgresql_using="gin"),
+        Index(
+            "idx_questions_stem_trgm",
+            "stem_text",
+            postgresql_using="gin",
+            postgresql_ops={"stem_text": "gin_trgm_ops"},
+        ),
+        Index(
+            "idx_questions_answer_trgm",
+            "answer_text",
+            postgresql_using="gin",
+            postgresql_ops={"answer_text": "gin_trgm_ops"},
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

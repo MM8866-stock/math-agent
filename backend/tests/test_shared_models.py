@@ -290,7 +290,7 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
 
-    assert revision == "0022_embedding_namespace_compat"
+    assert revision == "0024_candidate_stale_idx"
 
 
 def test_active_business_models_have_no_tenant_id():
@@ -649,6 +649,35 @@ def test_embedding_partial_uniques_and_hnsw_index_are_registered():
     }
     assert hnsw_index.dialect_options["postgresql"]["where"].text == (
         "question_id IS NOT NULL"
+    )
+
+
+def test_question_trgm_indexes_are_registered_in_orm_metadata():
+    index_by_name = {index.name: index for index in Question.__table__.indexes}
+    expected_columns = {
+        "idx_questions_stem_trgm": "stem_text",
+        "idx_questions_answer_trgm": "answer_text",
+    }
+
+    assert expected_columns.keys() <= index_by_name.keys()
+    for name, column_name in expected_columns.items():
+        index = index_by_name[name]
+        assert tuple(column.name for column in index.columns) == (column_name,)
+        assert index.dialect_options["postgresql"]["using"] == "gin"
+        assert index.dialect_options["postgresql"]["ops"] == {
+            column_name: "gin_trgm_ops"
+        }
+
+
+def test_candidate_stale_partial_index_is_registered_in_orm_metadata():
+    index_by_name = {
+        index.name: index for index in QuestionCandidate.__table__.indexes
+    }
+
+    index = index_by_name["idx_question_candidates_embedding_stale"]
+    assert tuple(column.name for column in index.columns) == ("id",)
+    assert index.dialect_options["postgresql"]["where"].text == (
+        "embedding_status = 'stale'"
     )
 
 

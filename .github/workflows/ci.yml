@@ -59,9 +59,11 @@ jobs:
       - name: Run tests
         working-directory: backend
         run: python -m pytest tests/ -v --tb=short
-      - name: Check Alembic migration
+      - name: Check Alembic migration and metadata
         working-directory: backend
-        run: alembic upgrade head
+        run: |
+          alembic upgrade head
+          alembic check
 
   macos-platform:
     runs-on: macos-14

@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -41,6 +41,11 @@ class QuestionCandidate(Base):
         Index("idx_question_candidates_status_created", "status", "created_at"),
         Index("idx_question_candidates_fingerprint", "content_fingerprint"),
         Index("idx_question_candidates_duplicate_target", "duplicate_of_question_id"),
+        Index(
+            "idx_question_candidates_embedding_stale",
+            "id",
+            postgresql_where=text("embedding_status = 'stale'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
