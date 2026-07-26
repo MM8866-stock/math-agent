@@ -5,6 +5,7 @@ import {
   getModelProviders,
   listImports,
   listQuestions,
+  uploadPdf,
   updatePaper,
 } from '@/lib/api'
 import { api } from '@/lib/api/client'
@@ -20,6 +21,28 @@ describe('shared question bank API', () => {
     await expect(listImports({ page: 2, source: 'zjw', title: '' })).resolves.toBe(response)
     expect(get).toHaveBeenCalledWith('/imports', {
       params: { page: 2, page_size: 20, source: 'zjw' },
+    })
+  })
+
+  it('uploads PDFs with a finite long timeout and caller cancellation', async () => {
+    const response = { job_id: 'job-1' }
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: response })
+    const controller = new AbortController()
+    const options = {
+      signal: controller.signal,
+    }
+
+    await expect(
+      uploadPdf(
+        new File(['%PDF-1.7'], '试卷.pdf', { type: 'application/pdf' }),
+        { subject: 'math' },
+        options,
+      ),
+    ).resolves.toBe(response)
+    expect(post).toHaveBeenCalledWith('/imports/file', expect.any(FormData), {
+      timeout: 15 * 60 * 1000,
+      onUploadProgress: undefined,
+      signal: controller.signal,
     })
   })
 

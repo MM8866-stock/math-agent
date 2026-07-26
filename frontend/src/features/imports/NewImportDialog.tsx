@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import type { FileImportDto, ZjwBatchDto } from '@/lib/api'
 import { createZjwBatch, uploadPdf } from '@/lib/api'
@@ -35,8 +35,15 @@ export function NewImportDialog({
   const [localError, setLocalError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const classification = useMemo(() => classifyUrls(urls), [urls])
+
+  useEffect(() => {
+    if (!open) uploadAbortRef.current?.abort()
+    return () => uploadAbortRef.current?.abort()
+  }, [open])
 
   if (!open) return null
 
@@ -76,6 +83,7 @@ export function NewImportDialog({
 
   const submit = async () => {
     if (!canSubmit || submitting) return
+    let uploadController: AbortController | null = null
     setSubmitting(true)
     setSubmitError(null)
     setUploadProgress(null)
@@ -88,6 +96,9 @@ export function NewImportDialog({
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
+        uploadController = new AbortController()
+        uploadAbortRef.current = uploadController
+        setUploading(true)
         const result = await uploadPdf(
           file,
           {
@@ -95,6 +106,7 @@ export function NewImportDialog({
             subject,
           },
           {
+            signal: uploadController.signal,
             onUploadProgress: (event) => {
               if (!event.total) {
                 setUploadProgress(null)
@@ -104,16 +116,32 @@ export function NewImportDialog({
             },
           },
         )
+        if (uploadAbortRef.current === uploadController) {
+          uploadAbortRef.current = null
+        }
+        setUploading(false)
         await onImported({ kind: 'pdf', result })
       }
       resetForm()
       onClose()
     } catch (error) {
-      setSubmitError(toErrorView(error).message)
+      setSubmitError(
+        uploadController?.signal.aborted
+          ? '上传已取消，可重新提交。'
+          : toErrorView(error).message,
+      )
     } finally {
+      if (uploadAbortRef.current === uploadController) {
+        uploadAbortRef.current = null
+      }
       setSubmitting(false)
+      setUploading(false)
       setUploadProgress(null)
     }
+  }
+
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort()
   }
 
   return (
@@ -200,14 +228,24 @@ export function NewImportDialog({
         </div>
 
         <footer className="flex justify-end gap-3 border-t border-slate-200 px-6 py-4">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            返回
-          </button>
+          {uploading ? (
+            <button
+              type="button"
+              onClick={cancelUpload}
+              className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+            >
+              取消上传
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              返回
+            </button>
+          )}
           <button
             type="button"
             disabled={!canSubmit || submitting}

@@ -31,10 +31,10 @@ describe('NewImportDialog', () => {
     expect(screen.getByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeVisible()
   })
 
-  it('disables close and submit while uploading', async () => {
+  it('lets users cancel an in-flight PDF upload and retry', async () => {
     server.use(
       http.post(`${BASE}/imports/file`, async () => {
-        await delay(150)
+        await delay('infinite')
         return HttpResponse.json({
           duplicate: false,
           batch_id: 'batch-1',
@@ -47,7 +47,8 @@ describe('NewImportDialog', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<NewImportDialog open />)
+    const onImported = vi.fn()
+    render(<NewImportDialog open onImported={onImported} />)
     await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
     await user.upload(
       screen.getByLabelText('选择 PDF 文件'),
@@ -58,8 +59,12 @@ describe('NewImportDialog', () => {
 
     expect(screen.getByRole('button', { name: '提交中' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '关闭' })).toBeDisabled()
-    await waitFor(() => expect(screen.getByRole('button', { name: '关闭' })).toBeEnabled())
-    expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '取消上传' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('上传已取消，可重新提交。')
+    expect(screen.getByRole('button', { name: '关闭' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled()
+    expect(onImported).not.toHaveBeenCalled()
   })
 
   it('rejects a non-PDF filename even when the browser reports a PDF MIME type', async () => {

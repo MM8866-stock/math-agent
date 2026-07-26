@@ -12,6 +12,9 @@ import type {
 } from './types'
 
 
+const PDF_UPLOAD_TIMEOUT_MS = 15 * 60 * 1000
+
+
 export async function listImports(params: ImportListParams = {}) {
   const { data } = await api.get<PaginatedResponse<ImportJobDto>>('/imports', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
@@ -58,6 +61,7 @@ export async function uploadPdf(
       total?: number
       progress?: number
     }) => void
+    signal?: AbortSignal
   } = {},
 ) {
   const form = new FormData()
@@ -67,10 +71,11 @@ export async function uploadPdf(
       form.append(key, String(value))
     }
   })
-  // 上传不受全局 30s 限制；进度通过 onUploadProgress 回传。
+  // 100MB 上限文件允许慢速上传，但仍保留有限兜底，避免请求永久悬挂。
   const { data } = await api.post<FileImportDto>('/imports/file', form, {
-    timeout: 0,
+    timeout: PDF_UPLOAD_TIMEOUT_MS,
     onUploadProgress: options.onUploadProgress,
+    signal: options.signal,
   })
   return data
 }
