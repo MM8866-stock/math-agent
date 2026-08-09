@@ -31,6 +31,7 @@ from app.schemas.settings import (
     ModelProviderUpdate,
 )
 from app.services.audit import append_audit_event, build_changes
+from app.services.safe_http import CloudflareDohPublicResolver, SystemPublicResolver
 from app.services.secrets import (
     DecryptedModelSecret,
     decrypt_secret_with_rotation,
@@ -45,11 +46,6 @@ _EXPECTED_EMBEDDING_DIMENSION = EMBEDDING_DIMENSION
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _TOTAL_REQUEST_TIMEOUT_SECONDS = 30.0
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
-_CLASH_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
-_CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query"
-_DOH_TIMEOUT_SECONDS = 10.0
-_DOH_MAX_RESPONSE_BYTES = 64 * 1024
-_DOH_RECORD_TYPES = {"A": 1, "AAAA": 28}
 _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.active,
     ModelBindingStatus.ready,
@@ -108,116 +104,12 @@ class ProviderResolver(Protocol):
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]: ...
 
 
-class CloudflareDohProviderResolver:
-    """Resolve provider hosts through a fixed HTTPS DNS endpoint."""
-
-    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self._transport = transport
-
-    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
-        del port
-        addresses: list[str] = []
-        try:
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=_DOH_TIMEOUT_SECONDS,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                for record_name, record_type in _DOH_RECORD_TYPES.items():
-                    payload = await self._query(client, hostname, record_name)
-                    if payload.get("Status") != 0:
-                        continue
-                    answers = payload.get("Answer")
-                    if not isinstance(answers, list):
-                        continue
-                    for answer in answers:
-                        if not isinstance(answer, dict) or answer.get("type") != record_type:
-                            continue
-                        value = answer.get("data")
-                        if not isinstance(value, str):
-                            continue
-                        try:
-                            address = ipaddress.ip_address(value)
-                        except ValueError:
-                            continue
-                        if (record_type == 1 and address.version == 4) or (
-                            record_type == 28 and address.version == 6
-                        ):
-                            addresses.append(address.compressed)
-        except (httpx.HTTPError, OSError, ValueError, json.JSONDecodeError) as exc:
-            raise OSError("Trusted DNS-over-HTTPS lookup failed") from exc
-        unique = tuple(dict.fromkeys(addresses))
-        if not unique:
-            raise OSError("Trusted DNS-over-HTTPS lookup returned no addresses")
-        return unique
-
-    async def _query(
-        self,
-        client: httpx.AsyncClient,
-        hostname: str,
-        record_type: str,
-    ) -> dict[str, Any]:
-        async with client.stream(
-            "GET",
-            _CLOUDFLARE_DOH_URL,
-            params={"name": hostname, "type": record_type},
-            headers={"Accept": "application/dns-json"},
-        ) as response:
-            if 300 <= response.status_code < 400:
-                raise OSError("Trusted DNS-over-HTTPS redirect is not allowed")
-            response.raise_for_status()
-            content_length = response.headers.get("Content-Length")
-            if (
-                content_length is not None
-                and int(content_length) > _DOH_MAX_RESPONSE_BYTES
-            ):
-                raise OSError("Trusted DNS-over-HTTPS response is too large")
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in response.aiter_bytes():
-                size += len(chunk)
-                if size > _DOH_MAX_RESPONSE_BYTES:
-                    raise OSError("Trusted DNS-over-HTTPS response is too large")
-                chunks.append(chunk)
-        payload = json.loads(b"".join(chunks))
-        if not isinstance(payload, dict):
-            raise OSError("Trusted DNS-over-HTTPS response is invalid")
-        return payload
+class CloudflareDohProviderResolver(CloudflareDohPublicResolver):
+    """Provider-compatible name for the shared trusted DoH resolver."""
 
 
-class SystemProviderResolver:
-    def __init__(self, *, fallback: ProviderResolver | None = None) -> None:
-        self._fallback = fallback or CloudflareDohProviderResolver()
-
-    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
-        addresses = await self._resolve_system(hostname, port)
-        if _all_clash_fake_addresses(addresses):
-            return await self._fallback.resolve(hostname, port)
-        return addresses
-
-    async def _resolve_system(self, hostname: str, port: int) -> tuple[str, ...]:
-        loop = asyncio.get_running_loop()
-        records = await loop.getaddrinfo(
-            hostname,
-            port,
-            family=socket.AF_UNSPEC,
-            type=socket.SOCK_STREAM,
-        )
-        return tuple(dict.fromkeys(record[4][0] for record in records))
-
-
-def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
-    if not addresses:
-        return False
-    try:
-        parsed = tuple(ipaddress.ip_address(address) for address in addresses)
-    except ValueError:
-        return False
-    return all(
-        address.version == 4 and address in _CLASH_FAKE_IP_NETWORK
-        for address in parsed
-    )
+class SystemProviderResolver(SystemPublicResolver):
+    """Provider-compatible name for the shared system resolver."""
 
 
 def _validated_public_address(value: str) -> str:

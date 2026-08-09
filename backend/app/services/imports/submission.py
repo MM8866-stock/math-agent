@@ -163,7 +163,7 @@ async def _create_duplicate_submission(
         job_id=skip_job.id,
         paper_title=paper.paper_title,
         job_status=skip_job.status,
-        polling_url=f"/api/v1/import-jobs/{skip_job.id}",
+        polling_url=f"/api/v1/imports/{skip_job.id}",
     )
 
 
@@ -255,7 +255,7 @@ async def persist_local_pdf_submission(
         job_id=job.id,
         paper_title=paper.paper_title,
         job_status=job.status,
-        polling_url=f"/api/v1/import-jobs/{job.id}",
+        polling_url=f"/api/v1/imports/{job.id}",
     )
 
 

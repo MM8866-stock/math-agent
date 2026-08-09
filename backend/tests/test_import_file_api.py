@@ -89,7 +89,7 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
     assert payload["duplicate"] is False
     assert payload["paper_title"] == "2026徐汇期末"
     assert payload["job_status"] == "queued"
-    assert payload["polling_url"] == f"/api/v1/import-jobs/{payload['job_id']}"
+    assert payload["polling_url"] == f"/api/v1/imports/{payload['job_id']}"
 
     batch = await db_session.get(ImportBatch, payload["batch_id"])
     paper = await db_session.get(Paper, payload["paper_id"])
@@ -182,6 +182,7 @@ async def test_duplicate_pdf_upload_does_not_dispatch_a_second_pipeline(
     assert first.status_code == 202
     assert duplicate.status_code == 200
     assert duplicate.json()["duplicate"] is True
+    assert duplicate.json()["polling_url"] == f"/api/v1/imports/{duplicate.json()['job_id']}"
     assert dispatched == [first.json()["job_id"]]
 
 
