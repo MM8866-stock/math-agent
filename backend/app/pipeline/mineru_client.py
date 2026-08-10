@@ -34,6 +34,8 @@ DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 DEFAULT_RETRY_BACKOFF_SECONDS = 1.0
 _ALLOWED_ROOT_FILES = {"full.md"}
+_ALLOWED_FLAT_FILES = {"layout.json"}
+_ALLOWED_FLAT_SUFFIXES = ("_origin.pdf",)
 _ALLOWED_JSON_SUFFIXES = ("content_list.json", "content_list_v2.json", "model.json")
 _ALLOWED_ASSET_DIRS = {"images", "page_images", "pages"}
 _TRANSIENT_DNS_ERRNOS = {
@@ -381,7 +383,9 @@ class MinerUClient:
                     raise MinerUError("MINERU_ARCHIVE_TOO_LARGE", "MinerU 归档解压大小过大")
                 for info in infos:
                     relative = PurePosixPath(info.filename)
-                    if relative.is_absolute() or ".." in relative.parts or not self._allowed_member(relative):
+                    if relative.is_absolute() or ".." in relative.parts or not self._allowed_member(
+                        relative, is_dir=info.is_dir()
+                    ):
                         raise MinerUError("MINERU_ARCHIVE_UNSAFE", "MinerU 归档包含非法路径")
                     target = output_dir.joinpath(*relative.parts)
                     if info.is_dir():
@@ -440,9 +444,13 @@ class MinerUClient:
         finally:
             archive_path.unlink(missing_ok=True)
 
-    def _allowed_member(self, path: PurePosixPath) -> bool:
+    def _allowed_member(self, path: PurePosixPath, *, is_dir: bool = False) -> bool:
         if not path.parts:
             return False
+        if path.name in _ALLOWED_FLAT_FILES or path.name.endswith(
+            _ALLOWED_FLAT_SUFFIXES
+        ):
+            return len(path.parts) == 1 and not is_dir
         if path.name in _ALLOWED_ROOT_FILES or path.name.endswith(_ALLOWED_JSON_SUFFIXES):
             return True
         return any(part in _ALLOWED_ASSET_DIRS for part in path.parts[:-1])

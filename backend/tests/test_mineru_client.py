@@ -87,6 +87,56 @@ def test_extract_archive_rejects_compression_bomb(tmp_path):
     assert raised.value.retryable is False
 
 
+def test_extract_archive_accepts_observed_root_level_mineru_outputs(tmp_path):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("paper_content_list_v2.json", "[]")
+        zipped.writestr("paper_content_list.json", "[]")
+        zipped.writestr("paper_model.json", '[{"layout": "question"}]')
+        zipped.writestr("paper_origin.pdf", b"%PDF-1.7\n%%EOF\n")
+        zipped.writestr("full.md", "# 试卷")
+        zipped.writestr("layout.json", '{"pages": []}')
+
+    result = MinerUClient(token="token").extract_archive(
+        archive.getvalue(), tmp_path / "out", batch_id="batch"
+    )
+
+    assert result.model_json == [{"layout": "question"}]
+    assert (tmp_path / "out" / "paper_origin.pdf").read_bytes().startswith(b"%PDF")
+    assert (tmp_path / "out" / "layout.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "nested/paper_origin.pdf",
+        "nested/layout.json",
+        "images/paper_origin.pdf",
+        "page_images/layout.json",
+        "nested/pages/layout.json",
+        "paper_origin.pdf/",
+        "layout.json/",
+    ],
+)
+def test_extract_archive_rejects_non_file_or_nested_root_only_outputs(
+    tmp_path, member
+):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("full.md", "# 试卷")
+        zipped.writestr("content_list.json", "[]")
+        zipped.writestr("model.json", "[]")
+        zipped.writestr(member, "unexpected")
+
+    with pytest.raises(MinerUError) as raised:
+        MinerUClient(token="token").extract_archive(
+            archive.getvalue(), tmp_path / "out", batch_id="batch"
+        )
+
+    assert raised.value.code == "MINERU_ARCHIVE_UNSAFE"
+    assert not (tmp_path / "out").exists()
+
+
 def test_extract_archive_exposes_raw_json_paths(tmp_path):
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zipped:
