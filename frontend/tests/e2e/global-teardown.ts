@@ -9,17 +9,22 @@ export default async function globalTeardown() {
 
   const backendProcess = (globalThis as E2EGlobal).__BACKEND_PROCESS__
 
-  if (backendProcess) {
+  if (
+    backendProcess
+    && backendProcess.exitCode === null
+    && backendProcess.signalCode === null
+  ) {
     console.log('Killing backend process...')
-    backendProcess.kill('SIGINT') // Try graceful shutdown first
+    backendProcess.kill('SIGINT')
 
     await new Promise<void>((resolve) => {
-      setTimeout(() => {
-        if (!backendProcess.killed) {
-          backendProcess.kill('SIGKILL')
-        }
+      const timeout = setTimeout(() => {
+        if (backendProcess.exitCode === null) backendProcess.kill('SIGKILL')
+      }, 2_000)
+      backendProcess.once('close', () => {
+        clearTimeout(timeout)
         resolve()
-      }, 2000)
+      })
     })
     console.log('Backend process killed.')
   }

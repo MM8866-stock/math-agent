@@ -19,7 +19,11 @@ export default defineConfig({
   webServer: {
     command: 'npm run dev -- --port 3000',
     url: 'http://localhost:3000',
-    reuseExistingServer: true,
+    env: shouldStartBackend
+      ? { BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' }
+      : undefined,
+    reuseExistingServer: !shouldStartBackend,
+    gracefulShutdown: { signal: 'SIGINT', timeout: 5_000 },
     timeout: 60_000,
   },
   projects: [

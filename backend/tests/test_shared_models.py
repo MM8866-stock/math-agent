@@ -15,7 +15,7 @@ from psycopg2 import sql
 import pytest
 from sqlalchemy import MetaData, Table, create_engine, create_mock_engine, inspect
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -112,14 +112,11 @@ def _admin_database_url():
     if configured_url:
         admin_url = make_url(configured_url)
     else:
-        admin_url = URL.create(
-            "postgresql+psycopg2",
-            username=os.getenv("POSTGRES_USER", "postgres"),
-            password=os.getenv("POSTGRES_PASSWORD", "postgres"),
-            host=os.getenv("POSTGRES_HOST", "127.0.0.1"),
-            port=int(os.getenv("POSTGRES_PORT", "5432")),
-            database="postgres",
-        )
+        from app.config import settings
+
+        admin_url = make_url(
+            os.getenv("DATABASE_URL_SYNC", settings.DATABASE_URL_SYNC)
+        ).set(database="postgres")
 
     return admin_url.update_query_dict(
         {

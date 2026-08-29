@@ -1,6 +1,8 @@
 import { type ChildProcess, spawn, spawnSync } from 'child_process'
 import path from 'path'
 
+import { resolveE2EBackendEnvironment } from './runtime'
+
 type E2EGlobal = typeof globalThis & {
   __BACKEND_PROCESS__?: ChildProcess
 }
@@ -9,61 +11,60 @@ export default async function globalSetup() {
   console.log('Starting global setup for E2E tests...')
 
   const backendDir = path.resolve(__dirname, '../../../backend')
-
   const pythonBin = process.env.PYTHON_BIN ?? (process.platform === 'win32' ? 'python.exe' : 'python')
-  const setupEnv = {
-    ...process.env,
-    DATABASE_URL_ASYNC: 'postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank',
-    DATABASE_URL_SYNC: 'postgresql://postgres:postgres@localhost:5432/questionbank',
-  }
+  const setupEnv = resolveE2EBackendEnvironment(process.env)
 
   console.log('Preparing E2E PostgreSQL database...')
   const setupResult = spawnSync(pythonBin, ['tests/e2e_setup.py'], {
     cwd: backendDir,
     env: setupEnv,
-    stdio: 'inherit',
+    stdio: 'pipe',
+    timeout: 60_000,
   })
   if (setupResult.status !== 0) {
     throw new Error(`E2E database setup failed with code ${setupResult.status}`)
   }
 
-  process.env.E2E_TEST = '1'
-  process.env.DATABASE_URL_ASYNC = 'postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank_e2e'
-  process.env.DATABASE_URL_SYNC = 'postgresql://postgres:postgres@localhost:5432/questionbank_e2e'
-
   // Start the FastAPI backend
   console.log('Starting FastAPI backend for E2E...')
-  const backendProcess = spawn(pythonBin, ['-m', 'uvicorn', 'app.main:app', '--port', '8000'], {
+  const backendProcess = spawn(pythonBin, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000'], {
     cwd: backendDir,
+    env: setupEnv,
     stdio: 'pipe',
   })
 
   // Wait for backend to be ready
   await new Promise<void>((resolve, reject) => {
     let output = ''
+    let settled = false
+
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      callback()
+    }
+
+    const timeout = setTimeout(() => {
+      finish(() => reject(new Error('Timed out waiting for backend to start')))
+    }, 10_000)
+
     backendProcess.stdout?.on('data', (data) => {
       output += data.toString()
       if (output.includes('Application startup complete.')) {
-        resolve()
+        finish(resolve)
       }
     })
     backendProcess.stderr?.on('data', (data) => {
       output += data.toString()
       if (output.includes('Application startup complete.')) {
-        resolve()
+        finish(resolve)
       }
     })
-    backendProcess.on('error', reject)
-    backendProcess.on('close', (code) => {
-      if (code !== 0 && code !== null) {
-        reject(new Error(`Backend exited with code ${code}. Output:\n${output}`))
-      }
+    backendProcess.once('error', (error) => finish(() => reject(error)))
+    backendProcess.once('close', (code, signal) => {
+      finish(() => reject(new Error(`Backend exited before startup (code ${code}, signal ${signal})`)))
     })
-
-    // Timeout
-    setTimeout(() => {
-      reject(new Error('Timed out waiting for backend to start'))
-    }, 10000)
   })
 
   // Store process to be killed in teardown

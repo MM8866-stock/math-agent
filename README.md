@@ -305,7 +305,23 @@ npm run build
 npm run test:e2e
 ```
 
-> Playwright 端到端测试需要前后端服务、数据库和 Redis 可用；真实解析用例还需要可用的 MinerU Token。
+默认的浏览器用例使用接口 mock 验证交互。要同时验证 Next.js 同源代理、FastAPI、迁移和
+鉴权旁路，请显式启动隔离后端 E2E；它只接受本机 `questionbank_e2e` 数据库、Redis 第
+15 库和临时目录，并会重建该数据库的 `public` schema：
+
+```bash
+cd frontend
+export E2E_START_BACKEND=1
+export PYTHON_BIN="$(pwd)/../backend/.venv/bin/python"
+export E2E_DATABASE_URL_ASYNC='postgresql+asyncpg://e2e:e2e-local-only@127.0.0.1:15432/questionbank_e2e'
+export E2E_DATABASE_URL_SYNC='postgresql+psycopg2://e2e:e2e-local-only@127.0.0.1:15432/questionbank_e2e'
+export E2E_REDIS_URL='redis://127.0.0.1:16379/15'
+export E2E_STORAGE_ROOT="${TMPDIR%/}/math-agent-e2e-playwright"
+npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
+```
+
+该模式会清空传给子进程的 MinerU、Embedding 和 LLM 凭据，并以测试值覆盖应用密钥，
+因此不会发起外部服务调用或读取本机业务密钥。
 
 ## API 概览
 
