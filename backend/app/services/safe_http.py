@@ -14,6 +14,7 @@ import httpx
 
 
 _CLASH_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_CLASH_FAKE_IPV6_NETWORK = ipaddress.ip_network("fdfe:dcba:9876::/64")
 _CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query"
 _DOH_TIMEOUT_SECONDS = 10.0
 _DOH_MAX_RESPONSE_BYTES = 64 * 1024
@@ -123,7 +124,11 @@ def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
     except ValueError:
         return False
     return all(
-        address.version == 4 and address in _CLASH_FAKE_IP_NETWORK
+        (
+            address.version == 4 and address in _CLASH_FAKE_IP_NETWORK
+        ) or (
+            address.version == 6 and address in _CLASH_FAKE_IPV6_NETWORK
+        )
         for address in parsed
     )
 

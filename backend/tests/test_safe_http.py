@@ -32,6 +32,22 @@ async def test_system_resolver_uses_trusted_fallback_for_clash_fake_ip(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_system_resolver_uses_trusted_fallback_for_mixed_clash_fake_ips(monkeypatch):
+    fallback = RecordingResolver(("93.184.216.34",))
+    resolver = SystemPublicResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        return ("198.18.0.99", "fdfe:dcba:9876::52")
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    addresses = await resolver.resolve("api.siliconflow.cn", 443)
+
+    assert addresses == ("93.184.216.34",)
+    assert fallback.calls == [("api.siliconflow.cn", 443)]
+
+
+@pytest.mark.asyncio
 async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch):
     fallback = RecordingResolver(("93.184.216.34",))
     resolver = SystemPublicResolver(fallback=fallback)
@@ -44,4 +60,20 @@ async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch)
     addresses = await resolver.resolve("internal.example.com", 443)
 
     assert addresses == ("10.0.0.8",)
+    assert fallback.calls == []
+
+
+@pytest.mark.asyncio
+async def test_system_resolver_does_not_bypass_ordinary_private_ipv6_dns(monkeypatch):
+    fallback = RecordingResolver(("93.184.216.34",))
+    resolver = SystemPublicResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        return ("fd12:3456::8",)
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    addresses = await resolver.resolve("internal.example.com", 443)
+
+    assert addresses == ("fd12:3456::8",)
     assert fallback.calls == []
