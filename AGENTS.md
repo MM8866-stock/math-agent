@@ -8,6 +8,15 @@
 - 用户明确指定某个 Superpowers skill、同意启用，或要求继续已有 Superpowers 设计、计划或 Goal 时，视为已经启用。
 - 启用后完整遵循当前 Superpowers skill；本仓库不重复定义 brainstorming、planning、TDD、Review、验证、分支收尾或 Multi-agent 方法。
 
+## 子 Agent 模型策略
+
+- 主 Agent 根据子任务性质选择具体模型；项目级默认值只是兜底，不是固定模型矩阵。
+- 有界的只读搜索、文件定位、清单整理和简单摘要优先使用 `gpt-5.6-luna`。
+- 需要语义理解、依赖追踪或跨文件综合分析时使用 `gpt-5.6-terra`。
+- 只有架构判断、复杂调试或关键审查确有需要时才使用 `gpt-5.6-sol`。
+- 子 Agent 的推理强度不得超过 `medium`，不得显式设置为 `high`、`xhigh`、`max` 或 `ultra`。
+- Agent 的职责和上下文保持稳定时维持现有模型；只有证据表明能力不足时，才在自然任务边界升级。
+
 ## 仓库事实
 
 - 默认使用简体中文进行代码审查、评审回复、提交信息、变更总结和 Pull Request 说明。
