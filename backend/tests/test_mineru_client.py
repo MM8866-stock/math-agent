@@ -2,6 +2,7 @@
 
 import io
 import os
+import base64
 from pathlib import Path
 import sys
 import zipfile
@@ -57,6 +58,29 @@ async def test_explicit_whitespace_token_never_falls_back_or_calls_http(
         await client.submit_file(tmp_path / "paper.pdf")
 
     assert raised.value.code == "MINERU_NOT_CONFIGURED"
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_expired_jwt_token_rejected_before_http(tmp_path, monkeypatch):
+    payload = base64.urlsafe_b64encode(b'{"exp": 0}').decode().rstrip("=")
+    token = f"header.{payload}.signature"
+    called = False
+
+    class ForbiddenClient:
+        def __init__(self, **kwargs):
+            nonlocal called
+            called = True
+
+    monkeypatch.setattr("app.pipeline.mineru_client.httpx.AsyncClient", ForbiddenClient)
+    pdf_path = tmp_path / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    with pytest.raises(MinerUError) as raised:
+        await MinerUClient(token=token).submit_file(pdf_path)
+
+    assert raised.value.code == "MINERU_TOKEN_EXPIRED"
+    assert raised.value.retryable is False
     assert called is False
 
 

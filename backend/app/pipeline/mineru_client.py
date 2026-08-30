@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 from dataclasses import dataclass, field
 import json
 from pathlib import Path, PurePosixPath
@@ -101,7 +103,35 @@ class MinerUClient:
     def _require_configured(self) -> None:
         if not isinstance(self.token, str) or not self.token.strip():
             raise MinerUError("MINERU_NOT_CONFIGURED", "MinerU token is not configured", retryable=False)
+        if self._is_expired_jwt_token(self.token):
+            raise MinerUError(
+                "MINERU_TOKEN_EXPIRED",
+                "MinerU token has expired",
+                retryable=False,
+            )
         self._validate_url_syntax(self.base_url, require_base_host=True)
+
+    @staticmethod
+    def _is_expired_jwt_token(token: str) -> bool:
+        """仅将可解析 JWT 的已过期声明作为本地预检，不记录或暴露令牌内容。"""
+
+        segments = token.strip().split(".")
+        if len(segments) != 3:
+            return False
+        try:
+            payload_segment = segments[1].encode("ascii")
+            padded_payload = payload_segment + b"=" * (-len(payload_segment) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(padded_payload))
+        except (UnicodeEncodeError, binascii.Error, ValueError, json.JSONDecodeError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        expires_at = payload.get("exp")
+        return (
+            isinstance(expires_at, (int, float))
+            and not isinstance(expires_at, bool)
+            and expires_at <= time.time()
+        )
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token.strip()}"}
