@@ -1,8 +1,13 @@
 """Celery 应用配置。"""
 
+import logging
+
 from celery import Celery
 
 from app.config import settings
+
+# httpx 在 INFO 级别会原样记录预签名上传 URL 的查询参数。
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 celery_app = Celery(
     "questionbank",

@@ -13,6 +13,8 @@ from app.services.questions.normalization import answer_section_start
 
 
 RULE_VERSION = "zjw-paper-rules-v1"
+_MAX_CANDIDATE_QUESTION_NO_LENGTH = 64
+_QUESTION_NO_TOKEN = r"(?:\d+|[一二三四五六七八九十百]+|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVXLCDM]+)"
 _SECTION_HEADING_RE = re.compile(
     r"^(?:单项|多项|不定项)?选择题|填空题|解答题|证明题|判断题|计算题|综合题"
 )
@@ -155,15 +157,22 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
     answer_start = answer_section_start(full_markdown)
     question_region_end = answer_start if answer_start is not None else len(full_markdown)
     question_region = full_markdown[:question_region_end]
+    # 不能把任意行首正文当作题号；只接受常规数字/罗马数字题号，或教材中的例题标签。
     anchor_pattern = re.compile(
-        r"(?m)^[^\S\n]*(?![A-HＡ-Ｈ][^\S\n]*[.．、:)）])(?!!\[)(?:"
+        rf"(?m)^[^\S\n]*(?![A-HＡ-Ｈ][^\S\n]*[.．、:)）])(?!!\[)(?:"
         r"【题号】[^\S\n]*([^\s]+)|"
-        r"[（(][^\S\n]*([^\s)）]+)[^\S\n]*[）)]|"
-        r"(?:第[^\S\n]*)?([^\s.．、)）]+)[^\S\n]*[.．、)）]"
+        r"(【(?:例|变式|习题|练习)[^】\]]*】)|"
+        rf"[（(][^\S\n]*({_QUESTION_NO_TOKEN})[^\S\n]*[）)]|"
+        rf"(?:第[^\S\n]*)?({_QUESTION_NO_TOKEN})[^\S\n]*[.．、)）]"
         r")[^\S\n]*"
     )
     markers = list(anchor_pattern.finditer(question_region))
-    anchors = [marker for marker in markers if not _is_section_heading(question_region, marker)]
+    anchors = [
+        marker
+        for marker in markers
+        if _is_persistable_question_anchor(marker)
+        and not _is_section_heading(question_region, marker)
+    ]
     if not anchors:
         stripped = question_region.strip()
         if not stripped:
@@ -185,7 +194,7 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
         if split_tail is not None:
             end = start + split_tail
         content = full_markdown[start:end].strip()
-        question_no = next(group for group in anchor.groups() if group is not None)
+        question_no = _marker_question_no(anchor)
         chunks.append(StableSplitChunk(question_no, content, {"start": start, "end": end}))
         if split_tail is not None:
             trailing_start = start + split_tail
@@ -202,12 +211,22 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
 
 
 def _is_section_heading(markdown: str, marker: re.Match[str]) -> bool:
-    question_no = next(group for group in marker.groups() if group is not None)
+    question_no = _marker_question_no(marker)
     if question_no.isascii() and any(character.isdigit() for character in question_no):
         return False
     line_end = markdown.find("\n", marker.end())
     remainder = markdown[marker.end() : line_end if line_end >= 0 else len(markdown)].strip()
     return bool(_SECTION_HEADING_RE.match(remainder))
+
+
+def _is_persistable_question_anchor(marker: re.Match[str]) -> bool:
+    """仅接受可写入候选题题号字段的规则锚点。"""
+
+    return len(_marker_question_no(marker)) <= _MAX_CANDIDATE_QUESTION_NO_LENGTH
+
+
+def _marker_question_no(marker: re.Match[str]) -> str:
+    return next(group for group in marker.groups() if group is not None)
 
 
 def _next_boundary_start(

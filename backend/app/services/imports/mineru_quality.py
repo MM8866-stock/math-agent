@@ -27,6 +27,7 @@ _MEANINGFUL_TYPES = {
     "list",
 }
 _TEXT_KEYS = ("text", "content", "latex", "html", "caption")
+_RICH_TEXT_CONTENT_KEYS = ("paragraph_content", "title_content")
 
 
 def validate_mineru_result(result: MinerUResult, *, pdf_page_count: int) -> dict:
@@ -126,7 +127,24 @@ def _block_text(block: dict) -> str:
         value = block.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
-    return ""
+    content = block.get("content")
+    if not isinstance(content, dict):
+        return ""
+    parts: list[str] = []
+    direct_content = content.get("content")
+    if isinstance(direct_content, str) and direct_content.strip():
+        parts.append(direct_content.strip())
+    for key in _RICH_TEXT_CONTENT_KEYS:
+        fragments = content.get(key)
+        if not isinstance(fragments, list):
+            continue
+        for fragment in fragments:
+            if not isinstance(fragment, dict):
+                continue
+            value = fragment.get("content")
+            if isinstance(value, str) and value.strip():
+                parts.append(value.strip())
+    return "\n".join(parts)
 
 
 def _is_meaningful(block: dict, asset_root: Path) -> bool:

@@ -38,6 +38,7 @@ from app.tasks.question_embedding_tasks import (
     dispatch_question_embedding_refresh,
     try_dispatch_embedding_refresh,
 )
+from app.utils.errors import BusinessError, ErrorCode
 
 router = APIRouter(tags=["reviews"])
 
@@ -82,11 +83,15 @@ async def review_context(
     del identity
     row = (
         await db.execute(
-            _candidate_context_statement().where(QuestionCandidate.id == candidate_id)
+            _candidate_context_statement().where(
+                QuestionCandidate.id == candidate_id,
+                ImportJob.id == Paper.current_result_job_id,
+            )
         )
     ).one_or_none()
     if row is None:
-        await candidate_or_404(db, candidate_id)
+        await candidate_for_mutation(db, candidate_id)
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate review context not found")
     candidate, paper, relation, question = row
     return {
         "candidate": _candidate(candidate, detail=True),
@@ -214,7 +219,9 @@ async def reject(
 
 
 def _review_rows_statement(route, paper_id, question_type):
-    statement = _candidate_context_statement()
+    statement = _candidate_context_statement().where(
+        ImportJob.id == Paper.current_result_job_id
+    )
     required = QuestionCandidate.status == CandidateStatus.review_required
     provisional = and_(
         QuestionCandidate.status == CandidateStatus.approved,

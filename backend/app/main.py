@@ -1,5 +1,7 @@
 """FastAPI application entrypoint during the shared-bank cutover."""
 
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -11,6 +13,9 @@ from app.api import reviews as reviews_api
 from app.api import settings as settings_api
 from app.config import settings
 from app.utils.errors import BusinessError, error_response
+
+# httpx 在 INFO 级别会原样记录预签名上传 URL 的查询参数。
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 app = FastAPI(
     title=settings.APP_NAME,

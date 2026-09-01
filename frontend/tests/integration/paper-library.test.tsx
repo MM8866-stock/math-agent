@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaperDetail } from '@/features/papers/PaperDetail'
 import { PaperLibrary } from '@/features/papers/PaperLibrary'
@@ -68,6 +68,31 @@ describe('paper library and detail', () => {
 
     expect(await screen.findByText('2026年 · 徐汇 · 期末')).toBeVisible()
     expect(screen.queryByText('来源未知')).not.toBeInTheDocument()
+  })
+
+  it('renders repeated formal questions from different source positions without duplicate keys', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    server.use(
+      http.get(`${BASE}/papers/:paperId/questions`, () => HttpResponse.json({ items: [
+        {
+          question_id: 'question-shared', question_number: 1, source_order: 1, question_no: '1',
+          question_type: 'choice', stem_text: '第一个来源位置', quality_status: 'active',
+          candidate_id: 'candidate-1', candidate_status: 'approved', duplicate_of_question_id: null,
+        },
+        {
+          question_id: 'question-shared', question_number: 1, source_order: 2, question_no: '2',
+          question_type: 'choice', stem_text: '第二个来源位置', quality_status: 'active',
+          candidate_id: 'candidate-2', candidate_status: 'duplicate', duplicate_of_question_id: 'question-shared',
+        },
+      ] })),
+    )
+
+    render(<PaperDetail paperId="paper-1" />)
+
+    expect(await screen.findByText('第一个来源位置')).toBeVisible()
+    expect(screen.getByText('第二个来源位置')).toBeVisible()
+    expect(consoleError.mock.calls.some(([message]) => String(message).includes('same key'))).toBe(false)
+    consoleError.mockRestore()
   })
 
   it('keeps local metadata edits when the backend reports a version conflict', async () => {

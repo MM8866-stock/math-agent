@@ -62,6 +62,11 @@ async def candidate_for_mutation(
     )
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    if paper.current_result_job_id != job.id:
+        raise BusinessError(
+            ErrorCode.DRAFT_NOT_PUBLISHABLE,
+            "Candidate belongs to a historical import result",
+        )
     return await candidate_or_404(db, candidate_id, for_update=True)
 
 

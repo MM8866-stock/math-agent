@@ -78,6 +78,35 @@ def test_split_assigns_continuous_source_order_and_preserves_raw_numbers(
         assert all(item.split_evidence["content_markdown"] for item in candidates)
 
 
+def test_split_uses_the_mineru_artifact_version_frozen_on_the_job(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    markdown = "1. 第一题"
+    content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        job.stage_states = {
+            "mineru": {
+                "status": "succeeded",
+                "artifact_version": "resplit-v1",
+                "quality": {"covered_pages": [1], "pdf_pages": 1},
+            }
+        }
+        for artifact in session.scalars(
+            select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job_id)
+        ):
+            artifact.artifact_version = (
+                "resplit-v1:raw" if artifact.artifact_type == "mineru_raw_json" else "resplit-v1"
+            )
+        session.commit()
+
+        candidates = run_split(session, job_id)
+
+        assert [candidate.question_no for candidate in candidates] == ["1"]
+
+
 def test_fingerprint_excludes_nonsemantic_metadata():
     baseline = _fingerprint_input()
     changed = {

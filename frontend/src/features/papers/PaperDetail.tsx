@@ -257,7 +257,7 @@ function QuestionRelations({ items }: { items: PaperQuestionDto[] }) {
   return (
     <ol className="space-y-3">
       {items.map((item) => (
-        <li key={item.question_id} className="rounded-lg border border-slate-200 p-4">
+        <li key={item.candidate_id ?? `${item.question_id}:${item.source_order}`} className="rounded-lg border border-slate-200 p-4">
           <div className="flex flex-wrap gap-2 text-xs text-slate-500">
             <span>{item.question_type === 'choice' ? '选择题' : '题目'}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}

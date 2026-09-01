@@ -74,7 +74,7 @@ def run_split(
     db: Session,
     job_id: uuid.UUID,
     *,
-    version: str = DEFAULT_ARTIFACT_VERSION,
+    version: str | None = None,
 ) -> list[QuestionCandidate]:
     """领取切题尝试并以单次事务发布完整候选集合。"""
 
@@ -115,7 +115,7 @@ def run_split(
         raise error from exc
 
 
-def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | list[QuestionCandidate]:
+def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | list[QuestionCandidate]:
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None:
         db.rollback()
@@ -138,6 +138,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | list[Ques
         error = _error("MINERU_OUTPUT_INCOMPLETE", "当前任务缺少已验证 MinerU 产物", retryable=False)
         db.rollback()
         raise error
+    version = _mineru_artifact_version(mineru_state, requested_version=version)
     markdown = find_artifact(db, job.id, "mineru_markdown", version)
     content = find_artifact(db, job.id, "mineru_content_list", version)
     raw = db.scalar(
@@ -197,6 +198,15 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | list[Ques
         dict(mineru_state.get("quality") or {}),
         image_artifacts,
     )
+
+
+def _mineru_artifact_version(mineru_state: dict, *, requested_version: str | None) -> str:
+    """优先使用调用方指定版本，否则使用任务冻结的 MinerU 产物版本。"""
+
+    if requested_version:
+        return requested_version
+    frozen_version = mineru_state.get("artifact_version")
+    return frozen_version if isinstance(frozen_version, str) and frozen_version else DEFAULT_ARTIFACT_VERSION
 
 
 def _build_candidates(

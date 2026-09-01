@@ -46,6 +46,8 @@ async def _make_import(db_session, *, title="2026年徐汇期末"):
     )
     db_session.add(job)
     await db_session.flush()
+    paper.current_result_job_id = job.id
+    await db_session.flush()
     return paper, job
 
 
@@ -205,6 +207,49 @@ async def test_review_queue_filters_by_paper(client, db_session):
 
     assert response.status_code == 200
     assert [item["id"] for item in response.json()["items"]] == [str(first.id)]
+
+
+@pytest.mark.asyncio
+async def test_review_queue_and_mutations_exclude_historical_result_candidates(
+    client, db_session
+):
+    paper, current_job, current_candidate = await _make_candidate(db_session)
+    historical_job = ImportJob(
+        batch_id=current_job.batch_id,
+        paper_id=paper.id,
+        job_type=ImportJobType.resplit,
+        parent_job_id=current_job.id,
+        status=ImportJobStatus.succeeded,
+    )
+    db_session.add(historical_job)
+    await db_session.flush()
+    historical_candidate = QuestionCandidate(
+        import_job_id=historical_job.id,
+        source_order=1,
+        question_no="1",
+        question_type=QuestionType.choice,
+        stem_text="历史结果候选题",
+        options_json=[{"key": "A", "text": "0"}, {"key": "B", "text": "1"}],
+        content_fingerprint="b" * 64,
+        hard_gate_failed=True,
+        status=CandidateStatus.review_required,
+    )
+    db_session.add(historical_candidate)
+    await db_session.flush()
+    current_candidate_id = str(current_candidate.id)
+    historical_candidate_id = str(historical_candidate.id)
+    await db_session.commit()
+
+    listed = await client.get("/api/v1/reviews", params={"paper_id": str(paper.id)})
+    patched = await client.patch(
+        f"/api/v1/question-candidates/{historical_candidate_id}",
+        json={"version": 1, "stem_text": "不应更新"},
+    )
+
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["items"]] == [current_candidate_id]
+    assert patched.status_code == 422
+    assert patched.json()["error"]["code"] == "DRAFT_NOT_PUBLISHABLE"
 
 
 @pytest.mark.asyncio

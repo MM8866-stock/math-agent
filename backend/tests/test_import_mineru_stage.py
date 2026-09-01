@@ -92,6 +92,58 @@ def test_complete_mineru_output_passes_quality_gate(tmp_path):
     assert summary["image_count"] == 0
 
 
+def test_rich_content_list_v2_passes_quality_gate(tmp_path):
+    result = _result(
+        tmp_path,
+        markdown="# 试卷\n\n第 1 页完整内容。\n\n第 2 页最后一道题完整结束。\n",
+    )
+    result.content_list_path.write_text(
+        json.dumps(
+            [
+                [
+                    {
+                        "type": "title",
+                        "content": {
+                            "level": 1,
+                            "title_content": [
+                                {"type": "text", "content": "第 1 页标题"}
+                            ],
+                        },
+                    },
+                    {
+                        "type": "paragraph",
+                        "content": {
+                            "paragraph_content": [
+                                {"type": "text", "content": "第 1 页完整内容。"}
+                            ]
+                        },
+                    },
+                ],
+                [
+                    {
+                        "type": "paragraph",
+                        "content": {
+                            "paragraph_content": [
+                                {
+                                    "type": "text",
+                                    "content": "第 2 页最后一道题完整结束。",
+                                }
+                            ]
+                        },
+                    }
+                ],
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    summary = validate_mineru_result(result, pdf_page_count=2)
+
+    assert summary["covered_pages"] == [1, 2]
+    assert summary["content_blocks"] == 3
+
+
 @pytest.mark.parametrize(
     ("mutate", "code"),
     [
