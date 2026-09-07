@@ -39,8 +39,8 @@
 - Test: `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
 
 **Interfaces:**
-- `GET /settings/model-metrics?window=24h|7d&purpose=...` → `generated_at/window_start/window_end/groups[]/recent_calls[]`；groups 含 logical_calls/attempts/success_rate/avg_duration_ms/p95_duration_ms/input_tokens/output_tokens/unknown_usage_count/estimated_usage_count。
-- 成功率按结束的逻辑调用口径；attempts 按真实尝试计数，未准入请求另列 rejected_calls。p95 基于窗口内实际耗时，不对每日 p95 再平均。recent_calls 默认 50，后续 `GET /settings/model-call-attempts?cursor=...&limit=...` 最大 100，按 created_at+attempt_id 稳定游标。
+- `GET /settings/model-metrics`：window仅24h/7d（默认24h），purpose可省略或为question_embedding/llm_analyzer/llm_auditor/mineru_ocr之一；返回 `generated_at/window_start/window_end/groups[]/recent_calls[]`，groups含logical_calls/attempts/success_rate/avg_duration_ms/p95_duration_ms/input_tokens/output_tokens/unknown_usage_count/estimated_usage_count。
+- 成功率按结束的逻辑调用口径；attempts按真实尝试计数，未准入请求另列rejected_calls。p95基于窗口内实际耗时，不对每日p95再平均。recent_calls默认50；`GET /settings/model-call-attempts` 接收可省略cursor（使用响应next_cursor）和limit（整数1–100，默认50），按created_at+attempt_id稳定游标，非法cursor或越界limit返回422；分页不能绕过原用途/时间过滤条件。
 - 每日汇总任务仅覆盖已闭合 UTC 日，按日期/用途/revision/模型键幂等 upsert；30 天原始尝试清理前先确认对应聚合完成。365 天汇总/审计维护使用受控角色。
 
 **Acceptance behavior:** 重试/备用不重复计算逻辑成功率；unknown 显示未知；诊断/production_split 可区分，窗口调用量不伪装试卷数，按 task_id 展示正式切题汇总；非管理员 403。跨午夜边界、无数据、晚到记录和重复聚合正确；raw 删除不会让近 7 天报告丢数据。
