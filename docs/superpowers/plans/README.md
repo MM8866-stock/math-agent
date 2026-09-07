@@ -4,6 +4,10 @@
 
 ## 当前工程协作计划
 
+- 模型与 AI 服务中心（2026-09-07，第四版设计与计划同步编写、待最终书面确认，尚未执行）：
+  - [2026-09-07-model-service-hub-foundation.md](2026-09-07-model-service-hub-foundation.md)：A1–A10，一致性、安全出站、持久预算与向量沙盒。
+  - [2026-09-07-model-service-hub-llm.md](2026-09-07-model-service-hub-llm.md)：B1–B9，LLM 纳管、显式可选正式切题、生产预算与安全沙盒；默认规则、失败不自动切策略。
+  - [2026-09-07-model-service-hub-observability.md](2026-09-07-model-service-hub-observability.md)：C1–C2，调用指标、保留期维护与审计大盘。
 - [2026-07-15-multi-agent-management.md](2026-07-15-multi-agent-management.md)：Math Agent 轻量 Multi-agent 项目适配，对应已批准设计 [2026-07-14-multi-agent-management-design.md](../specs/2026-07-14-multi-agent-management-design.md)。
 - [2026-07-15-superpowers-ultra-fork.md](2026-07-15-superpowers-ultra-fork.md)：已完成的通用 Superpowers Ultra Fork；三类环境验收由用户明确接受为非阻塞延期，对应设计为 [2026-07-15-superpowers-ultra-fork-design.md](../specs/2026-07-15-superpowers-ultra-fork-design.md)。
 
