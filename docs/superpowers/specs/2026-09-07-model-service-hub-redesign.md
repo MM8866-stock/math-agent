@@ -1,10 +1,10 @@
 # 模型与 AI 服务中心重构设计规格 (Model & AI Service Hub Redesign Spec)
 
-> **状态：** 第三版——已纳入 Round 2 修订，待实施验证（不代表已通过生产验收）
+> **状态：** 第四版——已纳入 Round 2 修订与用户确认的正式 LLM 切题方向，待最终书面确认和实施验证
 >
 > **日期：** 2026-09-07
 >
-> **所属流程：** 设计规格修订；本版补齐二轮评审契约，不包含业务代码实现
+> **所属流程：** Superpowers brainstorming / writing-plans；用户确认“规则 / LLM 显式可选、默认规则、失败不静默切换”，并要求同步生成实施文档；不包含业务代码实现
 >
 > **适用范围：** 系统设置 - 模型与 AI 服务中心全景升级 (前端页面 + 后端 API + 契约 + 出站安全 + 切换一致性)
 >
@@ -18,7 +18,7 @@
 
 1. **AI 能力覆盖单一（仅开放题目向量，核心大模型散落于配置）**：
    - 当前页面仅暴露 `question_embedding`（题目向量）配置。
-   - 试卷切题解析大模型 (`llm_analyzer`)、审核审查大模型 (`llm_auditor`) 仍硬编码于 `.env` 与 `backend/app/llm/config.py`，无法前端可视化调优与主备容灾。
+   - 现有 LLM 客户端配置由 `.env` 与 `backend/app/llm/config.py` 解析；当前正式导入 `splitting` 阶段采用规则切题，并非已经调用 LLM。本次纳管 analyzer/auditor，并新增显式可选的正式 LLM 切题，不把历史客户端当作已接入的生产能力。
    - `MinerU` 具有异步任务提交、轮询与下载生命周期，未形成明确管理边界。
 2. **服务商连接体验初级且缺乏安全出站边界**：
    - 添加表单硬编码默认 SiliconFlow，缺乏主流厂商预设。
@@ -48,11 +48,13 @@
 4. **调用指标与版本审计 (Observability & Audit)**：
    - 阶段一即启动调用指标与结构化审计收集。
    - 展示调用量、Token 统计大盘、实时流水日志及不可变配置版本快照。
+5. **正式导入 LLM 切题**：本地 PDF、组卷网批次及重新切题允许显式选择 `rule/llm`；默认 rule，LLM 结果经来源与结构校验后进入现有候选题、向量化和审核流程。规则与 LLM 不自动互相降级，未授权自动 LLM 审核决策。
 
 ### 2.2 非目标
 - 本期不实现 SaaS 多租户计费结算与商业充值网关。
 - 本期不引入底层复杂的自动化 Prompt 微调或模型训练流水线。
 - 本期不修改数据库底层已稳定运行的 pgvector 扩展及 1024 维向量索引定义（向量维度固定为 1024）。
+- 本期不把 LLM 设置为全局默认，不实现自主工具调用、多模型投票、自动补写题目答案或全自动 LLM 审核。LLM 切题首版候选必须人工确认，不因模型自报置信度直接自动入库。
 
 ---
 
@@ -224,11 +226,62 @@ stateDiagram-v2
 - 诊断预算增加按日/主体的计数行与以 attempt_id 唯一的预留账本（仅元数据），用于 §4.4 的持久化预算，不实现商业计费系统。
 - 上述控制、引用、备用和预算数据均为本版拟实施迁移，不是现有仓库事实；迁移先回填和校验再加约束，不编造历史 provider revision。
 
+### 3.3 正式导入的规则 / LLM 双策略切题
+
+#### 1. 策略选择、权限与兼容
+
+- `split_strategy` 为 `rule | llm`，首次导入与新建 reparse/resplit 任务未传时默认 rule；UI 每次明确显示所选值，不记忆上次 LLM 选择导致下一次隐式计费。`retry` 不是新任务，始终沿用原策略和快照。
+- 普通登录用户继续按原权限使用 rule；首版仅管理员可显式选择 llm，服务端验证权限与 `llm_cost_acknowledged=true`。模型配置仍只允许管理员管理。批次授权包含该批次上限内的新试卷，不突破现有组卷网发现/试卷数限制。
+- llm 必须存在已通过生产切题 Schema 探针的 managed active analyzer，不接受请求指定 URL、密钥或 draft binding，也不从 env 临时创建隐式 LLM 绑定；缺配置、禁用、能力不匹配在创建任务/付费 OCR 前报错。legacy LLM 客户端兼容不等于正式切题可跳过此准入。
+- `ImportBatch.input_payload.split_config` 保存批次策略、analyzer 快照及预算；批次创建即冻结并登记引用，后续发现的子任务复制相同快照，不随中途切模漂移。发现结束且子任务均有独立引用后可释放批次引用；子任务 failed 重试引用按 §3.1 保留。
+- 单 PDF 和重新处理在新任务创建事务冻结 `stage_inputs.split_config`：strategy、binding/config_version/provider revisions、Prompt/Schema/chunker 版本、预算上限、授权人/时间；LLM 主备同时冻结。策略字段与输入 artifact hash 是结果复用键的一部分。
+- 重复上传/已存在试卷沿用当前去重跳过行为，不能因换策略绕过去重重新付费；响应显示实际策略与 `duplicate=true`，需要切模重跑必须显式创建 resplit。新 resplit 复用已验证的同一试卷 MinerU 产物，新 reparse 仍走既有 OCR 流程；二者均保留旧结果。
+
+#### 2. 流水线与可追踪来源
+
+```text
+准备 PDF → MinerU 已验证产物 → splitting 分派
+                                ├─ rule：现有规则切题
+                                └─ llm：冻结快照 → 编号原文单元/分窗 → 边界识别 → 来源/覆盖校验
+                               两分支 → 一次性提交候选集合 → embedding → 去重/审核分流
+```
+
+- 沿用 `ImportJobStage.splitting`，不增加第二套导入状态机。任务阶段开始短事务领取 execution token/lease 后提交，再读取 artifact 和调用 HTTP；写回重新校验 token、取消状态、输入 hash 与快照。调度器不在同一长数据库事务里运行多个分窗。
+- 服务端为不可变 MinerU Markdown 建立 `source-unit-v1` 索引：保留原始字符偏移的行/段单元，不改写原文；每单元有 source_unit_id、半开区间 `[start,end)`、可验证的 block/page/本地图片 artifact 映射。页码/块映射不确定时明确为空或质量告警，不接受模型生成的位置作为事实。
+- `production-split-v1` 输出包含 `questions/shared_contexts/excluded_ranges/unmatched_answer_ranges`。questions 项具有局部唯一 id、可空 question_no、stem_range、可空 answer_range/solution_range、shared_context_ids 和 complete 标记。range 为 `start_unit_id/start_offset/end_unit_id/end_offset`，offset 按原始 Unicode 码点计数且整体为半开区间，支持同一行含多题；必须从索引重建非空原文。excluded reason 限 `header/footer/instruction/unclassified`，unclassified 与未匹配答案必须显式展示。所有 ID/offset 必须属于可见窗口且合法，拒绝多余字段；模型不输出需要信任的 HTML、URL、页码或自由补写正文。
+- 服务端从原文区间构建 stem/options/formulas/answer/solution，复用现有 normalization、fingerprint 与图片白名单；主体区间换算为既有 `markdown_span`，共享材料/分离答案另存 `split_evidence.source_ranges`，不得以一个伪连续 span 覆盖无关正文。图片只引用已验证同任务 artifact，不下载模型返回 URL。
+- 原文覆盖检查按字符区间而非仅 unit 数量执行：题目、答案、共享材料和非题目区间必须完整解释非空原文，禁止交叉/越界/重复占有；共享材料本身仅占有一次，通过 ID 关联多题。分离答案区必须有唯一原文题号关联，否则保留未匹配证据并强制复核，不猜配。
+- 结构覆盖不等于语义无遗漏。保留所有被标注为非题目的原文区间供审阅，并对 LLM 候选统一设置 `hard_gate_failed=true`、`hard_gate_reasons += llm_split_requires_review`；此保护优先于自动重复/关联分支，未人工确认前只给相似题建议，不自动关联或入库。零题目、未完整题目或无法形成合法覆盖则整个 splitting 失败，不以空成功跳过试卷。
+
+#### 3. 长卷分窗与完整性
+
+- 只接收已校验 Markdown/content-list，不直接发送 PDF 二进制或本地图片。默认每个窗口总输入不超过 8192 Token（含系统指令、编号单元和重叠上下文），max output 4096；实际值取冻结绑定/供应商限制与部署上限的交集，不支持约束的模型禁止正式切题。
+- 按 source unit 顺序生成确定性窗口，正文目标不超过 5000 Token，前后邻接上下文合计最多 1000 Token，其余留给元信息；超过总预算则收缩正文。每题由起始地址所在核心窗口负责；合并时丢弃其他窗口仅为上下文重复报告的同源区间，若边界结论冲突则失败，不靠文本相似度合并题目。
+- 跨界题目若在可见上下文内不能闭合，只允许一次受限重新规划：扩大该边界窗口、减少其他正文，仍不得超过冻结输入/输出上限；新边界窗口有独立 hash，但计入同一任务预算。仍不完整或单原文单元超限则 `SPLIT_BOUNDARY_UNRESOLVED` / `SPLIT_INPUT_TOO_LARGE`，显式失败，不截断题目、不自动改 rule。
+- 默认每任务最多 20 个窗口请求单元（包括边界重新规划），最多 500 题；相同快照/input hash/window hash/Schema 的成功窗口可复用。模型输出重复题号不能据此合并，不同题目以原文边界辨识。全卷校验成功前，不向业务候选集合写入部分结果。
+
+#### 4. 执行预算、恢复与结果落盘
+
+- 正式切题使用独立 `production_split` 许可池（全部署默认 2 个在途逻辑调用、单任务串行窗口），不占诊断 3 并发池。并发许可丢失停止后续请求；一次窗口调用及其重试/备用共享最多 3 次出站、总 deadline 60 秒或绑定更小超时。
+- 复用持久预算算法但区分 budget_scope：默认每任务 100,000、每批次 300,000、每提交者每日 500,000、全部署每日 2,000,000 计量 Token 单位。预留锁顺序为日期全局→提交者→batch→job；主/重试/备用/边界重规划均累计，未知用量不退还。首版 UI 不允许提升部署预算。
+- 全任务累计执行窗口时间上限默认 15 分钟、每窗口最多 3 次实际出站，重投递/人工 retry 不清零 attempts_used、consumed_units 或累计执行时间。瞬时故障且仍有剩余额度才可 retry；预算/边界/Schema 失败返回不可自动重试错误，重新授权并创建新任务才可重新规划。
+- 同一窗口收到合法结果后，在检查 execution token 的事务内保存窗口检查点；在未知上游结果的崩溃窗口，记录 unknown 并保留已预留预算，重跑必须计为新的实际尝试，不能宣称 exactly-once 计费。
+- 新增 `import_split_windows` 保存 job/window hash、执行 token、状态、attempts_used、消耗及受控结果 artifact ID；候选结果文件通过现有 File/ProcessingArtifact 存储，仅保存校验后的边界 JSON（不保存原始模型响应和思维过程），与源文件同访问权限、校验和、删除/引用保护。日志/审计仍仅元数据；“沙盒不落盘”不禁止正式业务按既有机制保存题目和证据。
+- 全部窗口合并通过后，在一个短事务原子提交该次候选集合、split_evidence/splitting_metrics、artifact 版本和 stage 状态；保持原 `_assert_current` 等效保护，不覆盖旧任务历史候选。失败/取消不进入 embedding；成功恢复不会重复创建候选。
+- 明确区分：切题策略不自动互换；绑定级 LLM 主备仍按 §4.3、事先授权且相同生产 Schema 执行，并记录窗口实际 revision。LLM 输出校验错误不触发模型备用，也不绕过人工审核。
+
+#### 5. 产品呈现与验收
+
+- 新建导入、reparse/resplit 对话框默认 rule，管理员可选择 llm；展示冻结前的当前 analyzer、计量上限、正文将发送至批准主备服务商的说明并要求勾选费用确认。提交时若展示的 generation 已变化，返回 409，刷新后重新确认，不悄悄换目标。
+- 时间线展示策略、绑定版本、已验证窗口/总窗口、消耗/上限及是否有备用尝试；进度以已验证窗口计算，不以 HTTP 200 计成功。普通查看者只见业务摘要，不获得服务商密钥或内部地址。
+- 审核工作台展示 LLM 来源标记、原卷/原文区间、未匹配答案与非题目区间；重用既有来源查看授权。正常数学公式与来源图片必须通过受限渲染，不新增原始 HTML 通道。
+- 验收至少包含无题号、多栏 OCR 文本、跨窗口长题、共享题干、分离答案、公式/本地图片、遗漏/重复区间、截断、取消/崩溃恢复、批次中途切模、预算耗尽和重复上传改策略。未达到覆盖/审核保护的实现不得开放正式 llm 选项。
+
 ---
 
 ## 4. 后端 API 契约与出站安全规格
 
-所有接口均位于 `/api/v1/settings` 下，强制校验 `require_admin`。
+设置、探针及沙盒接口位于 `/api/v1/settings` 下，强制校验 `require_admin`。§4.2(4) 正式导入扩展保留 `/api/v1/imports` 及既有登录/对象权限，额外对 llm 策略执行管理员和费用授权校验，不把普通 rule 导入改成管理员专用。
 
 ### 4.1 出站网络策略 (Outbound Security Policy)
 1. **公网 SaaS 网关 (Public SaaS Gateway)**：
@@ -343,9 +396,18 @@ stateDiagram-v2
     }
     ```
   - 仅允许 analyzer binding 与 `mode=split`；返回 binding/revision/config_version、prompt_version、output_schema_version 与 evaluation_only。即时调参先生成不可变草稿，不能绕过绑定直接提交服务商地址或模型。
+  - 使用与 §3.3 相同的 source-unit 索引、`production-split-v1` 边界 Schema 和来源验证，在内存里将输入当作单窗口；`parsed_json.questions` 是服务端按原文重建的预览结果，不直接信任模型重写正文。无 PDF 时 page/block 映射明确为空。沙盒仍受 2048 输出/30 秒硬上限，不能以正式切题分窗或预算绕过；超限提示使用受控正式导入。
   - JSON 可解析不等于 Schema 合格；另返 `schema_valid` 与安全校验错误。输出截断返回 `OUTPUT_TRUNCATED`，保留受限预览但不显示测试成功。MVP 沙盒不启用备用，保证测的是选定配置。
 
 ---
+
+#### (4) 正式导入切题策略 API
+
+- `GET /api/v1/imports/split-options`：管理员获得 `rule/llm` 可用状态、analyzer 展示名/generation、预算上限及主备服务商展示名；普通用户仅返回 rule。此接口不返回设置中心详细版本/密钥，不做付费探针。
+- `POST /api/v1/imports/file`（multipart）、`POST /api/v1/imports/zjw-batches`（JSON）和 `POST /api/v1/imports/{job_id}/reprocess`（JSON）均增加 `split_strategy`（默认 rule）、`llm_cost_acknowledged`（默认 false）、`expected_analyzer_generation`（llm 必填）。rule 允许默认 false/null，但携带 true 的费用授权或非空 analyzer generation 则拒绝，避免含糊的授权。
+- llm 参数权限不足返回 403；未配置/禁用/不支持生产 Schema 返回 409 `LLM_SPLIT_UNAVAILABLE`；generation 冲突返回 409 `VERSION_CONFLICT`；费用确认缺失返回 422。授权与配置检查在事务创建 batch/job 前完成，不留下半成品任务。
+- 任务/批次响应补充实际 `split_strategy`、脱敏 `split_model`、快照版本和 `split_usage` 摘要；旧字段及重复导入 200/新建 202 语义保持。旧任务缺 split_config 按 rule 解释，显式 llm 却缺 snapshot 必须失败，不能默认回落 rule。
+- `retry` 不接受新策略；改策略走 reprocess 新建任务。重处理所选 artifact 必须属于同一试卷且版本/校验和有效；未经身份及同试卷验证不可引用他人 artifact。不存在按任意 artifact/URL 直接调用模型的入口。
 
 ### 4.3 故障降级与容灾规范 (Failover Contract)
 
@@ -445,6 +507,9 @@ ModelServiceSettings (页面根组件，负责统一加载 Providers 与 Binding
 | **任务恢复** | 快照过期 | `原向量空间已清理，无法继续原任务。可按当前配置新建重跑任务。` | 显式确认重跑，不自动切模 |
 | **用途禁用** | 成功 | `已阻止后续准入；已准入的请求可能仍在执行并产生费用。` | 展示在途提示 |
 | **限额不足** | 429 | `诊断频率、并发或日预算已达上限，请稍后重试。` | 展示安全的重试时间 |
+| **正式 LLM 切题** | 进行中 | `LLM 切题：已验证 {completed}/{total} 个窗口，累计用量 {used}/{limit}。` | 显示快照版本与取消入口 |
+| **正式 LLM 切题** | 校验失败 | `切题结果未通过来源或完整性校验，未提交部分候选。可检查原文后新建切题任务。` | 不自动换规则或模型 |
+| **正式 LLM 切题** | 成功 | `切题完成，已进入向量化与人工审核流程。` | 不显示自动入库完成 |
 
 ---
 
@@ -508,6 +573,12 @@ ModelServiceSettings (页面根组件，负责统一加载 Providers 与 Binding
 | **输出安全** | `test_final_dom_and_render_limits` | 最终 DOM 无脚本/危险链接/外链图片，公式正常显示，宏/节点超限退纯文本 |
 | **隐私** | `test_error_and_telemetry_redaction` | 使用虚构秘密和正文 canary，校验错误/日志/APM/任务结果均不含 canary |
 | **迁移兼容** | `test_migration_legacy_routes_and_references` | 存量参数/failed 引用回填正确，完整 URL 不重复拼接，旧路由权限和新 CAS 均验证 |
+| **策略与授权** | `test_import_split_strategy_contract` | 默认/旧任务为 rule，llm 需管理员费用确认与 generation，重复上传不因策略变化重复调用 |
+| **批次快照** | `test_llm_split_batch_snapshot` | 发现期间切模不改变新子任务快照，批次/子任务引用可正确释放或保留 |
+| **来源校验** | `test_llm_split_source_coverage` | 未知 ID、遗漏、交叉、共享题干、分离答案、图片映射及未题号场景均有明确处理 |
+| **长卷恢复** | `test_llm_split_windows_and_resume` | 边界有界重规划、最大窗口/题数、失败无部分候选、成功窗口复用、迟到写回拒绝 |
+| **生产预算** | `test_llm_split_production_budget` | 独立 2 并发与任务/批次/用户/全局额度，重试不重置用量，未知请求不假称取消计费 |
+| **正式闭环** | `test_llm_split_to_review_pipeline` | 合法结果进入现有向量与人工审核，LLM hard gate 不被相似度自动重复分支绕过；历史结果保留 |
 
 ### 8.2 质量门禁
 - 最终门禁以 `.github/workflows/ci.yml` 为准：仓库预检、环境脚本契约、后端 lint/pytest、`alembic upgrade head` 与 `alembic check`、前端 lint/test/build、既有浏览器和隔离后端 E2E 均保持通过。
@@ -529,6 +600,7 @@ ModelServiceSettings (页面根组件，负责统一加载 Providers 与 Binding
   - 将 `llm_analyzer` 与 `llm_auditor` 接入 `model_bindings` 体系，支持热切换与 CAS 并发保护。
   - 交付 Playground 大模型切题结构化测试（带 XSS 净化与 KaTeX 渲染）。
   - 在阶段一显式来源底座上接入 LLM legacy 适配、主备 revision 快照、有界缓存及准入撤销。
+  - 接入正式导入的显式 rule/llm 策略、分窗来源校验、生产预算、检查点和人工审核保护；同步新建导入/重新切题 UI。沙盒与正式切题共用 Schema/来源校验，但预算与落盘边界独立。
   - 梳理 MinerU 运行态参数与只读观测面板。
 - **阶段三 (可观测性与运维大盘)**：
   - 交付今日/近 7 天调用量、Token 统计大盘与实时调用流水表格。
@@ -544,5 +616,6 @@ ModelServiceSettings (页面根组件，负责统一加载 Providers 与 Binding
 | 内网解析与 URL 逃逸 | §4.1 | 宿主/容器预检及绕过测试 |
 | 沙盒副作用/累计预算 | §4.2、§4.4 | 零业务写入、分布式预算测试 |
 | XSS/锁窗口/迁移残留 | §3.1、§5.2、§7.3、§8 | 最终 DOM、真实事务和 CI 迁移检查 |
+| 正式 LLM 切题（用户确认新增） | §3.3、§4.2(4)、§8 | 规则默认不变、显式授权、来源/长卷/预算/恢复及人工审核闭环 |
 
 本版完成的是设计契约修订，不替代代码审查、安全测试和上线批准。实现若不能满足以上约束，应缩减开放能力并明确标注，不以静默回退、关闭 TLS、跨模型复用向量或跳过测试维持表面可用。
