@@ -21,6 +21,39 @@
 - 安全收紧是显式兼容变更，不能以关闭 TLS、跳过测试、跨空间改名向量或 env 静默回退绕过。MinerU 本期只读。
 - 本计划 A1–A10 → [LLM 计划](2026-09-07-model-service-hub-llm.md) B1–B9 → [监控计划](2026-09-07-model-service-hub-observability.md) C1–C2。未完成后续 UI 的阶段不展示伪造 KPI/未实现按钮。
 
+## 并行执行拓扑与集成闸门
+
+本计划允许按依赖并行，不允许以共享工作树并发改写同一套 ORM、迁移或设置 API。并行的目标是缩短两个独立关键路径，不是把所有 Task 同时启动后再依赖冲突解决。
+
+```text
+A1
+├─ A2 → A3 ────────────────────────────┐
+└─ A4 → A5 → A6 → A7 ──────────────────┤
+       A2 + A4 + A5 + A6 → A8 ─────────┤
+所有 A1–A8 → A9 → A10 → LLM 计划 B1…B9 → 监控计划 C1…C2
+```
+
+### Gate 0：A1 是唯一写入主线
+
+- A1 的迁移、用途控制、revision 归属、配置来源和 CAS 测试必须 GREEN 后，才允许合并任何 A2/A4 及之后的业务代码。A1 未收口期间可并行做只读影响面盘点、测试样本设计、Docker/宿主目标兼容性审计，但不得产出会依赖未冻结 ORM 或 DTO 的可合并实现。
+- A1 的工作者是唯一可修改 `model_binding.py`、`model_provider_revision.py`、`model_hub.py`、`model_bindings.py`、`runtime_model.py`、`api/settings.py` 与 0025 的写入者；发现缺口先回到 A1 修复，不让后续 Task 带着临时兼容层绕过它。
+
+### Wave 1：两条独立关键路径
+
+| 轨道 | 顺序 | 可并行的范围 | 汇合条件 |
+| --- | --- | --- | --- |
+| 一致性/向量轨道 | A2 → A3 | 引用、清理、检索租约、跨版本发布和重建 outbox | A3 自己依赖 A2；不得在 A2 未完成时实现 A3 的临时引用协议 |
+| 安全/诊断轨道 | A4 → A5 → A6 → A7 | 出站目标验证、诊断预算、调用审计、模型发现及其前端 | A5 依赖 A4，A6 依赖 A4–A5，A7 依赖 A4–A6；该轨道内部串行 |
+
+- A8 的逻辑前置为 A2 与 A4–A6；它可在这些契约稳定后准备，但只有在与 A3/A7 对 `api/settings.py`、`model_hub.py`、`config.py` 的改动完成整合后才可合并。
+- A9 只在 A1–A8 均已完成且在同一集成基线验证后开始；A10 只在 A9 通过后开始。二者是集成/运维闸门，不拆分为“局部通过”。
+
+### 并行写入与验证规则
+
+- 每条写入轨道必须使用独立 worktree、独立分支和明确文件所有权；不让两个 Agent 在同一目录写文件。`model_binding.py`、`model_bindings.py`、`model_hub.py`、`config.py`、`api/settings.py`、`models/__init__.py` 及迁移序列为高冲突文件，只由指定集成人在每波结束时合并、rebase 并解决冲突。
+- 默认 fixture 使用同一个 `questionbank_test`，因此不得并行运行会重建 schema、迁移或持有真实事务竞争的 PostgreSQL 测试。只有测试基座新增并验证了白名单的每轨专用测试库后，才允许物理并行；否则并行编写、串行跑 DB 测试。Redis 仍使用受限 DB 14、随机前缀和 owner token，禁止 `FLUSHDB`。
+- 每条轨道完成的提交必须先通过其 Focused verification，再由集成人在合并基线重复相关测试、`ruff` 和 Alembic 检查。冲突不能以跳过迁移、删除对方测试或降低 fail-closed 语义解决。
+
 ## 仓库事实与文件结构
 
 - 当前 migration head：`0024_candidate_stale_idx`；本计划预留 0025–0029，后续 B1 使用 0030。若执行时 head 已变化，先重编号并同步计划/测试，不改历史迁移。
