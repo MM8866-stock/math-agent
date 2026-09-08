@@ -2,9 +2,11 @@
 
 本目录保存经用户批准设计对应的实施计划。实施计划必须由 Superpowers writing-plans 生成，包含精确文件路径、接口、测试、验证命令和提交边界。设计未批准前，不得在此创建实施计划。
 
-## 当前工程协作计划
+## 当前执行中的工程计划
 
-- 模型与 AI 服务中心（2026-09-07，第四版设计与计划同步编写、待最终书面确认，尚未执行）：
+- 模型与 AI 服务中心（2026-09-07，第四版设计已批准，执行中）：
+  - [2026-09-07-model-service-hub-execution-overview.md](2026-09-07-model-service-hub-execution-overview.md)：项目级唯一导航入口，记录状态、提交证据、依赖闸门与并行轨道；未提交工作树改动不视为完成。
+  - 对应 [设计规格](../specs/2026-09-07-model-service-hub-redesign.md)。
   - [2026-09-07-model-service-hub-foundation.md](2026-09-07-model-service-hub-foundation.md)：A1–A10，一致性、安全出站、持久预算与向量沙盒。
   - [2026-09-07-model-service-hub-llm.md](2026-09-07-model-service-hub-llm.md)：B1–B9，LLM 纳管、显式可选正式切题、生产预算与安全沙盒；默认规则、失败不自动切策略。
   - [2026-09-07-model-service-hub-observability.md](2026-09-07-model-service-hub-observability.md)：C1–C2，调用指标、保留期维护与审计大盘。

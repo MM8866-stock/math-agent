@@ -10,7 +10,7 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版；底座基线 `ddc1e67`，新增正式 LLM 切题方向已由用户确认。
 
-**Status:** 按用户要求与设计同步生成，待最终书面确认；未执行、不代表生产放行。
+**Status:** 已批准、执行中。A1 已有实现提交但尚未在本文标记为验收完成；逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，未提交改动不代表生产放行。
 
 ## Global Constraints
 

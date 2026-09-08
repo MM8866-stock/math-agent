@@ -1,6 +1,6 @@
 # 模型与 AI 服务中心重构设计规格 (Model & AI Service Hub Redesign Spec)
 
-> **状态：** 第四版——已纳入 Round 2 修订与用户确认的正式 LLM 切题方向，待最终书面确认和实施验证
+> **状态：** 第四版——已纳入 Round 2 修订与用户确认的正式 LLM 切题方向；已批准并执行中，逐任务完成状态以[实施总览](../plans/2026-09-07-model-service-hub-execution-overview.md)及验证证据为准
 >
 > **日期：** 2026-09-07
 >

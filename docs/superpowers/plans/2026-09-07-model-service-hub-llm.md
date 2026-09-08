@@ -10,7 +10,7 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版 §3.3 正式切题方向已获用户确认，安全底座基线为 `ddc1e67`。
 
-**Status:** 按用户要求同步生成，完整书面规格和计划待最终确认；尚未实施。
+**Status:** 已批准；等待 A10 底座联合验收后进入 B1。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，未提交改动不代表正式 LLM 路径可用。
 
 ## Global Constraints
 
