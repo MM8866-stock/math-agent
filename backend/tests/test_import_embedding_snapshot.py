@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
@@ -41,6 +41,25 @@ from app.utils.errors import BusinessError, http_status_for
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+async def _reset_model_graph(db_session) -> None:
+    """Remove committed test state in the same order as A1's RESTRICT graph."""
+
+    await db_session.execute(delete(ImportBatch))
+    await db_session.execute(delete(Paper))
+    await db_session.execute(delete(File))
+    await db_session.execute(
+        update(ModelPurposeControl).values(
+            mode="legacy",
+            active_binding_id=None,
+            generation=0,
+        )
+    )
+    await db_session.execute(delete(ModelBinding))
+    await db_session.execute(delete(ModelProviderRevision))
+    await db_session.execute(delete(ModelProvider))
+    await db_session.commit()
 
 
 @pytest.fixture(autouse=True)
@@ -235,27 +254,7 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
     assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
     assert all("key" not in key and "url" not in key for key in first_snapshot)
     assert all("key" not in key and "url" not in key for key in second_snapshot)
-    await db_session.execute(
-        delete(ImportBatch).where(ImportBatch.id.in_([first.batch_id, second.batch_id]))
-    )
-    await db_session.execute(
-        delete(Paper).where(Paper.id.in_([first.paper_id, second.paper_id]))
-    )
-    await db_session.execute(
-        delete(File).where(
-            File.storage_key.in_(
-                [
-                    "uploads/failed-replacement-first.pdf",
-                    "uploads/failed-replacement-second.pdf",
-                ]
-            )
-        )
-    )
-    await db_session.execute(delete(ModelBinding).where(ModelBinding.id == binding.id))
-    await db_session.execute(
-        delete(ModelProvider).where(ModelProvider.id == binding.provider_id)
-    )
-    await db_session.commit()
+    await _reset_model_graph(db_session)
 
 
 @pytest.mark.asyncio
@@ -279,12 +278,7 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     replacement_payload,
     expected_current_secret,
 ):
-    await db_session.execute(delete(ImportBatch))
-    await db_session.execute(delete(Paper))
-    await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
     current_key = Fernet.generate_key().decode()
     previous_key = Fernet.generate_key().decode()
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
@@ -330,12 +324,7 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     assert result.provider.version == 2
     assert decrypt_secret(historical_revision.api_key_ciphertext) == "test-key"
     assert decrypt_secret(current_revision.api_key_ciphertext) == expected_current_secret
-    await db_session.execute(delete(ImportBatch))
-    await db_session.execute(delete(Paper))
-    await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
 
 
 @pytest.mark.asyncio
@@ -343,12 +332,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     db_session,
     monkeypatch,
 ):
-    await db_session.execute(delete(ImportBatch))
-    await db_session.execute(delete(Paper))
-    await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
     current_key = Fernet.generate_key().decode()
     previous_key = Fernet.generate_key().decode()
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
@@ -404,12 +388,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     assert stored_provider.api_key_mask == "****-key"
     assert decrypt_secret(stored_history.api_key_ciphertext) == "historical-provider-key"
     assert result.provider.key_mask == "****-key"
-    await db_session.execute(delete(ImportBatch))
-    await db_session.execute(delete(Paper))
-    await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
 
 
 @pytest.mark.asyncio
