@@ -1,0 +1,254 @@
+"""用途控制、CAS 启用与显式配置来源。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import Identity
+from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_provider import ModelProvider
+from app.models.model_provider_revision import ModelProviderRevision
+from app.models.model_purpose_control import ModelPurposeControl
+from app.models.model_purpose_operation import ModelPurposeOperation
+from app.utils.errors import BusinessError, ErrorCode
+
+_ACTIVATE_OPERATION = "activate"
+
+
+@dataclass(frozen=True)
+class PurposeSelection:
+    purpose: str
+    mode: str
+    generation: int
+    binding_id: uuid.UUID | None
+    provider_revision_id: uuid.UUID | None
+
+
+def _request_hash(
+    binding_id: uuid.UUID,
+    expected_generation: int,
+    expected_active_binding_id: uuid.UUID | None,
+) -> str:
+    payload = {
+        "binding_id": str(binding_id),
+        "expected_generation": expected_generation,
+        "expected_active_binding_id": (
+            None if expected_active_binding_id is None else str(expected_active_binding_id)
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _load_control_or_unavailable(db: Session, purpose: str) -> ModelPurposeControl:
+    try:
+        control = db.get(ModelPurposeControl, purpose)
+    except Exception as exc:
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "Model purpose configuration is unavailable",
+        ) from exc
+    if control is None:
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "Model purpose control is missing",
+        )
+    return control
+
+
+def resolve_purpose(db: Session, purpose: str) -> PurposeSelection:
+    control = _load_control_or_unavailable(db, purpose)
+    if control.mode == "disabled":
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model purpose is disabled")
+    if control.mode == "managed":
+        if control.active_binding_id is None:
+            raise BusinessError(
+                ErrorCode.CONFIG_UNAVAILABLE,
+                "Managed purpose has no active binding",
+            )
+        binding = db.get(ModelBinding, control.active_binding_id)
+        if binding is None or binding.status is not ModelBindingStatus.active:
+            raise BusinessError(
+                ErrorCode.CONFIG_UNAVAILABLE,
+                "Managed purpose pointer is invalid",
+            )
+        return PurposeSelection(
+            purpose=purpose,
+            mode="managed",
+            generation=control.generation,
+            binding_id=binding.id,
+            provider_revision_id=binding.provider_revision_id,
+        )
+    return PurposeSelection(
+        purpose=purpose,
+        mode="legacy",
+        generation=control.generation,
+        binding_id=None,
+        provider_revision_id=None,
+    )
+
+
+def check_admission(db: Session, selection: PurposeSelection) -> PurposeSelection:
+    control = _load_control_or_unavailable(db, selection.purpose)
+    if control.mode == "disabled":
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model purpose is disabled")
+    if control.generation != selection.generation or control.mode != selection.mode:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Purpose selection is stale")
+    if selection.mode == "legacy":
+        return selection
+    binding = db.get(ModelBinding, selection.binding_id)
+    if binding is None or binding.status is not ModelBindingStatus.active:
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "Managed purpose pointer is invalid",
+        )
+    provider = db.get(ModelProvider, binding.provider_id)
+    revision = db.get(ModelProviderRevision, binding.provider_revision_id)
+    if provider is None or not provider.is_enabled:
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model provider is disabled")
+    if revision is None or revision.revoked_at is not None:
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model provider revision is revoked")
+    return selection
+
+
+def _find_operation(
+    db: Session,
+    *,
+    purpose: str,
+    actor_id: uuid.UUID,
+    idempotency_key: str,
+) -> ModelPurposeOperation | None:
+    return db.scalar(
+        select(ModelPurposeOperation).where(
+            ModelPurposeOperation.purpose == purpose,
+            ModelPurposeOperation.actor_id == actor_id,
+            ModelPurposeOperation.operation == _ACTIVATE_OPERATION,
+            ModelPurposeOperation.idempotency_key == idempotency_key,
+        )
+    )
+
+
+def activate_binding(
+    db: Session,
+    binding_id: uuid.UUID,
+    *,
+    expected_generation: int,
+    expected_active_binding_id: uuid.UUID | None,
+    actor: Identity,
+    idempotency_key: str,
+) -> dict[str, object]:
+    binding = db.get(ModelBinding, binding_id)
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    request_hash = _request_hash(
+        binding_id, expected_generation, expected_active_binding_id
+    )
+    existing = _find_operation(
+        db,
+        purpose=binding.purpose,
+        actor_id=actor.user_id,
+        idempotency_key=idempotency_key,
+    )
+    if existing is not None:
+        if existing.request_hash != request_hash:
+            raise BusinessError(
+                ErrorCode.IDEMPOTENCY_CONFLICT,
+                "Idempotency key was reused with a different activate request",
+            )
+        return dict(existing.result)
+
+    control = db.scalar(
+        select(ModelPurposeControl)
+        .where(ModelPurposeControl.purpose == binding.purpose)
+        .with_for_update()
+    )
+    if control is None:
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "Model purpose control is missing",
+        )
+    existing = _find_operation(
+        db,
+        purpose=binding.purpose,
+        actor_id=actor.user_id,
+        idempotency_key=idempotency_key,
+    )
+    if existing is not None:
+        if existing.request_hash != request_hash:
+            raise BusinessError(
+                ErrorCode.IDEMPOTENCY_CONFLICT,
+                "Idempotency key was reused with a different activate request",
+            )
+        return dict(existing.result)
+    if (
+        control.generation != expected_generation
+        or control.active_binding_id != expected_active_binding_id
+    ):
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Purpose generation conflict",
+            details={"current_generation": control.generation},
+        )
+
+    lock_ids = [binding.id]
+    if control.active_binding_id is not None and control.active_binding_id != binding.id:
+        lock_ids.append(control.active_binding_id)
+    for locked_id in sorted(lock_ids):
+        db.scalar(
+            select(ModelBinding)
+            .where(ModelBinding.id == locked_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    binding = db.get(ModelBinding, binding_id)
+    if binding is None or binding.status is not ModelBindingStatus.ready:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is not ready")
+    provider = db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == binding.provider_id)
+        .with_for_update()
+    )
+    revision = db.get(ModelProviderRevision, binding.provider_revision_id)
+    if provider is None or not provider.is_enabled:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider is disabled")
+    if revision is None or revision.revoked_at is not None:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider revision is revoked")
+
+    if control.active_binding_id is not None and control.active_binding_id != binding.id:
+        previous = db.get(ModelBinding, control.active_binding_id)
+        if previous is not None:
+            previous.status = ModelBindingStatus.retired
+            previous.updated_by = actor.user_id
+            db.flush()
+    binding.status = ModelBindingStatus.active
+    binding.effective_at = datetime.now(timezone.utc)
+    binding.updated_by = actor.user_id
+    control.mode = "managed"
+    control.active_binding_id = binding.id
+    control.generation = control.generation + 1
+    control.updated_by = actor.user_id
+    result = {
+        "binding_id": str(binding.id),
+        "generation": control.generation,
+        "active_binding_id": str(binding.id),
+    }
+    db.add(
+        ModelPurposeOperation(
+            purpose=binding.purpose,
+            actor_id=actor.user_id,
+            operation=_ACTIVATE_OPERATION,
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+            result=result,
+        )
+    )
+    db.flush()
+    return result

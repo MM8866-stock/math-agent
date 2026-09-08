@@ -15,6 +15,7 @@ from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.model_provider_revision import ModelProviderRevision
 from app.models.audit_event import AuditEvent
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
@@ -180,11 +181,23 @@ async def create_question_embedding_draft(
             ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE
         )
     )
+    revision = await db.scalar(
+        select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    if revision is None:
+        raise BusinessError(
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            "Model provider revision is unavailable",
+        )
     binding_id = uuid.uuid4()
     binding = ModelBinding(
         id=binding_id,
         purpose=QUESTION_EMBEDDING_PURPOSE,
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name=body.model_name,
         parameters=body.parameters.model_dump(mode="json"),
         embedding_version=(

@@ -365,6 +365,7 @@ async def test_similar_questions_use_same_embedding_version(
         ModelBinding(
             purpose="question_embedding",
             provider_id=binding.provider_id,
+            provider_revision_id=binding.provider_revision_id,
             model_name=binding.model_name,
             parameters=binding.parameters,
             embedding_version=retired_version,

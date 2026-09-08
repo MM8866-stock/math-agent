@@ -34,6 +34,7 @@ from app.models import (
     ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
+    ModelPurposeControl,
 )
 import app.models  # noqa: F401 - register ORM models on Base.metadata
 
@@ -116,6 +117,21 @@ def _truncate_business_tables() -> None:
                 connection.execute(
                     text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
                 )
+            if connection.execute(text("SELECT to_regclass('model_purpose_controls')")).scalar():
+                for purpose in (
+                    "question_embedding",
+                    "llm_analyzer",
+                    "llm_auditor",
+                    "mineru_ocr",
+                ):
+                    connection.execute(
+                        text(
+                            "INSERT INTO model_purpose_controls "
+                            "(purpose, mode, generation, active_binding_id) "
+                            "VALUES (:purpose, 'legacy', 0, NULL)"
+                        ),
+                        {"purpose": purpose},
+                    )
     finally:
         cleanup_engine.dispose()
 
@@ -175,20 +191,21 @@ async def active_embedding_binding(clean_business_tables):
     async with TestSessionLocal() as session:
         session.add(provider)
         await session.flush()
-        session.add(
-            ModelProviderRevision(
-                provider_id=provider.id,
-                provider_version=provider.version,
-                provider_type=provider.provider_type,
-                api_base_url=provider.api_base_url,
-                api_key_ciphertext=provider.api_key_ciphertext,
-                api_key_mask=provider.api_key_mask,
-                created_by=USER_ID,
-            )
+        revision = ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
         )
+        session.add(revision)
+        await session.flush()
         binding = ModelBinding(
             purpose="question_embedding",
             provider_id=provider.id,
+            provider_revision_id=revision.id,
             model_name="Qwen/Qwen3-Embedding-8B",
             parameters={
                 "dimension": 1024,
@@ -210,6 +227,12 @@ async def active_embedding_binding(clean_business_tables):
             updated_by=USER_ID,
         )
         session.add(binding)
+        await session.flush()
+        control = await session.get(ModelPurposeControl, "question_embedding")
+        if control is not None:
+            control.mode = "managed"
+            control.generation = max(int(control.generation), 1)
+            control.active_binding_id = binding.id
         await session.commit()
         yield binding.id
 

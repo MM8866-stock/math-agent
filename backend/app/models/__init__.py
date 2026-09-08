@@ -18,6 +18,8 @@ from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, Im
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
+from app.models.model_purpose_control import ModelPurposeControl, ModelPurposeMode
+from app.models.model_purpose_operation import ModelPurposeOperation
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.processing_artifact import ProcessingArtifact
@@ -48,6 +50,9 @@ __all__ = [
     "ModelBindingStatus",
     "ModelProvider",
     "ModelProviderRevision",
+    "ModelPurposeControl",
+    "ModelPurposeMode",
+    "ModelPurposeOperation",
     "Paper",
     "PaperQuestion",
     "ProcessingArtifact",

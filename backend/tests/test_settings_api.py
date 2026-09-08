@@ -11,7 +11,7 @@ import pytest_asyncio
 import httpx
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 
 from app.config import settings
 from app.database import get_async_session
@@ -20,6 +20,8 @@ from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
+from app.models.model_purpose_control import ModelPurposeControl
+from app.models.model_purpose_operation import ModelPurposeOperation
 from app.models.review_policy import ReviewPolicy
 from app.services.secrets import decrypt_secret, encrypt_secret
 from app.utils.errors import BusinessError
@@ -28,6 +30,39 @@ from tests.conftest import TestSessionLocal
 
 ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
+
+
+async def _ensure_revision(session, provider) -> ModelProviderRevision:
+    revision = await session.scalar(
+        select(ModelProviderRevision)
+        .where(ModelProviderRevision.provider_id == provider.id)
+        .order_by(ModelProviderRevision.provider_version.desc())
+    )
+    if revision is not None:
+        return revision
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=provider.updated_by,
+    )
+    session.add(revision)
+    await session.flush()
+    return revision
+
+
+async def _mark_managed_if_active(session, binding: ModelBinding) -> None:
+    if binding.status is not ModelBindingStatus.active:
+        return
+    control = await session.get(ModelPurposeControl, binding.purpose)
+    if control is None:
+        return
+    control.mode = "managed"
+    control.generation = max(int(control.generation), 1)
+    control.active_binding_id = binding.id
 
 DEFAULT_POLICY = {
     "auto_approve_enabled": True,
@@ -96,7 +131,16 @@ async def clean_settings_tables(setup_database):
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
         await session.execute(delete(EmbeddingRebuildJob))
+        await session.execute(delete(ModelPurposeOperation))
+        await session.execute(
+            update(ModelPurposeControl).values(
+                mode="legacy",
+                active_binding_id=None,
+                generation=0,
+            )
+        )
         await session.execute(delete(ModelBinding))
+        await session.execute(delete(ModelProviderRevision))
         await session.execute(delete(ModelProvider))
         await session.execute(delete(ReviewPolicy))
         await session.commit()
@@ -104,7 +148,16 @@ async def clean_settings_tables(setup_database):
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
         await session.execute(delete(EmbeddingRebuildJob))
+        await session.execute(delete(ModelPurposeOperation))
+        await session.execute(
+            update(ModelPurposeControl).values(
+                mode="legacy",
+                active_binding_id=None,
+                generation=0,
+            )
+        )
         await session.execute(delete(ModelBinding))
+        await session.execute(delete(ModelProviderRevision))
         await session.execute(delete(ModelProvider))
         await session.execute(delete(ReviewPolicy))
         await session.commit()
@@ -1335,9 +1388,11 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
     )
     db_session.add(provider)
     await db_session.flush()
+    revision = await _ensure_revision(db_session, provider)
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=_binding_draft(str(provider.id))["parameters"],
         config_version=1,
@@ -1438,9 +1493,11 @@ async def _seed_direct_binding(db_session, *, ciphertext: bytes):
     )
     db_session.add(provider)
     await db_session.flush()
+    revision = await _ensure_revision(db_session, provider)
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=_binding_draft(str(provider.id))["parameters"],
         config_version=1,
@@ -1687,27 +1744,32 @@ async def _insert_binding(
     status: ModelBindingStatus,
     purpose: str = "question_embedding",
 ) -> uuid.UUID:
-    binding = ModelBinding(
-        purpose=purpose,
-        provider_id=provider_id,
-        model_name="Qwen/Qwen3-Embedding-8B",
-        parameters={
-            "dimension": 1024,
-            "encoding_format": "float",
-            "batch_size": 16,
-            "max_concurrency": 4,
-            "timeout_seconds": 30,
-            "max_attempts": 3,
-            "vector_text_version": "question-v1",
-            "api_path": "/embeddings",
-        },
-        config_version=1,
-        status=status,
-        created_by=ADMIN_ID,
-        updated_by=ADMIN_ID,
-    )
     async with TestSessionLocal() as session:
+        provider = await session.get(ModelProvider, provider_id)
+        revision = await _ensure_revision(session, provider)
+        binding = ModelBinding(
+            purpose=purpose,
+            provider_id=provider_id,
+            provider_revision_id=revision.id,
+            model_name="Qwen/Qwen3-Embedding-8B",
+            parameters={
+                "dimension": 1024,
+                "encoding_format": "float",
+                "batch_size": 16,
+                "max_concurrency": 4,
+                "timeout_seconds": 30,
+                "max_attempts": 3,
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+            },
+            config_version=1,
+            status=status,
+            created_by=ADMIN_ID,
+            updated_by=ADMIN_ID,
+        )
         session.add(binding)
+        await session.flush()
+        await _mark_managed_if_active(session, binding)
         await session.commit()
     return binding.id
 

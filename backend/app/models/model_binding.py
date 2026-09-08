@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -45,6 +45,12 @@ class ModelBinding(Base):
             unique=True,
             postgresql_where=text("status = 'active'"),
         ),
+        ForeignKeyConstraint(
+            ["provider_revision_id", "provider_id"],
+            ["model_provider_revisions.id", "model_provider_revisions.provider_id"],
+            name="fk_model_bindings_revision_provider",
+            ondelete="RESTRICT",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -56,6 +62,11 @@ class ModelBinding(Base):
         ForeignKey("model_providers.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    provider_revision_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        nullable=False,
+    )
+    migration_evidence: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     model_name: Mapped[str] = mapped_column(String(256), nullable=False)
     parameters: Mapped[dict] = mapped_column(JSONB, nullable=False)
     embedding_version: Mapped[str] = mapped_column(

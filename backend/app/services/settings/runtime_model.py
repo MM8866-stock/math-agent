@@ -6,7 +6,6 @@ active 绑定时保持零写入、零网络、零密钥替换。所有返回结�
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Literal, Protocol
 
 from sqlalchemy import func, select
@@ -28,7 +27,6 @@ from app.schemas.settings import (
     QuestionEmbeddingDraftCreate,
     QuestionEmbeddingParameters,
 )
-from app.services.audit import append_audit_event
 from app.services.settings.model_bindings import (
     create_question_embedding_draft,
     test_model_binding,
@@ -255,25 +253,27 @@ async def _activate_ready_binding(
 ) -> ModelBinding:
     """空库场景下把 ready 绑定内联激活；零题目时无需排队重建。"""
 
-    binding = await db.get(ModelBinding, binding_id)
-    if binding is None or binding.status != ModelBindingStatus.ready:
-        raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
-            "Temporary embedding binding is not ready to activate",
+    from app.models.model_purpose_control import ModelPurposeControl
+    from app.services.settings.purpose_controls import activate_binding
+
+    def _activate(sync_db):
+        control = sync_db.get(ModelPurposeControl, _QUESTION_EMBEDDING_PURPOSE)
+        if control is None:
+            raise BusinessError(
+                ErrorCode.CONFIG_UNAVAILABLE,
+                "Model purpose control is missing",
+            )
+        activate_binding(
+            sync_db,
+            binding_id,
+            expected_generation=control.generation,
+            expected_active_binding_id=control.active_binding_id,
+            actor=actor,
+            idempotency_key=f"runtime-bootstrap:{binding_id}",
         )
-    binding.status = ModelBindingStatus.active
-    binding.effective_at = datetime.now(timezone.utc)
-    binding.updated_by = actor.user_id
-    await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.activated",
-        actor=actor,
-        changes={"status": {"old": "ready", "new": "active"}},
-        evidence={"question_count": 0},
-    )
+        return sync_db.get(ModelBinding, binding_id)
+
+    binding = await db.run_sync(_activate)
     await db.commit()
     await db.refresh(binding)
     return binding

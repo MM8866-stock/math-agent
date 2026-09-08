@@ -20,6 +20,7 @@ from app.models import (
     ImportJobStatus,
     ModelBinding,
     ModelBindingStatus,
+    ModelPurposeControl,
     Question,
     QuestionEmbedding,
 )
@@ -40,6 +41,14 @@ def create_embedding_rebuild(
     actor: Identity,
 ):
     _require_admin(actor)
+    peeked = db.get(ModelBinding, binding_id)
+    if peeked is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    control = db.scalar(
+        select(ModelPurposeControl)
+        .where(ModelPurposeControl.purpose == peeked.purpose)
+        .with_for_update()
+    )
     new_binding = db.scalar(
         select(ModelBinding).where(ModelBinding.id == binding_id).with_for_update()
     )
@@ -70,6 +79,11 @@ def create_embedding_rebuild(
         new_binding.status = ModelBindingStatus.active
         new_binding.effective_at = datetime.now(timezone.utc)
         new_binding.updated_by = actor.user_id
+        if control is not None:
+            control.mode = "managed"
+            control.active_binding_id = new_binding.id
+            control.generation = control.generation + 1
+            control.updated_by = actor.user_id
         db.add(
             _audit(
                 new_binding.id,
@@ -882,6 +896,11 @@ def _try_atomic_switch(db, rebuild_id: uuid.UUID):
     db.flush()
     new_binding.status = ModelBindingStatus.active
     new_binding.effective_at = datetime.now(timezone.utc)
+    control = db.get(ModelPurposeControl, new_binding.purpose)
+    if control is not None:
+        control.mode = "managed"
+        control.active_binding_id = new_binding.id
+        control.generation = control.generation + 1
     rebuild.status = EmbeddingRebuildStatus.completed
     rebuild.failed_count = 0
     rebuild.progress = Decimal("1")

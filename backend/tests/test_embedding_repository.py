@@ -23,6 +23,7 @@ from app.models import (
     ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
+    ModelPurposeControl,
     Paper,
     Question,
     QuestionCandidate,
@@ -451,6 +452,7 @@ def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_fac
         replacement = ModelBinding(
             purpose="question_embedding",
             provider_id=old_binding.provider_id,
+            provider_revision_id=old_binding.provider_revision_id,
             model_name="Qwen/Qwen3-Embedding-8B",
             parameters={**old_binding.parameters, "vector_text_version": "embedding-v2"},
             config_version=2,
@@ -461,6 +463,9 @@ def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_fac
         )
         session.add(replacement)
         session.flush()
+        control = session.get(ModelPurposeControl, "question_embedding")
+        if control is not None:
+            control.active_binding_id = replacement.id
         _add_question_embedding(session, embedding_version="embedding-v2")
         job.stage_inputs = {
             "embedding_binding_snapshot": snapshot.to_stage_state(),
@@ -587,10 +592,22 @@ def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch
         )
         session.add(replacement_provider)
         session.flush()
+        replacement_revision = ModelProviderRevision(
+            provider_id=replacement_provider.id,
+            provider_version=replacement_provider.version,
+            provider_type=replacement_provider.provider_type,
+            api_base_url=replacement_provider.api_base_url,
+            api_key_ciphertext=replacement_provider.api_key_ciphertext,
+            api_key_mask=replacement_provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(replacement_revision)
+        session.flush()
         session.add(
             ModelBinding(
                 purpose="question_embedding",
                 provider_id=replacement_provider.id,
+                provider_revision_id=replacement_revision.id,
                 model_name="Qwen/Qwen3-Embedding-8B",
                 parameters={
                     **old_binding.parameters,
@@ -910,9 +927,21 @@ def _seed_job(session, *, candidate_count: int):
     )
     session.add_all([job, provider])
     session.flush()
+    provider_revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(provider_revision)
+    session.flush()
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=provider_revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={
             "dimension": 1024,
@@ -942,17 +971,11 @@ def _seed_job(session, *, candidate_count: int):
     ]
     session.add_all([binding, *candidates])
     session.flush()
-    provider_revision = ModelProviderRevision(
-        provider_id=provider.id,
-        provider_version=provider.version,
-        provider_type=provider.provider_type,
-        api_base_url=provider.api_base_url,
-        api_key_ciphertext=provider.api_key_ciphertext,
-        api_key_mask=provider.api_key_mask,
-        created_by=USER_ID,
-    )
-    session.add(provider_revision)
-    session.flush()
+    control = session.get(ModelPurposeControl, "question_embedding")
+    if control is not None:
+        control.mode = "managed"
+        control.generation = max(int(control.generation), 1)
+        control.active_binding_id = binding.id
     snapshot = EmbeddingBindingSnapshot.from_models(binding, provider_revision)
     job.stage_inputs = {"embedding_binding_snapshot": snapshot.to_stage_state()}
     session.commit()

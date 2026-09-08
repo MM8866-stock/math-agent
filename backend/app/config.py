@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     # 模型服务 API Key 的 Fernet 主密钥；开发环境可暂不配置。
     MODEL_SECRET_ENCRYPTION_KEY: str = ""
     MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: list[str] = Field(default_factory=list)
+    # 完整 A 阶段完成前关闭新的模型中心写入 API；读取仍走显式用途控制。
+    MODEL_HUB_ENABLED: bool = False
 
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。

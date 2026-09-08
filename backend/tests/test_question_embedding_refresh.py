@@ -22,6 +22,7 @@ from app.models import (
     ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
+    ModelPurposeControl,
     Paper,
     Question,
     QuestionCandidate,
@@ -566,6 +567,7 @@ def test_quarantined_active_keeps_trusted_frozen_candidate_reconciliation(
         quarantined = ModelBinding(
             purpose="question_embedding",
             provider_id=provider.id,
+            provider_revision_id=revision.id,
             model_name=old_binding.model_name,
             parameters=dict(old_binding.parameters),
             embedding_version=f"question-v1:binding:{uuid.uuid4()}",
@@ -577,6 +579,9 @@ def test_quarantined_active_keeps_trusted_frozen_candidate_reconciliation(
             updated_by=USER_ID,
         )
         session.add(quarantined)
+        control = session.get(ModelPurposeControl, "question_embedding")
+        if control is not None:
+            control.active_binding_id = quarantined.id
         session.commit()
 
         assert stale_embedding_ids(session) == ([], [candidate.id])
@@ -600,6 +605,7 @@ def _runtime(session):
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={
             "dimension": 1024,
@@ -621,6 +627,11 @@ def _runtime(session):
     )
     session.add(binding)
     session.flush()
+    control = session.get(ModelPurposeControl, "question_embedding")
+    if control is not None:
+        control.mode = "managed"
+        control.generation = max(int(control.generation), 1)
+        control.active_binding_id = binding.id
     return provider, revision, binding
 
 

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpcore
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1032,6 +1032,11 @@ async def delete_model_provider(
     provider_id_value = provider.id
     old_values = _auditable_values(provider)
     key_mask = provider.api_key_mask
+    await db.execute(
+        delete(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == provider.id
+        )
+    )
     await db.delete(provider)
     await db.flush()
     await append_audit_event(

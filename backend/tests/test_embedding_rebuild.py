@@ -17,6 +17,8 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderRevision,
+    ModelPurposeControl,
     Paper,
     Question,
     QuestionEmbedding,
@@ -67,6 +69,17 @@ def _bindings(session):
     )
     session.add(provider)
     session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.flush()
     parameters = {
         "dimension": 1024,
         "encoding_format": "float",
@@ -81,6 +94,7 @@ def _bindings(session):
     old = ModelBinding(
         purpose=purpose,
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={**parameters, "vector_text_version": "question-v1"},
         config_version=1,
@@ -91,6 +105,7 @@ def _bindings(session):
     new = ModelBinding(
         purpose=purpose,
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={**parameters, "vector_text_version": "question-v1"},
         config_version=2,
@@ -1373,6 +1388,17 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     )
     db_session.add(provider)
     await db_session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    db_session.add(revision)
+    await db_session.flush()
     parameters = {
         "dimension": 1024,
         "encoding_format": "float",
@@ -1384,6 +1410,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     old = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=parameters,
         config_version=101,
@@ -1394,6 +1421,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     new = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=parameters,
         config_version=102,
@@ -1408,6 +1436,12 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
         quality_status=QuestionQuality.active,
     )
     db_session.add_all([old, new, question])
+    await db_session.flush()
+    control = await db_session.get(ModelPurposeControl, "question_embedding")
+    if control is not None:
+        control.mode = "managed"
+        control.generation = max(int(control.generation), 1)
+        control.active_binding_id = old.id
     await db_session.commit()
     calls = []
 

@@ -1,0 +1,36 @@
+"""模型服务中心新增 DTO；旧 settings schema 只做兼容转换。"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _StrictModelHubModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class PurposeSelection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    purpose: str
+    mode: Literal["legacy", "managed", "disabled"]
+    generation: int
+    binding_id: uuid.UUID | None
+    provider_revision_id: uuid.UUID | None
+
+
+class ModelBindingActivateRequest(_StrictModelHubModel):
+    version: int = Field(ge=1, strict=True)
+    expected_generation: int | None = Field(default=None, ge=0, strict=True)
+    expected_active_binding_id: uuid.UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128, strict=True)
+
+
+class ActivateBindingResult(_StrictModelHubModel):
+    binding_id: uuid.UUID
+    generation: int = Field(ge=0)
+    active_binding_id: uuid.UUID
+    result: dict[str, Any]
