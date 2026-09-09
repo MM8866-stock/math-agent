@@ -1,11 +1,8 @@
 """ImportJob 取消与重试控制。"""
 
-from sqlalchemy import select
-
 from app.models import (
     AuditEvent,
     ImportBatch,
-    ImportJob,
     ImportJobStatus,
     ImportJobType,
 )
@@ -13,12 +10,13 @@ from app.services.settings.binding_references import (
     acquire_snapshot_reference,
     invalidate_and_release_owner,
     refresh_reference_for_retry,
+    lock_import_job_scope,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
 
 async def cancel_job(db, *, job_id, identity):
-    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
+    job = await db.run_sync(lambda session: lock_import_job_scope(session, job_id))
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     await _assert_control_permission(db, job, identity)
@@ -42,7 +40,7 @@ async def cancel_job(db, *, job_id, identity):
 
 
 async def retry_job(db, *, job_id, identity):
-    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
+    job = await db.run_sync(lambda session: lock_import_job_scope(session, job_id))
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     if job.status is not ImportJobStatus.failed:

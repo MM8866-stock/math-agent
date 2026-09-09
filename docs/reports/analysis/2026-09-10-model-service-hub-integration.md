@@ -45,3 +45,26 @@ GREEN：以下命令 203 passed；ruff 通过。
 .venv/bin/python -m pytest tests/test_model_hub_gate_contracts.py tests/test_model_purpose_controls.py tests/test_settings_api.py tests/test_embedding_rebuild.py tests/test_runtime_model_config.py -q --tb=short
 .venv/bin/ruff check app/ tests/model_hub_support.py tests/test_model_hub_gate_contracts.py
 ```
+
+## A2 引用与清理修复
+
+A1 DTO/证据提交：`5e3ec4e`。
+导入 worker 冻结引用令牌，在每次实际出站、写回及失败状态写入时核验；
+旧执行者不能读取新令牌后冒充当前执行者。取消、重试、dispatcher 与 embedding
+阶段先锁用途和绑定再锁任务。持久 owner 必须存在，且绑定和 revision 与其快照匹配；
+释放操作刷新并锁定引用，已释放的历史引用不允许复活。
+
+清理数据库函数每批最多删除 1000 行，编排层逐批提交；真实 1500 行崩溃用例
+确认首批提交后保持 cleaning/剩余 500，恢复只删剩余行，重复执行返回 0。
+相似题入口使用控制行准入，60 秒引用租约、45 秒总 deadline，过期结果不返回。
+
+RED：5 项引用/清理缺陷、2 项检索入口缺陷、2 项旧 worker 继续发送/覆盖状态缺陷已分别复现。
+GREEN：2026-09-10 以下串行集成命令 133 passed，无 skip；ruff/diff check 通过。
+
+```sh
+.venv/bin/python -m pytest tests/test_binding_reference_fencing.py tests/test_binding_references.py tests/test_reference_entrypoints.py tests/test_model_hub_gate_contracts.py tests/test_import_embedding_snapshot.py tests/test_embedding_repository.py tests/test_embedding_rebuild.py tests/test_question_embedding_refresh.py tests/test_import_control_api.py tests/test_import_job_pipeline.py tests/test_question_api.py -q --tb=short
+.venv/bin/ruff check app/ tests/test_binding_reference_fencing.py tests/test_reference_entrypoints.py
+```
+
+后续整合重点仍是 A3：后台刷新当前仍持题目锁调用 embed、正式发布尚未消费新协议，
+以及编辑/删除/重处理的全入口锁顺序；不以本批通过认定这些路径已完成。

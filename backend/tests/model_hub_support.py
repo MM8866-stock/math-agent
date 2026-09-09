@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import hashlib
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from alembic import command
@@ -57,6 +58,7 @@ def record_binding_test(session, binding) -> None:
         entity_type="model_binding", entity_id=binding.id,
         action="model_binding.test_succeeded", actor_user_id=binding.created_by,
         actor_role="admin", evidence={"config_hash": digest, "provider_revision_id": str(binding.provider_revision_id)},
+        created_at=datetime.now(timezone.utc),
     ))
     session.flush()
 

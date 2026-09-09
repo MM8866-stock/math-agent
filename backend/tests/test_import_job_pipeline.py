@@ -30,7 +30,7 @@ from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 
 @pytest.fixture
-def sync_session_factory(setup_database):
+def sync_session_factory(setup_database, clean_business_tables):
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:

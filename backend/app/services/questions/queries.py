@@ -1,5 +1,6 @@
 """共享题库题目查询投影。"""
 
+import asyncio
 import uuid
 from datetime import timedelta
 
@@ -9,7 +10,6 @@ from app.models import (
     AuditEvent,
     ImportJob,
     ModelBinding,
-    ModelBindingStatus,
     Paper,
     PaperQuestion,
     Question,
@@ -28,6 +28,7 @@ from app.services.settings.binding_references import (
     release_reference,
     utcnow,
 )
+from app.services.settings.purpose_controls import check_admission, resolve_purpose
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -194,14 +195,24 @@ async def duplicate_candidates(db, question_id: uuid.UUID):
     }
 
 
+SEARCH_DEADLINE_SECONDS = 45
+
+
 async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
+    try:
+        async with asyncio.timeout(SEARCH_DEADLINE_SECONDS):
+            return await _similar_questions(db, question_id, limit=limit)
+    except TimeoutError:
+        await db.rollback()
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Search deadline expired; retry the request", details={"retryable": True}) from None
+
+
+async def _similar_questions(db, question_id: uuid.UUID, *, limit=10):
     source_question = await question_or_404(db, question_id)
-    namespace_owner = await db.scalar(
-        select(ModelBinding).where(
-            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
-            ModelBinding.status == ModelBindingStatus.active,
-        )
-    )
+    source_type, source_has_options = source_question.question_type, bool(source_question.options_json)
+    selection = await db.run_sync(lambda session: resolve_purpose(session, QUESTION_EMBEDDING_PURPOSE))
+    await db.run_sync(lambda session: check_admission(session, selection))
+    namespace_owner = await db.get(ModelBinding, selection.binding_id) if selection.binding_id else None
     if namespace_owner is None:
         raise BusinessError(
             ErrorCode.MODEL_NOT_CONFIGURED,
@@ -217,6 +228,7 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
     owner_id = uuid.uuid4()
     binding_id = namespace_owner.id
     revision_id = namespace_owner.provider_revision_id
+    namespace = namespace_owner.embedding_version
     expires_at = utcnow() + timedelta(seconds=60)
 
     def _acquire(session):
@@ -232,11 +244,13 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
 
     handle = await db.run_sync(_acquire)
     try:
+        await db.commit()
+        await db.run_sync(lambda session: check_reference(session, handle.id, handle.execution_token))
         source_embedding = await db.scalar(
             select(QuestionEmbedding).where(
                 QuestionEmbedding.question_id == question_id,
                 QuestionEmbedding.embedding_version
-                == namespace_owner.embedding_version,
+                == namespace,
             )
         )
         if source_embedding is None:
@@ -268,25 +282,28 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
                     **serialize_question(question, summary=True),
                     "similarity": max(0.0, min(1.0, 1.0 - float(row_distance))),
                     "structural_match": (
-                        question.question_type is source_question.question_type
+                        question.question_type is source_type
                     ),
                     "differences": {
                         "question_type": (
                             None
-                            if question.question_type is source_question.question_type
+                            if question.question_type is source_type
                             else {
-                                "source": source_question.question_type.value,
+                                "source": source_type.value,
                                 "target": question.question_type.value,
                             }
                         ),
                         "has_options": bool(question.options_json)
-                        != bool(source_question.options_json),
+                        != source_has_options,
                     },
                 }
                 for question, row_distance in rows
             ],
             "embedding_version": source_embedding.embedding_version,
         }
+    except BaseException:
+        await db.rollback()
+        raise
     finally:
 
         def _release(session) -> None:
@@ -301,6 +318,7 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
                 return
 
         await db.run_sync(_release)
+        await db.commit()
 
 
 async def question_audit_events(db, question_id: uuid.UUID):

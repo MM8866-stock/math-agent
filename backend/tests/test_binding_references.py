@@ -208,6 +208,7 @@ def test_acquire_wins_cleanup_race(sync_session_factory):
     observer = factory()
     try:
         _current, retired, revision = _seed_namespace(t1)
+        job = _failed_job(t1, retired, revision)
         t1.commit()
         started = Event()
         finished = Event()
@@ -233,7 +234,7 @@ def test_acquire_wins_cleanup_race(sync_session_factory):
             binding_id=retired.id,
             provider_revision_id=revision.id,
             owner_type="import_job",
-            owner_id=uuid.uuid4(),
+            owner_id=job.id,
             execution_token=uuid.uuid4(),
             expires_at=None,
         )

@@ -13,6 +13,10 @@ from app.api.dependencies import Identity, UserRole
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_reference import ModelBindingReference
 from app.models.model_purpose_control import ModelPurposeControl
+from app.models.model_provider_revision import ModelProviderRevision
+from app.models.import_job import ImportJob
+from app.models.import_batch import ImportBatch
+from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.question_embedding import QuestionEmbedding
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -42,12 +46,16 @@ def _require_admin(actor: Identity) -> None:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator role required")
 
 
-def _lock_purpose(db: Session, purpose: str) -> ModelPurposeControl | None:
-    return db.scalar(
+def _lock_purpose(db: Session, purpose: str) -> ModelPurposeControl:
+    control = db.scalar(
         select(ModelPurposeControl)
         .where(ModelPurposeControl.purpose == purpose)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    if control is None:
+        raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "Model purpose control is missing")
+    return control
 
 
 def _lock_binding(db: Session, binding_id: uuid.UUID) -> ModelBinding:
@@ -60,6 +68,73 @@ def _lock_binding(db: Session, binding_id: uuid.UUID) -> ModelBinding:
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     return binding
+
+
+def lock_import_job_scope(db: Session, job_id: uuid.UUID) -> ImportJob | None:
+    inputs = db.scalar(select(ImportJob.stage_inputs).where(ImportJob.id == job_id))
+    snapshot = (inputs or {}).get("embedding_binding_snapshot")
+    if isinstance(snapshot, dict) and snapshot.get("binding_id"):
+        try:
+            binding_id = uuid.UUID(str(snapshot["binding_id"]))
+        except (ValueError, TypeError):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid embedding snapshot") from None
+        purpose = db.scalar(select(ModelBinding.purpose).where(ModelBinding.id == binding_id))
+        if purpose is None:
+            raise BusinessError(ErrorCode.SNAPSHOT_EXPIRED, "Embedding snapshot binding is missing", details={"retryable": False})
+        _lock_purpose(db, purpose)
+        _lock_binding(db, binding_id)
+    return db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+
+
+def _owner(db: Session, owner_type: str, owner_id: uuid.UUID):
+    model = {"import_job": ImportJob, "import_batch": ImportBatch, "rebuild": EmbeddingRebuildJob}.get(owner_type)
+    return db.get(model, owner_id, with_for_update=True, populate_existing=True) if model else None
+
+
+def _validate_owner(db: Session, binding: ModelBinding, revision_id: uuid.UUID, owner_type: str, owner_id: uuid.UUID) -> None:
+    revision = db.get(ModelProviderRevision, revision_id, populate_existing=True)
+    if revision is None or revision.provider_id != binding.provider_id:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Reference revision does not belong to binding provider")
+    if owner_type == "search":
+        return
+    owner = _owner(db, owner_type, owner_id)
+    if owner is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Reference owner not found")
+    if owner_type == "rebuild":
+        matches = owner.new_binding_id == binding.id and revision_id == binding.provider_revision_id
+    else:
+        inputs = owner.stage_inputs if owner_type == "import_job" else owner.input_payload
+        snapshot = (inputs or {}).get("embedding_binding_snapshot") or {}
+        matches = (snapshot.get("binding_id") == str(binding.id)
+                   and snapshot.get("provider_revision_id") == str(revision_id))
+    if not matches:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Reference does not match owner snapshot")
+    if owner_type in {"import_job", "rebuild"} and owner.status.value in {"cancelled", "succeeded", "completed", "skipped_duplicate"}:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Reference owner is terminal")
+
+
+def _lock_reference(db: Session, reference_id: uuid.UUID) -> ModelBindingReference:
+    scope = db.execute(select(
+        ModelBindingReference.binding_id, ModelBindingReference.owner_type,
+        ModelBindingReference.owner_id, ModelBinding.purpose,
+    ).join(ModelBinding, ModelBinding.id == ModelBindingReference.binding_id)
+      .where(ModelBindingReference.id == reference_id)).one_or_none()
+    if scope is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
+    _lock_purpose(db, scope.purpose)
+    _lock_binding(db, scope.binding_id)
+    _owner(db, scope.owner_type, scope.owner_id)
+    return db.get(ModelBindingReference, reference_id, with_for_update=True, populate_existing=True)
+
+
+def _check_owner_actor(db: Session, reference: ModelBindingReference, actor: Identity) -> None:
+    if actor.role is UserRole.admin:
+        return
+    owner = _owner(db, reference.owner_type, reference.owner_id)
+    if reference.owner_type == "import_job" and owner is not None:
+        owner = db.get(ImportBatch, owner.batch_id)
+    if owner is None or getattr(owner, "created_by", None) != actor.user_id:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "Reference owner permission required")
 
 
 def _expired(reference: ModelBindingReference, now: datetime) -> bool:
@@ -127,6 +202,7 @@ def invalidate_and_release_owner(
     reference = find_owner_reference(db, owner_type=owner_type, owner_id=owner_id)
     if reference is None or reference.released_at is not None:
         return
+    reference = _lock_reference(db, reference.id)
     token = uuid.uuid4()
     reference.execution_token = token
     db.flush()
@@ -143,6 +219,7 @@ def release_owner_reference(
     reference = find_owner_reference(db, owner_type=owner_type, owner_id=owner_id)
     if reference is None or reference.released_at is not None:
         return
+    reference = _lock_reference(db, reference.id)
     release_reference(db, reference.id, reference.execution_token, reason)
 
 
@@ -151,11 +228,12 @@ def guard_owner_write(
     *,
     owner_type: str,
     owner_id: uuid.UUID,
-) -> ReferenceHandle | None:
+    execution_token: uuid.UUID,
+) -> ReferenceHandle:
     reference = find_owner_reference(db, owner_type=owner_type, owner_id=owner_id)
     if reference is None:
-        return None
-    return check_reference(db, reference.id, reference.execution_token)
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
+    return check_reference(db, reference.id, execution_token)
 
 
 def acquire_reference(
@@ -185,21 +263,23 @@ def acquire_reference(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Search references require expires_at")
     if owner_type != "search" and expires_at is not None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Persistent references cannot expire")
+    if owner_type == "search" and not utcnow() < expires_at <= utcnow() + timedelta(seconds=60):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Search lease must expire within 60 seconds")
+    _validate_owner(db, binding, provider_revision_id, owner_type, owner_id)
     existing = db.scalar(
         select(ModelBindingReference).where(
             ModelBindingReference.binding_id == binding_id,
             ModelBindingReference.owner_type == owner_type,
             ModelBindingReference.owner_id == owner_id,
-        )
+        ).with_for_update().execution_options(populate_existing=True)
     )
     if existing is not None:
         if existing.released_at is not None:
-            existing.released_at = None
-            existing.release_reason = None
-        existing.execution_token = execution_token
-        existing.expires_at = expires_at
-        existing.provider_revision_id = provider_revision_id
-        db.flush()
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Released reference cannot be revived")
+        if (existing.execution_token != execution_token
+            or existing.provider_revision_id != provider_revision_id
+            or existing.expires_at != expires_at):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Reference already belongs to another execution")
         return ReferenceHandle(
             id=existing.id,
             binding_id=existing.binding_id,
@@ -231,9 +311,7 @@ def check_reference(
     reference_id: uuid.UUID,
     execution_token: uuid.UUID,
 ) -> ReferenceHandle:
-    reference = db.get(ModelBindingReference, reference_id, populate_existing=True)
-    if reference is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
+    reference = _lock_reference(db, reference_id)
     now = utcnow()
     if (
         reference.released_at is not None
@@ -263,9 +341,9 @@ def rotate_execution_token(
     *,
     actor: Identity,
 ) -> uuid.UUID:
-    reference = db.get(ModelBindingReference, reference_id)
-    if reference is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
+    reference = _lock_reference(db, reference_id)
+    _check_owner_actor(db, reference, actor)
+    check_reference(db, reference.id, reference.execution_token)
     token = uuid.uuid4()
     reference.execution_token = token
     db.flush()
@@ -278,11 +356,11 @@ def release_reference(
     execution_token: uuid.UUID,
     reason: str,
 ) -> None:
-    reference = db.get(ModelBindingReference, reference_id)
-    if reference is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
+    reference = _lock_reference(db, reference_id)
     if reference.execution_token != execution_token:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Binding reference token mismatch")
+    if reference.released_at is not None:
+        return
     reference.released_at = utcnow()
     reference.release_reason = reason
     db.flush()
@@ -304,15 +382,18 @@ def refresh_reference_for_retry(
     )
     if reference is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
-    peeked = db.get(ModelBinding, reference.binding_id)
-    _lock_purpose(db, peeked.purpose if peeked is not None else "question_embedding")
-    binding = _lock_binding(db, reference.binding_id)
+    reference = _lock_reference(db, reference.id)
+    _check_owner_actor(db, reference, actor)
+    binding = db.get(ModelBinding, reference.binding_id)
     if getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
         raise BusinessError(
             ErrorCode.SNAPSHOT_EXPIRED,
             "Original embedding namespace has been cleaned",
             details={"retryable": False},
         )
+    _validate_owner(db, binding, reference.provider_revision_id, owner_type, owner_id)
+    if reference.released_at is not None:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Released reference cannot be retried")
     token = uuid.uuid4()
     reference.execution_token = token
     db.flush()
@@ -364,22 +445,15 @@ def resume_cleanup(db: Session, binding_id: uuid.UUID, *, actor: Identity) -> in
     if state != VECTOR_CLEANING:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Binding cleanup has not started")
     version = binding.embedding_version
-    deleted_total = 0
-    while True:
-        ids = list(
-            db.scalars(
-                select(QuestionEmbedding.id)
-                .where(QuestionEmbedding.embedding_version == version)
-                .limit(CLEANUP_BATCH_SIZE)
-            ).all()
-        )
-        if not ids:
-            break
-        deleted_total += db.execute(
-            delete(QuestionEmbedding).where(QuestionEmbedding.id.in_(ids))
-        ).rowcount or 0
-        db.flush()
-    binding.vector_storage_state = VECTOR_CLEANED
-    binding.cleaned_at = utcnow()
+    ids = list(db.scalars(select(QuestionEmbedding.id).where(
+        QuestionEmbedding.embedding_version == version,
+    ).order_by(QuestionEmbedding.id).limit(CLEANUP_BATCH_SIZE)))
+    deleted_total = db.execute(delete(QuestionEmbedding).where(QuestionEmbedding.id.in_(ids))).rowcount or 0
+    remaining = db.scalar(select(QuestionEmbedding.id).where(
+        QuestionEmbedding.embedding_version == version,
+    ).limit(1))
+    if remaining is None:
+        binding.vector_storage_state = VECTOR_CLEANED
+        binding.cleaned_at = utcnow()
     db.flush()
     return deleted_total

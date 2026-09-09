@@ -117,7 +117,7 @@ def test_a2_reference_check_observes_committed_revocation_in_other_session(facto
         _job, _candidates, snapshot = _seed_job(db, candidate_count=1)
         handle = acquire_reference(
             db, binding_id=snapshot.binding_id, provider_revision_id=snapshot.provider_revision_id,
-            owner_type="import_job", owner_id=uuid.uuid4(), execution_token=uuid.uuid4(), expires_at=None,
+            owner_type="import_job", owner_id=_job.id, execution_token=uuid.uuid4(), expires_at=None,
         )
         db.commit()
     with factory() as reader:

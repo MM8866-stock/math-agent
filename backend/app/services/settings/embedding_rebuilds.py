@@ -578,9 +578,13 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
 
     begin_cleanup(db, binding_id, actor=actor)
     db.commit()
-    deleted = resume_cleanup(db, binding_id, actor=actor)
-    db.commit()
-    return deleted
+    deleted = 0
+    while True:
+        deleted += resume_cleanup(db, binding_id, actor=actor)
+        finished = db.get(ModelBinding, binding_id).vector_storage_state == "cleaned"
+        db.commit()
+        if finished:
+            return deleted
 
 
 def rebuild_status(db, rebuild_id: uuid.UUID):

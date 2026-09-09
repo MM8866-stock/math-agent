@@ -464,7 +464,10 @@ def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
             job_type=ImportJobType.initial_import,
             status=import_status,
             stage_inputs={
-                "embedding_binding_snapshot": {"binding_id": str(old.id)}
+                "embedding_binding_snapshot": {
+                    "binding_id": str(old.id),
+                    "provider_revision_id": str(old.provider_revision_id),
+                }
             },
         )
         session.add(job)

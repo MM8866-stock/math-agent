@@ -8,7 +8,7 @@ import uuid
 
 from sqlalchemy import delete
 
-from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
+from app.models import AuditEvent, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import prepare_standard_pdf
@@ -17,6 +17,7 @@ from app.services.imports.stages.split import run_split
 from app.services.settings.binding_references import (
     invalidate_and_release_owner,
     release_owner_reference,
+    lock_import_job_scope,
 )
 
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
@@ -36,7 +37,7 @@ def next_stage(stage: str | None, *, status: str | None = None) -> str | None:
 
 def run_import_job(db, job_id: uuid.UUID) -> bool:
     """Run at most one stage; caller queues another job only after return."""
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = lock_import_job_scope(db, job_id)
     if job is None or job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
         db.commit()
         return False
@@ -51,7 +52,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         return True
     db.commit()
     _RUNNERS[stage](db, job_id)
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = lock_import_job_scope(db, job_id)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
         db.commit()
         return False

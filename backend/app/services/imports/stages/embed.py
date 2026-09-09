@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import time
 import uuid
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.clients.embedding import EmbeddingClient, EmbeddingError
 from app.models import (
@@ -33,6 +34,11 @@ from app.services.questions.embeddings import (
 from app.services.settings.binding_references import (
     guard_owner_write,
     invalidate_and_release_owner,
+    acquire_snapshot_reference,
+    check_reference,
+    find_owner_reference,
+    lock_import_job_scope,
+    ReferenceHandle,
 )
 from app.services.settings.model_providers import get_model_http_gateway
 from app.utils.errors import BusinessError
@@ -53,6 +59,7 @@ class _Attempt:
     token: str
     candidates: tuple[_CandidateSnapshot, ...]
     binding: ResolvedEmbeddingBinding
+    reference: ReferenceHandle
 
 
 def run_embedding(
@@ -103,8 +110,26 @@ def _default_client(config):
     return EmbeddingClient(config=config, gateway=get_model_http_gateway())
 
 
+def _with_reference_admission(db: Session, binding: ResolvedEmbeddingBinding, handle: ReferenceHandle) -> ResolvedEmbeddingBinding:
+    previous = binding.client_config.admission_check
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+
+    def check() -> None:
+        if previous is not None:
+            previous()
+        try:
+            with factory() as session:
+                check_reference(session, handle.id, handle.execution_token)
+        except BusinessError as exc:
+            raise EmbeddingError(exc.code.value, "Embedding reference is no longer valid", retryable=False) from None
+        except SQLAlchemyError:
+            raise EmbeddingError("CONFIG_UNAVAILABLE", "Embedding reference is unavailable", retryable=True) from None
+
+    return replace(binding, client_config=replace(binding.client_config, admission_check=check))
+
+
 def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = lock_import_job_scope(db, job_id)
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
@@ -133,6 +158,17 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         raise _error("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
     try:
         binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
+        reference = find_owner_reference(db, owner_type="import_job", owner_id=job.id)
+        handle = (
+            check_reference(db, reference.id, reference.execution_token)
+            if reference is not None else acquire_snapshot_reference(
+                db, snapshot=saved_snapshot, owner_type="import_job", owner_id=job.id,
+            )
+        )
+        binding = _with_reference_admission(db, binding, handle)
+    except BusinessError as exc:
+        db.rollback()
+        raise _error(exc.code.value, str(exc), retryable=False) from exc
     except EmbeddingRepositoryError as exc:
         db.rollback()
         raise _error(exc.code, str(exc), retryable=exc.retryable) from exc
@@ -158,13 +194,15 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     job.error_code = None
     job.error_detail = None
     _audit(db, job, "import.embedding_started", embedding_version=binding.snapshot.embedding_version)
-    db.commit()
-    return _Attempt(
+    attempt = _Attempt(
         job_id=job.id,
         token=token,
         candidates=tuple(_candidate_snapshot(candidate) for candidate in candidates),
         binding=binding,
+        reference=handle,
     )
+    db.commit()
+    return attempt
 
 
 def _publish(
@@ -177,7 +215,8 @@ def _publish(
     job = _locked_job(db, attempt.job_id)
     _assert_current(job, attempt)
     try:
-        guard_owner_write(db, owner_type="import_job", owner_id=attempt.job_id)
+        guard_owner_write(db, owner_type="import_job", owner_id=attempt.job_id,
+                          execution_token=attempt.reference.execution_token)
     except BusinessError as exc:
         retryable = bool((exc.details or {}).get("retryable")) if exc.details else False
         raise _error(exc.code.value, str(exc), retryable=retryable) from exc
@@ -336,6 +375,11 @@ def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) ->
     if job is None or state.get("attempt_token") != attempt.token:
         db.rollback()
         return
+    try:
+        check_reference(db, attempt.reference.id, attempt.reference.execution_token)
+    except BusinessError:
+        db.rollback()
+        return
     _mark_failed(db, job, error)
     db.commit()
 
@@ -421,12 +465,7 @@ def _embedding_version(state: dict) -> str | None:
 
 
 def _locked_job(db: Session, job_id: uuid.UUID) -> ImportJob | None:
-    return db.scalar(
-        select(ImportJob)
-        .where(ImportJob.id == job_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    return lock_import_job_scope(db, job_id)
 
 
 def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
