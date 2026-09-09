@@ -30,6 +30,7 @@ from app.services.settings.model_providers import (
     ProviderConnectionProbe,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.settings.purpose_controls import check_snapshot_admission
 
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
 _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
@@ -41,6 +42,7 @@ class BindingTestSnapshot:
     config_version: int
     provider_id: uuid.UUID
     provider_version: int
+    provider_revision_id: uuid.UUID
     api_base_url: str
     api_key: str
     model_name: str
@@ -273,7 +275,11 @@ async def _begin_binding_test(
             ErrorCode.VERSION_CONFLICT,
             "Model provider is disabled",
         )
-    decrypted = decrypt_secret_with_rotation(provider.api_key_ciphertext)
+    _checked, revision = await db.run_sync(lambda session: check_snapshot_admission(
+        session, purpose=binding.purpose, binding_id=binding.id,
+        provider_revision_id=binding.provider_revision_id,
+    ))
+    decrypted = decrypt_secret_with_rotation(revision.api_key_ciphertext)
     previous_status = binding.status.value
     binding.status = ModelBindingStatus.testing
     binding.updated_by = actor.user_id
@@ -296,7 +302,8 @@ async def _begin_binding_test(
         config_version=binding.config_version,
         provider_id=provider.id,
         provider_version=provider.version,
-        api_base_url=provider.api_base_url,
+        provider_revision_id=revision.id,
+        api_base_url=revision.api_base_url,
         api_key=decrypted.plaintext,
         model_name=binding.model_name,
         parameters=dict(binding.parameters),
@@ -348,10 +355,12 @@ async def _finish_binding_test(
                 "current_status": binding.status.value,
             },
         )
+    revision = await db.get(ModelProviderRevision, snapshot.provider_revision_id, populate_existing=True)
     if (
         provider is None
         or provider.version != snapshot.provider_version
         or not provider.is_enabled
+        or revision is None or revision.revoked_at is not None
     ):
         probe = ProviderConnectionProbe(
             status="failed",

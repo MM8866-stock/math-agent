@@ -159,7 +159,7 @@ async def test_zjw_discovered_import_job_freezes_active_embedding_snapshot(db_se
 
 
 @pytest.mark.asyncio
-async def test_new_import_uses_latest_provider_revision_without_secret_snapshot(db_session):
+async def test_new_import_keeps_binding_revision_without_secret_snapshot(db_session):
     binding = await _seed_active_binding(db_session, version="embedding-v1")
     identity = Identity(user_id=USER_ID, role=UserRole.admin)
     first = await persist_local_pdf_submission(
@@ -199,8 +199,8 @@ async def test_new_import_uses_latest_provider_revision_without_secret_snapshot(
     second_snapshot = second_job.stage_inputs["embedding_binding_snapshot"]
 
     assert first_snapshot["provider_revision_version"] == 1
-    assert second_snapshot["provider_revision_version"] == 2
-    assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
+    assert second_snapshot["provider_revision_version"] == 1
+    assert first_snapshot["provider_revision_id"] == second_snapshot["provider_revision_id"]
     assert all("key" not in key and "url" not in key for key in second_snapshot)
 
 
@@ -262,8 +262,8 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
         for revision in revisions
     )
     assert first_snapshot["provider_revision_version"] == 1
-    assert second_snapshot["provider_revision_version"] == 2
-    assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
+    assert second_snapshot["provider_revision_version"] == 1
+    assert first_snapshot["provider_revision_id"] == second_snapshot["provider_revision_id"]
     assert all("key" not in key and "url" not in key for key in first_snapshot)
     assert all("key" not in key and "url" not in key for key in second_snapshot)
     await _reset_model_graph(db_session)

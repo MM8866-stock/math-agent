@@ -1,6 +1,7 @@
 """题目向量全量重建与绑定原子切换。"""
 
 import json
+import hashlib
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -19,6 +20,9 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelPurposeControl,
+    ModelPurposeOperation,
+    ModelProvider,
+    ModelProviderRevision,
     Question,
     QuestionEmbedding,
 )
@@ -37,12 +41,63 @@ from app.utils.errors import BusinessError, ErrorCode
 MAX_FINAL_CATCH_UP_ROUNDS = 5
 
 
+def activate_embedding_request(db, binding_id: uuid.UUID, *, body, actor: Identity) -> dict:
+    from app.config import settings
+
+    _require_admin(actor)
+    binding = db.get(ModelBinding, binding_id)
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    control = db.scalar(select(ModelPurposeControl).where(
+        ModelPurposeControl.purpose == binding.purpose,
+    ).with_for_update().execution_options(populate_existing=True))
+    if control is None:
+        raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "Model purpose control is missing")
+    key = body.idempotency_key
+    request_hash = hashlib.sha256(json.dumps(
+        {"binding_id": str(binding_id), **body.model_dump(mode="json")}, sort_keys=True,
+    ).encode()).hexdigest()
+    if key is not None:
+        if not settings.MODEL_HUB_ENABLED:
+            raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "Model hub writes are not enabled")
+        operation = db.scalar(select(ModelPurposeOperation).where(
+            ModelPurposeOperation.purpose == binding.purpose,
+            ModelPurposeOperation.actor_id == actor.user_id,
+            ModelPurposeOperation.operation == "activate_embedding",
+            ModelPurposeOperation.idempotency_key == key,
+        ))
+        if operation is not None:
+            if operation.request_hash != request_hash:
+                raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Idempotency key conflict")
+            return dict(operation.result)
+        if (control.generation != body.expected_generation
+            or control.active_binding_id != body.expected_active_binding_id):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Purpose generation conflict")
+    rebuild = create_embedding_rebuild(
+        db, binding_id, expected_version=body.version, actor=actor, commit=False,
+    )
+    result = {
+        "binding_id": str(binding_id), "activated": rebuild is None,
+        "rebuild": serialize_rebuild(rebuild) if rebuild is not None else None,
+        "generation": control.generation, "mode": control.mode,
+    }
+    if key is not None:
+        db.add(ModelPurposeOperation(
+            purpose=binding.purpose, actor_id=actor.user_id,
+            operation="activate_embedding", idempotency_key=key,
+            request_hash=request_hash, result=json.loads(json.dumps(result, default=str)),
+        ))
+    db.flush()
+    return result
+
+
 def create_embedding_rebuild(
     db,
     binding_id: uuid.UUID,
     *,
     expected_version: int,
     actor: Identity,
+    commit: bool = True,
 ):
     _require_admin(actor)
     peeked = db.get(ModelBinding, binding_id)
@@ -53,6 +108,8 @@ def create_embedding_rebuild(
         .where(ModelPurposeControl.purpose == peeked.purpose)
         .with_for_update()
     )
+    if control is None:
+        raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "Model purpose control is missing")
     new_binding = db.scalar(
         select(ModelBinding).where(ModelBinding.id == binding_id).with_for_update()
     )
@@ -64,6 +121,12 @@ def create_embedding_rebuild(
         )
     if new_binding.status is not ModelBindingStatus.ready:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is not ready")
+    provider = db.get(ModelProvider, new_binding.provider_id, populate_existing=True)
+    revision = db.get(ModelProviderRevision, new_binding.provider_revision_id, populate_existing=True)
+    if (not new_binding.is_enabled or provider is None or not provider.is_enabled
+        or revision is None or revision.revoked_at is not None
+        or new_binding.vector_storage_state != "available"):
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model binding or provider revision is unavailable")
     old_binding = db.scalar(
         select(ModelBinding)
         .where(
@@ -98,7 +161,9 @@ def create_embedding_rebuild(
                 binding=new_binding,
             )
         )
-        db.commit()
+        db.flush()
+        if commit:
+            db.commit()
         return None
     if old_binding is None:
         raise BusinessError(
@@ -149,7 +214,9 @@ def create_embedding_rebuild(
         execution_token=uuid.uuid4(),
         expires_at=None,
     )
-    db.commit()
+    db.flush()
+    if commit:
+        db.commit()
     return rebuild
 
 

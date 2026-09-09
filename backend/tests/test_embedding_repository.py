@@ -620,6 +620,13 @@ def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch
                 updated_by=USER_ID,
             )
         )
+        session.flush()
+        replacement_binding = session.scalar(select(ModelBinding).where(
+            ModelBinding.purpose == "question_embedding", ModelBinding.status == ModelBindingStatus.active,
+        ))
+        control = session.get(ModelPurposeControl, "question_embedding")
+        control.active_binding_id = replacement_binding.id
+        control.generation += 1
         session.commit()
 
         run_embedding(session, job.id, client_factory=CapturingClient)
@@ -972,7 +979,10 @@ def _seed_job(session, *, candidate_count: int):
     session.add_all([binding, *candidates])
     session.flush()
     control = session.get(ModelPurposeControl, "question_embedding")
-    if control is not None:
+    if control is None:
+        control = ModelPurposeControl(purpose="question_embedding", mode="managed", generation=1, active_binding_id=binding.id)
+        session.add(control)
+    else:
         control.mode = "managed"
         control.generation = max(int(control.generation), 1)
         control.active_binding_id = binding.id

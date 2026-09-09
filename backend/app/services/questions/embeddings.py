@@ -40,6 +40,8 @@ from app.services.secrets import (
     decrypt_secret_with_rotation,
 )
 from app.services.settings.binding_references import VECTOR_AVAILABLE
+from app.services.settings.purpose_controls import check_snapshot_admission
+from app.utils.errors import BusinessError
 
 MAX_SIMILAR_QUESTIONS = 20
 TRUSTED_EMBEDDING_NAMESPACE = "trusted"
@@ -859,6 +861,7 @@ def _resolve_embedding_provider(
         provider_revision is None
         or provider_revision.provider_id != provider.id
         or provider_revision.provider_version != snapshot.provider_revision_version
+        or provider_revision.revoked_at is not None
         or not provider_revision.api_key_ciphertext
     ):
         raise EmbeddingRepositoryError(
@@ -866,6 +869,16 @@ def _resolve_embedding_provider(
             code="EMBEDDING_PROVIDER_REVISION_UNAVAILABLE",
             retryable=False,
         )
+    try:
+        check_snapshot_admission(
+            db, purpose=binding.purpose, binding_id=binding.id,
+            provider_revision_id=snapshot.provider_revision_id,
+        )
+    except BusinessError as exc:
+        raise EmbeddingRepositoryError(
+            "embedding configuration admission denied", code=exc.code.value,
+            retryable=exc.code.value == "CONFIG_UNAVAILABLE",
+        ) from None
     try:
         secret = decrypt_secret_with_rotation(provider_revision.api_key_ciphertext)
     except (
@@ -897,8 +910,28 @@ def _resolve_embedding_provider(
             max_concurrency=snapshot.max_concurrency,
             timeout_seconds=snapshot.timeout_seconds,
             max_attempts=snapshot.max_attempts,
+            admission_check=_snapshot_admission_callback(db, binding.purpose, snapshot),
         ),
     )
+
+
+def _snapshot_admission_callback(db: Session, purpose: str, snapshot: EmbeddingBindingSnapshot):
+    from sqlalchemy.orm import sessionmaker
+
+    bind = db.get_bind()
+    factory = sessionmaker(bind=getattr(bind, "engine", bind), expire_on_commit=False)
+
+    def check() -> None:
+        with factory() as session:
+            try:
+                check_snapshot_admission(
+                    session, purpose=purpose, binding_id=snapshot.binding_id,
+                    provider_revision_id=snapshot.provider_revision_id,
+                )
+            except BusinessError as exc:
+                raise EmbeddingError("embedding configuration admission denied", retryable=False, code=exc.code.value) from None
+
+    return check
 
 
 def upsert_candidate_embeddings(

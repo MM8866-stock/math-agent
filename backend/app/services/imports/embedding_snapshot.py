@@ -22,6 +22,7 @@ from app.services.questions.embeddings import (
     QUESTION_EMBEDDING_PURPOSE,
 )
 from app.services.settings.binding_references import acquire_snapshot_reference
+from app.services.settings.purpose_controls import check_admission, resolve_purpose
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -31,10 +32,15 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
         .where(ModelPurposeControl.purpose == QUESTION_EMBEDDING_PURPOSE)
         .with_for_update()
     )
+    selection = await db.run_sync(lambda session: resolve_purpose(session, QUESTION_EMBEDDING_PURPOSE))
+    if selection.mode != "managed":
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "Active question embedding binding is required")
+    await db.run_sync(lambda session: check_admission(session, selection))
     binding = await db.scalar(
         select(ModelBinding)
         .where(
             ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+            ModelBinding.id == selection.binding_id,
             ModelBinding.status == ModelBindingStatus.active,
             ModelBinding.is_enabled.is_(True),
         )
@@ -58,8 +64,9 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
     provider_revision = await db.scalar(
         select(ModelProviderRevision)
         .where(
+            ModelProviderRevision.id == binding.provider_revision_id,
             ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version == provider.version,
+            ModelProviderRevision.revoked_at.is_(None),
         )
         .with_for_update()
     )

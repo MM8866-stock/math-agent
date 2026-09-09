@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import httpx
@@ -41,6 +41,7 @@ class EmbeddingClientConfig:
     max_attempts: int = 3
     model_name: str = EMBEDDING_MODEL
     api_path: str = "/embeddings"
+    admission_check: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 class EmbeddingClient:
@@ -145,6 +146,8 @@ class EmbeddingClient:
         for attempt in range(self._config.max_attempts):
             self._check_lifecycle(cancel_requested, heartbeat)
             try:
+                if self._config.admission_check is not None:
+                    await asyncio.to_thread(self._config.admission_check)
                 return await _await_with_lifecycle_checks(
                     self._gateway.embed(
                         api_url=self._config.api_url,

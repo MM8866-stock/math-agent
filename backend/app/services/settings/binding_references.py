@@ -94,7 +94,7 @@ def find_owner_reference(
         select(ModelBindingReference).where(
             ModelBindingReference.owner_type == owner_type,
             ModelBindingReference.owner_id == owner_id,
-        )
+        ).execution_options(populate_existing=True)
     )
 
 
@@ -231,7 +231,7 @@ def check_reference(
     reference_id: uuid.UUID,
     execution_token: uuid.UUID,
 ) -> ReferenceHandle:
-    reference = db.get(ModelBindingReference, reference_id)
+    reference = db.get(ModelBindingReference, reference_id, populate_existing=True)
     if reference is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Binding reference not found")
     now = utcnow()
@@ -241,7 +241,7 @@ def check_reference(
         or _expired(reference, now)
     ):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Binding reference is no longer valid")
-    binding = db.get(ModelBinding, reference.binding_id)
+    binding = db.get(ModelBinding, reference.binding_id, populate_existing=True)
     if binding is None or getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
         raise BusinessError(
             ErrorCode.SNAPSHOT_EXPIRED,

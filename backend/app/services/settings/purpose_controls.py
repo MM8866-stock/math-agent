@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import Identity
+from app.api.dependencies import Identity, UserRole
+from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
@@ -50,7 +51,10 @@ def _request_hash(
 
 def _load_control_or_unavailable(db: Session, purpose: str) -> ModelPurposeControl:
     try:
-        control = db.get(ModelPurposeControl, purpose)
+        control = db.scalar(
+            select(ModelPurposeControl).where(ModelPurposeControl.purpose == purpose)
+            .execution_options(populate_existing=True)
+        )
     except Exception as exc:
         raise BusinessError(
             ErrorCode.CONFIG_UNAVAILABLE,
@@ -104,19 +108,43 @@ def check_admission(db: Session, selection: PurposeSelection) -> PurposeSelectio
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Purpose selection is stale")
     if selection.mode == "legacy":
         return selection
-    binding = db.get(ModelBinding, selection.binding_id)
-    if binding is None or binding.status is not ModelBindingStatus.active:
+    binding, _revision = check_snapshot_admission(
+        db, purpose=selection.purpose, binding_id=selection.binding_id,
+        provider_revision_id=selection.provider_revision_id,
+    )
+    if (binding.status is not ModelBindingStatus.active
+        or control.active_binding_id != binding.id
+        or binding.provider_revision_id != selection.provider_revision_id):
         raise BusinessError(
             ErrorCode.CONFIG_UNAVAILABLE,
             "Managed purpose pointer is invalid",
         )
-    provider = db.get(ModelProvider, binding.provider_id)
-    revision = db.get(ModelProviderRevision, binding.provider_revision_id)
-    if provider is None or not provider.is_enabled:
-        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model provider is disabled")
-    if revision is None or revision.revoked_at is not None:
-        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model provider revision is revoked")
     return selection
+
+
+def check_snapshot_admission(
+    db: Session, *, purpose: str, binding_id: uuid.UUID,
+    provider_revision_id: uuid.UUID,
+) -> tuple[ModelBinding, ModelProviderRevision]:
+    """旧任务保留原修订，但每次尝试仍检查主库的禁用/撤销状态。"""
+
+    control = _load_control_or_unavailable(db, purpose)
+    if control.mode == "disabled":
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model purpose is disabled")
+    try:
+        binding = db.get(ModelBinding, binding_id, populate_existing=True)
+        provider = db.get(ModelProvider, binding.provider_id, populate_existing=True) if binding else None
+        revision = db.get(ModelProviderRevision, provider_revision_id, populate_existing=True)
+    except Exception:
+        raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "Model configuration is unavailable") from None
+    if (binding is None or binding.purpose != purpose or not binding.is_enabled
+        or provider is None or not provider.is_enabled
+        or revision is None or revision.provider_id != binding.provider_id
+        or revision.revoked_at is not None):
+        raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model binding, provider or revision is unavailable")
+    if getattr(binding, "vector_storage_state", "available") != "available":
+        raise BusinessError(ErrorCode.SNAPSHOT_EXPIRED, "Model snapshot storage is unavailable", details={"retryable": False})
+    return binding, revision
 
 
 def _find_operation(
@@ -145,6 +173,8 @@ def activate_binding(
     actor: Identity,
     idempotency_key: str,
 ) -> dict[str, object]:
+    if actor.role is not UserRole.admin:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator role required")
     binding = db.get(ModelBinding, binding_id)
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
@@ -221,6 +251,8 @@ def activate_binding(
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider is disabled")
     if revision is None or revision.revoked_at is not None:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider revision is revoked")
+    if not binding.is_enabled or getattr(binding, "vector_storage_state", "available") != "available":
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is unavailable")
 
     if control.active_binding_id is not None and control.active_binding_id != binding.id:
         previous = db.get(ModelBinding, control.active_binding_id)
@@ -251,5 +283,10 @@ def activate_binding(
             result=result,
         )
     )
+    db.add(AuditEvent(
+        entity_type="model_binding", entity_id=binding.id,
+        action="model_binding.activated", actor_user_id=actor.user_id, actor_role=actor.role.value,
+        evidence={"generation": control.generation, "provider_revision_id": str(revision.id)},
+    ))
     db.flush()
     return result

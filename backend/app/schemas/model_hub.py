@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class _StrictModelHubModel(BaseModel):
@@ -27,6 +27,16 @@ class ModelBindingActivateRequest(_StrictModelHubModel):
     expected_generation: int | None = Field(default=None, ge=0, strict=True)
     expected_active_binding_id: uuid.UUID | None = None
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128, strict=True)
+
+    @model_validator(mode="after")
+    def validate_cas_contract(self):
+        cas_fields = {"expected_generation", "expected_active_binding_id", "idempotency_key"}
+        if cas_fields & self.model_fields_set:
+            if (not cas_fields <= self.model_fields_set
+                or self.expected_generation is None or not self.idempotency_key
+                or not self.idempotency_key.strip()):
+                raise ValueError("CAS activation requires generation, active binding and idempotency key")
+        return self
 
 
 class ActivateBindingResult(_StrictModelHubModel):

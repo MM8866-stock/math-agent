@@ -116,6 +116,10 @@ def _bindings(session):
     )
     session.add_all([old, new])
     session.flush()
+    session.add(ModelPurposeControl(
+        purpose=purpose, mode="managed", generation=1, active_binding_id=old.id,
+    ))
+    session.flush()
     assert old.embedding_version != new.embedding_version
     return old, new
 

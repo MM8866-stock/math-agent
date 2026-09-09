@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
 from app.database import get_async_session
+from app.schemas.model_hub import ModelBindingActivateRequest
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
     ModelBindingResponse,
@@ -47,7 +48,7 @@ from app.services.settings.review_policy import (
 from app.services.settings.embedding_rebuilds import (
     cancel_embedding_rebuild,
     cleanup_binding_vectors,
-    create_embedding_rebuild,
+    activate_embedding_request,
     rebuild_status,
     retry_embedding_rebuild,
     serialize_rebuild,
@@ -115,6 +116,11 @@ async def get_model_bindings(
 
 
 @router.post(
+    "/model-bindings/question_embedding/drafts",
+    response_model=ModelBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+@router.post(
     "/model-bindings/question-embedding/drafts",
     response_model=ModelBindingResponse,
     status_code=status.HTTP_201_CREATED,
@@ -159,26 +165,17 @@ async def post_model_binding_test(
 @router.post("/model-bindings/{binding_id}/activate", status_code=202)
 async def activate_model_binding(
     binding_id: uuid.UUID,
-    body: ModelProviderVersionRequest,
+    body: ModelBindingActivateRequest,
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    rebuild = await db.run_sync(
-        lambda sync_db: create_embedding_rebuild(
-            sync_db,
-            binding_id,
-            expected_version=body.version,
-            actor=actor,
-        )
-    )
-    if rebuild is None:
-        return {"binding_id": binding_id, "activated": True, "rebuild": None}
-    _try_dispatch_embedding_rebuild(rebuild.id)
-    return {
-        "binding_id": binding_id,
-        "activated": False,
-        "rebuild": serialize_rebuild(rebuild),
-    }
+    result = await db.run_sync(lambda sync_db: activate_embedding_request(
+        sync_db, binding_id, body=body, actor=actor,
+    ))
+    await db.commit()
+    if result["rebuild"] is not None:
+        _try_dispatch_embedding_rebuild(uuid.UUID(str(result["rebuild"]["id"])))
+    return result
 
 
 @router.get("/embedding-rebuilds/{rebuild_id}")
