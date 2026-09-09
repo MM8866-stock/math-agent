@@ -87,6 +87,10 @@ async def register_import_job_embedding_reference(db: AsyncSession, job) -> None
     snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
     if not isinstance(snapshot, Mapping):
         return
+    if not snapshot.get("binding_id") or not snapshot.get("provider_revision_id"):
+        # 与 0026 回填一致：缺少绑定/修订标识的快照无法指向任何向量空间，
+        # 不登记引用；向量阶段会以 EMBEDDING_SNAPSHOT_INVALID 明确失败。
+        return
     owner_id = job.id
     payload = dict(snapshot)
 

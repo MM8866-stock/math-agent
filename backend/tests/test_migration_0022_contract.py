@@ -359,7 +359,9 @@ def test_0022_keeps_fully_restored_legacy_active_without_shadow_rebuild():
             _apply_legacy_0020(connection)
             _insert_embedding(connection, question_id, "question-v1")
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 A1（0025）之前的最后一个版本：本组用例构造的是没有 provider revision 的
+        # 合成历史数据，0025 会按设计以 MIGRATION_REVISION_UNPROVEN 中止升级。
+        command.upgrade(alembic_config, "0024_candidate_stale_idx")
 
         with database_engine.connect() as connection:
             binding = (
@@ -490,7 +492,9 @@ def test_0022_creates_repair_when_legacy_active_coverage_is_incomplete():
             )
             _apply_legacy_0020(connection)
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 A1（0025）之前的最后一个版本：本组用例构造的是没有 provider revision 的
+        # 合成历史数据，0025 会按设计以 MIGRATION_REVISION_UNPROVEN 中止升级。
+        command.upgrade(alembic_config, "0024_candidate_stale_idx")
 
         with database_engine.connect() as connection:
             bindings = (
@@ -617,7 +621,9 @@ def test_0022_does_not_quarantine_restored_active_for_rebuild_history_alone():
             _apply_legacy_0020(connection)
             _insert_embedding(connection, question_id, "question-v1")
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 A1（0025）之前的最后一个版本：本组用例构造的是没有 provider revision 的
+        # 合成历史数据，0025 会按设计以 MIGRATION_REVISION_UNPROVEN 中止升级。
+        command.upgrade(alembic_config, "0024_candidate_stale_idx")
 
         with database_engine.connect() as connection:
             bindings = (
@@ -789,7 +795,9 @@ def test_0022_reuses_live_target_when_legacy_active_coverage_is_incomplete():
                 },
             )
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 A1（0025）之前的最后一个版本：本组用例构造的是没有 provider revision 的
+        # 合成历史数据，0025 会按设计以 MIGRATION_REVISION_UNPROVEN 中止升级。
+        command.upgrade(alembic_config, "0024_candidate_stale_idx")
 
         with database_engine.connect() as connection:
             bindings = (

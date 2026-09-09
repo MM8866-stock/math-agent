@@ -122,8 +122,10 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     await db.flush()
     await _append_import_deleted_audit(db, root, actor, summary)
     batch_ids = {job.batch_id for job in jobs}
-    await db.delete(paper)
+    # 释放引用会触发查询与 autoflush；必须先于删除试卷执行，否则 autoflush 会在
+    # import_jobs 仍引用 papers 时提前发出 DELETE 并违反外键。
     await _release_job_references(db, job_ids)
+    await db.delete(paper)
     for job in jobs:
         await db.delete(job)
     await db.flush()
