@@ -116,6 +116,9 @@ def _bindings(session):
     )
     session.add_all([old, new])
     session.flush()
+    from tests.model_hub_support import record_binding_test
+
+    record_binding_test(session, new)
     session.add(ModelPurposeControl(
         purpose=purpose, mode="managed", generation=1, active_binding_id=old.id,
     ))
@@ -935,6 +938,9 @@ def test_rebuild_batches_with_binding_size_and_concurrency(sync_session_factory)
             "batch_size": 2,
             "max_concurrency": 2,
         }
+        from tests.model_hub_support import record_binding_test
+
+        record_binding_test(session, new)
         _questions(session, count=5)
         rebuild = create_embedding_rebuild(
             session,
@@ -1456,6 +1462,9 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     )
     db_session.add_all([old, new, question])
     await db_session.flush()
+    from tests.model_hub_support import record_binding_test
+
+    await db_session.run_sync(lambda session: record_binding_test(session, new))
     control = await db_session.get(ModelPurposeControl, "question_embedding")
     if control is not None:
         control.mode = "managed"

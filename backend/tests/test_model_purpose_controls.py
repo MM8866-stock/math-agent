@@ -109,6 +109,10 @@ def _seed_provider_and_bindings(session: Session, *, generation: int = 7):
     )
     session.add_all([current, incoming])
     session.flush()
+    from tests.model_hub_support import record_binding_test
+
+    record_binding_test(session, current)
+    record_binding_test(session, incoming)
     control = session.get(ModelPurposeControl, "question_embedding")
     assert control is not None
     control.mode = "managed"

@@ -273,6 +273,7 @@ class ModelBindingResponse(_StrictSettingsModel):
     id: uuid.UUID
     purpose: str
     provider_id: uuid.UUID
+    provider_revision_id: uuid.UUID
     model_name: str
     parameters: QuestionEmbeddingParameters
     config_version: int = Field(ge=1)
@@ -301,6 +302,8 @@ class EmbeddingRebuildResponse(_StrictSettingsModel):
 
 class ModelBindingPurposeResponse(_StrictSettingsModel):
     purpose: str
+    mode: Literal["legacy", "managed", "disabled"]
+    generation: int = Field(ge=0)
     active: ModelBindingResponse | None
     ready: ModelBindingResponse | None
     draft: ModelBindingResponse | None

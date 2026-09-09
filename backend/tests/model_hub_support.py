@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import uuid
 from pathlib import Path
 
@@ -38,6 +39,26 @@ _BINDING_PARAMETERS = {
     "vector_text_version": "question-v1",
     "api_path": "/embeddings",
 }
+
+
+def record_binding_test(session, binding) -> None:
+    """为直接构造 ready 的数据库夹具补齐有效探针证据。"""
+    from app.models import AuditEvent
+
+    payload = {
+        "binding_id": str(binding.id), "purpose": binding.purpose,
+        "config_version": binding.config_version,
+        "provider_revision_id": str(binding.provider_revision_id),
+        "model_name": binding.model_name, "parameters": binding.parameters,
+        "embedding_version": binding.embedding_version,
+    }
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    session.add(AuditEvent(
+        entity_type="model_binding", entity_id=binding.id,
+        action="model_binding.test_succeeded", actor_user_id=binding.created_by,
+        actor_role="admin", evidence={"config_hash": digest, "provider_revision_id": str(binding.provider_revision_id)},
+    ))
+    session.flush()
 
 
 def migration_sync_url() -> str:

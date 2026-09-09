@@ -32,6 +32,29 @@ class PurposeSelection:
     provider_revision_id: uuid.UUID | None
 
 
+def binding_config_hash(binding: ModelBinding) -> str:
+    payload = {
+        "binding_id": str(binding.id), "purpose": binding.purpose,
+        "config_version": binding.config_version,
+        "provider_revision_id": str(binding.provider_revision_id),
+        "model_name": binding.model_name, "parameters": binding.parameters,
+        "embedding_version": binding.embedding_version,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def require_matching_binding_test(db: Session, binding: ModelBinding) -> None:
+    evidence = db.scalar(
+        select(AuditEvent.evidence).where(
+            AuditEvent.entity_type == "model_binding",
+            AuditEvent.entity_id == binding.id,
+            AuditEvent.action == "model_binding.test_succeeded",
+        ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1)
+    )
+    if not evidence or evidence.get("config_hash") != binding_config_hash(binding):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Binding requires a successful test of its current revision and configuration")
+
+
 def _request_hash(
     binding_id: uuid.UUID,
     expected_generation: int,
@@ -253,6 +276,7 @@ def activate_binding(
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider revision is revoked")
     if not binding.is_enabled or getattr(binding, "vector_storage_state", "available") != "available":
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is unavailable")
+    require_matching_binding_test(db, binding)
 
     if control.active_binding_id is not None and control.active_binding_id != binding.id:
         previous = db.get(ModelBinding, control.active_binding_id)

@@ -30,3 +30,18 @@ git diff --check
 
 以上为修复批次证据，不是 A1-A10 联合验收。后续仍需核查 A1 DTO/测试证据、
 A2 引用所有权和分批清理，以及 A3 实际发布入口、outbox 与后续底座任务。
+
+## A1 DTO 与测试证据补齐
+
+首批修复提交：`cc313bb`。
+用途列表新增权威 `mode/generation`，绑定暴露固定 `provider_revision_id`。
+成功探针记录包含固定 revision 与无秘密配置摘要；激活和重建创建均验证摘要。
+缺少证据或测试后配置发生变化返回 409，不能凭 ready 状态直接放行。
+
+RED：新增 3 项用例分别复现 DTO 缺失与两类无效证据启用。
+GREEN：以下命令 203 passed；ruff 通过。
+
+```sh
+.venv/bin/python -m pytest tests/test_model_hub_gate_contracts.py tests/test_model_purpose_controls.py tests/test_settings_api.py tests/test_embedding_rebuild.py tests/test_runtime_model_config.py -q --tb=short
+.venv/bin/ruff check app/ tests/model_hub_support.py tests/test_model_hub_gate_contracts.py
+```

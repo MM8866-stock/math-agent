@@ -121,6 +121,9 @@ def create_embedding_rebuild(
         )
     if new_binding.status is not ModelBindingStatus.ready:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is not ready")
+    from app.services.settings.purpose_controls import require_matching_binding_test
+
+    require_matching_binding_test(db, new_binding)
     provider = db.get(ModelProvider, new_binding.provider_id, populate_existing=True)
     revision = db.get(ModelProviderRevision, new_binding.provider_revision_id, populate_existing=True)
     if (not new_binding.is_enabled or provider is None or not provider.is_enabled

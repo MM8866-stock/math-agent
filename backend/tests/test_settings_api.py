@@ -816,6 +816,8 @@ async def test_admin_lists_empty_model_binding_purposes(http_client):
     assert response.json() == [
         {
             "purpose": "question_embedding",
+            "mode": "legacy",
+            "generation": 0,
             "active": None,
             "ready": None,
             "draft": None,

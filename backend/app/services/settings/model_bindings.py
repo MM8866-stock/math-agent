@@ -30,7 +30,8 @@ from app.services.settings.model_providers import (
     ProviderConnectionProbe,
 )
 from app.utils.errors import BusinessError, ErrorCode
-from app.services.settings.purpose_controls import check_snapshot_admission
+from app.services.settings.purpose_controls import binding_config_hash, check_snapshot_admission
+from app.models.model_purpose_control import ModelPurposeControl
 
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
 _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
@@ -48,6 +49,7 @@ class BindingTestSnapshot:
     model_name: str
     parameters: dict
     test_token: uuid.UUID
+    config_hash: str
 
 
 def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
@@ -55,6 +57,7 @@ def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
         id=binding.id,
         purpose=binding.purpose,
         provider_id=binding.provider_id,
+        provider_revision_id=binding.provider_revision_id,
         model_name=binding.model_name,
         parameters=binding.parameters,
         config_version=binding.config_version,
@@ -105,6 +108,9 @@ def _to_rebuild_response(
 async def list_model_bindings(
     db: AsyncSession,
 ) -> list[ModelBindingPurposeResponse]:
+    control = await db.get(ModelPurposeControl, QUESTION_EMBEDDING_PURPOSE, populate_existing=True)
+    if control is None:
+        raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "Model purpose control is missing")
     bindings = (
         await db.scalars(
             select(ModelBinding)
@@ -128,6 +134,8 @@ async def list_model_bindings(
     return [
         ModelBindingPurposeResponse(
             purpose=QUESTION_EMBEDDING_PURPOSE,
+            mode=control.mode,
+            generation=control.generation,
             active=_latest_with_status(binding_list, ModelBindingStatus.active),
             ready=_latest_with_status(binding_list, ModelBindingStatus.ready),
             draft=_latest_with_status(binding_list, ModelBindingStatus.draft),
@@ -146,6 +154,8 @@ def _audit_evidence(
     failure_reason: str | None = None,
 ) -> dict:
     evidence = {
+        "provider_revision_id": str(binding.provider_revision_id),
+        "config_hash": binding_config_hash(binding),
         "provider_id": str(binding.provider_id),
         "model_name": binding.model_name,
         "dimension": binding.parameters["dimension"],
@@ -308,6 +318,7 @@ async def _begin_binding_test(
         model_name=binding.model_name,
         parameters=dict(binding.parameters),
         test_token=started_event.id,
+        config_hash=binding_config_hash(binding),
     )
     await db.commit()
     return snapshot
@@ -346,6 +357,7 @@ async def _finish_binding_test(
         binding.config_version != snapshot.config_version
         or binding.status != ModelBindingStatus.testing
         or latest_test_token != snapshot.test_token
+        or binding_config_hash(binding) != snapshot.config_hash
     ):
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,

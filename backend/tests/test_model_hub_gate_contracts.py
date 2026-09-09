@@ -186,3 +186,42 @@ def test_a1_activation_idempotency_is_durable_and_atomic(factory):
         changed = body.model_copy(update={"expected_generation": generation + 1})
         with pytest.raises(BusinessError):
             activate_embedding_request(db, incoming_id, body=changed, actor=ADMIN)
+
+
+@pytest.mark.asyncio
+async def test_a1_purpose_list_exposes_authoritative_cas_selection(factory):
+    from app.services.settings.model_bindings import list_model_bindings
+
+    with factory() as db:
+        current, _incoming, generation = _seed_provider_and_bindings(db)
+        current_id, revision_id = current.id, current.provider_revision_id
+    async with TestSessionLocal() as db:
+        payload = (await list_model_bindings(db))[0].model_dump(mode="json")
+    assert payload.get("mode") == "managed"
+    assert payload.get("generation") == generation
+    assert payload["active"].get("provider_revision_id") == str(revision_id)
+    assert payload["active"]["id"] == str(current_id)
+
+
+@pytest.mark.parametrize("missing_evidence", [False, True])
+def test_a1_activation_requires_matching_successful_test(factory, missing_evidence):
+    from app.models import AuditEvent
+    from app.services.settings.purpose_controls import activate_binding
+    from sqlalchemy import delete
+
+    with factory() as db:
+        current, incoming, generation = _seed_provider_and_bindings(db)
+        if missing_evidence:
+            db.execute(delete(AuditEvent).where(AuditEvent.entity_id == incoming.id))
+        else:
+            incoming.parameters = {**incoming.parameters, "max_attempts": 1}
+        db.commit()
+        with pytest.raises(BusinessError) as rejected:
+            activate_binding(
+                db, incoming.id, expected_generation=generation,
+                expected_active_binding_id=current.id, actor=ADMIN,
+                idempotency_key="reject-untested-config",
+            )
+        assert rejected.value.code.value == "VERSION_CONFLICT"
+        db.rollback()
+        assert db.get(ModelPurposeControl, "question_embedding").generation == generation
