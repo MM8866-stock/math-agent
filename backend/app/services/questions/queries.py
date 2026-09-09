@@ -1,6 +1,7 @@
 """共享题库题目查询投影。"""
 
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import exists, func, or_, select
 
@@ -15,12 +16,18 @@ from app.models import (
     QuestionCandidate,
     QuestionEmbedding,
 )
+from app.services.papers.queries import source_citation
 from app.services.questions.embeddings import (
     QUESTION_EMBEDDING_PURPOSE,
     TRUSTED_EMBEDDING_NAMESPACE,
 )
-from app.services.papers.queries import source_citation
 from app.services.questions.figure_references import question_figure_values
+from app.services.settings.binding_references import (
+    acquire_reference,
+    check_reference,
+    release_reference,
+    utcnow,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -206,56 +213,94 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
             "Embedding namespace is quarantined; retry after repair completes",
             details={"retryable": False, "reprocess_required": True},
         )
-    source_embedding = await db.scalar(
-        select(QuestionEmbedding).where(
-            QuestionEmbedding.question_id == question_id,
-            QuestionEmbedding.embedding_version
-            == namespace_owner.embedding_version,
+    token = uuid.uuid4()
+    owner_id = uuid.uuid4()
+    binding_id = namespace_owner.id
+    revision_id = namespace_owner.provider_revision_id
+    expires_at = utcnow() + timedelta(seconds=60)
+
+    def _acquire(session):
+        return acquire_reference(
+            session,
+            binding_id=binding_id,
+            provider_revision_id=revision_id,
+            owner_type="search",
+            owner_id=owner_id,
+            execution_token=token,
+            expires_at=expires_at,
         )
-    )
-    if source_embedding is None:
-        return {"items": [], "embedding_version": None}
-    distance = QuestionEmbedding.embedding.cosine_distance(
-        source_embedding.embedding
-    ).label("distance")
-    rows = (
-        await db.execute(
-            select(Question, distance)
-            .join(QuestionEmbedding, QuestionEmbedding.question_id == Question.id)
-            .where(
-                Question.id != question_id,
+
+    handle = await db.run_sync(_acquire)
+    try:
+        source_embedding = await db.scalar(
+            select(QuestionEmbedding).where(
+                QuestionEmbedding.question_id == question_id,
                 QuestionEmbedding.embedding_version
-                == source_embedding.embedding_version,
+                == namespace_owner.embedding_version,
             )
-            .order_by(distance, Question.id)
-            .limit(limit)
         )
-    ).all()
-    return {
-        "items": [
-            {
-                **serialize_question(question, summary=True),
-                "similarity": max(0.0, min(1.0, 1.0 - float(row_distance))),
-                "structural_match": (
-                    question.question_type is source_question.question_type
-                ),
-                "differences": {
-                    "question_type": (
-                        None
-                        if question.question_type is source_question.question_type
-                        else {
-                            "source": source_question.question_type.value,
-                            "target": question.question_type.value,
-                        }
+        if source_embedding is None:
+            return {"items": [], "embedding_version": None}
+        distance = QuestionEmbedding.embedding.cosine_distance(
+            source_embedding.embedding
+        ).label("distance")
+        rows = (
+            await db.execute(
+                select(Question, distance)
+                .join(QuestionEmbedding, QuestionEmbedding.question_id == Question.id)
+                .where(
+                    Question.id != question_id,
+                    QuestionEmbedding.embedding_version
+                    == source_embedding.embedding_version,
+                )
+                .order_by(distance, Question.id)
+                .limit(limit)
+            )
+        ).all()
+
+        def _check(session) -> None:
+            check_reference(session, handle.id, handle.execution_token)
+
+        await db.run_sync(_check)
+        return {
+            "items": [
+                {
+                    **serialize_question(question, summary=True),
+                    "similarity": max(0.0, min(1.0, 1.0 - float(row_distance))),
+                    "structural_match": (
+                        question.question_type is source_question.question_type
                     ),
-                    "has_options": bool(question.options_json)
-                    != bool(source_question.options_json),
-                },
-            }
-            for question, row_distance in rows
-        ],
-        "embedding_version": source_embedding.embedding_version,
-    }
+                    "differences": {
+                        "question_type": (
+                            None
+                            if question.question_type is source_question.question_type
+                            else {
+                                "source": source_question.question_type.value,
+                                "target": question.question_type.value,
+                            }
+                        ),
+                        "has_options": bool(question.options_json)
+                        != bool(source_question.options_json),
+                    },
+                }
+                for question, row_distance in rows
+            ],
+            "embedding_version": source_embedding.embedding_version,
+        }
+    finally:
+
+        def _release(session) -> None:
+            try:
+                release_reference(
+                    session,
+                    handle.id,
+                    handle.execution_token,
+                    "search_complete",
+                )
+            except BusinessError:
+                return
+
+        await db.run_sync(_release)
 
 
 async def question_audit_events(db, question_id: uuid.UUID):

@@ -20,6 +20,7 @@ from app.models import (
     QuestionCandidate,
     QuestionFigureReference,
 )
+from app.services.settings.binding_references import invalidate_and_release_owner
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -72,6 +73,7 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
         summary.deleted_files = files
         await _append_import_deleted_audit(db, root, actor, summary)
         batch_id = root.batch_id
+        await _release_job_references(db, [root.id])
         await db.delete(root)
         await db.flush()
         await _delete_empty_batch(db, batch_id)
@@ -121,6 +123,7 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     await _append_import_deleted_audit(db, root, actor, summary)
     batch_ids = {job.batch_id for job in jobs}
     await db.delete(paper)
+    await _release_job_references(db, job_ids)
     for job in jobs:
         await db.delete(job)
     await db.flush()
@@ -290,7 +293,24 @@ async def _delete_job_results_locked(db, *, jobs, paper, actor):
                 evidence=summary.to_dict(),
             )
         )
+    await _release_job_references(db, job_ids)
     return [summaries.get(job.id, DeletionSummary()) for job in jobs]
+
+
+async def _release_job_references(db, job_ids: list[uuid.UUID]) -> None:
+    if not job_ids:
+        return
+
+    def _release(session) -> None:
+        for job_id in job_ids:
+            invalidate_and_release_owner(
+                session,
+                owner_type="import_job",
+                owner_id=job_id,
+                reason="deleted",
+            )
+
+    await db.run_sync(_release)
 
 
 async def _result_question_ids(db, job_id):

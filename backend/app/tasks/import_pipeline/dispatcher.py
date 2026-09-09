@@ -14,6 +14,10 @@ from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import prepare_standard_pdf
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
+from app.services.settings.binding_references import (
+    invalidate_and_release_owner,
+    release_owner_reference,
+)
 
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
 _RUNNERS = {"preparing_pdf": prepare_standard_pdf, "mineru": run_mineru, "splitting": run_split, "embedding": run_embedding, "routing": run_route}
@@ -93,6 +97,12 @@ def _finalize(db, job):
     job.status = ImportJobStatus.succeeded
     job.finished_at = datetime.now(timezone.utc)
     job.progress = 1
+    release_owner_reference(
+        db,
+        owner_type="import_job",
+        owner_id=job.id,
+        reason="completed",
+    )
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.result_switched", actor_role="system", import_job_id=job.id, paper_id=paper.id))
 
 
@@ -125,4 +135,10 @@ def _pending_relations(db, job):
 def _cancel(db, job):
     job.status = ImportJobStatus.cancelled
     job.finished_at = datetime.now(timezone.utc)
+    invalidate_and_release_owner(
+        db,
+        owner_type="import_job",
+        owner_id=job.id,
+        reason="cancelled",
+    )
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))

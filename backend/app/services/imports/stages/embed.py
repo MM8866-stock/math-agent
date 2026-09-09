@@ -30,7 +30,12 @@ from app.services.questions.embeddings import (
     resolve_embedding_binding,
     upsert_candidate_embeddings,
 )
+from app.services.settings.binding_references import (
+    guard_owner_write,
+    invalidate_and_release_owner,
+)
 from app.services.settings.model_providers import get_model_http_gateway
+from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 300
 EMBED_PROGRESS = Decimal("0.6500")
@@ -171,6 +176,11 @@ def _publish(
         raise _error("EMBEDDING_RESPONSE_INVALID", "题目向量数量与候选题不一致", retryable=False)
     job = _locked_job(db, attempt.job_id)
     _assert_current(job, attempt)
+    try:
+        guard_owner_write(db, owner_type="import_job", owner_id=attempt.job_id)
+    except BusinessError as exc:
+        retryable = bool((exc.details or {}).get("retryable")) if exc.details else False
+        raise _error(exc.code.value, str(exc), retryable=retryable) from exc
     candidates = _candidate_rows(db, attempt.job_id)
     if [candidate.id for candidate in candidates] != [candidate.id for candidate in attempt.candidates]:
         raise _error("EMBEDDING_CANDIDATES_CHANGED", "候选题在向量生成期间发生变化", retryable=False)
@@ -363,6 +373,13 @@ def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     job.finished_at = now
     job.error_code = error.code
     job.error_detail = {"message": error.safe_message, "retryable": error.retryable}
+    if cancelled:
+        invalidate_and_release_owner(
+            db,
+            owner_type="import_job",
+            owner_id=job.id,
+            reason="cancelled",
+        )
     _audit(
         db,
         job,

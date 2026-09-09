@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import uuid
 from threading import Event, Thread
 
@@ -397,6 +398,8 @@ def test_retired_cleanup_never_deletes_active_binding_vectors(sync_session_facto
             rebuild.id,
             embed=lambda question: [0.0, 1.0] + [0.0] * 1022,
         )
+        old.retired_at = datetime.now(timezone.utc) - timedelta(days=8)
+        session.commit()
 
         deleted = cleanup_binding_vectors(session, old.id, actor=ADMIN)
         versions = set(
@@ -448,17 +451,29 @@ def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
         )
         session.add_all([batch, paper])
         session.flush()
-        session.add(
-            ImportJob(
-                batch_id=batch.id,
-                paper_id=paper.id,
-                job_type=ImportJobType.initial_import,
-                status=import_status,
-                stage_inputs={
-                    "embedding_binding_snapshot": {"binding_id": str(old.id)}
-                },
-            )
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=import_status,
+            stage_inputs={
+                "embedding_binding_snapshot": {"binding_id": str(old.id)}
+            },
         )
+        session.add(job)
+        session.flush()
+        from app.services.settings.binding_references import acquire_reference
+
+        acquire_reference(
+            session,
+            binding_id=old.id,
+            provider_revision_id=old.provider_revision_id,
+            owner_type="import_job",
+            owner_id=job.id,
+            execution_token=uuid.uuid4(),
+            expires_at=None,
+        )
+        old.retired_at = datetime.now(timezone.utc) - timedelta(days=8)
         session.commit()
 
         with pytest.raises(BusinessError) as raised:

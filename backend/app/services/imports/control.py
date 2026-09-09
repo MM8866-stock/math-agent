@@ -9,6 +9,11 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
 )
+from app.services.settings.binding_references import (
+    acquire_snapshot_reference,
+    invalidate_and_release_owner,
+    refresh_reference_for_retry,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -21,6 +26,17 @@ async def cancel_job(db, *, job_id, identity):
         return job
     job.cancel_requested = True
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancel_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
+    job_id = job.id
+
+    def _invalidate(session) -> None:
+        invalidate_and_release_owner(
+            session,
+            owner_type="import_job",
+            owner_id=job_id,
+            reason="cancelled",
+        )
+
+    await db.run_sync(_invalidate)
     await db.commit()
     return job
 
@@ -32,6 +48,31 @@ async def retry_job(db, *, job_id, identity):
     if job.status is not ImportJobStatus.failed:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
+    snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+    job_id = job.id
+    actor = identity
+
+    def _refresh(session) -> None:
+        try:
+            refresh_reference_for_retry(
+                session,
+                owner_type="import_job",
+                owner_id=job_id,
+                actor=actor,
+            )
+        except BusinessError as exc:
+            if exc.code is not ErrorCode.RESOURCE_NOT_FOUND:
+                raise
+            if not isinstance(snapshot, dict):
+                raise
+            acquire_snapshot_reference(
+                session,
+                snapshot=snapshot,
+                owner_type="import_job",
+                owner_id=job_id,
+            )
+
+    await db.run_sync(_refresh)
     job.status = ImportJobStatus.queued
     job.cancel_requested = False
     job.retry_count += 1

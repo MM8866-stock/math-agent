@@ -31,7 +31,10 @@ from app.services.imports.files import (
     remove_stored_upload,
     save_pdf_upload,
 )
-from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+from app.services.imports.embedding_snapshot import (
+    freeze_embedding_binding_snapshot,
+    register_import_job_embedding_reference,
+)
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -225,6 +228,7 @@ async def persist_local_pdf_submission(
     )
     db.add(job)
     await db.flush()
+    await register_import_job_embedding_reference(db, job)
     paper.created_by_job_id = job.id
     db.add(
         ProcessingArtifact(
@@ -612,6 +616,7 @@ async def _persist_zjw_paper(
     )
     db.add(job)
     await db.flush()
+    await register_import_job_embedding_reference(db, job)
     new_paper.created_by_job_id = job.id
     return "created", job.id
 

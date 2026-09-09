@@ -226,6 +226,7 @@ def activate_binding(
         previous = db.get(ModelBinding, control.active_binding_id)
         if previous is not None:
             previous.status = ModelBindingStatus.retired
+            previous.retired_at = datetime.now(timezone.utc)
             previous.updated_by = actor.user_id
             db.flush()
     binding.status = ModelBindingStatus.active

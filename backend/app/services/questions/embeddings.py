@@ -39,6 +39,7 @@ from app.services.secrets import (
     ModelSecretDecryptionError,
     decrypt_secret_with_rotation,
 )
+from app.services.settings.binding_references import VECTOR_AVAILABLE
 
 MAX_SIMILAR_QUESTIONS = 20
 TRUSTED_EMBEDDING_NAMESPACE = "trusted"
@@ -808,6 +809,12 @@ def _assert_embedding_snapshot_binding(
             code="EMBEDDING_SNAPSHOT_UNAVAILABLE",
             retryable=False,
         )
+    if getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
+        raise EmbeddingRepositoryError(
+            "Original embedding namespace has been cleaned",
+            code="SNAPSHOT_EXPIRED",
+            retryable=False,
+        )
     if (
         binding.embedding_version != snapshot.embedding_version
         or binding.embedding_namespace_state != TRUSTED_EMBEDDING_NAMESPACE
@@ -1004,6 +1011,12 @@ def _assert_embedding_namespace_readable(db: Session, embedding_version: str) ->
         raise EmbeddingRepositoryError(
             "embedding namespace is quarantined; reprocess after repair completes",
             code=EMBEDDING_NAMESPACE_QUARANTINED,
+            retryable=False,
+        )
+    if getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
+        raise EmbeddingRepositoryError(
+            "Original embedding namespace has been cleaned",
+            code="SNAPSHOT_EXPIRED",
             retryable=False,
         )
 

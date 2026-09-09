@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
@@ -15,11 +15,13 @@ from app.models import (
     ImportJob,
     ImportJobStatus,
     ModelBinding,
+    ModelBindingReference,
     ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
     ModelPurposeControl,
     Paper,
+    ProcessingArtifact,
 )
 from app.services.imports.files import StoredUpload
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
@@ -41,6 +43,26 @@ from app.utils.errors import BusinessError, http_status_for
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+async def _reset_model_graph(db_session) -> None:
+    await db_session.execute(delete(ProcessingArtifact))
+    await db_session.execute(delete(ImportJob))
+    await db_session.execute(delete(ImportBatch))
+    await db_session.execute(delete(Paper))
+    await db_session.execute(delete(File))
+    await db_session.execute(delete(ModelBindingReference))
+    await db_session.execute(
+        update(ModelPurposeControl).values(
+            mode="legacy",
+            active_binding_id=None,
+            generation=0,
+        )
+    )
+    await db_session.execute(delete(ModelBinding))
+    await db_session.execute(delete(ModelProviderRevision))
+    await db_session.execute(delete(ModelProvider))
+    await db_session.commit()
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +96,15 @@ async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
     snapshot = job.stage_inputs["embedding_binding_snapshot"]
     assert snapshot["binding_id"] == str(binding.id)
     assert snapshot["embedding_version"] == "embedding-v1"
+    reference = await db_session.scalar(
+        select(ModelBindingReference).where(
+            ModelBindingReference.owner_type == "import_job",
+            ModelBindingReference.owner_id == job.id,
+            ModelBindingReference.released_at.is_(None),
+        )
+    )
+    assert reference is not None
+    assert reference.binding_id == binding.id
     assert snapshot["max_input_tokens"] == 256
     assert snapshot["batch_token_budget"] == 512
     assert snapshot["batch_size"] == 16
@@ -235,27 +266,7 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
     assert first_snapshot["provider_revision_id"] != second_snapshot["provider_revision_id"]
     assert all("key" not in key and "url" not in key for key in first_snapshot)
     assert all("key" not in key and "url" not in key for key in second_snapshot)
-    await db_session.execute(
-        delete(ImportBatch).where(ImportBatch.id.in_([first.batch_id, second.batch_id]))
-    )
-    await db_session.execute(
-        delete(Paper).where(Paper.id.in_([first.paper_id, second.paper_id]))
-    )
-    await db_session.execute(
-        delete(File).where(
-            File.storage_key.in_(
-                [
-                    "uploads/failed-replacement-first.pdf",
-                    "uploads/failed-replacement-second.pdf",
-                ]
-            )
-        )
-    )
-    await db_session.execute(delete(ModelBinding).where(ModelBinding.id == binding.id))
-    await db_session.execute(
-        delete(ModelProvider).where(ModelProvider.id == binding.provider_id)
-    )
-    await db_session.commit()
+    await _reset_model_graph(db_session)
 
 
 @pytest.mark.asyncio
@@ -282,9 +293,7 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
     current_key = Fernet.generate_key().decode()
     previous_key = Fernet.generate_key().decode()
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
@@ -333,9 +342,7 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
 
 
 @pytest.mark.asyncio
@@ -346,9 +353,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
     current_key = Fernet.generate_key().decode()
     previous_key = Fernet.generate_key().decode()
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
@@ -407,9 +412,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
-    await db_session.execute(delete(ModelBinding))
-    await db_session.execute(delete(ModelProvider))
-    await db_session.commit()
+    await _reset_model_graph(db_session)
 
 
 @pytest.mark.asyncio

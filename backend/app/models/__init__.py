@@ -16,6 +16,7 @@ from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_binding_reference import ModelBindingReference
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
 from app.models.model_purpose_control import ModelPurposeControl, ModelPurposeMode
@@ -47,6 +48,7 @@ __all__ = [
     "ImportJobStatus",
     "ImportJobType",
     "ModelBinding",
+    "ModelBindingReference",
     "ModelBindingStatus",
     "ModelProvider",
     "ModelProviderRevision",

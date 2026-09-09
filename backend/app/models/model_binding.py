@@ -39,6 +39,10 @@ class ModelBinding(Base):
             "embedding_namespace_state IN ('trusted', 'quarantined')",
             name="ck_model_bindings_embedding_namespace_state",
         ),
+        CheckConstraint(
+            "vector_storage_state IN ('available', 'cleaning', 'cleaned')",
+            name="ck_model_bindings_vector_storage_state",
+        ),
         Index(
             "uq_model_bindings_active_purpose",
             "purpose",
@@ -95,6 +99,18 @@ class ModelBinding(Base):
         server_default="draft",
     )
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rollback_protected_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    cleanup_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    vector_storage_state: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="available",
+        server_default="available",
+    )
     created_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     updated_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(

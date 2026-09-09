@@ -16,8 +16,6 @@ from app.models import (
     AuditEvent,
     EmbeddingRebuildJob,
     EmbeddingRebuildStatus,
-    ImportJob,
-    ImportJobStatus,
     ModelBinding,
     ModelBindingStatus,
     ModelPurposeControl,
@@ -27,6 +25,12 @@ from app.models import (
 from app.services.questions.embedding_text import (
     build_embedding_text,
     embedding_content_hash,
+)
+from app.services.settings.binding_references import (
+    acquire_reference,
+    invalidate_and_release_owner,
+    refresh_reference_for_retry,
+    release_owner_reference,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -74,6 +78,7 @@ def create_embedding_rebuild(
     if total == 0:
         if old_binding is not None:
             old_binding.status = ModelBindingStatus.retired
+            old_binding.retired_at = datetime.now(timezone.utc)
             old_binding.updated_by = actor.user_id
             db.flush()
         new_binding.status = ModelBindingStatus.active
@@ -133,6 +138,16 @@ def create_embedding_rebuild(
                 binding=new_binding,
             ),
         ]
+    )
+    db.flush()
+    acquire_reference(
+        db,
+        binding_id=new_binding.id,
+        provider_revision_id=new_binding.provider_revision_id,
+        owner_type="rebuild",
+        owner_id=rebuild.id,
+        execution_token=uuid.uuid4(),
+        expires_at=None,
     )
     db.commit()
     return rebuild
@@ -416,6 +431,13 @@ def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
     )
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
+    peeked = db.get(ModelBinding, rebuild.new_binding_id)
+    if peeked is not None:
+        db.scalar(
+            select(ModelPurposeControl)
+            .where(ModelPurposeControl.purpose == peeked.purpose)
+            .with_for_update()
+        )
     binding = db.scalar(
         select(ModelBinding)
         .where(ModelBinding.id == rebuild.new_binding_id)
@@ -458,50 +480,37 @@ def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
     rebuild.status = EmbeddingRebuildStatus.queued
     rebuild.cancel_requested = False
     rebuild.retry_count += 1
+    try:
+        refresh_reference_for_retry(
+            db,
+            owner_type="rebuild",
+            owner_id=rebuild.id,
+            actor=actor,
+        )
+    except BusinessError as exc:
+        if exc.code is not ErrorCode.RESOURCE_NOT_FOUND:
+            raise
+        acquire_reference(
+            db,
+            binding_id=binding.id,
+            provider_revision_id=binding.provider_revision_id,
+            owner_type="rebuild",
+            owner_id=rebuild.id,
+            execution_token=uuid.uuid4(),
+            expires_at=None,
+        )
     db.commit()
     return rebuild
 
 
 def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
-    _require_admin(actor)
-    binding = db.scalar(
-        select(ModelBinding).where(ModelBinding.id == binding_id).with_for_update()
-    )
-    if binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if binding.status is not ModelBindingStatus.retired:
-        raise BusinessError(
-            ErrorCode.RESOURCE_IN_USE, "Binding vectors are still active"
-        )
-    referenced_job = db.scalar(
-        select(ImportJob.id)
-        .where(
-            ImportJob.status.in_(
-                [
-                    ImportJobStatus.queued,
-                    ImportJobStatus.running,
-                    ImportJobStatus.failed,
-                ]
-            ),
-            ImportJob.stage_inputs["embedding_binding_snapshot"]["binding_id"].astext
-            == str(binding.id),
-        )
-        .limit(1)
-    )
-    if referenced_job is not None:
-        raise BusinessError(
-            ErrorCode.RESOURCE_IN_USE,
-            "Binding vectors are still referenced by an import job",
-        )
-    version = _embedding_version(binding)
-    deleted = db.execute(
-        delete(QuestionEmbedding).where(
-            QuestionEmbedding.question_id.is_not(None),
-            QuestionEmbedding.embedding_version == version,
-        )
-    ).rowcount
+    from app.services.settings.binding_references import begin_cleanup, resume_cleanup
+
+    begin_cleanup(db, binding_id, actor=actor)
     db.commit()
-    return deleted or 0
+    deleted = resume_cleanup(db, binding_id, actor=actor)
+    db.commit()
+    return deleted
 
 
 def rebuild_status(db, rebuild_id: uuid.UUID):
@@ -625,6 +634,12 @@ def _cancel(db, rebuild, new_binding):
         new_binding.status = ModelBindingStatus.ready
     rebuild.status = EmbeddingRebuildStatus.cancelled
     rebuild.completed_at = datetime.now(timezone.utc)
+    invalidate_and_release_owner(
+        db,
+        owner_type="rebuild",
+        owner_id=rebuild.id,
+        reason="cancelled",
+    )
     db.commit()
 
 
@@ -893,6 +908,7 @@ def _try_atomic_switch(db, rebuild_id: uuid.UUID):
     rebuild.status = EmbeddingRebuildStatus.ready_to_switch
     db.flush()
     old_binding.status = ModelBindingStatus.retired
+    old_binding.retired_at = datetime.now(timezone.utc)
     db.flush()
     new_binding.status = ModelBindingStatus.active
     new_binding.effective_at = datetime.now(timezone.utc)
@@ -906,6 +922,12 @@ def _try_atomic_switch(db, rebuild_id: uuid.UUID):
     rebuild.progress = Decimal("1")
     rebuild.completed_at = datetime.now(timezone.utc)
     rebuild.current_error = None
+    release_owner_reference(
+        db,
+        owner_type="rebuild",
+        owner_id=rebuild.id,
+        reason="completed",
+    )
     db.add(
         AuditEvent(
             entity_type="embedding_rebuild_job",

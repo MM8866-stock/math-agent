@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, ProcessingArtifact
-from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+from app.services.imports.embedding_snapshot import (
+    freeze_embedding_binding_snapshot,
+    register_import_job_embedding_reference,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -55,6 +58,7 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
     child = ImportJob(batch_id=parent.batch_id, paper_id=parent.paper_id, job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit, parent_job_id=parent.id, status=ImportJobStatus.queued, current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting, stage_inputs=inputs, stage_states=states, stage_outputs={})
     db.add(child)
     await db.flush()
+    await register_import_job_embedding_reference(db, child)
     if mode == "reparse":
         copied_standard = _copy_artifact(
             child.id,

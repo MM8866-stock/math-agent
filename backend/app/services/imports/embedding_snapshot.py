@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Mapping
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +13,7 @@ from app.models import (
     ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
+    ModelPurposeControl,
 )
 from app.services.questions.embeddings import (
     EMBEDDING_NAMESPACE_QUARANTINED,
@@ -17,10 +21,16 @@ from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
     QUESTION_EMBEDDING_PURPOSE,
 )
+from app.services.settings.binding_references import acquire_snapshot_reference
 from app.utils.errors import BusinessError, ErrorCode
 
 
 async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, object]:
+    await db.scalar(
+        select(ModelPurposeControl)
+        .where(ModelPurposeControl.purpose == QUESTION_EMBEDDING_PURPOSE)
+        .with_for_update()
+    )
     binding = await db.scalar(
         select(ModelBinding)
         .where(
@@ -71,3 +81,22 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
             ErrorCode.VALIDATION_ERROR,
             "Active question embedding binding is invalid",
         ) from exc
+
+
+async def register_import_job_embedding_reference(db: AsyncSession, job) -> None:
+    snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+    if not isinstance(snapshot, Mapping):
+        return
+    owner_id = job.id
+    payload = dict(snapshot)
+
+    def _register(session) -> None:
+        acquire_snapshot_reference(
+            session,
+            snapshot=payload,
+            owner_type="import_job",
+            owner_id=owner_id,
+            execution_token=uuid.uuid4(),
+        )
+
+    await db.run_sync(_register)
