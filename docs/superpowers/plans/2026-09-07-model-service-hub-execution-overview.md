@@ -30,7 +30,8 @@
 | A8 向量相似度沙盒 | 已验证（构建环境例外见证据） | `46b8cba`；固定 binding/revision 与策略快照、生产文本预处理、8192 保守输入单位、15 秒全链路 deadline、诊断账本/租约和无正文遥测均有隔离回归。A8/A5/A7 受影响后端回归 275 passed，前端全量 100 passed、lint 通过，webpack 生产构建及 96 个客户端资源隔离校验通过；默认 Turbopack 的 worktree 符号链接例外仍同 A7。 |
 | A9 迁移、回退与出站预检入口 | 已验证 | `af0f6fd`；只读预检在 0024 预扫描严格 revision/control 回填证据，在当前 head 校验控制、revision/引用与回退阻断；默认不联网，显式网络模式仅 DNS/TLS 无 HTTP。隔离聚焦 89 passed、受影响回归 335 passed，ruff、Alembic head 与 CLI help 均通过。 |
 | A10 底座联合验收与 CI 接线 | 已验证（构建环境例外见证据） | `0305f4f`；受控 loopback fake provider 的真实 FastAPI/PG/Redis/浏览器链路覆盖模板、发现、草稿、动态阈值试算、普通用户 403、上游失败、Redis 限额和窄屏。后端全量 1086 passed，前端 102 passed、lint 与 webpack production build/96 个资源隔离检查通过；新 CI step 清空外部端点/凭据并保留原有 jobs。默认 Turbopack worktree 符号链接例外仍同 A7。 |
-| B1–B9 | 可开始 B1 | A10 已通过；正式 LLM 路径仍必须以 B1 的显式 feature flag、配置契约与审计边界为前提。 |
+| B1 LLM 绑定、快照与有界缓存 | 已验证（构建环境例外见证据） | `9195cbb`；0031 建立非递归 analyzer 备用与非向量虚拟 namespace，管理员草稿/真实 probe/CAS 激活、最长 2 秒用途缓存、无密钥任务快照及双绑定引用均已覆盖。后端完整隔离回归 1127 passed、`ruff check app tests` 通过；前端 lint、102 个单测、webpack production build/96 个客户端资源隔离检查通过。`8b7301d` 让模型中心 E2E 仅由隔离运行时注入临时 Fernet key，仓库预检和 Compose 合同均通过。默认 Turbopack worktree 符号链接例外仍同 A7。 |
+| B2–B9 | 可开始 B2 | B1 已提交并完成全量回归；仍须保持 B2→B3 串行，B4/B5 只在 B1–B3 的 HTTP/DTO 契约冻结后并行。 |
 | C1–C2 | 等待 B9 | 必须消费 A6/B9 的真实脱敏调用元数据，不预造指标口径。 |
 
 ## 3. 依赖图与并行轨道
