@@ -236,5 +236,49 @@ git diff --check
 绑定参数；attempt 记录、错误和审计均不回显测试 canary、正文、URL、凭据、密文或完整
 上游响应；受控角色围栏已在隔离 PostgreSQL 角色中验证。
 
-后续闸门为 A7：服务商发现与降级选择闭环；A7–A10 仍未开始，不能以 A6 通过代替
-底座联合验收。
+后续依赖 A7 的收口记录见下节；A8–A10 仍需完成，不能以 A6 通过代替底座联合验收。
+
+## A7 服务商发现与降级选择闭环
+
+提交：`a6c7f4f feat: 提供可追溯的模型发现与降级选择`。
+
+- 新增管理员模型发现 API。服务商与当前 revision 会在出站前快照并提交事务；缓存键为
+  provider/revision，远端成功结果保留 5 分钟，同 revision 可在上游故障时使用最多 24 小时
+  的陈旧缓存。每个进程内同 key 使用 single-flight，失败结果负缓存 30 秒。
+- 404、429、5xx、超时、网络或上游畸形响应按“同 revision 陈旧缓存 → 静态预设 → 空列表”
+  降级，并返回 `source`、`is_fallback`、安全枚举 `fallback_reason`、`stale`、
+  `fetched_at` 与 `revision_id`。所有未确认能力均显式为 `unknown`，列表和手填模型名都不
+  表示推理权限或健康。
+- 401、TLS/重定向等响应拒绝、禁用/撤销配置，以及出站安全网关拒绝均保留安全错误，绝不
+  伪装为预设成功；403 仅影响模型发现本身。真实发现调用复用诊断限额、总 deadline 与 A6
+  脱敏调用元数据，不在 HTTP 期间持有数据库事务。
+- 服务商页新增模板选择与“发现模型”对话框；本地部署模板只提交 `target_id`，切回手动公网
+  模式会清除该 target 并恢复 URL/Bearer 语义。降级来源和失败状态均明确显示，不能呈现为
+  连接健康。
+
+GREEN（2026-09-10）：A7 聚焦隔离测试 7 passed；A4–A7 受影响后端回归 265 passed，
+后端 ruff 通过；前端发现页与既有设置页共 20 passed，lint 通过。webpack 生产构建完成
+TypeScript、静态页生成，并通过 96 个客户端资源隔离校验。
+
+```sh
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_model_discovery.py tests/test_provider_targets.py \
+  tests/test_provider_gateway.py tests/test_diagnostic_limits.py \
+  tests/test_model_call_telemetry.py tests/test_settings_api.py -q --tb=short
+
+.venv/bin/ruff check app/ tests/test_model_discovery.py
+
+npm test -- tests/integration/model-discovery.test.tsx tests/integration/settings.test.tsx
+npm run lint
+./node_modules/.bin/next build --webpack && node scripts/assert-client-bundle.mjs
+```
+
+构建环境说明：本 worktree 的 `frontend/node_modules` 是指向工作树根外的符号链接，因而默认
+Turbopack `npm run build` 在编译前即报 “Symlink … points out of the filesystem root”。上述
+webpack 路径已验证代码本身可完成生产构建；不得把它表述为默认 Turbopack 门禁已通过。
+
+安全核对（缓存、降级、出站与前端状态）：无未解决发现。缓存只保存经验证的模型标识和安全
+来源元数据，不保存密钥、请求/响应正文或 URL；所有数据库查询使用 ORM/绑定值，内网目标
+始终由服务端部署清单解析。
+
+后续闸门为 A8：无副作用的向量相似度沙盒；A8–A10 仍需完成，不能以 A7 通过代替底座联合验收。
