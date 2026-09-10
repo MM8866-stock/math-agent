@@ -550,6 +550,75 @@ def test_publish_rejects_changed_candidate_or_policy(sync_session_factory, mutat
         assert session.scalar(select(func.count(AuditEvent.id))) == 0
 
 
+def test_publication_transaction_deadline_rolls_back_before_any_write(
+    sync_session_factory,
+):
+    """P2 must recheck its injected deadline before any publication side effect."""
+
+    with sync_session_factory() as session:
+        _provider, _revision, _binding, _job, candidate = _managed_fixture(session)
+        snapshot = _prepared_snapshot(session, candidate.id)
+        clock_values = iter((0.0, 10.0))
+
+        with pytest.raises(BusinessError) as raised:
+            commit_publication(
+                session,
+                snapshot,
+                actor=None,
+                clock=lambda: next(clock_values),
+                deadline_at=10.0,
+            )
+
+        assert raised.value.code is ErrorCode.PUBLICATION_SNAPSHOT_STALE
+        session.rollback()
+        assert session.scalar(select(func.count(Question.id))) == 0
+        assert session.scalar(select(func.count(PaperQuestion.id))) == 0
+        assert session.scalar(select(func.count(AuditEvent.id))) == 0
+        assert session.get(QuestionCandidate, candidate.id).status is CandidateStatus.processing
+
+
+def test_publication_retries_stale_snapshots_at_most_three_times(
+    sync_session_factory,
+    monkeypatch,
+):
+    """P5 recreates P0/P2 at most three times and releases every P0 reference."""
+
+    with sync_session_factory() as session:
+        _provider, _revision, binding, _job, candidate = _managed_fixture(session)
+        commit_attempts = 0
+
+        def always_stale(_db, _snapshot, _actor, **_kwargs):
+            nonlocal commit_attempts
+            commit_attempts += 1
+            raise BusinessError(
+                ErrorCode.PUBLICATION_SNAPSHOT_STALE,
+                "injected stale publication snapshot",
+            )
+
+        monkeypatch.setattr(publication_service, "commit_publication", always_stale)
+
+        with pytest.raises(BusinessError) as raised:
+            publish_candidate_with_retries(
+                session,
+                candidate.id,
+                vectorizer=None,
+                max_attempts=99,
+            )
+
+        assert raised.value.code is ErrorCode.PUBLICATION_SNAPSHOT_STALE
+        assert commit_attempts == 3
+        session.rollback()
+        assert session.scalar(select(func.count(Question.id))) == 0
+        assert session.scalar(select(func.count(PaperQuestion.id))) == 0
+        assert session.get(QuestionCandidate, candidate.id).status is CandidateStatus.processing
+        assert session.scalar(
+            select(func.count(ModelBindingReference.id)).where(
+                ModelBindingReference.binding_id == binding.id,
+                ModelBindingReference.released_at.is_(None),
+            )
+        ) == 0
+
+
 @pytest.mark.parametrize("invalid", ["missing", "stale_hash", "zero_vector"])
 def test_publication_rejects_incomplete_current_namespace(sync_session_factory, invalid):
     """An unavailable current vector must never become a no-duplicate result."""
