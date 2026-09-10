@@ -625,7 +625,22 @@ def _upload(filename: str, sha256: str) -> StoredUpload:
 
 
 class _FailedProviderGateway:
-    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+    async def probe(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        telemetry=None,
+        telemetry_attempt_id=None,
+    ) -> ProviderConnectionProbe:
+        if telemetry is not None and telemetry_attempt_id is not None:
+            telemetry.record(
+                attempt_id=telemetry_attempt_id,
+                status="gateway_rejected",
+                duration_ms=1,
+                token_usage=None,
+                usage_estimated=True,
+            )
         return ProviderConnectionProbe(
             status="failed",
             latency_ms=1,
@@ -635,7 +650,22 @@ class _FailedProviderGateway:
 
 
 class _SuccessfulProviderGateway:
-    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+    async def probe(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        telemetry=None,
+        telemetry_attempt_id=None,
+    ) -> ProviderConnectionProbe:
+        if telemetry is not None and telemetry_attempt_id is not None:
+            telemetry.record(
+                attempt_id=telemetry_attempt_id,
+                status="succeeded",
+                duration_ms=1,
+                token_usage=None,
+                usage_estimated=True,
+            )
         return ProviderConnectionProbe(
             status="success",
             latency_ms=1,

@@ -14,8 +14,9 @@ from app.api import settings as settings_api
 from app.config import settings
 from app.utils.errors import BusinessError, error_response
 
-# httpx 在 INFO 级别会原样记录预签名上传 URL 的查询参数。
-logging.getLogger("httpx").setLevel(logging.WARNING)
+# 出站 SDK 的 INFO/DEBUG 可能记录 URL、请求正文或响应摘要；模型调用仅保留脱敏元数据。
+for _outbound_logger in ("httpx", "httpcore", "openai", "openai._base_client"):
+    logging.getLogger(_outbound_logger).setLevel(logging.WARNING)
 
 app = FastAPI(
     title=settings.APP_NAME,

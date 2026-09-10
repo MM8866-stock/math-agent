@@ -6,8 +6,9 @@ from celery import Celery
 
 from app.config import settings
 
-# httpx 在 INFO 级别会原样记录预签名上传 URL 的查询参数。
-logging.getLogger("httpx").setLevel(logging.WARNING)
+# Worker 与 API 进程一致禁用出站 SDK 的正文/URL 调试日志。
+for _outbound_logger in ("httpx", "httpcore", "openai", "openai._base_client"):
+    logging.getLogger(_outbound_logger).setLevel(logging.WARNING)
 
 celery_app = Celery(
     "questionbank",

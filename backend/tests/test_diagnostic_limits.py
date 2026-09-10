@@ -613,10 +613,24 @@ async def test_provider_probe_uses_diagnostic_ledger(
         await db.commit()
 
         class Gateway:
-            async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+            async def probe(
+                self,
+                *,
+                api_url: str,
+                api_key: str,
+                telemetry,
+                telemetry_attempt_id,
+            ) -> ProviderConnectionProbe:
                 assert api_url == provider.api_base_url
                 assert api_key == "sk-diagnostic-provider-key"
                 outbound_transaction_states.append(db.in_transaction())
+                telemetry.record(
+                    attempt_id=telemetry_attempt_id,
+                    status="succeeded",
+                    duration_ms=1,
+                    token_usage=None,
+                    usage_estimated=True,
+                )
                 return ProviderConnectionProbe(
                     status="success",
                     latency_ms=1,

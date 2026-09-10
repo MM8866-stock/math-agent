@@ -12,7 +12,11 @@ from sqlalchemy import select
 import app.services.audit as audit_service
 from app.api.dependencies import Identity, UserRole
 from app.models.audit_event import AuditEvent
-from app.services.audit import append_audit_event, build_changes
+from app.services.audit import (
+    append_audit_event,
+    append_model_configuration_audit_event,
+    build_changes,
+)
 
 
 class OversizedMapping(Mapping[str, object]):
@@ -308,6 +312,35 @@ async def test_append_audit_event_allows_missing_business_entity_for_system_acto
     assert event.entity_id == missing_entity_id
     assert event.actor_user_id is None
     assert event.actor_role == "system"
+
+
+@pytest.mark.asyncio
+async def test_model_configuration_audit_stays_in_the_caller_transaction(
+    db_session,
+    monkeypatch,
+) -> None:
+    commit_mock = AsyncMock()
+    monkeypatch.setattr(db_session, "commit", commit_mock)
+
+    event = await append_model_configuration_audit_event(
+        db_session,
+        entity_type="model_provider",
+        entity_id=uuid.uuid4(),
+        action="model_provider.updated",
+        actor=None,
+        changes={"enabled": {"old": True, "new": False}},
+    )
+
+    assert event.action == "model_provider.updated"
+    commit_mock.assert_not_awaited()
+    with pytest.raises(ValueError, match="entity type"):
+        await append_model_configuration_audit_event(
+            db_session,
+            entity_type="paper",
+            entity_id=uuid.uuid4(),
+            action="paper.updated",
+            actor=None,
+        )
 
 
 @pytest.mark.asyncio

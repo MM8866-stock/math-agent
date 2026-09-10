@@ -205,14 +205,13 @@ async def test_a1_purpose_list_exposes_authoritative_cas_selection(factory):
 
 @pytest.mark.parametrize("missing_evidence", [False, True])
 def test_a1_activation_requires_matching_successful_test(factory, missing_evidence):
-    from app.models import AuditEvent
     from app.services.settings.purpose_controls import activate_binding
-    from sqlalchemy import delete
+    from sqlalchemy import text
 
     with factory() as db:
         current, incoming, generation = _seed_provider_and_bindings(db)
         if missing_evidence:
-            db.execute(delete(AuditEvent).where(AuditEvent.entity_id == incoming.id))
+            db.execute(text("TRUNCATE audit_events"))
         else:
             incoming.parameters = {**incoming.parameters, "max_attempts": 1}
         db.commit()

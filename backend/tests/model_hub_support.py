@@ -22,6 +22,7 @@ MIGRATION_DATABASE_NAME = "questionbank_model_hub_migration_test"
 HEAD_BEFORE_A1 = "0024_candidate_stale_idx"
 A1_REVISION = "0025_model_purpose_controls"
 A5_REVISION = "0028_diagnostic_budgets"
+A6_REVISION = "0029_model_call_attempts"
 ACTOR_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 KNOWN_PURPOSES = (
     "question_embedding",

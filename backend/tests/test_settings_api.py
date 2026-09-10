@@ -129,7 +129,7 @@ def _policy_update(version: int, **overrides) -> dict:
 @pytest_asyncio.fixture(autouse=True)
 async def clean_settings_tables(setup_database):
     async with TestSessionLocal() as session:
-        await session.execute(delete(AuditEvent))
+        await session.execute(text("TRUNCATE audit_events, model_call_attempts"))
         await session.execute(delete(EmbeddingRebuildJob))
         await session.execute(delete(ModelPurposeOperation))
         await session.execute(
@@ -146,7 +146,7 @@ async def clean_settings_tables(setup_database):
         await session.commit()
     yield
     async with TestSessionLocal() as session:
-        await session.execute(delete(AuditEvent))
+        await session.execute(text("TRUNCATE audit_events, model_call_attempts"))
         await session.execute(delete(EmbeddingRebuildJob))
         await session.execute(delete(ModelPurposeOperation))
         await session.execute(

@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
-from app.clients.embedding_constants import EMBEDDING_MODEL
+from app.clients.embedding_constants import EMBEDDING_MODEL, QUESTION_EMBEDDING_PURPOSE
 from app.clients.provider_gateway import (
     ModelProviderHttpGateway,
     PinnedAsyncHTTPTransport as PinnedAsyncHTTPTransport,
@@ -32,12 +32,16 @@ from app.schemas.settings import (
     ModelProviderTestResponse,
     ModelProviderUpdate,
 )
-from app.services.audit import append_audit_event, build_changes
+from app.services.audit import append_model_configuration_audit_event, build_changes
 from app.services.settings.diagnostic_limits import (
     DiagnosticLimiter,
     diagnostic_probe_deadline,
     diagnostic_request_hash,
     execute_diagnostic_attempt,
+)
+from app.services.settings.call_telemetry import (
+    CallTelemetryContext,
+    persist_attempt_records,
 )
 from app.services.safe_http import (
     CloudflareDohPublicResolver as CloudflareDohProviderResolver,
@@ -79,6 +83,7 @@ class ProviderUpdateResult:
 @dataclass(frozen=True)
 class ModelProviderSnapshot:
     id: uuid.UUID
+    revision_id: uuid.UUID | None
     api_base_url: str
     api_key_ciphertext: bytes
     api_key_mask: str
@@ -204,7 +209,7 @@ async def create_model_provider(
             ErrorCode.VERSION_CONFLICT,
             "Model provider name already exists",
         ) from exc
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_provider",
         entity_id=provider.id,
@@ -256,8 +261,15 @@ async def _get_provider_snapshot(
             "Model provider version conflict",
             details={"current_version": provider.version},
         )
+    revision_id = await db.scalar(
+        select(ModelProviderRevision.id).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
     snapshot = ModelProviderSnapshot(
         id=provider.id,
+        revision_id=revision_id,
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
@@ -324,22 +336,40 @@ async def _run_provider_diagnostic(
     *,
     actor: Identity,
     provider_id: uuid.UUID,
+    revision_id: uuid.UUID | None,
     config_version: int,
     operation: str,
     diagnostic_limiter: DiagnosticLimiter | None,
     client_ip: str | None,
-    invoke: Callable[[], Awaitable[ProviderConnectionProbe]],
+    invoke: Callable[[CallTelemetryContext, uuid.UUID], Awaitable[ProviderConnectionProbe]],
 ) -> ProviderConnectionProbe:
     """固定、短小的连接探测按单个独立预算 attempt 出站。"""
 
+    logical_call_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    telemetry = CallTelemetryContext(
+        logical_call_id=logical_call_id,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
+        binding_id=None,
+        revision_id=revision_id,
+        model=_PROVIDER_TEST_MODEL,
+        operation="embedding",
+    )
+
+    async def invoke_and_persist_telemetry() -> ProviderConnectionProbe:
+        try:
+            return await invoke(telemetry, attempt_id)
+        finally:
+            await persist_attempt_records(db, telemetry)
+
     if diagnostic_limiter is None:
-        return await invoke()
+        return await invoke_and_persist_telemetry()
     return await execute_diagnostic_attempt(
         db,
         limiter=diagnostic_limiter,
         actor_id=actor.user_id,
         client_ip=client_ip,
-        logical_call_id=uuid.uuid4(),
+        logical_call_id=logical_call_id,
         request_hash=diagnostic_request_hash(
             operation=operation,
             subject_id=provider_id,
@@ -348,8 +378,9 @@ async def _run_provider_diagnostic(
         ),
         units=_PROVIDER_DIAGNOSTIC_UNITS,
         deadline=diagnostic_probe_deadline(),
-        invoke=invoke,
+        invoke=invoke_and_persist_telemetry,
         receipt_outcome=lambda probe: f"probe_{probe.status}",
+        attempt_id=attempt_id,
     )
 
 
@@ -362,7 +393,7 @@ async def _append_connection_test_audit(
     key_mask: str,
     changes: dict,
 ) -> None:
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_provider",
         entity_id=provider.id,
@@ -399,13 +430,16 @@ async def test_model_provider(
         db,
         actor=actor,
         provider_id=snapshot.id,
+        revision_id=snapshot.revision_id,
         config_version=snapshot.version,
         operation="provider_probe",
         diagnostic_limiter=diagnostic_limiter,
         client_ip=client_ip,
-        invoke=lambda: gateway.probe(
+        invoke=lambda telemetry, attempt_id: gateway.probe(
             api_url=snapshot.api_base_url,
             api_key=decrypted.plaintext,
+            telemetry=telemetry,
+            telemetry_attempt_id=attempt_id,
         ),
     )
     provider = await _get_provider_for_update(
@@ -475,13 +509,17 @@ async def update_model_provider(
             db,
             actor=actor,
             provider_id=snapshot.id,
+            # 待替换的 URL/密钥尚无已提交 revision，不能错误归因给旧版本。
+            revision_id=None,
             config_version=snapshot.version,
             operation="provider_credential_probe",
             diagnostic_limiter=diagnostic_limiter,
             client_ip=client_ip,
-            invoke=lambda: gateway.probe(
+            invoke=lambda telemetry, attempt_id: gateway.probe(
                 api_url=effective_reference,
                 api_key=body.api_key,
+                telemetry=telemetry,
+                telemetry_attempt_id=attempt_id,
             ),
         )
     elif requested_reference is not None:
@@ -570,7 +608,7 @@ async def update_model_provider(
         )
     db.add(_record_provider_revision(provider))
     await db.flush()
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_provider",
         entity_id=provider.id,
@@ -641,7 +679,7 @@ async def disable_model_provider(
             changes["key_mask"] = provider.api_key_mask
         db.add(_record_provider_revision(provider))
         await db.flush()
-        await append_audit_event(
+        await append_model_configuration_audit_event(
             db,
             entity_type="model_provider",
             entity_id=provider.id,
@@ -687,7 +725,7 @@ async def delete_model_provider(
     )
     await db.delete(provider)
     await db.flush()
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_provider",
         entity_id=provider_id_value,

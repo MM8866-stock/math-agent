@@ -24,12 +24,16 @@ from app.schemas.settings import (
     ModelBindingResponse,
     QuestionEmbeddingDraftCreate,
 )
-from app.services.audit import append_audit_event
+from app.services.audit import append_model_configuration_audit_event
 from app.services.settings.diagnostic_limits import (
     DiagnosticLimiter,
     diagnostic_probe_deadline,
     diagnostic_request_hash,
     execute_diagnostic_attempt,
+)
+from app.services.settings.call_telemetry import (
+    CallTelemetryContext,
+    persist_attempt_records,
 )
 from app.services.secrets import decrypt_secret_with_rotation
 from app.clients.provider_gateway import (
@@ -83,17 +87,34 @@ async def _run_binding_diagnostic(
     actor: Identity,
     diagnostic_limiter: DiagnosticLimiter | None,
     client_ip: str | None,
-    invoke: Callable[[], Awaitable[ProviderConnectionProbe]],
+    invoke: Callable[[CallTelemetryContext, uuid.UUID], Awaitable[ProviderConnectionProbe]],
 ) -> ProviderConnectionProbe:
+    logical_call_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    telemetry = CallTelemetryContext(
+        logical_call_id=logical_call_id,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
+        binding_id=snapshot.binding_id,
+        revision_id=snapshot.provider_revision_id,
+        model=snapshot.model_name,
+        operation="embedding",
+    )
+
+    async def invoke_and_persist_telemetry() -> ProviderConnectionProbe:
+        try:
+            return await invoke(telemetry, attempt_id)
+        finally:
+            await persist_attempt_records(db, telemetry)
+
     if diagnostic_limiter is None:
-        return await invoke()
+        return await invoke_and_persist_telemetry()
     units = _binding_diagnostic_units(snapshot)
     return await execute_diagnostic_attempt(
         db,
         limiter=diagnostic_limiter,
         actor_id=actor.user_id,
         client_ip=client_ip,
-        logical_call_id=uuid.uuid4(),
+        logical_call_id=logical_call_id,
         request_hash=diagnostic_request_hash(
             operation="binding_embedding_probe",
             subject_id=snapshot.binding_id,
@@ -102,8 +123,9 @@ async def _run_binding_diagnostic(
         ),
         units=units,
         deadline=diagnostic_probe_deadline(),
-        invoke=invoke,
+        invoke=invoke_and_persist_telemetry,
         receipt_outcome=lambda probe: f"probe_{probe.status}",
+        attempt_id=attempt_id,
     )
 
 
@@ -284,7 +306,7 @@ async def create_question_embedding_draft(
             ErrorCode.VERSION_CONFLICT,
             "Model binding version conflict",
         ) from exc
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_binding",
         entity_id=binding.id,
@@ -349,7 +371,7 @@ async def _begin_binding_test(
     binding.status = ModelBindingStatus.testing
     binding.updated_by = actor.user_id
     await db.flush()
-    started_event = await append_audit_event(
+    started_event = await append_model_configuration_audit_event(
         db,
         entity_type="model_binding",
         entity_id=binding.id,
@@ -448,7 +470,7 @@ async def _finish_binding_test(
         if probe.status == "success"
         else "model_binding.test_failed"
     )
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_binding",
         entity_id=binding.id,
@@ -512,7 +534,7 @@ async def _fail_owned_binding_test(
     binding.status = ModelBindingStatus.failed
     binding.updated_by = actor.user_id
     await db.flush()
-    await append_audit_event(
+    await append_model_configuration_audit_event(
         db,
         entity_type="model_binding",
         entity_id=binding.id,
@@ -556,7 +578,7 @@ async def test_model_binding(
             actor=actor,
             diagnostic_limiter=diagnostic_limiter,
             client_ip=client_ip,
-            invoke=lambda: gateway.probe_embedding(
+            invoke=lambda telemetry, attempt_id: gateway.probe_embedding(
                 api_url=snapshot.api_base_url,
                 api_key=snapshot.api_key,
                 model=snapshot.model_name,
@@ -572,27 +594,39 @@ async def test_model_binding(
                     if diagnostic_limiter is not None
                     else snapshot.parameters["max_attempts"]
                 ),
+                telemetry=telemetry,
+                telemetry_attempt_id=attempt_id,
             ),
         )
     except BusinessError as exc:
-        if diagnostic_limiter is not None and exc.code in {
+        diagnostic_failure_codes = {
             ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
             ErrorCode.IDEMPOTENCY_CONFLICT,
             ErrorCode.MODEL_NOT_CONFIGURED,
             ErrorCode.RATE_LIMITED,
             ErrorCode.VERSION_CONFLICT,
-        }:
+        }
+        if exc.code in {
+            ErrorCode.CALL_TELEMETRY_UNAVAILABLE,
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+        } or (
+            diagnostic_limiter is not None and exc.code in diagnostic_failure_codes
+        ):
             await _fail_owned_binding_test(
                 db,
                 snapshot=snapshot,
                 actor=actor,
                 failure_reason=(
-                    "diagnostic_rate_limited"
-                    if exc.code is ErrorCode.RATE_LIMITED
+                    "call_telemetry_unavailable"
+                    if exc.code is ErrorCode.CALL_TELEMETRY_UNAVAILABLE
                     else (
-                        "diagnostic_not_configured"
-                        if exc.code is ErrorCode.MODEL_NOT_CONFIGURED
-                        else "diagnostic_dependency_unavailable"
+                        "diagnostic_rate_limited"
+                        if exc.code is ErrorCode.RATE_LIMITED
+                        else (
+                            "diagnostic_not_configured"
+                            if exc.code is ErrorCode.MODEL_NOT_CONFIGURED
+                            else "diagnostic_dependency_unavailable"
+                        )
                     )
                 ),
             )
