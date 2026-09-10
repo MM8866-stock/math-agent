@@ -68,3 +68,33 @@ GREEN：2026-09-10 以下串行集成命令 133 passed，无 skip；ruff/diff ch
 
 后续整合重点仍是 A3：后台刷新当前仍持题目锁调用 embed、正式发布尚未消费新协议，
 以及编辑/删除/重处理的全入口锁顺序；不以本批通过认定这些路径已完成。
+
+## A3 跨版本发布与可靠重建切换
+
+提交：`8c216a3 feat: 保证跨版本发布与重建切换一致性`。
+
+- 发布拆为锁外 P0/P1 与短 P2 事务：候选、用途 generation、策略版本、题库
+  revision 与当前命名空间均在提交前复核。切换后恢复的旧导入会重做准备，只写
+  当前向量空间；缺向量或过时哈希不会被解释成“无重复”。
+- 正式题新增、正文编辑和删除在用途锁下原子递增 `corpus_revision`；人工通过可
+  明确保留 `embedding_pending`，LLM 硬门禁仍优先于自动去重。
+- 后台刷新和重建客户端均把凭据解析/数据库锁限制在短会话内，HTTP 不再持有用途、
+  binding、provider 或题目锁。重建固定 binding 的 provider revision，不跟随
+  可变 provider 版本。
+- 0027 增加 outbox 与历史可恢复 rebuild 回填。协调器只通过 outbox 分发，遵守
+  claim lease；已投递但非终态的任务可有界重投，retry 会原子重置其事件。
+
+GREEN（2026-09-10）：以下隔离数据库命令 92 passed；`ruff check app/` 与
+`git diff --cached --check` 通过。Alembic 升级和 0026→0027 的历史 outbox 回填
+均由真实 fixture 覆盖。
+
+```sh
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_model_hub_publication.py tests/test_rebuild_outbox.py \
+  tests/test_route_embedding_namespace.py tests/test_review_api.py \
+  tests/test_embedding_rebuild.py tests/test_question_embedding_refresh.py \
+  tests/test_model_control_migration.py -q --tb=short
+```
+
+后续闸门为 A4：统一服务端安全出站和部署目标登记；A5–A10 仍未开始，不能以
+A3 通过代替底座联合验收。
