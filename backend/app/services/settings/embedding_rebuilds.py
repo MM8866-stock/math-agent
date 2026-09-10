@@ -36,6 +36,10 @@ from app.services.settings.binding_references import (
     refresh_reference_for_retry,
     release_owner_reference,
 )
+from app.services.settings.rebuild_outbox import (
+    enqueue_rebuild_outbox,
+    requeue_rebuild_outbox,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 MAX_FINAL_CATCH_UP_ROUNDS = 5
@@ -217,6 +221,7 @@ def create_embedding_rebuild(
         execution_token=uuid.uuid4(),
         expires_at=None,
     )
+    enqueue_rebuild_outbox(db, rebuild_id=rebuild.id)
     db.flush()
     if commit:
         db.commit()
@@ -299,8 +304,12 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
     if old_binding is None or new_binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
     if rebuild.cancel_requested:
-        _cancel(db, rebuild, new_binding)
-        return rebuild
+        db.rollback()
+        return _finish_failed_or_cancelled(
+            db,
+            rebuild_id,
+            failed_question_ids=[],
+        )
     if rebuild.status is EmbeddingRebuildStatus.failed:
         return rebuild
     if not _rebuild_owns_binding(db, rebuild):
@@ -341,9 +350,12 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
         }:
             return rebuild
         if rebuild.cancel_requested:
-            new_binding = db.get(ModelBinding, rebuild.new_binding_id)
-            _cancel(db, rebuild, new_binding)
-            return rebuild
+            db.rollback()
+            return _finish_failed_or_cancelled(
+                db,
+                rebuild_id,
+                failed_question_ids=[],
+            )
         questions_by_id = {
             question.id: question
             for question in db.scalars(
@@ -422,8 +434,12 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
         .with_for_update()
     )
     if rebuild.cancel_requested:
-        _cancel(db, rebuild, new_binding)
-        return rebuild
+        db.rollback()
+        return _finish_failed_or_cancelled(
+            db,
+            rebuild_id,
+            failed_question_ids=[],
+        )
     if failures:
         rebuild.status = EmbeddingRebuildStatus.failed
         rebuild.failed_count = len(failures)
@@ -494,30 +510,40 @@ def cancel_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
 
 def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
     _require_admin(actor)
+    peeked = db.get(EmbeddingRebuildJob, rebuild_id)
+    if peeked is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
+    peeked_binding = db.get(ModelBinding, peeked.new_binding_id)
+    if peeked_binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
+    _control = db.scalar(
+        select(ModelPurposeControl)
+        .where(ModelPurposeControl.purpose == peeked_binding.purpose)
+        .with_for_update()
+    )
+    if _control is None:
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "Model purpose control is missing",
+        )
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
         .where(EmbeddingRebuildJob.id == rebuild_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
-    peeked = db.get(ModelBinding, rebuild.new_binding_id)
-    if peeked is not None:
-        db.scalar(
-            select(ModelPurposeControl)
-            .where(ModelPurposeControl.purpose == peeked.purpose)
+    locked_bindings = {}
+    for binding_id in sorted({rebuild.new_binding_id, rebuild.old_binding_id}):
+        locked_bindings[binding_id] = db.scalar(
+            select(ModelBinding)
+            .where(ModelBinding.id == binding_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
-    binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.new_binding_id)
-        .with_for_update()
-    )
-    old_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.old_binding_id)
-        .with_for_update()
-    )
+    binding = locked_bindings.get(rebuild.new_binding_id)
+    old_binding = locked_bindings.get(rebuild.old_binding_id)
     conflicting_job = db.scalar(
         select(EmbeddingRebuildJob.id)
         .where(
@@ -569,6 +595,7 @@ def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
             execution_token=uuid.uuid4(),
             expires_at=None,
         )
+    requeue_rebuild_outbox(db, rebuild_id=rebuild.id, force=True)
     db.commit()
     return rebuild
 
@@ -604,6 +631,7 @@ def recoverable_embedding_rebuild_ids(db, *, limit: int = 100) -> list[uuid.UUID
                         [
                             EmbeddingRebuildStatus.queued,
                             EmbeddingRebuildStatus.running,
+                            EmbeddingRebuildStatus.ready_to_switch,
                         ]
                     ),
                     and_(
@@ -856,10 +884,27 @@ def _finish_failed_or_cancelled(
 ):
     db.rollback()
     db.expire_all()
+    peeked = db.get(EmbeddingRebuildJob, rebuild_id)
+    if peeked is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
+    peeked_binding = db.get(ModelBinding, peeked.new_binding_id)
+    if peeked_binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
+    _control = db.scalar(
+        select(ModelPurposeControl)
+        .where(ModelPurposeControl.purpose == peeked_binding.purpose)
+        .with_for_update()
+    )
+    if _control is None:
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "Model purpose control is missing",
+        )
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
         .where(EmbeddingRebuildJob.id == rebuild_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
@@ -900,11 +945,35 @@ def _finish_failed_or_cancelled(
 def _try_atomic_switch(db, rebuild_id: uuid.UUID):
     db.rollback()
     db.expire_all()
-    rebuild = db.scalar(
-        select(EmbeddingRebuildJob)
-        .where(EmbeddingRebuildJob.id == rebuild_id)
-        .with_for_update()
-    )
+    db.execute(text("SET LOCAL lock_timeout = '2s'"))
+    db.execute(text("SET LOCAL statement_timeout = '5s'"))
+    try:
+        peeked = db.get(EmbeddingRebuildJob, rebuild_id)
+        if peeked is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
+        peeked_new = db.get(ModelBinding, peeked.new_binding_id)
+        if peeked_new is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
+        control = db.scalar(
+            select(ModelPurposeControl)
+            .where(ModelPurposeControl.purpose == peeked_new.purpose)
+            .with_for_update()
+        )
+        if control is None:
+            raise BusinessError(
+                ErrorCode.CONFIG_UNAVAILABLE,
+                "Model purpose control is missing",
+            )
+        rebuild = db.scalar(
+            select(EmbeddingRebuildJob)
+            .where(EmbeddingRebuildJob.id == rebuild_id)
+            .with_for_update()
+        )
+    except Exception as exc:
+        db.rollback()
+        if _is_lock_or_statement_timeout(exc):
+            return None
+        raise
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
     if rebuild.status in {
@@ -913,19 +982,26 @@ def _try_atomic_switch(db, rebuild_id: uuid.UUID):
     }:
         db.rollback()
         return rebuild
-    new_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.new_binding_id)
-        .with_for_update()
-    )
-    old_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.old_binding_id)
-        .with_for_update()
-    )
-    if old_binding is None or new_binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
-    db.execute(text("LOCK TABLE questions IN SHARE MODE"))
+    old_binding = None
+    try:
+        lock_ids = sorted({rebuild.new_binding_id, rebuild.old_binding_id})
+        locked = {}
+        for binding_id in lock_ids:
+            locked[binding_id] = db.scalar(
+                select(ModelBinding)
+                .where(ModelBinding.id == binding_id)
+                .with_for_update()
+            )
+        new_binding = locked.get(rebuild.new_binding_id)
+        old_binding = locked.get(rebuild.old_binding_id)
+        if old_binding is None or new_binding is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
+        db.execute(text("LOCK TABLE questions IN SHARE MODE"))
+    except Exception as exc:
+        db.rollback()
+        if _is_lock_or_statement_timeout(exc):
+            return None
+        raise
     if rebuild.cancel_requested:
         _cancel(db, rebuild, new_binding)
         return rebuild
@@ -986,11 +1062,9 @@ def _try_atomic_switch(db, rebuild_id: uuid.UUID):
     db.flush()
     new_binding.status = ModelBindingStatus.active
     new_binding.effective_at = datetime.now(timezone.utc)
-    control = db.get(ModelPurposeControl, new_binding.purpose)
-    if control is not None:
-        control.mode = "managed"
-        control.active_binding_id = new_binding.id
-        control.generation = control.generation + 1
+    control.mode = "managed"
+    control.active_binding_id = new_binding.id
+    control.generation = control.generation + 1
     rebuild.status = EmbeddingRebuildStatus.completed
     rebuild.failed_count = 0
     rebuild.progress = Decimal("1")
@@ -1137,3 +1211,24 @@ def _require_admin(actor):
         raise BusinessError(
             ErrorCode.PERMISSION_DENIED, "Administrator permission required"
         )
+
+
+def _is_lock_or_statement_timeout(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    while current is not None:
+        message = str(current).lower()
+        if any(
+            marker in message
+            for marker in (
+                "lock timeout",
+                "lock_not_available",
+                "canceling statement due to statement timeout",
+                "querycanceled",
+            )
+        ):
+            return True
+        pgcode = getattr(current, "pgcode", None)
+        if pgcode in {"55P03", "57014"}:
+            return True
+        current = current.__cause__ or current.__context__
+    return False

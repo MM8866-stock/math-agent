@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Mapping, Sequence
 import uuid
 
 from sqlalchemy import String, cast, select, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.clients.embedding import (
     EMBEDDING_DIMENSION,
@@ -39,8 +39,13 @@ from app.services.secrets import (
     ModelSecretDecryptionError,
     decrypt_secret_with_rotation,
 )
-from app.services.settings.binding_references import VECTOR_AVAILABLE
-from app.services.settings.purpose_controls import check_snapshot_admission
+from app.services.settings.binding_references import (
+    VECTOR_AVAILABLE,
+    acquire_reference,
+    check_reference,
+    release_reference,
+)
+from app.services.settings.purpose_controls import check_snapshot_admission, resolve_purpose
 from app.utils.errors import BusinessError
 
 MAX_SIMILAR_QUESTIONS = 20
@@ -232,12 +237,14 @@ class SimilarQuestion:
 
 
 def active_embedding_snapshot(db: Session) -> EmbeddingBindingSnapshot:
-    binding = db.scalar(
-        select(ModelBinding).where(
-            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
-            ModelBinding.status == ModelBindingStatus.active,
-        )
-    )
+    try:
+        selection = resolve_purpose(db, QUESTION_EMBEDDING_PURPOSE)
+    except BusinessError as exc:
+        raise EmbeddingRepositoryError(
+            "embedding purpose is unavailable", code=exc.code.value,
+            retryable=exc.code.value == "CONFIG_UNAVAILABLE",
+        ) from exc
+    binding = db.get(ModelBinding, selection.binding_id) if selection.binding_id else None
     if binding is None:
         raise EmbeddingRepositoryError(
             "active embedding binding is unavailable",
@@ -251,12 +258,7 @@ def active_embedding_snapshot(db: Session) -> EmbeddingBindingSnapshot:
             code="EMBEDDING_PROVIDER_UNAVAILABLE",
             retryable=True,
         )
-    revision = db.scalar(
-        select(ModelProviderRevision).where(
-            ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version == provider.version,
-        )
-    )
+    revision = db.get(ModelProviderRevision, binding.provider_revision_id)
     if revision is None:
         raise EmbeddingRepositoryError(
             "embedding provider revision is unavailable",
@@ -272,78 +274,7 @@ def refresh_question_embedding(
     *,
     embed: Callable[[str, EmbeddingBindingSnapshot], list[float]],
 ) -> bool:
-    question = db.scalar(
-        select(Question).where(Question.id == question_id).with_for_update()
-    )
-    if question is None:
-        return False
-    snapshot = active_embedding_snapshot(db)
-    content = _question_content(question)
-    content_hash = embedding_content_hash(content)
-    scope = EmbeddingRefreshScope(
-        question_id=question.id,
-        binding_id=snapshot.binding_id,
-        provider_revision_id=snapshot.provider_revision_id,
-        embedding_version=snapshot.embedding_version,
-        content_fingerprint=question.content_fingerprint,
-    )
-    existing = db.scalar(
-        select(QuestionEmbedding).where(
-            QuestionEmbedding.question_id == question.id,
-            QuestionEmbedding.embedding_version == snapshot.embedding_version,
-            QuestionEmbedding.content_hash == content_hash,
-        )
-    )
-    if existing is not None:
-        resolved = _resolve_embedding_failure(db, scope)
-        if resolved:
-            db.commit()
-        else:
-            db.rollback()
-        return False
-    try:
-        vector = embed(build_embedding_text(content), snapshot)
-        _validate_vector(vector)
-    except EmbeddingError as exc:
-        raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=scope,
-        ) from exc
-    except EmbeddingRepositoryError as exc:
-        raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=exc.scope or scope,
-        ) from exc
-    _assert_embedding_snapshot_binding(db, snapshot, for_update=True)
-    statement = insert(QuestionEmbedding).values(
-        question_id=question.id,
-        embedding_model=snapshot.model_name,
-        embedding_dimension=EMBEDDING_DIMENSION,
-        output_dtype=EMBEDDING_ENCODING_FORMAT,
-        embedding_version=snapshot.embedding_version,
-        content_hash=content_hash,
-        embedding=vector,
-    )
-    db.execute(
-        statement.on_conflict_do_update(
-            index_elements=["question_id", "embedding_version"],
-            index_where=QuestionEmbedding.question_id.is_not(None),
-            set_={
-                "embedding_model": statement.excluded.embedding_model,
-                "embedding_dimension": statement.excluded.embedding_dimension,
-                "output_dtype": statement.excluded.output_dtype,
-                "content_hash": statement.excluded.content_hash,
-                "embedding": statement.excluded.embedding,
-            },
-        )
-    )
-    _resolve_embedding_failure(db, scope)
-    db.commit()
-    return True
+    return _refresh_embedding(db, question_id, owner_model=Question, embed=embed)
 
 
 def refresh_candidate_embedding(
@@ -352,64 +283,151 @@ def refresh_candidate_embedding(
     *,
     embed: Callable[[str, EmbeddingBindingSnapshot], list[float]],
 ) -> bool:
-    candidate = db.scalar(
-        select(QuestionCandidate)
-        .where(QuestionCandidate.id == candidate_id)
-        .with_for_update()
+    return _refresh_embedding(db, candidate_id, owner_model=QuestionCandidate, embed=embed)
+
+
+def _refresh_embedding(db: Session, owner_id: uuid.UUID, *, owner_model, embed) -> bool:
+    """P0/P2 own short sessions; P1 never retains an owner or configuration lock."""
+    from app.services.questions.publication import lock_question_embedding_purpose
+
+    if db.new or db.dirty or db.deleted:
+        raise ValueError("Embedding refresh requires a clean orchestration session")
+    db.rollback()
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    reference = None
+    scope = None
+    owner_column = (
+        QuestionEmbedding.question_id if owner_model is Question
+        else QuestionEmbedding.candidate_id
     )
-    if candidate is None:
-        return False
-    job = db.get(ImportJob, candidate.import_job_id)
-    raw_snapshot = (
-        (job.stage_inputs or {}).get("embedding_binding_snapshot") if job else None
-    )
-    if not isinstance(raw_snapshot, Mapping):
-        raise EmbeddingRepositoryError("candidate embedding snapshot is unavailable")
-    snapshot = EmbeddingBindingSnapshot.from_stage_state(raw_snapshot)
-    _assert_embedding_snapshot_binding(db, snapshot)
-    scope = EmbeddingRefreshScope(
-        candidate_id=candidate.id,
-        binding_id=snapshot.binding_id,
-        provider_revision_id=snapshot.provider_revision_id,
-        embedding_version=snapshot.embedding_version,
-        content_fingerprint=candidate.content_fingerprint,
-    )
-    content = _candidate_content(candidate)
-    content_hash = embedding_content_hash(content)
-    existing = db.scalar(
-        select(QuestionEmbedding).where(
-            QuestionEmbedding.candidate_id == candidate.id,
-            QuestionEmbedding.embedding_version == snapshot.embedding_version,
-            QuestionEmbedding.content_hash == content_hash,
-        )
-    )
-    if existing is not None:
-        candidate.embedding_status = "succeeded"
-        _resolve_embedding_failure(db, scope)
-        db.commit()
-        return False
     try:
-        vector = embed(build_embedding_text(content), snapshot)
+        with factory() as reader:
+            control = lock_question_embedding_purpose(reader)
+            generation = control.generation
+            owner = reader.get(owner_model, owner_id)
+            if owner is None:
+                return False
+            job_id = None
+            if owner_model is Question:
+                snapshot = active_embedding_snapshot(reader)
+            else:
+                job_id = owner.import_job_id
+                job = reader.get(ImportJob, job_id)
+                raw = (job.stage_inputs or {}).get("embedding_binding_snapshot") if job else None
+                if not isinstance(raw, Mapping):
+                    raise EmbeddingRepositoryError("candidate embedding snapshot is unavailable")
+                snapshot = EmbeddingBindingSnapshot.from_stage_state(raw)
+            _assert_embedding_snapshot_binding(reader, snapshot, for_update=True)
+            check_snapshot_admission(
+                reader, purpose=QUESTION_EMBEDDING_PURPOSE,
+                binding_id=snapshot.binding_id, provider_revision_id=snapshot.provider_revision_id,
+            )
+            if job_id is not None:
+                job = reader.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+                if job.cancel_requested:
+                    raise _refresh_stale()
+            owner = reader.get(owner_model, owner_id, with_for_update=True, populate_existing=True)
+            if owner is None:
+                return False
+            version = owner.version
+            content = _question_content(owner) if owner_model is Question else _candidate_content(owner)
+            content_hash = embedding_content_hash(content)
+            input_text = build_embedding_text(content)
+            scope = EmbeddingRefreshScope(
+                **({"question_id": owner_id} if owner_model is Question else {"candidate_id": owner_id}),
+                binding_id=snapshot.binding_id, provider_revision_id=snapshot.provider_revision_id,
+                embedding_version=snapshot.embedding_version,
+                content_fingerprint=owner.content_fingerprint,
+            )
+            existing = reader.scalar(select(QuestionEmbedding).where(
+                owner_column == owner_id,
+                QuestionEmbedding.embedding_version == snapshot.embedding_version,
+                QuestionEmbedding.content_hash == content_hash,
+            ))
+            if existing is not None:
+                if owner_model is QuestionCandidate:
+                    owner.embedding_status = "succeeded"
+                _resolve_embedding_failure(reader, scope)
+                reader.commit()
+                db.expire_all()
+                return False
+            reference = acquire_reference(
+                reader, binding_id=snapshot.binding_id,
+                provider_revision_id=snapshot.provider_revision_id,
+                owner_type="search", owner_id=uuid.uuid4(), execution_token=uuid.uuid4(),
+                expires_at=datetime.now(timezone.utc) + timedelta(seconds=60),
+            )
+            reader.commit()
+
+        vector = embed(input_text, snapshot)
         _validate_vector(vector)
-    except EmbeddingError as exc:
+        with factory() as writer:
+            control = lock_question_embedding_purpose(writer)
+            _assert_embedding_snapshot_binding(writer, snapshot, for_update=True)
+            check_snapshot_admission(
+                writer, purpose=QUESTION_EMBEDDING_PURPOSE,
+                binding_id=snapshot.binding_id, provider_revision_id=snapshot.provider_revision_id,
+            )
+            check_reference(writer, reference.id, reference.execution_token)
+            if owner_model is Question and (
+                control.generation != generation or control.active_binding_id != snapshot.binding_id
+            ):
+                raise _refresh_stale()
+            if job_id is not None:
+                job = writer.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+                if job is None or job.cancel_requested:
+                    raise _refresh_stale()
+                current = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+                if not isinstance(current, Mapping) or EmbeddingBindingSnapshot.from_stage_state(current) != snapshot:
+                    raise _refresh_stale()
+            owner = writer.get(owner_model, owner_id, with_for_update=True, populate_existing=True)
+            if owner is None:
+                return False
+            current_content = _question_content(owner) if owner_model is Question else _candidate_content(owner)
+            if owner.version != version or embedding_content_hash(current_content) != content_hash:
+                raise _refresh_stale()
+            if owner_model is QuestionCandidate:
+                upsert_candidate_embeddings(writer, [owner], [vector], snapshot)
+                owner.embedding_status = "succeeded"
+            else:
+                statement = insert(QuestionEmbedding).values(
+                    question_id=owner_id, embedding_model=snapshot.model_name,
+                    embedding_dimension=EMBEDDING_DIMENSION, output_dtype=EMBEDDING_ENCODING_FORMAT,
+                    embedding_version=snapshot.embedding_version, content_hash=content_hash,
+                    embedding=vector,
+                )
+                writer.execute(statement.on_conflict_do_update(
+                    index_elements=["question_id", "embedding_version"],
+                    index_where=QuestionEmbedding.question_id.is_not(None),
+                    set_={name: getattr(statement.excluded, name) for name in (
+                        "embedding_model", "embedding_dimension", "output_dtype", "content_hash", "embedding",
+                    )},
+                ))
+            _resolve_embedding_failure(writer, scope)
+            writer.commit()
+        db.expire_all()
+        return True
+    except (EmbeddingError, EmbeddingRepositoryError) as exc:
         raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=scope,
+            str(exc), code=exc.code, retryable=exc.retryable,
+            scope=getattr(exc, "scope", None) or scope,
         ) from exc
-    except EmbeddingRepositoryError as exc:
+    except BusinessError as exc:
         raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=exc.scope or scope,
+            "embedding refresh admission denied", code=exc.code.value,
+            retryable=exc.code.value in {"CONFIG_UNAVAILABLE", "VERSION_CONFLICT"}, scope=scope,
         ) from exc
-    upsert_candidate_embeddings(db, [candidate], [vector], snapshot)
-    candidate.embedding_status = "succeeded"
-    _resolve_embedding_failure(db, scope)
-    db.commit()
-    return True
+    finally:
+        if reference is not None:
+            with factory() as cleanup:
+                release_reference(cleanup, reference.id, reference.execution_token, "refresh_finished")
+                cleanup.commit()
+
+
+def _refresh_stale() -> EmbeddingRepositoryError:
+    return EmbeddingRepositoryError(
+        "embedding refresh inputs changed", code="EMBEDDING_REFRESH_STALE", retryable=True,
+    )
 
 
 def question_embedding_refresh_scope(
@@ -428,15 +446,9 @@ def question_embedding_refresh_scope(
                 ModelBinding.status == ModelBindingStatus.active,
             )
         )
-        provider = db.get(ModelProvider, binding.provider_id) if binding else None
         revision = (
-            db.scalar(
-                select(ModelProviderRevision).where(
-                    ModelProviderRevision.provider_id == provider.id,
-                    ModelProviderRevision.provider_version == provider.version,
-                )
-            )
-            if provider is not None
+            db.get(ModelProviderRevision, binding.provider_revision_id)
+            if binding is not None
             else None
         )
         scope = (
@@ -449,6 +461,7 @@ def question_embedding_refresh_scope(
             )
             if binding is not None
             and revision is not None
+            and revision.provider_id == binding.provider_id
             and isinstance(binding.embedding_version, str)
             and binding.embedding_version
             else None
@@ -685,18 +698,11 @@ def stale_embedding_ids(
         binding is not None
         and binding.embedding_namespace_state == TRUSTED_EMBEDDING_NAMESPACE
     ):
-        provider = db.get(ModelProvider, binding.provider_id)
-        provider_revision = (
-            db.scalar(
-                select(ModelProviderRevision).where(
-                    ModelProviderRevision.provider_id == provider.id,
-                    ModelProviderRevision.provider_version == provider.version,
-                )
-            )
-            if provider is not None
-            else None
-        )
-        if provider_revision is not None:
+        provider_revision = db.get(ModelProviderRevision, binding.provider_revision_id)
+        if (
+            provider_revision is not None
+            and provider_revision.provider_id == binding.provider_id
+        ):
             has_current_embedding = (
                 select(QuestionEmbedding.id)
                 .where(

@@ -6,12 +6,17 @@ from sqlalchemy import select
 
 from app.api.dependencies import Identity, UserRole
 from app.models import AuditEvent, PaperQuestion, Question, QuestionCandidate
+from app.services.questions.publication import (
+    bump_question_corpus_revision,
+    lock_question_embedding_purpose,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
 async def delete_question(db, question_id: uuid.UUID, *, actor: Identity):
     if actor.role is not UserRole.admin:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
+    await db.run_sync(lock_question_embedding_purpose)
     question = await db.scalar(
         select(Question).where(Question.id == question_id).with_for_update()
     )
@@ -47,4 +52,5 @@ async def delete_question(db, question_id: uuid.UUID, *, actor: Identity):
         )
     )
     await db.delete(question)
+    await db.run_sync(bump_question_corpus_revision)
     await db.commit()

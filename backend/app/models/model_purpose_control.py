@@ -36,6 +36,10 @@ class ModelPurposeControl(Base):
         ),
         CheckConstraint("generation >= 0", name="ck_model_purpose_controls_generation"),
         CheckConstraint(
+            "corpus_revision >= 0",
+            name="ck_model_purpose_controls_corpus_revision",
+        ),
+        CheckConstraint(
             "(mode <> 'managed' OR active_binding_id IS NOT NULL) AND "
             "(mode <> 'legacy' OR active_binding_id IS NULL)",
             name="ck_model_purpose_controls_pointer_mode",
@@ -45,6 +49,9 @@ class ModelPurposeControl(Base):
     purpose: Mapped[str] = mapped_column(String(64), primary_key=True)
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
     generation: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0"
+    )
+    corpus_revision: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default="0"
     )
     active_binding_id: Mapped[uuid.UUID | None] = mapped_column(

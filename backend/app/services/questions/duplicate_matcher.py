@@ -35,9 +35,19 @@ def classify_similarity(score: float) -> str:
     return "high"
 
 
-def decide_duplicate(candidate: object, matches: Iterable[object]) -> DuplicateDecision:
+def decide_duplicate(
+    candidate: object,
+    matches: Iterable[object],
+    *,
+    retrieval_complete: bool = True,
+) -> DuplicateDecision:
     """Apply fixed similarity bands, then require one full structural match."""
 
+    if not retrieval_complete:
+        return DuplicateDecision(
+            kind="must_review",
+            reason="retrieval_incomplete",
+        )
     high_matches = [match for match in matches if _score(match) >= AUTO_DUPLICATE_THRESHOLD]
     similar_matches = [match for match in matches if SIMILAR_THRESHOLD <= _score(match) < AUTO_DUPLICATE_THRESHOLD]
     if not high_matches:

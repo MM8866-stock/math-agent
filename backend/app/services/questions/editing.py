@@ -10,6 +10,7 @@ from app.services.questions.figure_references import (
     validate_question_figures,
 )
 from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.publication import bump_question_corpus_revision
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 
 
@@ -65,6 +66,7 @@ async def update_question(
                 QuestionEmbedding.question_id == question.id
             )
         )
+        await db.run_sync(bump_question_corpus_revision)
     question.updated_by = identity.user_id
     if figures_provided:
         await replace_question_figure_references(

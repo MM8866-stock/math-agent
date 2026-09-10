@@ -24,7 +24,13 @@ from app.services.questions.figure_references import (
     replace_question_figure_references,
     validate_question_figures,
 )
-from app.services.questions.publishing import PublishingError, publish_candidate
+from app.services.questions.publication import (
+    bump_question_corpus_revision,
+    commit_publication,
+    lock_question_embedding_purpose,
+    prepare_publication,
+    read_publication_inputs,
+)
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 
 
@@ -49,6 +55,7 @@ async def candidate_for_mutation(
     db: AsyncSession,
     candidate_id: uuid.UUID,
 ) -> QuestionCandidate:
+    await db.run_sync(lock_question_embedding_purpose)
     candidate = await candidate_or_404(db, candidate_id)
     job = await db.scalar(
         select(ImportJob)
@@ -147,6 +154,7 @@ async def approve_candidate(
     identity: Identity,
     question_version: int | None = None,
 ) -> tuple[Question, bool]:
+    candidate_id = candidate.id
     job = await db.get(ImportJob, candidate.import_job_id)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
@@ -177,6 +185,8 @@ async def approve_candidate(
         )
         if existing.quality_status is QuestionQuality.provisional:
             existing.quality_status = QuestionQuality.active
+        if content_changed:
+            await db.run_sync(bump_question_corpus_revision)
         existing.reviewed_by = identity.user_id
         existing.reviewed_at = datetime.now(timezone.utc)
         existing.updated_by = identity.user_id
@@ -198,26 +208,21 @@ async def approve_candidate(
             ErrorCode.DRAFT_NOT_PUBLISHABLE,
             "Candidate is not awaiting review",
         )
-    embedding_version = await db.scalar(
-        select(QuestionEmbedding.embedding_version)
-        .where(QuestionEmbedding.candidate_id == candidate.id)
-        .order_by(QuestionEmbedding.created_at.desc())
-        .limit(1)
-    )
-    try:
-        publication = await db.run_sync(
-            lambda sync_db: publish_candidate(
-                sync_db,
-                candidate=candidate,
-                paper_id=job.paper_id,
-                job_id=job.id,
-                kind="active",
-                embedding_version=embedding_version,
-                copy_embedding=embedding_version is not None,
-            )
+    def approve_in_transaction(sync_db):
+        # Human approval may explicitly leave a vector pending; no HTTP is
+        # needed, so keep the API's version/authorization check and audit atomic.
+        inputs = read_publication_inputs(sync_db, candidate_id, allow_missing_policy=True)
+        snapshot = prepare_publication(
+            inputs.candidate, inputs.selection, inputs.policy, inputs.corpus_revision,
+            vectorizer=None, embedding_version=inputs.embedding_version,
+            existing_vector=inputs.existing_vector,
+            existing_vector_hash=inputs.existing_vector_hash, human_approved=True,
         )
-    except PublishingError as exc:
-        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+        return commit_publication(sync_db, snapshot, identity)
+
+    publication = await db.run_sync(approve_in_transaction)
+    if publication.question_id is None:
+        raise BusinessError(ErrorCode.INTERNAL_ERROR, "Published question not found")
     question = await db.get(Question, publication.question_id)
     if question is None:
         raise BusinessError(ErrorCode.INTERNAL_ERROR, "Published question not found")
@@ -226,6 +231,7 @@ async def approve_candidate(
     question.reviewed_by = identity.user_id
     question.reviewed_at = now
     question.updated_by = identity.user_id
+    candidate = await candidate_or_404(db, candidate_id, for_update=True)
     candidate.reviewed_by = identity.user_id
     candidate.reviewed_at = now
     await append_review_audit(
@@ -237,11 +243,21 @@ async def approve_candidate(
         paper_id=job.paper_id,
         evidence={
             "route": "required",
-            "embedding_pending": embedding_version is None,
+            "embedding_pending": await db.scalar(
+                select(QuestionEmbedding.id).where(
+                    QuestionEmbedding.question_id == question.id
+                )
+            )
+            is None,
         },
     )
     await db.flush()
-    return question, embedding_version is None
+    needs_embedding_refresh = await db.scalar(
+        select(QuestionEmbedding.id).where(
+            QuestionEmbedding.question_id == question.id
+        )
+    ) is None
+    return question, needs_embedding_refresh
 
 
 async def link_duplicate(

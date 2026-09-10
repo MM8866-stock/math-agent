@@ -33,6 +33,7 @@ from app.services.questions.review import (
     reject_candidate,
     update_candidate,
 )
+from app.services.questions.publication import lock_question_embedding_purpose
 from app.tasks.question_embedding_tasks import (
     dispatch_candidate_embedding_refresh,
     dispatch_question_embedding_refresh,
@@ -141,6 +142,7 @@ async def approve(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    await db.run_sync(lock_question_embedding_purpose)
     candidate = await candidate_for_mutation(db, candidate_id)
     assert_version(candidate, body.version)
     question, needs_embedding_refresh = await approve_candidate(
@@ -187,6 +189,7 @@ async def duplicate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    await db.run_sync(lock_question_embedding_purpose)
     candidate = await candidate_for_mutation(db, candidate_id)
     assert_version(candidate, body.version)
     await link_duplicate(

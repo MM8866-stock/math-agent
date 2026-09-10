@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import uuid
 from threading import Event, Thread
 
@@ -1178,6 +1179,53 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
         assert remaining_locks == 0
 
 
+def test_rebuild_purpose_lock_timeout_preserves_the_active_binding(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        old, new = _bindings(session)
+        question = _questions(session, count=1)[0]
+        rebuild = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        _upsert_question_embedding(session, question, new, [1.0] + [0.0] * 1023)
+        session.commit()
+        purpose = new.purpose
+        rebuild_id = rebuild.id
+        old_id = old.id
+        new_id = new.id
+
+    from app.services.settings import embedding_rebuilds as rebuild_module
+
+    with sync_session_factory() as locker:
+        locked_control = locker.scalar(
+            select(ModelPurposeControl)
+            .where(ModelPurposeControl.purpose == purpose)
+            .with_for_update()
+        )
+        assert locked_control is not None
+        with sync_session_factory() as switch_session:
+            assert rebuild_module._try_atomic_switch(switch_session, rebuild_id) is None
+            switch_session.rollback()
+
+    with sync_session_factory() as session:
+        rebuild = session.get(EmbeddingRebuildJob, rebuild_id)
+        old = session.get(ModelBinding, old_id)
+        new = session.get(ModelBinding, new_id)
+        control = session.get(ModelPurposeControl, purpose)
+        assert rebuild is not None
+        assert old is not None
+        assert new is not None
+        assert control is not None
+        assert rebuild.status is EmbeddingRebuildStatus.queued
+        assert old.status is ModelBindingStatus.active
+        assert new.status is ModelBindingStatus.rebuilding
+        assert control.active_binding_id == old.id
+
+
 def test_unlock_failure_invalidates_advisory_lock_connection(monkeypatch):
     from app.services.settings import embedding_rebuilds as rebuild_module
 
@@ -1241,7 +1289,7 @@ def test_unlock_failure_invalidates_advisory_lock_connection(monkeypatch):
     assert lock_connection.closed
 
 
-def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
+def test_nonterminal_rebuilds_are_discoverable_for_recovery(
     sync_session_factory,
 ):
     with sync_session_factory() as session:
@@ -1258,6 +1306,10 @@ def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
         rebuild.status = EmbeddingRebuildStatus.running
         rebuild.processed_count = 1
         rebuild.progress = 1
+        session.commit()
+        assert recoverable_embedding_rebuild_ids(session) == [rebuild.id]
+
+        rebuild.status = EmbeddingRebuildStatus.ready_to_switch
         session.commit()
         assert recoverable_embedding_rebuild_ids(session) == [rebuild.id]
 
@@ -1338,6 +1390,103 @@ def test_dispatch_task_skips_terminal_rebuilds(
     task_module.dispatch_embedding_rebuild.run(str(rebuild_id))
 
     assert calls == []
+
+
+def test_rebuild_dispatch_uses_its_binding_pinned_provider_revision(
+    sync_session_factory,
+    monkeypatch,
+):
+    with sync_session_factory() as session:
+        _old, new = _bindings(session)
+        _questions(session, count=1)
+        provider = session.get(ModelProvider, new.provider_id)
+        assert provider is not None
+        pinned_revision_id = new.provider_revision_id
+        provider.version = 2
+        provider.api_base_url = "https://replacement.example/v1"
+        provider.api_key_ciphertext = b"replacement-ciphertext"
+        replacement_revision = ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(replacement_revision)
+        rebuild = create_embedding_rebuild(
+            session,
+            new.id,
+            expected_version=new.config_version,
+            actor=ADMIN,
+        )
+        assert rebuild is not None
+        rebuild_id = rebuild.id
+        session.commit()
+
+    from app.tasks import embedding_rebuild_tasks as task_module
+
+    seen_revision_ids: list[str] = []
+
+    class FakeSnapshot:
+        def __init__(self, revision_id):
+            self.revision_id = revision_id
+
+        def to_stage_state(self):
+            return {"provider_revision_id": str(self.revision_id)}
+
+    def snapshot_from_models(_cls, _binding, revision):
+        seen_revision_ids.append(str(revision.id))
+        return FakeSnapshot(revision.id)
+
+    def resolve_binding(config_session, *, saved_snapshot):
+        del saved_snapshot
+        locked = config_session.scalar(
+            select(ModelBinding)
+            .where(ModelBinding.id == new.id)
+            .with_for_update()
+        )
+        assert locked is not None
+        return SimpleNamespace(client_config=new.id)
+
+    class FakeEmbeddingClient:
+        def __init__(self, *, config, gateway):
+            self.binding_id = config
+            del gateway
+
+        async def embed(self, texts, **_kwargs):
+            # The configuration session locked this row while creating the
+            # client. A provider call must begin only after that lock is gone.
+            with sync_session_factory() as probe:
+                binding = probe.scalar(
+                    select(ModelBinding)
+                    .where(ModelBinding.id == self.binding_id)
+                    .with_for_update(nowait=True)
+                )
+                assert binding is not None
+            return [[1.0] + [0.0] * 1023 for _ in texts]
+
+    def run_once(_session, _rebuild_id, *, embed=None, embed_many=None):
+        del embed
+        assert embed_many is not None
+        return embed_many([], cancel_requested=lambda: False, heartbeat=lambda: None)
+
+    monkeypatch.setattr(task_module, "SyncSessionLocal", sync_session_factory)
+    monkeypatch.setattr(
+        task_module.EmbeddingBindingSnapshot,
+        "from_models",
+        classmethod(snapshot_from_models),
+    )
+    monkeypatch.setattr(task_module, "resolve_embedding_binding", resolve_binding)
+    monkeypatch.setattr(task_module, "EmbeddingClient", FakeEmbeddingClient)
+    monkeypatch.setattr(task_module, "get_model_http_gateway", lambda: object())
+    monkeypatch.setattr(task_module, "run_embedding_rebuild", run_once)
+
+    task_module.dispatch_embedding_rebuild.run(str(rebuild_id))
+
+    assert seen_revision_ids == [str(pinned_revision_id)]
+    assert seen_revision_ids != [str(replacement_revision.id)]
 
 
 def test_dispatch_failure_cannot_mark_new_owner_binding_failed(

@@ -10,6 +10,7 @@ from app.api.dependencies import Identity
 from app.models.review_policy import ReviewPolicy
 from app.schemas.settings import ReviewPolicyUpdate, ReviewPolicyValues
 from app.services.audit import append_audit_event, build_changes
+from app.services.questions.publication import lock_question_embedding_purpose
 from app.utils.errors import BusinessError, ErrorCode
 
 DEFAULT_REVIEW_POLICY = ReviewPolicyValues(
@@ -123,6 +124,7 @@ async def _create_policy_version(
     actor: Identity,
     action: str,
 ) -> ReviewPolicy:
+    await db.run_sync(lock_question_embedding_purpose)
     await _lock_policy_scope(db)
     current = await _select_current(db, for_update=True)
     if current is None:

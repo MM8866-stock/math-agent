@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import uuid
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from tests.model_hub_support import (
+    ACTOR_ID,
     A1_REVISION,
     HEAD_BEFORE_A1,
     current_revision,
@@ -176,6 +180,11 @@ def test_control_backfill_preserves_disabled():
     finally:
         engine.dispose()
 
+    # The assertions above intentionally inspect the 0025 backfill.  Runtime
+    # services use the current control-row model, so advance before exercising
+    # them rather than querying a historical schema through current ORM code.
+    upgrade_migration_database("0027_publication_and_outbox")
+
     from app.services.settings.purpose_controls import check_admission, resolve_purpose
     from app.utils.errors import BusinessError, ErrorCode
 
@@ -193,3 +202,137 @@ def test_control_backfill_preserves_disabled():
                 session.close()
     finally:
         engine.dispose()
+
+
+def test_outbox_backfills_recoverable_rebuilds():
+    """0027 must make pre-outbox rebuild jobs deliverable after upgrade."""
+    reset_to_0024()
+    upgrade_migration_database("0026_binding_references")
+
+    expected: dict[str, uuid.UUID] = {}
+    engine = migration_engine()
+    try:
+        with engine.begin() as connection:
+            provider_id = insert_provider(connection)
+            revision_id = insert_revision(
+                connection,
+                provider_id=provider_id,
+                created_at="2026-09-01T00:00:00+00:00",
+            )
+            old_binding_id = uuid.uuid4()
+            parameters = json.dumps(
+                {
+                    "dimension": 1024,
+                    "encoding_format": "float",
+                    "vector_text_version": "question-v1",
+                }
+            )
+
+            def insert_binding(*, binding_id, config_version, status):
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO model_bindings (
+                            id, purpose, provider_id, provider_revision_id,
+                            model_name, parameters, embedding_version,
+                            embedding_namespace_state, config_version, is_enabled,
+                            status, created_by, updated_by
+                        ) VALUES (
+                            :id, 'question_embedding', :provider_id, :revision_id,
+                            'Qwen/Qwen3-Embedding-8B', CAST(:parameters AS jsonb),
+                            :embedding_version, 'trusted', :config_version, TRUE,
+                            :status, :actor, :actor
+                        )
+                        """
+                    ),
+                    {
+                        "id": binding_id,
+                        "provider_id": provider_id,
+                        "revision_id": revision_id,
+                        "parameters": parameters,
+                        "embedding_version": f"question-v1:binding:{binding_id}",
+                        "config_version": config_version,
+                        "status": status,
+                        "actor": ACTOR_ID,
+                    },
+                )
+
+            insert_binding(
+                binding_id=old_binding_id,
+                config_version=1,
+                status="active",
+            )
+            connection.execute(
+                text(
+                    """
+                    UPDATE model_purpose_controls
+                    SET mode = 'managed', active_binding_id = :binding_id,
+                        generation = generation + 1
+                    WHERE purpose = 'question_embedding'
+                    """
+                ),
+                {"binding_id": old_binding_id},
+            )
+            for index, (status, cancel_requested) in enumerate(
+                (
+                    ("queued", False),
+                    ("running", False),
+                    ("ready_to_switch", False),
+                    ("failed", True),
+                ),
+                start=2,
+            ):
+                new_binding_id = uuid.uuid4()
+                rebuild_id = uuid.uuid4()
+                insert_binding(
+                    binding_id=new_binding_id,
+                    config_version=index,
+                    status="rebuilding",
+                )
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO embedding_rebuild_jobs (
+                            id, old_binding_id, new_binding_id, status,
+                            cancel_requested, created_by
+                        ) VALUES (
+                            :id, :old_binding_id, :new_binding_id, :status,
+                            :cancel_requested, :actor
+                        )
+                        """
+                    ),
+                    {
+                        "id": rebuild_id,
+                        "old_binding_id": old_binding_id,
+                        "new_binding_id": new_binding_id,
+                        "status": status,
+                        "cancel_requested": cancel_requested,
+                        "actor": ACTOR_ID,
+                    },
+                )
+                expected[status] = rebuild_id
+    finally:
+        engine.dispose()
+
+    upgrade_migration_database("0027_publication_and_outbox")
+
+    engine = migration_engine()
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    """
+                    SELECT rebuild_id, state, payload
+                    FROM model_hub_outbox
+                    ORDER BY rebuild_id
+                    """
+                )
+            ).mappings().all()
+    finally:
+        engine.dispose()
+
+    assert {row["rebuild_id"] for row in rows} == set(expected.values())
+    assert all(row["state"] == "pending" for row in rows)
+    assert {row["payload"]["rebuild_id"] for row in rows} == {
+        str(rebuild_id) for rebuild_id in expected.values()
+    }
