@@ -329,3 +329,56 @@ npm run lint
 参数；路由继续由管理员依赖保护；输入正文只在本次请求/UI 生命周期内存中存在。
 
 后续闸门为 A9：迁移、回退与出站预检入口；A10 仍需在 A9 完成后做底座联合验收。
+
+## A9 迁移、回退与出站预检入口
+
+提交：`af0f6fd feat: 提供模型服务迁移预检与安全回退指引`。
+
+- 新增 `python -m app.cli model-hub-preflight`。默认路径仅读取 Alembic、控制行、
+  provider/revision、binding/reference 与本地目标准入配置，输出脱敏 JSON；不读取明文
+  凭据、不做 DNS/TLS/HTTP/模型调用。0024 数据库会在迁移前按 0025 的有限证据规则预扫描：
+  同 provider 必须恰有一个完整且字段一致、创建时间不晚于 binding 的 revision；无法证明时
+  报 `MIGRATION_REVISION_UNPROVEN` 和有限 binding UUID，不选“最近” revision。
+- 当前 schema 预检校验每个已知用途的控制指针/active 数量、binding 与 revision 归属、撤销
+  revision、迁移证据、当前 provider revision 与引用 revision 一致性。Alembic 版本表为空、
+  多行、未知或不可读均 fail-closed；旧应用回退统一标为 blocked，managed/disabled/revoked
+  等原因明确列出，未提供破坏性 downgrade 路径。
+- `--check-network` 才会运行 DNS 与 TLS：复用安全目标准入后对固定验证 IP 使用原 hostname/SNI
+  和系统 CA 握手，不发送 HTTP 字节、Authorization、模型名或任何模型路径；结果固定声明
+  `model_capability_tested=false`。URL、查询参数、密文、密钥和上游异常均不出现在 JSON 或
+  CLI 错误；非业务异常只输出稳定 `INTERNAL_ERROR`。
+- 新增迁移与运维指南，并在前后端联调指南接入宿主/Compose 双环境预检、暂停设置/引用写入、
+  前向迁移、feature flag 小范围切流、`/v1` 基础路径与 disabled 状态的回退限制。
+
+GREEN（2026-09-10）：A9 聚焦隔离测试（迁移、预扫描、预检、控制迁移、目标与网关）89
+passed；A1–A8 受影响的模型中心回归 335 passed。后端 `ruff check app/`、`alembic heads`
+（`0030_diagnostic_reserved_lease`）、CLI 总帮助与子命令帮助、`git diff --check` 均通过。
+独立安全审查确认默认无出站、显式网络只握手、迁移版本多行 fail-closed、旧库扫描不把密文
+加载到进程、CLI 不回显异常，未留 P1/P2。
+
+```sh
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_model_hub_migrations.py tests/test_model_hub_preflight.py \
+  tests/test_model_control_migration.py tests/test_provider_targets.py \
+  tests/test_provider_gateway.py -q --tb=short
+
+MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
+  .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_model_hub_migrations.py tests/test_model_hub_preflight.py \
+  tests/test_model_control_migration.py tests/test_provider_targets.py \
+  tests/test_provider_gateway.py tests/test_model_call_telemetry.py \
+  tests/test_diagnostic_limits.py tests/test_model_discovery.py \
+  tests/test_embedding_playground.py tests/test_model_hub_publication.py \
+  tests/test_rebuild_outbox.py tests/test_binding_references.py \
+  tests/test_import_embedding_snapshot.py tests/test_model_hub_gate_contracts.py \
+  tests/test_settings_api.py -q --tb=short
+
+.venv/bin/ruff check app/ tests/test_model_hub_migrations.py \
+  tests/test_model_hub_preflight.py
+.venv/bin/python -m alembic heads
+.venv/bin/python -m app.cli --help
+.venv/bin/python -m app.cli model-hub-preflight --help
+git diff --check
+```
+
+后续闸门为 A10：底座联合验收与 CI 接线；B/C 计划仍不可提前启动。
