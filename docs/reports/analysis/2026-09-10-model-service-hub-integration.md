@@ -83,8 +83,10 @@ GREEN：2026-09-10 以下串行集成命令 133 passed，无 skip；ruff/diff ch
   可变 provider 版本。
 - 0027 增加 outbox 与历史可恢复 rebuild 回填。协调器只通过 outbox 分发，遵守
   claim lease；已投递但非终态的任务可有界重投，retry 会原子重置其事件。
+- 复核补充了 P2 可注入事务 deadline 与 P5 三次 stale-snapshot 重做上限：超时零写入
+  回滚，连续冲突不会超过三次，也不会泄漏 P0 的临时 binding 引用。
 
-GREEN（2026-09-10）：以下隔离数据库命令 92 passed；`ruff check app/` 与
+GREEN（2026-09-10）：以下隔离数据库命令 94 passed；`ruff check app/` 与
 `git diff --cached --check` 通过。Alembic 升级和 0026→0027 的历史 outbox 回填
 均由真实 fixture 覆盖。
 
