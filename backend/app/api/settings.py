@@ -423,6 +423,13 @@ async def post_embedding_similarity(
 def _llm_playground_error(request: Request, exc: BusinessError) -> JSONResponse:
     """Only local classifications, never validator input or provider bodies."""
 
+    retryable = exc.details.get("retryable") if isinstance(exc.details, dict) else None
+    if not isinstance(retryable, bool):
+        retryable = exc.code in {
+            ErrorCode.RATE_LIMITED, ErrorCode.UPSTREAM_ERROR, ErrorCode.UPSTREAM_TIMEOUT,
+            ErrorCode.CONFIG_UNAVAILABLE, ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
+            ErrorCode.CALL_TELEMETRY_UNAVAILABLE,
+        }
     retry_after_ms = exc.details.get("retry_after_ms") if isinstance(exc.details, dict) else None
     if isinstance(retry_after_ms, bool) or not isinstance(retry_after_ms, int) or retry_after_ms < 0:
         retry_after_ms = None
@@ -431,11 +438,7 @@ def _llm_playground_error(request: Request, exc: BusinessError) -> JSONResponse:
         content={"error": {
             "code": exc.code.value,
             "message": exc.message,
-            "retryable": exc.code in {
-                ErrorCode.RATE_LIMITED, ErrorCode.UPSTREAM_ERROR, ErrorCode.UPSTREAM_TIMEOUT,
-                ErrorCode.CONFIG_UNAVAILABLE, ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
-                ErrorCode.CALL_TELEMETRY_UNAVAILABLE, ErrorCode.LLM_SERVICE_UNAVAILABLE,
-            },
+            "retryable": retryable,
             "retry_after_ms": retry_after_ms,
             "request_id": getattr(request.state, "request_id", None) or str(uuid.uuid4()),
         }},

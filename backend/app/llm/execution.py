@@ -518,24 +518,32 @@ def _record_circuit_failure(
 
 
 def _safe_execution_error(failure: _Failure) -> BusinessError:
+    details: dict[str, object] = {
+        "retryable": failure.kind in {
+            _FailureKind.TIMEOUT, _FailureKind.RATE_LIMITED, _FailureKind.TEMPORARY,
+        },
+    }
+    if failure.retry_after_seconds is not None:
+        details["retry_after_ms"] = max(0, math.ceil(failure.retry_after_seconds * 1000))
     if failure.kind is _FailureKind.TIMEOUT:
-        return BusinessError(ErrorCode.UPSTREAM_TIMEOUT, "LLM provider request timed out")
+        return BusinessError(ErrorCode.UPSTREAM_TIMEOUT, "LLM provider request timed out", details=details)
     if failure.kind is _FailureKind.RATE_LIMITED:
-        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider rate limit is active")
+        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider rate limit is active", details=details)
     if failure.kind is _FailureKind.UNAUTHORIZED:
-        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider authentication failed")
+        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider authentication failed", details=details)
     if failure.kind is _FailureKind.FORBIDDEN:
-        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider operation was rejected")
+        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider operation was rejected", details=details)
     if failure.kind is _FailureKind.TLS:
-        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider TLS verification failed")
+        return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider TLS verification failed", details=details)
     if failure.kind is _FailureKind.OUTPUT_TRUNCATED:
         return BusinessError(
             ErrorCode.OUTPUT_TRUNCATED,
             "LLM provider response exceeded the bounded output limit",
+            details=details,
         )
     if failure.kind is _FailureKind.REJECTED:
-        return BusinessError(ErrorCode.UPSTREAM_ERROR, "LLM provider rejected the request")
-    return BusinessError(ErrorCode.UPSTREAM_ERROR, "LLM provider is temporarily unavailable")
+        return BusinessError(ErrorCode.UPSTREAM_ERROR, "LLM provider rejected the request", details=details)
+    return BusinessError(ErrorCode.UPSTREAM_ERROR, "LLM provider is temporarily unavailable", details=details)
 
 
 def _validated_messages(messages: Sequence[Message]) -> list[Message]:
@@ -683,6 +691,7 @@ def _completion_from_response(
         raise BusinessError(
             ErrorCode.UPSTREAM_ERROR,
             "LLM provider response did not match the chat completion contract",
+            details={"retryable": False},
         )
     # The validator above established the nested mapping/list/string contract;
     # repeat only the trusted indexing required to return the in-memory value.
@@ -1002,11 +1011,9 @@ class LlmExecutor:
                     retries_on_target = 0
                     fallback_reason = _FallbackReason.PRIMARY_CIRCUIT_OPEN.value
                     continue
-                details = (
-                    {"retry_after_ms": max(0, round(blocked.retry_after_seconds * 1000))}
-                    if blocked.retry_after_seconds is not None
-                    else None
-                )
+                details = {"retryable": temporary_block}
+                if blocked.retry_after_seconds is not None:
+                    details["retry_after_ms"] = max(0, math.ceil(blocked.retry_after_seconds * 1000))
                 raise BusinessError(
                     ErrorCode.LLM_SERVICE_UNAVAILABLE,
                     "LLM provider circuit is unavailable",

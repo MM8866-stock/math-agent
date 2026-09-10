@@ -771,3 +771,63 @@ async def test_draft_admission_checks_exact_frozen_revision(db_session, monkeypa
             await load_llm_playground_execution_target(session, snapshot)
         assert rejected.value.code is ErrorCode.CONFIG_DISABLED
         assert not session.in_transaction()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [401, 403, 400, 422, "tls", "invalid_chat"])
+async def test_permanent_upstream_failures_are_not_advertised_as_retryable(
+    client,
+    db_session,
+    monkeypatch,
+    failure,
+):
+    from app.main import app
+    from app.services.settings.diagnostic_limits import get_diagnostic_limiter
+    from app.services.settings.model_providers import get_model_http_gateway
+
+    draft = await _seed(db_session, monkeypatch)
+    error = (
+        ValueError("tls_error")
+        if failure == "tls"
+        else ProviderHttpStatusError(failure, method="POST", retry_after_seconds=None)
+        if isinstance(failure, int)
+        else None
+    )
+    gateway = Gateway(output=7, error=error)
+    service = _service()
+    app.dependency_overrides[playground.get_llm_playground_service] = lambda: service
+    app.dependency_overrides[get_diagnostic_limiter] = Limiter
+    app.dependency_overrides[get_model_http_gateway] = lambda: gateway
+    response = await client.post(
+        "/api/v1/settings/playground/llm-test",
+        json={"binding_id": str(draft.id), "content": "1.A"},
+    )
+    assert response.status_code in {502, 503}
+    assert response.json()["error"]["retryable"] is False
+    assert len(gateway.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_upstream_rate_limit_preserves_safe_retry_after(
+    client, db_session, monkeypatch
+):
+    from app.main import app
+    from app.services.settings.diagnostic_limits import get_diagnostic_limiter
+    from app.services.settings.model_providers import get_model_http_gateway
+
+    draft = await _seed(db_session, monkeypatch)
+    gateway = Gateway(
+        error=ProviderHttpStatusError(429, method="POST", retry_after_seconds=60)
+    )
+    service = _service()
+    app.dependency_overrides[playground.get_llm_playground_service] = lambda: service
+    app.dependency_overrides[get_diagnostic_limiter] = Limiter
+    app.dependency_overrides[get_model_http_gateway] = lambda: gateway
+    response = await client.post(
+        "/api/v1/settings/playground/llm-test",
+        json={"binding_id": str(draft.id), "content": "1.A"},
+    )
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["retryable"] is True and error["retry_after_ms"] == 60_000
+    assert len(gateway.calls) == 1
