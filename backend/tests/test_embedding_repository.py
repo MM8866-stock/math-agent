@@ -1058,3 +1058,19 @@ def _truncate_embedding_test_data(engine) -> None:
                 "papers, import_batches CASCADE"
             )
         )
+        # TRUNCATE ... CASCADE 会一并清掉 model_purpose_controls；恢复测试基线，
+        # 避免后续模块把“控制行缺失”误当作业务配置不可用。
+        for purpose in (
+            "question_embedding",
+            "llm_analyzer",
+            "llm_auditor",
+            "mineru_ocr",
+        ):
+            connection.execute(
+                text(
+                    "INSERT INTO model_purpose_controls "
+                    "(purpose, mode, generation, active_binding_id) "
+                    "VALUES (:purpose, 'legacy', 0, NULL)"
+                ),
+                {"purpose": purpose},
+            )
