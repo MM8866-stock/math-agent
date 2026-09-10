@@ -15,6 +15,7 @@ from app.llm import (
     LlmResponseError,
     ModelConfig,
     SyncLlmClient,
+    import_split_enabled,
     resolve_model_config,
 )
 from app.llm import client as llm_client_module
@@ -169,6 +170,32 @@ def test_resolve_explicit_zero_temperature_not_overridden(monkeypatch):
     assert config.temperature == 0.0
 
 
+def test_import_split_is_disabled_by_default(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_IMPORT_SPLIT_ENABLED", False)
+    monkeypatch.setattr(settings, "LLM_SPLIT_ROUTER_ENABLED", False)
+    monkeypatch.setattr(settings, "__pydantic_fields_set__", set())
+
+    assert import_split_enabled() is False
+
+
+def test_import_split_legacy_setting_remains_compatible(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_IMPORT_SPLIT_ENABLED", False)
+    monkeypatch.setattr(settings, "LLM_SPLIT_ROUTER_ENABLED", True)
+    monkeypatch.setattr(settings, "__pydantic_fields_set__", set())
+
+    assert import_split_enabled() is True
+
+
+def test_import_split_new_setting_takes_precedence(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_IMPORT_SPLIT_ENABLED", False)
+    monkeypatch.setattr(settings, "LLM_SPLIT_ROUTER_ENABLED", True)
+    monkeypatch.setattr(
+        settings, "__pydantic_fields_set__", {"LLM_IMPORT_SPLIT_ENABLED"}
+    )
+
+    assert import_split_enabled() is False
+
+
 # --- Config validation (catches common .env mistakes) ---
 
 
@@ -261,7 +288,7 @@ async def test_async_403_is_not_retried(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_async_auditor_retries_transient_proxy_403(monkeypatch):
+async def test_async_auditor_403_is_not_retried(monkeypatch):
     calls = _install_async(
         monkeypatch,
         [
@@ -271,13 +298,14 @@ async def test_async_auditor_retries_transient_proxy_403(monkeypatch):
     )
     client = LlmClient(config=_make_config(role=AUDITOR))
 
-    completion = await client.complete(
-        [{"role": "user", "content": "hi"}],
-        stage="test",
-    )
+    with pytest.raises(LlmCallError) as exc_info:
+        await client.complete(
+            [{"role": "user", "content": "hi"}],
+            stage="test",
+        )
 
-    assert calls["count"] == 2
-    assert completion.content == '{"ok": true}'
+    assert calls["count"] == 1
+    assert exc_info.value.metrics.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -380,7 +408,7 @@ def test_sync_default_403_is_not_retried(monkeypatch):
     assert exc_info.value.metrics.status_code == 403
 
 
-def test_sync_auditor_retries_transient_proxy_403(monkeypatch):
+def test_sync_auditor_403_is_not_retried(monkeypatch):
     calls = _install_sync(
         monkeypatch,
         [
@@ -390,10 +418,11 @@ def test_sync_auditor_retries_transient_proxy_403(monkeypatch):
     )
     client = SyncLlmClient(config=_make_config(role=AUDITOR))
 
-    completion = client.complete([{"role": "user", "content": "hi"}], stage="test")
+    with pytest.raises(LlmCallError) as exc_info:
+        client.complete([{"role": "user", "content": "hi"}], stage="test")
 
-    assert calls["count"] == 2
-    assert completion.content == '{"ok": true}'
+    assert calls["count"] == 1
+    assert exc_info.value.metrics.status_code == 403
 
 
 def test_sync_unconfigured_role_raises():

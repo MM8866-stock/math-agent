@@ -32,7 +32,6 @@ import httpx
 
 from app.llm.config import resolve_model_config, validate_model_config
 from app.llm.models import (
-    AUDITOR,
     DEFAULT,
     LlmCallError,
     LlmCallMetrics,
@@ -45,7 +44,7 @@ from app.llm.models import (
 
 logger = logging.getLogger(__name__)
 
-# 403 通常是永久鉴权失败；仅 auditor 本地代理存在刷新鉴权的短暂窗口。
+# 403 通常是永久鉴权失败，所有角色均不重试。
 RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 RETRY_DELAYS_SECONDS = (4.0, 12.0)
 
@@ -282,9 +281,7 @@ def _should_retry(config: ModelConfig, status_code: int) -> bool:
         状态码对当前角色属于可恢复错误时返回 True。
     """
 
-    return status_code in RETRY_STATUS_CODES or (
-        config.role == AUDITOR and status_code == 403
-    )
+    return status_code in RETRY_STATUS_CODES
 
 
 def _retry_delay(attempt: int) -> float:

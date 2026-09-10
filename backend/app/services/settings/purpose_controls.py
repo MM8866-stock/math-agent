@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -59,14 +60,20 @@ def _request_hash(
     binding_id: uuid.UUID,
     expected_generation: int,
     expected_active_binding_id: uuid.UUID | None,
+    expected_config_version: int | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, object] = {
         "binding_id": str(binding_id),
         "expected_generation": expected_generation,
         "expected_active_binding_id": (
             None if expected_active_binding_id is None else str(expected_active_binding_id)
         ),
     }
+    # Preserve replay compatibility for operations created before LLM bindings
+    # added an explicit config-version compare; LLM CAS requests always provide
+    # the field and therefore receive a stronger request identity.
+    if expected_config_version is not None:
+        payload["expected_config_version"] = expected_config_version
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -195,6 +202,8 @@ def activate_binding(
     expected_active_binding_id: uuid.UUID | None,
     actor: Identity,
     idempotency_key: str,
+    expected_config_version: int | None = None,
+    ready_validator: Callable[[Session, ModelBinding], None] | None = None,
 ) -> dict[str, object]:
     if actor.role is not UserRole.admin:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator role required")
@@ -202,7 +211,10 @@ def activate_binding(
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     request_hash = _request_hash(
-        binding_id, expected_generation, expected_active_binding_id
+        binding_id,
+        expected_generation,
+        expected_active_binding_id,
+        expected_config_version,
     )
     existing = _find_operation(
         db,
@@ -264,6 +276,15 @@ def activate_binding(
     binding = db.get(ModelBinding, binding_id)
     if binding is None or binding.status is not ModelBindingStatus.ready:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is not ready")
+    if (
+        expected_config_version is not None
+        and binding.config_version != expected_config_version
+    ):
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+            details={"current_version": binding.config_version},
+        )
     provider = db.scalar(
         select(ModelProvider)
         .where(ModelProvider.id == binding.provider_id)
@@ -277,6 +298,8 @@ def activate_binding(
     if not binding.is_enabled or getattr(binding, "vector_storage_state", "available") != "available":
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is unavailable")
     require_matching_binding_test(db, binding)
+    if ready_validator is not None:
+        ready_validator(db, binding)
 
     if control.active_binding_id is not None and control.active_binding_id != binding.id:
         previous = db.get(ModelBinding, control.active_binding_id)

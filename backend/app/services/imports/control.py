@@ -9,8 +9,8 @@ from app.models import (
 from app.services.settings.binding_references import (
     acquire_snapshot_reference,
     invalidate_and_release_owner,
-    refresh_reference_for_retry,
     lock_import_job_scope,
+    refresh_owner_references_for_retry,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -46,13 +46,13 @@ async def retry_job(db, *, job_id, identity):
     if job.status is not ImportJobStatus.failed:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
-    snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+    inputs = dict(job.stage_inputs or {})
     job_id = job.id
     actor = identity
 
     def _refresh(session) -> None:
         try:
-            refresh_reference_for_retry(
+            refresh_owner_references_for_retry(
                 session,
                 owner_type="import_job",
                 owner_id=job_id,
@@ -61,15 +61,19 @@ async def retry_job(db, *, job_id, identity):
         except BusinessError as exc:
             if exc.code is not ErrorCode.RESOURCE_NOT_FOUND:
                 raise
-            if not _snapshot_has_reference_keys(snapshot):
-                # 没有冻结快照的任务不依赖任何向量空间，无需登记引用。
-                return
-            acquire_snapshot_reference(
-                session,
-                snapshot=snapshot,
-                owner_type="import_job",
-                owner_id=job_id,
-            )
+            snapshots = [
+                snapshot
+                for key in ("embedding_binding_snapshot", "llm_binding_snapshot")
+                if _snapshot_has_reference_keys(snapshot := inputs.get(key))
+            ]
+            # 没有冻结快照的任务不依赖任何模型版本，无需登记引用。
+            for snapshot in snapshots:
+                acquire_snapshot_reference(
+                    session,
+                    snapshot=snapshot,
+                    owner_type="import_job",
+                    owner_id=job_id,
+                )
 
     await db.run_sync(_refresh)
     job.status = ImportJobStatus.queued

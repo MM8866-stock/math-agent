@@ -197,13 +197,15 @@ def test_deferred_pointer_consistency(sync_session_factory, clean_business_table
         current, incoming, _generation = _seed_provider_and_bindings(session)
         current_id = current.id
         incoming_id = incoming.id
+        wrong_purpose_binding_id = uuid.uuid4()
         wrong_purpose_binding = ModelBinding(
+            id=wrong_purpose_binding_id,
             purpose="llm_analyzer",
             provider_id=current.provider_id,
             provider_revision_id=current.provider_revision_id,
             model_name="placeholder-analyzer",
             parameters=_PARAMETERS,
-            embedding_version=f"none:llm_analyzer:{uuid.uuid4()}",
+            embedding_version=f"none:llm_analyzer:{wrong_purpose_binding_id}",
             config_version=1,
             status=ModelBindingStatus.active,
             created_by=USER_ID,

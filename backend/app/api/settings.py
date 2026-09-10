@@ -5,7 +5,8 @@ import uuid
 from typing import Any, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,12 @@ from app.database import get_async_session
 from app.schemas.model_hub import (
     EmbeddingSimilarityDto,
     EmbeddingSimilarityRequest,
+    LLM_ANALYZER_PURPOSE,
+    LLM_AUDITOR_PURPOSE,
+    LlmAnalyzerDraftCreate,
+    LlmAuditorDraftCreate,
+    LlmBindingPurposeResponse,
+    LlmBindingResponse,
     ModelBindingActivateRequest,
     ModelDiscoveryDto,
     ModelProviderPresetDto,
@@ -36,6 +43,13 @@ from app.services.settings.model_bindings import (
     create_question_embedding_draft,
     list_model_bindings,
     test_model_binding,
+)
+from app.services.settings.llm_bindings import (
+    activate_llm_binding,
+    create_llm_binding_draft,
+    is_llm_binding_purpose,
+    list_llm_binding_purposes,
+    test_llm_binding,
 )
 from app.services.settings.model_providers import (
     create_model_provider,
@@ -73,6 +87,8 @@ from app.services.settings.diagnostic_limits import (
     get_diagnostic_limiter,
     trusted_client_ip,
 )
+from app.services.settings.runtime_selection import runtime_selection_cache
+from app.models.model_binding import ModelBinding
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
 from app.utils.errors import ErrorCode, error_response
 
@@ -143,6 +159,19 @@ async def get_model_bindings(
     return await list_model_bindings(db)
 
 
+@router.get(
+    "/model-bindings/llm",
+    response_model=list[LlmBindingPurposeResponse],
+)
+async def get_llm_model_bindings(
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """Expose managed LLM roles without changing the legacy embedding list contract."""
+
+    return await list_llm_binding_purposes(db)
+
+
 @router.post(
     "/model-bindings/question_embedding/drafts",
     response_model=ModelBindingResponse,
@@ -162,8 +191,37 @@ async def post_question_embedding_draft(
 
 
 @router.post(
+    "/model-bindings/{purpose}/drafts",
+    response_model=LlmBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_llm_binding_draft(
+    purpose: str,
+    payload: Any = Body(...),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """Create a strongly typed analyzer/auditor draft; MinerU is read-only."""
+
+    if purpose == LLM_ANALYZER_PURPOSE:
+        body = _validate_sensitive_body(LlmAnalyzerDraftCreate, payload)
+    elif purpose == LLM_AUDITOR_PURPOSE:
+        body = _validate_sensitive_body(LlmAuditorDraftCreate, payload)
+    else:
+        # Keep the MinerU error contractual rather than trying to validate a
+        # writable body for an externally managed, read-only purpose.
+        body = None
+    return await create_llm_binding_draft(
+        db,
+        purpose=purpose,
+        body=body,
+        actor=actor,
+    )
+
+
+@router.post(
     "/model-bindings/{binding_id}/test",
-    response_model=ModelBindingResponse,
+    response_model=ModelBindingResponse | LlmBindingResponse,
 )
 async def post_model_binding_test(
     request: Request,
@@ -174,15 +232,27 @@ async def post_model_binding_test(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    result = await test_model_binding(
-        db,
-        binding_id=binding_id,
-        expected_version=body.version,
-        actor=actor,
-        gateway=gateway,
-        diagnostic_limiter=diagnostic_limiter,
-        client_ip=trusted_client_ip(request),
-    )
+    binding = await db.get(ModelBinding, binding_id, populate_existing=True)
+    if binding is not None and is_llm_binding_purpose(binding.purpose):
+        result = await test_llm_binding(
+            db,
+            binding_id=binding_id,
+            expected_version=body.version,
+            actor=actor,
+            gateway=gateway,
+            diagnostic_limiter=diagnostic_limiter,
+            client_ip=trusted_client_ip(request),
+        )
+    else:
+        result = await test_model_binding(
+            db,
+            binding_id=binding_id,
+            expected_version=body.version,
+            actor=actor,
+            gateway=gateway,
+            diagnostic_limiter=diagnostic_limiter,
+            client_ip=trusted_client_ip(request),
+        )
     if result.status == "failed":
         return error_response(
             request,
@@ -200,6 +270,25 @@ async def activate_model_binding(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    binding = await db.get(ModelBinding, binding_id, populate_existing=True)
+    if binding is not None and is_llm_binding_purpose(binding.purpose):
+        purpose = binding.purpose
+        result = await db.run_sync(
+            lambda sync_db: activate_llm_binding(
+                sync_db,
+                binding_id,
+                body=body,
+                actor=actor,
+            )
+        )
+        await db.commit()
+        generation = int(result["generation"])
+        runtime_selection_cache.invalidate(purpose, generation)
+        runtime_selection_cache.publish_invalidation(purpose, generation)
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=jsonable_encoder(result),
+        )
     result = await db.run_sync(lambda sync_db: activate_embedding_request(
         sync_db, binding_id, body=body, actor=actor,
     ))

@@ -5,7 +5,7 @@
 """
 
 from app.llm.client import LlmClient, SyncLlmClient
-from app.llm.config import resolve_model_config
+from app.llm.config import import_split_enabled, resolve_model_config
 from app.llm.models import (
     ANALYZER,
     AUDITOR,
@@ -24,6 +24,7 @@ __all__ = [
     "LlmClient",
     "SyncLlmClient",
     "resolve_model_config",
+    "import_split_enabled",
     "ModelConfig",
     "LlmCompletion",
     "LlmCallMetrics",

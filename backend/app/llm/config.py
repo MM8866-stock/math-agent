@@ -18,6 +18,27 @@ _ROLE_PREFIXES = {
     AUDITOR: "LLM_AUDITOR_",
 }
 
+# 导入切题开关的新旧配置名。保留旧名读取能力，避免升级时静默改变已有部署。
+IMPORT_SPLIT_SETTING = "LLM_IMPORT_SPLIT_ENABLED"
+LEGACY_IMPORT_SPLIT_SETTING = "LLM_SPLIT_ROUTER_ENABLED"
+
+
+def import_split_enabled() -> bool:
+    """返回导入切题是否允许调用 LLM。
+
+    新配置是默认关闭的 canonical 入口；仅当新配置未被显式提供时，才读取
+    已弃用的 ``LLM_SPLIT_ROUTER_ENABLED``，以兼容旧环境变量。
+    """
+
+    new_value = getattr(settings, IMPORT_SPLIT_SETTING, False)
+    # pydantic-settings 记录了由环境变量显式提供的字段，不能让旧开关覆盖它。
+    explicitly_set = IMPORT_SPLIT_SETTING in getattr(
+        settings, "model_fields_set", set()
+    )
+    if explicitly_set:
+        return bool(new_value)
+    return bool(getattr(settings, LEGACY_IMPORT_SPLIT_SETTING, False))
+
 
 def _coalesce(value, default):
     """返回角色配置值或默认值。

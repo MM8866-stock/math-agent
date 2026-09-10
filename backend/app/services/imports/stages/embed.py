@@ -158,7 +158,12 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         raise _error("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
     try:
         binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
-        reference = find_owner_reference(db, owner_type="import_job", owner_id=job.id)
+        reference = find_owner_reference(
+            db,
+            owner_type="import_job",
+            owner_id=job.id,
+            binding_id=binding.snapshot.binding_id,
+        )
         handle = (
             check_reference(db, reference.id, reference.execution_token)
             if reference is not None else acquire_snapshot_reference(
@@ -215,8 +220,13 @@ def _publish(
     job = _locked_job(db, attempt.job_id)
     _assert_current(job, attempt)
     try:
-        guard_owner_write(db, owner_type="import_job", owner_id=attempt.job_id,
-                          execution_token=attempt.reference.execution_token)
+        guard_owner_write(
+            db,
+            owner_type="import_job",
+            owner_id=attempt.job_id,
+            execution_token=attempt.reference.execution_token,
+            binding_id=attempt.reference.binding_id,
+        )
     except BusinessError as exc:
         retryable = bool((exc.details or {}).get("retryable")) if exc.details else False
         raise _error(exc.code.value, str(exc), retryable=retryable) from exc

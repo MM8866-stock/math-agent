@@ -44,7 +44,7 @@ from app.models.review_policy import ReviewPolicy
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-ALEMBIC_HEAD = "0030_diagnostic_reserved_lease"
+ALEMBIC_HEAD = "0031_llm_binding_fallbacks"
 ACTIVE_MODELS = (
     File,
     ImportBatch,

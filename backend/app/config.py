@@ -65,7 +65,10 @@ class Settings(BaseSettings):
     LLM_SPLIT_ROUTER_MODEL: str = "gpt-5.4-mini"
     LLM_SPLIT_MODEL: str = "gpt-5.4"
     LLM_CLASSIFICATION_MODEL: str = "gpt-5.5"
-    LLM_SPLIT_ROUTER_ENABLED: bool = True
+    # 导入切题 LLM 开关；默认关闭，避免未明确配置时触发额外模型调用。
+    LLM_IMPORT_SPLIT_ENABLED: bool = False
+    # 旧环境变量兼容入口（已弃用）：仅在新开关未显式设置时作为回退。
+    LLM_SPLIT_ROUTER_ENABLED: bool = False
     LLM_CLASSIFICATION_BATCH_SIZE: int = 4
     LLM_CLASSIFICATION_MAX_CONCURRENCY: int = 3
     LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS: int = 24000

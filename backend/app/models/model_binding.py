@@ -43,6 +43,16 @@ class ModelBinding(Base):
             "vector_storage_state IN ('available', 'cleaning', 'cleaned')",
             name="ck_model_bindings_vector_storage_state",
         ),
+        # ``embedding_version`` remains non-null for backwards compatibility.
+        # Non-vector bindings deliberately use a virtual namespace so they can
+        # never be confused with a question-vector storage namespace.  Keep
+        # custom purposes unconstrained: historic deployments use extensions
+        # beyond the four built-in purposes.
+        CheckConstraint(
+            "purpose NOT IN ('llm_analyzer', 'llm_auditor', 'mineru_ocr') "
+            "OR embedding_version = 'none:' || purpose || ':' || id::text",
+            name="ck_model_bindings_non_vector_namespace",
+        ),
         Index(
             "uq_model_bindings_active_purpose",
             "purpose",

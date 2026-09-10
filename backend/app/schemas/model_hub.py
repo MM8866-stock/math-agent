@@ -6,7 +6,29 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+
+from app.llm.prompts import (
+    MODEL_HUB_SPLIT_PROMPT_VERSION,
+    SPLIT_OUTPUT_SCHEMA_VERSION,
+)
+
+
+LLM_ANALYZER_PURPOSE = "llm_analyzer"
+LLM_AUDITOR_PURPOSE = "llm_auditor"
+LLM_BINDING_PURPOSES = frozenset({LLM_ANALYZER_PURPOSE, LLM_AUDITOR_PURPOSE})
+LLM_AUDITOR_PROMPT_VERSION = "model-hub-audit-v1"
+LLM_AUDITOR_OUTPUT_SCHEMA_VERSION = "audit-v1"
 
 
 class _StrictModelHubModel(BaseModel):
@@ -38,6 +60,122 @@ class ModelBindingActivateRequest(_StrictModelHubModel):
                 or not self.idempotency_key.strip()):
                 raise ValueError("CAS activation requires generation, active binding and idempotency key")
         return self
+
+
+class LlmJsonObjectResponseFormat(_StrictModelHubModel):
+    """The only response-format adapter B1 can prove without provider shims."""
+
+    type: Literal["json_object"] = "json_object"
+
+
+class _LlmParametersBase(_StrictModelHubModel):
+    """Strict, immutable model parameters shared by managed LLM roles."""
+
+    schema_version: Literal[1] = 1
+    temperature: StrictFloat = Field(default=0.1, ge=0, le=2)
+    max_tokens: StrictInt = Field(default=4096, ge=256, le=16_384)
+    timeout_seconds: StrictInt = Field(default=30, ge=5, le=120)
+    response_format: LlmJsonObjectResponseFormat = Field(
+        default_factory=LlmJsonObjectResponseFormat
+    )
+
+
+class LlmAnalyzerParameters(_LlmParametersBase):
+    """Parameters accepted for the production splitting analyzer role."""
+
+
+class LlmAuditorParameters(_LlmParametersBase):
+    """Independent auditor parameters; a fallback is intentionally not allowed."""
+
+
+def _validate_model_name(value: str) -> str:
+    normalized = value.strip()
+    if not normalized or len(normalized) > 256 or any(not char.isprintable() for char in normalized):
+        raise ValueError("model_name is invalid")
+    return normalized
+
+
+class LlmAnalyzerFallbackDraft(_StrictModelHubModel):
+    """A separately approved, non-recursive analyzer fallback candidate."""
+
+    provider_id: uuid.UUID
+    model_name: StrictStr = Field(min_length=1, max_length=256)
+    parameters: LlmAnalyzerParameters = Field(default_factory=LlmAnalyzerParameters)
+    prompt_version: Literal[MODEL_HUB_SPLIT_PROMPT_VERSION] = MODEL_HUB_SPLIT_PROMPT_VERSION
+    output_schema_version: Literal[SPLIT_OUTPUT_SCHEMA_VERSION] = SPLIT_OUTPUT_SCHEMA_VERSION
+
+    _validated_model_name = field_validator("model_name")(_validate_model_name)
+
+
+class LlmAnalyzerDraftCreate(_StrictModelHubModel):
+    provider_id: uuid.UUID
+    model_name: StrictStr = Field(min_length=1, max_length=256)
+    parameters: LlmAnalyzerParameters = Field(default_factory=LlmAnalyzerParameters)
+    prompt_version: Literal[MODEL_HUB_SPLIT_PROMPT_VERSION] = MODEL_HUB_SPLIT_PROMPT_VERSION
+    output_schema_version: Literal[SPLIT_OUTPUT_SCHEMA_VERSION] = SPLIT_OUTPUT_SCHEMA_VERSION
+    fallback: LlmAnalyzerFallbackDraft | None = None
+    fallback_data_transfer_authorized: StrictBool = False
+
+    _validated_model_name = field_validator("model_name")(_validate_model_name)
+
+    @model_validator(mode="after")
+    def validate_fallback_authorization(self):
+        if self.fallback is None and self.fallback_data_transfer_authorized:
+            raise ValueError("fallback authorization requires a fallback configuration")
+        if self.fallback is not None and not self.fallback_data_transfer_authorized:
+            raise ValueError("analyzer fallback requires explicit data-transfer authorization")
+        return self
+
+
+class LlmAuditorDraftCreate(_StrictModelHubModel):
+    provider_id: uuid.UUID
+    model_name: StrictStr = Field(min_length=1, max_length=256)
+    parameters: LlmAuditorParameters = Field(default_factory=LlmAuditorParameters)
+    prompt_version: Literal[LLM_AUDITOR_PROMPT_VERSION] = LLM_AUDITOR_PROMPT_VERSION
+    output_schema_version: Literal[LLM_AUDITOR_OUTPUT_SCHEMA_VERSION] = (
+        LLM_AUDITOR_OUTPUT_SCHEMA_VERSION
+    )
+
+    _validated_model_name = field_validator("model_name")(_validate_model_name)
+
+
+class LlmBindingFallbackResponse(_StrictModelHubModel):
+    id: uuid.UUID
+    provider_revision_id: uuid.UUID
+    model_name: str
+    parameters: LlmAnalyzerParameters
+    prompt_version: str
+    output_schema_version: str
+    approved_by: uuid.UUID
+    approved_at: datetime
+
+
+class LlmBindingResponse(_StrictModelHubModel):
+    id: uuid.UUID
+    purpose: Literal["llm_analyzer", "llm_auditor"]
+    provider_id: uuid.UUID
+    provider_revision_id: uuid.UUID
+    model_name: str
+    parameters: LlmAnalyzerParameters | LlmAuditorParameters
+    prompt_version: str
+    output_schema_version: str
+    fallback: LlmBindingFallbackResponse | None = None
+    config_version: int = Field(ge=1, strict=True)
+    status: str
+    namespace_state: Literal["trusted", "quarantined"]
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class LlmBindingPurposeResponse(_StrictModelHubModel):
+    purpose: Literal["llm_analyzer", "llm_auditor"]
+    mode: Literal["legacy", "managed", "disabled"]
+    generation: int = Field(ge=0, strict=True)
+    active: LlmBindingResponse | None
+    ready: LlmBindingResponse | None
+    draft: LlmBindingResponse | None
+    versions: list[LlmBindingResponse]
 
 
 class ActivateBindingResult(_StrictModelHubModel):

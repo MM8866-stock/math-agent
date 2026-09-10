@@ -227,13 +227,27 @@ def test_preflight_rejects_multiple_alembic_version_rows():
     from app.services.settings.hub_preflight import _migration_summary
 
     summary, index = _migration_summary(
-        ("0024_candidate_stale_idx", "0030_diagnostic_reserved_lease")
+        ("0024_candidate_stale_idx", "0031_llm_binding_fallbacks")
     )
 
     assert index == -1
     assert summary["status"] == "invalid_metadata"
     assert summary["observed_revision"] == "multiple"
     assert summary["version_row_count"] == 2
+
+
+def test_preflight_requires_llm_fallback_schema_revision():
+    from app.services.settings.hub_preflight import _migration_summary
+
+    summary, index = _migration_summary(("0030_diagnostic_reserved_lease",))
+
+    assert index >= 0
+    assert summary == {
+        "status": "upgrade_required",
+        "observed_revision": "0030_diagnostic_reserved_lease",
+        "version_row_count": 1,
+        "minimum_revision": "0031_llm_binding_fallbacks",
+    }
 
 
 def test_cli_preflight_hides_unexpected_error_details(monkeypatch, capsys):

@@ -3,8 +3,10 @@
 import logging
 
 from celery import Celery
+from celery.signals import worker_process_init, worker_process_shutdown
 
 from app.config import settings
+from app.services.settings.runtime_selection import runtime_selection_cache
 
 # Worker 与 API 进程一致禁用出站 SDK 的正文/URL 调试日志。
 for _outbound_logger in ("httpx", "httpcore", "openai", "openai._base_client"):
@@ -58,3 +60,17 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@worker_process_init.connect
+def _start_runtime_selection_listener(**_: object) -> None:
+    """Worker 子进程显式启动可选的缓存失效监听。"""
+
+    runtime_selection_cache.start()
+
+
+@worker_process_shutdown.connect
+def _stop_runtime_selection_listener(**_: object) -> None:
+    """Worker 子进程退出前停止监听器，不在模块导入时建立 Redis 连接。"""
+
+    runtime_selection_cache.close()

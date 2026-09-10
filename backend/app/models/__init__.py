@@ -17,6 +17,7 @@ from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_binding_reference import ModelBindingReference
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_hub_outbox import ModelHubOutbox
@@ -53,6 +54,7 @@ __all__ = [
     "ImportJobStatus",
     "ImportJobType",
     "ModelBinding",
+    "ModelBindingFallback",
     "ModelBindingReference",
     "ModelCallAttempt",
     "ModelHubOutbox",
