@@ -423,3 +423,92 @@ E2E_START_BACKEND=1 E2E_START_FAKE_PROVIDER=1 \
 
 结论：A10 的受控联合验收和 CI 接线完成；证据只覆盖 loopback fake provider，未调用真实模型、
 未使用真实凭据、未执行生产迁移。B1 可以在其自身的显式 LLM 契约与测试边界内开始。
+
+## B3 结构化切题沙盒（实现与修复回归完成，待定向复查）
+
+代码提交：`f78fa2d`，基线 `c1ed12e`（B1/B2 状态见实施总览）。本批继续使用
+`worktree-model-service-hub` 独立工作树，不修改主目录在制文件、不推送、不部署。
+数据库仍限定 `127.0.0.1:65260` 的 fixture 测试库，Redis 使用
+`127.0.0.1:16379/14` 和随机测试前缀；测试串行运行，不触碰业务开发数据库。
+
+本批交付的接口与边界：
+
+- `POST /api/v1/settings/playground/llm-test` 仅接受 `binding_id/content/mode=split`。
+  真实 JWT 管理员校验先于试算；实际请求流不超过 64 KiB，正文不超过 8000 字符。
+  非法 JSON、未知字段及超限输入使用不含原文的安全错误对象。
+- 服务端将原文按保留 CRLF/Unicode 码点的 `source-unit-v1` 单元编号，严格验证
+  `production-split-v1` 来源范围、重叠、缺口和完整性，再调用既有规范化构建预览。
+  页块缺少证据时为空；分离答案仅在题号和答案关联均唯一时附入，否则保留待人工关联。
+  共享材料的图片同样参与来源质量检查，不下载远程 URL。
+- 纯来源构造器可传 `artifact_id` 关键字；图片映射采用
+  `路径 -> {artifact_id, source_artifact_id}`，只有本地路径且来源归属匹配才列为已验证图片。
+  沙盒不接受这些额外来源字段；后续正式导入必须先由有权限的 artifact 加载器提供证据。
+- 草稿可试算，但不会产生成功探针审计、改变生命周期或获得启用资格。每次真实尝试
+  重新校验用途、精确 binding/revision、配置和凭据，HTTP 前释放全部数据库事务；不使用备用。
+- 系统 Prompt、输出 Schema 和原文序列化后的整体输入按 UTF-8 保守计量到 8192，
+  输出最多 2048，整体 deadline 为 30 秒，上游解压响应最多 1 MiB。
+  诊断许可和逐尝试账本复用 A5，未知用量不退还预留，记录仅为 A6 脱敏元数据。
+- `json_valid` 与 `schema_valid` 独立；模型输出截断、错误 Schema、未知来源或覆盖缺口
+  不重试修复 JSON、不切备用、不返回成功预览。`finish_reason=length` 即使残片可解析也标为截断。
+  请求内存可返回有界原始 output，但错误链、日志和持久记录不含正文、凭据或密文。
+
+验证证据（2026-09-10，`f78fa2d`）：
+
+```sh
+# backend/ 下；包装器验证隔离容器端口并注入测试库及 Redis DB 14。
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_split_source_spans.py tests/test_llm_playground.py \
+  tests/test_llm_execution.py tests/test_llm_bindings.py tests/test_llm_snapshot.py \
+  tests/test_llm_client.py tests/test_model_circuit_breaker.py tests/test_diagnostic_limits.py \
+  tests/test_embedding_playground.py tests/test_settings_api.py tests/test_model_call_telemetry.py \
+  -q --tb=short
+# 326 passed，56.98 秒；其中 B3 自身 60 项。
+
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/ -q --tb=short
+# 1231 passed，201.90 秒，无跳过。
+
+.venv/bin/ruff check app tests
+.venv/bin/python -m alembic heads
+# 0031_llm_binding_fallbacks (head)；本批没有 ORM 或迁移变更。
+```
+
+仓库预检为 `PASS (0 findings)`，5 项 Compose 合同通过，`git diff --check` 通过。
+Compose 第一次检查因终端 PATH 未含 Docker Desktop CLI 失败，补充本条命令的 PATH 后通过；
+未修改系统或仓库启动配置。全量 pytest 的 94 个警告来自现有依赖弃用、历史 JWT 测试 key
+长度与兼容别名的重复 Operation ID，未通过删除测试或屏蔽警告使门禁通过。
+
+以上不等于 B9 正式导入或浏览器端联合验收；本批无前端改动，未重跑前端构建/E2E。
+B3 独立里程碑评审及修复后的状态见下节，定向复查完成前不放行 B4/B5。
+
+### 2026-09-11：三项 P2 修复与最终后端回归
+
+Darwin 已完成 `c1ed12e..f78fa2d` 的独立审查，无 P1，发现三项 P2。主流程均已复现并修复：
+
+| 发现 | 修复提交与行为 | 对应验证 |
+| --- | --- | --- |
+| R1：直接答案可绕过唯一性；模型题号未核对原文 | `dc5e8af`；直接和 unmatched 答案共同计数。题号只从可识别的原文标签提取，不采信模型填充的题号；无号、重复、多个答案或 direct owner 不符均保留未匹配原文证据。标签 NFKC 比对不改动源文偏移。 | 直接分离答案重号、错标题号、两类答案冲突、未知编号、错误 owner、裸数值/小数/比值和合法唯一关联；沙盒响应继续展示被移入 unmatched 的答案。 |
+| R2：孤立 shared_context 覆盖原文却不展示 | `dc5e8af`；完整单窗口拒绝没有任何题目引用的共享区间。 | `1.A 2.B` 的孤立共享反例被拒绝；合法多题共享仍只占有一次物理范围。 |
+| R3：上游硬失败被标成可重试 | `fbe06fa`；安全失败分类传入 API，不按消息文本猜测。401/403/TLS/400/422/畸形补全为不可重试，429保留安全等待值。 | 7项新 API 断言 RED→GREEN；服务端尝试数未增加。 |
+
+修复后测试使用前述隔离环境和包装器，命令为：
+
+```sh
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_split_source_spans.py tests/test_llm_playground.py \
+  tests/test_llm_execution.py tests/test_llm_client.py tests/test_settings_api.py \
+  -q --tb=short
+# 293 passed，46.47秒；其中B3自身87项。
+
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/ -q --tb=short
+# dc5e8af：1258 passed，206.54秒，无skip；94个既有警告类别同上。
+```
+
+`ruff check app tests` 与差异检查通过。未新增迁移、前端实现、业务模型调用或部署。
+引用式 Markdown 图片的质量提示仍是独立审查记录的非阻断后续项；当前识别内联图片且没有联网读取路径。
+
+定向复查已发给同一 Darwin，仅覆盖 `f78fa2d..dc5e8af` 的 R1/R2/R3 修复；该请求以
+GPT-6/medium 发起，但工具接口返回 `400 / invalid_request_error`（param=input），未取得复查结论。
+这不是测试失败，也不能据此认定模型或推理强度不受支持；不把主流程回归通过冒充独立复查通过。
+当前保留 B3 定向复查待办，B4/B5 尚未启动。

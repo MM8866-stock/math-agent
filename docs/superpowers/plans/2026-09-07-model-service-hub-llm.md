@@ -10,14 +10,14 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版 §3.3 正式切题方向已获用户确认，安全底座基线为 `ddc1e67`。
 
-**Status:** 已批准；等待 A10 底座联合验收后进入 B1。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，未提交改动不代表正式 LLM 路径可用。
+**Status:** 已批准，执行中；A10、B1/B2 已验证，B3 实现和三项评审修复已通过回归，等待独立定向复查。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，沙盒可试算不代表正式 LLM 导入路径可用。
 
 ## Global Constraints
 
 - 前置：[底座计划](2026-09-07-model-service-hub-foundation.md) A1–A10 完成，特别是准入、网关、限额和元数据不能留到 LLM 上线之后。
 - 执行环境、测试隔离、提交与用户改动保护沿用 A 计划；全部路径相对仓库根目录。每批一个提交，RED/GREEN 预期不是已执行事实。
 - 代码事实：`backend/app/services/imports/stages/split.py` 当前调用规则 splitter；`route.py` 是规则审核/去重。用户已确认新增 `split_strategy=rule|llm`：默认 rule、仅管理员显式授权 llm、失败不切换策略；LLM 结果首版强制人工确认，不引入自动 LLM 审核决策。
-- `backend/app/llm/client.py` 当前有 auditor 403 重试特例；按规格明确移除，测试不能保留该旧行为。`llm_call_logs` 已删除，不使用其历史类型作事实源。
+- 原始基线 `backend/app/llm/client.py` 的 auditor 403 重试特例已由 B2 移除，后续测试不能恢复该旧行为。`llm_call_logs` 已删除，不使用其历史类型作事实源。
 - MinerU 只读；外部 OCR 任务 ID 不可跨端点轮询。前端图表/操作不得假装已经具备自动 LLM 审核业务。
 
 ## 与底座衔接的并行执行闸门
@@ -388,4 +388,4 @@
 
 - 规格 §3.1.3/§3.2 → B1；§4.3 → B2；§4.2(3) → B3；§5 → B4；§3.3/§4.2(4) → B5–B8；§8 → B9。共用限额/日志复用 A，生产池/额度独立。
 - 正式 LLM 切题已纳入本期并保持 rule 默认；未授权自动 LLM 审核决策。任务/批次接入必须使用 B1 快照和 B2 执行器。
-- 未执行任何实现或付费验证；如现有调用方在执行时发生变化，补齐显式调用接线及回归测试后再提交，不宣称不存在的生产调用量。
+- 本计划的 RED/GREEN 描述是验收预期，实际实现和验证以实施总览及提交证据为准。验证使用受控假上游，不调用收费服务；如现有调用方发生变化，补齐显式调用接线及回归测试后再提交，不宣称不存在的生产调用量。
