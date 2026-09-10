@@ -78,6 +78,26 @@ class Settings(BaseSettings):
     # 部署方登记内网服务；API 只能选择 target_id，不能覆盖 URL、端口或网络。
     MATH_AGENT_INTRANET_ALLOWLIST: list[dict] = Field(default_factory=list, repr=False)
     MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS: float = Field(default=60, gt=0, le=60)
+    # 模型诊断走独立 Redis key namespace；测试专用 URL 仅允许 loopback 的 DB 14。
+    MODEL_HUB_DIAGNOSTIC_REDIS_URL: str = Field(default="", repr=False)
+    MODEL_HUB_TEST_REDIS_URL: str = Field(default="", repr=False)
+    MODEL_HUB_DIAGNOSTIC_REDIS_PREFIX: str = "math-agent:diagnostic"
+    MODEL_HUB_DIAGNOSTIC_REDIS_TIMEOUT_SECONDS: float = Field(
+        default=0.5, gt=0, le=5
+    )
+    MODEL_HUB_DIAGNOSTIC_MAX_CONCURRENT: int = Field(default=3, ge=1, le=100)
+    MODEL_HUB_DIAGNOSTIC_ACTOR_PER_MINUTE: int = Field(default=20, ge=1, le=10_000)
+    MODEL_HUB_DIAGNOSTIC_IP_PER_MINUTE: int = Field(default=20, ge=1, le=10_000)
+    MODEL_HUB_DIAGNOSTIC_ACTOR_DAILY_UNITS: int = Field(
+        default=100_000, ge=1, le=10_000_000
+    )
+    MODEL_HUB_DIAGNOSTIC_GLOBAL_DAILY_UNITS: int = Field(
+        default=500_000, ge=1, le=100_000_000
+    )
+    MODEL_HUB_DIAGNOSTIC_PROBE_DEADLINE_SECONDS: int = Field(
+        default=10, ge=1, le=30
+    )
+    MODEL_HUB_TRUSTED_PROXY_CIDRS: list[str] = Field(default_factory=list)
 
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。

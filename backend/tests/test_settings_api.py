@@ -170,6 +170,7 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
         ModelProviderHttpGateway,
         get_model_http_gateway,
     )
+    from app.services.settings.diagnostic_limits import get_diagnostic_limiter
 
     monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
     monkeypatch.setattr(
@@ -196,6 +197,9 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
     app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
         resolver=FakeProviderResolver(["93.184.216.34"])
     )
+    # 旧设置 API 回归只验证其各自契约；A5 的真实 Redis/PG 行为在
+    # test_diagnostic_limits.py 独立覆盖，避免本组测试隐式依赖 Redis。
+    app.dependency_overrides[get_diagnostic_limiter] = lambda: None
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client

@@ -54,6 +54,11 @@ from app.services.settings.embedding_rebuilds import (
     retry_embedding_rebuild,
     serialize_rebuild,
 )
+from app.services.settings.diagnostic_limits import (
+    DiagnosticLimiter,
+    get_diagnostic_limiter,
+    trusted_client_ip,
+)
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
 from app.utils.errors import ErrorCode, error_response
 
@@ -143,6 +148,7 @@ async def post_model_binding_test(
     binding_id: uuid.UUID,
     body: ModelBindingTestRequest,
     gateway=Depends(get_model_http_gateway),
+    diagnostic_limiter: DiagnosticLimiter | None = Depends(get_diagnostic_limiter),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
@@ -152,6 +158,8 @@ async def post_model_binding_test(
         expected_version=body.version,
         actor=actor,
         gateway=gateway,
+        diagnostic_limiter=diagnostic_limiter,
+        client_ip=trusted_client_ip(request),
     )
     if result.status == "failed":
         return error_response(
@@ -274,6 +282,7 @@ async def patch_model_provider(
     provider_id: uuid.UUID,
     body: ModelProviderUpdate = Depends(parse_model_provider_update),
     gateway=Depends(get_model_http_gateway),
+    diagnostic_limiter: DiagnosticLimiter | None = Depends(get_diagnostic_limiter),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
@@ -283,6 +292,8 @@ async def patch_model_provider(
         body=body,
         actor=actor,
         gateway=gateway,
+        diagnostic_limiter=diagnostic_limiter,
+        client_ip=trusted_client_ip(request),
     )
     if result.connection_test is not None and result.connection_test.status == "failed":
         return error_response(
@@ -303,6 +314,7 @@ async def post_model_provider_test(
     provider_id: uuid.UUID,
     body: ModelProviderVersionRequest,
     gateway=Depends(get_model_http_gateway),
+    diagnostic_limiter: DiagnosticLimiter | None = Depends(get_diagnostic_limiter),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
@@ -312,6 +324,8 @@ async def post_model_provider_test(
         expected_version=body.version,
         actor=actor,
         gateway=gateway,
+        diagnostic_limiter=diagnostic_limiter,
+        client_ip=trusted_client_ip(request),
     )
     if result.status == "failed":
         return error_response(

@@ -3,6 +3,7 @@
 import asyncio
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -24,6 +25,12 @@ from app.schemas.settings import (
     QuestionEmbeddingDraftCreate,
 )
 from app.services.audit import append_audit_event
+from app.services.settings.diagnostic_limits import (
+    DiagnosticLimiter,
+    diagnostic_probe_deadline,
+    diagnostic_request_hash,
+    execute_diagnostic_attempt,
+)
 from app.services.secrets import decrypt_secret_with_rotation
 from app.clients.provider_gateway import (
     ModelProviderHttpGateway,
@@ -35,6 +42,7 @@ from app.models.model_purpose_control import ModelPurposeControl
 
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
 _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
+_BINDING_DIAGNOSTIC_MINIMUM_UNITS = 256
 
 
 @dataclass(frozen=True)
@@ -50,6 +58,53 @@ class BindingTestSnapshot:
     parameters: dict
     test_token: uuid.UUID
     config_hash: str
+
+
+def _binding_diagnostic_units(snapshot: BindingTestSnapshot) -> int:
+    """仅允许参数里显式限制输入上限的绑定参与预算诊断。"""
+
+    units = snapshot.parameters.get("max_input_tokens")
+    if (
+        isinstance(units, bool)
+        or not isinstance(units, int)
+        or units < _BINDING_DIAGNOSTIC_MINIMUM_UNITS
+    ):
+        raise BusinessError(
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            "Model binding has no reliable diagnostic input limit",
+        )
+    return units
+
+
+async def _run_binding_diagnostic(
+    db: AsyncSession,
+    *,
+    snapshot: BindingTestSnapshot,
+    actor: Identity,
+    diagnostic_limiter: DiagnosticLimiter | None,
+    client_ip: str | None,
+    invoke: Callable[[], Awaitable[ProviderConnectionProbe]],
+) -> ProviderConnectionProbe:
+    if diagnostic_limiter is None:
+        return await invoke()
+    units = _binding_diagnostic_units(snapshot)
+    return await execute_diagnostic_attempt(
+        db,
+        limiter=diagnostic_limiter,
+        actor_id=actor.user_id,
+        client_ip=client_ip,
+        logical_call_id=uuid.uuid4(),
+        request_hash=diagnostic_request_hash(
+            operation="binding_embedding_probe",
+            subject_id=snapshot.binding_id,
+            config_version=snapshot.config_version,
+            units=units,
+        ),
+        units=units,
+        deadline=diagnostic_probe_deadline(),
+        invoke=invoke,
+        receipt_outcome=lambda probe: f"probe_{probe.status}",
+    )
 
 
 def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
@@ -484,6 +539,8 @@ async def test_model_binding(
     expected_version: int,
     actor: Identity,
     gateway: ModelProviderHttpGateway,
+    diagnostic_limiter: DiagnosticLimiter | None = None,
+    client_ip: str | None = None,
 ) -> ModelBindingResponse:
     snapshot = await _begin_binding_test(
         db,
@@ -493,18 +550,53 @@ async def test_model_binding(
     )
     started_at = time.perf_counter()
     try:
-        probe = await gateway.probe_embedding(
-            api_url=snapshot.api_base_url,
-            api_key=snapshot.api_key,
-            model=snapshot.model_name,
-            input_text=_QUESTION_EMBEDDING_INPUT,
-            dimensions=snapshot.parameters["dimension"],
-            encoding_format=snapshot.parameters["encoding_format"],
-            api_path=snapshot.parameters.get("api_path", "/embeddings"),
-            timeout_seconds=snapshot.parameters["timeout_seconds"],
-            max_attempts=snapshot.parameters["max_attempts"],
+        probe = await _run_binding_diagnostic(
+            db,
+            snapshot=snapshot,
+            actor=actor,
+            diagnostic_limiter=diagnostic_limiter,
+            client_ip=client_ip,
+            invoke=lambda: gateway.probe_embedding(
+                api_url=snapshot.api_base_url,
+                api_key=snapshot.api_key,
+                model=snapshot.model_name,
+                input_text=_QUESTION_EMBEDDING_INPUT,
+                dimensions=snapshot.parameters["dimension"],
+                encoding_format=snapshot.parameters["encoding_format"],
+                api_path=snapshot.parameters.get("api_path", "/embeddings"),
+                timeout_seconds=snapshot.parameters["timeout_seconds"],
+                # 诊断有 Redis/PG 账本时，任何重试都必须成为一个新的 attempt；
+                # 当前入口只执行一次，避免网关内部悄悄多发请求。
+                max_attempts=(
+                    1
+                    if diagnostic_limiter is not None
+                    else snapshot.parameters["max_attempts"]
+                ),
+            ),
         )
-    except BusinessError:
+    except BusinessError as exc:
+        if diagnostic_limiter is not None and exc.code in {
+            ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            ErrorCode.RATE_LIMITED,
+            ErrorCode.VERSION_CONFLICT,
+        }:
+            await _fail_owned_binding_test(
+                db,
+                snapshot=snapshot,
+                actor=actor,
+                failure_reason=(
+                    "diagnostic_rate_limited"
+                    if exc.code is ErrorCode.RATE_LIMITED
+                    else (
+                        "diagnostic_not_configured"
+                        if exc.code is ErrorCode.MODEL_NOT_CONFIGURED
+                        else "diagnostic_dependency_unavailable"
+                    )
+                ),
+            )
+            raise
         probe = ProviderConnectionProbe(
             status="failed",
             latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),

@@ -7,6 +7,7 @@ from app.models.difficulty import (
     DifficultyLevel,
     DifficultyRubric,
 )
+from app.models.diagnostic_budget import DiagnosticBudgetAttempt, DiagnosticBudgetCounter
 from app.models.embedding_rebuild_job import (
     EmbeddingRebuildJob,
     EmbeddingRebuildStatus,
@@ -38,6 +39,8 @@ __all__ = [
     "DifficultyGradeMapping",
     "DifficultyLevel",
     "DifficultyRubric",
+    "DiagnosticBudgetAttempt",
+    "DiagnosticBudgetCounter",
     "EmbeddingRebuildJob",
     "EmbeddingRebuildStatus",
     "EmbeddingRefreshFailure",

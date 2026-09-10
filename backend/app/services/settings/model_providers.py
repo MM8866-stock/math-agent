@@ -1,6 +1,7 @@
 """模型服务商连接的安全读写服务。"""
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -32,6 +33,12 @@ from app.schemas.settings import (
     ModelProviderUpdate,
 )
 from app.services.audit import append_audit_event, build_changes
+from app.services.settings.diagnostic_limits import (
+    DiagnosticLimiter,
+    diagnostic_probe_deadline,
+    diagnostic_request_hash,
+    execute_diagnostic_attempt,
+)
 from app.services.safe_http import (
     CloudflareDohPublicResolver as CloudflareDohProviderResolver,
     PublicResolver as ProviderResolver,
@@ -53,6 +60,7 @@ __all__ = [
 ]
 
 _PROVIDER_TEST_MODEL = EMBEDDING_MODEL
+_PROVIDER_DIAGNOSTIC_UNITS = 256
 _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.active,
     ModelBindingStatus.ready,
@@ -311,6 +319,40 @@ def _connection_test_response(
     )
 
 
+async def _run_provider_diagnostic(
+    db: AsyncSession,
+    *,
+    actor: Identity,
+    provider_id: uuid.UUID,
+    config_version: int,
+    operation: str,
+    diagnostic_limiter: DiagnosticLimiter | None,
+    client_ip: str | None,
+    invoke: Callable[[], Awaitable[ProviderConnectionProbe]],
+) -> ProviderConnectionProbe:
+    """固定、短小的连接探测按单个独立预算 attempt 出站。"""
+
+    if diagnostic_limiter is None:
+        return await invoke()
+    return await execute_diagnostic_attempt(
+        db,
+        limiter=diagnostic_limiter,
+        actor_id=actor.user_id,
+        client_ip=client_ip,
+        logical_call_id=uuid.uuid4(),
+        request_hash=diagnostic_request_hash(
+            operation=operation,
+            subject_id=provider_id,
+            config_version=config_version,
+            units=_PROVIDER_DIAGNOSTIC_UNITS,
+        ),
+        units=_PROVIDER_DIAGNOSTIC_UNITS,
+        deadline=diagnostic_probe_deadline(),
+        invoke=invoke,
+        receipt_outcome=lambda probe: f"probe_{probe.status}",
+    )
+
+
 async def _append_connection_test_audit(
     db: AsyncSession,
     *,
@@ -344,6 +386,8 @@ async def test_model_provider(
     expected_version: int,
     actor: Identity,
     gateway: ModelProviderHttpGateway,
+    diagnostic_limiter: DiagnosticLimiter | None = None,
+    client_ip: str | None = None,
 ) -> ModelProviderTestResponse:
     snapshot = await _get_provider_snapshot(
         db,
@@ -351,9 +395,18 @@ async def test_model_provider(
         expected_version=expected_version,
     )
     decrypted = _decrypt_provider_secret(snapshot.api_key_ciphertext)
-    probe = await gateway.probe(
-        api_url=snapshot.api_base_url,
-        api_key=decrypted.plaintext,
+    probe = await _run_provider_diagnostic(
+        db,
+        actor=actor,
+        provider_id=snapshot.id,
+        config_version=snapshot.version,
+        operation="provider_probe",
+        diagnostic_limiter=diagnostic_limiter,
+        client_ip=client_ip,
+        invoke=lambda: gateway.probe(
+            api_url=snapshot.api_base_url,
+            api_key=decrypted.plaintext,
+        ),
     )
     provider = await _get_provider_for_update(
         db,
@@ -392,6 +445,8 @@ async def update_model_provider(
     body: ModelProviderUpdate,
     actor: Identity,
     gateway: ModelProviderHttpGateway,
+    diagnostic_limiter: DiagnosticLimiter | None = None,
+    client_ip: str | None = None,
 ) -> ProviderUpdateResult:
     snapshot = await _get_provider_snapshot(
         db,
@@ -416,9 +471,18 @@ async def update_model_provider(
             ) from None
     if body.replace_api_key:
         assert body.api_key is not None
-        probe = await gateway.probe(
-            api_url=effective_reference,
-            api_key=body.api_key,
+        probe = await _run_provider_diagnostic(
+            db,
+            actor=actor,
+            provider_id=snapshot.id,
+            config_version=snapshot.version,
+            operation="provider_credential_probe",
+            diagnostic_limiter=diagnostic_limiter,
+            client_ip=client_ip,
+            invoke=lambda: gateway.probe(
+                api_url=effective_reference,
+                api_key=body.api_key,
+            ),
         )
     elif requested_reference is not None:
         await gateway.resolve_target(requested_reference)
