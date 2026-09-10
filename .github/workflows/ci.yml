@@ -181,11 +181,9 @@ jobs:
           E2E_STORAGE_ROOT: /tmp/math-agent-e2e-model-service-hub-ci
           MODEL_HUB_ENABLED: '1'
           MODEL_HUB_TEST_REDIS_URL: redis://127.0.0.1:6379/14
-          MODEL_SECRET_ENCRYPTION_KEY: e4Ya9tG48qrCdiFsYfQSibshbbq0Cbo0L3R7EXKwzyw=
-          MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]'
           # The E2E runtime starts only its loopback fake provider.  Keep every
           # external model endpoint and credential empty so CI cannot make a paid
-          # upstream call.
+          # upstream call. It also supplies its own ephemeral Fernet key.
           MINERU_BASE_URL: ''
           MINERU_TOKEN: ''
           SILICONFLOW_API_URL: ''
