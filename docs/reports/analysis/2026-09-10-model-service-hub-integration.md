@@ -98,3 +98,41 @@ GREEN（2026-09-10）：以下隔离数据库命令 92 passed；`ruff check app/
 
 后续闸门为 A4：统一服务端安全出站和部署目标登记；A5–A10 仍未开始，不能以
 A3 通过代替底座联合验收。
+
+## A4 安全出站与部署目标登记
+
+提交：`578d121 feat: 统一模型服务安全出站与部署目标`。
+
+- 新增统一 ProviderGateway，服务商探针与 Embedding 客户端都走同一条操作白名单、
+  DNS 校验和 IP 固定传输链路；公网仅 HTTPS/443，部署内网仅能使用显式
+  `target://target_id`。
+- 每次调用重新解析并验证全部 A/AAAA 地址，禁止代理和重定向，保留原 hostname
+  的 Host/SNI 与证书校验；响应按解压后字节限制为 1 MiB，连接生命周期不超过
+  60 秒。白名单删除、地址范围收紧或 target 配置变化都会阻止下一次调用。
+- 设置写入 API 不接受内网 URL/IP/端口覆盖；仅部署声明为 `auth_mode=none` 的
+  target 可没有密钥。预设 API/CLI 只输出 target ID 和展示信息，不返回内网地址或
+  凭据；相同 hostname 不能被多个 target 重用。
+- A3 的用途准入、固定 revision、引用租约与锁外 HTTP 编排保持不变；A4 后又回归
+  了发布、重建、outbox 和题目刷新路径。
+
+GREEN（2026-09-10）：以下 A4 聚焦命令 250 passed；静态检查及差异完整性检查通过。
+
+```sh
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_provider_targets.py tests/test_provider_gateway.py \
+  tests/test_embedding_client.py tests/test_settings_api.py -q --tb=short
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  ruff check app/ tests/test_provider_targets.py tests/test_provider_gateway.py \
+  tests/test_embedding_client.py tests/test_embedding_repository.py tests/test_settings_api.py
+git diff --check
+```
+
+集成回归：A3 原聚焦命令 92 passed；`test_security.py`、运行时配置及 A1/A2
+gate 回归共 57 passed。
+
+安全核对（密钥处理、部署清单与出站网络路径）：无未解决发现。配置和错误路径不输出
+明文凭据；白名单配置只由部署读取，客户端不能以 URL、IP、端口、绝对路径、重定向或
+缓存的旧 target 绕过准入。未修改 MinerU、ZJW 的既有下载策略。
+
+后续闸门为 A5：分布式诊断许可与持久用量预算；A5–A10 仍未开始，不能以 A4 通过
+代替底座联合验收。
