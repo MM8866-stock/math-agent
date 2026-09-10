@@ -1,4 +1,8 @@
-import type { ModelBindingPurposeDto, ModelProviderDto } from '@/lib/api/types'
+import type {
+  ModelBindingPurposeDto,
+  ModelDiscoveryDto,
+  ModelProviderDto,
+} from '@/lib/api/types'
 import { toStatusView, type StatusView } from './status'
 
 
@@ -22,6 +26,21 @@ export function toProviderView(dto: ModelProviderDto): ProviderView {
     enabledLabel: dto.enabled ? '已启用' : '已停用',
     version: dto.version,
   }
+}
+
+export interface ModelDiscoveryView {
+  sourceLabel: string
+  shouldWarn: boolean
+}
+
+export function toModelDiscoveryView(dto: ModelDiscoveryDto): ModelDiscoveryView {
+  if (dto.source === 'remote_api') {
+    return { sourceLabel: '来源：在线拉取', shouldWarn: false }
+  }
+  if (dto.source === 'stale_cache') {
+    return { sourceLabel: '来源：24 小时内缓存（上游不可用）', shouldWarn: true }
+  }
+  return { sourceLabel: '来源：静态预设（上游不可用）', shouldWarn: true }
 }
 
 export interface BindingPurposeView {

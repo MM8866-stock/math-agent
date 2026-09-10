@@ -11,7 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
 from app.database import get_async_session
-from app.schemas.model_hub import ModelBindingActivateRequest, ModelProviderPresetDto
+from app.schemas.model_hub import (
+    ModelBindingActivateRequest,
+    ModelDiscoveryDto,
+    ModelProviderPresetDto,
+)
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
     ModelBindingResponse,
@@ -41,6 +45,10 @@ from app.services.settings.model_providers import (
     update_model_provider,
 )
 from app.services.settings.provider_catalog import list_provider_presets
+from app.services.settings.model_discovery import (
+    ModelDiscoveryService,
+    get_model_discovery_service,
+)
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
     restore_default_review_policy,
@@ -257,6 +265,29 @@ async def get_model_providers(
 @router.get("/model-provider-presets", response_model=list[ModelProviderPresetDto])
 async def get_model_provider_presets(actor: Identity = Depends(require_admin)):
     return list_provider_presets()
+
+
+@router.get(
+    "/model-providers/{provider_id}/models",
+    response_model=ModelDiscoveryDto,
+)
+async def get_model_provider_models(
+    request: Request,
+    provider_id: uuid.UUID,
+    gateway=Depends(get_model_http_gateway),
+    diagnostic_limiter: DiagnosticLimiter | None = Depends(get_diagnostic_limiter),
+    discovery_service: ModelDiscoveryService = Depends(get_model_discovery_service),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await discovery_service.discover_models(
+        db,
+        provider_id=provider_id,
+        actor=actor,
+        gateway=gateway,
+        diagnostic_limiter=diagnostic_limiter,
+        client_ip=trusted_client_ip(request),
+    )
 
 
 @router.post(

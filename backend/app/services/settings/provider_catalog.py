@@ -10,6 +10,18 @@ _PUBLIC_PRESETS = (
     ("openai", "OpenAI", "https://api.openai.com/v1", ["models", "embedding", "chat"]),
 )
 
+# 静态列表只用于发现不可用时的手填辅助，绝不代表模型能力或连接健康。
+_PRESET_MODEL_IDS: dict[str, tuple[str, ...]] = {
+    "siliconflow": (
+        "BAAI/bge-m3",
+        "Qwen/Qwen3-Embedding-8B",
+        "deepseek-ai/DeepSeek-V3",
+    ),
+    "deepseek": ("deepseek-chat", "deepseek-reasoner"),
+    "dashscope": ("text-embedding-v4", "qwen-plus"),
+    "openai": ("text-embedding-3-large", "gpt-4.1"),
+}
+
 
 def list_provider_presets() -> list[ModelProviderPresetDto]:
     public = [ModelProviderPresetDto(
@@ -21,3 +33,9 @@ def list_provider_presets() -> list[ModelProviderPresetDto]:
         auth_mode=target.auth_mode, allowed_operations=target.allowed_operations,
     ) for target in deployment_targets().values()]
     return public + local
+
+
+def list_provider_preset_model_ids(provider_type: str) -> list[str]:
+    """返回可展示的静态提示，未知服务商明确得到空列表。"""
+
+    return list(_PRESET_MODEL_IDS.get(provider_type, ()))

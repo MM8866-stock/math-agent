@@ -408,7 +408,8 @@ export interface ModelProviderDto {
   id: UUID
   name: string
   provider_type: string
-  api_url: string
+  api_url: string | null
+  target_id?: string | null
   enabled: boolean
   has_api_key: boolean
   key_mask: string
@@ -422,7 +423,8 @@ export interface ModelProviderDto {
 export interface ModelProviderCreateDto {
   name: string
   provider_type: string
-  api_url: string
+  api_url?: string
+  target_id?: string
   api_key: string
   enabled?: boolean
 }
@@ -431,9 +433,44 @@ export interface ModelProviderUpdateDto {
   version: number
   name?: string
   api_url?: string
+  target_id?: string
   api_key?: string
   replace_api_key?: boolean
   confirm_replace_api_key?: boolean
+}
+
+export interface ModelProviderPresetDto {
+  id: string
+  display_name: string
+  provider_type: string
+  api_url?: string | null
+  target_id?: string | null
+  auth_mode: 'bearer' | 'none'
+  allowed_operations: Array<'models' | 'embedding' | 'chat'>
+}
+
+export interface ModelDiscoveryModelDto {
+  id: string
+  type: 'embedding' | 'chat' | 'unknown'
+}
+
+export interface ModelDiscoveryDto {
+  provider_id: UUID
+  revision_id: UUID
+  models: ModelDiscoveryModelDto[]
+  source: 'remote_api' | 'stale_cache' | 'preset'
+  is_fallback: boolean
+  fallback_reason:
+    | 'upstream_http_403'
+    | 'upstream_http_404'
+    | 'upstream_http_429'
+    | 'upstream_http_5xx'
+    | 'upstream_timeout'
+    | 'upstream_network_error'
+    | 'upstream_invalid_response'
+    | null
+  stale: boolean
+  fetched_at: ISODateTime | null
 }
 
 export interface ModelProviderTestDto {

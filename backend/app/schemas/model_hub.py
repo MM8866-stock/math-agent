@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -56,3 +57,37 @@ class ModelProviderPresetDto(_StrictModelHubModel):
     target_id: str | None = None
     auth_mode: Literal["bearer", "none"] = "bearer"
     allowed_operations: list[Literal["models", "embedding", "chat"]]
+
+
+class ModelDiscoveryModelDto(_StrictModelHubModel):
+    """服务商公开的模型标识；能力未证实时显式标为 unknown。"""
+
+    id: str = Field(min_length=1, max_length=256, strict=True)
+    type: Literal["embedding", "chat", "unknown"] = "unknown"
+
+    @model_validator(mode="after")
+    def validate_model_id(self):
+        if not self.id.strip() or any(not char.isprintable() for char in self.id):
+            raise ValueError("model ID is invalid")
+        return self
+
+
+class ModelDiscoveryDto(_StrictModelHubModel):
+    """模型发现结果及其可追溯来源，不将降级伪装为上游健康。"""
+
+    provider_id: uuid.UUID
+    revision_id: uuid.UUID
+    models: list[ModelDiscoveryModelDto]
+    source: Literal["remote_api", "stale_cache", "preset"]
+    is_fallback: bool
+    fallback_reason: Literal[
+        "upstream_http_403",
+        "upstream_http_404",
+        "upstream_http_429",
+        "upstream_http_5xx",
+        "upstream_timeout",
+        "upstream_network_error",
+        "upstream_invalid_response",
+    ] | None = None
+    stale: bool
+    fetched_at: datetime | None

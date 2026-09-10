@@ -4,8 +4,10 @@ import type {
   EmbeddingRebuildDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
+  ModelDiscoveryDto,
   ModelProviderCreateDto,
   ModelProviderDto,
+  ModelProviderPresetDto,
   ModelProviderTestDto,
   ModelProviderUpdateDto,
   ReviewPolicyDto,
@@ -32,6 +34,18 @@ export async function restoreReviewPolicy(version: number) {
 
 export async function getModelProviders() {
   const { data } = await api.get<ModelProviderDto[]>('/settings/model-providers')
+  return data
+}
+
+export async function getModelProviderPresets() {
+  const { data } = await api.get<ModelProviderPresetDto[]>('/settings/model-provider-presets')
+  return data
+}
+
+export async function getModelProviderModels(providerId: string) {
+  const { data } = await api.get<ModelDiscoveryDto>(
+    `/settings/model-providers/${providerId}/models`,
+  )
   return data
 }
 
