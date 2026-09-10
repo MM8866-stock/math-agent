@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class _StrictModelHubModel(BaseModel):
@@ -91,3 +91,51 @@ class ModelDiscoveryDto(_StrictModelHubModel):
     ] | None = None
     stale: bool
     fetched_at: datetime | None
+
+
+class EmbeddingSimilarityRequest(_StrictModelHubModel):
+    """仅在当前请求内存中使用的向量试算输入。"""
+
+    binding_id: uuid.UUID
+    text_a: str = Field(min_length=1, max_length=4000, strict=True)
+    text_b: str = Field(min_length=1, max_length=4000, strict=True)
+
+    @field_validator("text_a", "text_b")
+    @classmethod
+    def validate_non_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("playground text must not be blank")
+        return value
+
+
+class EmbeddingSimilarityThresholdsDto(_StrictModelHubModel):
+    similar_candidate: float = Field(ge=0, le=1)
+    auto_duplicate: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def validate_threshold_order(self):
+        if self.auto_duplicate <= self.similar_candidate:
+            raise ValueError("embedding similarity thresholds are invalid")
+        return self
+
+
+class EmbeddingSimilarityDto(_StrictModelHubModel):
+    """无副作用向量试算的固定快照和业务解释。"""
+
+    binding_id: uuid.UUID
+    model_name: str = Field(min_length=1, max_length=256, strict=True)
+    config_version: int = Field(ge=1, strict=True)
+    policy_version: int = Field(ge=1, strict=True)
+    evaluation_only: Literal[True] = True
+    similarity: float = Field(ge=-1, le=1)
+    decision: Literal[
+        "auto_duplicate",
+        "similar_candidate",
+        "below_candidate_threshold",
+    ]
+    thresholds: EmbeddingSimilarityThresholdsDto
+    dimensions: int = Field(ge=1, strict=True)
+    duration_ms: int = Field(ge=0, strict=True)
+    is_calibrated: Literal[False] = False
+    calibration_id: uuid.UUID | None = None
+    notice: str = Field(min_length=1, max_length=512, strict=True)

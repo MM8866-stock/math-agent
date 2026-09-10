@@ -473,6 +473,33 @@ export interface ModelDiscoveryDto {
   fetched_at: ISODateTime | null
 }
 
+export interface EmbeddingSimilarityRequest {
+  binding_id: UUID
+  text_a: string
+  text_b: string
+}
+
+export interface EmbeddingSimilarityThresholdsDto {
+  similar_candidate: number
+  auto_duplicate: number
+}
+
+export interface EmbeddingSimilarityDto {
+  binding_id: UUID
+  model_name: string
+  config_version: number
+  policy_version: number
+  evaluation_only: true
+  similarity: number
+  decision: 'auto_duplicate' | 'similar_candidate' | 'below_candidate_threshold'
+  thresholds: EmbeddingSimilarityThresholdsDto
+  dimensions: number
+  duration_ms: number
+  is_calibrated: false
+  calibration_id: UUID | null
+  notice: string
+}
+
 export interface ModelProviderTestDto {
   status: string
   latency_ms: number

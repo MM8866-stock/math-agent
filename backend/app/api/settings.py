@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity, require_admin
 from app.database import get_async_session
 from app.schemas.model_hub import (
+    EmbeddingSimilarityDto,
+    EmbeddingSimilarityRequest,
     ModelBindingActivateRequest,
     ModelDiscoveryDto,
     ModelProviderPresetDto,
@@ -48,6 +50,10 @@ from app.services.settings.provider_catalog import list_provider_presets
 from app.services.settings.model_discovery import (
     ModelDiscoveryService,
     get_model_discovery_service,
+)
+from app.services.settings.playground import (
+    EmbeddingPlaygroundService,
+    get_embedding_playground_service,
 )
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
@@ -116,6 +122,14 @@ def parse_question_embedding_draft(
     payload: Any = Body(...),
 ) -> QuestionEmbeddingDraftCreate:
     return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
+
+
+def parse_embedding_similarity(
+    payload: Any = Body(...),
+) -> EmbeddingSimilarityRequest:
+    """试算正文不回显到验证错误、日志或遥测中。"""
+
+    return _validate_sensitive_body(EmbeddingSimilarityRequest, payload)
 
 
 @router.get(
@@ -283,6 +297,29 @@ async def get_model_provider_models(
     return await discovery_service.discover_models(
         db,
         provider_id=provider_id,
+        actor=actor,
+        gateway=gateway,
+        diagnostic_limiter=diagnostic_limiter,
+        client_ip=trusted_client_ip(request),
+    )
+
+
+@router.post(
+    "/playground/embedding-similarity",
+    response_model=EmbeddingSimilarityDto,
+)
+async def post_embedding_similarity(
+    request: Request,
+    body: EmbeddingSimilarityRequest = Depends(parse_embedding_similarity),
+    gateway=Depends(get_model_http_gateway),
+    diagnostic_limiter: DiagnosticLimiter | None = Depends(get_diagnostic_limiter),
+    playground_service: EmbeddingPlaygroundService = Depends(get_embedding_playground_service),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await playground_service.evaluate_similarity(
+        db,
+        body=body,
         actor=actor,
         gateway=gateway,
         diagnostic_limiter=diagnostic_limiter,

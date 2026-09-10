@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -42,6 +44,7 @@ from app.utils.errors import BusinessError, ErrorCode
 from app.services.secrets import encrypt_secret
 from app.services.settings.model_providers import test_model_provider as run_model_provider_test
 from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
+import app.services.settings.diagnostic_limits as diagnostic_limits_module
 
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
@@ -794,6 +797,59 @@ async def test_provider_probe_uses_diagnostic_ledger(
         assert actor_counter is not None
         assert (actor_counter.reserved_units, actor_counter.charged_units) == (0, 256)
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_unknown_settlement_does_not_extend_the_dispatch_deadline(
+    diagnostic_limiter,
+    monkeypatch,
+):
+    """已 dispatch 的失败尝试宁可保守留账，也不能为结算无限等锁。"""
+
+    original_commit_after = diagnostic_limits_module._commit_after
+    commit_calls = 0
+
+    async def delayed_commit_after(db, operation, *, deadline=None):
+        nonlocal commit_calls
+        commit_calls += 1
+        # recovery、reserve、mark-dispatching 均先完成；第四次才是失败后的
+        # unknown 结算。它必须被同一 deadline 中止。
+        if commit_calls == 4:
+            await asyncio.sleep(0.5)
+        return await original_commit_after(db, operation, deadline=deadline)
+
+    monkeypatch.setattr(
+        diagnostic_limits_module,
+        "_commit_after",
+        delayed_commit_after,
+    )
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=0.15)
+
+    async with TestSessionLocal() as db:
+        async def invoke() -> str:
+            raise RuntimeError("simulated dispatched failure")
+
+        started_at = time.monotonic()
+        with pytest.raises(RuntimeError, match="simulated dispatched failure"):
+            await execute_diagnostic_attempt(
+                db,
+                limiter=diagnostic_limiter,
+                actor_id=USER_ID,
+                client_ip="198.51.100.23",
+                logical_call_id=uuid.uuid4(),
+                request_hash=_digest("bounded-unknown-settlement"),
+                units=30,
+                deadline=deadline,
+                invoke=invoke,
+                receipt_outcome=lambda _: "success",
+                limits=LIMITS,
+            )
+        elapsed = time.monotonic() - started_at
+        attempts = (await db.scalars(select(DiagnosticBudgetAttempt))).all()
+
+    assert elapsed < 0.4
+    assert len(attempts) == 1
+    assert attempts[0].state == "dispatching"
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,8 @@ const messages: Record<string, string> = {
   RATE_LIMITED: '请求过于频繁，请稍后重试。',
   BINDING_FAILED: '模型连接测试失败，请检查服务地址和配置。',
   MODEL_NOT_CONFIGURED: '尚未配置题目向量模型，请先在模型设置中完成配置。',
+  UPSTREAM_ERROR: '模型服务暂时不可用，请稍后重试。',
+  UPSTREAM_TIMEOUT: '模型服务响应超时，请稍后重试。',
   EMBEDDING_NAMESPACE_QUARANTINED: '当前题目向量正在修复，检索和新导入暂不可用，请稍后重试。',
 }
 

@@ -1000,16 +1000,79 @@ async def _rollback_safely(db: AsyncSession) -> None:
         await db.rollback()
 
 
+def _remaining_deadline_seconds(deadline: datetime) -> float:
+    remaining = (deadline.astimezone(timezone.utc) - _utc_now()).total_seconds()
+    if remaining <= 0:
+        raise TimeoutError("Diagnostic deadline elapsed")
+    return remaining
+
+
+async def _set_transaction_deadline(
+    db: AsyncSession,
+    *,
+    deadline: datetime,
+) -> None:
+    """把一轮诊断剩余时间同时施加给 PostgreSQL 锁和语句。
+
+    Redis 许可只约束可否入场，预算预留/结算仍会竞争 PostgreSQL 计数行。
+    因此每个独立事务都必须有同一个绝对 deadline，不能让锁等待绕过
+    调用层的总时限。
+    """
+
+    if deadline.tzinfo is None:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Diagnostic deadline must be timezone-aware",
+        )
+    remaining_ms = math.floor(_remaining_deadline_seconds(deadline) * 1000)
+    if remaining_ms <= 0:
+        raise TimeoutError("Diagnostic deadline elapsed before database work")
+    timeout_value = f"{remaining_ms}ms"
+    await db.execute(
+        text(
+            "SELECT set_config('lock_timeout', :timeout_value, true), "
+            "set_config('statement_timeout', :timeout_value, true)"
+        ),
+        {"timeout_value": timeout_value},
+    )
+
+
+def _is_database_deadline_timeout(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    while current is not None:
+        if getattr(current, "pgcode", None) in {"55P03", "57014"}:
+            return True
+        message = str(current).lower()
+        if any(
+            marker in message
+            for marker in (
+                "lock timeout",
+                "lock_not_available",
+                "statement timeout",
+                "querycanceled",
+            )
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 async def _commit_after(
     db: AsyncSession,
     operation: Callable[[Session], _RESULT],
+    *,
+    deadline: datetime | None = None,
 ) -> _RESULT:
     try:
+        if deadline is not None:
+            await _set_transaction_deadline(db, deadline=deadline)
         result = await db.run_sync(operation)
         await db.commit()
         return result
     except SQLAlchemyError as exc:
         await _rollback_safely(db)
+        if _is_database_deadline_timeout(exc):
+            raise TimeoutError("Diagnostic database deadline elapsed") from None
         raise BusinessError(
             ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
             "Diagnostic budget dependency is unavailable",
@@ -1054,16 +1117,32 @@ async def _settle_unknown_after_dispatch(
     attempt_id: uuid.UUID,
     request_hash: str,
     outcome: str,
+    deadline: datetime,
 ) -> None:
-    await _commit_after(
-        db,
-        lambda sync_db: settle_attempt(
-            sync_db,
-            attempt_id=attempt_id,
-            usage_units=None,
-            receipt_hash=diagnostic_receipt_hash(request_hash, outcome),
-        ),
-    )
+    """在剩余 deadline 内尽力把已发送尝试结为 unknown。
+
+    结算超时不能为了清理而阻塞原请求；此时保留 dispatching 记录和预留预算，
+    让受控恢复流程按 fail-closed 语义处理，绝不退款或重发。
+    """
+
+    try:
+        remaining = _remaining_deadline_seconds(deadline)
+    except TimeoutError:
+        return
+    try:
+        async with asyncio.timeout(remaining):
+            await _commit_after(
+                db,
+                lambda sync_db: settle_attempt(
+                    sync_db,
+                    attempt_id=attempt_id,
+                    usage_units=None,
+                    receipt_hash=diagnostic_receipt_hash(request_hash, outcome),
+                ),
+                deadline=deadline,
+            )
+    except TimeoutError:
+        await _rollback_safely(db)
 
 
 async def execute_diagnostic_attempt(
@@ -1096,12 +1175,13 @@ async def execute_diagnostic_attempt(
     deadline = deadline.astimezone(timezone.utc)
     attempt_id = attempt_id or uuid.uuid4()
     _require_uuid(attempt_id, "attempt_id")
-    permit = await asyncio.to_thread(
-        limiter.acquire,
-        actor_id=actor_id,
-        client_ip=client_ip,
-        deadline=deadline,
-    )
+    async with asyncio.timeout(_remaining_deadline_seconds(deadline)):
+        permit = await asyncio.to_thread(
+            limiter.acquire,
+            actor_id=actor_id,
+            client_ip=client_ip,
+            deadline=deadline,
+        )
     dispatched = False
     refresher: asyncio.Task[None] | None = None
     refresh_stopped = asyncio.Event()
@@ -1111,6 +1191,7 @@ async def execute_diagnostic_attempt(
         await _commit_after(
             db,
             lambda sync_db: recover_expired_reserved_attempts(sync_db),
+            deadline=deadline,
         )
         reservation = await _commit_after(
             db,
@@ -1125,6 +1206,7 @@ async def execute_diagnostic_attempt(
                 permit_lease_until=permit.lease_until,
                 limits=limits,
             ),
+            deadline=deadline,
         )
         if reservation.state != "reserved":
             raise BusinessError(
@@ -1132,7 +1214,8 @@ async def execute_diagnostic_attempt(
                 "Diagnostic attempt is not available for dispatch",
             )
         try:
-            permit_owned = await asyncio.to_thread(limiter.refresh, permit)
+            async with asyncio.timeout(_remaining_deadline_seconds(deadline)):
+                permit_owned = await asyncio.to_thread(limiter.refresh, permit)
         except BusinessError:
             await _commit_after(
                 db,
@@ -1142,6 +1225,7 @@ async def execute_diagnostic_attempt(
                     owner_token=permit.owner_token,
                     reason="permit_dependency_lost",
                 ),
+                deadline=deadline,
             )
             raise
         if not permit_owned:
@@ -1153,6 +1237,7 @@ async def execute_diagnostic_attempt(
                     owner_token=permit.owner_token,
                     reason="permit_lost",
                 ),
+                deadline=deadline,
             )
             raise BusinessError(
                 ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
@@ -1165,6 +1250,7 @@ async def execute_diagnostic_attempt(
                 attempt_id=attempt_id,
                 owner_token=permit.owner_token,
             ),
+            deadline=deadline,
         )
         if not dispatched:
             raise BusinessError(
@@ -1175,9 +1261,7 @@ async def execute_diagnostic_attempt(
             _refresh_permit_until_stopped(limiter, permit, refresh_stopped)
         )
         try:
-            remaining = (deadline - _utc_now()).total_seconds()
-            if remaining <= 0:
-                raise TimeoutError("Diagnostic deadline elapsed before dispatch")
+            remaining = _remaining_deadline_seconds(deadline)
             async with asyncio.timeout(remaining):
                 result = await invoke()
             measured_usage = usage_units(result) if usage_units is not None else None
@@ -1191,6 +1275,7 @@ async def execute_diagnostic_attempt(
                     attempt_id=attempt_id,
                     request_hash=request_hash,
                     outcome="cancelled",
+                    deadline=deadline,
                 )
             )
             raise
@@ -1200,6 +1285,7 @@ async def execute_diagnostic_attempt(
                 attempt_id=attempt_id,
                 request_hash=request_hash,
                 outcome="timeout" if isinstance(exc, TimeoutError) else "failed",
+                deadline=deadline,
             )
             raise
         # 若这一提交的结果未知，恢复器必须保守地把 dispatching 结算为 unknown，
@@ -1212,6 +1298,7 @@ async def execute_diagnostic_attempt(
                 usage_units=measured_usage,
                 receipt_hash=receipt_hash,
             ),
+            deadline=deadline,
         )
         return result
     finally:
@@ -1223,7 +1310,12 @@ async def execute_diagnostic_attempt(
         # Redis release is compare-by-owner token; a failed release merely leaves
         # the bounded lease until deadline+grace and never deletes another owner.
         try:
-            await asyncio.to_thread(limiter.release, permit)
+            async with asyncio.timeout(_remaining_deadline_seconds(deadline)):
+                await asyncio.to_thread(limiter.release, permit)
+        except TimeoutError:
+            # deadline 后遗留的许可会在 deadline + grace 自然过期；不为清理
+            # 再延长调用，也不在未 dispatch 状态下乐观释放可能已被使用的预算。
+            pass
         except BusinessError:
             if not dispatched:
                 raise

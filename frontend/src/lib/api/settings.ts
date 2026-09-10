@@ -2,6 +2,8 @@ import { api } from './client'
 import type {
   ActivateBindingDto,
   EmbeddingRebuildDto,
+  EmbeddingSimilarityDto,
+  EmbeddingSimilarityRequest,
   ModelBindingDto,
   ModelBindingPurposeDto,
   ModelDiscoveryDto,
@@ -45,6 +47,14 @@ export async function getModelProviderPresets() {
 export async function getModelProviderModels(providerId: string) {
   const { data } = await api.get<ModelDiscoveryDto>(
     `/settings/model-providers/${providerId}/models`,
+  )
+  return data
+}
+
+export async function runEmbeddingSimilarity(payload: EmbeddingSimilarityRequest) {
+  const { data } = await api.post<EmbeddingSimilarityDto>(
+    '/settings/playground/embedding-similarity',
+    payload,
   )
   return data
 }

@@ -62,6 +62,9 @@ class ErrorCode(str, enum.Enum):
     # 429
     RATE_LIMITED = "RATE_LIMITED"
 
+    # 502
+    UPSTREAM_ERROR = "UPSTREAM_ERROR"
+
     # 500
     INTERNAL_ERROR = "INTERNAL_ERROR"
     STORAGE_CLEANUP_FAILED = "STORAGE_CLEANUP_FAILED"
@@ -83,6 +86,7 @@ class ErrorCode(str, enum.Enum):
 
     # 504
     PARSE_TIMEOUT = "PARSE_TIMEOUT"
+    UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
 
 
 # 统一映射让 service 层只抛业务 code，API 层保持一致的 HTTP 语义。
@@ -116,6 +120,7 @@ _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.ZJW_CONTEXT_AMBIGUOUS: 422,
     ErrorCode.ZJW_SPLIT_LOW_CONFIDENCE: 422,
     ErrorCode.RATE_LIMITED: 429,
+    ErrorCode.UPSTREAM_ERROR: 502,
     ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE: 503,
     ErrorCode.CALL_TELEMETRY_UNAVAILABLE: 503,
     ErrorCode.INTERNAL_ERROR: 500,
@@ -132,6 +137,7 @@ _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.CONFIG_UNAVAILABLE: 503,
     ErrorCode.ZJW_MINERU_FAILED: 503,
     ErrorCode.PARSE_TIMEOUT: 504,
+    ErrorCode.UPSTREAM_TIMEOUT: 504,
 }
 
 
