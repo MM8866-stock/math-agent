@@ -178,3 +178,48 @@ git diff --check
 
 后续闸门为 A6：调用元数据与隐私审计底座；A6–A10 仍未开始，不能以 A5 通过代替
 联合验收。
+
+## A6 调用元数据与隐私审计底座
+
+提交：`e33d8d9 feat: 采集模型调用元数据并保护隐私审计`。
+
+- 0029 新增 `model_call_attempts`：以 `attempt_id` 为主键，保存逻辑调用 ID、用途、
+  binding/revision、模型、操作、状态、耗时、总 token 用量和估算标志等脱敏元数据；
+  不含正文、请求体、响应、`usage_json`，也没有旧 `file_id`/任务外键。
+- 网关通过纯内存的 `CallTelemetryContext` 收集单次实际尝试，区分网关拒绝、上游
+  HTTP、超时、网络、TLS 和无效响应；只提取标准 `usage.total_tokens`，并在所有 HTTP
+  尝试结束后由服务商/绑定诊断入口持久化。因此网关不会在持有数据库事务时执行网络 I/O。
+- 配置审计继续由调用方事务写入，调用元数据写入失败返回可解释的 503 并阻止对应配置
+  更新提交。迁移在 `audit_events` 与 `model_call_attempts` 上建立 append-only trigger：
+  应用身份即使具有 UPDATE/DELETE 权限也会被拒绝，只有部署受控的
+  `math_agent_audit_maintenance` 身份可执行保留期维护；迁移不创建角色、不改变当前
+  操作者权限。30 天原始尝试清理和 365 天聚合/审计维护留待 C1 在受控身份下执行。
+- API 与 Celery worker 同时将 httpx/httpcore/OpenAI SDK 日志提高到 Warning，避免 SDK
+  调试日志记录 URL、请求正文或响应摘要。
+
+GREEN（2026-09-10）：A6 focused、A4/A5 网关、设置 API、导入快照和迁移回归共
+370 passed；迁移 head 为 `0029_model_call_attempts`，静态检查和差异完整性检查通过。
+
+```sh
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_model_call_telemetry.py tests/test_audit_service.py \
+  tests/test_diagnostic_limits.py tests/test_provider_targets.py \
+  tests/test_provider_gateway.py tests/test_embedding_client.py \
+  tests/test_import_embedding_snapshot.py tests/test_model_hub_gate_contracts.py \
+  tests/test_settings_api.py tests/test_model_control_migration.py -q --tb=short
+
+.venv/bin/ruff check app/ tests/test_model_call_telemetry.py \
+  tests/test_audit_service.py tests/test_diagnostic_limits.py \
+  tests/test_import_embedding_snapshot.py tests/test_model_hub_gate_contracts.py \
+  tests/test_settings_api.py tests/model_hub_support.py \
+  alembic/versions/0029_model_call_attempts.py
+.venv/bin/alembic heads
+git diff --check
+```
+
+安全核对（调用元数据、SQL、审计权限与日志）：无未解决发现。持久化 SQL 使用 ORM/
+绑定参数；attempt 记录、错误和审计均不回显测试 canary、正文、URL、凭据、密文或完整
+上游响应；受控角色围栏已在隔离 PostgreSQL 角色中验证。
+
+后续闸门为 A7：服务商发现与降级选择闭环；A7–A10 仍未开始，不能以 A6 通过代替
+底座联合验收。
