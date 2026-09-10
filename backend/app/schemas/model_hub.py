@@ -44,3 +44,15 @@ class ActivateBindingResult(_StrictModelHubModel):
     generation: int = Field(ge=0)
     active_binding_id: uuid.UUID
     result: dict[str, Any]
+
+
+class ModelProviderPresetDto(_StrictModelHubModel):
+    """纯配置模板；不表示模型可用性，不包含内网地址或任何凭据。"""
+
+    id: str
+    display_name: str
+    provider_type: str
+    api_url: str | None = None
+    target_id: str | None = None
+    auth_mode: Literal["bearer", "none"] = "bearer"
+    allowed_operations: list[Literal["models", "embedding", "chat"]]

@@ -116,6 +116,17 @@ class SystemPublicResolver:
         return tuple(dict.fromkeys(record[4][0] for record in records))
 
 
+class SystemIntranetResolver:
+    """只使用部署所在系统/Compose 网络的解析器，绝不回退公网 DoH。"""
+
+    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        loop = asyncio.get_running_loop()
+        records = await loop.getaddrinfo(
+            hostname, port, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM,
+        )
+        return tuple(dict.fromkeys(record[4][0] for record in records))
+
+
 def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
     if not addresses:
         return False

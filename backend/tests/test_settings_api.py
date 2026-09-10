@@ -2224,3 +2224,126 @@ async def test_provider_url_only_patch_dns_timeout_keeps_provider_unchanged(http
         stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
     assert stored.version == provider["version"]
     assert stored.api_base_url == provider["api_url"]
+
+
+def _local_deployment_target():
+    return {
+        "target_id": "local-ollama", "display_name": "本机 Ollama", "scheme": "http",
+        "hostname": "127.0.0.1", "port": 11434, "base_path": "/v1",
+        "allowed_operations": ["models", "embedding", "chat"], "resolver": "system",
+        "allowed_addresses": ["127.0.0.1"], "auth_mode": "none",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a4_presets_are_admin_only_pure_configuration(http_client, monkeypatch):
+    from app.main import app
+    from app.services.settings.model_providers import get_model_http_gateway
+
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [_local_deployment_target()])
+
+    def no_gateway():
+        raise AssertionError("presets must not resolve DNS or issue a probe")
+
+    app.dependency_overrides[get_model_http_gateway] = no_gateway
+    for role, expected_status in ((None, 401), ("user", 403), ("admin", 200)):
+        response = await http_client.get(
+            "/api/v1/settings/model-provider-presets",
+            headers={} if role is None else _authorization(ADMIN_ID, role),
+        )
+        assert response.status_code == expected_status
+    presets = response.json()
+    assert {preset["id"] for preset in presets} >= {"siliconflow", "deepseek", "dashscope", "openai"}
+    local = next(preset for preset in presets if preset["target_id"] == "local-ollama")
+    assert local["display_name"] == "本机 Ollama"
+    assert local["api_url"] is None
+    assert "127.0.0.1" not in response.text
+    assert "11434" not in response.text
+    assert "api_key" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a4_target_id_roundtrips_without_storing_internal_url_or_fake_key(http_client, monkeypatch):
+    monkeypatch.setattr(settings, "MODEL_HUB_ENABLED", True)
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [_local_deployment_target()])
+    response = await http_client.post(
+        "/api/v1/settings/model-providers", headers=_authorization(ADMIN_ID, "admin"),
+        json={"name": "本机目标", "provider_type": "ollama", "target_id": "local-ollama"},
+    )
+    assert response.status_code == 201
+    provider = response.json()
+    assert provider["target_id"] == "local-ollama"
+    assert provider["api_url"] is None
+    assert provider["has_api_key"] is False
+    assert provider["key_mask"] == ""
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+        assert stored.api_base_url == "target://local-ollama"
+        assert decrypt_secret(stored.api_key_ciphertext) == ""
+    assert "127.0.0.1" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a4_intranet_writes_remain_gated_until_joint_acceptance(http_client, monkeypatch):
+    monkeypatch.setattr(settings, "MODEL_HUB_ENABLED", False)
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [_local_deployment_target()])
+    response = await http_client.post(
+        "/api/v1/settings/model-providers", headers=_authorization(ADMIN_ID, "admin"),
+        json={"name": "仍禁用", "provider_type": "ollama", "target_id": "local-ollama"},
+    )
+    assert response.status_code == 422
+    async with TestSessionLocal() as session:
+        assert (await session.scalars(select(ModelProvider))).all() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [
+    {"api_url": "http://127.0.0.1:1234/v1"}, {"port": 1234},
+    {"api_url": "https://attacker.example/v1"}, {"auth_mode": "none"},
+    {"target_id": "not-registered"},
+])
+async def test_a4_direct_target_overrides_are_rejected_without_writes(http_client, monkeypatch, override):
+    monkeypatch.setattr(settings, "MODEL_HUB_ENABLED", True)
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [_local_deployment_target()])
+    response = await http_client.post(
+        "/api/v1/settings/model-providers", headers=_authorization(ADMIN_ID, "admin"),
+        json={"name": "恶意覆盖", "provider_type": "ollama", "target_id": "local-ollama", **override},
+    )
+    assert response.status_code == 422
+    async with TestSessionLocal() as session:
+        assert (await session.scalars(select(ModelProvider))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_a4_target_update_creates_revision_and_removal_blocks_probe(http_client, monkeypatch):
+    monkeypatch.setattr(settings, "MODEL_HUB_ENABLED", True)
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [_local_deployment_target()])
+    provider = await _create_provider(http_client)
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"], "target_id": "local-ollama"},
+    )
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["target_id"] == "local-ollama"
+    assert updated["has_api_key"] is False
+    async with TestSessionLocal() as session:
+        revisions = (await session.scalars(select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == uuid.UUID(provider["id"])
+        ).order_by(ModelProviderRevision.provider_version))).all()
+        assert [revision.api_base_url for revision in revisions] == [
+            "https://api.siliconflow.cn/v1", "target://local-ollama",
+        ]
+        assert decrypt_secret(revisions[0].api_key_ciphertext) == "sk-provider-sensitive-1234"
+        assert decrypt_secret(revisions[1].api_key_ciphertext) == ""
+
+    outbound = []
+    _install_model_http_mock(lambda request: outbound.append(request) or _embedding_response())
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [])
+    denied = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"), json={"version": updated["version"]},
+    )
+    assert denied.status_code == 422
+    assert outbound == []

@@ -19,6 +19,7 @@ from app.clients.embedding import (
     EmbeddingError,
 )
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.clients.provider_targets import validate_credential
 from app.models import (
     EmbeddingRefreshFailure,
     ImportJob,
@@ -897,12 +898,14 @@ def _resolve_embedding_provider(
             code="EMBEDDING_CREDENTIAL_UNAVAILABLE",
             retryable=True,
         ) from exc
-    if not secret.plaintext.strip():
+    try:
+        validate_credential(provider_revision.api_base_url, secret.plaintext)
+    except BusinessError:
         raise EmbeddingRepositoryError(
-            "embedding provider credential is unavailable",
+            "embedding provider credential or deployment target is unavailable",
             code="EMBEDDING_CREDENTIAL_UNAVAILABLE",
-            retryable=True,
-        )
+            retryable=False,
+        ) from None
     return ResolvedEmbeddingBinding(
         snapshot=snapshot,
         client_config=EmbeddingClientConfig(

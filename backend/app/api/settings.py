@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
 from app.database import get_async_session
-from app.schemas.model_hub import ModelBindingActivateRequest
+from app.schemas.model_hub import ModelBindingActivateRequest, ModelProviderPresetDto
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
     ModelBindingResponse,
@@ -40,6 +40,7 @@ from app.services.settings.model_providers import (
     test_model_provider,
     update_model_provider,
 )
+from app.services.settings.provider_catalog import list_provider_presets
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
     restore_default_review_policy,
@@ -243,6 +244,11 @@ async def get_model_providers(
     actor: Identity = Depends(require_admin),
 ):
     return await list_model_providers(db)
+
+
+@router.get("/model-provider-presets", response_model=list[ModelProviderPresetDto])
+async def get_model_provider_presets(actor: Identity = Depends(require_admin)):
+    return list_provider_presets()
 
 
 @router.post(

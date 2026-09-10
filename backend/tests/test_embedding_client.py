@@ -111,6 +111,31 @@ async def test_empty_api_key_is_rejected_before_http():
 
 
 @pytest.mark.asyncio
+async def test_a4_client_allows_empty_key_only_for_deployment_none_auth(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [{
+        "target_id": "local-ollama", "scheme": "http", "hostname": "127.0.0.1",
+        "port": 11434, "base_path": "/v1", "allowed_operations": ["embedding"],
+        "resolver": "system", "allowed_addresses": ["127.0.0.1"], "auth_mode": "none",
+    }])
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=_payload(["题干"]))
+
+    client = _client(handler, api_url="target://local-ollama", api_key="")
+    vectors = await client.embed(["题干"])
+    assert len(vectors) == 1
+    assert "authorization" not in requests[0].headers
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [])
+    with pytest.raises(EmbeddingError):
+        await client.embed(["题干"])
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["zero_vector", "near_zero_vector"])
 async def test_client_rejects_degenerate_embedding_vectors(invalid):
     async def handler(request: httpx.Request) -> httpx.Response:

@@ -13,7 +13,9 @@ from app.clients.embedding_validation import (
     is_degenerate_embedding_vector,
     is_valid_embedding_vector,
 )
-from app.services.settings.model_providers import ModelProviderHttpGateway
+from app.clients.provider_gateway import ModelProviderHttpGateway
+from app.clients.provider_targets import validate_credential
+from app.utils.errors import BusinessError
 
 EMBEDDING_ENCODING_FORMAT = "float"
 MAX_BATCH_SIZE = 64
@@ -92,8 +94,12 @@ class EmbeddingClient:
             raise EmbeddingError(
                 f"embedding model must be {EMBEDDING_MODEL}", retryable=False
             )
-        if not self._config.api_key.strip():
-            raise EmbeddingError("embedding API key is not configured", retryable=False)
+        try:
+            validate_credential(self._config.api_url, self._config.api_key)
+        except BusinessError:
+            raise EmbeddingError(
+                "embedding API key is not configured for an allowed target", retryable=False,
+            ) from None
         if self._config.max_input_tokens <= 0 or self._config.batch_token_budget <= 0:
             raise EmbeddingError(
                 "embedding token limits must be positive", retryable=False

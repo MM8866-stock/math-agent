@@ -5,7 +5,6 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -18,6 +17,14 @@ from pydantic import (
 )
 
 from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
+from app.clients.provider_targets import (
+    get_deployment_target,
+    normalize_public_url,
+    target_reference,
+    validate_credential,
+    validate_operation_path,
+)
+from app.utils.errors import BusinessError
 
 
 def _validate_ratio_input(value: object) -> object:
@@ -99,13 +106,7 @@ def _strip_non_empty(value: str, *, field_name: str) -> str:
 
 
 def _normalize_api_url(value: str) -> str:
-    normalized = _strip_non_empty(value, field_name="api_url").rstrip("/")
-    parsed = urlsplit(normalized)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ValueError("api_url must be an absolute HTTPS URL")
-    if parsed.username or parsed.password:
-        raise ValueError("api_url must not contain credentials")
-    return normalized
+    return normalize_public_url(_strip_non_empty(value, field_name="api_url"))
 
 
 def _normalize_api_key(value: str) -> str:
@@ -118,8 +119,9 @@ def _normalize_api_key(value: str) -> str:
 class ModelProviderCreate(_StrictSettingsModel):
     name: str = Field(max_length=128, strict=True)
     provider_type: str = Field(max_length=64, strict=True)
-    api_url: str = Field(max_length=2048, strict=True)
-    api_key: str = Field(min_length=8, max_length=4096, strict=True)
+    api_url: str | None = Field(default=None, max_length=2048, strict=True)
+    target_id: str | None = Field(default=None, max_length=64, strict=True)
+    api_key: str = Field(default="", max_length=4096, strict=True, repr=False)
     enabled: bool = True
 
     @field_validator("name", "provider_type")
@@ -130,18 +132,35 @@ class ModelProviderCreate(_StrictSettingsModel):
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, value: str) -> str:
-        return _normalize_api_key(value)
+        return _normalize_api_key(value) if value.strip() else ""
 
     @field_validator("api_url")
     @classmethod
-    def validate_api_url(cls, value: str) -> str:
-        return _normalize_api_url(value)
+    def validate_api_url(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_api_url(value)
+
+    @model_validator(mode="after")
+    def validate_connection(self):
+        if (self.api_url is None) == (self.target_id is None):
+            raise ValueError("provide exactly one of api_url or target_id")
+        try:
+            if self.target_id is not None:
+                get_deployment_target(self.target_id)
+            validate_credential(self.connection_reference, self.api_key)
+        except BusinessError:
+            raise ValueError("provider target or credential is not allowed") from None
+        return self
+
+    @property
+    def connection_reference(self) -> str:
+        return target_reference(self.target_id) if self.target_id is not None else self.api_url
 
 
 class ModelProviderUpdate(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
     name: str | None = Field(default=None, max_length=128, strict=True)
     api_url: str | None = Field(default=None, max_length=2048, strict=True)
+    target_id: str | None = Field(default=None, max_length=64, strict=True)
     api_key: str | None = Field(
         default=None,
         min_length=8,
@@ -174,6 +193,13 @@ class ModelProviderUpdate(_StrictSettingsModel):
 
     @model_validator(mode="after")
     def validate_key_replacement(self):
+        if self.api_url is not None and self.target_id is not None:
+            raise ValueError("api_url and target_id are mutually exclusive")
+        if self.target_id is not None:
+            try:
+                get_deployment_target(self.target_id)
+            except BusinessError:
+                raise ValueError("deployment target is not allowed") from None
         if self.replace_api_key:
             if self.api_key is None:
                 raise ValueError("api_key must be non-empty when replacing the key")
@@ -183,7 +209,7 @@ class ModelProviderUpdate(_StrictSettingsModel):
             raise ValueError("api_key requires replace_api_key=true")
         elif self.confirm_replace_api_key:
             raise ValueError("confirm_replace_api_key requires replace_api_key=true")
-        if self.name is None and self.api_url is None and not self.replace_api_key:
+        if self.name is None and self.api_url is None and self.target_id is None and not self.replace_api_key:
             raise ValueError("at least one provider field must be changed")
         return self
 
@@ -196,7 +222,8 @@ class ModelProviderResponse(_StrictSettingsModel):
     id: uuid.UUID
     name: str
     provider_type: str
-    api_url: str
+    api_url: str | None
+    target_id: str | None = None
     enabled: bool
     has_api_key: bool
     key_mask: str
@@ -240,19 +267,7 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
     @field_validator("api_path")
     @classmethod
     def validate_api_path(cls, value: str) -> str:
-        parsed = urlsplit(value)
-        if (
-            not value.startswith("/")
-            or value.startswith("//")
-            or parsed.scheme
-            or parsed.netloc
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError(
-                "api_path must be a relative path without query or fragment"
-            )
-        return value.rstrip("/") or "/"
+        return validate_operation_path("embedding", value)
 
 
 class QuestionEmbeddingDraftCreate(_StrictSettingsModel):

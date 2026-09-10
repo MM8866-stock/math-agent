@@ -8,6 +8,7 @@ Identity 记录审计，成功只输出 action / binding id / dimension，失败
 
 import argparse
 import asyncio
+import json
 import sys
 import uuid
 
@@ -15,6 +16,7 @@ from app.api.dependencies import Identity, UserRole
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.services.settings.model_providers import get_model_http_gateway
+from app.services.settings.provider_catalog import list_provider_presets
 from app.services.settings.runtime_model import (
     RuntimeModelResult,
     configure_runtime_embedding,
@@ -73,6 +75,9 @@ async def _run_configure(*, replace_temporary_key: bool) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="共享题库后端运维命令。")
     subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser(
+        "model-provider-presets", help="只读列出公网预设及已登记目标 ID，不连接网络或数据库。",
+    )
 
     subparsers.add_parser(
         "model-status",
@@ -96,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "model-provider-presets":
+            print(json.dumps([preset.model_dump(mode="json") for preset in list_provider_presets()], ensure_ascii=False))
+            return 0
         if args.command == "model-status":
             return asyncio.run(_run_model_status())
         if args.command == "configure-model":

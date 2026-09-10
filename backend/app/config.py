@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: list[str] = Field(default_factory=list)
     # 完整 A 阶段完成前关闭新的模型中心写入 API；读取仍走显式用途控制。
     MODEL_HUB_ENABLED: bool = False
+    # 部署方登记内网服务；API 只能选择 target_id，不能覆盖 URL、端口或网络。
+    MATH_AGENT_INTRANET_ALLOWLIST: list[dict] = Field(default_factory=list, repr=False)
+    MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS: float = Field(default=60, gt=0, le=60)
 
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。
@@ -128,6 +131,13 @@ class Settings(BaseSettings):
         异常:
             ValueError: 生产环境仍使用开发用弱默认密钥。
         """
+
+        from app.clients.provider_targets import validate_deployment_targets
+
+        try:
+            validate_deployment_targets(self.MATH_AGENT_INTRANET_ALLOWLIST)
+        except (ValueError, TypeError):
+            raise ValueError("Invalid MATH_AGENT_INTRANET_ALLOWLIST configuration") from None
 
         # 只认显式的 ENV=production，不再搭 DEBUG 便车：DEBUG 默认 True 时
         # 生产忘设会静默放行弱密钥，而独立标识默认非生产、需显式声明才收紧。

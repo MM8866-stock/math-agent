@@ -25,7 +25,7 @@ from app.schemas.settings import (
 )
 from app.services.audit import append_audit_event
 from app.services.secrets import decrypt_secret_with_rotation
-from app.services.settings.model_providers import (
+from app.clients.provider_gateway import (
     ModelProviderHttpGateway,
     ProviderConnectionProbe,
 )

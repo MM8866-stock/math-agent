@@ -169,6 +169,28 @@ def test_resolve_rejects_revision_owned_by_another_provider(sync_session_factory
         assert caught.value.code == "EMBEDDING_PROVIDER_REVISION_UNAVAILABLE"
 
 
+def test_a4_snapshot_accepts_registered_none_auth_and_rejects_revocation(sync_session_factory, monkeypatch):
+    monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [{
+        "target_id": "local-ollama", "scheme": "http", "hostname": "127.0.0.1",
+        "port": 11434, "base_path": "/v1", "allowed_operations": ["embedding"],
+        "resolver": "system", "allowed_addresses": ["127.0.0.1"], "auth_mode": "none",
+    }])
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        revision = session.get(ModelProviderRevision, snapshot.provider_revision_id)
+        revision.api_base_url = "target://local-ollama"
+        revision.api_key_ciphertext = encrypt_secret("")
+        revision.api_key_mask = ""
+        session.commit()
+        resolved = resolve_embedding_binding(session, saved_snapshot=snapshot.to_stage_state())
+        assert resolved.client_config.api_key == ""
+        assert resolved.client_config.api_url == "target://local-ollama"
+        monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [])
+        with pytest.raises(EmbeddingRepositoryError) as caught:
+            resolve_embedding_binding(session, saved_snapshot=snapshot.to_stage_state())
+        assert caught.value.retryable is False
+
+
 def test_resolve_locks_provider_before_revision(sync_session_factory):
     with sync_session_factory() as setup_session:
         _job, _candidates, snapshot = _seed_job(setup_session, candidate_count=1)
