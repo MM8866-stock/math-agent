@@ -27,7 +27,8 @@
 | A5 诊断并发与持久预算 | 已验证 | `02a8207`、`bbfca27`；真实 PostgreSQL/Redis DB 14 覆盖账本原子性、发送 CAS、unknown 结算、许可/频率及 API 服务接线，并以 0030 持久租约证据安全回收未 dispatch 的过期预留；A5 聚焦 17 passed，当前 A4/A5/A6 受影响回归 303 passed。 |
 | A6 调用元数据与隐私审计底座 | 已验证 | `e33d8d9`；0029 建立无正文的 append-only 调用尝试记录、网关分类和受控维护角色围栏；在 A5 补充的 `0030_diagnostic_reserved_lease` 当前迁移 head 上，隔离 PostgreSQL 联合回归 373 passed，静态检查、迁移 head 与差异检查通过。 |
 | A7 服务商发现与降级选择闭环 | 已验证（构建环境例外见证据） | `a6c7f4f`；隔离 PostgreSQL 的 A4–A7 受影响回归 265 passed，前端发现页与既有设置页 20 passed、lint 通过，webpack 生产构建及 96 个客户端资源隔离校验通过。工作树的默认 Turbopack `npm run build` 受外部 `node_modules` 符号链接限制，不能据此声称默认构建已通过。 |
-| A8–A10 | 未标记为已验证 | 不以任何未提交改动或局部 collect 成功判作完成；依赖按下文闸门执行。 |
+| A8 向量相似度沙盒 | 已验证（构建环境例外见证据） | `46b8cba`；固定 binding/revision 与策略快照、生产文本预处理、8192 保守输入单位、15 秒全链路 deadline、诊断账本/租约和无正文遥测均有隔离回归。A8/A5/A7 受影响后端回归 275 passed，前端全量 100 passed、lint 通过，webpack 生产构建及 96 个客户端资源隔离校验通过；默认 Turbopack 的 worktree 符号链接例外仍同 A7。 |
+| A9–A10 | 未标记为已验证 | 不以任何未提交改动或局部 collect 成功判作完成；A9 依赖 A1–A8 同一基线，随后才可执行 A10 联合验收。 |
 | B1–B9 | 等待 A10 | 不得在底座联合验收前冻结或调用正式 LLM 路径。 |
 | C1–C2 | 等待 B9 | 必须消费 A6/B9 的真实脱敏调用元数据，不预造指标口径。 |
 

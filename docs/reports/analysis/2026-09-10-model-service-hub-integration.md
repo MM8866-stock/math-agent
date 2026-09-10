@@ -236,7 +236,7 @@ git diff --check
 绑定参数；attempt 记录、错误和审计均不回显测试 canary、正文、URL、凭据、密文或完整
 上游响应；受控角色围栏已在隔离 PostgreSQL 角色中验证。
 
-后续依赖 A7 的收口记录见下节；A8–A10 仍需完成，不能以 A6 通过代替底座联合验收。
+后续依赖 A7/A8 的收口记录见下节；A9–A10 仍需完成，不能以 A6 通过代替底座联合验收。
 
 ## A7 服务商发现与降级选择闭环
 
@@ -281,4 +281,51 @@ webpack 路径已验证代码本身可完成生产构建；不得把它表述为
 来源元数据，不保存密钥、请求/响应正文或 URL；所有数据库查询使用 ORM/绑定值，内网目标
 始终由服务端部署清单解析。
 
-后续闸门为 A8：无副作用的向量相似度沙盒；A8–A10 仍需完成，不能以 A7 通过代替底座联合验收。
+随后进入 A8：无副作用的向量相似度沙盒；其闭环记录见下节，A10 仍需在 A9 后完成底座联合验收。
+
+## A8 向量相似度沙盒闭环
+
+提交：`46b8cba feat: 提供无副作用的向量相似度沙盒`。
+
+- 新增管理员 `POST /settings/playground/embedding-similarity`。请求只能指定已有
+  `binding_id`；服务端在出站前冻结 binding/revision 与当前策略版本，使用与正式向量相同的
+  文本预处理，并返回当次动态阈值、未四舍五入分数的决策、配置/策略版本和 `evaluation_only=true`。
+  草稿、就绪和生效 binding 均可在服务端准入后试算，不接收服务商 URL、模型名或密钥。
+- 每段正文仍受 1–4000 字符 DTO 约束，生产预处理后的双文本还受 8192 UTF-8 保守单位及固定
+  binding token/batch 限制。无效维度、NaN/Inf、零范数和错误响应条数均拒绝且不返回分数。
+- 总 15 秒 deadline 覆盖快照锁、Redis 许可、PostgreSQL 预算预留/结算、DNS/HTTP 与清理路径；
+  未知结算若到期则保守保留已 dispatch 账本，绝不为等待清理超时、退款或重发。上游异常/超时分别
+  映射为受控 502/504，限额依赖不可用仍 fail-closed。
+- 沙盒不写题库、候选、向量或审核表；仅复用 A5 诊断预算账本及 A6 无正文调用元数据。请求正文、
+  向量、密钥、URL 和上游正文均不进入错误、日志、审计或持久化记录；验证错误也移除 input 值。
+- 模型设置页增加“在线调试”标签。前端只提交 binding 与两段文本，不使用 local/sessionStorage、
+  query 或全局状态保存它们；显示后端决定和阈值、未校准提示及固定“仅试算，未修改题库”说明，提交
+  期间禁用表单并防止重复发起。
+
+GREEN（2026-09-10）：A8 聚焦隔离测试 9 passed；A8/A5/A7 受影响后端回归共 275 passed，
+后端 `ruff check app/` 通过；前端全量 100 passed、lint 通过。webpack 生产构建完成 TypeScript、
+静态页生成，并通过 96 个客户端资源隔离校验。
+
+```sh
+MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
+  .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_embedding_playground.py tests/test_diagnostic_limits.py \
+  tests/test_model_discovery.py -q --tb=short
+
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_provider_targets.py tests/test_provider_gateway.py \
+  tests/test_model_call_telemetry.py tests/test_settings_api.py -q --tb=short
+
+.venv/bin/ruff check app/ tests/test_embedding_playground.py tests/test_diagnostic_limits.py
+npm test
+npm run lint
+./node_modules/.bin/next build --webpack && node scripts/assert-client-bundle.mjs
+```
+
+构建环境说明：默认 Turbopack `npm run build` 仍受本 worktree 的外部 `node_modules` 符号链接
+限制，不能表述为该默认命令已通过；上述 webpack 路径验证了代码本身的生产构建。
+
+安全核对（鉴权、SQL、限额、遥测与前端状态）：无未解决发现。新 SQL 仅使用静态语句与绑定
+参数；路由继续由管理员依赖保护；输入正文只在本次请求/UI 生命周期内存中存在。
+
+后续闸门为 A9：迁移、回退与出站预检入口；A10 仍需在 A9 完成后做底座联合验收。
