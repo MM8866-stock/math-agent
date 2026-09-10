@@ -146,7 +146,8 @@ gate 回归共 57 passed。
 
 ## A5 诊断并发与持久预算
 
-提交：`02a8207 feat: 限制模型诊断并发与持久用量预算`。
+提交：`02a8207 feat: 限制模型诊断并发与持久用量预算`；补充修复：
+`bbfca27 fix: 安全回收过期诊断预留`。
 
 - 0028 新增以 PostgreSQL 为权威的 UTC 日预算计数器和 attempt 账本；所有准入按
   全局→用户顺序锁定，预留、dispatch CAS、结算和可证明未发送的释放均与计数器在
@@ -159,9 +160,13 @@ gate 回归共 57 passed。
   提交 → dispatch 提交 → HTTP → 结算 → owner release”编排；绑定受限模式禁止网关内部
   重试，防止一笔预算产生多次出站。既有设置 API 测试显式注入无网络 limiter，真实 A5
   用例独立使用 PG/Redis，避免把非预算回归变为隐式 Redis 依赖。
+- 0030 为新预留持久化 `permit_lease_until`。后续诊断在有限扫描内只回收租约已过期且
+  仍是 `reserved` 的记录，并在同一全局→用户→attempt 锁序中把它围栏为 `released`；
+  迟到 owner 不能再取得 dispatch 权。修复前历史记录的该字段为 NULL，无法证明未发送，
+  因而继续 fail-closed；`dispatching` 与 `unknown` 也绝不自动退款。
 
-GREEN（2026-09-10）：A5 聚焦命令 14 passed；与 A4 出站、设置 API 和迁移回归合计
-268 passed。静态检查和差异完整性检查通过。
+GREEN（2026-09-10，当前合并基线）：A5 聚焦命令 17 passed；A4/A5/A6 受影响回归
+（含用途控制基线修复）共 303 passed。静态检查和差异完整性检查通过。
 
 ```sh
 MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
@@ -171,8 +176,9 @@ MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
 MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
   .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
   pytest tests/test_diagnostic_limits.py tests/test_provider_targets.py \
-  tests/test_provider_gateway.py tests/test_embedding_client.py tests/test_settings_api.py \
-  tests/test_model_control_migration.py -q --tb=short
+  tests/test_provider_gateway.py tests/test_embedding_client.py \
+  tests/test_embedding_repository.py tests/test_settings_api.py \
+  tests/test_model_call_telemetry.py -q --tb=short
 
 .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
   ruff check app/ tests/test_diagnostic_limits.py tests/test_settings_api.py
@@ -205,7 +211,8 @@ git diff --check
   调试日志记录 URL、请求正文或响应摘要。
 
 GREEN（2026-09-10）：A6 focused、A4/A5 网关、设置 API、导入快照和迁移回归共
-370 passed；迁移 head 为 `0029_model_call_attempts`，静态检查和差异完整性检查通过。
+370 passed；当时迁移 head 为 `0029_model_call_attempts`。当前 head 已由 A5 的安全恢复
+补充迁移推进为 `0030_diagnostic_reserved_lease`，待 A6 顺序复验时一并覆盖。
 
 ```sh
 .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
