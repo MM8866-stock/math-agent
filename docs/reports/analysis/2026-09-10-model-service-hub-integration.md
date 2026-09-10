@@ -136,3 +136,45 @@ gate 回归共 57 passed。
 
 后续闸门为 A5：分布式诊断许可与持久用量预算；A5–A10 仍未开始，不能以 A4 通过
 代替底座联合验收。
+
+## A5 诊断并发与持久预算
+
+提交：`02a8207 feat: 限制模型诊断并发与持久用量预算`。
+
+- 0028 新增以 PostgreSQL 为权威的 UTC 日预算计数器和 attempt 账本；所有准入按
+  全局→用户顺序锁定，预留、dispatch CAS、结算和可证明未发送的释放均与计数器在
+  同一事务内完成。超时、取消和崩溃窗口后的 `dispatching` 尝试按 unknown 全额记账，
+  迟到的不同 receipt 不会退款或二次结算；供应商报告超预留用量照实入账并阻止后续准入。
+- Redis 只承担独立 namespace 的 owner-token 许可与用户/IP 每分钟限制：默认全局
+  并发 3、用户/IP 各 20/min，租约为调用 deadline 加 5 秒，调用中至多以 lease 三分之一
+  的间隔刷新。测试只允许 loopback Redis DB 14 和随机 `:test:` 前缀，未使用 `FLUSHDB`。
+- 服务商连通性测试、替换密钥试连和 embedding binding 测试均经“Redis 许可 → PG 预留
+  提交 → dispatch 提交 → HTTP → 结算 → owner release”编排；绑定受限模式禁止网关内部
+  重试，防止一笔预算产生多次出站。既有设置 API 测试显式注入无网络 limiter，真实 A5
+  用例独立使用 PG/Redis，避免把非预算回归变为隐式 Redis 依赖。
+
+GREEN（2026-09-10）：A5 聚焦命令 14 passed；与 A4 出站、设置 API 和迁移回归合计
+268 passed。静态检查和差异完整性检查通过。
+
+```sh
+MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
+  .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_diagnostic_limits.py -q --tb=short
+
+MODEL_HUB_TEST_REDIS_URL=redis://127.0.0.1:6379/14 \
+  .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_diagnostic_limits.py tests/test_provider_targets.py \
+  tests/test_provider_gateway.py tests/test_embedding_client.py tests/test_settings_api.py \
+  tests/test_model_control_migration.py -q --tb=short
+
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  ruff check app/ tests/test_diagnostic_limits.py tests/test_settings_api.py
+git diff --check
+```
+
+安全核对（预算 SQL、Redis 租约、可信代理与日志）：无未解决发现。SQL 仅使用固定语句或
+绑定参数；账本和日志不保存正文、URL 或凭据，超额告警只包含 attempt ID 与单位数；
+`X-Forwarded-For` 仅在直连 peer 位于部署声明 CIDR 时解析，其他来源共用受限桶。
+
+后续闸门为 A6：调用元数据与隐私审计底座；A6–A10 仍未开始，不能以 A5 通过代替
+联合验收。
