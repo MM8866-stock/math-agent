@@ -129,6 +129,11 @@ GREEN（2026-09-10）：以下 A4 聚焦命令 250 passed；静态检查及差�
 git diff --check
 ```
 
+当前合并基线复验（2026-09-10）：在上述四个 A4 聚焦文件之外加入
+`tests/test_embedding_repository.py`，隔离 PostgreSQL 共 276 passed；`ruff check app/`
+与差异完整性检查通过。审查确认 A6 的调用遥测接线未改变 A4 的 DNS 重解析、IP 固定、
+SNI、操作路径或凭据隔离契约。
+
 集成回归：A3 原聚焦命令 92 passed；`test_security.py`、运行时配置及 A1/A2
 gate 回归共 57 passed。
 
