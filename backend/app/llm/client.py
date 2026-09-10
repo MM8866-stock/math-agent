@@ -1,8 +1,8 @@
-"""大模型对话补全客户端，统一处理重试、指标采集和结构化解析。
+"""旧配置兼容的大模型单次调用与结构化解析。
 
-本模块是业务代码调用大模型接口的唯一入口，同时支持异步调用和同步
-任务调用。每次调用都会生成 LlmCallMetrics，调用方可直接写入
-llm_call_logs 表用于费用、耗时和失败排查。
+纳管快照的生产调用必须走 :mod:`app.llm.execution`，由该执行器统一做
+准入、安全网关、重试、备用、熔断和 A6 attempt 遥测。本模块只为尚未迁移
+的调用方保留一次 HTTP 尝试与内存解析，绝不自行重试或写入已删除的历史表。
 
 按模型角色选择配置示例:
 
@@ -14,13 +14,12 @@ llm_call_logs 表用于费用、耗时和失败排查。
         prompt_version="meta-v2",
     )
     facts = completion.data
-    session.add(LlmCallLog(file_id=fid, task_id=tid,
-                           **completion.metrics.to_log_dict(stage="metadata_facts")))
+
+    # 纳管调用请改用 execute_llm(snapshot, messages, call_context)。
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -43,10 +42,6 @@ from app.llm.models import (
 )
 
 logger = logging.getLogger(__name__)
-
-# 403 通常是永久鉴权失败，所有角色均不重试。
-RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
-RETRY_DELAYS_SECONDS = (4.0, 12.0)
 
 # 同一角色/地址只校验一次，避免按题创建客户端时重复做配置检查。
 _validated_configs: set[tuple[str, str]] = set()
@@ -170,26 +165,11 @@ def _extract_request_id(headers: Any, body: dict[str, Any]) -> str | None:
     return body.get("id")
 
 
-def _response_error_message(
-    status_code: int, body: dict[str, Any] | None, text: str
-) -> str:
-    """把非 2xx 响应整理成可读错误。
+def _http_error_message(status_code: int) -> str:
+    """生成不包含上游响应内容的 HTTP 错误描述。"""
 
-    参数:
-        status_code: HTTP 状态码。
-        body: 可能解析出的 JSON 响应体。
-        text: 原始响应文本。
-
-    返回:
-        包含状态码和供应商错误消息的短文本。
-    """
-
-    if isinstance(body, dict):
-        error = body.get("error")
-        if isinstance(error, dict):
-            message = error.get("message") or error.get("code") or text
-            return f"{status_code} {message}"
-    return f"{status_code} {text[:1000]}"
+    # 响应正文可能意外包含请求、鉴权或用户内容；错误路径绝不向上层保留它。
+    return f"LLM request failed with HTTP status {status_code}"
 
 
 def _extract_content(body: dict[str, Any]) -> str:
@@ -270,34 +250,6 @@ def _parse_json(content: str) -> Any:
         return json.loads(match.group(0))
 
 
-def _should_retry(config: ModelConfig, status_code: int) -> bool:
-    """判断 HTTP 状态码是否适合重试。
-
-    参数:
-        config: 当前模型角色配置。
-        status_code: LLM HTTP 响应状态码。
-
-    返回:
-        状态码对当前角色属于可恢复错误时返回 True。
-    """
-
-    return status_code in RETRY_STATUS_CODES
-
-
-def _retry_delay(attempt: int) -> float:
-    """计算指定重试轮次前的等待秒数。
-
-    参数:
-        attempt: 当前尝试次数，从 1 开始；该函数用于第 2 次及以后。
-
-    返回:
-        配置好的固定等待秒数。
-    """
-
-    # attempt 从 1 开始；这里返回第 2 次及以后尝试前的等待时间。
-    return RETRY_DELAYS_SECONDS[min(attempt - 2, len(RETRY_DELAYS_SECONDS) - 1)]
-
-
 def _build_metrics(
     config: ModelConfig,
     prompt_repr: str,
@@ -317,14 +269,14 @@ def _build_metrics(
         status_code: HTTP 状态码；网络错误时为 None。
         body: 响应 JSON；响应不可解析或网络失败时为 None。
         request_id: 供应商请求 id。
-        error_message: 失败原因；成功时为 None。
+        error_message: 脱敏失败原因；成功时为 None。
         prompt_version: 当前业务 prompt 版本。
 
     返回:
-        可直接转换为 LlmCallLog 的指标对象。
+        仅供旧调用方在内存中读取的指标对象；不可作为持久化记录。
     """
 
-    # 无论成功还是失败都构造 metrics，保证 llm_call_logs 能记录费用、耗时和错误。
+    # 无论成功还是失败都构造内存 metrics；纳管路径的持久化由 A6 负责。
     usage = body.get("usage") if isinstance(body, dict) else None
     usage_json = usage if isinstance(usage, dict) else None
     return LlmCallMetrics(
@@ -340,7 +292,9 @@ def _build_metrics(
         completion_tokens=usage_json.get("completion_tokens") if usage_json else None,
         total_tokens=usage_json.get("total_tokens") if usage_json else None,
         cached_tokens=_extract_cached_tokens(usage_json) if usage_json else None,
-        usage_json=usage_json,
+        # Keep only validated scalar counters.  A provider-controlled usage
+        # object is not safe metadata to retain or hand to a legacy caller.
+        usage_json=None,
         error_message=error_message,
     )
 
@@ -406,7 +360,7 @@ def _finalize_success(
     except (KeyError, IndexError, TypeError) as exc:
         raise LlmResponseError(
             f"unexpected response shape: {exc}",
-            content=json.dumps(body, ensure_ascii=False)[:500],
+            content="[redacted]",
             metrics=metrics,
         ) from exc
     _log_usage(metrics)
@@ -431,7 +385,7 @@ def _parse_completion_json(completion: LlmCompletion) -> LlmCompletion:
     except (ValueError, json.JSONDecodeError) as exc:
         raise LlmResponseError(
             f"response is not valid JSON: {exc}",
-            content=completion.content,
+            content="[redacted]",
             metrics=completion.metrics,
         ) from exc
     return completion
@@ -494,44 +448,27 @@ class LlmClient:
         prompt_repr = _prompt_repr(messages)
         started_at = time.perf_counter()
 
-        status_code: int | None = None
-        body: dict[str, Any] | None = None
-        request_id: str | None = None
-        attempt_errors: list[str] = []
-
         async with httpx.AsyncClient(timeout=config.timeout) as http:
-            for attempt in range(1, config.max_attempts + 1):
-                if attempt > 1:
-                    # 重试间隔固定且较短，适合处理限流/代理刷新，不做长时间阻塞。
-                    await asyncio.sleep(_retry_delay(attempt))
-                try:
-                    resp = await http.post(config.api_url, headers=headers, json=payload)
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    attempt_errors.append(f"attempt {attempt}: {exc}")
-                    if attempt < config.max_attempts:
-                        continue
-                    metrics = _build_metrics(
-                        config, prompt_repr, started_at, None, None, None,
-                        "; ".join(attempt_errors), prompt_version,
-                    )
-                    raise LlmCallError("; ".join(attempt_errors), metrics=metrics, original=exc) from exc
+            try:
+                resp = await http.post(config.api_url, headers=headers, json=payload)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                message = f"LLM request transport error ({type(exc).__name__})"
+                metrics = _build_metrics(
+                    config, prompt_repr, started_at, None, None, None, message, prompt_version
+                )
+                # httpx 异常通常带 URL，不能作为 LlmCallError.original 向上传递。
+                raise LlmCallError(message, metrics=metrics) from None
 
-                status_code = resp.status_code
-                body = _safe_json(resp)
-                if status_code >= 400:
-                    # HTTP 失败也带 metrics 抛出，后续能按 prompt_hash/模型排查。
-                    msg = _response_error_message(status_code, body, resp.text)
-                    attempt_errors.append(f"attempt {attempt}: {msg}")
-                    if _should_retry(config, status_code) and attempt < config.max_attempts:
-                        continue
-                    metrics = _build_metrics(
-                        config, prompt_repr, started_at, status_code, body, None,
-                        "; ".join(attempt_errors), prompt_version,
-                    )
-                    raise LlmCallError("; ".join(attempt_errors), metrics=metrics)
+        status_code = resp.status_code
+        body = _safe_json(resp)
+        if status_code >= 400:
+            message = _http_error_message(status_code)
+            metrics = _build_metrics(
+                config, prompt_repr, started_at, status_code, None, None, message, prompt_version
+            )
+            raise LlmCallError(message, metrics=metrics)
 
-                request_id = _extract_request_id(resp.headers, body or {})
-                break
+        request_id = _extract_request_id(resp.headers, body or {})
 
         return _finalize_success(
             config, prompt_repr, started_at, status_code, body, request_id, prompt_version
@@ -626,43 +563,26 @@ class SyncLlmClient:
         prompt_repr = _prompt_repr(messages)
         started_at = time.perf_counter()
 
-        status_code: int | None = None
-        body: dict[str, Any] | None = None
-        request_id: str | None = None
-        attempt_errors: list[str] = []
-
         with httpx.Client(timeout=config.timeout) as http:
-            for attempt in range(1, config.max_attempts + 1):
-                if attempt > 1:
-                    # 同步重试会占用当前任务线程，因此只做有限次数。
-                    time.sleep(_retry_delay(attempt))
-                try:
-                    resp = http.post(config.api_url, headers=headers, json=payload)
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    attempt_errors.append(f"attempt {attempt}: {exc}")
-                    if attempt < config.max_attempts:
-                        continue
-                    metrics = _build_metrics(
-                        config, prompt_repr, started_at, None, None, None,
-                        "; ".join(attempt_errors), prompt_version,
-                    )
-                    raise LlmCallError("; ".join(attempt_errors), metrics=metrics, original=exc) from exc
+            try:
+                resp = http.post(config.api_url, headers=headers, json=payload)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                message = f"LLM request transport error ({type(exc).__name__})"
+                metrics = _build_metrics(
+                    config, prompt_repr, started_at, None, None, None, message, prompt_version
+                )
+                raise LlmCallError(message, metrics=metrics) from None
 
-                status_code = resp.status_code
-                body = _safe_json(resp)
-                if status_code >= 400:
-                    msg = _response_error_message(status_code, body, resp.text)
-                    attempt_errors.append(f"attempt {attempt}: {msg}")
-                    if _should_retry(config, status_code) and attempt < config.max_attempts:
-                        continue
-                    metrics = _build_metrics(
-                        config, prompt_repr, started_at, status_code, body, None,
-                        "; ".join(attempt_errors), prompt_version,
-                    )
-                    raise LlmCallError("; ".join(attempt_errors), metrics=metrics)
+        status_code = resp.status_code
+        body = _safe_json(resp)
+        if status_code >= 400:
+            message = _http_error_message(status_code)
+            metrics = _build_metrics(
+                config, prompt_repr, started_at, status_code, None, None, message, prompt_version
+            )
+            raise LlmCallError(message, metrics=metrics)
 
-                request_id = _extract_request_id(resp.headers, body or {})
-                break
+        request_id = _extract_request_id(resp.headers, body or {})
 
         return _finalize_success(
             config, prompt_repr, started_at, status_code, body, request_id, prompt_version

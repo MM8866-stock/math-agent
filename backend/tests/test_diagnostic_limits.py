@@ -18,13 +18,15 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.api.dependencies import Identity, UserRole
-from app.clients.provider_gateway import ProviderConnectionProbe
+from app.clients.provider_gateway import BoundedResponse, ProviderConnectionProbe
 from app.config import settings
+from app.llm.execution import DatabaseLlmDiagnosticAdmission, LlmCallContext
 from app.models import (
     DiagnosticBudgetAttempt,
     DiagnosticBudgetCounter,
     ModelProvider,
 )
+from app.services.imports.llm_snapshot import LlmBindingSnapshot
 from app.services.settings.diagnostic_limits import (
     GLOBAL_SUBJECT_ID,
     BudgetReservation,
@@ -675,6 +677,79 @@ async def test_execute_diagnostic_attempt_commits_before_http_and_settles_usage(
         assert actor_counter is not None
         assert (actor_counter.reserved_units, actor_counter.charged_units) == (0, 12)
         assert actor_counter.limit_units - actor_counter.charged_units == 68
+
+
+@pytest.mark.asyncio
+async def test_llm_diagnostic_dispatch_holds_one_permit_and_budgets_each_egress(
+    diagnostic_limiter,
+):
+    """B2 adapter must preserve A5's logical permit and per-attempt ledger."""
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=10)
+    snapshot = LlmBindingSnapshot(
+        purpose="llm_analyzer",
+        binding_id=uuid.uuid4(),
+        config_version=1,
+        provider_revision_id=uuid.uuid4(),
+        provider_revision_version=1,
+        model="diagnostic-model",
+        parameters={
+            "temperature": 0.1,
+            "max_tokens": 512,
+            "timeout_seconds": 30,
+            "response_format": {"type": "json_object"},
+        },
+        prompt_version="production-split-v1",
+        output_schema_version="split-v1",
+    )
+    context = LlmCallContext(
+        logical_call_id=uuid.uuid4(),
+        diagnostic=True,
+        budget_scope="diagnostic",
+    )
+    admission = DatabaseLlmDiagnosticAdmission(
+        limiter=diagnostic_limiter,
+        actor_id=USER_ID,
+        client_ip="198.51.100.26",
+        deadline=deadline,
+        limits=LIMITS,
+        session_factory=TestSessionLocal,
+    )
+    dispatch = await admission.acquire(call_context=context)
+
+    async def invoke() -> BoundedResponse:
+        return BoundedResponse(
+            status_code=200,
+            payload={"choices": [{"message": {"content": "{}"}}]},
+            response_bytes=32,
+        )
+
+    try:
+        response = await dispatch.dispatch(
+            snapshot=snapshot,
+            call_context=context,
+            input_units=30,
+            max_output_tokens=40,
+            attempt_id=uuid.uuid4(),
+            invoke=invoke,
+            receipt_outcome=lambda _: "succeeded",
+            usage_units=lambda _: 12,
+        )
+    finally:
+        await dispatch.close()
+
+    assert response.status_code == 200
+    async with TestSessionLocal() as db:
+        attempt = (await db.scalars(select(DiagnosticBudgetAttempt))).one()
+        actor_counter = await db.get(
+            DiagnosticBudgetCounter,
+            (attempt.budget_date, "actor", USER_ID),
+        )
+        assert actor_counter is not None
+        assert attempt.logical_call_id == context.logical_call_id
+        assert attempt.state == "settled"
+        assert attempt.reserved_units == 70
+        assert (actor_counter.reserved_units, actor_counter.charged_units) == (0, 12)
 
 
 @pytest.mark.asyncio

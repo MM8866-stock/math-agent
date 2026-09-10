@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import Identity, UserRole
+from app.clients.provider_targets import credential_required
 from app.clients.provider_gateway import (
     ModelProviderHttpGateway,
     ProviderConnectionProbe,
@@ -51,7 +52,12 @@ from app.schemas.model_hub import (
     ModelBindingActivateRequest,
 )
 from app.services.audit import append_model_configuration_audit_event
-from app.services.secrets import decrypt_secret_with_rotation
+from app.services.imports.llm_snapshot import LlmBindingSnapshot
+from app.services.secrets import (
+    ModelSecretConfigurationError,
+    ModelSecretDecryptionError,
+    decrypt_secret_with_rotation,
+)
 from app.services.settings.call_telemetry import (
     CallTelemetryContext,
     persist_attempt_records,
@@ -77,6 +83,8 @@ _LLM_BINDING_VERSION_LOCKS = {
     LLM_AUDITOR_PURPOSE: 6_210_024_102,
 }
 _LLM_DIAGNOSTIC_MINIMUM_UNITS = 256
+_LLM_DIAGNOSTIC_MAX_OUTPUT_TOKENS = 2_048
+_LLM_DIAGNOSTIC_MAX_INPUT_UNITS = 8_192
 _LLM_PROBE_USER_MESSAGE = (
     "Return the smallest valid JSON object for the configured response contract."
 )
@@ -87,7 +95,16 @@ _AUDITOR_PROBE_SYSTEM_MESSAGE = (
 
 
 @dataclass(frozen=True)
-class _ProbeTarget:
+class LlmExecutionTarget:
+    """One admitted, in-memory LLM egress target.
+
+    This is deliberately not a response schema or a durable snapshot.  In
+    particular, its credential is excluded from ``repr`` so accidental normal
+    logging of the object cannot disclose it.  Callers must use the target
+    immediately after :func:`load_llm_execution_target` returns and must not
+    serialize it.
+    """
+
     provider_id: uuid.UUID
     provider_version: int
     provider_revision_id: uuid.UUID
@@ -99,6 +116,18 @@ class _ProbeTarget:
     output_schema_version: str = ""
     is_fallback: bool = False
 
+    @property
+    def model(self) -> str:
+        """The frozen target model (convenience name for the executor)."""
+
+        return self.model_name
+
+    @property
+    def endpoint(self) -> str:
+        """The admitted provider endpoint (convenience name for the executor)."""
+
+        return self.api_base_url
+
 
 @dataclass(frozen=True)
 class _LlmBindingTestSnapshot:
@@ -107,8 +136,8 @@ class _LlmBindingTestSnapshot:
     purpose: str
     config_hash: str
     test_token: uuid.UUID
-    primary: _ProbeTarget
-    fallback: _ProbeTarget | None
+    primary: LlmExecutionTarget
+    fallback: LlmExecutionTarget | None
 
 
 LlmDraftBody = LlmAnalyzerDraftCreate | LlmAuditorDraftCreate
@@ -574,7 +603,7 @@ async def _locked_probe_target(
     prompt_version: str,
     output_schema_version: str,
     is_fallback: bool,
-) -> _ProbeTarget:
+) -> LlmExecutionTarget:
     provider = await db.scalar(
         select(ModelProvider).where(ModelProvider.id == provider_id).with_for_update()
     )
@@ -595,7 +624,7 @@ async def _locked_probe_target(
             "Model provider revision is unavailable",
         )
     decrypted = decrypt_secret_with_rotation(revision.api_key_ciphertext)
-    return _ProbeTarget(
+    return LlmExecutionTarget(
         provider_id=provider.id,
         provider_version=provider.version,
         provider_revision_id=revision.id,
@@ -724,37 +753,245 @@ def _check_fallback_admission(
         )
 
 
+def _admitted_snapshot_target(
+    db: Session,
+    *,
+    snapshot: LlmBindingSnapshot,
+    use_fallback: bool,
+) -> LlmExecutionTarget:
+    """Read and admit one frozen target without retaining a DB transaction.
+
+    A saved task may legitimately reference a retired primary binding after a
+    later activation.  Therefore purpose admission is intentionally separate
+    from snapshot admission: the former checks that the purpose itself remains
+    usable, while the latter verifies the exact frozen binding/revision (or
+    immutable fallback row/revision) has not been disabled or revoked.
+    """
+
+    try:
+        # Never rely on the runtime-selection cache for egress authorization.
+        # This consumes the current control state for every primary, retry, and
+        # fallback attempt.
+        check_admission(db, resolve_purpose(db, snapshot.purpose))
+
+        if not use_fallback:
+            binding, revision = check_snapshot_admission(
+                db,
+                purpose=snapshot.purpose,
+                binding_id=snapshot.binding_id,
+                provider_revision_id=snapshot.provider_revision_id,
+            )
+            if (
+                binding.config_version != snapshot.config_version
+                or binding.provider_revision_id != snapshot.provider_revision_id
+                or revision.provider_version != snapshot.provider_revision_version
+            ):
+                raise BusinessError(
+                    ErrorCode.CONFIG_DISABLED,
+                    "Frozen LLM primary target is unavailable",
+                )
+            provider = db.get(ModelProvider, binding.provider_id, populate_existing=True)
+            if provider is None:
+                raise BusinessError(
+                    ErrorCode.CONFIG_DISABLED,
+                    "Frozen LLM primary provider is unavailable",
+                )
+            model_name = snapshot.model
+            parameters = dict(snapshot.parameters)
+            prompt_version = snapshot.prompt_version
+            output_schema_version = snapshot.output_schema_version
+        else:
+            frozen_fallback = snapshot.fallback
+            if frozen_fallback is None:
+                raise BusinessError(
+                    ErrorCode.CONFIG_DISABLED,
+                    "Frozen LLM fallback target is unavailable",
+                )
+            # Do not require the historical primary provider to remain enabled:
+            # a separately approved fallback is specifically allowed to carry
+            # the attempt when the primary target is unhealthy.  The binding
+            # row still anchors the fallback to the frozen purpose/config.
+            binding = db.get(ModelBinding, snapshot.binding_id, populate_existing=True)
+            fallback = db.scalar(
+                select(ModelBindingFallback)
+                .where(ModelBindingFallback.binding_id == snapshot.binding_id)
+                .execution_options(populate_existing=True)
+            )
+            if (
+                binding is None
+                or binding.purpose != snapshot.purpose
+                or not binding.is_enabled
+                or binding.config_version != snapshot.config_version
+                or fallback is None
+                or fallback.provider_revision_id != frozen_fallback.provider_revision_id
+                or fallback.model_name != frozen_fallback.model
+                or fallback.parameters != frozen_fallback.parameters
+                or fallback.prompt_version != frozen_fallback.prompt_version
+                or fallback.output_schema_version
+                != frozen_fallback.output_schema_version
+            ):
+                raise BusinessError(
+                    ErrorCode.CONFIG_DISABLED,
+                    "Frozen LLM fallback target is unavailable",
+                )
+            revision = db.get(
+                ModelProviderRevision,
+                frozen_fallback.provider_revision_id,
+                populate_existing=True,
+            )
+            provider = (
+                db.get(ModelProvider, revision.provider_id, populate_existing=True)
+                if revision is not None
+                else None
+            )
+            if (
+                provider is None
+                or not provider.is_enabled
+                or revision is None
+                or revision.provider_version != frozen_fallback.provider_revision_version
+                or revision.revoked_at is not None
+            ):
+                raise BusinessError(
+                    ErrorCode.CONFIG_DISABLED,
+                    "Frozen LLM fallback target is unavailable",
+                )
+            model_name = frozen_fallback.model
+            parameters = dict(frozen_fallback.parameters)
+            prompt_version = frozen_fallback.prompt_version
+            output_schema_version = frozen_fallback.output_schema_version
+
+        try:
+            secret = decrypt_secret_with_rotation(revision.api_key_ciphertext)
+        except (
+            ModelSecretConfigurationError,
+            ModelSecretDecryptionError,
+            UnicodeDecodeError,
+        ) as exc:
+            raise BusinessError(
+                ErrorCode.CONFIG_UNAVAILABLE,
+                "LLM provider credential is unavailable",
+            ) from exc
+        # A deployment target with auth_mode=none intentionally stores an
+        # empty encrypted credential.  Public/bearer targets still fail closed
+        # here; the gateway validates the complete target/credential pair once
+        # more immediately before egress.
+        if credential_required(revision.api_base_url) and not secret.plaintext.strip():
+            raise BusinessError(
+                ErrorCode.CONFIG_UNAVAILABLE,
+                "LLM provider credential is unavailable",
+            )
+        return LlmExecutionTarget(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_revision_id=revision.id,
+            api_base_url=revision.api_base_url,
+            api_key=secret.plaintext,
+            model_name=model_name,
+            parameters=parameters,
+            prompt_version=prompt_version,
+            output_schema_version=output_schema_version,
+            is_fallback=use_fallback,
+        )
+    except BusinessError:
+        raise
+    except Exception as exc:
+        # Do not leak driver, endpoint, or ciphertext errors through the
+        # execution boundary.  In particular a database outage must fail closed.
+        raise BusinessError(
+            ErrorCode.CONFIG_UNAVAILABLE,
+            "LLM execution configuration is unavailable",
+        ) from exc
+
+
+def load_llm_execution_target_sync(
+    db: Session,
+    snapshot: LlmBindingSnapshot,
+    *,
+    use_fallback: bool = False,
+) -> LlmExecutionTarget:
+    """Synchronous counterpart for a dedicated worker/CLI session.
+
+    It shares all admission checks with the async entrypoint and releases its
+    implicit read transaction before returning the in-memory credential.
+    """
+
+    if db.in_transaction():
+        raise RuntimeError(
+            "load_llm_execution_target requires a dedicated session without "
+            "an active transaction"
+        )
+    try:
+        return _admitted_snapshot_target(
+            db,
+            snapshot=snapshot,
+            use_fallback=use_fallback,
+        )
+    finally:
+        # SELECT starts an implicit SQLAlchemy transaction.  Roll it back even
+        # on an admission failure so no transaction reaches the network layer.
+        if db.in_transaction():
+            db.rollback()
+
+
+async def load_llm_execution_target(
+    db: AsyncSession,
+    snapshot: LlmBindingSnapshot,
+    *,
+    use_fallback: bool = False,
+) -> LlmExecutionTarget:
+    """Async counterpart for one admitted, transaction-free egress target.
+
+    ``db`` must be a dedicated, clean short-lived session.  Call this once per
+    primary/retry/fallback attempt; it returns before the executor starts HTTP.
+    """
+
+    return await db.run_sync(
+        lambda session: load_llm_execution_target_sync(
+            session,
+            snapshot,
+            use_fallback=use_fallback,
+        )
+    )
+
+
 async def _recheck_probe_admission(
     db: AsyncSession,
     snapshot: _LlmBindingTestSnapshot,
-    target: _ProbeTarget,
+    target: LlmExecutionTarget,
 ) -> None:
     # A draft probe is not itself the active selection, but an actual egress
     # must still consume the current purpose admission before its own immutable
     # revision is checked. This is deliberately not satisfied by the cache.
-    await db.run_sync(
-        lambda session: check_admission(
-            session,
-            resolve_purpose(session, snapshot.purpose),
-        )
-    )
-    if target.is_fallback:
+    try:
         await db.run_sync(
-            lambda session: _check_fallback_admission(
+            lambda session: check_admission(
                 session,
-                provider_id=target.provider_id,
+                resolve_purpose(session, snapshot.purpose),
+            )
+        )
+        if target.is_fallback:
+            await db.run_sync(
+                lambda session: _check_fallback_admission(
+                    session,
+                    provider_id=target.provider_id,
+                    provider_revision_id=target.provider_revision_id,
+                )
+            )
+            return
+        await db.run_sync(
+            lambda session: check_snapshot_admission(
+                session,
+                purpose=snapshot.purpose,
+                binding_id=snapshot.binding_id,
                 provider_revision_id=target.provider_revision_id,
             )
         )
-        return
-    await db.run_sync(
-        lambda session: check_snapshot_admission(
-            session,
-            purpose=snapshot.purpose,
-            binding_id=snapshot.binding_id,
-            provider_revision_id=target.provider_revision_id,
-        )
-    )
+    finally:
+        # The diagnostic budget reservation was committed before this hook.
+        # Admission SELECTs nevertheless start a transaction, so release it
+        # before the probe reaches the HTTP gateway.
+        if db.in_transaction():
+            await db.rollback()
 
 
 def _probe_messages(purpose: str) -> list[dict[str, str]]:
@@ -789,11 +1026,37 @@ def _validate_probe_response(purpose: str, payload: object) -> None:
         raise ValueError("invalid_chat_response") from None
 
 
+def _diagnostic_max_output_tokens(target: LlmExecutionTarget) -> int:
+    configured = target.parameters.get("max_tokens")
+    if (
+        isinstance(configured, bool)
+        or not isinstance(configured, int)
+        or configured < _LLM_DIAGNOSTIC_MINIMUM_UNITS
+    ):
+        raise BusinessError(
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            "LLM binding has no reliable diagnostic output limit",
+        )
+    return min(configured, _LLM_DIAGNOSTIC_MAX_OUTPUT_TOKENS)
+
+
+def _validate_diagnostic_input(messages: list[dict[str, str]]) -> None:
+    # No adapter tokenizer is available for draft probes, so UTF-8 bytes are a
+    # deliberately conservative input-unit meter.  Never silently truncate a
+    # frozen system prompt if a future revision grows beyond the sandbox cap.
+    serialized = json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+    if len(serialized.encode("utf-8")) > _LLM_DIAGNOSTIC_MAX_INPUT_UNITS:
+        raise BusinessError(
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            "LLM diagnostic prompt exceeds the managed context limit",
+        )
+
+
 async def _invoke_llm_probe(
     db: AsyncSession,
     *,
     snapshot: _LlmBindingTestSnapshot,
-    target: _ProbeTarget,
+    target: LlmExecutionTarget,
     gateway: ModelProviderHttpGateway,
     telemetry: CallTelemetryContext,
     telemetry_attempt_id: uuid.UUID,
@@ -803,6 +1066,8 @@ async def _invoke_llm_probe(
     await _recheck_probe_admission(db, snapshot, target)
     started_at = time.perf_counter()
     try:
+        messages = _probe_messages(snapshot.purpose)
+        _validate_diagnostic_input(messages)
         deadline_seconds = min(
             int(target.parameters["timeout_seconds"]),
             max(
@@ -815,9 +1080,9 @@ async def _invoke_llm_probe(
             "chat",
             {
                 "model": target.model_name,
-                "messages": _probe_messages(snapshot.purpose),
+                "messages": messages,
                 "temperature": target.parameters["temperature"],
-                "max_tokens": target.parameters["max_tokens"],
+                "max_tokens": _diagnostic_max_output_tokens(target),
                 "response_format": target.parameters["response_format"],
             },
             target.api_key,
@@ -868,7 +1133,7 @@ async def _run_target_diagnostic(
     db: AsyncSession,
     *,
     snapshot: _LlmBindingTestSnapshot,
-    target: _ProbeTarget,
+    target: LlmExecutionTarget,
     actor: Identity,
     gateway: ModelProviderHttpGateway,
     diagnostic_limiter: DiagnosticLimiter | None,
@@ -898,19 +1163,14 @@ async def _run_target_diagnostic(
             )
         finally:
             await persist_attempt_records(db, telemetry)
+            # A subsequent fallback probe must not inherit this attempt's
+            # transaction.  Commit the append-only metadata before its next
+            # admission read so the read can safely roll back before HTTP.
+            await db.commit()
 
     if diagnostic_limiter is None:
         return await invoke_and_persist_telemetry()
-    units = target.parameters.get("max_tokens")
-    if (
-        isinstance(units, bool)
-        or not isinstance(units, int)
-        or units < _LLM_DIAGNOSTIC_MINIMUM_UNITS
-    ):
-        raise BusinessError(
-            ErrorCode.MODEL_NOT_CONFIGURED,
-            "LLM binding has no reliable diagnostic output limit",
-        )
+    units = _diagnostic_max_output_tokens(target)
     operation = "binding_llm_fallback_probe" if target.is_fallback else "binding_llm_probe"
     return await execute_diagnostic_attempt(
         db,
@@ -978,7 +1238,7 @@ async def _run_llm_binding_diagnostic(
 
 async def _target_unchanged(
     db: AsyncSession,
-    target: _ProbeTarget,
+    target: LlmExecutionTarget,
 ) -> bool:
     provider = await db.scalar(
         select(ModelProvider).where(ModelProvider.id == target.provider_id).with_for_update()

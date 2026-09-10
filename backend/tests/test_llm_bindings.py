@@ -34,6 +34,7 @@ from app.services.imports.llm_snapshot import freeze_llm_snapshot
 from app.services.settings.llm_bindings import (
     activate_llm_binding,
     create_llm_binding_draft,
+    load_llm_execution_target,
     test_llm_binding as run_llm_binding_test,
 )
 from app.utils.errors import BusinessError, ErrorCode
@@ -168,6 +169,7 @@ async def test_analyzer_fallback_lifecycle_requires_both_safe_probes(
         assert tested.status == ModelBindingStatus.ready.value
         assert len(gateway.calls) == 2
         assert all("test-llm-key" not in json.dumps(call) for call in gateway.calls)
+        assert all(call["max_tokens"] == 2048 for call in gateway.calls)
 
         attempts = list(
             (await session.scalars(select(ModelCallAttempt))).all()
@@ -231,6 +233,55 @@ async def test_analyzer_fallback_lifecycle_requires_both_safe_probes(
         await session.commit()
         assert snapshot.binding_id == draft.id
         assert "test-llm-key" not in json.dumps(snapshot.to_stage_state())
+        # Execution obtains credentials only through an independent, short
+        # read session.  The public target hides them from normal diagnostics
+        # and closes that transaction before any gateway HTTP request can run.
+        async with TestSessionLocal() as execution_session:
+            primary_target = await load_llm_execution_target(
+                execution_session,
+                snapshot,
+            )
+            assert primary_target.model == "primary-model"
+            assert primary_target.endpoint == "https://llm.example/v1"
+            assert primary_target.api_key == "test-llm-key"
+            assert "test-llm-key" not in repr(primary_target)
+            assert not execution_session.in_transaction()
+
+            fallback_target = await load_llm_execution_target(
+                execution_session,
+                snapshot,
+                use_fallback=True,
+            )
+            assert fallback_target.model == "fallback-model"
+            assert fallback_target.is_fallback is True
+            assert fallback_target.api_key == "test-llm-key"
+            assert "test-llm-key" not in repr(fallback_target)
+            assert not execution_session.in_transaction()
+
+        # A configured deployment target with auth_mode=none deliberately has
+        # an empty encrypted credential.  Loading a frozen LLM target must not
+        # mistake that supported configuration for a missing bearer secret.
+        monkeypatch.setattr(settings, "MATH_AGENT_INTRANET_ALLOWLIST", [{
+            "target_id": "local-ollama",
+            "scheme": "http",
+            "hostname": "127.0.0.1",
+            "port": 11434,
+            "base_path": "/v1",
+            "allowed_operations": ["models", "embedding", "chat"],
+            "resolver": "system",
+            "allowed_addresses": ["127.0.0.1"],
+            "auth_mode": "none",
+        }])
+        revision = await session.get(ModelProviderRevision, snapshot.provider_revision_id)
+        assert revision is not None
+        revision.api_base_url = "target://local-ollama"
+        revision.api_key_ciphertext = encrypt_secret("")
+        await session.commit()
+        async with TestSessionLocal() as execution_session:
+            no_auth_target = await load_llm_execution_target(execution_session, snapshot)
+            assert no_auth_target.endpoint == "target://local-ollama"
+            assert no_auth_target.api_key == ""
+            assert not execution_session.in_transaction()
         await session.refresh(job)
         assert job.stage_inputs["llm_binding_snapshot"]["binding_id"] == str(draft.id)
         reference = await session.scalar(

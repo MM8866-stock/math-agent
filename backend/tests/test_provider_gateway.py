@@ -4,11 +4,16 @@ import asyncio
 import gzip
 import json
 import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
 import httpx
 import pytest
 
+from app.clients.provider_gateway import ProviderHttpStatusError, _parse_retry_after
 from app.config import settings
+from app.services.settings.call_telemetry import CallTelemetryContext
 from app.services.settings.model_providers import ModelProviderHttpGateway
 from app.utils.errors import BusinessError
 
@@ -80,6 +85,100 @@ async def test_gateway_blocks_http_redirect_without_forwarding_credentials():
     with pytest.raises(ValueError, match="redirect_not_allowed"):
         await embed(gateway)
     assert len(requests) == 1
+
+
+def test_retry_after_parser_accepts_delta_seconds_and_http_date_only():
+    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+    assert _parse_retry_after("7", now=now) == 7.0
+    assert _parse_retry_after(format_datetime(now + timedelta(seconds=12), usegmt=True), now=now) == 12.0
+    assert _parse_retry_after("not-a-retry-delay", now=now) is None
+    assert _parse_retry_after(" 7", now=now) is None
+
+
+@pytest.mark.asyncio
+async def test_http_status_error_only_exposes_safe_retry_after_metadata():
+    def handler(request):
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "9", "X-Upstream-Secret": "header-canary"},
+            content=b"body-canary",
+        )
+
+    gateway = ModelProviderHttpGateway(resolver=Resolver(), transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderHttpStatusError) as raised:
+        await embed(gateway, api_url="https://provider.example.invalid/private-canary")
+
+    error = raised.value
+    assert error.retry_after_seconds == 9.0
+    assert error.response.status_code == 429
+    assert str(error.request.url) == "https://model-provider.invalid/"
+    assert dict(error.response.headers) == {}
+    assert error.response.content == b""
+    safe_text = repr(error) + str(error)
+    assert "private-canary" not in safe_text
+    assert "header-canary" not in safe_text
+    assert "body-canary" not in safe_text
+
+
+@pytest.mark.asyncio
+async def test_chat_response_validator_marks_invalid_contract_without_exposing_response():
+    def handler(request):
+        return httpx.Response(200, json={
+            "choices": [], "body_canary": "body-canary", "usage": {"total_tokens": 7},
+        })
+
+    telemetry = CallTelemetryContext(
+        logical_call_id=uuid.uuid4(), purpose="llm_analyzer", model="test-model", operation="chat",
+    )
+    gateway = ModelProviderHttpGateway(resolver=Resolver(), transport=httpx.MockTransport(handler))
+    response = await gateway.request(
+        "https://provider.example.invalid/private-canary",
+        "chat",
+        {"model": "test-model", "messages": []},
+        "credential-canary",
+        time.monotonic() + 1,
+        telemetry=telemetry,
+        response_validator=lambda payload: (
+            isinstance(payload, dict)
+            and isinstance(payload.get("choices"), list)
+            and bool(payload["choices"])
+        ),
+    )
+
+    assert response.payload == {"choices": [], "body_canary": "body-canary", "usage": {"total_tokens": 7}}
+    assert telemetry.records[0].status == "upstream_invalid_response"
+    assert telemetry.records[0].token_usage == 7
+    safe_text = repr(telemetry.records[0]) + str(telemetry.records[0])
+    assert "private-canary" not in safe_text
+    assert "credential-canary" not in safe_text
+    assert "body-canary" not in safe_text
+
+
+@pytest.mark.asyncio
+async def test_response_validator_exception_is_safely_recorded_as_invalid():
+    def invalid_validator(payload):
+        raise RuntimeError(f"unexpected validator body: {payload!r}")
+
+    telemetry = CallTelemetryContext(
+        logical_call_id=uuid.uuid4(), purpose="llm_analyzer", model="test-model", operation="chat",
+    )
+    gateway = ModelProviderHttpGateway(
+        resolver=Resolver(), transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"choices": []})),
+    )
+
+    response = await gateway.request(
+        "https://provider.example.invalid/v1",
+        "chat",
+        {"model": "test-model", "messages": []},
+        "test-key",
+        time.monotonic() + 1,
+        telemetry=telemetry,
+        response_validator=invalid_validator,
+    )
+
+    assert response.payload == {"choices": []}
+    assert telemetry.records[0].status == "upstream_invalid_response"
 
 
 class CompressedStream(httpx.AsyncByteStream):

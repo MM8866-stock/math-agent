@@ -25,7 +25,8 @@ class ModelConfig:
     字段说明:
         role: 模型角色名称。
         api_url/api_key/model: 请求地址、密钥和模型名。
-        temperature/max_tokens/timeout/max_attempts: 生成参数、超时和重试次数。
+        temperature/max_tokens/timeout: 生成参数和超时。
+        max_attempts: 旧配置兼容字段；客户端不在单次调用内重试。
     """
 
     role: str
@@ -57,7 +58,9 @@ class LlmCallMetrics:
         role/model/prompt_version: 模型角色、模型名和提示词版本。
         prompt_hash/prompt_chars: 提示词哈希和字符数。
         status_code/duration_ms/error_message: 请求结果、耗时和错误信息。
-        *_tokens/usage_json: 供应商返回的 token 使用量。
+        *_tokens: 供应商返回的标量 token 使用量。
+        usage_json: 仅为旧调用方保留的易失兼容字段；纳管执行器不会
+            填充或持久化它。
     """
 
     role: str
@@ -76,23 +79,27 @@ class LlmCallMetrics:
     error_message: str | None = None
 
     def to_log_dict(self, *, stage: str, page_no: int | None = None) -> dict[str, Any]:
-        """转换为 LlmCallLog 可直接接收的字段字典。
+        """返回旧调用方的非持久化兼容元数据。
+
+        ``llm_call_logs`` 已不再是存储契约。新纳管调用必须由 A6 的
+        ``CallTelemetryContext`` / ``ModelCallAttempt`` 记录每个真实尝试；
+        该方法只帮助尚未迁移的内存调用方读取标量指标，绝不可直接写库。
 
         参数:
             stage: 当前 LLM 调用所属业务阶段，如 split 或 classify。
             page_no: 页级调用的页码；非页级调用传 None。
 
         返回:
-            与 llm_call_logs 字段名匹配的字典。
+            不含供应商正文、完整 usage JSON 或错误原文的兼容字典。
         """
 
-        # llm_call_logs 不存 role；stage + model 已能区分 analyzer/auditor 调用。
+        # 保留 stage/page_no 仅避免旧内存调用方立即失效；它们不是 A6
+        # attempt 表字段，也不能被当成新的持久化契约。
         return {
             "stage": stage,
             "page_no": page_no,
             "model": self.model,
             "prompt_version": self.prompt_version,
-            "provider_request_id": self.provider_request_id,
             "prompt_hash": self.prompt_hash,
             "prompt_chars": self.prompt_chars,
             "status_code": self.status_code,
@@ -101,8 +108,6 @@ class LlmCallMetrics:
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "cached_tokens": self.cached_tokens,
-            "usage_json": self.usage_json,
-            "error_message": self.error_message,
         }
 
 
@@ -151,7 +156,8 @@ class LlmCallError(LlmError):
         参数:
             message: 面向日志和上层异常处理的错误描述。
             metrics: 本次调用的耗时、token 和 prompt 指标。
-            original: 原始 httpx 异常；HTTP 状态错误可为空。
+            original: 仅供受控兼容调用保留的异常对象；纳管路径始终传
+                ``None``，避免将 URL、header 或上游正文向上传递。
         """
 
         super().__init__(message)
@@ -167,7 +173,7 @@ class LlmResponseError(LlmError):
 
         参数:
             message: 解析失败原因。
-            content: 模型返回的原始文本片段。
+            content: 脱敏后的响应占位文本，不保留原始响应内容。
             metrics: 本次调用的指标，供调用方落库审计。
         """
 

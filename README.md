@@ -237,7 +237,7 @@ cd backend
 | `LLM_TEMPERATURE` | `0.1` | 采样温度 |
 | `LLM_TIMEOUT` | `120` | 请求超时（秒） |
 | `LLM_MAX_TOKENS` | `12000` | 单次最大输出 token |
-| `LLM_MAX_ATTEMPTS` | `3` | 失败重试次数 |
+| `LLM_MAX_ATTEMPTS` | `3` | 旧客户端兼容字段；纳管快照调用由统一执行器在总计 3 次内调度，不在客户端内重试 |
 | `LLM_SPLIT_ROUTER_MODEL` | `gpt-5.4-mini` | 切题路由模型 |
 | `LLM_SPLIT_MODEL` | `gpt-5.4` | 切题模型 |
 | `LLM_CLASSIFICATION_MODEL` | `gpt-5.5` | 分类模型 |
@@ -258,11 +258,11 @@ cd backend
 | `LLM_ANALYZER_API_URL` | 空 | analyzer 接口地址，空则回退共享配置 |
 | `LLM_ANALYZER_API_KEY` | 空 | analyzer 密钥 |
 | `LLM_ANALYZER_MODEL` | 空 | analyzer 模型名 |
-| `LLM_ANALYZER_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值 |
+| `LLM_ANALYZER_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值；`_MAX_ATTEMPTS` 仅兼容旧客户端，纳管调用不读取它做重试 |
 | `LLM_AUDITOR_API_URL` | 空 | auditor 接口地址，空则回退共享配置 |
 | `LLM_AUDITOR_API_KEY` | 空 | auditor 密钥（本地反代可留空） |
 | `LLM_AUDITOR_MODEL` | 空 | auditor 模型名 |
-| `LLM_AUDITOR_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值 |
+| `LLM_AUDITOR_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值；`_MAX_ATTEMPTS` 仅兼容旧客户端，纳管调用不读取它做重试 |
 
 ### 鉴权与应用
 

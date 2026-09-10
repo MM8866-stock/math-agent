@@ -1,4 +1,4 @@
-"""Tests for the app.llm calling layer: config fallback, retry, parsing, metrics."""
+"""Tests for the app.llm calling layer: config fallback, parsing, metrics."""
 
 import json
 
@@ -63,7 +63,6 @@ def _success_payload(content='{"ok": true}'):
 
 def _install_async(monkeypatch, responses, captured=None):
     """Patch httpx.AsyncClient to replay `responses` (FakeResponse or Exception)."""
-    monkeypatch.setattr(llm_client_module, "RETRY_DELAYS_SECONDS", (0.0, 0.0))
     calls = {"count": 0}
 
     class FakeAsyncClient:
@@ -91,7 +90,6 @@ def _install_async(monkeypatch, responses, captured=None):
 
 
 def _install_sync(monkeypatch, responses):
-    monkeypatch.setattr(llm_client_module, "RETRY_DELAYS_SECONDS", (0.0, 0.0))
     calls = {"count": 0}
 
     class FakeClient:
@@ -236,27 +234,32 @@ async def test_async_complete_json_success(monkeypatch):
     assert completion.metrics.role == "test"
     assert completion.metrics.provider_request_id == "resp_test"
     assert completion.metrics.error_message is None
-    # to_log_dict should drop into LlmCallLog kwargs cleanly
+    assert completion.metrics.usage_json is None
+    # Legacy compatibility metadata remains in-memory and omits role.
     log_dict = completion.metrics.to_log_dict(stage="test")
     assert log_dict["model"] == "test-model"
     assert "role" not in log_dict
+    assert "usage_json" not in log_dict
+    assert "error_message" not in log_dict
 
 
 @pytest.mark.asyncio
-async def test_async_retries_transient_then_succeeds(monkeypatch):
+@pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504])
+async def test_async_transient_status_is_attempted_once(monkeypatch, status_code):
     calls = _install_async(
         monkeypatch,
         [
-            FakeResponse(502, {"error": {"message": "proxy refreshing"}}),
+            FakeResponse(status_code, {"error": {"message": "proxy refreshing"}}),
             FakeResponse(200, _success_payload()),
         ],
     )
     client = LlmClient(config=_make_config())
 
-    completion = await client.complete_json([{"role": "user", "content": "hi"}], stage="test")
+    with pytest.raises(LlmCallError) as exc_info:
+        await client.complete_json([{"role": "user", "content": "hi"}], stage="test")
 
-    assert calls["count"] == 2
-    assert completion.data == {"ok": True}
+    assert calls["count"] == 1
+    assert exc_info.value.metrics.status_code == status_code
 
 
 @pytest.mark.asyncio
@@ -269,7 +272,7 @@ async def test_async_non_retryable_status_raises_with_metrics(monkeypatch):
 
     assert calls["count"] == 1  # 400 is not retried
     assert exc_info.value.metrics.status_code == 400
-    assert "bad request" in exc_info.value.metrics.error_message
+    assert exc_info.value.metrics.error_message == "LLM request failed with HTTP status 400"
 
 
 @pytest.mark.asyncio
@@ -309,17 +312,35 @@ async def test_async_auditor_403_is_not_retried(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_async_retries_transport_error(monkeypatch):
+async def test_async_transport_error_is_attempted_once_and_sanitized(monkeypatch):
     calls = _install_async(
         monkeypatch,
-        [httpx.ConnectError("conn reset"), FakeResponse(200, _success_payload())],
+        [httpx.ConnectError("http://private.example?token=secret"), FakeResponse(200, _success_payload())],
     )
     client = LlmClient(config=_make_config())
 
-    completion = await client.complete([{"role": "user", "content": "hi"}], stage="test")
+    with pytest.raises(LlmCallError) as exc_info:
+        await client.complete([{"role": "user", "content": "hi"}], stage="test")
 
-    assert calls["count"] == 2
-    assert completion.content == '{"ok": true}'
+    assert calls["count"] == 1
+    assert exc_info.value.original is None
+    assert "private.example" not in str(exc_info.value)
+    assert "secret" not in exc_info.value.metrics.error_message
+
+
+@pytest.mark.asyncio
+async def test_async_http_error_does_not_retain_response_body(monkeypatch):
+    secret = "Authorization: Bearer super-secret; body=private prompt"
+    calls = _install_async(monkeypatch, [FakeResponse(403, {"error": {"message": secret}})])
+    client = LlmClient(config=_make_config())
+
+    with pytest.raises(LlmCallError) as exc_info:
+        await client.complete([{"role": "user", "content": "hi"}], stage="test")
+
+    assert calls["count"] == 1
+    assert secret not in str(exc_info.value)
+    assert secret not in exc_info.value.metrics.error_message
+    assert exc_info.value.metrics.usage_json is None
 
 
 @pytest.mark.asyncio
@@ -327,8 +348,10 @@ async def test_async_invalid_json_raises_response_error(monkeypatch):
     _install_async(monkeypatch, [FakeResponse(200, _success_payload(content="not json at all"))])
     client = LlmClient(config=_make_config())
 
-    with pytest.raises(LlmResponseError):
+    with pytest.raises(LlmResponseError) as exc_info:
         await client.complete_json([{"role": "user", "content": "hi"}], stage="test")
+
+    assert exc_info.value.content == "[redacted]"
 
 
 @pytest.mark.asyncio
@@ -378,17 +401,18 @@ def test_sync_complete_json_success(monkeypatch):
     assert completion.metrics.total_tokens == 15
 
 
-def test_sync_retries_then_raises_after_max_attempts(monkeypatch):
+@pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504])
+def test_sync_transient_status_is_attempted_once(monkeypatch, status_code):
     calls = _install_sync(
         monkeypatch,
-        [FakeResponse(503, {"error": {"message": "down"}})],  # always 503
+        [FakeResponse(status_code, {"error": {"message": "down"}})],
     )
     client = SyncLlmClient(config=_make_config(max_attempts=3))
 
     with pytest.raises(LlmCallError):
         client.complete([{"role": "user", "content": "hi"}], stage="test")
 
-    assert calls["count"] == 3  # exhausted all attempts
+    assert calls["count"] == 1
 
 
 def test_sync_default_403_is_not_retried(monkeypatch):
@@ -423,6 +447,16 @@ def test_sync_auditor_403_is_not_retried(monkeypatch):
 
     assert calls["count"] == 1
     assert exc_info.value.metrics.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_sync_client_does_not_call_asyncio_run_in_running_loop(monkeypatch):
+    _install_sync(monkeypatch, [FakeResponse(200, _success_payload())])
+    client = SyncLlmClient(config=_make_config())
+
+    completion = client.complete([{"role": "user", "content": "hi"}], stage="test")
+
+    assert completion.content == '{"ok": true}'
 
 
 def test_sync_unconfigured_role_raises():

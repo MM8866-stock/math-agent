@@ -15,6 +15,7 @@ import uuid
 import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Callable, Literal
 from urllib.parse import urlsplit
 
@@ -37,12 +38,78 @@ if TYPE_CHECKING:
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_REQUEST_BYTES = 64 * 1024
 
+# Validators intentionally receive only the decoded in-memory payload.  They
+# must not retain it: the gateway uses their boolean result solely to make
+# durable attempt telemetry distinguish a transport success from a response
+# which the caller cannot safely consume.
+ResponseValidator = Callable[[object], bool]
+
 
 @dataclass(frozen=True)
 class BoundedResponse:
     status_code: int
     payload: object = field(repr=False)
     response_bytes: int
+
+
+class ProviderHttpStatusError(httpx.HTTPStatusError):
+    """A safe HTTP-status failure for retry policy.
+
+    ``httpx.HTTPStatusError`` normally retains the original request and response.
+    Provider URLs, headers, and response bodies must not escape the gateway, so
+    callers receive a synthetic request/response and the parsed, scalar
+    Retry-After value only.
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        *,
+        method: str,
+        retry_after_seconds: float | None,
+    ) -> None:
+        safe_request = httpx.Request(method, "https://model-provider.invalid/")
+        safe_response = httpx.Response(status_code, request=safe_request)
+        super().__init__(
+            f"Model provider HTTP {status_code}",
+            request=safe_request,
+            response=safe_response,
+        )
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _parse_retry_after(
+    value: str | None,
+    *,
+    now: datetime | None = None,
+) -> float | None:
+    """Return a bounded-safe Retry-After delay without retaining the header.
+
+    RFC Retry-After accepts delta seconds or an HTTP date.  A malformed value is
+    deliberately ignored; retry policy still uses its own deadline and cap.
+    """
+
+    if value is None or len(value) > 128:
+        return None
+    if value.isascii() and value.isdigit():
+        try:
+            delay = float(value)
+        except ValueError:
+            return None
+        return delay if math.isfinite(delay) else None
+    try:
+        retry_at = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    current_time = now if now is not None else datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    delay = (retry_at - current_time).total_seconds()
+    if not math.isfinite(delay):
+        return None
+    return max(0.0, delay)
 
 
 @dataclass(frozen=True)
@@ -294,6 +361,7 @@ class ProviderGateway:
         api_path: str | None = None,
         telemetry: CallTelemetryContext | None = None,
         telemetry_attempt_id: uuid.UUID | None = None,
+        response_validator: ResponseValidator | None = None,
     ) -> BoundedResponse:
         started_at = time.monotonic()
         attempt_id = telemetry_attempt_id or uuid.uuid4()
@@ -367,7 +435,16 @@ class ProviderGateway:
                     deadline,
                 )
             token_usage = _token_usage_from_payload(response.payload)
-            telemetry_status = "succeeded"
+            if response_validator is None:
+                telemetry_status = "succeeded"
+            else:
+                try:
+                    response_is_valid = bool(response_validator(response.payload))
+                except Exception:
+                    # A caller-supplied validator must never turn a completed
+                    # exchange into an unsafe exception or expose provider data.
+                    response_is_valid = False
+                telemetry_status = "succeeded" if response_is_valid else "upstream_invalid_response"
             return response
         except BaseException as exc:
             telemetry_status = _telemetry_status_for_error(exc)
@@ -408,10 +485,12 @@ class ProviderGateway:
                     if not 200 <= response.status_code < 300:
                         # Preserve status-based retry compatibility without an
                         # upstream body, internal URL or credential in exceptions.
-                        safe_request = httpx.Request(method, "https://model-provider.invalid/")
-                        safe_response = httpx.Response(response.status_code, request=safe_request)
-                        raise httpx.HTTPStatusError(
-                            f"Model provider HTTP {response.status_code}", request=safe_request, response=safe_response,
+                        raise ProviderHttpStatusError(
+                            response.status_code,
+                            method=method,
+                            retry_after_seconds=_parse_retry_after(
+                                response.headers.get("retry-after")
+                            ),
                         )
                     content = await _bounded_body(response, self._max_response_bytes)
                     try:
