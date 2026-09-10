@@ -3,6 +3,12 @@ import path from 'node:path'
 
 
 export const E2E_DATABASE_NAME = 'questionbank_e2e'
+export const E2E_JWT_SECRET = 'dev-secret-change-in-production'
+export const E2E_FAKE_PROVIDER_TARGET_ID = 'e2e-fake-provider'
+
+const E2E_FAKE_PROVIDER_SWITCH = 'E2E_START_FAKE_PROVIDER'
+const E2E_MODEL_SECRET_ENCRYPTION_KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='
+const E2E_DIAGNOSTIC_PREFIX_START = 'math-agent:diagnostic:test:'
 
 type Environment = Record<string, string | undefined>
 
@@ -11,14 +17,19 @@ const localHosts = new Set(['localhost', '127.0.0.1', '::1'])
 const isolatedEnvironmentOverrides = {
   POSTGRES_USER: 'e2e',
   POSTGRES_PASSWORD: '',
+  MINERU_BASE_URL: '',
   MINERU_TOKEN: '',
+  LLM_API_URL: '',
   SILICONFLOW_API_KEY: '',
+  SILICONFLOW_API_URL: '',
+  LLM_ANALYZER_API_URL: '',
   LLM_API_KEY: '',
   LLM_ANALYZER_API_KEY: '',
+  LLM_AUDITOR_API_URL: '',
   LLM_AUDITOR_API_KEY: '',
   MODEL_SECRET_ENCRYPTION_KEY: '',
   MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]',
-  JWT_SECRET: 'dev-secret-change-in-production',
+  JWT_SECRET: E2E_JWT_SECRET,
 } as const
 
 
@@ -63,6 +74,37 @@ function requireE2ERedisUrl(value: string | undefined): string {
     throw new Error('E2E_REDIS_URL must target local Redis database 15')
   }
   return url
+}
+
+
+function requireE2EDiagnosticRedisUrl(redisUrl: string): string {
+  const parsed = new URL(redisUrl)
+  if (parsed.protocol !== 'redis:') {
+    throw new Error('E2E model hub diagnostics require a redis:// E2E_REDIS_URL')
+  }
+  parsed.pathname = '/14'
+  parsed.search = ''
+  parsed.hash = ''
+  return parsed.toString()
+}
+
+
+function requireFakeProviderPort(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new Error('E2E fake provider must bind to a concrete local port')
+  }
+  return value
+}
+
+
+function requireDiagnosticPrefix(value: string): string {
+  if (
+    !value.startsWith(E2E_DIAGNOSTIC_PREFIX_START)
+    || !/^[a-zA-Z0-9:_-]{1,128}$/.test(value)
+  ) {
+    throw new Error('E2E model hub diagnostic prefix must stay in its test namespace')
+  }
+  return value
 }
 
 
@@ -117,5 +159,61 @@ export function resolveE2EBackendEnvironment(environment: Environment): NodeJS.P
     REDIS_URL: redisUrl,
     STORAGE_ROOT: storageRoot,
     ...isolatedEnvironmentOverrides,
+  }
+}
+
+
+export function createE2EDiagnosticPrefix(): string {
+  return `${E2E_DIAGNOSTIC_PREFIX_START}playwright-${process.pid}-${Date.now()}`
+}
+
+
+export function resolveE2EModelHubEnvironment(
+  environment: Environment,
+  {
+    fakeProviderPort,
+    diagnosticPrefix,
+  }: {
+    fakeProviderPort: number
+    diagnosticPrefix: string
+  },
+): NodeJS.ProcessEnv {
+  if (environment[E2E_FAKE_PROVIDER_SWITCH] !== '1') {
+    throw new Error(`${E2E_FAKE_PROVIDER_SWITCH}=1 is required for model hub E2E`)
+  }
+
+  const base = resolveE2EBackendEnvironment(environment)
+  const port = requireFakeProviderPort(fakeProviderPort)
+  const prefix = requireDiagnosticPrefix(diagnosticPrefix)
+  const diagnosticRedisUrl = requireE2EDiagnosticRedisUrl(
+    requireE2ERedisUrl(base.REDIS_URL),
+  )
+  const target = {
+    target_id: E2E_FAKE_PROVIDER_TARGET_ID,
+    scheme: 'http',
+    hostname: '127.0.0.1',
+    port,
+    base_path: '/v1',
+    allowed_operations: ['models', 'embedding'],
+    resolver: 'system',
+    allowed_addresses: ['127.0.0.1'],
+    auth_mode: 'none',
+    display_name: 'E2E Fake Provider',
+  }
+
+  return {
+    ...base,
+    MODEL_HUB_ENABLED: '1',
+    MODEL_SECRET_ENCRYPTION_KEY: E2E_MODEL_SECRET_ENCRYPTION_KEY,
+    MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]',
+    MATH_AGENT_INTRANET_ALLOWLIST: JSON.stringify([target]),
+    MODEL_HUB_TEST_REDIS_URL: diagnosticRedisUrl,
+    MODEL_HUB_DIAGNOSTIC_REDIS_URL: '',
+    MODEL_HUB_DIAGNOSTIC_REDIS_PREFIX: prefix,
+    // The controlled request sequence reaches both the fake-upstream failure
+    // and the sixth-request rate-limit state.  These values apply only to the
+    // isolated DB 14 prefix, never to a development or production service.
+    MODEL_HUB_DIAGNOSTIC_ACTOR_PER_MINUTE: '5',
+    MODEL_HUB_DIAGNOSTIC_IP_PER_MINUTE: '5',
   }
 }

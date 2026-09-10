@@ -808,6 +808,8 @@ async def test_unknown_settlement_does_not_extend_the_dispatch_deadline(
 
     original_commit_after = diagnostic_limits_module._commit_after
     commit_calls = 0
+    unknown_settlement_started = asyncio.Event()
+    unknown_settlement_cancelled = asyncio.Event()
 
     async def delayed_commit_after(db, operation, *, deadline=None):
         nonlocal commit_calls
@@ -815,7 +817,14 @@ async def test_unknown_settlement_does_not_extend_the_dispatch_deadline(
         # recovery、reserve、mark-dispatching 均先完成；第四次才是失败后的
         # unknown 结算。它必须被同一 deadline 中止。
         if commit_calls == 4:
-            await asyncio.sleep(0.5)
+            unknown_settlement_started.set()
+            try:
+                # 显著超过总 deadline，确保退出来自调用方的既有 deadline，
+                # 而不是短小测试窗口恰好耗尽在前置数据库提交中。
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                unknown_settlement_cancelled.set()
+                raise
         return await original_commit_after(db, operation, deadline=deadline)
 
     monkeypatch.setattr(
@@ -823,7 +832,7 @@ async def test_unknown_settlement_does_not_extend_the_dispatch_deadline(
         "_commit_after",
         delayed_commit_after,
     )
-    deadline = datetime.now(timezone.utc) + timedelta(seconds=0.15)
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=3)
 
     async with TestSessionLocal() as db:
         async def invoke() -> str:
@@ -847,7 +856,10 @@ async def test_unknown_settlement_does_not_extend_the_dispatch_deadline(
         elapsed = time.monotonic() - started_at
         attempts = (await db.scalars(select(DiagnosticBudgetAttempt))).all()
 
-    assert elapsed < 0.4
+    assert unknown_settlement_started.is_set()
+    assert unknown_settlement_cancelled.is_set()
+    # 允许 CI 的调度余量，但不得等待人为注入的 10 秒结算阻塞。
+    assert elapsed < 4.5
     assert len(attempts) == 1
     assert attempts[0].state == "dispatching"
 

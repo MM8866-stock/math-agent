@@ -17,7 +17,11 @@ export default defineConfig({
     trace: 'on-first-retry',
   },
   webServer: {
-    command: 'npm run dev -- --port 3000',
+    // Playwright must also work from a Git worktree where node_modules is a
+    // shared symlink outside the worktree root. Turbopack rejects that layout;
+    // webpack keeps this test-only dev server deterministic without changing
+    // the production build command.
+    command: 'npm run dev -- --webpack --port 3000',
     url: 'http://localhost:3000',
     env: shouldStartBackend
       ? { BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' }

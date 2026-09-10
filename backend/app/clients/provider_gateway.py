@@ -350,7 +350,14 @@ class ProviderGateway:
                 deadline,
                 time.monotonic() + settings.MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS,
             )
-            async with asyncio.timeout_at(deadline):
+            # ``deadline`` is measured with ``time.monotonic()`` while
+            # ``asyncio.timeout_at`` expects the event loop's own clock. Those
+            # clocks have different epochs under uvloop, so use the remaining
+            # duration instead of crossing clock domains.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining):
                 response = await self._dispatch(
                     resolved,
                     operation,

@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
+ALEMBIC_HEAD = "0030_diagnostic_reserved_lease"
 EXPECTED_BUSINESS_TABLES = {
     "audit_events",
     "difficulty_dimensions",
@@ -234,7 +235,7 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
         ).scalars()
     )
 
-    assert revision == "0024_candidate_stale_idx"
+    assert revision == ALEMBIC_HEAD
     assert EXPECTED_BUSINESS_TABLES <= tables
     assert not OBSOLETE_TABLES & tables
     assert not EXPECTED_BUSINESS_TABLES & tenant_tables

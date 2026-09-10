@@ -187,6 +187,23 @@ async def test_dns_and_response_share_one_deadline():
         await embed(gateway, timeout_seconds=0.06)
 
 
+def test_gateway_deadline_uses_a_duration_with_uvloop_clock_epoch():
+    """A time.monotonic deadline must not be passed to uvloop.timeout_at."""
+
+    uvloop = pytest.importorskip("uvloop")
+
+    async def scenario():
+        gateway = ModelProviderHttpGateway(
+            resolver=Resolver(),
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": []})),
+        )
+        response = await embed(gateway)
+        assert response == {"data": []}
+
+    with asyncio.Runner(loop_factory=uvloop.new_event_loop) as runner:
+        runner.run(scenario())
+
+
 def test_sync_models_and_async_embedding_share_operation_validation():
     requests = []
 

@@ -44,6 +44,7 @@ from app.models.review_policy import ReviewPolicy
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
+ALEMBIC_HEAD = "0030_diagnostic_reserved_lease"
 ACTIVE_MODELS = (
     File,
     ImportBatch,
@@ -287,7 +288,7 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
 
-    assert revision == "0024_candidate_stale_idx"
+    assert revision == ALEMBIC_HEAD
 
 
 def test_active_business_models_have_no_tenant_id():
@@ -406,7 +407,8 @@ def test_foreign_key_ondelete_actions_match_migration():
         ("import_jobs", "paper_id"): "RESTRICT",
         ("import_jobs", "parent_job_id"): "SET NULL",
         ("model_bindings", "provider_id"): "RESTRICT",
-        ("model_provider_revisions", "provider_id"): "CASCADE",
+        ("model_provider_revisions", "provider_id"): "RESTRICT",
+        ("model_bindings", "provider_revision_id"): "RESTRICT",
         ("paper_questions", "candidate_id"): "SET NULL",
         ("paper_questions", "linked_by_job_id"): "SET NULL",
         ("paper_questions", "paper_id"): "CASCADE",

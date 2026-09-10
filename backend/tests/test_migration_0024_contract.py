@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 INDEX_NAME = "idx_question_candidates_embedding_stale"
+ALEMBIC_HEAD = "0030_diagnostic_reserved_lease"
 
 
 def _admin_database_url():
@@ -144,7 +145,7 @@ def test_0024_creates_partial_index_and_downgrade_removes_it():
             ).scalar_one()
             definition = _stale_index_definition(connection)
 
-        assert revision == "0024_candidate_stale_idx"
+        assert revision == ALEMBIC_HEAD
         assert definition is not None
         assert "WHERE" in definition
         assert "embedding_status" in definition

@@ -382,3 +382,44 @@ git diff --check
 ```
 
 后续闸门为 A10：底座联合验收与 CI 接线；B/C 计划仍不可提前启动。
+
+## A10 底座联合验收与 CI 接线（已完成）
+
+CI 增加独立的模型服务中心 Playwright 门禁。既有隔离后端 E2E 维持原有环境与
+单一 backend proxy 用例；新 step 显式设置 `E2E_START_BACKEND=1` 和
+`E2E_START_FAKE_PROVIDER=1`，复用本地 `questionbank_e2e` 与 Redis DB 15 隔离器，运行
+`tests/e2e/model-service-hub.spec.ts --project=chromium`。测试 runner 才会启动绑定
+`127.0.0.1`、动态端口的 fake provider；运行时只登记该端口对应的测试 target，清空所有已知
+外部模型端点和凭据。诊断限额改用 Redis DB 14 的随机 `:test:` 前缀，并在 teardown 中以
+loopback、DB 14 和前缀三重校验后逐键清理，绝不 `FLUSHDB`。
+
+本机受控联合验收实际通过（2026-09-10）：
+
+```sh
+E2E_START_BACKEND=1 E2E_START_FAKE_PROVIDER=1 \
+  npm run test:e2e -- tests/e2e/model-service-hub.spec.ts --project=chromium
+```
+
+结果为 `1 passed (13.3s)`。该用例以真实 FastAPI、PostgreSQL、Redis 和浏览器请求验证：
+
+| 覆盖 | 实际断言 |
+| --- | --- |
+| 管理员主链 | 模板 → 服务商连接测试 → 模型发现 → 用途草稿测试 → 相似度试算 |
+| 策略快照 | 将建议复核/自动重复阈值写为 `0.6000`/`0.7000`，并在试算结果中读取该快照 |
+| 权限 | 显式普通用户 JWT 在 `AUTH_BYPASS_FOR_TEST=1` 下仍收到真实 `403 PERMISSION_DENIED` |
+| 失败可理解性 | fake 的受控上游失败显示“模型服务暂时不可用”，第六次诊断请求被 DB 14 Redis 限额拒绝并显示频率提示 |
+| 视口 | `1280×900` 完成主流程；`375×844` 切换服务商连接页并确认已保存服务商仍可访问 |
+
+为使 Uvicorn/uvloop 下的相同网关路径可用，修正了把 `time.monotonic()` 的 deadline 直接传给
+事件循环 `timeout_at` 的时钟域错误，改为传递剩余时长，并增加 uvloop 回归。认证测试旁路也改为
+仅在请求没有 `Authorization` 时提供固定管理员；显式 JWT 始终按正常角色解析。两项均有单测，
+没有增加生产 bypass 路由或任何真实服务白名单。
+
+最终门禁：后端 `ruff check app/ tests/` 与隔离 PostgreSQL 全量 pytest 为 `1086 passed`；前端
+`npm run lint`、`npm test`（`102 passed`）及 webpack production build 加客户端包隔离检查
+（96 个静态资源）均通过。该 worktree 的默认 Turbopack `npm run build` 仍受外部
+`node_modules` 符号链接限制；上述 webpack 构建是已验证的等价生产构建路径。现有共享题库
+浏览器 E2E、隔离后端浏览器 E2E、后端 Alembic `upgrade head`/`check` 与 macOS CI 门禁均保留。
+
+结论：A10 的受控联合验收和 CI 接线完成；证据只覆盖 loopback fake provider，未调用真实模型、
+未使用真实凭据、未执行生产迁移。B1 可以在其自身的显式 LLM 契约与测试边界内开始。

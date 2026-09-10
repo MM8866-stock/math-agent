@@ -3,7 +3,10 @@ import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { resolveE2EBackendEnvironment } from '../e2e/runtime'
+import {
+  resolveE2EBackendEnvironment,
+  resolveE2EModelHubEnvironment,
+} from '../e2e/runtime'
 
 
 const validEnvironment = {
@@ -37,10 +40,15 @@ describe('resolveE2EBackendEnvironment', () => {
       STORAGE_ROOT: validEnvironment.E2E_STORAGE_ROOT,
       POSTGRES_USER: 'e2e',
       POSTGRES_PASSWORD: '',
+      MINERU_BASE_URL: '',
       MINERU_TOKEN: '',
+      LLM_API_URL: '',
       SILICONFLOW_API_KEY: '',
+      SILICONFLOW_API_URL: '',
+      LLM_ANALYZER_API_URL: '',
       LLM_API_KEY: '',
       LLM_ANALYZER_API_KEY: '',
+      LLM_AUDITOR_API_URL: '',
       LLM_AUDITOR_API_KEY: '',
       MODEL_SECRET_ENCRYPTION_KEY: '',
       MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]',
@@ -55,6 +63,45 @@ describe('resolveE2EBackendEnvironment', () => {
     })
 
     expect(result.STORAGE_ROOT).toBe('/tmp/math-agent-e2e-playwright-runtime-test')
+  })
+
+  it('registers only the loopback fake provider for model hub E2E', () => {
+    const result = resolveE2EModelHubEnvironment({
+      ...validEnvironment,
+      E2E_START_FAKE_PROVIDER: '1',
+    }, {
+      fakeProviderPort: 18_080,
+      diagnosticPrefix: 'math-agent:diagnostic:test:playwright-runtime',
+    })
+
+    expect(result).toMatchObject({
+      MODEL_HUB_ENABLED: '1',
+      MODEL_HUB_TEST_REDIS_URL: 'redis://127.0.0.1:16379/14',
+      MODEL_HUB_DIAGNOSTIC_REDIS_PREFIX: 'math-agent:diagnostic:test:playwright-runtime',
+      MODEL_HUB_DIAGNOSTIC_ACTOR_PER_MINUTE: '5',
+      MODEL_HUB_DIAGNOSTIC_IP_PER_MINUTE: '5',
+      MINERU_TOKEN: '',
+      SILICONFLOW_API_KEY: '',
+    })
+    expect(JSON.parse(result.MATH_AGENT_INTRANET_ALLOWLIST || '[]')).toEqual([{
+      target_id: 'e2e-fake-provider',
+      scheme: 'http',
+      hostname: '127.0.0.1',
+      port: 18_080,
+      base_path: '/v1',
+      allowed_operations: ['models', 'embedding'],
+      resolver: 'system',
+      allowed_addresses: ['127.0.0.1'],
+      auth_mode: 'none',
+      display_name: 'E2E Fake Provider',
+    }])
+  })
+
+  it('refuses model hub wiring without the explicit fake-provider switch', () => {
+    expect(() => resolveE2EModelHubEnvironment(validEnvironment, {
+      fakeProviderPort: 18_080,
+      diagnosticPrefix: 'math-agent:diagnostic:test:playwright-runtime',
+    })).toThrow(/E2E_START_FAKE_PROVIDER/)
   })
 
   it.each([

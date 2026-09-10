@@ -163,6 +163,20 @@ async def test_auth_bypass_strict_one_returns_fixed_admin(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_auth_bypass_does_not_override_explicit_regular_user_token(monkeypatch):
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+    token = _encode({"user_id": str(USER_ID), "role": "user"})
+
+    identity = await get_current_identity(_Request(f"Bearer {token}"))
+
+    assert identity == Identity(user_id=USER_ID, role=UserRole.user)
+    with pytest.raises(BusinessError) as exc_info:
+        require_admin(identity)
+    assert exc_info.value.code == ErrorCode.PERMISSION_DENIED
+    assert http_status_for(exc_info.value.code) == 403
+
+
+@pytest.mark.asyncio
 async def test_auth_bypass_falls_back_to_settings_when_process_env_is_absent(
     monkeypatch,
 ):

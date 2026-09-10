@@ -169,6 +169,34 @@ jobs:
           E2E_REDIS_URL: redis://127.0.0.1:6379/15
           E2E_STORAGE_ROOT: /tmp/math-agent-e2e-playwright-ci
         run: npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
+      - name: Run isolated model service hub E2E with fake provider
+        working-directory: frontend
+        env:
+          E2E_START_BACKEND: '1'
+          E2E_START_FAKE_PROVIDER: '1'
+          PYTHON_BIN: python
+          E2E_DATABASE_URL_ASYNC: postgresql+asyncpg://e2e:test-password@127.0.0.1:5432/questionbank_e2e
+          E2E_DATABASE_URL_SYNC: postgresql+psycopg2://e2e:test-password@127.0.0.1:5432/questionbank_e2e
+          E2E_REDIS_URL: redis://127.0.0.1:6379/15
+          E2E_STORAGE_ROOT: /tmp/math-agent-e2e-model-service-hub-ci
+          MODEL_HUB_ENABLED: '1'
+          MODEL_HUB_TEST_REDIS_URL: redis://127.0.0.1:6379/14
+          MODEL_SECRET_ENCRYPTION_KEY: e4Ya9tG48qrCdiFsYfQSibshbbq0Cbo0L3R7EXKwzyw=
+          MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]'
+          # The E2E runtime starts only its loopback fake provider.  Keep every
+          # external model endpoint and credential empty so CI cannot make a paid
+          # upstream call.
+          MINERU_BASE_URL: ''
+          MINERU_TOKEN: ''
+          SILICONFLOW_API_URL: ''
+          SILICONFLOW_API_KEY: ''
+          LLM_API_URL: ''
+          LLM_API_KEY: ''
+          LLM_ANALYZER_API_URL: ''
+          LLM_ANALYZER_API_KEY: ''
+          LLM_AUDITOR_API_URL: ''
+          LLM_AUDITOR_API_KEY: ''
+        run: npm run test:e2e -- tests/e2e/model-service-hub.spec.ts --project=chromium
       - name: Install ZJW runtime
         working-directory: scripts/zjw
         run: npm ci

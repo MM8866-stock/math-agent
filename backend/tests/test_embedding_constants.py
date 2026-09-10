@@ -29,6 +29,7 @@ def test_embedding_consumers_follow_the_canonical_constants():
             EmbeddingError,
         )
         from app.models.question_embedding import QuestionEmbedding
+        from app.models.model_purpose_control import ModelPurposeMode
         from app.schemas.settings import (
             QuestionEmbeddingDraftCreate,
             QuestionEmbeddingParameters,
@@ -75,6 +76,16 @@ def test_embedding_consumers_follow_the_canonical_constants():
 
         class RecordingSession:
             statement = None
+            purpose_control = type(
+                "PurposeControl",
+                (),
+                {"mode": ModelPurposeMode.legacy.value, "generation": 0},
+            )()
+
+            async def get(self, model, identity, **kwargs):
+                assert identity == "test_embedding_purpose"
+                assert kwargs == {"populate_existing": True}
+                return self.purpose_control
 
             async def scalars(self, statement):
                 self.statement = statement
