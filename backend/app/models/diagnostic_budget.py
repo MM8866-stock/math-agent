@@ -91,6 +91,11 @@ class DiagnosticBudgetAttempt(Base):
             "state",
             "created_at",
         ),
+        Index(
+            "ix_diagnostic_budget_attempts_reserved_lease",
+            "permit_lease_until",
+            postgresql_where="state = 'reserved' AND permit_lease_until IS NOT NULL",
+        ),
     )
 
     attempt_id: Mapped[uuid.UUID] = mapped_column(
@@ -106,6 +111,9 @@ class DiagnosticBudgetAttempt(Base):
         String(16), nullable=False, default="reserved", server_default="reserved"
     )
     owner_token: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    # 新尝试把 Redis owner 租约的绝对截止时间持久化。NULL 仅兼容修复前历史
+    # 记录；这类记录无法证明未发送，恢复器必须继续 fail-closed。
+    permit_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     receipt_hash: Mapped[str | None] = mapped_column(String(64))
     release_reason: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(

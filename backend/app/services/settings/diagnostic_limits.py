@@ -131,6 +131,16 @@ def _database_utc_date(db: Session) -> date:
     return value
 
 
+def _database_utc_now(db: Session) -> datetime:
+    value = db.execute(text("SELECT CURRENT_TIMESTAMP")).scalar_one()
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        raise BusinessError(
+            ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
+            "Diagnostic budget clock is unavailable",
+        )
+    return value.astimezone(timezone.utc)
+
+
 def configured_budget_limits() -> DiagnosticBudgetLimits:
     from app.config import settings
 
@@ -278,6 +288,7 @@ def _matches_existing_reservation(
     owner_token: uuid.UUID,
     request_hash: str,
     units: int,
+    permit_lease_until: datetime | None,
 ) -> bool:
     return (
         attempt.logical_call_id == logical_call_id
@@ -285,6 +296,7 @@ def _matches_existing_reservation(
         and attempt.owner_token == owner_token
         and attempt.request_hash == request_hash
         and attempt.reserved_units == units
+        and attempt.permit_lease_until == permit_lease_until
     )
 
 
@@ -297,6 +309,7 @@ def reserve_attempt(
     owner_token: uuid.UUID,
     request_hash: str,
     units: int,
+    permit_lease_until: datetime | None = None,
     limits: DiagnosticBudgetLimits | None = None,
 ) -> BudgetReservation:
     """原子预留一次尚未发送的上游诊断尝试，不提交调用方事务。"""
@@ -310,6 +323,13 @@ def reserve_attempt(
         _require_uuid(value, field_name)
     _require_hash(request_hash, "request_hash")
     _require_units(units)
+    if permit_lease_until is not None:
+        if not isinstance(permit_lease_until, datetime) or permit_lease_until.tzinfo is None:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "Diagnostic permit lease must be timezone-aware",
+            )
+        permit_lease_until = permit_lease_until.astimezone(timezone.utc)
     limits = limits or configured_budget_limits()
 
     existing = _peek_attempt(db, attempt_id)
@@ -321,6 +341,7 @@ def reserve_attempt(
             owner_token=owner_token,
             request_hash=request_hash,
             units=units,
+            permit_lease_until=permit_lease_until,
         ):
             raise BusinessError(
                 ErrorCode.IDEMPOTENCY_CONFLICT,
@@ -353,6 +374,7 @@ def reserve_attempt(
             owner_token=owner_token,
             request_hash=request_hash,
             units=units,
+            permit_lease_until=permit_lease_until,
         ):
             raise BusinessError(
                 ErrorCode.IDEMPOTENCY_CONFLICT,
@@ -379,6 +401,7 @@ def reserve_attempt(
         reserved_units=units,
         state="reserved",
         owner_token=owner_token,
+        permit_lease_until=permit_lease_until,
     )
     db.add(attempt)
     db.flush()
@@ -397,6 +420,11 @@ def mark_attempt_dispatching(
     _require_uuid(owner_token, "owner_token")
     attempt = _lock_attempt(db, attempt_id)
     if attempt.owner_token != owner_token or attempt.state != "reserved":
+        return False
+    if (
+        attempt.permit_lease_until is not None
+        and attempt.permit_lease_until <= _database_utc_now(db)
+    ):
         return False
     attempt.state = "dispatching"
     attempt.dispatch_started_at = _utc_now()
@@ -429,6 +457,61 @@ def release_reserved_attempt(
     attempt.released_at = _utc_now()
     db.flush()
     return True
+
+
+def recover_expired_reserved_attempt(
+    db: Session,
+    *,
+    attempt_id: uuid.UUID,
+) -> bool:
+    """释放已知租约到期、且尚未取得发送权的崩溃预留。
+
+    只处理新版本写入了 ``permit_lease_until`` 的记录。历史 NULL 记录以及已经
+    dispatching 的记录无法证明未发网，必须保留预算并由受控运维处理。
+    """
+
+    _require_uuid(attempt_id, "attempt_id")
+    global_counter, actor_counter, attempt = _lock_attempt_scope(db, attempt_id)
+    if (
+        attempt.state != "reserved"
+        or attempt.permit_lease_until is None
+        or attempt.permit_lease_until > _database_utc_now(db)
+    ):
+        return False
+    _ensure_counter_balance(global_counter, attempt.reserved_units)
+    _ensure_counter_balance(actor_counter, attempt.reserved_units)
+    global_counter.reserved_units -= attempt.reserved_units
+    actor_counter.reserved_units -= attempt.reserved_units
+    attempt.state = "released"
+    attempt.release_reason = "permit_lease_expired"
+    attempt.released_at = _utc_now()
+    db.flush()
+    return True
+
+
+def recover_expired_reserved_attempts(db: Session, *, limit: int = 100) -> int:
+    """有新诊断进入时，有限回收可证明未发送的过期预留。"""
+
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Diagnostic recovery limit is invalid")
+    now = _database_utc_now(db)
+    attempt_ids = db.scalars(
+        select(DiagnosticBudgetAttempt.attempt_id)
+        .where(
+            DiagnosticBudgetAttempt.state == "reserved",
+            DiagnosticBudgetAttempt.permit_lease_until.is_not(None),
+            DiagnosticBudgetAttempt.permit_lease_until <= now,
+        )
+        .order_by(
+            DiagnosticBudgetAttempt.permit_lease_until,
+            DiagnosticBudgetAttempt.attempt_id,
+        )
+        .limit(limit)
+    ).all()
+    return sum(
+        recover_expired_reserved_attempt(db, attempt_id=attempt_id)
+        for attempt_id in attempt_ids
+    )
 
 
 def settle_attempt(
@@ -1023,6 +1106,12 @@ async def execute_diagnostic_attempt(
     refresher: asyncio.Task[None] | None = None
     refresh_stopped = asyncio.Event()
     try:
+        # 前一个进程可能在预留提交后崩溃。仅有持久 lease 证据且仍为
+        # reserved 的记录可以回收；dispatching/历史记录继续保守占用预算。
+        await _commit_after(
+            db,
+            lambda sync_db: recover_expired_reserved_attempts(sync_db),
+        )
         reservation = await _commit_after(
             db,
             lambda sync_db: reserve_attempt(
@@ -1033,6 +1122,7 @@ async def execute_diagnostic_attempt(
                 owner_token=permit.owner_token,
                 request_hash=request_hash,
                 units=units,
+                permit_lease_until=permit.lease_until,
                 limits=limits,
             ),
         )

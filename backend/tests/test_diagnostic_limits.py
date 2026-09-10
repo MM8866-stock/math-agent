@@ -32,6 +32,7 @@ from app.services.settings.diagnostic_limits import (
     diagnostic_receipt_hash,
     execute_diagnostic_attempt,
     mark_attempt_dispatching,
+    recover_expired_reserved_attempt,
     release_reserved_attempt,
     resolve_trusted_client_ip,
     reserve_attempt,
@@ -93,6 +94,7 @@ def _reserve(
     owner_token: uuid.UUID | None = None,
     units: int = 30,
     request_hash: str | None = None,
+    permit_lease_until: datetime | None = None,
 ) -> BudgetReservation:
     return reserve_attempt(
         session,
@@ -102,6 +104,7 @@ def _reserve(
         owner_token=owner_token or uuid.uuid4(),
         request_hash=request_hash or _digest(f"request:{uuid.uuid4()}"),
         units=units,
+        permit_lease_until=permit_lease_until,
         limits=LIMITS,
     )
 
@@ -263,6 +266,90 @@ def test_cancel_reserved_fences_late_sender(sync_session_factory):
         )
         assert (global_counter.reserved_units, actor_counter.reserved_units) == (0, 0)
     assert outbound_calls == []
+
+
+def test_expired_reserved_lease_is_released_and_fences_late_sender(sync_session_factory):
+    """崩溃前只提交预留时，过期恢复只能释放该未发送尝试。"""
+
+    attempt_id = uuid.uuid4()
+    owner_token = uuid.uuid4()
+    with sync_session_factory() as session:
+        reservation = _reserve(
+            session,
+            attempt_id=attempt_id,
+            owner_token=owner_token,
+            permit_lease_until=datetime.now(timezone.utc) - timedelta(seconds=1),
+        )
+        session.commit()
+
+    with sync_session_factory() as session:
+        # 即使恢复器尚未来得及运行，过期租约本身也不能领取发送权。
+        assert mark_attempt_dispatching(
+            session,
+            attempt_id=attempt_id,
+            owner_token=owner_token,
+        ) is False
+        session.commit()
+
+    with sync_session_factory() as session:
+        assert recover_expired_reserved_attempt(session, attempt_id=attempt_id) is True
+        # 恢复事务先把状态围栏为 released，原 owner 即使随后醒来亦不能发网。
+        assert mark_attempt_dispatching(
+            session,
+            attempt_id=attempt_id,
+            owner_token=owner_token,
+        ) is False
+        session.commit()
+
+    with sync_session_factory() as session:
+        attempt = session.get(DiagnosticBudgetAttempt, attempt_id)
+        assert attempt is not None
+        assert attempt.state == "released"
+        assert attempt.release_reason == "permit_lease_expired"
+        global_counter = _counter(
+            session,
+            budget_date=reservation.budget_date,
+            subject_type="global",
+            subject_id=GLOBAL_SUBJECT_ID,
+        )
+        actor_counter = _counter(
+            session,
+            budget_date=reservation.budget_date,
+            subject_type="actor",
+            subject_id=USER_ID,
+        )
+        assert (global_counter.reserved_units, actor_counter.reserved_units) == (0, 0)
+
+
+def test_recovery_keeps_legacy_reserved_attempt_without_lease_fail_closed(sync_session_factory):
+    """修复迁移前的 reserved 记录没有可验证租约，绝不能擅自退款。"""
+
+    attempt_id = uuid.uuid4()
+    owner_token = uuid.uuid4()
+    with sync_session_factory() as session:
+        reservation = _reserve(
+            session,
+            attempt_id=attempt_id,
+            owner_token=owner_token,
+        )
+        session.commit()
+
+    with sync_session_factory() as session:
+        assert recover_expired_reserved_attempt(session, attempt_id=attempt_id) is False
+        session.commit()
+
+    with sync_session_factory() as session:
+        attempt = session.get(DiagnosticBudgetAttempt, attempt_id)
+        assert attempt is not None
+        assert attempt.state == "reserved"
+        assert attempt.permit_lease_until is None
+        global_counter = _counter(
+            session,
+            budget_date=reservation.budget_date,
+            subject_type="global",
+            subject_id=GLOBAL_SUBJECT_ID,
+        )
+        assert global_counter.reserved_units == 30
 
 
 def test_unknown_attempt_is_charged_once(sync_session_factory):
@@ -585,6 +672,55 @@ async def test_execute_diagnostic_attempt_commits_before_http_and_settles_usage(
         assert actor_counter is not None
         assert (actor_counter.reserved_units, actor_counter.charged_units) == (0, 12)
         assert actor_counter.limit_units - actor_counter.charged_units == 68
+
+
+@pytest.mark.asyncio
+async def test_new_diagnostic_reclaims_expired_reserved_budget_before_dispatch(
+    diagnostic_limiter,
+):
+    """正常的新诊断会回收已知过期、且从未 dispatch 的崩溃预留。"""
+
+    stale_attempt_id = uuid.uuid4()
+    stale_owner_token = uuid.uuid4()
+    async with TestSessionLocal() as db:
+        await db.run_sync(
+            lambda sync_db: _reserve(
+                sync_db,
+                attempt_id=stale_attempt_id,
+                owner_token=stale_owner_token,
+                units=80,
+                permit_lease_until=datetime.now(timezone.utc) - timedelta(seconds=1),
+            )
+        )
+        await db.commit()
+        calls: list[str] = []
+
+        async def invoke() -> str:
+            assert db.in_transaction() is False
+            calls.append("http")
+            return "response"
+
+        result = await execute_diagnostic_attempt(
+            db,
+            limiter=diagnostic_limiter,
+            actor_id=USER_ID,
+            client_ip="198.51.100.22",
+            logical_call_id=uuid.uuid4(),
+            request_hash=_digest("recover-expired-reservation"),
+            units=30,
+            deadline=datetime.now(timezone.utc) + timedelta(seconds=10),
+            invoke=invoke,
+            receipt_outcome=lambda _: "success",
+            usage_units=lambda _: 12,
+            limits=LIMITS,
+        )
+
+        assert result == "response"
+        assert calls == ["http"]
+        stale_attempt = await db.get(DiagnosticBudgetAttempt, stale_attempt_id)
+        assert stale_attempt is not None
+        assert stale_attempt.state == "released"
+        assert stale_attempt.release_reason == "permit_lease_expired"
 
 
 @pytest.mark.asyncio
