@@ -15,6 +15,7 @@ import json
 from pathlib import PurePosixPath
 import re
 from typing import Any, Iterable, Mapping
+import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from pydantic import ValidationError
@@ -33,6 +34,15 @@ from app.services.questions.normalization import (
 
 
 _IMAGE_RE = re.compile(r"!\[[^]]*]\(([^)\s]+)(?:\s+[^)]*)?\)")
+_NUMBER_TOKEN = r"(?:[0-9]{1,9}|[一二三四五六七八九十百千万零〇两]{1,12})"
+_SOURCE_NUMBER_LABELS = (
+    re.compile(rf"^第\s*({_NUMBER_TOKEN})\s*题"),
+    re.compile(rf"^\(\s*({_NUMBER_TOKEN})\s*\)"),
+    re.compile(rf"^({_NUMBER_TOKEN})\s*(?:[.:](?![0-9])|[、)])"),
+)
+_ANSWER_NUMBER_LABEL = re.compile(
+    rf"^Ans(?:wer)?\s*({_NUMBER_TOKEN})(?=$|\s|[.:](?![0-9])|[、)])", re.IGNORECASE
+)
 
 
 class SourceSpanValidationError(ValueError):
@@ -97,6 +107,7 @@ class ValidatedSplitSpans:
     unmatched_answer_ranges: tuple[ResolvedRange, ...]
     coverage_gaps: tuple[tuple[int, int], ...] = ()
     unmatched_answer_question_numbers: tuple[str | None, ...] = ()
+    question_numbers: Mapping[str, str | None] = field(default_factory=dict)
 
 
 def build_source_units(
@@ -172,6 +183,7 @@ def validate_split_spans(
     shared: dict[str, ResolvedRange] = {}
     occupied: list[tuple[int, int, str]] = []
     question_ids: set[str] = set()
+    referenced_context_ids: set[str] = set()
     for context in document.shared_contexts:
         if context.id in shared:
             raise SourceSpanValidationError(
@@ -186,6 +198,7 @@ def validate_split_spans(
                 "SPLIT_SOURCE_INVALID", "duplicate question id"
             )
         question_ids.add(question.id)
+        referenced_context_ids.update(question.shared_context_ids)
         if len(set(question.shared_context_ids)) != len(
             question.shared_context_ids
         ) or any(
@@ -211,6 +224,10 @@ def validate_split_spans(
                 )
         if not question.complete:
             raise SourceSpanValidationError("SPLIT_BOUNDARY_INCOMPLETE")
+    if set(shared) - referenced_context_ids:
+        raise SourceSpanValidationError(
+            "SPLIT_SOURCE_INVALID", "shared context is not referenced by a question"
+        )
     excluded = tuple(
         _resolve(manifest, unit_by_id, item.range) for item in document.excluded_ranges
     )
@@ -226,35 +243,17 @@ def validate_split_spans(
         raise SourceSpanValidationError(
             "SPLIT_COVERAGE_GAP", "unexplained non-whitespace source"
         )
-    # The current manifest covers one complete source scope. A separated answer
-    # is associated only when BOTH its question and answer number are unique.
-    # Duplicate numbers and explicit-answer conflicts stay available for review.
-    question_counts = Counter(item.question_no for item in document.questions)
-    answer_counts = Counter(
-        item.question_no for item in document.unmatched_answer_ranges
+    question_numbers, remaining, remaining_numbers = _associate_source_answers(
+        question_ranges, unmatched
     )
-    questions_by_number = {item.question_no: item.id for item in document.questions}
-    remaining, remaining_numbers = [], []
-    for item, resolved in zip(document.unmatched_answer_ranges, unmatched, strict=True):
-        number = item.question_no
-        question_id = questions_by_number.get(number)
-        if (
-            number is not None
-            and question_counts[number] == answer_counts[number] == 1
-            and question_id is not None
-            and question_ranges[question_id]["answer"] is None
-        ):
-            question_ranges[question_id]["answer"] = resolved
-        else:
-            remaining.append(resolved)
-            remaining_numbers.append(number)
     return ValidatedSplitSpans(
         document,
         question_ranges,
         shared,
         excluded,
-        tuple(remaining),
-        unmatched_answer_question_numbers=tuple(remaining_numbers),
+        remaining,
+        unmatched_answer_question_numbers=remaining_numbers,
+        question_numbers=question_numbers,
     )
 
 
@@ -307,7 +306,7 @@ def reconstruct_questions(
         questions.append(
             {
                 "id": question.id,
-                "number": question.question_no,
+                "number": spans.question_numbers.get(question.id),
                 "stem": normalized.stem,
                 "options": list(normalized.options),
                 "formulas": list(normalized.formulas),
@@ -345,6 +344,75 @@ def reconstruct_questions(
             }
         )
     return questions
+
+
+def _source_number(text: str, *, answer: bool = False) -> str | None:
+    """Recognize explicit source labels; unknown forms stay unassociated.
+
+    Only the temporary label view is NFKC-normalized. Raw units and their
+    code-point offsets never change. A model's question_no is not evidence.
+    A bare numeric answer (or '答案：42') is not a question identifier.
+    """
+
+    label = unicodedata.normalize("NFKC", text).lstrip()
+    label = re.sub(r"^#{1,6}[ \t]+", "", label)
+    if answer:
+        match = _ANSWER_NUMBER_LABEL.match(label)
+        if match:
+            return match.group(1)
+        for prefix in ("【参考答案】", "【答案】", "参考答案", "答案"):
+            if label.startswith(prefix):
+                label = label[len(prefix) :].lstrip()
+                break
+    for pattern in _SOURCE_NUMBER_LABELS:
+        match = pattern.match(label)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _associate_source_answers(
+    question_ranges: dict[str, dict[str, ResolvedRange | None]],
+    unmatched: tuple[ResolvedRange, ...],
+) -> tuple[dict[str, str | None], tuple[ResolvedRange, ...], tuple[str | None, ...]]:
+    """Apply the same source-bound uniqueness proof to every answer entry."""
+
+    question_numbers = {
+        question_id: _source_number(ranges["stem"].text)
+        for question_id, ranges in question_ranges.items()
+    }
+    entries: list[tuple[ResolvedRange, str | None, str | None]] = []
+    for question_id, ranges in question_ranges.items():
+        direct = ranges["answer"]
+        if direct is not None:
+            entries.append(
+                (direct, _source_number(direct.text, answer=True), question_id)
+            )
+        # A direct model link is not an exemption. It must earn its association
+        # alongside all other direct/unmatched ranges after coverage is proved.
+        ranges["answer"] = None
+    entries.extend(
+        (value, _source_number(value.text, answer=True), None) for value in unmatched
+    )
+    question_counts = Counter(question_numbers.values())
+    answer_counts = Counter(number for _value, number, _owner in entries)
+    questions_by_number = {
+        number: question_id for question_id, number in question_numbers.items()
+    }
+    remaining, remaining_numbers = [], []
+    for value, number, owner in sorted(entries, key=lambda entry: entry[0].start):
+        question_id = questions_by_number.get(number)
+        if (
+            number is not None
+            and question_counts[number] == answer_counts[number] == 1
+            and question_id is not None
+            and owner in {None, question_id}
+        ):
+            question_ranges[question_id]["answer"] = value
+        else:
+            remaining.append(value)
+            remaining_numbers.append(number)
+    return question_numbers, tuple(remaining), tuple(remaining_numbers)
 
 
 def _parse_payload(

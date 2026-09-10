@@ -337,3 +337,177 @@ def test_local_image_artifact_requires_matching_source_ownership(owner, expected
     assert preview["source_quality_issues"] == (
         [] if expected else ["missing_local_image_artifact"]
     )
+
+
+def test_orphan_shared_context_cannot_hide_covered_source():
+    manifest = build_source_units("1.A 2.B")
+    payload = _payload(
+        questions=[_question("q2", 4, 7)],
+        shared=[{"id": "c", "range": _range("u000001", 0, end=3)}],
+    )
+    with pytest.raises(SourceSpanValidationError, match="SPLIT_SOURCE_INVALID"):
+        validate_split_spans(manifest, payload)
+
+
+def test_direct_answer_cannot_bypass_duplicate_source_numbers():
+    manifest = build_source_units("1.A 1.B Ans1")
+    first = _question("q1", 0, 3, number="1")
+    first["answer_range"] = _range("u000001", 8, end=12)
+    spans = validate_split_spans(
+        manifest, _payload(questions=[first, _question("q2", 4, 7, number="1")])
+    )
+    assert [item["answer"] for item in reconstruct_questions(manifest, spans)] == [
+        None,
+        None,
+    ]
+    assert [item.text for item in spans.unmatched_answer_ranges] == ["Ans1"]
+
+
+def test_model_question_numbers_do_not_override_source_numbers():
+    manifest = build_source_units("1.A 2.B Ans2")
+    payload = _payload(
+        questions=[
+            _question("q1", 0, 3, number="2"),
+            _question("q2", 4, 7, number="1"),
+        ],
+        unmatched=[{"range": _range("u000001", 8, end=12), "question_no": "2"}],
+    )
+    spans = validate_split_spans(manifest, payload)
+    preview = reconstruct_questions(manifest, spans)
+    assert [item["number"] for item in preview] == ["1", "2"]
+    assert [item["answer"] for item in preview] == [None, "Ans2"]
+
+
+def test_direct_and_unmatched_answers_share_one_uniqueness_check():
+    manifest = build_source_units("1.Q 1.B 1.C")
+    question = _question("q", 0, 3, number="1")
+    question["answer_range"] = _range("u000001", 4, end=7)
+    payload = _payload(
+        questions=[question],
+        unmatched=[
+            {"range": _range("u000001", 8, end=11), "question_no": "1"},
+        ],
+    )
+    spans = validate_split_spans(manifest, payload)
+    assert reconstruct_questions(manifest, spans)[0]["answer"] is None
+    assert [item.text for item in spans.unmatched_answer_ranges] == ["1.B", "1.C"]
+
+
+def test_unique_direct_answer_still_has_verified_source_evidence():
+    manifest = build_source_units("1.A Ans1")
+    question = _question("q", 0, 3, number="1")
+    question["answer_range"] = _range("u000001", 4, end=8)
+    spans = validate_split_spans(manifest, _payload(questions=[question]))
+    assert reconstruct_questions(manifest, spans)[0]["answer"] == "Ans1"
+    assert spans.unmatched_answer_ranges == ()
+
+
+def test_unverifiable_question_numbers_leave_answers_unmatched():
+    manifest = build_source_units("A B Ans1")
+    spans = validate_split_spans(
+        manifest,
+        _payload(
+            questions=[
+                _question("q1", 0, 1, number="1"),
+                _question("q2", 2, 3, number="2"),
+            ],
+            unmatched=[{"range": _range("u000001", 4, end=8), "question_no": "1"}],
+        ),
+    )
+    preview = reconstruct_questions(manifest, spans)
+    assert [item["number"] for item in preview] == [None, None]
+    assert [item["answer"] for item in preview] == [None, None]
+    assert [item.text for item in spans.unmatched_answer_ranges] == ["Ans1"]
+
+
+def test_model_answer_number_does_not_override_source_number():
+    manifest = build_source_units("1.A Ans2")
+    spans = validate_split_spans(
+        manifest,
+        _payload(
+            questions=[_question("q", 0, 3, number="1")],
+            unmatched=[{"range": _range("u000001", 4, end=8), "question_no": "1"}],
+        ),
+    )
+    assert reconstruct_questions(manifest, spans)[0]["answer"] is None
+    assert spans.unmatched_answer_question_numbers == ("2",)
+
+
+def test_misassigned_direct_answer_is_retained_for_human_association():
+    manifest = build_source_units("1.A 2.B Ans2")
+    first = _question("q1", 0, 3, number="1")
+    first["answer_range"] = _range("u000001", 8, end=12)
+    spans = validate_split_spans(
+        manifest, _payload(questions=[first, _question("q2", 4, 7, number="2")])
+    )
+    assert [item["answer"] for item in reconstruct_questions(manifest, spans)] == [
+        None,
+        None,
+    ]
+    assert [item.text for item in spans.unmatched_answer_ranges] == ["Ans2"]
+
+
+def test_duplicate_source_numbers_cannot_be_disambiguated_by_model_labels():
+    manifest = build_source_units("1.A 1.B Ans1")
+    spans = validate_split_spans(
+        manifest,
+        _payload(
+            questions=[
+                _question("q1", 0, 3, number="1"),
+                _question("q2", 4, 7, number="2"),
+            ],
+            unmatched=[{"range": _range("u000001", 8, end=12), "question_no": "1"}],
+        ),
+    )
+    assert [item["answer"] for item in reconstruct_questions(manifest, spans)] == [
+        None,
+        None,
+    ]
+    assert [item.text for item in spans.unmatched_answer_ranges] == ["Ans1"]
+
+
+@pytest.mark.parametrize("answer", ["1", "1.5", "1:2", "答案：1", "Ans1.5"])
+def test_numeric_answer_values_are_not_question_number_evidence(answer):
+    source = "1.A " + answer
+    spans = validate_split_spans(
+        build_source_units(source),
+        _payload(
+            questions=[_question("q", 0, 3, number="1")],
+            unmatched=[
+                {"range": _range("u000001", 4, end=len(source)), "question_no": "1"}
+            ],
+        ),
+    )
+    assert spans.question_ranges["q"]["answer"] is None
+    assert spans.unmatched_answer_question_numbers == (None,)
+
+
+@pytest.mark.parametrize(
+    "source,stem_end,total,number",
+    [
+        ("１．A Ans1", 3, 8, "1"),
+        ("第1题A Ans1", 4, 9, "1"),
+        ("(1)A Ans1", 4, 9, "1"),
+        ("一、A 一、B", 3, 7, "一"),
+    ],
+)
+def test_explicit_source_labels_are_canonicalized_without_changing_offsets(
+    source, stem_end, total, number
+):
+    manifest = build_source_units(source)
+    spans = validate_split_spans(
+        manifest,
+        _payload(
+            questions=[_question("q", 0, stem_end, number="999")],
+            unmatched=[
+                {
+                    "range": _range("u000001", stem_end + 1, end=total),
+                    "question_no": "999",
+                }
+            ],
+        ),
+    )
+    assert reconstruct_questions(manifest, spans)[0]["number"] == number
+    assert spans.question_ranges["q"]["answer"] is not None
+    assert spans.question_ranges["q"]["stem"].end == stem_end
+    assert "".join(unit.raw_text for unit in manifest.units) == source

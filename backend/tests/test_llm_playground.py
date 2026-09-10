@@ -328,6 +328,7 @@ async def test_schema_validity_is_not_json_validity(
         ("unknown_unit", "SPLIT_SOURCE_INVALID"),
         ("gap", "SPLIT_COVERAGE_GAP"),
         ("overlap", "SPLIT_SOURCE_INVALID"),
+        ("orphan_shared", "SPLIT_SOURCE_INVALID"),
         ("incomplete", "SPLIT_BOUNDARY_INCOMPLETE"),
     ],
 )
@@ -349,10 +350,20 @@ async def test_invalid_source_is_not_repaired_retried_or_persisted(
         question["stem_range"]["end_offset"] = 2
     elif fault == "overlap":
         document["questions"].append({**question, "id": "q2"})
+    elif fault == "orphan_shared":
+        document["shared_contexts"] = [
+            {"id": "c", "range": dict(question["stem_range"])}
+        ]
+        question["stem_range"].update(start_offset=4, end_offset=7)
     else:
         question["complete"] = False
     gateway = Gateway(json.dumps(document))
-    result = await _evaluate(db_session, draft.id, gateway=gateway)
+    result = await _evaluate(
+        db_session,
+        draft.id,
+        gateway=gateway,
+        content="1.A 2.B" if fault == "orphan_shared" else "1.A",
+    )
     assert result.json_valid and not result.schema_valid
     assert result.error_code == code and result.parsed_json is None
     assert len(gateway.calls) == 1
@@ -831,3 +842,39 @@ async def test_upstream_rate_limit_preserves_safe_retry_after(
     error = response.json()["error"]
     assert error["retryable"] is True and error["retry_after_ms"] == 60_000
     assert len(gateway.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_direct_answer_remains_visible_in_sandbox_preview(
+    db_session, monkeypatch
+):
+    draft = await _seed(db_session, monkeypatch)
+    document = _document()
+    first = document["questions"][0]
+    second = json.loads(json.dumps(first))
+    second["id"] = "q2"
+    second["stem_range"].update(start_offset=4, end_offset=7)
+    document["questions"].append(second)
+    first["answer_range"] = {
+        "start_unit_id": "u000001",
+        "start_offset": 8,
+        "end_unit_id": "u000001",
+        "end_offset": 12,
+    }
+    result = await _evaluate(
+        db_session,
+        draft.id,
+        content="1.A 1.B Ans1",
+        gateway=Gateway(json.dumps(document)),
+    )
+    assert result.json_valid and result.schema_valid
+    assert [item["answer"] for item in result.parsed_json["questions"]] == [None, None]
+    assert result.parsed_json["unmatched_answer_ranges"] == [
+        {
+            "start": 8,
+            "end": 12,
+            "unit_ids": ["u000001"],
+            "text": "Ans1",
+            "number": "1",
+        }
+    ]
