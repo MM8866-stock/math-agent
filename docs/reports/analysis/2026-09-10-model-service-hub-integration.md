@@ -210,9 +210,9 @@ git diff --check
 - API 与 Celery worker 同时将 httpx/httpcore/OpenAI SDK 日志提高到 Warning，避免 SDK
   调试日志记录 URL、请求正文或响应摘要。
 
-GREEN（2026-09-10）：A6 focused、A4/A5 网关、设置 API、导入快照和迁移回归共
-370 passed；当时迁移 head 为 `0029_model_call_attempts`。当前 head 已由 A5 的安全恢复
-补充迁移推进为 `0030_diagnostic_reserved_lease`，待 A6 顺序复验时一并覆盖。
+GREEN（2026-09-10）：A6 focused、A4/A5 网关、设置 API、导入快照和迁移回归在
+`0030_diagnostic_reserved_lease` 当前迁移 head 上共 373 passed。静态检查、Alembic
+head 和 `git diff --check` 亦通过；此前以 0029 为 head 的 370 项历史结果只保留追溯价值。
 
 ```sh
 .venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
@@ -226,7 +226,8 @@ GREEN（2026-09-10）：A6 focused、A4/A5 网关、设置 API、导入快照和
   tests/test_audit_service.py tests/test_diagnostic_limits.py \
   tests/test_import_embedding_snapshot.py tests/test_model_hub_gate_contracts.py \
   tests/test_settings_api.py tests/model_hub_support.py \
-  alembic/versions/0029_model_call_attempts.py
+  alembic/versions/0029_model_call_attempts.py \
+  alembic/versions/0030_diagnostic_reserved_lease.py
 .venv/bin/alembic heads
 git diff --check
 ```

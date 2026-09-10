@@ -25,7 +25,7 @@
 | A3 跨版本发布与可靠重建切换 | 已验证 | `8c216a3`、`3baf23c`；隔离 PostgreSQL 的发布并发、切换、outbox、迁移与刷新路径共 94 passed，包含 P2 deadline 与 P5 三次重做边界，`ruff check app/` 通过。 |
 | A4 安全出站与部署目标登记 | 已验证 | `578d121`；公网/受限内网分流、每次 DNS 固定、TLS Host/SNI、禁止重定向与目标撤销均由隔离聚焦测试覆盖；当前合并基线复验（含 embedding repository）276 passed，`ruff check app/` 通过。 |
 | A5 诊断并发与持久预算 | 已验证 | `02a8207`、`bbfca27`；真实 PostgreSQL/Redis DB 14 覆盖账本原子性、发送 CAS、unknown 结算、许可/频率及 API 服务接线，并以 0030 持久租约证据安全回收未 dispatch 的过期预留；A5 聚焦 17 passed，当前 A4/A5/A6 受影响回归 303 passed。 |
-| A6 调用元数据与隐私审计底座 | 待当前基线复验 | `e33d8d9`；0029 建立无正文的 append-only 调用尝试记录、网关分类和受控维护角色围栏；历史隔离回归 370 passed，当前迁移 head 为 A5 补充的 `0030_diagnostic_reserved_lease`。 |
+| A6 调用元数据与隐私审计底座 | 已验证 | `e33d8d9`；0029 建立无正文的 append-only 调用尝试记录、网关分类和受控维护角色围栏；在 A5 补充的 `0030_diagnostic_reserved_lease` 当前迁移 head 上，隔离 PostgreSQL 联合回归 373 passed，静态检查、迁移 head 与差异检查通过。 |
 | A7–A10 | 未标记为已验证 | 不以任何未提交改动或局部 collect 成功判作完成；依赖按下文闸门执行。 |
 | B1–B9 | 等待 A10 | 不得在底座联合验收前冻结或调用正式 LLM 路径。 |
 | C1–C2 | 等待 B9 | 必须消费 A6/B9 的真实脱敏调用元数据，不预造指标口径。 |
