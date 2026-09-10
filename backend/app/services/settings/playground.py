@@ -1,31 +1,54 @@
-"""管理员向量试算：固定配置快照、限额出站且绝不写入业务题库。"""
+"""管理员试算：固定配置快照、限额出站且绝不写入业务题库。"""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import math
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Literal
+from typing import AsyncContextManager, Callable, Literal
 
 import httpx
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import Identity
+from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDDING_PURPOSE
 from app.clients.embedding_validation import is_valid_embedding_vector
 from app.clients.provider_gateway import BoundedResponse, ModelProviderHttpGateway
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.review_policy import ReviewPolicy
+from app.llm.contracts import MAX_PRODUCTION_SPLIT_PAYLOAD_BYTES, PRODUCTION_SPLIT_JSON_SCHEMA
+from app.llm.execution import (
+    MAX_LLM_INPUT_UNITS,
+    DatabaseLlmDiagnosticAdmission,
+    DatabaseLlmExecutionAdmission,
+    LlmCallContext,
+    execute_llm_diagnostic,
+)
+from app.llm.models import LlmCompletion, Message
+from app.llm.prompts import build_production_split_system_prompt
 from app.schemas.model_hub import (
     EmbeddingSimilarityDto,
     EmbeddingSimilarityRequest,
     EmbeddingSimilarityThresholdsDto,
+    LlmPlaygroundRequest,
+    LlmPlaygroundResult,
+)
+from app.services.imports.llm_snapshot import LlmBindingSnapshot
+from app.services.imports.source_spans import (
+    ResolvedRange,
+    SourceManifest,
+    SourceSpanValidationError,
+    build_source_units,
+    reconstruct_questions,
+    validate_split_spans,
 )
 from app.services.questions.embedding_text import build_embedding_text
 from app.services.questions.embeddings import (
@@ -43,8 +66,14 @@ from app.services.settings.diagnostic_limits import (
     diagnostic_request_hash,
     execute_diagnostic_attempt,
 )
+from app.services.settings.llm_bindings import (
+    LlmExecutionTarget,
+    load_llm_playground_execution_target,
+    select_llm_playground_snapshot,
+)
 from app.services.settings.purpose_controls import check_snapshot_admission
 from app.utils.errors import BusinessError, ErrorCode
+from app.database import AsyncSessionLocal
 
 
 _ALLOWED_BINDING_STATUSES = {
@@ -512,3 +541,213 @@ _embedding_playground_service = EmbeddingPlaygroundService()
 
 def get_embedding_playground_service() -> EmbeddingPlaygroundService:
     return _embedding_playground_service
+
+
+_LLM_PLAYGROUND_TOTAL_TIMEOUT_SECONDS = 30
+
+
+class _LlmPlaygroundAdmission(DatabaseLlmExecutionAdmission):
+    """Use B2's short telemetry sessions, but admit only the chosen sandbox draft."""
+
+    async def load_target(
+        self, snapshot: LlmBindingSnapshot, *, use_fallback: bool,
+    ) -> LlmExecutionTarget:
+        if use_fallback:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "Playground fallback is not allowed")
+        async with self._session_factory() as session:
+            return await load_llm_playground_execution_target(session, snapshot)
+
+
+class LlmPlaygroundService:
+    """One in-memory source window; only A5/A6 metadata may be persisted."""
+
+    def __init__(
+        self, *,
+        session_factory: Callable[[], AsyncContextManager[AsyncSession]] = AsyncSessionLocal,
+    ) -> None:
+        self._session_factory = session_factory
+
+    async def evaluate_split(
+        self,
+        db: AsyncSession,
+        *,
+        body: LlmPlaygroundRequest,
+        actor: Identity,
+        gateway: ModelProviderHttpGateway,
+        diagnostic_limiter: DiagnosticLimiter | None,
+        client_ip: str | None,
+    ) -> LlmPlaygroundResult:
+        if actor.role is not UserRole.admin:
+            raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
+        if diagnostic_limiter is None:
+            raise BusinessError(
+                ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
+                "LLM playground diagnostic admission is unavailable",
+            )
+        started_at = time.monotonic()
+        deadline = started_at + _LLM_PLAYGROUND_TOTAL_TIMEOUT_SECONDS
+        utc_deadline = datetime.now(timezone.utc) + timedelta(seconds=_LLM_PLAYGROUND_TOTAL_TIMEOUT_SECONDS)
+        try:
+            async with asyncio.timeout(_LLM_PLAYGROUND_TOTAL_TIMEOUT_SECONDS):
+                manifest = build_source_units(body.content)
+                messages = _llm_playground_messages(manifest)
+                snapshot = await _load_llm_playground_snapshot(db, body.binding_id, deadline=utc_deadline)
+                context = LlmCallContext(
+                    logical_call_id=uuid.uuid4(), diagnostic=True,
+                    budget_scope="diagnostic", deadline=deadline,
+                )
+                try:
+                    completion = await execute_llm_diagnostic(
+                        snapshot, messages, context,
+                        admission=_LlmPlaygroundAdmission(session_factory=self._session_factory),
+                        diagnostic_admission=DatabaseLlmDiagnosticAdmission(
+                            limiter=diagnostic_limiter, actor_id=actor.user_id,
+                            client_ip=client_ip, deadline=utc_deadline,
+                            session_factory=self._session_factory,
+                        ),
+                        gateway=gateway,
+                    )
+                except BusinessError as exc:
+                    if exc.code is not ErrorCode.OUTPUT_TRUNCATED:
+                        raise
+                    # A byte-bounded gateway cannot expose a partial JSON body.
+                    # Return explicit truncation, not a fabricated successful preview.
+                    return _llm_playground_result(
+                        snapshot, manifest, completion=None, started_at=started_at,
+                    )
+                result = _llm_playground_result(snapshot, manifest, completion=completion, started_at=started_at)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                return result
+        except TimeoutError:
+            await _rollback_safely(db)
+            raise BusinessError(ErrorCode.UPSTREAM_TIMEOUT, "LLM playground request timed out") from None
+        except SQLAlchemyError as exc:
+            await _rollback_safely(db)
+            code = ErrorCode.UPSTREAM_TIMEOUT if _is_database_timeout(exc) else ErrorCode.CONFIG_UNAVAILABLE
+            raise BusinessError(code, "LLM playground configuration is unavailable") from None
+
+
+async def _load_llm_playground_snapshot(
+    db: AsyncSession, binding_id: uuid.UUID, *, deadline: datetime,
+) -> LlmBindingSnapshot:
+    try:
+        await _set_snapshot_transaction_deadline(db, deadline=deadline)
+        return await db.run_sync(lambda session: select_llm_playground_snapshot(session, binding_id))
+    finally:
+        # Selection creates no activation evidence, references or business rows.
+        # Release every SELECT lock before A5 budget work or network dispatch.
+        await _rollback_safely(db)
+
+
+def _llm_playground_messages(manifest: SourceManifest) -> list[Message]:
+    messages = [
+        {"role": "system", "content": build_production_split_system_prompt()},
+        {"role": "user", "content": json.dumps({
+            "response_schema": PRODUCTION_SPLIT_JSON_SCHEMA,
+            **manifest.to_prompt_payload(),
+        }, ensure_ascii=False, separators=(",", ":"))},
+    ]
+    try:
+        units = len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except UnicodeError:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "LLM playground input is invalid") from None
+    if units > MAX_LLM_INPUT_UNITS:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "LLM playground input exceeds the total token limit")
+    return messages
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("Non-finite JSON number")
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _preview_source_range(value: ResolvedRange) -> dict[str, object]:
+    return {"start": value.start, "end": value.end, "unit_ids": list(value.unit_ids), "text": value.text}
+
+
+def _llm_playground_result(
+    snapshot: LlmBindingSnapshot,
+    manifest: SourceManifest,
+    *,
+    completion: LlmCompletion | None,
+    started_at: float,
+) -> LlmPlaygroundResult:
+    output = completion.content if completion is not None else ""
+    invalid_unicode = False
+    try:
+        encoded = output.encode("utf-8")
+    except UnicodeError:
+        invalid_unicode = True
+        encoded = output.encode("utf-8", errors="replace")
+    truncated = (completion is None or completion.output_truncated
+                 or len(encoded) > MAX_PRODUCTION_SPLIT_PAYLOAD_BYTES)
+    output = encoded[:MAX_PRODUCTION_SPLIT_PAYLOAD_BYTES].decode("utf-8", errors="ignore")
+    json_valid = False
+    schema_valid = False
+    preview = None
+    code = "OUTPUT_TRUNCATED" if truncated else "SPLIT_SCHEMA_INVALID"
+    try:
+        if invalid_unicode:
+            raise ValueError("Invalid output encoding")
+        parsed = json.loads(output, parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_object)
+        json_valid = True
+    except (ValueError, RecursionError):
+        parsed = None
+    if json_valid and not truncated:
+        try:
+            # An empty intermediate production window is not a successful trial.
+            if not isinstance(parsed, dict) or not parsed.get("questions"):
+                raise SourceSpanValidationError("SPLIT_SCHEMA_INVALID")
+            spans = validate_split_spans(manifest, parsed)
+            questions = reconstruct_questions(manifest, spans)
+            preview = {
+                "questions": questions,
+                "source_unit_version": manifest.unit_version,
+                "source_sha256": manifest.source_sha256,
+                "excluded_ranges": [
+                    {**_preview_source_range(value), "reason": item.reason}
+                    for item, value in zip(spans.document.excluded_ranges, spans.excluded_ranges, strict=True)
+                ],
+                "unmatched_answer_ranges": [
+                    {**_preview_source_range(value), "number": number}
+                    for number, value in zip(spans.unmatched_answer_question_numbers, spans.unmatched_answer_ranges, strict=True)
+                ],
+            }
+            result_identity = {
+                "binding_id": str(snapshot.binding_id), "revision_id": str(snapshot.provider_revision_id),
+                "config_version": snapshot.config_version, "parameters": snapshot.parameters,
+                "prompt_version": snapshot.prompt_version, "output_schema_version": snapshot.output_schema_version,
+                "source_sha256": manifest.source_sha256, "source_unit_version": manifest.unit_version,
+                "boundaries": spans.document.model_dump(mode="json"),
+            }
+            preview["result_hash"] = hashlib.sha256(
+                json.dumps(result_identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            schema_valid, code = True, None
+        except SourceSpanValidationError as exc:
+            code = "SPLIT_SOURCE_INVALID" if exc.code == "OVERLAPPING_RANGES" else exc.code
+    return LlmPlaygroundResult(
+        binding_id=snapshot.binding_id, revision_id=snapshot.provider_revision_id,
+        config_version=snapshot.config_version, prompt_version=snapshot.prompt_version,
+        output_schema_version=snapshot.output_schema_version,
+        output=output, parsed_json=preview, json_valid=json_valid, schema_valid=schema_valid,
+        output_truncated=truncated, error_code=code,
+        tokens_used=completion.metrics.total_tokens if completion is not None else None,
+        duration_ms=max(0, round((time.monotonic() - started_at) * 1000)),
+    )
+
+
+_llm_playground_service = LlmPlaygroundService()
+
+
+def get_llm_playground_service() -> LlmPlaygroundService:
+    return _llm_playground_service

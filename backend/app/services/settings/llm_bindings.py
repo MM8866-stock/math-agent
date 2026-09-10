@@ -85,6 +85,13 @@ _LLM_BINDING_VERSION_LOCKS = {
 _LLM_DIAGNOSTIC_MINIMUM_UNITS = 256
 _LLM_DIAGNOSTIC_MAX_OUTPUT_TOKENS = 2_048
 _LLM_DIAGNOSTIC_MAX_INPUT_UNITS = 8_192
+_PLAYGROUND_TESTABLE_STATUSES = frozenset(
+    {
+        ModelBindingStatus.draft,
+        ModelBindingStatus.ready,
+        ModelBindingStatus.active,
+    }
+)
 _LLM_PROBE_USER_MESSAGE = (
     "Return the smallest valid JSON object for the configured response contract."
 )
@@ -951,6 +958,160 @@ async def load_llm_execution_target(
             snapshot,
             use_fallback=use_fallback,
         )
+    )
+
+
+def select_llm_playground_snapshot(
+    db: Session,
+    binding_id: uuid.UUID,
+) -> LlmBindingSnapshot:
+    """Freeze one analyzer binding for an in-memory administrator trial.
+
+    A draft is deliberately testable here, just as it is by the binding probe,
+    but this function never changes its lifecycle state or creates activation
+    evidence.  That separation prevents a successful sandbox response from
+    being mistaken for the required formal binding test.  The current purpose
+    control is still checked so disabling the analyzer stops all new egress.
+    """
+
+    if not isinstance(binding_id, uuid.UUID):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "LLM playground binding is invalid")
+    selection = resolve_purpose(db, LLM_ANALYZER_PURPOSE)
+    check_admission(db, selection)
+    binding = db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "LLM playground binding was not found")
+    if binding.purpose != LLM_ANALYZER_PURPOSE:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "LLM playground requires an analyzer binding",
+        )
+    if binding.status not in _PLAYGROUND_TESTABLE_STATUSES:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "LLM playground binding is not testable in its current status",
+        )
+    checked_binding, revision = check_snapshot_admission(
+        db,
+        purpose=LLM_ANALYZER_PURPOSE,
+        binding_id=binding.id,
+        provider_revision_id=binding.provider_revision_id,
+    )
+    if checked_binding.status not in _PLAYGROUND_TESTABLE_STATUSES:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "LLM playground binding is not testable in its current status",
+        )
+    parameters, prompt_version, output_schema_version = _binding_contract(checked_binding)
+    return LlmBindingSnapshot(
+        purpose=LLM_ANALYZER_PURPOSE,
+        binding_id=checked_binding.id,
+        config_version=checked_binding.config_version,
+        provider_revision_id=revision.id,
+        provider_revision_version=revision.provider_version,
+        model=checked_binding.model_name,
+        parameters=parameters.model_dump(mode="json"),
+        prompt_version=prompt_version,
+        output_schema_version=output_schema_version,
+        # The B3 sandbox must test only the selected target; B2 then rejects
+        # any automatic fallback because its diagnostic context is explicit.
+        fallback=None,
+    )
+
+
+def load_llm_playground_execution_target_sync(
+    db: Session,
+    snapshot: LlmBindingSnapshot,
+) -> LlmExecutionTarget:
+    """Admit a frozen draft/ready/active analyzer target for one B3 attempt.
+
+    Unlike the persistent-task loader, this admission intentionally accepts a
+    selected draft.  It still consumes the current purpose control, exact
+    provider/revision availability, and every immutable snapshot field for
+    every actual outbound attempt.  The implicit read transaction is always
+    released before the network layer receives the in-memory credential.
+    """
+
+    if db.in_transaction():
+        raise RuntimeError(
+            "load_llm_playground_execution_target requires a dedicated session "
+            "without an active transaction"
+        )
+    if not isinstance(snapshot, LlmBindingSnapshot) or snapshot.purpose != LLM_ANALYZER_PURPOSE:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "LLM playground snapshot is invalid")
+    if snapshot.fallback is not None:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "LLM playground fallback is not allowed")
+    try:
+        selection = resolve_purpose(db, LLM_ANALYZER_PURPOSE)
+        check_admission(db, selection)
+        binding, revision = check_snapshot_admission(
+            db,
+            purpose=LLM_ANALYZER_PURPOSE,
+            binding_id=snapshot.binding_id,
+            provider_revision_id=snapshot.provider_revision_id,
+        )
+        if binding.status not in _PLAYGROUND_TESTABLE_STATUSES:
+            raise BusinessError(
+                ErrorCode.CONFIG_DISABLED,
+                "LLM playground binding is no longer testable",
+            )
+        parameters, prompt_version, output_schema_version = _binding_contract(binding)
+        frozen_parameters = parameters.model_dump(mode="json")
+        if (
+            binding.config_version != snapshot.config_version
+            or binding.provider_revision_id != snapshot.provider_revision_id
+            or revision.provider_version != snapshot.provider_revision_version
+            or binding.model_name != snapshot.model
+            or frozen_parameters != snapshot.parameters
+            or prompt_version != snapshot.prompt_version
+            or output_schema_version != snapshot.output_schema_version
+        ):
+            raise BusinessError(
+                ErrorCode.CONFIG_DISABLED,
+                "LLM playground snapshot is no longer current",
+            )
+        try:
+            credential = decrypt_secret_with_rotation(revision.api_key_ciphertext).plaintext
+        except (ModelSecretConfigurationError, ModelSecretDecryptionError, UnicodeDecodeError):
+            raise BusinessError(
+                ErrorCode.MODEL_NOT_CONFIGURED,
+                "LLM playground credential is unavailable",
+            ) from None
+        if credential_required(revision.api_base_url) and not credential.strip():
+            raise BusinessError(
+                ErrorCode.MODEL_NOT_CONFIGURED,
+                "LLM playground credential is unavailable",
+            )
+        return LlmExecutionTarget(
+            provider_id=binding.provider_id,
+            provider_version=revision.provider_version,
+            provider_revision_id=revision.id,
+            api_base_url=revision.api_base_url,
+            api_key=credential,
+            model_name=binding.model_name,
+            parameters=frozen_parameters,
+            prompt_version=prompt_version,
+            output_schema_version=output_schema_version,
+            is_fallback=False,
+        )
+    finally:
+        if db.in_transaction():
+            db.rollback()
+
+
+async def load_llm_playground_execution_target(
+    db: AsyncSession,
+    snapshot: LlmBindingSnapshot,
+) -> LlmExecutionTarget:
+    """Async short-session counterpart used by B3's executor admission."""
+
+    return await db.run_sync(
+        lambda session: load_llm_playground_execution_target_sync(session, snapshot)
     )
 
 

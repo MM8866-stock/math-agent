@@ -422,6 +422,7 @@ class _FailureKind(StrEnum):
     UNAUTHORIZED = "unauthorized"
     FORBIDDEN = "forbidden"
     TLS = "tls"
+    OUTPUT_TRUNCATED = "output_truncated"
     REJECTED = "rejected"
 
 
@@ -490,6 +491,8 @@ def _classify_failure(error: Exception) -> _Failure:
         return _Failure(_FailureKind.TIMEOUT)
     if isinstance(error, ValueError) and str(error) == "tls_error":
         return _Failure(_FailureKind.TLS)
+    if isinstance(error, ValueError) and str(error) == "response_too_large":
+        return _Failure(_FailureKind.OUTPUT_TRUNCATED)
     if isinstance(error, (httpx.NetworkError, httpx.TransportError, OSError)):
         return _Failure(_FailureKind.TEMPORARY)
     return _Failure(_FailureKind.REJECTED)
@@ -525,6 +528,11 @@ def _safe_execution_error(failure: _Failure) -> BusinessError:
         return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider operation was rejected")
     if failure.kind is _FailureKind.TLS:
         return BusinessError(ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM provider TLS verification failed")
+    if failure.kind is _FailureKind.OUTPUT_TRUNCATED:
+        return BusinessError(
+            ErrorCode.OUTPUT_TRUNCATED,
+            "LLM provider response exceeded the bounded output limit",
+        )
     if failure.kind is _FailureKind.REJECTED:
         return BusinessError(ErrorCode.UPSTREAM_ERROR, "LLM provider rejected the request")
     return BusinessError(ErrorCode.UPSTREAM_ERROR, "LLM provider is temporarily unavailable")
@@ -682,6 +690,7 @@ def _completion_from_response(
     assert isinstance(content, str)
     return LlmCompletion(
         content=content,
+        output_truncated=payload["choices"][0].get("finish_reason") == "length",
         metrics=_prompt_metrics(
             snapshot=snapshot,
             target=target,

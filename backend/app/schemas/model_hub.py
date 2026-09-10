@@ -277,3 +277,66 @@ class EmbeddingSimilarityDto(_StrictModelHubModel):
     is_calibrated: Literal[False] = False
     calibration_id: uuid.UUID | None = None
     notice: str = Field(min_length=1, max_length=512, strict=True)
+
+
+class LlmPlaygroundRequest(_StrictModelHubModel):
+    """One administrator-only, in-memory structured-splitting trial.
+
+    The request deliberately carries neither a provider reference nor prompt,
+    model, credential, output budget, or rendering option.  Those values are
+    frozen by the selected analyzer binding and the server-side B3 contract.
+    """
+
+    binding_id: uuid.UUID
+    content: StrictStr = Field(min_length=1, max_length=8_000)
+    mode: Literal["split"] = "split"
+
+    @field_validator("content")
+    @classmethod
+    def validate_playground_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("playground content must not be blank")
+        return value
+
+
+_LlmPlaygroundErrorCode = Literal[
+    "OUTPUT_TRUNCATED",
+    "SPLIT_SCHEMA_INVALID",
+    "SPLIT_SOURCE_INVALID",
+    "SPLIT_COVERAGE_GAP",
+    "SPLIT_BOUNDARY_INCOMPLETE",
+]
+
+
+class LlmPlaygroundResult(_StrictModelHubModel):
+    """A bounded evaluation result; it never represents a persisted split."""
+
+    binding_id: uuid.UUID
+    revision_id: uuid.UUID
+    config_version: StrictInt = Field(ge=1)
+    prompt_version: StrictStr = Field(min_length=1, max_length=128)
+    output_schema_version: StrictStr = Field(min_length=1, max_length=128)
+    evaluation_only: Literal[True] = True
+    # ``output`` is request-scoped only.  The service enforces the one-MiB
+    # UTF-8 wire boundary before constructing this DTO.
+    output: StrictStr = Field(max_length=1_048_576)
+    # For a valid result this is reconstructed from local source units, never
+    # a direct echo of provider-authored body fields.
+    parsed_json: dict[str, Any] | None = None
+    json_valid: StrictBool
+    schema_valid: StrictBool
+    output_truncated: StrictBool = False
+    error_code: _LlmPlaygroundErrorCode | None = None
+    tokens_used: StrictInt | None = Field(default=None, ge=0)
+    duration_ms: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_result_state(self):
+        if self.schema_valid and (not self.json_valid or self.error_code is not None):
+            raise ValueError("valid playground schema result has an invalid state")
+        if self.output_truncated:
+            if self.error_code != "OUTPUT_TRUNCATED" or self.schema_valid:
+                raise ValueError("truncated playground result has an invalid state")
+        elif self.error_code == "OUTPUT_TRUNCATED":
+            raise ValueError("output truncation must be explicit")
+        return self

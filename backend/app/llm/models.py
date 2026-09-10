@@ -124,6 +124,7 @@ class LlmCompletion:
     content: str
     metrics: LlmCallMetrics
     data: Any | None = None  # 由 complete_json 填充
+    output_truncated: bool = False  # 供应商停止于输出限制；绝不当作完整业务结果
 
 
 # --- 异常类型 ---

@@ -21,6 +21,8 @@ from app.schemas.model_hub import (
     LlmAuditorDraftCreate,
     LlmBindingPurposeResponse,
     LlmBindingResponse,
+    LlmPlaygroundRequest,
+    LlmPlaygroundResult,
     ModelBindingActivateRequest,
     ModelDiscoveryDto,
     ModelProviderPresetDto,
@@ -67,7 +69,9 @@ from app.services.settings.model_discovery import (
 )
 from app.services.settings.playground import (
     EmbeddingPlaygroundService,
+    LlmPlaygroundService,
     get_embedding_playground_service,
+    get_llm_playground_service,
 )
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
@@ -90,7 +94,7 @@ from app.services.settings.diagnostic_limits import (
 from app.services.settings.runtime_selection import runtime_selection_cache
 from app.models.model_binding import ModelBinding
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
-from app.utils.errors import ErrorCode, error_response
+from app.utils.errors import BusinessError, ErrorCode, error_response, http_status_for
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
@@ -414,6 +418,67 @@ async def post_embedding_similarity(
         diagnostic_limiter=diagnostic_limiter,
         client_ip=trusted_client_ip(request),
     )
+
+
+def _llm_playground_error(request: Request, exc: BusinessError) -> JSONResponse:
+    """Only local classifications, never validator input or provider bodies."""
+
+    retry_after_ms = exc.details.get("retry_after_ms") if isinstance(exc.details, dict) else None
+    if isinstance(retry_after_ms, bool) or not isinstance(retry_after_ms, int) or retry_after_ms < 0:
+        retry_after_ms = None
+    return JSONResponse(
+        status_code=422 if exc.code is ErrorCode.VALIDATION_ERROR else http_status_for(exc.code),
+        content={"error": {
+            "code": exc.code.value,
+            "message": exc.message,
+            "retryable": exc.code in {
+                ErrorCode.RATE_LIMITED, ErrorCode.UPSTREAM_ERROR, ErrorCode.UPSTREAM_TIMEOUT,
+                ErrorCode.CONFIG_UNAVAILABLE, ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
+                ErrorCode.CALL_TELEMETRY_UNAVAILABLE, ErrorCode.LLM_SERVICE_UNAVAILABLE,
+            },
+            "retry_after_ms": retry_after_ms,
+            "request_id": getattr(request.state, "request_id", None) or str(uuid.uuid4()),
+        }},
+    )
+
+
+@router.post(
+    "/playground/llm-test",
+    response_model=LlmPlaygroundResult,
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": LlmPlaygroundRequest.model_json_schema()}},
+    }},
+)
+async def post_llm_playground(
+    request: Request,
+    gateway=Depends(get_model_http_gateway),
+    diagnostic_limiter: DiagnosticLimiter = Depends(get_diagnostic_limiter),
+    playground_service: LlmPlaygroundService = Depends(get_llm_playground_service),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    # Authenticate first, then cap the actual stream (not just Content-Length).
+    # Parsing here keeps both malformed JSON and unknown field names out of
+    # FastAPI's default validation-error bodies.
+    raw_body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(raw_body) + len(chunk) > 64 * 1024:
+                raise ValueError("request body exceeds the playground limit")
+            raw_body.extend(chunk)
+        body = LlmPlaygroundRequest.model_validate_json(raw_body)
+    except (ValueError, UnicodeError):
+        return _llm_playground_error(
+            request, BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid LLM playground request"),
+        )
+    try:
+        return await playground_service.evaluate_split(
+            db, body=body, actor=actor, gateway=gateway,
+            diagnostic_limiter=diagnostic_limiter, client_ip=trusted_client_ip(request),
+        )
+    except BusinessError as exc:
+        return _llm_playground_error(request, exc)
 
 
 @router.post(
