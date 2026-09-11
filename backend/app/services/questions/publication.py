@@ -429,6 +429,7 @@ def _publication_evidence(
         "candidate_version": snapshot.candidate_version,
         "corpus_revision": snapshot.corpus_revision,
         "embedding_pending": snapshot.embedding_pending,
+        "human_approved": snapshot.human_approved,
     }
     return result
 
@@ -648,7 +649,8 @@ def _committed_publication(
     evidence = candidate.duplicate_evidence or {}
     saved = evidence.get("publication_snapshot") or {}
     if (
-        saved.get("content_hash") != candidate.content_fingerprint
+        (saved.get("human_approved") is True) != snapshot.human_approved
+        or saved.get("content_hash") != candidate.content_fingerprint
         or candidate.content_fingerprint != snapshot.content_hash
         or candidate.version != saved.get("candidate_version", -2) + 1
     ):

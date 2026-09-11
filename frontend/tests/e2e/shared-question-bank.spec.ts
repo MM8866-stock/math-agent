@@ -4,6 +4,21 @@ import { expect, test, type Page } from '@playwright/test'
 const BASE = 'http://localhost:3000/api/v1'
 const listUrl = 'https://zujuan.xkw.com/gzsx/shijuan/?grade=10'
 
+test.beforeEach(async ({ page }) => {
+  await page.route(`${BASE}/imports/split-options`, async (route) => route.fulfill({ json: {
+    default_strategy: 'rule',
+    strategies: [{ value: 'rule', available: true, reason_code: null }, { value: 'llm', available: false, reason_code: 'LLM_IMPORT_SPLIT_DISABLED' }],
+    analyzer: null,
+    limits: null,
+  } }))
+  await page.route(`${BASE}/settings/model-bindings/llm`, async (route) => route.fulfill({ json:
+    ['llm_analyzer', 'llm_auditor'].map((purpose) => ({ purpose, mode: 'legacy', generation: 0, active: null, ready: null, draft: null, versions: [] })),
+  }))
+  await page.route(`${BASE}/settings/mineru-status`, async (route) => route.fulfill({ json: {
+    purpose: 'mineru_ocr', read_only: true, source: 'deployment', configured: false, status: 'not_configured',
+  } }))
+})
+
 async function mockEmptyImports(page: Page) {
   await page.route(`${BASE}/imports?**`, async (route) => {
     await route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20 } })
@@ -154,10 +169,12 @@ test('embedding rebuild keeps the old version active and switches after completi
   await page.route(`${BASE}/settings/model-providers`, async (route) => route.fulfill({ json: [provider] }))
   await page.route(`${BASE}/settings/model-bindings`, async (route) => route.fulfill({ json: [{
     purpose: 'question_embedding',
-    active: switched ? newBinding : oldBinding,
+    mode: 'managed',
+    generation: switched ? 2 : 1,
+    active: switched ? { ...newBinding, status: 'active', enabled: true } : oldBinding,
     ready: switched ? null : newBinding,
     draft: null,
-    versions: switched ? [{ ...oldBinding, status: 'retired', enabled: false }, newBinding] : [newBinding, oldBinding],
+    versions: switched ? [{ ...oldBinding, status: 'retired', enabled: false }, { ...newBinding, status: 'active', enabled: true }] : [newBinding, oldBinding],
     latest_rebuild: latestRebuild,
   }] }))
   await page.route(`${BASE}/settings/model-bindings/binding-new/activate`, async (route) => {
@@ -219,7 +236,7 @@ function providerDto() {
 }
 
 function binding(id: string, version: number, status: string, modelName: string) {
-  return { id, purpose: 'question_embedding', provider_id: 'provider-1', model_name: modelName, parameters: { dimension: 1024, encoding_format: 'float', batch_size: 16, max_concurrency: 2, timeout_seconds: 60, max_attempts: 3, max_input_tokens: 8192, batch_token_budget: 24000, vector_text_version: 'question-v1', api_path: '/embeddings' }, config_version: version, status, enabled: status === 'active', created_at: '2026-07-14T00:00:00Z', updated_at: '2026-07-14T00:00:00Z' }
+  return { id, purpose: 'question_embedding', provider_id: 'provider-1', model_name: modelName, parameters: { dimension: 1024, encoding_format: 'float', batch_size: 16, max_concurrency: 2, timeout_seconds: 60, max_attempts: 3, max_input_tokens: 8192, batch_token_budget: 24000, vector_text_version: 'question-v1', api_path: '/embeddings' }, config_version: version, status, namespace_state: 'trusted', enabled: status === 'active', created_at: '2026-07-14T00:00:00Z', updated_at: '2026-07-14T00:00:00Z' }
 }
 
 function rebuild(status: string, progress: number) {

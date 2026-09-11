@@ -152,6 +152,7 @@ export function resolveE2EBackendEnvironment(environment: Environment): NodeJS.P
     ...environment,
     NODE_ENV: 'test',
     ENV: 'testing',
+    DEBUG: '0',
     AUTH_BYPASS_FOR_TEST: '1',
     POSTGRES_DB: E2E_DATABASE_NAME,
     DATABASE_URL_ASYNC: databaseUrlAsync,
@@ -173,9 +174,11 @@ export function resolveE2EModelHubEnvironment(
   {
     fakeProviderPort,
     diagnosticPrefix,
+    productionProviderPort,
   }: {
     fakeProviderPort: number
     diagnosticPrefix: string
+    productionProviderPort?: number
   },
 ): NodeJS.ProcessEnv {
   if (environment[E2E_FAKE_PROVIDER_SWITCH] !== '1') {
@@ -206,10 +209,18 @@ export function resolveE2EModelHubEnvironment(
     MODEL_HUB_ENABLED: '1',
     MODEL_SECRET_ENCRYPTION_KEY: E2E_MODEL_SECRET_ENCRYPTION_KEY,
     MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]',
-    MATH_AGENT_INTRANET_ALLOWLIST: JSON.stringify([target]),
+    MATH_AGENT_INTRANET_ALLOWLIST: JSON.stringify([target, ...(productionProviderPort === undefined ? [] : [{
+      ...target, target_id: 'e2e-production-provider', hostname: 'localhost',
+      allowed_addresses: ['127.0.0.1', '::1'], port: requireFakeProviderPort(productionProviderPort),
+      allowed_operations: ['models', 'embedding', 'chat'], display_name: 'E2E Production Provider',
+    }])]),
     MODEL_HUB_TEST_REDIS_URL: diagnosticRedisUrl,
     MODEL_HUB_DIAGNOSTIC_REDIS_URL: '',
     MODEL_HUB_DIAGNOSTIC_REDIS_PREFIX: prefix,
+    MODEL_HUB_SPLIT_REDIS_URL: '',
+    MODEL_HUB_SPLIT_REDIS_PREFIX: `${prefix}:production`,
+    MODEL_HUB_E2E_NAMESPACE: prefix,
+    LLM_IMPORT_SPLIT_ENABLED: productionProviderPort === undefined ? '0' : '1',
     // The controlled request sequence reaches both the fake-upstream failure
     // and the sixth-request rate-limit state.  These values apply only to the
     // isolated DB 14 prefix, never to a development or production service.

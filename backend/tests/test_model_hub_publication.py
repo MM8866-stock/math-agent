@@ -746,6 +746,23 @@ def test_llm_gate_precedes_duplicate_route(sync_session_factory):
         assert duplicate.id is not None
 
 
+def test_manual_approval_is_not_replay_of_earlier_review_route(sync_session_factory):
+    with sync_session_factory() as db:
+        _provider, _revision, _binding, _job, candidate = _managed_fixture(db)
+        candidate.hard_gate_failed = True
+        candidate.split_evidence = {"hard_gate_reasons": ["llm_split_requires_review"]}
+        db.commit()
+        pending = publish_candidate_with_retries(db, candidate.id, vectorizer=None)
+        assert pending.question_id is None
+        db.commit()
+        approved = publish_candidate_with_retries(db, candidate.id, vectorizer=None, human_approved=True)
+        assert approved.question_id is not None
+        assert db.get(QuestionCandidate, candidate.id).status is CandidateStatus.approved
+        assert db.get(Question, approved.question_id).quality_status is QuestionQuality.active
+        repeated = publish_candidate_with_retries(db, candidate.id, vectorizer=None, human_approved=True)
+        assert repeated.question_id == approved.question_id
+
+
 def test_publication_side_effects_rollback_together(
     sync_session_factory,
     monkeypatch,

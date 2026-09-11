@@ -707,3 +707,46 @@ git diff --check
 
 首次UI7项RED覆盖费用/配置/证据缺失，API3项RED为未实现读取路径；修复后全量/关联回归通过。PDF表单测试遇到Node24 undici与jsdom File不同brand导致multipart解析异常，改为断言真实HTTP multipart字节里的三个授权字段，不替换生产序列化或弱化请求断言。普通上传回归期望同步显式`split_strategy=rule`。
 本批无迁移；安全复核未发现未闭合的越权、来源URL下载、危险HTML或费用确认绕过。B9浏览器与假服务联合验收尚待执行，正式部署开关仍关闭；未推送、部署、调用真实收费模型。
+
+### 2026-09-12：B9 正式切题与沙盒联合验收
+
+B8提交`3a6788e`。主Agent直接实施、调试和安全复核，未使用子Agent。
+
+- 两个独立loopback假服务分别承担原A10诊断阈值和生产模型故障场景。真实FastAPI、Celery、
+  PostgreSQL、Redis与浏览器接线保持；仅OCR和组卷网外部边界使用本地夹具。测试工厂只位于
+  `backend/tests`，需testing/auth开关、固定本地`questionbank_e2e`、Redis14/15、随机namespace及
+  loopback目标全部通过才能启用，生产app不导入它。没有增加生产测试API。
+- PDF上传明确费用授权后，主模型两次失败、备用成功，产生2候选、真实向量化及必须人工审核；
+  来源公式、本地图、被忽略原文分页在桌面/手机可读。ZJW真实发现worker生成子任务，批次创建后
+  激活新模型不改变旧快照。恶意Markdown最终DOM无script/iframe/远程img，公式保留。
+- 截断、取消、401及运维撤销均无部分候选；撤销后实际LLM attempts=0，401不启用备用。
+  长卷逐窗自然累计至生产预算耗尽；不是手工篡改计数。resplit保留旧结果，rule实际LLM attempts=0。
+- 联合测试发现人工审批误复用先前`review_required`自动分流的幂等结果，导致无正式题。
+  `publication_snapshot`现包含`human_approved`并比较审批意图；自动分流→人工批准产生active正式题，
+  重复人工批准仍复用同一ID。新增回归先RED后GREEN。
+- 原有shared-question-bank回归暴露重切成功提示变化及旧夹具遗漏LLM/MinerU/split-options接口。
+  恢复分操作成功提示、补完整mock DTO，保留原重建、切换和历史删除断言；不是删测试绕过。
+
+隔离环境继续使用既有`math-agent-hub-a4-postgres-20260909`的127.0.0.1:65260、Redis16379的
+14/15库；浏览器127.0.0.1:8000 / localhost:3000。应用与假服务由测试runner创建并结束，worker
+broker/backend均有本批前缀。仅清理相应测试前缀，不FLUSHDB，不操作主目录/开发库或生产数据。
+测试内部`reset-diagnostics`只移除本批频率键，不清理生产许可或持久预算。
+
+验证（Node24 / Python3.14）：
+
+| 门禁 | 结果 |
+| --- | --- |
+| 后端全量隔离pytest | 1345 passed / 243.67秒，124条既有依赖/JWT/兼容告警，无skip |
+| 收尾审批与E2E基础设施聚焦 | 30 passed / 12.66秒 |
+| 前端全量 / lint | 132 passed / 22.09秒；lint通过 |
+| 默认Turbopack生产构建 | 通过，88个客户端静态资源隔离 |
+| 模型中心真实worker联合E2E | 4 passed / 44.3秒 |
+| 原有桌面+手机shared-question-bank | 12 passed / 19.8秒 |
+| 不启用假服务的backend-proxy | 1 passed / 9.7秒 |
+| 环境脚本与Compose合同 | 102 tests OK / 11.761秒 |
+| Ruff / repository_preflight / diff检查 | 全部通过，预检0 findings |
+
+联合E2E以显式`E2E_START_BACKEND=1 E2E_START_FAKE_PROVIDER=1`接入CI，沿用受控运行时清空
+全部外部端点和凭据。原先误并发build/dev的一次环境失败未计为通过，收尾二者已串行验证。
+主Agent直接复核未发现本批未闭合的真实上游出站、测试开关泄入生产、凭据输出或审批绕过问题。
+B9验收通过；C1/C2仍待执行。此结论不代替真实供应商/生产网络/质量与费用验收，也不授权部署。

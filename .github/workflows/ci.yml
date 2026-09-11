@@ -181,7 +181,10 @@ jobs:
           E2E_STORAGE_ROOT: /tmp/math-agent-e2e-model-service-hub-ci
           MODEL_HUB_ENABLED: '1'
           MODEL_HUB_TEST_REDIS_URL: redis://127.0.0.1:6379/14
-          # The E2E runtime starts only its loopback fake provider.  Keep every
+          # The E2E runtime starts two loopback fake providers and an isolated
+          # Celery worker: diagnostics keep their failure threshold, production
+          # exercises window budgets, fallback, cancellation and human review.
+          # OCR/ZJW fetches use local test-only fixtures. Keep every
           # external model endpoint and credential empty so CI cannot make a paid
           # upstream call. It also supplies its own ephemeral Fernet key.
           MINERU_BASE_URL: ''

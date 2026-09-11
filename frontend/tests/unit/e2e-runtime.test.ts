@@ -104,6 +104,22 @@ describe('resolveE2EBackendEnvironment', () => {
     })).toThrow(/E2E_START_FAKE_PROVIDER/)
   })
 
+  it('isolates production split and worker wiring to a second explicitly started loopback fake', () => {
+    const result = resolveE2EModelHubEnvironment({ ...validEnvironment, E2E_START_FAKE_PROVIDER: '1',
+      MODEL_HUB_SPLIT_REDIS_URL: 'redis://real.example/0' }, {
+      fakeProviderPort: 18080, productionProviderPort: 18081,
+      diagnosticPrefix: 'math-agent:diagnostic:test:playwright-runtime',
+    })
+    expect(result.LLM_IMPORT_SPLIT_ENABLED).toBe('1')
+    expect(result.MODEL_HUB_SPLIT_REDIS_URL).toBe('')
+    expect(result.MODEL_HUB_SPLIT_REDIS_PREFIX).toBe('math-agent:diagnostic:test:playwright-runtime:production')
+    expect(result.MODEL_HUB_E2E_NAMESPACE).toBe('math-agent:diagnostic:test:playwright-runtime')
+    const targets = JSON.parse(result.MATH_AGENT_INTRANET_ALLOWLIST || '[]')
+    expect(targets[1]).toMatchObject({ target_id: 'e2e-production-provider', hostname: 'localhost', port: 18081,
+      allowed_operations: ['models', 'embedding', 'chat'] })
+    expect(targets).toHaveLength(2)
+  })
+
   it.each([
     ['missing async database URL', { ...validEnvironment, E2E_DATABASE_URL_ASYNC: '' }],
     ['wrong async database name', { ...validEnvironment, E2E_DATABASE_URL_ASYNC: 'postgresql+asyncpg://e2e:password@127.0.0.1:15432/questionbank' }],

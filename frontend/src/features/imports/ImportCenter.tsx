@@ -405,7 +405,7 @@ export function ImportCenter() {
       )}
 
       {reprocess ? <ReprocessDialog key={`${reprocess.jobId}:${reprocess.mode}`} jobId={reprocess.jobId} mode={reprocess.mode}
-        onClose={() => setReprocess(null)} onSubmitted={async (job) => { setSuccess('已创建新的处理任务，旧结果保留。'); await load(filters, true, job.id) }} /> : null}
+        onClose={() => setReprocess(null)} onSubmitted={async (job) => { setSuccess(successMessage(reprocess.mode)); await load(filters, true, job.id) }} /> : null}
       <ConfirmDialog
         open={confirmation !== null}
         title={confirmation?.title || ''}
