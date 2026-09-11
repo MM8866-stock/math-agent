@@ -32,8 +32,8 @@
 | A10 底座联合验收与 CI 接线 | 已验证（构建环境例外见证据） | `0305f4f`；受控 loopback fake provider 的真实 FastAPI/PG/Redis/浏览器链路覆盖模板、发现、草稿、动态阈值试算、普通用户 403、上游失败、Redis 限额和窄屏。后端全量 1086 passed，前端 102 passed、lint 与 webpack production build/96 个资源隔离检查通过；新 CI step 清空外部端点/凭据并保留原有 jobs。默认 Turbopack worktree 符号链接例外仍同 A7。 |
 | B1 LLM 绑定、快照与有界缓存 | 已验证（构建环境例外见证据） | `9195cbb`；0031 建立非递归 analyzer 备用与非向量虚拟 namespace，管理员草稿/真实 probe/CAS 激活、最长 2 秒用途缓存、无密钥任务快照及双绑定引用均已覆盖。后端完整隔离回归 1127 passed、`ruff check app tests` 通过；前端 lint、102 个单测、webpack production build/96 个客户端资源隔离检查通过。`8b7301d` 让模型中心 E2E 仅由隔离运行时注入临时 Fernet key，仓库预检和 Compose 合同均通过。默认 Turbopack worktree 符号链接例外仍同 A7。 |
 | B2 单一 LLM 执行器与受控故障降级 | 已验证 | `9a79820`；纳管调用统一经过独立短会话准入、A5 逻辑许可和逐实际出站预算、有限重试、受控 analyzer 备用与 revision/操作熔断；客户端不再自行重试，2xx 畸形响应亦按安全分类留存遥测。隔离后端全量 1168 passed，真实 PostgreSQL/Redis 的执行器诊断适配回归 19 passed，`ruff check app tests` 与差异检查通过。 |
-| B3 无副作用的结构化切题 API | 实现及评审修复已验证，待独立定向复查 | `f78fa2d` 实现，`fbe06fa`/`dc5e8af` 修复独立审查的三项 P2（答案原文唯一关联、孤立共享区间、硬错误重试标记）。最新聚焦回归 293 passed、后端全量 1258 passed；ruff、仓库预检、Compose 合同和差异检查通过。定向复查请求被工具接口以 400 拒绝，尚无复查通过结论，详情见集成记录。 |
-| B4–B9 | 等待 B3 定向复查 | B4/B5 只在 B1–B3 的 HTTP/DTO 契约及具名修复通过审查后并行；正式 LLM 导入路径尚不可用。 |
+| B3 无副作用的结构化切题 API | 已验证（主 Agent 直接复核） | `f78fa2d` 实现，`fbe06fa`/`dc5e8af` 修复三项 P2。2026-09-11 用户明确不使用子 Agent、直接完成全部任务；主 Agent 核对三项修复及反例，重新运行 B3 聚焦 87 passed。此前受影响回归 293 passed、全量 1258 passed 仍对应相同代码基线；这是直接复核，不宣称独立子 Agent 复查通过。 |
+| B4–B9 | 直接串行执行中 | B3 的 HTTP/DTO 契约已冻结；本轮按用户要求依次完成 B4→B5→B6→B7→B8→B9，不使用子 Agent。正式 LLM 导入路径尚不可用。 |
 | C1–C2 | 等待 B9 | 必须消费 A6/B9 的真实脱敏调用元数据，不预造指标口径。 |
 
 ## 3. 依赖图与并行轨道
