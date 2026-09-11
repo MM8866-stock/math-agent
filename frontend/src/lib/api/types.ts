@@ -536,6 +536,8 @@ export interface ModelBindingDto {
 
 export interface ModelBindingPurposeDto {
   purpose: string
+  mode?: 'legacy' | 'managed' | 'disabled'
+  generation?: number
   active: ModelBindingDto | null
   ready: ModelBindingDto | null
   draft: ModelBindingDto | null
@@ -563,4 +565,99 @@ export interface ActivateBindingDto {
   binding_id: UUID
   activated: boolean
   rebuild: EmbeddingRebuildDto | null
+}
+
+export type LlmPurpose = 'llm_analyzer' | 'llm_auditor'
+
+export interface LlmParametersDto {
+  schema_version: 1
+  temperature: number
+  max_tokens: number
+  timeout_seconds: number
+  response_format: { type: 'json_object' }
+}
+
+export interface LlmDraftTargetDto {
+  provider_id: UUID
+  model_name: string
+  parameters: LlmParametersDto
+}
+
+export interface LlmDraftCreateDto extends LlmDraftTargetDto {
+  fallback?: LlmDraftTargetDto | null
+  fallback_data_transfer_authorized?: boolean
+}
+
+export interface LlmBindingDto extends Omit<ModelBindingDto, 'parameters' | 'purpose'> {
+  purpose: LlmPurpose
+  provider_revision_id: UUID
+  parameters: LlmParametersDto
+  prompt_version: string
+  output_schema_version: string
+  last_probe?: {
+    operation: 'binding_test'
+    status: 'succeeded' | 'failed'
+    provider_revision_id: UUID
+    tested_at: ISODateTime
+    duration_ms: number | null
+  } | null
+  fallback: {
+    id: UUID
+    provider_revision_id: UUID
+    model_name: string
+    parameters: LlmParametersDto
+    prompt_version: string
+    output_schema_version: string
+    approved_by: UUID
+    approved_at: ISODateTime
+  } | null
+}
+
+export interface LlmBindingPurposeDto {
+  purpose: LlmPurpose
+  mode: 'legacy' | 'managed' | 'disabled'
+  generation: number
+  active: LlmBindingDto | null
+  ready: LlmBindingDto | null
+  draft: LlmBindingDto | null
+  versions: LlmBindingDto[]
+}
+
+export interface ActivateBindingRequest {
+  version: number
+  expected_generation: number
+  expected_active_binding_id: UUID | null
+  idempotency_key: string
+}
+
+export interface LlmActivateBindingDto {
+  binding_id: UUID
+  generation: number
+  active_binding_id: UUID
+  result: JsonObject
+}
+
+export interface MineruStatusDto {
+  purpose: 'mineru_ocr'
+  read_only: true
+  source: 'deployment'
+  configured: boolean
+  status: 'configured_unverified' | 'not_configured'
+}
+
+export interface LlmPlaygroundDto {
+  binding_id: UUID
+  revision_id: UUID
+  config_version: number
+  prompt_version: string
+  output_schema_version: string
+  evaluation_only: true
+  output: string
+  parsed_json: JsonObject | null
+  json_valid: boolean
+  schema_valid: boolean
+  output_truncated: boolean
+  error_code: 'OUTPUT_TRUNCATED' | 'SPLIT_SCHEMA_INVALID' | 'SPLIT_SOURCE_INVALID' | 'SPLIT_COVERAGE_GAP' | 'SPLIT_BOUNDARY_INCOMPLETE' | null
+  tokens_used: number | null
+  duration_ms: number
 }

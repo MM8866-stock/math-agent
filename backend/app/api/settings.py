@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
+from app.config import settings
 from app.database import get_async_session
 from app.schemas.model_hub import (
     EmbeddingSimilarityDto,
@@ -26,6 +27,7 @@ from app.schemas.model_hub import (
     ModelBindingActivateRequest,
     ModelDiscoveryDto,
     ModelProviderPresetDto,
+    MineruStatusResponse,
 )
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
@@ -99,6 +101,17 @@ from app.utils.errors import BusinessError, ErrorCode, error_response, http_stat
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
 logger = logging.getLogger(__name__)
+
+
+@router.get("/mineru-status", response_model=MineruStatusResponse)
+async def get_mineru_status(actor: Identity = Depends(require_admin)):
+    """Only report configuration presence; do not resolve DNS or send a probe."""
+
+    configured = bool(settings.MINERU_BASE_URL.strip() and settings.MINERU_TOKEN.strip())
+    return MineruStatusResponse(
+        configured=configured,
+        status="configured_unverified" if configured else "not_configured",
+    )
 
 
 def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:

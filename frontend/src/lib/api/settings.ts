@@ -1,6 +1,14 @@
 import { api } from './client'
 import type {
   ActivateBindingDto,
+  ActivateBindingRequest,
+  LlmActivateBindingDto,
+  LlmBindingDto,
+  LlmBindingPurposeDto,
+  LlmDraftCreateDto,
+  LlmPlaygroundDto,
+  LlmPurpose,
+  MineruStatusDto,
   EmbeddingRebuildDto,
   EmbeddingSimilarityDto,
   EmbeddingSimilarityRequest,
@@ -100,6 +108,36 @@ export async function getModelBindings() {
   return data
 }
 
+export async function getLlmBindings() {
+  const { data } = await api.get<LlmBindingPurposeDto[]>('/settings/model-bindings/llm')
+  return data
+}
+
+export async function getMineruStatus() {
+  const { data } = await api.get<MineruStatusDto>('/settings/mineru-status')
+  return data
+}
+
+export async function createLlmDraft(purpose: LlmPurpose, payload: LlmDraftCreateDto) {
+  const { data } = await api.post<LlmBindingDto>(`/settings/model-bindings/${purpose}/drafts`, payload)
+  return data
+}
+
+export async function testLlmBinding(bindingId: string, version: number) {
+  const { data } = await api.post<LlmBindingDto>(`/settings/model-bindings/${bindingId}/test`, { version })
+  return data
+}
+
+export async function activateLlmBinding(bindingId: string, payload: ActivateBindingRequest) {
+  const { data } = await api.post<LlmActivateBindingDto>(`/settings/model-bindings/${bindingId}/activate`, payload)
+  return data
+}
+
+export async function runLlmSplitTest(payload: { binding_id: string; content: string; mode: 'split' }) {
+  const { data } = await api.post<LlmPlaygroundDto>('/settings/playground/llm-test', payload)
+  return data
+}
+
 export async function createEmbeddingDraft(payload: {
   provider_id: string
 }) {
@@ -118,10 +156,10 @@ export async function testModelBinding(bindingId: string, version: number) {
   return data
 }
 
-export async function activateModelBinding(bindingId: string, version: number) {
+export async function activateModelBinding(bindingId: string, payload: ActivateBindingRequest) {
   const { data } = await api.post<ActivateBindingDto>(
     `/settings/model-bindings/${bindingId}/activate`,
-    { version },
+    payload,
   )
   return data
 }

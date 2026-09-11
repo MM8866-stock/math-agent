@@ -551,3 +551,37 @@ unrs-resolver 等既有包的安装脚本尚未在 allowScripts 中批准；本�
 暂停时安装和测试进程均已结束，没有继续运行新的实现或验证。
 恢复点为 B4：补齐安全预览、用途卡/LLM 草稿与试算组件、API/DTO 和只读 MinerU 状态，再运行聚焦验证。
 B5–B9、C1–C2 尚未开始；继续遵守无子 Agent、独立工作树、隔离 DB/Redis 和逐批验证提交的要求。
+
+### 2026-09-12：B4 用途矩阵与安全切题预览
+
+按用户“继续任务”恢复，由主 Agent 直接实现和复核，未使用子 Agent。
+
+- 四用途矩阵保留向量重建、恢复、取消和重试逻辑；LLM 创建不可变主备草稿，备用需要独立数据传输授权。审核用途不接受备用，不宣称自动 LLM 审核已接入。
+- LLM 与向量启用都带 generation / active binding / 幂等键；确认时冻结意图，409 刷新状态并要求重新确认，不自动重发，保存错误保留草稿输入。
+- 用途卡展示匹配完整配置 hash 的最近配置探针元数据，不把 updated_at 当作探针时间；只读 MinerU 仅给出配置是否完整，不返回凭据/内部地址、不发 DNS/HTTP 探测。
+- 安全渲染固定为禁用原始 HTML 的 marked → 每次独立宏字典的受限 KaTeX → DOMPurify 最终白名单。选择浏览器原生 MathML，无需放行内联 CSS/SVG。只允许无凭据 HTTPS 链接并加 noopener/noreferrer；外链图片不请求。
+- 5000 节点 / 32 深度 / 单公式 2000 字符的硬上限不能被调用方增大，整次题目预览共享预算，解析失败或超限回退纯文本。JSON 用文本展示；截断与 Schema 错误不能显示成功。输入、输出不持久化，切换模式/标签后清空。
+
+RED 证据：最初缺失模块补最小空实现后，普通公式 / HTTPS 链接 / 用途矩阵断言失败；LLM 表单与 MinerU 路由缺失分别产生可见控件缺失和 404。新增整次渲染预算与向量 CAS 反例分别复现逐题重置预算及仅传 version；探针元数据回归在未实现时返回 None。修复后未删减这些断言。
+
+最终验证（工作树，Node 24.18.0，2026-09-12）：
+
+```sh
+# frontend/，每条 npm 命令均显式使用 Node 24 PATH
+npm test
+# 19 files / 122 passed，23.85 秒
+npm run lint
+npm run build
+# 默认 Next.js 16.2.6 Turbopack 成功，86 个客户端静态资源隔离检查通过。
+# B4 独立 node_modules 解除了之前 A7–B1 的 worktree 符号链接构建例外；未批准额外安装脚本。
+
+# backend/，包装器仍只使用已批准的 127.0.0.1:65260 PG 和 Redis DB 14
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_settings_api.py tests/test_llm_bindings.py tests/test_llm_snapshot.py \
+  tests/test_llm_playground.py -q --tb=short
+# 212 passed，67.34 秒；6 个既有依赖警告，无 skip。
+.venv/bin/ruff check app tests
+git diff --check
+```
+
+安全复核未发现本批残留的凭据/正文泄漏、危险最终 DOM 或越权路径。新依赖沿暂停前已核验的精确版本和 lockfile；无 ORM/迁移变更。以上不是 B9 浏览器联合验收或全量后端复验；B5–B9、C1–C2 仍待完成。未推送、部署或调用真实收费服务，主目录用户变更未动。

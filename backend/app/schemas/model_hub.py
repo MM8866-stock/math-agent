@@ -150,6 +150,14 @@ class LlmBindingFallbackResponse(_StrictModelHubModel):
     approved_at: datetime
 
 
+class BindingProbeSummary(_StrictModelHubModel):
+    operation: Literal["binding_test"] = "binding_test"
+    status: Literal["succeeded", "failed"]
+    provider_revision_id: uuid.UUID
+    tested_at: datetime
+    duration_ms: int | None = Field(default=None, ge=0, strict=True)
+
+
 class LlmBindingResponse(_StrictModelHubModel):
     id: uuid.UUID
     purpose: Literal["llm_analyzer", "llm_auditor"]
@@ -160,6 +168,7 @@ class LlmBindingResponse(_StrictModelHubModel):
     prompt_version: str
     output_schema_version: str
     fallback: LlmBindingFallbackResponse | None = None
+    last_probe: BindingProbeSummary | None = None
     config_version: int = Field(ge=1, strict=True)
     status: str
     namespace_state: Literal["trusted", "quarantined"]
@@ -176,6 +185,16 @@ class LlmBindingPurposeResponse(_StrictModelHubModel):
     ready: LlmBindingResponse | None
     draft: LlmBindingResponse | None
     versions: list[LlmBindingResponse]
+
+
+class MineruStatusResponse(_StrictModelHubModel):
+    """Deployment configuration presence, never a probe or endpoint disclosure."""
+
+    purpose: Literal["mineru_ocr"] = "mineru_ocr"
+    read_only: Literal[True] = True
+    source: Literal["deployment"] = "deployment"
+    configured: bool
+    status: Literal["configured_unverified", "not_configured"]
 
 
 class ActivateBindingResult(_StrictModelHubModel):

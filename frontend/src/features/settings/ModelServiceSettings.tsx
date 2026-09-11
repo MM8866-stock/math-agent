@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import { getModelBindings, getModelProviders, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
+import { getLlmBindings, getMineruStatus, getModelBindings, getModelProviders, type LlmBindingPurposeDto, type MineruStatusDto, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
 import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
-import { EmbeddingTab } from './EmbeddingTab'
+import { PurposesTab } from './PurposesTab'
 import { ModelAuditTab } from './ModelAuditTab'
 import { PlaygroundTab } from './PlaygroundTab'
 import { ProviderTab } from './ProviderTab'
@@ -16,33 +17,48 @@ import { AccessDenied } from './ReviewPolicySettings'
 
 type SettingsTab = 'purpose' | 'provider' | 'playground' | 'audit'
 
+const loadSettings = () => Promise.all([getModelProviders(), getModelBindings(), getLlmBindings(), getMineruStatus()])
+
 export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
   const detectedUser = useCurrentUser()
   const currentUser = user ?? detectedUser
   const [providers, setProviders] = useState<ModelProviderDto[]>([])
   const [purposes, setPurposes] = useState<ModelBindingPurposeDto[]>([])
+  const [llmPurposes, setLlmPurposes] = useState<LlmBindingPurposeDto[]>([])
+  const [mineru, setMineru] = useState<MineruStatusDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<SettingsTab>('purpose')
+  const requests = useLatestRequest()
 
   const refresh = useCallback(async () => {
-    const [providerResult, bindingResult] = await Promise.all([getModelProviders(), getModelBindings()])
+    const request = requests.next()
+    const [providerResult, bindingResult, llmResult, mineruResult] = await loadSettings()
+    if (!request.isCurrent()) return
     setProviders(providerResult)
     setPurposes(bindingResult)
-  }, [])
+    setLlmPurposes(llmResult)
+    setMineru(mineruResult)
+    setError(null)
+  }, [requests])
 
   useEffect(() => {
     if (currentUser.role !== 'admin') return
     let cancelled = false
-    void Promise.all([getModelProviders(), getModelBindings()])
-      .then(([providerResult, bindingResult]) => { if (!cancelled) { setProviders(providerResult); setPurposes(bindingResult) } })
+    const request = requests.next()
+    void loadSettings()
+      .then(([providerResult, bindingResult, llmResult, mineruResult]) => {
+        if (!request.isCurrent()) return
+        setProviders(providerResult); setPurposes(bindingResult)
+        setLlmPurposes(llmResult); setMineru(mineruResult)
+      })
       .catch((loadError) => { if (!cancelled) setError(toErrorView(loadError).message) })
       .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [currentUser.role])
+    return () => { cancelled = true; requests.invalidate() }
+  }, [currentUser.role, requests])
 
   const purpose = purposes.find((item) => item.purpose === 'question_embedding') || null
-  const boundProviderIds = useMemo(() => new Set(purposes.flatMap((item) => item.versions.map((binding) => binding.provider_id))), [purposes])
+  const boundProviderIds = useMemo(() => new Set([...purposes, ...llmPurposes].flatMap((item) => item.versions.map((binding) => binding.provider_id))), [purposes, llmPurposes])
 
   if (currentUser.role !== 'admin') return <AccessDenied />
   if (loading) return <section aria-label="正在加载模型服务" className="h-96 animate-pulse rounded-xl bg-slate-200" />
@@ -56,7 +72,7 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
       </div>
       <div className="rounded-xl border border-slate-200 bg-white">
         <nav role="tablist" aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '模型用途'], ['provider', '服务商连接'], ['playground', '在线调试'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} id={`model-settings-tab-${value}`} type="button" role="tab" aria-selected={tab === value} aria-controls={`model-settings-panel-${value}`} onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
-        <div id={`model-settings-panel-${tab}`} role="tabpanel" aria-labelledby={`model-settings-tab-${tab}`} className="p-5">{tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} onRefresh={refresh} /> : tab === 'playground' ? <PlaygroundTab purpose={purpose} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
+        <div id={`model-settings-panel-${tab}`} role="tabpanel" aria-labelledby={`model-settings-tab-${tab}`} className="p-5">{tab === 'purpose' ? <PurposesTab embedding={purpose} llmPurposes={llmPurposes} mineru={mineru} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} onRefresh={refresh} /> : tab === 'playground' ? <PlaygroundTab purpose={purpose} llmBindings={llmPurposes.find((p) => p.purpose === 'llm_analyzer')?.versions || []} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
       </div>
     </section>
   )

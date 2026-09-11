@@ -126,6 +126,40 @@ def _policy_update(version: int, **overrides) -> dict:
     return {"version": version, **DEFAULT_POLICY, **overrides}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True])
+async def test_mineru_status_is_read_only_and_never_probes(http_client, monkeypatch, configured):
+    monkeypatch.setattr(settings, "MINERU_BASE_URL", "http://private-host-canary:8123/ocr")
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "ocr-secret-canary" if configured else "")
+
+    async def forbidden_http(*args, **kwargs):
+        raise AssertionError("status must not contact OCR")
+
+    asgi_send = http_client.send
+    monkeypatch.setattr(httpx.AsyncClient, "send", forbidden_http)
+    monkeypatch.setattr(http_client, "send", asgi_send)
+    # Restore only the in-process ASGI client method; a new upstream client
+    # would still fail, so this exercises the real endpoint without a probe.
+    response = await http_client.get(
+        "/api/v1/settings/mineru-status", headers=_authorization(ADMIN_ID, "admin")
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "purpose": "mineru_ocr", "read_only": True, "source": "deployment",
+        "configured": configured,
+        "status": "configured_unverified" if configured else "not_configured",
+    }
+    assert "canary" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_mineru_status_requires_admin(http_client):
+    response = await http_client.get(
+        "/api/v1/settings/mineru-status", headers=_authorization(USER_ID, "user")
+    )
+    assert response.status_code == 403
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def clean_settings_tables(setup_database):
     async with TestSessionLocal() as session:

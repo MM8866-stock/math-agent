@@ -11,6 +11,7 @@ import {
   getEmbeddingRebuild,
   retryEmbeddingFailures,
   testModelBinding,
+  type ActivateBindingRequest,
   type EmbeddingRebuildDto,
   type ModelBindingPurposeDto,
   type ModelProviderDto,
@@ -43,6 +44,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const [providerId, setProviderId] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<'activate' | 'cleanup' | null>(null)
+  const [activationIntent, setActivationIntent] = useState<{ bindingId: string; request: ActivateBindingRequest } | null>(null)
   const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(
     purpose?.latest_rebuild || null,
   )
@@ -216,13 +218,13 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   }
 
   const activate = async () => {
-    if (!candidate) return
+    if (!activationIntent) return
     setBusy(true)
     setError(null)
     setNotice(null)
     pollRequests.invalidate()
     try {
-      const result = await activateModelBinding(candidate.id, candidate.config_version)
+      const result = await activateModelBinding(activationIntent.bindingId, activationIntent.request)
       if (result.rebuild) {
         adoptLatestRebuild(result.rebuild)
       } else {
@@ -235,7 +237,15 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       await refreshAfterMutation()
       setConfirm(null)
     } catch (activateError) {
-      setError(toErrorView(activateError).message)
+      const view = toErrorView(activateError)
+      if (view.conflict) {
+        setConfirm(null)
+        setActivationIntent(null)
+        try {
+          await onRefresh()
+          setError('配置已更新，草稿已保留；请查看当前版本并重新确认启用。')
+        } catch { setError('版本冲突且刷新失败，请刷新页面后重新确认启用。') }
+      } else setError(view.message)
     } finally {
       setBusy(false)
     }
@@ -271,7 +281,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">题目向量</h2>
-          <p className="mt-1 text-sm text-slate-600">当前版本仅开放题目向量配置。</p>
+          <p className="mt-1 text-sm text-slate-600">管理题目向量版本及安全重建；完成前保留当前配置。</p>
         </div>
         <button type="button" disabled={!providers.some((item) => item.enabled)} onClick={() => { setEditing(true); setProviderId(providers.find((item) => item.enabled)?.id || '') }} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">编辑配置</button>
       </div>
@@ -299,7 +309,11 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       {candidate && candidate.status !== 'failed' ? (
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={busy || candidate.status !== 'draft'} onClick={() => void run(() => testModelBinding(candidate.id, candidate.config_version))} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{busy ? '测试中' : '测试当前草稿'}</button>
-          <button type="button" disabled={busy || candidate.status !== 'ready'} onClick={() => setConfirm('activate')} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-40">启用配置</button>
+          <button type="button" disabled={busy || candidate.status !== 'ready' || purpose?.generation === undefined} onClick={() => {
+            if (purpose?.generation === undefined) return
+            setActivationIntent({ bindingId: candidate.id, request: { version: candidate.config_version, expected_generation: purpose.generation, expected_active_binding_id: active?.id || null, idempotency_key: crypto.randomUUID() } })
+            setConfirm('activate')
+          }} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-40">启用配置</button>
         </div>
       ) : null}
 

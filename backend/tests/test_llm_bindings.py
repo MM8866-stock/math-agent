@@ -35,6 +35,7 @@ from app.services.settings.llm_bindings import (
     activate_llm_binding,
     create_llm_binding_draft,
     load_llm_execution_target,
+    list_llm_binding_purposes,
     test_llm_binding as run_llm_binding_test,
 )
 from app.utils.errors import BusinessError, ErrorCode
@@ -186,6 +187,19 @@ async def test_analyzer_fallback_lifecycle_requires_both_safe_probes(
         assert evidence is not None
         assert len(evidence["llm_config_hash"]) == 64
         assert "test-llm-key" not in json.dumps(evidence)
+
+        purposes = await list_llm_binding_purposes(session)
+        loaded = next(item for item in purposes if item.purpose == LLM_ANALYZER_PURPOSE)
+        probe = loaded.ready.model_dump(mode="json").get("last_probe")
+        assert probe is not None
+        assert probe["operation"] == "binding_test"
+        assert probe["status"] == "succeeded"
+        assert probe["provider_revision_id"] == str(draft.provider_revision_id)
+        assert probe["duration_ms"] >= 0
+        assert probe["tested_at"]
+        assert set(probe) == {
+            "operation", "status", "provider_revision_id", "duration_ms", "tested_at"
+        }
 
         activated = await session.run_sync(
             lambda sync_db: activate_llm_binding(

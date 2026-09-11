@@ -37,6 +37,7 @@ from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
 from app.models.model_purpose_control import ModelPurposeControl
 from app.schemas.model_hub import (
+    BindingProbeSummary,
     LLM_ANALYZER_PURPOSE,
     LLM_AUDITOR_OUTPUT_SCHEMA_VERSION,
     LLM_AUDITOR_PROMPT_VERSION,
@@ -349,8 +350,20 @@ def _to_fallback_response(
 def to_llm_binding_response(
     binding: ModelBinding,
     fallback: ModelBindingFallback | None,
+    probe_event: AuditEvent | None = None,
 ) -> LlmBindingResponse:
     parameters, prompt_version, output_schema_version = _binding_contract(binding)
+    last_probe = None
+    if probe_event is not None:
+        evidence = probe_event.evidence or {}
+        if evidence.get("llm_config_hash") == llm_binding_config_hash(binding, fallback):
+            duration = evidence.get("duration_ms")
+            last_probe = BindingProbeSummary(
+                status="succeeded" if probe_event.action.endswith("test_succeeded") else "failed",
+                provider_revision_id=binding.provider_revision_id,
+                tested_at=probe_event.created_at,
+                duration_ms=duration if type(duration) is int and duration >= 0 else None,
+            )
     return LlmBindingResponse(
         id=binding.id,
         purpose=binding.purpose,
@@ -361,6 +374,7 @@ def to_llm_binding_response(
         prompt_version=prompt_version,
         output_schema_version=output_schema_version,
         fallback=_to_fallback_response(binding, fallback),
+        last_probe=last_probe,
         config_version=binding.config_version,
         status=binding.status.value,
         namespace_state=binding.embedding_namespace_state,
@@ -553,6 +567,19 @@ async def list_llm_binding_purposes(
     fallback_by_binding_id = {
         fallback.binding_id: fallback for fallback in fallbacks
     }
+    probes = list((await db.scalars(
+        select(AuditEvent)
+        .where(
+            AuditEvent.entity_type == "model_binding",
+            AuditEvent.entity_id.in_(binding_ids),
+            AuditEvent.action.in_([
+                "model_binding.test_succeeded", "model_binding.test_failed",
+            ]),
+        )
+        .distinct(AuditEvent.entity_id)
+        .order_by(AuditEvent.entity_id, AuditEvent.created_at.desc(), AuditEvent.id.desc())
+    )).all()) if binding_ids else []
+    probe_by_binding_id = {event.entity_id: event for event in probes}
     responses: list[LlmBindingPurposeResponse] = []
     for purpose in sorted(LLM_BINDING_PURPOSES):
         control = controls[purpose]
@@ -561,7 +588,7 @@ async def list_llm_binding_purposes(
         purpose_bindings = [binding for binding in bindings if binding.purpose == purpose]
         serialized = [
             to_llm_binding_response(
-                binding, fallback_by_binding_id.get(binding.id)
+                binding, fallback_by_binding_id.get(binding.id), probe_by_binding_id.get(binding.id)
             )
             for binding in purpose_bindings
         ]

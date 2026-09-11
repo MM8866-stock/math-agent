@@ -61,6 +61,8 @@ const failedBinding = {
 beforeEach(() => {
   localStorage.clear()
   server.use(
+    http.get(`${BASE}/settings/model-bindings/llm`, () => HttpResponse.json([])),
+    http.get(`${BASE}/settings/mineru-status`, () => HttpResponse.json({ purpose: 'mineru_ocr', read_only: true, source: 'deployment', configured: false, status: 'not_configured' })),
     http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([provider])),
     http.get(`${BASE}/settings/model-bindings`, () =>
       HttpResponse.json([bindingPurpose(null)]),
@@ -80,6 +82,30 @@ beforeEach(() => {
 })
 
 describe('administrator settings', () => {
+  it('activates embedding with the displayed generation and refreshes a conflict before a new confirmation', async () => {
+    const readyBinding = { ...failedBinding, status: 'ready', enabled: true }
+    let generation = 8
+    const payloads: Record<string, unknown>[] = []
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () => HttpResponse.json([{ ...bindingPurpose(null), generation, mode: 'managed', ready: readyBinding }])),
+      http.post(`${BASE}/settings/model-bindings/binding-failed/activate`, async ({ request }) => {
+        payloads.push(await request.json() as Record<string, unknown>)
+        generation = 9
+        return HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: 'conflict' } }, { status: 409 })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+    await user.click(await screen.findByRole('button', { name: '启用配置', exact: true }))
+    await user.click(screen.getByRole('button', { name: '确认启用' }))
+    await waitFor(() => expect(payloads).toHaveLength(1))
+    expect(payloads[0]).toMatchObject({ version: 2, expected_generation: 8, expected_active_binding_id: 'binding-active' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('重新确认')
+    await user.click(screen.getByRole('button', { name: '启用配置', exact: true }))
+    await user.click(screen.getByRole('button', { name: '确认启用' }))
+    await waitFor(() => expect(payloads).toHaveLength(2))
+    expect(payloads[1].expected_generation).toBe(9)
+  })
   it('never renders the saved provider key', async () => {
     render(<ModelServiceSettings />)
 

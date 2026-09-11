@@ -124,6 +124,8 @@ describe('embedding playground', () => {
 
   it('uses accessible tabs and clears trial text when the playground is unmounted', async () => {
     server.use(
+      http.get(`${BASE}/settings/model-bindings/llm`, () => HttpResponse.json([])),
+      http.get(`${BASE}/settings/mineru-status`, () => HttpResponse.json({ purpose: 'mineru_ocr', read_only: true, source: 'deployment', configured: false, status: 'not_configured' })),
       http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([])),
       http.get(`${BASE}/settings/model-bindings`, () => HttpResponse.json([{
         purpose: 'question_embedding', active: binding, ready: null, draft: null, versions: [binding], latest_rebuild: null,
