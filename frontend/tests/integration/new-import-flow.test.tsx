@@ -70,6 +70,7 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
       urls: ['https://zujuan.xkw.com/gzsx/shijuan/123p1.html'],
       subject: 'math',
       auto_paginate: true,
+      split_strategy: 'rule',
     }),
   )
   expect(await screen.findByText('已提交组卷网采集任务。')).toBeVisible()

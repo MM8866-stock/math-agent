@@ -676,3 +676,34 @@ git diff --check
 ```
 
 全量包含0033元数据一致性、非空检查点拒绝回退、0032空账本跨版本回退/升级、真实存储删除、原规则与审核发布回归。预检最低版本与三处历史迁移契约同步0033。主Agent安全复核未发现本批未闭合的正文日志、跨任务来源、越权或部分候选发布问题；UI/浏览器联合验收仍待B8/B9，不能视作部署批准。未推送、部署，主目录用户改动未动。
+
+### 2026-09-12：B8 显式策略与可核对的来源审核
+
+B7提交`3cff7bc`。主Agent直接实施、复核，未使用子Agent。
+
+- 新建PDF/ZJW与reparse/resplit共用策略组件；每次挂载默认为rule，不在localStorage保留费用授权。仅管理员显示LLM；勾选费用与原文传输授权后才提交所展示的generation。409保留文件/URL输入，刷新配置、取消费用确认，不自动重发。
+- retry不传新策略，不可重试LLM失败无重试按钮。重复PDF显示实际旧策略与“本次未执行新的切题模型”，提供明确新建resplit入口。
+- 时间线区分规则/LLM、冻结模型版本、已验证窗口、累计单位/运行时间及真实fallback；失败明确未提交部分候选，不暗示切换规则成功。
+- 来源区使用B4受限Markdown/MathML净化组件，主片段与分页证据共享受限DOM预算；显示LLM人工确认提示、排除原因、未关联答案和服务端Unicode范围。
+- 为实际查看被忽略原文及未发布候选题图，增加同review-context权限边界的两个只读接口。只服务当前结果候选，严格复核artifact属于该job、来源hash/文件checksum/安全文件句柄，分页1–50；图片仅PNG/JPEG/GIF/WebP，固定MIME、nosniff/private no-store。请求不能传文件路径或任意URL，非当前/跨job/未引用图片返回404，匿名401。
+
+验证（Node24，既有隔离PG/Redis）：
+
+```sh
+# frontend/
+npm test
+# 20 files / 131 passed，23.52秒。
+npm run lint
+npm run build
+# 默认Turbopack成功，88客户端资源隔离通过；build后仅补测试，无前端生产变更。
+# backend/
+.venv/bin/ruff check app tests
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_split_review_evidence.py tests/test_review_api.py \
+  tests/test_import_split_strategy.py tests/test_llm_split_stage.py -q --tb=short
+# 51 passed, 33 warnings in 37.23s，无skip。
+git diff --check
+```
+
+首次UI7项RED覆盖费用/配置/证据缺失，API3项RED为未实现读取路径；修复后全量/关联回归通过。PDF表单测试遇到Node24 undici与jsdom File不同brand导致multipart解析异常，改为断言真实HTTP multipart字节里的三个授权字段，不替换生产序列化或弱化请求断言。普通上传回归期望同步显式`split_strategy=rule`。
+本批无迁移；安全复核未发现未闭合的越权、来源URL下载、危险HTML或费用确认绕过。B9浏览器与假服务联合验收尚待执行，正式部署开关仍关闭；未推送、部署、调用真实收费模型。

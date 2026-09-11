@@ -4,6 +4,9 @@ import Link from 'next/link'
 import { useState } from 'react'
 
 import { API_BASE_URL, type ReviewContextDto } from '@/lib/api'
+import { SafeModelPreview } from '@/features/settings/SafeModelPreview'
+import { QuestionFigures } from '@/components/QuestionContent'
+import { SplitSourceEvidence } from './SplitSourceEvidence'
 
 
 export function SourceViewer({ context }: { context: ReviewContextDto }) {
@@ -13,6 +16,8 @@ export function SourceViewer({ context }: { context: ReviewContextDto }) {
   const [pdfKey, setPdfKey] = useState(0)
   const markdown = extractMarkdown(context.candidate.split_evidence)
   const fileId = context.paper.standard_file_id
+  const evidence = context.candidate.split_evidence
+  const llm = evidence?.strategy === 'llm'
 
   return (
     <section
@@ -22,6 +27,7 @@ export function SourceViewer({ context }: { context: ReviewContextDto }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-semibold text-slate-950">来源对照</h2>
+          {llm ? <p className="mt-2 text-xs font-medium text-amber-800">LLM 来源 · 必须人工确认原文覆盖与答案关联</p> : null}
           <p className="mt-1 text-xs text-slate-500">{context.paper.paper_title} · {formatPageRange(context.source.page_range)}</p>
         </div>
         <button type="button" onClick={() => setFullScreen((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">
@@ -36,7 +42,9 @@ export function SourceViewer({ context }: { context: ReviewContextDto }) {
 
       <div className="mt-4 min-h-72 flex-1 overflow-auto rounded-lg bg-slate-50 p-4">
         {tab === 'markdown' ? (
-          markdown ? <pre className="whitespace-pre-wrap text-sm leading-7 text-slate-800">{markdown}</pre> : <SourceUnavailable context={context} />
+          markdown ? <><SafeModelPreview content={markdown} limits={{ maxNodes: 2500 }} />
+            {llm ? <QuestionFigures value={context.candidate.figures} resolveUrl={(figure) => `${API_BASE_URL}/question-candidates/${encodeURIComponent(context.candidate.id)}/figures/${encodeURIComponent(figure.artifactId)}`} /> : null}
+          </> : <SourceUnavailable context={context} />
         ) : fileId && !pdfFailed ? (
           <iframe
             key={pdfKey}
@@ -55,6 +63,10 @@ export function SourceViewer({ context }: { context: ReviewContextDto }) {
           </div>
         )}
       </div>
+
+      {llm ? <SplitSourceEvidence key={context.candidate.id} candidateId={context.candidate.id}
+        excludedCount={Array.isArray(evidence?.excluded_ranges) ? evidence.excluded_ranges.length : 0}
+        unmatchedCount={Array.isArray(evidence?.unmatched_answer_ranges) ? evidence.unmatched_answer_ranges.length : 0} /> : null}
 
       <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-500">
         {context.source.block_ids?.map((blockId) => <span key={blockId} className="rounded-full bg-amber-50 px-2 py-1 text-amber-800">证据块 {blockId}</span>)}

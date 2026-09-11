@@ -37,7 +37,49 @@ export type ImportJobStage =
   | 'deduplicating'
   | 'routing'
 
-export interface ImportJobDto {
+export interface SplitSelectionRequest {
+  split_strategy?: 'rule' | 'llm'
+  llm_cost_acknowledged?: boolean
+  expected_analyzer_generation?: number
+}
+
+export interface SplitUsageDto {
+  validated_windows: number
+  total_windows: number
+  consumed_units: number
+  limit_units: number
+  runtime_ms: number
+  runtime_limit_ms: number
+  fallback_used: boolean
+}
+
+export interface SplitSummaryDto {
+  split_strategy?: 'rule' | 'llm'
+  split_model?: string | null
+  split_config_version?: number | null
+  split_usage?: SplitUsageDto | null
+}
+
+export interface SplitOptionsDto {
+  default_strategy: 'rule'
+  strategies: Array<{ value: 'rule' | 'llm'; available: boolean; reason_code: string | null }>
+  analyzer: { model_name: string; config_version: number; generation: number; provider_name: string;
+    fallback_provider_name: string | null; fallback_model_name: string | null } | null
+  limits: { input_tokens: number; output_tokens: number; core_tokens: number; context_tokens: number;
+    max_windows: number; max_questions: number; max_attempts: number; boundary_replans: number;
+    window_deadline_ms: number; job_runtime_ms: number; job_units: number; batch_units: number;
+    actor_daily_units: number; global_daily_units: number } | null
+}
+
+export interface SplitEvidenceItemDto {
+  start: number
+  end: number
+  text: string
+  reason?: 'header' | 'footer' | 'instruction' | 'unclassified'
+  question_no?: string | null
+}
+
+export interface ImportJobDto extends SplitSummaryDto {
   id: UUID
   batch_id: UUID
   paper_id: UUID
@@ -63,13 +105,13 @@ export interface ImportListParams {
   page_size?: number
 }
 
-export interface ReprocessImportRequest {
+export interface ReprocessImportRequest extends SplitSelectionRequest {
   mode: 'reparse' | 'resplit' | string
   source_job_id?: UUID
   markdown_artifact_id?: UUID
 }
 
-export interface LocalPdfMetadata {
+export interface LocalPdfMetadata extends SplitSelectionRequest {
   paper_title?: string
   subject?: string
   stage?: string
@@ -80,7 +122,7 @@ export interface LocalPdfMetadata {
   exam_type?: string
 }
 
-export interface FileImportDto {
+export interface FileImportDto extends SplitSummaryDto {
   duplicate: boolean
   batch_id: UUID
   paper_id: UUID
@@ -90,13 +132,13 @@ export interface FileImportDto {
   polling_url: string
 }
 
-export interface ZjwBatchRequest {
+export interface ZjwBatchRequest extends SplitSelectionRequest {
   urls: string | string[]
   subject?: string
   auto_paginate?: boolean
 }
 
-export interface ZjwBatchDto {
+export interface ZjwBatchDto extends SplitSummaryDto {
   batch_id: UUID
   status: string
   scanned_pages: number

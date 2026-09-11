@@ -1,8 +1,10 @@
 """候选题审核接口。"""
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +44,33 @@ from app.tasks.question_embedding_tasks import (
 from app.utils.errors import BusinessError, ErrorCode
 
 router = APIRouter(tags=["reviews"])
+
+
+@router.get("/question-candidates/{candidate_id}/split-evidence")
+async def split_source_evidence(
+    candidate_id: uuid.UUID,
+    kind: Literal["excluded", "unmatched"] = "excluded",
+    page: int = Query(1, ge=1, le=10000),
+    page_size: int = Query(20, ge=1, le=50),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.review_evidence import read_split_evidence
+    del identity
+    return await read_split_evidence(db, candidate_id, kind=kind, page=page, page_size=page_size)
+
+
+@router.get("/question-candidates/{candidate_id}/figures/{artifact_id}")
+async def candidate_figure(
+    candidate_id: uuid.UUID,
+    artifact_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.review_evidence import read_candidate_figure
+    del identity
+    content, mime = await read_candidate_figure(db, candidate_id, artifact_id)
+    return Response(content, media_type=mime, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 @router.get("/reviews")

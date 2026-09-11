@@ -8,6 +8,8 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
+import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { SplitStrategySelector, useSplitSelection } from './SplitStrategySelector'
 
 
 export type ImportSubmissionResult =
@@ -20,11 +22,17 @@ interface NewImportDialogProps {
   onImported?: (result: ImportSubmissionResult) => void | Promise<void>
 }
 
-export function NewImportDialog({
+export function NewImportDialog(props: NewImportDialogProps) {
+  return props.open ? <NewImportForm {...props} /> : null
+}
+
+function NewImportForm({
   open,
   onClose = () => undefined,
   onImported = () => undefined,
 }: NewImportDialogProps) {
+  const user = useCurrentUser()
+  const selection = useSplitSelection(user.role === 'admin')
   const titleId = useId()
   const [mode, setMode] = useState<'zjw' | 'pdf'>('zjw')
   const [urls, setUrls] = useState('')
@@ -82,7 +90,7 @@ export function NewImportDialog({
   }
 
   const submit = async () => {
-    if (!canSubmit || submitting) return
+    if (!canSubmit || !selection.ready || submitting) return
     let uploadController: AbortController | null = null
     setSubmitting(true)
     setSubmitError(null)
@@ -93,6 +101,7 @@ export function NewImportDialog({
           urls: classification.acceptedUrls,
           subject,
           auto_paginate: autoPaginate,
+          ...selection.payload,
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -104,6 +113,7 @@ export function NewImportDialog({
           {
             paper_title: paperTitle.trim() || undefined,
             subject,
+            ...selection.payload,
           },
           {
             signal: uploadController.signal,
@@ -125,6 +135,11 @@ export function NewImportDialog({
       resetForm()
       onClose()
     } catch (error) {
+      if (toErrorView(error).conflict && selection.strategy === 'llm') {
+        setSubmitError('切题模型版本已变化，输入已保留。请核对新配置并重新确认费用。')
+        await selection.refresh()
+        return
+      }
       setSubmitError(
         uploadController?.signal.aborted
           ? '上传已取消，可重新提交。'
@@ -213,6 +228,7 @@ export function NewImportDialog({
               onSubjectChange={updateSubject}
             />
           )}
+          <SplitStrategySelector selection={selection} disabled={submitting} />
           {submitError ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p> : null}
           {uploadProgress !== null ? (
             <div className="mt-4" aria-label="上传进度">
@@ -248,7 +264,7 @@ export function NewImportDialog({
           )}
           <button
             type="button"
-            disabled={!canSubmit || submitting}
+            disabled={!canSubmit || !selection.ready || submitting}
             onClick={() => void submit()}
             className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >

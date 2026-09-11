@@ -7,12 +7,18 @@ import type {
   LocalPdfMetadata,
   PaginatedResponse,
   ReprocessImportRequest,
+  SplitOptionsDto,
   ZjwBatchDto,
   ZjwBatchRequest,
 } from './types'
 
 
 const PDF_UPLOAD_TIMEOUT_MS = 15 * 60 * 1000
+
+export async function getSplitOptions() {
+  const { data } = await api.get<SplitOptionsDto>('/imports/split-options')
+  return data
+}
 
 
 export async function listImports(params: ImportListParams = {}) {

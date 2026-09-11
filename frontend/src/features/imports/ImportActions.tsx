@@ -15,7 +15,8 @@ export function ImportActions({ job, admin, busyAction, onAction }: ImportAction
   const terminal = !running
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
-  if (job.status === 'failed') buttons.push({ action: 'retry', label: '重试失败阶段' })
+  const splitError = job.stage_states.splitting?.error as { retryable?: boolean } | undefined
+  if (job.status === 'failed' && !(job.split_strategy === 'llm' && splitError?.retryable === false)) buttons.push({ action: 'retry', label: '重试失败阶段' })
   if (admin && terminal) {
     buttons.push({ action: 'reparse', label: '重新解析' })
     buttons.push({ action: 'resplit', label: '重新切题' })

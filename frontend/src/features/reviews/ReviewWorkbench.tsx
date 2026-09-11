@@ -294,7 +294,7 @@ export function ReviewWorkbench() {
           />
         </div>
         <div className={mobileTab === 'source' ? 'block' : 'hidden lg:block'}>
-          {context ? <SourceViewer context={context} /> : <PanelPlaceholder ariaLabel="来源对照" label={contextLoading ? '正在加载来源' : '请选择候选题'} />}
+          {context ? <SourceViewer key={context.candidate.id} context={context} /> : <PanelPlaceholder ariaLabel="来源对照" label={contextLoading ? '正在加载来源' : '请选择候选题'} />}
         </div>
         <div className={mobileTab === 'editor' ? 'block' : 'hidden lg:block'}>
           {context && draft ? (

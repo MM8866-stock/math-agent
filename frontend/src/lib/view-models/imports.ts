@@ -33,9 +33,9 @@ export function toImportView(dto: ImportJobDto): ImportView {
     title: dto.paper_title,
     sourceLabel: sourceLabels[dto.source] || '其他来源',
     status: toStatusView(dto.status),
-    stageLabel: (dto.stage && stageLabels[dto.stage]) || '尚未开始',
+    stageLabel: dto.stage === 'splitting' && dto.split_strategy === 'llm' ? '大模型切题' : (dto.stage && stageLabels[dto.stage]) || '尚未开始',
     progressLabel: `${Math.round(dto.progress * 100)}%`,
     canCancel: dto.status === 'queued' || dto.status === 'running',
-    canRetry: dto.status === 'failed' || dto.status === 'cancelled',
+    canRetry: dto.status === 'failed' && !(dto.split_strategy === 'llm' && (dto.stage_states.splitting?.error as { retryable?: boolean } | undefined)?.retryable === false),
   }
 }

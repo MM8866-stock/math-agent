@@ -29,6 +29,7 @@ import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
 import { ImportSummary } from './ImportSummary'
 import { JobTimeline } from './JobTimeline'
+import { ReprocessDialog } from './ReprocessDialog'
 import {
   NewImportDialog,
   type ImportSubmissionResult,
@@ -57,7 +58,8 @@ export function ImportCenter() {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
   const [newImportOpen, setNewImportOpen] = useState(false)
-  const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string } | null>(null)
+  const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string; jobId: string; strategy: string } | null>(null)
+  const [reprocess, setReprocess] = useState<{ jobId: string; mode: 'resplit' | 'reparse' } | null>(null)
   const [discovery, setDiscovery] = useState<ZjwBatchDto | null>(null)
   const [cancellingDiscovery, setCancellingDiscovery] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
@@ -250,6 +252,8 @@ export function ImportCenter() {
       setDuplicatePaper({
         id: submission.result.paper_id,
         title: submission.result.paper_title,
+        jobId: submission.result.job_id,
+        strategy: submission.result.split_strategy === 'llm' ? '大模型切题' : '规则切题',
       })
       return
     }
@@ -337,6 +341,8 @@ export function ImportCenter() {
               <Link href={`/papers/${duplicatePaper.id}`} className="ml-1 font-medium underline">
                 {duplicatePaper.title}
               </Link>
+              <span className="ml-2">实际保留策略：{duplicatePaper.strategy}；本次未执行新的切题模型。</span>
+              {user.role === 'admin' ? <button type="button" className="ml-3 underline" onClick={() => setReprocess({ jobId: duplicatePaper.jobId, mode: 'resplit' })}>更换策略并重新切题</button> : null}
             </p>
           ) : null}
 
@@ -348,7 +354,7 @@ export function ImportCenter() {
           ) : (
             <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.2fr)]">
               <div className="space-y-3">
-                <ImportList jobs={jobs} selectedId={selectedId} disabled={refreshing || busyAction !== null || confirmation !== null} onSelect={(id) => void selectJob(id)} />
+                <ImportList jobs={jobs} selectedId={selectedId} disabled={refreshing || busyAction !== null || confirmation !== null || reprocess !== null} onSelect={(id) => void selectJob(id)} />
                 <Pagination
                   page={pagination.page}
                   pageSize={pagination.pageSize}
@@ -375,11 +381,14 @@ export function ImportCenter() {
                       job={detail}
                       admin={user.role === 'admin'}
                       busyAction={busyAction}
-                      onAction={(action) => setConfirmation(confirmAction(action, detail.id))}
+                      onAction={(action) => {
+                        if (action === 'reparse' || action === 'resplit') setReprocess({ jobId: detail.id, mode: action })
+                        else setConfirmation(confirmAction(action, detail.id))
+                      }}
                     />
                   </div>
                   <JobTimeline job={detail} />
-                  {detail.error_code ? (
+                  {detail.error_code && detail.split_strategy !== 'llm' ? (
                     <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
                       当前阶段处理失败，请查看审计记录或重试失败阶段。
                     </div>
@@ -395,6 +404,8 @@ export function ImportCenter() {
         </>
       )}
 
+      {reprocess ? <ReprocessDialog key={`${reprocess.jobId}:${reprocess.mode}`} jobId={reprocess.jobId} mode={reprocess.mode}
+        onClose={() => setReprocess(null)} onSubmitted={async (job) => { setSuccess('已创建新的处理任务，旧结果保留。'); await load(filters, true, job.id) }} /> : null}
       <ConfirmDialog
         open={confirmation !== null}
         title={confirmation?.title || ''}

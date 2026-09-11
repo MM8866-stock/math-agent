@@ -8,7 +8,15 @@ import type {
   ReviewItemDto,
   ReviewListParams,
   ReviewQuestionDto,
+  SplitEvidenceItemDto,
 } from './types'
+
+export async function getSplitEvidence(candidateId: string, kind: 'excluded' | 'unmatched', page = 1) {
+  const { data } = await api.get<PaginatedResponse<SplitEvidenceItemDto>>(
+    `/question-candidates/${candidateId}/split-evidence`, { params: { kind, page, page_size: 20 } },
+  )
+  return data
+}
 
 
 export async function listReviews(params: ReviewListParams = {}) {
