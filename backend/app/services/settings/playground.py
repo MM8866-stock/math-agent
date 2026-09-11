@@ -59,6 +59,8 @@ from app.services.questions.normalization import normalize_question
 from app.services.secrets import decrypt_secret_with_rotation
 from app.services.settings.call_telemetry import (
     CallTelemetryContext,
+    observe_call,
+    persist_finished_call,
     persist_attempt_records,
 )
 from app.services.settings.diagnostic_limits import (
@@ -179,7 +181,7 @@ class EmbeddingPlaygroundService:
             binding_id=snapshot.binding_id,
             revision_id=snapshot.provider_revision_id,
             model=snapshot.model_name,
-            operation="embedding",
+            operation="embedding_playground",
         )
 
         async def invoke() -> tuple[list[float], list[float]]:
@@ -228,10 +230,10 @@ class EmbeddingPlaygroundService:
             finally:
                 await persist_attempt_records(db, telemetry)
 
-        if diagnostic_limiter is None:
-            vector_a, vector_b = await invoke()
-        else:
-            vector_a, vector_b = await execute_diagnostic_attempt(
+        async def dispatch():
+            if diagnostic_limiter is None:
+                return await invoke()
+            return await execute_diagnostic_attempt(
                 db,
                 limiter=diagnostic_limiter,
                 actor_id=actor.user_id,
@@ -250,6 +252,8 @@ class EmbeddingPlaygroundService:
                 usage_units=lambda _vectors: units,
                 attempt_id=attempt_id,
             )
+
+        vector_a, vector_b = await observe_call(telemetry, dispatch, lambda value: persist_finished_call(db, value))
 
         similarity = _cosine_similarity(vector_a, vector_b)
         decision = _decision_for(snapshot, similarity)

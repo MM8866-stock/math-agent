@@ -237,9 +237,9 @@ def test_preflight_rejects_multiple_alembic_version_rows():
 
 
 @pytest.mark.parametrize(
-    "revision", ("0030_diagnostic_reserved_lease", "0031_llm_binding_fallbacks", "0032_production_split_budget")
+    "revision", ("0030_diagnostic_reserved_lease", "0031_llm_binding_fallbacks", "0032_production_split_budget", "0033_import_split_windows")
 )
-def test_preflight_requires_production_split_checkpoint_schema(revision):
+def test_preflight_requires_split_checkpoints_and_model_metrics_schema(revision):
     from app.services.settings.hub_preflight import _migration_summary
 
     summary, index = _migration_summary((revision,))
@@ -249,7 +249,7 @@ def test_preflight_requires_production_split_checkpoint_schema(revision):
         "status": "upgrade_required",
         "observed_revision": revision,
         "version_row_count": 1,
-        "minimum_revision": "0033_import_split_windows",
+        "minimum_revision": "0034_model_metrics_indexes",
     }
 
 

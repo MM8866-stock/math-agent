@@ -13,6 +13,7 @@ from app.database import Base
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (
+        Index("ix_audit_events_created", "created_at", "id"),
         Index("idx_audit_events_entity_created", "entity_type", "entity_id", "created_at"),
         Index("idx_audit_events_actor_created", "actor_user_id", "created_at"),
         Index("idx_audit_events_action_created", "action", "created_at"),

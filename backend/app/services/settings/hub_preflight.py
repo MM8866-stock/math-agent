@@ -46,10 +46,11 @@ _MIGRATION_ORDER = (
     "0031_llm_binding_fallbacks",
     "0032_production_split_budget",
     "0033_import_split_windows",
+    "0034_model_metrics_indexes",
 )
 _CONTROLS_MIGRATION_INDEX = _MIGRATION_ORDER.index("0025_model_purpose_controls")
 _REFERENCES_MIGRATION_INDEX = _MIGRATION_ORDER.index("0026_binding_references")
-_MINIMUM_READY_MIGRATION_INDEX = _MIGRATION_ORDER.index("0033_import_split_windows")
+_MINIMUM_READY_MIGRATION_INDEX = _MIGRATION_ORDER.index("0034_model_metrics_indexes")
 _TLS_TIMEOUT_SECONDS = 5.0
 
 

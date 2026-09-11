@@ -10,7 +10,7 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版；正式 LLM 切题方向已获用户确认，安全底座基线 `ddc1e67`。
 
-**Status:** 已批准；等待 A6 的真实采集与 B9 的联合验收后进入 C1。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，不以未验证工作树改动标记完成。
+**Status:** 已批准；B9已通过并提交`32a0a9e`，C1实施中。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，不以未验证工作树改动标记完成。
 
 ## Global Constraints
 
@@ -18,6 +18,22 @@
 - 按 A 计划的平台、隔离 DB/Redis、未提交变更保护及一批一提交执行；所有路径相对仓库根目录。本计划编写不执行以下命令。
 - 调用正文、Prompt 哈希等可能形成内容侧信道的数据不新增到大盘；key/revision 审计只展示脱敏元数据。
 - 无 usage 不等于 0，估算不伪装精确值；默认不显示货币费用。未调用的用途显示“暂无调用”，不是伪造正常率。
+
+## 2026-09-12 实际采集口径补充
+
+A6实际只有`token_usage`总量，且一次attempt成功不证明整个逻辑调用已结束。因此C1作最小加法：
+
+- 增加无正文、append-only的`model_call_outcomes`终态记录；新逻辑调用在重试/备用全部结束后
+  仅记一次。未准入单列rejected，旧调用/崩溃缺终态明确unknown，不据最后一条attempt猜成功率。
+- 明确新operation区分诊断、普通生产、production_split；无法证明的旧chat/embedding保留unknown。
+  流水仍展示每次真实目标，任务汇总按task_id，不把窗口调用数表述为试卷数。
+- DTO保留input_tokens/output_tokens但返回null（未采集），补total_tokens及known_usage_count；
+  unknown为总量缺失，estimated只计算有数值且标估算的记录。部分已知总量不能假装完整用量。
+- 近24h/7d平均与p95直接用窗口内attempt耗时，UI明确“尝试耗时”。日汇总只保留计数与耗时和，
+  不存可被误平均的每日p95。30天原始数据足以支撑近7天API。
+- 独立维护角色分批增量汇总已闭合UTC日，原始行的聚合标记与汇总同事务提交；晚到记录只累加
+  尚未聚合的部分，重复执行不覆盖已清理历史。日汇总逻辑结果仅含明确终态，不伪造旧调用结局。
+  原始明细和终态30天、汇总及模型配置审计365天；其他领域审计不在本任务清理范围。
 
 ## 并行边界
 
@@ -40,8 +56,9 @@
 **Outcome:** 管理员可查询 24h/7d 指标和最近流水，历史原始尝试按策略清理但聚合/审计保留。
 
 **Files:**
-- Create: `backend/app/services/settings/model_metrics.py`, `backend/app/models/model_metric_daily.py`, `backend/app/tasks/model_metrics_tasks.py`, `backend/alembic/versions/0033_model_metrics_indexes.py`, `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
+- Create: `backend/app/services/settings/model_metrics.py`, `backend/app/models/model_metric_daily.py`, `backend/app/models/model_call_outcome.py`, `backend/app/tasks/model_metrics_tasks.py`, `backend/alembic/versions/0034_model_metrics_indexes.py`, `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
 - Modify: `backend/app/api/settings.py`, `backend/app/schemas/model_hub.py`, `backend/app/models/__init__.py`, `backend/app/tasks/celery_app.py`, `backend/app/config.py`。
+- 补充采集：`call_telemetry.py`、六处已有CallTelemetryContext创建点；不增加正文、Prompt哈希或新的模型调用。
 - Test: `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
 
 **Interfaces:**

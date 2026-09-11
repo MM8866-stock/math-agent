@@ -228,6 +228,10 @@ async def test_discovery_uses_fresh_cache_then_stale_same_revision_cache(
     assert negative_cache.source == "stale_cache"
     assert negative_cache.fallback_reason == "upstream_http_5xx"
     assert gateway.calls == 2
+    from sqlalchemy import select
+    from app.models import ModelCallOutcome
+    outcomes = list(await db_session.scalars(select(ModelCallOutcome).where(ModelCallOutcome.revision_id == revision_id)))
+    assert sorted(row.status for row in outcomes) == ["failed", "succeeded"]
 
 
 @pytest.mark.asyncio

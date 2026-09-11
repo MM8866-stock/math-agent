@@ -44,7 +44,7 @@ from app.models.review_policy import ReviewPolicy
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-ALEMBIC_HEAD = "0033_import_split_windows"
+ALEMBIC_HEAD = "0034_model_metrics_indexes"
 ACTIVE_MODELS = (
     File,
     ImportBatch,

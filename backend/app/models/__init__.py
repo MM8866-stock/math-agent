@@ -20,6 +20,8 @@ from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_binding_reference import ModelBindingReference
 from app.models.model_call_attempt import ModelCallAttempt
+from app.models.model_call_outcome import ModelCallOutcome
+from app.models.model_metric_daily import ModelMetricDaily
 from app.models.model_hub_outbox import ModelHubOutbox
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
@@ -61,6 +63,8 @@ __all__ = [
     "ModelBindingFallback",
     "ModelBindingReference",
     "ModelCallAttempt",
+    "ModelCallOutcome",
+    "ModelMetricDaily",
     "ModelHubOutbox",
     "ModelBindingStatus",
     "ModelProvider",

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
+from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.model_call_attempt import ModelCallAttempt
+from app.models.model_call_outcome import ModelCallOutcome
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -44,6 +48,21 @@ class CallAttemptRecord:
     task_id: uuid.UUID | None = None
 
 
+@dataclass(frozen=True)
+class CallOutcomeRecord:
+    logical_call_id: uuid.UUID
+    purpose: str
+    model: str
+    operation: str
+    status: str
+    duration_ms: int
+    binding_id: uuid.UUID | None = None
+    revision_id: uuid.UUID | None = None
+    error_code: str | None = None
+    fallback_reason: str | None = None
+    task_id: uuid.UUID | None = None
+
+
 @dataclass
 class CallTelemetryContext:
     """一次逻辑调用的内存元数据收集器，不持有数据库会话。"""
@@ -62,6 +81,8 @@ class CallTelemetryContext:
         repr=False,
         compare=False,
     )
+    attempts_recorded: int = field(default=0, init=False)
+    outcome: CallOutcomeRecord | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         _require_uuid(self.logical_call_id, "logical_call_id", optional=False)
@@ -100,7 +121,20 @@ class CallTelemetryContext:
         )
         _validate_record(record)
         self._records.append(record)
+        self.attempts_recorded += 1
         return record
+
+    def finish(self, *, status: str, duration_ms: int, error_code: str | None = None) -> None:
+        record = CallOutcomeRecord(
+            logical_call_id=self.logical_call_id, purpose=self.purpose, model=self.model,
+            operation=self.operation, status=status, duration_ms=duration_ms,
+            binding_id=self.binding_id, revision_id=self.revision_id, error_code=error_code,
+            fallback_reason=self.fallback_reason, task_id=self.task_id,
+        )
+        _validate_outcome(record)
+        if self.outcome is not None and self.outcome != record:
+            raise ValueError("Logical call outcome is already final")
+        self.outcome = record
 
     @property
     def records(self) -> tuple[CallAttemptRecord, ...]:
@@ -244,4 +278,63 @@ async def persist_attempt_records(
     records = telemetry.records
     for record in records:
         await record_attempt(db, record)
+    if telemetry.outcome is not None:
+        await record_outcome(db, telemetry.outcome)
     telemetry.mark_records_persisted(records)
+
+
+def _validate_outcome(record: CallOutcomeRecord) -> None:
+    values = asdict(record)
+    error_code = values.pop("error_code")
+    _validate_record(CallAttemptRecord(attempt_id=record.logical_call_id, **values))
+    if record.status not in {"succeeded", "failed", "cancelled", "rejected"}:
+        raise ValueError("Logical call outcome is invalid")
+    if error_code is not None and error_code not in {code.value for code in ErrorCode}:
+        raise ValueError("Logical call error code is invalid")
+
+
+async def record_outcome(db: AsyncSession, record: CallOutcomeRecord) -> ModelCallOutcome:
+    _validate_outcome(record)
+    values = asdict(record)
+    try:
+        await db.execute(insert(ModelCallOutcome).values(**values).on_conflict_do_nothing(index_elements=["logical_call_id"]))
+        stored = await db.get(ModelCallOutcome, record.logical_call_id, populate_existing=True)
+    except SQLAlchemyError:
+        raise BusinessError(ErrorCode.CALL_TELEMETRY_UNAVAILABLE, "Logical call telemetry is unavailable") from None
+    if stored is None or any(getattr(stored, key) != value for key, value in values.items()):
+        raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Logical call ID was reused with different metadata")
+    return stored
+
+
+async def persist_finished_call(db: AsyncSession, telemetry: CallTelemetryContext) -> None:
+    """Commit only observation metadata, never a caller's pending business edits."""
+    try:
+        async with asyncio.timeout(2):
+            async with AsyncSession(bind=db.bind, expire_on_commit=False) as session:
+                await session.execute(text("SELECT set_config('statement_timeout', '1500ms', true)"))
+                if telemetry.outcome is not None:
+                    await record_outcome(session, telemetry.outcome)
+                await session.commit()
+    except (SQLAlchemyError, TimeoutError):
+        raise BusinessError(ErrorCode.CALL_TELEMETRY_UNAVAILABLE, "Logical call telemetry could not be committed") from None
+
+
+async def observe_call(telemetry, invoke, persist, *, clock=time.monotonic):
+    """Record one terminal result around the complete admission/retry boundary."""
+    started = clock()
+    try:
+        result = await invoke()
+    except BaseException as error:
+        status = "rejected" if not telemetry.attempts_recorded else "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
+        code = error.code.value if isinstance(error, BusinessError) else "UPSTREAM_TIMEOUT" if isinstance(error, TimeoutError) else None
+        telemetry.finish(status=status, duration_ms=min(_MAX_DURATION_MS, max(0, round((clock() - started) * 1000))), error_code=code)
+        await persist(telemetry)
+        raise
+    else:
+        truncated = getattr(result, "output_truncated", False) is True
+        failed = truncated or getattr(result, "status", None) == "failed"
+        telemetry.finish(status="failed" if failed else "succeeded",
+            duration_ms=min(_MAX_DURATION_MS, max(0, round((clock() - started) * 1000))),
+            error_code="OUTPUT_TRUNCATED" if truncated else "BINDING_FAILED" if failed else None)
+        await persist(telemetry)
+        return result

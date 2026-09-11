@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Index, String, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Index, String, func, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -17,6 +17,10 @@ class ModelCallAttempt(Base):
 
     __tablename__ = "model_call_attempts"
     __table_args__ = (
+        Index("ix_model_call_attempts_created", "created_at", "attempt_id"),
+        Index("ix_model_call_attempts_purpose_created", "purpose", "created_at", "attempt_id"),
+        Index("ix_model_call_attempts_task_created", "task_id", "created_at"),
+        Index("ix_model_call_attempts_unaggregated", "created_at", postgresql_where=text("aggregated_at IS NULL")),
         CheckConstraint(
             "char_length(purpose) BETWEEN 1 AND 64",
             name="ck_model_call_attempts_purpose",
@@ -81,3 +85,4 @@ class ModelCallAttempt(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    aggregated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

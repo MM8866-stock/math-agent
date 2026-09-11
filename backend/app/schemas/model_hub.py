@@ -30,6 +30,82 @@ LLM_BINDING_PURPOSES = frozenset({LLM_ANALYZER_PURPOSE, LLM_AUDITOR_PURPOSE})
 LLM_AUDITOR_PROMPT_VERSION = "model-hub-audit-v1"
 LLM_AUDITOR_OUTPUT_SCHEMA_VERSION = "audit-v1"
 
+MetricsWindow = Literal["24h", "7d"]
+MetricsPurpose = Literal["question_embedding", "llm_analyzer", "llm_auditor", "mineru_ocr"]
+MetricsCallKind = Literal["diagnostic", "production", "production_split", "unknown"]
+
+
+class ModelMetricGroup(BaseModel):
+    purpose: MetricsPurpose
+    call_kind: MetricsCallKind
+    logical_calls: int = 0
+    completed_calls: int = 0
+    succeeded_calls: int = 0
+    failed_calls: int = 0
+    cancelled_calls: int = 0
+    rejected_calls: int = 0
+    unknown_outcome_calls: int = 0
+    attempts: int = 0
+    success_rate: float | None = None
+    avg_duration_ms: float | None = None
+    p95_duration_ms: float | None = None
+    total_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    known_usage_count: int = 0
+    unknown_usage_count: int = 0
+    estimated_usage_count: int = 0
+
+
+class ModelCallAttemptDto(BaseModel):
+    attempt_id: uuid.UUID
+    logical_call_id: uuid.UUID
+    purpose: MetricsPurpose
+    call_kind: MetricsCallKind
+    binding_id: uuid.UUID | None
+    revision_id: uuid.UUID | None
+    model: str
+    operation: str
+    status: str
+    logical_status: Literal["succeeded", "failed", "cancelled", "rejected", "unknown"]
+    duration_ms: int
+    token_usage: int | None
+    usage_estimated: bool
+    fallback_reason: str | None
+    task_id: uuid.UUID | None
+    created_at: datetime
+
+
+class ModelCallPage(BaseModel):
+    window: MetricsWindow
+    purpose: MetricsPurpose | None
+    window_start: datetime
+    window_end: datetime
+    items: list[ModelCallAttemptDto]
+    next_cursor: str | None
+
+
+class ModelTaskMetric(BaseModel):
+    task_id: uuid.UUID
+    logical_calls: int
+    attempts: int
+    total_tokens: int | None
+    unknown_usage_count: int
+    estimated_usage_count: int
+    last_call_at: datetime
+
+
+class ModelMetricsDto(BaseModel):
+    window: MetricsWindow
+    purpose: MetricsPurpose | None
+    generated_at: datetime
+    window_start: datetime
+    window_end: datetime
+    groups: list[ModelMetricGroup]
+    recent_calls: list[ModelCallAttemptDto]
+    next_cursor: str | None
+    tasks: list[ModelTaskMetric]
+
 
 class _StrictModelHubModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)

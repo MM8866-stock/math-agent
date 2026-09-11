@@ -3,6 +3,7 @@
 import logging
 
 from celery import Celery
+from celery.schedules import crontab
 from celery.signals import worker_process_init, worker_process_shutdown
 
 from app.config import settings
@@ -22,11 +23,13 @@ celery_app = Celery(
         "app.tasks.parse_tasks",
         "app.tasks.embedding_rebuild_tasks",
         "app.tasks.question_embedding_tasks",
+        "app.tasks.model_metrics_tasks",
     ],
 )
 
 celery_app.conf.update(
     task_serializer="json",
+    task_routes={"app.tasks.maintain_model_metrics": {"queue": "model-metrics-maintenance"}},
     accept_content=["json"],
     result_serializer="json",
     timezone="UTC",
@@ -60,6 +63,13 @@ celery_app.conf.update(
         },
     },
 )
+
+if settings.MODEL_METRICS_MAINTENANCE_DATABASE_URL:
+    # Hourly reruns pick up late arrivals; the current UTC day is never closed.
+    celery_app.conf.beat_schedule["maintain-model-metrics"] = {
+        "task": "app.tasks.maintain_model_metrics",
+        "schedule": crontab(minute=15),
+    }
 
 
 @worker_process_init.connect

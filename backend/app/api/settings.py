@@ -28,6 +28,10 @@ from app.schemas.model_hub import (
     ModelDiscoveryDto,
     ModelProviderPresetDto,
     MineruStatusResponse,
+    MetricsPurpose,
+    MetricsWindow,
+    ModelCallPage,
+    ModelMetricsDto,
 )
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
@@ -101,6 +105,30 @@ from app.utils.errors import BusinessError, ErrorCode, error_response, http_stat
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
 logger = logging.getLogger(__name__)
+
+
+@router.get("/model-metrics", response_model=ModelMetricsDto)
+async def get_model_metrics_route(
+    window: MetricsWindow = "24h", purpose: MetricsPurpose | None = None,
+    db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin),
+):
+    from app.services.settings.model_metrics import get_model_metrics
+
+    return await get_model_metrics(db, window=window, purpose=purpose)
+
+
+@router.get("/model-call-attempts", response_model=ModelCallPage)
+async def get_model_call_attempts_route(
+    window: MetricsWindow = "24h", purpose: MetricsPurpose | None = None,
+    cursor: str | None = Query(default=None, max_length=2048), limit: int = Query(default=50, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin),
+):
+    from app.services.settings.model_metrics import list_model_call_attempts
+
+    try:
+        return await list_model_call_attempts(db, window=window, purpose=purpose, cursor=cursor, limit=limit)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid model metrics cursor") from None
 
 
 @router.get("/mineru-status", response_model=MineruStatusResponse)

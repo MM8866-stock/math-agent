@@ -259,7 +259,10 @@ async def test_similarity_uses_fixed_binding_and_policy_without_writing_business
     assert await _business_counts(db_session) == original_counts
     attempts = (await db_session.scalars(select(ModelCallAttempt))).all()
     assert len(attempts) == 1
-    assert attempts[0].operation == "embedding"
+    assert attempts[0].operation == "embedding_playground"
+    from app.models import ModelCallOutcome
+    outcome = await db_session.get(ModelCallOutcome, attempts[0].logical_call_id)
+    assert outcome is not None and outcome.status == "succeeded"
     assert "playground-secret-canary" not in str(attempts[0].__dict__)
 
 

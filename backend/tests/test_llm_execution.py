@@ -129,6 +129,61 @@ class Admission:
         telemetry.mark_records_persisted(telemetry.records)
 
 
+@pytest.mark.asyncio
+async def test_logical_outcome_is_recorded_once_after_retry_and_fallback():
+    snapshot = _snapshot()
+
+    class ObservedAdmission(Admission):
+        def __init__(self, snapshot):
+            super().__init__(snapshot)
+            self.outcomes = []
+
+        async def persist_telemetry(self, telemetry):
+            await super().persist_telemetry(telemetry)
+            if getattr(telemetry, "outcome", None) is not None:
+                self.outcomes.append(telemetry.outcome)
+
+    admission = ObservedAdmission(snapshot)
+    gateway = Gateway([OSError("private-provider-error"), OSError("private-provider-error"), _payload()])
+    executor = LlmExecutor(admission=admission, gateway=gateway, sleep=lambda _: asyncio.sleep(0), jitter=lambda _: 0)
+    result = await executor.execute_llm(snapshot, [{"role": "user", "content": "private-prompt"}], LlmCallContext(logical_call_id=uuid.uuid4()))
+    assert result.content == '{"ok":true}'
+    assert len(admission.persisted) == 3
+    assert len(admission.outcomes) == 1
+    outcome = admission.outcomes[0]
+    assert outcome.status == "succeeded" and outcome.operation == "production_chat"
+    assert outcome.model == "fallback-model" and outcome.revision_id == snapshot.fallback.provider_revision_id
+    assert "private" not in repr(outcome)
+
+
+@pytest.mark.asyncio
+async def test_pre_admission_rejection_has_no_attempt_or_invented_success():
+    snapshot = _snapshot()
+
+    class RejectedAdmission(Admission):
+        def __init__(self, snapshot):
+            super().__init__(snapshot)
+            self.outcomes = []
+
+        async def load_target(self, snapshot, *, use_fallback):
+            raise BusinessError(ErrorCode.CONFIG_DISABLED, "private-config")
+
+        async def persist_telemetry(self, telemetry):
+            await super().persist_telemetry(telemetry)
+            if getattr(telemetry, "outcome", None) is not None:
+                self.outcomes.append(telemetry.outcome)
+
+    admission = RejectedAdmission(snapshot)
+    executor = LlmExecutor(admission=admission, gateway=Gateway([]))
+    with pytest.raises(BusinessError) as error:
+        await executor.execute_llm(snapshot, [{"role": "user", "content": "private-prompt"}], LlmCallContext(logical_call_id=uuid.uuid4()))
+    assert error.value.code is ErrorCode.CONFIG_DISABLED
+    assert admission.persisted == []
+    assert len(admission.outcomes) == 1
+    assert admission.outcomes[0].status == "rejected"
+    assert admission.outcomes[0].error_code == "CONFIG_DISABLED"
+
+
 def _payload(content: str = '{"ok":true}', total_tokens: int = 17) -> BoundedResponse:
     return BoundedResponse(
         status_code=200,

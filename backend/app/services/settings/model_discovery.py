@@ -22,6 +22,8 @@ from app.schemas.model_hub import ModelDiscoveryDto, ModelDiscoveryModelDto
 from app.services.secrets import decrypt_secret_with_rotation
 from app.services.settings.call_telemetry import (
     CallTelemetryContext,
+    observe_call,
+    persist_finished_call,
     persist_attempt_records,
 )
 from app.services.settings.diagnostic_limits import (
@@ -405,26 +407,17 @@ async def _fetch_remote_models(
         finally:
             await persist_attempt_records(db, telemetry)
 
-    if diagnostic_limiter is None:
-        return await invoke()
-    return await execute_diagnostic_attempt(
-        db,
-        limiter=diagnostic_limiter,
-        actor_id=actor.user_id,
-        client_ip=client_ip,
-        logical_call_id=logical_call_id,
-        request_hash=diagnostic_request_hash(
-            operation="model_discovery",
-            subject_id=snapshot.provider_id,
-            config_version=snapshot.version,
-            units=_DISCOVERY_DIAGNOSTIC_UNITS,
-        ),
-        units=_DISCOVERY_DIAGNOSTIC_UNITS,
-        deadline=diagnostic_probe_deadline(),
-        invoke=invoke,
-        receipt_outcome=lambda _models: "models_listed",
-        attempt_id=attempt_id,
-    )
+    async def dispatch():
+        if diagnostic_limiter is None:
+            return await invoke()
+        return await execute_diagnostic_attempt(
+            db, limiter=diagnostic_limiter, actor_id=actor.user_id, client_ip=client_ip,
+            logical_call_id=logical_call_id,
+            request_hash=diagnostic_request_hash(operation="model_discovery", subject_id=snapshot.provider_id, config_version=snapshot.version, units=_DISCOVERY_DIAGNOSTIC_UNITS),
+            units=_DISCOVERY_DIAGNOSTIC_UNITS, deadline=diagnostic_probe_deadline(), invoke=invoke,
+            receipt_outcome=lambda _models: "models_listed", attempt_id=attempt_id,
+        )
+    return await observe_call(telemetry, dispatch, lambda value: persist_finished_call(db, value))
 
 
 def _extract_models(response: BoundedResponse) -> tuple[_DiscoveredModel, ...]:

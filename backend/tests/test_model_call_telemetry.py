@@ -21,6 +21,7 @@ from app.clients.embedding_constants import EMBEDDING_MODEL
 from app.clients.provider_gateway import ProviderGateway
 from app.models.audit_event import AuditEvent
 from app.models.model_call_attempt import ModelCallAttempt
+from app.models.model_call_outcome import ModelCallOutcome
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
 from app.services.secrets import encrypt_secret
@@ -112,6 +113,39 @@ async def test_record_attempt_rejects_conflicting_id_without_reflecting_metadata
 
     assert exc_info.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
     assert "different-model-canary" not in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_logical_outcome_is_idempotent_and_refuses_conflicting_completion(db_session):
+    from dataclasses import replace
+    from app.services.settings.call_telemetry import CallOutcomeRecord, record_outcome
+
+    record = CallOutcomeRecord(logical_call_id=uuid.uuid4(), purpose="llm_analyzer", model="fixture", operation="production_split", status="succeeded", duration_ms=10)
+    await record_outcome(db_session, record)
+    await record_outcome(db_session, record)
+    assert await db_session.scalar(select(func.count()).select_from(ModelCallOutcome).where(ModelCallOutcome.logical_call_id == record.logical_call_id)) == 1
+    with pytest.raises(BusinessError) as conflict:
+        await record_outcome(db_session, replace(record, status="failed"))
+    assert conflict.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
+
+
+@pytest.mark.asyncio
+async def test_outcome_commit_failure_is_safe_and_never_reported_as_success(db_session, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.services.settings.call_telemetry import persist_finished_call
+
+    context = _context()
+    context.finish(status="succeeded", duration_ms=5)
+
+    async def fail_commit(_self):
+        raise SQLAlchemyError("database-password-canary")
+
+    monkeypatch.setattr(AsyncSession, "commit", fail_commit)
+    with pytest.raises(BusinessError) as failed:
+        await persist_finished_call(db_session, context)
+    assert failed.value.code is ErrorCode.CALL_TELEMETRY_UNAVAILABLE
+    assert "password-canary" not in str(failed.value)
 
 
 def test_call_attempt_record_has_no_body_or_response_parameters():
@@ -335,6 +369,8 @@ async def test_provider_config_audit_and_telemetry_share_the_config_transaction(
     )
 
     assert result.status == "success"
+    outcome = await db_session.scalar(select(ModelCallOutcome).where(ModelCallOutcome.operation == "provider_test"))
+    assert outcome is not None and outcome.status == "succeeded"
     assert db_session.in_transaction()
     assert await db_session.scalar(
         select(ModelCallAttempt).where(ModelCallAttempt.revision_id.is_not(None))

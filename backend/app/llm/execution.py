@@ -39,6 +39,7 @@ from app.llm.models import LlmCallMetrics, LlmCompletion, Message
 from app.services.imports.llm_snapshot import LlmBindingSnapshot
 from app.services.settings.call_telemetry import (
     CallTelemetryContext,
+    observe_call,
     persist_attempt_records,
 )
 from app.services.settings.llm_bindings import (
@@ -816,6 +817,7 @@ class LlmExecutor:
         input_units: int,
         fallback_reason: str | None,
         diagnostic_dispatch: LlmDiagnosticDispatch | None,
+        logical_telemetry: CallTelemetryContext,
     ) -> BoundedResponse:
         attempt_deadline = min(deadline, self._clock() + target_timeout_seconds)
         if attempt_deadline <= self._clock():
@@ -832,7 +834,7 @@ class LlmExecutor:
             operation=(
                 "production_split"
                 if call_context.budget_scope == "production_split"
-                else _CHAT_OPERATION
+                else "llm_playground" if call_context.diagnostic else "production_chat"
             ),
             fallback_reason=fallback_reason if target.is_fallback else None,
             task_id=call_context.task_id,
@@ -885,6 +887,11 @@ class LlmExecutor:
             # caller subsequently rejects the response contract.
             self._circuit_breaker.record_success(permit)
         finally:
+            logical_telemetry.attempts_recorded += telemetry.attempts_recorded
+            if telemetry.attempts_recorded:
+                logical_telemetry.model = telemetry.model
+                logical_telemetry.revision_id = telemetry.revision_id
+                logical_telemetry.fallback_reason = telemetry.fallback_reason
             try:
                 await self._admission.persist_telemetry(telemetry)
             except BusinessError:
@@ -909,12 +916,28 @@ class LlmExecutor:
     ) -> LlmCompletion:
         """Execute one production snapshot with a shared deadline/attempt cap."""
 
-        return await self._execute(
-            snapshot,
-            messages,
-            call_context,
-            diagnostic_dispatch=None,
+        return await self._observe(
+            snapshot, call_context,
+            lambda telemetry: self._execute(snapshot, messages, call_context, diagnostic_dispatch=None, logical_telemetry=telemetry),
         )
+
+    async def _observe(self, snapshot, call_context, invoke):
+        if not isinstance(snapshot, LlmBindingSnapshot) or not isinstance(call_context, LlmCallContext):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "LLM call context is invalid")
+        telemetry = CallTelemetryContext(
+            logical_call_id=call_context.logical_call_id, purpose=snapshot.purpose,
+            model=snapshot.model, binding_id=snapshot.binding_id, revision_id=snapshot.provider_revision_id,
+            task_id=call_context.task_id,
+            operation="production_split" if call_context.budget_scope == "production_split" else "llm_playground" if call_context.diagnostic else "production_chat",
+        )
+        async def persist(value):
+            try:
+                await self._admission.persist_telemetry(value)
+            except BusinessError:
+                raise
+            except Exception:
+                raise BusinessError(ErrorCode.CALL_TELEMETRY_UNAVAILABLE, "LLM call telemetry could not be persisted") from None
+        return await observe_call(telemetry, lambda: invoke(telemetry), persist, clock=self._clock)
 
     async def execute_llm_diagnostic(
         self,
@@ -938,16 +961,16 @@ class LlmExecutor:
                 ErrorCode.VALIDATION_ERROR,
                 "LLM diagnostic context is inconsistent",
             )
-        diagnostic_dispatch = await diagnostic_admission.acquire(call_context=call_context)
-        try:
-            return await self._execute(
-                snapshot,
-                messages,
-                call_context,
-                diagnostic_dispatch=diagnostic_dispatch,
-            )
-        finally:
-            await diagnostic_dispatch.close()
+        async def invoke(telemetry):
+            diagnostic_dispatch = await diagnostic_admission.acquire(call_context=call_context)
+            try:
+                return await self._execute(
+                    snapshot, messages, call_context,
+                    diagnostic_dispatch=diagnostic_dispatch, logical_telemetry=telemetry,
+                )
+            finally:
+                await diagnostic_dispatch.close()
+        return await self._observe(snapshot, call_context, invoke)
 
     async def execute_llm_production_split(
         self, snapshot, messages, call_context, *, split_admission
@@ -966,14 +989,16 @@ class LlmExecutor:
                 ErrorCode.SPLIT_DEPENDENCY_UNAVAILABLE,
                 "Production split budget admission is required",
             )
-        self._deadline(call_context)
-        dispatch = await split_admission.acquire(call_context=call_context)
-        try:
-            return await self._execute(
-                snapshot, messages, call_context, diagnostic_dispatch=dispatch
-            )
-        finally:
-            await dispatch.close()
+        async def invoke(telemetry):
+            self._deadline(call_context)
+            dispatch = await split_admission.acquire(call_context=call_context)
+            try:
+                return await self._execute(
+                    snapshot, messages, call_context, diagnostic_dispatch=dispatch, logical_telemetry=telemetry,
+                )
+            finally:
+                await dispatch.close()
+        return await self._observe(snapshot, call_context, invoke)
 
     async def _execute(
         self,
@@ -982,6 +1007,7 @@ class LlmExecutor:
         call_context: LlmCallContext,
         *,
         diagnostic_dispatch: LlmDiagnosticDispatch | None,
+        logical_telemetry: CallTelemetryContext,
     ) -> LlmCompletion:
         """Shared orchestration; diagnostic dispatch is A5-gated per attempt."""
 
@@ -1072,6 +1098,7 @@ class LlmExecutor:
                     input_units=input_units,
                     fallback_reason=fallback_reason,
                     diagnostic_dispatch=diagnostic_dispatch,
+                    logical_telemetry=logical_telemetry,
                 )
             except BusinessError:
                 # Admission, safety-gateway and telemetry errors are local

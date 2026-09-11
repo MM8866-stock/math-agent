@@ -19,6 +19,7 @@ const validEnvironment = {
   SILICONFLOW_API_KEY: 'must-not-reach-the-test-backend',
   MODEL_SECRET_ENCRYPTION_KEY: 'must-not-reach-the-test-backend',
   MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '["must-not-reach-the-test-backend"]',
+  MODEL_METRICS_MAINTENANCE_DATABASE_URL: 'must-not-reach-the-test-backend',
   JWT_SECRET: 'must-not-reach-the-test-backend',
 }
 
@@ -52,6 +53,7 @@ describe('resolveE2EBackendEnvironment', () => {
       LLM_AUDITOR_API_KEY: '',
       MODEL_SECRET_ENCRYPTION_KEY: '',
       MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]',
+      MODEL_METRICS_MAINTENANCE_DATABASE_URL: '',
       JWT_SECRET: 'dev-secret-change-in-production',
     })
   })

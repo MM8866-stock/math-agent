@@ -176,6 +176,10 @@ async def test_analyzer_fallback_lifecycle_requires_both_safe_probes(
             (await session.scalars(select(ModelCallAttempt))).all()
         )
         assert len(attempts) == 2
+        from app.models import ModelCallOutcome
+        outcomes = list(await session.scalars(select(ModelCallOutcome).where(ModelCallOutcome.binding_id == draft.id)))
+        assert len(outcomes) == 2
+        assert all(row.status == "succeeded" and row.operation == "binding_test" for row in outcomes)
         evidence = await session.scalar(
             select(AuditEvent.evidence)
             .where(

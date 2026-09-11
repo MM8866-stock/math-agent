@@ -33,6 +33,8 @@ from app.services.settings.diagnostic_limits import (
 )
 from app.services.settings.call_telemetry import (
     CallTelemetryContext,
+    observe_call,
+    persist_finished_call,
     persist_attempt_records,
 )
 from app.services.secrets import decrypt_secret_with_rotation
@@ -97,7 +99,7 @@ async def _run_binding_diagnostic(
         binding_id=snapshot.binding_id,
         revision_id=snapshot.provider_revision_id,
         model=snapshot.model_name,
-        operation="embedding",
+        operation="binding_test",
     )
 
     async def invoke_and_persist_telemetry() -> ProviderConnectionProbe:
@@ -106,27 +108,18 @@ async def _run_binding_diagnostic(
         finally:
             await persist_attempt_records(db, telemetry)
 
-    if diagnostic_limiter is None:
-        return await invoke_and_persist_telemetry()
-    units = _binding_diagnostic_units(snapshot)
-    return await execute_diagnostic_attempt(
-        db,
-        limiter=diagnostic_limiter,
-        actor_id=actor.user_id,
-        client_ip=client_ip,
-        logical_call_id=logical_call_id,
-        request_hash=diagnostic_request_hash(
-            operation="binding_embedding_probe",
-            subject_id=snapshot.binding_id,
-            config_version=snapshot.config_version,
-            units=units,
-        ),
-        units=units,
-        deadline=diagnostic_probe_deadline(),
-        invoke=invoke_and_persist_telemetry,
-        receipt_outcome=lambda probe: f"probe_{probe.status}",
-        attempt_id=attempt_id,
-    )
+    async def dispatch():
+        if diagnostic_limiter is None:
+            return await invoke_and_persist_telemetry()
+        units = _binding_diagnostic_units(snapshot)
+        return await execute_diagnostic_attempt(
+            db, limiter=diagnostic_limiter, actor_id=actor.user_id, client_ip=client_ip,
+            logical_call_id=logical_call_id,
+            request_hash=diagnostic_request_hash(operation="binding_embedding_probe", subject_id=snapshot.binding_id, config_version=snapshot.config_version, units=units),
+            units=units, deadline=diagnostic_probe_deadline(), invoke=invoke_and_persist_telemetry,
+            receipt_outcome=lambda probe: f"probe_{probe.status}", attempt_id=attempt_id,
+        )
+    return await observe_call(telemetry, dispatch, lambda value: persist_finished_call(db, value))
 
 
 def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:

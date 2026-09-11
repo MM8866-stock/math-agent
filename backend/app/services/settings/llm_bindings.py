@@ -61,6 +61,8 @@ from app.services.secrets import (
 )
 from app.services.settings.call_telemetry import (
     CallTelemetryContext,
+    observe_call,
+    persist_finished_call,
     persist_attempt_records,
 )
 from app.services.settings.diagnostic_limits import (
@@ -1335,7 +1337,7 @@ async def _run_target_diagnostic(
         binding_id=snapshot.binding_id,
         revision_id=target.provider_revision_id,
         model=target.model_name,
-        operation="chat",
+        operation="binding_test",
         fallback_reason="approved_fallback" if target.is_fallback else None,
     )
 
@@ -1356,28 +1358,19 @@ async def _run_target_diagnostic(
             # admission read so the read can safely roll back before HTTP.
             await db.commit()
 
-    if diagnostic_limiter is None:
-        return await invoke_and_persist_telemetry()
-    units = _diagnostic_max_output_tokens(target)
-    operation = "binding_llm_fallback_probe" if target.is_fallback else "binding_llm_probe"
-    return await execute_diagnostic_attempt(
-        db,
-        limiter=diagnostic_limiter,
-        actor_id=actor.user_id,
-        client_ip=client_ip,
-        logical_call_id=logical_call_id,
-        request_hash=diagnostic_request_hash(
-            operation=operation,
-            subject_id=snapshot.binding_id,
-            config_version=snapshot.config_version,
-            units=units,
-        ),
-        units=units,
-        deadline=diagnostic_probe_deadline(),
-        invoke=invoke_and_persist_telemetry,
-        receipt_outcome=lambda probe: f"probe_{probe.status}",
-        attempt_id=attempt_id,
-    )
+    async def dispatch():
+        if diagnostic_limiter is None:
+            return await invoke_and_persist_telemetry()
+        units = _diagnostic_max_output_tokens(target)
+        operation = "binding_llm_fallback_probe" if target.is_fallback else "binding_llm_probe"
+        return await execute_diagnostic_attempt(
+            db, limiter=diagnostic_limiter, actor_id=actor.user_id, client_ip=client_ip,
+            logical_call_id=logical_call_id,
+            request_hash=diagnostic_request_hash(operation=operation, subject_id=snapshot.binding_id, config_version=snapshot.config_version, units=units),
+            units=units, deadline=diagnostic_probe_deadline(), invoke=invoke_and_persist_telemetry,
+            receipt_outcome=lambda probe: f"probe_{probe.status}", attempt_id=attempt_id,
+        )
+    return await observe_call(telemetry, dispatch, lambda value: persist_finished_call(db, value))
 
 
 async def _run_llm_binding_diagnostic(
