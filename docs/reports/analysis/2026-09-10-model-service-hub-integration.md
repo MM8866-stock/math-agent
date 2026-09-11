@@ -585,3 +585,35 @@ git diff --check
 ```
 
 安全复核未发现本批残留的凭据/正文泄漏、危险最终 DOM 或越权路径。新依赖沿暂停前已核验的精确版本和 lockfile；无 ORM/迁移变更。以上不是 B9 浏览器联合验收或全量后端复验；B5–B9、C1–C2 仍待完成。未推送、部署或调用真实收费服务，主目录用户变更未动。
+
+### 2026-09-12：B5 显式导入策略与不可变批次快照
+
+B4 已提交为 `7e056e6`。本批由主 Agent 直接实施、复核，新增以下经验证行为：
+
+- PDF / 组卷网批次 / reparse、resplit 均默认 rule；LLM 必须管理员、显式费用授权和匹配 analyzer generation，且目标为具有匹配生产 Schema 探针的 managed active。普通用户 `/split-options` 只见 rule；配置查询不发模型请求，也不暴露端点或凭据。
+- 新任务冻结 SplitConfig 的主备 revision、Prompt / Schema / source-unit / chunker 版本、预算与授权人/时间；保留 A2 的顶层快照引用入口。发现子任务复制批次快照，中途切模不漂移；failed 子任务保留引用。retry 拒绝新策略，reprocess 重新明确选择；重复 PDF 保持 200/跳过并返回实际旧策略。
+- 模型用途控制先按 purpose 排序，随后按 binding ID 锁绑定，再进入 owner/job/paper；删除链路也遵循此顺序。真实两连接测试先复现 `DeadlockDetectedError`，修正删除模型锁前置后通过。
+- 发现终止只释放批次引用，不释放子任务引用；删除最后一个已结束子任务不能连带删除 pending/running/paused 的发现批次。显式取消 paused 批次会释放其引用。
+- 删除含真实标准 PDF 的导入时，保留尚被 Paper 外键引用的 File，待 Paper 删除后再移除数据库文件记录；新场景曾复现 FK 违规，已修复。未删除用户实际资料。
+- 旧并发测试不能在工作线程持有同一 SQLAlchemy session 时查询其 PID：这会等待锁超时并错过观测窗口。改为启动工作线程前取得 PID，仍保留真实 PostgreSQL 阻塞和最终结果断言。
+
+验证（同一工作树，串行使用批准的隔离 PG/Redis）：
+
+```sh
+# backend/
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/test_import_split_strategy.py tests/test_binding_references.py \
+  tests/test_deletion_services.py tests/test_deletion_api.py tests/test_discovery_tasks.py \
+  tests/test_import_embedding_snapshot.py tests/test_import_job_pipeline.py \
+  tests/test_import_file_api.py tests/test_import_zjw_api.py tests/test_import_control_api.py -q --tb=short
+# 107 passed，52.67 秒。
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/ -q --tb=short
+# 1275 passed，350.93 秒，无 skip；120 个依赖/JWT/兼容别名既有警告类别。
+.venv/bin/ruff check app tests
+.venv/bin/python -m alembic heads
+# 0031_llm_binding_fallbacks；本批没有 ORM/迁移变更。
+```
+
+首次全新策略用例为 11 failed，随后补充重新处理、删除和真并发反例；未通过删除或放宽核心断言使测试通过。错误文件名导致的一次 pytest 收集退出未计入验证结果。直接安全复核未发现本批未闭合的越权、敏感输出或锁序问题。
+前端代码自 B4 起未改变，本批未把旧前端结果冒充新一轮 E2E；B6–B9、C1–C2 未完成，正式 LLM 执行开关继续默认关闭，不部署、不推送、不调用收费上游。

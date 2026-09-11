@@ -9,13 +9,33 @@ from app.services.imports.embedding_snapshot import (
     freeze_embedding_binding_snapshot,
     register_import_job_embedding_reference,
 )
+from app.schemas.imports import SplitSelectionRequest
+from app.services.imports.split_config import register_split_reference, resolve_split_config
+from app.services.settings.binding_references import lock_snapshot_scopes
 from app.utils.errors import BusinessError, ErrorCode
 
 
-async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None, markdown_artifact_id=None):
+async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None, markdown_artifact_id=None, split_request=None):
     if identity.role.value != "admin":
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Only administrators may reprocess imports")
     artifact_job_id = source_job_id or job_id
+    if mode not in {"reparse", "resplit"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
+    peeked = await db.get(ImportJob, job_id)
+    if peeked is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    source = await db.get(ImportJob, artifact_job_id)
+    snapshots = [
+        item.stage_inputs[key]
+        for item in (peeked, source) if item is not None
+        for key in ("embedding_binding_snapshot", "llm_binding_snapshot")
+        if isinstance((item.stage_inputs or {}).get(key), dict)
+    ]
+    split_request = split_request or SplitSelectionRequest()
+    purposes = ["question_embedding"] + (["llm_analyzer"] if split_request.split_strategy == "llm" else [])
+    await db.run_sync(lambda session: lock_snapshot_scopes(session, snapshots, extra_purposes=purposes))
+    split_config = await resolve_split_config(db, split_request, identity)
+    snapshot = await freeze_embedding_binding_snapshot(db)
     parent, artifact_job = await _lock_reprocess_jobs(
         db,
         parent_job_id=job_id,
@@ -44,8 +64,7 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
         raw = await _artifact(db, artifact_job.id, "mineru_raw_json")
         if markdown is None or content is None or raw is None:
             raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated MinerU artifacts are required")
-    snapshot = await freeze_embedding_binding_snapshot(db)
-    inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
+    inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode, **split_config.to_inputs()}
     states = {}
     if mode == "resplit":
         states["mineru"] = {
@@ -59,6 +78,7 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
     db.add(child)
     await db.flush()
     await register_import_job_embedding_reference(db, child)
+    await register_split_reference(db, child, split_config)
     if mode == "reparse":
         copied_standard = _copy_artifact(
             child.id,

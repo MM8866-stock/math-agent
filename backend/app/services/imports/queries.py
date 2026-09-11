@@ -3,6 +3,7 @@
 from sqlalchemy import func, select
 
 from app.models import ImportJob, Paper
+from app.services.imports.split_config import split_summary
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -27,4 +28,4 @@ async def get_import_job(db, job_id):
 
 
 def _serialize(job, paper):
-    return {"id": job.id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states}
+    return {"id": job.id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, **split_summary(job.stage_inputs or {}, job.stage_outputs)}

@@ -12,6 +12,7 @@ from app.services.settings.binding_references import (
     lock_import_job_scope,
     refresh_owner_references_for_retry,
 )
+from app.services.imports.split_config import restore_split_config
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -47,6 +48,7 @@ async def retry_job(db, *, job_id, identity):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
     inputs = dict(job.stage_inputs or {})
+    restore_split_config(inputs)  # retry cannot reinterpret malformed explicit LLM state as rule
     job_id = job.id
     actor = identity
 

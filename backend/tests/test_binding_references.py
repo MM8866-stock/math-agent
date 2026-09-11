@@ -206,6 +206,10 @@ def test_acquire_wins_cleanup_race(sync_session_factory):
     t1 = factory()
     t2 = factory()
     observer = factory()
+    # Read the PID before the worker owns the connection. Querying this same
+    # session while its thread waits on a lock can wait until lock_timeout and
+    # make the observer miss the entire blocking interval.
+    worker_pid = _pid(t2)
     try:
         _current, retired, revision = _seed_namespace(t1)
         job = _failed_job(t1, retired, revision)
@@ -242,7 +246,7 @@ def test_acquire_wins_cleanup_race(sync_session_factory):
         worker.start()
         if not started.wait(timeout=5):
             raise AssertionError("cleanup worker did not start")
-        _wait_for_lock(observer, _pid(t2))
+        _wait_for_lock(observer, worker_pid)
         t1.commit()
         worker.join(timeout=5)
         assert finished.is_set()
@@ -267,6 +271,7 @@ def test_cleanup_wins_retry_race(sync_session_factory):
     t1 = sync_session_factory()
     t2 = sync_session_factory()
     observer = sync_session_factory()
+    worker_pid = _pid(t2)
     try:
         _current, retired, revision = _seed_namespace(t1)
         job = _failed_job(t1, retired, revision)
@@ -298,7 +303,7 @@ def test_cleanup_wins_retry_race(sync_session_factory):
         worker.start()
         if not started.wait(timeout=5):
             raise AssertionError("retry worker did not start")
-        _wait_for_lock(observer, _pid(t2))
+        _wait_for_lock(observer, worker_pid)
         t1.commit()
         worker.join(timeout=5)
         assert finished.is_set()

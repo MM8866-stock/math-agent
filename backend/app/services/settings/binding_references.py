@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -71,24 +72,59 @@ def _lock_binding(db: Session, binding_id: uuid.UUID) -> ModelBinding:
     return binding
 
 
-def lock_import_job_scope(db: Session, job_id: uuid.UUID) -> ImportJob | None:
-    inputs = db.scalar(select(ImportJob.stage_inputs).where(ImportJob.id == job_id))
-    binding_ids: list[uuid.UUID] = []
-    for key in _IMPORT_SNAPSHOT_KEYS:
-        snapshot = (inputs or {}).get(key)
+def lock_snapshot_scopes(
+    db: Session,
+    snapshots: Sequence[Mapping[str, object]],
+    *,
+    extra_purposes: Sequence[str] = (),
+) -> None:
+    """Lock every purpose before any binding, then let callers lock owners.
+
+    Mixed embedding/LLM jobs must not derive purpose order from random binding
+    UUIDs. New selections can include their active binding under the same locks.
+    """
+
+    binding_ids: set[uuid.UUID] = set()
+    for snapshot in snapshots:
         if not isinstance(snapshot, dict) or not snapshot.get("binding_id"):
             continue
         try:
             binding_id = uuid.UUID(str(snapshot["binding_id"]))
         except (ValueError, TypeError):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid binding snapshot") from None
-        binding_ids.append(binding_id)
-    for binding_id in sorted(set(binding_ids)):
+        binding_ids.add(binding_id)
+    purposes = set(extra_purposes)
+    for binding_id in binding_ids:
         purpose = db.scalar(select(ModelBinding.purpose).where(ModelBinding.id == binding_id))
         if purpose is None:
             raise BusinessError(ErrorCode.SNAPSHOT_EXPIRED, "Task snapshot binding is missing", details={"retryable": False})
-        _lock_purpose(db, purpose)
+        purposes.add(purpose)
+    for purpose in sorted(purposes):
+        control = _lock_purpose(db, purpose)
+        if purpose in extra_purposes and control.active_binding_id is not None:
+            binding_ids.add(control.active_binding_id)
+    for binding_id in sorted(binding_ids):
         _lock_binding(db, binding_id)
+
+
+def lock_owner_configuration(
+    db: Session, *, owner_type: str, owner_id: uuid.UUID,
+    extra_purposes: Sequence[str] = (),
+) -> None:
+    model = ImportJob if owner_type == "import_job" else ImportBatch
+    column = ImportJob.stage_inputs if owner_type == "import_job" else ImportBatch.input_payload
+    inputs = db.scalar(select(column).where(model.id == owner_id)) or {}
+    snapshots = [inputs[key] for key in _IMPORT_SNAPSHOT_KEYS if isinstance(inputs.get(key), dict)]
+    refs = db.scalars(select(ModelBindingReference.binding_id).where(
+        ModelBindingReference.owner_type == owner_type,
+        ModelBindingReference.owner_id == owner_id,
+    ))
+    snapshots.extend({"binding_id": str(binding_id)} for binding_id in refs)
+    lock_snapshot_scopes(db, snapshots, extra_purposes=extra_purposes)
+
+
+def lock_import_job_scope(db: Session, job_id: uuid.UUID) -> ImportJob | None:
+    lock_owner_configuration(db, owner_type="import_job", owner_id=job_id)
     return db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
 
 
@@ -249,6 +285,8 @@ def invalidate_and_release_owner(
     owner_id: uuid.UUID,
     reason: str,
 ) -> None:
+    if owner_type in {"import_job", "import_batch"}:
+        lock_owner_configuration(db, owner_type=owner_type, owner_id=owner_id)
     for reference in _owner_references(
         db,
         owner_type=owner_type,
@@ -269,6 +307,8 @@ def release_owner_reference(
     owner_id: uuid.UUID,
     reason: str,
 ) -> None:
+    if owner_type in {"import_job", "import_batch"}:
+        lock_owner_configuration(db, owner_type=owner_type, owner_id=owner_id)
     for reference in _owner_references(
         db,
         owner_type=owner_type,

@@ -11,8 +11,10 @@ from app.models import (
     AuditEvent,
     File,
     ImportBatch,
+    ImportBatchDiscoveryStatus,
     ImportJob,
     ImportJobStatus,
+    ModelBindingReference,
     Paper,
     PaperQuestion,
     ProcessingArtifact,
@@ -20,7 +22,7 @@ from app.models import (
     QuestionCandidate,
     QuestionFigureReference,
 )
-from app.services.settings.binding_references import invalidate_and_release_owner
+from app.services.settings.binding_references import invalidate_and_release_owner, lock_snapshot_scopes
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -113,7 +115,9 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     summary.deleted_questions = deleted
     summary.retained_questions = retained
     await db.flush()
-    artifacts, files = await _delete_artifacts(db, job_ids, protected_paper_id=paper.id)
+    # The Paper FK still exists until the later flush. Keep its standard PDF
+    # here; the explicit cleanup after deleting the paper removes it safely.
+    artifacts, files = await _delete_artifacts(db, job_ids)
     summary.deleted_artifacts = artifacts
     summary.deleted_files = files
     standard_file_id = paper.standard_file_id
@@ -179,6 +183,24 @@ async def _lock_job_and_paper(db, job_id):
 
 
 async def _lock_jobs_and_paper(db, paper_id):
+    # Configuration -> batch -> job -> paper is shared with import creation and
+    # discovery. Include both selectable purposes to fence a concurrent resplit
+    # adding its LLM reference between this read and the locked job re-scan.
+    peeked = list(await db.scalars(select(ImportJob).where(ImportJob.paper_id == paper_id)))
+    job_ids = [job.id for job in peeked]
+    batch_ids = {job.batch_id for job in peeked}
+    snapshots = [job.stage_inputs[key] for job in peeked
+                 for key in ("embedding_binding_snapshot", "llm_binding_snapshot")
+                 if isinstance((job.stage_inputs or {}).get(key), dict)]
+    reference_binding_ids = await db.scalars(select(ModelBindingReference.binding_id).where(or_(
+        (ModelBindingReference.owner_type == "import_job") & ModelBindingReference.owner_id.in_(job_ids),
+        (ModelBindingReference.owner_type == "import_batch") & ModelBindingReference.owner_id.in_(batch_ids),
+    )))
+    snapshots.extend({"binding_id": str(binding_id)} for binding_id in reference_binding_ids)
+    await db.run_sync(lambda session: lock_snapshot_scopes(session, snapshots,
+        extra_purposes=["llm_analyzer", "question_embedding"]))
+    await db.scalars(select(ImportBatch).where(ImportBatch.id.in_(batch_ids))
+                     .order_by(ImportBatch.id).with_for_update())
     jobs = list(
         await db.scalars(
             select(ImportJob)
@@ -519,6 +541,13 @@ async def _delete_empty_batch(db, batch_id):
     if remaining is None:
         batch = await db.get(ImportBatch, batch_id)
         if batch is not None:
+            if batch.source == "zjw" and batch.discovery_status in {
+                ImportBatchDiscoveryStatus.pending, ImportBatchDiscoveryStatus.running,
+                ImportBatchDiscoveryStatus.paused,
+            }:
+                return
+            await db.run_sync(lambda session: invalidate_and_release_owner(session,
+                owner_type="import_batch", owner_id=batch_id, reason="deleted"))
             await db.delete(batch)
 
 

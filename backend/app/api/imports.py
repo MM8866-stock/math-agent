@@ -2,8 +2,9 @@
 
 import uuid
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
+from fastapi import APIRouter, Body, Depends, File, Form, Response, UploadFile, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity, UserRole, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import ImportBatch, ImportBatchDiscoveryStatus
-from app.schemas.imports import FileImportResponse
+from app.schemas.imports import FileImportResponse, SplitSelectionRequest, SplitSummaryResponse
+from app.services.imports.split_config import split_options, split_summary
+from app.services.settings.binding_references import lock_owner_configuration, release_owner_reference
 from app.services.audit import append_audit_event
 from app.services.imports.submission import (
     LocalPdfMetadata,
@@ -35,7 +38,7 @@ router = APIRouter(prefix="/imports", tags=["imports"])
 result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
 
 
-class ZjwBatchRequest(BaseModel):
+class ZjwBatchRequest(SplitSelectionRequest):
     """Mixed detail/list URL discovery request.
 
     V1 受限验收：页数上限 2、新试卷上限 3、访问等待区间只能落在 10 至 20 秒；
@@ -80,7 +83,7 @@ class ZjwBatchRequest(BaseModel):
         return self
 
 
-class ZjwBatchResponse(BaseModel):
+class ZjwBatchResponse(SplitSummaryResponse):
     """Current ZJW discovery state and counters."""
 
     batch_id: uuid.UUID
@@ -96,10 +99,19 @@ class ZjwBatchResponse(BaseModel):
     dispatch_pending: bool = False
 
 
-class ReprocessRequest(BaseModel):
+class ReprocessRequest(SplitSelectionRequest):
     mode: str
     source_job_id: uuid.UUID | None = None
     markdown_artifact_id: uuid.UUID | None = None
+
+
+class RetryRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+
+@router.get("/split-options")
+async def get_split_options(identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    return await split_options(db, identity)
 
 
 @router.get("")
@@ -128,7 +140,7 @@ async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_
 
 
 @router.post("/{job_id}/retry", status_code=202)
-async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+async def retry_import_job(job_id: uuid.UUID, body: RetryRequest | None = Body(None), identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     job = await retry_job(db, job_id=job_id, identity=identity)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id)
@@ -136,7 +148,7 @@ async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_c
 
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
-    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id)
+    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, split_request=body)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id)
 
@@ -173,6 +185,9 @@ async def import_local_pdf(
     exam_year: int | None = Form(None, ge=0, le=9999),
     region: str | None = Form(None, max_length=128),
     exam_type: str | None = Form(None, max_length=128),
+    split_strategy: Literal["rule", "llm"] = Form("rule"),
+    llm_cost_acknowledged: bool = Form(False),
+    expected_analyzer_generation: int | None = Form(None, ge=0),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ) -> FileImportResponse:
@@ -193,6 +208,9 @@ async def import_local_pdf(
                 exam_type=exam_type,
             ),
             identity=identity,
+            split_request=SplitSelectionRequest(split_strategy=split_strategy,
+                llm_cost_acknowledged=llm_cost_acknowledged,
+                expected_analyzer_generation=expected_analyzer_generation),
         )
     except BusinessError:
         raise
@@ -231,6 +249,7 @@ async def import_zjw_batch(
             normalized_subject=request.subject.strip(),
             auto_paginate=request.auto_paginate,
             identity=identity,
+            split_request=request,
             policy=ZjwBatchPolicy(
                 max_pages=request.max_pages,
                 max_new_papers=request.max_new_papers,
@@ -311,6 +330,7 @@ async def cancel_import_discovery(
             ErrorCode.IDEMPOTENCY_CONFLICT,
             f"Discovery is already terminal: {row.discovery_status.value}",
         )
+    await db.run_sync(lambda session: lock_owner_configuration(session, owner_type="import_batch", owner_id=batch_id))
     now = datetime.now(timezone.utc)
     if row.discovery_status is ImportBatchDiscoveryStatus.paused:
         batch = await db.scalar(
@@ -368,6 +388,8 @@ async def cancel_import_discovery(
             ErrorCode.IDEMPOTENCY_CONFLICT,
             f"Discovery is already terminal: {current_status.value}",
         )
+    if batch.discovery_status is ImportBatchDiscoveryStatus.cancelled:
+        await db.run_sync(lambda session: release_owner_reference(session, owner_type="import_batch", owner_id=batch_id, reason="discovery_cancelled"))
     await db.commit()
     return _zjw_batch_response(batch)
 
@@ -390,4 +412,5 @@ def _zjw_batch_response(
         cancel_requested=batch.cancel_requested,
         polling_url=f"/api/v1/imports/batches/{batch.id}",
         dispatch_pending=dispatch_pending,
+        **split_summary(batch.input_payload or {}),
     )

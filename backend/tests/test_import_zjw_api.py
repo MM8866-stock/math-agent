@@ -84,6 +84,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         "auto_paginate": True,
         "limits": {"max_pages": 2, "max_new_papers": 3},
         "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
+        "split_config": {"strategy": "rule"},
     }
     assert (
         await db_session.scalar(

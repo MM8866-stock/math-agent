@@ -23,7 +23,12 @@ from app.models import (
     Paper,
     ProcessingArtifact,
 )
-from app.schemas.imports import FileImportResponse
+from app.schemas.imports import FileImportResponse, SplitSelectionRequest
+from app.services.imports.split_config import (
+    batch_split_config, check_saved_split_admission, register_split_reference,
+    resolve_split_config, split_summary, validate_split_request,
+)
+from app.services.settings.binding_references import lock_owner_configuration, lock_snapshot_scopes
 from app.services.audit import append_audit_event
 from app.services.imports.files import (
     StoredUpload,
@@ -103,14 +108,19 @@ async def _existing_job(db: AsyncSession, paper_id: uuid.UUID) -> ImportJob | No
 
 
 def _duplicate_stage_inputs(existing_job: ImportJob | None) -> dict[str, object]:
+    from copy import deepcopy
+
+    existing_inputs = existing_job.stage_inputs or {} if existing_job is not None else {}
     snapshot = (
         (existing_job.stage_inputs or {}).get("embedding_binding_snapshot")
         if existing_job is not None
         else None
     )
-    if not isinstance(snapshot, Mapping):
-        return {}
-    return {"embedding_binding_snapshot": dict(snapshot)}
+    result = {"embedding_binding_snapshot": dict(snapshot)} if isinstance(snapshot, Mapping) else {}
+    for key in ("split_config", "llm_binding_snapshot", "split_strategy"):
+        if key in existing_inputs:
+            result[key] = deepcopy(existing_inputs[key])
+    return result
 
 
 async def _create_duplicate_submission(
@@ -167,6 +177,7 @@ async def _create_duplicate_submission(
         paper_title=paper.paper_title,
         job_status=skip_job.status,
         polling_url=f"/api/v1/imports/{skip_job.id}",
+        **split_summary(skip_job.stage_inputs),
     )
 
 
@@ -176,15 +187,21 @@ async def persist_local_pdf_submission(
     upload: StoredUpload,
     metadata: LocalPdfMetadata,
     identity: Identity,
+    split_request: SplitSelectionRequest | None = None,
 ) -> FileImportResponse:
     """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
+    split_request = split_request or SplitSelectionRequest()
+    validate_split_request(split_request, identity)
+    purposes = ["question_embedding"] + (["llm_analyzer"] if split_request.split_strategy == "llm" else [])
+    await db.run_sync(lambda session: lock_snapshot_scopes(session, [], extra_purposes=purposes))
+    split_config = await resolve_split_config(db, split_request, identity)
     snapshot = await freeze_embedding_binding_snapshot(db)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
         source="local_upload",
-        input_payload=_batch_payload(upload, metadata, paper_title),
+        input_payload={**_batch_payload(upload, metadata, paper_title), **split_config.to_inputs()},
         discovery_status=ImportBatchDiscoveryStatus.completed,
         discovered_count=1,
         created_count=1,
@@ -223,12 +240,14 @@ async def persist_local_pdf_submission(
         stage_inputs={
             "standard_file_id": str(file_rec.id),
             "embedding_binding_snapshot": snapshot,
+            **split_config.to_inputs(),
         },
         stage_outputs={},
     )
     db.add(job)
     await db.flush()
     await register_import_job_embedding_reference(db, job)
+    await register_split_reference(db, job, split_config)
     paper.created_by_job_id = job.id
     db.add(
         ProcessingArtifact(
@@ -260,6 +279,7 @@ async def persist_local_pdf_submission(
         paper_title=paper.paper_title,
         job_status=job.status,
         polling_url=f"/api/v1/imports/{job.id}",
+        **split_summary(job.stage_inputs),
     )
 
 
@@ -303,9 +323,12 @@ async def submit_local_pdf(
     file: UploadFile,
     metadata: LocalPdfMetadata,
     identity: Identity,
+    split_request: SplitSelectionRequest | None = None,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
+    split_request = split_request or SplitSelectionRequest()
+    validate_split_request(split_request, identity)
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
@@ -323,6 +346,7 @@ async def submit_local_pdf(
             upload=upload,
             metadata=metadata,
             identity=identity,
+            split_request=split_request,
         )
         await promote_stored_upload(upload)
         await db.commit()
@@ -437,9 +461,11 @@ async def create_zjw_batch(
     auto_paginate: bool,
     identity: Identity,
     policy: ZjwBatchPolicy | None = None,
+    split_request: SplitSelectionRequest | None = None,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
+    split_config = await resolve_split_config(db, split_request or SplitSelectionRequest(), identity)
     policy = policy or ZjwBatchPolicy()
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
@@ -453,11 +479,13 @@ async def create_zjw_batch(
             "auto_paginate": auto_paginate,
             "limits": limits,
             "source_request_policy": source_request_policy,
+            **split_config.to_inputs(),
         },
         discovery_status=ImportBatchDiscoveryStatus.pending,
     )
     db.add(batch)
     await db.flush()
+    await register_split_reference(db, batch, split_config, owner_type="import_batch")
     await append_audit_event(
         db,
         entity_type="import_batch",
@@ -494,6 +522,9 @@ async def persist_zjw_discovered_papers(
     达到 max_new_papers 后不再创建，交由调用方停止翻页。
     """
 
+    await batch_split_config(db, batch_id)  # explicit malformed LLM snapshots fail closed
+    await db.run_sync(lambda session: lock_owner_configuration(session,
+        owner_type="import_batch", owner_id=batch_id, extra_purposes=["question_embedding"]))
     created = 0
     skipped = 0
     already_recorded = 0
@@ -565,6 +596,8 @@ async def _persist_zjw_paper(
         # 新试卷预算已耗尽：不创建、不记录、不派发，交由调用方停止翻页。
         return "budget_exhausted", None
 
+    split_config = await batch_split_config(db, batch_id)
+    await check_saved_split_admission(db, split_config)
     snapshot = await freeze_embedding_binding_snapshot(db)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
@@ -596,6 +629,7 @@ async def _persist_zjw_paper(
         "source_url": paper.source_url,
         "canonical_url": paper.canonical_url,
         "embedding_binding_snapshot": snapshot,
+        **split_config.to_inputs(),
     }
     if source_request_policy is not None:
         stage_inputs["source_request_policy"] = {
@@ -617,6 +651,7 @@ async def _persist_zjw_paper(
     db.add(job)
     await db.flush()
     await register_import_job_embedding_reference(db, job)
+    await register_split_reference(db, job, split_config)
     new_paper.created_by_job_id = job.id
     return "created", job.id
 

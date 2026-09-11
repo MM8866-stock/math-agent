@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     LLM_CLASSIFICATION_MODEL: str = "gpt-5.5"
     # 导入切题 LLM 开关；默认关闭，避免未明确配置时触发额外模型调用。
     LLM_IMPORT_SPLIT_ENABLED: bool = False
+    LLM_SPLIT_JOB_UNITS: int = Field(default=100_000, ge=1, le=100_000)
+    LLM_SPLIT_BATCH_UNITS: int = Field(default=300_000, ge=1, le=300_000)
+    LLM_SPLIT_ACTOR_DAILY_UNITS: int = Field(default=500_000, ge=1, le=500_000)
+    LLM_SPLIT_GLOBAL_DAILY_UNITS: int = Field(default=2_000_000, ge=1, le=2_000_000)
+    LLM_SPLIT_JOB_RUNTIME_MS: int = Field(default=900_000, ge=1, le=900_000)
     # 旧环境变量兼容入口（已弃用）：仅在新开关未显式设置时作为回退。
     LLM_SPLIT_ROUTER_ENABLED: bool = False
     LLM_CLASSIFICATION_BATCH_SIZE: int = 4

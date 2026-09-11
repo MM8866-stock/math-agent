@@ -113,6 +113,7 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
         "exam_type": None,
         "content_hash": file_rec.sha256,
         "size_bytes": len(content),
+        "split_config": {"strategy": "rule"},
     }
     assert paper.source_provider == "local_upload"
     assert paper.original_filename == "2026徐汇期末.pdf"
