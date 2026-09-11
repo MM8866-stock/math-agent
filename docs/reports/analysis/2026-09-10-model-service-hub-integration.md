@@ -521,3 +521,33 @@ GPT-6/medium 发起，但工具接口返回 `400 / invalid_request_error`（para
 重新执行隔离环境的 `test_split_source_spans.py`、`test_llm_playground.py`，结果
 `87 passed, 6 warnings in 39.15s`。这是主 Agent 的直接复核，不是原失败的独立复查通过。
 B3 复核待办闭合，继续按依赖顺序串行执行 B4–B9、C1–C2。
+
+### 2026-09-11：按用户要求记录并暂停
+
+进入 B4 前的阶段提交为 `9376112`（完成 B3 直接复核并串行继续计划）。本轮新增完成证据是
+B3 聚焦 `87 passed / 39.15s`；之前 `dc5e8af` 的后端全量 `1258 passed` 对应的后端代码
+没有在本轮发生变化。本轮未使用子 Agent，也未推送、部署或调用真实业务模型。
+
+B4 仅完成准备，尚未实现或通过验证：
+
+- 核对 npm 官方 registry 的版本、仓库和 integrity，新增精确依赖
+  `marked@18.0.12`、`dompurify@3.4.15`，`package.json` 与 lockfile 的变更尚未提交。
+- 原 `frontend/node_modules` 是指向主目录依赖的符号链接，现已移至
+  `.superpowers/sdd/2026-09-07-model-service-hub-llm/node_modules.original-link` 保留；
+  工作树已独立安装 519 个包，主目录依赖未修改。默认生产构建尚未运行，不能宣称此前
+  Turbopack 构建例外已验证解决。
+- 保留三个未提交测试草稿：`frontend/tests/unit/model-preview.test.ts`、
+  `frontend/tests/integration/llm-playground.test.tsx`、
+  `frontend/tests/integration/model-purposes.test.tsx`。
+- 测试命令为 `npm test -- tests/unit/model-preview.test.ts tests/integration/model-purposes.test.tsx tests/integration/llm-playground.test.tsx`。
+  结果是三个测试文件失败：前两个因 `model-preview` / `LlmSplitTester` 实现模块不存在而未完成加载，
+  用途矩阵用例因页面尚无“切题大模型”而断言失败（另有 fixture 的 `untested` 状态警告）。
+  这不是已通过的回归，未把这些中间态纳入功能提交。
+
+前端命令需要使用 `PATH=/opt/homebrew/opt/node@24/bin:$PATH`，实际 Node 为 `24.18.0`；
+当前终端默认 Node 是 `26.5.0`。安装退出码为 0，但 npm 提示 fsevents、msw、sharp、
+unrs-resolver 等既有包的安装脚本尚未在 allowScripts 中批准；本轮未自动批准，后续构建前需核对实际需要。
+
+暂停时安装和测试进程均已结束，没有继续运行新的实现或验证。
+恢复点为 B4：补齐安全预览、用途卡/LLM 草稿与试算组件、API/DTO 和只读 MinerU 状态，再运行聚焦验证。
+B5–B9、C1–C2 尚未开始；继续遵守无子 Agent、独立工作树、隔离 DB/Redis 和逐批验证提交的要求。
