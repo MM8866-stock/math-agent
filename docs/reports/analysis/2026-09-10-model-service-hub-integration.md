@@ -617,3 +617,34 @@ B4 已提交为 `7e056e6`。本批由主 Agent 直接实施、复核，新增以
 
 首次全新策略用例为 11 failed，随后补充重新处理、删除和真并发反例；未通过删除或放宽核心断言使测试通过。错误文件名导致的一次 pytest 收集退出未计入验证结果。直接安全复核未发现本批未闭合的越权、敏感输出或锁序问题。
 前端代码自 B4 起未改变，本批未把旧前端结果冒充新一轮 E2E；B6–B9、C1–C2 未完成，正式 LLM 执行开关继续默认关闭，不部署、不推送、不调用收费上游。
+
+### 2026-09-12：B6 独立生产许可、累计预算与恢复记账
+
+B5提交为 `e4a0e84`。本批由主Agent直接实现、复核；未使用子Agent。
+
+- `0032_production_split_budget` 引入 global/day、actor/day、batch、job 四层Token账本及attempt/runtime记录；日期类和终身类使用独立部分唯一索引，删除业务job不能抹掉历史消耗。空账本允许回退，任何已有记录均阻止破坏性downgrade。
+- Redis生产namespace提供全部署2许可/每job1许可；独立于诊断池和频率桶。短PostgreSQL advisory事务与活动runtime计数防止Redis重启后遗忘在途并发。HTTP期间无数据库事务或业务行锁。
+- 冻结任务上限、60秒窗口deadline、15分钟累计runtime、最多3次实际dispatch与20窗口；主调用、重试、已授权备用都独立预留/结算。跨日保持job/batch累计，多日期恢复先锁所有day计数再锁batch/job，unknown按预留全额结算；只释放确认未dispatch的过期预留。
+- 出站CAS校验使用数据库 `clock_timestamp()`，避免事务锁等待期间冻结时间导致过期发送；许可丢失取消在途coroutine并保留未知消耗。任务恢复先处理旧租约，已耗尽窗口不能再分配runtime。Session建立故障也输出脱敏依赖错误。
+- A5和B6共用纯余额算法，但账本、额度与入口独立；生产输出使用冻结≤4096上限，不套用诊断2048。生产调用元数据标记operation=production_split，不记录正文。
+
+RED→GREEN证据包括多层原子回滚、跨日、重复dispatch/结算、许可丢失、实际发送前deadline过期、耗尽窗口runtime拒绝，以及预检最低迁移版本。阶段受影响测试121 passed；后续新增主重试/备用真实PG/Redis参数化用例与runtime反例，全量结果如下：
+
+```sh
+# backend/，既有run_isolated.py只连接127.0.0.1:65260与Redis16379/14
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/ -q --tb=short
+# 1298 passed, 123 warnings in 234.53s，无skip。
+.venv/bin/ruff check app tests
+# All checks passed!
+git diff --check
+.venv/bin/python ../scripts/repository_preflight.py
+# PASS (0 findings)
+# 仓库根目录，显式将Docker.app的bin放入PATH
+backend/.venv/bin/python -m unittest scripts.tests.test_compose_contract -v
+# 5 tests OK。
+```
+
+首次全量1293 passed / 4 failed：预检仍只识别0031，另一个共享模型迁移测试也保留旧head。已增加“0031缺生产账本必须提示升级”反例，预检最低版本与迁移契约同步0032，未弱化业务断言。一次Compose测试因shell未包含docker路径退出，补入既有Docker.app路径后5项通过，没有修改容器或配置。依赖/JWT/OpenAPI既有警告类别保留。
+
+直接安全复核未发现本批未闭合的凭据输出、预算绕过或数据库锁跨HTTP问题。B7分窗与检查点尚未实现，B8/B9/C1/C2继续待办；部署开关保持默认关闭。主目录用户更改保留，未推送、部署或调用真实收费模型。

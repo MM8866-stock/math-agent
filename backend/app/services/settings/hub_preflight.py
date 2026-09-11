@@ -44,10 +44,11 @@ _MIGRATION_ORDER = (
     "0029_model_call_attempts",
     "0030_diagnostic_reserved_lease",
     "0031_llm_binding_fallbacks",
+    "0032_production_split_budget",
 )
 _CONTROLS_MIGRATION_INDEX = _MIGRATION_ORDER.index("0025_model_purpose_controls")
 _REFERENCES_MIGRATION_INDEX = _MIGRATION_ORDER.index("0026_binding_references")
-_MINIMUM_READY_MIGRATION_INDEX = _MIGRATION_ORDER.index("0031_llm_binding_fallbacks")
+_MINIMUM_READY_MIGRATION_INDEX = _MIGRATION_ORDER.index("0032_production_split_budget")
 _TLS_TIMEOUT_SECONDS = 5.0
 
 
@@ -139,7 +140,7 @@ def _migration_summary(
         "status": status,
         "observed_revision": observed,
         "version_row_count": len(revisions) if revisions is not None else 0,
-        "minimum_revision": "0031_llm_binding_fallbacks",
+        "minimum_revision": _MIGRATION_ORDER[_MINIMUM_READY_MIGRATION_INDEX],
     }, index
 
 

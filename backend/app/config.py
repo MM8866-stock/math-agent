@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     LLM_SPLIT_ACTOR_DAILY_UNITS: int = Field(default=500_000, ge=1, le=500_000)
     LLM_SPLIT_GLOBAL_DAILY_UNITS: int = Field(default=2_000_000, ge=1, le=2_000_000)
     LLM_SPLIT_JOB_RUNTIME_MS: int = Field(default=900_000, ge=1, le=900_000)
+    MODEL_HUB_SPLIT_REDIS_URL: str = Field(default="", repr=False)
+    MODEL_HUB_SPLIT_REDIS_PREFIX: str = "math-agent"
     # 旧环境变量兼容入口（已弃用）：仅在新开关未显式设置时作为回退。
     LLM_SPLIT_ROUTER_ENABLED: bool = False
     LLM_CLASSIFICATION_BATCH_SIZE: int = 4

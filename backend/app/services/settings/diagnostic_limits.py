@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.models.diagnostic_budget import DiagnosticBudgetAttempt, DiagnosticBudgetCounter
+from app.services.settings.budget_ledger import reserve_counter_units, settle_counter_units
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -382,16 +383,15 @@ def reserve_attempt(
             )
         return _reservation_from(existing)
 
-    for counter in (global_counter, actor_counter):
-        if counter.reserved_units + counter.charged_units + units > counter.limit_units:
-            raise BusinessError(
-                ErrorCode.RATE_LIMITED,
-                "Diagnostic daily budget is exhausted",
-                details={"retry_after_ms": 0},
-            )
-
-    global_counter.reserved_units += units
-    actor_counter.reserved_units += units
+    reserve_counter_units(
+        (global_counter, actor_counter),
+        units,
+        exhausted=BusinessError(
+            ErrorCode.RATE_LIMITED,
+            "Diagnostic daily budget is exhausted",
+            details={"retry_after_ms": 0},
+        ),
+    )
     attempt = DiagnosticBudgetAttempt(
         attempt_id=attempt_id,
         logical_call_id=logical_call_id,
@@ -568,12 +568,15 @@ def settle_attempt(
             },
         )
 
-    _ensure_counter_balance(global_counter, attempt.reserved_units)
-    _ensure_counter_balance(actor_counter, attempt.reserved_units)
-    global_counter.reserved_units -= attempt.reserved_units
-    actor_counter.reserved_units -= attempt.reserved_units
-    global_counter.charged_units += charged_units
-    actor_counter.charged_units += charged_units
+    settle_counter_units(
+        (global_counter, actor_counter),
+        attempt.reserved_units,
+        charged_units,
+        inconsistent=BusinessError(
+            ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
+            "Diagnostic budget ledger is inconsistent",
+        ),
+    )
     attempt.state = target_state
     attempt.charged_units = charged_units
     attempt.receipt_hash = receipt_hash

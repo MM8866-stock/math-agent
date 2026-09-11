@@ -29,7 +29,7 @@
 
 - `model_metrics.py` 负责只读聚合/游标查询；`model_metrics_tasks.py` 负责聚合及保留期维护，两者使用独立数据库权限。
 - 前端 `MetricsAndAuditTab.tsx` 组合 KPI/流水与已有 `ModelAuditTab.tsx`；不另造版本审计事实源。
-- 新 migration `0033_model_metrics_indexes.py` 接在 B7 的 0032 后；执行时若 head 变化先同步编号。
+- 新 migration 实际使用 `0034_model_metrics_indexes.py` 接在 B7 的 0033 后（A5补充0030使原编号顺延）；下列早期0033引用按此映射执行，执行时若 head 再变化先同步编号。
 
 ---
 

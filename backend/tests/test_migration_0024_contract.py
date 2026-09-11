@@ -16,7 +16,7 @@ from sqlalchemy.exc import OperationalError
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 INDEX_NAME = "idx_question_candidates_embedding_stale"
-ALEMBIC_HEAD = "0031_llm_binding_fallbacks"
+ALEMBIC_HEAD = "0032_production_split_budget"
 
 
 def _admin_database_url():

@@ -81,7 +81,7 @@ class LlmCallContext:
     diagnostic: bool = False
     deadline: float | None = None
     attempts_used: int = 0
-    budget_scope: Literal["diagnostic", "production"] = "production"
+    budget_scope: Literal["diagnostic", "production", "production_split"] = "production"
     explicit_retest: bool = False
 
     def __post_init__(self) -> None:
@@ -97,10 +97,12 @@ class LlmCallContext:
             or not 0 <= self.attempts_used <= MAX_LLM_ATTEMPTS
         ):
             raise ValueError("attempts_used is outside the LLM attempt budget")
-        if self.budget_scope not in {"diagnostic", "production"}:
+        if self.budget_scope not in {"diagnostic", "production", "production_split"}:
             raise ValueError("LLM budget scope is invalid")
         if self.diagnostic != (self.budget_scope == "diagnostic"):
             raise ValueError("LLM diagnostic flag and budget scope are inconsistent")
+        if self.budget_scope == "production_split" and self.task_id is None:
+            raise ValueError("Production split requires a task ID")
         if self.deadline is not None and (
             isinstance(self.deadline, bool)
             or not isinstance(self.deadline, (int, float))
@@ -827,7 +829,11 @@ class LlmExecutor:
             binding_id=snapshot.binding_id,
             revision_id=target.provider_revision_id,
             model=target.model,
-            operation=_CHAT_OPERATION,
+            operation=(
+                "production_split"
+                if call_context.budget_scope == "production_split"
+                else _CHAT_OPERATION
+            ),
             fallback_reason=fallback_reason if target.is_fallback else None,
             task_id=call_context.task_id,
         )
@@ -943,6 +949,32 @@ class LlmExecutor:
         finally:
             await diagnostic_dispatch.close()
 
+    async def execute_llm_production_split(
+        self, snapshot, messages, call_context, *, split_admission
+    ):
+        """Only durable split jobs can supply this separate budget capability."""
+        if (
+            not isinstance(call_context, LlmCallContext)
+            or call_context.budget_scope != "production_split"
+            or call_context.diagnostic
+        ):
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR, "Production split context is inconsistent"
+            )
+        if split_admission is None:
+            raise BusinessError(
+                ErrorCode.SPLIT_DEPENDENCY_UNAVAILABLE,
+                "Production split budget admission is required",
+            )
+        self._deadline(call_context)
+        dispatch = await split_admission.acquire(call_context=call_context)
+        try:
+            return await self._execute(
+                snapshot, messages, call_context, diagnostic_dispatch=dispatch
+            )
+        finally:
+            await dispatch.close()
+
     async def _execute(
         self,
         snapshot: LlmBindingSnapshot,
@@ -963,7 +995,7 @@ class LlmExecutor:
                     ErrorCode.VALIDATION_ERROR,
                     "Diagnostic LLM calls require the dedicated A5 entrypoint",
                 )
-        elif not call_context.diagnostic or call_context.budget_scope != "diagnostic":
+        elif call_context.budget_scope not in {"diagnostic", "production_split"}:
             raise BusinessError(
                 ErrorCode.VALIDATION_ERROR,
                 "LLM diagnostic context is inconsistent",
@@ -987,8 +1019,16 @@ class LlmExecutor:
             payload, target_timeout_seconds = _request_payload(
                 target,
                 validated_messages,
-                diagnostic=diagnostic_dispatch is not None,
+                diagnostic=call_context.diagnostic,
             )
+            if call_context.budget_scope == "production_split":
+                output_limit = getattr(diagnostic_dispatch, "output_limit", None)
+                if type(output_limit) is not int or not 0 < output_limit <= 4096:
+                    raise BusinessError(
+                        ErrorCode.SPLIT_DEPENDENCY_UNAVAILABLE,
+                        "Production output budget is unavailable",
+                    )
+                payload["max_tokens"] = min(payload["max_tokens"], output_limit)
             circuit_key = CircuitKey(
                 str(target.provider_revision_id),
                 _CHAT_OPERATION,

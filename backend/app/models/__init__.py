@@ -28,6 +28,9 @@ from app.models.model_purpose_operation import ModelPurposeOperation
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.processing_artifact import ProcessingArtifact
+from app.models.production_split_budget import (
+    ProductionSplitAttempt, ProductionSplitBudgetCounter, ProductionSplitRuntimeReservation,
+)
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
@@ -67,6 +70,9 @@ __all__ = [
     "Paper",
     "PaperQuestion",
     "ProcessingArtifact",
+    "ProductionSplitAttempt",
+    "ProductionSplitBudgetCounter",
+    "ProductionSplitRuntimeReservation",
     "Question",
     "QuestionCandidate",
     "QuestionEmbedding",

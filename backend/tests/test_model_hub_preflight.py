@@ -236,17 +236,20 @@ def test_preflight_rejects_multiple_alembic_version_rows():
     assert summary["version_row_count"] == 2
 
 
-def test_preflight_requires_llm_fallback_schema_revision():
+@pytest.mark.parametrize(
+    "revision", ("0030_diagnostic_reserved_lease", "0031_llm_binding_fallbacks")
+)
+def test_preflight_requires_production_split_ledger_schema(revision):
     from app.services.settings.hub_preflight import _migration_summary
 
-    summary, index = _migration_summary(("0030_diagnostic_reserved_lease",))
+    summary, index = _migration_summary((revision,))
 
     assert index >= 0
     assert summary == {
         "status": "upgrade_required",
-        "observed_revision": "0030_diagnostic_reserved_lease",
+        "observed_revision": revision,
         "version_row_count": 1,
-        "minimum_revision": "0031_llm_binding_fallbacks",
+        "minimum_revision": "0032_production_split_budget",
     }
 
 
