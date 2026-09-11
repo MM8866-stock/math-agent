@@ -38,7 +38,7 @@ def next_stage(stage: str | None, *, status: str | None = None) -> str | None:
 def run_import_job(db, job_id: uuid.UUID) -> bool:
     """Run at most one stage; caller queues another job only after return."""
     job = lock_import_job_scope(db, job_id)
-    if job is None or job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
+    if job is None or job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate, ImportJobStatus.failed, ImportJobStatus.result_deleted}:
         db.commit()
         return False
     if job.cancel_requested:

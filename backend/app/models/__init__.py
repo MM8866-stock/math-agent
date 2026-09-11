@@ -31,6 +31,7 @@ from app.models.processing_artifact import ProcessingArtifact
 from app.models.production_split_budget import (
     ProductionSplitAttempt, ProductionSplitBudgetCounter, ProductionSplitRuntimeReservation,
 )
+from app.models.import_split_window import ImportSplitWindow as ImportSplitWindow
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding

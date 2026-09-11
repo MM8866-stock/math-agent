@@ -723,6 +723,7 @@ def test_llm_gate_precedes_duplicate_route(sync_session_factory):
     with sync_session_factory() as session:
         _provider, _revision, binding, _job, candidate = _managed_fixture(session)
         candidate.hard_gate_failed = True
+        candidate.split_evidence = {"hard_gate_reasons": ["llm_split_requires_review"]}
         duplicate = _add_formal_question(session, binding=binding, candidate=candidate)
         session.commit()
 
@@ -737,6 +738,8 @@ def test_llm_gate_precedes_duplicate_route(sync_session_factory):
         saved = session.get(QuestionCandidate, candidate.id)
         assert saved.status is CandidateStatus.review_required
         assert saved.duplicate_of_question_id is None
+        assert saved.duplicate_evidence["suggested_duplicate"]["question_id"] == str(duplicate.id)
+        assert saved.duplicate_evidence["suggested_duplicate"]["similarity"] >= 0.999
         assert session.scalar(
             select(PaperQuestion).where(PaperQuestion.candidate_id == candidate.id)
         ) is None

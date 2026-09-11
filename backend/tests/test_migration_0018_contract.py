@@ -15,7 +15,7 @@ from sqlalchemy.exc import OperationalError
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-ALEMBIC_HEAD = "0032_production_split_budget"
+ALEMBIC_HEAD = "0033_import_split_windows"
 EXPECTED_BUSINESS_TABLES = {
     "audit_events",
     "difficulty_dimensions",

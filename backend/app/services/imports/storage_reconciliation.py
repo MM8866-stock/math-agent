@@ -16,8 +16,8 @@ from app.services.imports.files import _open_uploads_directory
 
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-_FINAL_PATTERN = re.compile(rf"^(?P<id>{_UUID})\.(?:pdf|html)$")
-_STAGING_PATTERN = re.compile(rf"^\.(?P<id>{_UUID})\.(?P<ext>pdf|html)\.staging$")
+_FINAL_PATTERN = re.compile(rf"^(?P<id>{_UUID})\.(?:pdf|html|split\.json)$")
+_STAGING_PATTERN = re.compile(rf"^\.(?P<id>{_UUID})\.(?P<ext>pdf|html|split\.json)\.staging$")
 
 
 @dataclass(frozen=True)

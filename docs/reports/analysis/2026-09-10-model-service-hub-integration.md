@@ -648,3 +648,31 @@ backend/.venv/bin/python -m unittest scripts.tests.test_compose_contract -v
 首次全量1293 passed / 4 failed：预检仍只识别0031，另一个共享模型迁移测试也保留旧head。已增加“0031缺生产账本必须提示升级”反例，预检最低版本与迁移契约同步0032，未弱化业务断言。一次Compose测试因shell未包含docker路径退出，补入既有Docker.app路径后5项通过，没有修改容器或配置。依赖/JWT/OpenAPI既有警告类别保留。
 
 直接安全复核未发现本批未闭合的凭据输出、预算绕过或数据库锁跨HTTP问题。B7分窗与检查点尚未实现，B8/B9/C1/C2继续待办；部署开关保持默认关闭。主目录用户更改保留，未推送、部署或调用真实收费模型。
+
+### 2026-09-12：B7 可恢复分窗与原子候选提交
+
+B6提交为`a0235ce`。本批仍由主Agent直接实施和复核，无子Agent。
+
+- 正式LLM策略进入独立runner；旧请求仍走原规则。共用规范化函数，规则候选黄金样本不变。输入沿用执行器保守UTF-8字节计量，不依赖估算token比例；core/上下文/完整序列化messages均受冻结限制，原单元不截短。
+- 确定性source/config/core/visible/registry/message hash；下一窗口发送前才物化。题目起点决定归属，相同源范围只提交一次，冲突范围整体失败；共享材料ID绑定source hash与范围，允许相同材料跨窗用不同局部ID重申。分离答案延后至全卷唯一关联，重号不猜配。
+- 一次边界重规划保留core分区，移除无关前向之外上下文并扩展前方可见范围至完整输入上限；已成功前驱复用，后继消息重新物化。superseded窗口仍占20窗口总额并保留花费。仍不完整明确失败。
+- `0033_import_split_windows` 存位置/hash/token/lease/计数及受控结果artifact引用；每job最多一条running。阶段与窗口租约≤120秒，每次调度最多一个逻辑窗口，未完成仍在splitting。
+- 只把已验证边界JSON落入专用`.split.json`不可变文件；恢复校验文件/内容摘要/源与配置/消息hash。损坏检查点不自动重算。写回和finalize重查token、取消与引用；原文在HTTP之后、finalize之前锁外复验，artifact指针/摘要也在finalize事务再次核对。
+- 完整候选一个事务提交，第二条插入前故障全部回滚；成功重投递核对finalize标记并返回原ID，不覆盖人工编辑。所有LLM候选保留原始source片段、分段证据、排除与未关联区间，并强制人工审核。
+- 复用A3发布服务的前置hard gate；已有当前向量只生成重复建议，即使相似度≥0.999也不自动关联。不为建议另发付费向量请求。失败任务不会自动续派；不可重试LLM错误不能通过原job retry重新授权。
+- 删除先移除checkpoint FK owner再删artifact，独立生产花费账本保留；存储对账只扩展明确命名的`.split.json`及staging，不清理任意JSON文件。Celery同步runner的每个事件循环使用独立NullPool异步会话，避免跨loop复用asyncpg连接。
+
+验证：最初分窗7项与阶段8项RED；新增8项反例复现后完成修复，33项关联检查GREEN；共享材料重申与原文证据保真另有RED→GREEN。真实PG/Redis+假网关验证两个worker事件循环、两个独立attempt及34单位累计用量，未调用真实模型。
+
+```sh
+# backend/，批准的隔离环境，串行数据库测试
+.venv/bin/python ../.superpowers/sdd/2026-09-07-model-service-hub-foundation/run_isolated.py \
+  pytest tests/ -q --tb=short
+# 1324 passed, 124 warnings in 341.28s，无skip。
+.venv/bin/ruff check app tests
+git diff --check
+.venv/bin/python -m alembic heads
+# 0033_import_split_windows (head)
+```
+
+全量包含0033元数据一致性、非空检查点拒绝回退、0032空账本跨版本回退/升级、真实存储删除、原规则与审核发布回归。预检最低版本与三处历史迁移契约同步0033。主Agent安全复核未发现本批未闭合的正文日志、跨任务来源、越权或部分候选发布问题；UI/浏览器联合验收仍待B8/B9，不能视作部署批准。未推送、部署，主目录用户改动未动。

@@ -48,7 +48,9 @@ async def retry_job(db, *, job_id, identity):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
     inputs = dict(job.stage_inputs or {})
-    restore_split_config(inputs)  # retry cannot reinterpret malformed explicit LLM state as rule
+    config = restore_split_config(inputs)  # retry cannot reinterpret malformed explicit LLM state as rule
+    if config.strategy == "llm" and (job.error_detail or {}).get("retryable") is False:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "This split requires explicit reprocessing authorization")
     job_id = job.id
     actor = identity
 

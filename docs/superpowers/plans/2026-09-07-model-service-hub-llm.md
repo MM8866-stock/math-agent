@@ -10,7 +10,7 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版 §3.3 正式切题方向已获用户确认，安全底座基线为 `ddc1e67`。
 
-**Status:** 已批准并恢复。A10、B1–B6 已验证，下一批 B7。按用户要求不使用子 Agent，由主 Agent 串行实施、直接复核和验证。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，策略提交可用不代表正式 LLM 导入执行路径已可用。迁移因A5补充0030而顺延：B1实际0031、B6实际0032、B7使用0033，下面早期迁移文件编号按此映射执行。
+**Status:** 已批准并恢复。A10、B1–B7 已验证，下一批 B8。按用户要求不使用子 Agent，由主 Agent 串行实施、直接复核和验证。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准；正式LLM路径已验证后端回归，UI/联合验收仍待B8/B9，部署开关保持关闭。迁移因A5补充0030而顺延：B1实际0031、B6实际0032、B7实际0033，下面早期迁移文件编号按此映射执行。
 
 ## Global Constraints
 

@@ -105,3 +105,24 @@ def test_storage_reconciliation_task_is_registered_in_beat():
     assert "app.tasks.storage_tasks" in celery_app.conf.include
     schedule = celery_app.conf.beat_schedule["reconcile-import-storage"]
     assert schedule["task"] == "app.tasks.reconcile_import_storage"
+
+
+def test_split_checkpoint_orphans_are_cleaned_but_referenced_results_are_kept(sync_session_factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    from app.services.imports.artifacts import store_split_checkpoint
+    protected = store_split_checkpoint({"document": {}})
+    orphan = store_split_checkpoint({"document": {"test": True}})
+    uploads = settings.STORAGE_ROOT / "uploads"
+    staging = uploads / f".{uuid.uuid4()}.split.json.staging"
+    staging.write_bytes(b"partial")
+    unrelated = uploads / f"{uuid.uuid4()}.json"
+    unrelated.write_bytes(b"user asset")
+    with sync_session_factory() as db:
+        db.add(File(storage_key=protected.storage_key, original_filename=protected.original_filename,
+            mime_type=protected.mime_type, size_bytes=protected.size_bytes,
+            sha256=protected.sha256, file_type="llm_split_checkpoint"))
+        db.commit()
+        result = reconcile_import_storage(db, grace_seconds=0)
+    assert set(result.removed_names) == {orphan.final_name, staging.name}
+    assert (settings.STORAGE_ROOT / protected.storage_key).exists()
+    assert unrelated.read_bytes() == b"user asset"

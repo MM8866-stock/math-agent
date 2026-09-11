@@ -315,6 +315,10 @@ def prepare_publication(
     )
     if candidate_snapshot.hard_gate_failed and not human_approved:
         evidence["reason"] = "hard_gate_failed"
+        # Reuse only an already verified current vector for a read-only
+        # similarity suggestion; a hard gate never initiates paid generation.
+        if has_current_vector:
+            vector = existing_vector
     elif human_approved:
         if has_current_vector:
             vector = existing_vector
@@ -544,6 +548,12 @@ def commit_publication(
 
     evidence = _publication_evidence(snapshot)
     if candidate.hard_gate_failed and not snapshot.human_approved:
+        if (active is not None and snapshot.vector is not None
+            and "llm_split_requires_review" in (candidate.split_evidence or {}).get("hard_gate_reasons", [])):
+            matches = _matches(db, snapshot.vector, active.embedding_version)
+            if matches:
+                best = max(matches, key=lambda match: match.score)
+                evidence["suggested_duplicate"] = {"question_id": str(best.question_id), "similarity": best.score}
         return publish_candidate(
             db,
             candidate=candidate,

@@ -25,14 +25,12 @@ from app.models import (
     QuestionCandidate,
 )
 from app.services.imports.artifacts import find_artifact
+from app.services.imports.split_candidates import normalize_candidate_content
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import (
     answer_section_start,
-    extract_formulas,
-    extract_options,
-    normalize_question,
     question_body,
 )
 from app.services.zjw.paper_rule_splitter import StableSplitChunk, split_markdown_candidates
@@ -78,6 +76,14 @@ def run_split(
 ) -> list[QuestionCandidate]:
     """领取切题尝试并以单次事务发布完整候选集合。"""
 
+    from app.services.imports.split_config import restore_split_config
+    inputs = db.scalar(select(ImportJob.stage_inputs).where(ImportJob.id == job_id)) or {}
+    config = restore_split_config(inputs)
+    db.rollback()
+    if config.strategy == "llm":
+        from app.services.imports.stages.llm_split import run_llm_split
+        return run_llm_split(db, job_id, version=version)
+
     try:
         claimed = _claim(db, job_id, version)
     except ImportStageError as error:
@@ -115,7 +121,7 @@ def run_split(
         raise error from exc
 
 
-def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | list[QuestionCandidate]:
+def _claim(db: Session, job_id: uuid.UUID, version: str | None, *, lease_seconds=ATTEMPT_LEASE_SECONDS) -> _Attempt | list[QuestionCandidate]:
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None:
         db.rollback()
@@ -175,7 +181,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         "status": "running",
         "progress": 0.0,
         "attempt_token": token,
-        "attempt_expires_at": datetime.fromtimestamp(now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc).isoformat(),
+        "attempt_expires_at": datetime.fromtimestamp(now.timestamp() + lease_seconds, tz=timezone.utc).isoformat(),
         "artifact_version": version,
         "started_at": now.isoformat(),
         "finished_at": None,
@@ -220,15 +226,13 @@ def _build_candidates(
     for source_order, chunk in enumerate(chunks, start=1):
         interval_reasons = candidate_interval_reasons[source_order - 1]
         body = question_body(chunk.content_markdown)
-        options = extract_options(body)
-        formulas = extract_formulas(body)
+        normalized, options, formulas = normalize_candidate_content(body)
         figure_paths = _extract_figure_paths(chunk.content_markdown)
         figures = [
             {"path": path, "artifact_id": str(attempt.image_artifacts[path].artifact_id)}
             for path in figure_paths
             if path in attempt.image_artifacts
         ]
-        normalized = normalize_question({"stem": body, "options": options, "formulas": formulas})
         page_range, block_ids = _locate_evidence(chunk, content_list)
         reasons = sorted(
             interval_reasons

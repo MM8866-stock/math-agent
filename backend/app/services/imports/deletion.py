@@ -14,6 +14,7 @@ from app.models import (
     ImportBatchDiscoveryStatus,
     ImportJob,
     ImportJobStatus,
+    ImportSplitWindow,
     ModelBindingReference,
     Paper,
     PaperQuestion,
@@ -422,6 +423,9 @@ async def _raise_if_artifacts_referenced_by_retained_questions(
 
 
 async def _delete_artifacts(db, job_ids, *, protected_paper_id=None):
+    # Checkpoints are result references, unlike the independent production
+    # spend ledger. Remove these FK owners before deleting their artifacts.
+    await db.execute(delete(ImportSplitWindow).where(ImportSplitWindow.job_id.in_(job_ids)))
     artifacts = (
         await db.scalars(
             select(ProcessingArtifact).where(

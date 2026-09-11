@@ -110,6 +110,20 @@ class ValidatedSplitSpans:
     question_numbers: Mapping[str, str | None] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class SplitValidationScope:
+    """Server-owned production window; never accepted from a public request.
+
+    The full immutable manifest remains authoritative for coordinates. Only
+    visibility and core coverage differ from the default whole-source sandbox.
+    """
+
+    visible_ranges: tuple[tuple[int, int], ...]
+    core_range: tuple[int, int]
+    registered_contexts: Mapping[str, SourceRange] = field(default_factory=dict)
+    occupied_ranges: tuple[tuple[int, int], ...] = ()
+
+
 def build_source_units(
     markdown: str,
     content_list: list[object] | None = None,
@@ -168,10 +182,15 @@ def build_source_units(
 def validate_split_spans(
     manifest: SourceManifest,
     payload: ProductionSplitDocument | str | bytes | bytearray | Mapping[str, Any],
+    *,
+    scope: SplitValidationScope | None = None,
 ) -> ValidatedSplitSpans:
     """Strictly parse and prove every model-supplied boundary against source."""
 
-    document = _parse_payload(payload)
+    return _validate_document(manifest, _parse_payload(payload), scope=scope)
+
+
+def _validate_document(manifest, document, *, scope=None) -> ValidatedSplitSpans:
     unit_by_id = {unit.unit_id: unit for unit in manifest.units}
     if len(unit_by_id) != len(manifest.units) or not unit_by_id:
         raise SourceSpanValidationError(
@@ -179,8 +198,20 @@ def validate_split_spans(
         )
     ordered = sorted(manifest.units, key=lambda unit: unit.absolute_start)
     _validate_manifest_layout(ordered)
+
+    def resolve(value):
+        result = _resolve(manifest, unit_by_id, value)
+        if scope is not None and not any(
+            start <= result.start < result.end <= end
+            for start, end in scope.visible_ranges
+        ):
+            raise SourceSpanValidationError("SPLIT_SOURCE_INVALID", "range is not visible")
+        return result
+
     question_ranges: dict[str, dict[str, ResolvedRange | None]] = {}
-    shared: dict[str, ResolvedRange] = {}
+    shared = {
+        key: resolve(value) for key, value in (scope.registered_contexts.items() if scope else ())
+    }
     occupied: list[tuple[int, int, str]] = []
     question_ids: set[str] = set()
     referenced_context_ids: set[str] = set()
@@ -189,7 +220,7 @@ def validate_split_spans(
             raise SourceSpanValidationError(
                 "SPLIT_SOURCE_INVALID", "duplicate shared context"
             )
-        resolved = _resolve(manifest, unit_by_id, context.range)
+        resolved = resolve(context.range)
         shared[context.id] = resolved
         occupied.append((resolved.start, resolved.end, "shared"))
     for question in document.questions:
@@ -208,11 +239,11 @@ def validate_split_spans(
                 "SPLIT_SOURCE_INVALID", "unknown shared context"
             )
         ranges = {
-            "stem": _resolve(manifest, unit_by_id, question.stem_range),
-            "answer": _resolve(manifest, unit_by_id, question.answer_range)
+            "stem": resolve(question.stem_range),
+            "answer": resolve(question.answer_range)
             if question.answer_range
             else None,
-            "solution": _resolve(manifest, unit_by_id, question.solution_range)
+            "solution": resolve(question.solution_range)
             if question.solution_range
             else None,
         }
@@ -224,28 +255,51 @@ def validate_split_spans(
                 )
         if not question.complete:
             raise SourceSpanValidationError("SPLIT_BOUNDARY_INCOMPLETE")
-    if set(shared) - referenced_context_ids:
+    if scope is None and set(shared) - referenced_context_ids:
         raise SourceSpanValidationError(
             "SPLIT_SOURCE_INVALID", "shared context is not referenced by a question"
         )
     excluded = tuple(
-        _resolve(manifest, unit_by_id, item.range) for item in document.excluded_ranges
+        resolve(item.range) for item in document.excluded_ranges
     )
     unmatched = tuple(
-        _resolve(manifest, unit_by_id, item.range)
+        resolve(item.range)
         for item in document.unmatched_answer_ranges
     )
     occupied.extend((item.start, item.end, "excluded") for item in excluded)
     occupied.extend((item.start, item.end, "unmatched") for item in unmatched)
+    if scope is not None:
+        declared_shared = {
+            (start, end) for start, end, kind in occupied if kind == "shared"
+        }
+        occupied.extend(
+            (shared[key].start, shared[key].end, "shared")
+            for key in scope.registered_contexts
+            if (shared[key].start, shared[key].end) not in declared_shared
+        )
     _assert_non_overlapping(occupied)
-    gaps = _coverage_gaps(manifest, occupied)
+    coverage = list(occupied)
+    if scope is not None:
+        coverage.extend((start, end, "readonly") for start, end in scope.occupied_ranges)
+    gaps = _coverage_gaps(manifest, coverage)
+    if scope is not None:
+        start, end = scope.core_range
+        gaps = tuple(
+            (max(start, a), min(end, b)) for a, b in gaps
+            if max(start, a) < min(end, b) and _slice(manifest, max(start, a), min(end, b)).strip()
+        )
     if gaps:
         raise SourceSpanValidationError(
             "SPLIT_COVERAGE_GAP", "unexplained non-whitespace source"
         )
-    question_numbers, remaining, remaining_numbers = _associate_source_answers(
-        question_ranges, unmatched
-    )
+    if scope is None:
+        question_numbers, remaining, remaining_numbers = _associate_source_answers(
+            question_ranges, unmatched
+        )
+    else:
+        question_numbers = {key: _source_number(ranges["stem"].text) for key, ranges in question_ranges.items()}
+        remaining = unmatched
+        remaining_numbers = tuple(_source_number(value.text, answer=True) for value in unmatched)
     return ValidatedSplitSpans(
         document,
         question_ranges,
