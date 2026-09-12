@@ -265,6 +265,138 @@ def test_cancel_fences_late_window_response(sessions, monkeypatch):
         assert window.result_artifact_id is None
 
 
+def test_cancel_before_production_admission_finishes_cancelled(sessions, monkeypatch):
+    from cryptography.fernet import Fernet
+    from app.api.dependencies import Identity, UserRole
+    from app.models import ImportJobStatus, ImportSplitWindow
+    from app.models.production_split_budget import ProductionSplitAttempt
+    from app.services.imports.control import cancel_job
+    from app.services.imports.stages import llm_split
+    from app.services.secrets import encrypt_secret
+    from tests.conftest import TEST_DB_URL
+    from tests.test_llm_execution import Gateway
+
+    monkeypatch.setattr(
+        settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode()
+    )
+    monkeypatch.setattr(settings, "DATABASE_URL_ASYNC", TEST_DB_URL)
+    monkeypatch.setattr(
+        settings, "MODEL_HUB_SPLIT_REDIS_PREFIX", f"b7-cancel:{uuid.uuid4()}"
+    )
+    gateway = Gateway([])
+    executor = llm_split.LlmExecutor
+    monkeypatch.setattr(
+        llm_split, "LlmExecutor", lambda **kwargs: executor(gateway=gateway, **kwargs)
+    )
+    admission = llm_split.DatabaseProductionSplitAdmission
+    acquire = admission.acquire
+
+    async def cancel_then_acquire(self, *, call_context):
+        async with self.session_factory() as canceller:
+            await cancel_job(
+                canceller,
+                job_id=self.job_id,
+                identity=Identity(user_id=uuid.uuid4(), role=UserRole.admin),
+            )
+        return await acquire(self, call_context=call_context)
+
+    monkeypatch.setattr(admission, "acquire", cancel_then_acquire)
+    with sessions() as db:
+        job_id = seed(db, ciphertext=encrypt_secret("fixture-credential"))
+        with pytest.raises(ImportStageError) as error:
+            run_split(db, job_id)
+        job = db.get(ImportJob, job_id, populate_existing=True)
+        assert job.status is ImportJobStatus.cancelled
+        assert job.error_code == error.value.code == "SPLIT_CANCELLED"
+        assert job.error_detail["retryable"] is False
+        assert job.stage_states["splitting"]["status"] == "cancelled"
+        window = db.scalar(
+            select(ImportSplitWindow).where(ImportSplitWindow.job_id == job_id)
+        )
+        assert window.state == "cancelled"
+        assert window.last_error_code == "SPLIT_CANCELLED"
+        assert window.result_artifact_id is None
+        assert window.lease_until is None
+        assert candidate_count(db, job_id) == 0
+        assert gateway.calls == []
+        assert db.scalar(
+            select(func.count())
+            .select_from(ProductionSplitAttempt)
+            .where(ProductionSplitAttempt.job_id == job_id)
+        ) == 0
+
+
+def test_uncancelled_admission_conflict_remains_failed(sessions, monkeypatch):
+    from app.models import ImportJobStatus, ImportSplitWindow
+    from app.services.imports.stages import llm_split
+    from app.utils.errors import BusinessError, ErrorCode
+
+    def conflict(*_args):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "private ownership details")
+
+    monkeypatch.setattr(llm_split, "_execute_window", conflict)
+    with sessions() as db:
+        job_id = seed(db)
+        with pytest.raises(ImportStageError) as error:
+            run_split(db, job_id)
+        job = db.get(ImportJob, job_id, populate_existing=True)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == error.value.code == "VERSION_CONFLICT"
+        assert job.error_detail["retryable"] is False
+        assert "private ownership details" not in str(error.value)
+        assert candidate_count(db, job_id) == 0
+        assert db.scalar(
+            select(ImportSplitWindow.state).where(ImportSplitWindow.job_id == job_id)
+        ) == "failed"
+
+
+def test_late_failure_cannot_cancel_a_replacement_attempt(sessions, monkeypatch):
+    from app.models import ImportJobStatus, ImportSplitWindow
+    from app.services.imports.stages import llm_split
+    from app.services.settings.binding_references import lock_import_job_scope
+    from app.utils.errors import BusinessError, ErrorCode
+
+    replacement_token = uuid.uuid4()
+    with sessions() as db:
+        job_id = seed(db)
+
+        def replaced(*_args):
+            assert not db.in_transaction()
+            with sessions() as successor:
+                job = lock_import_job_scope(successor, job_id)
+                job.cancel_requested = True
+                job.stage_states = {
+                    **job.stage_states,
+                    "splitting": {
+                        **job.stage_states["splitting"],
+                        "attempt_token": str(replacement_token),
+                    },
+                }
+                window = successor.scalar(
+                    select(ImportSplitWindow).where(ImportSplitWindow.job_id == job_id)
+                )
+                window.execution_token = replacement_token
+                successor.commit()
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "execution replaced")
+
+        monkeypatch.setattr(llm_split, "_execute_window", replaced)
+        with pytest.raises(ImportStageError) as error:
+            run_split(db, job_id)
+        assert error.value.code == "VERSION_CONFLICT"
+        job = db.get(ImportJob, job_id, populate_existing=True)
+        assert job.status is ImportJobStatus.running
+        assert job.error_code is None
+        assert job.stage_states["splitting"]["attempt_token"] == str(replacement_token)
+        assert job.stage_states["splitting"]["status"] == "running"
+        window = db.scalar(
+            select(ImportSplitWindow).where(ImportSplitWindow.job_id == job_id)
+        )
+        assert window.state == "running"
+        assert window.execution_token == replacement_token
+        assert window.last_error_code is None
+        assert candidate_count(db, job_id) == 0
+
+
 def test_finalization_rolls_back_partial_candidates(sessions, monkeypatch):
     from app.services.imports.stages import llm_split
 

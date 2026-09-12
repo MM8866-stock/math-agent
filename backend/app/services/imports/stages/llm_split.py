@@ -563,19 +563,23 @@ def _finalize(db, attempt, manifest, plan, results):
     return rows
 
 
-def _fail(db, job_id, attempt, error):
+def _fail(db, job_id, attempt, error) -> ImportStageError:
     db.rollback()
     job = lock_import_job_scope(db, job_id)
     if job is None:
         db.rollback()
-        return
+        return error
     if (
         attempt is not None
         and (job.stage_states or {}).get("splitting", {}).get("attempt_token")
         != attempt.source.token
     ):
         db.rollback()
-        return
+        return error
+    # Cancellation can revoke admission before the next checkpoint guard runs.
+    # Resolve it under the owner lock, only after fencing out older attempts.
+    if job.cancel_requested or job.status is ImportJobStatus.cancelled:
+        error = _error("SPLIT_CANCELLED")
     if attempt is not None:
         for window in db.scalars(
             select(ImportSplitWindow).where(
@@ -589,6 +593,7 @@ def _fail(db, job_id, attempt, error):
         _usage(db, job, attempt.config)
     rule._mark_failed(db, job, error)
     db.commit()
+    return error
 
 
 def _verify_source_files(attempt):
@@ -661,14 +666,13 @@ def run_llm_split(db, job_id, *, version=None):
         return []
     except ImportStageError as error:
         if error.code not in {"SPLIT_IN_PROGRESS", "SPLIT_ATTEMPT_STALE"}:
-            _fail(db, job_id, attempt, error)
+            raise _fail(db, job_id, attempt, error) from None
         else:
             db.rollback()
         raise
     except SourceSpanValidationError as error:
         safe = _error(error.code)
-        _fail(db, job_id, attempt, safe)
-        raise safe from None
+        raise _fail(db, job_id, attempt, safe) from None
     except BusinessError as error:
         transient = error.code.value in {
             "UPSTREAM_TIMEOUT",
@@ -680,13 +684,10 @@ def run_llm_split(db, job_id, *, version=None):
             error.code.value,
             retryable=transient and (error.details or {}).get("retryable", True),
         )
-        _fail(db, job_id, attempt, safe)
-        raise safe from None
+        raise _fail(db, job_id, attempt, safe) from None
     except (ValueError, UnicodeError, OSError):
         safe = _error("SPLIT_INPUT_INVALID")
-        _fail(db, job_id, attempt, safe)
-        raise safe from None
+        raise _fail(db, job_id, attempt, safe) from None
     except Exception:
         safe = _error("SPLIT_FAILED", retryable=True)
-        _fail(db, job_id, attempt, safe)
-        raise safe from None
+        raise _fail(db, job_id, attempt, safe) from None
