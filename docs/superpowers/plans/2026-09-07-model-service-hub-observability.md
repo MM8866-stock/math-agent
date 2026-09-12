@@ -10,7 +10,7 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版；正式 LLM 切题方向已获用户确认，安全底座基线 `ddc1e67`。
 
-**Status:** 已批准；B9已通过并提交`32a0a9e`，C1实施中。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准，不以未验证工作树改动标记完成。
+**Status:** 已完成原分支实现与隔离验收；C1=`f3e3eab`，C2=`5c243cd`，取消竞态修复=`0afce4a`。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准；未合并、推送或部署。
 
 ## Global Constraints
 
@@ -72,11 +72,17 @@ A6实际只有`token_usage`总量，且一次attempt成功不证明整个逻辑�
 
 **Focused verification:**
 - RED/GREEN: `(cd backend && .venv/bin/python -m pytest tests/test_model_metrics.py tests/test_model_metrics_retention.py -q)` — RED 为重复用量/保留期行为缺失；GREEN PASS。
-- Batch check: `(cd backend && .venv/bin/ruff check app/)`；专用测试库执行 0033 迁移及索引/权限断言。
+- Batch check: `(cd backend && .venv/bin/ruff check app/)`；专用测试库执行 0034 迁移及索引/权限断言。
 
 **Commit:** `git commit -m "feat: 提供模型用量查询与保留期维护"`
 
 ### Task C2: 监控页面与整体交付验收
+
+**完成记录（2026-09-13）：** `5c243cd`。实际增加`ModelTaskDialog.tsx`和`model-metrics.ts`
+承接只读任务与状态映射；API沿用现有barrel导出，无需修改`api/index.ts`。最终后端1378、
+前端143、模型联合E2E5、原界面双端E2E12、代理1、平台合同102均通过；默认Turbopack构建、
+87客户端资源隔离、双lint和仓库预检通过。取消竞态另由`0afce4a`先RED后GREEN修复。
+稳定原分支预览已启动，保留worktree；这不代表真实供应商/生产网络或费用已获验收。
 
 **Spec:** §5、§8、§9；依赖 C1。
 
