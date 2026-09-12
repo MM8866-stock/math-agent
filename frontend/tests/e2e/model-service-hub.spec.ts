@@ -4,7 +4,7 @@ import path from 'node:path'
 import { readFileSync } from 'node:fs'
 
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import type { FileImportDto, ImportJobDto, LlmBindingDto, LlmBindingPurposeDto, ModelBindingDto, ModelBindingPurposeDto, ModelProviderDto, ReviewContextDto, ReviewItemDto, SplitOptionsDto } from '../../src/lib/api/types'
+import type { FileImportDto, ImportJobDto, LlmBindingDto, LlmBindingPurposeDto, ModelBindingDto, ModelBindingPurposeDto, ModelCallPageDto, ModelMetricsDto, ModelProviderDto, ReviewContextDto, ReviewItemDto, SplitOptionsDto } from '../../src/lib/api/types'
 
 import { E2E_JWT_SECRET } from './runtime'
 
@@ -336,5 +336,71 @@ test.describe('模型服务中心隔离端到端链路', () => {
     fixture('revoke-revision', revisionToRevoke.provider_revision_id)
     await finishedJob(request, revoked.job_id, 'failed')
     expect(fixture('inspect-job', revoked.job_id)).toMatchObject({ llm_attempts: 0, candidate_ids: [] })
+  })
+
+  test('监控读取真实调用口径、稳定分页及关联任务，并仅在当前标签轮询', async ({ page, request }, testInfo) => {
+    test.setTimeout(90_000)
+    for (const endpoint of ['model-metrics', 'model-call-attempts']) {
+      const denied = await request.get(`http://127.0.0.1:8000/api/v1/settings/${endpoint}`, { headers: { Authorization: `Bearer ${createRegularUserToken()}` } })
+      expect(denied.status()).toBe(403)
+    }
+    const firstPage = await (await request.get('/api/v1/settings/model-call-attempts?window=7d&purpose=llm_analyzer&limit=1')).json() as ModelCallPageDto
+    expect(firstPage.items).toHaveLength(1)
+    expect(firstPage.next_cursor).toBeTruthy()
+    const nextQuery = new URLSearchParams({ window: '7d', purpose: 'llm_analyzer', limit: '1', cursor: firstPage.next_cursor! })
+    const secondPage = await (await request.get(`/api/v1/settings/model-call-attempts?${nextQuery}`)).json() as ModelCallPageDto
+    expect(secondPage.items[0].attempt_id).not.toBe(firstPage.items[0].attempt_id)
+    expect(secondPage.window_end).toBe(firstPage.window_end)
+
+    const timestamps: number[] = []
+    const isMetrics = (url: string) => new URL(url).pathname === '/api/v1/settings/model-metrics'
+    page.on('request', (value) => { if (isMetrics(value.url())) timestamps.push(Date.now()) })
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto('/settings/models')
+    await expect(page.getByRole('tab', { name: '模型用途' })).toBeVisible()
+    expect(timestamps).toHaveLength(0)
+    const initialResponse = page.waitForResponse((value) => isMetrics(value.url()))
+    await page.getByRole('tab', { name: '监控与审计' }).click()
+    const payload = await (await initialResponse).json() as ModelMetricsDto
+    const production = payload.groups.find((group) => group.call_kind === 'production_split')!
+    expect(production.attempts).toBeGreaterThan(production.logical_calls)
+    expect(production.succeeded_calls).toBeGreaterThan(0)
+    expect(production.input_tokens).toBeNull()
+    expect(production.output_tokens).toBeNull()
+    await expect(page.getByRole('region', { name: '模型调用指标' })).toBeVisible()
+    await expect(page.getByRole('table', { name: '模型调用流水' }).getByText('e2e-split-ok', { exact: true }).first()).toBeVisible()
+    // The development server runs React Strict Mode's mount/cleanup/remount.
+    // The cancelled initial fetch is still a browser request event; measure
+    // the periodic tick from the last settled mount, not between those events.
+    const initialRequests = timestamps.length
+    const lastInitialRequest = timestamps.at(-1)!
+    await page.waitForRequest((value) => isMetrics(value.url()), { timeout: 22_000 })
+    const periodicIntervalMs = timestamps.at(-1)! - lastInitialRequest
+    expect(periodicIntervalMs).toBeGreaterThanOrEqual(14_000)
+    await testInfo.attach('metrics-polling-timing', { body: JSON.stringify({ initialRequests, periodicIntervalMs }), contentType: 'application/json' })
+
+    await page.getByRole('combobox', { name: '统计窗口' }).selectOption('7d')
+    const filtered = page.waitForResponse((value) => isMetrics(value.url()) && new URL(value.url()).searchParams.get('purpose') === 'llm_analyzer')
+    await page.getByRole('combobox', { name: '模型用途筛选' }).selectOption('llm_analyzer')
+    expect((await (await filtered).json() as ModelMetricsDto).groups.every((group) => group.purpose === 'llm_analyzer')).toBeTruthy()
+    await expect(page.getByRole('region', { name: '变更记录' })).toContainText('切题大模型 · 配置版本')
+    await expect(page.getByRole('region', { name: '变更记录' })).toContainText('已启用')
+    await expect(page.getByRole('region', { name: '变更记录' })).not.toContainText('已入库')
+    await page.screenshot({ path: testInfo.outputPath('model-metrics-desktop.png'), fullPage: true })
+    await page.getByRole('button', { name: /^查看关联任务 / }).first().click()
+    const dialog = page.getByRole('dialog', { name: '关联导入任务' })
+    await expect(dialog.getByText(/只读快照/)).toBeVisible()
+    await expect(dialog.getByRole('list', { name: '处理阶段' })).toBeVisible()
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('heading', { name: '调用监控', exact: true }).scrollIntoViewIfNeeded()
+    await expect(page.getByRole('region', { name: '模型调用指标' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+    await page.screenshot({ path: testInfo.outputPath('model-metrics-mobile.png'), fullPage: true })
+    await page.getByRole('combobox', { name: '模型用途筛选' }).selectOption('mineru_ocr')
+    await expect(page.getByText('暂无调用记录', { exact: true })).toBeVisible()
+    await page.getByRole('tab', { name: '服务商连接' }).click()
+    await expect(page.waitForRequest((value) => isMetrics(value.url()), { timeout: 16_000 })).rejects.toThrow(/Timeout/)
   })
 })

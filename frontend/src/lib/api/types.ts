@@ -687,6 +687,73 @@ export interface MineruStatusDto {
   status: 'configured_unverified' | 'not_configured'
 }
 
+export type MetricsWindow = '24h' | '7d'
+export type MetricsPurpose = 'question_embedding' | 'llm_analyzer' | 'llm_auditor' | 'mineru_ocr'
+export type MetricsCallKind = 'diagnostic' | 'production' | 'production_split' | 'unknown'
+
+export interface ModelMetricGroupDto {
+  purpose: MetricsPurpose
+  call_kind: MetricsCallKind
+  logical_calls: number
+  completed_calls: number
+  succeeded_calls: number
+  failed_calls: number
+  cancelled_calls: number
+  rejected_calls: number
+  unknown_outcome_calls: number
+  attempts: number
+  success_rate: number | null
+  avg_duration_ms: number | null
+  p95_duration_ms: number | null
+  total_tokens: number | null
+  input_tokens: number | null
+  output_tokens: number | null
+  known_usage_count: number
+  unknown_usage_count: number
+  estimated_usage_count: number
+}
+
+export interface ModelCallAttemptDto {
+  attempt_id: UUID
+  logical_call_id: UUID
+  purpose: MetricsPurpose
+  call_kind: MetricsCallKind
+  binding_id: UUID | null
+  revision_id: UUID | null
+  model: string
+  operation: string
+  status: string
+  logical_status: 'succeeded' | 'failed' | 'cancelled' | 'rejected' | 'unknown'
+  duration_ms: number
+  token_usage: number | null
+  usage_estimated: boolean
+  fallback_reason: string | null
+  task_id: UUID | null
+  created_at: ISODateTime
+}
+
+export interface ModelCallPageDto {
+  window: MetricsWindow
+  purpose: MetricsPurpose | null
+  window_start: ISODateTime
+  window_end: ISODateTime
+  items: ModelCallAttemptDto[]
+  next_cursor: string | null
+}
+
+export interface ModelMetricsDto extends Omit<ModelCallPageDto, 'items'> {
+  generated_at: ISODateTime
+  groups: ModelMetricGroupDto[]
+  recent_calls: ModelCallAttemptDto[]
+  tasks: Array<{ task_id: UUID; logical_calls: number; attempts: number; total_tokens: number | null;
+    unknown_usage_count: number; estimated_usage_count: number; last_call_at: ISODateTime }>
+}
+
+export interface ModelMetricsParams {
+  window: MetricsWindow
+  purpose?: MetricsPurpose
+}
+
 export interface LlmPlaygroundDto {
   binding_id: UUID
   revision_id: UUID

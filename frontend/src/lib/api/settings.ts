@@ -1,4 +1,4 @@
-import { api } from './client'
+import { api, definedParams } from './client'
 import type {
   ActivateBindingDto,
   ActivateBindingRequest,
@@ -21,7 +21,21 @@ import type {
   ModelProviderTestDto,
   ModelProviderUpdateDto,
   ReviewPolicyDto,
+  ModelCallPageDto,
+  ModelMetricsDto,
+  ModelMetricsParams,
 } from './types'
+
+
+export async function getModelMetrics(params: ModelMetricsParams, signal?: AbortSignal) {
+  const { data } = await api.get<ModelMetricsDto>('/settings/model-metrics', { params: definedParams({ ...params }), signal })
+  return data
+}
+
+export async function getModelCallAttempts(params: ModelMetricsParams & { cursor: string; limit?: number }, signal?: AbortSignal) {
+  const { data } = await api.get<ModelCallPageDto>('/settings/model-call-attempts', { params: definedParams({ ...params }), signal })
+  return data
+}
 
 
 export async function getReviewPolicy() {
