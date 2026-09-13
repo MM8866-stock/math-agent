@@ -337,6 +337,9 @@ npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
 ## 📚 文档
 
 所有项目文档位于 [docs/](./docs/) 目录：
+
+- [模型服务中心使用手册](docs/guides/模型服务中心使用手册.md)：管理员接入服务商、配置用途、试算与常见问题。
+- [模型服务中心迁移与运维指南](docs/guides/模型服务中心迁移与运维指南.md)：部署预检、迁移与安全运维边界。
 - **架构设计**: `docs/architecture/` - 系统架构文档
 - **详细设计**: `docs/design/` - 模块设计文档
 - **功能规划**: `docs/planning/` - 迭代计划和功能规划
