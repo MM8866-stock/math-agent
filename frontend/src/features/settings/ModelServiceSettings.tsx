@@ -65,7 +65,7 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
 
   return (
     <section className="min-w-0 space-y-5">
-      <header><h1 className="text-2xl font-semibold text-slate-950">模型服务</h1><p className="mt-1 text-sm text-slate-600">统一管理模型用途、服务商连接和配置版本。</p></header>
+      <header><h2 className="text-xl font-semibold text-slate-950">模型服务</h2><p className="mt-1 text-sm text-slate-600">统一管理模型用途、服务商连接和配置版本。</p></header>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       <div className="grid gap-3 md:grid-cols-2">
         {providers.map((provider) => <div key={provider.id} className="rounded-xl border border-slate-200 bg-white p-4"><p className="font-medium">{provider.name}</p><p className="mt-1 text-sm text-slate-600">{toProviderView(provider).keyLabel}</p></div>)}
