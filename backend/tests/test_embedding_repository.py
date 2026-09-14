@@ -38,7 +38,12 @@ from app.services.imports.stages.embed import (
     renew_embedding_lease,
     run_embedding,
 )
-from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.stages.prepare_pdf import (
+    ImportStageError,
+    ImportStageSuperseded,
+)
+import app.tasks.import_pipeline.dispatcher as import_dispatcher
+from app.tasks.import_pipeline.dispatcher import run_import_job
 from app.services.questions.embedding_text import build_embedding_text
 from app.clients.embedding import EmbeddingClient, EmbeddingError
 from app.services.questions.embeddings import (
@@ -609,6 +614,11 @@ def test_embedding_retry_reads_current_provider_and_rebuilds_vectors(
             "routing": {"status": "failed", "attempt_token": "old-token"},
         }
         job.stage_outputs = {**job.stage_outputs, "routing": {"candidate_count": 2}}
+        # 与 control.retry_job 一致：显式重试先把阶段退回 embedding 再排队。
+        # 保留 deduplicating/routing 的旧状态，用来验证向量阶段会清除下游产物。
+        # 不这样归一化就不是重试，而是迟到执行读到别人推进后的阶段。
+        job.current_stage = ImportJobStage.embedding
+        job.status = ImportJobStatus.queued
         session.commit()
         # 使用独立会话更新，验证原会话的 identity map 不会继续提供旧 URL/key。
         with sync_session_factory() as writer:
@@ -1093,6 +1103,288 @@ def test_heartbeat_renews_slow_remote_call_before_second_worker_claims(
 
         assert raised.value.code == "EMBEDDING_IN_PROGRESS"
         future.result(timeout=5)
+
+
+def _finish_job_elsewhere(session_factory, job_id, *, snapshot, candidates):
+    """模拟另一个 worker 在本次派发提交后跑完整个任务并定稿。"""
+
+    with session_factory() as other:
+        job = other.get(ImportJob, job_id, with_for_update=True)
+        upsert_candidate_embeddings(
+            other,
+            _ordered_candidates(other, job_id),
+            [VECTOR for _ in candidates],
+            snapshot,
+        )
+        job.stage_states = {
+            **job.stage_states,
+            "embedding": {
+                "status": "succeeded",
+                "progress": 1.0,
+                "binding_snapshot": snapshot.to_stage_state(),
+                "candidate_count": len(candidates),
+                "error": None,
+            },
+            "deduplicating": {"status": "succeeded", "progress": 1.0, "error": None},
+        }
+        job.stage_outputs = {
+            **(job.stage_outputs or {}),
+            "embedding": {
+                "candidate_count": len(candidates),
+                "embedding_version": snapshot.embedding_version,
+            },
+            "deduplicating": {"completed": True},
+            "routing": {"candidate_count": len(candidates), "created_count": len(candidates)},
+        }
+        job.current_stage = ImportJobStage.deduplicating
+        job.status = ImportJobStatus.running
+        other.commit()
+
+
+def _ordered_candidates(session, job_id):
+    return list(
+        session.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job_id)
+            .order_by(QuestionCandidate.source_order)
+        )
+    )
+
+
+def test_late_embedding_claim_after_dispatch_commit_keeps_completed_result(
+    sync_session_factory,
+):
+    """调度器提交后、runner 领取前任务被别的 worker 跑完，迟到执行必须放弃。
+
+    这是真实链路的竞态：run_import_job 持锁读到 current_stage=embedding 后 commit，
+    才调用 runner。旧行为会清除 routing/deduplicating 产物并把任务改回 running。
+    """
+
+    calls = []
+    snapshot_holder = {}
+
+    class Client:
+        def __init__(self, config):
+            calls.append(config)
+
+        async def embed(self, texts, **_kwargs):
+            return [VECTOR for _ in texts]
+
+    with sync_session_factory() as setup:
+        job, candidates, snapshot = _seed_job(setup, candidate_count=2)
+        job_id = job.id
+        snapshot_holder["snapshot"] = snapshot
+        candidate_count = len(candidates)
+
+    original_runner = import_dispatcher._RUNNERS["embedding"]
+
+    def runner_after_other_worker_finished(db, run_job_id, **kwargs):
+        # 调度器已经 commit 并释放锁，此刻另一个 worker 完成全部阶段。
+        _finish_job_elsewhere(
+            sync_session_factory,
+            run_job_id,
+            snapshot=snapshot_holder["snapshot"],
+            candidates=range(candidate_count),
+        )
+        return original_runner(db, run_job_id, client_factory=Client, **kwargs)
+
+    import_dispatcher._RUNNERS["embedding"] = runner_after_other_worker_finished
+    try:
+        with sync_session_factory() as dispatcher_session:
+            queue_next = run_import_job(dispatcher_session, job_id)
+    finally:
+        import_dispatcher._RUNNERS["embedding"] = original_runner
+
+    assert queue_next is False
+    assert calls == []
+    with sync_session_factory() as verify:
+        saved = verify.get(ImportJob, job_id)
+        assert saved.status is ImportJobStatus.running
+        assert saved.current_stage is ImportJobStage.deduplicating
+        assert saved.stage_states["embedding"]["status"] == "succeeded"
+        assert saved.stage_states["deduplicating"]["status"] == "succeeded"
+        assert saved.stage_outputs["routing"]["candidate_count"] == candidate_count
+        assert verify.scalar(select(func.count(QuestionEmbedding.id))) == candidate_count
+
+
+@pytest.mark.parametrize(
+    "terminal_status",
+    [
+        ImportJobStatus.succeeded,
+        ImportJobStatus.cancelled,
+        ImportJobStatus.skipped_duplicate,
+        ImportJobStatus.result_deleted,
+    ],
+)
+def test_late_embedding_claim_never_reopens_terminal_job(
+    sync_session_factory, terminal_status
+):
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        job.status = terminal_status
+        job.current_stage = ImportJobStage.routing
+        job.stage_states = {
+            **job.stage_states,
+            "embedding": {"status": "succeeded"},
+            "routing": {"status": "succeeded"},
+        }
+        job.stage_outputs = {"routing": {"candidate_count": 1}}
+        session.commit()
+
+        with pytest.raises(ImportStageSuperseded) as raised:
+            run_embedding(
+                session,
+                job.id,
+                client_factory=lambda _config: pytest.fail("终态任务不能再调用模型"),
+            )
+
+        assert raised.value.code == "EMBEDDING_STAGE_NOT_APPLICABLE"
+        assert raised.value.retryable is False
+        session.expire_all()
+        saved = session.get(ImportJob, job.id)
+        assert saved.status is terminal_status
+        assert saved.current_stage is ImportJobStage.routing
+        assert saved.stage_states["routing"]["status"] == "succeeded"
+        assert saved.stage_outputs["routing"] == {"candidate_count": 1}
+        assert saved.error_code is None
+
+
+@pytest.mark.parametrize(
+    "advanced_stage",
+    [ImportJobStage.deduplicating, ImportJobStage.routing],
+)
+def test_late_embedding_claim_never_rewinds_advanced_stage(
+    sync_session_factory, advanced_stage
+):
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        job.current_stage = advanced_stage
+        job.stage_states = {
+            **job.stage_states,
+            "embedding": {"status": "succeeded"},
+            "deduplicating": {"status": "succeeded"},
+        }
+        job.stage_outputs = {"deduplicating": {"completed": True}}
+        session.commit()
+
+        with pytest.raises(ImportStageSuperseded) as raised:
+            run_embedding(
+                session,
+                job.id,
+                client_factory=lambda _config: pytest.fail("后续阶段不能被回退"),
+            )
+
+        assert raised.value.code == "EMBEDDING_STAGE_NOT_APPLICABLE"
+        session.expire_all()
+        saved = session.get(ImportJob, job.id)
+        assert saved.status is ImportJobStatus.running
+        assert saved.current_stage is advanced_stage
+        assert saved.stage_states["deduplicating"]["status"] == "succeeded"
+        assert saved.stage_outputs["deduplicating"] == {"completed": True}
+        assert saved.error_code is None
+
+
+def test_late_embedding_claim_keeps_completed_result_when_configuration_changed(
+    sync_session_factory,
+):
+    """迟到领取遇到配置变化时，也不能清除已完成任务的下游产物。"""
+
+    with sync_session_factory() as session:
+        job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        job.current_stage = ImportJobStage.routing
+        job.status = ImportJobStatus.succeeded
+        job.stage_states = {
+            **job.stage_states,
+            "embedding": {
+                "status": "succeeded",
+                "binding_snapshot": snapshot.to_stage_state(),
+            },
+            "deduplicating": {"status": "succeeded"},
+            "routing": {"status": "succeeded"},
+        }
+        job.stage_outputs = {"routing": {"candidate_count": 1}}
+        session.commit()
+        original_inputs = dict(job.stage_inputs)
+        with sync_session_factory() as writer:
+            _replace_provider_revision(writer, snapshot)
+
+        with pytest.raises(ImportStageSuperseded):
+            run_embedding(
+                session,
+                job.id,
+                client_factory=lambda _config: pytest.fail("终态任务不能再调用模型"),
+            )
+
+        session.expire_all()
+        saved = session.get(ImportJob, job.id)
+        assert saved.status is ImportJobStatus.succeeded
+        assert saved.stage_states["routing"]["status"] == "succeeded"
+        assert saved.stage_states["deduplicating"]["status"] == "succeeded"
+        assert saved.stage_outputs["routing"] == {"candidate_count": 1}
+        # 配置快照保持原样：迟到执行不写入新配置，避免看起来像是重新跑过。
+        assert saved.stage_inputs == original_inputs
+
+
+def test_explicit_retry_from_failed_still_uses_current_configuration(
+    sync_session_factory,
+):
+    """failed 不是终态守卫的一部分：显式重试仍要读当前生效配置并重跑。"""
+
+    configs = []
+
+    class Client:
+        def __init__(self, config):
+            configs.append(config)
+
+        async def embed(self, texts, **_kwargs):
+            return [VECTOR for _ in texts]
+
+    with sync_session_factory() as session:
+        job, candidates, snapshot = _seed_job(session, candidate_count=1)
+        job.status = ImportJobStatus.failed
+        job.current_stage = ImportJobStage.embedding
+        job.error_code = "EMBEDDING_FAILED"
+        session.commit()
+        with sync_session_factory() as writer:
+            current_revision = _replace_provider_revision(writer, snapshot)
+
+        run_embedding(session, job.id, client_factory=Client)
+
+        session.expire_all()
+        saved = session.get(ImportJob, job.id)
+        assert [config.api_key for config in configs] == ["current-key"]
+        assert saved.current_stage is ImportJobStage.deduplicating
+        assert saved.stage_states["embedding"]["status"] == "succeeded"
+        assert saved.stage_inputs["embedding_binding_snapshot"][
+            "provider_revision_id"
+        ] == str(current_revision.id)
+        assert session.scalar(select(func.count(QuestionEmbedding.id))) == len(candidates)
+
+
+def test_dispatcher_stops_without_requeue_when_stage_is_superseded(
+    sync_session_factory,
+):
+    """迟到执行不应被重新排队：同一个过期阶段会被无限重抢。"""
+
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        job_id = job.id
+        session.commit()
+
+    def superseded_runner(db, run_job_id, **_kwargs):
+        raise ImportStageSuperseded(
+            "EMBEDDING_STAGE_NOT_APPLICABLE",
+            "题目向量阶段已完成或不再适用",
+            retryable=False,
+        )
+
+    original_runner = import_dispatcher._RUNNERS["embedding"]
+    import_dispatcher._RUNNERS["embedding"] = superseded_runner
+    try:
+        with sync_session_factory() as dispatcher_session:
+            assert run_import_job(dispatcher_session, job_id) is False
+    finally:
+        import_dispatcher._RUNNERS["embedding"] = original_runner
 
 
 def _seed_job(session, *, candidate_count: int):
