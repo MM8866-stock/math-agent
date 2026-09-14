@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="920" viewBox="0 0 1320 920" role="img" aria-labelledby="title desc">
+  <title id="title">模型服务简化流程 v2：只保留添加与删除</title>
+  <desc id="desc">按用户反馈修订的待审设计。添加一次提交，由系统完成必要校验并启用；删除显示一个完整影响提示，确认后停止相关执行并清理目标及连带引用，不因引用禁止删除。未执行实际数据删除。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#687a93"/></marker>
+    <style>
+      text { font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; fill: #172439; }
+      .title { font-size: 34px; font-weight: 650; }
+      .section { font-size: 26px; font-weight: 600; }
+      .heading { font-size: 24px; font-weight: 600; }
+      .body { font-size: 19px; fill: #45566e; }
+      .small { font-size: 17px; fill: #62718a; }
+      .button { font-size: 18px; font-weight: 550; fill: #fff; text-anchor: middle; }
+      .line { fill: none; stroke: #687a93; stroke-width: 2.5; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1320" height="920" fill="#f5f7fb"/>
+  <rect x="1152" y="27" width="120" height="34" rx="17" fill="#fff0cf"/>
+  <text x="1212" y="50" font-size="16" text-anchor="middle">v2 · 待审</text>
+  <text x="48" y="61" class="title">只保留添加、删除</text>
+  <text x="48" y="99" font-size="21" fill="#45566e">添加成功即启用；删除一次提示后，连带引用由系统一起处理。</text>
+
+  <text x="48" y="146" class="section">添加</text>
+  <text x="1272" y="146" class="small" text-anchor="end">一次提交，不管理中间状态</text>
+  <path d="M 416 243 H 473" class="line"/>
+  <path d="M 844 243 H 901" class="line"/>
+
+  <rect x="48" y="164" width="368" height="170" rx="16" fill="#fff" stroke="#cbd7e7" stroke-width="1.5"/>
+  <text x="70" y="204" class="heading">填好信息，点添加</text>
+  <text x="70" y="240" class="body">用途、模型、连接、密钥</text>
+  <text x="70" y="270" class="body">常用参数预填，不跳其他页面</text>
+  <rect x="70" y="289" width="126" height="30" rx="8" fill="#3466cf"/>
+  <text x="133" y="311" class="button">添加</text>
+
+  <rect x="476" y="164" width="368" height="170" rx="16" fill="#fff" stroke="#cbd7e7" stroke-width="1.5"/>
+  <text x="498" y="204" class="heading">系统自动完成</text>
+  <text x="498" y="240" class="body">必要校验 → 保存 → 启用</text>
+  <text x="498" y="270" class="body">耗时只显示“添加中”</text>
+  <text x="498" y="309" class="small">不需要用户分步操作</text>
+
+  <rect x="904" y="164" width="368" height="170" rx="16" fill="#eaf7f0" stroke="#a9d5bf" stroke-width="1.5"/>
+  <text x="926" y="204" class="heading">添加成功即启用</text>
+  <text x="926" y="240" class="body">立即作为该用途的当前配置</text>
+  <text x="926" y="270" class="body">没有草稿和“待启用”</text>
+  <text x="926" y="309" font-size="16" fill="#62718a">同用途添加新模型，自动替换旧配置</text>
+
+  <rect x="48" y="359" width="1224" height="65" rx="12" fill="#fff" stroke="#dce3ed"/>
+  <text x="72" y="398" class="body">失败保留输入与原配置，不留下半成品。必要的向量初始化也由同一次添加自动完成。</text>
+  <line x1="48" y1="455" x2="1272" y2="455" stroke="#dce3ed"/>
+
+  <text x="48" y="497" class="section">删除</text>
+  <text x="1272" y="497" class="small" text-anchor="end">一个提示，一次确认，连带处理</text>
+  <path d="M 416 624 H 473" class="line"/>
+  <path d="M 844 624 H 901" class="line"/>
+
+  <rect x="48" y="520" width="368" height="206" rx="16" fill="#fff" stroke="#cbd7e7" stroke-width="1.5"/>
+  <text x="70" y="563" class="heading">点击删除</text>
+  <text x="70" y="599" class="body">有引用，也照常进入删除</text>
+  <text x="70" y="631" class="body">系统一次算清全部连带范围</text>
+  <text x="70" y="663" class="small">不先停用、不先替换、不等保留期</text>
+  <rect x="70" y="682" width="126" height="30" rx="8" fill="#b95951"/>
+  <text x="133" y="704" class="button">删除</text>
+
+  <rect x="476" y="520" width="368" height="206" rx="16" fill="#fff5e6" stroke="#e6cca3" stroke-width="1.5"/>
+  <text x="498" y="563" class="heading">一个提示，确认一次</text>
+  <text x="498" y="599" class="body">列清要删除的数据和连带引用</text>
+  <text x="498" y="631" class="body">列清将停止的任务和受影响用途</text>
+  <text x="498" y="663" class="body">说明不可恢复、已用费用不退</text>
+  <rect x="498" y="682" width="324" height="30" rx="8" fill="#b95951"/>
+  <text x="660" y="704" class="button">删除并处理以上关联</text>
+
+  <rect x="904" y="520" width="368" height="206" rx="16" fill="#eaf7f0" stroke="#a9d5bf" stroke-width="1.5"/>
+  <text x="926" y="563" class="heading">连带处理，完成删除</text>
+  <text x="926" y="599" class="body">停止相关执行，清除调用缓存</text>
+  <text x="926" y="631" class="body">一并删除目标和连带引用</text>
+  <text x="926" y="663" class="body">不再因“被引用”禁止删除</text>
+  <text x="926" y="704" class="small">不再使用已删除的配置</text>
+
+  <rect x="48" y="755" width="1224" height="93" rx="12" fill="#fff" stroke="#dce3ed"/>
+  <text x="72" y="791" font-size="21" font-weight="600">连带范围：目标 + 从属内容 + 直接和间接引用，一次提示中列明。</text>
+  <text x="72" y="825" class="body">删题清除试卷中的关联，不反向删整份试卷；删模型不等于删掉已完成的题库。</text>
+  <text x="48" y="894" font-size="16" fill="#718097">MathAgent · 按审阅意见修订 · 2026-09-14 · 仅更新设计，未执行任何数据删除</text>
+</svg>
