@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -451,7 +451,87 @@ describe('administrator settings', () => {
     expect(screen.getByText('操作已完成，但服务商列表刷新失败，请刷新页面确认最新状态。')).toBeVisible()
     expect(screen.queryByRole('heading', { name: /编辑/ })).not.toBeInTheDocument()
   })
+
+  it('probes the draft provider with the model typed into the form', async () => {
+    let probePayload: unknown = null
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        probePayload = await request.json()
+        return HttpResponse.json({
+          status: 'success',
+          latency_ms: 342,
+          tested_at: '2026-07-14T00:00:00Z',
+          expected_dimension: 1024,
+          response_dimension: 1024,
+          response_model: 'BAAI/bge-m3',
+          failure_reason: null,
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <ProviderTab
+        providers={[provider]}
+        boundProviderIds={new Set()}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('显示名称'), '本地嵌入')
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'BAAI/bge-m3')
+    // 列表行里也有「测试连接」，这里限定在新增表单内。
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+
+    expect(await screen.findByText(/连接成功/)).toBeVisible()
+    expect(probePayload).toEqual({
+      api_url: 'https://api.example.com/v1',
+      api_key: 'sk-test-key-1234',
+      model_name: 'BAAI/bge-m3',
+    })
+  })
+
+  it('shows the real dimension when the model does not match it', async () => {
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, () =>
+        HttpResponse.json({
+          status: 'failed',
+          latency_ms: 120,
+          tested_at: '2026-07-14T00:00:00Z',
+          expected_dimension: 1024,
+          response_dimension: 768,
+          response_model: 'some/768-dim-model',
+          failure_reason: 'invalid_embedding_response',
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+    render(
+      <ProviderTab
+        providers={[provider]}
+        boundProviderIds={new Set()}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'some/768-dim-model')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+
+    expect(await screen.findByText(/期望 1024，实际 768/)).toBeVisible()
+  })
 })
+
+function addFormSection(): HTMLElement {
+  const heading = screen.getByRole('heading', { name: '添加服务商' })
+  const section = heading.closest('section')
+  if (!section) throw new Error('add provider form section is not mounted')
+  return section
+}
 
 function bindingPurpose(
   latestRebuild: ReturnType<typeof rebuild> | null,

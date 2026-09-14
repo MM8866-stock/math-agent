@@ -6,6 +6,8 @@ import type {
   ModelBindingPurposeDto,
   ModelProviderCreateDto,
   ModelProviderDto,
+  ModelProviderProbeDto,
+  ModelProviderProbeRequestDto,
   ModelProviderTestDto,
   ModelProviderUpdateDto,
   ReviewPolicyDto,
@@ -37,6 +39,14 @@ export async function getModelProviders() {
 
 export async function createModelProvider(payload: ModelProviderCreateDto) {
   const { data } = await api.post<ModelProviderDto>('/settings/model-providers', payload)
+  return data
+}
+
+export async function probeModelProviderDraft(payload: ModelProviderProbeRequestDto) {
+  const { data } = await api.post<ModelProviderProbeDto>(
+    '/settings/model-providers/probe',
+    payload,
+  )
   return data
 }
 

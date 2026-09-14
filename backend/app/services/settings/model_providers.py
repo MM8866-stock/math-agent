@@ -31,6 +31,7 @@ from app.schemas.settings import (
     ModelProviderResponse,
     ModelProviderTestResponse,
     ModelProviderUpdate,
+    QuestionEmbeddingDraftCreate,
 )
 from app.services.audit import append_audit_event, build_changes
 from app.services.safe_http import CloudflareDohPublicResolver, SystemPublicResolver
@@ -651,6 +652,21 @@ async def create_model_provider(
             "key_mask": provider.api_key_mask,
         },
     )
+    if body.model_name is not None:
+        # 延迟导入：model_bindings 依赖本模块的网关类型，模块级导入会形成循环。
+        from app.services.settings.model_bindings import (
+            create_question_embedding_draft,
+        )
+
+        # 表单里的模型名落到一条草稿绑定上，供应商本身不存模型。
+        await create_question_embedding_draft(
+            db,
+            body=QuestionEmbeddingDraftCreate(
+                provider_id=provider.id,
+                model_name=body.model_name,
+            ),
+            actor=actor,
+        )
     return to_provider_response(provider)
 
 

@@ -421,10 +421,27 @@ export interface ModelProviderDto {
 
 export interface ModelProviderCreateDto {
   name: string
-  provider_type: string
+  provider_type?: string
   api_url: string
   api_key: string
+  model_name?: string
   enabled?: boolean
+}
+
+export interface ModelProviderProbeRequestDto {
+  api_url: string
+  api_key: string
+  model_name: string
+}
+
+export interface ModelProviderProbeDto {
+  status: string
+  latency_ms: number
+  tested_at: ISODateTime
+  expected_dimension: number
+  response_dimension: number | null
+  response_model: string | null
+  failure_reason: string | null
 }
 
 export interface ModelProviderUpdateDto {

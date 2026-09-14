@@ -117,15 +117,23 @@ def _normalize_api_key(value: str) -> str:
 
 class ModelProviderCreate(_StrictSettingsModel):
     name: str = Field(max_length=128, strict=True)
-    provider_type: str = Field(max_length=64, strict=True)
+    provider_type: str = Field(default="custom", max_length=64, strict=True)
     api_url: str = Field(max_length=2048, strict=True)
     api_key: str = Field(min_length=8, max_length=4096, strict=True)
+    model_name: str | None = Field(default=None, max_length=256, strict=True)
     enabled: bool = True
 
     @field_validator("name", "provider_type")
     @classmethod
     def validate_non_empty_strings(cls, value: str, info):
         return _strip_non_empty(value, field_name=info.field_name)
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_model_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _strip_non_empty(value, field_name="model_name")
 
     @field_validator("api_key")
     @classmethod

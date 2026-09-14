@@ -2236,3 +2236,53 @@ async def test_provider_probe_reports_dimension_mismatch(http_client):
     assert body["status"] == "failed"
     assert body["response_dimension"] == 768
     assert body["expected_dimension"] == 1024
+
+
+@pytest.mark.asyncio
+async def test_provider_creation_with_model_name_creates_draft_binding(http_client):
+    response = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_provider_create(model_name="BAAI/bge-m3"),
+    )
+
+    assert response.status_code == 201
+    provider = response.json()
+
+    async with TestSessionLocal() as session:
+        bindings = (await session.scalars(select(ModelBinding))).all()
+
+    assert [binding.model_name for binding in bindings] == ["BAAI/bge-m3"]
+    assert bindings[0].provider_id == uuid.UUID(provider["id"])
+    assert bindings[0].status == ModelBindingStatus.draft
+
+
+@pytest.mark.asyncio
+async def test_provider_creation_without_model_name_creates_no_binding(http_client):
+    response = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_provider_create(),
+    )
+
+    assert response.status_code == 201
+
+    async with TestSessionLocal() as session:
+        bindings = (await session.scalars(select(ModelBinding))).all()
+
+    assert bindings == []
+
+
+@pytest.mark.asyncio
+async def test_provider_creation_defaults_provider_type_to_custom(http_client):
+    payload = _provider_create()
+    payload.pop("provider_type")
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=payload,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["provider_type"] == "custom"
