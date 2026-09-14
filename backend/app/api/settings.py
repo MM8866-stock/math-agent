@@ -16,6 +16,8 @@ from app.schemas.settings import (
     ModelBindingResponse,
     ModelBindingTestRequest,
     ModelProviderCreate,
+    ModelProviderProbeRequest,
+    ModelProviderProbeResponse,
     ModelProviderResponse,
     ModelProviderTestResponse,
     ModelProviderUpdate,
@@ -36,6 +38,7 @@ from app.services.settings.model_providers import (
     disable_model_provider,
     get_model_http_gateway,
     list_model_providers,
+    probe_provider_draft,
     test_model_provider,
     update_model_provider,
 )
@@ -246,6 +249,20 @@ async def get_model_providers(
     actor: Identity = Depends(require_admin),
 ):
     return await list_model_providers(db)
+
+
+@router.post(
+    "/model-providers/probe",
+    response_model=ModelProviderProbeResponse,
+)
+async def post_model_provider_probe(
+    body: ModelProviderProbeRequest,
+    gateway=Depends(get_model_http_gateway),
+    actor: Identity = Depends(require_admin),
+):
+    """保存前试探测：不落库，直接验证地址、密钥与模型名是否可用。"""
+
+    return await probe_provider_draft(body=body, gateway=gateway)
 
 
 @router.post(

@@ -26,6 +26,8 @@ from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
 from app.schemas.settings import (
     ModelProviderCreate,
+    ModelProviderProbeRequest,
+    ModelProviderProbeResponse,
     ModelProviderResponse,
     ModelProviderTestResponse,
     ModelProviderUpdate,
@@ -98,6 +100,7 @@ class ProviderConnectionProbe:
     failure_reason: str | None = None
     request_id: str | None = None
     response_model: str | None = None
+    response_dimension: int | None = None
 
 
 class ProviderResolver(Protocol):
@@ -433,6 +436,7 @@ class ModelProviderHttpGateway:
         failure_reason = "request_failed"
         target_resolved = False
         response_model: str | None = None
+        response_dimension: int | None = None
         request_timeout = min(
             timeout_seconds or self._total_timeout,
             self._total_timeout,
@@ -482,6 +486,7 @@ class ModelProviderHttpGateway:
                     if isinstance(payload_response_model, str)
                     else None
                 )
+            response_dimension = _embedding_dimension(payload)
             if _embedding_is_valid(payload, expected_dimension=dimensions):
                 return ProviderConnectionProbe(
                     status="success",
@@ -491,6 +496,7 @@ class ModelProviderHttpGateway:
                     ),
                     tested_at=tested_at,
                     response_model=response_model,
+                    response_dimension=response_dimension,
                 )
             failure_reason = "invalid_embedding_response"
         except TimeoutError as exc:
@@ -511,6 +517,7 @@ class ModelProviderHttpGateway:
             tested_at=tested_at,
             failure_reason=failure_reason,
             response_model=response_model,
+            response_dimension=response_dimension,
         )
 
     async def probe(
@@ -724,6 +731,24 @@ async def _rewrap_provider_revisions_if_needed(
             revision.api_key_ciphertext = encrypt_secret(revision_secret.plaintext)
 
 
+def _embedding_dimension(payload: object) -> int | None:
+    """返回响应中第一条向量的实际维度；结构不符合时返回 None。
+
+    与 _embedding_is_valid 分离，是为了在维度不匹配时仍能把真实维度回报给调用方，
+    而不是只给出一个布尔结论。
+    """
+
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return None
+    embedding = data[0].get("embedding")
+    if not isinstance(embedding, list):
+        return None
+    return len(embedding)
+
+
 def _embedding_is_valid(payload: object, *, expected_dimension: int) -> bool:
     if not isinstance(payload, dict):
         return False
@@ -819,6 +844,46 @@ async def test_model_provider(
     )
     await db.refresh(provider)
     return _connection_test_response(probe, version=provider.version)
+
+
+async def probe_provider_draft(
+    *,
+    body: ModelProviderProbeRequest,
+    gateway: ModelProviderHttpGateway,
+) -> ModelProviderProbeResponse:
+    """用表单里的地址、密钥和模型名发起真实探测，不写入任何数据。
+
+    模型名可以自由填写，但返回向量的维度必须与向量列声明的维度一致，
+    否则该模型无法写入 question_embeddings。维度不匹配时仍回报真实维度，
+    便于调用方直接展示差异而不是只给一个失败结论。
+    """
+
+    started_at = time.perf_counter()
+    try:
+        probe = await gateway.probe_embedding(
+            api_url=body.api_url,
+            api_key=body.api_key,
+            model=body.model_name,
+            input_text=_PROVIDER_TEST_INPUT,
+            dimensions=_EXPECTED_EMBEDDING_DIMENSION,
+            encoding_format="float",
+        )
+    except BusinessError:
+        probe = ProviderConnectionProbe(
+            status="failed",
+            latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
+            tested_at=datetime.now(timezone.utc),
+            failure_reason="provider_validation_failed",
+        )
+    return ModelProviderProbeResponse(
+        status=probe.status,
+        latency_ms=probe.latency_ms,
+        tested_at=probe.tested_at,
+        expected_dimension=_EXPECTED_EMBEDDING_DIMENSION,
+        response_dimension=probe.response_dimension,
+        response_model=probe.response_model,
+        failure_reason=probe.failure_reason,
+    )
 
 
 async def update_model_provider(

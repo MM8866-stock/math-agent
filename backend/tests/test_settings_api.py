@@ -2187,3 +2187,52 @@ async def test_embedding_draft_rejects_blank_model_name(http_client):
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_provider_probe_reports_success_without_persisting(http_client):
+    _install_model_http_mock(lambda request: _embedding_response(1024))
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "api_url": "https://api.siliconflow.cn/v1",
+            "api_key": "sk-probe-sensitive-1234",
+            "model_name": "BAAI/bge-m3",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "success"
+    assert body["response_dimension"] == 1024
+    assert body["expected_dimension"] == 1024
+    assert body["response_model"] == "provider-response-model"
+    assert body["latency_ms"] >= 0
+    assert "api_key" not in response.text
+
+    async with TestSessionLocal() as session:
+        stored = (await session.scalars(select(ModelProvider))).all()
+    assert stored == []
+
+
+@pytest.mark.asyncio
+async def test_provider_probe_reports_dimension_mismatch(http_client):
+    _install_model_http_mock(lambda request: _embedding_response(768))
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "api_url": "https://api.siliconflow.cn/v1",
+            "api_key": "sk-probe-sensitive-1234",
+            "model_name": "some/768-dim-model",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["response_dimension"] == 768
+    assert body["expected_dimension"] == 1024

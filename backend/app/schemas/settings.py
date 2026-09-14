@@ -214,6 +214,39 @@ class ModelProviderTestResponse(_StrictSettingsModel):
     version: int = Field(ge=1)
 
 
+class ModelProviderProbeRequest(_StrictSettingsModel):
+    """保存前试探测：不落库，直接拿表单里的地址、密钥和模型名发起真实请求。"""
+
+    api_url: str = Field(max_length=2048, strict=True)
+    api_key: str = Field(min_length=8, max_length=4096, strict=True)
+    model_name: str = Field(max_length=256, strict=True)
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str) -> str:
+        return _normalize_api_key(value)
+
+    @field_validator("api_url")
+    @classmethod
+    def validate_api_url(cls, value: str) -> str:
+        return _normalize_api_url(value)
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_model_name(cls, value: str) -> str:
+        return _strip_non_empty(value, field_name="model_name")
+
+
+class ModelProviderProbeResponse(_StrictSettingsModel):
+    status: str
+    latency_ms: int = Field(ge=0)
+    tested_at: datetime
+    expected_dimension: int = Field(ge=1)
+    response_dimension: int | None = None
+    response_model: str | None = None
+    failure_reason: str | None = None
+
+
 class QuestionEmbeddingParameters(_StrictSettingsModel):
     dimension: int = Field(
         default=EMBEDDING_DIMENSION,
