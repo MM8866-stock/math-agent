@@ -118,6 +118,9 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
         get_model_http_gateway,
     )
 
+    # 仅删环境变量不够：settings 已在导入期从 backend/.env 读到 "1"，
+    # 旁路仍会生效并把所有请求当成固定管理员，必须同时重置 settings 里的值。
+    monkeypatch.setitem(settings.__dict__, "AUTH_BYPASS_FOR_TEST", "0")
     monkeypatch.delenv("AUTH_BYPASS_FOR_TEST", raising=False)
     monkeypatch.setattr(
         settings,
