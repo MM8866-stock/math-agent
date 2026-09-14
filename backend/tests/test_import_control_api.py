@@ -31,7 +31,7 @@ async def test_import_list_and_detail_project_safe_job_fields(client, db_session
     assert missing.status_code == 404
 
 
-async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(client, db_session, monkeypatch):
+async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(active_embedding_binding, client, db_session, monkeypatch):
     import uuid
     from sqlalchemy import select
     from app.api.dependencies import Identity, UserRole, get_current_identity

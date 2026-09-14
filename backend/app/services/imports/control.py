@@ -6,8 +6,13 @@ from app.models import (
     AuditEvent,
     ImportBatch,
     ImportJob,
+    ImportJobStage,
     ImportJobStatus,
     ImportJobType,
+)
+from app.services.imports.embedding_snapshot import (
+    freeze_embedding_binding_snapshot,
+    replace_embedding_binding_snapshot,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -32,11 +37,25 @@ async def retry_job(db, *, job_id, identity):
     if job.status is not ImportJobStatus.failed:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
+    # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
+    if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
+        snapshot = await freeze_embedding_binding_snapshot(db)
+        replace_embedding_binding_snapshot(job, snapshot)
+        if job.current_stage in {
+            ImportJobStage.embedding,
+            ImportJobStage.deduplicating,
+            ImportJobStage.routing,
+        }:
+            # 即使此刻配置未变，也由向量阶段在实际执行时再次读取当前配置。
+            # 配置一致且向量完整时会复用结果，不重复请求模型。
+            job.current_stage = ImportJobStage.embedding
     job.status = ImportJobStatus.queued
     job.cancel_requested = False
     job.retry_count += 1
     job.finished_at = None
     job.celery_task_id = None
+    job.error_code = None
+    job.error_detail = None
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
     await db.commit()
     return job

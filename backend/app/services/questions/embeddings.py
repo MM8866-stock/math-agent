@@ -226,21 +226,27 @@ class SimilarQuestion:
     distance: float
 
 
-def active_embedding_snapshot(db: Session) -> EmbeddingBindingSnapshot:
-    binding = db.scalar(
-        select(ModelBinding).where(
-            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
-            ModelBinding.status == ModelBindingStatus.active,
-        )
+def active_embedding_snapshot(
+    db: Session, *, for_update: bool = False
+) -> EmbeddingBindingSnapshot:
+    statement = select(ModelBinding).where(
+        ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+        ModelBinding.status == ModelBindingStatus.active,
     )
-    if binding is None:
+    if for_update:
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    binding = db.scalar(statement)
+    if binding is None or not binding.is_enabled:
         raise EmbeddingRepositoryError(
             "active embedding binding is unavailable",
             code="EMBEDDING_BINDING_UNAVAILABLE",
             retryable=True,
         )
-    provider = db.get(ModelProvider, binding.provider_id)
-    if provider is None:
+    statement = select(ModelProvider).where(ModelProvider.id == binding.provider_id)
+    if for_update:
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    provider = db.scalar(statement)
+    if provider is None or not provider.is_enabled:
         raise EmbeddingRepositoryError(
             "embedding provider is unavailable",
             code="EMBEDDING_PROVIDER_UNAVAILABLE",

@@ -530,7 +530,7 @@ def test_similarity_rejects_quarantined_namespace(sync_session_factory):
         assert raised.value.retryable is False
 
 
-def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_factory):
+def test_embedding_stage_reuses_unchanged_configuration_across_retry(sync_session_factory):
     calls: list[SimpleNamespace] = []
 
     class FlakyClient:
@@ -559,6 +559,163 @@ def test_embedding_stage_freezes_binding_snapshot_across_retry(sync_session_fact
         assert len(calls) == 2
         assert calls[0].config.max_input_tokens == snapshot.max_input_tokens
         assert calls[0].config.batch_token_budget == snapshot.batch_token_budget
+
+
+def _replace_provider_revision(session, snapshot):
+    binding = session.get(ModelBinding, snapshot.binding_id)
+    provider = session.get(ModelProvider, binding.provider_id)
+    provider.api_base_url = "https://current-provider.example/v1"
+    provider.api_key_ciphertext = encrypt_secret("current-key")
+    session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.commit()
+    return revision
+
+
+@pytest.mark.parametrize("first_attempt_succeeded", [False, True])
+def test_embedding_retry_reads_current_provider_and_rebuilds_vectors(
+    sync_session_factory, first_attempt_succeeded
+):
+    configs = []
+
+    class Client:
+        def __init__(self, config):
+            configs.append(config)
+
+        async def embed(self, texts, **_kwargs):
+            if len(configs) == 1 and not first_attempt_succeeded:
+                raise RuntimeError("temporary failure")
+            return [[float(len(configs))] * 1024 for _ in texts]
+
+    with sync_session_factory() as session:
+        job, candidates, snapshot = _seed_job(session, candidate_count=2)
+        if first_attempt_succeeded:
+            run_embedding(session, job.id, client_factory=Client)
+        else:
+            with pytest.raises(ImportStageError):
+                run_embedding(session, job.id, client_factory=Client)
+        job.stage_states = {
+            **job.stage_states,
+            "deduplicating": {"status": "succeeded"},
+            "routing": {"status": "failed", "attempt_token": "old-token"},
+        }
+        job.stage_outputs = {**job.stage_outputs, "routing": {"candidate_count": 2}}
+        session.commit()
+        # 使用独立会话更新，验证原会话的 identity map 不会继续提供旧 URL/key。
+        with sync_session_factory() as writer:
+            current_revision = _replace_provider_revision(writer, snapshot)
+
+        run_embedding(session, job.id, client_factory=Client)
+
+        session.refresh(job)
+        assert [config.api_key for config in configs] == ["test-key", "current-key"]
+        assert configs[1].api_url == "https://current-provider.example/v1"
+        current_snapshot = job.stage_inputs["embedding_binding_snapshot"]
+        assert current_snapshot["provider_revision_id"] == str(current_revision.id)
+        assert current_snapshot == job.stage_states["embedding"]["binding_snapshot"]
+        assert current_snapshot["embedding_version"] == snapshot.embedding_version
+        assert "deduplicating" not in job.stage_states
+        assert "routing" not in job.stage_states and "routing" not in job.stage_outputs
+        assert job.stage_states["splitting"]["status"] == "succeeded"
+        vectors = list(session.scalars(select(QuestionEmbedding)).all())
+        assert len(vectors) == len(candidates)
+        assert all(float(row.embedding[0]) == 2.0 for row in vectors)
+
+
+def test_embedding_recheck_reuses_unchanged_vectors_and_advances_stage(sync_session_factory):
+    configs = []
+
+    class Client:
+        def __init__(self, config):
+            configs.append(config)
+
+        async def embed(self, texts, **_kwargs):
+            return [VECTOR for _ in texts]
+
+    with sync_session_factory() as session:
+        job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
+        run_embedding(session, job.id, client_factory=Client)
+        job.current_stage = ImportJobStage.embedding
+        job.status = ImportJobStatus.queued
+        session.commit()
+
+        run_embedding(session, job.id, client_factory=Client)
+
+        session.refresh(job)
+        assert len(configs) == 1
+        assert job.current_stage == ImportJobStage.deduplicating
+
+
+@pytest.mark.parametrize("unavailable", ["no_active", "disabled_provider", "missing_revision"])
+def test_embedding_attempt_never_falls_back_to_a_saved_configuration(
+    sync_session_factory, unavailable
+):
+    with sync_session_factory() as session:
+        job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        binding = session.get(ModelBinding, snapshot.binding_id)
+        provider = session.get(ModelProvider, binding.provider_id)
+        if unavailable == "no_active":
+            binding.status = ModelBindingStatus.retired
+        elif unavailable == "disabled_provider":
+            provider.is_enabled = False
+        else:
+            # 当前 revision 缺失时，即使任务旧 revision 完整也不能回退。
+            provider.version += 1
+        session.commit()
+
+        with pytest.raises(ImportStageError) as caught:
+            run_embedding(
+                session,
+                job.id,
+                client_factory=lambda _config: pytest.fail("old configuration was used"),
+            )
+
+        expected_codes = {
+            "no_active": "EMBEDDING_BINDING_UNAVAILABLE",
+            "disabled_provider": "EMBEDDING_PROVIDER_UNAVAILABLE",
+            "missing_revision": "EMBEDDING_PROVIDER_REVISION_UNAVAILABLE",
+        }
+        assert caught.value.code == expected_codes[unavailable]
+
+
+def test_expired_embedding_attempt_uses_new_configuration_and_fences_old_attempt(
+    sync_session_factory,
+):
+    with sync_session_factory() as session:
+        job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        first = _claim(session, job.id)
+        revision = _replace_provider_revision(session, snapshot)
+        with pytest.raises(ImportStageError) as running:
+            _claim(session, job.id)
+        assert running.value.code == "EMBEDDING_IN_PROGRESS"
+        session.refresh(job)
+        job.stage_states = {
+            **job.stage_states,
+            "embedding": {
+                **job.stage_states["embedding"],
+                "attempt_expires_at": "2000-01-01T00:00:00+00:00",
+            },
+        }
+        session.commit()
+
+        second = _claim(session, job.id)
+
+        assert second.binding.snapshot.provider_revision_id == revision.id
+        assert second.binding.client_config.api_key == "current-key"
+        with pytest.raises(ImportStageError) as stale:
+            _publish(session, first, [VECTOR])
+        assert stale.value.code == "EMBEDDING_ATTEMPT_STALE"
+        session.rollback()
+        _publish(session, second, [VECTOR])
 
 
 def test_embedding_stage_rechecks_namespace_before_publishing(
@@ -592,7 +749,7 @@ def test_embedding_stage_rechecks_namespace_before_publishing(
         assert session.scalar(select(func.count(QuestionEmbedding.id))) == 0
 
 
-def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch(
+def test_embedding_stage_uses_current_configuration_after_binding_switch(
     sync_session_factory,
 ):
     configs = []
@@ -626,6 +783,16 @@ def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch
         )
         session.add(replacement_provider)
         session.flush()
+        replacement_revision = ModelProviderRevision(
+            provider_id=replacement_provider.id,
+            provider_version=replacement_provider.version,
+            provider_type=replacement_provider.provider_type,
+            api_base_url=replacement_provider.api_base_url,
+            api_key_ciphertext=replacement_provider.api_key_ciphertext,
+            api_key_mask=replacement_provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(replacement_revision)
         session.add(
             ModelBinding(
                 purpose="question_embedding",
@@ -646,10 +813,15 @@ def test_embedding_stage_uses_frozen_provider_configuration_after_binding_switch
 
         run_embedding(session, job.id, client_factory=CapturingClient)
 
-        assert configs[0].api_url == "https://api.siliconflow.cn/v1"
-        assert configs[0].api_key == "test-key"
+        assert configs[0].api_url == "https://replacement-provider.example/v1"
+        assert configs[0].api_key == "replacement-key"
         assert configs[0].max_input_tokens == snapshot.max_input_tokens
         assert configs[0].batch_token_budget == snapshot.batch_token_budget
+        session.refresh(job)
+        current_snapshot = job.stage_inputs["embedding_binding_snapshot"]
+        assert current_snapshot["binding_id"] != str(snapshot.binding_id)
+        assert current_snapshot["provider_revision_id"] == str(replacement_revision.id)
+        assert job.stage_outputs["embedding"]["embedding_version"] == current_snapshot["embedding_version"]
 
 
 def test_embedding_stage_cancellation_fails_before_remote_call(sync_session_factory):

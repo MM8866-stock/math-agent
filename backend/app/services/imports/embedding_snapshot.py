@@ -1,11 +1,14 @@
-"""导入任务创建时冻结题目向量绑定版本。"""
+"""导入准入与单次执行的题目向量配置快照；重试重新选择当前配置。"""
 
 from __future__ import annotations
+
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    ImportJob,
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
@@ -20,7 +23,32 @@ from app.services.questions.embeddings import (
 from app.utils.errors import BusinessError, ErrorCode
 
 
+def replace_embedding_binding_snapshot(
+    job: ImportJob, snapshot: dict[str, object]
+) -> bool:
+    """更新本次配置；配置变化时废弃向量及其下游阶段的完成标记。
+
+    已落库的历史向量无需删除：新命名空间隔离旧向量，同一命名空间则由
+    向量阶段全量覆盖。PDF、OCR、切题产物和审核策略保持不变。
+    """
+    inputs = dict(job.stage_inputs or {})
+    if inputs.get("embedding_binding_snapshot") == snapshot:
+        return False
+    inputs["embedding_binding_snapshot"] = dict(snapshot)
+    job.stage_inputs = inputs
+    states = dict(job.stage_states or {})
+    outputs = dict(job.stage_outputs or {})
+    for stage in ("embedding", "deduplicating", "routing"):
+        states.pop(stage, None)
+        outputs.pop(stage, None)
+    job.stage_states = states
+    job.stage_outputs = outputs
+    job.progress = min(job.progress or Decimal("0"), Decimal("0.5000"))
+    return True
+
+
 async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, object]:
+    """记录当前可用配置；这是准入/执行记录，不是后续重试的配置来源。"""
     binding = await db.scalar(
         select(ModelBinding)
         .where(
@@ -29,6 +57,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
             ModelBinding.is_enabled.is_(True),
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if binding is None:
         raise BusinessError(
@@ -39,6 +68,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
         select(ModelProvider)
         .where(ModelProvider.id == binding.provider_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if provider is None or not provider.is_enabled:
         raise BusinessError(

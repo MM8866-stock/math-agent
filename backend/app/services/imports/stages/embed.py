@@ -21,12 +21,14 @@ from app.models import (
     QuestionCandidate,
     QuestionEmbedding,
 )
+from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.embedding_text import build_embedding_text
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
     ResolvedEmbeddingBinding,
+    active_embedding_snapshot,
     resolve_embedding_binding,
     upsert_candidate_embeddings,
 )
@@ -99,15 +101,12 @@ def _default_client(config):
 
 
 def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = _locked_job(db, job_id)
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     state = dict((job.stage_states or {}).get("embedding") or {})
     candidates = _candidate_rows(db, job.id)
-    if state.get("status") == "succeeded" and _has_all_embeddings(db, candidates, state):
-        db.commit()
-        return candidates
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
         raise _error("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
@@ -122,11 +121,21 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if not candidates:
         db.rollback()
         raise _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
-    saved_snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
-    if not isinstance(saved_snapshot, dict):
-        db.rollback()
-        raise _error("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
     try:
+        # 每次领取（包括重试/租约过期接管）使用当前配置，而非历史任务快照。
+        snapshot = active_embedding_snapshot(db, for_update=True)
+        saved_snapshot = snapshot.to_stage_state()
+        replace_embedding_binding_snapshot(job, saved_snapshot)
+        state = dict((job.stage_states or {}).get("embedding") or {})
+        if (
+            state.get("status") == "succeeded"
+            and state.get("binding_snapshot") == saved_snapshot
+            and _has_all_embeddings(db, candidates, state)
+        ):
+            if job.current_stage == ImportJobStage.embedding:
+                job.current_stage = ImportJobStage.deduplicating
+            db.commit()
+            return candidates
         binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
     except EmbeddingRepositoryError as exc:
         db.rollback()
