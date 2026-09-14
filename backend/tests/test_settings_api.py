@@ -2242,6 +2242,162 @@ async def test_provider_probe_reports_dimension_mismatch(http_client):
 
 
 @pytest.mark.asyncio
+async def test_provider_probe_validation_failure_never_echoes_api_key(http_client):
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "api_url": "https://api.siliconflow.cn/v1",
+            "api_key": "sk-probe-sensitive-1234",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "sk-probe-sensitive-1234" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload,missing_field",
+    [
+        ({"api_key": "sk-probe-sensitive-1234", "model_name": "BAAI/bge-m3"}, "api_url"),
+        (
+            {
+                "api_url": "https://api.siliconflow.cn/v1",
+                "model_name": "BAAI/bge-m3",
+            },
+            "api_key",
+        ),
+        (
+            {
+                "api_url": "https://api.siliconflow.cn/v1",
+                "api_key": "sk-probe-sensitive-1234",
+            },
+            "model_name",
+        ),
+    ],
+)
+async def test_provider_probe_missing_field_reports_loc_without_input(
+    http_client,
+    payload,
+    missing_field,
+):
+    outbound_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal outbound_requests
+        outbound_requests += 1
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=payload,
+    )
+
+    assert response.status_code == 422
+    assert outbound_requests == 0
+    detail = response.json()["detail"]
+    assert [error["loc"] for error in detail] == [["body", missing_field]]
+    assert all("input" not in error and "ctx" not in error for error in detail)
+    assert "sk-probe-sensitive-1234" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "api_key,api_url",
+    [
+        ("shortk", "https://api.siliconflow.cn/v1"),
+        ("   sk-padded-1234   ", "http://api.siliconflow.cn/v1"),
+        ("sk-probe-sensitive-1234", "http://api.siliconflow.cn/v1"),
+        ("sk-probe-sensitive-1234", "https://user:pass@api.siliconflow.cn/v1"),
+    ],
+)
+async def test_provider_probe_invalid_values_never_echo_api_key(
+    http_client,
+    api_key,
+    api_url,
+):
+    outbound_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal outbound_requests
+        outbound_requests += 1
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "api_url": api_url,
+            "api_key": api_key,
+            "model_name": "BAAI/bge-m3",
+        },
+    )
+
+    assert response.status_code == 422
+    assert outbound_requests == 0
+    detail = response.json()["detail"]
+    assert all("input" not in error and "ctx" not in error for error in detail)
+    assert api_key not in response.text
+    assert api_key.strip() not in response.text
+    assert "pass" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_provider_probe_rejects_unknown_fields_without_echoing_key(http_client):
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "api_url": "https://api.siliconflow.cn/v1",
+            "api_key": "sk-probe-sensitive-1234",
+            "model_name": "BAAI/bge-m3",
+            "secret_note": "sk-probe-sensitive-1234",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "sk-probe-sensitive-1234" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,expected_status", [(None, 401), ("user", 403)])
+async def test_provider_probe_requires_admin_without_echoing_key(
+    http_client,
+    role,
+    expected_status,
+):
+    outbound_requests = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal outbound_requests
+        outbound_requests += 1
+        return _embedding_response()
+
+    _install_model_http_mock(handler)
+    headers = {} if role is None else _authorization(USER_ID, role)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=headers,
+        json={
+            "api_url": "https://api.siliconflow.cn/v1",
+            "api_key": "sk-probe-sensitive-1234",
+            "model_name": "BAAI/bge-m3",
+        },
+    )
+
+    assert response.status_code == expected_status
+    assert outbound_requests == 0
+    assert "sk-probe-sensitive-1234" not in response.text
+
+
+@pytest.mark.asyncio
 async def test_provider_creation_with_model_name_creates_draft_binding(http_client):
     response = await http_client.post(
         "/api/v1/settings/model-providers",
