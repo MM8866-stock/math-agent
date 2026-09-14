@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -518,11 +518,12 @@ describe('administrator settings', () => {
     // 在途期间改成 model-B，然后放行迟到的 model-A 响应。
     await user.clear(screen.getByLabelText('模型'))
     await user.type(screen.getByLabelText('模型'), 'model-B')
+    const completed = responsesCompleted(1)
     gate.resolve()
+    await settleResponses(completed)
 
-    await waitFor(() =>
-      expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument(),
-    )
+    // 旧响应的回调此刻确定已执行过，负断言才有意义。
+    expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
     expect(screen.queryByText(/连接成功/)).not.toBeInTheDocument()
     // 迟到那一轮的 finally 也不能把按钮从「测试中」改回来之外的状态搞乱。
@@ -555,7 +556,11 @@ describe('administrator settings', () => {
 
     await user.clear(screen.getByLabelText('模型'))
     await user.type(screen.getByLabelText('模型'), 'model-B')
+    // 先确保旧的 500 响应已经发完并跑过 catch 分支，再验证它没留下 alert。
+    const staleFailed = responsesCompleted(1)
     gate.resolve()
+    await settleResponses(staleFailed)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
     // 新一轮探测正常完成，旧错误既不显示也不阻断新结论。
     await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
@@ -587,13 +592,15 @@ describe('administrator settings', () => {
     // 取消并重新打开表单后，迟到的 model-A 结果不能回填到空表单上。
     await user.click(within(addFormSection()).getByRole('button', { name: '取消' }))
     await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    const staleSettled = responsesCompleted(1)
     gate.resolve()
+    await settleResponses(staleSettled)
 
-    await waitFor(() =>
-      expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument(),
-    )
+    expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('模型')).toHaveValue('')
+    // 重新打开的表单不应停留在「测试中」。
+    expect(within(addFormSection()).getByRole('button', { name: '测试连接' })).toBeEnabled()
   })
 
   it('shows the latest probe result and clears loading after a stale round', async () => {
@@ -623,12 +630,63 @@ describe('administrator settings', () => {
 
     expect(await screen.findByText(/上游返回 model-B/)).toBeVisible()
     // 迟到的 model-A 回来后不得覆盖 model-B 的结论，也不得重新点亮 loading。
+    const staleSettled = responsesCompleted(1)
     gate.resolve()
-    await waitFor(() =>
-      expect(within(addFormSection()).getByRole('button', { name: '测试连接' })).toBeEnabled(),
-    )
+    await settleResponses(staleSettled)
+
     expect(screen.getByText(/上游返回 model-B/)).toBeVisible()
     expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
+    expect(within(addFormSection()).getByRole('button', { name: '测试连接' })).toBeEnabled()
+  })
+
+  it('keeps the newer probe loading when only the stale round settles', async () => {
+    // 精确验证旧 finally：A 未完成时发起 B，先只放行 A。
+    // 旧 finally 如果无条件 setProbing(false)，B 的「测试中」会被提前关掉。
+    const gateA = deferred()
+    const gateB = deferred()
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        const body = (await request.json()) as { model_name: string }
+        await (body.model_name === 'model-A' ? gateA.promise : gateB.promise)
+        return HttpResponse.json(probeSuccess(body.model_name))
+      }),
+    )
+    const user = userEvent.setup()
+    renderProviderTab()
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'model-A')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await waitFor(() =>
+      expect(within(addFormSection()).getByRole('button', { name: '测试中' })).toBeDisabled(),
+    )
+
+    // 改成 model-B 并发起 B；两轮都还挂着。
+    await user.clear(screen.getByLabelText('模型'))
+    await user.type(screen.getByLabelText('模型'), 'model-B')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await waitFor(() =>
+      expect(within(addFormSection()).getByRole('button', { name: '测试中' })).toBeDisabled(),
+    )
+
+    // 只结束 A：B 仍在途，loading 必须保持。
+    const staleSettled = responsesCompleted(1)
+    gateA.resolve()
+    await settleResponses(staleSettled)
+
+    expect(within(addFormSection()).getByRole('button', { name: '测试中' })).toBeDisabled()
+    expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
+    expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument()
+
+    // 再结束 B：显示 B 的结论并结束 loading。
+    const currentSettled = responsesCompleted(1)
+    gateB.resolve()
+    await settleResponses(currentSettled)
+
+    expect(screen.getByText(/上游返回 model-B/)).toBeVisible()
+    expect(within(addFormSection()).getByRole('button', { name: '测试连接' })).toBeEnabled()
   })
 
   it('shows the real dimension when the model does not match it', async () => {
@@ -688,6 +746,33 @@ function deferred() {
     resolve = resolveFn
   })
   return { promise, resolve: () => resolve() }
+}
+
+// 订阅 MSW 的响应下发事件，必须在放行 gate 之前调用。
+// 「没有旧结果」是负断言，如果不等旧响应真正发完就断言，可能在回调还没跑时
+// 就通过了，测不出迟到覆盖。
+function responsesCompleted(count: number): Promise<void> {
+  let remaining = count
+  return new Promise<void>((resolve) => {
+    const listener = () => {
+      remaining -= 1
+      if (remaining > 0) return
+      server.events.removeListener('response:mocked', listener)
+      resolve()
+    }
+    server.events.on('response:mocked', listener)
+  })
+}
+
+// 等旧响应发完，再把 axios 与 React 的微任务队列排空，
+// 确保那一轮的 success/error/finally 回调都已经执行过。
+async function settleResponses(completed: Promise<void>) {
+  await completed
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
 }
 
 function probeSuccess(responseModel: string) {
