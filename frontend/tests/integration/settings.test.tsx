@@ -493,6 +493,144 @@ describe('administrator settings', () => {
     })
   })
 
+  it('ignores a stale probe success after the model input changed', async () => {
+    // model-A 的响应在输入改成 model-B 之后才回来，不能显示成 B 的结论。
+    const gate = deferred()
+    const requested: string[] = []
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        const body = (await request.json()) as { model_name: string }
+        requested.push(body.model_name)
+        if (body.model_name === 'model-A') await gate.promise
+        return HttpResponse.json(probeSuccess(body.model_name))
+      }),
+    )
+    const user = userEvent.setup()
+    renderProviderTab()
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'model-A')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await waitFor(() => expect(requested).toEqual(['model-A']))
+
+    // 在途期间改成 model-B，然后放行迟到的 model-A 响应。
+    await user.clear(screen.getByLabelText('模型'))
+    await user.type(screen.getByLabelText('模型'), 'model-B')
+    gate.resolve()
+
+    await waitFor(() =>
+      expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument(),
+    )
+    expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/连接成功/)).not.toBeInTheDocument()
+    // 迟到那一轮的 finally 也不能把按钮从「测试中」改回来之外的状态搞乱。
+    expect(within(addFormSection()).getByRole('button', { name: '测试连接' })).toBeEnabled()
+  })
+
+  it('ignores a stale probe error after the form changed', async () => {
+    const gate = deferred()
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        const body = (await request.json()) as { model_name: string }
+        if (body.model_name === 'model-A') {
+          await gate.promise
+          return HttpResponse.json({ error: { message: '旧的探测失败' } }, { status: 500 })
+        }
+        return HttpResponse.json(probeSuccess(body.model_name))
+      }),
+    )
+    const user = userEvent.setup()
+    renderProviderTab()
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'model-A')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await waitFor(() =>
+      expect(within(addFormSection()).getByRole('button', { name: '测试中' })).toBeDisabled(),
+    )
+
+    await user.clear(screen.getByLabelText('模型'))
+    await user.type(screen.getByLabelText('模型'), 'model-B')
+    gate.resolve()
+
+    // 新一轮探测正常完成，旧错误既不显示也不阻断新结论。
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    expect(await screen.findByText(/上游返回 model-B/)).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not backfill a stale probe result after cancel and reopen', async () => {
+    const gate = deferred()
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        const body = (await request.json()) as { model_name: string }
+        if (body.model_name === 'model-A') await gate.promise
+        return HttpResponse.json(probeSuccess(body.model_name))
+      }),
+    )
+    const user = userEvent.setup()
+    renderProviderTab()
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'model-A')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await waitFor(() =>
+      expect(within(addFormSection()).getByRole('button', { name: '测试中' })).toBeDisabled(),
+    )
+
+    // 取消并重新打开表单后，迟到的 model-A 结果不能回填到空表单上。
+    await user.click(within(addFormSection()).getByRole('button', { name: '取消' }))
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    gate.resolve()
+
+    await waitFor(() =>
+      expect(within(addFormSection()).queryByRole('status')).not.toBeInTheDocument(),
+    )
+    expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('模型')).toHaveValue('')
+  })
+
+  it('shows the latest probe result and clears loading after a stale round', async () => {
+    const gate = deferred()
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        const body = (await request.json()) as { model_name: string }
+        if (body.model_name === 'model-A') await gate.promise
+        return HttpResponse.json(probeSuccess(body.model_name))
+      }),
+    )
+    const user = userEvent.setup()
+    renderProviderTab()
+
+    await user.click(screen.getByRole('button', { name: '添加服务商' }))
+    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
+    await user.type(screen.getByLabelText('模型'), 'model-A')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await waitFor(() =>
+      expect(within(addFormSection()).getByRole('button', { name: '测试中' })).toBeDisabled(),
+    )
+
+    await user.clear(screen.getByLabelText('模型'))
+    await user.type(screen.getByLabelText('模型'), 'model-B')
+    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+
+    expect(await screen.findByText(/上游返回 model-B/)).toBeVisible()
+    // 迟到的 model-A 回来后不得覆盖 model-B 的结论，也不得重新点亮 loading。
+    gate.resolve()
+    await waitFor(() =>
+      expect(within(addFormSection()).getByRole('button', { name: '测试连接' })).toBeEnabled(),
+    )
+    expect(screen.getByText(/上游返回 model-B/)).toBeVisible()
+    expect(screen.queryByText(/上游返回 model-A/)).not.toBeInTheDocument()
+  })
+
   it('shows the real dimension when the model does not match it', async () => {
     server.use(
       http.post(`${BASE}/settings/model-providers/probe`, () =>
@@ -531,6 +669,37 @@ function addFormSection(): HTMLElement {
   const section = heading.closest('section')
   if (!section) throw new Error('add provider form section is not mounted')
   return section
+}
+
+function renderProviderTab() {
+  return render(
+    <ProviderTab
+      providers={[provider]}
+      boundProviderIds={new Set()}
+      onRefresh={vi.fn().mockResolvedValue(undefined)}
+    />,
+  )
+}
+
+// 手动放行的 promise：用来把一轮探测卡在在途状态，再在表单变更后放行。
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((resolveFn) => {
+    resolve = resolveFn
+  })
+  return { promise, resolve: () => resolve() }
+}
+
+function probeSuccess(responseModel: string) {
+  return {
+    status: 'success',
+    latency_ms: 120,
+    tested_at: '2026-07-14T00:00:00Z',
+    expected_dimension: 1024,
+    response_dimension: 1024,
+    response_model: responseModel,
+    failure_reason: null,
+  }
 }
 
 function bindingPurpose(
