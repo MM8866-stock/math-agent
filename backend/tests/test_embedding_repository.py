@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from decimal import Decimal
 import asyncio
 import threading
 from types import SimpleNamespace
@@ -1105,8 +1107,20 @@ def test_heartbeat_renews_slow_remote_call_before_second_worker_claims(
         future.result(timeout=5)
 
 
-def _finish_job_elsewhere(session_factory, job_id, *, snapshot, candidates):
-    """模拟另一个 worker 在本次派发提交后跑完整个任务并定稿。"""
+def _finish_job_elsewhere(
+    session_factory,
+    job_id,
+    *,
+    snapshot,
+    candidates,
+    finalize=False,
+):
+    """模拟另一个 worker 在本次派发提交后推进任务。
+
+    finalize=False 停在 deduplicating/running，代表任务被推进但还没定稿；
+    finalize=True 走到 routing 成功、status=succeeded、finished_at 与
+    paper.current_result_job_id 都已写好，即真正定稿的终态。
+    """
 
     with session_factory() as other:
         job = other.get(ImportJob, job_id, with_for_update=True)
@@ -1116,7 +1130,7 @@ def _finish_job_elsewhere(session_factory, job_id, *, snapshot, candidates):
             [VECTOR for _ in candidates],
             snapshot,
         )
-        job.stage_states = {
+        states = {
             **job.stage_states,
             "embedding": {
                 "status": "succeeded",
@@ -1127,7 +1141,7 @@ def _finish_job_elsewhere(session_factory, job_id, *, snapshot, candidates):
             },
             "deduplicating": {"status": "succeeded", "progress": 1.0, "error": None},
         }
-        job.stage_outputs = {
+        outputs = {
             **(job.stage_outputs or {}),
             "embedding": {
                 "candidate_count": len(candidates),
@@ -1136,8 +1150,26 @@ def _finish_job_elsewhere(session_factory, job_id, *, snapshot, candidates):
             "deduplicating": {"completed": True},
             "routing": {"candidate_count": len(candidates), "created_count": len(candidates)},
         }
-        job.current_stage = ImportJobStage.deduplicating
-        job.status = ImportJobStatus.running
+        if finalize:
+            states["routing"] = {
+                "status": "succeeded",
+                "progress": 1.0,
+                "review_policy_version": 1,
+                "error": None,
+            }
+            job.stage_states = states
+            job.stage_outputs = outputs
+            job.current_stage = ImportJobStage.routing
+            job.status = ImportJobStatus.succeeded
+            job.finished_at = datetime(2026, 7, 14, tzinfo=timezone.utc)
+            job.progress = Decimal("1.0000")
+            paper = other.get(Paper, job.paper_id, with_for_update=True)
+            paper.current_result_job_id = job.id
+        else:
+            job.stage_states = states
+            job.stage_outputs = outputs
+            job.current_stage = ImportJobStage.deduplicating
+            job.status = ImportJobStatus.running
         other.commit()
 
 
@@ -1151,13 +1183,17 @@ def _ordered_candidates(session, job_id):
     )
 
 
+@pytest.mark.parametrize("finalize", [False, True])
 def test_late_embedding_claim_after_dispatch_commit_keeps_completed_result(
-    sync_session_factory,
+    sync_session_factory, finalize
 ):
-    """调度器提交后、runner 领取前任务被别的 worker 跑完，迟到执行必须放弃。
+    """调度器提交后、runner 领取前任务被别的 worker 推进，迟到执行必须放弃。
 
     这是真实链路的竞态：run_import_job 持锁读到 current_stage=embedding 后 commit，
-    才调用 runner。旧行为会清除 routing/deduplicating 产物并把任务改回 running。
+    才调用 runner。finalize=True 是原始复现的组合——另一个 worker 已经把任务做到
+    succeeded/routing 并写好 finished_at 与 paper.current_result_job_id，同时服务商
+    配置也变了。旧行为会清除 routing/deduplicating 产物、把任务改回 running 并重新
+    请求模型。
     """
 
     calls = []
@@ -1173,19 +1209,26 @@ def test_late_embedding_claim_after_dispatch_commit_keeps_completed_result(
     with sync_session_factory() as setup:
         job, candidates, snapshot = _seed_job(setup, candidate_count=2)
         job_id = job.id
+        paper_id = job.paper_id
+        original_inputs = dict(job.stage_inputs)
         snapshot_holder["snapshot"] = snapshot
         candidate_count = len(candidates)
 
     original_runner = import_dispatcher._RUNNERS["embedding"]
 
     def runner_after_other_worker_finished(db, run_job_id, **kwargs):
-        # 调度器已经 commit 并释放锁，此刻另一个 worker 完成全部阶段。
+        # 调度器已经 commit 并释放锁，此刻另一个 worker 推进/定稿这个任务。
         _finish_job_elsewhere(
             sync_session_factory,
             run_job_id,
             snapshot=snapshot_holder["snapshot"],
             candidates=range(candidate_count),
+            finalize=finalize,
         )
+        # 服务商配置同时变化：迟到的 _claim 如果不复核终态，就会用新配置
+        # 覆盖快照并重跑向量。
+        with sync_session_factory() as writer:
+            _replace_provider_revision(writer, snapshot_holder["snapshot"])
         return original_runner(db, run_job_id, client_factory=Client, **kwargs)
 
     import_dispatcher._RUNNERS["embedding"] = runner_after_other_worker_finished
@@ -1195,16 +1238,31 @@ def test_late_embedding_claim_after_dispatch_commit_keeps_completed_result(
     finally:
         import_dispatcher._RUNNERS["embedding"] = original_runner
 
+    # 不再排队：同一个过期阶段重新入队只会被无限重抢。
     assert queue_next is False
+    # 没有任何模型调用：迟到执行不追加外部请求。
     assert calls == []
     with sync_session_factory() as verify:
         saved = verify.get(ImportJob, job_id)
-        assert saved.status is ImportJobStatus.running
-        assert saved.current_stage is ImportJobStage.deduplicating
         assert saved.stage_states["embedding"]["status"] == "succeeded"
         assert saved.stage_states["deduplicating"]["status"] == "succeeded"
         assert saved.stage_outputs["routing"]["candidate_count"] == candidate_count
+        assert saved.stage_outputs["embedding"]["candidate_count"] == candidate_count
+        # 配置变化不写入快照，否则看起来像是用新配置重跑过。
+        assert saved.stage_inputs == original_inputs
         assert verify.scalar(select(func.count(QuestionEmbedding.id))) == candidate_count
+        paper = verify.get(Paper, paper_id)
+        if finalize:
+            assert saved.status is ImportJobStatus.succeeded
+            assert saved.current_stage is ImportJobStage.routing
+            assert saved.stage_states["routing"]["status"] == "succeeded"
+            assert saved.finished_at == datetime(2026, 7, 14, tzinfo=timezone.utc)
+            assert saved.progress == Decimal("1.0000")
+            assert paper.current_result_job_id == job_id
+            assert saved.error_code is None and saved.error_detail is None
+        else:
+            assert saved.status is ImportJobStatus.running
+            assert saved.current_stage is ImportJobStage.deduplicating
 
 
 @pytest.mark.parametrize(
