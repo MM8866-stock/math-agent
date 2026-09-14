@@ -1867,6 +1867,142 @@ async def test_provider_test_uses_latest_draft_when_no_active_binding(http_clien
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "binding_status",
+    [ModelBindingStatus.failed, ModelBindingStatus.retired],
+)
+async def test_provider_test_uses_only_failed_or_retired_binding_model(
+    http_client,
+    binding_status,
+):
+    """只剩 failed/retired 绑定时仍按实际模型探测，而不是退回常量模型。
+
+    真实路径：草稿测试因旧密钥失效变成 failed，此时忽略该绑定会让只支持
+    自定义模型的服务商永远测不通，管理员也就无法靠换钥恢复。
+    """
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=binding_status,
+        model_name="BAAI/bge-m3",
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "binding_status",
+    [ModelBindingStatus.failed, ModelBindingStatus.retired],
+)
+async def test_key_replacement_recovers_from_failed_binding_model(
+    http_client,
+    binding_status,
+):
+    """failed/retired 绑定下换钥也用实际模型，新密钥能真正落库。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=binding_status,
+        model_name="BAAI/bge-m3",
+    )
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "version": provider["version"],
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-replacement-sensitive-5678",
+        },
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+    assert "sk-replacement-sensitive-5678" not in response.text
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert decrypt_secret(stored.api_key_ciphertext) == "sk-replacement-sensitive-5678"
+    assert stored.api_key_mask == "****5678"
+    assert stored.connection_status == "success"
+
+
+@pytest.mark.asyncio
+async def test_provider_test_prefers_usable_binding_over_failed(http_client):
+    """failed 只是兜底恢复来源：存在可用绑定时不能被 failed 抢走口径。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.failed,
+        model_name="some/failed-model",
+        config_version=2,
+    )
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.draft,
+        model_name="BAAI/bge-m3",
+        config_version=1,
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+
+
+@pytest.mark.asyncio
+async def test_provider_test_uses_latest_failed_binding_model(http_client):
+    """多条 failed 时取 config_version 最大的那条。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.failed,
+        model_name="some/older-failed-model",
+        config_version=1,
+    )
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.failed,
+        model_name="BAAI/bge-m3",
+        config_version=2,
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+
+
+@pytest.mark.asyncio
 async def test_provider_without_binding_keeps_constant_test_model(http_client):
     """无绑定服务商保持原有兼容行为：仍用常量模型。"""
 

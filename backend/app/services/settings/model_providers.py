@@ -716,8 +716,10 @@ async def _get_provider_for_update(
     return provider
 
 
-# 绑定选择顺序：当前生效的配置优先，其次是即将生效/正在验证的，最后才是草稿。
-# 新建服务商只有 draft，仍要能测通；有 active 时不能被后来的草稿改写测试口径。
+# 绑定选择顺序：当前生效的配置优先，其次是即将生效/正在验证的，然后是草稿，
+# 最后才是 failed/retired。failed 必须参与选择：草稿测试因旧密钥失效而失败后，
+# 管理员正是要靠换钥恢复；此时忽略 failed 绑定会退回无关的常量模型，
+# 让只支持自定义模型的服务商永远换不上正确密钥。
 _PROBE_BINDING_PRIORITY = (
     ModelBindingStatus.active,
     ModelBindingStatus.ready,
@@ -725,6 +727,8 @@ _PROBE_BINDING_PRIORITY = (
     ModelBindingStatus.rebuilding,
     ModelBindingStatus.testing,
     ModelBindingStatus.draft,
+    ModelBindingStatus.failed,
+    ModelBindingStatus.retired,
 )
 
 
@@ -734,9 +738,10 @@ async def _resolve_probe_target(
 ) -> ProviderProbeTarget:
     """选出该 provider 连接测试应使用的模型与请求参数。
 
-    规则：先按状态优先级取 active，无 active 时退到 ready/switching/rebuilding/
-    testing/draft；同状态内取 config_version 最大的一条，即最新绑定。完全没有
-    绑定时保留原有的常量口径，兼容仅配置了地址和密钥的服务商。
+    规则：先按状态优先级取 active，无 active 时依次退到 ready/switching/
+    rebuilding/testing/draft，再退到 failed/retired 这类恢复来源；同状态内取
+    config_version 最大的一条，即最新绑定。只有该 provider 完全没有题目向量
+    绑定时才用常量口径，兼容仅配置了地址和密钥的服务商。
     """
 
     bindings = (
@@ -744,16 +749,17 @@ async def _resolve_probe_target(
             select(ModelBinding).where(
                 ModelBinding.provider_id == provider_id,
                 ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
-                ModelBinding.status.in_(_PROBE_BINDING_PRIORITY),
             )
         )
     ).all()
     if not bindings:
         return _DEFAULT_PROBE_TARGET
     priority = {status: index for index, status in enumerate(_PROBE_BINDING_PRIORITY)}
+    # 未列出的新状态排在最后，不因为枚举扩展而抛 KeyError。
+    fallback = len(_PROBE_BINDING_PRIORITY)
     binding = min(
         bindings,
-        key=lambda row: (priority[row.status], -row.config_version),
+        key=lambda row: (priority.get(row.status, fallback), -row.config_version),
     )
     return _probe_target_from_binding(binding)
 

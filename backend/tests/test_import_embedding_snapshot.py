@@ -185,6 +185,7 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
         identity=identity,
     )
 
+    gateway = _FailedProviderGateway()
     result = await update_model_provider(
         db_session,
         provider_id=binding.provider_id,
@@ -196,9 +197,12 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
             api_key="replacement-key",
         ),
         actor=identity,
-        gateway=_FailedProviderGateway(),
+        gateway=gateway,
     )
 
+    # 换钥探测用该 provider 的 active 绑定配置，而不是硬编码常量。
+    assert [call["model"] for call in gateway.calls] == [binding.model_name]
+    assert gateway.calls[0]["api_url"] == "https://replacement.example/v1"
     provider = await db_session.get(ModelProvider, binding.provider_id)
     revisions = (
         await db_session.scalars(
@@ -615,8 +619,46 @@ def _upload(filename: str, sha256: str) -> StoredUpload:
     )
 
 
-class _FailedProviderGateway:
-    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+class _RecordingProviderGateway:
+    """按真实网关协议记录探测参数的测试替身。
+
+    服务层按绑定选择模型后走 probe_embedding；替身实现同一入口，
+    这样"用错模型导致换钥失败"这类回归不会因为替身协议过旧而漏掉。
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def probe_embedding(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        model: str,
+        input_text: str,
+        dimensions: int,
+        encoding_format: str,
+        api_path: str = "/embeddings",
+        timeout_seconds: float | None = None,
+        max_attempts: int = 1,
+    ) -> ProviderConnectionProbe:
+        self.calls.append(
+            {
+                "api_url": api_url,
+                "model": model,
+                "dimensions": dimensions,
+                "encoding_format": encoding_format,
+                "api_path": api_path,
+            }
+        )
+        return self._result()
+
+    def _result(self) -> ProviderConnectionProbe:
+        raise NotImplementedError
+
+
+class _FailedProviderGateway(_RecordingProviderGateway):
+    def _result(self) -> ProviderConnectionProbe:
         return ProviderConnectionProbe(
             status="failed",
             latency_ms=1,
@@ -625,8 +667,8 @@ class _FailedProviderGateway:
         )
 
 
-class _SuccessfulProviderGateway:
-    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+class _SuccessfulProviderGateway(_RecordingProviderGateway):
+    def _result(self) -> ProviderConnectionProbe:
         return ProviderConnectionProbe(
             status="success",
             latency_ms=1,
