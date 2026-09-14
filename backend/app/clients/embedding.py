@@ -87,10 +87,10 @@ class EmbeddingClient:
         return [vector for result in results for vector in result]
 
     def _validate_config(self) -> None:
-        if self._config.model_name != EMBEDDING_MODEL:
-            raise EmbeddingError(
-                f"embedding model must be {EMBEDDING_MODEL}", retryable=False
-            )
+        # 模型名不再锁定为常量：同维度换模型由重建流程保证一致性，
+        # 返回向量的维度仍由 _validated_vectors 按常量校验。
+        if not self._config.model_name.strip():
+            raise EmbeddingError("embedding model name is not configured", retryable=False)
         if not self._config.api_key.strip():
             raise EmbeddingError("embedding API key is not configured", retryable=False)
         if self._config.max_input_tokens <= 0 or self._config.batch_token_budget <= 0:

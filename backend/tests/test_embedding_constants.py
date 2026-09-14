@@ -13,8 +13,10 @@ def test_embedding_consumers_follow_the_canonical_constants():
     script = textwrap.dedent(
         """
         import asyncio
+        import json
         import uuid
 
+        import httpx
         from sqlalchemy.dialects import postgresql
 
         from app.clients import embedding_constants
@@ -43,22 +45,73 @@ def test_embedding_consumers_follow_the_canonical_constants():
         )
         assert draft.model_name == "test/embedding-model"
 
-        client = EmbeddingClient(
+        class _Resolver:
+            async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+                return ("93.184.216.34",)
+
+        def _gateway(handler) -> object:
+            from app.services.settings.model_providers import ModelProviderHttpGateway
+
+            return ModelProviderHttpGateway(
+                resolver=_Resolver(),
+                transport=httpx.MockTransport(handler),
+                total_timeout=30.0,
+            )
+
+        def _response(request: httpx.Request, dimension: int) -> httpx.Response:
+            body = json.loads(request.content)
+            vectors = [
+                {
+                    "object": "embedding",
+                    "index": index,
+                    "embedding": [1.0] * dimension,
+                }
+                for index, _ in enumerate(body["input"])
+            ]
+            return httpx.Response(
+                200,
+                json={"object": "list", "model": body["model"], "data": vectors},
+                request=request,
+            )
+
+        sent_models: list[str] = []
+
+        async def _recording(request: httpx.Request) -> httpx.Response:
+            sent_models.append(json.loads(request.content)["model"])
+            return _response(request, 7)
+
+        custom = EmbeddingClient(
             config=EmbeddingClientConfig(
                 api_url="https://example.test/v1",
                 api_key="test-key",
                 max_input_tokens=100,
                 batch_token_budget=100,
-                model_name="wrong-model",
+                model_name="custom/other-model",
             ),
-            gateway=None,
+            gateway=_gateway(_recording),
+        )
+        asyncio.run(custom.embed(["test input"]))
+        assert sent_models == ["custom/other-model"]
+
+        async def _wrong_dimension(request: httpx.Request) -> httpx.Response:
+            return _response(request, 8)
+
+        rejecting = EmbeddingClient(
+            config=EmbeddingClientConfig(
+                api_url="https://example.test/v1",
+                api_key="test-key",
+                max_input_tokens=100,
+                batch_token_budget=100,
+                model_name="test/embedding-model",
+            ),
+            gateway=_gateway(_wrong_dimension),
         )
         try:
-            asyncio.run(client.embed(["test input"]))
-        except EmbeddingError as error:
-            assert str(error) == "embedding model must be test/embedding-model"
+            asyncio.run(rejecting.embed(["test input"]))
+        except EmbeddingError:
+            pass
         else:
-            raise AssertionError("invalid embedding model was accepted")
+            raise AssertionError("vector outside the canonical dimension was accepted")
 
         table = QuestionEmbedding.__table__
         assert table.c.embedding.type.dim == 7

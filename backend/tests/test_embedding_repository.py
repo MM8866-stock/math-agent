@@ -130,6 +130,45 @@ def test_legacy_binding_parameters_use_public_schema_defaults(sync_session_facto
         assert restored.api_path == "/embeddings"
 
 
+def test_snapshot_accepts_binding_with_custom_model_name(sync_session_factory):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        binding = session.get(ModelBinding, snapshot.binding_id)
+        binding.model_name = "BAAI/bge-m3"
+        session.commit()
+        session.refresh(binding)
+        revision = session.scalar(
+            select(ModelProviderRevision).where(
+                ModelProviderRevision.provider_id == binding.provider_id,
+                ModelProviderRevision.provider_version == 1,
+            )
+        )
+
+        restored = EmbeddingBindingSnapshot.from_models(binding, revision)
+
+        assert restored.model_name == "BAAI/bge-m3"
+
+
+def test_stage_state_round_trip_preserves_custom_model_name(sync_session_factory):
+    with sync_session_factory() as session:
+        _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
+        binding = session.get(ModelBinding, snapshot.binding_id)
+        binding.model_name = "BAAI/bge-m3"
+        session.commit()
+        session.refresh(binding)
+        revision = session.scalar(
+            select(ModelProviderRevision).where(
+                ModelProviderRevision.provider_id == binding.provider_id,
+                ModelProviderRevision.provider_version == 1,
+            )
+        )
+        custom = EmbeddingBindingSnapshot.from_models(binding, revision)
+
+        restored = EmbeddingBindingSnapshot.from_stage_state(custom.to_stage_state())
+
+        assert restored.model_name == "BAAI/bge-m3"
+
+
 def test_resolve_rejects_revision_owned_by_another_provider(sync_session_factory):
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)

@@ -380,3 +380,31 @@ async def test_client_rejects_malformed_embedding_response(invalid: str):
         await _client(handler).embed(["题干"])
 
     assert raised.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_client_sends_configured_model_name_verbatim():
+    sent: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(200, json=_payload(body["input"]), request=request)
+
+    await _client(handler, model_name="BAAI/bge-m3").embed(["题干"])
+
+    assert sent[0]["model"] == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_client_still_rejects_vectors_outside_the_canonical_dimension():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(
+            200,
+            content=json.dumps(_payload(inputs, invalid="short_vector")).encode("utf-8"),
+            request=request,
+        )
+
+    with pytest.raises(EmbeddingError, match="invalid embedding response"):
+        await _client(handler, model_name="BAAI/bge-m3").embed(["题干"])

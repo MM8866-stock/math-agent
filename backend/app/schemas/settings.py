@@ -257,12 +257,20 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
 
 class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
     provider_id: uuid.UUID
-    model_name: Literal[EMBEDDING_MODEL] = Field(
+    model_name: str = Field(
         default=EMBEDDING_MODEL,
+        max_length=256,
+        strict=True,
     )
     parameters: QuestionEmbeddingParameters = Field(
         default_factory=QuestionEmbeddingParameters
     )
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_model_name(cls, value: str) -> str:
+        # 模型名不再锁定为单一常量；维度一致性由 binding 测试与向量长度校验兜底。
+        return _strip_non_empty(value, field_name="model_name")
 
 
 class ModelBindingTestRequest(_StrictSettingsModel):

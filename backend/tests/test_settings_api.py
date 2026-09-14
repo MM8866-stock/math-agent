@@ -899,7 +899,7 @@ async def test_embedding_binding_rejects_invalid_strict_parameters(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_name", ["", "   ", "custom-embedding-model"])
+@pytest.mark.parametrize("model_name", ["", "   "])
 async def test_embedding_binding_rejects_empty_model_name(http_client, model_name):
     provider = await _create_provider(http_client)
 
@@ -2160,3 +2160,30 @@ async def test_provider_url_only_patch_dns_timeout_keeps_provider_unchanged(http
         stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
     assert stored.version == provider["version"]
     assert stored.api_base_url == provider["api_url"]
+
+
+@pytest.mark.asyncio
+async def test_embedding_draft_accepts_custom_model_name(http_client):
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], model_name="BAAI/bge-m3"),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["model_name"] == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_embedding_draft_rejects_blank_model_name(http_client):
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"], model_name="   "),
+    )
+
+    assert response.status_code == 422

@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 from app.clients.embedding import (
     EMBEDDING_DIMENSION,
     EMBEDDING_ENCODING_FORMAT,
-    EMBEDDING_MODEL,
     EmbeddingClientConfig,
     EmbeddingError,
 )
@@ -121,7 +120,6 @@ class EmbeddingBindingSnapshot:
         api_path = parameters.get("api_path", "/embeddings")
         if (
             binding.purpose != QUESTION_EMBEDDING_PURPOSE
-            or binding.model_name != EMBEDDING_MODEL
             or parameters.get("dimension") != EMBEDDING_DIMENSION
             or parameters.get("encoding_format") != EMBEDDING_ENCODING_FORMAT
             or not isinstance(parameters.get("vector_text_version"), str)
@@ -201,7 +199,7 @@ class EmbeddingBindingSnapshot:
         except EmbeddingRepositoryError:
             raise
         if (
-            snapshot.model_name != EMBEDDING_MODEL
+            not snapshot.model_name.strip()
             or not snapshot.embedding_version
             or not snapshot.api_path.startswith("/")
             or snapshot.max_input_tokens <= 0
