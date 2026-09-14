@@ -1689,11 +1689,14 @@ async def _insert_binding(
     *,
     status: ModelBindingStatus,
     purpose: str = "question_embedding",
+    model_name: str = "Qwen/Qwen3-Embedding-8B",
+    config_version: int = 1,
+    parameters: dict | None = None,
 ) -> uuid.UUID:
     binding = ModelBinding(
         purpose=purpose,
         provider_id=provider_id,
-        model_name="Qwen/Qwen3-Embedding-8B",
+        model_name=model_name,
         parameters={
             "dimension": 1024,
             "encoding_format": "float",
@@ -1703,8 +1706,9 @@ async def _insert_binding(
             "max_attempts": 3,
             "vector_text_version": "question-v1",
             "api_path": "/embeddings",
+            **(parameters or {}),
         },
-        config_version=1,
+        config_version=config_version,
         status=status,
         created_by=ADMIN_ID,
         updated_by=ADMIN_ID,
@@ -1713,6 +1717,355 @@ async def _insert_binding(
         session.add(binding)
         await session.commit()
     return binding.id
+
+
+def _custom_model_handler(supported_model: str, captured: list[dict]):
+    """只认识 supported_model 的上游：其它模型名一律拒绝。
+
+    复现只支持自定义模型的服务商——硬编码 Qwen 探测会被判 400。
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        captured.append(
+            {
+                "url": str(request.url),
+                "model": payload["model"],
+                "dimensions": payload["dimensions"],
+                "encoding_format": payload["encoding_format"],
+            }
+        )
+        if payload["model"] != supported_model:
+            return httpx.Response(
+                400,
+                json={"error": f"model {payload['model']} is not available"},
+            )
+        return _embedding_response(payload["dimensions"])
+
+    return handler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "binding_status",
+    [ModelBindingStatus.draft, ModelBindingStatus.active],
+)
+async def test_provider_test_uses_configured_custom_model(
+    http_client,
+    binding_status,
+):
+    """保存后的连接测试必须用 provider 关联的模型，而不是硬编码常量。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=binding_status,
+        model_name="BAAI/bge-m3",
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+    assert captured[0]["url"] == "https://api.siliconflow.cn/v1/embeddings"
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert stored.connection_status == "success"
+
+
+@pytest.mark.asyncio
+async def test_provider_test_uses_binding_api_path_and_dimension(http_client):
+    """api_path 等必要参数也来自绑定，不能回落到默认 /embeddings。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.active,
+        model_name="BAAI/bge-m3",
+        parameters={"api_path": "/v2/embed", "timeout_seconds": 12},
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert captured[0]["url"] == "https://api.siliconflow.cn/v1/v2/embed"
+    assert captured[0]["dimensions"] == 1024
+    assert captured[0]["encoding_format"] == "float"
+
+
+@pytest.mark.asyncio
+async def test_provider_test_prefers_active_binding_over_newer_draft(http_client):
+    """有 active 时不能被后来的草稿改写测试口径。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.active,
+        model_name="BAAI/bge-m3",
+        config_version=1,
+    )
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.draft,
+        model_name="some/unsupported-draft-model",
+        config_version=2,
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+
+
+@pytest.mark.asyncio
+async def test_provider_test_uses_latest_draft_when_no_active_binding(http_client):
+    """新建服务商只有草稿时取 config_version 最大的那条。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.draft,
+        model_name="some/older-draft-model",
+        config_version=1,
+    )
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.draft,
+        model_name="BAAI/bge-m3",
+        config_version=2,
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+
+
+@pytest.mark.asyncio
+async def test_provider_without_binding_keeps_constant_test_model(http_client):
+    """无绑定服务商保持原有兼容行为：仍用常量模型。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("Qwen/Qwen3-Embedding-8B", captured))
+    provider = await _create_provider(http_client)
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["Qwen/Qwen3-Embedding-8B"]
+
+
+@pytest.mark.asyncio
+async def test_key_replacement_uses_configured_custom_model_and_persists_key(
+    http_client,
+):
+    """换钥探测用配置模型；成功后新密钥真正落库且 revision 正确。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.active,
+        model_name="BAAI/bge-m3",
+    )
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "version": provider["version"],
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-replacement-sensitive-5678",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["key_mask"] == "****5678"
+    assert [entry["model"] for entry in captured] == ["BAAI/bge-m3"]
+    assert "sk-replacement-sensitive-5678" not in response.text
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+        revisions = (
+            await session.scalars(
+                select(ModelProviderRevision)
+                .where(ModelProviderRevision.provider_id == stored.id)
+                .order_by(ModelProviderRevision.provider_version)
+            )
+        ).all()
+    assert decrypt_secret(stored.api_key_ciphertext) == "sk-replacement-sensitive-5678"
+    assert stored.api_key_mask == "****5678"
+    assert stored.version == 2
+    assert [revision.provider_version for revision in revisions] == [1, 2]
+    assert decrypt_secret(revisions[0].api_key_ciphertext) == "sk-provider-sensitive-1234"
+    assert decrypt_secret(revisions[-1].api_key_ciphertext) == "sk-replacement-sensitive-5678"
+
+
+@pytest.mark.asyncio
+async def test_key_replacement_probe_failure_still_keeps_old_key(http_client):
+    """探测失败仍保留旧凭据：换钥失败契约不因模型选择而改变。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("BAAI/bge-m3", captured))
+    provider = await _create_provider(http_client)
+    await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.active,
+        model_name="some/unavailable-model",
+    )
+
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider['id']}",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={
+            "version": provider["version"],
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": "sk-replacement-sensitive-5678",
+        },
+    )
+
+    assert response.status_code == 422
+    assert [entry["model"] for entry in captured] == ["some/unavailable-model"]
+    assert "sk-replacement-sensitive-5678" not in response.text
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, uuid.UUID(provider["id"]))
+    assert decrypt_secret(stored.api_key_ciphertext) == "sk-provider-sensitive-1234"
+    assert stored.api_key_mask == "****1234"
+    assert stored.connection_status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_provider_test_ignores_other_providers_bindings(http_client):
+    """不同 provider 的绑定互不干扰，密钥不会发往无关 provider 的配置。"""
+
+    captured: list[dict] = []
+    _install_model_http_mock(_custom_model_handler("Qwen/Qwen3-Embedding-8B", captured))
+    other = await _create_provider(http_client, name="其他服务商")
+    await _insert_binding(
+        uuid.UUID(other["id"]),
+        status=ModelBindingStatus.active,
+        model_name="BAAI/bge-m3",
+    )
+    provider = await _create_provider(
+        http_client,
+        name="待测服务商",
+        api_url="https://second.example/v1",
+    )
+
+    response = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/test",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json={"version": provider["version"]},
+    )
+
+    assert response.status_code == 200
+    assert [entry["model"] for entry in captured] == ["Qwen/Qwen3-Embedding-8B"]
+    assert captured[0]["url"] == "https://second.example/v1/embeddings"
+
+
+@pytest.mark.asyncio
+async def test_custom_model_provider_test_holds_no_database_transaction(
+    db_session,
+    monkeypatch,
+):
+    """按绑定选模型后，外部 HTTP 期间仍然不持有数据库事务。"""
+
+    from app.api.dependencies import Identity, UserRole
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        test_model_provider,
+    )
+
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
+    provider = ModelProvider(
+        display_name="自定义模型无锁探测",
+        provider_type="custom",
+        api_base_url="https://api.example.com/v1",
+        api_key_ciphertext=encrypt_secret(
+            "sk-provider-sensitive-1234",
+            encryption_key=encryption_key,
+        ),
+        api_key_mask="****1234",
+        created_by=ADMIN_ID,
+        updated_by=ADMIN_ID,
+    )
+    db_session.add(provider)
+    await db_session.flush()
+    db_session.add(
+        ModelBinding(
+            purpose="question_embedding",
+            provider_id=provider.id,
+            model_name="BAAI/bge-m3",
+            parameters={
+                "dimension": 1024,
+                "encoding_format": "float",
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+            },
+            config_version=1,
+            status=ModelBindingStatus.active,
+            created_by=ADMIN_ID,
+            updated_by=ADMIN_ID,
+        )
+    )
+    await db_session.commit()
+    observed: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        observed.append(
+            {
+                "in_transaction": db_session.in_transaction(),
+                "model": payload["model"],
+            }
+        )
+        return _embedding_response()
+
+    result = await test_model_provider(
+        db_session,
+        provider_id=provider.id,
+        expected_version=provider.version,
+        actor=Identity(user_id=ADMIN_ID, role=UserRole.admin),
+        gateway=ModelProviderHttpGateway(
+            resolver=FakeProviderResolver(["93.184.216.34"]),
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+
+    assert result.status == "success"
+    assert observed == [{"in_transaction": False, "model": "BAAI/bge-m3"}]
 
 
 @pytest.mark.asyncio
