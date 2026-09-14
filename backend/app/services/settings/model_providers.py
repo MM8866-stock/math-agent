@@ -19,7 +19,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
-from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
+from app.clients.embedding_constants import (
+    EMBEDDING_DIMENSION,
+    EMBEDDING_MODEL,
+    QUESTION_EMBEDDING_PURPOSE,
+)
 from app.clients.embedding_validation import is_valid_embedding_vector
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
@@ -65,12 +69,32 @@ class ProviderUpdateResult:
 
 
 @dataclass(frozen=True)
+class ProviderProbeTarget:
+    """连接测试与换钥探测实际使用的模型与请求参数。
+
+    保存前探测用表单里的模型；保存后必须改用该 provider 真实关联的配置，
+    否则只支持自定义模型的服务商会因为硬编码模型名而测试失败。
+    """
+
+    model_name: str
+    api_path: str = "/embeddings"
+    dimension: int = _EXPECTED_EMBEDDING_DIMENSION
+    encoding_format: str = "float"
+    timeout_seconds: float | None = None
+    max_attempts: int = 1
+
+
+_DEFAULT_PROBE_TARGET = ProviderProbeTarget(model_name=_PROVIDER_TEST_MODEL)
+
+
+@dataclass(frozen=True)
 class ModelProviderSnapshot:
     id: uuid.UUID
     api_base_url: str
     api_key_ciphertext: bytes
     api_key_mask: str
     version: int
+    probe_target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET
 
 
 def _record_provider_revision(provider: ModelProvider) -> ModelProviderRevision:
@@ -692,6 +716,110 @@ async def _get_provider_for_update(
     return provider
 
 
+# 绑定选择顺序：当前生效的配置优先，其次是即将生效/正在验证的，然后是草稿，
+# 最后才是 failed/retired。failed 必须参与选择：草稿测试因旧密钥失效而失败后，
+# 管理员正是要靠换钥恢复；此时忽略 failed 绑定会退回无关的常量模型，
+# 让只支持自定义模型的服务商永远换不上正确密钥。
+_PROBE_BINDING_PRIORITY = (
+    ModelBindingStatus.active,
+    ModelBindingStatus.ready,
+    ModelBindingStatus.switching,
+    ModelBindingStatus.rebuilding,
+    ModelBindingStatus.testing,
+    ModelBindingStatus.draft,
+    ModelBindingStatus.failed,
+    ModelBindingStatus.retired,
+)
+
+
+async def _resolve_probe_target(
+    db: AsyncSession,
+    provider_id: uuid.UUID,
+) -> ProviderProbeTarget:
+    """选出该 provider 连接测试应使用的模型与请求参数。
+
+    规则：先按状态优先级取 active，无 active 时依次退到 ready/switching/
+    rebuilding/testing/draft，再退到 failed/retired 这类恢复来源；同状态内取
+    config_version 最大的一条，即最新绑定。只有该 provider 完全没有题目向量
+    绑定时才用常量口径，兼容仅配置了地址和密钥的服务商。
+    """
+
+    bindings = (
+        await db.scalars(
+            select(ModelBinding).where(
+                ModelBinding.provider_id == provider_id,
+                ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+            )
+        )
+    ).all()
+    if not bindings:
+        return _DEFAULT_PROBE_TARGET
+    priority = {status: index for index, status in enumerate(_PROBE_BINDING_PRIORITY)}
+    # 未列出的新状态排在最后，不因为枚举扩展而抛 KeyError。
+    fallback = len(_PROBE_BINDING_PRIORITY)
+    binding = min(
+        bindings,
+        key=lambda row: (priority.get(row.status, fallback), -row.config_version),
+    )
+    return _probe_target_from_binding(binding)
+
+
+def _probe_target_from_binding(binding: ModelBinding) -> ProviderProbeTarget:
+    parameters = dict(binding.parameters or {})
+    model_name = binding.model_name.strip() if binding.model_name else ""
+    api_path = parameters.get("api_path")
+    dimension = parameters.get("dimension")
+    encoding_format = parameters.get("encoding_format")
+    timeout_seconds = parameters.get("timeout_seconds")
+    return ProviderProbeTarget(
+        model_name=model_name or _PROVIDER_TEST_MODEL,
+        api_path=(
+            api_path
+            if isinstance(api_path, str) and api_path.startswith("/")
+            else _DEFAULT_PROBE_TARGET.api_path
+        ),
+        # 维度决定向量能否写入 question_embeddings，不接受绑定里的异常值。
+        dimension=(
+            dimension
+            if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension >= 1
+            else _EXPECTED_EMBEDDING_DIMENSION
+        ),
+        encoding_format=(
+            encoding_format
+            if isinstance(encoding_format, str) and encoding_format
+            else _DEFAULT_PROBE_TARGET.encoding_format
+        ),
+        timeout_seconds=(
+            float(timeout_seconds)
+            if isinstance(timeout_seconds, (int, float))
+            and not isinstance(timeout_seconds, bool)
+            and timeout_seconds > 0
+            else None
+        ),
+        max_attempts=_DEFAULT_PROBE_TARGET.max_attempts,
+    )
+
+
+async def _probe_with_target(
+    gateway: ModelProviderHttpGateway,
+    *,
+    api_url: str,
+    api_key: str,
+    target: ProviderProbeTarget,
+) -> ProviderConnectionProbe:
+    return await gateway.probe_embedding(
+        api_url=api_url,
+        api_key=api_key,
+        model=target.model_name,
+        input_text=_PROVIDER_TEST_INPUT,
+        dimensions=target.dimension,
+        encoding_format=target.encoding_format,
+        api_path=target.api_path,
+        timeout_seconds=target.timeout_seconds,
+        max_attempts=target.max_attempts,
+    )
+
+
 async def _get_provider_snapshot(
     db: AsyncSession,
     provider_id: uuid.UUID,
@@ -707,12 +835,15 @@ async def _get_provider_snapshot(
             "Model provider version conflict",
             details={"current_version": provider.version},
         )
+    # 探测口径必须在提交前读出：外部 HTTP 期间不持有数据库事务。
+    probe_target = await _resolve_probe_target(db, provider.id)
     snapshot = ModelProviderSnapshot(
         id=provider.id,
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
         version=provider.version,
+        probe_target=probe_target,
     )
     await db.commit()
     return snapshot
@@ -796,6 +927,7 @@ async def _append_connection_test_audit(
     actor: Identity,
     key_mask: str,
     changes: dict,
+    model_name: str = _PROVIDER_TEST_MODEL,
 ) -> None:
     await append_audit_event(
         db,
@@ -810,7 +942,8 @@ async def _append_connection_test_audit(
             "failure_reason": probe.failure_reason,
             "key_mask": key_mask,
         },
-        context={"embedding_model": _PROVIDER_TEST_MODEL},
+        # 审计记录实际发出的模型名，便于排查"探测成功但导入失败"这类偏差。
+        context={"embedding_model": model_name},
     )
 
 
@@ -828,9 +961,12 @@ async def test_model_provider(
         expected_version=expected_version,
     )
     decrypted = _decrypt_provider_secret(snapshot.api_key_ciphertext)
-    probe = await gateway.probe(
+    # 用该 provider 真实关联的模型与参数测试，而不是硬编码的常量模型。
+    probe = await _probe_with_target(
+        gateway,
         api_url=snapshot.api_base_url,
         api_key=decrypted.plaintext,
+        target=snapshot.probe_target,
     )
     provider = await _get_provider_for_update(
         db,
@@ -857,6 +993,7 @@ async def test_model_provider(
         actor=actor,
         key_mask=provider.api_key_mask,
         changes=changes,
+        model_name=snapshot.probe_target.model_name,
     )
     await db.refresh(provider)
     return _connection_test_response(probe, version=provider.version)
@@ -919,9 +1056,13 @@ async def update_model_provider(
     probe = None
     if body.replace_api_key:
         assert body.api_key is not None
-        probe = await gateway.probe(
+        # 换钥同样按该 provider 实际关联的模型探测：用错模型会让新密钥
+        # 被误判为无效，从而保留旧密钥。密钥只发往本 provider 的地址。
+        probe = await _probe_with_target(
+            gateway,
             api_url=body.api_url or snapshot.api_base_url,
             api_key=body.api_key,
+            target=snapshot.probe_target,
         )
     elif body.api_url is not None:
         await gateway.resolve_target(body.api_url)
@@ -955,6 +1096,7 @@ async def update_model_provider(
             actor=actor,
             key_mask=mask_secret(body.api_key or decrypted.plaintext),
             changes=changes,
+            model_name=snapshot.probe_target.model_name,
         )
         await db.refresh(provider)
         return ProviderUpdateResult(
@@ -1000,6 +1142,7 @@ async def update_model_provider(
             actor=actor,
             key_mask=provider.api_key_mask,
             changes=build_changes(old_values, _auditable_values(provider)),
+            model_name=snapshot.probe_target.model_name,
         )
     db.add(_record_provider_revision(provider))
     await db.flush()

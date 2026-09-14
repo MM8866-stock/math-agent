@@ -83,6 +83,14 @@ class ImportStageError(RuntimeError):
         super().__init__(message)
 
 
+class ImportStageSuperseded(ImportStageError):
+    """迟到执行发现任务已被别的 worker 推进或终结。
+
+    不是任务失败：领取时任务已处于终态或已越过本阶段，本次执行必须原样放弃，
+    既不改状态也不清产物。调度器据此安静停止，不再排下一段。
+    """
+
+
 @dataclass(frozen=True)
 class _StagedAsset:
     storage_key: str

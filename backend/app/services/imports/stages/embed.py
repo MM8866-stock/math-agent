@@ -23,7 +23,10 @@ from app.models import (
 )
 from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
 from app.services.imports.stages.mineru import _lease_expired
-from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.stages.prepare_pdf import (
+    ImportStageError,
+    ImportStageSuperseded,
+)
 from app.services.questions.embedding_text import build_embedding_text
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
@@ -36,6 +39,24 @@ from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 300
 EMBED_PROGRESS = Decimal("0.6500")
+# 终态任务的产物已经定稿或被显式删除，迟到执行不能再改写。
+# failed 不在其中：显式重试正是从 failed 重新进入本阶段。
+_TERMINAL_JOB_STATUSES = frozenset(
+    {
+        ImportJobStatus.succeeded,
+        ImportJobStatus.cancelled,
+        ImportJobStatus.skipped_duplicate,
+        ImportJobStatus.result_deleted,
+    }
+)
+# 本阶段之后的阶段；显式重试会先把 current_stage 退回 embedding，
+# 所以这里出现后续阶段只可能是别的 worker 已经推进了任务。
+_STAGES_AFTER_EMBEDDING = frozenset(
+    {
+        ImportJobStage.deduplicating,
+        ImportJobStage.routing,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -61,7 +82,13 @@ def run_embedding(
     try:
         claimed = _claim(db, job_id)
     except ImportStageError as error:
-        if error.code not in {"EMBEDDING_IN_PROGRESS", "EMBEDDING_CANCELLED"}:
+        # NOT_APPLICABLE 表示任务已由别的执行推进或定稿，本次领取本身就是迟到的，
+        # 不能把已完成/已取消的任务标成失败。
+        if error.code not in {
+            "EMBEDDING_IN_PROGRESS",
+            "EMBEDDING_CANCELLED",
+            "EMBEDDING_STAGE_NOT_APPLICABLE",
+        }:
             _fail_claim(db, job_id, error)
         raise
     if isinstance(claimed, list):
@@ -110,6 +137,16 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
         raise _error("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
+    # 调度器读取 current_stage 后会先提交再调用 runner，两者之间另一个 worker
+    # 可能已经跑完整个任务。持锁复核终态与适用阶段，迟到的领取只能放弃：
+    # 既不回退状态，也不清除后续阶段产物，更不能被失败处理器标成失败。
+    if job.status in _TERMINAL_JOB_STATUSES or job.current_stage in _STAGES_AFTER_EMBEDDING:
+        db.commit()
+        raise ImportStageSuperseded(
+            "EMBEDDING_STAGE_NOT_APPLICABLE",
+            "题目向量阶段已完成或不再适用",
+            retryable=False,
+        )
     if job.cancel_requested:
         error = _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
         _mark_failed(db, job, error)

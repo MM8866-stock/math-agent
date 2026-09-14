@@ -106,6 +106,10 @@ def parse_question_embedding_draft(
     return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
 
 
+def parse_model_provider_probe(payload: Any = Body(...)) -> ModelProviderProbeRequest:
+    return _validate_sensitive_body(ModelProviderProbeRequest, payload)
+
+
 @router.get(
     "/model-bindings",
     response_model=list[ModelBindingPurposeResponse],
@@ -256,7 +260,7 @@ async def get_model_providers(
     response_model=ModelProviderProbeResponse,
 )
 async def post_model_provider_probe(
-    body: ModelProviderProbeRequest,
+    body: ModelProviderProbeRequest = Depends(parse_model_provider_probe),
     gateway=Depends(get_model_http_gateway),
     actor: Identity = Depends(require_admin),
 ):

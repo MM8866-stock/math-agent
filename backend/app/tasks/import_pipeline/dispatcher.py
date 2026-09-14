@@ -11,7 +11,7 @@ from sqlalchemy import delete
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.mineru import run_mineru
-from app.services.imports.stages.prepare_pdf import prepare_standard_pdf
+from app.services.imports.stages.prepare_pdf import ImportStageSuperseded, prepare_standard_pdf
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 
@@ -46,7 +46,13 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         db.commit()
         return True
     db.commit()
-    _RUNNERS[stage](db, job_id)
+    try:
+        _RUNNERS[stage](db, job_id)
+    except ImportStageSuperseded:
+        # 本次派发读到的阶段已被另一个执行推进或定稿。放弃这次执行即可：
+        # 阶段自身没有改动任务，重新排队只会再抢一次同样过期的阶段。
+        db.rollback()
+        return False
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
         db.commit()
