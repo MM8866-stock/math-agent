@@ -145,11 +145,15 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
             : protectedBinding
               ? '当前仍被进行中的模型配置使用，请先切换或删除相关配置。'
               : ''
-          const deleteHint = provider.enabled
-            ? '删除前请先停用服务商。'
-            : bound
-              ? '该服务商仍有模型配置记录（包括已停用历史配置），请先删除这些配置。'
-              : ''
+          const deleteHint = provider.enabled && bound
+            ? protectedBinding
+              ? '当前服务商仍被进行中的模型配置使用，请先切换或删除相关配置，再停用服务商。'
+              : '请先停用服务商，并删除其模型配置记录。'
+            : provider.enabled
+              ? '删除前请先停用服务商。'
+              : bound
+                ? '该服务商仍有模型配置记录（包括已停用历史配置），请先删除这些配置。'
+                : ''
           if (editingId === provider.id) return <ProviderForm key={provider.id} title={`编辑 ${provider.name}`} form={form} busy={busyId === provider.id} onChange={updateForm} onCancel={() => setEditingId(null)} onSave={() => void saveEdit(provider)} />
           if (replacingId === provider.id) return <ProviderForm key={provider.id} title={`替换 ${provider.name} 的密钥`} form={form} busy={busyId === provider.id} includeKey keyOnly onChange={updateForm} onCancel={() => setReplacingId(null)} onSave={() => { if (form.apiKey.length < 8) setError('API Key 至少需要 8 个字符。'); else setConfirmAction({ kind: 'replace', provider }) }} />
           return (
