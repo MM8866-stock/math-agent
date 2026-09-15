@@ -413,7 +413,8 @@ function BindingRow({
   onCleanup: () => void
 }) {
   const status = getBindingStatus(binding.status, isCurrent)
-  const isDeletable = ['draft', 'ready', 'failed', 'retired'].includes(binding.status) && !hasRebuild
+  const isDeletable = binding.status === 'retired'
+    || (['draft', 'ready', 'failed'].includes(binding.status) && !hasRebuild)
 
   return (
     <article className={`flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-slate-200 px-5 py-4 last:border-b-0 ${isCurrent ? 'bg-blue-50/60 ring-1 ring-inset ring-blue-500' : ''}`}>
