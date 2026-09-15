@@ -24,6 +24,11 @@ _SECTION_BOUNDARY_RE = re.compile(
     r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)"
     r"[^\S\n]*$"
 )
+_MARKER_BEGIN_RE = re.compile(r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?MA_Q_BEGIN\b[^\n]*$")
+_MARKER_END_RE = re.compile(r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?MA_Q_END\b[^\n]*$")
+_MARKER_LINE_RE = re.compile(r"(?i)^[^\S\n]*(?:#{1,6}[^\S\n]*)?MA_Q_(?:BEGIN|END)\b")
+_MARKER_KV_RE = re.compile(r"\b(order|no|external|paper|type)=([^\s]+)")
+_MARKER_TITLE_RE = re.compile(r"^[^\S\n]*(?:#{1,6}[^\S\n]*)?【题目标记】")
 class ZjwSourceQuestionLike(Protocol):
     id: uuid.UUID
     source_order: int
@@ -52,6 +57,7 @@ class StableSplitChunk:
     question_no: str | None
     content_markdown: str
     markdown_span: dict[str, int]
+    metadata: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -152,8 +158,11 @@ def split_pure_paper_questions(
 
 
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
-    """按行首题号切分，并保留末尾无题号的独立正文块。"""
+    """优先按 ZJW PDF marker 切分；无 marker 时回退行首题号规则。"""
 
+    marker_chunks = _split_marker_candidates(full_markdown)
+    if marker_chunks:
+        return marker_chunks
     answer_start = answer_section_start(full_markdown)
     question_region_end = answer_start if answer_start is not None else len(full_markdown)
     question_region = full_markdown[:question_region_end]
@@ -208,6 +217,83 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
                 )
             )
     return chunks
+
+
+def _split_marker_candidates(full_markdown: str) -> list[StableSplitChunk]:
+    begins = list(_MARKER_BEGIN_RE.finditer(full_markdown))
+    if not begins:
+        return []
+    chunks: list[StableSplitChunk] = []
+    for index, begin in enumerate(begins):
+        values = _marker_values(begin.group(0))
+        next_begin_start = begins[index + 1].start() if index + 1 < len(begins) else len(full_markdown)
+        end_marker = _matching_end_marker(
+            full_markdown,
+            start=begin.end(),
+            end=next_begin_start,
+            order=values.get("order"),
+        )
+        content_end = end_marker.start() if end_marker else next_begin_start
+        content = _clean_marker_content(full_markdown[begin.end() : content_end])
+        if not content:
+            continue
+        span_end = end_marker.end() if end_marker else content_end
+        chunks.append(
+            StableSplitChunk(
+                question_no=_marker_question_no_value(values.get("no")),
+                content_markdown=content,
+                markdown_span={"start": begin.start(), "end": span_end},
+                metadata={
+                    "source": "zjw_question_marker",
+                    "marker": values,
+                    "marker_span": {"start": begin.start(), "end": span_end},
+                    "content_span": {"start": begin.end(), "end": content_end},
+                },
+            )
+        )
+    return chunks
+
+
+def _matching_end_marker(
+    markdown: str,
+    *,
+    start: int,
+    end: int,
+    order: str | None,
+) -> re.Match[str] | None:
+    for marker in _MARKER_END_RE.finditer(markdown, start, end):
+        values = _marker_values(marker.group(0))
+        if order is None or values.get("order") == order:
+            return marker
+    return None
+
+
+def _marker_values(line: str) -> dict[str, str]:
+    return {key: value for key, value in _MARKER_KV_RE.findall(line)}
+
+
+def _marker_question_no_value(value: str | None) -> str | None:
+    if not value or value.lower() in {"none", "null", "na", "n/a"}:
+        return None
+    return value if len(value) <= _MAX_CANDIDATE_QUESTION_NO_LENGTH else None
+
+
+def _clean_marker_content(markdown: str) -> str:
+    lines: list[str] = []
+    previous_blank = False
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        plain = stripped.strip("*_` ")
+        if _MARKER_LINE_RE.match(plain) or _MARKER_TITLE_RE.match(plain):
+            continue
+        if not stripped:
+            if lines and not previous_blank:
+                lines.append("")
+            previous_blank = True
+            continue
+        lines.append(line)
+        previous_blank = False
+    return "\n".join(lines).strip()
 
 
 def _is_section_heading(markdown: str, marker: re.Match[str]) -> bool:

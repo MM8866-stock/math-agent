@@ -241,11 +241,16 @@ def _build_candidates(
             )
             | _mineru_reasons(attempt.mineru_quality, page_range, block_ids)
         )
+        marker_metadata = (
+            chunk.metadata if chunk.metadata.get("source") == "zjw_question_marker" else None
+        )
         splitting_metrics = {
             "rule_version": "stable-markdown-rules-v1",
             "span_length": chunk.markdown_span["end"] - chunk.markdown_span["start"],
             "has_question_no": chunk.question_no is not None,
             "interval_reasons": sorted(interval_reasons),
+            "split_strategy": "zjw_marker" if marker_metadata else "line_anchor",
+            "marker": marker_metadata.get("marker") if marker_metadata else None,
         }
         completeness = {
             "stem_chars": len(normalized.stem),
@@ -274,6 +279,7 @@ def _build_candidates(
                     "block_ids": block_ids,
                     "hard_gate_reasons": reasons,
                     "document_interval_evidence": document_interval_evidence,
+                    "zjw_marker": marker_metadata,
                 },
                 question_type=normalized.question_type,
                 stem_text=normalized.stem,

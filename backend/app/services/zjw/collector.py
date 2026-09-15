@@ -22,9 +22,7 @@ from app.services.safe_http import (
     resolve_public_https_target,
 )
 
-from app.services.zjw.restrictions import (
-    restriction_reason as shared_restriction_reason,
-)
+from app.services.zjw.restrictions import restriction_reason_from_html
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
     classify_source_url,
@@ -287,7 +285,7 @@ def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
 
 def _restriction_reason(soup: BeautifulSoup) -> str | None:
     text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
-    return shared_restriction_reason(text)
+    return restriction_reason_from_html(text, str(soup))
 
 
 def _page_fingerprint(

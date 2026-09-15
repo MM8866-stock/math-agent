@@ -23,6 +23,14 @@ _ACCESS_MARKERS = (
     "forbidden",
 )
 
+_JAVASCRIPT_CHALLENGE_MARKERS = (
+    "body onload=\"check()\"",
+    "function check()",
+    "document.cookie",
+    "getelementbyid('parm_0')",
+    'getelementbyid("parm_0")',
+)
+
 
 def restriction_reason(visible_text: str) -> str | None:
     """从页面可见文本识别访问受限原因；非受限页返回 None。"""
@@ -34,4 +42,18 @@ def restriction_reason(visible_text: str) -> str | None:
         return "login_required"
     if any(marker in lowered for marker in _ACCESS_MARKERS):
         return "access_restricted"
+    return None
+
+
+def restriction_reason_from_html(visible_text: str, html: str) -> str | None:
+    """识别可见文本或脚本挑战导致的访问受限。"""
+
+    reason = restriction_reason(visible_text)
+    if reason is not None:
+        return reason
+    if visible_text.strip():
+        return None
+    normalized_html = " ".join(html.lower().split())
+    if any(marker in normalized_html for marker in _JAVASCRIPT_CHALLENGE_MARKERS):
+        return "javascript_challenge"
     return None

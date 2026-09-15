@@ -47,15 +47,16 @@ from app.services.zjw.collector import (
     SafeHtmlFetcher,
     parse_detail_page,
 )
-from app.services.zjw.restrictions import (
-    RESTRICTED_STATUS_REASONS,
-    restriction_reason as shared_restriction_reason,
-)
+from app.services.zjw.paper_marker_template import build_marked_paper_html
 from app.services.zjw.paper_renderer import (
     PaperRenderRunner,
     ZjwPaperRenderError,
     ZjwPlaywrightPaperRunner,
     render_html_to_pdf,
+)
+from app.services.zjw.restrictions import (
+    RESTRICTED_STATUS_REASONS,
+    restriction_reason_from_html,
 )
 from app.utils.file_descriptors import (
     FileDescriptorValidationError,
@@ -149,6 +150,7 @@ class _PreparedZjw:
     pdf: _OpenStagedAsset
     pdf_inspection: _FileInspection
     original_filename: str
+    marker_metadata: dict | None = None
 
 
 def prepare_standard_pdf(
@@ -492,9 +494,9 @@ def _validate_zjw_html_fd(
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面编码无效") from exc
     soup = BeautifulSoup(html, "html.parser")
     visible_text = " ".join(soup.stripped_strings)
-    restriction = shared_restriction_reason(visible_text)
+    restriction = restriction_reason_from_html(visible_text, html)
     if restriction is not None:
-        # 登录/验证码/限制页：不可重试，并暂停父 batch，禁止自动再访问。
+        # 登录/验证码/限制页/脚本挑战：不可重试，并暂停父 batch，禁止自动再访问。
         raise _restricted_fetch_error(db, snapshot, restriction)
     if soup.body is None or len(" ".join(soup.body.stripped_strings)) < 4:
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面缺少试卷内容")
@@ -603,6 +605,8 @@ def _prepare_zjw_external(
         ):
             raise ImportStageError("INVALID_SOURCE_HTML", "来源页面文件用途无效")
         source_fd = _open_file_record(source_file)
+    render_html_asset: _OpenStagedAsset | None = None
+    marker_metadata: dict | None = None
     try:
         html, source_title = _validate_zjw_html_fd(
             db, source_fd, snapshot, source_url
@@ -612,8 +616,24 @@ def _prepare_zjw_external(
             or source_file.sha256 != hashlib.sha256(html.encode("utf-8")).hexdigest()
         ):
             raise ImportStageError("INVALID_SOURCE_HTML", "来源页面校验失败")
+        marked_html = build_marked_paper_html(
+            html,
+            source_url=source_url,
+            paper_external_id=snapshot.source_external_id,
+        )
+        if marked_html is not None:
+            render_html_asset = _stage_bytes_open(
+                marked_html.html.encode("utf-8"), ".html"
+            )
+            marker_metadata = {
+                "version": marked_html.marker_version,
+                "question_count": marked_html.question_count,
+                "markers": marked_html.markers,
+            }
         pdf_asset = _reserve_open_asset(".pdf")
     except Exception:
+        if render_html_asset is not None:
+            _discard_open_asset(render_html_asset)
         if source_asset is not None:
             _discard_open_asset(source_asset)
         elif source_fd is not None:
@@ -621,7 +641,7 @@ def _prepare_zjw_external(
         raise
     try:
         rendered = render_html_to_pdf(
-            html_fd=source_fd,
+            html_fd=render_html_asset.file_fd if render_html_asset else source_fd,
             pdf_fd=pdf_asset.file_fd,
             runner=renderer,
             cancel_requested=lambda: _attempt_cancel_requested(db, snapshot),
@@ -635,6 +655,8 @@ def _prepare_zjw_external(
             raise ImportStageError("ZJW_RENDER_VALIDATION_FAILED", "渲染 PDF 校验失败")
     except ZjwPaperRenderError as exc:
         _discard_open_asset(pdf_asset)
+        if render_html_asset is not None:
+            _discard_open_asset(render_html_asset)
         if source_asset is not None:
             _discard_open_asset(source_asset)
         else:
@@ -647,11 +669,15 @@ def _prepare_zjw_external(
         raise ImportStageError("ZJW_RENDER_FAILED", "组卷网页面渲染失败") from exc
     except Exception:
         _discard_open_asset(pdf_asset)
+        if render_html_asset is not None:
+            _discard_open_asset(render_html_asset)
         if source_asset is not None:
             _discard_open_asset(source_asset)
         else:
             os.close(source_fd)
         raise
+    if render_html_asset is not None:
+        _discard_open_asset(render_html_asset)
     if source_asset is None:
         os.close(source_fd)
     return _PreparedZjw(
@@ -661,6 +687,7 @@ def _prepare_zjw_external(
         pdf=pdf_asset,
         pdf_inspection=inspection,
         original_filename=snapshot.original_filename or _zjw_filename_from_snapshot(snapshot),
+        marker_metadata=marker_metadata,
     )
 
 
@@ -704,6 +731,13 @@ def _publish_zjw_attempt(
                     "size_bytes": source_inspection.size_bytes,
                 },
             )
+        artifact_metadata = {
+            "mime_type": PDF_MIME_TYPE,
+            "size_bytes": prepared.pdf_inspection.size_bytes,
+            "page_count": prepared.pdf_inspection.page_count,
+        }
+        if prepared.marker_metadata is not None:
+            artifact_metadata["zjw_question_markers"] = prepared.marker_metadata
         artifact = _persist_open_staged_artifact(
             db,
             job,
@@ -715,11 +749,7 @@ def _publish_zjw_attempt(
             mime_type=PDF_MIME_TYPE,
             file_type="standard_pdf",
             inspection=prepared.pdf_inspection,
-            artifact_metadata={
-                "mime_type": PDF_MIME_TYPE,
-                "size_bytes": prepared.pdf_inspection.size_bytes,
-                "page_count": prepared.pdf_inspection.page_count,
-            },
+            artifact_metadata=artifact_metadata,
         )
         paper.standard_file_id = artifact.file_id
         paper.content_hash = artifact.checksum
