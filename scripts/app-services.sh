@@ -180,16 +180,49 @@ start_service() {
   fi
 }
 
+# 递归收集后代 pid。npm run dev 会派生 node，再派生 next-server；只终止直接子进程
+# 会让更深的子进程变成孤儿继续占用端口。
+descendants() {
+  local parent="$1" child
+  for child in $(ps -eo pid=,ppid= | awk -v parent="${parent}" '$2 == parent {print $1}'); do
+    descendants "${child}"
+    printf '%s\n' "${child}"
+  done
+}
+
+# 先终止后代再终止根进程，避免父进程在被终止前重新拉起子进程。
+terminate_tree() {
+  local root="$1" target
+  local -a targets=()
+  while IFS= read -r target; do
+    [[ -n "${target}" ]] && targets+=("${target}")
+  done < <(descendants "${root}")
+  # macOS 自带 bash 3.2 在 `set -u` 下展开空数组会报 unbound variable，
+  # 因此这里用带默认值的展开，而不是直接写 "${targets[@]}"。
+  for target in ${targets[@]+"${targets[@]}"}; do
+    kill -TERM "${target}" 2>/dev/null || true
+  done
+  kill -TERM "${root}" 2>/dev/null || true
+}
+
 stop_service() {
-  local name="$1" pid_file="${PID_DIR}/$1.pid" pid waited
+  local name="$1" pid_file="${PID_DIR}/$1.pid" pid port waited
+  port="$(service_port "${name}")"
   if ! pid="$(service_pid "${name}")"; then
     rm -f "${pid_file}"
+    # pid 文件可能已丢失而进程仍在：按端口兜底回收，否则下次 start 会被占用拦下。
+    if [[ -n "${port}" && -n "$(port_listener "${port}")" ]]; then
+      terminate_tree "$(port_listener "${port}")"
+      sleep 1
+    fi
+    if [[ -n "${port}" && -n "$(port_listener "${port}")" ]]; then
+      echo "${name}: 未记录 pid，但端口 ${port} 仍被 pid $(port_listener "${port}") 占用" >&2
+      return 1
+    fi
     echo "${name}: 未运行"
     return 0
   fi
-  # uvicorn --reload 与 npm run dev 都会 fork 子进程，先请子进程退出再终止父进程。
-  pkill -TERM -P "${pid}" 2>/dev/null || true
-  kill -TERM "${pid}" 2>/dev/null || true
+  terminate_tree "${pid}"
   waited=0
   while kill -0 "${pid}" 2>/dev/null; do
     if (( waited >= STOP_TIMEOUT_SECONDS * 5 )); then
@@ -199,6 +232,19 @@ stop_service() {
     sleep 0.2
     waited=$((waited + 1))
   done
+  # 端口仍被占用说明还有没被进程树覆盖的残留，直接回收，避免下次启动被拦下。
+  if [[ -n "${port}" ]]; then
+    waited=0
+    while [[ -n "$(port_listener "${port}")" ]]; do
+      if (( waited >= STOP_TIMEOUT_SECONDS * 5 )); then
+        echo "${name}: 端口 ${port} 仍被 pid $(port_listener "${port}") 占用" >&2
+        return 1
+      fi
+      terminate_tree "$(port_listener "${port}")"
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+  fi
   rm -f "${pid_file}"
   echo "${name}: 已停止"
 }
