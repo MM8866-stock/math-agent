@@ -41,6 +41,8 @@ from app.services.audit import append_audit_event, build_changes
 from app.services.safe_http import CloudflareDohPublicResolver, SystemPublicResolver
 from app.services.secrets import (
     DecryptedModelSecret,
+    ModelSecretConfigurationError,
+    ModelSecretDecryptionError,
     decrypt_secret_with_rotation,
     encrypt_secret,
     mask_secret,
@@ -1203,16 +1205,25 @@ async def disable_model_provider(
             "Model provider is used by protected bindings",
             details={"affected_purposes": affected_purposes},
         )
-    decrypted = _decrypt_provider_secret(provider.api_key_ciphertext)
-    if provider.is_enabled or decrypted.needs_rotation:
+
+    # 停用只改变可用状态，不需要读取密钥明文。历史密钥可能使用已轮换或
+    # 暂时不可用的主密钥加密；此时仍应允许管理员停用，保留原密文供后续
+    # 修复加密配置后使用或删除。能够解密时再顺便完成密钥轮换。
+    decrypted: DecryptedModelSecret | None
+    try:
+        decrypted = _decrypt_provider_secret(provider.api_key_ciphertext)
+    except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+        decrypted = None
+    if provider.is_enabled or (decrypted is not None and decrypted.needs_rotation):
         old_values = _auditable_values(provider)
         provider.is_enabled = False
         provider.updated_by = actor.user_id
-        _rewrap_provider_secret_if_needed(provider, decrypted)
-        await _rewrap_provider_revisions_if_needed(db, provider)
+        if decrypted is not None:
+            _rewrap_provider_secret_if_needed(provider, decrypted)
+            await _rewrap_provider_revisions_if_needed(db, provider)
         await db.flush()
         changes = build_changes(old_values, _auditable_values(provider))
-        if decrypted.needs_rotation:
+        if decrypted is not None and decrypted.needs_rotation:
             changes["key_reencrypted"] = True
             changes["key_mask"] = provider.api_key_mask
         db.add(_record_provider_revision(provider))
