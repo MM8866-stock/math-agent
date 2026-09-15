@@ -29,6 +29,7 @@ from app.schemas.settings import (
 )
 from app.services.settings.model_bindings import (
     create_question_embedding_draft,
+    delete_unactivated_model_binding,
     list_model_bindings,
     test_model_binding,
 )
@@ -132,6 +133,26 @@ async def post_question_embedding_draft(
     actor: Identity = Depends(require_admin),
 ):
     return await create_question_embedding_draft(db, body=body, actor=actor)
+
+
+@router.delete(
+    "/model-bindings/{binding_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_model_binding_route(
+    binding_id: uuid.UUID,
+    version: int = Query(ge=1),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    await delete_unactivated_model_binding(
+        db,
+        binding_id=binding_id,
+        expected_version=version,
+        actor=actor,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

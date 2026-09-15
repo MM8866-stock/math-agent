@@ -96,6 +96,10 @@ export async function createEmbeddingDraft(payload: {
   return data
 }
 
+export async function deleteModelBinding(bindingId: string, version: number) {
+  await api.delete(`/settings/model-bindings/${bindingId}`, { params: { version } })
+}
+
 export async function testModelBinding(bindingId: string, version: number) {
   const { data } = await api.post<ModelBindingDto>(
     `/settings/model-bindings/${bindingId}/test`,

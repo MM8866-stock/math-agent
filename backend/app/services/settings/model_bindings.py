@@ -221,6 +221,69 @@ async def create_question_embedding_draft(
     return to_binding_response(binding)
 
 
+async def delete_unactivated_model_binding(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    expected_version: int,
+    actor: Identity,
+) -> None:
+    """删除尚未投入使用的向量配置版本。"""
+
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.config_version != expected_version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+            details={"current_version": binding.config_version},
+        )
+    if binding.status not in {
+        ModelBindingStatus.draft,
+        ModelBindingStatus.ready,
+        ModelBindingStatus.failed,
+    }:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Only unused model bindings can be deleted",
+            details={"current_status": binding.status.value},
+        )
+    has_rebuild = await db.scalar(
+        select(EmbeddingRebuildJob.id)
+        .where(EmbeddingRebuildJob.new_binding_id == binding.id)
+        .limit(1)
+    )
+    if has_rebuild is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding has an embedding rebuild history",
+        )
+
+    binding_id_value = binding.id
+    model_name = binding.model_name
+    config_version = binding.config_version
+    await db.delete(binding)
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding_id_value,
+        action="model_binding.deleted",
+        actor=actor,
+        changes={
+            "config_version": {"old": config_version},
+            "status": {"old": binding.status.value},
+        },
+        evidence={"model_name": model_name},
+    )
+
+
 async def _begin_binding_test(
     db: AsyncSession,
     *,
