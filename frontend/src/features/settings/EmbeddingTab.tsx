@@ -413,7 +413,7 @@ function BindingRow({
   onCleanup: () => void
 }) {
   const status = getBindingStatus(binding.status, isCurrent)
-  const isDeletable = ['draft', 'ready', 'failed'].includes(binding.status) && !hasRebuild
+  const isDeletable = ['draft', 'ready', 'failed', 'retired'].includes(binding.status) && !hasRebuild
 
   return (
     <article className={`flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-slate-200 px-5 py-4 last:border-b-0 ${isCurrent ? 'bg-blue-50/60 ring-1 ring-inset ring-blue-500' : ''}`}>
@@ -459,9 +459,12 @@ function getConfirmationContent(confirmation: ConfirmAction) {
     }
   }
   if (confirmation?.kind === 'delete') {
+    const retired = confirmation.binding.status === 'retired'
     return {
       title: '删除此配置？',
-      description: '此操作会删除尚未使用的配置版本，无法恢复。',
+      description: retired
+        ? '此操作会删除已停用的历史配置及该版本的全部题目向量，无法恢复。'
+        : '此操作会删除尚未使用的配置版本，无法恢复。',
       confirmLabel: '确认删除',
       busyLabel: '正在删除',
       danger: true,
