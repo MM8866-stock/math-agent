@@ -1220,7 +1220,12 @@ async def disable_model_provider(
         provider.updated_by = actor.user_id
         if decrypted is not None:
             _rewrap_provider_secret_if_needed(provider, decrypted)
-            await _rewrap_provider_revisions_if_needed(db, provider)
+            try:
+                await _rewrap_provider_revisions_if_needed(db, provider)
+            except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+                # 某条历史 revision 失效时也不能阻断停用；保留原密文，待
+                # 加密配置修复后再由后续密钥操作完成轮换。
+                pass
         await db.flush()
         changes = build_changes(old_values, _auditable_values(provider))
         if decrypted is not None and decrypted.needs_rotation:
