@@ -464,7 +464,7 @@ function getConfirmationContent(confirmation: ConfirmAction) {
     return {
       title: '删除此配置？',
       description: retired
-        ? '此操作会删除已停用的历史配置及该版本的全部题目向量，无法恢复。'
+        ? '此操作会删除已停用的历史配置、该版本的全部题目向量及已完成的重建记录，无法恢复。'
         : '此操作会删除尚未使用的配置版本，无法恢复。',
       confirmLabel: '确认删除',
       busyLabel: '正在删除',
