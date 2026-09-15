@@ -481,7 +481,6 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
     version = _embedding_version(binding)
     deleted = db.execute(
         delete(QuestionEmbedding).where(
-            QuestionEmbedding.question_id.is_not(None),
             QuestionEmbedding.embedding_version == version,
         )
     ).rowcount

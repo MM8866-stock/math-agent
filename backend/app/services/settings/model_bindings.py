@@ -6,16 +6,19 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.models.embedding_rebuild_job import EmbeddingRebuildJob
+from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
+from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
+from app.models.import_job import ImportJob, ImportJobStatus
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.audit_event import AuditEvent
+from app.models.question_embedding import QuestionEmbedding
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
     ModelBindingPurposeResponse,
@@ -228,7 +231,7 @@ async def delete_unactivated_model_binding(
     expected_version: int,
     actor: Identity,
 ) -> None:
-    """删除尚未投入使用的向量配置版本。"""
+    """删除未启用或已停用的向量配置版本及其存储数据。"""
 
     binding = await db.scalar(
         select(ModelBinding)
@@ -248,26 +251,117 @@ async def delete_unactivated_model_binding(
         ModelBindingStatus.draft,
         ModelBindingStatus.ready,
         ModelBindingStatus.failed,
+        ModelBindingStatus.retired,
     }:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
-            "Only unused model bindings can be deleted",
+            "Only unused or retired model bindings can be deleted",
             details={"current_status": binding.status.value},
         )
-    has_rebuild = await db.scalar(
-        select(EmbeddingRebuildJob.id)
-        .where(EmbeddingRebuildJob.new_binding_id == binding.id)
-        .limit(1)
+
+    # 已先锁定 binding；不要再锁 rebuild 行，避免 worker 先锁任务后锁绑定形成死锁。
+    rebuilds = list(
+        (
+            await db.scalars(
+                select(EmbeddingRebuildJob)
+                .where(
+                    or_(
+                        EmbeddingRebuildJob.old_binding_id == binding.id,
+                        EmbeddingRebuildJob.new_binding_id == binding.id,
+                    )
+                )
+            )
+        ).all()
     )
-    if has_rebuild is not None:
+    active_rebuild = next(
+        (
+            rebuild
+            for rebuild in rebuilds
+            if rebuild.status
+            in {
+                EmbeddingRebuildStatus.queued,
+                EmbeddingRebuildStatus.running,
+                EmbeddingRebuildStatus.ready_to_switch,
+            }
+        ),
+        None,
+    )
+    if active_rebuild is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding is referenced by an active embedding rebuild",
+            details={"rebuild_id": str(active_rebuild.id)},
+        )
+    if binding.status is not ModelBindingStatus.retired and rebuilds:
         raise BusinessError(
             ErrorCode.RESOURCE_IN_USE,
             "Model binding has an embedding rebuild history",
         )
 
+    if binding.status is ModelBindingStatus.retired:
+        referenced_job = await db.scalar(
+            select(ImportJob.id)
+            .where(
+                ImportJob.status.in_(
+                    [ImportJobStatus.queued, ImportJobStatus.running]
+                ),
+                ImportJob.stage_inputs["embedding_binding_snapshot"][
+                    "binding_id"
+                ].astext
+                == str(binding.id),
+            )
+            .limit(1)
+        )
+        if referenced_job is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Model binding is still referenced by an import job",
+                details={"import_job_id": str(referenced_job)},
+            )
+        unresolved_failure = await db.scalar(
+            select(EmbeddingRefreshFailure.id)
+            .where(
+                EmbeddingRefreshFailure.binding_id == binding.id,
+                EmbeddingRefreshFailure.resolved_at.is_(None),
+            )
+            .with_for_update()
+            .limit(1)
+        )
+        if unresolved_failure is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Model binding has unresolved embedding refresh failures",
+                details={"failure_id": str(unresolved_failure)},
+            )
+
     binding_id_value = binding.id
     model_name = binding.model_name
     config_version = binding.config_version
+    previous_status = binding.status.value
+    embedding_version = binding.embedding_version
+
+    deleted_vectors = (
+        await db.execute(
+            delete(QuestionEmbedding).where(
+                QuestionEmbedding.embedding_version == embedding_version
+            )
+        )
+    ).rowcount or 0
+    deleted_failures = 0
+    deleted_rebuilds = 0
+    if binding.status is ModelBindingStatus.retired:
+        deleted_failures = (
+            await db.execute(
+                delete(EmbeddingRefreshFailure).where(
+                    EmbeddingRefreshFailure.binding_id == binding.id
+                )
+            )
+        ).rowcount or 0
+        for rebuild in rebuilds:
+            await db.delete(rebuild)
+        deleted_rebuilds = len(rebuilds)
+        await db.flush()
+
     await db.delete(binding)
     await db.flush()
     await append_audit_event(
@@ -278,9 +372,14 @@ async def delete_unactivated_model_binding(
         actor=actor,
         changes={
             "config_version": {"old": config_version},
-            "status": {"old": binding.status.value},
+            "status": {"old": previous_status},
         },
-        evidence={"model_name": model_name},
+        evidence={
+            "model_name": model_name,
+            "deleted_vectors": deleted_vectors,
+            "deleted_refresh_failures": deleted_failures,
+            "deleted_rebuilds": deleted_rebuilds,
+        },
     )
 
 
