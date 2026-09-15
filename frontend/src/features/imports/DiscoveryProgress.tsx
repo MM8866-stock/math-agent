@@ -39,7 +39,7 @@ function statusLabel(status: string) {
 }
 
 const reasonLabels: Record<string, string> = {
-  javascript_challenge: '组卷网返回了 JavaScript 校验页，无法解析试卷列表，请稍后重试或更换链接。',
+  javascript_challenge: '组卷网的 JavaScript 校验未能自动完成，采集已暂停。可稍后重新提交链接，或下载试卷 PDF 后使用“PDF 文件”导入。',
   captcha_required: '组卷网要求输入验证码，采集已暂停。',
   login_required: '组卷网登录状态已失效，请重新登录后重试。',
   access_restricted: '组卷网限制了当前访问，采集已暂停。',
