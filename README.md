@@ -20,7 +20,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 ├── compose.yml                       # 默认 PostgreSQL/Redis 基础设施
 ├── compose.integration.yml           # 可选六服务集成栈
 ├── compose.integration.dev.yml       # 可选集成栈 Compose Watch 覆盖
-├── .python-version / .nvmrc          # Python 3.14 / Node 24 项目基线
+├── .python-version / .nvmrc          # 已验证的 Python / Node 推荐基线，不是硬性要求
 ├── .env.runtime.example              # 可选集成栈配置示例（不含真实秘密）
 ├── backend/                          # FastAPI 后端、Celery 任务、SQLAlchemy 模型与 Alembic 迁移
 │   ├── alembic/                      # 数据库迁移脚本
@@ -67,29 +67,34 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 
 ## 环境要求
 
-Mac 日常开发使用共享语言运行时、项目本地依赖和 Docker 基础设施：
+Mac 日常开发只要求兼容的语言运行时、项目本地依赖和可访问的 PostgreSQL/Redis。
+下表给出最低兼容范围；Python 3.14、Node 24 和 npm 11 是当前 CI 与开发机的验证基线，
+不是本机开发的硬性要求。
 
-| 依赖 | 版本 | 用途 | 是否必需 |
-|------|------|------|----------|
-| Python | `3.14.x` | 创建 `backend/.venv`，运行 FastAPI/Celery/Alembic | 必需 |
-| Node.js / npm | `24.x` / `11.x` | 生成两个 `node_modules`，运行 Next.js/ZJW | 必需 |
-| Playwright | `1.60.0` | frontend/ZJW 项目本地包；浏览器缓存可共享 | 必需 |
-| Docker Desktop / Compose | 当前受支持版本 | 运行 PostgreSQL 16 + pgvector 与 Redis 7 | 必需 |
-| `libmagic` | Homebrew 当前版本 | 后端真实 MIME 检查 | 必需 |
+| 依赖 | 最低/推荐范围 | 用途 | 是否必需 |
+|------|----------------|------|----------|
+| Python | `>=3.12`（推荐 3.14） | 创建 `backend/.venv`，运行 FastAPI/Celery/Alembic | 必需 |
+| Node.js / npm | Next.js 16 支持 `20.19–20.x`、`22.12–22.x` 或 `24+`；npm 使用与 Node 配套的版本 | 运行 Next.js/ZJW | 必需 |
+| Playwright | 项目锁定 `1.60.0` | ZJW 与浏览器验收流程；仅运行主应用时可暂不安装 | ZJW/E2E 必需 |
+| PostgreSQL / Redis | PostgreSQL 16 + pgvector、Redis 7；可使用 Docker、Homebrew 或已有实例 | 应用数据库与任务队列 | 必需 |
+| `libmagic` | 能被 Python 找到的兼容版本 | 后端真实 MIME 检查 | 必需 |
 | MinerU API Token | — | 真实文档解析（无 Token 只能跑不依赖解析的流程） | 真实解析时必需 |
 | LibreOffice | — | 手工宿主部署中的 DOCX 转 PDF 兜底 | 可选 |
 | 兼容 OpenAI 协议的 LLM 接口 | — | 切题、分类、复核等 LLM 能力 | LLM 流程必需 |
 
 项目依赖固定生成到 `backend/.venv`、`frontend/node_modules` 和
-`scripts/zjw/node_modules`，不复制 WSL/Linux 原生产物。Docker Desktop、Python、
-Node、`libmagic` 和 Playwright 浏览器缓存属于共享开发机能力，仓库只声明和检查版本。
+`scripts/zjw/node_modules`，不复制 WSL/Linux 原生产物。`package-lock.json` 和
+Python requirements lock 决定依赖版本；`.python-version` 与 `.nvmrc` 只是方便版本管理
+工具选择已验证基线。`scripts/dev-services.sh` 是基础设施的便利入口，
+`scripts/app-services.sh` 是宿主应用的后台启动入口，也可以直接手工启动各进程。
+`doctor` 报告推荐基线不匹配时，应根据具体失败项判断；不代表不能使用其他兼容运行时。
 
 ## Mac 本机运行（推荐）
 
-先确保 Node 24 位于当前 shell 的 PATH，然后从仓库根目录准备配置与依赖：
+先确保兼容的 Node.js/npm 位于当前 shell 的 PATH（不要求使用 Homebrew），然后从仓库根目录
+准备配置与依赖：
 
 ```bash
-export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh init-env
 ./scripts/dev-services.sh bootstrap
 ```
@@ -114,32 +119,33 @@ export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh doctor
 ```
 
-默认 `compose.yml` 只包含 `db,redis`。FastAPI、Celery 和 Next.js 分别在三个独立终端运行：
+迁移并在后台启动 dev 工作树的 API、Celery worker、Celery beat 和前端：
 
 ```bash
-# 终端 A
 cd backend
 .venv/bin/python -m alembic upgrade head
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+cd ..
+./scripts/app-services.sh start
+./scripts/app-services.sh status
 ```
 
+日志位于 `.runtime/logs/`，可用 `./scripts/app-services.sh logs api worker beat web` 查看。
+停止应用使用 `./scripts/app-services.sh stop`；基础设施停止使用
+`./scripts/dev-services.sh stop`，禁止 `down -v`。
+
+不使用启动脚本时，API、worker、beat 和前端可以分别手工运行：
+
 ```bash
-# 终端 B
 cd backend
-.venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo --loglevel=info
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+.venv/bin/python -m celery -A app.tasks.celery_app worker --loglevel=info
+.venv/bin/python -m celery -A app.tasks.celery_app beat --loglevel=info
 ```
 
 ```bash
-# 终端 C
-export PATH="$(brew --prefix node@24)/bin:$PATH"
 cd frontend
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
-
-应用日志留在各自终端；Ctrl-C 结束应用。基础设施停止使用
-`./scripts/dev-services.sh stop`，禁止 `down -v`。Docker Engine 登录启动由 Docker
-Desktop 自身负责，仓库不安装 LaunchAgent。完整说明见
-[Mac 原生开发与 Docker 基础设施运行指南](docs/guides/Mac-Docker-Compose运行指南.md)。
 
 ## 可选全应用 Compose
 
@@ -164,10 +170,10 @@ integration 命令，也不会管理应用进程。
 ```bash
 git clone <仓库地址> math-agent
 cd math-agent
-python3.14 --version
-export PATH="$(brew --prefix node@24)/bin:$PATH"
-node --version
-docker version
+python3 --version  # 需要 3.12 或更高版本
+node --version     # 使用 Next.js 支持的版本
+npm --version
+docker version     # 使用 Docker 时才需要
 docker compose version
 ```
 
@@ -298,7 +304,6 @@ AUTH_BYPASS_FOR_TEST=0 .venv/bin/python -m pytest tests/ -v
 
 ```bash
 cd frontend
-export PATH="$(brew --prefix node@24)/bin:$PATH"
 npm run lint
 npm test
 npm run build

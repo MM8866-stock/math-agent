@@ -26,10 +26,11 @@
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
 - CI 门禁见 `.github/workflows/ci.yml`（`dev` 分支只保留 lint、Alembic 迁移校验与前端 build，无测试门禁）；
   联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
-- 环境不做硬性限制，能跑起来即可：Python 3.12+ 与 Node 20+ 均可，
-  PostgreSQL 与 Redis 用 Docker、Homebrew 或已有实例都行，连接信息以 `backend/.env` 为准。
-  `scripts/dev-services.sh` 与 `scripts/native-env.sh` 是便捷入口而非唯一路径，
-  其中的版本校验失败时可以直接手工启动服务与应用。
+- 环境不做不必要的硬性限制，能跑起来即可：Python 3.12+；Node.js 使用 Next.js 支持的
+  20.19–20.x、22.12–22.x 或 24+，npm 使用对应版本。PostgreSQL 与 Redis 用 Docker、
+  Homebrew 或已有实例都行，连接信息以 `backend/.env` 为准。`scripts/dev-services.sh`、
+  `scripts/native-env.sh` 与 `scripts/app-services.sh` 都是便捷入口而非唯一路径；版本诊断
+  失败时可以根据具体原因直接手工启动服务与应用。
   可选全应用容器入口为 `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
   Homebrew、Docker Desktop 许可或 macOS 系统权限。

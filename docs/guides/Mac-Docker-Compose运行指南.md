@@ -23,13 +23,13 @@ Mac 原生进程
 
 ## 2. 共享工具与项目依赖
 
-Mac 共享能力：
+Mac 共享能力（推荐基线，不是硬性版本锁定）：
 
-- Python `3.14.x`；
-- Node.js `24.x` LTS 与 npm `11.x`；
-- Docker Desktop 与 Docker Compose；
+- Python `3.14.x`；实际最低兼容版本为 `3.12`；
+- Node.js `24.x` 与 npm `11.x`；Next.js 16 也支持 Node `20.19–20.x`、`22.12–22.x`；
+- Docker/Compose，或已有可访问的 PostgreSQL 16 + pgvector 与 Redis 7；
 - `libmagic`；
-- `~/Library/Caches/ms-playwright` 中的 Chromium revision `1223`。
+- ZJW/E2E 使用的项目本地 Playwright `1.60.0` 与 Chromium revision `1223`。
 
 项目本地生成依赖：
 
@@ -44,11 +44,8 @@ Playwright `1.60.0` 决定。WSL/Linux 生成的 `.venv`、SWC 或 Playwright �
 不能复制到 Mac。浏览器缓存可以跨项目共享，`node_modules` 和 `.venv` 不共享。
 
 仓库脚本不安装或升级 Homebrew，不修改用户 npm/pip registry、Docker daemon、
-Keychain 或系统隐私权限。使用 Homebrew Node 24 时先在当前 shell 执行：
-
-```bash
-export PATH="$(brew --prefix node@24)/bin:$PATH"
-```
+Keychain 或系统隐私权限。只要兼容的 Node.js/npm 已经在当前 shell 的 PATH 中即可；
+`.nvmrc` 与 `.python-version` 仅用于选择推荐基线。
 
 ## 3. 配置职责
 
@@ -149,27 +146,19 @@ Docker Desktop 的登录启动由 Docker Desktop 自身负责。仓库不安装 
 
 ## 7. 原生应用命令
 
-基础设施和 doctor 通过后，在三个独立终端运行：
+基础设施健康后，先执行迁移，再用后台启动脚本启动当前工作树的应用：
 
 ```bash
-# 终端 A：迁移与 API
-cd backend
-.venv/bin/python -m alembic upgrade head
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+cd backend && .venv/bin/python -m alembic upgrade head && cd ..
+./scripts/app-services.sh start
+./scripts/app-services.sh status
 ```
 
-```bash
-# 终端 B：worker + beat
-cd backend
-.venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo --loglevel=info
-```
-
-```bash
-# 终端 C：前端
-export PATH="$(brew --prefix node@24)/bin:$PATH"
-cd frontend
-npm run dev -- --hostname 127.0.0.1 --port 3000
-```
+脚本会启动 API、Celery worker、Celery beat 和 Next.js，日志写入 `.runtime/logs/`。
+停止应用使用 `./scripts/app-services.sh stop`，跟踪日志使用
+`./scripts/app-services.sh logs api worker beat web`。手工运行时请使用
+`python -m uvicorn` 和 `python -m celery`，避免复制或移动工作树后包装脚本的 shebang
+仍指向旧路径。
 
 ZJW 脚本从 `scripts/zjw/node_modules` 加载本地 Playwright，不允许裸
 `npm exec playwright` 临时下载新版本。健康检查：
@@ -177,10 +166,8 @@ ZJW 脚本从 `scripts/zjw/node_modules` 加载本地 Playwright，不允许裸
 ```bash
 curl --fail http://127.0.0.1:8000/api/v1/health
 curl --fail --head http://127.0.0.1:3000/imports
-cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
+cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --timeout 5
 ```
-
-应用日志留在对应终端。结束时分别 Ctrl-C，再按需停止基础设施。
 
 ## 8. 可选全应用 Compose 与回退
 
@@ -229,7 +216,7 @@ cd backend && .venv/bin/python -m alembic current
 
 | 现象 | 处理 |
 | --- | --- |
-| `node` 不是 24.x | 在当前 shell 把 `$(brew --prefix node@24)/bin` 放到 PATH 首位。 |
+| Node 版本不在 Next.js 支持范围 | 使用 Node 20.19–20.x、22.12–22.x 或 24+；无需固定 Homebrew。 |
 | doctor 报 `export_required` | 执行一次 `dev-services.sh export-storage`；不要删除源卷。 |
 | doctor 报 `conflict` | 停止并核对本机目标/marker；禁止自动覆盖。 |
 | Docker Desktop 未就绪 | 打开 Docker Desktop，完成许可与目录授权后重试。 |

@@ -6,14 +6,15 @@ Docker Desktop 只运行 PostgreSQL 16 + pgvector 与 Redis 7。全应用 Compos
 
 ## 快速准备
 
-共享工具链基线为 Python 3.14.x、Node 24.x、npm 11.x、Docker Desktop、
-`libmagic` 和 Playwright 1.60.0 对应的 Chromium 缓存。仓库不会自动修改 Homebrew、
-npm/pip 全局配置、Docker daemon、Keychain 或 macOS 权限。
+推荐使用 Python 3.14、Node 24 和 npm 11；本机实际只需满足 Python 3.12+，以及
+Next.js 支持的 Node 版本（20.19–20.x、22.12–22.x 或 24+）和配套 npm。
+PostgreSQL/Redis 可由 Docker、Homebrew 或已有实例提供。Playwright 1.60.0 只在
+ZJW/E2E 流程中需要。仓库不会自动修改 Homebrew、npm/pip 全局配置、Docker daemon、
+Keychain 或 macOS 权限。
 
 在仓库根目录执行：
 
 ```bash
-export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh init-env
 ./scripts/dev-services.sh bootstrap
 ./scripts/dev-services.sh doctor
@@ -37,33 +38,24 @@ storage 为 `ready` 或 `no_data` 后启动基础设施并复检：
 
 ## 启动应用
 
-基础设施健康后，在三个独立终端运行：
+基础设施健康后，在仓库根目录运行启动脚本：
 
 ```bash
-# 终端 A
-cd backend
-.venv/bin/python -m alembic upgrade head
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+cd backend && .venv/bin/python -m alembic upgrade head && cd ..
+./scripts/app-services.sh start
+./scripts/app-services.sh status
 ```
 
-```bash
-# 终端 B
-cd backend
-.venv/bin/celery -A app.tasks.celery_app worker --beat --pool=solo --loglevel=info
-```
-
-```bash
-# 终端 C
-export PATH="$(brew --prefix node@24)/bin:$PATH"
-cd frontend
-npm run dev -- --hostname 127.0.0.1 --port 3000
-```
+脚本会在后台启动 API、Celery worker、Celery beat 和前端，日志写入 `.runtime/logs/`。
+停止应用使用 `./scripts/app-services.sh stop`。如果需要前台调试，也可以把脚本中的
+四个命令分别手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟
+环境迁移后包装脚本的 shebang 指向旧路径。
 
 访问 <http://127.0.0.1:3000/imports>，并验证：
 
 ```bash
 curl --fail http://127.0.0.1:8000/api/v1/health
-cd backend && .venv/bin/celery -A app.tasks.celery_app inspect ping --timeout 5
+cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --timeout 5
 ```
 
 应用日志留在各自终端。结束应用用 Ctrl-C；基础设施使用

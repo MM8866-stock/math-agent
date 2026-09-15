@@ -466,7 +466,6 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
                 [
                     ImportJobStatus.queued,
                     ImportJobStatus.running,
-                    ImportJobStatus.failed,
                 ]
             ),
             ImportJob.stage_inputs["embedding_binding_snapshot"]["binding_id"].astext
