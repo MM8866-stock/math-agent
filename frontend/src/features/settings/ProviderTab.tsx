@@ -11,12 +11,13 @@ import { toProviderView } from '@/lib/view-models/settings'
 interface ProviderTabProps {
   providers: ModelProviderDto[]
   boundProviderIds: Set<string>
+  protectedProviderIds: Set<string>
   onRefresh: () => Promise<void>
 }
 
 const emptyForm = { name: '', apiUrl: '', apiKey: '', modelName: '' }
 
-export function ProviderTab({ providers, boundProviderIds, onRefresh }: ProviderTabProps) {
+export function ProviderTab({ providers, boundProviderIds, protectedProviderIds, onRefresh }: ProviderTabProps) {
   const [adding, setAdding] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [replacingId, setReplacingId] = useState<string | null>(null)
@@ -136,18 +137,31 @@ export function ProviderTab({ providers, boundProviderIds, onRefresh }: Provider
         {providers.map((provider) => {
           const view = toProviderView(provider)
           const bound = boundProviderIds.has(provider.id)
+          const protectedBinding = protectedProviderIds.has(provider.id)
+          const disableDisabled = busyId === provider.id || !provider.enabled || protectedBinding
+          const deleteDisabled = busyId === provider.id || provider.enabled || bound
+          const disableHint = !provider.enabled
+            ? '服务商已经停用。'
+            : protectedBinding
+              ? '当前仍被进行中的模型配置使用，请先切换或删除相关配置。'
+              : ''
+          const deleteHint = provider.enabled
+            ? '删除前请先停用服务商。'
+            : bound
+              ? '该服务商仍有模型配置记录（包括已停用历史配置），请先删除这些配置。'
+              : ''
           if (editingId === provider.id) return <ProviderForm key={provider.id} title={`编辑 ${provider.name}`} form={form} busy={busyId === provider.id} onChange={updateForm} onCancel={() => setEditingId(null)} onSave={() => void saveEdit(provider)} />
           if (replacingId === provider.id) return <ProviderForm key={provider.id} title={`替换 ${provider.name} 的密钥`} form={form} busy={busyId === provider.id} includeKey keyOnly onChange={updateForm} onCancel={() => setReplacingId(null)} onSave={() => { if (form.apiKey.length < 8) setError('API Key 至少需要 8 个字符。'); else setConfirmAction({ kind: 'replace', provider }) }} />
           return (
             <article key={provider.id} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold text-slate-950">{view.name}</h3><p className="mt-1 text-sm text-slate-600">{provider.api_url}</p><p className="mt-1 text-sm text-slate-600">{view.keyLabel}</p></div><div className="text-right text-xs text-slate-500"><p>{view.enabledLabel}</p><p className="mt-1">{view.connectionStatus.label}</p></div></div>
-              {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">当前被题目向量配置使用，不能停用或删除。</p> : null}
+              {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">{protectedBinding ? '当前被进行中的题目向量配置使用，不能停用或删除。请先切换或删除相关配置。' : '当前仍有题目向量配置记录，删除前请先删除相关配置。'}</p> : null}
               <div className="mt-4 flex flex-wrap gap-2">
                 <button type="button" disabled={busyId === provider.id} onClick={() => void run(provider.id, () => testModelProvider(provider.id, provider.version), '连接测试成功。')} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{busyId === provider.id ? '测试中' : '测试连接'}</button>
                 <button type="button" onClick={() => { setEditingId(provider.id); setForm({ name: provider.name, apiUrl: provider.api_url, apiKey: '', modelName: '' }); invalidateProbe() }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">编辑</button>
                 <button type="button" onClick={() => { setReplacingId(provider.id); setForm({ name: '', apiUrl: '', apiKey: '', modelName: '' }); invalidateProbe() }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">替换密钥</button>
-                <button type="button" disabled={!provider.enabled || bound} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:opacity-40">停用</button>
-                <button type="button" disabled={provider.enabled || bound} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-40">删除</button>
+                <span className="inline-flex" title={disableDisabled ? disableHint : undefined}><button type="button" disabled={disableDisabled} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:cursor-not-allowed disabled:opacity-40">停用</button></span>
+                <span className="inline-flex" title={deleteDisabled ? deleteHint : undefined}><button type="button" disabled={deleteDisabled} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:cursor-not-allowed disabled:opacity-40">删除</button></span>
               </div>
             </article>
           )
