@@ -215,11 +215,26 @@ class _ResponseStream(httpx.AsyncByteStream):
 
 
 class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
-    def __init__(self, target: ResolvedHttpsTarget) -> None:
+    """HTTPS transport whose TCP connections only ever reach the pinned address.
+
+    ``max_connections``/``max_keepalive_connections`` default to the previous
+    single-use behaviour. Callers that fetch several assets from one host may raise
+    them to reuse one TLS session instead of paying a handshake per request.
+    """
+
+    def __init__(
+        self,
+        target: ResolvedHttpsTarget,
+        *,
+        max_connections: int = 1,
+        max_keepalive_connections: int = 0,
+    ) -> None:
+        if max_connections < 1 or max_keepalive_connections < 0:
+            raise ValueError("invalid pinned connection limits")
         self.pool = httpcore.AsyncConnectionPool(
             ssl_context=ssl.create_default_context(),
-            max_connections=1,
-            max_keepalive_connections=0,
+            max_connections=max_connections,
+            max_keepalive_connections=max_keepalive_connections,
             retries=0,
             network_backend=_PinnedBackend(target),
         )

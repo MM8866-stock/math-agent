@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 import hashlib
 import time
@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup, Tag
 from app.services.safe_http import (
     PinnedAsyncHTTPTransport,
     PublicResolver,
+    ResolvedHttpsTarget,
     SystemPublicResolver,
     resolve_public_https_target,
 )
@@ -54,6 +55,14 @@ class _DownloadTally:
     received_bytes: int = 0
 
 
+@dataclass(frozen=True)
+class _BatchFetchResult:
+    """Per-URL outcomes of one shared-connection asset batch."""
+
+    results: dict[str, "FetchedAsset | Exception"]
+    received_bytes: int
+
+
 AssetDownloader = Callable[[str], bytes]
 InlineAssetFetcher = Callable[[str], "FetchedAsset"]
 
@@ -66,6 +75,8 @@ MAX_INLINE_RENDER_BYTES = 64 * 1024 * 1024
 MAX_INLINE_IMAGE_REFERENCES = 200
 MAX_INLINE_UNIQUE_ASSETS = 160
 MAX_INLINE_IMAGE_PIXELS = 16_000_000
+# 同一静态主机上的小图片靠连接复用与有界并发取回，避免逐张握手拖长整批时间。
+MAX_INLINE_ASSET_CONCURRENCY = 6
 ALLOWED_ASSET_MEDIA_TYPES = {
     "image/gif",
     "image/jpeg",
@@ -360,7 +371,7 @@ class SafeAssetFetcher:
         tally = _tally if _tally is not None else _DownloadTally()
         try:
             return await asyncio.wait_for(
-                self._fetch_once(
+                self._fetch_alone(
                     url,
                     timeout_seconds=request_timeout,
                     remaining_bytes=remaining_bytes,
@@ -372,7 +383,7 @@ class SafeAssetFetcher:
         except TimeoutError as exc:
             raise _InlineDeadlineExceeded("inline asset fetch timed out") from exc
 
-    async def _fetch_once(
+    async def _fetch_alone(
         self,
         url: str,
         *,
@@ -383,61 +394,198 @@ class SafeAssetFetcher:
     ) -> FetchedAsset:
         if not is_allowed_asset_url(url):
             raise ZjwAssetLocalizationError("inline asset URL is not allowed")
-        target = await resolve_public_https_target(
-            url,
-            resolver=self._resolver,
-            approved_hosts=set(APPROVED_ASSET_HOSTS),
-        )
+        target = await self._resolve(url)
         transport = PinnedAsyncHTTPTransport(target)
-        headers = {
-            "Accept": "image/png,image/jpeg,image/gif,image/webp;q=0.9",
-            "Accept-Encoding": "identity",
-            "User-Agent": "MathAgent-ZJW-Asset/1.0",
-        }
         async with httpx.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            async with client.stream(
-                "GET",
+            return await self._fetch_with_client(
+                client,
                 target.url,
-                auth=None,
-                headers=headers,
+                remaining_bytes=remaining_bytes,
+                validate_payload=validate_payload,
+                tally=tally,
+            )
+
+    async def _resolve(self, url: str) -> ResolvedHttpsTarget:
+        target = await resolve_public_https_target(
+            url,
+            resolver=self._resolver,
+            approved_hosts=set(APPROVED_ASSET_HOSTS),
+        )
+        if target.hostname != _host_of(url):
+            raise ZjwAssetLocalizationError("inline asset host mismatch")
+        return target
+
+    async def fetch_many(
+        self,
+        urls: Sequence[str],
+        *,
+        deadline: float,
+        cancel_requested: Callable[[], bool] | None = None,
+    ) -> _BatchFetchResult:
+        """Fetch many assets, reusing one pinned TLS session per approved host.
+
+        公式图是同一静态主机上的大量小文件；逐张新建连接会让 DNS 与 TLS 握手成为
+        主导成本。这里按主机解析一次、复用连接并有界并发，仍对每张图执行同样的
+        重定向、大小、编码与类型校验。全局预算或期限耗尽时向上抛出，不做降级。
+        """
+
+        unique_urls = list(dict.fromkeys(urls))
+        results: dict[str, FetchedAsset | Exception] = {}
+        tally = _DownloadTally()
+        by_host: dict[str, list[str]] = {}
+        for url in unique_urls:
+            if not is_allowed_asset_url(url):
+                results[url] = ZjwAssetLocalizationError("inline asset URL is not allowed")
+                continue
+            by_host.setdefault(_host_of(url), []).append(url)
+
+        semaphore = asyncio.Semaphore(MAX_INLINE_ASSET_CONCURRENCY)
+        for host_urls in by_host.values():
+            try:
+                target = await self._resolve(host_urls[0])
+            except Exception as exc:  # noqa: BLE001 - 解析失败按缺图记录，不泄露细节
+                for url in host_urls:
+                    results[url] = exc
+                continue
+            transport = PinnedAsyncHTTPTransport(
+                target,
+                max_connections=MAX_INLINE_ASSET_CONCURRENCY,
+                max_keepalive_connections=MAX_INLINE_ASSET_CONCURRENCY,
+            )
+            async with httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(self._timeout_seconds),
                 follow_redirects=False,
-            ) as response:
-                # 静态公式 URL 本身是确定地址；禁重定向可避免重定向链绕过 IP 钉扎。
-                if response.is_redirect:
-                    raise ZjwAssetLocalizationError("inline asset redirect is not allowed")
-                response.raise_for_status()
-                content_encoding = response.headers.get("content-encoding", "identity").lower()
-                if content_encoding not in {"", "identity"}:
-                    raise ZjwAssetLocalizationError("inline asset compression is not allowed")
-                media_type = _validated_media_type(response.headers.get("content-type", ""))
-                declared = response.headers.get("content-length")
-                if declared is not None:
-                    try:
-                        declared_size = int(declared)
-                    except ValueError as exc:
-                        raise ZjwAssetLocalizationError(
-                            "inline asset invalid content length"
-                        ) from exc
-                    if declared_size < 1:
-                        raise ZjwAssetLocalizationError("inline asset invalid content length")
-                    if declared_size > MAX_INLINE_ASSET_BYTES:
-                        raise ZjwAssetLocalizationError("inline asset too large")
-                    if declared_size > remaining_bytes:
-                        raise _InlineBudgetExceeded("inline asset total budget exceeded")
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    tally.received_bytes += len(chunk)
-                    next_size = len(body) + len(chunk)
-                    if next_size > remaining_bytes:
-                        raise _InlineBudgetExceeded("inline asset total budget exceeded")
-                    if next_size > MAX_INLINE_ASSET_BYTES:
-                        raise ZjwAssetLocalizationError("inline asset too large")
-                    body.extend(chunk)
+                trust_env=False,
+            ) as client:
+                outcomes = await asyncio.gather(
+                    *(
+                        self._fetch_one_of_batch(
+                            client,
+                            url,
+                            deadline=deadline,
+                            cancel_requested=cancel_requested,
+                            tally=tally,
+                            semaphore=semaphore,
+                        )
+                        for url in host_urls
+                    ),
+                    return_exceptions=True,
+                )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                url, result = outcome
+                if isinstance(
+                    result,
+                    (
+                        _InlineBudgetExceeded,
+                        _InlineDeadlineExceeded,
+                        ZjwAssetLocalizationCancelled,
+                    ),
+                ):
+                    raise result
+                results[url] = result
+        return _BatchFetchResult(results=results, received_bytes=tally.received_bytes)
+
+    async def _fetch_one_of_batch(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        deadline: float,
+        cancel_requested: Callable[[], bool] | None,
+        tally: _DownloadTally,
+        semaphore: asyncio.Semaphore,
+    ) -> tuple[str, FetchedAsset | Exception]:
+        async with semaphore:
+            if cancel_requested is not None and cancel_requested():
+                return url, ZjwAssetLocalizationCancelled("inline assets cancelled")
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                return url, _InlineDeadlineExceeded("inline asset deadline exceeded")
+            remaining_bytes = MAX_INLINE_TOTAL_BYTES - tally.received_bytes
+            if remaining_bytes <= 0:
+                return url, _InlineBudgetExceeded("inline asset total budget exceeded")
+            request_timeout = min(self._timeout_seconds, remaining_seconds)
+            try:
+                fetched = await asyncio.wait_for(
+                    self._fetch_with_client(
+                        client,
+                        url,
+                        remaining_bytes=remaining_bytes,
+                        validate_payload=True,
+                        tally=tally,
+                    ),
+                    timeout=request_timeout,
+                )
+            except Exception as exc:  # noqa: BLE001 - 逐张失败按缺图记录
+                if tally.received_bytes > MAX_INLINE_TOTAL_BYTES:
+                    return url, _InlineBudgetExceeded("inline asset total budget exceeded")
+                if time.monotonic() >= deadline:
+                    return url, _InlineDeadlineExceeded("inline asset deadline exceeded")
+                if cancel_requested is not None and cancel_requested():
+                    return url, ZjwAssetLocalizationCancelled("inline assets cancelled")
+                return url, exc
+            return url, fetched
+
+    async def _fetch_with_client(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        remaining_bytes: int,
+        validate_payload: bool,
+        tally: _DownloadTally,
+    ) -> FetchedAsset:
+        headers = {
+            "Accept": "image/png,image/jpeg,image/gif,image/webp;q=0.9",
+            "Accept-Encoding": "identity",
+            "User-Agent": "MathAgent-ZJW-Asset/1.0",
+        }
+        async with client.stream(
+            "GET",
+            url,
+            auth=None,
+            headers=headers,
+            follow_redirects=False,
+        ) as response:
+            # 静态公式 URL 本身是确定地址；禁重定向可避免重定向链绕过 IP 钉扎。
+            if response.is_redirect:
+                raise ZjwAssetLocalizationError("inline asset redirect is not allowed")
+            response.raise_for_status()
+            content_encoding = response.headers.get("content-encoding", "identity").lower()
+            if content_encoding not in {"", "identity"}:
+                raise ZjwAssetLocalizationError("inline asset compression is not allowed")
+            media_type = _validated_media_type(response.headers.get("content-type", ""))
+            declared = response.headers.get("content-length")
+            if declared is not None:
+                try:
+                    declared_size = int(declared)
+                except ValueError as exc:
+                    raise ZjwAssetLocalizationError(
+                        "inline asset invalid content length"
+                    ) from exc
+                if declared_size < 1:
+                    raise ZjwAssetLocalizationError("inline asset invalid content length")
+                if declared_size > MAX_INLINE_ASSET_BYTES:
+                    raise ZjwAssetLocalizationError("inline asset too large")
+                if declared_size > remaining_bytes:
+                    raise _InlineBudgetExceeded("inline asset total budget exceeded")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                tally.received_bytes += len(chunk)
+                next_size = len(body) + len(chunk)
+                if next_size > remaining_bytes:
+                    raise _InlineBudgetExceeded("inline asset total budget exceeded")
+                if next_size > MAX_INLINE_ASSET_BYTES:
+                    raise ZjwAssetLocalizationError("inline asset too large")
+                body.extend(chunk)
         fetched = FetchedAsset(content=bytes(body), media_type=media_type)
         if validate_payload:
             _validated_fetched_asset(fetched)
@@ -479,7 +627,26 @@ def inline_html_assets(
     missing_keys: set[str] = set()
     missing_source_urls: list[str] = []
     warnings: list[str] = []
-    downloaded_bytes = 0
+
+    # 默认取图先按主机收集待取 URL，用一条复用连接批量取回；注入 fetcher 的调用方
+    # （测试与兼容路径）保持逐张调用的原有行为。
+    prefetched: dict[str, FetchedAsset | Exception] = {}
+    if safe_fetcher is not None:
+        pending = _collect_pending_asset_urls(images, base_url=base_url)
+        if pending:
+            batch = _run_asset_coroutine(
+                safe_fetcher.fetch_many(
+                    pending,
+                    deadline=deadline,
+                    cancel_requested=cancel_requested,
+                )
+            )
+            prefetched = batch.results
+            downloaded_bytes = batch.received_bytes
+        else:
+            downloaded_bytes = 0
+    else:
+        downloaded_bytes = 0
 
     def ensure_deadline() -> None:
         if time.monotonic() >= deadline:
@@ -614,20 +781,15 @@ def inline_html_assets(
         if remaining_bytes <= 0:
             raise _InlineBudgetExceeded("inline asset total budget exceeded")
 
-        tally: _DownloadTally | None = None
         try:
             if safe_fetcher is not None:
-                tally = _DownloadTally()
-                try:
-                    fetched = safe_fetcher(
-                        resolved,
-                        deadline=deadline,
-                        max_bytes=remaining_bytes,
-                        validate_payload=False,
-                        _tally=tally,
-                    )
-                finally:
-                    downloaded_bytes += tally.received_bytes
+                # 默认路径复用批量取回的同一份 payload，不再逐张发起第二次请求。
+                outcome = prefetched.get(resolved)
+                if outcome is None:
+                    raise ZjwAssetLocalizationError("inline asset was not prefetched")
+                if isinstance(outcome, Exception):
+                    raise outcome
+                fetched = outcome
             else:
                 fetched = fetch(resolved)
                 downloaded_bytes += len(_fetched_payload_bytes(fetched))
@@ -837,6 +999,12 @@ def _webp_dimensions(payload: bytes) -> tuple[int, int] | None:
     return None
 
 
+def _host_of(url: str) -> str:
+    """Return the normalized host used to group assets by pinned connection."""
+
+    return (urlsplit(url).hostname or "").lower().rstrip(".")
+
+
 def _normalized_asset_url(raw_url: str, *, base_url: str | None) -> str:
     try:
         resolved = urljoin(base_url, raw_url) if base_url else raw_url
@@ -878,3 +1046,32 @@ def _redacted(url: str) -> str:
         return f"unsupported-url/{hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]}"
     host = (parsed.hostname or "unknown-host").lower().rstrip(".")
     return f"{host}{parsed.path}"
+
+
+def _collect_pending_asset_urls(
+    images: Sequence[Tag],
+    *,
+    base_url: str | None,
+) -> list[str]:
+    """Collect the unique fetchable asset URLs for the default batch fetcher.
+
+    判定条件必须与主循环保持一致：已由 sanitizer 标记缺图的、空 src 与 data: URI
+    都不进入批量取回，其余按首次出现顺序唯一化。
+    """
+
+    pending: list[str] = []
+    seen: set[str] = set()
+    for img in images:
+        if str(img.get(MISSING_ASSET_ATTR) or "").strip().lower() == "true":
+            continue
+        raw_src = str(img.get("src") or "").strip()
+        if not raw_src or raw_src.lower().startswith("data:"):
+            continue
+        resolved = _normalized_asset_url(raw_src, base_url=base_url)
+        if resolved in seen or not is_allowed_asset_url(resolved):
+            continue
+        seen.add(resolved)
+        pending.append(resolved)
+    if len(pending) > MAX_INLINE_UNIQUE_ASSETS:
+        raise ZjwAssetLocalizationError("too many inline image URLs")
+    return pending
