@@ -29,7 +29,7 @@ UrlInputKind = Literal[
 
 DEFAULT_SOURCE_SITE = "zujuan.xkw.com"
 SUPPORTED_HOST_RE = re.compile(r"^zujuan\.xkw\.com$", re.IGNORECASE)
-DETAIL_URL_RE = re.compile(r"/(?P<external_id>\d+)p\d+\.html$", re.IGNORECASE)
+DETAIL_URL_RE = re.compile(r"/\d+p(?P<external_id>\d+)\.html$", re.IGNORECASE)
 BLOCKED_PATH_TOKENS = (
     "login",
     "captcha",
