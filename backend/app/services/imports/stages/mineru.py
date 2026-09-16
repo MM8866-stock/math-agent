@@ -67,7 +67,19 @@ class _Attempt:
     token: str
     version: str
     standard_artifact_id: uuid.UUID
+    standard_artifact_version: str
+    standard_file_id: uuid.UUID
+    standard_checksum: str | None
     pdf_page_count: int
+
+
+def _standard_pdf_reference(attempt: _Attempt) -> dict[str, str | None]:
+    return {
+        "artifact_id": str(attempt.standard_artifact_id),
+        "artifact_version": attempt.standard_artifact_version,
+        "file_id": str(attempt.standard_file_id),
+        "checksum": attempt.standard_checksum,
+    }
 
 
 def run_mineru(
@@ -201,6 +213,10 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
             now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
         ).isoformat(),
         "artifact_version": version,
+        "standard_pdf_artifact_id": str(standard.id),
+        "standard_pdf_artifact_version": standard.artifact_version,
+        "standard_pdf_file_id": str(standard.file_id),
+        "standard_pdf_checksum": standard.checksum,
         "started_at": now.isoformat(),
         "finished_at": None,
         "external_call_started": False,
@@ -216,7 +232,17 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     job.error_detail = None
     _audit(db, job, "import.mineru_started")
     db.commit()
-    return _Attempt(job.id, job.paper_id, token, version, standard.id, inspection.page_count or 0)
+    return _Attempt(
+        job.id,
+        job.paper_id,
+        token,
+        version,
+        standard.id,
+        standard.artifact_version,
+        standard.file_id,
+        standard.checksum,
+        inspection.page_count or 0,
+    )
 
 
 def _mark_external_started(db: Session, attempt: _Attempt, batch_id: str) -> None:
@@ -275,7 +301,11 @@ def _publish(
             filename="mineru.md",
             mime_type="text/markdown; charset=utf-8",
             file_type="mineru_markdown",
-            metadata={"quality": quality, "batch_id": result.batch_id},
+            metadata={
+                "quality": quality,
+                "batch_id": result.batch_id,
+                "standard_pdf": _standard_pdf_reference(attempt),
+            },
         ),
         _persist_bytes(
             db,

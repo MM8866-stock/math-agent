@@ -4,12 +4,29 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, ProcessingArtifact
+from app.models import (
+    AuditEvent,
+    File,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    ProcessingArtifact,
+)
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.utils.errors import BusinessError, ErrorCode
 
 
-async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None, markdown_artifact_id=None):
+async def create_reprocess_job(
+    db,
+    *,
+    job_id,
+    mode,
+    identity,
+    source_job_id=None,
+    markdown_artifact_id=None,
+):
     if identity.role.value != "admin":
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Only administrators may reprocess imports")
     artifact_job_id = source_job_id or job_id
@@ -20,27 +37,51 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
     )
     if parent is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    paper = await db.scalar(
-        select(Paper).where(Paper.id == parent.paper_id).with_for_update()
-    )
+    paper = await db.scalar(select(Paper).where(Paper.id == parent.paper_id).with_for_update())
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
-    if parent.status not in {ImportJobStatus.succeeded, ImportJobStatus.failed, ImportJobStatus.cancelled}:
+    if parent.status not in {
+        ImportJobStatus.succeeded,
+        ImportJobStatus.failed,
+        ImportJobStatus.cancelled,
+    }:
         raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Import job is not terminal")
     if mode not in {"reparse", "resplit"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
     if artifact_job is None or artifact_job.paper_id != paper.id:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Selected artifacts must belong to this paper")
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Selected artifacts must belong to this paper",
+        )
     standard = await _artifact(db, parent.id, "standard_pdf")
     if mode == "reparse" and standard is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated standard PDF is required")
     markdown = content = raw = None
     if mode == "resplit":
-        markdown = await _artifact(db, artifact_job.id, "mineru_markdown", markdown_artifact_id)
-        content = await _artifact(db, artifact_job.id, "mineru_content_list")
-        raw = await _artifact(db, artifact_job.id, "mineru_raw_json")
+        markdown = await _artifact(
+            db,
+            artifact_job.id,
+            "mineru_markdown",
+            artifact_id=markdown_artifact_id,
+        )
+        if markdown is not None:
+            content = await _artifact(
+                db,
+                artifact_job.id,
+                "mineru_content_list",
+                artifact_version=markdown.artifact_version,
+            )
+            raw = await _artifact(
+                db,
+                artifact_job.id,
+                "mineru_raw_json",
+                artifact_version_prefix=f"{markdown.artifact_version}:",
+            )
         if markdown is None or content is None or raw is None:
-            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated MinerU artifacts are required")
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                "Validated MinerU artifacts are required",
+            )
     snapshot = await freeze_embedding_binding_snapshot(db)
     inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
     states = {}
@@ -52,34 +93,28 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
             "finished_at": datetime.now(timezone.utc).isoformat(),
             "error": None,
         }
-    child = ImportJob(batch_id=parent.batch_id, paper_id=parent.paper_id, job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit, parent_job_id=parent.id, status=ImportJobStatus.queued, current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting, stage_inputs=inputs, stage_states=states, stage_outputs={})
+    child = ImportJob(
+        batch_id=parent.batch_id,
+        paper_id=parent.paper_id,
+        job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit,
+        parent_job_id=parent.id,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting,
+        stage_inputs=inputs,
+        stage_states=states,
+        stage_outputs={},
+    )
     db.add(child)
     await db.flush()
     if mode == "reparse":
-        copied_standard = _copy_artifact(
-            child.id,
-            standard,
-            artifact_version="1",
-        )
+        copied_standard = _copy_artifact(child.id, standard, artifact_version="1")
         db.add(copied_standard)
         await db.flush()
         inputs["standard_file_id"] = str(copied_standard.file_id)
     else:
-        copied_markdown = _copy_artifact(
-            child.id,
-            markdown,
-            artifact_version="1",
-        )
-        copied_content = _copy_artifact(
-            child.id,
-            content,
-            artifact_version="1",
-        )
-        copied_raw = _copy_artifact(
-            child.id,
-            raw,
-            artifact_version="1:raw",
-        )
+        copied_markdown = _copy_artifact(child.id, markdown, artifact_version="1")
+        copied_content = _copy_artifact(child.id, content, artifact_version="1")
+        copied_raw = _copy_artifact(child.id, raw, artifact_version="1:raw")
         db.add_all([copied_markdown, copied_content, copied_raw])
         source_base_version = markdown.artifact_version
         images = (
@@ -87,9 +122,7 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
                 select(ProcessingArtifact).where(
                     ProcessingArtifact.import_job_id == artifact_job.id,
                     ProcessingArtifact.artifact_type == "mineru_image",
-                    ProcessingArtifact.artifact_version.like(
-                        f"{source_base_version}:%"
-                    ),
+                    ProcessingArtifact.artifact_version.like(f"{source_base_version}:%"),
                 )
             )
         ).all()
@@ -102,15 +135,46 @@ async def create_reprocess_job(db, *, job_id, mode, identity, source_job_id=None
                 )
             )
         await db.flush()
+        source = {
+            "source_job_id": str(artifact_job.id),
+            **_artifact_reference("source_markdown", markdown),
+            **_artifact_reference("source_content_list", content),
+            **_artifact_reference("source_raw_json", raw),
+            **_artifact_reference("copied_markdown", copied_markdown),
+            **_artifact_reference("copied_content_list", copied_content),
+            **_artifact_reference("copied_raw_json", copied_raw),
+        }
         inputs.update(
             {
+                "source_job_id": str(artifact_job.id),
+                "source_mineru_artifact_version": markdown.artifact_version,
+                "resplit_source": source,
                 "mineru_markdown_artifact_id": str(copied_markdown.id),
                 "mineru_content_list_artifact_id": str(copied_content.id),
                 "mineru_raw_json_artifact_id": str(copied_raw.id),
             }
         )
     child.stage_inputs = inputs
-    db.add(AuditEvent(entity_type="import_job", entity_id=child.id, action="import.reprocess_created", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=child.id, paper_id=child.paper_id, evidence={"mode": mode, "parent_job_id": str(parent.id)}))
+    audit_evidence = {"mode": mode, "parent_job_id": str(parent.id)}
+    if mode == "resplit":
+        audit_evidence.update(
+            {
+                "source_job_id": str(artifact_job.id),
+                "source_mineru_artifact_version": markdown.artifact_version,
+            }
+        )
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=child.id,
+            action="import.reprocess_created",
+            actor_user_id=identity.user_id,
+            actor_role=identity.role.value,
+            import_job_id=child.id,
+            paper_id=child.paper_id,
+            evidence=audit_evidence,
+        )
+    )
     await db.commit()
     return child
 
@@ -140,10 +204,35 @@ def _copy_artifact(job_id, source, *, artifact_version):
     )
 
 
-async def _artifact(db, job_id, artifact_type, artifact_id=None):
-    statement = select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job_id, ProcessingArtifact.artifact_type == artifact_type)
+def _artifact_reference(prefix, artifact):
+    return {
+        f"{prefix}_artifact_id": str(artifact.id),
+        f"{prefix}_artifact_version": artifact.artifact_version,
+        f"{prefix}_file_id": str(artifact.file_id),
+        f"{prefix}_checksum": artifact.checksum,
+    }
+
+
+async def _artifact(
+    db,
+    job_id,
+    artifact_type,
+    artifact_id=None,
+    artifact_version=None,
+    artifact_version_prefix=None,
+):
+    statement = select(ProcessingArtifact).where(
+        ProcessingArtifact.import_job_id == job_id,
+        ProcessingArtifact.artifact_type == artifact_type,
+    )
     if artifact_id is not None:
         statement = statement.where(ProcessingArtifact.id == artifact_id)
+    if artifact_version is not None:
+        statement = statement.where(ProcessingArtifact.artifact_version == artifact_version)
+    if artifact_version_prefix is not None:
+        statement = statement.where(
+            ProcessingArtifact.artifact_version.like(f"{artifact_version_prefix}%")
+        )
     artifact = await db.scalar(statement.order_by(ProcessingArtifact.created_at.desc()).limit(1))
     file_rec = await db.get(File, artifact.file_id) if artifact is not None else None
     if (

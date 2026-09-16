@@ -11,7 +11,7 @@ from typing import Any
 from app.services.zjw.parser import ParsedPaper, ParsedSourceQuestion, parse_zjw_html
 
 
-MARKER_VERSION = "zjw-question-markers-v1"
+MARKER_VERSION = "zjw-question-markers-v2"
 _TOKEN_SAFE_RE = re.compile(r"[^0-9A-Za-z_.:-]+")
 
 
@@ -114,12 +114,16 @@ def _render_template(
     font-weight: 700;
   }}
   .ma-marker {{
-    margin: 0;
-    color: #94a3b8;
+    margin: 0 0 3px;
+    padding: 2px 5px;
+    color: #0f172a;
+    background: #e2e8f0;
+    border-left: 3px solid #475569;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 7px;
-    line-height: 1.2;
-    letter-spacing: .02em;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.35;
+    letter-spacing: .04em;
   }}
   table {{ border-collapse: collapse; max-width: 100%; }}
   td, th {{ border: 1px solid #cbd5e1; padding: 2px 4px; }}
@@ -141,8 +145,8 @@ def _render_question(
     question: ParsedSourceQuestion,
     marker: dict[str, str | int | None],
 ) -> str:
-    begin_marker = _marker_line("MA_Q_BEGIN", marker)
-    end_marker = _marker_line("MA_Q_END", {"order": marker["order"]})
+    begin_marker = _marker_line("MAQBEGIN", marker)
+    end_marker = _marker_line("MAQEND", {"order": marker["order"]})
     title_parts = [f"题目 {marker['order']}"]
     if question.display_question_no:
         title_parts.append(f"题号 {question.display_question_no}")

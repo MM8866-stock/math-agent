@@ -12,7 +12,7 @@ import uuid
 from app.services.questions.normalization import answer_section_start
 
 
-RULE_VERSION = "zjw-paper-rules-v1"
+RULE_VERSION = "zjw-paper-rules-v2"
 _MAX_CANDIDATE_QUESTION_NO_LENGTH = 64
 _QUESTION_NO_TOKEN = r"(?:\d+|[一二三四五六七八九十百]+|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+|[IVXLCDM]+)"
 _SECTION_HEADING_RE = re.compile(
@@ -24,11 +24,22 @@ _SECTION_BOUNDARY_RE = re.compile(
     r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)"
     r"[^\S\n]*$"
 )
-_MARKER_BEGIN_RE = re.compile(r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?MA_Q_BEGIN\b[^\n]*$")
-_MARKER_END_RE = re.compile(r"(?mi)^[^\S\n]*(?:#{1,6}[^\S\n]*)?MA_Q_END\b[^\n]*$")
-_MARKER_LINE_RE = re.compile(r"(?i)^[^\S\n]*(?:#{1,6}[^\S\n]*)?MA_Q_(?:BEGIN|END)\b")
+_MARKER_SEPARATOR = r"(?:\\)?[_ \t]+"
+_LEGACY_MARKER_PREFIX = rf"MA{_MARKER_SEPARATOR}(?:Q|0){_MARKER_SEPARATOR}"
+_MARKER_BEGIN_TOKEN = rf"(?:MAQBEGIN|{_LEGACY_MARKER_PREFIX}BEGIN)"
+_MARKER_END_TOKEN = rf"(?:MAQEND|{_LEGACY_MARKER_PREFIX}END)"
+_MARKER_BEGIN_RE = re.compile(
+    rf"(?mi)^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?{_MARKER_BEGIN_TOKEN}\b[^\n]*$"
+)
+_MARKER_END_RE = re.compile(
+    rf"(?mi)^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?{_MARKER_END_TOKEN}\b[^\n]*$"
+)
+_MARKER_LINE_RE = re.compile(
+    rf"(?i)^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?(?:{_MARKER_BEGIN_TOKEN}|{_MARKER_END_TOKEN})\b"
+)
 _MARKER_KV_RE = re.compile(r"\b(order|no|external|paper|type)=([^\s]+)")
 _MARKER_TITLE_RE = re.compile(r"^[^\S\n]*(?:#{1,6}[^\S\n]*)?【题目标记】")
+
 class ZjwSourceQuestionLike(Protocol):
     id: uuid.UUID
     source_order: int
@@ -158,11 +169,38 @@ def split_pure_paper_questions(
 
 
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
-    """优先按 ZJW PDF marker 切分；无 marker 时回退行首题号规则。"""
+    """优先采用完整可信的 ZJW marker，否则回退至行首题号规则。"""
 
     marker_chunks = _split_marker_candidates(full_markdown)
-    if marker_chunks:
+    if _marker_chunks_are_reliable(marker_chunks) and _marker_stream_is_well_formed(
+        full_markdown, marker_chunks
+    ):
         return marker_chunks
+    line_chunks = _split_line_anchor_candidates(full_markdown)
+    if _MARKER_BEGIN_RE.search(full_markdown):
+        return _mark_marker_fallback(line_chunks)
+    return line_chunks
+
+
+def _mark_marker_fallback(chunks: list[StableSplitChunk]) -> list[StableSplitChunk]:
+    """保留 marker 异常事实，供上游在有预期清单时 fail-closed。"""
+
+    return [
+        StableSplitChunk(
+            question_no=chunk.question_no,
+            content_markdown=chunk.content_markdown,
+            markdown_span=chunk.markdown_span,
+            metadata={
+                **chunk.metadata,
+                "source": "zjw_marker_fallback",
+                "marker_validation": "failed",
+            },
+        )
+        for chunk in chunks
+    ]
+
+
+def _split_line_anchor_candidates(full_markdown: str) -> list[StableSplitChunk]:
     answer_start = answer_section_start(full_markdown)
     question_region_end = answer_start if answer_start is not None else len(full_markdown)
     question_region = full_markdown[:question_region_end]
@@ -182,12 +220,18 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
         if _is_persistable_question_anchor(marker)
         and not _is_section_heading(question_region, marker)
     ]
+    # 已有标准题号时，行首 (1)/(2) 是同一道大题的小问而不是新题。
+    standard_anchors = [
+        marker for marker in anchors if not marker.group(0).lstrip().startswith(("(", "（"))
+    ]
+    if standard_anchors:
+        anchors = standard_anchors
     if not anchors:
-        stripped = question_region.strip()
+        stripped = _clean_marker_content(question_region)
         if not stripped:
             return []
-        start = question_region.index(stripped)
-        return [StableSplitChunk(None, stripped, {"start": start, "end": start + len(stripped)})]
+        start = question_region.index(question_region.strip())
+        return [StableSplitChunk(None, stripped, {"start": start, "end": question_region_end})]
 
     section_boundaries = [match.start() for match in _SECTION_BOUNDARY_RE.finditer(question_region)]
     chunks: list[StableSplitChunk] = []
@@ -202,20 +246,25 @@ def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
         split_tail = _trailing_unnumbered_start(full_markdown[start:end]) if index == len(anchors) - 1 else None
         if split_tail is not None:
             end = start + split_tail
-        content = full_markdown[start:end].strip()
+        content = _clean_marker_content(full_markdown[start:end])
         question_no = _marker_question_no(anchor)
-        chunks.append(StableSplitChunk(question_no, content, {"start": start, "end": end}))
+        if content:
+            chunks.append(StableSplitChunk(question_no, content, {"start": start, "end": end}))
         if split_tail is not None:
             trailing_start = start + split_tail
-            trailing = full_markdown[trailing_start:question_region_end].strip()
-            actual_start = full_markdown.index(trailing, trailing_start)
-            chunks.append(
-                StableSplitChunk(
-                    None,
-                    trailing,
-                    {"start": actual_start, "end": actual_start + len(trailing)},
+            trailing_raw = full_markdown[trailing_start:question_region_end].strip()
+            if not trailing_raw:
+                continue
+            actual_start = full_markdown.index(trailing_raw, trailing_start)
+            trailing = _clean_marker_content(trailing_raw)
+            if trailing:
+                chunks.append(
+                    StableSplitChunk(
+                        None,
+                        trailing,
+                        {"start": actual_start, "end": actual_start + len(trailing_raw)},
+                    )
                 )
-            )
     return chunks
 
 
@@ -246,12 +295,82 @@ def _split_marker_candidates(full_markdown: str) -> list[StableSplitChunk]:
                 metadata={
                     "source": "zjw_question_marker",
                     "marker": values,
+                    "has_matching_end": end_marker is not None,
                     "marker_span": {"start": begin.start(), "end": span_end},
                     "content_span": {"start": begin.end(), "end": content_end},
                 },
             )
         )
     return chunks
+
+
+_TOP_LEVEL_QUESTION_NO_RE = re.compile(
+    r"(?m)^[^\S\n]*(?:第[^\S\n]*)?(\d+)[^\S\n]*[.．、)）]"
+)
+
+
+def top_level_question_numbers(markdown: str) -> list[str]:
+    """返回行首标准题号；不把 (1)/(2) 这类大题小问计为独立题。"""
+
+    return [match.group(1) for match in _TOP_LEVEL_QUESTION_NO_RE.finditer(markdown)]
+
+
+def _marker_chunks_are_reliable(chunks: list[StableSplitChunk]) -> bool:
+    """仅接受完整连续且每块不跨题的 marker 切分结果。"""
+
+    if not chunks:
+        return False
+    for expected_order, chunk in enumerate(chunks, start=1):
+        if chunk.metadata.get("has_matching_end") is not True:
+            return False
+        marker = chunk.metadata.get("marker")
+        if not isinstance(marker, dict):
+            return False
+        raw_order = marker.get("order")
+        if not isinstance(raw_order, str) or not raw_order.isdecimal():
+            return False
+        if int(raw_order) != expected_order:
+            return False
+        if chunk.question_no and chunk.question_no.isdecimal():
+            question_numbers = top_level_question_numbers(chunk.content_markdown)
+            if len(question_numbers) > 1:
+                return False
+            if question_numbers and int(question_numbers[0]) != int(chunk.question_no):
+                return False
+    return True
+
+
+def _marker_stream_is_well_formed(
+    full_markdown: str,
+    chunks: list[StableSplitChunk],
+) -> bool:
+    """要求 marker 流没有多余、错序或未配对的边界。"""
+
+    begins = list(_MARKER_BEGIN_RE.finditer(full_markdown))
+    ends = list(_MARKER_END_RE.finditer(full_markdown))
+    if len(begins) != len(chunks) or len(ends) != len(chunks):
+        return False
+    for expected_order, (begin, end, chunk) in enumerate(
+        zip(begins, ends, chunks, strict=True), start=1
+    ):
+        begin_values = _marker_values(begin.group(0))
+        end_values = _marker_values(end.group(0))
+        if (
+            begin_values.get("order") != str(expected_order)
+            or end_values.get("order") != str(expected_order)
+            or begin.start() >= end.start()
+            or chunk.markdown_span.get("start") != begin.start()
+            or chunk.markdown_span.get("end") != end.end()
+        ):
+            return False
+        content_span = chunk.metadata.get("content_span")
+        if (
+            not isinstance(content_span, dict)
+            or content_span.get("start") != begin.end()
+            or content_span.get("end") != end.start()
+        ):
+            return False
+    return True
 
 
 def _matching_end_marker(
