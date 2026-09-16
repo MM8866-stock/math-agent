@@ -39,6 +39,16 @@ _MARKER_LINE_RE = re.compile(
 )
 _MARKER_KV_RE = re.compile(r"\b(order|no|external|paper|type)=([^\s]+)")
 _MARKER_TITLE_RE = re.compile(r"^[^\S\n]*(?:#{1,6}[^\S\n]*)?【题目标记】")
+_LEGACY_MARKER_TOKEN_RE = re.compile(
+    rf"(?i){_LEGACY_MARKER_PREFIX}(?:BEGIN|END)\b[^\n]*"
+)
+_LEGACY_MARKER_DOCUMENT_RE = re.compile(
+    rf"(?i){_LEGACY_MARKER_PREFIX}(?:BEGIN|END)\b"
+)
+_LEGACY_TEXT_FENCE_RE = re.compile(
+    r"^[^\S\n]*```(?:txt)?[^\S\n]*$", re.IGNORECASE
+)
+_LEGACY_TEXT_FENCE_CLOSE_RE = re.compile(r"^[^\S\n]*```[^\S\n]*$")
 
 class ZjwSourceQuestionLike(Protocol):
     id: uuid.UUID
@@ -171,12 +181,19 @@ def split_pure_paper_questions(
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
     """优先采用完整可信的 ZJW marker，否则回退至行首题号规则。"""
 
-    marker_chunks = _split_marker_candidates(full_markdown)
+    legacy_marker_context = bool(_LEGACY_MARKER_DOCUMENT_RE.search(full_markdown))
+    marker_chunks = _split_marker_candidates(
+        full_markdown,
+        clean_legacy_wrappers=legacy_marker_context,
+    )
     if _marker_chunks_are_reliable(marker_chunks) and _marker_stream_is_well_formed(
         full_markdown, marker_chunks
     ):
         return marker_chunks
-    line_chunks = _split_line_anchor_candidates(full_markdown)
+    line_chunks = _split_line_anchor_candidates(
+        full_markdown,
+        clean_legacy_wrappers=legacy_marker_context,
+    )
     if _MARKER_BEGIN_RE.search(full_markdown):
         return _mark_marker_fallback(line_chunks)
     return line_chunks
@@ -200,7 +217,11 @@ def _mark_marker_fallback(chunks: list[StableSplitChunk]) -> list[StableSplitChu
     ]
 
 
-def _split_line_anchor_candidates(full_markdown: str) -> list[StableSplitChunk]:
+def _split_line_anchor_candidates(
+    full_markdown: str,
+    *,
+    clean_legacy_wrappers: bool = False,
+) -> list[StableSplitChunk]:
     answer_start = answer_section_start(full_markdown)
     question_region_end = answer_start if answer_start is not None else len(full_markdown)
     question_region = full_markdown[:question_region_end]
@@ -227,7 +248,10 @@ def _split_line_anchor_candidates(full_markdown: str) -> list[StableSplitChunk]:
     if standard_anchors:
         anchors = standard_anchors
     if not anchors:
-        stripped = _clean_marker_content(question_region)
+        stripped = _clean_marker_content(
+            question_region,
+            clean_legacy_wrappers=clean_legacy_wrappers,
+        )
         if not stripped:
             return []
         start = question_region.index(question_region.strip())
@@ -246,7 +270,10 @@ def _split_line_anchor_candidates(full_markdown: str) -> list[StableSplitChunk]:
         split_tail = _trailing_unnumbered_start(full_markdown[start:end]) if index == len(anchors) - 1 else None
         if split_tail is not None:
             end = start + split_tail
-        content = _clean_marker_content(full_markdown[start:end])
+        content = _clean_marker_content(
+            full_markdown[start:end],
+            clean_legacy_wrappers=clean_legacy_wrappers,
+        )
         question_no = _marker_question_no(anchor)
         if content:
             chunks.append(StableSplitChunk(question_no, content, {"start": start, "end": end}))
@@ -256,7 +283,10 @@ def _split_line_anchor_candidates(full_markdown: str) -> list[StableSplitChunk]:
             if not trailing_raw:
                 continue
             actual_start = full_markdown.index(trailing_raw, trailing_start)
-            trailing = _clean_marker_content(trailing_raw)
+            trailing = _clean_marker_content(
+                trailing_raw,
+                clean_legacy_wrappers=clean_legacy_wrappers,
+            )
             if trailing:
                 chunks.append(
                     StableSplitChunk(
@@ -268,7 +298,11 @@ def _split_line_anchor_candidates(full_markdown: str) -> list[StableSplitChunk]:
     return chunks
 
 
-def _split_marker_candidates(full_markdown: str) -> list[StableSplitChunk]:
+def _split_marker_candidates(
+    full_markdown: str,
+    *,
+    clean_legacy_wrappers: bool = False,
+) -> list[StableSplitChunk]:
     begins = list(_MARKER_BEGIN_RE.finditer(full_markdown))
     if not begins:
         return []
@@ -283,7 +317,10 @@ def _split_marker_candidates(full_markdown: str) -> list[StableSplitChunk]:
             order=values.get("order"),
         )
         content_end = end_marker.start() if end_marker else next_begin_start
-        content = _clean_marker_content(full_markdown[begin.end() : content_end])
+        content = _clean_marker_content(
+            full_markdown[begin.end() : content_end],
+            clean_legacy_wrappers=clean_legacy_wrappers,
+        )
         if not content:
             continue
         span_end = end_marker.end() if end_marker else content_end
@@ -397,15 +434,28 @@ def _marker_question_no_value(value: str | None) -> str | None:
     return value if len(value) <= _MAX_CANDIDATE_QUESTION_NO_LENGTH else None
 
 
-def _clean_marker_content(markdown: str) -> str:
-    lines: list[str] = []
-    previous_blank = False
+def _clean_marker_content(
+    markdown: str,
+    *,
+    clean_legacy_wrappers: bool = False,
+) -> str:
+    prepared_lines: list[str] = []
     for line in markdown.splitlines():
         stripped = line.strip()
         plain = stripped.strip("*_` ")
         if _MARKER_LINE_RE.match(plain) or _MARKER_TITLE_RE.match(plain):
+            prepared_lines.append("")
             continue
-        if not stripped:
+        if clean_legacy_wrappers:
+            line = _LEGACY_MARKER_TOKEN_RE.sub("", line).replace("\\_", "_").rstrip()
+        prepared_lines.append(line)
+    if clean_legacy_wrappers:
+        prepared_lines = _strip_empty_legacy_text_fences(prepared_lines)
+
+    lines: list[str] = []
+    previous_blank = False
+    for line in prepared_lines:
+        if not line.strip():
             if lines and not previous_blank:
                 lines.append("")
             previous_blank = True
@@ -413,6 +463,28 @@ def _clean_marker_content(markdown: str) -> str:
         lines.append(line)
         previous_blank = False
     return "\n".join(lines).strip()
+
+
+def _strip_empty_legacy_text_fences(lines: list[str]) -> list[str]:
+    """删除仅包裹已去除 marker/title 的历史 ``txt`` 围栏。"""
+
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if _LEGACY_TEXT_FENCE_RE.fullmatch(line):
+            closing_index = index + 1
+            while closing_index < len(lines) and not lines[closing_index].strip():
+                closing_index += 1
+            if (
+                closing_index < len(lines)
+                and _LEGACY_TEXT_FENCE_CLOSE_RE.fullmatch(lines[closing_index])
+            ):
+                index = closing_index + 1
+                continue
+        kept.append(line)
+        index += 1
+    return kept
 
 
 def _is_section_heading(markdown: str, marker: re.Match[str]) -> bool:
@@ -452,7 +524,15 @@ def _trailing_unnumbered_start(chunk: str) -> int | None:
         return None
     last = paragraphs[-1]
     text = last.group(1).strip()
-    if not text or re.match(r"^[A-HＡ-Ｈ]\s*[.．、:)）]", text) or text.startswith(("$", "\\[", "![]")):
+    if (
+        not text
+        or re.match(r"^[A-HＡ-Ｈ]\s*[.．、:)）]", text)
+        or re.match(
+            rf"^[（(][^\S\n]*{_QUESTION_NO_TOKEN}[^\S\n]*[）)]",
+            text,
+        )
+        or text.startswith(("$", "\\[", "![]"))
+    ):
         return None
     return last.start(1)
 
