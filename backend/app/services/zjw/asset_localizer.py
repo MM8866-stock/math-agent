@@ -2,36 +2,74 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
+import fitz
 import httpx
 from bs4 import BeautifulSoup, Tag
 
-from app.services.zjw.html_sanitizer import is_allowed_asset_url, sanitize_html_fragment
+from app.services.safe_http import (
+    PinnedAsyncHTTPTransport,
+    PublicResolver,
+    SystemPublicResolver,
+    resolve_public_https_target,
+)
+from app.services.zjw.html_sanitizer import (
+    MISSING_ASSET_ATTR,
+    MISSING_ASSET_REASON_ATTR,
+    MISSING_ASSET_REASONS,
+    is_allowed_asset_url,
+    sanitize_html_fragment,
+)
+from app.services.zjw.url_rules import APPROVED_ASSET_HOSTS
 
 
 class ZjwAssetLocalizationError(ValueError):
     """Raised when a render asset cannot be localized safely."""
 
 
+class ZjwAssetLocalizationCancelled(ZjwAssetLocalizationError):
+    """Raised when a cancelled import stops asset inlining."""
+
+
+class _InlineBudgetExceeded(ZjwAssetLocalizationError):
+    """Raised when an aggregate inlining resource limit is exhausted."""
+
+
+class _InlineDeadlineExceeded(ZjwAssetLocalizationError):
+    """Raised when the aggregate inlining deadline is exhausted."""
+
+
+@dataclass
+class _DownloadTally:
+    """Bytes received by one default fetch, including failed responses."""
+
+    received_bytes: int = 0
+
+
 AssetDownloader = Callable[[str], bytes]
 InlineAssetFetcher = Callable[[str], "FetchedAsset"]
 
-# 单图与整卷预算：一份试卷可能有上百张公式图，必须同时挡住超大单图和总量膨胀。
+# 题图被嵌入 HTML 后会有 base64 膨胀；限制原始下载、最终 data URI 和总工作时间。
+DEFAULT_INLINE_ASSET_TIMEOUT_SECONDS = 10.0
+MAX_INLINE_TOTAL_SECONDS = 120.0
 MAX_INLINE_ASSET_BYTES = 2 * 1024 * 1024
 MAX_INLINE_TOTAL_BYTES = 48 * 1024 * 1024
-MAX_INLINE_REDIRECTS = 3
+MAX_INLINE_RENDER_BYTES = 64 * 1024 * 1024
+MAX_INLINE_IMAGE_REFERENCES = 200
+MAX_INLINE_UNIQUE_ASSETS = 160
+MAX_INLINE_IMAGE_PIXELS = 16_000_000
 ALLOWED_ASSET_MEDIA_TYPES = {
     "image/gif",
     "image/jpeg",
     "image/png",
-    "image/svg+xml",
     "image/webp",
 }
 
@@ -61,7 +99,7 @@ class LocalizedHtml:
         return {
             "assets": [
                 {
-                    "source_url": asset.source_url,
+                    "source_url": _redacted(asset.source_url),
                     "relative_path": asset.relative_path,
                     "sha256": asset.sha256,
                     "byte_size": asset.byte_size,
@@ -100,7 +138,7 @@ def localize_html_assets(
             payload = fetch(source_url)
             localized = _write_asset(source_url, payload, asset_dir=asset_dir)
         except Exception as exc:
-            warning = f"asset_localize_failed:{source_url}"
+            warning = f"asset_localize_failed:{_redacted(source_url)}"
             if fail_on_missing:
                 raise ZjwAssetLocalizationError(warning) from exc
             warnings.append(warning)
@@ -129,19 +167,10 @@ def localize_html_assets(
 
 
 def _download_asset(url: str) -> bytes:
-    last_error: Exception | None = None
-    for attempt in range(3):
-        try:
-            response = httpx.get(url, timeout=30.0, follow_redirects=True)
-            response.raise_for_status()
-            return response.content
-        except httpx.HTTPError as exc:
-            last_error = exc
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
-    if last_error is not None:
-        raise last_error
-    raise ZjwAssetLocalizationError(f"asset_download_failed:{url}")
+    """Compatibility downloader backed by the same pinned transport as inlining."""
+
+    _, payload = _validated_fetched_asset(_fetch_inline_asset(url))
+    return payload
 
 
 def _write_asset(source_url: str, payload: bytes, *, asset_dir: Path) -> LocalizedAsset:
@@ -200,7 +229,7 @@ def _require_inside(path: Path, base: Path) -> None:
 
 @dataclass(frozen=True)
 class FetchedAsset:
-    """One asset payload fetched for inlining."""
+    """One validated image payload fetched for inlining."""
 
     content: bytes
     media_type: str
@@ -222,8 +251,10 @@ class InlinedHtml:
 
     html: str
     assets: list[InlinedAsset] = field(default_factory=list)
+    # 为避免签名 query 落库，此处只保存 host + path 的脱敏标识。
     missing_source_urls: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    render_byte_size: int = 0
 
     @property
     def manifest(self) -> dict:
@@ -234,6 +265,7 @@ class InlinedHtml:
             "inlined_count": len(self.assets),
             "missing_count": len(self.missing_source_urls),
             "total_byte_size": sum(asset.byte_size for asset in self.assets),
+            "render_byte_size": self.render_byte_size,
             "assets": [
                 {
                     "source_url": asset.source_url,
@@ -248,126 +280,560 @@ class InlinedHtml:
         }
 
 
+class SafeAssetFetcher:
+    """Synchronously expose an HTTPS-only, public-IP-pinned image fetcher."""
+
+    def __init__(
+        self,
+        *,
+        resolver: PublicResolver | None = None,
+        timeout_seconds: float = DEFAULT_INLINE_ASSET_TIMEOUT_SECONDS,
+    ) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("inline asset timeout must be positive")
+        self._resolver = resolver or SystemPublicResolver()
+        self._timeout_seconds = float(timeout_seconds)
+
+    def __call__(
+        self,
+        url: str,
+        *,
+        deadline: float | None = None,
+        max_bytes: int | None = None,
+        validate_payload: bool = True,
+        _tally: _DownloadTally | None = None,
+    ) -> FetchedAsset:
+        return _run_asset_coroutine(
+            self.fetch(
+                url,
+                deadline=deadline,
+                max_bytes=max_bytes,
+                validate_payload=validate_payload,
+                _tally=_tally,
+            )
+        )
+
+    async def fetch(
+        self,
+        url: str,
+        *,
+        deadline: float | None = None,
+        max_bytes: int | None = None,
+        validate_payload: bool = True,
+        _tally: _DownloadTally | None = None,
+    ) -> FetchedAsset:
+        """Fetch one image within a deadline that covers DNS through body read."""
+
+        now = time.monotonic()
+        effective_deadline = now + self._timeout_seconds if deadline is None else deadline
+        remaining_seconds = effective_deadline - now
+        if remaining_seconds <= 0:
+            raise _InlineDeadlineExceeded("inline asset deadline exceeded")
+        request_timeout = min(self._timeout_seconds, remaining_seconds)
+        remaining_bytes = MAX_INLINE_TOTAL_BYTES if max_bytes is None else max_bytes
+        if remaining_bytes <= 0:
+            raise _InlineBudgetExceeded("inline asset total budget exceeded")
+        tally = _tally if _tally is not None else _DownloadTally()
+        try:
+            return await asyncio.wait_for(
+                self._fetch_once(
+                    url,
+                    timeout_seconds=request_timeout,
+                    remaining_bytes=remaining_bytes,
+                    validate_payload=validate_payload,
+                    tally=tally,
+                ),
+                timeout=request_timeout,
+            )
+        except TimeoutError as exc:
+            raise _InlineDeadlineExceeded("inline asset fetch timed out") from exc
+
+    async def _fetch_once(
+        self,
+        url: str,
+        *,
+        timeout_seconds: float,
+        remaining_bytes: int,
+        validate_payload: bool,
+        tally: _DownloadTally,
+    ) -> FetchedAsset:
+        if not is_allowed_asset_url(url):
+            raise ZjwAssetLocalizationError("inline asset URL is not allowed")
+        target = await resolve_public_https_target(
+            url,
+            resolver=self._resolver,
+            approved_hosts=set(APPROVED_ASSET_HOSTS),
+        )
+        transport = PinnedAsyncHTTPTransport(target)
+        headers = {
+            "Accept": "image/png,image/jpeg,image/gif,image/webp;q=0.9",
+            "Accept-Encoding": "identity",
+            "User-Agent": "MathAgent-ZJW-Asset/1.0",
+        }
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(timeout_seconds),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            async with client.stream(
+                "GET",
+                target.url,
+                auth=None,
+                headers=headers,
+                follow_redirects=False,
+            ) as response:
+                # 静态公式 URL 本身是确定地址；禁重定向可避免重定向链绕过 IP 钉扎。
+                if response.is_redirect:
+                    raise ZjwAssetLocalizationError("inline asset redirect is not allowed")
+                response.raise_for_status()
+                content_encoding = response.headers.get("content-encoding", "identity").lower()
+                if content_encoding not in {"", "identity"}:
+                    raise ZjwAssetLocalizationError("inline asset compression is not allowed")
+                media_type = _validated_media_type(response.headers.get("content-type", ""))
+                declared = response.headers.get("content-length")
+                if declared is not None:
+                    try:
+                        declared_size = int(declared)
+                    except ValueError as exc:
+                        raise ZjwAssetLocalizationError(
+                            "inline asset invalid content length"
+                        ) from exc
+                    if declared_size < 1:
+                        raise ZjwAssetLocalizationError("inline asset invalid content length")
+                    if declared_size > MAX_INLINE_ASSET_BYTES:
+                        raise ZjwAssetLocalizationError("inline asset too large")
+                    if declared_size > remaining_bytes:
+                        raise _InlineBudgetExceeded("inline asset total budget exceeded")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    tally.received_bytes += len(chunk)
+                    next_size = len(body) + len(chunk)
+                    if next_size > remaining_bytes:
+                        raise _InlineBudgetExceeded("inline asset total budget exceeded")
+                    if next_size > MAX_INLINE_ASSET_BYTES:
+                        raise ZjwAssetLocalizationError("inline asset too large")
+                    body.extend(chunk)
+        fetched = FetchedAsset(content=bytes(body), media_type=media_type)
+        if validate_payload:
+            _validated_fetched_asset(fetched)
+        return fetched
+
+
 def inline_html_assets(
     html: str,
     *,
     base_url: str | None,
     fetcher: InlineAssetFetcher | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
 ) -> InlinedHtml:
-    """Rewrite remote ``img`` sources into ``data:`` URIs for offline rendering.
+    """Rewrite permitted images into bounded ``data:`` URIs for offline rendering.
 
-    渲染器按设计不允许任何 http(s) 请求，因此公式与配图必须在后端取回后内联。
-    取不到的图片降级为占位图并记录事实，保证整卷仍能出 PDF 而不是整份失败。
+    所有远程请求都由 ``SafeAssetFetcher`` 经过公网 IP 钉扎后取回；渲染器始终
+    只接收 ``data:`` 图片。通用函数保留缺图占位与事实记录，标准 PDF 阶段会将
+    任意缺图升级为可重试失败，避免发布公式不完整的 PDF。
     """
 
+    deadline = time.monotonic() + MAX_INLINE_TOTAL_SECONDS
     soup = BeautifulSoup(html or "", "html.parser")
-    fetch = fetcher or _fetch_inline_asset
+    images = list(soup.find_all("img"))
+    if len(images) > MAX_INLINE_IMAGE_REFERENCES:
+        raise ZjwAssetLocalizationError("too many inline image references")
+    render_byte_size = len(str(soup).encode("utf-8"))
+    if render_byte_size > MAX_INLINE_RENDER_BYTES:
+        raise _InlineBudgetExceeded("inline render budget exceeded")
+
+    # Only the production default receives budget keywords. Injected fakes keep the
+    # historical single-positional-argument callable contract.
+    safe_fetcher = SafeAssetFetcher() if fetcher is None else None
+    fetch = fetcher if fetcher is not None else safe_fetcher
+    if fetch is None:  # pragma: no cover - keeps the type narrowing explicit
+        raise ZjwAssetLocalizationError("inline asset fetcher is unavailable")
     inlined_by_url: dict[str, InlinedAsset] = {}
     data_uri_by_url: dict[str, str] = {}
+    requested_urls: set[str] = set()
+    missing_keys: set[str] = set()
     missing_source_urls: list[str] = []
     warnings: list[str] = []
-    total_bytes = 0
+    downloaded_bytes = 0
 
-    for img in soup.find_all("img"):
+    def ensure_deadline() -> None:
+        if time.monotonic() >= deadline:
+            raise _InlineDeadlineExceeded("inline asset deadline exceeded")
+
+    def replace_img_src(img: Tag, source: str, *, missing_reason: str | None = None) -> None:
+        nonlocal render_byte_size
+
+        old_tag_size = len(str(img).encode("utf-8"))
+        img["src"] = source
+        if missing_reason is not None:
+            _mark_missing_img(img, reason=missing_reason)
+        new_tag_size = len(str(img).encode("utf-8"))
+        next_render_size = render_byte_size - old_tag_size + new_tag_size
+        if next_render_size > MAX_INLINE_RENDER_BYTES:
+            raise _InlineBudgetExceeded("inline render budget exceeded")
+        render_byte_size = next_render_size
+
+    def ensure_data_uri_fits(img: Tag, data_uri_size: int) -> None:
+        """Reject an obvious overflow before allocating the base64 string."""
+
+        nonlocal render_byte_size
+
+        if data_uri_size > MAX_INLINE_RENDER_BYTES:
+            raise _InlineBudgetExceeded("inline render budget exceeded")
+        old_tag_size = len(str(img).encode("utf-8"))
+        old_src = img.attrs.get("src")
+        had_src = "src" in img.attrs
+        img["src"] = ""
+        empty_src_tag_size = len(str(img).encode("utf-8"))
+        if had_src:
+            img.attrs["src"] = old_src
+        else:
+            del img.attrs["src"]
+        projected_size = (
+            render_byte_size - old_tag_size + empty_src_tag_size + data_uri_size
+        )
+        if projected_size > MAX_INLINE_RENDER_BYTES:
+            raise _InlineBudgetExceeded("inline render budget exceeded")
+
+    def mark_missing(
+        img: Tag,
+        key: str,
+        source: str,
+        warning: str,
+        *,
+        reason: str,
+        redacted_source: str | None = None,
+    ) -> None:
+        placeholder = _missing_asset_data_uri(source)
+        replace_img_src(img, placeholder, missing_reason=reason)
+        if key not in missing_keys:
+            missing_keys.add(key)
+            missing_source_urls.append(redacted_source or _redacted(source))
+            warnings.append(warning)
+
+    for image_index, img in enumerate(images, start=1):
+        ensure_deadline()
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwAssetLocalizationCancelled("inline assets cancelled")
+
+        marker = str(img.get(MISSING_ASSET_ATTR) or "").strip().lower()
+        if marker == "true":
+            marker_reason = str(img.get(MISSING_ASSET_REASON_ATTR) or "").strip().lower()
+            if marker_reason not in MISSING_ASSET_REASONS:
+                marker_reason = "missing_src"
+            safe_source = f"sanitized-image:{marker_reason}:{image_index}"
+            mark_missing(
+                img,
+                f"sanitized:{image_index}",
+                safe_source,
+                f"inline_asset_sanitizer_rejected:{marker_reason}",
+                reason=marker_reason,
+                redacted_source=f"sanitized-image/{marker_reason}/{image_index}",
+            )
+            continue
+
         raw_src = str(img.get("src") or "").strip()
-        if not raw_src or raw_src.lower().startswith("data:"):
+        if not raw_src:
+            safe_source = f"missing-image-source:{image_index}"
+            mark_missing(
+                img,
+                f"missing-src:{image_index}",
+                safe_source,
+                "inline_asset_missing_source",
+                reason="missing_src",
+                redacted_source=f"missing-image-source/{image_index}",
+            )
             continue
-        resolved = urljoin(base_url, raw_src) if base_url else raw_src
-        if resolved in data_uri_by_url:
-            img["src"] = data_uri_by_url[resolved]
+        if raw_src.lower().startswith("data:"):
+            source_digest = hashlib.sha256(raw_src.encode("utf-8")).hexdigest()
+            safe_source = f"embedded-data-uri:{source_digest}"
+            mark_missing(
+                img,
+                f"data:{source_digest}",
+                safe_source,
+                "inline_asset_embedded_data_uri",
+                reason="unsafe_scheme",
+                redacted_source=f"embedded-data-uri/{source_digest[:12]}",
+            )
             continue
-        if resolved in missing_source_urls:
-            img["src"] = _missing_asset_data_uri(resolved)
-            _mark_missing_img(img)
-            continue
+
+        resolved = _normalized_asset_url(raw_src, base_url=base_url)
         if not is_allowed_asset_url(resolved):
-            warnings.append(f"inline_asset_blocked:{_redacted(resolved)}")
-            missing_source_urls.append(resolved)
-            img["src"] = _missing_asset_data_uri(resolved)
-            _mark_missing_img(img)
+            mark_missing(
+                img,
+                resolved,
+                resolved,
+                f"inline_asset_blocked:{_redacted(resolved)}",
+                reason="unsupported_url",
+            )
             continue
-        if total_bytes >= MAX_INLINE_TOTAL_BYTES:
-            warnings.append(f"inline_asset_budget_exceeded:{_redacted(resolved)}")
-            missing_source_urls.append(resolved)
-            img["src"] = _missing_asset_data_uri(resolved)
-            _mark_missing_img(img)
+        if resolved in data_uri_by_url:
+            data_uri = data_uri_by_url[resolved]
+            ensure_data_uri_fits(img, len(data_uri))
+            replace_img_src(img, data_uri)
             continue
+        if resolved in missing_keys:
+            mark_missing(
+                img,
+                resolved,
+                resolved,
+                f"inline_asset_failed:{_redacted(resolved)}",
+                reason="fetch_failed",
+            )
+            continue
+
+        if len(requested_urls) >= MAX_INLINE_UNIQUE_ASSETS:
+            raise ZjwAssetLocalizationError("too many inline image URLs")
+        requested_urls.add(resolved)
+        remaining_bytes = MAX_INLINE_TOTAL_BYTES - downloaded_bytes
+        if remaining_bytes <= 0:
+            raise _InlineBudgetExceeded("inline asset total budget exceeded")
+
+        tally: _DownloadTally | None = None
         try:
-            fetched = fetch(resolved)
-        except Exception:
-            warnings.append(f"inline_asset_failed:{_redacted(resolved)}")
-            missing_source_urls.append(resolved)
-            img["src"] = _missing_asset_data_uri(resolved)
-            _mark_missing_img(img)
+            if safe_fetcher is not None:
+                tally = _DownloadTally()
+                try:
+                    fetched = safe_fetcher(
+                        resolved,
+                        deadline=deadline,
+                        max_bytes=remaining_bytes,
+                        validate_payload=False,
+                        _tally=tally,
+                    )
+                finally:
+                    downloaded_bytes += tally.received_bytes
+            else:
+                fetched = fetch(resolved)
+                downloaded_bytes += len(_fetched_payload_bytes(fetched))
+            if downloaded_bytes > MAX_INLINE_TOTAL_BYTES:
+                raise _InlineBudgetExceeded("inline asset total budget exceeded")
+            ensure_deadline()
+            if cancel_requested is not None and cancel_requested():
+                raise ZjwAssetLocalizationCancelled("inline assets cancelled")
+            media_type, payload = _validated_fetched_asset(fetched)
+            ensure_deadline()
+            data_uri_size = len(f"data:{media_type};base64,") + 4 * (
+                (len(payload) + 2) // 3
+            )
+            ensure_data_uri_fits(img, data_uri_size)
+            encoded = base64.b64encode(payload).decode("ascii")
+            data_uri = f"data:{media_type};base64,{encoded}"
+        except (
+            _InlineBudgetExceeded,
+            _InlineDeadlineExceeded,
+            ZjwAssetLocalizationCancelled,
+        ):
+            raise
+        except Exception as exc:
+            if downloaded_bytes > MAX_INLINE_TOTAL_BYTES:
+                raise _InlineBudgetExceeded(
+                    "inline asset total budget exceeded"
+                ) from exc
+            ensure_deadline()
+            mark_missing(
+                img,
+                resolved,
+                resolved,
+                f"inline_asset_failed:{_redacted(resolved)}",
+                reason="fetch_failed",
+            )
             continue
-        encoded = base64.b64encode(fetched.content).decode("ascii")
-        data_uri = f"data:{fetched.media_type};base64,{encoded}"
+
         inlined_by_url[resolved] = InlinedAsset(
-            source_url=resolved,
-            media_type=fetched.media_type,
-            sha256=hashlib.sha256(fetched.content).hexdigest(),
-            byte_size=len(fetched.content),
+            source_url=_redacted(resolved),
+            media_type=media_type,
+            sha256=hashlib.sha256(payload).hexdigest(),
+            byte_size=len(payload),
         )
         data_uri_by_url[resolved] = data_uri
-        total_bytes += len(fetched.content)
-        img["src"] = data_uri
+        replace_img_src(img, data_uri)
 
+    rendered_html = str(soup)
+    final_render_byte_size = len(rendered_html.encode("utf-8"))
+    if final_render_byte_size > MAX_INLINE_RENDER_BYTES:
+        raise _InlineBudgetExceeded("inline render budget exceeded")
     return InlinedHtml(
-        html=str(soup),
+        html=rendered_html,
         assets=list(inlined_by_url.values()),
         missing_source_urls=missing_source_urls,
         warnings=warnings,
+        render_byte_size=final_render_byte_size,
     )
 
 
 def _fetch_inline_asset(url: str) -> FetchedAsset:
-    """Fetch one image, re-checking the host allowlist on every redirect hop."""
+    """Fetch one asset through the safe default transport."""
 
-    current = url
-    for _ in range(MAX_INLINE_REDIRECTS + 1):
-        if not is_allowed_asset_url(current):
-            raise ZjwAssetLocalizationError("inline asset host not allowed")
-        with httpx.stream(
-            "GET",
-            current,
-            timeout=30.0,
-            follow_redirects=False,
-        ) as response:
-            if response.is_redirect:
-                location = response.headers.get("location", "")
-                if not location:
-                    raise ZjwAssetLocalizationError("inline asset redirect missing location")
-                current = urljoin(current, location)
-                continue
-            response.raise_for_status()
-            media_type = _validated_media_type(response.headers.get("content-type", ""))
-            declared = response.headers.get("content-length")
-            if declared is not None and declared.isdigit():
-                if int(declared) > MAX_INLINE_ASSET_BYTES:
-                    raise ZjwAssetLocalizationError("inline asset too large")
-            chunks: list[bytes] = []
-            size = 0
-            for chunk in response.iter_bytes():
-                size += len(chunk)
-                if size > MAX_INLINE_ASSET_BYTES:
-                    raise ZjwAssetLocalizationError("inline asset too large")
-                chunks.append(chunk)
-            payload = b"".join(chunks)
-            if not payload:
-                raise ZjwAssetLocalizationError("inline asset empty")
-            return FetchedAsset(content=payload, media_type=media_type)
-    raise ZjwAssetLocalizationError("inline asset too many redirects")
+    return SafeAssetFetcher()(url)
+
+
+def _run_asset_coroutine(awaitable) -> FetchedAsset:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(awaitable)
+    awaitable.close()
+    raise ZjwAssetLocalizationError("inline asset fetch cannot run inside an event loop")
+
+
+def _fetched_payload_bytes(fetched: FetchedAsset) -> bytes:
+    try:
+        payload = fetched.content
+    except AttributeError as exc:
+        raise ZjwAssetLocalizationError("inline asset payload is missing") from exc
+    if not isinstance(payload, bytes):
+        raise ZjwAssetLocalizationError("inline asset payload must be bytes")
+    return payload
+
+
+def _validated_fetched_asset(fetched: FetchedAsset) -> tuple[str, bytes]:
+    payload = _fetched_payload_bytes(fetched)
+    media_type = _validated_media_type(fetched.media_type)
+    if not payload or len(payload) > MAX_INLINE_ASSET_BYTES:
+        raise ZjwAssetLocalizationError("inline asset invalid size")
+    _validate_image_payload(payload, media_type)
+    return media_type, payload
 
 
 def _validated_media_type(content_type: str) -> str:
+    if not isinstance(content_type, str):
+        raise ZjwAssetLocalizationError("inline asset media type not allowed")
     media_type = content_type.split(";", 1)[0].strip().lower()
     if media_type not in ALLOWED_ASSET_MEDIA_TYPES:
         raise ZjwAssetLocalizationError("inline asset media type not allowed")
     return media_type
 
 
-def _mark_missing_img(img: Tag) -> None:
-    img["data-zjw-missing-asset"] = "true"
+def _validate_image_payload(payload: bytes, media_type: str) -> None:
+    dimensions = _image_dimensions(payload, media_type)
+    if dimensions is None:
+        raise ZjwAssetLocalizationError("inline asset image payload is invalid")
+    width, height = dimensions
+    if width < 1 or height < 1 or width * height > MAX_INLINE_IMAGE_PIXELS:
+        raise ZjwAssetLocalizationError("inline asset image dimensions are invalid")
+    if not _has_complete_image_container(payload, media_type):
+        raise ZjwAssetLocalizationError("inline asset image payload is truncated")
+
+    try:
+        pixmap = fitz.Pixmap(payload)
+        decoded_width, decoded_height = pixmap.width, pixmap.height
+    except Exception as exc:
+        raise ZjwAssetLocalizationError("inline asset image decode failed") from exc
+    if (
+        decoded_width < 1
+        or decoded_height < 1
+        or decoded_width * decoded_height > MAX_INLINE_IMAGE_PIXELS
+    ):
+        raise ZjwAssetLocalizationError("inline asset decoded dimensions are invalid")
+
+
+def _has_complete_image_container(payload: bytes, media_type: str) -> bool:
+    if media_type == "image/png":
+        return payload.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")
+    if media_type == "image/jpeg":
+        return payload.endswith(b"\xff\xd9")
+    if media_type == "image/gif":
+        return payload.endswith(b";")
+    if media_type == "image/webp":
+        declared_size = int.from_bytes(payload[4:8], "little") + 8
+        return len(payload) >= 12 and declared_size == len(payload)
+    return False
+
+
+def _image_dimensions(payload: bytes, media_type: str) -> tuple[int, int] | None:
+    if media_type == "image/png":
+        if (
+            len(payload) < 33
+            or payload[:8] != b"\x89PNG\r\n\x1a\n"
+            or payload[8:16] != b"\x00\x00\x00\rIHDR"
+        ):
+            return None
+        return int.from_bytes(payload[16:20], "big"), int.from_bytes(payload[20:24], "big")
+    if media_type == "image/gif":
+        if len(payload) < 10 or payload[:6] not in {b"GIF87a", b"GIF89a"}:
+            return None
+        return int.from_bytes(payload[6:8], "little"), int.from_bytes(payload[8:10], "little")
+    if media_type == "image/jpeg":
+        return _jpeg_dimensions(payload)
+    if media_type == "image/webp":
+        return _webp_dimensions(payload)
+    return None
+
+
+def _jpeg_dimensions(payload: bytes) -> tuple[int, int] | None:
+    if len(payload) < 4 or payload[:2] != b"\xff\xd8":
+        return None
+    position = 2
+    while position < len(payload):
+        while position < len(payload) and payload[position] == 0xFF:
+            position += 1
+        if position >= len(payload):
+            return None
+        marker = payload[position]
+        position += 1
+        if marker in {0xD8, 0xD9, 0x01} or 0xD0 <= marker <= 0xD7:
+            continue
+        if position + 2 > len(payload):
+            return None
+        segment_length = int.from_bytes(payload[position : position + 2], "big")
+        if segment_length < 2 or position + segment_length > len(payload):
+            return None
+        if marker in {
+            0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+        }:
+            if segment_length < 8:
+                return None
+            height = int.from_bytes(payload[position + 3 : position + 5], "big")
+            width = int.from_bytes(payload[position + 5 : position + 7], "big")
+            return width, height
+        position += segment_length
+    return None
+
+
+def _webp_dimensions(payload: bytes) -> tuple[int, int] | None:
+    if len(payload) < 30 or payload[:4] != b"RIFF" or payload[8:12] != b"WEBP":
+        return None
+    chunk = payload[12:16]
+    if chunk == b"VP8X":
+        return (
+            int.from_bytes(payload[24:27], "little") + 1,
+            int.from_bytes(payload[27:30], "little") + 1,
+        )
+    if chunk == b"VP8 " and payload[23:26] == b"\x9d\x01\x2a":
+        return (
+            int.from_bytes(payload[26:28], "little") & 0x3FFF,
+            int.from_bytes(payload[28:30], "little") & 0x3FFF,
+        )
+    if chunk == b"VP8L" and payload[20] == 0x2F:
+        bits = int.from_bytes(payload[21:25], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    return None
+
+
+def _normalized_asset_url(raw_url: str, *, base_url: str | None) -> str:
+    try:
+        resolved = urljoin(base_url, raw_url) if base_url else raw_url
+        parsed = urlsplit(resolved)
+    except ValueError:
+        return raw_url
+    try:
+        port = parsed.port
+    except ValueError:
+        return resolved
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not parsed.scheme or not host or parsed.username or parsed.password:
+        return resolved
+    netloc = host if port in {None, 443} else f"{host}:{port}"
+    return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", parsed.query, ""))
+
+
+def _mark_missing_img(img: Tag, *, reason: str) -> None:
+    safe_reason = reason if reason in MISSING_ASSET_REASONS else "unsupported_url"
+    img[MISSING_ASSET_ATTR] = "true"
+    img[MISSING_ASSET_REASON_ATTR] = safe_reason
     img["alt"] = img.get("alt") or "missing image"
     img["title"] = "missing image"
 
@@ -378,6 +844,13 @@ def _missing_asset_data_uri(source_url: str) -> str:
 
 
 def _redacted(url: str) -> str:
-    parsed = urlsplit(url)
-    host = parsed.hostname or "unknown-host"
+    if url.lower().startswith("data:"):
+        return "embedded-data-uri"
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return f"invalid-url/{hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]}"
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return f"unsupported-url/{hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]}"
+    host = (parsed.hostname or "unknown-host").lower().rstrip(".")
     return f"{host}{parsed.path}"

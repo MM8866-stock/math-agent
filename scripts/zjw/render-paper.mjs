@@ -29,6 +29,21 @@ try {
     await route.abort("blockedbyclient");
   });
   await page.setContent(html, { waitUntil: "load" });
+  await page.waitForFunction(() =>
+    Array.from(document.images).every((image) => image.complete)
+  );
+  const imageStatus = await page.evaluate(() => {
+    const images = Array.from(document.images);
+    return {
+      total: images.length,
+      broken: images.filter((image) => image.naturalWidth <= 0).length
+    };
+  });
+  if (imageStatus.broken > 0) {
+    throw new Error(
+      `render image validation failed: ${imageStatus.broken} of ${imageStatus.total} images did not decode`
+    );
+  }
   const pdf = await page.pdf({
     format: "A4",
     printBackground: true,
