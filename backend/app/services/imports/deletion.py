@@ -111,13 +111,16 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     summary.deleted_questions = deleted
     summary.retained_questions = retained
     await db.flush()
-    artifacts, files = await _delete_artifacts(db, job_ids, protected_paper_id=paper.id)
-    summary.deleted_artifacts = artifacts
-    summary.deleted_files = files
+    # 先解除试卷对标准 PDF 文件的引用：该文件下一步就可能被删除，而 Paper 行要到
+    # 本函数末尾才删除，否则删除 files 会违反 papers_standard_file_id_fkey。
     standard_file_id = paper.standard_file_id
     paper.current_result_job_id = None
     paper.created_by_job_id = None
+    paper.standard_file_id = None
     await db.flush()
+    artifacts, files = await _delete_artifacts(db, job_ids)
+    summary.deleted_artifacts = artifacts
+    summary.deleted_files = files
     await _append_import_deleted_audit(db, root, actor, summary)
     batch_ids = {job.batch_id for job in jobs}
     await db.delete(paper)
@@ -377,7 +380,7 @@ async def _raise_if_artifacts_referenced_by_retained_questions(
             )
 
 
-async def _delete_artifacts(db, job_ids, *, protected_paper_id=None):
+async def _delete_artifacts(db, job_ids):
     artifacts = (
         await db.scalars(
             select(ProcessingArtifact).where(
@@ -403,11 +406,7 @@ async def _delete_artifacts(db, job_ids, *, protected_paper_id=None):
     await db.flush()
     deleted_files = 0
     for file_id in file_ids:
-        deleted_files += await _delete_file_if_unreferenced(
-            db,
-            file_id,
-            protected_paper_id=protected_paper_id,
-        )
+        deleted_files += await _delete_file_if_unreferenced(db, file_id)
     return len(artifacts), deleted_files
 
 
@@ -426,14 +425,13 @@ def _constraint_name(error):
     return None
 
 
-async def _delete_file_if_unreferenced(db, file_id, *, protected_paper_id=None):
+async def _delete_file_if_unreferenced(db, file_id):
     artifact_ref = await db.scalar(
         select(ProcessingArtifact.id).where(ProcessingArtifact.file_id == file_id).limit(1)
     )
-    paper_statement = select(Paper.id).where(Paper.standard_file_id == file_id)
-    if protected_paper_id is not None:
-        paper_statement = paper_statement.where(Paper.id != protected_paper_id)
-    paper_ref = await db.scalar(paper_statement.limit(1))
+    paper_ref = await db.scalar(
+        select(Paper.id).where(Paper.standard_file_id == file_id).limit(1)
+    )
     if artifact_ref is not None or paper_ref is not None:
         return 0
     file_record = await db.get(File, file_id)
