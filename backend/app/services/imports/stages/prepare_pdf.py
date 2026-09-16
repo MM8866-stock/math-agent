@@ -33,6 +33,7 @@ from app.models import (
     ProcessingArtifact,
 )
 from app.services.imports.artifacts import find_artifact, get_or_create_artifact
+from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
 from app.services.imports.files import (
     PDF_MIME_TYPE,
     _open_uploads_directory,
@@ -47,7 +48,11 @@ from app.services.zjw.collector import (
     SafeHtmlFetcher,
     parse_detail_page,
 )
-from app.services.zjw.asset_localizer import inline_html_assets
+from app.services.zjw.asset_localizer import (
+    ZjwAssetLocalizationCancelled,
+    inline_html_assets,
+)
+from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.zjw.paper_marker_template import build_marked_paper_html
 from app.services.zjw.paper_renderer import (
     PaperRenderRunner,
@@ -68,7 +73,8 @@ from app.utils.file_descriptors import (
 from app.utils.security import sanitize_filename
 
 
-DEFAULT_ARTIFACT_VERSION = "1"
+# v1 的渲染器在零网络策略下丢失远程公式图；v2 强制走本地 data: URI。
+DEFAULT_ARTIFACT_VERSION = STANDARD_PDF_ARTIFACT_VERSION
 SOURCE_HTML_MIME_TYPE = "text/html; charset=utf-8"
 PREPARE_PDF_PROGRESS = Decimal("0.1000")
 ATTEMPT_LEASE_SECONDS = 600
@@ -243,14 +249,20 @@ def _claim_prepare_attempt(
         db.commit()
         return _AttemptClaim(waiting_for_token=str(active_token))
     if job.cancel_requested:
-        error = ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+        error = ImportStageError(
+            "PREPARE_PDF_CANCELLED",
+            "标准 PDF 阶段已取消",
+            retryable=False,
+        )
         _mark_failed(db, job, error)
         db.commit()
         raise error
+    source_artifact = find_artifact(db, job.id, "source_html", version)
     try:
         source_request_policy = _frozen_source_request_policy(
             job,
             source_provider=paper.source_provider,
+            source_html_available=source_artifact is not None,
         )
     except ImportStageError as error:
         _mark_failed(db, job, error)
@@ -264,7 +276,6 @@ def _claim_prepare_attempt(
         artifact_version=version,
         paper_version=paper.version,
     )
-    source_artifact = find_artifact(db, job.id, "source_html", version)
     snapshot = _AttemptSnapshot(
         job_id=job.id,
         paper_id=paper.id,
@@ -292,11 +303,13 @@ def _frozen_source_request_policy(
     job: ImportJob,
     *,
     source_provider: str,
+    source_html_available: bool,
 ) -> dict | None:
-    """读取冻结访问策略；组卷网任务缺失或损坏时禁止继续联网。"""
+    """读取冻结访问策略；仅无缓存来源页时允许按策略联网。"""
 
-    if source_provider != "zjw":
+    if source_provider != "zjw" or source_html_available:
         return None
+
 
     raw = (job.stage_inputs or {}).get("source_request_policy")
     if not isinstance(raw, dict):
@@ -351,11 +364,13 @@ def _wait_for_active_attempt(
         db.rollback()
         if state.get("attempt_token") != attempt_token:
             raise ImportStageError("PREPARE_PDF_ATTEMPT_STALE", "标准 PDF 尝试已失效")
-        if state.get("status") == "failed":
+        if state.get("status") in {"failed", "cancelled"}:
             error = state.get("error") or {}
+            cancelled = state.get("status") == "cancelled"
             raise ImportStageError(
                 str(error.get("code") or "PREPARE_PDF_FAILED"),
                 str(error.get("message") or "标准 PDF 准备失败"),
+                retryable=False if cancelled else bool(error.get("retryable", True)),
             )
         time.sleep(0.05)
     raise ImportStageError("PREPARE_PDF_IN_PROGRESS", "标准 PDF 阶段仍在处理中")
@@ -444,7 +459,11 @@ def _lock_current_attempt(
         raise ImportStageError("PREPARE_PDF_ATTEMPT_STALE", "标准 PDF 尝试已失效")
     if job.cancel_requested:
         db.rollback()
-        raise ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+        raise ImportStageError(
+            "PREPARE_PDF_CANCELLED",
+            "标准 PDF 阶段已取消",
+            retryable=False,
+        )
     return job, paper
 
 
@@ -574,12 +593,6 @@ def _prepare_zjw_external(
             "组卷网试卷缺少来源地址",
             retryable=False,
         )
-    if snapshot.standard_file_id is not None:
-        raise ImportStageError(
-            "ZJW_STANDARD_FILE_CONFLICT",
-            "组卷网试卷已关联其他标准文件",
-            retryable=False,
-        )
     source_asset: _OpenStagedAsset | None = None
     source_inspection: _FileInspection | None = None
     source_fd: int | None = None
@@ -624,25 +637,40 @@ def _prepare_zjw_external(
             source_url=source_url,
             paper_external_id=snapshot.source_external_id,
         )
-        if marked_html is not None:
+        render_source_html = (
+            marked_html.html
+            if marked_html is not None
+            else sanitize_html_fragment(html, base_url=source_url).html
+        )
+        try:
             # 渲染器零网络，公式与配图必须先在后端取回并内联成 data: URI。
-            inlined = inline_html_assets(marked_html.html, base_url=source_url)
-            if inlined.missing_source_urls and not inlined.assets:
-                # 整卷图片全部取不到时，继续渲染只会产出没有公式的 PDF，
-                # 后续 OCR 无从恢复；这里显式失败并允许重试。
-                raise ImportStageError(
-                    "ZJW_ASSET_INLINE_FAILED",
-                    "组卷网公式图片全部取回失败",
-                )
-            render_html_asset = _stage_bytes_open(
-                inlined.html.encode("utf-8"), ".html"
+            inlined = inline_html_assets(
+                render_source_html,
+                base_url=source_url,
+                cancel_requested=lambda: _attempt_cancel_requested(db, snapshot),
             )
+        except ZjwAssetLocalizationCancelled as exc:
+            raise ImportStageError(
+                "PREPARE_PDF_CANCELLED",
+                "标准 PDF 阶段已取消",
+                retryable=False,
+            ) from exc
+        if inlined.missing_source_urls:
+            # 单张公式缺失也会令后续 OCR 不可逆地损失题意；不能以“部分成功”发布。
+            raise ImportStageError(
+                "ZJW_ASSET_INLINE_FAILED",
+                f"组卷网公式或配图取回不完整（{len(inlined.missing_source_urls)} 张）",
+            )
+        render_html_asset = _stage_bytes_open(
+            inlined.html.encode("utf-8"), ".html"
+        )
+        if marked_html is not None:
             marker_metadata = {
                 "version": marked_html.marker_version,
                 "question_count": marked_html.question_count,
                 "markers": marked_html.markers,
             }
-            render_asset_metadata = inlined.manifest
+        render_asset_metadata = inlined.manifest
         pdf_asset = _reserve_open_asset(".pdf")
     except Exception:
         if render_html_asset is not None:
@@ -678,6 +706,7 @@ def _prepare_zjw_external(
             raise ImportStageError(
                 "PREPARE_PDF_CANCELLED",
                 "标准 PDF 阶段已取消",
+                retryable=False,
             ) from exc
         raise ImportStageError("ZJW_RENDER_FAILED", "组卷网页面渲染失败") from exc
     except Exception:
@@ -800,7 +829,11 @@ def _wait_before_source_fetch(
     """首次抓取来源 HTML 前按 job 快照等待；等待前后都检查取消。"""
 
     if _attempt_cancel_requested(db, snapshot):
-        raise ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+        raise ImportStageError(
+            "PREPARE_PDF_CANCELLED",
+            "标准 PDF 阶段已取消",
+            retryable=False,
+        )
     policy = snapshot.source_request_policy
     if policy:
         if random_wait is not None:
@@ -812,7 +845,11 @@ def _wait_before_source_fetch(
         if seconds > 0:
             sleeper(seconds)
     if _attempt_cancel_requested(db, snapshot):
-        raise ImportStageError("PREPARE_PDF_CANCELLED", "标准 PDF 阶段已取消")
+        raise ImportStageError(
+            "PREPARE_PDF_CANCELLED",
+            "标准 PDF 阶段已取消",
+            retryable=False,
+        )
 
 
 def _run_zjw_source_fetch(
@@ -1186,11 +1223,12 @@ def _mark_succeeded(
 
 def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     now = datetime.now(timezone.utc)
+    cancelled = error.code == "PREPARE_PDF_CANCELLED"
     states = dict(job.stage_states or {})
     state = dict(states.get("preparing_pdf") or {})
     state.update(
         {
-            "status": "failed",
+            "status": "cancelled" if cancelled else "failed",
             "progress": 0.0,
             "finished_at": now.isoformat(),
             "error": {
@@ -1202,7 +1240,7 @@ def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     )
     states["preparing_pdf"] = state
     job.stage_states = states
-    job.status = ImportJobStatus.failed
+    job.status = ImportJobStatus.cancelled if cancelled else ImportJobStatus.failed
     job.current_stage = ImportJobStage.preparing_pdf
     job.finished_at = now
     job.error_code = error.code
@@ -1213,7 +1251,7 @@ def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     _append_audit(
         db,
         job,
-        "import.prepare_pdf_failed",
+        "import.prepare_pdf_cancelled" if cancelled else "import.prepare_pdf_failed",
         reason=error.code,
         evidence={"retryable": error.retryable},
     )
