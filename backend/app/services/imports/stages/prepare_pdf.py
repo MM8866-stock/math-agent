@@ -47,6 +47,7 @@ from app.services.zjw.collector import (
     SafeHtmlFetcher,
     parse_detail_page,
 )
+from app.services.zjw.asset_localizer import inline_html_assets
 from app.services.zjw.paper_marker_template import build_marked_paper_html
 from app.services.zjw.paper_renderer import (
     PaperRenderRunner,
@@ -151,6 +152,7 @@ class _PreparedZjw:
     pdf_inspection: _FileInspection
     original_filename: str
     marker_metadata: dict | None = None
+    render_asset_metadata: dict | None = None
 
 
 def prepare_standard_pdf(
@@ -607,6 +609,7 @@ def _prepare_zjw_external(
         source_fd = _open_file_record(source_file)
     render_html_asset: _OpenStagedAsset | None = None
     marker_metadata: dict | None = None
+    render_asset_metadata: dict | None = None
     try:
         html, source_title = _validate_zjw_html_fd(
             db, source_fd, snapshot, source_url
@@ -622,14 +625,24 @@ def _prepare_zjw_external(
             paper_external_id=snapshot.source_external_id,
         )
         if marked_html is not None:
+            # 渲染器零网络，公式与配图必须先在后端取回并内联成 data: URI。
+            inlined = inline_html_assets(marked_html.html, base_url=source_url)
+            if inlined.missing_source_urls and not inlined.assets:
+                # 整卷图片全部取不到时，继续渲染只会产出没有公式的 PDF，
+                # 后续 OCR 无从恢复；这里显式失败并允许重试。
+                raise ImportStageError(
+                    "ZJW_ASSET_INLINE_FAILED",
+                    "组卷网公式图片全部取回失败",
+                )
             render_html_asset = _stage_bytes_open(
-                marked_html.html.encode("utf-8"), ".html"
+                inlined.html.encode("utf-8"), ".html"
             )
             marker_metadata = {
                 "version": marked_html.marker_version,
                 "question_count": marked_html.question_count,
                 "markers": marked_html.markers,
             }
+            render_asset_metadata = inlined.manifest
         pdf_asset = _reserve_open_asset(".pdf")
     except Exception:
         if render_html_asset is not None:
@@ -688,6 +701,7 @@ def _prepare_zjw_external(
         pdf_inspection=inspection,
         original_filename=snapshot.original_filename or _zjw_filename_from_snapshot(snapshot),
         marker_metadata=marker_metadata,
+        render_asset_metadata=render_asset_metadata,
     )
 
 
@@ -738,6 +752,8 @@ def _publish_zjw_attempt(
         }
         if prepared.marker_metadata is not None:
             artifact_metadata["zjw_question_markers"] = prepared.marker_metadata
+        if prepared.render_asset_metadata is not None:
+            artifact_metadata["zjw_render_assets"] = prepared.render_asset_metadata
         artifact = _persist_open_staged_artifact(
             db,
             job,

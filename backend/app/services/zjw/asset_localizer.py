@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
@@ -10,9 +11,9 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
-from app.services.zjw.html_sanitizer import sanitize_html_fragment
+from app.services.zjw.html_sanitizer import is_allowed_asset_url, sanitize_html_fragment
 
 
 class ZjwAssetLocalizationError(ValueError):
@@ -20,6 +21,19 @@ class ZjwAssetLocalizationError(ValueError):
 
 
 AssetDownloader = Callable[[str], bytes]
+InlineAssetFetcher = Callable[[str], "FetchedAsset"]
+
+# 单图与整卷预算：一份试卷可能有上百张公式图，必须同时挡住超大单图和总量膨胀。
+MAX_INLINE_ASSET_BYTES = 2 * 1024 * 1024
+MAX_INLINE_TOTAL_BYTES = 48 * 1024 * 1024
+MAX_INLINE_REDIRECTS = 3
+ALLOWED_ASSET_MEDIA_TYPES = {
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/svg+xml",
+    "image/webp",
+}
 
 
 @dataclass(frozen=True)
@@ -182,3 +196,188 @@ def _require_inside(path: Path, base: Path) -> None:
     resolved_base = base.resolve()
     if resolved != resolved_base and resolved_base not in resolved.parents:
         raise ZjwAssetLocalizationError("ZJW asset path escaped storage root")
+
+
+@dataclass(frozen=True)
+class FetchedAsset:
+    """One asset payload fetched for inlining."""
+
+    content: bytes
+    media_type: str
+
+
+@dataclass(frozen=True)
+class InlinedAsset:
+    """One image rewritten into a ``data:`` URI inside render HTML."""
+
+    source_url: str
+    media_type: str
+    sha256: str
+    byte_size: int
+
+
+@dataclass(frozen=True)
+class InlinedHtml:
+    """Render HTML whose images no longer need any network access."""
+
+    html: str
+    assets: list[InlinedAsset] = field(default_factory=list)
+    missing_source_urls: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def manifest(self) -> dict:
+        """Return a stable JSON-serializable inline summary."""
+
+        return {
+            "mode": "data_uri",
+            "inlined_count": len(self.assets),
+            "missing_count": len(self.missing_source_urls),
+            "total_byte_size": sum(asset.byte_size for asset in self.assets),
+            "assets": [
+                {
+                    "source_url": asset.source_url,
+                    "media_type": asset.media_type,
+                    "sha256": asset.sha256,
+                    "byte_size": asset.byte_size,
+                }
+                for asset in self.assets
+            ],
+            "missing_source_urls": list(self.missing_source_urls),
+            "warnings": self.warnings,
+        }
+
+
+def inline_html_assets(
+    html: str,
+    *,
+    base_url: str | None,
+    fetcher: InlineAssetFetcher | None = None,
+) -> InlinedHtml:
+    """Rewrite remote ``img`` sources into ``data:`` URIs for offline rendering.
+
+    渲染器按设计不允许任何 http(s) 请求，因此公式与配图必须在后端取回后内联。
+    取不到的图片降级为占位图并记录事实，保证整卷仍能出 PDF 而不是整份失败。
+    """
+
+    soup = BeautifulSoup(html or "", "html.parser")
+    fetch = fetcher or _fetch_inline_asset
+    inlined_by_url: dict[str, InlinedAsset] = {}
+    data_uri_by_url: dict[str, str] = {}
+    missing_source_urls: list[str] = []
+    warnings: list[str] = []
+    total_bytes = 0
+
+    for img in soup.find_all("img"):
+        raw_src = str(img.get("src") or "").strip()
+        if not raw_src or raw_src.lower().startswith("data:"):
+            continue
+        resolved = urljoin(base_url, raw_src) if base_url else raw_src
+        if resolved in data_uri_by_url:
+            img["src"] = data_uri_by_url[resolved]
+            continue
+        if resolved in missing_source_urls:
+            img["src"] = _missing_asset_data_uri(resolved)
+            _mark_missing_img(img)
+            continue
+        if not is_allowed_asset_url(resolved):
+            warnings.append(f"inline_asset_blocked:{_redacted(resolved)}")
+            missing_source_urls.append(resolved)
+            img["src"] = _missing_asset_data_uri(resolved)
+            _mark_missing_img(img)
+            continue
+        if total_bytes >= MAX_INLINE_TOTAL_BYTES:
+            warnings.append(f"inline_asset_budget_exceeded:{_redacted(resolved)}")
+            missing_source_urls.append(resolved)
+            img["src"] = _missing_asset_data_uri(resolved)
+            _mark_missing_img(img)
+            continue
+        try:
+            fetched = fetch(resolved)
+        except Exception:
+            warnings.append(f"inline_asset_failed:{_redacted(resolved)}")
+            missing_source_urls.append(resolved)
+            img["src"] = _missing_asset_data_uri(resolved)
+            _mark_missing_img(img)
+            continue
+        encoded = base64.b64encode(fetched.content).decode("ascii")
+        data_uri = f"data:{fetched.media_type};base64,{encoded}"
+        inlined_by_url[resolved] = InlinedAsset(
+            source_url=resolved,
+            media_type=fetched.media_type,
+            sha256=hashlib.sha256(fetched.content).hexdigest(),
+            byte_size=len(fetched.content),
+        )
+        data_uri_by_url[resolved] = data_uri
+        total_bytes += len(fetched.content)
+        img["src"] = data_uri
+
+    return InlinedHtml(
+        html=str(soup),
+        assets=list(inlined_by_url.values()),
+        missing_source_urls=missing_source_urls,
+        warnings=warnings,
+    )
+
+
+def _fetch_inline_asset(url: str) -> FetchedAsset:
+    """Fetch one image, re-checking the host allowlist on every redirect hop."""
+
+    current = url
+    for _ in range(MAX_INLINE_REDIRECTS + 1):
+        if not is_allowed_asset_url(current):
+            raise ZjwAssetLocalizationError("inline asset host not allowed")
+        with httpx.stream(
+            "GET",
+            current,
+            timeout=30.0,
+            follow_redirects=False,
+        ) as response:
+            if response.is_redirect:
+                location = response.headers.get("location", "")
+                if not location:
+                    raise ZjwAssetLocalizationError("inline asset redirect missing location")
+                current = urljoin(current, location)
+                continue
+            response.raise_for_status()
+            media_type = _validated_media_type(response.headers.get("content-type", ""))
+            declared = response.headers.get("content-length")
+            if declared is not None and declared.isdigit():
+                if int(declared) > MAX_INLINE_ASSET_BYTES:
+                    raise ZjwAssetLocalizationError("inline asset too large")
+            chunks: list[bytes] = []
+            size = 0
+            for chunk in response.iter_bytes():
+                size += len(chunk)
+                if size > MAX_INLINE_ASSET_BYTES:
+                    raise ZjwAssetLocalizationError("inline asset too large")
+                chunks.append(chunk)
+            payload = b"".join(chunks)
+            if not payload:
+                raise ZjwAssetLocalizationError("inline asset empty")
+            return FetchedAsset(content=payload, media_type=media_type)
+    raise ZjwAssetLocalizationError("inline asset too many redirects")
+
+
+def _validated_media_type(content_type: str) -> str:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type not in ALLOWED_ASSET_MEDIA_TYPES:
+        raise ZjwAssetLocalizationError("inline asset media type not allowed")
+    return media_type
+
+
+def _mark_missing_img(img: Tag) -> None:
+    img["data-zjw-missing-asset"] = "true"
+    img["alt"] = img.get("alt") or "missing image"
+    img["title"] = "missing image"
+
+
+def _missing_asset_data_uri(source_url: str) -> str:
+    encoded = base64.b64encode(_missing_asset_svg(source_url)).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded}"
+
+
+def _redacted(url: str) -> str:
+    parsed = urlsplit(url)
+    host = parsed.hostname or "unknown-host"
+    return f"{host}{parsed.path}"
