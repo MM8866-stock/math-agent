@@ -1,6 +1,7 @@
 """管理员受控创建重新处理任务。"""
 
 from datetime import datetime, timezone
+import uuid
 
 from sqlalchemy import select
 
@@ -15,7 +16,10 @@ from app.models import (
     ProcessingArtifact,
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
-from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
+from app.services.imports.artifact_versions import (
+    MINERU_ARTIFACT_VERSION,
+    STANDARD_PDF_ARTIFACT_VERSION,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -96,6 +100,10 @@ async def create_reprocess_job(
                 ErrorCode.TASK_NOT_RETRYABLE,
                 "Validated MinerU artifacts are required",
             )
+        if paper.source_provider == "zjw":
+            # 组卷网旧 OCR 产物可能来自公式缺失的 v1 PDF；重新包装后切题会再次产生
+            # 脏候选题，因此必须能证明来源标准 PDF 是完整的 v2 渲染产物。
+            await _require_complete_zjw_mineru_provenance(db, markdown)
     snapshot = await freeze_embedding_binding_snapshot(db)
     inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
     states = {}
@@ -103,7 +111,7 @@ async def create_reprocess_job(
         states["mineru"] = {
             "status": "succeeded",
             "progress": 1.0,
-            "artifact_version": "1",
+            "artifact_version": MINERU_ARTIFACT_VERSION,
             "finished_at": datetime.now(timezone.utc).isoformat(),
             "error": None,
         }
@@ -144,9 +152,15 @@ async def create_reprocess_job(
             await db.flush()
             inputs["standard_file_id"] = str(copied_standard.file_id)
     else:
-        copied_markdown = _copy_artifact(child.id, markdown, artifact_version="1")
-        copied_content = _copy_artifact(child.id, content, artifact_version="1")
-        copied_raw = _copy_artifact(child.id, raw, artifact_version="1:raw")
+        copied_markdown = _copy_artifact(
+            child.id, markdown, artifact_version=MINERU_ARTIFACT_VERSION
+        )
+        copied_content = _copy_artifact(
+            child.id, content, artifact_version=MINERU_ARTIFACT_VERSION
+        )
+        copied_raw = _copy_artifact(
+            child.id, raw, artifact_version=f"{MINERU_ARTIFACT_VERSION}:raw"
+        )
         db.add_all([copied_markdown, copied_content, copied_raw])
         source_base_version = markdown.artifact_version
         images = (
@@ -163,7 +177,7 @@ async def create_reprocess_job(
                 _copy_artifact(
                     child.id,
                     image,
-                    artifact_version=f"1:image:{index}",
+                    artifact_version=f"{MINERU_ARTIFACT_VERSION}:image:{index}",
                 )
             )
         await db.flush()
@@ -267,6 +281,43 @@ def _has_complete_zjw_render_assets(artifact: ProcessingArtifact | None) -> bool
         and assets["render_byte_size"] >= 0
         and isinstance(assets.get("assets"), list)
     )
+
+
+async def _require_complete_zjw_mineru_provenance(db, markdown) -> None:
+    """Require ZJW MinerU artifacts to prove a complete v2 standard PDF source.
+
+    旧任务的 OCR 产物没有标准 PDF provenance，或指向公式缺失的 v1 PDF。这类产物
+    即使重新切题也会产生乱码候选题，必须改走 reparse 重新渲染。
+    """
+
+    metadata = (
+        markdown.artifact_metadata
+        if isinstance(markdown.artifact_metadata, dict)
+        else {}
+    )
+    reference = metadata.get("standard_pdf")
+    standard_id = None
+    if isinstance(reference, dict):
+        try:
+            standard_id = uuid.UUID(str(reference["artifact_id"]))
+        except (KeyError, TypeError, ValueError):
+            standard_id = None
+    if standard_id is None:
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            "组卷网旧 OCR 产物缺少标准 PDF 来源，请使用重新解析重新渲染公式",
+        )
+    standard = await db.get(ProcessingArtifact, standard_id)
+    if (
+        standard is None
+        or standard.import_job_id != markdown.import_job_id
+        or standard.artifact_type != "standard_pdf"
+        or not _has_complete_zjw_render_assets(standard)
+    ):
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            "组卷网 OCR 产物来源的标准 PDF 缺少完整公式，请使用重新解析重新渲染",
+        )
 
 
 async def _artifact(
