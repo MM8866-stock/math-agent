@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Comment
 
-from app.services.zjw.url_rules import is_supported_source_host
+from app.services.zjw.url_rules import is_supported_asset_host
 
 
 ALLOWED_TAGS = {
@@ -152,11 +152,11 @@ def _sanitize_image_src(
             return None
         if base_url:
             absolute = urljoin(base_url, src)
-            if _is_allowed_remote_resource(absolute):
+            if is_allowed_asset_url(absolute):
                 asset_urls.append(absolute)
         return src
 
-    if not _is_allowed_remote_resource(src):
+    if not is_allowed_asset_url(src):
         warnings.append("blocked_image_src:unsupported_host")
         return None
 
@@ -164,14 +164,20 @@ def _sanitize_image_src(
     return src
 
 
-def _is_allowed_remote_resource(url: str) -> bool:
+def is_allowed_asset_url(url: str) -> bool:
+    """Return whether an absolute image URL may be fetched and rendered.
+
+    取回前后共用同一判定：sanitize 阶段决定 src 是否保留，下载阶段必须对
+    每一跳重新校验，否则重定向可以绕过白名单打到内网。
+    """
+
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"}:
         return False
     host = (parsed.hostname or "").lower()
     if _is_private_host(host):
         return False
-    return is_supported_source_host(host)
+    return is_supported_asset_host(host)
 
 
 def _is_private_host(host: str) -> bool:
