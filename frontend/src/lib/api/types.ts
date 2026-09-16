@@ -240,6 +240,12 @@ export interface QuestionDto {
   knowledge_points?: unknown
 }
 
+export interface QuestionDeletionResultDto {
+  /** 删除题目时被解除引用的试卷数量。 */
+  detached_papers: number
+  paper_ids: UUID[]
+}
+
 export interface QuestionListParams {
   q?: string
   subject?: string
