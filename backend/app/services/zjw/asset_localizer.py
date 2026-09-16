@@ -146,7 +146,17 @@ def localize_html_assets(
             missing_urls.add(source_url)
         localized_by_url[source_url] = localized
 
-    for img in soup.find_all("img"):
+    for image_index, img in enumerate(soup.find_all("img"), start=1):
+        # sanitizer 拒绝或缺失的 src 必须计为缺图，不能被静默跳过。
+        if str(img.get(MISSING_ASSET_ATTR) or "").strip().lower() == "true":
+            missing_key = f"sanitized-image/{image_index}"
+            warning = f"asset_localize_blocked:{missing_key}"
+            if fail_on_missing:
+                raise ZjwAssetLocalizationError(warning)
+            warnings.append(warning)
+            missing_urls.add(missing_key)
+            _mark_missing_asset_placeholder(img, missing_key, asset_dir, localized_by_url)
+            continue
         src = str(img.get("src") or "").strip()
         if not src:
             continue
@@ -155,15 +165,29 @@ def localize_html_assets(
         if localized:
             img["src"] = localized.relative_path
             if resolved in missing_urls:
-                img["data-zjw-missing-asset"] = "true"
-                img["alt"] = img.get("alt") or "missing image"
-                img["title"] = "missing image"
+                _mark_missing_img(img, reason="fetch_failed")
 
     return LocalizedHtml(
         html=str(soup),
         assets=list(localized_by_url.values()),
         warnings=warnings,
     )
+
+
+def _mark_missing_asset_placeholder(
+    img: Tag,
+    key: str,
+    asset_dir: Path,
+    localized_by_url: dict[str, LocalizedAsset],
+) -> None:
+    """Point one rejected image at a local placeholder asset."""
+
+    localized = localized_by_url.get(key)
+    if localized is None:
+        localized = _write_missing_asset_placeholder(key, asset_dir=asset_dir)
+        localized_by_url[key] = localized
+    img["src"] = localized.relative_path
+    _mark_missing_img(img, reason="unsupported_url")
 
 
 def _download_asset(url: str) -> bytes:

@@ -249,11 +249,7 @@ def _claim_prepare_attempt(
         db.commit()
         return _AttemptClaim(waiting_for_token=str(active_token))
     if job.cancel_requested:
-        error = ImportStageError(
-            "PREPARE_PDF_CANCELLED",
-            "标准 PDF 阶段已取消",
-            retryable=False,
-        )
+        error = _cancelled_error()
         _mark_failed(db, job, error)
         db.commit()
         raise error
@@ -459,11 +455,7 @@ def _lock_current_attempt(
         raise ImportStageError("PREPARE_PDF_ATTEMPT_STALE", "标准 PDF 尝试已失效")
     if job.cancel_requested:
         db.rollback()
-        raise ImportStageError(
-            "PREPARE_PDF_CANCELLED",
-            "标准 PDF 阶段已取消",
-            retryable=False,
-        )
+        raise _cancelled_error()
     return job, paper
 
 
@@ -650,11 +642,7 @@ def _prepare_zjw_external(
                 cancel_requested=lambda: _attempt_cancel_requested(db, snapshot),
             )
         except ZjwAssetLocalizationCancelled as exc:
-            raise ImportStageError(
-                "PREPARE_PDF_CANCELLED",
-                "标准 PDF 阶段已取消",
-                retryable=False,
-            ) from exc
+            raise _cancelled_error() from exc
         if inlined.missing_source_urls:
             # 单张公式缺失也会令后续 OCR 不可逆地损失题意；不能以“部分成功”发布。
             raise ImportStageError(
@@ -703,11 +691,7 @@ def _prepare_zjw_external(
         else:
             os.close(source_fd)
         if _attempt_cancel_requested(db, snapshot):
-            raise ImportStageError(
-                "PREPARE_PDF_CANCELLED",
-                "标准 PDF 阶段已取消",
-                retryable=False,
-            ) from exc
+            raise _cancelled_error() from exc
         raise ImportStageError("ZJW_RENDER_FAILED", "组卷网页面渲染失败") from exc
     except Exception:
         _discard_open_asset(pdf_asset)
@@ -829,11 +813,7 @@ def _wait_before_source_fetch(
     """首次抓取来源 HTML 前按 job 快照等待；等待前后都检查取消。"""
 
     if _attempt_cancel_requested(db, snapshot):
-        raise ImportStageError(
-            "PREPARE_PDF_CANCELLED",
-            "标准 PDF 阶段已取消",
-            retryable=False,
-        )
+        raise _cancelled_error()
     policy = snapshot.source_request_policy
     if policy:
         if random_wait is not None:
@@ -845,11 +825,7 @@ def _wait_before_source_fetch(
         if seconds > 0:
             sleeper(seconds)
     if _attempt_cancel_requested(db, snapshot):
-        raise ImportStageError(
-            "PREPARE_PDF_CANCELLED",
-            "标准 PDF 阶段已取消",
-            retryable=False,
-        )
+        raise _cancelled_error()
 
 
 def _run_zjw_source_fetch(
@@ -875,18 +851,35 @@ def _run_zjw_source_fetch(
     except ImportStageError:
         raise
     except httpx.HTTPStatusError as exc:
+        if _attempt_cancel_requested(db, snapshot):
+            raise _cancelled_error() from None
         reason = RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
         if reason is not None:
             raise _restricted_fetch_error(db, snapshot, reason) from None
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
     except (httpx.TimeoutException, TimeoutError, asyncio.TimeoutError):
+        if _attempt_cancel_requested(db, snapshot):
+            raise _cancelled_error() from None
         raise _restricted_fetch_error(db, snapshot, "request_timeout") from None
     except Exception:
+        # 用户取消触发的连接中断不是外站故障，必须保持 cancelled 语义。
+        if _attempt_cancel_requested(db, snapshot):
+            raise _cancelled_error() from None
         # 不把外站原始异常字符串传出，避免泄露敏感 URL 或响应体。
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败") from None
     if not isinstance(fetched, FetchedHtml):
         raise ImportStageError("ZJW_FETCH_FAILED", "组卷网页面抓取失败")
     return fetched
+
+
+def _cancelled_error() -> ImportStageError:
+    """返回统一的取消错误；取消不是失败，且不可重试。"""
+
+    return ImportStageError(
+        "PREPARE_PDF_CANCELLED",
+        "标准 PDF 阶段已取消",
+        retryable=False,
+    )
 
 
 def _restricted_fetch_error(

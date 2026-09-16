@@ -440,14 +440,19 @@ def _clean_marker_content(
     clean_legacy_wrappers: bool = False,
 ) -> str:
     prepared_lines: list[str] = []
+    inside_fence = False
     for line in markdown.splitlines():
         stripped = line.strip()
         plain = stripped.strip("*_` ")
         if _MARKER_LINE_RE.match(plain) or _MARKER_TITLE_RE.match(plain):
             prepared_lines.append("")
             continue
-        if clean_legacy_wrappers:
+        if clean_legacy_wrappers and not inside_fence:
+            # 只在历史 wrapper 语境下的普通正文行清理标记与转义下划线，
+            # 真实代码块内容保持原样，避免改写开发者的代码。
             line = _LEGACY_MARKER_TOKEN_RE.sub("", line).replace("\\_", "_").rstrip()
+        if stripped.startswith("```"):
+            inside_fence = not inside_fence
         prepared_lines.append(line)
     if clean_legacy_wrappers:
         prepared_lines = _strip_empty_legacy_text_fences(prepared_lines)
