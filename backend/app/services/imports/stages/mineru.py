@@ -22,10 +22,15 @@ from app.models import (
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
+    Paper,
     ProcessingArtifact,
 )
 from app.pipeline.mineru_client import MinerUClient, MinerUError, MinerUResult
 from app.services.imports.artifacts import find_artifact, get_or_create_artifact
+from app.services.imports.artifact_versions import (
+    MINERU_ARTIFACT_VERSION,
+    STANDARD_PDF_ARTIFACT_VERSION,
+)
 from app.services.imports.mineru_quality import validate_mineru_result
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
@@ -44,7 +49,7 @@ from app.utils.file_descriptors import iter_fd_chunks, verified_fd_path
 from app.utils.security import sanitize_filename
 
 
-DEFAULT_ARTIFACT_VERSION = "mineru-v1"
+DEFAULT_ARTIFACT_VERSION = MINERU_ARTIFACT_VERSION
 MINERU_PROGRESS = Decimal("0.3000")
 ATTEMPT_LEASE_SECONDS = 600
 MAX_RAW_JSON_BYTES = 64 * 1024 * 1024
@@ -180,18 +185,19 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         _mark_failed(db, job, error)
         db.commit()
         raise error
-    standard = find_artifact(db, job.id, "standard_pdf", "1")
+    standard = _select_standard_pdf(db, job)
     if standard is None:
-        standard = db.scalar(
-            select(ProcessingArtifact)
-            .where(
-                ProcessingArtifact.import_job_id == job.id,
-                ProcessingArtifact.artifact_type == "standard_pdf",
-            )
-            .order_by(ProcessingArtifact.created_at.desc())
+        error = ImportStageError("STANDARD_FILE_MISSING", "当前任务缺少 v2 标准 PDF", retryable=False)
+        _mark_failed(db, job, error)
+        db.commit()
+        raise error
+    paper = db.get(Paper, job.paper_id)
+    if paper is not None and paper.source_provider == "zjw" and not _has_complete_zjw_render_assets(standard):
+        error = ImportStageError(
+            "ZJW_RENDER_ASSETS_MISSING",
+            "组卷网标准 PDF 缺少完整公式资源，请重新解析",
+            retryable=False,
         )
-    if standard is None:
-        error = ImportStageError("STANDARD_FILE_MISSING", "当前任务缺少标准 PDF", retryable=False)
         _mark_failed(db, job, error)
         db.commit()
         raise error
@@ -242,6 +248,100 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         standard.file_id,
         standard.checksum,
         inspection.page_count or 0,
+    )
+
+
+def _select_standard_pdf(db: Session, job: ImportJob) -> ProcessingArtifact | None:
+    """Resolve the exact v2 PDF published by preparing_pdf for this job.
+
+    旧本地上传 PDF 未经过 ZJW 渲染，不存在公式资源丢失风险；为使停在
+    MinerU 阶段的历史任务可重试，验证同一文件后仅迁移其 artifact 引用。
+    ZJW 旧产物绝不走这条迁移路径。
+    """
+
+    output = (job.stage_outputs or {}).get("preparing_pdf")
+    if isinstance(output, dict):
+        try:
+            artifact_id = uuid.UUID(str(output["artifact_id"]))
+        except (KeyError, TypeError, ValueError):
+            artifact_id = None
+        if artifact_id is not None:
+            selected = db.get(ProcessingArtifact, artifact_id)
+            if (
+                selected is not None
+                and selected.import_job_id == job.id
+                and selected.artifact_type == "standard_pdf"
+                and selected.artifact_version == STANDARD_PDF_ARTIFACT_VERSION
+                and str(output.get("file_id")) == str(selected.file_id)
+                and output.get("checksum") == selected.checksum
+            ):
+                return selected
+    selected = find_artifact(
+        db,
+        job.id,
+        "standard_pdf",
+        STANDARD_PDF_ARTIFACT_VERSION,
+    )
+    if selected is not None:
+        return selected
+    return _migrate_legacy_local_standard_pdf(db, job)
+
+
+def _migrate_legacy_local_standard_pdf(
+    db: Session,
+    job: ImportJob,
+) -> ProcessingArtifact | None:
+    """Create a v2 reference for one verified legacy local-upload PDF only."""
+
+    paper = db.get(Paper, job.paper_id)
+    if paper is None or paper.source_provider != "local_upload":
+        return None
+    legacy = find_artifact(db, job.id, "standard_pdf", "1")
+    if legacy is None:
+        return None
+    file_rec = db.get(File, legacy.file_id)
+    if file_rec is None:
+        return None
+    inspection = _inspect_pdf_file(file_rec)
+    if legacy.checksum != inspection.sha256:
+        raise ImportStageError("STANDARD_ARTIFACT_MISMATCH", "标准 PDF 产物校验失败")
+    return get_or_create_artifact(
+        db,
+        job.id,
+        "standard_pdf",
+        STANDARD_PDF_ARTIFACT_VERSION,
+        file_id=file_rec.id,
+        stage=ImportJobStage.preparing_pdf,
+        checksum=inspection.sha256,
+        artifact_metadata={
+            "mime_type": file_rec.mime_type,
+            "size_bytes": inspection.size_bytes,
+            "page_count": inspection.page_count,
+            "migrated_from": {
+                "artifact_id": str(legacy.id),
+                "artifact_version": legacy.artifact_version,
+            },
+        },
+    )
+
+
+def _has_complete_zjw_render_assets(artifact: ProcessingArtifact) -> bool:
+    metadata = artifact.artifact_metadata
+    if (
+        artifact.artifact_version != STANDARD_PDF_ARTIFACT_VERSION
+        or not isinstance(metadata, dict)
+    ):
+        return False
+    assets = metadata.get("zjw_render_assets")
+    return (
+        isinstance(assets, dict)
+        and assets.get("mode") == "data_uri"
+        and assets.get("missing_count") == 0
+        and isinstance(assets.get("inlined_count"), int)
+        and assets["inlined_count"] >= 0
+        and isinstance(assets.get("render_byte_size"), int)
+        and assets["render_byte_size"] >= 0
+        and isinstance(assets.get("assets"), list)
     )
 
 

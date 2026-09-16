@@ -26,7 +26,10 @@ from app.models import (
     QuestionCandidate,
 )
 from app.services.imports.artifacts import find_artifact
-from app.services.imports.stages.mineru import _lease_expired
+from app.services.imports.stages.mineru import (
+    DEFAULT_ARTIFACT_VERSION as DEFAULT_MINERU_ARTIFACT_VERSION,
+    _lease_expired,
+)
 from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import (
@@ -43,7 +46,7 @@ from app.services.zjw.paper_rule_splitter import (
 )
 
 
-DEFAULT_ARTIFACT_VERSION = "mineru-v1"
+DEFAULT_ARTIFACT_VERSION = DEFAULT_MINERU_ARTIFACT_VERSION
 ATTEMPT_LEASE_SECONDS = 300
 SPLIT_PROGRESS = Decimal("0.5000")
 _SUPPORTED_ZJW_MARKER_VERSIONS = {

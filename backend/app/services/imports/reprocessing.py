@@ -15,6 +15,7 @@ from app.models import (
     ProcessingArtifact,
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -56,6 +57,19 @@ async def create_reprocess_job(
     standard = await _artifact(db, parent.id, "standard_pdf")
     if mode == "reparse" and standard is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated standard PDF is required")
+    rerender_zjw = (
+        mode == "reparse"
+        and paper.source_provider == "zjw"
+        and not _has_complete_zjw_render_assets(standard)
+    )
+    source_html = None
+    if rerender_zjw:
+        source_html = await _artifact(db, parent.id, "source_html")
+        if source_html is None:
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                "修复公式需要有效的组卷网页面缓存，请重新导入",
+            )
     markdown = content = raw = None
     if mode == "resplit":
         markdown = await _artifact(
@@ -99,7 +113,11 @@ async def create_reprocess_job(
         job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit,
         parent_job_id=parent.id,
         status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting,
+        current_stage=(
+            ImportJobStage.preparing_pdf
+            if rerender_zjw
+            else ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting
+        ),
         stage_inputs=inputs,
         stage_states=states,
         stage_outputs={},
@@ -107,10 +125,24 @@ async def create_reprocess_job(
     db.add(child)
     await db.flush()
     if mode == "reparse":
-        copied_standard = _copy_artifact(child.id, standard, artifact_version="1")
-        db.add(copied_standard)
-        await db.flush()
-        inputs["standard_file_id"] = str(copied_standard.file_id)
+        if rerender_zjw:
+            copied_source = _copy_artifact(
+                child.id,
+                source_html,
+                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+            )
+            db.add(copied_source)
+            await db.flush()
+            inputs["render_upgrade_source_html_artifact_id"] = str(copied_source.id)
+        else:
+            copied_standard = _copy_artifact(
+                child.id,
+                standard,
+                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+            )
+            db.add(copied_standard)
+            await db.flush()
+            inputs["standard_file_id"] = str(copied_standard.file_id)
     else:
         copied_markdown = _copy_artifact(child.id, markdown, artifact_version="1")
         copied_content = _copy_artifact(child.id, content, artifact_version="1")
@@ -155,7 +187,11 @@ async def create_reprocess_job(
             }
         )
     child.stage_inputs = inputs
-    audit_evidence = {"mode": mode, "parent_job_id": str(parent.id)}
+    audit_evidence = {
+        "mode": mode,
+        "parent_job_id": str(parent.id),
+        "rerender_zjw_formula_assets": rerender_zjw,
+    }
     if mode == "resplit":
         audit_evidence.update(
             {
@@ -211,6 +247,26 @@ def _artifact_reference(prefix, artifact):
         f"{prefix}_file_id": str(artifact.file_id),
         f"{prefix}_checksum": artifact.checksum,
     }
+
+
+def _has_complete_zjw_render_assets(artifact: ProcessingArtifact | None) -> bool:
+    if (
+        artifact is None
+        or artifact.artifact_version != STANDARD_PDF_ARTIFACT_VERSION
+        or not isinstance(artifact.artifact_metadata, dict)
+    ):
+        return False
+    assets = artifact.artifact_metadata.get("zjw_render_assets")
+    return (
+        isinstance(assets, dict)
+        and assets.get("mode") == "data_uri"
+        and assets.get("missing_count") == 0
+        and isinstance(assets.get("inlined_count"), int)
+        and assets["inlined_count"] >= 0
+        and isinstance(assets.get("render_byte_size"), int)
+        and assets["render_byte_size"] >= 0
+        and isinstance(assets.get("assets"), list)
+    )
 
 
 async def _artifact(
