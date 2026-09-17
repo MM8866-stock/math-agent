@@ -49,6 +49,14 @@ _LEGACY_TEXT_FENCE_RE = re.compile(
     r"^[^\S\n]*```(?:txt)?[^\S\n]*$", re.IGNORECASE
 )
 _LEGACY_TEXT_FENCE_CLOSE_RE = re.compile(r"^[^\S\n]*```[^\S\n]*$")
+# OCR 常把 wrapper 的围栏读成带语言名或不配对的单边行；按 marker 切块时它们会落到
+# 块首/块尾变成题干噪声，需要单独清理。
+_ANY_FENCE_ONLY_RE = re.compile(r"^[^\S\n]*```[A-Za-z0-9]*[^\S\n]*$")
+_FENCED_MARKER_RE = re.compile(
+    rf"(?m)^[^\S\n]*```[^\n]*\n[^\S\n]*(?:#{{1,6}}[^\S\n]*)?"
+    rf"(?:{_MARKER_BEGIN_TOKEN}|{_MARKER_END_TOKEN})\b"
+)
+
 
 class ZjwSourceQuestionLike(Protocol):
     id: uuid.UUID
@@ -179,24 +187,41 @@ def split_pure_paper_questions(
 
 
 def split_markdown_candidates(full_markdown: str) -> list[StableSplitChunk]:
-    """优先采用完整可信的 ZJW marker，否则回退至行首题号规则。"""
+    """优先采用完整可信的 ZJW marker，否则回退至行首题号规则。
+
+    MinerU 的版面模型只保证 marker 的取值，不保证输出块的顺序，也会丢掉落款
+    ``MAQEND`` 行，因此 marker 路径改为「按 ``MAQBEGIN`` 切块 + 按 marker 的
+    ``order`` 归位」，并要求块内确实带着自己那道题的题号（见
+    ``_marker_chunks_are_reliable``）：OCR 丢正文时 marker 往往还在，只有题号能锚住内容。
+    """
 
     legacy_marker_context = bool(_LEGACY_MARKER_DOCUMENT_RE.search(full_markdown))
+    # 围栏化的 marker（OCR 把 wrapper 读成 ```txt 块）同样需要历史 wrapper 清理，
+    # 否则按 marker 切块时块首/块尾会留下围栏噪声。
+    wrapper_context = legacy_marker_context or bool(
+        _FENCED_MARKER_RE.search(full_markdown)
+    )
     marker_chunks = _split_marker_candidates(
         full_markdown,
-        clean_legacy_wrappers=legacy_marker_context,
+        clean_legacy_wrappers=wrapper_context,
     )
-    if _marker_chunks_are_reliable(marker_chunks) and _marker_stream_is_well_formed(
-        full_markdown, marker_chunks
-    ):
-        return marker_chunks
+    # 历史 ``MA_Q_BEGIN`` 数据仍走行首题号路径：它的清理与边界规则是为该路径设计的，
+    # 且旧数据一律要求重新渲染/重切，不在这里改用顺序无关的 marker 归位。
+    if not legacy_marker_context and _marker_chunks_are_reliable(marker_chunks):
+        return _order_marker_chunks(marker_chunks)
     line_chunks = _split_line_anchor_candidates(
         full_markdown,
-        clean_legacy_wrappers=legacy_marker_context,
+        clean_legacy_wrappers=wrapper_context,
     )
     if _MARKER_BEGIN_RE.search(full_markdown):
         return _mark_marker_fallback(line_chunks)
     return line_chunks
+
+
+def _order_marker_chunks(chunks: list[StableSplitChunk]) -> list[StableSplitChunk]:
+    """按 marker 的 ``order`` 归位：OCR 输出顺序不可信，marker 值才可信。"""
+
+    return sorted(chunks, key=lambda chunk: int(chunk.metadata["marker"]["order"]))
 
 
 def _mark_marker_fallback(chunks: list[StableSplitChunk]) -> list[StableSplitChunk]:
@@ -317,13 +342,19 @@ def _split_marker_candidates(
             order=values.get("order"),
         )
         content_end = end_marker.start() if end_marker else next_begin_start
+        content_start = begin.end()
+        if clean_legacy_wrappers:
+            # OCR 把 marker 包在 ```txt 围栏里：本块 marker 之后的闭合围栏、以及下一个
+            # marker 之前紧贴的开围栏，都属于 marker 自己的排版包装，不属于题干正文。
+            content_start = _skip_following_fence_line(full_markdown, content_start)
+            content_end = _skip_preceding_fence_line(full_markdown, content_end)
         content = _clean_marker_content(
-            full_markdown[begin.end() : content_end],
+            full_markdown[content_start:content_end],
             clean_legacy_wrappers=clean_legacy_wrappers,
         )
         if not content:
             continue
-        span_end = end_marker.end() if end_marker else content_end
+        span_end = end_marker.end() if end_marker else next_begin_start
         chunks.append(
             StableSplitChunk(
                 question_no=_marker_question_no_value(values.get("no")),
@@ -334,11 +365,41 @@ def _split_marker_candidates(
                     "marker": values,
                     "has_matching_end": end_marker is not None,
                     "marker_span": {"start": begin.start(), "end": span_end},
-                    "content_span": {"start": begin.end(), "end": content_end},
+                    "content_span": {"start": content_start, "end": content_end},
                 },
             )
         )
     return chunks
+
+
+def _skip_following_fence_line(markdown: str, position: int) -> int:
+    """跳过紧跟在 marker 行之后的单边围栏行（含其后的空行）。"""
+
+    cursor = position
+    while cursor < len(markdown) and markdown[cursor] in " \t":
+        cursor += 1
+    if cursor >= len(markdown) or markdown[cursor] != "\n":
+        return position
+    line_end = markdown.find("\n", cursor + 1)
+    line = markdown[cursor + 1 : line_end if line_end != -1 else len(markdown)]
+    if not _ANY_FENCE_ONLY_RE.fullmatch(line):
+        return position
+    return cursor + 1 if line_end == -1 else line_end + 1
+def _skip_preceding_fence_line(markdown: str, position: int) -> int:
+    """紧贴在本块结束位置之前的那一行若是单边围栏，则排除在正文之外。
+
+    只处理严格相邻的情况：下一个 marker 的包装开围栏紧贴在它自己的 marker 行上方。
+    与正文之间隔着空行的围栏属于题干自己的代码块，不能动。
+    """
+
+    if position <= 0:
+        return position
+    line_end = position - 1 if markdown[position - 1] == "\n" else position
+    line_start = markdown.rfind("\n", 0, line_end) + 1
+    if not _ANY_FENCE_ONLY_RE.fullmatch(markdown[line_start:line_end]):
+        return position
+    return line_start
+    return line_start
 
 
 _TOP_LEVEL_QUESTION_NO_RE = re.compile(
@@ -353,61 +414,36 @@ def top_level_question_numbers(markdown: str) -> list[str]:
 
 
 def _marker_chunks_are_reliable(chunks: list[StableSplitChunk]) -> bool:
-    """仅接受完整连续且每块不跨题的 marker 切分结果。"""
+    """要求每个题块自带完整 marker、order 恰好覆盖 1..N，且内容真的属于该题。
+
+    相比旧实现放宽了「OCR 必须按文档顺序输出 marker、``MAQEND`` 行必须齐全」：MinerU
+    的版面模型只保证块的取值，不保证块的顺序，也会丢掉落款行；块的先后改由 marker 的
+    ``order`` 决定（见 ``_order_marker_chunks``）。
+
+    同时收紧了对内容的校验：题块必须恰好带一个行首题号，且等于 marker 的 ``no``。
+    OCR 丢正文时 marker 往往还在（真实数据里出现过 marker 完整而题干整块消失），
+    只看 order 与 marker 值发现不了，只有题号能把内容锚住，否则会发布空题干。
+    """
 
     if not chunks:
         return False
-    for expected_order, chunk in enumerate(chunks, start=1):
-        if chunk.metadata.get("has_matching_end") is not True:
-            return False
+    orders: list[int] = []
+    for chunk in chunks:
         marker = chunk.metadata.get("marker")
         if not isinstance(marker, dict):
             return False
         raw_order = marker.get("order")
         if not isinstance(raw_order, str) or not raw_order.isdecimal():
             return False
-        if int(raw_order) != expected_order:
+        orders.append(int(raw_order))
+        if not chunk.question_no or not chunk.question_no.isdecimal():
             return False
-        if chunk.question_no and chunk.question_no.isdecimal():
-            question_numbers = top_level_question_numbers(chunk.content_markdown)
-            if len(question_numbers) > 1:
-                return False
-            if question_numbers and int(question_numbers[0]) != int(chunk.question_no):
-                return False
-    return True
-
-
-def _marker_stream_is_well_formed(
-    full_markdown: str,
-    chunks: list[StableSplitChunk],
-) -> bool:
-    """要求 marker 流没有多余、错序或未配对的边界。"""
-
-    begins = list(_MARKER_BEGIN_RE.finditer(full_markdown))
-    ends = list(_MARKER_END_RE.finditer(full_markdown))
-    if len(begins) != len(chunks) or len(ends) != len(chunks):
+        question_numbers = top_level_question_numbers(chunk.content_markdown)
+        if len(question_numbers) != 1 or int(question_numbers[0]) != int(chunk.question_no):
+            return False
+    if len(set(orders)) != len(orders):
         return False
-    for expected_order, (begin, end, chunk) in enumerate(
-        zip(begins, ends, chunks, strict=True), start=1
-    ):
-        begin_values = _marker_values(begin.group(0))
-        end_values = _marker_values(end.group(0))
-        if (
-            begin_values.get("order") != str(expected_order)
-            or end_values.get("order") != str(expected_order)
-            or begin.start() >= end.start()
-            or chunk.markdown_span.get("start") != begin.start()
-            or chunk.markdown_span.get("end") != end.end()
-        ):
-            return False
-        content_span = chunk.metadata.get("content_span")
-        if (
-            not isinstance(content_span, dict)
-            or content_span.get("start") != begin.end()
-            or content_span.get("end") != end.start()
-        ):
-            return False
-    return True
+    return sorted(orders) == list(range(1, len(orders) + 1))
 
 
 def _matching_end_marker(
@@ -423,9 +459,13 @@ def _matching_end_marker(
             return marker
     return None
 
-
 def _marker_values(line: str) -> dict[str, str]:
-    return {key: value for key, value in _MARKER_KV_RE.findall(line)}
+    # OCR 会把标记值里的下划线转义成 ``\_``（如 ``type=fill\_blank``），
+    # 归一化后才能与标准 PDF 产物里记录的预期标记逐值比较。
+    return {
+        key: value.replace("\\_", "_")
+        for key, value in _MARKER_KV_RE.findall(line)
+    }
 
 
 def _marker_question_no_value(value: str | None) -> str | None:
@@ -456,6 +496,9 @@ def _clean_marker_content(
         prepared_lines.append(line)
     if clean_legacy_wrappers:
         prepared_lines = _strip_empty_legacy_text_fences(prepared_lines)
+        # wrapper 围栏由切块边界排除，这里只补一次转义还原：上一轮按原顺序判断
+        # 「是否在围栏内」，会把被单边围栏误判成围栏内的题干行跳过。
+        prepared_lines = _unescape_wrapper_lines(prepared_lines)
 
     lines: list[str] = []
     previous_blank = False
@@ -468,6 +511,25 @@ def _clean_marker_content(
         lines.append(line)
         previous_blank = False
     return "\n".join(lines).strip()
+
+
+def _unescape_wrapper_lines(lines: list[str]) -> list[str]:
+    """在残留围栏之外还原 OCR 转义的标记残留与下划线。
+
+    只处理 wrapper 语境（ZJW marker 文档）：真正的成对代码围栏内部保持原样。
+    """
+
+    result: list[str] = []
+    inside_fence = False
+    for line in lines:
+        if line.strip().startswith("```"):
+            inside_fence = not inside_fence
+            result.append(line)
+            continue
+        if not inside_fence:
+            line = _LEGACY_MARKER_TOKEN_RE.sub("", line).replace("\\_", "_").rstrip()
+        result.append(line)
+    return result
 
 
 def _strip_empty_legacy_text_fences(lines: list[str]) -> list[str]:

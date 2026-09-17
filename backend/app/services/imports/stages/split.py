@@ -467,9 +467,10 @@ def _validate_zjw_marker_recovery(
     marker_version = marker_metadata.get("version")
     if marker_version not in _SUPPORTED_ZJW_MARKER_VERSIONS:
         raise _zjw_marker_recovery_error()
+    # 只要求块来自 marker 且 marker 值可校验；``MAQEND`` 落款行不提供额外信息，
+    # OCR 丢失它不影响归位正确性（题块顺序由 marker 的 order 决定）。
     if any(
         chunk.metadata.get("source") != "zjw_question_marker"
-        or chunk.metadata.get("has_matching_end") is not True
         for chunk in chunks
     ):
         raise _zjw_marker_recovery_error()
@@ -507,12 +508,13 @@ def _validate_zjw_marker_recovery(
         ):
             raise _zjw_marker_recovery_error()
         question_numbers = top_level_question_numbers(chunk.content_markdown)
-        if len(question_numbers) > 1:
+        # 题块必须恰好带一个行首题号：OCR 丢正文时 marker 仍然完整，只有题号能发现
+        # 内容缺失，否则会把空题干发布成候选题。
+        if len(question_numbers) != 1:
             raise _zjw_marker_recovery_error()
         if (
             expected_question_no
             and expected_question_no.isdecimal()
-            and question_numbers
             and int(question_numbers[0]) != int(expected_question_no)
         ):
             raise _zjw_marker_recovery_error()
