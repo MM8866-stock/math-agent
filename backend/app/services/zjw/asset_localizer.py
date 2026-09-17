@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import builtins
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 import hashlib
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
-
 import fitz
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -61,6 +61,58 @@ class _BatchFetchResult:
 
     results: dict[str, "FetchedAsset | Exception"]
     received_bytes: int
+
+
+class _BatchBudget:
+    """Reservation accounting so concurrent fetches cannot exceed the byte cap.
+
+    单事件循环内这些方法不含 await，读写因此是原子的：调用方先预留额度，请求结束时
+    用实际接收字节结算。不变量是「已结算字节 + 在途预留 <= limit」。
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._reserved = 0
+        self._received = 0
+
+    def reserve(self, wanted: int) -> int:
+        available = self._limit - self._received - self._reserved
+        if available <= 0:
+            raise _InlineBudgetExceeded("inline asset total budget exceeded")
+        granted = min(wanted, available)
+        self._reserved += granted
+        return granted
+
+    def settle(self, granted: int, received: int) -> None:
+        self._reserved -= granted
+        self._received += received
+
+    @property
+    def received_bytes(self) -> int:
+        return self._received
+
+
+_FATAL_ASSET_ERRORS = (
+    _InlineBudgetExceeded,
+    _InlineDeadlineExceeded,
+    ZjwAssetLocalizationCancelled,
+)
+
+# 仓库未声明 ruff 目标版本，BaseExceptionGroup 需经 builtins 引用才不会被判为未定义。
+_BASE_EXCEPTION_GROUP = builtins.BaseExceptionGroup
+
+
+def _first_fatal_asset_error(error: BaseException) -> BaseException | None:
+    """Return the first fatal inlining failure inside a possibly nested group."""
+
+    if isinstance(error, _FATAL_ASSET_ERRORS):
+        return error
+    if isinstance(error, _BASE_EXCEPTION_GROUP):
+        for nested in error.exceptions:
+            found = _first_fatal_asset_error(nested)
+            if found is not None:
+                return found
+    return None
 
 
 AssetDownloader = Callable[[str], bytes]
@@ -436,7 +488,6 @@ class SafeAssetFetcher:
 
         unique_urls = list(dict.fromkeys(urls))
         results: dict[str, FetchedAsset | Exception] = {}
-        tally = _DownloadTally()
         by_host: dict[str, list[str]] = {}
         for url in unique_urls:
             if not is_allowed_asset_url(url):
@@ -445,10 +496,24 @@ class SafeAssetFetcher:
             by_host.setdefault(_host_of(url), []).append(url)
 
         semaphore = asyncio.Semaphore(MAX_INLINE_ASSET_CONCURRENCY)
+        budget = _BatchBudget(MAX_INLINE_TOTAL_BYTES)
         for host_urls in by_host.values():
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                raise _InlineDeadlineExceeded("inline asset deadline exceeded")
+            if cancel_requested is not None and cancel_requested():
+                raise ZjwAssetLocalizationCancelled("inline assets cancelled")
+            # DNS 解析同样受总期限约束：DoH/系统解析卡死不得拖过整卷预算。
+            resolve_timeout = min(self._timeout_seconds, remaining_seconds)
             try:
-                target = await self._resolve(host_urls[0])
-            except Exception as exc:  # noqa: BLE001 - 解析失败按缺图记录，不泄露细节
+                target = await asyncio.wait_for(
+                    self._resolve(host_urls[0]),
+                    timeout=resolve_timeout,
+                )
+            except TimeoutError as exc:
+                raise _InlineDeadlineExceeded("inline asset resolve timed out") from exc
+            except (ValueError, OSError) as exc:
+                # 解析失败（无地址、私网应答等）按缺图记录，不泄露细节。
                 for url in host_urls:
                     results[url] = exc
                 continue
@@ -463,35 +528,35 @@ class SafeAssetFetcher:
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
-                outcomes = await asyncio.gather(
-                    *(
-                        self._fetch_one_of_batch(
-                            client,
-                            url,
-                            deadline=deadline,
-                            cancel_requested=cancel_requested,
-                            tally=tally,
-                            semaphore=semaphore,
-                        )
-                        for url in host_urls
-                    ),
-                    return_exceptions=True,
-                )
-            for outcome in outcomes:
-                if isinstance(outcome, BaseException):
-                    raise outcome
-                url, result = outcome
-                if isinstance(
-                    result,
-                    (
-                        _InlineBudgetExceeded,
-                        _InlineDeadlineExceeded,
-                        ZjwAssetLocalizationCancelled,
-                    ),
-                ):
-                    raise result
+                try:
+                    # 任一请求出现致命错误（预算/期限/取消）时，TaskGroup 立即取消同批
+                    # 其余请求，避免致命条件被拖到整批结束才传播。
+                    async with asyncio.TaskGroup() as group:
+                        tasks = [
+                            group.create_task(
+                                self._fetch_one_of_batch(
+                                    client,
+                                    url,
+                                    deadline=deadline,
+                                    cancel_requested=cancel_requested,
+                                    budget=budget,
+                                    semaphore=semaphore,
+                                )
+                            )
+                            for url in host_urls
+                        ]
+                except _BASE_EXCEPTION_GROUP as group_error:
+                    fatal = _first_fatal_asset_error(group_error)
+                    if fatal is not None:
+                        raise fatal from group_error
+                    raise
+            for task in tasks:
+                url, result = task.result()
                 results[url] = result
-        return _BatchFetchResult(results=results, received_bytes=tally.received_bytes)
+        return _BatchFetchResult(
+            results=results,
+            received_bytes=budget.received_bytes,
+        )
 
     async def _fetch_one_of_batch(
         self,
@@ -500,38 +565,50 @@ class SafeAssetFetcher:
         *,
         deadline: float,
         cancel_requested: Callable[[], bool] | None,
-        tally: _DownloadTally,
+        budget: _BatchBudget,
         semaphore: asyncio.Semaphore,
     ) -> tuple[str, FetchedAsset | Exception]:
         async with semaphore:
             if cancel_requested is not None and cancel_requested():
-                return url, ZjwAssetLocalizationCancelled("inline assets cancelled")
+                raise ZjwAssetLocalizationCancelled("inline assets cancelled")
             remaining_seconds = deadline - time.monotonic()
             if remaining_seconds <= 0:
-                return url, _InlineDeadlineExceeded("inline asset deadline exceeded")
-            remaining_bytes = MAX_INLINE_TOTAL_BYTES - tally.received_bytes
-            if remaining_bytes <= 0:
-                return url, _InlineBudgetExceeded("inline asset total budget exceeded")
+                raise _InlineDeadlineExceeded("inline asset deadline exceeded")
             request_timeout = min(self._timeout_seconds, remaining_seconds)
+            # 先为本请求预留额度，保证「已完成字节 + 在途预留」永不超过总预算。
+            granted = budget.reserve(MAX_INLINE_ASSET_BYTES)
+            tally = _DownloadTally()
             try:
                 fetched = await asyncio.wait_for(
                     self._fetch_with_client(
                         client,
                         url,
-                        remaining_bytes=remaining_bytes,
+                        remaining_bytes=granted,
                         validate_payload=True,
                         tally=tally,
                     ),
                     timeout=request_timeout,
                 )
-            except Exception as exc:  # noqa: BLE001 - 逐张失败按缺图记录
-                if tally.received_bytes > MAX_INLINE_TOTAL_BYTES:
-                    return url, _InlineBudgetExceeded("inline asset total budget exceeded")
+            except (
+                _InlineBudgetExceeded,
+                _InlineDeadlineExceeded,
+                ZjwAssetLocalizationCancelled,
+            ):
+                raise
+            except TimeoutError as exc:
                 if time.monotonic() >= deadline:
-                    return url, _InlineDeadlineExceeded("inline asset deadline exceeded")
+                    raise _InlineDeadlineExceeded(
+                        "inline asset deadline exceeded"
+                    ) from exc
                 if cancel_requested is not None and cancel_requested():
-                    return url, ZjwAssetLocalizationCancelled("inline assets cancelled")
+                    raise ZjwAssetLocalizationCancelled("inline assets cancelled") from exc
                 return url, exc
+            except Exception as exc:  # noqa: BLE001 - 逐张失败按缺图记录
+                if cancel_requested is not None and cancel_requested():
+                    raise ZjwAssetLocalizationCancelled("inline assets cancelled") from exc
+                return url, exc
+            finally:
+                budget.settle(granted, tally.received_bytes)
             return url, fetched
 
     async def _fetch_with_client(
