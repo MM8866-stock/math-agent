@@ -5,6 +5,7 @@ import ipaddress
 import json
 import socket
 import ssl
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -19,6 +20,12 @@ _CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query"
 _DOH_TIMEOUT_SECONDS = 10.0
 _DOH_MAX_RESPONSE_BYTES = 64 * 1024
 _DOH_RECORD_TYPES = {"A": 1, "AAAA": 28}
+# 解析结果缓存：Clash 等接管型代理会让系统 DNS 返回假 IP，从而每次都要回退 DoH
+# （实测约 1.2s）。同一主机在 TTL 内复用已解析地址，避免逐张图重复解析。
+# 只缓存全部为公网地址的应答，且不缓存失败，TTL 到期后自动重新解析。
+_RESOLUTION_CACHE_TTL_SECONDS = 60.0
+_RESOLUTION_CACHE_MAX_ENTRIES = 64
+_resolution_cache: dict[tuple[str, str, int], tuple[float, tuple[str, ...]]] = {}
 
 
 class PublicResolver(Protocol):
@@ -103,11 +110,19 @@ class CloudflareDohPublicResolver:
 class SystemPublicResolver:
     def __init__(self, *, fallback: PublicResolver | None = None) -> None:
         self._fallback = fallback or CloudflareDohPublicResolver()
+        # 缓存按 fallback 类型分命名空间：生产路径（Cloudflare DoH）共享缓存，
+        # 测试注入的假 fallback 不会污染也不会被默认路径污染。
+        fallback_type = type(self._fallback)
+        self._cache_namespace = f"{fallback_type.__module__}.{fallback_type.__qualname__}"
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        cached = _cached_resolution(self._cache_namespace, hostname, port)
+        if cached is not None:
+            return cached
         addresses = await self._resolve_system(hostname, port)
         if _all_clash_fake_addresses(addresses):
-            return await self._fallback.resolve(hostname, port)
+            addresses = await self._fallback.resolve(hostname, port)
+        _store_resolution(self._cache_namespace, hostname, port, addresses)
         return addresses
 
     async def _resolve_system(self, hostname: str, port: int) -> tuple[str, ...]:
@@ -131,6 +146,57 @@ def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
         )
         for address in parsed
     )
+
+
+def _resolution_cache_key(namespace: str, hostname: str, port: int) -> tuple[str, str, int]:
+    return (namespace, hostname.rstrip(".").lower(), port)
+
+
+def clear_resolution_cache() -> None:
+    """Drop every cached resolution."""
+    _resolution_cache.clear()
+
+
+def _cached_resolution(namespace: str, hostname: str, port: int) -> tuple[str, ...] | None:
+    now = time.monotonic()
+    _prune_resolution_cache(now)
+    entry = _resolution_cache.get(_resolution_cache_key(namespace, hostname, port))
+    return entry[1] if entry is not None else None
+
+
+def _store_resolution(
+    namespace: str,
+    hostname: str,
+    port: int,
+    addresses: tuple[str, ...],
+) -> None:
+    if not addresses:
+        # 解析失败不缓存，避免把偶发故障固化整个 TTL。
+        return
+    try:
+        validated = tuple(_public_address(address) for address in addresses)
+    except ValueError:
+        # 私网/保留地址（含 Clash 假 IP）不入缓存，必须每次重新解析并校验。
+        return
+    now = time.monotonic()
+    _prune_resolution_cache(now)
+    _resolution_cache[_resolution_cache_key(namespace, hostname, port)] = (
+        now + _RESOLUTION_CACHE_TTL_SECONDS,
+        validated,
+    )
+    _trim_resolution_cache()
+
+
+def _prune_resolution_cache(now: float) -> None:
+    expired = [key for key, entry in _resolution_cache.items() if entry[0] <= now]
+    for key in expired:
+        _resolution_cache.pop(key, None)
+
+
+def _trim_resolution_cache() -> None:
+    while len(_resolution_cache) > _RESOLUTION_CACHE_MAX_ENTRIES:
+        oldest = min(_resolution_cache, key=lambda key: _resolution_cache[key][0])
+        _resolution_cache.pop(oldest, None)
 
 
 @dataclass(frozen=True)
