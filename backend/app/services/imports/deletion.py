@@ -405,7 +405,8 @@ async def _delete_artifacts(db, job_ids):
         raise
     await db.flush()
     deleted_files = 0
-    for file_id in file_ids:
+    # 固定文件锁定顺序，避免两个并发删除以不同顺序加锁而相互死锁。
+    for file_id in sorted(file_ids, key=str):
         deleted_files += await _delete_file_if_unreferenced(db, file_id)
     return len(artifacts), deleted_files
 
@@ -426,6 +427,15 @@ def _constraint_name(error):
 
 
 async def _delete_file_if_unreferenced(db, file_id):
+    """删除已无任何产物与试卷引用的文件。
+
+    并发删除两份各自持有同一文件最后一个引用的试卷时，双方都可能读到对方尚未提交的
+    旧引用而都保留文件。因此先锁定 File 行，再在锁内重查引用。
+    """
+
+    file_record = await db.get(File, file_id, with_for_update=True)
+    if file_record is None:
+        return 0
     artifact_ref = await db.scalar(
         select(ProcessingArtifact.id).where(ProcessingArtifact.file_id == file_id).limit(1)
     )
@@ -434,17 +444,24 @@ async def _delete_file_if_unreferenced(db, file_id):
     )
     if artifact_ref is not None or paper_ref is not None:
         return 0
-    file_record = await db.get(File, file_id)
-    if file_record is None:
-        return 0
     await db.delete(file_record)
     return 1
 
 
 async def _delete_unreferenced_questions(db, question_ids):
+    """删除已无试卷引用的题目。
+
+    并发删除两份共享同一题目的试卷时，双方都可能看到对方尚未提交的 paper_questions
+    行而各自保留题目。因此按稳定顺序先锁定 Question 行，再在锁内重查引用。锁顺序固定
+    可避免两个并发删除相互死锁。
+    """
+
     deleted_count = 0
     retained_count = 0
-    for question_id in question_ids:
+    for question_id in sorted(question_ids, key=str):
+        question = await db.get(Question, question_id, with_for_update=True)
+        if question is None:
+            continue
         referenced = await db.scalar(
             select(PaperQuestion.id)
             .where(PaperQuestion.question_id == question_id)
@@ -452,9 +469,6 @@ async def _delete_unreferenced_questions(db, question_ids):
         )
         if referenced is not None:
             retained_count += 1
-            continue
-        question = await db.get(Question, question_id)
-        if question is None:
             continue
         candidates = (
             await db.scalars(
@@ -489,13 +503,20 @@ async def _append_import_deleted_audit(db, job, actor, summary):
 
 
 async def _delete_empty_batch(db, batch_id):
+    """删除已无任何任务的批次。
+
+    并发删除同一批次下最后两个任务时，双方都可能看到对方尚未提交的任务而都保留批次。
+    因此先锁定批次行，再在锁内重查剩余任务。
+    """
+
+    batch = await db.get(ImportBatch, batch_id, with_for_update=True)
+    if batch is None:
+        return
     remaining = await db.scalar(
         select(ImportJob.id).where(ImportJob.batch_id == batch_id).limit(1)
     )
     if remaining is None:
-        batch = await db.get(ImportBatch, batch_id)
-        if batch is not None:
-            await db.delete(batch)
+        await db.delete(batch)
 
 
 def _require_admin(actor):

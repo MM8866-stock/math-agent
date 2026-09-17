@@ -62,6 +62,7 @@ export function QuestionLibrary() {
     if (!pendingDelete) return
     setDeleting(true)
     setError(null)
+    setNotice(null)
     try {
       const result = await deleteQuestion(pendingDelete.id)
       setNotice(
@@ -70,7 +71,13 @@ export function QuestionLibrary() {
           : '题目已删除。',
       )
       setPendingDelete(null)
-      await load({ ...filters })
+      // 删除当前页最后一条时要回退到最后一个有效页，否则列表会空着而前页仍有数据。
+      const remaining = Math.max(pagination.total - 1, 0)
+      const lastPage = Math.max(Math.ceil(remaining / pagination.pageSize), 1)
+      const nextPage = Math.min(pagination.page, lastPage)
+      const nextFilters = { ...filters, page: nextPage }
+      setFilters(nextFilters)
+      await load(nextFilters)
     } catch (deleteError) {
       setError(toErrorView(deleteError).message)
       setPendingDelete(null)
