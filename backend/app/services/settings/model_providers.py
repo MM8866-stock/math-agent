@@ -54,6 +54,10 @@ _PROVIDER_TEST_INPUT = "1 + 1 = ?"
 _EXPECTED_EMBEDDING_DIMENSION = EMBEDDING_DIMENSION
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _TOTAL_REQUEST_TIMEOUT_SECONDS = 30.0
+# 对话补全探测要留出思维链耗时；推理型模型即使只输出少量 token 也可能需要数十秒。
+_CHAT_PROBE_TOTAL_TIMEOUT_SECONDS = 90.0
+# 探测只验证「能否返回非空内容」，与业务输出上限无关，固定用最小预算。
+_CHAT_PROBE_MAX_OUTPUT_TOKENS = 64
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
 _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.active,
@@ -576,8 +580,8 @@ class ModelProviderHttpGateway:
             transport=transport,
             timeout=httpx.Timeout(
                 connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
-                read=min(_HTTP_TIMEOUT.read or timeout_seconds, timeout_seconds),
-                write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
+                read=timeout_seconds,
+                write=timeout_seconds,
                 pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
             ),
             follow_redirects=False,
@@ -659,7 +663,7 @@ class ModelProviderHttpGateway:
         prompt: str,
         temperature: float = 0.0,
         top_p: float = 1.0,
-        max_output_tokens: int = 256,
+        max_output_tokens: int = _CHAT_PROBE_MAX_OUTPUT_TOKENS,
         response_format: str = "json_object",
         api_path: str = "/chat/completions",
         timeout_seconds: float | None = None,
@@ -673,8 +677,8 @@ class ModelProviderHttpGateway:
         target_resolved = False
         response_model: str | None = None
         request_timeout = min(
-            timeout_seconds or self._total_timeout,
-            self._total_timeout,
+            timeout_seconds or _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS,
+            _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS,
         )
         deadline = asyncio.get_running_loop().time() + request_timeout
 

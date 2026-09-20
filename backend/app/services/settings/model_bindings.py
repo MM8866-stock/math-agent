@@ -807,7 +807,7 @@ async def _probe_binding(
             prompt=_QUESTION_SPLIT_INPUT,
             temperature=float(snapshot.parameters.get("temperature", 0.0)),
             top_p=float(snapshot.parameters.get("top_p", 1.0)),
-            max_output_tokens=int(snapshot.parameters.get("max_output_tokens", 256)),
+            # 探测预算由网关固定为最小值；配置里的 max_output_tokens 只用于真实切题。
             response_format=str(
                 snapshot.parameters.get("response_format", "json_object")
             ),
