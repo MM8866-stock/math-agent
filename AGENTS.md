@@ -19,20 +19,10 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 
 - 默认快速迭代：一次会话交付一个能实际点开使用的纵向切片，从界面直通数据库，不拆子任务。
 - 默认不写测试、不跑测试。`dev` 分支已移除全部自动化测试，验证方式是类型检查、lint 与手工试用。
-- 默认不使用 TDD 与子 Agent 驱动开发（test-driven-development、subagent-driven-development、
-  dispatching-parallel-agents、using-git-worktrees、requesting-code-review），也不主动建议启用。
-- 仍可按需使用的 Superpowers skill：brainstorming（开工前对齐范围）、
-  systematic-debugging（确实卡住时）、writing-plans（跨会话的大改动）。
-- 用户明确指定某个 skill、同意启用，或要求继续已有计划时视为启用，此时完整遵循该 skill。
-
-## 子 Agent 模型策略
-
-- 主 Agent 根据子任务性质选择具体模型；项目级默认值只是兜底，不是固定模型矩阵。
-- 有界的只读搜索、文件定位、清单整理和简单摘要优先使用 `gpt-5.6-luna`。
-- 需要语义理解、依赖追踪或跨文件综合分析时使用 `gpt-5.6-terra`。
-- 只有架构判断、复杂调试或关键审查确有需要时才使用 `gpt-5.6-sol`。
-- 子 Agent 的推理强度不得超过 `medium`，不得显式设置为 `high`、`xhigh`、`max` 或 `ultra`。
-- Agent 的职责和上下文保持稳定时维持现有模型；只有证据表明能力不足时，才在自然任务边界升级。
+- 开工前先对齐范围：需求不清时先问清目标与边界，不靠猜测直接动手。
+- 确实卡住时用系统化排查：先定位根因再改，不做反复的局部试错。
+- 跨会话的大改动先写下计划（文件、接口、验证命令、提交边界），便于中断后恢复。
+- 用户明确要求某种流程或要求继续已有计划时，按其要求执行。
 
 ## 仓库事实
 
@@ -49,4 +39,3 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
   可选全应用容器入口为 `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
   Homebrew、Docker Desktop 许可或 macOS 系统权限。
-- `.trellis/` 仅用于历史追溯，不再作为活动事实源。

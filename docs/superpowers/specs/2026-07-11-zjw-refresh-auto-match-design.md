@@ -3,7 +3,7 @@
 > **已停止：本设计已被 `2026-07-12-question-bank-import-redesign-design.md` 替代。**
 > 新设计将试卷定义为不可变资产，重复试卷直接复用，不再创建 refresh 版本，因此本方案不再进入实施计划或编码阶段。
 
-> **迁移状态：Superpowers brainstorming 草案，尚未批准实施。**
+> **迁移状态：草案，尚未批准实施。**
 > 来源：`.trellis/tasks/07-08-zjw-refresh-auto-match/`。原 Trellis PRD 已迁入，但必须补完匹配身份、审计契约和前端原型后，再由用户分段确认。
 
 ## 已确认的产品决策
@@ -82,4 +82,4 @@ refresh 重新导入同一张卷后，新版本草稿（`source_version=2`）与
   - refresh 新建一批 `source_version+1` 的来源题与草稿，旧版本以 `is_current=false` 保留，不删除。
   - "更新既有题"目前仅靠调用方显式传 `question_id` 走 `publish_draft_to_existing_question`（乐观锁 version 校验）；`content_hash` 只在发布层做完全相同的硬拦截，不做"找既有题"。
   - `zjw-source-history` 端点按 `question_id` join 多版本 link，已支持多版本追溯，本任务应复用。
-- 本任务必须先完成 Superpowers brainstorming、设计文档自审和用户评审，再进入 `writing-plans`。
+- 本任务进入实施前，必须完成设计文档自审和用户评审。

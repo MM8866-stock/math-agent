@@ -1,6 +1,6 @@
 # 历史：共享题库 V1 运行闭环总计划
 
-> **状态：已迁移，不再执行。** 本文保留 2026-07-14 的原始计划、测试样例和验收背景，供历史追溯；它把多个独立子系统写成 70 个微步骤，已不符合当前 `superpowers:writing-plans` 的逻辑批次要求。
+> **状态：已迁移，不再执行。** 本文保留 2026-07-14 的原始计划、测试样例和验收背景，供历史追溯；它把多个独立子系统写成 70 个微步骤，已不符合当前实施计划的逻辑批次要求。
 >
 > **当前实施入口：**
 > - [`2026-07-17-question-bank-runtime-compose.md`](2026-07-17-question-bank-runtime-compose.md)：安全运行配置、稳定 Compose 和同源前端。
@@ -10,10 +10,6 @@
 > - [`2026-07-17-question-bank-v1-operational-acceptance.md`](2026-07-17-question-bank-v1-operational-acceptance.md)：真实外部验收、质量门禁和发布证据。
 >
 > 已完成且无需在上述计划中重复实施：WSL GitHub credential helper 修复和 `main` 的普通推送。
-
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
-> **项目执行覆盖规则：** 大型、跨多个逻辑批次的工作按需启用 Goal + SDD；同一职责域中上下文健康时优先复用，只在自然边界重建 Agent；每个里程碑至多一次综合 Review。
 
 **Goal:** 在 WSL 中用可恢复的 Docker Compose 稳定运行共享题库，并完成一次真实硅基流动 Embedding 与受限组卷网两页导入闭环。
 
@@ -25,11 +21,7 @@
 
 ## 执行约束
 
-- 实施开始前使用 `superpowers:using-git-worktrees` 创建 `codex/question-bank-v1-operational-closure` 隔离工作树。
-- 本计划执行时遵守 `docs/superpowers/specs/2026-07-14-multi-agent-management-design.md`；只有启用 Goal 时才维护对应轻量账本。
-- Supervisor 可以直接执行，也可以按逻辑批次复用可选职责 Agent；运行时选择模型和推理等级，并受用户当前配置上限约束。
-- 日常使用一至两个、最多三个活跃子 Agent，Supervisor 另计；共享工作区保持单写者，隔离 worktree 才允许独立并行写入。
-- 每个任务只运行列出的定向测试；每个里程碑至多一次综合 Review；最终交付才运行完整质量门禁。
+- 每个任务只运行列出的定向测试；里程碑完成后按变更范围进行审查；最终交付才运行完整质量门禁。
 - 每个任务验证通过后立即创建一个中文本地提交。
 - 外部站点或外部模型失败时停止该次真实验收并记录事实，不自动反复重试。
 - 不修改、不暂存、不删除 `.codex/hooks.json` 和 `.codex/hooks/block-dangerous.ps1`。
@@ -1737,11 +1729,11 @@ Expected: 全部脚本测试和 Compose 解析通过；Git 不跟踪运行密钥
 
 - [ ] **Step 4: 执行一次综合代码审查**
 
-使用 `superpowers:requesting-code-review`，只审查：批准设计覆盖、主流程正确性、密钥/鉴权/SSRF/文件路径直接风险、测试缺口。按照 `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md`，极端并发、未来监控、长期密钥轮换和非支持环境不阻塞 V1；发现阻塞问题时在原上下文修复、运行对应定向测试并单独提交。
+综合审查范围仅包括：批准设计覆盖、主流程正确性、密钥/鉴权/SSRF/文件路径直接风险和测试缺口。按照 `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md`，极端并发、未来监控、长期密钥轮换和非支持环境不阻塞 V1；发现阻塞问题时在原上下文修复、运行对应定向测试并单独提交。
 
 - [ ] **Step 5: 完成前验证和分支收尾**
 
-使用 `superpowers:verification-before-completion` 复核本任务全部命令的最新输出，再使用 `superpowers:finishing-a-development-branch` 把 `codex/question-bank-v1-operational-closure` 合并到本地 `main`。不得删除两个未跟踪 `.codex` 文件。
+完成前复核本任务全部命令的最新输出，再按仓库分支流程完成收尾。不得删除两个未跟踪 `.codex` 文件。
 
 - [ ] **Step 6: 安全同步并普通推送 main**
 

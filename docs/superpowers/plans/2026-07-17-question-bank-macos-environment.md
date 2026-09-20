@@ -1,7 +1,5 @@
 # 共享题库 Mac 原生开发环境 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 将当前六服务全容器开发栈无损迁移为 Mac 原生 FastAPI/Celery/Next.js、项目本地依赖和 Docker PostgreSQL/Redis，并保留可回退的全应用集成栈。
 
 **Architecture:** 宿主共享 Python 3.14、Node 24/npm 11、Docker Desktop 和 Playwright 浏览器缓存；项目拥有 `backend/.venv` 与两个 `node_modules`。默认 `compose.yml` 只管理数据库和 Redis，原六服务栈改为 `compose.integration.yml`；配置与 storage 先迁移并校验，随后才停止应用容器切换原生进程。

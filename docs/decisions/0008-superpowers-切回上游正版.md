@@ -1,9 +1,9 @@
 # ADR-0008: Superpowers 从 GPT-5.6 Ultra Fork 切回上游正版 v6.3.0
 
 **日期**: 2026-09-14  
-**状态**: 已接受  
+**状态**: 已替代（被 [ADR-0009](0009-停用-trellis-与-superpowers-约束.md) 替代，2026-09-21）  
 **收窄**: ADR-0007（主线仍是 Superpowers，仅「用哪一份 superpowers」被本 ADR 收窄）  
-**替代**: 2026-07-15 Ultra Fork 路线（设计 `docs/superpowers/specs/2026-07-15-superpowers-ultra-fork-design.md`、计划 `docs/superpowers/plans/2026-07-15-superpowers-ultra-fork.md`）
+**替代**: 2026-07-15 Ultra Fork 路线（设计 `docs/superpowers/specs/2026-07-15-superpowers-ultra-fork-design.md`、计划 `docs/superpowers/plans/2026-07-15-superpowers-ultra-fork.md`；两份文档已随 ADR-0009 删除）
 
 ## 背景
 
@@ -86,7 +86,7 @@ Codex 是本项目实际使用的第三个宿主（`.codex/config.toml` 配了 `
 
 ## 受影响的文档
 
-以下文档记录的是 Fork 路线，作为历史证据保留，但**不再代表活动工作流**：
+以下文档记录的是 Fork 路线，不再代表活动工作流。其中前两份已随 ADR-0009（2026-09-21）从仓库删除，内容可在本 ADR 之前的 Git 历史中追溯：
 
 - `docs/superpowers/specs/2026-07-15-superpowers-ultra-fork-design.md`
 - `docs/superpowers/plans/2026-07-15-superpowers-ultra-fork.md`

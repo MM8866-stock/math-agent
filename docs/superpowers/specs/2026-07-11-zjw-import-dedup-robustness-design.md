@@ -1,7 +1,7 @@
 # ZJW 导入去重与容错增强
 
-> **迁移状态：待 Superpowers brainstorming 重新确认。**  
-> 来源：`.trellis/tasks/07-08-zjw-import-dedup-robustness/prd.md`。本文保留原需求基线，但不代表设计已经按 Superpowers 流程批准。
+> **迁移状态：待重新确认。**
+> 来源：`.trellis/tasks/07-08-zjw-import-dedup-robustness/prd.md`。本文保留原需求基线，但不代表设计已经完成确认。
 
 ## Goal
 
@@ -29,7 +29,7 @@
 
 ## Requirements
 
-- 各子项目的需求与验收标准写在各自 Superpowers 设计文档中，不在本索引重复。
+- 各子项目的需求与验收标准写在各自设计文档中，不在本索引重复。
 - 推进优先级：A（风险最实、代价最小）→ B（防重复题入库）→ C（长期能力）。
 - C 是研究任务，产出方案文档与可行性评估，可能再裂出实现子任务；不在本轮直接开实现。
 - 子任务间依赖必须写在各子任务 `prd.md`，不靠父子树结构隐含。

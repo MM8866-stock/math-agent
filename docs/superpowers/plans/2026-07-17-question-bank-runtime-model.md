@@ -1,7 +1,5 @@
 # 共享题库 Mac 原生运行时 Embedding 初始化 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 在 Mac 原生 Python 3.14 环境中，为非生产空库安全创建并激活临时硅基流动题目向量绑定，同时保持已有 active binding 优先和显式密钥替换。
 
 **Architecture:** 原生 CLI 复用现有 provider/revision/binding、连接探测、审计和激活服务，不直接写表。模型初始化是显式、幂等的应用操作；Docker 只提供回环 PostgreSQL/Redis，不新增 configure-model Compose 服务或应用依赖图。

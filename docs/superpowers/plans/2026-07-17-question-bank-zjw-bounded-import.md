@@ -1,7 +1,5 @@
 # 共享题库受限组卷网导入 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 将 V1 真实组卷网验收的页数、新试卷数和访问间隔冻结到批次快照，并在限制、超时或循环出现时停止自动访问。
 
 **Architecture:** API 把严格受限策略和审计证据写入 ImportBatch.input_payload；Mac 原生 Python 3.14 Celery worker 从不可变快照执行分页、预算、等待和提交后派发；标准 PDF 阶段使用 Node 24 + Playwright 1.60.0，只在首次拉取来源 HTML 前按 job 快照等待，外部限制会暂停父 batch 且禁止自动重试。

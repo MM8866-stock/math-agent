@@ -7,7 +7,7 @@
 - 最终门禁：完整 ESLint、`34 passed`、Next.js production build、`6 passed` Playwright E2E。
 - 真实无 mock 浏览器已验证导入失败态、阶段时间线、操作按钮和控制台/网络状态。
 
-> **For agentic workers:** 本计划继续使用 Superpowers，但剩余任务必须同时遵守 `docs/superpowers/plans/2026-07-14-question-bank-v1-execution-rules.md`。不再为每个 Task 固定创建 fresh implementer、规格 reviewer 和质量 reviewer；按里程碑复用实现上下文并合并审查。Steps use checkbox (`- [ ]`) syntax for tracking.
+> 步骤使用 `- [ ]` 复选框语法跟踪。
 
 **Goal:** Replace the old three-stage draft UI with a responsive operations console for imports, papers, questions, review, and administrator settings.
 

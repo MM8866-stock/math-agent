@@ -2,8 +2,6 @@
 
 > **状态：已被 [Mac 环境基线计划](2026-07-17-question-bank-macos-environment.md) 替代，仅供历史追溯。**
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use `superpowers:subagent-driven-development` for an approved large Goal, or `superpowers:executing-plans` for inline execution.
-
 **Goal:** 在已建立 Compose 运行基线后，提供显式开发模式、非破坏性服务生命周期命令和 WSL 用户级自动恢复。
 
 **Architecture:** `compose.dev.yml` 只覆盖应用容器的源码挂载和开发命令；统一 shell 脚本封装稳定与开发 Compose 调用；systemd 用户单元只调用稳定模式，并将容器生命周期留给 Compose 管理。
