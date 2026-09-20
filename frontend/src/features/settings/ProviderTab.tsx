@@ -6,6 +6,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { createModelProvider, deleteModelProvider, disableModelProvider, probeModelProviderDraft, testModelProvider, type ModelProviderDto, type ModelProviderProbeDto, updateModelProvider } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
+import { ProviderSetupForm, type ProviderFormPayload } from './ProviderSetupForm'
 
 
 interface ProviderTabProps {
@@ -15,14 +16,13 @@ interface ProviderTabProps {
   onRefresh: () => Promise<void>
 }
 
-const emptyForm = { name: '', apiUrl: '', apiKey: '', modelName: '' }
+type FormMode = 'add' | 'edit' | 'replace' | null
 
 export function ProviderTab({ providers, boundProviderIds, protectedProviderIds, onRefresh }: ProviderTabProps) {
-  const [adding, setAdding] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [replacingId, setReplacingId] = useState<string | null>(null)
+  const [mode, setMode] = useState<FormMode>(null)
+  const [formProvider, setFormProvider] = useState<ModelProviderDto | null>(null)
   const [confirmAction, setConfirmAction] = useState<{ kind: 'replace' | 'disable' | 'delete'; provider: ModelProviderDto } | null>(null)
-  const [form, setForm] = useState(emptyForm)
+  const [pendingReplaceKey, setPendingReplaceKey] = useState('')
   const [probe, setProbe] = useState<ModelProviderProbeDto | null>(null)
   const [probing, setProbing] = useState(false)
   // 探测是异步的，而输入框、取消和重新打开在探测期间都可用。只清 probe 不够：
@@ -68,32 +68,53 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
     return probeSequence.current
   }
 
-  // 表单改动后上一次探测结论即失效，避免把旧结果当成新配置的结论。
-  const updateForm = (next: typeof emptyForm) => {
-    setForm(next)
+  const openForm = (next: FormMode, provider: ModelProviderDto | null = null) => {
+    setMode(next)
+    setFormProvider(provider)
+    invalidateProbe()
+    setError(null)
+    setMessage(null)
+  }
+
+  const closeForm = () => {
+    setMode(null)
+    setFormProvider(null)
     invalidateProbe()
   }
 
-  const add = async () => {
-    if (!form.name.trim() || !form.apiUrl.trim() || !form.apiKey.trim()) { setError('名称、API 地址和 API Key 均为必填项。'); return }
-    const succeeded = await run('new', () => createModelProvider({ name: form.name.trim(), api_url: form.apiUrl.trim(), api_key: form.apiKey, model_name: form.modelName.trim() || undefined, enabled: true }), '服务商已添加。')
-    if (succeeded) {
-      setAdding(false)
-      setForm(emptyForm)
-      invalidateProbe()
-    }
+  const add = async (payload: ProviderFormPayload) => {
+    const succeeded = await run('new', () => createModelProvider({
+      name: payload.name,
+      provider_type: payload.providerType,
+      api_url: payload.apiUrl,
+      api_key: payload.apiKey,
+      model_name: payload.modelName || undefined,
+      enabled: true,
+    }), '服务商已添加。')
+    if (succeeded) closeForm()
   }
 
-  const probeDraft = async () => {
-    if (!form.apiUrl.trim() || !form.apiKey.trim() || !form.modelName.trim()) { setError('测试连接需要填写 API 地址、API Key 和模型。'); return }
-    // 本轮序号：探测期间表单仍可编辑，回来时必须确认自己还是最新一轮。
-    // success、error、finally 三条路径都要判断，否则迟到响应会覆盖新状态。
+  const saveEdit = async (provider: ModelProviderDto, payload: ProviderFormPayload) => {
+    const succeeded = await run(provider.id, () => updateModelProvider(provider.id, {
+      version: provider.version,
+      name: payload.name,
+      api_url: payload.apiUrl,
+    }), '服务商信息已更新。')
+    if (succeeded) closeForm()
+  }
+
+  // 连接测试按所选服务推导出的地址与模型发起，与保存用的是同一份载荷。
+  const probeDraft = async (payload: ProviderFormPayload) => {
     const sequence = invalidateProbe()
     setProbing(true)
     setError(null)
     setMessage(null)
     try {
-      const result = await probeModelProviderDraft({ api_url: form.apiUrl.trim(), api_key: form.apiKey, model_name: form.modelName.trim() })
+      const result = await probeModelProviderDraft({
+        api_url: payload.apiUrl,
+        api_key: payload.apiKey,
+        model_name: payload.modelName,
+      })
       if (probeSequence.current !== sequence) return
       setProbe(result)
     } catch (probeError) {
@@ -104,19 +125,14 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
     }
   }
 
-  const saveEdit = async (provider: ModelProviderDto) => {
-    const succeeded = await run(provider.id, () => updateModelProvider(provider.id, { version: provider.version, name: form.name.trim(), api_url: form.apiUrl.trim() }), '服务商信息已更新。')
-    if (succeeded) setEditingId(null)
-  }
-
   const confirm = async () => {
     if (!confirmAction) return
     const provider = confirmAction.provider
     if (confirmAction.kind === 'replace') {
-      const succeeded = await run(provider.id, () => updateModelProvider(provider.id, { version: provider.version, api_key: form.apiKey, replace_api_key: true, confirm_replace_api_key: true }), '密钥已替换并通过连接测试。')
+      const succeeded = await run(provider.id, () => updateModelProvider(provider.id, { version: provider.version, api_key: pendingReplaceKey, replace_api_key: true, confirm_replace_api_key: true }), '密钥已替换并通过连接测试。')
       if (succeeded) {
-        setReplacingId(null)
-        setForm(emptyForm)
+        setPendingReplaceKey('')
+        closeForm()
       }
     } else if (confirmAction.kind === 'disable') {
       await run(provider.id, () => disableModelProvider(provider.id, provider.version), '服务商已停用。')
@@ -128,10 +144,10 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
 
   return (
     <section aria-label="服务商连接" className="space-y-4">
-      <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">服务商连接</h2><p className="mt-1 text-sm text-slate-600">密钥保存后只显示掩码，连接测试由后端发起。</p></div><button type="button" onClick={() => { setAdding(true); setForm(emptyForm); invalidateProbe() }} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">添加服务商</button></div>
+      <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">服务商连接</h2><p className="mt-1 text-sm text-slate-600">选择服务后只需粘贴密钥；密钥保存后只显示掩码，连接测试由后端发起。</p></div><button type="button" onClick={() => openForm('add')} className="shrink-0 whitespace-nowrap rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">添加服务商</button></div>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {message ? <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p> : null}
-      {adding ? <ProviderForm title="添加服务商" form={form} busy={busyId === 'new'} includeKey includeModel onChange={updateForm} onCancel={() => { setAdding(false); invalidateProbe() }} onSave={() => void add()} probe={probe} probing={probing} onProbe={() => void probeDraft()} /> : null}
+      {mode === 'add' ? <ProviderSetupForm title="添加服务商" busy={busyId === 'new'} probing={probing} probeStatus={probe ? probeStatusView(probe) : null} onProbe={(payload) => void probeDraft(payload)} onCancel={closeForm} onSave={(payload) => void add(payload)} /> : null}
       {!providers.length ? <div className="rounded-lg border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">还没有服务商</div> : null}
       <div className="space-y-3">
         {providers.map((provider) => {
@@ -154,16 +170,16 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
               : bound
                 ? '该服务商仍有模型配置记录（包括已停用历史配置），请先删除这些配置。'
                 : ''
-          if (editingId === provider.id) return <ProviderForm key={provider.id} title={`编辑 ${provider.name}`} form={form} busy={busyId === provider.id} onChange={updateForm} onCancel={() => setEditingId(null)} onSave={() => void saveEdit(provider)} />
-          if (replacingId === provider.id) return <ProviderForm key={provider.id} title={`替换 ${provider.name} 的密钥`} form={form} busy={busyId === provider.id} includeKey keyOnly onChange={updateForm} onCancel={() => setReplacingId(null)} onSave={() => { if (form.apiKey.length < 8) setError('API Key 至少需要 8 个字符。'); else setConfirmAction({ kind: 'replace', provider }) }} />
+          if (mode === 'edit' && formProvider?.id === provider.id) return <ProviderSetupForm key={provider.id} title={`编辑 ${provider.name}`} busy={busyId === provider.id} provider={provider} onCancel={closeForm} onSave={(payload) => void saveEdit(provider, payload)} />
+          if (mode === 'replace' && formProvider?.id === provider.id) return <ProviderSetupForm key={provider.id} title={`替换 ${provider.name} 的密钥`} busy={busyId === provider.id} provider={provider} keyOnly onCancel={closeForm} onSave={(payload) => { setPendingReplaceKey(payload.apiKey); setConfirmAction({ kind: 'replace', provider }) }} />
           return (
             <article key={provider.id} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold text-slate-950">{view.name}</h3><p className="mt-1 text-sm text-slate-600">{provider.api_url}</p><p className="mt-1 text-sm text-slate-600">{view.keyLabel}</p></div><div className="text-right text-xs text-slate-500"><p>{view.enabledLabel}</p><p className="mt-1">{view.connectionStatus.label}</p></div></div>
-              {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">{protectedBinding ? '当前被进行中的题目向量配置使用，不能停用或删除。请先切换或删除相关配置。' : '当前仍有题目向量配置记录，删除前请先删除相关配置。'}</p> : null}
+              {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">{protectedBinding ? '当前被进行中的模型配置使用，不能停用或删除。请先切换或删除相关配置。' : '当前仍有模型配置记录，删除前请先删除相关配置。'}</p> : null}
               <div className="mt-4 flex flex-wrap gap-2">
                 <button type="button" disabled={busyId === provider.id} onClick={() => void run(provider.id, () => testModelProvider(provider.id, provider.version), '连接测试成功。')} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{busyId === provider.id ? '测试中' : '测试连接'}</button>
-                <button type="button" onClick={() => { setEditingId(provider.id); setForm({ name: provider.name, apiUrl: provider.api_url, apiKey: '', modelName: '' }); invalidateProbe() }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">编辑</button>
-                <button type="button" onClick={() => { setReplacingId(provider.id); setForm({ name: '', apiUrl: '', apiKey: '', modelName: '' }); invalidateProbe() }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">替换密钥</button>
+                <button type="button" onClick={() => openForm('edit', provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">编辑</button>
+                <button type="button" onClick={() => openForm('replace', provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">替换密钥</button>
                 <span className="inline-flex" title={disableDisabled ? disableHint : undefined}><button type="button" disabled={disableDisabled} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:cursor-not-allowed disabled:opacity-40">停用</button></span>
                 <span className="inline-flex" title={deleteDisabled ? deleteHint : undefined}><button type="button" disabled={deleteDisabled} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:cursor-not-allowed disabled:opacity-40">删除</button></span>
               </div>
@@ -190,27 +206,4 @@ function probeStatusView(probe: ModelProviderProbeDto): { text: string; tone: st
     }
   }
   return { text: `连接失败（${probe.failure_reason ?? '未知原因'}）`, tone: 'bg-red-50 text-red-700' }
-}
-
-function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, includeModel = false, onChange, onCancel, onSave, probe = null, probing = false, onProbe }: { title: string; form: typeof emptyForm; busy: boolean; includeKey?: boolean; keyOnly?: boolean; includeModel?: boolean; onChange: (form: typeof emptyForm) => void; onCancel: () => void; onSave: () => void; probe?: ModelProviderProbeDto | null; probing?: boolean; onProbe?: () => void }) {
-  const status = probe ? probeStatusView(probe) : null
-  return (
-    <section className="rounded-xl border border-slate-300 bg-slate-50 p-4">
-      <h3 className="font-semibold">{title}</h3>
-      <div className="mt-4 grid gap-3">
-        {!keyOnly ? <>
-          <label className="grid gap-1 text-sm">显示名称<input value={form.name} disabled={busy} onChange={(event) => onChange({ ...form, name: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label>
-          <label className="grid gap-1 text-sm">API 地址<input value={form.apiUrl} disabled={busy} placeholder="https://api.example.com/v1" onChange={(event) => onChange({ ...form, apiUrl: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label>
-        </> : null}
-        {includeKey ? <label className="grid gap-1 text-sm">API Key<input type="password" autoComplete="new-password" value={form.apiKey} disabled={busy} onChange={(event) => onChange({ ...form, apiKey: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label> : null}
-        {includeModel ? <label className="grid gap-1 text-sm">模型<input value={form.modelName} disabled={busy} placeholder="Qwen/Qwen3-Embedding-8B" onChange={(event) => onChange({ ...form, modelName: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label> : null}
-      </div>
-      {status ? <p role="status" className={`mt-3 rounded-lg p-2 text-xs ${status.tone}`}>{status.text}</p> : null}
-      <div className="mt-4 flex gap-2">
-        <button type="button" disabled={busy} onClick={onSave} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50">{busy ? '保存中' : '保存'}</button>
-        {onProbe ? <button type="button" disabled={busy || probing} onClick={onProbe} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{probing ? '测试中' : '测试连接'}</button> : null}
-        <button type="button" disabled={busy} onClick={onCancel} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">取消</button>
-      </div>
-    </section>
-  )
 }
