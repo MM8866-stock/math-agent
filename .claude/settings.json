@@ -13,6 +13,6 @@
     ]
   },
   "enabledPlugins": {
-    "superpowers@superpowers-dev": true
+    "superpowers@superpowers-marketplace": true
   }
 }

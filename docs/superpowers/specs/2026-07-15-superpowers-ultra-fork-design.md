@@ -1,7 +1,15 @@
 # Superpowers GPT-5.6 Ultra Fork 通用设计
 
+> **路线状态更新（2026-09-14）：本 Fork 路线已不再活动。** 项目已改用上游正版
+> `obra/superpowers` `v6.3.0`，决策与代价见
+> [ADR-0008](../../decisions/0008-superpowers-切回上游正版.md)。本文档作为历史设计证据保留。
+>
+> **注意：Fork 并非停留在 `v6.1.1`。** 2026-08-28 已追平上游，版本 `6.3.0-ultra.1`
+> （HEAD `05e914e`，本地克隆 `/Users/mac/Documents/project/superpowers`），
+> 与官方正版同属 v6.3.0 世代。因此本次切换是**同代互换**，不是版本升级。
+
 **日期：** 2026-07-15
-**状态：** 已获用户书面批准
+**状态：** 已获用户书面批准（**该路线已于 2026-09-14 被 ADR-0008 替代**）
 **上游仓库：** [obra/superpowers](https://github.com/obra/superpowers)
 **初始上游基线：** `v6.1.1` / `d884ae04`
 **适用范围：** 需要使用 Codex 和 GPT-5.6 Ultra 完成长周期软件工程任务的项目

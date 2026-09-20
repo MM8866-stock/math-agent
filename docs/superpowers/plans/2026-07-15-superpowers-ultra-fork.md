@@ -1,5 +1,12 @@
 # Superpowers GPT-5.6 Ultra Fork Implementation Plan
 
+> **路线状态更新（2026-09-14）：本 Fork 路线已不再活动。** 项目已改用上游正版
+> `obra/superpowers` `v6.3.0`，决策与代价见
+> [ADR-0008](../../decisions/0008-superpowers-切回上游正版.md)。本文档作为历史实施记录保留。
+>
+> **注意：Fork 并非停留在 `v6.1.1`。** 2026-08-28 已追平上游，版本 `6.3.0-ultra.1`
+> （HEAD `05e914e`），与官方正版同属 v6.3.0 世代。因此本次切换是**同代互换**，不是版本升级。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:using-git-worktrees` before feature edits, then use `superpowers:subagent-driven-development` or `superpowers:executing-plans` by logical batch. Use `superpowers:writing-skills` and `superpowers:test-driven-development` when changing Skill behavior. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 从上游 `obra/superpowers` 的 `v6.1.1` 创建通用 Fork，改造 brainstorming、writing-plans、SDD 和 Codex 适配，使其优先适配 GPT-5.6 Ultra 的长周期工程执行，同时保留普通 Codex 与 Claude Code 的基本兼容。
