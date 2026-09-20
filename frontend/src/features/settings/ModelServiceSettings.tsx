@@ -51,7 +51,9 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
 
   const splitPurpose = purposes.find((item) => item.purpose === 'question_split') || null
   const purpose = purposes.find((item) => item.purpose === 'question_embedding') || null
-  const boundProviderIds = useMemo(() => new Set(purposes.flatMap((item) => item.versions.map((binding) => binding.provider_id))), [purposes])
+  // 服务商页签要展示每个服务商的模型，而模型只存在于绑定上；这里统一摊平一次。
+  const allBindings = useMemo(() => purposes.flatMap((item) => item.versions), [purposes])
+  const boundProviderIds = useMemo(() => new Set(allBindings.map((binding) => binding.provider_id)), [allBindings])
   const protectedProviderIds = useMemo(() => new Set(
     purposes
       .flatMap((item) => item.versions)
@@ -71,7 +73,7 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
       </div>
       <div className="rounded-xl border border-slate-200 bg-white">
         <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['provider', '服务商连接'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
-        <div className="p-5">{tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : tab === 'split' ? <SplitModelTab purpose={splitPurpose} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
+        <div className="p-5">{tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : tab === 'split' ? <SplitModelTab purpose={splitPurpose} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} bindings={allBindings} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
       </div>
     </section>
   )

@@ -430,6 +430,7 @@ export interface ModelProviderCreateDto {
   provider_type?: string
   api_url: string
   api_key: string
+  /** 题目向量模型（可选）：填写后后端会顺带创建一条 question_embedding 草稿。 */
   model_name?: string
   enabled?: boolean
 }
@@ -483,6 +484,22 @@ export interface ModelProviderTestDto {
   latency_ms: number
   tested_at: ISODateTime
   version: number
+  /** 本次实际验证的能力：向量、对话，或不指定模型的 /models 通用发现。 */
+  probe_kind: 'embedding' | 'chat' | 'models'
+  /** 命中的用途绑定；没有任何绑定时为 null。 */
+  purpose: string | null
+  /** 实际发出的模型名；通用发现不指定模型时为 null。 */
+  model_name: string | null
+  failure_reason: string | null
+}
+
+/** 连接测试失败时 error.details 的结构；不含任何密钥。 */
+export interface ModelProviderTestFailureDetails {
+  status?: string
+  probe_kind?: 'embedding' | 'chat' | 'models'
+  purpose?: string | null
+  model_name?: string | null
+  failure_reason?: string | null
 }
 
 export interface EmbeddingParametersDto {
