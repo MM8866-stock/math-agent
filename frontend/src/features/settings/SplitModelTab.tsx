@@ -116,7 +116,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
             setEditing(true)
             setProviderId(enabledProviders[0]?.id || '')
           }}
-          className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          className="shrink-0 whitespace-nowrap rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
           添加配置
         </button>
