@@ -479,12 +479,24 @@ export interface EmbeddingParametersDto {
   api_path: string
 }
 
+export interface QuestionSplitParametersDto {
+  temperature: number
+  top_p: number
+  max_output_tokens: number
+  timeout_seconds: number
+  max_attempts: number
+  max_input_chars: number
+  response_format: 'json_object' | 'text'
+  prompt_version: 'split-v1'
+  api_path: string
+}
+
 export interface ModelBindingDto {
   id: UUID
   purpose: string
   provider_id: UUID
   model_name: string
-  parameters: EmbeddingParametersDto
+  parameters: EmbeddingParametersDto | QuestionSplitParametersDto
   config_version: number
   status: string
   namespace_state: 'trusted' | 'quarantined'

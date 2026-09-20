@@ -10,10 +10,11 @@ import { toProviderView } from '@/lib/view-models/settings'
 import { EmbeddingTab } from './EmbeddingTab'
 import { ModelAuditTab } from './ModelAuditTab'
 import { ProviderTab } from './ProviderTab'
+import { SplitModelTab } from './SplitModelTab'
 import { AccessDenied } from './ReviewPolicySettings'
 
 
-type SettingsTab = 'purpose' | 'provider' | 'audit'
+type SettingsTab = 'purpose' | 'split' | 'provider' | 'audit'
 
 const PROTECTED_BINDING_STATUSES = new Set([
   'active',
@@ -48,6 +49,7 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
     return () => { cancelled = true }
   }, [currentUser.role])
 
+  const splitPurpose = purposes.find((item) => item.purpose === 'question_split') || null
   const purpose = purposes.find((item) => item.purpose === 'question_embedding') || null
   const boundProviderIds = useMemo(() => new Set(purposes.flatMap((item) => item.versions.map((binding) => binding.provider_id))), [purposes])
   const protectedProviderIds = useMemo(() => new Set(
@@ -68,8 +70,8 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
         {providers.map((provider) => <div key={provider.id} className="rounded-xl border border-slate-200 bg-white p-4"><p className="font-medium">{provider.name}</p><p className="mt-1 text-sm text-slate-600">{toProviderView(provider).keyLabel}</p></div>)}
       </div>
       <div className="rounded-xl border border-slate-200 bg-white">
-        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '模型用途'], ['provider', '服务商连接'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
-        <div className="p-5">{tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
+        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['provider', '服务商连接'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
+        <div className="p-5">{tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : tab === 'split' ? <SplitModelTab purpose={splitPurpose} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
       </div>
     </section>
   )

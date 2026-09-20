@@ -96,6 +96,17 @@ export async function createEmbeddingDraft(payload: {
   return data
 }
 
+export async function createQuestionSplitDraft(payload: {
+  provider_id: string
+  model_name: string
+}) {
+  const { data } = await api.post<ModelBindingDto>(
+    '/settings/model-bindings/question-split/drafts',
+    payload,
+  )
+  return data
+}
+
 export async function deleteModelBinding(bindingId: string, version: number) {
   await api.delete(`/settings/model-bindings/${bindingId}`, { params: { version } })
 }

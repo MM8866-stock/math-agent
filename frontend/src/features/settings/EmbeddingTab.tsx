@@ -20,6 +20,7 @@ import {
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
+import { toBindingStatusView } from '@/lib/view-models/settings'
 
 const REBUILD_STORAGE_KEY = 'question-bank:embedding-rebuild-id'
 const POLL_INTERVAL_MS = 2000
@@ -412,7 +413,7 @@ function BindingRow({
   onDelete: () => void
   onCleanup: () => void
 }) {
-  const status = getBindingStatus(binding.status, isCurrent)
+  const status = toBindingStatusView(binding.status, isCurrent)
   const isDeletable = binding.status === 'retired'
     || (['draft', 'ready', 'failed'].includes(binding.status) && !hasRebuild)
 
@@ -438,16 +439,6 @@ function BindingRow({
   )
 }
 
-function getBindingStatus(status: string, isCurrent: boolean) {
-  if (isCurrent || status === 'active') return { label: '当前使用', dotClass: 'bg-emerald-500', badgeClass: 'bg-emerald-50 text-emerald-800' }
-  if (status === 'ready') return { label: '已测试', dotClass: 'bg-blue-500', badgeClass: 'bg-blue-50 text-blue-800' }
-  if (status === 'draft') return { label: '草稿', dotClass: 'bg-slate-400', badgeClass: 'bg-slate-100 text-slate-700' }
-  if (status === 'testing') return { label: '测试中', dotClass: 'bg-amber-500', badgeClass: 'bg-amber-50 text-amber-800' }
-  if (status === 'rebuilding') return { label: '重建中', dotClass: 'bg-blue-500', badgeClass: 'bg-blue-50 text-blue-800' }
-  if (status === 'switching') return { label: '切换中', dotClass: 'bg-blue-500', badgeClass: 'bg-blue-50 text-blue-800' }
-  if (status === 'retired') return { label: '已停用', dotClass: 'bg-slate-400', badgeClass: 'bg-slate-100 text-slate-700' }
-  return { label: '失败', dotClass: 'bg-red-500', badgeClass: 'bg-red-50 text-red-800' }
-}
 
 function getConfirmationContent(confirmation: ConfirmAction) {
   if (confirmation?.kind === 'activate') {
