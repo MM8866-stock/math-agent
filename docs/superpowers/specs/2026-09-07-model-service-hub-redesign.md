@@ -8,7 +8,7 @@
 >
 > **适用范围：** 系统设置 - 模型与 AI 服务中心全景升级 (前端页面 + 后端 API + 契约 + 出站安全 + 切换一致性)
 >
-> **设计依据：** [交互原型 (Generative UI Prototype)](file:///Users/mac/.gemini/antigravity/brain/8800af2e-abcc-4d8a-8290-e080432ab1ed/model_settings_redesign_prototype.html)
+> **设计依据：** 交互原型 (Generative UI Prototype)，由本机生成、未纳入仓库；原型不可访问时以本文第 5 节的交互与状态规格为准。
 
 ---
 
@@ -446,7 +446,7 @@ stateDiagram-v2
 
 ## 5. 前端交互、界面状态与安全规格
 
-页面入口：`/settings/models`，基于已确认的 [交互原型](file:///Users/mac/.gemini/antigravity/brain/8800af2e-abcc-4d8a-8290-e080432ab1ed/model_settings_redesign_prototype.html) 规范实施。
+页面入口：`/settings/models`，基于已确认的交互原型规范实施；原型未纳入仓库，实施以下文规格为准。
 
 ### 5.1 全局组件架构树
 
