@@ -1,5 +1,20 @@
 # Math Agent 项目协作说明
 
+## 部署与重启服务（先看这里）
+
+宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移；脚本按自身所在目录推导代码位置，在哪个工作树执行就部署哪个工作树的代码。
+
+```bash
+export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端需要 Node 24
+./scripts/dev-services.sh start                    # PostgreSQL/Redis，幂等
+cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移时必须
+./scripts/app-services.sh restart                  # 应用四进程
+./scripts/app-services.sh status                   # 部署后确认
+```
+
+- 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`http://127.0.0.1:3000/imports` 返回 200。
+- 日志在 `.runtime/logs/<服务>.log`；单服务重启与常见失败排查见 `docs/guides/macOS部署指南.md` 的「部署与重启服务」。
+
 ## Superpowers 启用策略
 
 - Superpowers 在本仓库按需启用；插件的自动触发提示只作为建议，不作为硬门禁。
@@ -24,7 +39,7 @@
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
 - 最终质量门禁以 `.github/workflows/ci.yml` 为准；联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
 - Mac 日常开发使用宿主 Python 3.14、Node 24 与项目本地依赖；
-  `scripts/dev-services.sh` 只管理环境和 Docker PostgreSQL/Redis，应用在独立终端运行。
+  `scripts/dev-services.sh` 只管理环境和 Docker PostgreSQL/Redis，宿主应用由 `scripts/app-services.sh` 后台管理（前台调试时可改为在独立终端手工运行）。
   可选全应用容器入口为
   `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
