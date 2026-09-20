@@ -7,10 +7,13 @@ from typing import Any, TypeVar
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.database import get_async_session
+from app.models.model_binding import ModelBinding
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
     ModelBindingResponse,
@@ -23,12 +26,15 @@ from app.schemas.settings import (
     ModelProviderUpdate,
     ModelProviderVersionRequest,
     QuestionEmbeddingDraftCreate,
+    QuestionSplitDraftCreate,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
 )
 from app.services.settings.model_bindings import (
+    activate_question_split_binding,
     create_question_embedding_draft,
+    create_question_split_draft,
     delete_unactivated_model_binding,
     list_model_bindings,
     test_model_binding,
@@ -57,7 +63,7 @@ from app.services.settings.embedding_rebuilds import (
     serialize_rebuild,
 )
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
-from app.utils.errors import ErrorCode, error_response
+from app.utils.errors import BusinessError, ErrorCode, error_response
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
@@ -107,6 +113,12 @@ def parse_question_embedding_draft(
     return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
 
 
+def parse_question_split_draft(
+    payload: Any = Body(...),
+) -> QuestionSplitDraftCreate:
+    return _validate_sensitive_body(QuestionSplitDraftCreate, payload)
+
+
 def parse_model_provider_probe(payload: Any = Body(...)) -> ModelProviderProbeRequest:
     return _validate_sensitive_body(ModelProviderProbeRequest, payload)
 
@@ -133,6 +145,19 @@ async def post_question_embedding_draft(
     actor: Identity = Depends(require_admin),
 ):
     return await create_question_embedding_draft(db, body=body, actor=actor)
+
+
+@router.post(
+    "/model-bindings/question-split/drafts",
+    response_model=ModelBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_question_split_draft(
+    body: QuestionSplitDraftCreate = Depends(parse_question_split_draft),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await create_question_split_draft(db, body=body, actor=actor)
 
 
 @router.delete(
@@ -191,6 +216,21 @@ async def activate_model_binding(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """按用途启用：切题模型直接切换，向量模型需先重建全部向量。"""
+
+    purpose = await db.scalar(
+        select(ModelBinding.purpose).where(ModelBinding.id == binding_id)
+    )
+    if purpose is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if purpose == QUESTION_SPLIT_PURPOSE:
+        binding = await activate_question_split_binding(
+            db,
+            binding_id=binding_id,
+            expected_version=body.version,
+            actor=actor,
+        )
+        return {"binding_id": binding.id, "activated": True, "rebuild": None}
     rebuild = await db.run_sync(
         lambda sync_db: create_embedding_rebuild(
             sync_db,

@@ -547,6 +547,213 @@ class ModelProviderHttpGateway:
             response_dimension=response_dimension,
         )
 
+    async def _request_chat(
+        self,
+        *,
+        target: ResolvedProviderTarget,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        top_p: float,
+        max_output_tokens: int,
+        response_format: str,
+        api_path: str,
+        timeout_seconds: float,
+    ) -> object:
+        transport = self._transport or PinnedAsyncHTTPTransport(target)
+        payload: dict[str, object] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_output_tokens,
+            "stream": False,
+        }
+        if response_format == "json_object":
+            payload["response_format"] = {"type": "json_object"}
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(
+                connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
+                read=min(_HTTP_TIMEOUT.read or timeout_seconds, timeout_seconds),
+                write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
+                pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
+            ),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            async with client.stream(
+                "POST",
+                f"{target.api_url}{api_path}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=payload,
+            ) as response:
+                if 300 <= response.status_code < 400:
+                    raise ValueError("redirect_not_allowed")
+                response.raise_for_status()
+                content_length = response.headers.get("Content-Length")
+                if (
+                    content_length is not None
+                    and int(content_length) > self._max_response_bytes
+                ):
+                    raise ValueError("response_too_large")
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > self._max_response_bytes:
+                        raise ValueError("response_too_large")
+                    chunks.append(chunk)
+        return json.loads(b"".join(chunks))
+
+    async def chat(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, str]],
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        max_output_tokens: int = 4096,
+        response_format: str = "json_object",
+        api_path: str = "/chat/completions",
+        timeout_seconds: float = 120.0,
+    ) -> object:
+        """供切题等业务阶段复用的对话补全调用；沿用固定 IP 的安全出口。"""
+
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError
+        target = await asyncio.wait_for(
+            validate_provider_target(api_url, resolver=self.resolver),
+            timeout=remaining,
+        )
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError
+        return await asyncio.wait_for(
+            self._request_chat(
+                target=target,
+                api_key=api_key,
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                top_p=top_p,
+                max_output_tokens=max_output_tokens,
+                response_format=response_format,
+                api_path=api_path,
+                timeout_seconds=remaining,
+            ),
+            timeout=remaining,
+        )
+
+    async def probe_chat(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        model: str,
+        prompt: str,
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        max_output_tokens: int = 256,
+        response_format: str = "json_object",
+        api_path: str = "/chat/completions",
+        timeout_seconds: float | None = None,
+        max_attempts: int = 1,
+    ) -> ProviderConnectionProbe:
+        """探测对话补全可用性；只判断是否返回了非空文本内容。"""
+
+        started_at = time.perf_counter()
+        tested_at = datetime.now(timezone.utc)
+        failure_reason = "request_failed"
+        target_resolved = False
+        response_model: str | None = None
+        request_timeout = min(
+            timeout_seconds or self._total_timeout,
+            self._total_timeout,
+        )
+        deadline = asyncio.get_running_loop().time() + request_timeout
+
+        async def execute_probe() -> object:
+            nonlocal target_resolved
+            last_error: Exception | None = None
+            for _ in range(max_attempts):
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                target = await asyncio.wait_for(
+                    validate_provider_target(api_url, resolver=self.resolver),
+                    timeout=remaining,
+                )
+                target_resolved = True
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                try:
+                    return await self._request_chat(
+                        target=target,
+                        api_key=api_key,
+                        model=model,
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=temperature,
+                        top_p=top_p,
+                        max_output_tokens=max_output_tokens,
+                        response_format=response_format,
+                        api_path=api_path,
+                        timeout_seconds=remaining,
+                    )
+                except Exception as exc:
+                    last_error = exc
+            assert last_error is not None
+            raise last_error
+
+        try:
+            payload = await asyncio.wait_for(
+                execute_probe(),
+                timeout=request_timeout,
+            )
+            if isinstance(payload, dict):
+                payload_response_model = payload.get("model")
+                response_model = (
+                    payload_response_model
+                    if isinstance(payload_response_model, str)
+                    else None
+                )
+            if _chat_reply_is_valid(payload):
+                return ProviderConnectionProbe(
+                    status="success",
+                    latency_ms=max(
+                        0,
+                        round((time.perf_counter() - started_at) * 1000),
+                    ),
+                    tested_at=tested_at,
+                    response_model=response_model,
+                )
+            failure_reason = "invalid_chat_response"
+        except TimeoutError as exc:
+            if not target_resolved:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Model provider DNS resolution exceeded the total deadline",
+                ) from exc
+            failure_reason = "timeout"
+        except ValueError as exc:
+            if str(exc) in {"redirect_not_allowed", "response_too_large"}:
+                failure_reason = str(exc)
+        except Exception:
+            failure_reason = "request_failed"
+        return ProviderConnectionProbe(
+            status="failed",
+            latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
+            tested_at=tested_at,
+            failure_reason=failure_reason,
+            response_model=response_model,
+        )
+
     async def probe(
         self,
         *,
@@ -906,6 +1113,28 @@ def _embedding_is_valid(payload: object, *, expected_dimension: int) -> bool:
         return False
     embedding = data[0].get("embedding")
     return is_valid_embedding_vector(embedding, dimension=expected_dimension)
+
+
+def _chat_reply_is_valid(payload: object) -> bool:
+    """对话补全探测只要求返回非空文本内容，不解析业务结构。"""
+
+    if not isinstance(payload, dict):
+        return False
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return False
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return any(
+            isinstance(item, dict) and str(item.get("text") or "").strip()
+            for item in content
+        )
+    return False
 
 
 def _connection_test_response(
