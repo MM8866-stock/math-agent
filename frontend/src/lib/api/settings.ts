@@ -6,6 +6,8 @@ import type {
   ModelBindingPurposeDto,
   ModelProviderCreateDto,
   ModelProviderDto,
+  ModelProviderModelDiscoveryRequestDto,
+  ModelProviderModelsDto,
   ModelProviderProbeDto,
   ModelProviderProbeRequestDto,
   ModelProviderTestDto,
@@ -46,6 +48,23 @@ export async function probeModelProviderDraft(payload: ModelProviderProbeRequest
   const { data } = await api.post<ModelProviderProbeDto>(
     '/settings/model-providers/probe',
     payload,
+  )
+  return data
+}
+
+export async function discoverModelProviderModels(
+  payload: ModelProviderModelDiscoveryRequestDto,
+) {
+  const { data } = await api.post<ModelProviderModelsDto>(
+    '/settings/model-providers/discover-models',
+    payload,
+  )
+  return data
+}
+
+export async function getModelProviderModels(providerId: string) {
+  const { data } = await api.get<ModelProviderModelsDto>(
+    `/settings/model-providers/${providerId}/models`,
   )
   return data
 }

@@ -450,6 +450,25 @@ export interface ModelProviderProbeDto {
   failure_reason: string | null
 }
 
+export interface ModelProviderModelDiscoveryRequestDto {
+  api_url: string
+  api_key: string
+}
+
+export interface ModelProviderModelItemDto {
+  id: string
+  owned_by: string | null
+}
+
+export interface ModelProviderModelsDto {
+  status: string
+  latency_ms: number
+  fetched_at: ISODateTime
+  models: ModelProviderModelItemDto[]
+  truncated: boolean
+  failure_reason: string | null
+}
+
 export interface ModelProviderUpdateDto {
   version: number
   name?: string

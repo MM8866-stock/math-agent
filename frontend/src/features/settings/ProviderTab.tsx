@@ -3,9 +3,11 @@
 import { useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { createModelProvider, deleteModelProvider, disableModelProvider, probeModelProviderDraft, testModelProvider, type ModelProviderDto, type ModelProviderProbeDto, updateModelProvider } from '@/lib/api'
+import { createModelProvider, deleteModelProvider, disableModelProvider, discoverModelProviderModels, probeModelProviderDraft, testModelProvider, type ModelProviderDto, type ModelProviderModelsDto, type ModelProviderProbeDto, updateModelProvider } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
+
+import { ModelPicker } from './ModelPicker'
 
 
 interface ProviderTabProps {
@@ -131,7 +133,7 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
       <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">服务商连接</h2><p className="mt-1 text-sm text-slate-600">密钥保存后只显示掩码，连接测试由后端发起。</p></div><button type="button" onClick={() => { setAdding(true); setForm(emptyForm); invalidateProbe() }} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">添加服务商</button></div>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {message ? <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p> : null}
-      {adding ? <ProviderForm title="添加服务商" form={form} busy={busyId === 'new'} includeKey includeModel onChange={updateForm} onCancel={() => { setAdding(false); invalidateProbe() }} onSave={() => void add()} probe={probe} probing={probing} onProbe={() => void probeDraft()} /> : null}
+      {adding ? <ProviderForm title="添加服务商" form={form} busy={busyId === 'new'} includeKey includeModel onChange={updateForm} onCancel={() => { setAdding(false); invalidateProbe() }} onSave={() => void add()} probe={probe} probing={probing} onProbe={() => void probeDraft()} onFetchModels={() => discoverModelProviderModels({ api_url: form.apiUrl.trim(), api_key: form.apiKey })} canFetchModels={form.apiUrl.trim().length > 0 && form.apiKey.length >= 8} /> : null}
       {!providers.length ? <div className="rounded-lg border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">还没有服务商</div> : null}
       <div className="space-y-3">
         {providers.map((provider) => {
@@ -192,7 +194,7 @@ function probeStatusView(probe: ModelProviderProbeDto): { text: string; tone: st
   return { text: `连接失败（${probe.failure_reason ?? '未知原因'}）`, tone: 'bg-red-50 text-red-700' }
 }
 
-function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, includeModel = false, onChange, onCancel, onSave, probe = null, probing = false, onProbe }: { title: string; form: typeof emptyForm; busy: boolean; includeKey?: boolean; keyOnly?: boolean; includeModel?: boolean; onChange: (form: typeof emptyForm) => void; onCancel: () => void; onSave: () => void; probe?: ModelProviderProbeDto | null; probing?: boolean; onProbe?: () => void }) {
+function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, includeModel = false, onChange, onCancel, onSave, probe = null, probing = false, onProbe, onFetchModels, canFetchModels = false }: { title: string; form: typeof emptyForm; busy: boolean; includeKey?: boolean; keyOnly?: boolean; includeModel?: boolean; onChange: (form: typeof emptyForm) => void; onCancel: () => void; onSave: () => void; probe?: ModelProviderProbeDto | null; probing?: boolean; onProbe?: () => void; onFetchModels?: () => Promise<ModelProviderModelsDto>; canFetchModels?: boolean }) {
   const status = probe ? probeStatusView(probe) : null
   return (
     <section className="rounded-xl border border-slate-300 bg-slate-50 p-4">
@@ -203,7 +205,17 @@ function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, 
           <label className="grid gap-1 text-sm">API 地址<input value={form.apiUrl} disabled={busy} placeholder="https://api.example.com/v1" onChange={(event) => onChange({ ...form, apiUrl: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label>
         </> : null}
         {includeKey ? <label className="grid gap-1 text-sm">API Key<input type="password" autoComplete="new-password" value={form.apiKey} disabled={busy} onChange={(event) => onChange({ ...form, apiKey: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label> : null}
-        {includeModel ? <label className="grid gap-1 text-sm">模型<input value={form.modelName} disabled={busy} placeholder="Qwen/Qwen3-Embedding-8B" onChange={(event) => onChange({ ...form, modelName: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label> : null}
+        {includeModel && onFetchModels ? (
+          <ModelPicker
+            value={form.modelName}
+            onChange={(modelName) => onChange({ ...form, modelName })}
+            onFetch={onFetchModels}
+            canFetch={canFetchModels}
+            fetchHint="请先填写 API 地址和 API Key（至少 8 位）。"
+            placeholder="Qwen/Qwen3-Embedding-8B"
+            disabled={busy}
+          />
+        ) : null}
       </div>
       {status ? <p role="status" className={`mt-3 rounded-lg p-2 text-xs ${status.tone}`}>{status.text}</p> : null}
       <div className="mt-4 flex gap-2">

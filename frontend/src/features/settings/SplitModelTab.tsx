@@ -7,6 +7,7 @@ import {
   activateModelBinding,
   createQuestionSplitDraft,
   deleteModelBinding,
+  getModelProviderModels,
   testModelBinding,
   type ModelBindingDto,
   type ModelBindingPurposeDto,
@@ -14,6 +15,8 @@ import {
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
+
+import { ModelPicker } from './ModelPicker'
 
 type ConfirmAction =
   | { kind: 'activate'; binding: ModelBindingDto }
@@ -169,16 +172,16 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
                 ))}
               </select>
             </label>
-            <label className="grid gap-1 text-sm font-medium text-slate-800">
-              模型名
-              <input
-                value={modelName}
-                disabled={busy}
-                onChange={(event) => setModelName(event.target.value)}
-                placeholder="例如 deepseek-v4-pro"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
-              />
-            </label>
+            <ModelPicker
+              value={modelName}
+              onChange={setModelName}
+              onFetch={() => getModelProviderModels(providerId)}
+              canFetch={providerId.length > 0}
+              fetchHint="请先选择服务商。"
+              label="模型名"
+              placeholder="例如 deepseek-v4-pro"
+              disabled={busy}
+            />
           </div>
           <p className="mt-3 text-xs text-slate-500">
             创建后需先测试通过才能启用；启用会停用当前生效版本，旧版本保留为已停用历史配置。
