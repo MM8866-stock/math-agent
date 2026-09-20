@@ -30,6 +30,9 @@ from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
 from app.schemas.settings import (
     ModelProviderCreate,
+    ModelProviderModelDiscoveryRequest,
+    ModelProviderModelItem,
+    ModelProviderModelsResponse,
     ModelProviderProbeRequest,
     ModelProviderProbeResponse,
     ModelProviderResponse,
@@ -59,6 +62,10 @@ _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS = 90.0
 # 探测只验证「能否返回非空内容」，与业务输出上限无关，固定用最小预算。
 _CHAT_PROBE_MAX_OUTPUT_TOKENS = 64
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
+# 模型发现只是一次 GET，不需要业务请求那么长的预算。
+_MODELS_TOTAL_TIMEOUT_SECONDS = 20.0
+# 聚合网关可能返回上千个模型；界面只需要可选项，超出部分截断并告知调用方。
+_MODELS_MAX_ITEMS = 500
 _PROTECTED_BINDING_STATUSES = (
     ModelBindingStatus.active,
     ModelBindingStatus.ready,
@@ -132,6 +139,86 @@ class ProviderConnectionProbe:
     request_id: str | None = None
     response_model: str | None = None
     response_dimension: int | None = None
+
+
+@dataclass(frozen=True)
+class ProviderModelInfo:
+    """上游模型清单里的一项。"""
+
+    id: str
+    owned_by: str | None = None
+
+
+@dataclass(frozen=True)
+class ProviderModelListResult:
+    """模型发现结果；失败时只带原因，不抛异常。"""
+
+    status: Literal["success", "failed"]
+    latency_ms: int
+    fetched_at: datetime
+    models: tuple[ProviderModelInfo, ...] = ()
+    truncated: bool = False
+    failure_reason: str | None = None
+
+
+def _model_entry_id(entry: object) -> tuple[str | None, str | None]:
+    """从一条清单记录里取出模型标识与归属方。
+
+    OpenAI 兼容服务返回 {"id": ..., "owned_by": ...}，部分自建网关用
+    name/model 字段，还有的直接给字符串数组，这里统一兼容。
+    """
+
+    if isinstance(entry, str):
+        normalized = entry.strip()
+        return (normalized or None, None)
+    if not isinstance(entry, dict):
+        return (None, None)
+    for key in ("id", "name", "model"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            owner = entry.get("owned_by")
+            return (
+                value.strip(),
+                owner.strip() if isinstance(owner, str) and owner.strip() else None,
+            )
+    return (None, None)
+
+
+def _parse_model_list(
+    payload: object,
+    *,
+    max_items: int,
+) -> tuple[tuple[ProviderModelInfo, ...], bool]:
+    """解析模型清单响应，返回去重后的模型与是否被截断。
+
+    上游数量可能很大，界面只需要能选的标识，因此按 max_items 截断，
+    并保留上游顺序（部分网关按推荐度排序）。
+    """
+
+    entries: object = None
+    if isinstance(payload, dict):
+        for key in ("data", "models"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                entries = candidate
+                break
+    elif isinstance(payload, list):
+        entries = payload
+    if not isinstance(entries, list):
+        return ((), False)
+    seen: set[str] = set()
+    models: list[ProviderModelInfo] = []
+    truncated = False
+    for entry in entries:
+        model_id, owned_by = _model_entry_id(entry)
+        if model_id is None or model_id in seen:
+            continue
+        if len(models) >= max_items:
+            truncated = True
+            break
+        seen.add(model_id)
+        models.append(ProviderModelInfo(id=model_id, owned_by=owned_by))
+    return (tuple(models), truncated)
 
 
 class ProviderResolver(Protocol):
@@ -773,6 +860,140 @@ class ModelProviderHttpGateway:
             encoding_format="float",
         )
 
+    async def _request_models(
+        self,
+        *,
+        target: ResolvedProviderTarget,
+        api_key: str,
+        api_path: str,
+        timeout_seconds: float,
+    ) -> object:
+        transport = self._transport or PinnedAsyncHTTPTransport(target)
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(
+                connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
+                read=min(_HTTP_TIMEOUT.read or timeout_seconds, timeout_seconds),
+                write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
+                pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
+            ),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            async with client.stream(
+                "GET",
+                f"{target.api_url}{api_path}",
+                headers={"Authorization": f"Bearer {api_key}"},
+            ) as response:
+                if 300 <= response.status_code < 400:
+                    raise ValueError("redirect_not_allowed")
+                if response.status_code in (401, 403):
+                    raise ValueError("unauthorized")
+                if response.status_code == 404:
+                    raise ValueError("models_endpoint_not_found")
+                response.raise_for_status()
+                content_length = response.headers.get("Content-Length")
+                if (
+                    content_length is not None
+                    and int(content_length) > self._max_response_bytes
+                ):
+                    raise ValueError("response_too_large")
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > self._max_response_bytes:
+                        raise ValueError("response_too_large")
+                    chunks.append(chunk)
+        return json.loads(b"".join(chunks))
+
+    async def list_models(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        api_path: str = "/models",
+        timeout_seconds: float | None = None,
+        max_items: int = _MODELS_MAX_ITEMS,
+    ) -> ProviderModelListResult:
+        """拉取上游模型清单；失败只回报原因，不抛给调用方。
+
+        模型发现是「尽力而为」的辅助能力：不少自建网关没有 /models，
+        或者要求与业务请求不同的权限。失败时界面仍允许手工填写模型名，
+        所以这里把网络与协议层面的错误统一归类成 failure_reason。
+        """
+
+        started_at = time.perf_counter()
+        fetched_at = datetime.now(timezone.utc)
+        request_timeout = min(
+            timeout_seconds or _MODELS_TOTAL_TIMEOUT_SECONDS,
+            _MODELS_TOTAL_TIMEOUT_SECONDS,
+        )
+        deadline = asyncio.get_running_loop().time() + request_timeout
+        target_resolved = False
+        failure_reason = "request_failed"
+
+        async def execute() -> object:
+            nonlocal target_resolved
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            target = await asyncio.wait_for(
+                validate_provider_target(api_url, resolver=self.resolver),
+                timeout=remaining,
+            )
+            target_resolved = True
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            return await self._request_models(
+                target=target,
+                api_key=api_key,
+                api_path=api_path,
+                timeout_seconds=remaining,
+            )
+
+        try:
+            payload = await asyncio.wait_for(execute(), timeout=request_timeout)
+            models, truncated = _parse_model_list(payload, max_items=max_items)
+            if models:
+                return ProviderModelListResult(
+                    status="success",
+                    latency_ms=max(
+                        0,
+                        round((time.perf_counter() - started_at) * 1000),
+                    ),
+                    fetched_at=fetched_at,
+                    models=models,
+                    truncated=truncated,
+                )
+            failure_reason = "empty_model_list"
+        except TimeoutError as exc:
+            if not target_resolved:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Model provider DNS resolution exceeded the total deadline",
+                ) from exc
+            failure_reason = "timeout"
+        except ValueError as exc:
+            if str(exc) in {
+                "redirect_not_allowed",
+                "response_too_large",
+                "unauthorized",
+                "models_endpoint_not_found",
+            }:
+                failure_reason = str(exc)
+            else:
+                failure_reason = "invalid_model_list_response"
+        except Exception:
+            failure_reason = "request_failed"
+        return ProviderModelListResult(
+            status="failed",
+            latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
+            fetched_at=fetched_at,
+            failure_reason=failure_reason,
+        )
+
 
 def get_model_http_gateway() -> ModelProviderHttpGateway:
     """提供每次请求重新解析 DNS 并固定连接 IP 的安全网关。"""
@@ -1154,6 +1375,22 @@ def _connection_test_response(
     )
 
 
+def _to_models_response(
+    result: ProviderModelListResult,
+) -> ModelProviderModelsResponse:
+    return ModelProviderModelsResponse(
+        status=result.status,
+        latency_ms=result.latency_ms,
+        fetched_at=result.fetched_at,
+        models=[
+            ModelProviderModelItem(id=model.id, owned_by=model.owned_by)
+            for model in result.models
+        ],
+        truncated=result.truncated,
+        failure_reason=result.failure_reason,
+    )
+
+
 async def _append_connection_test_audit(
     db: AsyncSession,
     *,
@@ -1272,6 +1509,79 @@ async def probe_provider_draft(
         response_model=probe.response_model,
         failure_reason=probe.failure_reason,
     )
+
+
+async def discover_provider_models(
+    *,
+    body: ModelProviderModelDiscoveryRequest,
+    gateway: ModelProviderHttpGateway,
+) -> ModelProviderModelsResponse:
+    """用表单里的地址与密钥拉取模型清单，不落库。
+
+    界面在保存服务商之前就需要选模型，所以这里不依赖任何已存记录。
+    """
+
+    started_at = time.perf_counter()
+    try:
+        result = await gateway.list_models(
+            api_url=body.api_url,
+            api_key=body.api_key,
+        )
+    except BusinessError:
+        # 地址校验或 DNS 超时：界面仍可手工填模型名，因此按失败结果返回。
+        result = ProviderModelListResult(
+            status="failed",
+            latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
+            fetched_at=datetime.now(timezone.utc),
+            failure_reason="provider_validation_failed",
+        )
+    return _to_models_response(result)
+
+
+async def list_provider_models(
+    db: AsyncSession,
+    *,
+    provider_id: uuid.UUID,
+    gateway: ModelProviderHttpGateway,
+) -> ModelProviderModelsResponse:
+    """用已保存服务商的密钥拉取模型清单。
+
+    密钥不出后端：调用方只给 provider_id。外部 HTTP 之前先结束数据库事务，
+    与连接测试保持同一口径。
+    """
+
+    provider = await db.get(ModelProvider, provider_id)
+    if provider is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+    api_base_url = provider.api_base_url
+    ciphertext = provider.api_key_ciphertext
+    await db.commit()
+    started_at = time.perf_counter()
+    try:
+        decrypted = _decrypt_provider_secret(ciphertext)
+    except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+        # 历史密钥无法解密时不能 500：界面据此提示先替换密钥。
+        return _to_models_response(
+            ProviderModelListResult(
+                status="failed",
+                latency_ms=0,
+                fetched_at=datetime.now(timezone.utc),
+                failure_reason="api_key_unreadable",
+            )
+        )
+    try:
+        result = await gateway.list_models(
+            api_url=api_base_url,
+            api_key=decrypted.plaintext,
+        )
+    except BusinessError:
+        result = ProviderModelListResult(
+            status="failed",
+            latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
+            fetched_at=datetime.now(timezone.utc),
+            failure_reason="provider_validation_failed",
+        )
+    return _to_models_response(result)
 
 
 async def update_model_provider(

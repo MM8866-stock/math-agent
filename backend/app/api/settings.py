@@ -19,6 +19,8 @@ from app.schemas.settings import (
     ModelBindingResponse,
     ModelBindingTestRequest,
     ModelProviderCreate,
+    ModelProviderModelDiscoveryRequest,
+    ModelProviderModelsResponse,
     ModelProviderProbeRequest,
     ModelProviderProbeResponse,
     ModelProviderResponse,
@@ -43,8 +45,10 @@ from app.services.settings.model_providers import (
     create_model_provider,
     delete_model_provider,
     disable_model_provider,
+    discover_provider_models,
     get_model_http_gateway,
     list_model_providers,
+    list_provider_models,
     probe_provider_draft,
     test_model_provider,
     update_model_provider,
@@ -121,6 +125,12 @@ def parse_question_split_draft(
 
 def parse_model_provider_probe(payload: Any = Body(...)) -> ModelProviderProbeRequest:
     return _validate_sensitive_body(ModelProviderProbeRequest, payload)
+
+
+def parse_model_provider_model_discovery(
+    payload: Any = Body(...),
+) -> ModelProviderModelDiscoveryRequest:
+    return _validate_sensitive_body(ModelProviderModelDiscoveryRequest, payload)
 
 
 @router.get(
@@ -328,6 +338,37 @@ async def post_model_provider_probe(
     """保存前试探测：不落库，直接验证地址、密钥与模型名是否可用。"""
 
     return await probe_provider_draft(body=body, gateway=gateway)
+
+
+@router.post(
+    "/model-providers/discover-models",
+    response_model=ModelProviderModelsResponse,
+)
+async def post_model_provider_discover_models(
+    body: ModelProviderModelDiscoveryRequest = Depends(
+        parse_model_provider_model_discovery
+    ),
+    gateway=Depends(get_model_http_gateway),
+    actor: Identity = Depends(require_admin),
+):
+    """保存前拉取上游模型清单：只用表单里的地址与密钥，不落库。"""
+
+    return await discover_provider_models(body=body, gateway=gateway)
+
+
+@router.get(
+    "/model-providers/{provider_id}/models",
+    response_model=ModelProviderModelsResponse,
+)
+async def get_model_provider_models(
+    provider_id: uuid.UUID,
+    gateway=Depends(get_model_http_gateway),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """用已保存服务商的密钥拉取模型清单；密钥不出后端。"""
+
+    return await list_provider_models(db, provider_id=provider_id, gateway=gateway)
 
 
 @router.post(
