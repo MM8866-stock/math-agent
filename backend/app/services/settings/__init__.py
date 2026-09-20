@@ -2,6 +2,7 @@
 
 from app.services.settings.model_bindings import (
     create_question_embedding_draft,
+    delete_unactivated_model_binding,
     list_model_bindings,
     test_model_binding,
 )
@@ -16,6 +17,7 @@ from app.services.settings.model_providers import (
 
 __all__ = [
     "create_question_embedding_draft",
+    "delete_unactivated_model_binding",
     "create_model_provider",
     "delete_model_provider",
     "disable_model_provider",

@@ -240,6 +240,12 @@ export interface QuestionDto {
   knowledge_points?: unknown
 }
 
+export interface QuestionDeletionResultDto {
+  /** 删除题目时被解除引用的试卷数量。 */
+  detached_papers: number
+  paper_ids: UUID[]
+}
+
 export interface QuestionListParams {
   q?: string
   subject?: string
@@ -444,6 +450,25 @@ export interface ModelProviderProbeDto {
   failure_reason: string | null
 }
 
+export interface ModelProviderModelDiscoveryRequestDto {
+  api_url: string
+  api_key: string
+}
+
+export interface ModelProviderModelItemDto {
+  id: string
+  owned_by: string | null
+}
+
+export interface ModelProviderModelsDto {
+  status: string
+  latency_ms: number
+  fetched_at: ISODateTime
+  models: ModelProviderModelItemDto[]
+  truncated: boolean
+  failure_reason: string | null
+}
+
 export interface ModelProviderUpdateDto {
   version: number
   name?: string
@@ -473,12 +498,24 @@ export interface EmbeddingParametersDto {
   api_path: string
 }
 
+export interface QuestionSplitParametersDto {
+  temperature: number
+  top_p: number
+  max_output_tokens: number
+  timeout_seconds: number
+  max_attempts: number
+  max_input_chars: number
+  response_format: 'json_object' | 'text'
+  prompt_version: 'split-v1'
+  api_path: string
+}
+
 export interface ModelBindingDto {
   id: UUID
   purpose: string
   provider_id: UUID
   model_name: string
-  parameters: EmbeddingParametersDto
+  parameters: EmbeddingParametersDto | QuestionSplitParametersDto
   config_version: number
   status: string
   namespace_state: 'trusted' | 'quarantined'

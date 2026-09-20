@@ -21,11 +21,15 @@ from app.models import (
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
+    Paper,
     ProcessingArtifact,
     QuestionCandidate,
 )
 from app.services.imports.artifacts import find_artifact
-from app.services.imports.stages.mineru import _lease_expired
+from app.services.imports.stages.mineru import (
+    DEFAULT_ARTIFACT_VERSION as DEFAULT_MINERU_ARTIFACT_VERSION,
+    _lease_expired,
+)
 from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import (
@@ -35,12 +39,21 @@ from app.services.questions.normalization import (
     normalize_question,
     question_body,
 )
-from app.services.zjw.paper_rule_splitter import StableSplitChunk, split_markdown_candidates
+from app.services.zjw.paper_rule_splitter import (
+    StableSplitChunk,
+    split_markdown_candidates,
+    top_level_question_numbers,
+)
 
 
-DEFAULT_ARTIFACT_VERSION = "mineru-v1"
+DEFAULT_ARTIFACT_VERSION = DEFAULT_MINERU_ARTIFACT_VERSION
 ATTEMPT_LEASE_SECONDS = 300
 SPLIT_PROGRESS = Decimal("0.5000")
+_SUPPORTED_ZJW_MARKER_VERSIONS = {
+    "zjw-question-markers-v1",
+    "zjw-question-markers-v2",
+}
+_ZJW_MARKER_REQUIRED_FIELDS = {"order", "no", "external", "paper", "type"}
 _PAPER_TITLE_RE = re.compile(
     r"^#{1,6}\s+.*(?:试卷|测试卷|考试|练习卷|单元卷|模拟卷|期中|期末).*$"
 )
@@ -67,6 +80,7 @@ class _Attempt:
     content_artifact: _ArtifactSnapshot
     raw_artifact: _ArtifactSnapshot
     mineru_quality: dict
+    zjw_marker_metadata: dict | None
     image_artifacts: dict[str, _ArtifactSnapshot]
 
 
@@ -98,6 +112,7 @@ def run_split(
             if snapshot is not None:
                 _read_artifact(snapshot)
         chunks = split_markdown_candidates(markdown)
+        _validate_zjw_marker_recovery(attempt.zjw_marker_metadata, chunks)
         if not chunks:
             raise _error("SPLIT_EMPTY", "规则切题未生成候选题", retryable=False)
         rows = _build_candidates(attempt, markdown, content_list, chunks)
@@ -168,6 +183,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         relative_path = (artifact.artifact_metadata or {}).get("relative_path")
         if isinstance(relative_path, str) and relative_path:
             image_artifacts[relative_path] = snapshot
+    zjw_marker_metadata = _zjw_marker_metadata(db, job, markdown)
     token = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
@@ -196,6 +212,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         content_snapshot,
         raw_snapshot,
         dict(mineru_state.get("quality") or {}),
+        zjw_marker_metadata,
         image_artifacts,
     )
 
@@ -207,6 +224,324 @@ def _mineru_artifact_version(mineru_state: dict, *, requested_version: str | Non
         return requested_version
     frozen_version = mineru_state.get("artifact_version")
     return frozen_version if isinstance(frozen_version, str) and frozen_version else DEFAULT_ARTIFACT_VERSION
+
+
+def _zjw_marker_metadata(
+    db: Session,
+    job: ImportJob,
+    markdown: ProcessingArtifact,
+) -> dict | None:
+    """返回与当前 Markdown 精确绑定的 ZJW marker 清单。
+
+    空字典表示发现了损坏或无法验证的 provenance；调用方会把它当作
+    低置信度 marker，而不是退化成无 marker 的普通切题。
+    """
+
+    return _zjw_marker_metadata_for_artifact(db, job, markdown, seen=set())
+
+
+def _zjw_marker_metadata_for_artifact(
+    db: Session,
+    job: ImportJob,
+    markdown: ProcessingArtifact,
+    *,
+    seen: set[uuid.UUID],
+) -> dict | None:
+    if job.id in seen:
+        return {}
+    seen.add(job.id)
+    mineru_state = dict((job.stage_states or {}).get("mineru") or {})
+    if not _matches_frozen_mineru_markdown(markdown, mineru_state):
+        return {}
+    inputs = job.stage_inputs if isinstance(job.stage_inputs, dict) else {}
+    if "resplit_source" in inputs:
+        source = inputs["resplit_source"]
+        if not isinstance(source, dict):
+            return {}
+        marker_metadata = _zjw_marker_metadata_from_resplit_source(
+            db,
+            job,
+            markdown,
+            source,
+            seen=seen,
+        )
+    elif _is_resplit_job(job):
+        # 历史 resplit 没有冻结来源时不能把父任务的 marker 错配给任意选中产物。
+        marker_metadata = {} if _lineage_has_zjw_marker_metadata(db, job) else None
+    else:
+        marker_metadata = _zjw_marker_metadata_from_standard(db, job, mineru_state)
+    if marker_metadata is None and _is_zjw_paper(db, job):
+        return {}
+    return marker_metadata
+
+
+def _matches_frozen_mineru_markdown(
+    markdown: ProcessingArtifact,
+    mineru_state: dict,
+) -> bool:
+    frozen_version = mineru_state.get("artifact_version")
+    if frozen_version is not None and (
+        not isinstance(frozen_version, str)
+        or not frozen_version
+        or frozen_version != markdown.artifact_version
+    ):
+        return False
+    artifact_ids = mineru_state.get("artifact_ids")
+    if artifact_ids is None:
+        return True
+    if not isinstance(artifact_ids, dict):
+        return False
+    frozen_markdown_id = artifact_ids.get("markdown")
+    return isinstance(frozen_markdown_id, str) and frozen_markdown_id == str(markdown.id)
+
+
+def _zjw_marker_metadata_from_resplit_source(
+    db: Session,
+    job: ImportJob,
+    markdown: ProcessingArtifact,
+    source: dict,
+    *,
+    seen: set[uuid.UUID],
+) -> dict | None:
+    if not _artifact_matches_reference(markdown, source, "copied_markdown"):
+        return {}
+    source_job_id = _metadata_uuid(source, "source_job_id")
+    source_markdown_id = _metadata_uuid(source, "source_markdown_artifact_id")
+    if source_job_id is None or source_markdown_id is None:
+        return {}
+    source_job = db.get(ImportJob, source_job_id)
+    source_markdown = db.get(ProcessingArtifact, source_markdown_id)
+    if (
+        source_job is None
+        or source_markdown is None
+        or source_job.paper_id != job.paper_id
+        or source_markdown.import_job_id != source_job.id
+        or source_markdown.artifact_type != "mineru_markdown"
+        or not _artifact_matches_reference(source_markdown, source, "source_markdown")
+        or source_markdown.file_id != markdown.file_id
+        or source_markdown.checksum != markdown.checksum
+    ):
+        return {}
+    return _zjw_marker_metadata_for_artifact(
+        db,
+        source_job,
+        source_markdown,
+        seen=seen,
+    )
+
+
+def _zjw_marker_metadata_from_standard(
+    db: Session,
+    job: ImportJob,
+    mineru_state: dict,
+) -> dict | None:
+    frozen_standard_id = mineru_state.get("standard_pdf_artifact_id")
+    if frozen_standard_id is not None:
+        standard_id = _metadata_uuid(mineru_state, "standard_pdf_artifact_id")
+        standard = db.get(ProcessingArtifact, standard_id) if standard_id else None
+        if (
+            standard is None
+            or standard.import_job_id != job.id
+            or standard.artifact_type != "standard_pdf"
+            or not _matches_frozen_standard_pdf(standard, mineru_state)
+        ):
+            return {}
+        return _marker_metadata_from_standard_artifact(standard)
+    standards = db.scalars(
+        select(ProcessingArtifact)
+        .where(
+            ProcessingArtifact.import_job_id == job.id,
+            ProcessingArtifact.artifact_type == "standard_pdf",
+        )
+        .order_by(ProcessingArtifact.created_at.desc())
+    ).all()
+    marker_standards = [
+        standard for standard in standards if _standard_has_zjw_marker_metadata(standard)
+    ]
+    if not marker_standards:
+        return None
+    if len(marker_standards) != 1:
+        return {}
+    return _marker_metadata_from_standard_artifact(marker_standards[0])
+
+
+def _matches_frozen_standard_pdf(
+    standard: ProcessingArtifact,
+    mineru_state: dict,
+) -> bool:
+    expected = {
+        "standard_pdf_artifact_version": standard.artifact_version,
+        "standard_pdf_file_id": str(standard.file_id),
+        "standard_pdf_checksum": standard.checksum,
+    }
+    for key, actual_value in expected.items():
+        frozen_value = mineru_state.get(key)
+        if frozen_value is not None and frozen_value != actual_value:
+            return False
+    return True
+
+
+def _marker_metadata_from_standard_artifact(
+    standard: ProcessingArtifact,
+) -> dict | None:
+    artifact_metadata = standard.artifact_metadata
+    if not isinstance(artifact_metadata, dict) or "zjw_question_markers" not in artifact_metadata:
+        return None
+    marker_metadata = artifact_metadata["zjw_question_markers"]
+    return dict(marker_metadata) if isinstance(marker_metadata, dict) else {}
+
+
+def _standard_has_zjw_marker_metadata(standard: ProcessingArtifact) -> bool:
+    return isinstance(standard.artifact_metadata, dict) and "zjw_question_markers" in standard.artifact_metadata
+
+
+def _lineage_has_zjw_marker_metadata(db: Session, job: ImportJob) -> bool:
+    current: ImportJob | None = job
+    seen: set[uuid.UUID] = set()
+    while current is not None and current.id not in seen:
+        seen.add(current.id)
+        standards = db.scalars(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == current.id,
+                ProcessingArtifact.artifact_type == "standard_pdf",
+            )
+        ).all()
+        if any(_standard_has_zjw_marker_metadata(standard) for standard in standards):
+            return True
+        current = db.get(ImportJob, current.parent_job_id) if current.parent_job_id else None
+    return False
+
+
+def _artifact_matches_reference(
+    artifact: ProcessingArtifact,
+    reference: dict,
+    prefix: str,
+) -> bool:
+    values = {
+        "artifact_id": str(artifact.id),
+        "artifact_version": artifact.artifact_version,
+        "file_id": str(artifact.file_id),
+        "checksum": artifact.checksum,
+    }
+    for suffix, actual_value in values.items():
+        expected_value = reference.get(f"{prefix}_{suffix}")
+        if (
+            not isinstance(expected_value, str)
+            or not isinstance(actual_value, str)
+            or expected_value != actual_value
+        ):
+            return False
+    return True
+
+
+def _metadata_uuid(metadata: dict, key: str) -> uuid.UUID | None:
+    value = metadata.get(key)
+    if not isinstance(value, str):
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
+
+
+def _is_resplit_job(job: ImportJob) -> bool:
+    return getattr(job.job_type, "value", job.job_type) == "resplit"
+
+
+def _is_zjw_paper(db: Session, job: ImportJob) -> bool:
+    paper = db.get(Paper, job.paper_id)
+    return paper is not None and paper.source_provider == "zjw"
+
+
+def _validate_zjw_marker_recovery(
+    marker_metadata: dict | None,
+    chunks: list[StableSplitChunk],
+) -> None:
+    """有 ZJW 预期 marker 时，禁止把不完整恢复结果发布为候选题。"""
+
+    marker_sources = {"zjw_question_marker", "zjw_marker_fallback"}
+    if marker_metadata is None:
+        if any(chunk.metadata.get("source") in marker_sources for chunk in chunks):
+            raise _zjw_marker_recovery_error()
+        return
+    marker_version = marker_metadata.get("version")
+    if marker_version not in _SUPPORTED_ZJW_MARKER_VERSIONS:
+        raise _zjw_marker_recovery_error()
+    # 只要求块来自 marker 且 marker 值可校验；``MAQEND`` 落款行不提供额外信息，
+    # OCR 丢失它不影响归位正确性（题块顺序由 marker 的 order 决定）。
+    if any(
+        chunk.metadata.get("source") != "zjw_question_marker"
+        for chunk in chunks
+    ):
+        raise _zjw_marker_recovery_error()
+    expected_count = marker_metadata.get("question_count")
+    expected_markers = marker_metadata.get("markers")
+    if not isinstance(expected_count, int) or expected_count <= 0:
+        raise _zjw_marker_recovery_error()
+    if not isinstance(expected_markers, list) or len(expected_markers) != expected_count:
+        raise _zjw_marker_recovery_error()
+    expected_question_numbers: list[str | None] = []
+    for expected_order, marker in enumerate(expected_markers, start=1):
+        if not isinstance(marker, dict) or not _ZJW_MARKER_REQUIRED_FIELDS.issubset(marker):
+            raise _zjw_marker_recovery_error()
+        try:
+            order = int(marker.get("order"))
+        except (TypeError, ValueError):
+            raise _zjw_marker_recovery_error() from None
+        if order != expected_order:
+            raise _zjw_marker_recovery_error()
+        raw_question_no = marker.get("no")
+        question_no = str(raw_question_no).strip() if raw_question_no is not None else None
+        expected_question_numbers.append(question_no or None)
+    actual_question_numbers = [chunk.question_no for chunk in chunks]
+    if actual_question_numbers != expected_question_numbers:
+        raise _zjw_marker_recovery_error()
+    for expected_marker, expected_question_no, chunk in zip(
+        expected_markers,
+        expected_question_numbers,
+        chunks,
+        strict=True,
+    ):
+        actual_marker = chunk.metadata.get("marker")
+        if not isinstance(actual_marker, dict) or not _marker_values_match(
+            expected_marker, actual_marker
+        ):
+            raise _zjw_marker_recovery_error()
+        question_numbers = top_level_question_numbers(chunk.content_markdown)
+        # 题块必须恰好带一个行首题号：OCR 丢正文时 marker 仍然完整，只有题号能发现
+        # 内容缺失，否则会把空题干发布成候选题。
+        if len(question_numbers) != 1:
+            raise _zjw_marker_recovery_error()
+        if (
+            expected_question_no
+            and expected_question_no.isdecimal()
+            and int(question_numbers[0]) != int(expected_question_no)
+        ):
+            raise _zjw_marker_recovery_error()
+
+
+def _marker_values_match(expected: dict, actual: dict) -> bool:
+    for key in _ZJW_MARKER_REQUIRED_FIELDS:
+        expected_value = _normalized_marker_value(expected.get(key))
+        actual_value = _normalized_marker_value(actual.get(key))
+        if expected_value != actual_value:
+            return False
+    return True
+
+
+def _normalized_marker_value(value: object) -> str | None:
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value or None
+
+
+def _zjw_marker_recovery_error() -> ImportStageError:
+    return _error(
+        "ZJW_SPLIT_LOW_CONFIDENCE",
+        "组卷网题块标记与切题结果不一致，已停止发布候选题",
+        retryable=False,
+    )
 
 
 def _build_candidates(
@@ -241,11 +576,16 @@ def _build_candidates(
             )
             | _mineru_reasons(attempt.mineru_quality, page_range, block_ids)
         )
+        marker_metadata = (
+            chunk.metadata if chunk.metadata.get("source") == "zjw_question_marker" else None
+        )
         splitting_metrics = {
-            "rule_version": "stable-markdown-rules-v1",
+            "rule_version": "stable-markdown-rules-v2",
             "span_length": chunk.markdown_span["end"] - chunk.markdown_span["start"],
             "has_question_no": chunk.question_no is not None,
             "interval_reasons": sorted(interval_reasons),
+            "split_strategy": "zjw_marker" if marker_metadata else "line_anchor",
+            "marker": marker_metadata.get("marker") if marker_metadata else None,
         }
         completeness = {
             "stem_chars": len(normalized.stem),
@@ -274,6 +614,7 @@ def _build_candidates(
                     "block_ids": block_ids,
                     "hard_gate_reasons": reasons,
                     "document_interval_evidence": document_interval_evidence,
+                    "zjw_marker": marker_metadata,
                 },
                 question_type=normalized.question_type,
                 stem_text=normalized.stem,
@@ -454,6 +795,8 @@ def _content_reasons(
     stripped = markdown.strip()
     if len(stripped) < 6 or re.search(r"(?:^|\n)\s*\d+\s*[.．、)]\s*$", stripped):
         reasons.add("truncation")
+    if len(top_level_question_numbers(markdown)) > 1:
+        reasons.add("multiple_question_anchors")
     if question_type == "choice" and len(options) < 2:
         reasons.add("broken_options")
     unresolved_figures = any(path not in image_artifacts for path in figure_paths)

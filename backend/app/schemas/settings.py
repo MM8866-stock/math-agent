@@ -255,6 +255,39 @@ class ModelProviderProbeResponse(_StrictSettingsModel):
     failure_reason: str | None = None
 
 
+class ModelProviderModelDiscoveryRequest(_StrictSettingsModel):
+    """按表单里的地址与密钥拉取上游模型列表；不落库。"""
+
+    api_url: str = Field(max_length=2048, strict=True)
+    api_key: str = Field(min_length=8, max_length=4096, strict=True)
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str) -> str:
+        return _normalize_api_key(value)
+
+    @field_validator("api_url")
+    @classmethod
+    def validate_api_url(cls, value: str) -> str:
+        return _normalize_api_url(value)
+
+
+class ModelProviderModelItem(_StrictSettingsModel):
+    """上游模型列表里的一项；只保留界面需要的字段。"""
+
+    id: str
+    owned_by: str | None = None
+
+
+class ModelProviderModelsResponse(_StrictSettingsModel):
+    status: Literal["success", "failed"]
+    latency_ms: int = Field(ge=0)
+    fetched_at: datetime
+    models: list[ModelProviderModelItem] = Field(default_factory=list)
+    truncated: bool = False
+    failure_reason: str | None = None
+
+
 class QuestionEmbeddingParameters(_StrictSettingsModel):
     dimension: int = Field(
         default=EMBEDDING_DIMENSION,
@@ -314,6 +347,51 @@ class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
         return _strip_non_empty(value, field_name="model_name")
 
 
+
+class QuestionSplitParameters(_StrictSettingsModel):
+    """切题大模型调用参数；不含密钥，密钥始终来自服务商密文。"""
+
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0, strict=True)
+    top_p: float = Field(default=1.0, gt=0.0, le=1.0, strict=True)
+    max_output_tokens: int = Field(default=4096, ge=256, le=32768, strict=True)
+    timeout_seconds: int = Field(default=120, ge=5, le=600, strict=True)
+    max_attempts: int = Field(default=2, ge=1, le=5, strict=True)
+    max_input_chars: int = Field(default=24000, ge=1000, le=200000, strict=True)
+    response_format: Literal["json_object", "text"] = "json_object"
+    prompt_version: Literal["split-v1"] = "split-v1"
+    api_path: str = Field(default="/chat/completions", max_length=128, strict=True)
+
+    @field_validator("api_path")
+    @classmethod
+    def validate_split_api_path(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if (
+            not value.startswith("/")
+            or value.startswith("//")
+            or parsed.scheme
+            or parsed.netloc
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "api_path must be a relative path without query or fragment"
+            )
+        return value.rstrip("/") or "/"
+
+
+class QuestionSplitDraftCreate(_StrictSettingsModel):
+    provider_id: uuid.UUID
+    model_name: str = Field(max_length=256, strict=True)
+    parameters: QuestionSplitParameters = Field(
+        default_factory=QuestionSplitParameters
+    )
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_split_model_name(cls, value: str) -> str:
+        return _strip_non_empty(value, field_name="model_name")
+
+
 class ModelBindingTestRequest(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
 
@@ -323,7 +401,7 @@ class ModelBindingResponse(_StrictSettingsModel):
     purpose: str
     provider_id: uuid.UUID
     model_name: str
-    parameters: QuestionEmbeddingParameters
+    parameters: QuestionEmbeddingParameters | QuestionSplitParameters
     config_version: int = Field(ge=1)
     status: str
     namespace_state: Literal["trusted", "quarantined"]

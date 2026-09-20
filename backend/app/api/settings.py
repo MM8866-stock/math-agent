@@ -7,15 +7,20 @@ from typing import Any, TypeVar
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.database import get_async_session
+from app.models.model_binding import ModelBinding
 from app.schemas.settings import (
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     ModelBindingTestRequest,
     ModelProviderCreate,
+    ModelProviderModelDiscoveryRequest,
+    ModelProviderModelsResponse,
     ModelProviderProbeRequest,
     ModelProviderProbeResponse,
     ModelProviderResponse,
@@ -23,12 +28,16 @@ from app.schemas.settings import (
     ModelProviderUpdate,
     ModelProviderVersionRequest,
     QuestionEmbeddingDraftCreate,
+    QuestionSplitDraftCreate,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
 )
 from app.services.settings.model_bindings import (
+    activate_question_split_binding,
     create_question_embedding_draft,
+    create_question_split_draft,
+    delete_unactivated_model_binding,
     list_model_bindings,
     test_model_binding,
 )
@@ -36,8 +45,10 @@ from app.services.settings.model_providers import (
     create_model_provider,
     delete_model_provider,
     disable_model_provider,
+    discover_provider_models,
     get_model_http_gateway,
     list_model_providers,
+    list_provider_models,
     probe_provider_draft,
     test_model_provider,
     update_model_provider,
@@ -56,7 +67,7 @@ from app.services.settings.embedding_rebuilds import (
     serialize_rebuild,
 )
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
-from app.utils.errors import ErrorCode, error_response
+from app.utils.errors import BusinessError, ErrorCode, error_response
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
@@ -106,8 +117,20 @@ def parse_question_embedding_draft(
     return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
 
 
+def parse_question_split_draft(
+    payload: Any = Body(...),
+) -> QuestionSplitDraftCreate:
+    return _validate_sensitive_body(QuestionSplitDraftCreate, payload)
+
+
 def parse_model_provider_probe(payload: Any = Body(...)) -> ModelProviderProbeRequest:
     return _validate_sensitive_body(ModelProviderProbeRequest, payload)
+
+
+def parse_model_provider_model_discovery(
+    payload: Any = Body(...),
+) -> ModelProviderModelDiscoveryRequest:
+    return _validate_sensitive_body(ModelProviderModelDiscoveryRequest, payload)
 
 
 @router.get(
@@ -132,6 +155,39 @@ async def post_question_embedding_draft(
     actor: Identity = Depends(require_admin),
 ):
     return await create_question_embedding_draft(db, body=body, actor=actor)
+
+
+@router.post(
+    "/model-bindings/question-split/drafts",
+    response_model=ModelBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_question_split_draft(
+    body: QuestionSplitDraftCreate = Depends(parse_question_split_draft),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await create_question_split_draft(db, body=body, actor=actor)
+
+
+@router.delete(
+    "/model-bindings/{binding_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_model_binding_route(
+    binding_id: uuid.UUID,
+    version: int = Query(ge=1),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    await delete_unactivated_model_binding(
+        db,
+        binding_id=binding_id,
+        expected_version=version,
+        actor=actor,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
@@ -170,6 +226,21 @@ async def activate_model_binding(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """按用途启用：切题模型直接切换，向量模型需先重建全部向量。"""
+
+    purpose = await db.scalar(
+        select(ModelBinding.purpose).where(ModelBinding.id == binding_id)
+    )
+    if purpose is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if purpose == QUESTION_SPLIT_PURPOSE:
+        binding = await activate_question_split_binding(
+            db,
+            binding_id=binding_id,
+            expected_version=body.version,
+            actor=actor,
+        )
+        return {"binding_id": binding.id, "activated": True, "rebuild": None}
     rebuild = await db.run_sync(
         lambda sync_db: create_embedding_rebuild(
             sync_db,
@@ -267,6 +338,37 @@ async def post_model_provider_probe(
     """保存前试探测：不落库，直接验证地址、密钥与模型名是否可用。"""
 
     return await probe_provider_draft(body=body, gateway=gateway)
+
+
+@router.post(
+    "/model-providers/discover-models",
+    response_model=ModelProviderModelsResponse,
+)
+async def post_model_provider_discover_models(
+    body: ModelProviderModelDiscoveryRequest = Depends(
+        parse_model_provider_model_discovery
+    ),
+    gateway=Depends(get_model_http_gateway),
+    actor: Identity = Depends(require_admin),
+):
+    """保存前拉取上游模型清单：只用表单里的地址与密钥，不落库。"""
+
+    return await discover_provider_models(body=body, gateway=gateway)
+
+
+@router.get(
+    "/model-providers/{provider_id}/models",
+    response_model=ModelProviderModelsResponse,
+)
+async def get_model_provider_models(
+    provider_id: uuid.UUID,
+    gateway=Depends(get_model_http_gateway),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """用已保存服务商的密钥拉取模型清单；密钥不出后端。"""
+
+    return await list_provider_models(db, provider_id=provider_id, gateway=gateway)
 
 
 @router.post(

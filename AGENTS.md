@@ -15,25 +15,38 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 - 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`http://127.0.0.1:3000/imports` 返回 200。
 - 日志在 `.runtime/logs/<服务>.log`；单服务重启与常见失败排查见 `docs/guides/macOS部署指南.md` 的「部署与重启服务」。
 
-## Superpowers 启用策略
+## 开发方式
 
-- Superpowers 在本仓库按需启用；插件的自动触发提示只作为建议，不作为硬门禁。
-- 需求明确、范围较小的任务可以直接完成。存在需求不确定性、多个阶段、跨会话恢复或明确协作收益时，Agent 可以主动建议或询问是否使用 Superpowers，不设置固定门槛。
-- 建议时简要说明适用的 skill 或流程、具体收益和额外成本，由用户决定。用户不启用时继续直接完成，任务范围不变时不反复询问。
-- 用户明确指定某个 Superpowers skill、同意启用，或要求继续已有 Superpowers 设计、计划或 Goal 时，视为已经启用。
-- 启用后完整遵循当前 Superpowers skill；本仓库不重复定义 brainstorming、planning、TDD、Review、验证、分支收尾或 Multi-agent 方法。
+- 默认快速迭代：一次会话交付一个能实际点开使用的纵向切片，从界面直通数据库，不拆子任务。
+- 默认不写测试、不跑测试。`dev` 分支已移除全部自动化测试，验证方式是类型检查、lint 与手工试用。
+- 默认不使用 TDD 与子 Agent 驱动开发（test-driven-development、subagent-driven-development、
+  dispatching-parallel-agents、using-git-worktrees、requesting-code-review），也不主动建议启用。
+- 仍可按需使用的 Superpowers skill：brainstorming（开工前对齐范围）、
+  systematic-debugging（确实卡住时）、writing-plans（跨会话的大改动）。
+- 用户明确指定某个 skill、同意启用，或要求继续已有计划时视为启用，此时完整遵循该 skill。
 
+## 子 Agent 模型策略
+
+- 主 Agent 根据子任务性质选择具体模型；项目级默认值只是兜底，不是固定模型矩阵。
+- 有界的只读搜索、文件定位、清单整理和简单摘要优先使用 `gpt-5.6-luna`。
+- 需要语义理解、依赖追踪或跨文件综合分析时使用 `gpt-5.6-terra`。
+- 只有架构判断、复杂调试或关键审查确有需要时才使用 `gpt-5.6-sol`。
+- 子 Agent 的推理强度不得超过 `medium`，不得显式设置为 `high`、`xhigh`、`max` 或 `ultra`。
+- Agent 的职责和上下文保持稳定时维持现有模型；只有证据表明能力不足时，才在自然任务边界升级。
 
 ## 仓库事实
 
 - 默认使用简体中文进行代码审查、评审回复、提交信息、变更总结和 Pull Request 说明。
-- 未启用 Superpowers 的直接执行也按逻辑批次提交，不提交未完成或未验证的中间态。
+- 按逻辑批次提交，不提交未完成的中间态。
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
-- 最终质量门禁以 `.github/workflows/ci.yml` 为准；联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
-- Mac 日常开发使用宿主 Python 3.14、Node 24 与项目本地依赖；
-  `scripts/dev-services.sh` 只管理环境和 Docker PostgreSQL/Redis，宿主应用由 `scripts/app-services.sh` 后台管理（前台调试时可改为在独立终端手工运行）。
-  可选全应用容器入口为
-  `scripts/integration-services.sh`，细节见
+- CI 门禁见 `.github/workflows/ci.yml`（`dev` 分支只保留 lint、Alembic 迁移校验与前端 build，无测试门禁）；
+  联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
+- 环境不做不必要的硬性限制，能跑起来即可：Python 3.12+；Node.js 使用 Next.js 支持的
+  20.19–20.x、22.12–22.x 或 24+，npm 使用对应版本。PostgreSQL 与 Redis 用 Docker、
+  Homebrew 或已有实例都行，连接信息以 `backend/.env` 为准。`scripts/dev-services.sh`、
+  `scripts/native-env.sh` 与 `scripts/app-services.sh` 都是便捷入口而非唯一路径；版本诊断
+  失败时可以根据具体原因直接手工启动服务与应用。
+  可选全应用容器入口为 `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
   Homebrew、Docker Desktop 许可或 macOS 系统权限。
 - `.trellis/` 仅用于历史追溯，不再作为活动事实源。

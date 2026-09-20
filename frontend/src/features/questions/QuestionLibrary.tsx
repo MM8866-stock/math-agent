@@ -3,12 +3,13 @@
 import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import type { QuestionDto, QuestionListParams } from '@/lib/api'
-import { listQuestions } from '@/lib/api'
+import { deleteQuestion, listQuestions } from '@/lib/api'
+import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
-
 
 export function QuestionLibrary() {
   const [questions, setQuestions] = useState<QuestionDto[]>([])
@@ -17,6 +18,11 @@ export function QuestionLibrary() {
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const [pendingDelete, setPendingDelete] = useState<QuestionDto | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const user = useCurrentUser()
+  const admin = user.role === 'admin'
   const requestRef = useRef(0)
 
   const load = useCallback(async (params: QuestionListParams, initial = false) => {
@@ -50,6 +56,34 @@ export function QuestionLibrary() {
     const nextFilters = { ...filters, page: 1 }
     setFilters(nextFilters)
     await load(nextFilters)
+  }
+
+  const confirmDelete = async () => {
+    if (!pendingDelete) return
+    setDeleting(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const result = await deleteQuestion(pendingDelete.id)
+      setNotice(
+        result.detached_papers > 0
+          ? `题目已删除，并从 ${result.detached_papers} 份试卷中移除。`
+          : '题目已删除。',
+      )
+      setPendingDelete(null)
+      // 删除当前页最后一条时要回退到最后一个有效页，否则列表会空着而前页仍有数据。
+      const remaining = Math.max(pagination.total - 1, 0)
+      const lastPage = Math.max(Math.ceil(remaining / pagination.pageSize), 1)
+      const nextPage = Math.min(pagination.page, lastPage)
+      const nextFilters = { ...filters, page: nextPage }
+      setFilters(nextFilters)
+      await load(nextFilters)
+    } catch (deleteError) {
+      setError(toErrorView(deleteError).message)
+      setPendingDelete(null)
+    } finally {
+      setDeleting(false)
+    }
   }
 
   return (
@@ -106,6 +140,9 @@ export function QuestionLibrary() {
         </button>
       </form>
 
+      {notice ? (
+        <p role="status" className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</p>
+      ) : null}
       {error ? <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
       {loading ? (
         <div aria-label="正在加载题目" className="space-y-3">
@@ -120,15 +157,29 @@ export function QuestionLibrary() {
           {questions.map((question) => {
             const view = toQuestionView(question)
             return (
-              <Link key={view.id} href={`/questions/${view.id}`} className="block rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-400 hover:shadow-sm">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700">{view.typeLabel}</span>
-                  <span>{view.status.label}</span>
-                  <span>{view.paperCountLabel}</span>
-                </div>
-                <h2 className="mt-3 font-semibold leading-7 text-slate-950">{view.stemPreview}</h2>
-                <p className="mt-3 text-xs text-slate-400">{view.numberLabel}</p>
-              </Link>
+              <div
+                key={view.id}
+                className="flex flex-wrap items-stretch gap-3 rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-400 hover:shadow-sm"
+              >
+                <Link href={`/questions/${view.id}`} className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700">{view.typeLabel}</span>
+                    <span>{view.status.label}</span>
+                    <span>{view.paperCountLabel}</span>
+                  </div>
+                  <h2 className="mt-3 font-semibold leading-7 text-slate-950">{view.stemPreview}</h2>
+                  <p className="mt-3 text-xs text-slate-400">{view.numberLabel}</p>
+                </Link>
+                {admin ? (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDelete(question)}
+                    className="self-start rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+                  >
+                    删除题目
+                  </button>
+                ) : null}
+              </div>
             )
           })}
         </section>
@@ -144,6 +195,25 @@ export function QuestionLibrary() {
           void load(nextFilters)
         }}
       />
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="删除这道题目？"
+        description={deleteDescription(pendingDelete)}
+        confirmLabel="确认删除题目"
+        busyLabel="删除中"
+        busy={deleting}
+        danger
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={confirmDelete}
+      />
     </main>
   )
+}
+
+
+function deleteDescription(question: QuestionDto | null) {
+  if (!question) return ''
+  const count = question.paper_count
+  if (count <= 0) return '该题目当前未被任何试卷引用。此操作不可撤销。'
+  return `该题目被 ${count} 份试卷引用，删除后会从这些试卷中移除。此操作不可撤销。`
 }

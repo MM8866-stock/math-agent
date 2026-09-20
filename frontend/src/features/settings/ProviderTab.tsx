@@ -3,20 +3,23 @@
 import { useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { createModelProvider, deleteModelProvider, disableModelProvider, probeModelProviderDraft, testModelProvider, type ModelProviderDto, type ModelProviderProbeDto, updateModelProvider } from '@/lib/api'
+import { createModelProvider, deleteModelProvider, disableModelProvider, discoverModelProviderModels, probeModelProviderDraft, testModelProvider, type ModelProviderDto, type ModelProviderModelsDto, type ModelProviderProbeDto, updateModelProvider } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
+
+import { ModelPicker } from './ModelPicker'
 
 
 interface ProviderTabProps {
   providers: ModelProviderDto[]
   boundProviderIds: Set<string>
+  protectedProviderIds: Set<string>
   onRefresh: () => Promise<void>
 }
 
 const emptyForm = { name: '', apiUrl: '', apiKey: '', modelName: '' }
 
-export function ProviderTab({ providers, boundProviderIds, onRefresh }: ProviderTabProps) {
+export function ProviderTab({ providers, boundProviderIds, protectedProviderIds, onRefresh }: ProviderTabProps) {
   const [adding, setAdding] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [replacingId, setReplacingId] = useState<string | null>(null)
@@ -130,24 +133,41 @@ export function ProviderTab({ providers, boundProviderIds, onRefresh }: Provider
       <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">服务商连接</h2><p className="mt-1 text-sm text-slate-600">密钥保存后只显示掩码，连接测试由后端发起。</p></div><button type="button" onClick={() => { setAdding(true); setForm(emptyForm); invalidateProbe() }} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">添加服务商</button></div>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {message ? <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p> : null}
-      {adding ? <ProviderForm title="添加服务商" form={form} busy={busyId === 'new'} includeKey includeModel onChange={updateForm} onCancel={() => { setAdding(false); invalidateProbe() }} onSave={() => void add()} probe={probe} probing={probing} onProbe={() => void probeDraft()} /> : null}
+      {adding ? <ProviderForm title="添加服务商" form={form} busy={busyId === 'new'} includeKey includeModel onChange={updateForm} onCancel={() => { setAdding(false); invalidateProbe() }} onSave={() => void add()} probe={probe} probing={probing} onProbe={() => void probeDraft()} onFetchModels={() => discoverModelProviderModels({ api_url: form.apiUrl.trim(), api_key: form.apiKey })} canFetchModels={form.apiUrl.trim().length > 0 && form.apiKey.length >= 8} /> : null}
       {!providers.length ? <div className="rounded-lg border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">还没有服务商</div> : null}
       <div className="space-y-3">
         {providers.map((provider) => {
           const view = toProviderView(provider)
           const bound = boundProviderIds.has(provider.id)
+          const protectedBinding = protectedProviderIds.has(provider.id)
+          const disableDisabled = busyId === provider.id || !provider.enabled || protectedBinding
+          const deleteDisabled = busyId === provider.id || provider.enabled || bound
+          const disableHint = !provider.enabled
+            ? '服务商已经停用。'
+            : protectedBinding
+              ? '当前仍被进行中的模型配置使用，请先切换或删除相关配置。'
+              : ''
+          const deleteHint = provider.enabled && bound
+            ? protectedBinding
+              ? '当前服务商仍被进行中的模型配置使用，请先切换或删除相关配置，再停用服务商。'
+              : '请先停用服务商，并删除其模型配置记录。'
+            : provider.enabled
+              ? '删除前请先停用服务商。'
+              : bound
+                ? '该服务商仍有模型配置记录（包括已停用历史配置），请先删除这些配置。'
+                : ''
           if (editingId === provider.id) return <ProviderForm key={provider.id} title={`编辑 ${provider.name}`} form={form} busy={busyId === provider.id} onChange={updateForm} onCancel={() => setEditingId(null)} onSave={() => void saveEdit(provider)} />
           if (replacingId === provider.id) return <ProviderForm key={provider.id} title={`替换 ${provider.name} 的密钥`} form={form} busy={busyId === provider.id} includeKey keyOnly onChange={updateForm} onCancel={() => setReplacingId(null)} onSave={() => { if (form.apiKey.length < 8) setError('API Key 至少需要 8 个字符。'); else setConfirmAction({ kind: 'replace', provider }) }} />
           return (
             <article key={provider.id} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold text-slate-950">{view.name}</h3><p className="mt-1 text-sm text-slate-600">{provider.api_url}</p><p className="mt-1 text-sm text-slate-600">{view.keyLabel}</p></div><div className="text-right text-xs text-slate-500"><p>{view.enabledLabel}</p><p className="mt-1">{view.connectionStatus.label}</p></div></div>
-              {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">当前被题目向量配置使用，不能停用或删除。</p> : null}
+              {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">{protectedBinding ? '当前被进行中的题目向量配置使用，不能停用或删除。请先切换或删除相关配置。' : '当前仍有题目向量配置记录，删除前请先删除相关配置。'}</p> : null}
               <div className="mt-4 flex flex-wrap gap-2">
                 <button type="button" disabled={busyId === provider.id} onClick={() => void run(provider.id, () => testModelProvider(provider.id, provider.version), '连接测试成功。')} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{busyId === provider.id ? '测试中' : '测试连接'}</button>
                 <button type="button" onClick={() => { setEditingId(provider.id); setForm({ name: provider.name, apiUrl: provider.api_url, apiKey: '', modelName: '' }); invalidateProbe() }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">编辑</button>
                 <button type="button" onClick={() => { setReplacingId(provider.id); setForm({ name: '', apiUrl: '', apiKey: '', modelName: '' }); invalidateProbe() }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">替换密钥</button>
-                <button type="button" disabled={!provider.enabled || bound} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:opacity-40">停用</button>
-                <button type="button" disabled={provider.enabled || bound} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-40">删除</button>
+                <span className="inline-flex" title={disableDisabled ? disableHint : undefined}><button type="button" disabled={disableDisabled} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:cursor-not-allowed disabled:opacity-40">停用</button></span>
+                <span className="inline-flex" title={deleteDisabled ? deleteHint : undefined}><button type="button" disabled={deleteDisabled} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:cursor-not-allowed disabled:opacity-40">删除</button></span>
               </div>
             </article>
           )
@@ -174,7 +194,7 @@ function probeStatusView(probe: ModelProviderProbeDto): { text: string; tone: st
   return { text: `连接失败（${probe.failure_reason ?? '未知原因'}）`, tone: 'bg-red-50 text-red-700' }
 }
 
-function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, includeModel = false, onChange, onCancel, onSave, probe = null, probing = false, onProbe }: { title: string; form: typeof emptyForm; busy: boolean; includeKey?: boolean; keyOnly?: boolean; includeModel?: boolean; onChange: (form: typeof emptyForm) => void; onCancel: () => void; onSave: () => void; probe?: ModelProviderProbeDto | null; probing?: boolean; onProbe?: () => void }) {
+function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, includeModel = false, onChange, onCancel, onSave, probe = null, probing = false, onProbe, onFetchModels, canFetchModels = false }: { title: string; form: typeof emptyForm; busy: boolean; includeKey?: boolean; keyOnly?: boolean; includeModel?: boolean; onChange: (form: typeof emptyForm) => void; onCancel: () => void; onSave: () => void; probe?: ModelProviderProbeDto | null; probing?: boolean; onProbe?: () => void; onFetchModels?: () => Promise<ModelProviderModelsDto>; canFetchModels?: boolean }) {
   const status = probe ? probeStatusView(probe) : null
   return (
     <section className="rounded-xl border border-slate-300 bg-slate-50 p-4">
@@ -185,7 +205,17 @@ function ProviderForm({ title, form, busy, includeKey = false, keyOnly = false, 
           <label className="grid gap-1 text-sm">API 地址<input value={form.apiUrl} disabled={busy} placeholder="https://api.example.com/v1" onChange={(event) => onChange({ ...form, apiUrl: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label>
         </> : null}
         {includeKey ? <label className="grid gap-1 text-sm">API Key<input type="password" autoComplete="new-password" value={form.apiKey} disabled={busy} onChange={(event) => onChange({ ...form, apiKey: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label> : null}
-        {includeModel ? <label className="grid gap-1 text-sm">模型<input value={form.modelName} disabled={busy} placeholder="Qwen/Qwen3-Embedding-8B" onChange={(event) => onChange({ ...form, modelName: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2" /></label> : null}
+        {includeModel && onFetchModels ? (
+          <ModelPicker
+            value={form.modelName}
+            onChange={(modelName) => onChange({ ...form, modelName })}
+            onFetch={onFetchModels}
+            canFetch={canFetchModels}
+            fetchHint="请先填写 API 地址和 API Key（至少 8 位）。"
+            placeholder="Qwen/Qwen3-Embedding-8B"
+            disabled={busy}
+          />
+        ) : null}
       </div>
       {status ? <p role="status" className={`mt-3 rounded-lg p-2 text-xs ${status.tone}`}>{status.text}</p> : null}
       <div className="mt-4 flex gap-2">

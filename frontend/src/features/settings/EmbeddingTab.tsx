@@ -8,17 +8,19 @@ import {
   cancelEmbeddingRebuild,
   createEmbeddingDraft,
   deleteEmbeddingVectors,
+  deleteModelBinding,
   getEmbeddingRebuild,
   retryEmbeddingFailures,
   testModelBinding,
   type EmbeddingRebuildDto,
+  type ModelBindingDto,
   type ModelBindingPurposeDto,
   type ModelProviderDto,
 } from '@/lib/api'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
-
+import { toBindingStatusView } from '@/lib/view-models/settings'
 
 const REBUILD_STORAGE_KEY = 'question-bank:embedding-rebuild-id'
 const POLL_INTERVAL_MS = 2000
@@ -32,6 +34,12 @@ const REBUILD_STATUS_ORDER: Record<string, number> = {
   completed: 3,
 }
 
+type ConfirmAction =
+  | { kind: 'activate'; binding: ModelBindingDto }
+  | { kind: 'delete'; binding: ModelBindingDto }
+  | { kind: 'cleanup'; binding: ModelBindingDto }
+  | null
+
 interface EmbeddingTabProps {
   purpose: ModelBindingPurposeDto | null
   providers: ModelProviderDto[]
@@ -42,7 +50,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState<'activate' | 'cleanup' | null>(null)
+  const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(
     purpose?.latest_rebuild || null,
   )
@@ -57,11 +65,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   )
   const authoritativeRebuildRef = useRef<{ id: string; retryCount: number } | null>(null)
   const active = purpose?.active || null
-  const candidate = purpose?.ready
-    || purpose?.draft
-    || purpose?.versions.find((item) => ['failed', 'rebuilding'].includes(item.status))
-    || null
-  const retired = purpose?.versions.find((item) => item.status === 'retired') || null
+  const versions = purpose?.versions || []
 
   const adoptLatestRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
@@ -143,7 +147,6 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
   }, [adoptLatestRebuild, purpose?.latest_rebuild, restoreRequests])
 
-  // 只轮询 rebuild 接口；进入终态后刷新一次 bindings，避免双通道竞态。
   const rebuildActive = Boolean(
     rebuild && ACTIVE_REBUILD_STATUSES.has(rebuild.status),
   )
@@ -209,20 +212,17 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       setError('请先选择服务商。')
       return
     }
-    const succeeded = await run(() => createEmbeddingDraft({
-      provider_id: providerId,
-    }))
+    const succeeded = await run(() => createEmbeddingDraft({ provider_id: providerId }))
     if (succeeded) setEditing(false)
   }
 
-  const activate = async () => {
-    if (!candidate) return
+  const activate = async (binding: ModelBindingDto) => {
     setBusy(true)
     setError(null)
     setNotice(null)
     pollRequests.invalidate()
     try {
-      const result = await activateModelBinding(candidate.id, candidate.config_version)
+      const result = await activateModelBinding(binding.id, binding.config_version)
       if (result.rebuild) {
         adoptLatestRebuild(result.rebuild)
       } else {
@@ -233,12 +233,17 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
         storeRebuildId(null)
       }
       await refreshAfterMutation()
-      setConfirm(null)
+      setConfirmation(null)
     } catch (activateError) {
       setError(toErrorView(activateError).message)
     } finally {
       setBusy(false)
     }
+  }
+
+  const deleteBinding = async (binding: ModelBindingDto) => {
+    const succeeded = await run(() => deleteModelBinding(binding.id, binding.config_version))
+    if (succeeded) setConfirmation(null)
   }
 
   const mutateRebuild = async (
@@ -260,70 +265,213 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
   }
 
-  const cleanup = async () => {
-    if (!retired) return
-    const succeeded = await run(() => deleteEmbeddingVectors(retired.id))
-    if (succeeded) setConfirm(null)
+  const cleanup = async (binding: ModelBindingDto) => {
+    const succeeded = await run(() => deleteEmbeddingVectors(binding.id))
+    if (succeeded) setConfirmation(null)
   }
+
+  const confirm = async () => {
+    if (!confirmation) return
+    if (confirmation.kind === 'activate') await activate(confirmation.binding)
+    if (confirmation.kind === 'delete') await deleteBinding(confirmation.binding)
+    if (confirmation.kind === 'cleanup') await cleanup(confirmation.binding)
+  }
+
+  const confirmationContent = getConfirmationContent(confirmation)
 
   return (
     <section aria-label="模型用途" className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">题目向量</h2>
-          <p className="mt-1 text-sm text-slate-600">当前版本仅开放题目向量配置。</p>
+          <h2 className="text-lg font-semibold">题目向量配置</h2>
+          <p className="mt-1 text-sm text-slate-600">选择一个配置启用；当前配置会持续使用到切换完成。</p>
         </div>
-        <button type="button" disabled={!providers.some((item) => item.enabled)} onClick={() => { setEditing(true); setProviderId(providers.find((item) => item.enabled)?.id || '') }} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">编辑配置</button>
+        <button
+          type="button"
+          disabled={busy || !providers.some((item) => item.enabled)}
+          onClick={() => {
+            setEditing(true)
+            setProviderId(providers.find((item) => item.enabled)?.id || '')
+          }}
+          className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          添加配置
+        </button>
       </div>
+
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
-      {active ? <BindingCard title="当前生效配置" model={active.model_name} status={active.namespace_state === 'quarantined' ? '隔离中' : '已生效'} version={active.config_version} /> : <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">尚未启用题目向量配置</div>}
-      {active?.namespace_state === 'quarantined' ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">当前题目向量已隔离，检索将在修复重建完成后恢复。</p> : null}
-      {candidate?.status === 'failed' ? <div className="rounded-xl border border-red-200 bg-red-50 p-4"><h3 className="font-semibold text-red-800">重建失败</h3><p className="mt-2 text-sm text-red-700">{active?.namespace_state === 'quarantined' ? '检索保持暂停，请重试修复任务。' : '当前检索仍使用原配置'}</p></div> : null}
-      {candidate && candidate.status !== 'failed' ? <BindingCard title="待启用配置" model={candidate.model_name} status={candidate.status === 'ready' ? '可启用' : '配置草稿'} version={candidate.config_version} /> : null}
+
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        {versions.length > 0 ? versions.map((binding) => (
+          <BindingRow
+            key={binding.id}
+            binding={binding}
+            isCurrent={binding.id === active?.id}
+            hasRebuild={rebuild?.new_binding_id === binding.id}
+            busy={busy}
+            onTest={() => void run(() => testModelBinding(binding.id, binding.config_version))}
+            onActivate={() => setConfirmation({ kind: 'activate', binding })}
+            onDelete={() => setConfirmation({ kind: 'delete', binding })}
+            onCleanup={() => setConfirmation({ kind: 'cleanup', binding })}
+          />
+        )) : (
+          <div className="p-8 text-center text-sm text-slate-500">尚未添加题目向量配置</div>
+        )}
+      </div>
 
       {editing ? (
-        <section className="rounded-xl border border-slate-300 bg-slate-50 p-4">
-          <h3 className="font-semibold">新建题目向量配置草稿</h3>
-          <div className="mt-4 grid gap-3">
-            <label className="grid gap-1 text-sm">服务商<select value={providerId} disabled={busy} onChange={(event) => setProviderId(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2"><option value="">请选择</option>{providers.filter((item) => item.enabled).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <section className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="font-semibold text-slate-950">添加题目向量配置</h3>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditing(false)}
+              className="text-sm text-slate-600 hover:text-slate-950 disabled:opacity-50"
+            >
+              取消
+            </button>
           </div>
-          <p className="mt-3 text-xs text-slate-500">保存只创建草稿，不修改当前配置。</p>
+          <label className="mt-4 grid gap-1 text-sm font-medium text-slate-800">
+            服务商
+            <select
+              value={providerId}
+              disabled={busy}
+              onChange={(event) => setProviderId(event.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
+            >
+              <option value="">请选择</option>
+              {providers.filter((item) => item.enabled).map((item) => (
+                <option key={item.id} value={item.id}>{item.name}</option>
+              ))}
+            </select>
+          </label>
           <div className="mt-4 flex gap-2">
-            <button type="button" disabled={busy} onClick={() => void createDraft()} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50">{busy ? '保存中' : '保存草稿'}</button>
-            <button type="button" disabled={busy} onClick={() => setEditing(false)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">取消</button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void createDraft()}
+              className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {busy ? '保存中' : '添加'}
+            </button>
           </div>
         </section>
-      ) : null}
-
-      {candidate && candidate.status !== 'failed' ? (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={busy || candidate.status !== 'draft'} onClick={() => void run(() => testModelBinding(candidate.id, candidate.config_version))} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{busy ? '测试中' : '测试当前草稿'}</button>
-          <button type="button" disabled={busy || candidate.status !== 'ready'} onClick={() => setConfirm('activate')} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-40">启用配置</button>
-        </div>
       ) : null}
 
       {rebuild ? (
-        <section className="rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center justify-between"><h3 className="font-semibold">重新向量化</h3><span className="text-sm text-slate-600">{Math.round(rebuild.progress * 100)}%</span></div>
-          <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full bg-slate-950" style={{ width: `${Math.round(rebuild.progress * 100)}%` }} /></div>
+        <section className="rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold">重新向量化</h3>
+            <span className="text-sm text-slate-600">{Math.round(rebuild.progress * 100)}%</span>
+          </div>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200">
+            <div className="h-full bg-slate-950" style={{ width: `${Math.round(rebuild.progress * 100)}%` }} />
+          </div>
           <p className="mt-2 text-sm text-slate-600">总计 {rebuild.total_count} · 已处理 {rebuild.processed_count} · 失败 {rebuild.failed_count}</p>
           {rebuild.current_error ? <p className="mt-2 text-sm text-red-700">{rebuild.current_error}</p> : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <button type="button" disabled={busy || rebuild.cancel_requested || !['queued', 'running'].includes(rebuild.status)} onClick={() => void mutateRebuild(cancelEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">{rebuild.cancel_requested ? '正在取消' : '取消重建'}</button>
-            <button type="button" disabled={busy || rebuild.status !== 'failed'} onClick={() => void mutateRebuild(retryEmbeddingFailures)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">重试失败项</button>
-            <button type="button" disabled={busy} onClick={() => void mutateRebuild(getEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">刷新重建状态</button>
+            <button type="button" disabled={busy || rebuild.cancel_requested || !['queued', 'running'].includes(rebuild.status)} onClick={() => void mutateRebuild(cancelEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40">{rebuild.cancel_requested ? '正在取消' : '取消重建'}</button>
+            <button type="button" disabled={busy || rebuild.status !== 'failed'} onClick={() => void mutateRebuild(retryEmbeddingFailures)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40">重试失败项</button>
+            <button type="button" disabled={busy} onClick={() => void mutateRebuild(getEmbeddingRebuild)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40">刷新重建状态</button>
           </div>
         </section>
       ) : null}
-      {retired ? <button type="button" disabled={busy} onClick={() => setConfirm('cleanup')} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700">清理旧向量</button> : null}
-      <ConfirmDialog open={confirm !== null} title={confirm === 'activate' ? '启用新的题目向量配置？' : '清理旧版本向量？'} description={confirm === 'activate' ? '已有正式题时会先全量重建；完成前旧配置继续生效，成功后自动原子切换。' : '仅删除已停用版本的向量，当前生效版本不受影响。'} confirmLabel={confirm === 'activate' ? '确认启用' : '确认清理'} busy={busy} danger={confirm === 'cleanup'} onCancel={() => setConfirm(null)} onConfirm={confirm === 'activate' ? activate : cleanup} />
+
+      <ConfirmDialog
+        open={confirmation !== null}
+        title={confirmationContent.title}
+        description={confirmationContent.description}
+        confirmLabel={confirmationContent.confirmLabel}
+        busyLabel={confirmationContent.busyLabel}
+        busy={busy}
+        danger={confirmationContent.danger}
+        onCancel={() => setConfirmation(null)}
+        onConfirm={confirm}
+      />
     </section>
   )
 }
 
-function BindingCard({ title, model, status, version }: { title: string; model: string; status: string; version: number }) {
-  return <article className="rounded-xl border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold text-slate-950">{title}</h3><p className="mt-1 text-sm text-slate-600">{model} · 配置版本 {version}</p></div><span className="rounded-full bg-emerald-50 px-3 py-1 text-sm text-emerald-800">{status}</span></div></article>
+function BindingRow({
+  binding,
+  isCurrent,
+  hasRebuild,
+  busy,
+  onTest,
+  onActivate,
+  onDelete,
+  onCleanup,
+}: {
+  binding: ModelBindingDto
+  isCurrent: boolean
+  hasRebuild: boolean
+  busy: boolean
+  onTest: () => void
+  onActivate: () => void
+  onDelete: () => void
+  onCleanup: () => void
+}) {
+  const status = toBindingStatusView(binding.status, isCurrent)
+  const isDeletable = binding.status === 'retired'
+    || (['draft', 'ready', 'failed'].includes(binding.status) && !hasRebuild)
+
+  return (
+    <article className={`flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-slate-200 px-5 py-4 last:border-b-0 ${isCurrent ? 'bg-blue-50/60 ring-1 ring-inset ring-blue-500' : ''}`}>
+      <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full ${status.dotClass}`} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="truncate font-semibold text-slate-950">{binding.model_name}</h3>
+          <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${status.badgeClass}`}>{status.label}</span>
+        </div>
+        <p className="mt-1 text-sm text-slate-600">配置版本 {binding.config_version}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {isCurrent ? <span className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-slate-500">使用中</span> : null}
+        {binding.status === 'draft' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
+        {binding.status === 'failed' && !hasRebuild ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
+        {binding.status === 'ready' ? <button type="button" disabled={busy} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        {binding.status === 'retired' ? <button type="button" disabled={busy} onClick={onCleanup} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-40">清理向量</button> : null}
+        {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className="rounded-lg px-2 py-2 text-sm text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40">删除</button> : null}
+      </div>
+    </article>
+  )
+}
+
+
+function getConfirmationContent(confirmation: ConfirmAction) {
+  if (confirmation?.kind === 'activate') {
+    return {
+      title: '启用此配置？',
+      description: '已有题目时会先重新生成全部向量；完成前当前配置会继续使用。',
+      confirmLabel: '确认启用',
+      busyLabel: '正在启用',
+      danger: false,
+    }
+  }
+  if (confirmation?.kind === 'delete') {
+    const retired = confirmation.binding.status === 'retired'
+    return {
+      title: '删除此配置？',
+      description: retired
+        ? '此操作会删除已停用的历史配置、该版本的全部题目向量及已完成的重建记录，无法恢复。'
+        : '此操作会删除尚未使用的配置版本，无法恢复。',
+      confirmLabel: '确认删除',
+      busyLabel: '正在删除',
+      danger: true,
+    }
+  }
+  if (confirmation?.kind === 'cleanup') {
+    return {
+      title: '清理旧版本向量？',
+      description: '仅删除已停用版本的向量，当前使用的配置不受影响。',
+      confirmLabel: '确认清理',
+      busyLabel: '正在清理',
+      danger: true,
+    }
+  }
+  return { title: '', description: '', confirmLabel: '', busyLabel: '', danger: false }
 }
 
 function newerRebuildSnapshot(
@@ -355,13 +503,8 @@ function raiseRetryWatermark(
   watermark: { id: string; retryCount: number } | null,
   incoming: EmbeddingRebuildDto,
 ) {
-  if (watermark?.id !== incoming.id) {
-    return { id: incoming.id, retryCount: incoming.retry_count }
-  }
-  return {
-    id: incoming.id,
-    retryCount: Math.max(watermark.retryCount, incoming.retry_count),
-  }
+  if (watermark?.id !== incoming.id) return { id: incoming.id, retryCount: incoming.retry_count }
+  return { id: incoming.id, retryCount: Math.max(watermark.retryCount, incoming.retry_count) }
 }
 
 function readStoredRebuildId() {

@@ -6,14 +6,15 @@ Docker Desktop 只运行 PostgreSQL 16 + pgvector 与 Redis 7。全应用 Compos
 
 ## 快速准备
 
-共享工具链基线为 Python 3.14.x、Node 24.x、npm 11.x、Docker Desktop、
-`libmagic` 和 Playwright 1.60.0 对应的 Chromium 缓存。仓库不会自动修改 Homebrew、
-npm/pip 全局配置、Docker daemon、Keychain 或 macOS 权限。
+推荐使用 Python 3.14、Node 24 和 npm 11；本机实际只需满足 Python 3.12+，以及
+Next.js 支持的 Node 版本（20.19–20.x、22.12–22.x 或 24+）和配套 npm。
+PostgreSQL/Redis 可由 Docker、Homebrew 或已有实例提供。Playwright 1.60.0 只在
+ZJW/E2E 流程中需要。仓库不会自动修改 Homebrew、npm/pip 全局配置、Docker daemon、
+Keychain 或 macOS 权限。
 
 在仓库根目录执行：
 
 ```bash
-export PATH="$(brew --prefix node@24)/bin:$PATH"
 ./scripts/dev-services.sh init-env
 ./scripts/dev-services.sh bootstrap
 ./scripts/dev-services.sh doctor

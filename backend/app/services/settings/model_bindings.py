@@ -6,21 +6,26 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.models.embedding_rebuild_job import EmbeddingRebuildJob
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
+from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
+from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
+from app.models.import_job import ImportJob, ImportJobStatus
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.audit_event import AuditEvent
+from app.models.question_embedding import QuestionEmbedding
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     QuestionEmbeddingDraftCreate,
+    QuestionSplitDraftCreate,
 )
 from app.services.audit import append_audit_event
 from app.services.secrets import decrypt_secret_with_rotation
@@ -32,11 +37,19 @@ from app.utils.errors import BusinessError, ErrorCode
 
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
 _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
+_QUESTION_SPLIT_VERSION_LOCK = 6_210_024_002
+# 切题探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
+_QUESTION_SPLIT_INPUT = (
+    "请把下面内容按题号切成题目，只返回 JSON，不要解释。"
+    '格式：{"questions":[{"no":"1","stem":"题目正文"}]}。'
+    "内容：1. 求解方程 2x + 3 = 7。2. 计算 1 + 1。"
+)
 
 
 @dataclass(frozen=True)
 class BindingTestSnapshot:
     binding_id: uuid.UUID
+    purpose: str
     config_version: int
     provider_id: uuid.UUID
     provider_version: int
@@ -102,15 +115,31 @@ def _to_rebuild_response(
 async def list_model_bindings(
     db: AsyncSession,
 ) -> list[ModelBindingPurposeResponse]:
+    """返回每个已接入用途的当前状态；向量用途附带最近一次重建。"""
+
     bindings = (
         await db.scalars(
             select(ModelBinding)
-            .where(ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE)
+            .where(
+                ModelBinding.purpose.in_(
+                    [QUESTION_EMBEDDING_PURPOSE, QUESTION_SPLIT_PURPOSE]
+                )
+            )
             .order_by(ModelBinding.config_version.desc())
         )
     ).all()
-    binding_list = list(bindings)
-    binding_ids = [binding.id for binding in binding_list]
+    grouped = {
+        QUESTION_EMBEDDING_PURPOSE: [
+            binding
+            for binding in bindings
+            if binding.purpose == QUESTION_EMBEDDING_PURPOSE
+        ],
+        QUESTION_SPLIT_PURPOSE: [
+            binding for binding in bindings if binding.purpose == QUESTION_SPLIT_PURPOSE
+        ],
+    }
+    embedding_bindings = grouped[QUESTION_EMBEDDING_PURPOSE]
+    binding_ids = [binding.id for binding in embedding_bindings]
     latest_rebuild = None
     if binding_ids:
         latest_rebuild = await db.scalar(
@@ -125,12 +154,31 @@ async def list_model_bindings(
     return [
         ModelBindingPurposeResponse(
             purpose=QUESTION_EMBEDDING_PURPOSE,
-            active=_latest_with_status(binding_list, ModelBindingStatus.active),
-            ready=_latest_with_status(binding_list, ModelBindingStatus.ready),
-            draft=_latest_with_status(binding_list, ModelBindingStatus.draft),
-            versions=[to_binding_response(binding) for binding in binding_list],
+            active=_latest_with_status(embedding_bindings, ModelBindingStatus.active),
+            ready=_latest_with_status(embedding_bindings, ModelBindingStatus.ready),
+            draft=_latest_with_status(embedding_bindings, ModelBindingStatus.draft),
+            versions=[
+                to_binding_response(binding) for binding in embedding_bindings
+            ],
             latest_rebuild=_to_rebuild_response(latest_rebuild),
-        )
+        ),
+        ModelBindingPurposeResponse(
+            purpose=QUESTION_SPLIT_PURPOSE,
+            active=_latest_with_status(
+                grouped[QUESTION_SPLIT_PURPOSE], ModelBindingStatus.active
+            ),
+            ready=_latest_with_status(
+                grouped[QUESTION_SPLIT_PURPOSE], ModelBindingStatus.ready
+            ),
+            draft=_latest_with_status(
+                grouped[QUESTION_SPLIT_PURPOSE], ModelBindingStatus.draft
+            ),
+            versions=[
+                to_binding_response(binding)
+                for binding in grouped[QUESTION_SPLIT_PURPOSE]
+            ],
+            latest_rebuild=None,
+        ),
     ]
 
 
@@ -142,15 +190,23 @@ def _audit_evidence(
     request_id: str | None = None,
     failure_reason: str | None = None,
 ) -> dict:
+    """按用途组装审计证据；切题参数不含向量维度等字段。"""
+
     evidence = {
+        "purpose": binding.purpose,
         "provider_id": str(binding.provider_id),
         "model_name": binding.model_name,
-        "dimension": binding.parameters["dimension"],
-        "vector_text_version": binding.parameters["vector_text_version"],
         "duration_ms": duration_ms,
         "request_id": request_id,
         "status": status,
     }
+    parameters = binding.parameters or {}
+    if "dimension" in parameters:
+        evidence["dimension"] = parameters["dimension"]
+    if "vector_text_version" in parameters:
+        evidence["vector_text_version"] = parameters["vector_text_version"]
+    if "prompt_version" in parameters:
+        evidence["prompt_version"] = parameters["prompt_version"]
     if failure_reason is not None:
         evidence["failure_reason"] = failure_reason
     return evidence
@@ -221,6 +277,299 @@ async def create_question_embedding_draft(
     return to_binding_response(binding)
 
 
+async def create_question_split_draft(
+    db: AsyncSession,
+    *,
+    body: QuestionSplitDraftCreate,
+    actor: Identity,
+) -> ModelBindingResponse:
+    """创建切题大模型草稿版本；启用不触发任何向量重建。"""
+
+    await db.execute(select(func.pg_advisory_xact_lock(_QUESTION_SPLIT_VERSION_LOCK)))
+    provider = await db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == body.provider_id)
+        .with_for_update()
+    )
+    if provider is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+    if not provider.is_enabled:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model provider must be enabled before creating a binding draft",
+        )
+    latest_version = await db.scalar(
+        select(func.max(ModelBinding.config_version)).where(
+            ModelBinding.purpose == QUESTION_SPLIT_PURPOSE
+        )
+    )
+    binding_id = uuid.uuid4()
+    binding = ModelBinding(
+        id=binding_id,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        provider_id=provider.id,
+        model_name=body.model_name,
+        parameters=body.parameters.model_dump(mode="json"),
+        config_version=(latest_version or 0) + 1,
+        status=ModelBindingStatus.draft,
+        created_by=actor.user_id,
+        updated_by=actor.user_id,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(binding)
+            await db.flush()
+    except IntegrityError as exc:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+        ) from exc
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.draft_created",
+        actor=actor,
+        changes={"config_version": {"new": binding.config_version}},
+        evidence=_audit_evidence(binding, status=ModelBindingStatus.draft.value),
+    )
+    await db.refresh(binding)
+    return to_binding_response(binding)
+
+
+async def activate_question_split_binding(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    expected_version: int,
+    actor: Identity,
+) -> ModelBindingResponse:
+    """原子启用切题模型：停用旧版本并让新版本立即对后续导入生效。"""
+
+    new_binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if new_binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if new_binding.purpose != QUESTION_SPLIT_PURPOSE:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding purpose mismatch",
+            details={"purpose": new_binding.purpose},
+        )
+    if new_binding.config_version != expected_version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+            details={"current_version": new_binding.config_version},
+        )
+    if new_binding.status is not ModelBindingStatus.ready:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding is not ready",
+            details={"current_status": new_binding.status.value},
+        )
+    old_binding = await db.scalar(
+        select(ModelBinding)
+        .where(
+            ModelBinding.purpose == QUESTION_SPLIT_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
+            ModelBinding.id != new_binding.id,
+        )
+        .with_for_update()
+    )
+    if old_binding is not None:
+        old_binding.status = ModelBindingStatus.retired
+        old_binding.updated_by = actor.user_id
+        await db.flush()
+    new_binding.status = ModelBindingStatus.active
+    new_binding.effective_at = datetime.now(timezone.utc)
+    new_binding.updated_by = actor.user_id
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=new_binding.id,
+        action="model_binding.activated",
+        actor=actor,
+        changes={
+            "status": {
+                "old": ModelBindingStatus.ready.value,
+                "new": ModelBindingStatus.active.value,
+            }
+        },
+        evidence={
+            **_audit_evidence(new_binding, status=ModelBindingStatus.active.value),
+            "retired_binding_id": str(old_binding.id) if old_binding else None,
+        },
+    )
+    await db.commit()
+    await db.refresh(new_binding)
+    return to_binding_response(new_binding)
+
+
+async def delete_unactivated_model_binding(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    expected_version: int,
+    actor: Identity,
+) -> None:
+    """删除未启用或已停用的向量配置版本及其存储数据。"""
+
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.config_version != expected_version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+            details={"current_version": binding.config_version},
+        )
+    if binding.status not in {
+        ModelBindingStatus.draft,
+        ModelBindingStatus.ready,
+        ModelBindingStatus.failed,
+        ModelBindingStatus.retired,
+    }:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Only unused or retired model bindings can be deleted",
+            details={"current_status": binding.status.value},
+        )
+
+    # 已先锁定 binding；不要再锁 rebuild 行，避免 worker 先锁任务后锁绑定形成死锁。
+    rebuilds = list(
+        (
+            await db.scalars(
+                select(EmbeddingRebuildJob)
+                .where(
+                    or_(
+                        EmbeddingRebuildJob.old_binding_id == binding.id,
+                        EmbeddingRebuildJob.new_binding_id == binding.id,
+                    )
+                )
+            )
+        ).all()
+    )
+    active_rebuild = next(
+        (
+            rebuild
+            for rebuild in rebuilds
+            if rebuild.status
+            in {
+                EmbeddingRebuildStatus.queued,
+                EmbeddingRebuildStatus.running,
+                EmbeddingRebuildStatus.ready_to_switch,
+            }
+        ),
+        None,
+    )
+    if active_rebuild is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding is referenced by an active embedding rebuild",
+            details={"rebuild_id": str(active_rebuild.id)},
+        )
+    if binding.status is not ModelBindingStatus.retired and rebuilds:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding has an embedding rebuild history",
+        )
+
+    if binding.status is ModelBindingStatus.retired:
+        referenced_job = await db.scalar(
+            select(ImportJob.id)
+            .where(
+                ImportJob.status.in_(
+                    [ImportJobStatus.queued, ImportJobStatus.running]
+                ),
+                ImportJob.stage_inputs["embedding_binding_snapshot"][
+                    "binding_id"
+                ].astext
+                == str(binding.id),
+            )
+            .limit(1)
+        )
+        if referenced_job is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Model binding is still referenced by an import job",
+                details={"import_job_id": str(referenced_job)},
+            )
+        unresolved_failure = await db.scalar(
+            select(EmbeddingRefreshFailure.id)
+            .where(
+                EmbeddingRefreshFailure.binding_id == binding.id,
+                EmbeddingRefreshFailure.resolved_at.is_(None),
+            )
+            .with_for_update()
+            .limit(1)
+        )
+        if unresolved_failure is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Model binding has unresolved embedding refresh failures",
+                details={"failure_id": str(unresolved_failure)},
+            )
+
+    binding_id_value = binding.id
+    model_name = binding.model_name
+    config_version = binding.config_version
+    previous_status = binding.status.value
+    embedding_version = binding.embedding_version
+
+    deleted_vectors = (
+        await db.execute(
+            delete(QuestionEmbedding).where(
+                QuestionEmbedding.embedding_version == embedding_version
+            )
+        )
+    ).rowcount or 0
+    deleted_failures = 0
+    deleted_rebuilds = 0
+    if binding.status is ModelBindingStatus.retired:
+        deleted_failures = (
+            await db.execute(
+                delete(EmbeddingRefreshFailure).where(
+                    EmbeddingRefreshFailure.binding_id == binding.id
+                )
+            )
+        ).rowcount or 0
+        for rebuild in rebuilds:
+            await db.delete(rebuild)
+        deleted_rebuilds = len(rebuilds)
+        await db.flush()
+
+    await db.delete(binding)
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding_id_value,
+        action="model_binding.deleted",
+        actor=actor,
+        changes={
+            "config_version": {"old": config_version},
+            "status": {"old": previous_status},
+        },
+        evidence={
+            "model_name": model_name,
+            "deleted_vectors": deleted_vectors,
+            "deleted_refresh_failures": deleted_failures,
+            "deleted_rebuilds": deleted_rebuilds,
+        },
+    )
+
+
 async def _begin_binding_test(
     db: AsyncSession,
     *,
@@ -280,6 +629,7 @@ async def _begin_binding_test(
     )
     snapshot = BindingTestSnapshot(
         binding_id=binding.id,
+        purpose=binding.purpose,
         config_version=binding.config_version,
         provider_id=provider.id,
         provider_version=provider.version,
@@ -443,6 +793,43 @@ async def _fail_owned_binding_test(
     await db.commit()
 
 
+async def _probe_binding(
+    gateway: ModelProviderHttpGateway,
+    snapshot: BindingTestSnapshot,
+) -> ProviderConnectionProbe:
+    """按用途选择探测方式：向量走 embeddings，切题走对话补全。"""
+
+    if snapshot.purpose == QUESTION_SPLIT_PURPOSE:
+        return await gateway.probe_chat(
+            api_url=snapshot.api_base_url,
+            api_key=snapshot.api_key,
+            model=snapshot.model_name,
+            prompt=_QUESTION_SPLIT_INPUT,
+            temperature=float(snapshot.parameters.get("temperature", 0.0)),
+            top_p=float(snapshot.parameters.get("top_p", 1.0)),
+            # 探测预算由网关固定为最小值；配置里的 max_output_tokens 只用于真实切题。
+            response_format=str(
+                snapshot.parameters.get("response_format", "json_object")
+            ),
+            api_path=str(
+                snapshot.parameters.get("api_path", "/chat/completions")
+            ),
+            timeout_seconds=snapshot.parameters.get("timeout_seconds"),
+            max_attempts=int(snapshot.parameters.get("max_attempts", 1)),
+        )
+    return await gateway.probe_embedding(
+        api_url=snapshot.api_base_url,
+        api_key=snapshot.api_key,
+        model=snapshot.model_name,
+        input_text=_QUESTION_EMBEDDING_INPUT,
+        dimensions=snapshot.parameters["dimension"],
+        encoding_format=snapshot.parameters["encoding_format"],
+        api_path=snapshot.parameters.get("api_path", "/embeddings"),
+        timeout_seconds=snapshot.parameters["timeout_seconds"],
+        max_attempts=snapshot.parameters["max_attempts"],
+    )
+
+
 async def test_model_binding(
     db: AsyncSession,
     *,
@@ -459,17 +846,7 @@ async def test_model_binding(
     )
     started_at = time.perf_counter()
     try:
-        probe = await gateway.probe_embedding(
-            api_url=snapshot.api_base_url,
-            api_key=snapshot.api_key,
-            model=snapshot.model_name,
-            input_text=_QUESTION_EMBEDDING_INPUT,
-            dimensions=snapshot.parameters["dimension"],
-            encoding_format=snapshot.parameters["encoding_format"],
-            api_path=snapshot.parameters.get("api_path", "/embeddings"),
-            timeout_seconds=snapshot.parameters["timeout_seconds"],
-            max_attempts=snapshot.parameters["max_attempts"],
-        )
+        probe = await _probe_binding(gateway, snapshot)
     except BusinessError:
         probe = ProviderConnectionProbe(
             status="failed",

@@ -466,7 +466,6 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
                 [
                     ImportJobStatus.queued,
                     ImportJobStatus.running,
-                    ImportJobStatus.failed,
                 ]
             ),
             ImportJob.stage_inputs["embedding_binding_snapshot"]["binding_id"].astext
@@ -482,7 +481,6 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
     version = _embedding_version(binding)
     deleted = db.execute(
         delete(QuestionEmbedding).where(
-            QuestionEmbedding.question_id.is_not(None),
             QuestionEmbedding.embedding_version == version,
         )
     ).rowcount

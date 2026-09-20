@@ -28,8 +28,18 @@ UrlInputKind = Literal[
 ]
 
 DEFAULT_SOURCE_SITE = "zujuan.xkw.com"
-SUPPORTED_HOST_RE = re.compile(r"^zujuan\.xkw\.com$", re.IGNORECASE)
-DETAIL_URL_RE = re.compile(r"/(?P<external_id>\d+)p\d+\.html$", re.IGNORECASE)
+# 来源页域：决定用户可以提交、后端会去抓取的试卷页面主机，保持最小集合。
+SOURCE_PAGE_HOSTS = frozenset({"zujuan.xkw.com"})
+SOURCE_PAGE_HOST_RE = re.compile(r"^zujuan\.xkw\.com$", re.IGNORECASE)
+# 静态资源域：组卷网把公式与配图放在独立静态站点，渲染前需要按此表取回。
+# 与来源页域分开，避免为了取图而放宽可提交页面的范围。
+STATIC_ASSET_HOSTS = frozenset({"staticzujuan.xkw.com", "static.zxxk.com"})
+STATIC_ASSET_HOST_RE = re.compile(
+    r"^(?:staticzujuan\.xkw\.com|static\.zxxk\.com)$",
+    re.IGNORECASE,
+)
+APPROVED_ASSET_HOSTS = SOURCE_PAGE_HOSTS | STATIC_ASSET_HOSTS
+DETAIL_URL_RE = re.compile(r"/\d+p(?P<external_id>\d+)\.html$", re.IGNORECASE)
 BLOCKED_PATH_TOKENS = (
     "login",
     "captcha",
@@ -96,7 +106,7 @@ def normalize_url(raw_url: str) -> str:
         raise UnsupportedSourceUrl("UNSUPPORTED_INPUT_URL_TYPE", "URL 不得携带账号或密码")
 
     hostname = parsed.hostname.lower().rstrip(".")
-    if not SUPPORTED_HOST_RE.fullmatch(hostname):
+    if not SOURCE_PAGE_HOST_RE.fullmatch(hostname):
         raise UnsupportedSourceUrl("UNSUPPORTED_SOURCE_URL", f"不支持的题源域名: {hostname}")
 
     if parsed.port not in {None, 443}:
@@ -254,9 +264,16 @@ def collect_detail_urls_from_html(html: str, base_url: str, *, limit: int = 10) 
 
 
 def is_supported_source_host(hostname: str | None) -> bool:
-    """Return whether a host is in the approved ZJW/XKW source host set."""
+    """Return whether a host is an approved ZJW/XKW paper-page host."""
 
-    return bool(hostname and SUPPORTED_HOST_RE.search(hostname.lower()))
+    return bool(hostname and SOURCE_PAGE_HOST_RE.fullmatch(hostname.strip().lower()))
+
+
+def is_supported_asset_host(hostname: str | None) -> bool:
+    """Return whether a host may serve images for rendering (page or static site)."""
+
+    host = (hostname or "").strip().lower().rstrip(".")
+    return host in APPROVED_ASSET_HOSTS
 
 
 def source_site_from_url(url: str) -> str:

@@ -22,9 +22,13 @@ from app.services.safe_http import (
     resolve_public_https_target,
 )
 
-from app.services.zjw.restrictions import (
-    restriction_reason as shared_restriction_reason,
+from app.services.zjw.javascript_challenge import (
+    JavaScriptChallengeRunner,
+    ZjwOfflineJavaScriptChallengeRunner,
+    build_cookie_header,
+    resolve_javascript_challenge,
 )
+from app.services.zjw.restrictions import restriction_reason_from_html
 from app.services.zjw.url_rules import (
     UnsupportedSourceUrl,
     classify_source_url,
@@ -39,6 +43,8 @@ DEFAULT_USER_AGENT = "MathAgent-ZJW-Discovery/1.0"
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 5
+MIN_CHALLENGE_RETRY_INTERVAL_SECONDS = 10.0
+CHALLENGE_CLEANUP_RESERVE_SECONDS = 2.0
 
 
 class CollectorFetchError(RuntimeError):
@@ -109,6 +115,7 @@ class SafeHtmlFetcher:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         user_agent: str = DEFAULT_USER_AGENT,
+        challenge_runner: JavaScriptChallengeRunner | None = None,
     ) -> None:
         self._client = client
         self._resolver = resolver or SystemPublicResolver()
@@ -121,13 +128,25 @@ class SafeHtmlFetcher:
             "Accept-Encoding": "identity",
             "User-Agent": user_agent,
         }
+        self._challenge_runner = (
+            challenge_runner
+            if challenge_runner is not None
+            else ZjwOfflineJavaScriptChallengeRunner()
+        )
 
     async def __call__(self, url: str) -> FetchedHtml:
         normalized = normalize_url(url)
+        deadline = asyncio.get_running_loop().time() + self._total_timeout
+        return await asyncio.wait_for(
+            self._fetch_with_client(normalized, deadline=deadline),
+            timeout=self._total_timeout,
+        )
+
+    async def _fetch_with_client(self, url: str, *, deadline: float) -> FetchedHtml:
         if self._client is not None:
-            return await self._fetch(self._client, normalized)
+            return await self._fetch(self._client, url, deadline=deadline)
         target = await resolve_public_https_target(
-            normalized,
+            url,
             resolver=self._resolver,
             approved_hosts={"zujuan.xkw.com"},
         )
@@ -138,55 +157,110 @@ class SafeHtmlFetcher:
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            return await asyncio.wait_for(
-                self._fetch(client, normalized),
-                timeout=self._total_timeout,
+            return await self._fetch(client, url, deadline=deadline)
+
+    async def _fetch(
+        self, client: httpx.AsyncClient, url: str, *, deadline: float
+    ) -> FetchedHtml:
+        first_response = await self._fetch_once(client, url)
+        first_response_at = asyncio.get_running_loop().time()
+        soup = BeautifulSoup(first_response.html, "html.parser")
+        if _restriction_reason(soup) != "javascript_challenge":
+            return first_response
+
+        # Leave room for the shielded process cleanup before the fetch deadline.
+        challenge_budget = (
+            deadline
+            - CHALLENGE_CLEANUP_RESERVE_SECONDS
+            - asyncio.get_running_loop().time()
+        )
+        if challenge_budget <= 0:
+            return first_response
+        try:
+            challenge_result = await asyncio.wait_for(
+                resolve_javascript_challenge(
+                    self._challenge_runner,
+                    url=url,
+                    html=first_response.html,
+                    user_agent=self._headers["User-Agent"],
+                ),
+                timeout=challenge_budget,
             )
+        except TimeoutError:
+            return first_response
+        cookie_header = build_cookie_header(challenge_result)
+        if cookie_header is None:
+            return first_response
 
-    async def _fetch(self, client: httpx.AsyncClient, url: str) -> FetchedHtml:
+        retry_delay = (
+            first_response_at
+            + MIN_CHALLENGE_RETRY_INTERVAL_SECONDS
+            - asyncio.get_running_loop().time()
+        )
+        if retry_delay > 0:
+            await asyncio.sleep(retry_delay)
+        return await self._fetch_once(client, url, cookie_header=cookie_header)
+
+    async def _fetch_once(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        cookie_header: str | None = None,
+    ) -> FetchedHtml:
         current_url = url
-        for redirect_count in range(MAX_REDIRECTS + 1):
+        request_headers = dict(self._headers)
+        if cookie_header is not None:
+            request_headers["Cookie"] = cookie_header
+        client.cookies.clear()
+        try:
+            for redirect_count in range(MAX_REDIRECTS + 1):
+                async with client.stream(
+                    "GET",
+                    current_url,
+                    auth=None,
+                    headers=request_headers,
+                    timeout=self._timeout,
+                    follow_redirects=False,
+                ) as response:
+                    if response.is_redirect:
+                        raise UnsafeRedirect("redirects_are_not_allowed")
+
+                    response.raise_for_status()
+                    content_type = response.headers.get("content-type", "text/html").lower()
+                    if "html" not in content_type:
+                        raise UnexpectedContentType(content_type)
+                    content_encoding = response.headers.get(
+                        "content-encoding", "identity"
+                    ).lower()
+                    if content_encoding not in {"", "identity"}:
+                        raise ResponseTooLarge("compressed_responses_are_rejected")
+                    content_length = response.headers.get("content-length")
+                    if content_length:
+                        try:
+                            declared_length = int(content_length)
+                        except ValueError as exc:
+                            raise CollectorFetchError("invalid_content_length") from exc
+                        if declared_length > self._max_response_bytes:
+                            raise ResponseTooLarge("content_length_exceeded")
+
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > self._max_response_bytes:
+                            raise ResponseTooLarge("decompressed_body_exceeded")
+                    encoding = response.encoding or "utf-8"
+                    return FetchedHtml(
+                        url=current_url,
+                        html=bytes(body).decode(encoding, errors="replace"),
+                        status_code=response.status_code,
+                        headers={
+                            key.lower(): value for key, value in response.headers.items()
+                        },
+                    )
+            raise UnsafeRedirect("redirect_limit_exceeded")
+        finally:
             client.cookies.clear()
-            async with client.stream(
-                "GET",
-                current_url,
-                auth=None,
-                headers=self._headers,
-                timeout=self._timeout,
-                follow_redirects=False,
-            ) as response:
-                if response.is_redirect:
-                    raise UnsafeRedirect("redirects_are_not_allowed")
-
-                response.raise_for_status()
-                content_type = response.headers.get("content-type", "text/html").lower()
-                if "html" not in content_type:
-                    raise UnexpectedContentType(content_type)
-                content_encoding = response.headers.get("content-encoding", "identity").lower()
-                if content_encoding not in {"", "identity"}:
-                    raise ResponseTooLarge("compressed_responses_are_rejected")
-                content_length = response.headers.get("content-length")
-                if content_length:
-                    try:
-                        declared_length = int(content_length)
-                    except ValueError as exc:
-                        raise CollectorFetchError("invalid_content_length") from exc
-                    if declared_length > self._max_response_bytes:
-                        raise ResponseTooLarge("content_length_exceeded")
-
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > self._max_response_bytes:
-                        raise ResponseTooLarge("decompressed_body_exceeded")
-                encoding = response.encoding or "utf-8"
-                return FetchedHtml(
-                    url=current_url,
-                    html=bytes(body).decode(encoding, errors="replace"),
-                    status_code=response.status_code,
-                    headers={key.lower(): value for key, value in response.headers.items()},
-                )
-        raise UnsafeRedirect("redirect_limit_exceeded")
 
 
 def get_zjw_html_fetcher() -> SafeHtmlFetcher:
@@ -287,7 +361,7 @@ def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
 
 def _restriction_reason(soup: BeautifulSoup) -> str | None:
     text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
-    return shared_restriction_reason(text)
+    return restriction_reason_from_html(text, str(soup))
 
 
 def _page_fingerprint(

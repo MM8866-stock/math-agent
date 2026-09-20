@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
@@ -162,11 +162,10 @@ async def get_question_audit_events(
     return await question_audit_events(db, question_id)
 
 
-@router.delete("/{question_id}", status_code=204)
+@router.delete("/{question_id}")
 async def remove_question(
     question_id: uuid.UUID,
     identity: Identity = Depends(require_admin),
     db: AsyncSession = Depends(get_async_session),
 ):
-    await delete_question(db, question_id, actor=identity)
-    return Response(status_code=204)
+    return await delete_question(db, question_id, actor=identity)

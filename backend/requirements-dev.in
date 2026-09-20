@@ -1,6 +1,4 @@
 -r requirements.in
 
-# Test and static-analysis dependencies.
-pytest>=8.2.0
-pytest-asyncio>=0.23.0
+# Static-analysis dependencies.
 ruff>=0.6.0

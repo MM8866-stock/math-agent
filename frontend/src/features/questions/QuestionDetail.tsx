@@ -187,7 +187,7 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
       <ConfirmDialog
         open={deleteOpen}
         title="删除这道题目？"
-        description="只有未被任何试卷引用的题目可以删除。此操作不可撤销。"
+        description={removeDescription(papers.length)}
         confirmLabel="确认删除题目"
         busyLabel="删除中"
         busy={deleting}
@@ -198,6 +198,12 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
     </main>
   )
 }
+
+function removeDescription(paperCount: number) {
+  if (paperCount <= 0) return '该题目当前未被任何试卷引用。此操作不可撤销。'
+  return `该题目被 ${paperCount} 份试卷引用，删除后会从这些试卷中移除。此操作不可撤销。`
+}
+
 
 function subjectLabel(subject: string | null) {
   const labels: Record<string, string> = { math: '数学', physics: '物理', chemistry: '化学' }

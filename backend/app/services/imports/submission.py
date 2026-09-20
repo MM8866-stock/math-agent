@@ -25,6 +25,7 @@ from app.models import (
 )
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
+from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
 from app.services.imports.files import (
     StoredUpload,
     promote_stored_upload,
@@ -232,7 +233,7 @@ async def persist_local_pdf_submission(
             file_id=file_rec.id,
             stage=ImportJobStage.preparing_pdf,
             artifact_type="standard_pdf",
-            artifact_version="1",
+            artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
             checksum=upload.sha256,
             artifact_metadata={"size_bytes": upload.size_bytes},
         )

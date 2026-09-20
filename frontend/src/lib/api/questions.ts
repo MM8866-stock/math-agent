@@ -3,6 +3,7 @@ import type {
   AuditEventDto,
   DuplicateCandidateDto,
   PaginatedResponse,
+  QuestionDeletionResultDto,
   QuestionDto,
   QuestionListParams,
   QuestionPaperDto,
@@ -58,5 +59,6 @@ export async function getQuestionAuditEvents(questionId: string) {
 }
 
 export async function deleteQuestion(questionId: string) {
-  await api.delete(`/questions/${questionId}`)
+  const { data } = await api.delete<QuestionDeletionResultDto>(`/questions/${questionId}`)
+  return data
 }

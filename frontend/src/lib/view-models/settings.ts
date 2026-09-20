@@ -39,3 +39,36 @@ export function toBindingPurposeView(dto: ModelBindingPurposeDto): BindingPurpos
     versionCount: dto.versions.length,
   }
 }
+
+export interface BindingStatusView {
+  label: string
+  dotClass: string
+  badgeClass: string
+}
+
+const bindingStatusViews: Record<string, BindingStatusView> = {
+  active: { label: '当前使用', dotClass: 'bg-emerald-500', badgeClass: 'bg-emerald-50 text-emerald-800' },
+  ready: { label: '已测试', dotClass: 'bg-blue-500', badgeClass: 'bg-blue-50 text-blue-800' },
+  draft: { label: '草稿', dotClass: 'bg-slate-400', badgeClass: 'bg-slate-100 text-slate-700' },
+  testing: { label: '测试中', dotClass: 'bg-amber-500', badgeClass: 'bg-amber-50 text-amber-800' },
+  rebuilding: { label: '重建中', dotClass: 'bg-blue-500', badgeClass: 'bg-blue-50 text-blue-800' },
+  switching: { label: '切换中', dotClass: 'bg-blue-500', badgeClass: 'bg-blue-50 text-blue-800' },
+  retired: { label: '已停用', dotClass: 'bg-slate-400', badgeClass: 'bg-slate-100 text-slate-700' },
+}
+
+const failedBindingStatusView: BindingStatusView = {
+  label: '失败',
+  dotClass: 'bg-red-500',
+  badgeClass: 'bg-red-50 text-red-800',
+}
+
+export function toBindingStatusView(status: string, isCurrent: boolean): BindingStatusView {
+  if (isCurrent) return bindingStatusViews.active
+  return bindingStatusViews[status] || failedBindingStatusView
+}
+
+export function toPurposeLabel(purpose: string): string {
+  if (purpose === 'question_embedding') return '题目向量'
+  if (purpose === 'question_split') return '切题模型'
+  return '其他模型用途'
+}
