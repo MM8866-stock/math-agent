@@ -74,6 +74,33 @@
 | `.claude/hooks/block-dangerous.ps1` | 已由早前的 `dev` 分支删除，本次无需处理 |
 | `.trellis/`、`.superpowers/` | 保留在磁盘，不受 git 管理 |
 
+## 宿主处置
+
+本次改动只涉及仓库内容。三个宿主的插件安装状态不在本次授权范围内，但必须显式交代——否则会出现与 ADR-0008 相反方向的漂移：**仓库已声明不再使用，机器上仍在加载**。
+
+2026-09-21 实测：
+
+| 宿主 | 插件 | 状态 |
+|---|---|---|
+| Claude Code | `superpowers@superpowers-marketplace` v6.3.0 | 仍记录在 `~/.claude/plugins/installed_plugins.json`，scope=project，`projectPath` 指向本仓库。项目级 `.claude/settings.json` 的 `enabledPlugins` 开关已随本次改动删除，但**用户级安装记录仍在** |
+| WorkBuddy AI | `superpowers@superpowers-upstream` | `~/.workbuddy-ai/settings.json` 的 `enabledPlugins` 为 `true`，属用户级启用，不受仓库改动影响，**确定仍生效** |
+| Codex | — | `~/.codex/config.toml` 无 `[plugins."superpowers@…"]` 条目，未启用；但 `~/.codex/plugins/cache/` 下仍有 `superpowers-dev`、`superpowers-zh-dev` 两份孤儿缓存 |
+
+本地 fork 仓库 `/Users/mac/Documents/project/superpowers`（HEAD `05e914e`，`6.3.0-ultra.1`）仍在，未删除。
+
+**未实测项**：项目级开关缺失后 Claude Code 是否仍加载该插件，需开一个该宿主的会话才能验证，本次未做。
+
+**本次不卸载的理由**：卸载操作发生在仓库之外，会影响该宿主下的其他项目，超出本次授权范围。
+
+**可选后续**（未执行，需用户决定）：
+
+1. Claude Code：`claude plugin uninstall superpowers@superpowers-marketplace -s project`；
+2. WorkBuddy AI：从 `~/.workbuddy-ai/settings.json` 的 `enabledPlugins` 移除 `superpowers@superpowers-upstream`；
+3. Codex：清理两份孤儿缓存；
+4. 全部保持现状——仓库不依赖插件，宿主里留着只是多出自动触发提示，不构成约束。
+
 ## 后续评估
 
 若之后出现多 agent 并行写同一工作区导致的实际冲突或返工，再按当时的真实需要补一条最小约定（单写者或独立 worktree），不恢复本次删除的整套角色、并发与账本机制。
+
+宿主侧若始终不卸载，需接受「仓库不要求、工具仍提示」的长期并存；该并存不影响仓库内容的正确性，但每次换宿主时应按上节表格重新核对实际状态，不以本文记录的时点状态为准。
