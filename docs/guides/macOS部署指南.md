@@ -4,6 +4,9 @@ Math Agent 的 Mac 日常开发采用原生 FastAPI、Celery、Next.js 和项目
 Docker Desktop 只运行 PostgreSQL 16 + pgvector 与 Redis 7。全应用 Compose 保留为
 可选集成/交付路径，不是默认开发环境。
 
+**部署只在仓库主工作树（分支 `main`）进行，其他分支和工作树只负责开发。** 要让开发分支的
+改动生效，先在主工作树把它合并进 `main`，再重新部署，见「部署与重启服务」。
+
 ## 快速准备
 
 推荐使用 Python 3.14、Node 24 和 npm 11；本机实际只需满足 Python 3.12+，以及
@@ -12,7 +15,7 @@ PostgreSQL/Redis 可由 Docker、Homebrew 或已有实例提供。Playwright 1.6
 ZJW/E2E 流程中需要。仓库不会自动修改 Homebrew、npm/pip 全局配置、Docker daemon、
 Keychain 或 macOS 权限。
 
-在仓库根目录执行：
+在主工作树根目录执行：
 
 ```bash
 ./scripts/dev-services.sh init-env
@@ -38,19 +41,32 @@ storage 为 `ready` 或 `no_data` 后启动基础设施并复检：
 
 ## 部署与重启服务
 
-宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理。脚本按自身所在
-目录推导代码位置，因此在哪个工作树里执行就部署哪个工作树的代码。
+部署只在**仓库主工作树**（分支 `main`）进行，`git worktree list` 的第一行就是它，本机是
+`/Users/mac/Documents/project/MathAgent`。其他分支和工作树只写代码：四个进程、PostgreSQL、
+Redis 与 8000 / 3000 端口全仓库共用一套，两个工作树同时起服务会让 worker 与 beat 重复消费任务。
+
+宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理。脚本按自身所在目录
+推导代码位置，所以必须在主工作树里执行；`status` 输出的「代码位置」就是它实际部署的那份代码。
 
 重新部署（改完代码后最常用的动作）：
 
 ```bash
-cd <工作树根目录>
+cd /Users/mac/Documents/project/MathAgent           # 主工作树
 export PATH="$(brew --prefix node@24)/bin:$PATH"    # 前端需要 Node 24（frontend/package.json engines）
 ./scripts/dev-services.sh start                     # 基础设施 PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..
 ./scripts/app-services.sh restart                   # api、worker、beat、web 全部重启
 ./scripts/app-services.sh status                    # 确认进程与端口
 ```
+
+要部署开发分支的改动，先在主工作树合并再部署，不要切到开发工作树去起服务：
+
+```bash
+cd /Users/mac/Documents/project/MathAgent
+git merge dev                                       # 目标分支；有冲突先解决再继续
+```
+
+合并后按上面的流程重新部署，并用 `app-services.sh status` 确认「当前分支」与提交是预期的那一个。
 
 `restart` 等于 `stop` + `start`：api 与 web 等到端口进入监听，worker 与 beat 等进程活过启动期；
 退出码非 0 表示停止或启动有一步没走完（旧进程没退，或新进程没起来），按日志定位。只重启单个服务用
@@ -76,7 +92,8 @@ cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --
 | 报 `依赖服务未就绪：PostgreSQL(5432)` / `Redis(6379)` | 先 `./scripts/dev-services.sh start`，并确认容器 healthy |
 | web 起不来，日志里 Node 版本不满足 engines | PATH 未指向 Node 24：`export PATH="$(brew --prefix node@24)/bin:$PATH"` 后重跑 |
 | `docker: command not found` | Docker Desktop 未启动或 CLI 软链接失效；从 `/Applications` 启动 Docker Desktop，`docker info` 应通过 |
-| 端口 8000 / 3000 被占用 | 同一端口只能有一套服务。`stop` 在 pid 文件缺失时会按端口兜底回收，可能误杀别的 checkout：先 `lsof -nP -iTCP:3000 -sTCP:LISTEN -t` 取 pid，再用 `ps -o command= -p <pid>` 与 `lsof -a -p <pid> -d cwd` 确认归属；`status` 只反映当前工作树的 pid 文件，不能判定端口归属 |
+| 端口 8000 / 3000 被占用 | 主工作树部署前这两个端口应当是空的。先 `lsof -nP -iTCP:3000 -sTCP:LISTEN -t` 取 pid，再用 `ps -o command= -p <pid>` 与 `lsof -a -p <pid> -d cwd` 确认归属；归属某个开发工作树时，到那个工作树执行 `./scripts/app-services.sh stop`，不要在主工作树靠 `stop` 的端口兜底去杀（它只按端口回收、不校验归属） |
+| 开发工作树里误起了服务 | 到该工作树 `./scripts/app-services.sh stop`，确认它的 `.runtime/pids` 已空，再回主工作树 `restart`；两套 worker/beat 并存期间可能已重复消费任务，顺手查 `.runtime/logs/worker.log` |
 | `backend/.venv`、`frontend/node_modules` 缺失 | 先 `./scripts/native-env.sh bootstrap`；前端在 `frontend` 下 `npm install` |
 | 改完代码行为没变 | api 带 `--reload` 会自愈，worker/beat 不会：至少 `./scripts/app-services.sh restart worker beat` |
 | `dev-services.sh start` 返回非 0 但容器已 healthy | 该命令末尾会跑 `native-env.sh doctor`，任一项 FAIL 就返回非 0（例如 PATH 未指向 Node 24）；按 doctor 输出逐项处理即可，不必重启容器 |
