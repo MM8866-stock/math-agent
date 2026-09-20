@@ -4,8 +4,6 @@
 > 资产仍可作为可选集成实现证据，但“宿主只需 Docker”、`compose.dev.yml`、默认
 > `dev-services.sh dev`、`migrate-storage` 与仓库 LaunchAgent 不再是当前执行入口。
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for this approved Goal.
-
 **Goal:** 建立依赖归属项目、宿主只需 Docker、稳定与开发模式一致且由 Mac launchd 可选恢复的平台无关运行环境。
 
 **Architecture:** 核心镜像在 `/workspace` 保持 backend、frontend 与 scripts/zjw 的项目边界，运行配置由轻量 runtime-tools 容器生成，数据只进入明确命名卷。稳定模式使用健康依赖拓扑，开发模式使用 Compose Watch 同步源码，不再用源码 bind mount 叠加依赖卷；Mac launchd 只调用平台无关的稳定入口。
@@ -155,7 +153,7 @@
 **Interfaces:**
 - LaunchAgent 只设置 Docker/Compose 可用 PATH 并调用当前 worktree 的 `dev-services.sh start`；不包含 Python、Node、源码同步或 secret 参数。
 - 集成报告记录 Docker/Compose 版本、镜像平台、doctor 摘要、稳定/开发健康、Watch 行为、卷保留、端口绑定、LaunchAgent 状态和未覆盖项，不记录秘密或完整日志。
-- Goal 账本冻结环境里程碑提交范围、验证证据、当前 Agent、下一应用里程碑和真实外部调用授权边界。
+- 环境里程碑账本冻结提交范围、验证证据、下一应用里程碑和真实外部调用授权边界。
 
 **Acceptance behavior:**
 - doctor、22+ 环境测试、Bash 语法、两份 Compose 配置、镜像构建、稳定/开发切换和健康检查全部通过。

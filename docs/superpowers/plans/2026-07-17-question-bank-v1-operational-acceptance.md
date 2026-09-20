@@ -1,7 +1,5 @@
 # 共享题库 V1 Mac 原生运行闭环验收 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 在原生环境、同源 API、模型和受限导入通过后，以受控真实外部服务验证 V1 主链，并留下可复核的 Mac 与 GitHub 发布证据。
 
 **Architecture:** Docker 验收只覆盖 PostgreSQL/Redis；FastAPI、Celery、Next.js、迁移、模型 CLI 与 Playwright 均在 Mac 原生 Python 3.14/Node 24 环境运行。真实模型和组卷网各自单次授权，任何外部限制立即停止；最终仅在用户明确授权后普通 push。

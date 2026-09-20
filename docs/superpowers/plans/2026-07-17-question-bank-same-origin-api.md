@@ -1,7 +1,5 @@
 # 共享题库 Mac 原生同源 API 接入 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 让浏览器、Vitest/MSW 和 Playwright 统一经 Mac 原生 Next.js 的 `/api/v1` 访问原生 FastAPI，不再直接访问浏览器可配置的 8000 端口。
 
 **Architecture:** 前端 API 客户端固定使用相对同源基址；Next.js server-only rewrite 在本机 build 时使用回环后端，在可选集成镜像 build 时显式使用 `backend:8000`。内部目标只进入服务端 routes manifest，不进入浏览器客户端 chunk 或 `NEXT_PUBLIC_*` 配置。

@@ -1,7 +1,5 @@
 # 模型服务中心：LLM 纳管、正式切题与安全沙盒 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 交付 analyzer/auditor 配置纳管、显式可选的正式 LLM 切题和安全沙盒，默认规则切题不变。
 
 **Architecture:** 复用 A 计划的用途控制、准入、网关、预算和审计；LLM 参数与主备 revision 在绑定/批次/任务边界冻结。正式 splitting 按显式策略分派，共用来源校验和候选构建，LLM 成功后进入原向量与人工审核链路；沙盒只使用内存单窗口，不触发业务写入。

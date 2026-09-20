@@ -1,12 +1,12 @@
-# Superpowers 设计文档
+# 设计文档
 
 本目录是项目需求讨论和设计确认的事实源。
 
 ## 状态约定
 
-- `草案`：来自初始需求或历史迁移，尚未完成 brainstorming。
+- `草案`：来自初始需求或历史迁移，尚未完成需求梳理。
 - `待用户评审`：已完成方案比较、设计整理和自审，等待用户确认文件。
-- `已批准`：用户明确批准，可以进入 `writing-plans`。
+- `已批准`：用户明确批准，可以进入实施计划。
 - `已实施`：对应计划已完成并通过验证。
 
 ## 当前迁移文档
@@ -23,8 +23,4 @@
 - [`2026-07-17-question-bank-portable-container-runtime-design.md`](2026-07-17-question-bank-portable-container-runtime-design.md)：已替代的平台无关全容器开发设计，仅供历史追溯与保留集成实现证据。
 - [`2026-07-14-question-bank-v1-operational-closure-design.md`](2026-07-14-question-bank-v1-operational-closure-design.md)：已替代的 WSL 运行设计，仅供历史追溯。
 
-## 已批准工程协作设计
-- [`2026-07-14-multi-agent-management-design.md`](2026-07-14-multi-agent-management-design.md)：Math Agent 轻量 Multi-agent 项目差异层；对应实施计划位于 [`../plans/2026-07-15-multi-agent-management.md`](../plans/2026-07-15-multi-agent-management.md)。
-- [`2026-07-15-superpowers-ultra-fork-design.md`](2026-07-15-superpowers-ultra-fork-design.md)：已实施的通用 Superpowers Ultra Fork；对应计划与延期处置位于 [`../plans/2026-07-15-superpowers-ultra-fork.md`](../plans/2026-07-15-superpowers-ultra-fork.md)。
-
-新功能必须使用 Superpowers `brainstorming` 生成或更新设计文档。涉及前端时，必须满足 `AGENTS.md` 中的原型与交互设计门禁。
+新功能应先在本目录完成需求讨论和设计确认；涉及前端页面时，设计必须包含页面原型、控件事件、界面状态、反馈文案、API 映射和测试场景。

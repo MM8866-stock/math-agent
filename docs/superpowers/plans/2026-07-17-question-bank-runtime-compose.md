@@ -2,8 +2,6 @@
 
 > **状态：已被 [Mac 环境基线计划](2026-07-17-question-bank-macos-environment.md) 与 [同源 API 计划](2026-07-17-question-bank-same-origin-api.md) 替代，仅供历史追溯。**
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use `superpowers:subagent-driven-development` for an approved large Goal, or `superpowers:executing-plans` for inline execution.
-
 **Goal:** 在 WSL 中提供可安全初始化、可构建、可通过同源前端访问的基础 Compose 运行栈。
 
 **Architecture:** 运行密钥由未跟踪的 `.env.runtime` 原子生成；基础 Compose 只负责 PostgreSQL、Redis、迁移、FastAPI、Celery 和 Next.js。浏览器默认请求 `/api/v1`，由 Next.js 反向代理到 Compose 内网后端。临时 Embedding 服务在独立计划中接入，避免把基础启动与第三方模型探测绑成同一批变更。

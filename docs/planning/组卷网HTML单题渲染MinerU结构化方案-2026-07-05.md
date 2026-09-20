@@ -1,19 +1,13 @@
 ---
 generated_by: Codex
 generated_at: 2026-07-05T00:00:00+08:00
-task_type: trellis-complex-planning
-trellis_task: .trellis/tasks/07-05-zjw-single-question-mineru-import
 status: in_progress
 version: 5.1
 ---
 
 # 组卷网试卷规则切题 MinerU 导入集成方案
 
-> 本文档是复杂任务入口。正式生命周期产物在 `.trellis/tasks/07-05-zjw-single-question-mineru-import/`：
->
-> - PRD: `prd.md`
-> - 技术设计: `design.md`
-> - 实施计划: `implement.md`
+> 本文档是该功能集成的完整入口，包含需求背景、技术方案与分阶段实施计划。
 
 ## 1. 当前结论
 
@@ -84,7 +78,7 @@ flowchart TD
   Commit --> Finish["Phase 3 Finish\n总结/归档"]
 ```
 
-当前状态：in_progress。Phase 0 到 Phase 9 的自动化闭环已经覆盖 URL/browser payload 导入、整卷渲染、每卷一次 MinerU mock、规则切题、草稿审核、发布回写、refresh 后新草稿更新同一道正式题，以及正式题按 `question_id` 反查 ZJW 多版本来源历史。剩余不能用自动化替代的验收边界是真实站点 + 真实 MinerU 的人工 E2E。后续如 PRD、设计或实施顺序继续变化，以 `.trellis/tasks/07-05-zjw-single-question-mineru-import/` 中三份生命周期文档为准，并同步回写本文档的概览。
+当前状态：in_progress。Phase 0 到 Phase 9 的自动化闭环已经覆盖 URL/browser payload 导入、整卷渲染、每卷一次 MinerU mock、规则切题、草稿审核、发布回写、refresh 后新草稿更新同一道正式题，以及正式题按 `question_id` 反查 ZJW 多版本来源历史。剩余不能用自动化替代的验收边界是真实站点 + 真实 MinerU 的人工 E2E。
 
 ## 3. 文档类型切题策略
 
@@ -363,7 +357,7 @@ flowchart TD
   U --> E["Phase 9\n端到端验收和清理"]
 ```
 
-每个阶段的详细交付物、验收标准、建议提交信息和回滚点见 `.trellis/tasks/07-05-zjw-single-question-mineru-import/implement.md`。
+每个阶段的详细交付物、验收标准、建议提交信息和回滚点见下方分阶段实施计划。
 
 ## 10. 质量门禁
 

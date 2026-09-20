@@ -1,7 +1,5 @@
 # 模型服务中心：调用监控与审计大盘 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 基于已有安全调用元数据展示可解释的用量、延迟、失败与配置审计，不采集题目正文。
 
 **Architecture:** 直接聚合 A6 的 model_call_attempts，分开统计逻辑请求和供应商尝试。先以有限窗口和合适索引提供查询与轮询 UI，不引入实时流平台、商业计费或独立时序数据库。

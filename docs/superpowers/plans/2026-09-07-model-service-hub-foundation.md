@@ -1,7 +1,5 @@
 # 模型服务中心：一致性、安全与向量沙盒 Implementation Plan
 
-> **For agentic workers:** Follow the approved spec and repository instructions. Use superpowers:subagent-driven-development for an approved large Goal, or superpowers:executing-plans for inline execution.
-
 **Goal:** 在不破坏现有导入与向量检索的前提下，交付可安全切换、回收和诊断的模型服务底座及向量沙盒。
 
 **Architecture:** 复用现有绑定、revision、重建和发布服务，增加用途控制、持久引用及发布版本校验。将安全出站和诊断预算拆为小模块，原设置服务保留兼容入口；所有新运行路径完成联合验收后才开启。
@@ -17,7 +15,7 @@
 - 按仓库 AGENTS.md 和规格 §3/§4/§7/§8 执行；中文提交，Python 3.14、Node 24、npm 11、项目本地依赖。规划环境发现 Node 26，执行前必须切回 Node 24，不自动安装系统工具。
 - 全部路径相对仓库根目录；命令从根目录执行，括号内显式切目录。每个 Task 一个已验证提交，不提交 RED 中间态。新文件列在 Create，现有文件列在 Modify；共享文件按依赖串行修改，不借任务重构无关模块。
 - 编写时有用户未提交改动：`backend/app/schemas/settings.py`、`backend/app/services/settings/model_providers.py`、`docs/superpowers/specs/README.md` 和 `.zcode/`。执行前逐项核对/保留；新 worktree 不会自动包含这些变更，未经用户选择不丢弃或擅自搬运。下面任务不是对其完成度的认定。
-- 默认在当前任务编写计划；执行时才按 using-git-worktrees 决定隔离工作树。未授权 Goal/SDD、并行 Agent、部署、付费 API 或推送。
+- 默认在当前任务编写计划；执行时根据工作区风险决定是否隔离。未经授权不部署、调用付费 API 或推送。
 - 安全收紧是显式兼容变更，不能以关闭 TLS、跳过测试、跨空间改名向量或 env 静默回退绕过。MinerU 本期只读。
 - 本计划 A1–A10 → [LLM 计划](2026-09-07-model-service-hub-llm.md) B1–B9 → [监控计划](2026-09-07-model-service-hub-observability.md) C1–C2。未完成后续 UI 的阶段不展示伪造 KPI/未实现按钮。
 
@@ -83,7 +81,7 @@
 2. 任务快照的 provider_revision_id/version、binding_id/config_version/model/embedding_version 全匹配且 FK 可解析时，它证明**该任务**使用的修订。任务迁移原样保留，不用新 binding 默认修订覆盖；多个任务可合法引用同一 binding 的不同 revision。
 3. 绑定默认 revision 可自动回填的证据：已存在且可验证的显式 binding→revision 记录；或该 provider 从绑定创建前至迁移期间仅存在一个可证明完整的 revision 历史，当前 provider.version 及字段与之匹配。revision 是 0019 为旧 provider 补造且创建晚于 binding 时，不满足“历史完整”。禁止靠时间最近、掩码、相同模型名或随意解密比较猜测。
 4. 任务快照不能单独证明绑定当前/历史默认值。绑定无确定证据、历史记录断档或已确认记录相互矛盾 → `MIGRATION_REVISION_UNPROVEN`，输出 binding/provider/证据记录 ID，整次 0025 回滚。不得删除 retired 记录、伪造 revision 或自动重新测试来让迁移通过。
-5. 这类中止是明确的实施前置条件：运维需提供可审计的历史修复依据，或另行批准历史隔离迁移方案后再执行；本计划不授权 Agent 临场改变语义。A9 预检复用相同规则，提前列出阻断对象，不在正式切流才发现。
+5. 这类中止是明确的实施前置条件：运维需提供可审计的历史修复依据，或另行批准历史隔离迁移方案后再执行；本计划不允许临场改变语义。A9 预检复用相同规则，提前列出阻断对象，不在正式切流才发现。
 
 **迁移次序：** 停止设置/任务引用写入并排空相关短事务 → 只读预扫描上述证据 → 同一迁移事务创建/回填 → 校验孤儿和指针 → 设置 NOT NULL/FK/trigger → 提交 → 兼容新代码读取。失败时 migration head 保持 0024，不部分改写控制行。新 Schema 已有 managed/disabled/操作记录后，downgrade 明确拒绝有数据的破坏性回退。
 
