@@ -385,6 +385,22 @@ async def post_model_provider(
     return await create_model_provider(db, body=body, actor=actor, gateway=gateway)
 
 
+def _connection_failure_details(result: ModelProviderTestResponse) -> dict[str, Any]:
+    """连接测试失败详情：说明这次到底验证了哪种能力和哪个模型。
+
+    provider 级测试的口径随绑定变化，只回 status 会让界面只能给出
+    「操作失败」这类无从行动的提示。这里只暴露用途与模型名，不含任何密钥。
+    """
+
+    return {
+        "status": result.status,
+        "probe_kind": result.probe_kind,
+        "purpose": result.purpose,
+        "model_name": result.model_name,
+        "failure_reason": result.failure_reason,
+    }
+
+
 @router.patch(
     "/model-providers/{provider_id}",
     response_model=ModelProviderResponse,
@@ -409,7 +425,7 @@ async def patch_model_provider(
             request,
             ErrorCode.BINDING_FAILED,
             "Model provider connection test failed; changes were not applied",
-            details={"status": "failed"},
+            details=_connection_failure_details(result.connection_test),
         )
     return result.provider
 
@@ -438,7 +454,7 @@ async def post_model_provider_test(
             request,
             ErrorCode.BINDING_FAILED,
             "Model provider connection test failed",
-            details={"status": "failed"},
+            details=_connection_failure_details(result),
         )
     return result
 
