@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { createModelProvider, deleteModelProvider, disableModelProvider, discoverModelProviderModels, probeModelProviderDraft, testModelProvider, type ModelBindingDto, type ModelProviderDto, type ModelProviderModelsDto, type ModelProviderProbeDto, type ModelProviderTestDto, type ModelProviderTestFailureDetails, updateModelProvider } from '@/lib/api'
-import { toErrorView } from '@/lib/view-models/errors'
+import { toErrorView, type ErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
 
 import { ModelPicker } from './ModelPicker'
@@ -109,9 +109,30 @@ function testFailureMessage(details: ModelProviderTestFailureDetails | null): st
   return `连接测试失败 · 验证项：${describeTestTarget(details.probe_kind, details.model_name)} · ${explanation}`
 }
 
+/**
+ * 只在 details 确实是连接测试失败详情时返回。
+ *
+ * 停用、删除失败时 details 是 affected_purposes 之类的别的结构，不能误当成
+ * 探测结果去拼「验证项」文案。
+ */
 function asTestFailureDetails(details: unknown): ModelProviderTestFailureDetails | null {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return null
-  return details as ModelProviderTestFailureDetails
+  const candidate = details as ModelProviderTestFailureDetails
+  if (typeof candidate.probe_kind !== 'string' && typeof candidate.failure_reason !== 'string') {
+    return null
+  }
+  return candidate
+}
+
+/**
+ * 统一的失败文案入口：连接测试类失败要说明验证了哪种能力、哪个模型。
+ *
+ * 替换密钥走 PATCH，后端在换钥探测失败时返回的也是 BINDING_FAILED 加同一份
+ * details；不消费它就会退回「模型连接测试失败」这种看不出原因的泛化提示。
+ */
+function describeActionError(view: ErrorView): string {
+  const details = asTestFailureDetails(view.details)
+  return details ? testFailureMessage(details) : view.message
 }
 
 export function ProviderTab({ providers, boundProviderIds, protectedProviderIds, bindings, onRefresh }: ProviderTabProps) {
@@ -170,8 +191,9 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
         await onRefresh().catch(() => undefined)
         setError('配置已被其他管理员更新，已刷新列表并保留当前输入，请确认后重试。')
       } else {
-        setError(view.message)
-        if (view.validation) setFieldErrors(view.fields)
+        setError(describeActionError(view))
+        // fields 为空说明失败不在任何输入框上（例如域名解析失败），不要标注字段。
+        if (Object.keys(view.fields).length) setFieldErrors(view.fields)
       }
       setBusyId(null)
       return false
@@ -212,7 +234,9 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
   // 地址或密钥变化还要让模型发现结果失效：模型清单属于某一套具体凭据。
   const updateForm = (next: FormValues) => {
     const credentialsChanged = next.apiUrl !== form.apiUrl || next.apiKey !== form.apiKey
-    setForm(next)
+    // 光递增 resetKey 只清掉下拉列表，输入框里那个旧模型名还会以「手工填写」的
+    // 形式提交出去，等于把 URL-1 的模型存给了 URL-2。所以必须同时清空模型名。
+    setForm(credentialsChanged ? { ...next, modelName: '' } : next)
     setFieldErrors({})
     invalidateProbe()
     if (credentialsChanged) setModelResetKey((previous) => previous + 1)
@@ -273,7 +297,8 @@ export function ProviderTab({ providers, boundProviderIds, protectedProviderIds,
       if (probeSequence.current !== sequence) return
       const view = toErrorView(probeError)
       setError(view.message)
-      if (view.validation) setFieldErrors(view.fields)
+      // fields 为空说明失败不在任何输入框上（例如域名解析失败），不要标注字段。
+      if (Object.keys(view.fields).length) setFieldErrors(view.fields)
     } finally {
       if (probeSequence.current === sequence) setProbing(false)
     }

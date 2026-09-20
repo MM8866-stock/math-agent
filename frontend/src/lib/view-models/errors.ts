@@ -59,12 +59,52 @@ const VALIDATION_HINTS: { match: RegExp; text: string }[] = [
   },
   { match: /at least 8 characters/i, text: '至少需要 8 个字符。' },
   { match: /must not be empty/i, text: '不能为空。' },
-  {
-    match: /requires enabled=true/i,
-    text: '填写模型时服务商必须保持启用状态。',
-  },
   { match: /string_too_long|at most/i, text: '内容过长，请缩短后重试。' },
   { match: /field required|missing/i, text: '为必填项。' },
+]
+
+// 模型级校验（pydantic model_validator）没有字段名，loc 为空或只剩 "body"。
+// 这类错误必须单独成文，否则既找不到对应输入框，也会被整条丢掉。
+const MODEL_LEVEL_KEY = '__model__'
+
+const MODEL_LEVEL_HINTS: { match: RegExp; text: string }[] = [
+  {
+    match: /at least one provider field must be changed/i,
+    text: '没有检测到任何改动，请先修改再保存。',
+  },
+  {
+    match: /api_key must be non-empty when replacing/i,
+    text: '替换密钥时必须填写新的 API Key。',
+  },
+  {
+    match: /confirm_replace_api_key/i,
+    text: '替换密钥需要确认后才能提交。',
+  },
+  {
+    match: /api_key requires replace_api_key/i,
+    text: '修改密钥需要走「替换密钥」流程。',
+  },
+]
+
+// 后端 BusinessError(VALIDATION_ERROR) 不带 details，只有一句稳定英文 message。
+// 这类失败来自地址安全校验与 DNS，属于目标服务不可用，不是表单填错。
+const SERVER_VALIDATION_HINTS: { match: RegExp; text: string }[] = [
+  {
+    match: /DNS resolution exceeded/i,
+    text: '解析该 API 地址的域名超时，请确认域名可用后重试。',
+  },
+  {
+    match: /hostname could not be resolved|did not resolve to an address/i,
+    text: '无法解析该 API 地址的域名，请确认域名拼写是否正确。',
+  },
+  {
+    match: /must resolve only to public IP|resolved to an invalid IP|must be a public network host/i,
+    text: '该 API 地址指向内网或非公网地址，出于安全不允许访问。',
+  },
+  {
+    match: /must use HTTPS without userinfo|Invalid model provider URL/i,
+    text: 'API 地址必须是不含用户名密码的 https 地址。',
+  },
 ]
 
 function fieldName(loc: unknown): string | null {
@@ -74,12 +114,27 @@ function fieldName(loc: unknown): string | null {
     const part = loc[index]
     if (typeof part === 'string' && part !== 'body') return part
   }
-  return null
+  // loc 为 [] 或 ["body"]：模型级校验错误，归到哨兵键而不是丢弃。
+  return MODEL_LEVEL_KEY
 }
 
-function hintText(message: string): string {
-  const hint = VALIDATION_HINTS.find((item) => item.match.test(message))
-  return hint ? hint.text : '填写的内容不符合要求。'
+function matchHint(
+  hints: { match: RegExp; text: string }[],
+  message: string,
+): string | null {
+  const hint = hints.find((item) => item.match.test(message))
+  return hint ? hint.text : null
+}
+
+function hintText(message: string, field: string): string {
+  if (field === MODEL_LEVEL_KEY) {
+    return matchHint(MODEL_LEVEL_HINTS, message) || '提交的内容不符合要求，请检查后重试。'
+  }
+  return matchHint(VALIDATION_HINTS, message) || '填写的内容不符合要求。'
+}
+
+function serverValidationText(message: string): string | null {
+  return matchHint(SERVER_VALIDATION_HINTS, message)
 }
 
 function toFieldMessages(errors: unknown): Record<string, string> {
@@ -93,14 +148,17 @@ function toFieldMessages(errors: unknown): Record<string, string> {
     const rawMessage = [candidate.msg, candidate.type]
       .filter((value): value is string => typeof value === 'string')
       .join(' ')
-    fields[field] = hintText(rawMessage)
+    fields[field] = hintText(rawMessage, field)
   }
   return fields
 }
 
+/** 模型级错误只输出正文；字段级错误带上界面标签，便于直接定位输入框。 */
 function describeFields(fields: Record<string, string>): string {
   return Object.entries(fields)
-    .map(([field, text]) => `${FIELD_LABELS[field] || field}${text}`)
+    .map(([field, text]) => (
+      field === MODEL_LEVEL_KEY ? text : `${FIELD_LABELS[field] || field}${text}`
+    ))
     .join(' ')
 }
 
@@ -111,12 +169,18 @@ export function toErrorView(error: unknown): ErrorView {
     // BusinessError 的 details 可能就是 pydantic 错误数组；能解析就给字段级提示。
     const fields = validation ? toFieldMessages(detail.details) : {}
     const described = describeFields(fields)
+    // 地址安全校验、DNS 解析这类 VALIDATION_ERROR 没有 details：失败原因不在任何
+    // 输入框里，提示「按提示修正」会让管理员去找一个根本不存在的字段提示。
+    const serverText = validation && !described
+      ? serverValidationText(detail.message)
+      : null
     return {
-      message: described || messages[detail.code] || '操作失败，请稍后重试。',
+      message: described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,
       conflict: detail.code === 'VERSION_CONFLICT',
       forbidden: detail.code === 'PERMISSION_DENIED' || detail.code === 'ACCESS_DENIED',
       validation,
+      // fields 为空表示「没有可标注的输入框」，调用方据此决定是否提示检查表单。
       fields,
       details: detail.details,
     }
