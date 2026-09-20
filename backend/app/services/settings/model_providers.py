@@ -67,6 +67,9 @@ _CHAT_PROBE_MAX_OUTPUT_TOKENS = 64
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
 # 模型发现只是一次 GET，不需要业务请求那么长的预算。
 _MODELS_TOTAL_TIMEOUT_SECONDS = 20.0
+# provider 级连接测试必须在前端 axios 超时（30 秒）之前返回，否则前端已经断开、
+# 后端还在探测并写 connection_status，界面与数据库会给出相反的结论。留 5 秒余量。
+_PROVIDER_PROBE_TIMEOUT_SECONDS = 25.0
 # 聚合网关可能返回上千个模型；界面只需要可选项，超出部分截断并告知调用方。
 _MODELS_MAX_ITEMS = 500
 _PROTECTED_BINDING_STATUSES = (
@@ -1142,6 +1145,7 @@ async def create_model_provider(
         # 表单里的「题目向量模型」落到一条 question_embedding 草稿上；
         # 服务商本身不存模型。切题模型由 question-split 草稿接口单独配置。
         await create_question_embedding_draft(
+            db,
             body=QuestionEmbeddingDraftCreate(
                 provider_id=provider.id,
                 model_name=body.model_name,
@@ -1250,13 +1254,33 @@ def _api_path(value: object, default: str) -> str:
     return value if isinstance(value, str) and value.startswith("/") else default
 
 
+def _provider_probe_timeout(value: float | None) -> float:
+    """把绑定里的超时压到 provider 级探测的预算内。
+
+    连接测试是同步请求：前端等不到响应就会断开，而后端仍会跑完探测并把
+    connection_status 写库，界面于是显示「失败」而数据库记着「成功」。绑定里的
+    timeout_seconds 是给真实业务用的（切题默认 120 秒），直接拿来做连接测试必然
+    超出前端预算，因此这里统一收敛到 _PROVIDER_PROBE_TIMEOUT_SECONDS。
+
+    这不会削弱绑定测试：SplitModelTab 的「测试」走 test_model_binding，仍用绑定
+    自己的完整预算，慢速推理模型的判定以那条路径为准。
+    """
+
+    if value is None:
+        return _PROVIDER_PROBE_TIMEOUT_SECONDS
+    return min(value, _PROVIDER_PROBE_TIMEOUT_SECONDS)
+
+
 def _probe_target_from_binding(binding: ModelBinding) -> ProviderProbeTarget:
     parameters = dict(binding.parameters or {})
     model_name = binding.model_name.strip() if binding.model_name else ""
     if not model_name:
         # 绑定没有可用模型名时同样不能假定常量向量模型，退到通用发现。
         return _DEFAULT_PROBE_TARGET
-    timeout_seconds = _positive_float(parameters.get("timeout_seconds"))
+    # provider 级探测的预算还要受前端超时约束，见 _provider_probe_timeout。
+    timeout_seconds = _provider_probe_timeout(
+        _positive_float(parameters.get("timeout_seconds")),
+    )
     if binding.purpose == QUESTION_SPLIT_PURPOSE:
         response_format = parameters.get("response_format")
         return ProviderProbeTarget(

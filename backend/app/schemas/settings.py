@@ -156,16 +156,6 @@ class ModelProviderCreate(_StrictSettingsModel):
     def validate_api_url(cls, value: str) -> str:
         return _normalize_api_url(value)
 
-    @model_validator(mode="after")
-    def validate_embedding_draft_requirements(self) -> "ModelProviderCreate":
-        # 草稿绑定要求服务商已启用；否则建服务商成功、建草稿失败会整体回滚，
-        # 管理员只会看到一个无从解释的冲突错误。
-        if self.model_name is not None and not self.enabled:
-            raise ValueError(
-                "model_name requires enabled=true because it creates a binding draft"
-            )
-        return self
-
 
 class ModelProviderUpdate(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
