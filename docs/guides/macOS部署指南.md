@@ -36,30 +36,53 @@ storage 为 `ready` 或 `no_data` 后启动基础设施并复检：
 ./scripts/dev-services.sh doctor
 ```
 
-## 启动应用
+## 部署与重启服务
 
-基础设施健康后，在仓库根目录运行启动脚本：
+宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理。脚本按自身所在
+目录推导代码位置，因此在哪个工作树里执行就部署哪个工作树的代码。
+
+重新部署（改完代码后最常用的动作）：
 
 ```bash
+cd <工作树根目录>
+export PATH="$(brew --prefix node@24)/bin:$PATH"    # 前端需要 Node 24（frontend/package.json engines）
+./scripts/dev-services.sh start                     # 基础设施 PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..
-./scripts/app-services.sh start
-./scripts/app-services.sh status
+./scripts/app-services.sh restart                   # api、worker、beat、web 全部重启
+./scripts/app-services.sh status                    # 确认进程与端口
 ```
 
-脚本会在后台启动 API、Celery worker、Celery beat 和前端，日志写入 `.runtime/logs/`。
-停止应用使用 `./scripts/app-services.sh stop`。如果需要前台调试，也可以把脚本中的
-四个命令分别手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟
-环境迁移后包装脚本的 shebang 指向旧路径。
+`restart` 等于 `stop` + `start`：api 与 web 等到端口进入监听，worker 与 beat 等进程活过启动期；
+退出码非 0 表示停止或启动有一步没走完（旧进程没退，或新进程没起来），按日志定位。只重启单个服务用
+`./scripts/app-services.sh restart web`（服务名 `api worker beat web`）。
 
-访问 <http://127.0.0.1:3000/imports>，并验证：
+部署后验证：
 
 ```bash
-curl --fail http://127.0.0.1:8000/api/v1/health
-cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --timeout 5
+curl --fail http://127.0.0.1:8000/api/v1/health                     # {"status":"ok"}
+curl --fail -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/imports  # 200
+cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --timeout 8
 ```
 
-应用日志留在各自终端。结束应用用 Ctrl-C；基础设施使用
-`./scripts/dev-services.sh stop`，不得执行 `docker compose down -v`。
+日志写入 `.runtime/logs/<服务>.log`，跟踪用
+`./scripts/app-services.sh logs api worker beat web`。需要前台调试时，把脚本里的四条命令
+手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟环境迁移后包装
+脚本的 shebang 指向旧路径。
+
+### 部署常见失败
+
+| 现象 | 处理 |
+| --- | --- |
+| 报 `依赖服务未就绪：PostgreSQL(5432)` / `Redis(6379)` | 先 `./scripts/dev-services.sh start`，并确认容器 healthy |
+| web 起不来，日志里 Node 版本不满足 engines | PATH 未指向 Node 24：`export PATH="$(brew --prefix node@24)/bin:$PATH"` 后重跑 |
+| `docker: command not found` | Docker Desktop 未启动或 CLI 软链接失效；从 `/Applications` 启动 Docker Desktop，`docker info` 应通过 |
+| 端口 8000 / 3000 被占用 | 同一端口只能有一套服务。`stop` 在 pid 文件缺失时会按端口兜底回收，可能误杀别的 checkout：先 `lsof -nP -iTCP:3000 -sTCP:LISTEN -t` 取 pid，再用 `ps -o command= -p <pid>` 与 `lsof -a -p <pid> -d cwd` 确认归属；`status` 只反映当前工作树的 pid 文件，不能判定端口归属 |
+| `backend/.venv`、`frontend/node_modules` 缺失 | 先 `./scripts/native-env.sh bootstrap`；前端在 `frontend` 下 `npm install` |
+| 改完代码行为没变 | api 带 `--reload` 会自愈，worker/beat 不会：至少 `./scripts/app-services.sh restart worker beat` |
+| `dev-services.sh start` 返回非 0 但容器已 healthy | 该命令末尾会跑 `native-env.sh doctor`，任一项 FAIL 就返回非 0（例如 PATH 未指向 Node 24）；按 doctor 输出逐项处理即可，不必重启容器 |
+
+结束应用用 `./scripts/app-services.sh stop`；基础设施使用 `./scripts/dev-services.sh stop`，
+不得执行 `docker compose down -v`。
 
 ## 初始化题目向量模型
 

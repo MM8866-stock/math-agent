@@ -1,5 +1,20 @@
 # Math Agent 项目协作说明
 
+## 部署与重启服务（先看这里）
+
+宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移；脚本按自身所在目录推导代码位置，在哪个工作树执行就部署哪个工作树的代码。
+
+```bash
+export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端需要 Node 24
+./scripts/dev-services.sh start                    # PostgreSQL/Redis，幂等
+cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移时必须
+./scripts/app-services.sh restart                  # 应用四进程
+./scripts/app-services.sh status                   # 部署后确认
+```
+
+- 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`http://127.0.0.1:3000/imports` 返回 200。
+- 日志在 `.runtime/logs/<服务>.log`；单服务重启与常见失败排查见 `docs/guides/macOS部署指南.md` 的「部署与重启服务」。
+
 ## 开发方式
 
 - 默认快速迭代：一次会话交付一个能实际点开使用的纵向切片，从界面直通数据库，不拆子任务。
