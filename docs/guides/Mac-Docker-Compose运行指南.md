@@ -146,17 +146,19 @@ Docker Desktop 的登录启动由 Docker Desktop 自身负责。仓库不安装 
 
 ## 7. 原生应用命令
 
-基础设施健康后，先执行迁移，再用后台启动脚本启动当前工作树的应用：
+基础设施健康后，仅在 main 工作树部署宿主长驻服务；其他分支/工作树只负责开发，不启动服务，以免共享端口与 PostgreSQL/Redis 互相争用。权威步骤见 [macOS 部署指南](./macOS部署指南.md#部署与重启服务) 的“部署与重启服务”章节。
+有新迁移时，在 `restart` 之前执行迁移；前端 engines 要求 Node 24：
 
 ```bash
+export PATH="$(brew --prefix node@24)/bin:$PATH"
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..
-./scripts/app-services.sh start
+./scripts/app-services.sh restart
 ./scripts/app-services.sh status
 ```
 
-脚本会启动 API、Celery worker、Celery beat 和 Next.js，日志写入 `.runtime/logs/`。
+首次启动也可以将 `restart` 换成 `start`。脚本会启动 API、Celery worker、Celery beat 和 Next.js，日志写入 `.runtime/logs/`。
 停止应用使用 `./scripts/app-services.sh stop`，跟踪日志使用
-`./scripts/app-services.sh logs api worker beat web`。手工运行时请使用
+`./scripts/app-services.sh logs api worker beat web`。需要前台调试时，在四个独立终端分别运行四条命令，并统一使用
 `python -m uvicorn` 和 `python -m celery`，避免复制或移动工作树后包装脚本的 shebang
 仍指向旧路径。
 
@@ -185,9 +187,10 @@ cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --
 Compose 文件。`stop` 执行不带 `-v` 的 `down`，会移除集成容器和网络，但保留三个
 命名卷。默认入口与 integration 入口不能混用通配命令。
 
-回退顺序：停止三个原生终端 → `dev-services.sh stop` →
+回退顺序：执行 `./scripts/app-services.sh stop` 停止四个应用进程（api、worker、beat、web）→ `./scripts/dev-services.sh stop` →
 `integration-services.sh start`。恢复日常路径时执行
-`integration-services.sh stop` → `dev-services.sh start`，并复核卷创建时间和
+`integration-services.sh stop` → `dev-services.sh start`，再按第 7 节执行迁移和
+`./scripts/app-services.sh restart`，并复核卷创建时间和
 Alembic head。
 
 ## 9. 数据保护与升级
@@ -216,12 +219,12 @@ cd backend && .venv/bin/python -m alembic current
 
 | 现象 | 处理 |
 | --- | --- |
-| Node 版本不在 Next.js 支持范围 | 使用 Node 20.19–20.x、22.12–22.x 或 24+；无需固定 Homebrew。 |
+| Node 版本不满足前端 engines | 使用 Node 24 和 npm 11，先执行 `export PATH="$(brew --prefix node@24)/bin:$PATH"`。 |
 | doctor 报 `export_required` | 执行一次 `dev-services.sh export-storage`；不要删除源卷。 |
 | doctor 报 `conflict` | 停止并核对本机目标/marker；禁止自动覆盖。 |
 | Docker Desktop 未就绪 | 打开 Docker Desktop，完成许可与目录授权后重试。 |
 | 公共镜像出现 Keychain 错误 | 解锁当前用户会话；不要把凭据写入仓库。 |
-| 8000/3000 被占用 | 先确认来源，再停止旧 integration 应用或原生进程。 |
+| 8000/3000 被占用 | 先确认来源，再使用 `./scripts/app-services.sh stop` 或 `./scripts/integration-services.sh stop` 停止对应应用。 |
 | Alembic 连接到默认凭据 | 从 `backend/` 运行项目 venv 的 Alembic，并确认 `backend/.env` 为 `0600`。 |
 | pytest 出现 `TRUNCATE` deadlock | 确认使用 `questionbank_test`，关闭残留测试进程，按测试文件串行运行。 |
 | 需要容器应用日志 | 使用 `integration-services.sh logs`，不要让默认入口管理应用日志。 |

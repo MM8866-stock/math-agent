@@ -91,8 +91,8 @@ Python requirements lock 决定依赖版本；`.python-version` 与 `.nvmrc` 只
 
 ## Mac 本机运行（推荐）
 
-先确保兼容的 Node.js/npm 位于当前 shell 的 PATH（不要求使用 Homebrew），然后从仓库根目录
-准备配置与依赖：
+长驻应用服务只在 main 工作树（本机 `~/Documents/project/MathAgent`，分支 `main`）部署；其他分支/工作树只负责开发，不启动服务，以免共享的 8000/3000 端口以及 PostgreSQL/Redis 被多套服务争用。权威步骤见 [macOS 部署指南](docs/guides/macOS部署指南.md#部署与重启服务) 的“部署与重启服务”章节。
+前端 engines 要求 Node 24，启动应用前在当前 shell 执行 `export PATH="$(brew --prefix node@24)/bin:$PATH"`，然后从仓库根目录准备配置与依赖：
 
 ```bash
 ./scripts/dev-services.sh init-env
@@ -119,30 +119,37 @@ Python requirements lock 决定依赖版本；`.python-version` 与 `.nvmrc` 只
 ./scripts/dev-services.sh doctor
 ```
 
-迁移并在后台启动 dev 工作树的 API、Celery worker、Celery beat 和前端：
+迁移后在 main 工作树使用后台启动脚本运行 API、Celery worker、Celery beat 和前端；有新迁移时必须在 `restart` 之前执行迁移：
 
 ```bash
+export PATH="$(brew --prefix node@24)/bin:$PATH"
 cd backend
 .venv/bin/python -m alembic upgrade head
 cd ..
-./scripts/app-services.sh start
+./scripts/app-services.sh restart
 ./scripts/app-services.sh status
 ```
 
 日志位于 `.runtime/logs/`，可用 `./scripts/app-services.sh logs api worker beat web` 查看。
 停止应用使用 `./scripts/app-services.sh stop`；基础设施停止使用
-`./scripts/dev-services.sh stop`，禁止 `down -v`。
+`./scripts/dev-services.sh stop`，禁止 `docker compose down -v`。
 
-不使用启动脚本时，API、worker、beat 和前端可以分别手工运行：
-
-```bash
-cd backend
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-.venv/bin/python -m celery -A app.tasks.celery_app worker --loglevel=info
-.venv/bin/python -m celery -A app.tasks.celery_app beat --loglevel=info
-```
+需要前台调试时，在 main 工作树的四个独立终端分别运行以下命令；统一使用 `python -m uvicorn` / `python -m celery`，不要调用虚拟环境中的包装脚本：
 
 ```bash
+# 终端 1：API
+cd backend && source .venv/bin/activate
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+
+# 终端 2：Celery worker
+cd backend && source .venv/bin/activate
+python -m celery -A app.tasks.celery_app worker --loglevel=info
+
+# 终端 3：Celery beat
+cd backend && source .venv/bin/activate
+python -m celery -A app.tasks.celery_app beat --loglevel=info
+
+# 终端 4：前端
 cd frontend
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
@@ -171,7 +178,7 @@ integration 命令，也不会管理应用进程。
 git clone <仓库地址> math-agent
 cd math-agent
 python3 --version  # 需要 3.12 或更高版本
-node --version     # 使用 Next.js 支持的版本
+node --version     # 使用 Node 24（前端 engines）
 npm --version
 docker version     # 使用 Docker 时才需要
 docker compose version
@@ -190,11 +197,13 @@ docker compose version
 ```bash
 ./scripts/dev-services.sh start
 ./scripts/dev-services.sh doctor
+export PATH="$(brew --prefix node@24)/bin:$PATH"
 cd backend
 .venv/bin/python -m alembic upgrade head
+cd ..
 ```
 
-再按上面的三个终端命令启动应用。默认地址为前端
+再执行 `./scripts/app-services.sh restart` 启动四个应用进程（api、worker、beat、web）；首次启动也可使用 `start`。默认地址为前端
 <http://127.0.0.1:3000/imports>、API
 <http://127.0.0.1:8000/api/v1/health>。真实导入前阅读
 [前后端联调测试指南](docs/guides/前后端联调测试指南.md)。

@@ -2,7 +2,9 @@
 
 ## 部署与重启服务（先看这里）
 
-宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移；脚本按自身所在目录推导代码位置，在哪个工作树执行就部署哪个工作树的代码。
+**部署只在仓库主工作树（分支 `main`，`git worktree list` 的第一行）进行**；其他分支和工作树只写代码，不起服务。宿主四进程（api、worker、beat、web）由 `scripts/app-services.sh` 后台管理，`restart` 只重启应用进程、不跑数据库迁移。
+
+在主工作树执行：
 
 ```bash
 export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端需要 Node 24
@@ -12,8 +14,10 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 ./scripts/app-services.sh status                   # 部署后确认
 ```
 
-- 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`http://127.0.0.1:3000/imports` 返回 200。
+- 要部署某个开发分支的改动：先在主工作树把该分支合并进 `main`，再走上面的流程；不要在开发工作树里起服务。
+- 验证：`curl --fail http://127.0.0.1:8000/api/v1/health` 返回 `{"status":"ok"}`，`curl --fail -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/imports` 返回 200。
 - 日志在 `.runtime/logs/<服务>.log`；单服务重启与常见失败排查见 `docs/guides/macOS部署指南.md` 的「部署与重启服务」。
+- 8000 / 3000 被开发工作树占用时，先到那个工作树 `./scripts/app-services.sh stop`，不要在主工作树绕过去：两套服务共用同一套 PostgreSQL / Redis，并发的 worker 与 beat 会重复消费任务。
 
 ## 开发方式
 
@@ -34,8 +38,11 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 - 环境不做不必要的硬性限制，能跑起来即可：Python 3.12+；Node.js 使用 Next.js 支持的
   20.19–20.x、22.12–22.x 或 24+，npm 使用对应版本。PostgreSQL 与 Redis 用 Docker、
   Homebrew 或已有实例都行，连接信息以 `backend/.env` 为准。`scripts/dev-services.sh`、
-  `scripts/native-env.sh` 与 `scripts/app-services.sh` 都是便捷入口而非唯一路径；版本诊断
-  失败时可以根据具体原因直接手工启动服务与应用。
+  `scripts/native-env.sh` 与 `scripts/app-services.sh` 是主工作树的标准入口；版本诊断失败
+  时可以根据具体原因直接手工启动服务与应用。
+- 开发工作树默认只写代码并做类型检查与 lint，不起服务。确实需要在开发工作树手工试用时，先在主
+  工作树 `./scripts/app-services.sh stop`，用完再回主工作树重新部署，避免两套服务共用同一套
+  PostgreSQL / Redis。
   可选全应用容器入口为 `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
   Homebrew、Docker Desktop 许可或 macOS 系统权限。
