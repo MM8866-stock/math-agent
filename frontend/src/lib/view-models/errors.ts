@@ -87,7 +87,7 @@ const MODEL_LEVEL_HINTS: { match: RegExp; text: string }[] = [
 ]
 
 // 后端 BusinessError(VALIDATION_ERROR) 不带 details，只有一句稳定英文 message。
-// 这类失败来自地址安全校验与 DNS，属于目标服务不可用，不是表单填错。
+// 这类失败来自服务地址格式或 DNS 解析；本机和局域网模型服务是允许的显式配置。
 const SERVER_VALIDATION_HINTS: { match: RegExp; text: string }[] = [
   {
     match: /DNS resolution exceeded/i,
@@ -95,16 +95,16 @@ const SERVER_VALIDATION_HINTS: { match: RegExp; text: string }[] = [
   },
   {
     match: /hostname could not be resolved|did not resolve to an address/i,
-    text: '无法解析该 API 地址的域名，请确认域名拼写是否正确。',
+    text: '无法解析该 API 地址的域名，请确认域名拼写、局域网连接和端口。',
   },
   {
-    match: /must resolve only to public IP|resolved to an invalid IP|must be a public network host/i,
-    text: '该 API 地址指向内网或非公网地址，出于安全不允许访问。',
+    match: /resolved to an invalid IP/i,
+    text: '该 API 地址的 DNS 解析结果无效，请检查地址或 DNS 配置。',
   },
   {
     match: /must use HTTP or HTTPS without userinfo, query, or fragment|Invalid model provider URL/i,
     text: 'API 地址必须是不含用户名密码、查询参数和 # 锚点的 http:// 或 https:// 地址。',
-  }
+  },
 ]
 
 function fieldName(loc: unknown): string | null {

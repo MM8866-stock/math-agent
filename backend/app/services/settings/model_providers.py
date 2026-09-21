@@ -354,28 +354,20 @@ class SystemProviderResolver(SystemPublicResolver):
     """Provider-compatible name for the shared system resolver."""
 
 
-def _validated_public_address(value: str) -> str:
+def _validated_provider_address(value: str) -> str:
+    """校验已解析地址的格式。
+
+    模型服务地址由管理员显式配置，按 PI-Desktop 的本地优先语义允许回环、局域网
+    和公网端点；这里仍需把解析结果约束为 IP 字面量，供固定目标连接使用。
+    """
+
     try:
-        address = ipaddress.ip_address(value)
+        return ipaddress.ip_address(value).compressed
     except ValueError as exc:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             "Model provider target resolved to an invalid IP address",
         ) from exc
-    if (
-        not address.is_global
-        or address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_reserved
-        or address.is_unspecified
-    ):
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "Model provider target must resolve only to public IP addresses",
-        )
-    return address.compressed
 
 
 async def validate_provider_target(
@@ -406,13 +398,8 @@ async def validate_provider_target(
             "Model provider URL must use HTTP or HTTPS without userinfo, query, or fragment",
         )
     normalized_hostname = hostname.rstrip(".").lower()
-    if normalized_hostname == "localhost" or normalized_hostname.endswith(
-        ".localhost"
-    ):
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "Model provider target must be a public network host",
-        )
+    # 模型服务是管理员直接配置的可信目标；与 PI-Desktop 一致，允许 localhost、
+    # 局域网及公网地址。仍会解析并固定到本次得到的地址，避免请求期发生 DNS 漂移。
 
     try:
         literal_address = ipaddress.ip_address(normalized_hostname)
@@ -430,10 +417,10 @@ async def validate_provider_target(
                 "Model provider hostname did not resolve to an address",
             )
         addresses = tuple(
-            _validated_public_address(address) for address in resolved_addresses
+            _validated_provider_address(address) for address in resolved_addresses
         )
     else:
-        addresses = (_validated_public_address(str(literal_address)),)
+        addresses = (_validated_provider_address(str(literal_address)),)
     return ResolvedProviderTarget(
         api_url=api_url.rstrip("/"),
         hostname=normalized_hostname,
@@ -443,7 +430,7 @@ async def validate_provider_target(
 
 
 class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
-    """把原域名 TCP 连接固定到本次 DNS 校验得到的公网 IP。"""
+    """把原域名 TCP 连接固定到本次 DNS 解析得到的 IP。"""
 
     def __init__(
         self,
@@ -504,7 +491,7 @@ class _HttpcoreResponseStream(httpx.AsyncByteStream):
 
 
 class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
-    """使用固定公网 IP 建连，保留原域名 Host；HTTPS 时同时保留 TLS SNI。"""
+    """使用固定解析 IP 建连，保留原域名 Host；HTTPS 时同时保留 TLS SNI。"""
 
     def __init__(self, target: ResolvedProviderTarget) -> None:
         backend = PinnedNetworkBackend(

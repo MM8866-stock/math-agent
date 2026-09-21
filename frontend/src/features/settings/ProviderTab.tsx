@@ -38,7 +38,7 @@ const TEST_FAILURE_TEXT: Record<string, string> = {
   invalid_model_list_response: '该服务返回的模型列表无法识别。',
   redirect_not_allowed: '服务返回重定向，安全网关不会跟随。',
   response_too_large: '响应超过安全上限。',
-  provider_validation_failed: '接口地址未通过公网安全校验。',
+  provider_validation_failed: '接口地址格式无效或域名无法解析，请检查地址和端口。',
   api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
   api_key_unreadable: '已保存密钥无法解密，请编辑服务并替换密钥。',
 }

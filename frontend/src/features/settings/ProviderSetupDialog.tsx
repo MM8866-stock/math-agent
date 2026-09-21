@@ -260,7 +260,7 @@ export function ProviderSetupDialog({
             </label>
             <div className="provider-field-row provider-identity-row">
               <label><span>名称</span><input ref={nameRef} value={name} maxLength={128} disabled={saving} onChange={(event) => { setName(event.target.value); setError('') }} /></label>
-              <label><span>接口地址</span><input type="url" inputMode="url" value={apiUrl} placeholder="https://api.example.com/v1" aria-invalid={urlTouched && Boolean(currentUrlIssue)} disabled={saving} onChange={(event) => { setApiUrl(event.target.value); setError('') }} onBlur={() => { setUrlTouched(true); setApiUrl(normalizedUrl) }} />{urlTouched && currentUrlIssue ? <small>{currentUrlIssue}</small> : null}</label>
+              <label><span>接口地址</span><input type="url" inputMode="url" value={apiUrl} placeholder="http://localhost:11434/v1 或 https://api.example.com/v1" aria-invalid={urlTouched && Boolean(currentUrlIssue)} disabled={saving} onChange={(event) => { setApiUrl(event.target.value); setError('') }} onBlur={() => { setUrlTouched(true); setApiUrl(normalizedUrl) }} />{urlTouched && currentUrlIssue ? <small>{currentUrlIssue}</small> : <small>支持本机、局域网和公网 http(s) 服务。</small>}</label>
             </div>
             <div className="provider-field-row provider-auth-row">
               <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={saving} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>

@@ -35,7 +35,7 @@ const DISCOVERY_FAILURE_TEXT: Record<string, string> = {
   empty_model_list: '服务返回的模型列表为空。',
   invalid_model_list_response: '服务返回的模型列表无法识别。',
   models_endpoint_not_found: '该服务没有可用的模型列表接口，仍可手工添加模型。',
-  provider_validation_failed: '接口地址未通过公网安全校验。',
+  provider_validation_failed: '接口地址格式无效或域名无法解析，请检查地址和端口。',
   redirect_not_allowed: '服务返回了重定向，安全网关不会跟随。',
   response_too_large: '模型列表响应超过安全上限。',
   request_failed: '获取模型列表失败，请检查服务配置后重试。',
