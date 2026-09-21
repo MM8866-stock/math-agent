@@ -24,6 +24,7 @@ from app.models.model_provider import ModelProvider
 from app.models.question import Question
 from app.schemas.settings import (
     ModelProviderCreate,
+    ModelProviderModelInput,
     ModelProviderUpdate,
     QuestionEmbeddingDraftCreate,
     QuestionEmbeddingParameters,
@@ -206,6 +207,14 @@ async def configure_runtime_embedding(
                 provider_type=_TEMPORARY_PROVIDER_TYPE,
                 api_url=api_url,
                 api_key=api_key,
+                models=[
+                    ModelProviderModelInput(
+                        id=_TEMPORARY_MODEL_NAME,
+                        supports_chat=False,
+                        supports_embeddings=True,
+                        source="legacy",
+                    )
+                ],
                 enabled=True,
             ),
             actor=actor,

@@ -3,8 +3,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -27,6 +36,15 @@ class ModelProviderRevision(Base):
     provider_version: Mapped[int] = mapped_column(Integer, nullable=False)
     provider_type: Mapped[str] = mapped_column(String(64), nullable=False)
     api_base_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    api_style: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="chat_completions"
+    )
+    headers_ciphertext: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False, server_default=text("''::bytea")
+    )
+    model_configs: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
     api_key_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     api_key_mask: Mapped[str] = mapped_column(String(32), nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)

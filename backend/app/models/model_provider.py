@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, LargeBinary, String, func
+from sqlalchemy import Boolean, DateTime, Index, Integer, LargeBinary, String, func, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +20,12 @@ class ModelProvider(Base):
     display_name: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     provider_type: Mapped[str] = mapped_column(String(64), nullable=False)
     api_base_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    api_style: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="chat_completions"
+    )
+    headers_ciphertext: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False, server_default=text("''::bytea")
+    )
     api_key_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     api_key_mask: Mapped[str] = mapped_column(String(32), nullable=False)
     is_enabled: Mapped[bool] = mapped_column(

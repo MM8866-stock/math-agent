@@ -27,11 +27,14 @@ from app.clients.embedding_validation import is_valid_embedding_vector
 from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
 from app.schemas.settings import (
     ModelProviderCreate,
     ModelProviderModelDiscoveryRequest,
+    ModelProviderModelInput,
     ModelProviderModelItem,
+    ModelProviderModelResponse,
     ModelProviderModelsResponse,
     ModelProviderProbeRequest,
     ModelProviderProbeResponse,
@@ -122,16 +125,27 @@ class ModelProviderSnapshot:
     api_base_url: str
     api_key_ciphertext: bytes
     api_key_mask: str
+    api_style: str
+    headers_ciphertext: bytes
     version: int
     probe_target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET
 
 
-def _record_provider_revision(provider: ModelProvider) -> ModelProviderRevision:
+async def _record_provider_revision(
+    db: AsyncSession, provider: ModelProvider
+) -> ModelProviderRevision:
+    model_configs = [
+        model.model_dump(mode="json")
+        for model in await _provider_model_rows(db, provider.id)
+    ]
     return ModelProviderRevision(
         provider_id=provider.id,
         provider_version=provider.version,
         provider_type=provider.provider_type,
         api_base_url=provider.api_base_url,
+        api_style=provider.api_style,
+        headers_ciphertext=provider.headers_ciphertext,
+        model_configs=model_configs,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
         created_by=provider.updated_by,
@@ -442,6 +456,132 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         await self._pool.aclose()
 
 
+def _provider_headers(
+    api_style: str,
+    api_key: str,
+    custom_headers: dict[str, str] | None,
+) -> dict[str, str]:
+    headers = {"Content-Type": "application/json", **(custom_headers or {})}
+    if api_style == "anthropic_messages":
+        if api_key:
+            headers["x-api-key"] = api_key
+        headers.setdefault("anthropic-version", "2023-06-01")
+    elif api_style != "google_generative_ai" and api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def _models_path(api_style: str, api_key: str) -> str:
+    if api_style == "google_generative_ai":
+        return f"/models?key={api_key}"
+    return "/models"
+
+
+def _chat_path(api_style: str, model: str, api_key: str) -> str:
+    if api_style == "responses":
+        return "/responses"
+    if api_style == "anthropic_messages":
+        return "/messages"
+    if api_style == "google_generative_ai":
+        return f"/models/{model}:generateContent?key={api_key}"
+    return "/chat/completions"
+
+
+def _chat_payload(
+    api_style: str,
+    model: str,
+    messages: list[dict[str, str]],
+    temperature: float,
+    top_p: float,
+    max_output_tokens: int,
+    response_format: str,
+) -> dict[str, object]:
+    if api_style == "responses":
+        payload: dict[str, object] = {
+            "model": model,
+            "input": messages,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_output_tokens": max_output_tokens,
+        }
+        if response_format == "json_object":
+            payload["text"] = {"format": {"type": "json_object"}}
+        return payload
+    if api_style == "anthropic_messages":
+        return {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_output_tokens,
+        }
+    if api_style == "google_generative_ai":
+        return {
+            "contents": [
+                {
+                    "role": "model" if message["role"] == "assistant" else "user",
+                    "parts": [{"text": message["content"]}],
+                }
+                for message in messages
+            ],
+            "generationConfig": {
+                "temperature": temperature,
+                "topP": top_p,
+                "maxOutputTokens": max_output_tokens,
+                **({"responseMimeType": "application/json"} if response_format == "json_object" else {}),
+            },
+        }
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_output_tokens,
+        "stream": False,
+    }
+    if response_format == "json_object":
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
+def _normalize_chat_payload(payload: object, api_style: str, model: str) -> object:
+    if not isinstance(payload, dict) or api_style == "chat_completions":
+        return payload
+    content = ""
+    if api_style == "responses":
+        content = str(payload.get("output_text") or "")
+        if not content:
+            output = payload.get("output")
+            if isinstance(output, list):
+                for item in output:
+                    if isinstance(item, dict) and isinstance(item.get("content"), list):
+                        for part in item["content"]:
+                            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                                content += part["text"]
+    elif api_style == "anthropic_messages":
+        parts = payload.get("content")
+        if isinstance(parts, list):
+            content = "".join(
+                str(part.get("text") or "") for part in parts if isinstance(part, dict)
+            )
+    else:
+        candidates = payload.get("candidates")
+        if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+            candidate_content = candidates[0].get("content")
+            if isinstance(candidate_content, dict) and isinstance(candidate_content.get("parts"), list):
+                content = "".join(
+                    str(part.get("text") or "")
+                    for part in candidate_content["parts"]
+                    if isinstance(part, dict)
+                )
+    return {
+        "id": payload.get("id"),
+        "model": payload.get("model") or payload.get("modelVersion") or model,
+        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "usage": payload.get("usage") or payload.get("usageMetadata"),
+    }
+
+
 class ModelProviderHttpGateway:
     def __init__(
         self,
@@ -479,8 +619,35 @@ class ModelProviderHttpGateway:
         encoding_format: str,
         api_path: str,
         timeout_seconds: float,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> object:
+        if api_style in {"responses", "anthropic_messages"}:
+            raise ValueError("embedding_not_supported")
         transport = self._transport or PinnedAsyncHTTPTransport(target)
+        if api_style == "google_generative_ai":
+            values = [input_text] if isinstance(input_text, str) else input_text
+            wire_model = model if model.startswith("models/") else f"models/{model}"
+            clean_model = wire_model.removeprefix("models/")
+            request_path = f"/models/{clean_model}:batchEmbedContents?key={api_key}"
+            payload: dict[str, object] = {
+                "requests": [
+                    {
+                        "model": wire_model,
+                        "content": {"parts": [{"text": value}]},
+                        "outputDimensionality": dimensions,
+                    }
+                    for value in values
+                ]
+            }
+        else:
+            request_path = api_path
+            payload = {
+                "model": model,
+                "input": input_text,
+                "dimensions": dimensions,
+                "encoding_format": encoding_format,
+            }
         async with httpx.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(
@@ -491,17 +658,12 @@ class ModelProviderHttpGateway:
             ),
             follow_redirects=False,
             trust_env=False,
-            ) as client:
+        ) as client:
             async with client.stream(
                 "POST",
-                f"{target.api_url}{api_path}",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "input": input_text,
-                    "dimensions": dimensions,
-                    "encoding_format": encoding_format,
-                },
+                f"{target.api_url}{request_path}",
+                headers=_provider_headers(api_style, api_key, custom_headers),
+                json=payload,
             ) as response:
                 if 300 <= response.status_code < 400:
                     raise ValueError("redirect_not_allowed")
@@ -516,7 +678,20 @@ class ModelProviderHttpGateway:
                     if size > self._max_response_bytes:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
-        return json.loads(b"".join(chunks))
+        result = json.loads(b"".join(chunks))
+        if api_style != "google_generative_ai" or not isinstance(result, dict):
+            return result
+        embeddings = result.get("embeddings")
+        if not isinstance(embeddings, list):
+            return result
+        return {
+            "model": model,
+            "data": [
+                {"index": index, "embedding": item.get("values")}
+                for index, item in enumerate(embeddings)
+                if isinstance(item, dict)
+            ],
+        }
 
     async def embed(
         self,
@@ -529,6 +704,8 @@ class ModelProviderHttpGateway:
         encoding_format: str,
         api_path: str = "/embeddings",
         timeout_seconds: float = 60.0,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> object:
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         remaining = deadline - asyncio.get_running_loop().time()
@@ -551,6 +728,8 @@ class ModelProviderHttpGateway:
                 encoding_format=encoding_format,
                 api_path=api_path,
                 timeout_seconds=remaining,
+                api_style=api_style,
+                custom_headers=custom_headers,
             ),
             timeout=remaining,
         )
@@ -567,6 +746,8 @@ class ModelProviderHttpGateway:
         api_path: str = "/embeddings",
         timeout_seconds: float | None = None,
         max_attempts: int = 1,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> ProviderConnectionProbe:
         started_at = time.perf_counter()
         tested_at = datetime.now(timezone.utc)
@@ -605,6 +786,8 @@ class ModelProviderHttpGateway:
                         encoding_format=encoding_format,
                         api_path=api_path,
                         timeout_seconds=remaining,
+                        api_style=api_style,
+                        custom_headers=custom_headers,
                     )
                 except Exception as exc:
                     last_error = exc
@@ -670,18 +853,20 @@ class ModelProviderHttpGateway:
         response_format: str,
         api_path: str,
         timeout_seconds: float,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> object:
         transport = self._transport or PinnedAsyncHTTPTransport(target)
-        payload: dict[str, object] = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "top_p": top_p,
-            "max_tokens": max_output_tokens,
-            "stream": False,
-        }
-        if response_format == "json_object":
-            payload["response_format"] = {"type": "json_object"}
+        request_path = api_path if api_path != "/chat/completions" else _chat_path(api_style, model, api_key)
+        payload = _chat_payload(
+            api_style,
+            model,
+            messages,
+            temperature,
+            top_p,
+            max_output_tokens,
+            response_format,
+        )
         async with httpx.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(
@@ -695,18 +880,15 @@ class ModelProviderHttpGateway:
         ) as client:
             async with client.stream(
                 "POST",
-                f"{target.api_url}{api_path}",
-                headers={"Authorization": f"Bearer {api_key}"},
+                f"{target.api_url}{request_path}",
+                headers=_provider_headers(api_style, api_key, custom_headers),
                 json=payload,
             ) as response:
                 if 300 <= response.status_code < 400:
                     raise ValueError("redirect_not_allowed")
                 response.raise_for_status()
                 content_length = response.headers.get("Content-Length")
-                if (
-                    content_length is not None
-                    and int(content_length) > self._max_response_bytes
-                ):
+                if content_length is not None and int(content_length) > self._max_response_bytes:
                     raise ValueError("response_too_large")
                 chunks: list[bytes] = []
                 size = 0
@@ -715,7 +897,8 @@ class ModelProviderHttpGateway:
                     if size > self._max_response_bytes:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
-        return json.loads(b"".join(chunks))
+        result = json.loads(b"".join(chunks))
+        return _normalize_chat_payload(result, api_style, model)
 
     async def chat(
         self,
@@ -730,9 +913,9 @@ class ModelProviderHttpGateway:
         response_format: str = "json_object",
         api_path: str = "/chat/completions",
         timeout_seconds: float = 120.0,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> object:
-        """供切题等业务阶段复用的对话补全调用；沿用固定 IP 的安全出口。"""
-
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
@@ -756,9 +939,12 @@ class ModelProviderHttpGateway:
                 response_format=response_format,
                 api_path=api_path,
                 timeout_seconds=remaining,
+                api_style=api_style,
+                custom_headers=custom_headers,
             ),
             timeout=remaining,
         )
+
 
     async def probe_chat(
         self,
@@ -774,6 +960,8 @@ class ModelProviderHttpGateway:
         api_path: str = "/chat/completions",
         timeout_seconds: float | None = None,
         max_attempts: int = 1,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> ProviderConnectionProbe:
         """探测对话补全可用性；只判断是否返回了非空文本内容。"""
 
@@ -815,6 +1003,8 @@ class ModelProviderHttpGateway:
                         response_format=response_format,
                         api_path=api_path,
                         timeout_seconds=remaining,
+                        api_style=api_style,
+                        custom_headers=custom_headers,
                     )
                 except Exception as exc:
                     last_error = exc
@@ -870,17 +1060,15 @@ class ModelProviderHttpGateway:
         api_url: str,
         api_key: str,
         timeout_seconds: float | None = None,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> ProviderConnectionProbe:
-        """不指定模型的通用探测：只验证地址、密钥与 /models 是否可用。
-
-        provider 还没有任何绑定时用这条路径：此时既不知道该服务商支持向量还是
-        对话，也没有可信的模型名，假定任一种都会把可用的服务商判成失败。
-        """
-
         result = await self.list_models(
             api_url=api_url,
             api_key=api_key,
             timeout_seconds=timeout_seconds,
+            api_style=api_style,
+            custom_headers=custom_headers,
         )
         return ProviderConnectionProbe(
             status=result.status,
@@ -896,6 +1084,8 @@ class ModelProviderHttpGateway:
         api_key: str,
         api_path: str,
         timeout_seconds: float,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> object:
         transport = self._transport or PinnedAsyncHTTPTransport(target)
         async with httpx.AsyncClient(
@@ -912,7 +1102,7 @@ class ModelProviderHttpGateway:
             async with client.stream(
                 "GET",
                 f"{target.api_url}{api_path}",
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers=_provider_headers(api_style, api_key, custom_headers),
             ) as response:
                 if 300 <= response.status_code < 400:
                     raise ValueError("redirect_not_allowed")
@@ -941,9 +1131,11 @@ class ModelProviderHttpGateway:
         *,
         api_url: str,
         api_key: str,
-        api_path: str = "/models",
+        api_path: str | None = None,
         timeout_seconds: float | None = None,
         max_items: int = _MODELS_MAX_ITEMS,
+        api_style: str = "chat_completions",
+        custom_headers: dict[str, str] | None = None,
     ) -> ProviderModelListResult:
         """拉取上游模型清单；失败只回报原因，不抛给调用方。
 
@@ -978,8 +1170,10 @@ class ModelProviderHttpGateway:
             return await self._request_models(
                 target=target,
                 api_key=api_key,
-                api_path=api_path,
+                api_path=api_path or _models_path(api_style, api_key),
                 timeout_seconds=remaining,
+                api_style=api_style,
+                custom_headers=custom_headers,
             )
 
         try:
@@ -1030,15 +1224,25 @@ def get_model_http_gateway() -> ModelProviderHttpGateway:
     return ModelProviderHttpGateway()
 
 
-def _public_values(provider: ModelProvider) -> dict:
+def _decrypt_headers(ciphertext: bytes | None) -> dict[str, str]:
+    if not ciphertext:
+        return {}
+    try:
+        decrypted = decrypt_secret_with_rotation(ciphertext).plaintext
+        value = json.loads(decrypted)
+    except (
+        ModelSecretConfigurationError,
+        ModelSecretDecryptionError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
+        return {}
+    if not isinstance(value, dict):
+        return {}
     return {
-        "name": provider.display_name,
-        "provider_type": provider.provider_type,
-        "api_url": provider.api_base_url,
-        "enabled": provider.is_enabled,
-        "has_api_key": bool(provider.api_key_ciphertext),
-        "key_mask": provider.api_key_mask,
-        "connection_status": provider.connection_status,
+        key: item
+        for key, item in value.items()
+        if isinstance(key, str) and isinstance(item, str)
     }
 
 
@@ -1047,12 +1251,68 @@ def _auditable_values(provider: ModelProvider) -> dict:
         "name": provider.display_name,
         "provider_type": provider.provider_type,
         "api_url": provider.api_base_url,
+        "api_style": provider.api_style,
         "enabled": provider.is_enabled,
         "connection_status": provider.connection_status,
     }
 
 
-def to_provider_response(provider: ModelProvider) -> ModelProviderResponse:
+
+def _encrypt_headers(headers: dict[str, str] | None) -> bytes:
+    return encrypt_secret(json.dumps(headers or {}, ensure_ascii=False, sort_keys=True))
+
+
+def _header_masks(headers: dict[str, str]) -> dict[str, str]:
+    return {key: "****" for key in headers}
+
+
+def _model_response(row: ModelProviderModel, *, source: str | None = None) -> ModelProviderModelResponse:
+    return ModelProviderModelResponse(
+        id=row.model_id,
+        display_name=row.display_name,
+        alias=row.alias,
+        context_window=row.context_window,
+        max_output_tokens=row.max_output_tokens,
+        thinking_levels=list(row.thinking_levels or ["off"]),
+        default_thinking_level=row.default_thinking_level,
+        supports_reasoning=row.supports_reasoning,
+        supports_chat=row.supports_chat,
+        supports_embeddings=row.supports_embeddings,
+        supports_images=row.supports_images,
+        supports_documents=row.supports_documents,
+        supports_tools=row.supports_tools,
+        supports_structured_output=row.supports_structured_output,
+        supports_temperature=row.supports_temperature,
+        available_for_subagents=row.available_for_subagents,
+        capabilities=dict(row.capabilities or {}),
+        source=source or row.source,
+    )
+
+
+async def _provider_model_rows(
+    db: AsyncSession, provider_id: uuid.UUID
+) -> list[ModelProviderModelResponse]:
+    rows = (
+        await db.scalars(
+            select(ModelProviderModel)
+            .where(ModelProviderModel.provider_id == provider_id)
+            .order_by(ModelProviderModel.created_at, ModelProviderModel.id)
+        )
+    ).all()
+    return [_model_response(row) for row in rows]
+
+
+async def _to_provider_response(
+    db: AsyncSession, provider: ModelProvider
+) -> ModelProviderResponse:
+    return to_provider_response(provider, await _provider_model_rows(db, provider.id))
+
+
+def to_provider_response(
+    provider: ModelProvider,
+    models: list[ModelProviderModelResponse] | None = None,
+) -> ModelProviderResponse:
+    headers = _decrypt_headers(provider.headers_ciphertext)
     return ModelProviderResponse(
         id=provider.id,
         name=provider.display_name,
@@ -1066,6 +1326,10 @@ def to_provider_response(provider: ModelProvider) -> ModelProviderResponse:
         version=provider.version,
         created_at=provider.created_at,
         updated_at=provider.updated_at,
+        api_style=provider.api_style,
+        models=models or [],
+        header_names=list(headers),
+        header_masks=_header_masks(headers),
     )
 
 
@@ -1088,13 +1352,81 @@ async def _ensure_unique_name(
 async def list_model_providers(db: AsyncSession) -> list[ModelProviderResponse]:
     providers = (
         await db.scalars(
-            select(ModelProvider).order_by(
-                ModelProvider.created_at,
-                ModelProvider.id,
-            )
+            select(ModelProvider).order_by(ModelProvider.created_at, ModelProvider.id)
         )
     ).all()
-    return [to_provider_response(provider) for provider in providers]
+    return [await _to_provider_response(db, provider) for provider in providers]
+
+
+def _model_from_input(
+    provider_id: uuid.UUID, config: ModelProviderModelInput
+) -> ModelProviderModel:
+    return ModelProviderModel(
+        provider_id=provider_id,
+        model_id=config.id,
+        display_name=config.display_name or config.id,
+        alias=config.alias,
+        context_window=config.context_window,
+        max_output_tokens=config.max_output_tokens,
+        thinking_levels=list(config.thinking_levels),
+        default_thinking_level=config.default_thinking_level,
+        supports_reasoning=config.supports_reasoning,
+        supports_chat=config.supports_chat,
+        supports_embeddings=config.supports_embeddings,
+        supports_images=config.supports_images,
+        supports_documents=config.supports_documents,
+        supports_tools=config.supports_tools,
+        supports_structured_output=config.supports_structured_output,
+        supports_temperature=config.supports_temperature,
+        available_for_subagents=config.available_for_subagents,
+        capabilities=dict(config.capabilities),
+        source=config.source,
+        is_configured=True,
+    )
+
+
+async def _replace_provider_models(
+    db: AsyncSession,
+    provider_id: uuid.UUID,
+    models: list[ModelProviderModelInput],
+) -> None:
+    existing = (
+        await db.scalars(
+            select(ModelProviderModel).where(ModelProviderModel.provider_id == provider_id)
+        )
+    ).all()
+    by_id = {row.model_id.casefold(): row for row in existing}
+    retained: set[uuid.UUID] = set()
+    for config in models:
+        row = by_id.get(config.id.casefold())
+        if row is None:
+            row = _model_from_input(provider_id, config)
+            db.add(row)
+            await db.flush()
+        else:
+            row.model_id = config.id
+            row.display_name = config.display_name or config.id
+            row.alias = config.alias
+            row.context_window = config.context_window
+            row.max_output_tokens = config.max_output_tokens
+            row.thinking_levels = list(config.thinking_levels)
+            row.default_thinking_level = config.default_thinking_level
+            row.supports_reasoning = config.supports_reasoning
+            row.supports_chat = config.supports_chat
+            row.supports_embeddings = config.supports_embeddings
+            row.supports_images = config.supports_images
+            row.supports_documents = config.supports_documents
+            row.supports_tools = config.supports_tools
+            row.supports_structured_output = config.supports_structured_output
+            row.supports_temperature = config.supports_temperature
+            row.available_for_subagents = config.available_for_subagents
+            row.capabilities = dict(config.capabilities)
+            row.source = config.source
+            row.is_configured = True
+        retained.add(row.id)
+    for row in existing:
+        if row.id not in retained:
+            await db.delete(row)
 
 
 async def create_model_provider(
@@ -1110,22 +1442,39 @@ async def create_model_provider(
         display_name=body.name,
         provider_type=body.provider_type,
         api_base_url=body.api_url,
+        api_style=body.api_style,
+        headers_ciphertext=_encrypt_headers(body.headers),
         api_key_ciphertext=encrypt_secret(body.api_key),
         api_key_mask=mask_secret(body.api_key),
         is_enabled=body.enabled,
         created_by=actor.user_id,
         updated_by=actor.user_id,
     )
+    # 兼容旧版 API：过去只传 model_name 时会直接创建题目向量草稿；新表结构要求
+    # binding 指向已配置模型，因此先把这个旧字段显式落成一条 legacy 向量模型。
+    model_configs = list(body.models)
+    if not model_configs and body.model_name is not None:
+        model_configs = [
+            ModelProviderModelInput(
+                id=body.model_name,
+                supports_chat=False,
+                supports_embeddings=True,
+                source="legacy",
+            )
+        ]
     try:
         async with db.begin_nested():
             db.add(provider)
             await db.flush()
-            db.add(_record_provider_revision(provider))
+            for config in model_configs:
+                db.add(_model_from_input(provider.id, config))
+            await db.flush()
+            db.add(await _record_provider_revision(db, provider))
             await db.flush()
     except IntegrityError as exc:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
-            "Model provider name already exists",
+            "Model provider name or model id already exists",
         ) from exc
     await append_audit_event(
         db,
@@ -1137,16 +1486,12 @@ async def create_model_provider(
             **build_changes({}, _auditable_values(provider)),
             "key_replaced": True,
             "key_mask": provider.api_key_mask,
+            "model_count": len(model_configs),
         },
     )
-    if body.model_name is not None:
-        # 延迟导入：model_bindings 依赖本模块的网关类型，模块级导入会形成循环。
-        from app.services.settings.model_bindings import (
-            create_question_embedding_draft,
-        )
+    if body.model_name is not None and not body.models:
+        from app.services.settings.model_bindings import create_question_embedding_draft
 
-        # 表单里的「题目向量模型」落到一条 question_embedding 草稿上；
-        # 服务商本身不存模型。切题模型由 question-split 草稿接口单独配置。
         await create_question_embedding_draft(
             db,
             body=QuestionEmbeddingDraftCreate(
@@ -1155,7 +1500,7 @@ async def create_model_provider(
             ),
             actor=actor,
         )
-    return to_provider_response(provider)
+    return await _to_provider_response(db, provider)
 
 
 async def _get_provider_for_update(
@@ -1326,6 +1671,8 @@ async def _probe_with_target(
     api_url: str,
     api_key: str,
     target: ProviderProbeTarget,
+    api_style: str = "chat_completions",
+    custom_headers: dict[str, str] | None = None,
 ) -> ProviderConnectionProbe:
     """按 target 选定的能力发起探测；密钥只发往该 provider 自己的地址。"""
 
@@ -1342,6 +1689,8 @@ async def _probe_with_target(
             api_path=target.api_path,
             timeout_seconds=target.timeout_seconds,
             max_attempts=target.max_attempts,
+            api_style=api_style,
+            custom_headers=custom_headers,
         )
     if target.kind == "embedding":
         assert target.model_name is not None
@@ -1355,11 +1704,15 @@ async def _probe_with_target(
             api_path=target.api_path,
             timeout_seconds=target.timeout_seconds,
             max_attempts=target.max_attempts,
+            api_style=api_style,
+            custom_headers=custom_headers,
         )
     return await gateway.probe_models(
         api_url=api_url,
         api_key=api_key,
         timeout_seconds=target.timeout_seconds,
+        api_style=api_style,
+        custom_headers=custom_headers,
     )
 
 
@@ -1385,6 +1738,8 @@ async def _get_provider_snapshot(
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
+        api_style=provider.api_style,
+        headers_ciphertext=provider.headers_ciphertext,
         version=provider.version,
         probe_target=probe_target,
     )
@@ -1566,6 +1921,8 @@ async def test_model_provider(
         api_url=snapshot.api_base_url,
         api_key=decrypted.plaintext,
         target=snapshot.probe_target,
+        api_style=snapshot.api_style,
+        custom_headers=_decrypt_headers(snapshot.headers_ciphertext),
     )
     provider = await _get_provider_for_update(
         db,
@@ -1583,7 +1940,7 @@ async def test_model_provider(
     if decrypted.needs_rotation:
         changes["key_reencrypted"] = True
         changes["key_mask"] = provider.api_key_mask
-    db.add(_record_provider_revision(provider))
+    db.add(await _record_provider_revision(db, provider))
     await db.flush()
     await _append_connection_test_audit(
         db,
@@ -1643,23 +2000,43 @@ async def probe_provider_draft(
 
 
 async def discover_provider_models(
+    db: AsyncSession,
     *,
     body: ModelProviderModelDiscoveryRequest,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderModelsResponse:
-    """用表单里的地址与密钥拉取模型清单，不落库。
-
-    界面在保存服务商之前就需要选模型，所以这里不依赖任何已存记录。
-    """
-
+    api_key = body.api_key or ""
+    headers = dict(body.headers or {})
+    if body.provider_id is not None:
+        provider = await db.get(ModelProvider, body.provider_id)
+        if provider is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+        if provider.api_base_url != body.api_url:
+            if not api_key:
+                return _to_models_response(
+                    ProviderModelListResult(
+                        status="failed",
+                        latency_ms=0,
+                        fetched_at=datetime.now(timezone.utc),
+                        failure_reason="api_key_required_for_changed_endpoint",
+                    )
+                )
+        elif not api_key:
+            api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
+        previous_headers = _decrypt_headers(provider.headers_ciphertext)
+        headers = {
+            key: previous_headers.get(key, value) if value == "****" else value
+            for key, value in headers.items()
+        }
     started_at = time.perf_counter()
     try:
         result = await gateway.list_models(
             api_url=body.api_url,
-            api_key=body.api_key,
+            api_key=api_key,
+            api_style=body.api_style,
+            custom_headers=headers,
         )
-    except BusinessError:
-        # 地址校验或 DNS 超时：界面仍可手工填模型名，因此按失败结果返回。
+    except (BusinessError, ModelSecretConfigurationError, ModelSecretDecryptionError):
         result = ProviderModelListResult(
             status="failed",
             latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
@@ -1686,6 +2063,8 @@ async def list_provider_models(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
     api_base_url = provider.api_base_url
     ciphertext = provider.api_key_ciphertext
+    api_style = provider.api_style
+    headers = _decrypt_headers(provider.headers_ciphertext)
     await db.commit()
     started_at = time.perf_counter()
     try:
@@ -1704,6 +2083,8 @@ async def list_provider_models(
         result = await gateway.list_models(
             api_url=api_base_url,
             api_key=decrypted.plaintext,
+            api_style=api_style,
+            custom_headers=headers,
         )
     except BusinessError:
         result = ProviderModelListResult(
@@ -1734,11 +2115,18 @@ async def update_model_provider(
         assert body.api_key is not None
         # 换钥同样按该 provider 实际关联的模型探测：用错模型会让新密钥
         # 被误判为无效，从而保留旧密钥。密钥只发往本 provider 的地址。
+        snapshot_headers = _decrypt_headers(snapshot.headers_ciphertext)
+        request_headers = {
+            key: snapshot_headers.get(key, value) if value == "****" else value
+            for key, value in (body.headers or snapshot_headers).items()
+        }
         probe = await _probe_with_target(
             gateway,
             api_url=body.api_url or snapshot.api_base_url,
             api_key=body.api_key,
             target=snapshot.probe_target,
+            api_style=body.api_style or snapshot.api_style,
+            custom_headers=request_headers,
         )
     elif body.api_url is not None:
         await gateway.resolve_target(body.api_url)
@@ -1763,7 +2151,7 @@ async def update_model_provider(
         if decrypted.needs_rotation:
             changes["key_reencrypted"] = True
             changes["key_mask"] = provider.api_key_mask
-        db.add(_record_provider_revision(provider))
+        db.add(await _record_provider_revision(db, provider))
         await db.flush()
         await _append_connection_test_audit(
             db,
@@ -1776,7 +2164,7 @@ async def update_model_provider(
         )
         await db.refresh(provider)
         return ProviderUpdateResult(
-            provider=to_provider_response(provider),
+            provider=await _to_provider_response(db, provider),
             connection_test=_connection_test_response(
                 probe,
                 version=provider.version,
@@ -1788,6 +2176,27 @@ async def update_model_provider(
         provider.display_name = body.name
     if body.api_url is not None:
         provider.api_base_url = body.api_url
+    if body.api_style is not None:
+        provider.api_style = body.api_style
+    if body.clear_headers:
+        provider.headers_ciphertext = _encrypt_headers({})
+    elif body.headers is not None:
+        previous_headers = _decrypt_headers(provider.headers_ciphertext)
+        merged_headers = {
+            key: previous_headers.get(key, value) if value == "****" else value
+            for key, value in body.headers.items()
+        }
+        provider.headers_ciphertext = _encrypt_headers(merged_headers)
+    if body.models is not None:
+        effective_style = body.api_style or provider.api_style
+        if effective_style in {"responses", "anthropic_messages"} and any(
+            model.supports_embeddings for model in body.models
+        ):
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                f"{effective_style} does not support embedding models",
+            )
+        await _replace_provider_models(db, provider.id, body.models)
     if body.replace_api_key:
         assert body.api_key is not None
         provider.api_key_ciphertext = encrypt_secret(body.api_key)
@@ -1821,7 +2230,7 @@ async def update_model_provider(
             changes=build_changes(old_values, _auditable_values(provider)),
             target=snapshot.probe_target,
         )
-    db.add(_record_provider_revision(provider))
+    db.add(await _record_provider_revision(db, provider))
     await db.flush()
     await append_audit_event(
         db,
@@ -1833,7 +2242,7 @@ async def update_model_provider(
     )
     await db.refresh(provider)
     return ProviderUpdateResult(
-        provider=to_provider_response(provider),
+        provider=await _to_provider_response(db, provider),
         connection_test=(
             None
             if probe is None
@@ -1910,7 +2319,7 @@ async def disable_model_provider(
         if decrypted is not None and decrypted.needs_rotation:
             changes["key_reencrypted"] = True
             changes["key_mask"] = provider.api_key_mask
-        db.add(_record_provider_revision(provider))
+        db.add(await _record_provider_revision(db, provider))
         await db.flush()
         await append_audit_event(
             db,
@@ -1921,7 +2330,7 @@ async def disable_model_provider(
             changes=changes,
         )
         await db.refresh(provider)
-    return to_provider_response(provider)
+    return await _to_provider_response(db, provider)
 
 
 async def delete_model_provider(

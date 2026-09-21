@@ -17,6 +17,7 @@ from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
+from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
@@ -47,6 +48,7 @@ __all__ = [
     "ModelBinding",
     "ModelBindingStatus",
     "ModelProvider",
+    "ModelProviderModel",
     "ModelProviderRevision",
     "Paper",
     "PaperQuestion",

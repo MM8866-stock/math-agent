@@ -349,11 +349,12 @@ async def post_model_provider_discover_models(
         parse_model_provider_model_discovery
     ),
     gateway=Depends(get_model_http_gateway),
+    db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """保存前拉取上游模型清单：只用表单里的地址与密钥，不落库。"""
+    """保存前拉取上游模型清单；已保存密钥始终留在后端。"""
 
-    return await discover_provider_models(body=body, gateway=gateway)
+    return await discover_provider_models(db, body=body, gateway=gateway)
 
 
 @router.get(

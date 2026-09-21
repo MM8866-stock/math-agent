@@ -118,6 +118,94 @@ def _normalize_api_key(value: str) -> str:
     return normalized
 
 
+API_STYLES = (
+    "chat_completions",
+    "responses",
+    "anthropic_messages",
+    "google_generative_ai",
+)
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+_RESERVED_HEADERS = {
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+}
+
+
+def _validate_headers(value: dict[str, str] | None) -> dict[str, str] | None:
+    if value is None:
+        return None
+    if len(value) > 64:
+        raise ValueError("headers must contain at most 64 entries")
+    normalized: dict[str, str] = {}
+    for raw_key, raw_value in value.items():
+        key = raw_key.strip()
+        if not key or any(
+            not (char.isalnum() or char in "!#$%&'*+-.^_`|~") for char in key
+        ):
+            raise ValueError("header names must be valid HTTP field names")
+        if key.lower() in _RESERVED_HEADERS:
+            raise ValueError(f"header is reserved: {key}")
+        if "\r" in raw_value or "\n" in raw_value or len(raw_value) > 4096:
+            raise ValueError("header values must not contain newlines and may be at most 4096 characters")
+        normalized[key] = raw_value
+    return normalized
+
+
+class ModelProviderModelInput(_StrictSettingsModel):
+    """A provider-owned model configuration; no catalog data is implied."""
+
+    id: str = Field(max_length=256, strict=True)
+    display_name: str | None = Field(default=None, max_length=256, strict=True)
+    alias: str | None = Field(default=None, max_length=128, strict=True)
+    context_window: int = Field(default=8192, ge=1, le=4_000_000, strict=True)
+    max_output_tokens: int = Field(default=4096, ge=1, le=1_000_000, strict=True)
+    thinking_levels: list[Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]] = Field(default_factory=lambda: ["off"])
+    default_thinking_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    supports_reasoning: bool = False
+    supports_chat: bool = True
+    supports_embeddings: bool = False
+    supports_images: bool | None = None
+    supports_documents: bool | None = None
+    supports_tools: bool = False
+    supports_structured_output: bool = False
+    supports_temperature: bool = True
+    available_for_subagents: bool = False
+    capabilities: dict[str, object] = Field(default_factory=dict)
+    source: Literal["remote", "custom", "legacy"] = "custom"
+
+    @field_validator("id", "display_name", "alias")
+    @classmethod
+    def validate_model_strings(cls, value: str | None, info):
+        if value is None:
+            return None
+        return _strip_non_empty(value, field_name=info.field_name)
+
+    @model_validator(mode="after")
+    def validate_model_capabilities(self):
+        if not self.supports_chat and not self.supports_embeddings:
+            raise ValueError("a model must support chat or embeddings")
+        self.thinking_levels = list(dict.fromkeys(self.thinking_levels))
+        if not self.supports_reasoning:
+            self.thinking_levels = ["off"]
+            self.default_thinking_level = "off"
+        elif (
+            self.default_thinking_level is not None
+            and self.default_thinking_level not in self.thinking_levels
+        ):
+            raise ValueError("default_thinking_level must be included in thinking_levels")
+        return self
+
+
+class ModelProviderModelResponse(ModelProviderModelInput):
+    source: Literal["remote", "cache", "custom", "legacy"] = "custom"
+
+
 class ModelProviderCreate(_StrictSettingsModel):
     """新建服务商；model_name 专指「题目向量」用途的模型。
 
@@ -130,9 +218,12 @@ class ModelProviderCreate(_StrictSettingsModel):
     provider_type: str = Field(default="custom", max_length=64, strict=True)
     api_url: str = Field(max_length=2048, strict=True)
     api_key: str = Field(min_length=8, max_length=4096, strict=True)
-    # 题目向量模型（可选）：填写即创建 question_embedding 草稿。
+    # Legacy convenience input; configured model records are the source of truth.
     model_name: str | None = Field(default=None, max_length=256, strict=True)
     enabled: bool = True
+    api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] = "chat_completions"
+    headers: dict[str, str] | None = None
+    models: list[ModelProviderModelInput] = Field(default_factory=list, max_length=500)
 
     @field_validator("name", "provider_type")
     @classmethod
@@ -156,6 +247,23 @@ class ModelProviderCreate(_StrictSettingsModel):
     def validate_api_url(cls, value: str) -> str:
         return _normalize_api_url(value)
 
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, value):
+        return _validate_headers(value)
+
+    @model_validator(mode="after")
+    def validate_provider_models(self):
+        if not self.models and self.model_name is None:
+            raise ValueError("at least one configured model is required")
+        ids = [model.id.casefold() for model in self.models]
+        if len(ids) != len(set(ids)):
+            raise ValueError("configured model ids must be unique")
+        if self.api_style in {"responses", "anthropic_messages"} and any(
+            model.supports_embeddings for model in self.models
+        ):
+            raise ValueError(f"{self.api_style} does not support embeddings")
+        return self
 
 class ModelProviderUpdate(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
@@ -169,6 +277,10 @@ class ModelProviderUpdate(_StrictSettingsModel):
     )
     replace_api_key: bool = False
     confirm_replace_api_key: bool = False
+    api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] | None = None
+    headers: dict[str, str] | None = None
+    models: list[ModelProviderModelInput] | None = Field(default=None, max_length=500)
+    clear_headers: bool = False
 
     @field_validator("name")
     @classmethod
@@ -191,6 +303,11 @@ class ModelProviderUpdate(_StrictSettingsModel):
             return None
         return _normalize_api_key(value)
 
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, value):
+        return _validate_headers(value)
+
     @model_validator(mode="after")
     def validate_key_replacement(self):
         if self.replace_api_key:
@@ -202,8 +319,30 @@ class ModelProviderUpdate(_StrictSettingsModel):
             raise ValueError("api_key requires replace_api_key=true")
         elif self.confirm_replace_api_key:
             raise ValueError("confirm_replace_api_key requires replace_api_key=true")
-        if self.name is None and self.api_url is None and not self.replace_api_key:
+        if (
+            self.name is None
+            and self.api_url is None
+            and self.api_style is None
+            and self.headers is None
+            and self.models is None
+            and not self.clear_headers
+            and not self.replace_api_key
+        ):
             raise ValueError("at least one provider field must be changed")
+        return self
+
+    @model_validator(mode="after")
+    def validate_model_ids(self):
+        if self.models is not None:
+            if not self.models:
+                raise ValueError("at least one configured model is required")
+            ids = [model.id.casefold() for model in self.models]
+            if len(ids) != len(set(ids)):
+                raise ValueError("configured model ids must be unique")
+            if self.api_style in {"responses", "anthropic_messages"} and any(
+                model.supports_embeddings for model in self.models
+            ):
+                raise ValueError(f"{self.api_style} does not support embeddings")
         return self
 
 
@@ -224,6 +363,10 @@ class ModelProviderResponse(_StrictSettingsModel):
     version: int
     created_at: datetime
     updated_at: datetime
+    api_style: str
+    models: list[ModelProviderModelResponse]
+    header_names: list[str]
+    header_masks: dict[str, str]
 
 
 class ModelProviderTestResponse(_StrictSettingsModel):
@@ -281,12 +424,20 @@ class ModelProviderModelDiscoveryRequest(_StrictSettingsModel):
     """按表单里的地址与密钥拉取上游模型列表；不落库。"""
 
     api_url: str = Field(max_length=2048, strict=True)
-    api_key: str = Field(min_length=8, max_length=4096, strict=True)
+    api_key: str | None = Field(default=None, max_length=4096, strict=True)
+    api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] = "chat_completions"
+    headers: dict[str, str] | None = None
+    provider_id: uuid.UUID | None = None
 
     @field_validator("api_key")
     @classmethod
-    def validate_api_key(cls, value: str) -> str:
-        return _normalize_api_key(value)
+    def validate_api_key(cls, value: str | None) -> str | None:
+        return _normalize_api_key(value) if value is not None and value.strip() else None
+
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, value):
+        return _validate_headers(value)
 
     @field_validator("api_url")
     @classmethod
@@ -295,11 +446,27 @@ class ModelProviderModelDiscoveryRequest(_StrictSettingsModel):
 
 
 class ModelProviderModelItem(_StrictSettingsModel):
-    """上游模型列表里的一项；只保留界面需要的字段。"""
+    """公开的模型发现项；不包含任何密钥或敏感请求头。"""
 
     id: str
     owned_by: str | None = None
-
+    display_name: str | None = None
+    alias: str | None = None
+    context_window: int = 8192
+    max_output_tokens: int = 4096
+    thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
+    default_thinking_level: str | None = None
+    supports_reasoning: bool = False
+    supports_chat: bool = True
+    supports_embeddings: bool = False
+    supports_images: bool | None = None
+    supports_documents: bool | None = None
+    supports_tools: bool = False
+    supports_structured_output: bool = False
+    supports_temperature: bool = True
+    available_for_subagents: bool = False
+    capabilities: dict[str, object] = Field(default_factory=dict)
+    source: Literal["remote", "cache", "custom", "legacy"] = "remote"
 
 class ModelProviderModelsResponse(_StrictSettingsModel):
     status: Literal["success", "failed"]

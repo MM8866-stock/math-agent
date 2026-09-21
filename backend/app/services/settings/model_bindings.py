@@ -16,9 +16,10 @@ from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
 from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.import_job import ImportJob, ImportJobStatus
+from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
-from app.models.audit_event import AuditEvent
+from app.models.model_provider_model import ModelProviderModel
 from app.models.question_embedding import QuestionEmbedding
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
@@ -55,6 +56,8 @@ class BindingTestSnapshot:
     provider_version: int
     api_base_url: str
     api_key: str
+    api_style: str
+    custom_headers: dict[str, str]
     model_name: str
     parameters: dict
     test_token: uuid.UUID
@@ -212,6 +215,55 @@ def _audit_evidence(
     return evidence
 
 
+async def _configured_model(
+    db: AsyncSession,
+    *,
+    provider: ModelProvider,
+    model_name: str,
+    capability: str,
+) -> ModelProviderModel:
+    model = await db.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == provider.id,
+            ModelProviderModel.model_id == model_name,
+            ModelProviderModel.is_configured.is_(True),
+        )
+    )
+    if model is None:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Model must be configured on the selected provider",
+        )
+    supported = (
+        model.supports_embeddings if capability == "embedding" else model.supports_chat
+    )
+    if not supported:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            f"Model does not support {capability}",
+        )
+    if capability == "embedding" and provider.api_style in {
+        "responses",
+        "anthropic_messages",
+    }:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            f"{provider.api_style} does not support embeddings",
+        )
+    return model
+
+
+def _chat_model_parameters(model: ModelProviderModel) -> dict[str, object]:
+    return {
+        "context_window": model.context_window,
+        "max_output_tokens": min(model.max_output_tokens, 32768),
+        "thinking_levels": list(model.thinking_levels or ["off"]),
+        "default_thinking_level": model.default_thinking_level,
+        "supports_reasoning": model.supports_reasoning,
+        "supports_temperature": model.supports_temperature,
+    }
+
+
 async def create_question_embedding_draft(
     db: AsyncSession,
     *,
@@ -231,6 +283,21 @@ async def create_question_embedding_draft(
             ErrorCode.VERSION_CONFLICT,
             "Model provider must be enabled before creating a binding draft",
         )
+    model = await _configured_model(
+        db,
+        provider=provider,
+        model_name=body.model_name,
+        capability="embedding",
+    )
+    max_input_tokens = min(model.context_window, 32768)
+    parameters = {
+        **body.parameters.model_dump(mode="json"),
+        "max_input_tokens": max_input_tokens,
+        "batch_token_budget": max(
+            body.parameters.batch_token_budget,
+            max_input_tokens,
+        ),
+    }
     latest_version = await db.scalar(
         select(func.max(ModelBinding.config_version)).where(
             ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE
@@ -242,7 +309,7 @@ async def create_question_embedding_draft(
         purpose=QUESTION_EMBEDDING_PURPOSE,
         provider_id=provider.id,
         model_name=body.model_name,
-        parameters=body.parameters.model_dump(mode="json"),
+        parameters=parameters,
         embedding_version=(
             f"{body.parameters.vector_text_version}:binding:{binding_id}"
         ),
@@ -298,6 +365,16 @@ async def create_question_split_draft(
             ErrorCode.VERSION_CONFLICT,
             "Model provider must be enabled before creating a binding draft",
         )
+    model = await _configured_model(
+        db,
+        provider=provider,
+        model_name=body.model_name,
+        capability="chat",
+    )
+    parameters = {
+        **body.parameters.model_dump(mode="json"),
+        **_chat_model_parameters(model),
+    }
     latest_version = await db.scalar(
         select(func.max(ModelBinding.config_version)).where(
             ModelBinding.purpose == QUESTION_SPLIT_PURPOSE
@@ -309,7 +386,7 @@ async def create_question_split_draft(
         purpose=QUESTION_SPLIT_PURPOSE,
         provider_id=provider.id,
         model_name=body.model_name,
-        parameters=body.parameters.model_dump(mode="json"),
+        parameters=parameters,
         config_version=(latest_version or 0) + 1,
         status=ModelBindingStatus.draft,
         created_by=actor.user_id,
