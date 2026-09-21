@@ -7,7 +7,7 @@
 在主工作树执行：
 
 ```bash
-export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端需要 Node 24
+export PATH="$(brew --prefix node@24)/bin:$PATH"   # 推荐基线 Node 24（最低 20.9.0）
 ./scripts/dev-services.sh start                    # PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移时必须
 ./scripts/app-services.sh restart                  # 应用四进程
@@ -35,11 +35,13 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
 - CI 门禁见 `.github/workflows/ci.yml`（`dev` 分支只保留 lint、Alembic 迁移校验与前端 build，无测试门禁）；
   联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
-- 环境不做不必要的硬性限制，能跑起来即可：Python 3.12+；Node.js 使用 Next.js 支持的
-  20.19–20.x、22.12–22.x 或 24+，npm 使用对应版本。PostgreSQL 与 Redis 用 Docker、
-  Homebrew 或已有实例都行，连接信息以 `backend/.env` 为准。`scripts/dev-services.sh`、
-  `scripts/native-env.sh` 与 `scripts/app-services.sh` 是主工作树的标准入口；版本诊断失败
-  时可以根据具体原因直接手工启动服务与应用。
+- 环境要求分两档。最低要求：Python ≥ 3.12、Node ≥ 20.9.0、npm ≥ 10，不满足会被 doctor 判
+  FAIL；Node 的 20.9.0 下界来自 Next.js 自身的 `engines.node: ">=20.9.0"`，不是仓库额外
+  加的限制。推荐基线：Python 3.14、Node 24、npm 11，由 CI（`.github/workflows/ci.yml`）与
+  `.python-version`、`.nvmrc` 钉住，本机开发不要求一致，doctor 只在括号里提示。
+  PostgreSQL 与 Redis 用 Docker、Homebrew 或已有实例都行，连接信息以 `backend/.env` 为准。
+  `scripts/dev-services.sh`、`scripts/native-env.sh` 与 `scripts/app-services.sh` 是主工作树
+  的标准入口；版本诊断失败时可以根据具体原因直接手工启动服务与应用。
 - 开发工作树默认只写代码并做类型检查与 lint，不起服务。确实需要在开发工作树手工试用时，先在主
   工作树 `./scripts/app-services.sh stop`，用完再回主工作树重新部署，避免两套服务共用同一套
   PostgreSQL / Redis。

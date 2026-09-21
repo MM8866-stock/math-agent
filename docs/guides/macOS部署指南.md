@@ -9,8 +9,8 @@ Docker Desktop 只运行 PostgreSQL 16 + pgvector 与 Redis 7。全应用 Compos
 
 ## 快速准备
 
-推荐使用 Python 3.14、Node 24 和 npm 11；本机实际只需满足 Python 3.12+，以及
-Next.js 支持的 Node 版本（20.19–20.x、22.12–22.x 或 24+）和配套 npm。
+最低要求是 Python 3.12、Node 20.9.0 和 npm 10（doctor 按这条线判 FAIL）；推荐基线是
+Python 3.14、Node 24 和 npm 11，CI 与 `.python-version`、`.nvmrc` 钉住这一档，本机不要求一致。
 PostgreSQL/Redis 可由 Docker、Homebrew 或已有实例提供。Playwright 1.60.0 只在
 ZJW/E2E 流程中需要。仓库不会自动修改 Homebrew、npm/pip 全局配置、Docker daemon、
 Keychain 或 macOS 权限。
@@ -52,7 +52,7 @@ Redis 与 8000 / 3000 端口全仓库共用一套，两个工作树同时起服�
 
 ```bash
 cd /Users/mac/Documents/project/MathAgent           # 主工作树
-export PATH="$(brew --prefix node@24)/bin:$PATH"    # 前端需要 Node 24（frontend/package.json engines）
+export PATH="$(brew --prefix node@24)/bin:$PATH"    # 切到推荐基线 Node 24（最低 20.9.0）
 ./scripts/dev-services.sh start                     # 基础设施 PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..
 ./scripts/app-services.sh restart                   # api、worker、beat、web 全部重启
@@ -90,13 +90,13 @@ cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --
 | 现象 | 处理 |
 | --- | --- |
 | 报 `依赖服务未就绪：PostgreSQL(5432)` / `Redis(6379)` | 先 `./scripts/dev-services.sh start`，并确认容器 healthy |
-| web 起不来，日志里 Node 版本不满足 engines | PATH 未指向 Node 24：`export PATH="$(brew --prefix node@24)/bin:$PATH"` 后重跑 |
+| web 起不来，日志里 Next.js 报 Node 版本过低，或 `node: command not found` | 当前 shell 的 Node 低于 20.9.0 或 PATH 里没有 node：`export PATH="$(brew --prefix node@24)/bin:$PATH"` 后重跑。仓库没有 `.npmrc`，`engine-strict` 缺省 false，`npm install` 遇到 engines 不匹配只打印 `npm warn EBADENGINE` 并以 0 退出，`npm run dev` 更不校验 engines，所以 engines 不匹配本身不会让 web 起不来 |
 | `docker: command not found` | Docker Desktop 未启动或 CLI 软链接失效；从 `/Applications` 启动 Docker Desktop，`docker info` 应通过 |
 | 端口 8000 / 3000 被占用 | 主工作树部署前这两个端口应当是空的。先 `lsof -nP -iTCP:3000 -sTCP:LISTEN -t` 取 pid，再用 `ps -o command= -p <pid>` 与 `lsof -a -p <pid> -d cwd` 确认归属；归属某个开发工作树时，到那个工作树执行 `./scripts/app-services.sh stop`，不要在主工作树靠 `stop` 的端口兜底去杀（它只按端口回收、不校验归属） |
 | 开发工作树里误起了服务 | 到该工作树 `./scripts/app-services.sh stop`，确认它的 `.runtime/pids` 已空，再回主工作树 `restart`；两套 worker/beat 并存期间可能已重复消费任务，顺手查 `.runtime/logs/worker.log` |
 | `backend/.venv`、`frontend/node_modules` 缺失 | 先 `./scripts/native-env.sh bootstrap`；前端在 `frontend` 下 `npm install` |
 | 改完代码行为没变 | api 带 `--reload` 会自愈，worker/beat 不会：至少 `./scripts/app-services.sh restart worker beat` |
-| `dev-services.sh start` 返回非 0 但容器已 healthy | 该命令末尾会跑 `native-env.sh doctor`，任一项 FAIL 就返回非 0（例如 PATH 未指向 Node 24）；按 doctor 输出逐项处理即可，不必重启容器 |
+| `dev-services.sh start` 返回非 0 但容器已 healthy | 该命令末尾会跑 `native-env.sh doctor`，任一项 FAIL 就返回非 0（例如 Node 低于 20.9.0）；按 doctor 输出逐项处理即可，不必重启容器 |
 
 结束应用用 `./scripts/app-services.sh stop`；基础设施使用 `./scripts/dev-services.sh stop`，
 不得执行 `docker compose down -v`。
