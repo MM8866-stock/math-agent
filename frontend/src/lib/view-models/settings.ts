@@ -56,14 +56,24 @@ const bindingStatusViews: Record<string, BindingStatusView> = {
   retired: { label: '已停用', dotClass: 'bg-slate-400', badgeClass: 'bg-slate-100 text-slate-700' },
 }
 
+const pausedBindingStatusView: BindingStatusView = {
+  label: '已停用',
+  dotClass: 'bg-amber-500',
+  badgeClass: 'bg-amber-50 text-amber-800',
+}
+
 const failedBindingStatusView: BindingStatusView = {
   label: '失败',
   dotClass: 'bg-red-500',
   badgeClass: 'bg-red-50 text-red-800',
 }
 
-export function toBindingStatusView(status: string, isCurrent: boolean): BindingStatusView {
-  if (isCurrent) return bindingStatusViews.active
+export function toBindingStatusView(
+  status: string,
+  isCurrent: boolean,
+  enabled = true,
+): BindingStatusView {
+  if (isCurrent) return enabled ? bindingStatusViews.active : pausedBindingStatusView
   return bindingStatusViews[status] || failedBindingStatusView
 }
 

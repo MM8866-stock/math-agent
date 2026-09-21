@@ -20,6 +20,7 @@ from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
+from app.models.question import Question
 from app.models.question_embedding import QuestionEmbedding
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
@@ -507,6 +508,59 @@ async def activate_question_split_binding(
     await db.refresh(new_binding)
     return to_binding_response(new_binding)
 
+async def set_model_binding_enabled(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    expected_version: int,
+    enabled: bool,
+    actor: Identity,
+) -> ModelBindingResponse:
+    """停用或恢复当前生效的配置，用于临时暂停该用途的模型调用。
+
+    停用只改 is_enabled，不改 status：配置仍是该用途的生效版本，向量与历史记录
+    全部保留，可随时恢复；停用期间新建导入会被 MODEL_NOT_CONFIGURED 拒绝，相似
+    检索与查重报可重试错误。不改成 status=retired 是因为「有题目但没有生效向量
+    配置」时无法安全激活任何新配置：向量重建需要一个可切换的旧版本。
+    """
+
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.config_version != expected_version:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding version conflict",
+            details={"current_version": binding.config_version},
+        )
+    if binding.status is not ModelBindingStatus.active:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Only the active model binding can be paused or resumed",
+            details={"current_status": binding.status.value},
+        )
+    previous = binding.is_enabled
+    binding.is_enabled = enabled
+    binding.updated_by = actor.user_id
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.enabled" if enabled else "model_binding.disabled",
+        actor=actor,
+        changes={"is_enabled": {"old": previous, "new": enabled}},
+        evidence=_audit_evidence(binding, status=binding.status.value),
+    )
+    await db.commit()
+    await db.refresh(binding)
+    return to_binding_response(binding)
+
 
 async def delete_unactivated_model_binding(
     db: AsyncSession,
@@ -515,7 +569,7 @@ async def delete_unactivated_model_binding(
     expected_version: int,
     actor: Identity,
 ) -> None:
-    """删除未启用或已停用的向量配置版本及其存储数据。"""
+    """删除未启用、生效中或已停用的配置版本及其存储数据。"""
 
     binding = await db.scalar(
         select(ModelBinding)
@@ -536,12 +590,28 @@ async def delete_unactivated_model_binding(
         ModelBindingStatus.ready,
         ModelBindingStatus.failed,
         ModelBindingStatus.retired,
+        ModelBindingStatus.active,
     }:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
-            "Only unused or retired model bindings can be deleted",
+            "Only unused, active or retired model bindings can be deleted",
             details={"current_status": binding.status.value},
         )
+
+    if (
+        binding.status is ModelBindingStatus.active
+        and binding.purpose == QUESTION_EMBEDDING_PURPOSE
+    ):
+        # 题库已有题目时删掉唯一的生效向量配置，重建流程会失去可切换的旧版本，
+        # 之后任何新配置都无法激活，题库会永久停在无向量状态。此时必须先启用替代
+        # 配置，让本版本转为已停用再删除。
+        question_count = await db.scalar(select(func.count(Question.id))) or 0
+        if question_count:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Active embedding binding with existing questions cannot be deleted",
+                details={"question_count": question_count},
+            )
 
     # 已先锁定 binding；不要再锁 rebuild 行，避免 worker 先锁任务后锁绑定形成死锁。
     rebuilds = list(
@@ -576,13 +646,19 @@ async def delete_unactivated_model_binding(
             "Model binding is referenced by an active embedding rebuild",
             details={"rebuild_id": str(active_rebuild.id)},
         )
-    if binding.status is not ModelBindingStatus.retired and rebuilds:
+    # 生效中与已停用的版本都允许连同历史数据一起删除；未生效版本若已有重建
+    # 记录，说明它属于某次未完成的切换，必须先清理，不能直接删除。
+    cleanup_history = binding.status in {
+        ModelBindingStatus.retired,
+        ModelBindingStatus.active,
+    }
+    if not cleanup_history and rebuilds:
         raise BusinessError(
             ErrorCode.RESOURCE_IN_USE,
             "Model binding has an embedding rebuild history",
         )
 
-    if binding.status is ModelBindingStatus.retired:
+    if cleanup_history:
         referenced_job = await db.scalar(
             select(ImportJob.id)
             .where(
@@ -633,7 +709,7 @@ async def delete_unactivated_model_binding(
     ).rowcount or 0
     deleted_failures = 0
     deleted_rebuilds = 0
-    if binding.status is ModelBindingStatus.retired:
+    if cleanup_history:
         deleted_failures = (
             await db.execute(
                 delete(EmbeddingRefreshFailure).where(

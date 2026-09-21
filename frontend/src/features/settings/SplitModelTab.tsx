@@ -6,6 +6,8 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   activateModelBinding,
   createQuestionSplitDraft,
+  deactivateModelBinding,
+  reactivateModelBinding,
   deleteModelBinding,
   testModelBinding,
   type ModelBindingDto,
@@ -17,6 +19,8 @@ import { toBindingStatusView } from '@/lib/view-models/settings'
 
 type ConfirmAction =
   | { kind: 'activate'; binding: ModelBindingDto }
+  | { kind: 'deactivate'; binding: ModelBindingDto }
+  | { kind: 'reactivate'; binding: ModelBindingDto }
   | { kind: 'delete'; binding: ModelBindingDto }
   | null
 
@@ -110,6 +114,16 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
     if (succeeded) setConfirmation(null)
   }
 
+  const deactivate = async (binding: ModelBindingDto) => {
+    const succeeded = await run(() => deactivateModelBinding(binding.id, binding.config_version))
+    if (succeeded) setConfirmation(null)
+  }
+
+  const reactivate = async (binding: ModelBindingDto) => {
+    const succeeded = await run(() => reactivateModelBinding(binding.id, binding.config_version))
+    if (succeeded) setConfirmation(null)
+  }
+
   const deleteBinding = async (binding: ModelBindingDto) => {
     const succeeded = await run(() => deleteModelBinding(binding.id, binding.config_version))
     if (succeeded) setConfirmation(null)
@@ -118,6 +132,8 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
   const confirm = async () => {
     if (!confirmation) return
     if (confirmation.kind === 'activate') await activate(confirmation.binding)
+    if (confirmation.kind === 'deactivate') await deactivate(confirmation.binding)
+    if (confirmation.kind === 'reactivate') await reactivate(confirmation.binding)
     if (confirmation.kind === 'delete') await deleteBinding(confirmation.binding)
   }
 
@@ -159,6 +175,8 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
             busy={busy}
             onTest={() => void run(() => testModelBinding(binding.id, binding.config_version))}
             onActivate={() => setConfirmation({ kind: 'activate', binding })}
+            onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
+            onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
             onDelete={() => setConfirmation({ kind: 'delete', binding })}
           />
         )) : (
@@ -246,6 +264,8 @@ function BindingRow({
   busy,
   onTest,
   onActivate,
+  onDeactivate,
+  onReactivate,
   onDelete,
 }: {
   binding: ModelBindingDto
@@ -253,10 +273,12 @@ function BindingRow({
   busy: boolean
   onTest: () => void
   onActivate: () => void
+  onDeactivate: () => void
+  onReactivate: () => void
   onDelete: () => void
 }) {
-  const status = toBindingStatusView(binding.status, isCurrent)
-  const isDeletable = ['draft', 'ready', 'failed', 'retired'].includes(binding.status)
+  const status = toBindingStatusView(binding.status, isCurrent, binding.enabled)
+  const isDeletable = ['draft', 'ready', 'failed', 'retired', 'active'].includes(binding.status)
 
   return (
     <article className={`flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-slate-200 px-5 py-4 last:border-b-0 ${isCurrent ? 'bg-blue-50/60 ring-1 ring-inset ring-blue-500' : ''}`}>
@@ -269,7 +291,8 @@ function BindingRow({
         <p className="mt-1 text-sm text-slate-600">配置版本 {binding.config_version}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {isCurrent ? <span className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-slate-500">使用中</span> : null}
+        {isCurrent && binding.enabled ? <button type="button" disabled={busy} onClick={onDeactivate} className="rounded-lg border border-amber-200 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-40">停用</button> : null}
+        {isCurrent && !binding.enabled ? <button type="button" disabled={busy} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {binding.status === 'draft' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
         {binding.status === 'failed' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
         {binding.status === 'ready' ? <button type="button" disabled={busy} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
@@ -289,10 +312,30 @@ function getConfirmationContent(confirmation: ConfirmAction) {
       danger: false,
     }
   }
+  if (confirmation?.kind === 'deactivate') {
+    return {
+      title: '停用此切题模型？',
+      description: '停用后新建导入会因没有可用切题模型而被拒绝；配置与历史记录保留，随时可恢复。',
+      confirmLabel: '确认停用',
+      busyLabel: '正在停用',
+      danger: true,
+    }
+  }
+  if (confirmation?.kind === 'reactivate') {
+    return {
+      title: '恢复此切题模型？',
+      description: '恢复后立即对后续导入任务生效。',
+      confirmLabel: '确认启用',
+      busyLabel: '正在启用',
+      danger: false,
+    }
+  }
   if (confirmation?.kind === 'delete') {
     return {
       title: '删除此配置？',
-      description: '此操作会删除该切题模型配置版本，无法恢复。',
+      description: confirmation.binding.status === 'active'
+        ? '该配置正在使用中；删除后新建导入将无法切题，配置版本与历史记录会被删除，无法恢复。'
+        : '此操作会删除该切题模型配置版本，无法恢复。',
       confirmLabel: '确认删除',
       busyLabel: '正在删除',
       danger: true,

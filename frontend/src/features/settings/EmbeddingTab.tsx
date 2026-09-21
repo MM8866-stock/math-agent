@@ -7,6 +7,8 @@ import {
   activateModelBinding,
   cancelEmbeddingRebuild,
   createEmbeddingDraft,
+  deactivateModelBinding,
+  reactivateModelBinding,
   deleteEmbeddingVectors,
   deleteModelBinding,
   getEmbeddingRebuild,
@@ -36,6 +38,8 @@ const REBUILD_STATUS_ORDER: Record<string, number> = {
 
 type ConfirmAction =
   | { kind: 'activate'; binding: ModelBindingDto }
+  | { kind: 'deactivate'; binding: ModelBindingDto }
+  | { kind: 'reactivate'; binding: ModelBindingDto }
   | { kind: 'delete'; binding: ModelBindingDto }
   | { kind: 'cleanup'; binding: ModelBindingDto }
   | null
@@ -281,6 +285,16 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     if (succeeded) setConfirmation(null)
   }
 
+  const deactivate = async (binding: ModelBindingDto) => {
+    const succeeded = await run(() => deactivateModelBinding(binding.id, binding.config_version))
+    if (succeeded) setConfirmation(null)
+  }
+
+  const reactivate = async (binding: ModelBindingDto) => {
+    const succeeded = await run(() => reactivateModelBinding(binding.id, binding.config_version))
+    if (succeeded) setConfirmation(null)
+  }
+
   const mutateRebuild = async (
     action: (rebuildId: string) => Promise<EmbeddingRebuildDto>,
   ) => {
@@ -308,6 +322,8 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const confirm = async () => {
     if (!confirmation) return
     if (confirmation.kind === 'activate') await activate(confirmation.binding)
+    if (confirmation.kind === 'deactivate') await deactivate(confirmation.binding)
+    if (confirmation.kind === 'reactivate') await reactivate(confirmation.binding)
     if (confirmation.kind === 'delete') await deleteBinding(confirmation.binding)
     if (confirmation.kind === 'cleanup') await cleanup(confirmation.binding)
   }
@@ -349,6 +365,8 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
             busy={busy}
             onTest={() => void run(() => testModelBinding(binding.id, binding.config_version))}
             onActivate={() => setConfirmation({ kind: 'activate', binding })}
+            onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
+            onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
             onDelete={() => setConfirmation({ kind: 'delete', binding })}
             onCleanup={() => setConfirmation({ kind: 'cleanup', binding })}
           />
@@ -457,6 +475,8 @@ function BindingRow({
   busy,
   onTest,
   onActivate,
+  onDeactivate,
+  onReactivate,
   onDelete,
   onCleanup,
 }: {
@@ -466,11 +486,13 @@ function BindingRow({
   busy: boolean
   onTest: () => void
   onActivate: () => void
+  onDeactivate: () => void
+  onReactivate: () => void
   onDelete: () => void
   onCleanup: () => void
 }) {
-  const status = toBindingStatusView(binding.status, isCurrent)
-  const isDeletable = binding.status === 'retired'
+  const status = toBindingStatusView(binding.status, isCurrent, binding.enabled)
+  const isDeletable = ['retired', 'active'].includes(binding.status)
     || (['draft', 'ready', 'failed'].includes(binding.status) && !hasRebuild)
 
   return (
@@ -484,7 +506,8 @@ function BindingRow({
         <p className="mt-1 text-sm text-slate-600">配置版本 {binding.config_version}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {isCurrent ? <span className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-slate-500">使用中</span> : null}
+        {isCurrent && binding.enabled ? <button type="button" disabled={busy} onClick={onDeactivate} className="rounded-lg border border-amber-200 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-40">停用</button> : null}
+        {isCurrent && !binding.enabled ? <button type="button" disabled={busy} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {binding.status === 'draft' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
         {binding.status === 'failed' && !hasRebuild ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
         {binding.status === 'ready' ? <button type="button" disabled={busy} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
@@ -506,13 +529,33 @@ function getConfirmationContent(confirmation: ConfirmAction) {
       danger: false,
     }
   }
+  if (confirmation?.kind === 'deactivate') {
+    return {
+      title: '停用此配置？',
+      description: '停用期间新建导入会被拒绝，相似检索与查重不可用；配置与向量保留，随时可恢复。',
+      confirmLabel: '确认停用',
+      busyLabel: '正在停用',
+      danger: true,
+    }
+  }
+  if (confirmation?.kind === 'reactivate') {
+    return {
+      title: '恢复此配置？',
+      description: '恢复后立即作为题目向量模型生效，向量无需重新生成。',
+      confirmLabel: '确认启用',
+      busyLabel: '正在启用',
+      danger: false,
+    }
+  }
   if (confirmation?.kind === 'delete') {
-    const retired = confirmation.binding.status === 'retired'
+    const status = confirmation.binding.status
     return {
       title: '删除此配置？',
-      description: retired
-        ? '此操作会删除已停用的历史配置、该版本的全部题目向量及已完成的重建记录，无法恢复。'
-        : '此操作会删除尚未使用的配置版本，无法恢复。',
+      description: status === 'active'
+        ? '题库已有题目时不能直接删除：请先启用另一条向量配置，本配置会转为已停用，之后即可删除。题库为空时可直接删除并清掉该版本向量。'
+        : status === 'retired'
+          ? '此操作会删除已停用的历史配置、该版本的全部题目向量及已完成的重建记录，无法恢复。'
+          : '此操作会删除尚未使用的配置版本，无法恢复。',
       confirmLabel: '确认删除',
       busyLabel: '正在删除',
       danger: true,

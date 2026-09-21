@@ -39,6 +39,7 @@ from app.services.settings.model_bindings import (
     create_question_split_draft,
     delete_unactivated_model_binding,
     list_model_bindings,
+    set_model_binding_enabled,
     test_model_binding,
 )
 from app.services.settings.model_providers import (
@@ -257,6 +258,47 @@ async def activate_model_binding(
         "activated": False,
         "rebuild": serialize_rebuild(rebuild),
     }
+
+@router.post(
+    "/model-bindings/{binding_id}/deactivate",
+    response_model=ModelBindingResponse,
+)
+async def post_model_binding_deactivate(
+    binding_id: uuid.UUID,
+    body: ModelProviderVersionRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """停用当前生效的模型配置：保留配置与向量，导入与相似检索会暂停。"""
+
+    return await set_model_binding_enabled(
+        db,
+        binding_id=binding_id,
+        expected_version=body.version,
+        enabled=False,
+        actor=actor,
+    )
+
+
+@router.post(
+    "/model-bindings/{binding_id}/reactivate",
+    response_model=ModelBindingResponse,
+)
+async def post_model_binding_reactivate(
+    binding_id: uuid.UUID,
+    body: ModelProviderVersionRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """恢复被停用的生效模型配置。"""
+
+    return await set_model_binding_enabled(
+        db,
+        binding_id=binding_id,
+        expected_version=body.version,
+        enabled=True,
+        actor=actor,
+    )
 
 
 @router.get("/embedding-rebuilds/{rebuild_id}")

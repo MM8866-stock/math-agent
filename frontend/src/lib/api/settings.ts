@@ -148,6 +148,22 @@ export async function activateModelBinding(bindingId: string, version: number) {
   return data
 }
 
+export async function deactivateModelBinding(bindingId: string, version: number) {
+  const { data } = await api.post<ModelBindingDto>(
+    `/settings/model-bindings/${bindingId}/deactivate`,
+    { version },
+  )
+  return data
+}
+
+export async function reactivateModelBinding(bindingId: string, version: number) {
+  const { data } = await api.post<ModelBindingDto>(
+    `/settings/model-bindings/${bindingId}/reactivate`,
+    { version },
+  )
+  return data
+}
+
 export async function getEmbeddingRebuild(rebuildId: string) {
   const { data } = await api.get<EmbeddingRebuildDto>(
     `/settings/embedding-rebuilds/${rebuildId}`,
