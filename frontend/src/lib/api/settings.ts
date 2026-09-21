@@ -107,8 +107,8 @@ export async function getModelBindings() {
 
 export async function createEmbeddingDraft(payload: {
   provider_id: string
-  /** 题目向量模型；省略时后端使用默认向量模型。 */
-  model_name?: string
+  /** 服务商配置中标记为向量能力的模型 ID。 */
+  model_name: string
 }) {
   const { data } = await api.post<ModelBindingDto>(
     '/settings/model-bindings/question-embedding/drafts',

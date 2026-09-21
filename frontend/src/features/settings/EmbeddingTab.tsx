@@ -10,7 +10,6 @@ import {
   deleteEmbeddingVectors,
   deleteModelBinding,
   getEmbeddingRebuild,
-  getModelProviderModels,
   retryEmbeddingFailures,
   testModelBinding,
   type EmbeddingRebuildDto,
@@ -22,8 +21,6 @@ import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
-
-import { ModelPicker } from './ModelPicker'
 
 const REBUILD_STORAGE_KEY = 'question-bank:embedding-rebuild-id'
 const POLL_INTERVAL_MS = 2000
@@ -53,8 +50,6 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')
   const [modelName, setModelName] = useState('')
-  // ModelPicker 的重置令牌：服务商变化、打开或关闭表单都要换一个新值。
-  const [modelResetKey, setModelResetKey] = useState(0)
   const [busy, setBusy] = useState(false)
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(
@@ -72,6 +67,13 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const authoritativeRebuildRef = useRef<{ id: string; retryCount: number } | null>(null)
   const active = purpose?.active || null
   const versions = purpose?.versions || []
+
+  const configuredEmbeddingProviders = providers.filter(
+    (provider) => provider.enabled && provider.models.some((model) => model.supports_embeddings),
+  )
+  const configuredEmbeddingModels = (
+    configuredEmbeddingProviders.find((provider) => provider.id === providerId)?.models || []
+  ).filter((model) => model.supports_embeddings)
 
   const adoptLatestRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
@@ -220,18 +222,17 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
   }
 
-  // 切换服务商时旧模型名立刻作废：模型清单属于某一个具体服务商。
+  // 模型能力来自添加服务对话框的持久化配置，而不是临时 /models 返回值。
   const selectProvider = (nextProviderId: string) => {
     if (nextProviderId === providerId) return
+    const nextProvider = configuredEmbeddingProviders.find((item) => item.id === nextProviderId)
     setProviderId(nextProviderId)
-    setModelName('')
-    setModelResetKey((previous) => previous + 1)
+    setModelName(nextProvider?.models.find((model) => model.supports_embeddings)?.id || '')
   }
 
   const closeEditor = () => {
     setEditing(false)
     setModelName('')
-    setModelResetKey((previous) => previous + 1)
   }
 
   const createDraft = async () => {
@@ -239,9 +240,13 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       setError('请先选择服务商。')
       return
     }
+    if (!modelName.trim()) {
+      setError('请先选择已配置的题目向量模型。')
+      return
+    }
     const succeeded = await run(() => createEmbeddingDraft({
       provider_id: providerId,
-      model_name: modelName.trim() || undefined,
+      model_name: modelName.trim(),
     }))
     if (succeeded) closeEditor()
   }
@@ -318,14 +323,12 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
         </div>
         <button
           type="button"
-          disabled={busy || !providers.some((item) => item.enabled)}
+          disabled={busy || configuredEmbeddingProviders.length === 0}
           onClick={() => {
-            // 打开表单必须从干净状态开始：上一次的模型名与已发现的模型列表都
-            // 属于那一次选中的服务商。
+            const firstProvider = configuredEmbeddingProviders[0]
             setEditing(true)
-            setModelName('')
-            setModelResetKey((previous) => previous + 1)
-            setProviderId(providers.find((item) => item.enabled)?.id || '')
+            setProviderId(firstProvider?.id || '')
+            setModelName(firstProvider?.models.find((model) => model.supports_embeddings)?.id || '')
           }}
           className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -377,25 +380,28 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
               >
                 <option value="">请选择</option>
-                {providers.filter((item) => item.enabled).map((item) => (
+                {configuredEmbeddingProviders.map((item) => (
                   <option key={item.id} value={item.id}>{item.name}</option>
                 ))}
               </select>
             </label>
-            <ModelPicker
-              value={modelName}
-              onChange={setModelName}
-              onFetch={() => getModelProviderModels(providerId)}
-              canFetch={providerId.length > 0}
-              resetKey={`${providerId}:${modelResetKey}`}
-              fetchHint="请先选择服务商。"
-              label="题目向量模型"
-              placeholder="留空则使用默认向量模型"
-              disabled={busy}
-            />
+            <label className="grid gap-1 text-sm font-medium text-slate-800">
+              题目向量模型
+              <select
+                value={modelName}
+                disabled={busy || !providerId}
+                onChange={(event) => setModelName(event.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
+              >
+                <option value="">请选择</option>
+                {configuredEmbeddingModels.map((model) => (
+                  <option key={model.id} value={model.id}>{model.alias || model.display_name || model.id}</option>
+                ))}
+              </select>
+            </label>
           </div>
           <p className="mt-3 text-xs text-slate-500">
-            向量模型必须返回与题库一致的向量维度；留空时后端使用默认向量模型。创建后需先测试通过才能启用，启用会重新生成全部向量。
+            模型来自服务商配置中标记为“向量”的模型；创建后需先测试通过才能启用，启用会重新生成全部向量。
           </p>
           <div className="mt-4 flex gap-2">
             <button

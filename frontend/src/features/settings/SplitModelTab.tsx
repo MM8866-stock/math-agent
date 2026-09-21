@@ -7,7 +7,6 @@ import {
   activateModelBinding,
   createQuestionSplitDraft,
   deleteModelBinding,
-  getModelProviderModels,
   testModelBinding,
   type ModelBindingDto,
   type ModelBindingPurposeDto,
@@ -15,8 +14,6 @@ import {
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
-
-import { ModelPicker } from './ModelPicker'
 
 type ConfirmAction =
   | { kind: 'activate'; binding: ModelBindingDto }
@@ -33,16 +30,18 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')
   const [modelName, setModelName] = useState('')
-  // ModelPicker 的重置令牌：服务商变化、打开或关闭表单都要换一个新值，
-  // 让它丢弃上一个服务商的模型列表、提示和在途请求。
-  const [modelResetKey, setModelResetKey] = useState(0)
   const [busy, setBusy] = useState(false)
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const active = purpose?.active || null
   const versions = purpose?.versions || []
-  const enabledProviders = providers.filter((item) => item.enabled)
+  const configuredChatProviders = providers.filter(
+    (provider) => provider.enabled && provider.models.some((model) => model.supports_chat),
+  )
+  const configuredChatModels = (
+    configuredChatProviders.find((provider) => provider.id === providerId)?.models || []
+  ).filter((model) => model.supports_chat)
 
   const refreshAfterMutation = async () => {
     try {
@@ -78,19 +77,17 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
     }
   }
 
-  // 切换服务商时旧模型名立刻作废：模型清单属于某一个具体服务商，
-  // 留下旧值会把「服务商 B + 服务商 A 的模型」这种草稿提交上去。
+  // 绑定只能选择服务配置里声明支持聊天的模型，不能把临时远程列表当成配置来源。
   const selectProvider = (nextProviderId: string) => {
     if (nextProviderId === providerId) return
+    const nextProvider = configuredChatProviders.find((item) => item.id === nextProviderId)
     setProviderId(nextProviderId)
-    setModelName('')
-    setModelResetKey((previous) => previous + 1)
+    setModelName(nextProvider?.models.find((model) => model.supports_chat)?.id || '')
   }
 
   const closeEditor = () => {
     setEditing(false)
     setModelName('')
-    setModelResetKey((previous) => previous + 1)
   }
 
   const createDraft = async () => {
@@ -137,14 +134,12 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
         </div>
         <button
           type="button"
-          disabled={busy || enabledProviders.length === 0}
+          disabled={busy || configuredChatProviders.length === 0}
           onClick={() => {
-            // 打开表单必须从干净状态开始：上一次的模型名与已发现的列表都属于
-            // 那一次选择的服务商，留下来就会出现「服务商 B + 服务商 A 模型」。
+            const firstProvider = configuredChatProviders[0]
             setEditing(true)
-            setModelName('')
-            setModelResetKey((previous) => previous + 1)
-            setProviderId(enabledProviders[0]?.id || '')
+            setProviderId(firstProvider?.id || '')
+            setModelName(firstProvider?.models.find((model) => model.supports_chat)?.id || '')
           }}
           className="shrink-0 whitespace-nowrap rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -194,25 +189,28 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
               >
                 <option value="">请选择</option>
-                {enabledProviders.map((item) => (
+                {configuredChatProviders.map((item) => (
                   <option key={item.id} value={item.id}>{item.name}</option>
                 ))}
               </select>
             </label>
-            <ModelPicker
-              value={modelName}
-              onChange={setModelName}
-              onFetch={() => getModelProviderModels(providerId)}
-              canFetch={providerId.length > 0}
-              resetKey={`${providerId}:${modelResetKey}`}
-              fetchHint="请先选择服务商。"
-              label="模型名"
-              placeholder="例如 deepseek-v4-pro"
-              disabled={busy}
-            />
+            <label className="grid gap-1 text-sm font-medium text-slate-800">
+              切题模型
+              <select
+                value={modelName}
+                disabled={busy || !providerId}
+                onChange={(event) => setModelName(event.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
+              >
+                <option value="">请选择</option>
+                {configuredChatModels.map((model) => (
+                  <option key={model.id} value={model.id}>{model.alias || model.display_name || model.id}</option>
+                ))}
+              </select>
+            </label>
           </div>
           <p className="mt-3 text-xs text-slate-500">
-            创建后需先测试通过才能启用；启用会停用当前生效版本，旧版本保留为已停用历史配置。
+            模型来自服务商配置中标记为“聊天”的模型；创建后需先测试通过才能启用。
           </p>
           <div className="mt-4 flex gap-2">
             <button

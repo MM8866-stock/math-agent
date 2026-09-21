@@ -410,6 +410,31 @@ export interface ReviewPolicyDto {
   auto_duplicate_threshold: number
 }
 
+export type ProviderApiStyle = 'chat_completions' | 'responses' | 'anthropic_messages' | 'google_generative_ai'
+
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export interface ModelProviderModelDto {
+  id: string
+  display_name: string | null
+  alias: string | null
+  context_window: number
+  max_output_tokens: number
+  thinking_levels: ThinkingLevel[]
+  default_thinking_level: ThinkingLevel | null
+  supports_reasoning: boolean
+  supports_chat: boolean
+  supports_embeddings: boolean
+  supports_images: boolean | null
+  supports_documents: boolean | null
+  supports_tools: boolean
+  supports_structured_output: boolean
+  supports_temperature: boolean
+  available_for_subagents: boolean
+  capabilities: Record<string, unknown>
+  source: 'remote' | 'cache' | 'custom' | 'legacy'
+}
+
 export interface ModelProviderDto {
   id: UUID
   name: string
@@ -423,6 +448,14 @@ export interface ModelProviderDto {
   version: number
   created_at: ISODateTime
   updated_at: ISODateTime
+  api_style: ProviderApiStyle
+  models: ModelProviderModelDto[]
+  header_names: string[]
+  header_masks: Record<string, string>
+}
+
+export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source'> {
+  source?: 'remote' | 'custom' | 'legacy'
 }
 
 export interface ModelProviderCreateDto {
@@ -430,9 +463,11 @@ export interface ModelProviderCreateDto {
   provider_type?: string
   api_url: string
   api_key: string
-  /** 题目向量模型（可选）：填写后后端会顺带创建一条 question_embedding 草稿。 */
   model_name?: string
   enabled?: boolean
+  api_style?: ProviderApiStyle
+  headers?: Record<string, string>
+  models?: ModelProviderModelInputDto[]
 }
 
 export interface ModelProviderProbeRequestDto {
@@ -453,16 +488,18 @@ export interface ModelProviderProbeDto {
 
 export interface ModelProviderModelDiscoveryRequestDto {
   api_url: string
-  api_key: string
+  api_key?: string
+  api_style?: ProviderApiStyle
+  headers?: Record<string, string>
+  provider_id?: string
 }
 
-export interface ModelProviderModelItemDto {
-  id: string
+export interface ModelProviderModelItemDto extends ModelProviderModelDto {
   owned_by: string | null
 }
 
 export interface ModelProviderModelsDto {
-  status: string
+  status: 'success' | 'failed'
   latency_ms: number
   fetched_at: ISODateTime
   models: ModelProviderModelItemDto[]
@@ -477,6 +514,10 @@ export interface ModelProviderUpdateDto {
   api_key?: string
   replace_api_key?: boolean
   confirm_replace_api_key?: boolean
+  api_style?: ProviderApiStyle
+  headers?: Record<string, string>
+  models?: ModelProviderModelInputDto[]
+  clear_headers?: boolean
 }
 
 export interface ModelProviderTestDto {

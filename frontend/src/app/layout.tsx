@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'
+import '../features/settings/provider-setup.css'
 import { AppShell } from '@/components/AppShell'
 import { ToastProvider } from '@/components/ToastProvider'
 

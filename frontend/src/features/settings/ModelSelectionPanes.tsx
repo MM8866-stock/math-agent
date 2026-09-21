@@ -1,0 +1,357 @@
+'use client'
+
+import { ChevronDown, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+
+import type {
+  ModelProviderModelDto,
+  ModelProviderModelInputDto,
+  ModelProviderModelItemDto,
+  ProviderApiStyle,
+  ThinkingLevel,
+} from '@/lib/api'
+
+import type { ProviderModelsState } from './useProviderModels'
+
+const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const CONTEXT_PRESETS = [8192, 32768, 65536, 128000, 200000]
+const OUTPUT_PRESETS = [2048, 4096, 8192, 16384, 32768]
+
+function discoveredModel(model: ModelProviderModelItemDto): ModelProviderModelInputDto {
+  return {
+    id: model.id,
+    display_name: model.display_name || model.id,
+    alias: model.alias,
+    context_window: model.context_window || 8192,
+    max_output_tokens: model.max_output_tokens || 4096,
+    thinking_levels: model.thinking_levels?.length ? model.thinking_levels : ['off'],
+    default_thinking_level: model.default_thinking_level || 'off',
+    supports_reasoning: model.supports_reasoning,
+    supports_chat: model.supports_chat ?? true,
+    supports_embeddings: model.supports_embeddings,
+    supports_images: model.supports_images,
+    supports_documents: model.supports_documents,
+    supports_tools: model.supports_tools,
+    supports_structured_output: model.supports_structured_output,
+    supports_temperature: model.supports_temperature ?? true,
+    available_for_subagents: false,
+    capabilities: model.capabilities || {},
+    source: 'remote',
+  }
+}
+
+export function customModel(id: string): ModelProviderModelInputDto {
+  return {
+    id,
+    display_name: id,
+    alias: null,
+    context_window: 8192,
+    max_output_tokens: 4096,
+    thinking_levels: ['off'],
+    default_thinking_level: 'off',
+    supports_reasoning: false,
+    supports_chat: true,
+    supports_embeddings: false,
+    supports_images: null,
+    supports_documents: null,
+    supports_tools: false,
+    supports_structured_output: false,
+    supports_temperature: true,
+    available_for_subagents: false,
+    capabilities: {},
+    source: 'custom',
+  }
+}
+
+function capabilityAllowed(apiStyle: ProviderApiStyle, capability: 'chat' | 'embedding') {
+  if (capability === 'chat') return true
+  return apiStyle === 'chat_completions' || apiStyle === 'google_generative_ai'
+}
+
+export function ModelSelectionPanes({
+  discovery,
+  models,
+  apiStyle,
+  busy = false,
+  onReload,
+  onChange,
+}: {
+  discovery: ProviderModelsState & { canReload: boolean }
+  models: ModelProviderModelInputDto[]
+  apiStyle: ProviderApiStyle
+  busy?: boolean
+  onReload: () => void
+  onChange: (models: ModelProviderModelInputDto[]) => void
+}) {
+  const [availableQuery, setAvailableQuery] = useState('')
+  const [chosenQuery, setChosenQuery] = useState('')
+  const [customId, setCustomId] = useState('')
+  const [customError, setCustomError] = useState('')
+  const [expandedId, setExpandedId] = useState<string | null>(() => models[0]?.id || null)
+  const selected = useMemo(() => new Set(models.map((model) => model.id.toLowerCase())), [models])
+
+  const rows = useMemo(() => {
+    const byId = new Map<string, ModelProviderModelItemDto>()
+    for (const model of discovery.models) byId.set(model.id.toLowerCase(), model)
+    for (const model of models) {
+      if (!byId.has(model.id.toLowerCase())) {
+        byId.set(model.id.toLowerCase(), { ...model, owned_by: null, source: model.source || 'custom' })
+      }
+    }
+    return [...byId.values()]
+  }, [discovery.models, models])
+
+  const available = useMemo(() => {
+    const query = availableQuery.trim().toLowerCase()
+    if (!query) return rows
+    return rows.filter((model) =>
+      model.id.toLowerCase().includes(query)
+      || (model.display_name || '').toLowerCase().includes(query),
+    )
+  }, [availableQuery, rows])
+
+  const chosen = useMemo(() => {
+    const query = chosenQuery.trim().toLowerCase()
+    if (!query) return models
+    return models.filter((model) =>
+      model.id.toLowerCase().includes(query)
+      || (model.alias || '').toLowerCase().includes(query)
+      || (model.display_name || '').toLowerCase().includes(query),
+    )
+  }, [chosenQuery, models])
+
+
+  const update = (id: string, patch: Partial<ModelProviderModelInputDto>) => {
+    onChange(models.map((model) => model.id === id ? { ...model, ...patch } : model))
+  }
+
+  const toggle = (row: ModelProviderModelItemDto) => {
+    const key = row.id.toLowerCase()
+    if (selected.has(key)) {
+      onChange(models.filter((model) => model.id.toLowerCase() !== key))
+      return
+    }
+    const next = discoveredModel(row)
+    onChange([...models, next])
+    setExpandedId((current) => current || next.id)
+  }
+
+  const selectedVisible = available.filter((model) => selected.has(model.id.toLowerCase())).length
+  const allVisibleSelected = available.length > 0 && selectedVisible === available.length
+
+  const toggleVisible = () => {
+    const visible = new Set(available.map((model) => model.id.toLowerCase()))
+    if (allVisibleSelected) {
+      onChange(models.filter((model) => !visible.has(model.id.toLowerCase())))
+      return
+    }
+    const additions = available
+      .filter((row) => !selected.has(row.id.toLowerCase()))
+      .map(discoveredModel)
+    onChange([...models, ...additions])
+    setExpandedId((current) => current || additions[0]?.id || null)
+  }
+
+  const addCustom = () => {
+    const id = customId.trim()
+    if (!id) {
+      setCustomError('请输入模型 ID。')
+      return
+    }
+    if (selected.has(id.toLowerCase())) {
+      setCustomError('该模型已经添加。')
+      return
+    }
+    const model = customModel(id)
+    onChange([...models, model])
+    setExpandedId(id)
+    setCustomId('')
+    setCustomError('')
+  }
+
+  return (
+    <div className="provider-model-panes">
+      <section className="provider-model-pane" aria-label="该服务的模型">
+        <header className="provider-model-pane-head">
+          <div className="provider-model-pane-title">
+            <input
+              type="checkbox"
+              aria-label={allVisibleSelected ? '取消选择可见模型' : '选择全部可见模型'}
+              checked={allVisibleSelected}
+              disabled={busy || available.length === 0}
+              ref={(node) => { if (node) node.indeterminate = selectedVisible > 0 && !allVisibleSelected }}
+              onChange={toggleVisible}
+            />
+            <h4>该服务的模型</h4>
+            <button
+              type="button"
+              disabled={busy || !discovery.canReload}
+              className="provider-model-refresh"
+              onClick={onReload}
+            >
+              <RefreshCw size={13} aria-hidden className={discovery.status === 'loading' ? 'is-spinning' : ''} />
+              {discovery.status === 'loading' ? '获取中' : rows.length ? '刷新列表' : '获取列表'}
+            </button>
+          </div>
+          <label className="provider-model-search">
+            <Search size={14} aria-hidden />
+            <input
+              value={availableQuery}
+              placeholder="搜索模型 ID"
+              aria-label="搜索模型 ID"
+              onChange={(event) => setAvailableQuery(event.target.value)}
+            />
+          </label>
+        </header>
+        {discovery.status === 'error' ? (
+          <p role="alert" className="provider-model-notice">
+            获取失败：{discovery.error || '请检查端点、密钥、接口格式或请求头。'}
+            {rows.length ? ' 已保留上次成功列表。' : ' 仍可添加自定义模型。'}
+          </p>
+        ) : null}
+        {discovery.truncated ? <p className="provider-model-notice">上游模型数量过多，列表已截断。</p> : null}
+        <div className="provider-model-list-wrap">
+          {discovery.status === 'idle' && rows.length === 0 ? <p className="provider-model-empty">填写服务地址后自动获取模型列表</p> : null}
+          {discovery.status === 'loading' && rows.length === 0 ? <p className="provider-model-empty">正在获取模型列表...</p> : null}
+          {discovery.status !== 'idle' && discovery.status !== 'loading' && rows.length === 0 ? <p className="provider-model-empty">服务没有返回可用模型</p> : null}
+          {rows.length > 0 && available.length === 0 ? <p className="provider-model-empty">没有匹配的模型</p> : null}
+          <ul className="provider-model-list">
+            {available.map((row) => (
+              <li key={row.id}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(row.id.toLowerCase())}
+                    disabled={busy}
+                    onChange={() => toggle(row)}
+                  />
+                  <span className="provider-model-row-copy">
+                    <span className="provider-model-row-id">{row.id}</span>
+                    {row.display_name && row.display_name !== row.id ? <span>{row.display_name}</span> : null}
+                  </span>
+                  <span className="provider-model-row-limit">{row.context_window || 8192} / {row.max_output_tokens || 4096}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <section className="provider-model-pane provider-chosen-pane" aria-label="模型设置">
+        <header className="provider-model-pane-head">
+          <div className="provider-model-pane-title">
+            <h4>模型设置</h4>
+            <span className="provider-model-count">{models.length}</span>
+          </div>
+          <label className="provider-model-search">
+            <Search size={14} aria-hidden />
+            <input
+              value={chosenQuery}
+              placeholder="搜索已添加模型"
+              aria-label="搜索已添加模型"
+              disabled={!models.length}
+              onChange={(event) => setChosenQuery(event.target.value)}
+            />
+          </label>
+        </header>
+        <div className="provider-model-list-wrap provider-chosen-list-wrap">
+          {!models.length ? <p className="provider-model-empty">从左侧选择模型，或添加自定义模型</p> : null}
+          {models.length > 0 && chosen.length === 0 ? <p className="provider-model-empty">没有匹配的已添加模型</p> : null}
+          <ul className="provider-chosen-list">
+            {chosen.map((model) => {
+              const expanded = expandedId === model.id
+              const embeddingAllowed = capabilityAllowed(apiStyle, 'embedding')
+              return (
+                <li key={model.id} className="provider-chosen-model">
+                  <div className="provider-chosen-model-head">
+                    <button
+                      type="button"
+                      className="provider-model-expand"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedId(expanded ? null : model.id)}
+                    >
+                      <ChevronDown size={15} aria-hidden />
+                      <span>{model.id}</span>
+                    </button>
+                    <span className="provider-model-row-limit">{model.context_window} / {model.max_output_tokens}</span>
+                    <button
+                      type="button"
+                      title="删除模型"
+                      aria-label={`删除模型 ${model.id}`}
+                      disabled={busy}
+                      className="provider-icon-button"
+                      onClick={() => onChange(models.filter((item) => item.id !== model.id))}
+                    >
+                      <Trash2 size={14} aria-hidden />
+                    </button>
+                  </div>
+                  {expanded ? (
+                    <div className="provider-model-editor">
+                      <label><span>模型 ID</span><input value={model.id} disabled readOnly /></label>
+                      <label><span>显示别名</span><input value={model.alias || ''} placeholder="可选" maxLength={128} onChange={(event) => update(model.id, { alias: event.target.value || null })} /></label>
+                      <div className="provider-model-number-grid">
+                        <label>
+                          <span>上下文窗口</span>
+                          <div className="provider-model-presets">{CONTEXT_PRESETS.map((value) => <button type="button" key={value} className={model.context_window === value ? 'selected' : ''} onClick={() => update(model.id, { context_window: value })}>{value >= 1000 ? `${Math.round(value / 1000)}K` : value}</button>)}</div>
+                          <input type="number" min={1} max={4000000} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
+                        </label>
+                        <label>
+                          <span>最大输出 tokens</span>
+                          <div className="provider-model-presets">{OUTPUT_PRESETS.map((value) => <button type="button" key={value} className={model.max_output_tokens === value ? 'selected' : ''} onClick={() => update(model.id, { max_output_tokens: value })}>{value >= 1000 ? `${Math.round(value / 1000)}K` : value}</button>)}</div>
+                          <input type="number" min={1} max={1000000} value={model.max_output_tokens} onChange={(event) => update(model.id, { max_output_tokens: Number(event.target.value) || 1 })} />
+                        </label>
+                      </div>
+                      <div className="provider-thinking-block">
+                        <div className="provider-thinking-head">
+                          <span>思考级别</span>
+                          {model.thinking_levels.length > 1 ? (
+                            <label>默认值<select value={model.default_thinking_level || model.thinking_levels[0]} onChange={(event) => update(model.id, { default_thinking_level: event.target.value as ThinkingLevel })}>{model.thinking_levels.map((level) => <option key={level} value={level}>{level}</option>)}</select></label>
+                          ) : null}
+                        </div>
+                        <div className="provider-thinking-options">{THINKING_LEVELS.map((level) => {
+                          const selectedLevel = model.thinking_levels.includes(level)
+                          return <button type="button" key={level} className={selectedLevel ? 'selected' : ''} aria-pressed={selectedLevel} onClick={() => {
+                            const levels = selectedLevel ? model.thinking_levels.filter((item) => item !== level) : [...model.thinking_levels, level]
+                            update(model.id, {
+                              supports_reasoning: levels.some((item) => item !== 'off'),
+                              thinking_levels: levels.length ? levels : ['off'],
+                              default_thinking_level: levels.includes(model.default_thinking_level as ThinkingLevel) ? model.default_thinking_level : levels[0] || 'off',
+                            })
+                          }}>{level}</button>
+                        })}</div>
+                      </div>
+                      <fieldset className="provider-capabilities">
+                        <legend>模型能力</legend>
+                        <label><input type="checkbox" checked={model.supports_chat} onChange={(event) => update(model.id, { supports_chat: event.target.checked })} />聊天</label>
+                        <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求'}><input type="checkbox" checked={model.supports_embeddings} disabled={!embeddingAllowed} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
+                        <label><input type="checkbox" checked={model.supports_images === true} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
+                        <label><input type="checkbox" checked={model.supports_documents === true} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
+                        <label><input type="checkbox" checked={model.supports_tools} onChange={(event) => update(model.id, { supports_tools: event.target.checked })} />工具调用</label>
+                        <label><input type="checkbox" checked={model.supports_structured_output} onChange={(event) => update(model.id, { supports_structured_output: event.target.checked })} />结构化输出</label>
+                        <label><input type="checkbox" checked={model.supports_temperature} onChange={(event) => update(model.id, { supports_temperature: event.target.checked })} />温度参数</label>
+                      </fieldset>
+                    </div>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+        <div className="provider-custom-model">
+          <label>
+            <span>自定义模型</span>
+            <div>
+              <input value={customId} placeholder="输入模型 ID" onChange={(event) => { setCustomId(event.target.value); setCustomError('') }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addCustom() } }} />
+              <button type="button" disabled={busy} onClick={addCustom}><Plus size={14} aria-hidden />添加</button>
+            </div>
+          </label>
+          <p className={customError ? 'is-error' : ''}>{customError || '用于未出现在上游列表中的模型。'}</p>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+export function publicModels(models: ModelProviderModelDto[]) {
+  return models.map((model) => ({ ...model, source: model.source === 'cache' ? 'legacy' : model.source })) as ModelProviderModelInputDto[]
+}
