@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import httpx
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
@@ -126,6 +127,12 @@ def load_active_split_model(db: Session) -> SplitModelCall:
     if not api_key.strip():
         raise _unavailable("切题模型凭证不可用")
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
+    output_tokens = _bounded_int(
+        parameters.get("max_output_tokens"), default=4096, low=256, high=32768
+    )
+    # 推理模型会先消耗输出预算。4096 在真实试卷上会被思考用完，上游只返回空正文。
+    if parameters.get("supports_reasoning") is True:
+        output_tokens = 32768
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -136,9 +143,7 @@ def load_active_split_model(db: Session) -> SplitModelCall:
         model_name=binding.model_name,
         temperature=_bounded_float(parameters.get("temperature"), default=0.0, low=0.0, high=2.0),
         top_p=_bounded_float(parameters.get("top_p"), default=1.0, low=0.01, high=1.0),
-        max_output_tokens=_bounded_int(
-            parameters.get("max_output_tokens"), default=4096, low=256, high=32768
-        ),
+        max_output_tokens=output_tokens,
         timeout_seconds=float(
             _bounded_int(parameters.get("timeout_seconds"), default=120, low=5, high=600)
         ),
@@ -245,6 +250,7 @@ async def _request_questions(
     )
     message = f"{_INSTRUCTION}\n\n{numbered}"
     last_invalid = False
+    last_status: int | None = None
     for _attempt in range(model.max_attempts):
         if before_call is not None:
             before_call()
@@ -275,12 +281,19 @@ async def _request_questions(
             if exc.code != "SPLIT_MODEL_INVALID":
                 raise
             last_invalid = True
+        except httpx.HTTPStatusError as exc:
+            last_status = exc.response.status_code
+            logger.warning("split model call failed: HTTP %s", last_status)
+            last_invalid = False
         except Exception as exc:
             # 上游异常可能带有地址或响应正文，只记录异常类型。
             logger.warning("split model call failed: %s", type(exc).__name__)
+            last_status = None
             last_invalid = False
     if last_invalid:
         raise _invalid_result()
+    if last_status == 502:
+        raise SplitModelError("SPLIT_MODEL_FAILED", "切题模型没有返回可用正文", retryable=True)
     raise SplitModelError("SPLIT_MODEL_FAILED", "切题模型调用失败", retryable=True)
 
 
