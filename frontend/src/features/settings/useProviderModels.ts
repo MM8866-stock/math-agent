@@ -28,6 +28,28 @@ interface DiscoveryForm {
 const IDLE: ProviderModelsState = { status: 'idle', models: [] }
 const DEBOUNCE_MS = 600
 
+const DISCOVERY_FAILURE_TEXT: Record<string, string> = {
+  api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
+  api_key_unreadable: '已保存的 API Key 无法读取，请替换密钥后重试。',
+  connection_error: '无法连接到服务，请检查网络、域名和端口。',
+  empty_model_list: '服务返回的模型列表为空。',
+  invalid_model_list_response: '服务返回的模型列表无法识别。',
+  models_endpoint_not_found: '该服务没有可用的模型列表接口，仍可手工添加模型。',
+  provider_validation_failed: '接口地址未通过公网安全校验。',
+  redirect_not_allowed: '服务返回了重定向，安全网关不会跟随。',
+  response_too_large: '模型列表响应超过安全上限。',
+  request_failed: '获取模型列表失败，请检查服务配置后重试。',
+  timeout: '获取模型列表超时，请稍后重试。',
+  tls_error: 'TLS 握手失败，请检查 HTTPS 证书和接口地址。',
+  unauthorized: 'API Key 无权读取模型列表，请确认密钥或请求头。',
+  upstream_http_error: '服务返回 HTTP 错误，请确认接口格式、请求头和密钥。',
+}
+
+function discoveryFailureText(reason: string | null | undefined) {
+  if (reason && reason in DISCOVERY_FAILURE_TEXT) return DISCOVERY_FAILURE_TEXT[reason]
+  return DISCOVERY_FAILURE_TEXT.request_failed
+}
+
 function canDiscover(value: string) {
   try {
     const parsed = new URL(value.trim())
@@ -108,7 +130,7 @@ export function useProviderModels(
       setState({
         status: 'error',
         models: cached.models,
-        error: result.failure_reason || '模型列表为空。',
+        error: discoveryFailureText(result.failure_reason),
         truncated: cached.truncated,
         source: cached.models.length ? cached.source : undefined,
       })

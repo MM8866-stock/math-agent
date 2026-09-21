@@ -13,9 +13,13 @@ const FETCH_FAILURE_TEXT: Record<string, string> = {
   empty_model_list: '服务返回的模型列表为空，请手工填写模型名。',
   invalid_model_list_response: '服务返回的模型列表无法识别，请手工填写模型名。',
   timeout: '拉取模型列表超时，可稍后重试，或手工填写模型名。',
+  connection_error: '无法连接到服务，请检查网络、域名和端口，或手工填写模型名。',
+  tls_error: 'TLS 握手失败，请检查 HTTPS 证书和接口地址，或手工填写模型名。',
+  upstream_http_error: '服务返回 HTTP 错误，请确认接口格式、请求头与密钥。',
   provider_validation_failed: 'API 地址无法访问，请先检查地址。',
   response_too_large: '模型列表过大已放弃解析，请手工填写模型名。',
   redirect_not_allowed: '服务返回了重定向，出于安全不跟随，请确认 API 地址。',
+  api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
   api_key_unreadable: '已保存的密钥无法解密，请先替换该服务商的 API Key。',
   request_failed: '拉取模型列表失败，请稍后重试，或手工填写模型名。',
 }

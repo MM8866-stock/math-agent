@@ -3,6 +3,7 @@
 import asyncio
 import ipaddress
 import json
+import logging
 import socket
 import ssl
 import time
@@ -54,6 +55,8 @@ from app.services.secrets import (
     mask_secret,
 )
 from app.utils.errors import BusinessError, ErrorCode
+
+logger = logging.getLogger(__name__)
 
 _PROVIDER_TEST_INPUT = "1 + 1 = ?"
 # 对话补全探测只要求上游能返回非空内容；提示词同时兼容 json_object 响应格式。
@@ -249,6 +252,94 @@ def _parse_model_list(
         seen.add(model_id)
         models.append(ProviderModelInfo(id=model_id, owned_by=owned_by))
     return (tuple(models), truncated)
+
+
+_MODEL_LIST_VALUE_FAILURE_REASONS = frozenset(
+    {
+        "redirect_not_allowed",
+        "response_too_large",
+        "unauthorized",
+        "models_endpoint_not_found",
+    }
+)
+
+
+def _exception_chain(error: BaseException) -> tuple[BaseException, ...]:
+    """遍历异常因果链，不读取或记录异常文本，避免泄露请求中的敏感数据。"""
+
+    pending = [error]
+    seen: set[int] = set()
+    chain: list[BaseException] = []
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        chain.append(current)
+        for nested in (current.__cause__, current.__context__, *current.args):
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return tuple(chain)
+
+
+def _model_list_failure(error: Exception) -> tuple[str, int | None]:
+    """将模型发现异常压缩为可公开的稳定分类，绝不传递上游错误正文。"""
+
+    chain = _exception_chain(error)
+    if any(isinstance(item, (TimeoutError, httpx.TimeoutException)) for item in chain):
+        return ("timeout", None)
+    if any(isinstance(item, BusinessError) for item in chain):
+        return ("provider_validation_failed", None)
+    if isinstance(error, ValueError):
+        reason = str(error)
+        if reason in _MODEL_LIST_VALUE_FAILURE_REASONS:
+            return (reason, None)
+        return ("invalid_model_list_response", None)
+    status_error = next(
+        (item for item in chain if isinstance(item, httpx.HTTPStatusError)),
+        None,
+    )
+    if status_error is not None:
+        return ("upstream_http_error", status_error.response.status_code)
+    if any(isinstance(item, ssl.SSLError) for item in chain):
+        return ("tls_error", None)
+    if any(
+        isinstance(
+            item,
+            (
+                httpx.TransportError,
+                httpcore.NetworkError,
+                httpcore.ProtocolError,
+                OSError,
+            ),
+        )
+        for item in chain
+    ):
+        return ("connection_error", None)
+    return ("request_failed", None)
+
+
+def _log_model_list_failure(
+    error: Exception,
+    *,
+    failure_reason: str,
+    status_code: int | None,
+) -> None:
+    """记录可排障的安全摘要；不得使用 exc_info 或异常消息。"""
+
+    if status_code is None:
+        logger.info(
+            "Model provider model discovery failed: reason=%s exception_type=%s",
+            failure_reason,
+            type(error).__name__,
+        )
+        return
+    logger.info(
+        "Model provider model discovery failed: reason=%s exception_type=%s status_code=%s",
+        failure_reason,
+        type(error).__name__,
+        status_code,
+    )
 
 
 class ProviderResolver(Protocol):
@@ -1198,18 +1289,18 @@ class ModelProviderHttpGateway:
                     "Model provider DNS resolution exceeded the total deadline",
                 ) from exc
             failure_reason = "timeout"
-        except ValueError as exc:
-            if str(exc) in {
-                "redirect_not_allowed",
-                "response_too_large",
-                "unauthorized",
-                "models_endpoint_not_found",
-            }:
-                failure_reason = str(exc)
-            else:
-                failure_reason = "invalid_model_list_response"
-        except Exception:
-            failure_reason = "request_failed"
+            _log_model_list_failure(
+                exc,
+                failure_reason=failure_reason,
+                status_code=None,
+            )
+        except Exception as exc:
+            failure_reason, status_code = _model_list_failure(exc)
+            _log_model_list_failure(
+                exc,
+                failure_reason=failure_reason,
+                status_code=status_code,
+            )
         return ProviderModelListResult(
             status="failed",
             latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),

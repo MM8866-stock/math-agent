@@ -26,6 +26,9 @@ interface ProviderTabProps {
 
 const TEST_FAILURE_TEXT: Record<string, string> = {
   timeout: '请求超时，请确认服务可达或稍后重试。',
+  connection_error: '无法连接到服务，请检查网络、域名和端口。',
+  tls_error: 'TLS 握手失败，请检查 HTTPS 证书和接口地址。',
+  upstream_http_error: '服务返回 HTTP 错误，请确认接口格式、请求头与密钥。',
   request_failed: '请求失败，请确认接口地址、格式、请求头与密钥。',
   unauthorized: 'API Key 被拒绝，请编辑服务并替换密钥。',
   invalid_embedding_response: '向量响应不可用，请确认模型能力与维度。',
@@ -36,6 +39,7 @@ const TEST_FAILURE_TEXT: Record<string, string> = {
   redirect_not_allowed: '服务返回重定向，安全网关不会跟随。',
   response_too_large: '响应超过安全上限。',
   provider_validation_failed: '接口地址未通过公网安全校验。',
+  api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
   api_key_unreadable: '已保存密钥无法解密，请编辑服务并替换密钥。',
 }
 
