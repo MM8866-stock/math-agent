@@ -32,6 +32,13 @@ interface ModelPickerProps {
   onFetch: () => Promise<ModelProviderModelsDto>
   /** 前置条件是否满足（例如已填地址和密钥、或已选服务商）。 */
   canFetch: boolean
+  /**
+   * 发现结果的归属标识：服务商、API 地址或密钥一变就必须换一个新值。
+   * 变化时组件丢弃已缓存的模型列表、提示与在途请求，避免把上一套凭据的
+   * 模型留给新的目标。不能依赖 onFetch 的函数身份：内联箭头函数每次渲染
+   * 都是新引用，既无法表达「同一目标」也无法表达「换了目标」。
+   */
+  resetKey?: string | number
   /** 前置条件不满足时的按钮悬停说明。 */
   fetchHint?: string
   label?: string
@@ -40,8 +47,18 @@ interface ModelPickerProps {
   className?: string
 }
 
-/** 模型输入：可从服务商拉取列表下拉选择，也可以随时切回手工填写。 */
-export function ModelPicker({
+/**
+ * 模型输入：可从服务商拉取列表下拉选择，也可以随时切回手工填写。
+ *
+ * resetKey 变化时整体重挂载，而不是在渲染期清状态：重挂载会连带丢掉
+ * models、hint、manual 和序号 ref，迟到的响应回来时组件实例已经不在，
+ * 三条收尾路径都写不到界面上，比逐项清空更彻底也更难写漏。
+ */
+export function ModelPicker({ resetKey = '', ...props }: ModelPickerProps) {
+  return <ModelPickerInner key={String(resetKey)} {...props} />
+}
+
+function ModelPickerInner({
   value,
   onChange,
   onFetch,
@@ -51,14 +68,13 @@ export function ModelPicker({
   placeholder = '例如 Qwen/Qwen3-Embedding-8B',
   disabled = false,
   className = '',
-}: ModelPickerProps) {
+}: Omit<ModelPickerProps, 'resetKey'>) {
   const [models, setModels] = useState<ModelProviderModelItemDto[]>([])
   const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(false)
   const [manual, setManual] = useState(false)
   const [hint, setHint] = useState<{ text: string; tone: string } | null>(null)
-  // 拉取期间地址、密钥和服务商都还能改。递增序号后，迟到的响应整轮作废，
-  // 不会把上一套凭据的模型列表写到界面上。
+  // 同一目标内的连续拉取仍要防迟到响应：递增序号后，旧那一轮整轮作废。
   const sequence = useRef(0)
 
   const fetchModels = async () => {
@@ -81,15 +97,15 @@ export function ModelPicker({
         })
         return
       }
-      setModels([])
-      setTruncated(false)
-      setManual(true)
+      // 失败或空结果时保留上一次成功的列表：/models 时好时坏的网关很常见，
+      // 直接清空会把用户已经选好的模型和可选项一起弄丢。目标真的变了时，
+      // 上面的 resetKey 分支已经清过一轮。
       setHint({ text: failureText(result.failure_reason), tone: 'text-amber-700' })
+      setManual((previous) => previous || models.length === 0)
     } catch (fetchError) {
       if (sequence.current !== current) return
-      setModels([])
-      setManual(true)
       setHint({ text: toErrorView(fetchError).message, tone: 'text-red-700' })
+      setManual((previous) => previous || models.length === 0)
     } finally {
       if (sequence.current === current) setLoading(false)
     }
@@ -112,6 +128,16 @@ export function ModelPicker({
               className="text-xs text-slate-600 underline hover:text-slate-950 disabled:opacity-50"
             >
               手工填写
+            </button>
+          ) : null}
+          {manual && models.length > 0 ? (
+            <button
+              type="button"
+              disabled={disabled || loading}
+              onClick={() => setManual(false)}
+              className="text-xs text-slate-600 underline hover:text-slate-950 disabled:opacity-50"
+            >
+              从列表选择
             </button>
           ) : null}
           <span className="inline-flex" title={!canFetch ? fetchHint : undefined}>
@@ -153,6 +179,9 @@ export function ModelPicker({
         />
       )}
       {hint ? <p className={`text-xs ${hint.tone}`}>{hint.text}</p> : null}
+      {manual && models.length > 0 ? (
+        <p className="text-xs text-slate-500">已保留上一次获取到的 {models.length} 个模型，可切回列表选择。</p>
+      ) : null}
       {listMode && truncated ? (
         <p className="text-xs text-slate-500">列表已截断，需要的模型不在其中时可改用手工填写。</p>
       ) : null}

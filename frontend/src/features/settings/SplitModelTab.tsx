@@ -33,6 +33,9 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')
   const [modelName, setModelName] = useState('')
+  // ModelPicker 的重置令牌：服务商变化、打开或关闭表单都要换一个新值，
+  // 让它丢弃上一个服务商的模型列表、提示和在途请求。
+  const [modelResetKey, setModelResetKey] = useState(0)
   const [busy, setBusy] = useState(false)
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [error, setError] = useState<string | null>(null)
@@ -60,11 +63,34 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
       await refreshAfterMutation()
       return true
     } catch (actionError) {
-      setError(toErrorView(actionError).message)
+      const view = toErrorView(actionError)
+      if (view.conflict) {
+        // 页面里还留着旧的 config_version；不刷新就会一直用过期版本重试。
+        // 刷新列表但保留当前输入，让管理员确认后重试。
+        await onRefresh().catch(() => undefined)
+        setError('配置已被其他管理员更新，已刷新配置列表并保留当前输入，请确认后重试。')
+      } else {
+        setError(view.message)
+      }
       return false
     } finally {
       setBusy(false)
     }
+  }
+
+  // 切换服务商时旧模型名立刻作废：模型清单属于某一个具体服务商，
+  // 留下旧值会把「服务商 B + 服务商 A 的模型」这种草稿提交上去。
+  const selectProvider = (nextProviderId: string) => {
+    if (nextProviderId === providerId) return
+    setProviderId(nextProviderId)
+    setModelName('')
+    setModelResetKey((previous) => previous + 1)
+  }
+
+  const closeEditor = () => {
+    setEditing(false)
+    setModelName('')
+    setModelResetKey((previous) => previous + 1)
   }
 
   const createDraft = async () => {
@@ -79,10 +105,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
     const succeeded = await run(() =>
       createQuestionSplitDraft({ provider_id: providerId, model_name: modelName.trim() }),
     )
-    if (succeeded) {
-      setEditing(false)
-      setModelName('')
-    }
+    if (succeeded) closeEditor()
   }
 
   const activate = async (binding: ModelBindingDto) => {
@@ -116,7 +139,11 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
           type="button"
           disabled={busy || enabledProviders.length === 0}
           onClick={() => {
+            // 打开表单必须从干净状态开始：上一次的模型名与已发现的列表都属于
+            // 那一次选择的服务商，留下来就会出现「服务商 B + 服务商 A 模型」。
             setEditing(true)
+            setModelName('')
+            setModelResetKey((previous) => previous + 1)
             setProviderId(enabledProviders[0]?.id || '')
           }}
           className="shrink-0 whitespace-nowrap rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
@@ -151,7 +178,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
             <button
               type="button"
               disabled={busy}
-              onClick={() => setEditing(false)}
+              onClick={closeEditor}
               className="text-sm text-slate-600 hover:text-slate-950 disabled:opacity-50"
             >
               取消
@@ -163,7 +190,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
               <select
                 value={providerId}
                 disabled={busy}
-                onChange={(event) => setProviderId(event.target.value)}
+                onChange={(event) => selectProvider(event.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
               >
                 <option value="">请选择</option>
@@ -177,6 +204,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
               onChange={setModelName}
               onFetch={() => getModelProviderModels(providerId)}
               canFetch={providerId.length > 0}
+              resetKey={`${providerId}:${modelResetKey}`}
               fetchHint="请先选择服务商。"
               label="模型名"
               placeholder="例如 deepseek-v4-pro"

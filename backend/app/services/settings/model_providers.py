@@ -21,10 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import (
     EMBEDDING_DIMENSION,
-    EMBEDDING_MODEL,
     QUESTION_EMBEDDING_PURPOSE,
 )
 from app.clients.embedding_validation import is_valid_embedding_vector
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
@@ -52,8 +52,11 @@ from app.services.secrets import (
 )
 from app.utils.errors import BusinessError, ErrorCode
 
-_PROVIDER_TEST_MODEL = EMBEDDING_MODEL
 _PROVIDER_TEST_INPUT = "1 + 1 = ?"
+# 对话补全探测只要求上游能返回非空内容；提示词同时兼容 json_object 响应格式。
+_PROVIDER_CHAT_TEST_INPUT = (
+    '请只返回 JSON，不要解释。格式：{"ok":true}。'
+)
 _EXPECTED_EMBEDDING_DIMENSION = EMBEDDING_DIMENSION
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _TOTAL_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -64,6 +67,9 @@ _CHAT_PROBE_MAX_OUTPUT_TOKENS = 64
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
 # 模型发现只是一次 GET，不需要业务请求那么长的预算。
 _MODELS_TOTAL_TIMEOUT_SECONDS = 20.0
+# provider 级连接测试必须在前端 axios 超时（30 秒）之前返回，否则前端已经断开、
+# 后端还在探测并写 connection_status，界面与数据库会给出相反的结论。留 5 秒余量。
+_PROVIDER_PROBE_TIMEOUT_SECONDS = 25.0
 # 聚合网关可能返回上千个模型；界面只需要可选项，超出部分截断并告知调用方。
 _MODELS_MAX_ITEMS = 500
 _PROTECTED_BINDING_STATUSES = (
@@ -81,23 +87,33 @@ class ProviderUpdateResult:
     connection_test: ModelProviderTestResponse | None = None
 
 
+ProviderProbeKind = Literal["embedding", "chat", "models"]
+
+
 @dataclass(frozen=True)
 class ProviderProbeTarget:
-    """连接测试与换钥探测实际使用的模型与请求参数。
+    """连接测试与换钥探测实际使用的能力、模型与请求参数。
 
-    保存前探测用表单里的模型；保存后必须改用该 provider 真实关联的配置，
-    否则只支持自定义模型的服务商会因为硬编码模型名而测试失败。
+    provider 级测试没有统一口径：模型只存在于 binding 上，而同一个服务商可能
+    只支持对话、只支持向量，或两者都支持。保存前探测用表单里的模型；保存后必须
+    按该 provider 真实存在的用途绑定选择探测方式，否则纯切题服务商会被硬套向量
+    口径而永远失败。完全没有绑定时退到 /models 通用发现，不假定任何模型。
     """
 
-    model_name: str
-    api_path: str = "/embeddings"
+    kind: ProviderProbeKind = "models"
+    purpose: str | None = None
+    model_name: str | None = None
+    api_path: str = "/models"
     dimension: int = _EXPECTED_EMBEDDING_DIMENSION
     encoding_format: str = "float"
+    temperature: float = 0.0
+    top_p: float = 1.0
+    response_format: str = "json_object"
     timeout_seconds: float | None = None
     max_attempts: int = 1
 
 
-_DEFAULT_PROBE_TARGET = ProviderProbeTarget(model_name=_PROVIDER_TEST_MODEL)
+_DEFAULT_PROBE_TARGET = ProviderProbeTarget()
 
 
 @dataclass(frozen=True)
@@ -264,7 +280,8 @@ async def validate_provider_target(
 ) -> ResolvedProviderTarget:
     try:
         parsed = urlsplit(api_url)
-        port = parsed.port or 443
+        scheme = parsed.scheme.lower()
+        port = parsed.port or (443 if scheme == "https" else 80)
     except ValueError as exc:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -272,14 +289,16 @@ async def validate_provider_target(
         ) from exc
     hostname = parsed.hostname
     if (
-        parsed.scheme.lower() != "https"
+        scheme not in {"http", "https"}
         or not hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
     ):
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
-            "Model provider URL must use HTTPS without userinfo",
+            "Model provider URL must use HTTP or HTTPS without userinfo, query, or fragment",
         )
     normalized_hostname = hostname.rstrip(".").lower()
     if normalized_hostname == "localhost" or normalized_hostname.endswith(
@@ -380,7 +399,7 @@ class _HttpcoreResponseStream(httpx.AsyncByteStream):
 
 
 class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
-    """使用固定公网 IP 建连，同时由 httpcore 保留原域名 Host 与 TLS SNI。"""
+    """使用固定公网 IP 建连，保留原域名 Host；HTTPS 时同时保留 TLS SNI。"""
 
     def __init__(self, target: ResolvedProviderTarget) -> None:
         backend = PinnedNetworkBackend(
@@ -845,19 +864,29 @@ class ModelProviderHttpGateway:
             response_model=response_model,
         )
 
-    async def probe(
+    async def probe_models(
         self,
         *,
         api_url: str,
         api_key: str,
+        timeout_seconds: float | None = None,
     ) -> ProviderConnectionProbe:
-        return await self.probe_embedding(
+        """不指定模型的通用探测：只验证地址、密钥与 /models 是否可用。
+
+        provider 还没有任何绑定时用这条路径：此时既不知道该服务商支持向量还是
+        对话，也没有可信的模型名，假定任一种都会把可用的服务商判成失败。
+        """
+
+        result = await self.list_models(
             api_url=api_url,
             api_key=api_key,
-            model=_PROVIDER_TEST_MODEL,
-            input_text=_PROVIDER_TEST_INPUT,
-            dimensions=_EXPECTED_EMBEDDING_DIMENSION,
-            encoding_format="float",
+            timeout_seconds=timeout_seconds,
+        )
+        return ProviderConnectionProbe(
+            status=result.status,
+            latency_ms=result.latency_ms,
+            tested_at=result.fetched_at,
+            failure_reason=result.failure_reason,
         )
 
     async def _request_models(
@@ -1116,7 +1145,8 @@ async def create_model_provider(
             create_question_embedding_draft,
         )
 
-        # 表单里的模型名落到一条草稿绑定上，供应商本身不存模型。
+        # 表单里的「题目向量模型」落到一条 question_embedding 草稿上；
+        # 服务商本身不存模型。切题模型由 question-split 草稿接口单独配置。
         await create_question_embedding_draft(
             db,
             body=QuestionEmbeddingDraftCreate(
@@ -1164,73 +1194,129 @@ _PROBE_BINDING_PRIORITY = (
     ModelBindingStatus.failed,
     ModelBindingStatus.retired,
 )
+# 同状态下的用途顺序：题目向量对响应结构和维度的要求更严，先验证它更有信息量；
+# 只有切题绑定的服务商则自然落到 chat 探测。
+_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, QUESTION_SPLIT_PURPOSE)
 
 
 async def _resolve_probe_target(
     db: AsyncSession,
     provider_id: uuid.UUID,
 ) -> ProviderProbeTarget:
-    """选出该 provider 连接测试应使用的模型与请求参数。
+    """选出该 provider 连接测试应使用的能力、模型与请求参数。
 
     规则：先按状态优先级取 active，无 active 时依次退到 ready/switching/
-    rebuilding/testing/draft，再退到 failed/retired 这类恢复来源；同状态内取
-    config_version 最大的一条，即最新绑定。只有该 provider 完全没有题目向量
-    绑定时才用常量口径，兼容仅配置了地址和密钥的服务商。
+    rebuilding/testing/draft，再退到 failed/retired 这类恢复来源；状态相同时
+    按用途优先级，再取 config_version 最大的一条。命中哪个用途就用哪种探测：
+    question_split 走对话补全，question_embedding 走 /embeddings。
+
+    该 provider 完全没有绑定时不能假定向量模型——纯切题服务商没有 embedding
+    能力，硬套向量口径会永远失败。此时退到 /models 通用发现，只验证地址与密钥。
     """
 
     bindings = (
         await db.scalars(
-            select(ModelBinding).where(
-                ModelBinding.provider_id == provider_id,
-                ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
-            )
+            select(ModelBinding).where(ModelBinding.provider_id == provider_id)
         )
     ).all()
     if not bindings:
         return _DEFAULT_PROBE_TARGET
-    priority = {status: index for index, status in enumerate(_PROBE_BINDING_PRIORITY)}
-    # 未列出的新状态排在最后，不因为枚举扩展而抛 KeyError。
-    fallback = len(_PROBE_BINDING_PRIORITY)
+    status_priority = {
+        status: index for index, status in enumerate(_PROBE_BINDING_PRIORITY)
+    }
+    purpose_priority = {
+        purpose: index for index, purpose in enumerate(_PROBE_PURPOSE_PRIORITY)
+    }
+    # 未列出的新状态或新用途排在最后，不因为枚举扩展而抛 KeyError。
+    status_fallback = len(_PROBE_BINDING_PRIORITY)
+    purpose_fallback = len(_PROBE_PURPOSE_PRIORITY)
     binding = min(
         bindings,
-        key=lambda row: (priority.get(row.status, fallback), -row.config_version),
+        key=lambda row: (
+            status_priority.get(row.status, status_fallback),
+            purpose_priority.get(row.purpose, purpose_fallback),
+            -row.config_version,
+        ),
     )
     return _probe_target_from_binding(binding)
+
+
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _positive_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(value)
+
+
+def _api_path(value: object, default: str) -> str:
+    return value if isinstance(value, str) and value.startswith("/") else default
+
+
+def _provider_probe_timeout(value: float | None) -> float:
+    """把绑定里的超时压到 provider 级探测的预算内。
+
+    连接测试是同步请求：前端等不到响应就会断开，而后端仍会跑完探测并把
+    connection_status 写库，界面于是显示「失败」而数据库记着「成功」。绑定里的
+    timeout_seconds 是给真实业务用的（切题默认 120 秒），直接拿来做连接测试必然
+    超出前端预算，因此这里统一收敛到 _PROVIDER_PROBE_TIMEOUT_SECONDS。
+
+    这不会削弱绑定测试：SplitModelTab 的「测试」走 test_model_binding，仍用绑定
+    自己的完整预算，慢速推理模型的判定以那条路径为准。
+    """
+
+    if value is None:
+        return _PROVIDER_PROBE_TIMEOUT_SECONDS
+    return min(value, _PROVIDER_PROBE_TIMEOUT_SECONDS)
 
 
 def _probe_target_from_binding(binding: ModelBinding) -> ProviderProbeTarget:
     parameters = dict(binding.parameters or {})
     model_name = binding.model_name.strip() if binding.model_name else ""
-    api_path = parameters.get("api_path")
-    dimension = parameters.get("dimension")
+    if not model_name:
+        # 绑定没有可用模型名时同样不能假定常量向量模型，退到通用发现。
+        return _DEFAULT_PROBE_TARGET
+    # provider 级探测的预算还要受前端超时约束，见 _provider_probe_timeout。
+    timeout_seconds = _provider_probe_timeout(
+        _positive_float(parameters.get("timeout_seconds")),
+    )
+    if binding.purpose == QUESTION_SPLIT_PURPOSE:
+        response_format = parameters.get("response_format")
+        return ProviderProbeTarget(
+            kind="chat",
+            purpose=binding.purpose,
+            model_name=model_name,
+            api_path=_api_path(parameters.get("api_path"), "/chat/completions"),
+            temperature=_positive_float(parameters.get("temperature")) or 0.0,
+            top_p=_positive_float(parameters.get("top_p")) or 1.0,
+            response_format=(
+                response_format
+                if response_format in {"json_object", "text"}
+                else "json_object"
+            ),
+            timeout_seconds=timeout_seconds,
+        )
+    if binding.purpose != QUESTION_EMBEDDING_PURPOSE:
+        # 未知用途没有确定的探测口径，退到通用发现而不是猜一种协议。
+        return _DEFAULT_PROBE_TARGET
     encoding_format = parameters.get("encoding_format")
-    timeout_seconds = parameters.get("timeout_seconds")
     return ProviderProbeTarget(
-        model_name=model_name or _PROVIDER_TEST_MODEL,
-        api_path=(
-            api_path
-            if isinstance(api_path, str) and api_path.startswith("/")
-            else _DEFAULT_PROBE_TARGET.api_path
-        ),
+        kind="embedding",
+        purpose=binding.purpose,
+        model_name=model_name,
+        api_path=_api_path(parameters.get("api_path"), "/embeddings"),
         # 维度决定向量能否写入 question_embeddings，不接受绑定里的异常值。
         dimension=(
-            dimension
-            if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension >= 1
-            else _EXPECTED_EMBEDDING_DIMENSION
+            _positive_int(parameters.get("dimension")) or _EXPECTED_EMBEDDING_DIMENSION
         ),
         encoding_format=(
-            encoding_format
-            if isinstance(encoding_format, str) and encoding_format
-            else _DEFAULT_PROBE_TARGET.encoding_format
+            encoding_format if isinstance(encoding_format, str) and encoding_format else "float"
         ),
-        timeout_seconds=(
-            float(timeout_seconds)
-            if isinstance(timeout_seconds, (int, float))
-            and not isinstance(timeout_seconds, bool)
-            and timeout_seconds > 0
-            else None
-        ),
-        max_attempts=_DEFAULT_PROBE_TARGET.max_attempts,
+        timeout_seconds=timeout_seconds,
     )
 
 
@@ -1241,16 +1327,39 @@ async def _probe_with_target(
     api_key: str,
     target: ProviderProbeTarget,
 ) -> ProviderConnectionProbe:
-    return await gateway.probe_embedding(
+    """按 target 选定的能力发起探测；密钥只发往该 provider 自己的地址。"""
+
+    if target.kind == "chat":
+        assert target.model_name is not None
+        return await gateway.probe_chat(
+            api_url=api_url,
+            api_key=api_key,
+            model=target.model_name,
+            prompt=_PROVIDER_CHAT_TEST_INPUT,
+            temperature=target.temperature,
+            top_p=target.top_p,
+            response_format=target.response_format,
+            api_path=target.api_path,
+            timeout_seconds=target.timeout_seconds,
+            max_attempts=target.max_attempts,
+        )
+    if target.kind == "embedding":
+        assert target.model_name is not None
+        return await gateway.probe_embedding(
+            api_url=api_url,
+            api_key=api_key,
+            model=target.model_name,
+            input_text=_PROVIDER_TEST_INPUT,
+            dimensions=target.dimension,
+            encoding_format=target.encoding_format,
+            api_path=target.api_path,
+            timeout_seconds=target.timeout_seconds,
+            max_attempts=target.max_attempts,
+        )
+    return await gateway.probe_models(
         api_url=api_url,
         api_key=api_key,
-        model=target.model_name,
-        input_text=_PROVIDER_TEST_INPUT,
-        dimensions=target.dimension,
-        encoding_format=target.encoding_format,
-        api_path=target.api_path,
         timeout_seconds=target.timeout_seconds,
-        max_attempts=target.max_attempts,
     )
 
 
@@ -1366,12 +1475,17 @@ def _connection_test_response(
     probe: ProviderConnectionProbe,
     *,
     version: int,
+    target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET,
 ) -> ModelProviderTestResponse:
     return ModelProviderTestResponse(
         status=probe.status,
         latency_ms=probe.latency_ms,
         tested_at=probe.tested_at,
         version=version,
+        probe_kind=target.kind,
+        purpose=target.purpose,
+        model_name=target.model_name,
+        failure_reason=probe.failure_reason,
     )
 
 
@@ -1399,8 +1513,27 @@ async def _append_connection_test_audit(
     actor: Identity,
     key_mask: str,
     changes: dict,
-    model_name: str = _PROVIDER_TEST_MODEL,
+    target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET,
 ) -> None:
+    # 审计记录本次实际验证的能力与模型，便于排查「探测成功但导入失败」这类偏差。
+    evidence: dict[str, object] = {
+        "status": probe.status,
+        "latency_ms": probe.latency_ms,
+        "failure_reason": probe.failure_reason,
+        "key_mask": key_mask,
+        "probe_kind": target.kind,
+    }
+    if target.purpose is not None:
+        evidence["purpose"] = target.purpose
+    if target.model_name is not None:
+        evidence["model_name"] = target.model_name
+    # context 只接受白名单字段；embedding_model 语义固定为向量模型，
+    # 因此仅在本次确实探测向量能力时写入，避免把对话模型记成向量模型。
+    context = (
+        {"embedding_model": target.model_name}
+        if target.kind == "embedding" and target.model_name
+        else None
+    )
     await append_audit_event(
         db,
         entity_type="model_provider",
@@ -1408,14 +1541,8 @@ async def _append_connection_test_audit(
         action="model_provider.connection_tested",
         actor=actor,
         changes=changes,
-        evidence={
-            "status": probe.status,
-            "latency_ms": probe.latency_ms,
-            "failure_reason": probe.failure_reason,
-            "key_mask": key_mask,
-        },
-        # 审计记录实际发出的模型名，便于排查"探测成功但导入失败"这类偏差。
-        context={"embedding_model": model_name},
+        evidence=evidence,
+        context=context,
     )
 
 
@@ -1465,10 +1592,14 @@ async def test_model_provider(
         actor=actor,
         key_mask=provider.api_key_mask,
         changes=changes,
-        model_name=snapshot.probe_target.model_name,
+        target=snapshot.probe_target,
     )
     await db.refresh(provider)
-    return _connection_test_response(probe, version=provider.version)
+    return _connection_test_response(
+        probe,
+        version=provider.version,
+        target=snapshot.probe_target,
+    )
 
 
 async def probe_provider_draft(
@@ -1641,7 +1772,7 @@ async def update_model_provider(
             actor=actor,
             key_mask=mask_secret(body.api_key or decrypted.plaintext),
             changes=changes,
-            model_name=snapshot.probe_target.model_name,
+            target=snapshot.probe_target,
         )
         await db.refresh(provider)
         return ProviderUpdateResult(
@@ -1649,6 +1780,7 @@ async def update_model_provider(
             connection_test=_connection_test_response(
                 probe,
                 version=provider.version,
+                target=snapshot.probe_target,
             ),
         )
 
@@ -1687,7 +1819,7 @@ async def update_model_provider(
             actor=actor,
             key_mask=provider.api_key_mask,
             changes=build_changes(old_values, _auditable_values(provider)),
-            model_name=snapshot.probe_target.model_name,
+            target=snapshot.probe_target,
         )
     db.add(_record_provider_revision(provider))
     await db.flush()
@@ -1705,7 +1837,11 @@ async def update_model_provider(
         connection_test=(
             None
             if probe is None
-            else _connection_test_response(probe, version=provider.version)
+            else _connection_test_response(
+                probe,
+                version=provider.version,
+                target=snapshot.probe_target,
+            )
         ),
     )
 

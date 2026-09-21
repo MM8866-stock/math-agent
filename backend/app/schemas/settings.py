@@ -101,10 +101,13 @@ def _strip_non_empty(value: str, *, field_name: str) -> str:
 def _normalize_api_url(value: str) -> str:
     normalized = _strip_non_empty(value, field_name="api_url").rstrip("/")
     parsed = urlsplit(normalized)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ValueError("api_url must be an absolute HTTPS URL")
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("api_url must be an absolute HTTP or HTTPS URL")
     if parsed.username or parsed.password:
         raise ValueError("api_url must not contain credentials")
+    # 业务路径由各绑定的 api_path 追加；带查询串或锚点的基地址拼接后必然是错的。
+    if parsed.query or parsed.fragment:
+        raise ValueError("api_url must not contain a query string or fragment")
     return normalized
 
 
@@ -116,10 +119,18 @@ def _normalize_api_key(value: str) -> str:
 
 
 class ModelProviderCreate(_StrictSettingsModel):
+    """新建服务商；model_name 专指「题目向量」用途的模型。
+
+    服务商本身不存模型，模型只落在 binding 上。这里的 model_name 是一个便捷入口：
+    填写后会顺带创建一条 question_embedding 草稿绑定，因此它必须是向量模型，
+    不能填对话模型。切题模型请走 question-split 草稿接口。
+    """
+
     name: str = Field(max_length=128, strict=True)
     provider_type: str = Field(default="custom", max_length=64, strict=True)
     api_url: str = Field(max_length=2048, strict=True)
     api_key: str = Field(min_length=8, max_length=4096, strict=True)
+    # 题目向量模型（可选）：填写即创建 question_embedding 草稿。
     model_name: str | None = Field(default=None, max_length=256, strict=True)
     enabled: bool = True
 
@@ -216,6 +227,17 @@ class ModelProviderResponse(_StrictSettingsModel):
 
 
 class ModelProviderTestResponse(_StrictSettingsModel):
+    """连接测试结果；probe_kind 说明实际验证了哪种能力。
+
+    provider 级测试没有固定口径：有向量绑定就测 /embeddings，只有切题绑定就测
+    /chat/completions，完全没有绑定时退到 /models 通用发现。调用方需要知道这次
+    到底测了什么，才能把失败原因解释清楚。
+    """
+
+    probe_kind: Literal["embedding", "chat", "models"]
+    purpose: str | None = None
+    model_name: str | None = None
+    failure_reason: str | None = None
     status: str
     latency_ms: int = Field(ge=0)
     tested_at: datetime
