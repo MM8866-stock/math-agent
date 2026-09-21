@@ -5,7 +5,7 @@ import { toStatusView, type StatusView } from './status'
 const stageLabels: Record<string, string> = {
   preparing_pdf: '标准 PDF',
   mineru: 'MinerU 解析',
-  splitting: '规则切题',
+  splitting: '模型切题',
   embedding: '向量化',
   deduplicating: '重复判断',
   routing: '审核分流',

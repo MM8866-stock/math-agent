@@ -1,4 +1,4 @@
-"""把当前任务已验证的 MinerU 产物规则切分为稳定候选题。"""
+"""把当前任务已验证的 MinerU 产物交给切题模型，生成稳定候选题。"""
 
 from __future__ import annotations
 
@@ -39,9 +39,13 @@ from app.services.questions.normalization import (
     normalize_question,
     question_body,
 )
+from app.services.imports.llm_question_split import (
+    SplitModelError,
+    load_active_split_model,
+    split_markdown_with_model,
+)
 from app.services.zjw.paper_rule_splitter import (
     StableSplitChunk,
-    split_markdown_candidates,
     top_level_question_numbers,
 )
 
@@ -102,6 +106,7 @@ def run_split(
         return claimed
     attempt = claimed
     try:
+        model = load_active_split_model(db)
         markdown = _read_artifact(attempt.markdown_artifact).decode("utf-8")
         content_list = json.loads(_read_artifact(attempt.content_artifact))
         json.loads(_read_artifact(attempt.raw_artifact))
@@ -111,21 +116,29 @@ def run_split(
             snapshot = attempt.image_artifacts.get(path)
             if snapshot is not None:
                 _read_artifact(snapshot)
-        chunks = split_markdown_candidates(markdown)
+
+        def before_model_call() -> None:
+            _renew_split_lease(db, attempt, seconds=int(model.timeout_seconds) + 60)
+
+        chunks = split_markdown_with_model(markdown, model, before_call=before_model_call)
         _validate_zjw_marker_recovery(attempt.zjw_marker_metadata, chunks)
         if not chunks:
-            raise _error("SPLIT_EMPTY", "规则切题未生成候选题", retryable=False)
+            raise _error("SPLIT_EMPTY", "切题模型未生成候选题", retryable=False)
         rows = _build_candidates(attempt, markdown, content_list, chunks)
         return _publish(db, attempt, rows)
     except ImportStageError as error:
         _fail_if_current(db, attempt, error)
         raise
+    except SplitModelError as exc:
+        error = _error(exc.code, exc.safe_message, retryable=exc.retryable)
+        _fail_if_current(db, attempt, error)
+        raise error
     except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError) as exc:
         error = _error("SPLIT_INPUT_INVALID", "切题输入产物无效", retryable=False)
         _fail_if_current(db, attempt, error)
         raise error from exc
     except Exception as exc:
-        error = _error("SPLIT_FAILED", "规则切题阶段失败")
+        error = _error("SPLIT_FAILED", "切题阶段失败")
         _fail_if_current(db, attempt, error)
         raise error from exc
 
@@ -142,9 +155,9 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         return existing
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
-        raise _error("SPLIT_IN_PROGRESS", "规则切题阶段仍在处理中")
+        raise _error("SPLIT_IN_PROGRESS", "切题阶段仍在处理中")
     if job.cancel_requested:
-        error = _error("SPLIT_CANCELLED", "规则切题阶段已取消")
+        error = _error("SPLIT_CANCELLED", "切题阶段已取消")
         _mark_failed(db, job, error)
         db.commit()
         raise error
@@ -467,11 +480,11 @@ def _validate_zjw_marker_recovery(
     marker_version = marker_metadata.get("version")
     if marker_version not in _SUPPORTED_ZJW_MARKER_VERSIONS:
         raise _zjw_marker_recovery_error()
-    # 只要求块来自 marker 且 marker 值可校验；``MAQEND`` 落款行不提供额外信息，
-    # OCR 丢失它不影响归位正确性（题块顺序由 marker 的 order 决定）。
-    if any(
-        chunk.metadata.get("source") != "zjw_question_marker"
-        for chunk in chunks
+    # 模型切题只核对预期题号和题块里的行首题号。规则切题仍要求块来自可信 marker；
+    # ``MAQEND`` 落款行不提供额外信息，OCR 丢失它不影响归位。
+    llm_split = bool(chunks) and all(chunk.metadata.get("source") == "llm" for chunk in chunks)
+    if not llm_split and any(
+        chunk.metadata.get("source") != "zjw_question_marker" for chunk in chunks
     ):
         raise _zjw_marker_recovery_error()
     expected_count = marker_metadata.get("question_count")
@@ -502,11 +515,12 @@ def _validate_zjw_marker_recovery(
         chunks,
         strict=True,
     ):
-        actual_marker = chunk.metadata.get("marker")
-        if not isinstance(actual_marker, dict) or not _marker_values_match(
-            expected_marker, actual_marker
-        ):
-            raise _zjw_marker_recovery_error()
+        if not llm_split:
+            actual_marker = chunk.metadata.get("marker")
+            if not isinstance(actual_marker, dict) or not _marker_values_match(
+                expected_marker, actual_marker
+            ):
+                raise _zjw_marker_recovery_error()
         question_numbers = top_level_question_numbers(chunk.content_markdown)
         # 题块必须恰好带一个行首题号：OCR 丢正文时 marker 仍然完整，只有题号能发现
         # 内容缺失，否则会把空题干发布成候选题。
@@ -579,12 +593,25 @@ def _build_candidates(
         marker_metadata = (
             chunk.metadata if chunk.metadata.get("source") == "zjw_question_marker" else None
         )
+        split_source = chunk.metadata.get("source")
         splitting_metrics = {
-            "rule_version": "stable-markdown-rules-v2",
+            "rule_version": (
+                str(chunk.metadata.get("prompt_version") or "split-v1")
+                if split_source == "llm"
+                else "stable-markdown-rules-v2"
+            ),
             "span_length": chunk.markdown_span["end"] - chunk.markdown_span["start"],
             "has_question_no": chunk.question_no is not None,
             "interval_reasons": sorted(interval_reasons),
-            "split_strategy": "zjw_marker" if marker_metadata else "line_anchor",
+            "split_strategy": (
+                "llm"
+                if split_source == "llm"
+                else "zjw_marker"
+                if marker_metadata
+                else "line_anchor"
+            ),
+            "binding_id": chunk.metadata.get("binding_id") if split_source == "llm" else None,
+            "config_version": chunk.metadata.get("config_version") if split_source == "llm" else None,
             "marker": marker_metadata.get("marker") if marker_metadata else None,
         }
         completeness = {
@@ -641,6 +668,7 @@ def _publish(db: Session, attempt: _Attempt, rows: list[QuestionCandidate]) -> l
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
     state = dict(states.get("splitting") or {})
+    metrics = rows[0].splitting_metrics if rows else {}
     state.update(
         {
             "status": "succeeded",
@@ -649,6 +677,9 @@ def _publish(db: Session, attempt: _Attempt, rows: list[QuestionCandidate]) -> l
             "candidate_count": len(rows),
             "hard_gate_count": sum(row.hard_gate_failed for row in rows),
             "error": None,
+            "split_strategy": metrics.get("split_strategy"),
+            "binding_id": metrics.get("binding_id"),
+            "config_version": metrics.get("config_version"),
         }
     )
     states["splitting"] = state
@@ -867,9 +898,9 @@ def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
     state = dict((job.stage_states or {}).get("splitting") or {}) if job else {}
     if job is None or state.get("attempt_token") != attempt.token:
-        raise _error("SPLIT_ATTEMPT_STALE", "规则切题尝试已失效")
+        raise _error("SPLIT_ATTEMPT_STALE", "切题尝试已失效")
     if job.cancel_requested:
-        raise _error("SPLIT_CANCELLED", "规则切题阶段已取消")
+        raise _error("SPLIT_CANCELLED", "切题阶段已取消")
 
 
 def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
@@ -938,3 +969,25 @@ def _audit(db: Session, job: ImportJob, action: str, *, reason=None, evidence=No
 
 def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
     return ImportStageError(code, message, retryable=retryable)
+
+
+def _renew_split_lease(db: Session, attempt: _Attempt, *, seconds: int) -> None:
+    """在模型调用前续期。取消或被接管时抛出阶段错误，不在这里改终态。"""
+
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    state = dict((job.stage_states or {}).get("splitting") or {}) if job else {}
+    if job is None or state.get("attempt_token") != attempt.token:
+        db.rollback()
+        raise _error("SPLIT_ATTEMPT_STALE", "切题尝试已失效")
+    if job.cancel_requested:
+        db.rollback()
+        raise _error("SPLIT_CANCELLED", "切题阶段已取消", retryable=False)
+    now = datetime.now(timezone.utc)
+    state["attempt_expires_at"] = datetime.fromtimestamp(
+        now.timestamp() + max(ATTEMPT_LEASE_SECONDS, seconds),
+        tz=timezone.utc,
+    ).isoformat()
+    states = dict(job.stage_states or {})
+    states["splitting"] = state
+    job.stage_states = states
+    db.commit()
