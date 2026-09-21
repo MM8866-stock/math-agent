@@ -27,6 +27,7 @@ from app.schemas.settings import (
     ModelBindingResponse,
     QuestionEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
+    QuestionSplitParameters,
 )
 from app.services.audit import append_audit_event
 from app.services.secrets import decrypt_secret_with_rotation
@@ -63,13 +64,31 @@ class BindingTestSnapshot:
     test_token: uuid.UUID
 
 
+def _response_parameters(binding: ModelBinding) -> dict:
+    """将绑定参数限制为公开响应契约允许的字段。
+
+    切题绑定会持久化模型能力快照（上下文窗口、推理档位等），供后台调用固定
+    业务行为；这些并非管理员提交的切题参数，也不属于 API 的公开 parameters
+    契约。保留在数据库中，但序列化响应时剥离，避免严格 Pydantic 模型报 500。
+    """
+
+    parameters = binding.parameters or {}
+    if binding.purpose != QUESTION_SPLIT_PURPOSE:
+        return parameters
+    return {
+        key: value
+        for key, value in parameters.items()
+        if key in QuestionSplitParameters.model_fields
+    }
+
+
 def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
     return ModelBindingResponse(
         id=binding.id,
         purpose=binding.purpose,
         provider_id=binding.provider_id,
         model_name=binding.model_name,
-        parameters=binding.parameters,
+        parameters=_response_parameters(binding),
         config_version=binding.config_version,
         status=binding.status.value,
         namespace_state=binding.embedding_namespace_state,
