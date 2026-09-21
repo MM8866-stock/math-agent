@@ -46,9 +46,11 @@ local_storage_status() {
   if docker inspect --type volume "${STORAGE_VOLUME}" >/dev/null 2>&1; then
     source_arguments+=(--source-available)
   fi
+  # macOS 自带 bash 3.2 在 `set -u` 下展开空数组会报 unbound variable，
+  # 因此这里用带默认值的展开，而不是直接写 "${source_arguments[@]}"。
   "${PYTHON_BIN}" "${RUNTIME_STORAGE_SCRIPT}" local-status \
     --target "${STORAGE_DIR}" \
-    "${source_arguments[@]}"
+    "${source_arguments[@]+"${source_arguments[@]}"}"
 }
 
 ensure_storage_ready() {
