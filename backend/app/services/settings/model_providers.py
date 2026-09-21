@@ -2275,6 +2275,8 @@ async def update_model_provider(
                 f"{effective_style} does not support embedding models",
             )
         await _replace_provider_models(db, provider.id, body.models)
+        # 模型配置在子表中；显式触碰父行以递增乐观锁版本，令 revision 版本唯一。
+        provider.updated_at = datetime.now(timezone.utc)
     if body.replace_api_key:
         assert body.api_key is not None
         provider.api_key_ciphertext = encrypt_secret(body.api_key)
