@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 BACKEND_ENV_FILE="${MATH_AGENT_BACKEND_ENV_FILE:-${ROOT_DIR}/backend/.env}"
 NATIVE_ENV_SCRIPT="${MATH_AGENT_NATIVE_ENV_SCRIPT:-${ROOT_DIR}/scripts/native-env.sh}"
-PYTHON_BIN="${MATH_AGENT_PYTHON:-python3.14}"
+# shellcheck source=lib/python-resolve.sh
+source "${ROOT_DIR}/scripts/lib/python-resolve.sh"
 STORAGE_VOLUME="${MATH_AGENT_STORAGE_VOLUME:-math-agent-storage-data}"
 STORAGE_DIR="${MATH_AGENT_STORAGE_DIR:-${ROOT_DIR}/backend/storage}"
 RUNTIME_STORAGE_SCRIPT="${ROOT_DIR}/scripts/runtime_storage.py"
@@ -46,9 +47,14 @@ local_storage_status() {
   if docker inspect --type volume "${STORAGE_VOLUME}" >/dev/null 2>&1; then
     source_arguments+=(--source-available)
   fi
+  local python_bin
+  if ! python_bin="$(resolve_python)"; then
+    python_requirement_hint
+    return 1
+  fi
   # macOS 自带 bash 3.2 在 `set -u` 下展开空数组会报 unbound variable，
   # 因此这里用带默认值的展开，而不是直接写 "${source_arguments[@]}"。
-  "${PYTHON_BIN}" "${RUNTIME_STORAGE_SCRIPT}" local-status \
+  "${python_bin}" "${RUNTIME_STORAGE_SCRIPT}" local-status \
     --target "${STORAGE_DIR}" \
     "${source_arguments[@]+"${source_arguments[@]}"}"
 }

@@ -12,6 +12,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -32,6 +33,75 @@ from scripts.runtime_storage import StorageMigrationError, check_local_export_st
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 _PLAYWRIGHT_VERSION = "1.60.0"
 _PLAYWRIGHT_CHROMIUM_REVISION = "1223"
+
+# 版本口径：以下是最低要求，只有低于它才 FAIL；推荐基线仅用于提示，不参与判定。
+# CI、.python-version 与 .nvmrc 继续钉推荐基线，本机不要求与之一致。
+_MINIMUM_PYTHON = (3, 12)
+_RECOMMENDED_PYTHON = "3.14"
+_MINIMUM_NODE = (20, 9)  # 与 Next.js 16 自身的 engines（>=20.9.0）对齐
+_RECOMMENDED_NODE = "24"
+_MINIMUM_NPM = (10,)
+_RECOMMENDED_NPM = "11"
+_PYTHON_VERSION_PATTERN = r"Python (\d+(?:\.\d+)*)"
+_NODE_VERSION_PATTERN = r"v(\d+(?:\.\d+)*)"
+_NPM_VERSION_PATTERN = r"(\d+(?:\.\d+)*)$"
+
+
+def _format_version(parts: tuple[int, ...]) -> str:
+    return ".".join(str(part) for part in parts)
+
+
+def _version_label(tool: str, minimum: tuple[int, ...], recommended: str) -> str:
+    return f"{tool} >={_format_version(minimum)}（推荐 {recommended}）"
+
+
+def _parse_version(text: str, pattern: str) -> tuple[int, ...] | None:
+    """从命令输出里取第一行匹配到的版本号；匹配不到返回 None。"""
+    for line in text.splitlines():
+        matched = re.match(pattern, line.strip())
+        if matched:
+            return tuple(int(part) for part in matched.group(1).split("."))
+    return None
+
+
+def _version_at_least(
+    result: subprocess.CompletedProcess[str],
+    pattern: str,
+    minimum: tuple[int, ...],
+) -> bool:
+    """命令成功且能解析出版本号，并且不低于最低要求。"""
+    if result.returncode != 0:
+        return False
+    parsed = _parse_version(_combined_output(result), pattern)
+    if parsed is None:
+        return False
+    padded = parsed + (0,) * (len(minimum) - len(parsed))
+    return padded >= minimum
+
+
+def _python_platform_at_least(
+    result: subprocess.CompletedProcess[str],
+    expected_os: str,
+    expected_arch: str,
+) -> bool:
+    """校验 venv 自报的 Python 主次版本、系统和架构。"""
+    if result.returncode != 0:
+        return False
+    for line in _combined_output(result).splitlines():
+        fields = line.strip().split("|")
+        if len(fields) != 3:
+            continue
+        try:
+            version = tuple(int(part) for part in fields[0].split("."))
+        except ValueError:
+            continue
+        return version >= _MINIMUM_PYTHON and fields[1:] == [expected_os, expected_arch]
+    return False
+
+
+def _python_executable(env: Mapping[str, str]) -> str:
+    return env.get("MATH_AGENT_PYTHON") or sys.executable
+
 _NODE_LOCK_MARKER = ".math-agent-lock-sha256"
 _DEFAULT_COMMAND_TIMEOUT_SECONDS = 120.0
 _DEPENDENCY_INSTALL_TIMEOUT_SECONDS = 1800.0
@@ -278,7 +348,7 @@ def _host_tool_checks(
     runner: CommandRunner,
     env: Mapping[str, str],
 ) -> list[DoctorCheck]:
-    python_exe = env.get("MATH_AGENT_PYTHON", "python3.14")
+    python_exe = _python_executable(env)
     node_exe = env.get("MATH_AGENT_NODE", "node")
     npm_exe = env.get("MATH_AGENT_NPM", "npm")
     checks: list[DoctorCheck] = []
@@ -286,25 +356,22 @@ def _host_tool_checks(
     python_version = _invoke(runner, [python_exe, "--version"], env=env)
     checks.append(
         DoctorCheck(
-            "Python 3.14",
-            python_version.returncode == 0
-            and "Python 3.14." in _combined_output(python_version),
+            _version_label("Python", _MINIMUM_PYTHON, _RECOMMENDED_PYTHON),
+            _version_at_least(python_version, _PYTHON_VERSION_PATTERN, _MINIMUM_PYTHON),
         )
     )
     node_version = _invoke(runner, [node_exe, "--version"], env=env)
     checks.append(
         DoctorCheck(
-            "Node 24",
-            node_version.returncode == 0
-            and any(line.strip().startswith("v24.") for line in _combined_output(node_version).splitlines()),
+            _version_label("Node", _MINIMUM_NODE, _RECOMMENDED_NODE),
+            _version_at_least(node_version, _NODE_VERSION_PATTERN, _MINIMUM_NODE),
         )
     )
     npm_version = _invoke(runner, [npm_exe, "--version"], env=env)
     checks.append(
         DoctorCheck(
-            "npm 11",
-            npm_version.returncode == 0
-            and any(line.strip().startswith("11.") for line in _combined_output(npm_version).splitlines()),
+            _version_label("npm", _MINIMUM_NPM, _RECOMMENDED_NPM),
+            _version_at_least(npm_version, _NPM_VERSION_PATTERN, _MINIMUM_NPM),
         )
     )
     checks.extend(
@@ -364,12 +431,11 @@ def _venv_checks(
     celery = _invoke(runner, [str(stable / "bin" / "celery"), "--version"], env=env)
     expected_os = env.get("MATH_AGENT_EXPECTED_OS", "Darwin")
     expected_arch = env.get("MATH_AGENT_EXPECTED_ARCH", "arm64")
-    platform_ok = f"3.14|{expected_os}|{expected_arch}" in _combined_output(platform_result)
+    platform_ok = _python_platform_at_least(platform_result, expected_os, expected_arch)
     checks.append(
         DoctorCheck(
             "Python dependency runtime",
-            version.returncode == 0
-            and "Python 3.14." in _combined_output(version)
+            _version_at_least(version, _PYTHON_VERSION_PATTERN, _MINIMUM_PYTHON)
             and platform_ok
             and pip_check.returncode == 0
             and celery.returncode == 0,
@@ -659,7 +725,7 @@ def run_doctor(
         _service_checks(
             command_runner,
             env,
-            env.get("MATH_AGENT_PYTHON", "python3.14"),
+            _python_executable(env),
             backend,
             zjw,
         )
@@ -704,9 +770,8 @@ def _venv_smoke(
     expected_os = env.get("MATH_AGENT_EXPECTED_OS", "Darwin")
     expected_arch = env.get("MATH_AGENT_EXPECTED_ARCH", "arm64")
     return (
-        version.returncode == 0
-        and "Python 3.14." in _combined_output(version)
-        and f"3.14|{expected_os}|{expected_arch}" in _combined_output(platform_result)
+        _version_at_least(version, _PYTHON_VERSION_PATTERN, _MINIMUM_PYTHON)
+        and _python_platform_at_least(platform_result, expected_os, expected_arch)
         and pip_check.returncode == 0
         and celery.returncode == 0
     )
@@ -730,7 +795,7 @@ def _prepare_python(
             os.replace(stable, quarantine)
             created = True
     if not stable.exists():
-        python_exe = env.get("MATH_AGENT_PYTHON", "python3.14")
+        python_exe = _python_executable(env)
         created = True
         if not _command_ok(
             runner,

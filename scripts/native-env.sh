@@ -2,7 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-PYTHON_BIN="${MATH_AGENT_PYTHON:-python3.14}"
+
+# shellcheck source=lib/python-resolve.sh
+source "${ROOT_DIR}/scripts/lib/python-resolve.sh"
 
 usage() {
   echo "用法: $0 {doctor|init-env|bootstrap}" >&2
@@ -18,15 +20,22 @@ case "${command_name}" in
     ;;
 esac
 
-if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
-  echo "未找到 Python 3.14；请先完成共享工具链安装。" >&2
+if ! PYTHON_BIN="$(resolve_python)"; then
+  python_requirement_hint
   exit 127
 fi
 
-version="$(${PYTHON_BIN} -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-if [[ "${version}" != "3.14" ]]; then
-  echo "当前 Python 不是 3.14。" >&2
+if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
+  echo "MATH_AGENT_PYTHON 指定的 ${PYTHON_BIN} 不可执行。" >&2
+  exit 127
+fi
+
+if ! python_meets_minimum "${PYTHON_BIN}"; then
+  echo "${PYTHON_BIN} 是 Python $(python_major_minor "${PYTHON_BIN}")，低于最低要求 ${MINIMUM_PYTHON}。" >&2
   exit 126
 fi
+
+# 让 doctor 检查的解释器与真正运行 native_dev.py 的解释器一致。
+export MATH_AGENT_PYTHON="${PYTHON_BIN}"
 
 exec "${PYTHON_BIN}" "${ROOT_DIR}/scripts/native_dev.py" "${command_name}" --root "${ROOT_DIR}"
