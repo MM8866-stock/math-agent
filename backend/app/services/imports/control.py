@@ -14,6 +14,7 @@ from app.services.imports.embedding_snapshot import (
     freeze_embedding_binding_snapshot,
     replace_embedding_binding_snapshot,
 )
+from app.services.imports.llm_question_split import require_active_split_model
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -39,6 +40,8 @@ async def retry_job(db, *, job_id, identity):
     await _assert_control_permission(db, job, identity)
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
     if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
+        if (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
+            await require_active_split_model(db)
         snapshot = await freeze_embedding_binding_snapshot(db)
         replace_embedding_binding_snapshot(job, snapshot)
         if job.current_stage in {

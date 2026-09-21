@@ -16,6 +16,7 @@ from app.models import (
     ProcessingArtifact,
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.artifact_versions import (
     MINERU_ARTIFACT_VERSION,
     STANDARD_PDF_ARTIFACT_VERSION,
@@ -105,6 +106,7 @@ async def create_reprocess_job(
             # 脏候选题，因此必须能证明来源标准 PDF 是完整的 v2 渲染产物。
             await _require_complete_zjw_mineru_provenance(db, markdown)
     snapshot = await freeze_embedding_binding_snapshot(db)
+    await require_active_split_model(db)
     inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
     states = {}
     if mode == "resplit":

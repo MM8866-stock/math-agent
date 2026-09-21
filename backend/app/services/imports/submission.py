@@ -33,6 +33,7 @@ from app.services.imports.files import (
     save_pdf_upload,
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -178,6 +179,7 @@ async def persist_local_pdf_submission(
     """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
     snapshot = await freeze_embedding_binding_snapshot(db)
+    await require_active_split_model(db)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
@@ -563,6 +565,7 @@ async def _persist_zjw_paper(
         return "budget_exhausted", None
 
     snapshot = await freeze_embedding_binding_snapshot(db)
+    await require_active_split_model(db)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",

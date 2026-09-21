@@ -15,6 +15,7 @@ import re
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.clients.split_constants import QUESTION_SPLIT_PURPOSE, SPLIT_PROMPT_VERSION
@@ -30,6 +31,7 @@ from app.services.settings.model_providers import (
     get_model_http_gateway,
 )
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
+from app.utils.errors import BusinessError, ErrorCode
 
 
 logger = logging.getLogger(__name__)
@@ -516,3 +518,27 @@ def _input_too_large() -> SplitModelError:
         "切题输入超过单次模型窗口",
         retryable=False,
     )
+
+
+async def require_active_split_model(db: AsyncSession) -> None:
+    """新建导入、重试或重新切题前确认模型可用。这里不解密密钥。"""
+
+    binding = await db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == QUESTION_SPLIT_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    )
+    if binding is None or not binding.is_enabled:
+        raise BusinessError(
+            ErrorCode.SPLIT_MODEL_UNAVAILABLE,
+            "Active question split model is required",
+        )
+    provider = await db.scalar(
+        select(ModelProvider).where(ModelProvider.id == binding.provider_id)
+    )
+    if provider is None or not provider.is_enabled:
+        raise BusinessError(
+            ErrorCode.SPLIT_MODEL_UNAVAILABLE,
+            "Active question split provider is unavailable",
+        )
