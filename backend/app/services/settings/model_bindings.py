@@ -34,6 +34,7 @@ from app.services.secrets import decrypt_secret_with_rotation
 from app.services.settings.model_providers import (
     ModelProviderHttpGateway,
     ProviderConnectionProbe,
+    decrypt_provider_headers,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -731,6 +732,8 @@ async def _begin_binding_test(
         provider_version=provider.version,
         api_base_url=provider.api_base_url,
         api_key=decrypted.plaintext,
+        api_style=provider.api_style,
+        custom_headers=decrypt_provider_headers(provider.headers_ciphertext),
         model_name=binding.model_name,
         parameters=dict(binding.parameters),
         test_token=started_event.id,
@@ -912,6 +915,8 @@ async def _probe_binding(
             ),
             timeout_seconds=snapshot.parameters.get("timeout_seconds"),
             max_attempts=int(snapshot.parameters.get("max_attempts", 1)),
+            api_style=snapshot.api_style,
+            custom_headers=snapshot.custom_headers,
         )
     return await gateway.probe_embedding(
         api_url=snapshot.api_base_url,
@@ -923,6 +928,8 @@ async def _probe_binding(
         api_path=snapshot.parameters.get("api_path", "/embeddings"),
         timeout_seconds=snapshot.parameters["timeout_seconds"],
         max_attempts=snapshot.parameters["max_attempts"],
+        api_style=snapshot.api_style,
+        custom_headers=snapshot.custom_headers,
     )
 
 

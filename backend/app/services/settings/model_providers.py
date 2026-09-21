@@ -1302,7 +1302,7 @@ def get_model_http_gateway() -> ModelProviderHttpGateway:
     return ModelProviderHttpGateway()
 
 
-def _decrypt_headers(ciphertext: bytes | None) -> dict[str, str]:
+def decrypt_provider_headers(ciphertext: bytes | None) -> dict[str, str]:
     if not ciphertext:
         return {}
     try:
@@ -1390,7 +1390,7 @@ def to_provider_response(
     provider: ModelProvider,
     models: list[ModelProviderModelResponse] | None = None,
 ) -> ModelProviderResponse:
-    headers = _decrypt_headers(provider.headers_ciphertext)
+    headers = decrypt_provider_headers(provider.headers_ciphertext)
     return ModelProviderResponse(
         id=provider.id,
         name=provider.display_name,
@@ -2000,7 +2000,7 @@ async def test_model_provider(
         api_key=decrypted.plaintext,
         target=snapshot.probe_target,
         api_style=snapshot.api_style,
-        custom_headers=_decrypt_headers(snapshot.headers_ciphertext),
+        custom_headers=decrypt_provider_headers(snapshot.headers_ciphertext),
     )
     provider = await _get_provider_for_update(
         db,
@@ -2101,7 +2101,7 @@ async def discover_provider_models(
                 )
         elif not api_key:
             api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
-        previous_headers = _decrypt_headers(provider.headers_ciphertext)
+        previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
         headers = {
             key: previous_headers.get(key, value) if value == "****" else value
             for key, value in headers.items()
@@ -2142,7 +2142,7 @@ async def list_provider_models(
     api_base_url = provider.api_base_url
     ciphertext = provider.api_key_ciphertext
     api_style = provider.api_style
-    headers = _decrypt_headers(provider.headers_ciphertext)
+    headers = decrypt_provider_headers(provider.headers_ciphertext)
     await db.commit()
     started_at = time.perf_counter()
     try:
@@ -2193,7 +2193,7 @@ async def update_model_provider(
         assert body.api_key is not None
         # 换钥同样按该 provider 实际关联的模型探测：用错模型会让新密钥
         # 被误判为无效，从而保留旧密钥。密钥只发往本 provider 的地址。
-        snapshot_headers = _decrypt_headers(snapshot.headers_ciphertext)
+        snapshot_headers = decrypt_provider_headers(snapshot.headers_ciphertext)
         request_headers = {
             key: snapshot_headers.get(key, value) if value == "****" else value
             for key, value in (body.headers or snapshot_headers).items()
@@ -2259,7 +2259,7 @@ async def update_model_provider(
     if body.clear_headers:
         provider.headers_ciphertext = _encrypt_headers({})
     elif body.headers is not None:
-        previous_headers = _decrypt_headers(provider.headers_ciphertext)
+        previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
         merged_headers = {
             key: previous_headers.get(key, value) if value == "****" else value
             for key, value in body.headers.items()
