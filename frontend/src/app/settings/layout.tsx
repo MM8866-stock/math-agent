@@ -1,0 +1,18 @@
+import type { ReactNode } from 'react'
+
+import { SettingsSectionNav } from '@/features/settings/SettingsSectionNav'
+
+export default function SettingsLayout({ children }: { children: ReactNode }) {
+  return (
+    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
+      <header className="space-y-4">
+        <div>
+          <h1 className="text-3xl font-semibold text-slate-950">系统设置</h1>
+          <p className="mt-2 text-sm text-slate-600">审核策略与模型服务是同级配置，互不包含。</p>
+        </div>
+        <SettingsSectionNav />
+      </header>
+      {children}
+    </main>
+  )
+}

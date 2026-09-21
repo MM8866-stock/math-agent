@@ -108,5 +108,5 @@ function RatioField({ label, value, disabled, onChange }: { label: string; value
 }
 
 export function AccessDenied() {
-  return <section className="rounded-xl border border-slate-200 bg-white p-10 text-center"><h1 className="text-2xl font-semibold text-slate-950">无权访问</h1><p className="mt-3 text-sm text-slate-600">系统设置仅管理员可见。</p></section>
+  return <section className="rounded-xl border border-slate-200 bg-white p-10 text-center"><h2 className="text-2xl font-semibold text-slate-950">无权访问</h2><p className="mt-3 text-sm text-slate-600">系统设置仅管理员可见。</p></section>
 }
