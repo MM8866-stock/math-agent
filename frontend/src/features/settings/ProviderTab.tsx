@@ -50,9 +50,9 @@ function validateApiUrl(apiUrl: string): string | null {
   try {
     parsed = new URL(normalized)
   } catch {
-    return 'API 地址必须是完整地址，例如 https://api.example.com/v1。'
+    return 'API 地址必须是完整地址，例如 http://api.example.com/v1 或 https://api.example.com/v1。'
   }
-  if (parsed.protocol !== 'https:') return 'API 地址必须使用 https://。'
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'API 地址必须使用 http:// 或 https://。'
   if (!parsed.hostname) return 'API 地址缺少主机名。'
   if (parsed.username || parsed.password) return 'API 地址不能包含用户名或密码。'
   if (parsed.search) return 'API 地址不能带查询参数，请只填服务基地址。'

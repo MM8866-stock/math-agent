@@ -49,8 +49,8 @@ const FIELD_LABELS: Record<string, string> = {
 // 只根据字段名与规则生成文案，绝不回显字段值，避免把密钥写到界面上。
 const VALIDATION_HINTS: { match: RegExp; text: string }[] = [
   {
-    match: /absolute HTTPS URL/i,
-    text: '必须是以 https:// 开头的完整地址，例如 https://api.example.com/v1。',
+    match: /absolute HTTP or HTTPS URL/i,
+    text: '必须是以 http:// 或 https:// 开头的完整地址，例如 https://api.example.com/v1。',
   },
   { match: /must not contain credentials/i, text: '不能包含用户名或密码。' },
   {
@@ -102,9 +102,9 @@ const SERVER_VALIDATION_HINTS: { match: RegExp; text: string }[] = [
     text: '该 API 地址指向内网或非公网地址，出于安全不允许访问。',
   },
   {
-    match: /must use HTTPS without userinfo|Invalid model provider URL/i,
-    text: 'API 地址必须是不含用户名密码的 https 地址。',
-  },
+    match: /must use HTTP or HTTPS without userinfo, query, or fragment|Invalid model provider URL/i,
+    text: 'API 地址必须是不含用户名密码、查询参数和 # 锚点的 http:// 或 https:// 地址。',
+  }
 ]
 
 function fieldName(loc: unknown): string | null {
