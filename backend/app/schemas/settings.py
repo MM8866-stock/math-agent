@@ -163,7 +163,7 @@ class ModelProviderModelInput(_StrictSettingsModel):
     id: str = Field(max_length=256, strict=True)
     display_name: str | None = Field(default=None, max_length=256, strict=True)
     alias: str | None = Field(default=None, max_length=128, strict=True)
-    context_window: int = Field(default=8192, ge=1, le=4_000_000, strict=True)
+    context_window: int = Field(default=8192, ge=1, le=1_000_000, strict=True)
     max_output_tokens: int = Field(default=4096, ge=1, le=1_000_000, strict=True)
     thinking_levels: list[Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]] = Field(default_factory=lambda: ["off"])
     default_thinking_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None

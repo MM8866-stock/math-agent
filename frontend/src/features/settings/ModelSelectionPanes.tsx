@@ -14,8 +14,15 @@ import type {
 import type { ProviderModelsState } from './useProviderModels'
 
 const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-const CONTEXT_PRESETS = [8192, 32768, 65536, 128000, 200000]
-const OUTPUT_PRESETS = [2048, 4096, 8192, 16384, 32768]
+const MAX_CONTEXT_WINDOW = 1_000_000
+const CONTEXT_PRESETS = [128000, 256000, 312000, 500000, MAX_CONTEXT_WINDOW]
+const OUTPUT_PRESETS = [4096, 8192, 16384, 32768, 128000]
+
+function formatTokenLimit(value: number): string {
+  if (value >= 1_000_000) return `${Math.round(value / 1_000_000)}M`
+  if (value >= 1000) return `${Math.round(value / 1000)}K`
+  return String(value)
+}
 
 function discoveredModel(model: ModelProviderModelItemDto): ModelProviderModelInputDto {
   return {
@@ -292,12 +299,12 @@ export function ModelSelectionPanes({
                       <div className="provider-model-number-grid">
                         <label>
                           <span>上下文窗口</span>
-                          <div className="provider-model-presets">{CONTEXT_PRESETS.map((value) => <button type="button" key={value} className={model.context_window === value ? 'selected' : ''} onClick={() => update(model.id, { context_window: value })}>{value >= 1000 ? `${Math.round(value / 1000)}K` : value}</button>)}</div>
-                          <input type="number" min={1} max={4000000} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
+                          <div className="provider-model-presets">{CONTEXT_PRESETS.map((value) => <button type="button" key={value} className={model.context_window === value ? 'selected' : ''} onClick={() => update(model.id, { context_window: value })}>{formatTokenLimit(value)}</button>)}</div>
+                          <input type="number" min={1} max={MAX_CONTEXT_WINDOW} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
                         </label>
                         <label>
                           <span>最大输出 tokens</span>
-                          <div className="provider-model-presets">{OUTPUT_PRESETS.map((value) => <button type="button" key={value} className={model.max_output_tokens === value ? 'selected' : ''} onClick={() => update(model.id, { max_output_tokens: value })}>{value >= 1000 ? `${Math.round(value / 1000)}K` : value}</button>)}</div>
+                          <div className="provider-model-presets">{OUTPUT_PRESETS.map((value) => <button type="button" key={value} className={model.max_output_tokens === value ? 'selected' : ''} onClick={() => update(model.id, { max_output_tokens: value })}>{formatTokenLimit(value)}</button>)}</div>
                           <input type="number" min={1} max={1000000} value={model.max_output_tokens} onChange={(event) => update(model.id, { max_output_tokens: Number(event.target.value) || 1 })} />
                         </label>
                       </div>
