@@ -68,8 +68,8 @@ _MAX_RESPONSE_BYTES = 1024 * 1024
 _TOTAL_REQUEST_TIMEOUT_SECONDS = 30.0
 # 对话补全探测要留出思维链耗时；推理型模型即使只输出少量 token 也可能需要数十秒。
 _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS = 90.0
-# 探测只验证「能否返回非空内容」，与业务输出上限无关，固定用最小预算。
-_CHAT_PROBE_MAX_OUTPUT_TOKENS = 64
+# 探测只验证「能否返回非空内容」，与业务输出上限无关；推理模型需要足够预算产生可见正文。
+_CHAT_PROBE_MAX_OUTPUT_TOKENS = 512
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
 # 模型发现只是一次 GET，不需要业务请求那么长的预算。
 _MODELS_TOTAL_TIMEOUT_SECONDS = 20.0
