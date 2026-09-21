@@ -280,7 +280,8 @@ async def validate_provider_target(
 ) -> ResolvedProviderTarget:
     try:
         parsed = urlsplit(api_url)
-        port = parsed.port or 443
+        scheme = parsed.scheme.lower()
+        port = parsed.port or (443 if scheme == "https" else 80)
     except ValueError as exc:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -288,14 +289,16 @@ async def validate_provider_target(
         ) from exc
     hostname = parsed.hostname
     if (
-        parsed.scheme.lower() != "https"
+        scheme not in {"http", "https"}
         or not hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
     ):
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
-            "Model provider URL must use HTTPS without userinfo",
+            "Model provider URL must use HTTP or HTTPS without userinfo, query, or fragment",
         )
     normalized_hostname = hostname.rstrip(".").lower()
     if normalized_hostname == "localhost" or normalized_hostname.endswith(
@@ -396,7 +399,7 @@ class _HttpcoreResponseStream(httpx.AsyncByteStream):
 
 
 class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
-    """使用固定公网 IP 建连，同时由 httpcore 保留原域名 Host 与 TLS SNI。"""
+    """使用固定公网 IP 建连，保留原域名 Host；HTTPS 时同时保留 TLS SNI。"""
 
     def __init__(self, target: ResolvedProviderTarget) -> None:
         backend = PinnedNetworkBackend(

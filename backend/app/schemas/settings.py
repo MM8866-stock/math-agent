@@ -101,8 +101,8 @@ def _strip_non_empty(value: str, *, field_name: str) -> str:
 def _normalize_api_url(value: str) -> str:
     normalized = _strip_non_empty(value, field_name="api_url").rstrip("/")
     parsed = urlsplit(normalized)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ValueError("api_url must be an absolute HTTPS URL")
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("api_url must be an absolute HTTP or HTTPS URL")
     if parsed.username or parsed.password:
         raise ValueError("api_url must not contain credentials")
     # 业务路径由各绑定的 api_path 追加；带查询串或锚点的基地址拼接后必然是错的。
