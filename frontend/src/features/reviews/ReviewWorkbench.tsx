@@ -346,7 +346,7 @@ export function ReviewWorkbench() {
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start">
             {context && draft ? (
               <CandidateEditor
-                key={context.candidate.id}
+                key={`editor-${context.candidate.id}`}
                 context={context}
                 draft={draft}
                 repaired={repaired}
@@ -361,7 +361,7 @@ export function ReviewWorkbench() {
                 onNext={() => requestMove(nextId)}
               />
             ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
-            {context ? <SourceViewer key={context.candidate.id} context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
+            {context ? <SourceViewer key={`source-${context.candidate.id}`} context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
           </div>
         </div>
       ) : (
