@@ -330,7 +330,14 @@ export interface ReviewItemDto {
   paper_title: string
   question_id: UUID | null
   quality_status: string | null
+  question_version: number | null
   version: number
+}
+
+export interface ReviewBatchDto {
+  action: 'approve' | 'reject' | 'delete'
+  items: Array<{ id: UUID; version: number; question_version?: number }>
+  reason?: string
 }
 
 export interface CandidateDto {

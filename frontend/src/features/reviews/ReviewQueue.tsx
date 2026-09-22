@@ -8,6 +8,8 @@ import { toCandidateView } from '@/lib/view-models/candidates'
 interface ReviewQueueProps {
   items: ReviewItemDto[]
   selectedId: string | null
+  selectedIds: Set<string>
+  canDelete: boolean
   filters: ReviewListParams
   loading: boolean
   busy: boolean
@@ -17,11 +19,16 @@ interface ReviewQueueProps {
   onFiltersChange: (filters: ReviewListParams) => void
   onPageChange: (page: number) => void
   onSelect: (candidateId: string) => void
+  onToggle: (candidateId: string) => void
+  onToggleAll: () => void
+  onBatchAction: (action: 'approve' | 'reject' | 'delete') => void
 }
 
 export function ReviewQueue({
   items,
   selectedId,
+  selectedIds,
+  canDelete,
   filters,
   loading,
   busy,
@@ -31,6 +38,9 @@ export function ReviewQueue({
   onFiltersChange,
   onPageChange,
   onSelect,
+  onToggle,
+  onToggleAll,
+  onBatchAction,
 }: ReviewQueueProps) {
   const paperOptions = Array.from(
     new Map(items.map((item) => [item.paper_id, item.paper_title])).entries(),
@@ -39,6 +49,8 @@ export function ReviewQueue({
     { route: 'required', title: '必须审核' },
     { route: 'provisional', title: '建议复核' },
   ] as const
+  const allSelected = items.length > 0 && items.every((item) => selectedIds.has(item.id))
+  const hasProvisional = items.some((item) => selectedIds.has(item.id) && item.review_route === 'provisional')
 
   return (
     <section aria-label="审核队列" className="rounded-xl border border-slate-200 bg-white p-4">
@@ -50,7 +62,7 @@ export function ReviewQueue({
         {loading ? <span className="text-xs text-slate-500">加载中</span> : null}
       </div>
 
-      <div className="mt-4 grid gap-3">
+      <div className="mt-4 grid gap-3 md:grid-cols-3">
         <label className="grid gap-1 text-xs text-slate-600">
           审核级别
           <select
@@ -93,6 +105,20 @@ export function ReviewQueue({
         </label>
       </div>
 
+      {items.length ? (
+        <div className="mt-5 flex flex-wrap items-center gap-2 border-y border-slate-200 py-3">
+          <label className="mr-2 inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={allSelected} disabled={loading || busy} onChange={onToggleAll} className="size-4 accent-slate-950" />
+            全选本页
+          </label>
+          <span className="mr-auto text-xs text-slate-500">已选 {selectedIds.size} 题</span>
+          <button type="button" disabled={!selectedIds.size || loading || busy} onClick={() => onBatchAction('approve')} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-40">批量通过</button>
+          <button type="button" disabled={!selectedIds.size || loading || busy} onClick={() => onBatchAction('reject')} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-40">批量拒绝</button>
+          {canDelete ? <button type="button" disabled={!selectedIds.size || hasProvisional || loading || busy} title={hasProvisional ? '建议复核题已入库，不能在这里删除' : undefined} onClick={() => onBatchAction('delete')} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-40">批量删除</button> : null}
+          {hasProvisional ? <p className="w-full text-xs text-slate-500">选中了建议复核题；删除仅适用于尚未入库的必须审核题。</p> : null}
+        </div>
+      ) : null}
+
       {items.length === 0 && !loading ? (
         <div className="mt-6 rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
           当前队列为空，可切换审核级别或返回试卷库。
@@ -110,16 +136,20 @@ export function ReviewQueue({
                 {groupItems.map((item) => {
                   const view = toCandidateView(item)
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onSelect(item.id)}
-                      className={`w-full rounded-lg border p-3 text-left disabled:opacity-60 ${selectedId === item.id ? 'border-slate-950 bg-slate-50' : 'border-slate-200 hover:border-slate-400'}`}
-                    >
-                      <span className="text-xs text-slate-500">{view.paperTitle}{view.questionNumberText ? ` · ${view.questionNumberText}` : ''}</span>
-                      <span className="mt-1 block line-clamp-3 text-sm font-medium leading-6 text-slate-900">{view.stem}</span>
-                    </button>
+                    <div key={item.id} className={`flex items-start gap-3 rounded-lg border p-3 ${selectedId === item.id ? 'border-slate-950 bg-slate-50' : 'border-slate-200 hover:border-slate-400'}`}>
+                      <input
+                        type="checkbox"
+                        aria-label={`选择${view.paperTitle}${view.questionNumberText ? ` ${view.questionNumberText}` : ''}`}
+                        checked={selectedIds.has(item.id)}
+                        disabled={loading || busy}
+                        onChange={() => onToggle(item.id)}
+                        className="mt-1 size-4 shrink-0 accent-slate-950"
+                      />
+                      <button type="button" disabled={loading || busy} onClick={() => onSelect(item.id)} className="min-w-0 flex-1 text-left disabled:opacity-60">
+                        <span className="text-xs text-slate-500">{view.paperTitle}{view.questionNumberText ? ` · ${view.questionNumberText}` : ''}</span>
+                        <span className="mt-1 block line-clamp-3 text-sm font-medium leading-6 text-slate-900">{view.stem}</span>
+                      </button>
+                    </div>
                   )
                 })}
               </div>

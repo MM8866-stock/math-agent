@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { CandidateDto, CandidatePatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto } from '@/lib/api'
-import { approveCandidate, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, updateCandidate } from '@/lib/api'
+import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto } from '@/lib/api'
+import { approveCandidate, batchReviews, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, updateCandidate } from '@/lib/api'
+import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
 import { DuplicateDialog } from './DuplicateDialog'
@@ -12,9 +13,14 @@ import { SourceViewer } from './SourceViewer'
 
 
 export function ReviewWorkbench() {
+  const user = useCurrentUser()
   const [items, setItems] = useState<ReviewItemDto[]>([])
   const [filters, setFilters] = useState<ReviewListParams>({})
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [batchAction, setBatchAction] = useState<ReviewBatchDto['action'] | null>(null)
+  const [batchReason, setBatchReason] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
   const [context, setContext] = useState<ReviewContextDto | null>(null)
   const [draft, setDraft] = useState<CandidateDraft | null>(null)
   const [baseline, setBaseline] = useState('')
@@ -79,6 +85,7 @@ export function ReviewWorkbench() {
       const result = await listReviews(nextFilters)
       if (request !== queueRequestRef.current) return
       setItems(result.items)
+      setSelectedIds(new Set())
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       selectId(null)
       setContext(null)
@@ -136,6 +143,57 @@ export function ReviewWorkbench() {
     if (index < 0 || items.length < 2) return null
     return items[index + 1]?.id || items[0]?.id || null
   }, [items, selectedId])
+  const selectedItems = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds])
+
+  const toggleSelected = (candidateId: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      if (next.has(candidateId)) next.delete(candidateId)
+      else next.add(candidateId)
+      return next
+    })
+  }
+
+  const toggleAll = () => {
+    setSelectedIds(selectedItems.length === items.length ? new Set() : new Set(items.map((item) => item.id)))
+  }
+
+  const runBatch = async () => {
+    if (!batchAction || !selectedItems.length) return
+    if (batchAction === 'reject' && !batchReason.trim()) return
+    if (batchAction === 'delete' && selectedItems.some((item) => item.review_route !== 'required')) return
+    const action = batchAction
+    const count = selectedItems.length
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await batchReviews({
+        action,
+        items: selectedItems.map((item) => ({
+          id: item.id,
+          version: item.version,
+          question_version: item.question_version ?? undefined,
+        })),
+        reason: action === 'reject' ? batchReason.trim() : undefined,
+      })
+      setBatchAction(null)
+      setBatchReason('')
+      const nextPage = Math.min(filters.page ?? 1, Math.max(1, Math.ceil((pagination.total - count) / pagination.pageSize)))
+      const nextFilters = { ...filters, page: nextPage }
+      setFilters(nextFilters)
+      await loadQueue(nextFilters)
+      setNotice(`已${action === 'approve' ? '通过' : action === 'reject' ? '拒绝' : '删除'} ${count} 道题。`)
+    } catch (batchError) {
+      const view = toErrorView(batchError)
+      if (view.conflict) {
+        await loadQueue(filters)
+        setError('选中题目已发生变化，列表已刷新，请重新选择。')
+      } else setError(view.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const handleConflict = async () => {
     setSubmissionDisabled(true)
@@ -254,6 +312,7 @@ export function ReviewWorkbench() {
     setFilters(pagedFilters)
     setQueueLoading(true)
     setError(null)
+    setNotice(null)
     void loadQueue(pagedFilters)
   }
 
@@ -290,25 +349,61 @@ export function ReviewWorkbench() {
           ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
         </div>
       ) : (
-        <ReviewQueue
-          items={items}
-          selectedId={selectedId}
-          filters={filters}
-          loading={queueLoading}
-          busy={busy}
-          page={pagination.page}
-          pageSize={pagination.pageSize}
-          total={pagination.total}
-          onFiltersChange={changeFilters}
-          onPageChange={(page) => {
-            const nextFilters = { ...filters, page }
-            setFilters(nextFilters)
-            setError(null)
-            void loadQueue(nextFilters)
-          }}
-          onSelect={requestMove}
-        />
+        <>
+          {error ? <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+          {notice ? <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p> : null}
+          <ReviewQueue
+            items={items}
+            selectedId={selectedId}
+            selectedIds={selectedIds}
+            canDelete={user.role === 'admin'}
+            filters={filters}
+            loading={queueLoading}
+            busy={busy}
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            total={pagination.total}
+            onFiltersChange={changeFilters}
+            onPageChange={(page) => {
+              const nextFilters = { ...filters, page }
+              setFilters(nextFilters)
+              setError(null)
+              setNotice(null)
+              void loadQueue(nextFilters)
+            }}
+            onSelect={requestMove}
+            onToggle={toggleSelected}
+            onToggleAll={toggleAll}
+            onBatchAction={(action) => { setBatchAction(action); setBatchReason(''); setError(null) }}
+          />
+        </>
       )}
+
+      {batchAction ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="batch-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h2 id="batch-title" className="text-lg font-semibold text-slate-950">
+              {batchAction === 'approve' ? '批量通过' : batchAction === 'reject' ? '批量拒绝' : '批量删除'} {selectedItems.length} 道题
+            </h2>
+            <p className="mt-3 text-sm text-slate-600">
+              {batchAction === 'delete' ? '将永久删除选中的未入库候选题，此操作不可撤销。' : batchAction === 'approve' ? '将按当前题目内容逐题入库或完成复核。' : '选中题目将退出审核队列。'}
+            </p>
+            {error ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+            {batchAction === 'reject' ? (
+              <label className="mt-4 grid gap-1.5 text-sm font-medium text-slate-700">
+                拒绝原因
+                <textarea value={batchReason} disabled={busy} maxLength={4000} onChange={(event) => setBatchReason(event.target.value)} rows={3} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+              </label>
+            ) : null}
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" disabled={busy} onClick={() => setBatchAction(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
+              <button type="button" disabled={busy || (batchAction === 'reject' && !batchReason.trim())} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
+                {busy ? '处理中' : batchAction === 'approve' ? '确认通过' : batchAction === 'reject' ? '确认拒绝' : '确认删除'}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       {context && duplicateOpen ? <DuplicateDialog key={context.candidate.id} open context={context} stem={draft?.stem} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
       {leaveOpen ? (

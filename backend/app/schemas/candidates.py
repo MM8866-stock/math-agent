@@ -1,7 +1,7 @@
 """候选题审核请求模型。"""
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -30,3 +30,13 @@ class DuplicateLink(ReviewAction):
 
 class RejectCandidate(ReviewAction):
     reason: str = Field(min_length=1, max_length=4000)
+
+
+class ReviewBatchItem(ReviewAction):
+    id: uuid.UUID
+
+
+class ReviewBatch(BaseModel):
+    action: Literal["approve", "reject", "delete"]
+    items: list[ReviewBatchItem] = Field(min_length=1, max_length=100)
+    reason: str | None = Field(default=None, max_length=4000)

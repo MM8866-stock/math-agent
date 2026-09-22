@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import Identity, get_current_identity
+from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.database import get_async_session
 from app.models import (
     CandidateStatus,
@@ -23,13 +23,16 @@ from app.schemas.candidates import (
     DuplicateLink,
     RejectCandidate,
     ReviewAction,
+    ReviewBatch,
 )
 from app.services.questions.review import (
+    append_review_audit,
     approve_candidate,
     assert_version,
     candidate_or_404,
     candidate_for_mutation,
     link_duplicate,
+    linked_question,
     reject_candidate,
     update_candidate,
 )
@@ -73,6 +76,92 @@ async def list_reviews(
         "page": page,
         "page_size": page_size,
     }
+
+
+@router.post("/reviews/batch")
+async def batch_reviews(
+    body: ReviewBatch,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    if len({item.id for item in body.items}) != len(body.items):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Duplicate candidate IDs")
+    if body.action == "delete" and identity.role is not UserRole.admin:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
+    reason = (body.reason or "").strip()
+    if body.action == "reject" and not reason:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Rejection reason is required")
+
+    # Lock every selected row before mutating any of them. A stale selection rolls
+    # back the whole batch, so the UI never reports a partial success.
+    candidates = []
+    for item in sorted(body.items, key=lambda value: str(value.id)):
+        candidate = await candidate_for_mutation(db, item.id)
+        assert_version(candidate, item.version)
+        question = await linked_question(db, item.id, for_update=True)
+        required = candidate.status is CandidateStatus.review_required and question is None
+        provisional = (
+            candidate.status is CandidateStatus.approved
+            and question is not None
+            and question.quality_status is QuestionQuality.provisional
+        )
+        if not (required or provisional):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Candidate is no longer awaiting review")
+        if provisional and item.question_version != question.version:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Formal question version conflict")
+        if body.action == "delete" and not required:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "Only unpublished candidates can be deleted")
+        candidates.append((candidate, item))
+
+    refresh_ids = []
+    for candidate, item in candidates:
+        if body.action == "approve":
+            presented = _presentation(candidate)
+            if not presented["stem_text"].strip():
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, "Candidate stem is empty")
+            repaired_values = {
+                "question_type": presented["question_type"],
+                "stem_text": presented["stem_text"],
+                "options_json": presented["options"] or None,
+            }
+            if (
+                candidate.question_type.value != repaired_values["question_type"]
+                or candidate.stem_text != repaired_values["stem_text"]
+                or candidate.options_json != repaired_values["options_json"]
+            ):
+                await update_candidate(
+                    db,
+                    candidate=candidate,
+                    values=repaired_values,
+                    identity=identity,
+                )
+            question, needs_refresh = await approve_candidate(
+                db,
+                candidate=candidate,
+                identity=identity,
+                question_version=item.question_version,
+            )
+            if needs_refresh:
+                refresh_ids.append(question.id)
+        elif body.action == "reject":
+            await reject_candidate(db, candidate=candidate, reason=reason, identity=identity)
+        else:
+            await append_review_audit(
+                db,
+                candidate=candidate,
+                identity=identity,
+                action="review.deleted",
+                evidence={"route": "required"},
+            )
+            await db.delete(candidate)
+
+    await db.commit()
+    for question_id in refresh_ids:
+        try_dispatch_embedding_refresh(
+            question_id,
+            dispatcher=dispatch_question_embedding_refresh.delay,
+        )
+    return {"action": body.action, "processed": len(candidates)}
 
 
 @router.get("/question-candidates/{candidate_id}/review-context")
@@ -273,6 +362,7 @@ def _review_item(candidate, paper, relation, question):
         "paper_title": paper.paper_title,
         "question_id": question.id if question is not None else None,
         "quality_status": question.quality_status.value if question is not None else None,
+        "question_version": question.version if question is not None else None,
         "version": candidate.version,
     }
 
