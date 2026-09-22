@@ -224,6 +224,7 @@ def _collect_chunks(
         committed = questions if questions[-1].complete else questions[:-1]
         if not committed:
             raise _invalid_result()
+        committed = _cover_blank_spans(markdown, lines, committed)
         for question in committed:
             chunks.append(_chunk_from_lines(markdown, lines, question, model))
         next_index = (
@@ -307,13 +308,12 @@ def _questions_from_payload(
     if not isinstance(raw_questions, list):
         raise _invalid_result()
     questions: list[_ParsedQuestion] = []
-    previous_end = window_start - 1
     for raw in raw_questions:
         if not isinstance(raw, dict):
             raise _invalid_result()
         start_line = _line_index(raw.get("start"), window_start, window_end)
         end_line = _line_index(raw.get("end"), window_start, window_end)
-        if end_line < start_line or start_line <= previous_end:
+        if end_line < start_line:
             raise _invalid_result()
         complete = raw.get("complete", True)
         if not isinstance(complete, bool):
@@ -321,11 +321,54 @@ def _questions_from_payload(
         questions.append(
             _ParsedQuestion(_question_no(raw.get("no")), start_line, end_line, complete)
         )
-        previous_end = end_line
+    # OCR 会打乱题块顺序，模型可以不按行号返回；重叠仍然拒绝。
+    previous_end = window_start - 1
+    for question in sorted(questions, key=lambda item: (item.start_line, item.end_line)):
+        if question.start_line <= previous_end:
+            raise _invalid_result()
+        previous_end = question.end_line
     for index, question in enumerate(questions):
         if not question.complete and index != len(questions) - 1:
             raise _invalid_result()
     return questions
+
+
+def _cover_blank_spans(
+    markdown: str,
+    lines: list[tuple[int, int]],
+    questions: list[_ParsedQuestion],
+) -> list[_ParsedQuestion]:
+    """模型常把空白行当成题目。向后补到下一行正文，且不越过后一道题。"""
+
+    ordered = sorted(range(len(questions)), key=lambda index: questions[index].start_line)
+    repaired = list(questions)
+    for position, index in enumerate(ordered):
+        question = repaired[index]
+        if _span_text(markdown, lines, question.start_line, question.end_line).strip():
+            continue
+        limit = (
+            repaired[ordered[position + 1]].start_line
+            if position + 1 < len(ordered)
+            else len(lines)
+        )
+        cursor = question.end_line + 1
+        while cursor < limit and not _span_text(markdown, lines, cursor, cursor).strip():
+            cursor += 1
+        if cursor >= limit:
+            raise _invalid_result()
+        repaired[index] = _ParsedQuestion(
+            question.question_no, cursor, cursor, question.complete
+        )
+    previous_end = -1
+    for question in sorted(repaired, key=lambda item: (item.start_line, item.end_line)):
+        if question.start_line <= previous_end:
+            raise _invalid_result()
+        previous_end = question.end_line
+    return repaired
+
+
+def _span_text(markdown: str, lines: list[tuple[int, int]], start: int, end: int) -> str:
+    return markdown[lines[start][0] : lines[end][1]]
 
 
 def _chunk_from_lines(

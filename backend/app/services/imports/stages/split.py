@@ -279,8 +279,10 @@ def _zjw_marker_metadata_for_artifact(
             seen=seen,
         )
     elif _is_resplit_job(job):
-        # 历史 resplit 没有冻结来源时不能把父任务的 marker 错配给任意选中产物。
-        marker_metadata = {} if _lineage_has_zjw_marker_metadata(db, job) else None
+        # 复制 Markdown 时 stage_inputs 可能没写上来源。标记以 Markdown 引用的祖先 PDF 为准。
+        marker_metadata = _marker_metadata_from_markdown_reference(db, job, markdown)
+        if marker_metadata is None:
+            marker_metadata = {} if _lineage_has_zjw_marker_metadata(db, job) else None
     else:
         marker_metadata = _zjw_marker_metadata_from_standard(db, job, mineru_state)
     if marker_metadata is None and _is_zjw_paper(db, job):
@@ -408,6 +410,41 @@ def _standard_has_zjw_marker_metadata(standard: ProcessingArtifact) -> bool:
     return isinstance(standard.artifact_metadata, dict) and "zjw_question_markers" in standard.artifact_metadata
 
 
+def _marker_metadata_from_markdown_reference(
+    db: Session,
+    job: ImportJob,
+    markdown: ProcessingArtifact,
+) -> dict | None:
+    """子任务 Markdown 上的 standard_pdf 引用指向祖先任务时，取那份标记。"""
+
+    metadata = markdown.artifact_metadata if isinstance(markdown.artifact_metadata, dict) else {}
+    reference = metadata.get("standard_pdf")
+    if not isinstance(reference, dict):
+        return None
+    standard_id = _metadata_uuid(reference, "artifact_id")
+    standard = db.get(ProcessingArtifact, standard_id) if standard_id else None
+    if (
+        standard is None
+        or standard.artifact_type != "standard_pdf"
+        or not _job_is_self_or_ancestor(db, job, standard.import_job_id)
+    ):
+        return None
+    return _marker_metadata_from_standard_artifact(standard)
+
+
+def _job_is_self_or_ancestor(db: Session, job: ImportJob, ancestor_id: uuid.UUID) -> bool:
+    current: ImportJob | None = job
+    seen: set[uuid.UUID] = set()
+    for _ in range(20):
+        if current is None or current.id in seen:
+            return False
+        seen.add(current.id)
+        if current.id == ancestor_id:
+            return True
+        current = db.get(ImportJob, current.parent_job_id) if current.parent_job_id else None
+    return False
+
+
 def _lineage_has_zjw_marker_metadata(db: Session, job: ImportJob) -> bool:
     current: ImportJob | None = job
     seen: set[uuid.UUID] = set()
@@ -521,16 +558,17 @@ def _validate_zjw_marker_recovery(
                 expected_marker, actual_marker
             ):
                 raise _zjw_marker_recovery_error()
-        question_numbers = top_level_question_numbers(chunk.content_markdown)
-        # 题块必须恰好带一个行首题号：OCR 丢正文时 marker 仍然完整，只有题号能发现
-        # 内容缺失，否则会把空题干发布成候选题。
-        if len(question_numbers) != 1:
-            raise _zjw_marker_recovery_error()
-        if (
-            expected_question_no
-            and expected_question_no.isdecimal()
-            and int(question_numbers[0]) != int(expected_question_no)
-        ):
+            question_numbers = top_level_question_numbers(chunk.content_markdown)
+            # 规则切题必须恰好带一个行首题号，避免把空题干发布成候选题。
+            if len(question_numbers) != 1:
+                raise _zjw_marker_recovery_error()
+            if (
+                expected_question_no
+                and expected_question_no.isdecimal()
+                and int(question_numbers[0]) != int(expected_question_no)
+            ):
+                raise _zjw_marker_recovery_error()
+        elif not (chunk.content_markdown or "").strip():
             raise _zjw_marker_recovery_error()
 
 

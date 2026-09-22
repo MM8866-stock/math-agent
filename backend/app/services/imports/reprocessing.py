@@ -202,7 +202,7 @@ async def create_reprocess_job(
                 "mineru_raw_json_artifact_id": str(copied_raw.id),
             }
         )
-    child.stage_inputs = inputs
+    child.stage_inputs = dict(inputs)
     audit_evidence = {
         "mode": mode,
         "parent_job_id": str(parent.id),

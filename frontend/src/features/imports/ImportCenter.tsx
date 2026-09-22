@@ -381,7 +381,7 @@ export function ImportCenter() {
                   <JobTimeline job={detail} />
                   {detail.error_code ? (
                     <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
-                      当前阶段处理失败，请查看审计记录或重试失败阶段。
+                      {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
                     </div>
                   ) : null}
                 </section>
@@ -414,6 +414,16 @@ export function ImportCenter() {
     </main>
   )
 }
+
+function stageFailureMessage(job: ImportJobDto): string | null {
+  if (!job.stage) return null
+  const state = job.stage_states[job.stage]
+  const error = state?.error
+  if (!error || typeof error !== 'object' || Array.isArray(error)) return null
+  const message = error.message
+  return typeof message === 'string' && message.trim() ? message : null
+}
+
 
 function confirmAction(action: ImportAction, jobId: string): Confirmation {
   const configurations: Record<ImportAction, Omit<Confirmation, 'jobId'>> = {
