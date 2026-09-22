@@ -37,6 +37,11 @@ class DeletionSummary:
         return asdict(self)
 
 
+# 删除审计主体：按导入任务删除沿用既有口径，试卷库直接删除试卷时记在试卷上。
+_IMPORT_DELETED_ACTION = "import.deleted"
+_PAPER_DELETED_ACTION = "paper.deleted"
+
+
 async def delete_job_result(db, job_id: uuid.UUID, *, actor: Identity):
     _require_admin(actor)
     job, paper, _jobs = await _lock_job_and_paper(db, job_id)
@@ -77,62 +82,74 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
         await _delete_empty_batch(db, batch_id)
         await db.commit()
         return summary
-    if any(job.status in {ImportJobStatus.queued, ImportJobStatus.running} for job in jobs):
-        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Paper has a running import")
-    job_ids = [job.id for job in jobs]
-    question_ids = set(
-        (
-            await db.scalars(
-                select(PaperQuestion.question_id).where(
-                    PaperQuestion.paper_id == paper.id
-                )
-            )
-        ).all()
-    )
-    question_ids.update(
-        (
-            await db.scalars(
-                select(Question.id).where(Question.created_by_job_id.in_(job_ids))
-            )
-        ).all()
-    )
-    await _raise_if_artifacts_referenced_by_retained_questions(
+    summary = await _delete_paper_locked(
         db,
-        job_ids,
-        removable_question_ids=question_ids,
-        deleted_paper_id=paper.id,
+        paper=paper,
+        jobs=jobs,
+        actor=actor,
+        action=_IMPORT_DELETED_ACTION,
     )
-    await db.execute(
-        delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
-    )
-    summary = DeletionSummary(deleted_papers=1, deleted_jobs=len(jobs))
-    summary.deleted_candidates = await _delete_candidates(db, job_ids)
-    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
-    summary.deleted_questions = deleted
-    summary.retained_questions = retained
-    await db.flush()
-    # 先解除试卷对标准 PDF 文件的引用：该文件下一步就可能被删除，而 Paper 行要到
-    # 本函数末尾才删除，否则删除 files 会违反 papers_standard_file_id_fkey。
-    standard_file_id = paper.standard_file_id
-    paper.current_result_job_id = None
-    paper.created_by_job_id = None
-    paper.standard_file_id = None
-    await db.flush()
-    artifacts, files = await _delete_artifacts(db, job_ids)
-    summary.deleted_artifacts = artifacts
-    summary.deleted_files = files
-    await _append_import_deleted_audit(db, root, actor, summary)
-    batch_ids = {job.batch_id for job in jobs}
-    await db.delete(paper)
-    for job in jobs:
-        await db.delete(job)
-    await db.flush()
-    if standard_file_id is not None:
-        summary.deleted_files += await _delete_file_if_unreferenced(db, standard_file_id)
-    for batch_id in batch_ids:
-        await _delete_empty_batch(db, batch_id)
     await db.commit()
     return summary
+
+
+async def delete_paper(db, paper_id: uuid.UUID, *, actor: Identity):
+    """按试卷删除：清理它的全部处理结果，保留被其他试卷引用的题目。"""
+
+    _require_admin(actor)
+    jobs, paper = await _lock_jobs_and_paper(db, paper_id)
+    summary = await _delete_paper_locked(
+        db,
+        paper=paper,
+        jobs=jobs,
+        actor=actor,
+        action=_PAPER_DELETED_ACTION,
+    )
+    await db.commit()
+    return summary
+
+
+async def delete_papers(db, paper_ids: list[uuid.UUID], *, actor: Identity):
+    """批量删除试卷，逐张独立提交，返回每张的结果。
+
+    单张失败不回滚其他已删除的试卷：调用方按结果逐张反馈失败原因。
+    """
+
+    _require_admin(actor)
+    results: list[dict] = []
+    for paper_id in _unique_paper_ids(paper_ids):
+        try:
+            jobs, paper = await _lock_jobs_and_paper(db, paper_id)
+            summary = await _delete_paper_locked(
+                db,
+                paper=paper,
+                jobs=jobs,
+                actor=actor,
+                action=_PAPER_DELETED_ACTION,
+            )
+        except BusinessError as error:
+            await db.rollback()
+            results.append(_failed_deletion(paper_id, error.code.value, error.message))
+            continue
+        except IntegrityError:
+            await db.rollback()
+            results.append(
+                _failed_deletion(
+                    paper_id,
+                    ErrorCode.RESOURCE_IN_USE.value,
+                    "Paper is still referenced by retained content",
+                )
+            )
+            continue
+        await db.commit()
+        results.append(
+            {
+                "paper_id": str(paper_id),
+                "status": "deleted",
+                "summary": summary.to_dict(),
+            }
+        )
+    return results
 
 
 async def delete_historical_results(db, paper_id: uuid.UUID, *, actor: Identity):
@@ -202,6 +219,100 @@ async def _lock_jobs_and_paper(db, paper_id):
         )
     )
     return jobs, paper
+
+
+async def _delete_paper_locked(db, *, paper, jobs, actor, action: str):
+    """删除一张试卷及其全部处理结果；调用方负责提交事务。
+
+    ``action`` 决定审计事件归属：``import.deleted`` 沿用导入中心按任务删除的口径，
+    ``paper.deleted`` 用于试卷库直接删除试卷。
+    """
+
+    if any(job.status in {ImportJobStatus.queued, ImportJobStatus.running} for job in jobs):
+        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Paper has a running import")
+    # 审计要记在创建该试卷的任务上，而该引用随后会被清空，因此先取出来。
+    creator_job = next(
+        (job for job in jobs if job.id == paper.created_by_job_id),
+        None,
+    )
+    job_ids = [job.id for job in jobs]
+    question_ids = set(
+        (
+            await db.scalars(
+                select(PaperQuestion.question_id).where(
+                    PaperQuestion.paper_id == paper.id
+                )
+            )
+        ).all()
+    )
+    question_ids.update(
+        (
+            await db.scalars(
+                select(Question.id).where(Question.created_by_job_id.in_(job_ids))
+            )
+        ).all()
+    )
+    await _raise_if_artifacts_referenced_by_retained_questions(
+        db,
+        job_ids,
+        removable_question_ids=question_ids,
+        deleted_paper_id=paper.id,
+    )
+    await db.execute(
+        delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+    )
+    summary = DeletionSummary(deleted_papers=1, deleted_jobs=len(jobs))
+    summary.deleted_candidates = await _delete_candidates(db, job_ids)
+    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
+    summary.deleted_questions = deleted
+    summary.retained_questions = retained
+    await db.flush()
+    # 先解除试卷对标准 PDF 文件的引用：该文件下一步就可能被删除，而 Paper 行要到
+    # 本函数末尾才删除，否则删除 files 会违反 papers_standard_file_id_fkey。
+    standard_file_id = paper.standard_file_id
+    paper.current_result_job_id = None
+    paper.created_by_job_id = None
+    paper.standard_file_id = None
+    await db.flush()
+    artifacts, files = await _delete_artifacts(db, job_ids)
+    summary.deleted_artifacts = artifacts
+    summary.deleted_files = files
+    if action == _PAPER_DELETED_ACTION:
+        await _append_paper_deleted_audit(db, paper, actor, summary)
+    elif creator_job is not None:
+        await _append_import_deleted_audit(db, creator_job, actor, summary)
+    batch_ids = {job.batch_id for job in jobs}
+    await db.delete(paper)
+    for job in jobs:
+        await db.delete(job)
+    await db.flush()
+    if standard_file_id is not None:
+        summary.deleted_files += await _delete_file_if_unreferenced(db, standard_file_id)
+    for batch_id in batch_ids:
+        await _delete_empty_batch(db, batch_id)
+    return summary
+
+
+def _unique_paper_ids(paper_ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    """按请求顺序去重，避免同一张试卷在批内被处理两次。"""
+
+    seen: set[uuid.UUID] = set()
+    ordered: list[uuid.UUID] = []
+    for paper_id in paper_ids:
+        if paper_id in seen:
+            continue
+        seen.add(paper_id)
+        ordered.append(paper_id)
+    return ordered
+
+
+def _failed_deletion(paper_id: uuid.UUID, code: str, message: str) -> dict:
+    return {
+        "paper_id": str(paper_id),
+        "status": "failed",
+        "code": code,
+        "message": message,
+    }
 
 
 async def _delete_job_results_locked(db, *, jobs, paper, actor):
@@ -485,6 +596,22 @@ async def _delete_unreferenced_questions(db, question_ids):
         await db.delete(question)
         deleted_count += 1
     return deleted_count, retained_count
+
+
+async def _append_paper_deleted_audit(db, paper, actor, summary):
+    """试卷级删除的审计：主体是试卷本身，删除后仍可按 paper_id 回查。"""
+
+    db.add(
+        AuditEvent(
+            entity_type="paper",
+            entity_id=paper.id,
+            action=_PAPER_DELETED_ACTION,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role.value,
+            paper_id=paper.id,
+            evidence=summary.to_dict(),
+        )
+    )
 
 
 async def _append_import_deleted_audit(db, job, actor, summary):

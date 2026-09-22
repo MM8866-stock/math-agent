@@ -10,9 +10,9 @@ from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.config import settings
 from app.database import get_async_session
 from app.models import File
-from app.schemas.papers import PaperPatch
+from app.schemas.papers import PaperBatchDelete, PaperPatch
 from app.services.papers.editing import assert_version, update_paper
-from app.services.imports.deletion import delete_historical_results
+from app.services.imports.deletion import delete_historical_results, delete_papers
 from app.services.papers.queries import (
     list_papers,
     paper_audit_events,
@@ -150,3 +150,20 @@ async def remove_historical_results(
 ):
     summary = await delete_historical_results(db, paper_id, actor=identity)
     return summary.to_dict()
+
+
+@router.post("/batch-delete")
+async def batch_delete_papers(
+    body: PaperBatchDelete,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """删除所选试卷：逐张独立提交，并返回每张的结果与失败原因。"""
+
+    results = await delete_papers(db, body.paper_ids, actor=identity)
+    deleted_count = sum(1 for item in results if item["status"] == "deleted")
+    return {
+        "deleted_count": deleted_count,
+        "failed_count": len(results) - deleted_count,
+        "results": results,
+    }
