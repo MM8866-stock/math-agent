@@ -55,82 +55,30 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     root, paper, jobs = await _lock_job_and_paper(db, job_id)
     if root.status in {ImportJobStatus.queued, ImportJobStatus.running}:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Running import cannot be deleted")
-    owns_paper = paper.created_by_job_id == root.id
-    if root.status is ImportJobStatus.skipped_duplicate:
-        owns_paper = False
-    if not owns_paper:
-        if paper.current_result_job_id == root.id:
-            raise BusinessError(
-                ErrorCode.RESULT_IS_CURRENT,
-                "Current result cannot be deleted",
-            )
-        await _raise_if_artifacts_referenced_by_retained_questions(db, [root.id])
-        summary = DeletionSummary(deleted_jobs=1)
-        summary.deleted_candidates = await _delete_candidates(db, [root.id])
-        artifacts, files = await _delete_artifacts(db, [root.id])
-        summary.deleted_artifacts = artifacts
-        summary.deleted_files = files
-        await _append_import_deleted_audit(db, root, actor, summary)
-        batch_id = root.batch_id
-        await db.delete(root)
-        await db.flush()
-        await _delete_empty_batch(db, batch_id)
-        await db.commit()
-        return summary
-    if any(job.status in {ImportJobStatus.queued, ImportJobStatus.running} for job in jobs):
-        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Paper has a running import")
-    job_ids = [job.id for job in jobs]
-    question_ids = set(
-        (
-            await db.scalars(
-                select(PaperQuestion.question_id).where(
-                    PaperQuestion.paper_id == paper.id
-                )
-            )
-        ).all()
-    )
-    question_ids.update(
-        (
-            await db.scalars(
-                select(Question.id).where(Question.created_by_job_id.in_(job_ids))
-            )
-        ).all()
-    )
-    await _raise_if_artifacts_referenced_by_retained_questions(
-        db,
-        job_ids,
-        removable_question_ids=question_ids,
-        deleted_paper_id=paper.id,
-    )
-    await db.execute(
-        delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
-    )
-    summary = DeletionSummary(deleted_papers=1, deleted_jobs=len(jobs))
-    summary.deleted_candidates = await _delete_candidates(db, job_ids)
-    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
-    summary.deleted_questions = deleted
-    summary.retained_questions = retained
+    if any(
+        job.parent_job_id == root.id
+        and job.status in {ImportJobStatus.queued, ImportJobStatus.running}
+        for job in jobs
+    ):
+        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "A reprocess of this import is still running")
+    # 导入删除只拿掉这一条任务，以及不再被题目引用的产物。试卷、已入库题目和同卷的
+    # 其他导入都留下；试卷本身到试卷库单独删。
+    await _raise_if_artifacts_referenced_by_retained_questions(db, [root.id])
+    if paper.current_result_job_id == root.id:
+        paper.current_result_job_id = None
+    if paper.created_by_job_id == root.id:
+        paper.created_by_job_id = None
     await db.flush()
-    # 先解除试卷对标准 PDF 文件的引用：该文件下一步就可能被删除，而 Paper 行要到
-    # 本函数末尾才删除，否则删除 files 会违反 papers_standard_file_id_fkey。
-    standard_file_id = paper.standard_file_id
-    paper.current_result_job_id = None
-    paper.created_by_job_id = None
-    paper.standard_file_id = None
-    await db.flush()
-    artifacts, files = await _delete_artifacts(db, job_ids)
+    summary = DeletionSummary(deleted_jobs=1)
+    summary.deleted_candidates = await _delete_candidates(db, [root.id])
+    artifacts, files = await _delete_artifacts(db, [root.id])
     summary.deleted_artifacts = artifacts
     summary.deleted_files = files
     await _append_import_deleted_audit(db, root, actor, summary)
-    batch_ids = {job.batch_id for job in jobs}
-    await db.delete(paper)
-    for job in jobs:
-        await db.delete(job)
+    batch_id = root.batch_id
+    await db.delete(root)
     await db.flush()
-    if standard_file_id is not None:
-        summary.deleted_files += await _delete_file_if_unreferenced(db, standard_file_id)
-    for batch_id in batch_ids:
-        await _delete_empty_batch(db, batch_id)
+    await _delete_empty_batch(db, batch_id)
     await db.commit()
     return summary
 
