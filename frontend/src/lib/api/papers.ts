@@ -3,6 +3,7 @@ import type {
   AuditEventDto,
   DeletionSummaryDto,
   PaginatedResponse,
+  PaperBatchDeleteResponseDto,
   PaperDto,
   PaperListParams,
   PaperPatchDto,
@@ -52,6 +53,14 @@ export async function getPaperAuditEvents(paperId: string) {
 export async function deletePaperHistoricalResults(paperId: string) {
   const { data } = await api.delete<DeletionSummaryDto>(
     `/papers/${paperId}/historical-results`,
+  )
+  return data
+}
+
+export async function deletePapers(paperIds: string[]) {
+  const { data } = await api.post<PaperBatchDeleteResponseDto>(
+    '/papers/batch-delete',
+    { paper_ids: paperIds },
   )
   return data
 }

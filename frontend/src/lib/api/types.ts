@@ -146,6 +146,21 @@ export interface PaperSourceInfoDto {
   content_hash: string | null
 }
 
+export interface PaperDeletionResultDto {
+  paper_id: UUID
+  status: 'deleted' | 'failed'
+  code?: string
+  message?: string
+  summary?: Record<string, number>
+}
+
+export interface PaperBatchDeleteResponseDto {
+  deleted_count: number
+  failed_count: number
+  results: PaperDeletionResultDto[]
+}
+
+
 export interface PaperListParams {
   q?: string
   subject?: string
