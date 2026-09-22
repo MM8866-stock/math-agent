@@ -289,7 +289,8 @@ async def _require_complete_zjw_mineru_provenance(db, markdown) -> None:
     """Require ZJW MinerU artifacts to prove a complete v2 standard PDF source.
 
     旧任务的 OCR 产物没有标准 PDF provenance，或指向公式缺失的 v1 PDF。这类产物
-    即使重新切题也会产生乱码候选题，必须改走 reparse 重新渲染。
+    即使重新切题也会产生乱码候选题，必须改走 reparse 重新渲染。子任务可以引用祖先
+    任务上公式完整的 v2 PDF，因为复制的 Markdown 会保留原始来源引用。
     """
 
     metadata = (
@@ -312,7 +313,6 @@ async def _require_complete_zjw_mineru_provenance(db, markdown) -> None:
     standard = await db.get(ProcessingArtifact, standard_id)
     if (
         standard is None
-        or standard.import_job_id != markdown.import_job_id
         or standard.artifact_type != "standard_pdf"
         or not _has_complete_zjw_render_assets(standard)
     ):
@@ -320,6 +320,27 @@ async def _require_complete_zjw_mineru_provenance(db, markdown) -> None:
             ErrorCode.TASK_NOT_RETRYABLE,
             "组卷网 OCR 产物来源的标准 PDF 缺少完整公式，请使用重新解析重新渲染",
         )
+    if standard.import_job_id == markdown.import_job_id:
+        return
+
+    current_job_id = markdown.import_job_id
+    visited_job_ids = {current_job_id}
+    for _ in range(20):
+        current_job = await db.get(ImportJob, current_job_id)
+        if current_job is None or current_job.parent_job_id is None:
+            break
+        parent_job_id = current_job.parent_job_id
+        if parent_job_id in visited_job_ids:
+            break
+        if parent_job_id == standard.import_job_id:
+            return
+        visited_job_ids.add(parent_job_id)
+        current_job_id = parent_job_id
+
+    raise BusinessError(
+        ErrorCode.TASK_NOT_RETRYABLE,
+        "组卷网 OCR 产物来源的标准 PDF 缺少完整公式，请使用重新解析重新渲染",
+    )
 
 
 async def _artifact(
