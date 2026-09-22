@@ -33,7 +33,7 @@ import {
 } from './NewImportDialog'
 
 
-type BatchAction = 'delete-import' | 'delete-result'
+type BatchAction = 'delete-import'
 
 interface SingleConfirmation {
   kind: 'single'
@@ -76,7 +76,6 @@ interface BatchFailure {
 interface BatchResult {
   action: BatchAction
   succeeded: number
-  skipped: number
   failures: BatchFailure[]
 }
 
@@ -388,7 +387,6 @@ export function ImportCenter() {
     const completedIds = new Set<string>()
     const failures: BatchFailure[] = []
     let succeeded = 0
-    let skipped = 0
 
     setBatchAction(action)
     setBatchProgress({ current: 0, total: items.length })
@@ -400,17 +398,8 @@ export function ImportCenter() {
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index]
         setBatchProgress({ current: index + 1, total: items.length })
-        if (action === 'delete-result' && item.status === 'result_deleted') {
-          skipped += 1
-          completedIds.add(item.id)
-          continue
-        }
         try {
-          if (action === 'delete-import') {
-            await deleteImport(item.id)
-          } else {
-            await deleteImportResult(item.id)
-          }
+          await deleteImport(item.id)
           succeeded += 1
           completedIds.add(item.id)
         } catch (deleteError) {
@@ -433,7 +422,7 @@ export function ImportCenter() {
         const next = new Set([...current].filter((id) => !completedIds.has(id)))
         return next.size === current.size ? current : next
       })
-      setBatchResult({ action, succeeded, skipped, failures })
+      setBatchResult({ action, succeeded, failures })
       await load(filters, true, selectedIdRef.current)
       setConfirmation(null)
     } catch (batchError) {
@@ -612,14 +601,7 @@ export function ImportCenter() {
                         >
                           批量删除导入
                         </button>
-                        <button
-                          type="button"
-                          disabled={controlsDisabled}
-                          onClick={() => startBatchAction('delete-result')}
-                          className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-red-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
-                        >
-                          批量删除历史结果
-                        </button>
+
                       </>
                     ) : null}
                     <button
@@ -698,7 +680,7 @@ function BatchResultNotice({ result }: { result: BatchResult }) {
       }`}
     >
       <p>
-        批量{batchActionLabel(result.action)}完成：成功 {result.succeeded} 项 / 失败 {result.failures.length} 项 / 跳过 {result.skipped} 项。
+        批量删除导入完成：成功 {result.succeeded} 项 / 失败 {result.failures.length} 项。
       </p>
       {failed ? (
         <ul className="mt-2 list-inside list-disc space-y-1">
@@ -743,14 +725,14 @@ function confirmAction(action: ImportAction, jobId: string): SingleConfirmation 
     'delete-result': {
       action,
       title: '删除历史结果？',
-      description: '此操作删除该次历史处理产物，但不会自动删除共享正式题。',
+      description: '只清除这次处理留下的候选题和文件，试卷和已入库题目都保留。当前生效的结果不能这样删。',
       confirmLabel: '确认删除结果',
       danger: true,
     },
     'delete-import': {
       action,
-      title: '删除整次导入？',
-      description: '将删除本次导入及可删除的关联内容；仍被其他试卷引用的题目会保留。',
+      title: '删除这条导入？',
+      description: '只删除这条导入任务及其不再被题目使用的产物，不会删除试卷。试卷请到试卷库单独删除。',
       confirmLabel: '确认删除导入',
       danger: true,
     },
@@ -759,31 +741,17 @@ function confirmAction(action: ImportAction, jobId: string): SingleConfirmation 
 }
 
 function confirmBatchAction(action: BatchAction, items: BatchItem[]): BatchConfirmation {
-  if (action === 'delete-import') {
-    return {
-      kind: 'batch',
-      action,
-      items,
-      title: `确认删除 ${items.length} 次导入？`,
-      description: '将删除这些导入及可删除的关联内容；仍被其他试卷引用的题目会保留。',
-      confirmLabel: '批量删除导入',
-      danger: true,
-    }
-  }
   return {
     kind: 'batch',
     action,
     items,
-    title: `确认删除 ${items.length} 项历史结果？`,
-    description: '只删除这些导入的处理产物，不会删除共享正式题；当前生效的结果不能删除。',
-    confirmLabel: '批量删除历史结果',
+    title: `确认删除 ${items.length} 次导入？`,
+    description: '只删除这些导入任务及其不再被题目使用的产物，不会删除试卷和已入库题目。试卷请到试卷库单独删除。',
+    confirmLabel: '批量删除导入',
     danger: true,
   }
 }
 
-function batchActionLabel(action: BatchAction) {
-  return action === 'delete-import' ? '删除导入' : '删除历史结果'
-}
 
 function successMessage(action: ImportAction) {
   if (action === 'cancel') return '任务已取消。'
