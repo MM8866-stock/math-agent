@@ -39,3 +39,19 @@ export function toImportView(dto: ImportJobDto): ImportView {
     canRetry: dto.status === 'failed' || dto.status === 'cancelled',
   }
 }
+
+/**
+ * 取当前失败阶段的原始错误说明。
+ *
+ * 说明:
+ * 后端把阶段级错误放在 stage_states[stage].error.message；有可读说明时优先展示它，
+ * 让运营不打开审计记录也能看到失败原因。
+ */
+export function stageFailureMessage(job: ImportJobDto): string | null {
+  if (!job.stage) return null
+  const state = job.stage_states[job.stage]
+  const error = state?.error
+  if (!error || typeof error !== 'object' || Array.isArray(error)) return null
+  const message = (error as { message?: unknown }).message
+  return typeof message === 'string' && message.trim() ? message : null
+}

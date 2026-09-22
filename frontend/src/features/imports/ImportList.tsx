@@ -1,40 +1,275 @@
+'use client'
+
+import { useEffect, useRef } from 'react'
+
 import type { ImportJobDto } from '@/lib/api'
-import { toImportView } from '@/lib/view-models/imports'
+import { stageFailureMessage, toImportView } from '@/lib/view-models/imports'
+import { toStatusView, type StatusTone } from '@/lib/view-models/status'
+import { ImportActions, type ImportAction } from './ImportActions'
+import { JobTimeline } from './JobTimeline'
 
 
 interface ImportListProps {
   jobs: ImportJobDto[]
-  selectedId: string | null
+  expandedId: string | null
+  selectedIds: ReadonlySet<string>
+  detail: ImportJobDto | null
+  detailLoading: boolean
+  detailError: string | null
+  admin: boolean
+  busyAction: ImportAction | null
   disabled?: boolean
-  onSelect: (jobId: string) => void
+  onToggleExpanded: (jobId: string) => void
+  onToggleSelected: (jobId: string) => void
+  onToggleAll: () => void
+  onAction: (action: ImportAction, jobId: string) => void
 }
 
-export function ImportList({ jobs, selectedId, disabled = false, onSelect }: ImportListProps) {
+export function ImportList({
+  jobs,
+  expandedId,
+  selectedIds,
+  detail,
+  detailLoading,
+  detailError,
+  admin,
+  busyAction,
+  disabled = false,
+  onToggleExpanded,
+  onToggleSelected,
+  onToggleAll,
+  onAction,
+}: ImportListProps) {
+  const selectAllRef = useRef<HTMLInputElement>(null)
+  const allSelected = jobs.length > 0 && jobs.every((job) => selectedIds.has(job.id))
+  const partiallySelected = !allSelected && jobs.some((job) => selectedIds.has(job.id))
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = partiallySelected
+  }, [partiallySelected])
+
   return (
-    <section aria-label="导入任务列表" className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-      {jobs.map((job) => {
-        const view = toImportView(job)
-        return (
-          <button
-            key={view.id}
-            type="button"
-            disabled={disabled}
-            aria-pressed={view.id === selectedId}
-            onClick={() => onSelect(view.id)}
-            className={`grid w-full gap-2 border-b border-slate-100 p-4 text-left last:border-b-0 hover:bg-slate-50 disabled:opacity-60 ${
-              view.id === selectedId ? 'bg-slate-50 ring-1 ring-inset ring-slate-300' : ''
-            }`}
-          >
-            <span className="font-medium text-slate-950">{view.title}</span>
-            <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
-              <span>{view.sourceLabel}</span>
-              <span>{view.status.label}</span>
-              <span>{view.stageLabel}</span>
-              <span>{view.progressLabel}</span>
-            </span>
-          </button>
-        )
-      })}
+    <section aria-label="导入任务列表" className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <table className="min-w-[760px] w-full border-collapse text-left text-sm">
+        <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+          <tr>
+            <th scope="col" className="w-12 px-4 py-3">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                aria-label={allSelected ? '取消选择当前页试卷' : '选择当前页全部试卷'}
+                checked={allSelected}
+                disabled={disabled || jobs.length === 0}
+                onChange={onToggleAll}
+                className="size-4 rounded border-slate-300 text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed"
+              />
+            </th>
+            <th scope="col" className="min-w-64 px-4 py-3">试卷标题</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3">来源</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3">状态</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3">当前阶段</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3">进度</th>
+            <th scope="col" className="hidden whitespace-nowrap px-4 py-3 md:table-cell">创建时间</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => {
+            const view = toImportView(job)
+            const status = toStatusView(job.status)
+            const expanded = expandedId === job.id
+            const detailId = `import-detail-${job.id}`
+            const rowDetail = detail?.id === job.id ? detail : null
+
+            return (
+              <ImportRow
+                key={job.id}
+                job={job}
+                title={view.title}
+                sourceLabel={view.sourceLabel}
+                stageLabel={view.stageLabel}
+                progressLabel={view.progressLabel}
+                statusLabel={status.label}
+                statusTone={status.tone}
+                selected={selectedIds.has(job.id)}
+                expanded={expanded}
+                detailId={detailId}
+                detail={rowDetail}
+                detailLoading={detailLoading}
+                detailError={detailError}
+                admin={admin}
+                busyAction={busyAction}
+                disabled={disabled}
+                onToggleExpanded={onToggleExpanded}
+                onToggleSelected={onToggleSelected}
+                onAction={onAction}
+              />
+            )
+          })}
+        </tbody>
+      </table>
     </section>
   )
+}
+
+interface ImportRowProps {
+  job: ImportJobDto
+  title: string
+  sourceLabel: string
+  statusLabel: string
+  statusTone: StatusTone
+  stageLabel: string
+  progressLabel: string
+  selected: boolean
+  expanded: boolean
+  detailId: string
+  detail: ImportJobDto | null
+  detailLoading: boolean
+  detailError: string | null
+  admin: boolean
+  busyAction: ImportAction | null
+  disabled: boolean
+  onToggleExpanded: (jobId: string) => void
+  onToggleSelected: (jobId: string) => void
+  onAction: (action: ImportAction, jobId: string) => void
+}
+
+function ImportRow({
+  job,
+  title,
+  sourceLabel,
+  statusLabel,
+  statusTone,
+  stageLabel,
+  progressLabel,
+  selected,
+  expanded,
+  detailId,
+  detail,
+  detailLoading,
+  detailError,
+  admin,
+  busyAction,
+  disabled,
+  onToggleExpanded,
+  onToggleSelected,
+  onAction,
+}: ImportRowProps) {
+  const toggleExpanded = () => {
+    if (!disabled) onToggleExpanded(job.id)
+  }
+
+  return (
+    <>
+      <tr
+        tabIndex={disabled ? -1 : 0}
+        aria-expanded={expanded}
+        aria-controls={detailId}
+        aria-disabled={disabled || undefined}
+        onClick={toggleExpanded}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          toggleExpanded()
+        }}
+        className={`border-b border-slate-100 align-top transition-[background-color,box-shadow] duration-150 ease-out motion-reduce:transition-none ${
+          expanded ? 'bg-slate-50 shadow-[inset_3px_0_0_0_rgb(15_23_42)]' : 'hover:bg-slate-50'
+        } ${
+          disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-slate-950'
+        }`}
+      >
+        <td className="px-4 py-4">
+          <input
+            type="checkbox"
+            aria-label={`选择试卷 ${title}`}
+            checked={selected}
+            disabled={disabled}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+            onChange={() => onToggleSelected(job.id)}
+            className="size-4 rounded border-slate-300 text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed"
+          />
+        </td>
+        <td className="min-w-64 px-4 py-4 font-medium text-slate-950">
+          <span className="block break-words">{title}</span>
+        </td>
+        <td className="whitespace-nowrap px-4 py-4 text-slate-600">{sourceLabel}</td>
+        <td className="whitespace-nowrap px-4 py-4">
+          <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${statusToneClass(statusTone)}`}>
+            {statusLabel}
+          </span>
+        </td>
+        <td className="whitespace-nowrap px-4 py-4 text-slate-600">{stageLabel}</td>
+        <td className="whitespace-nowrap px-4 py-4 text-slate-600">{progressLabel}</td>
+        <td className="hidden whitespace-nowrap px-4 py-4 text-slate-500 md:table-cell">{formatCreatedAt(job.created_at)}</td>
+      </tr>
+      {expanded ? (
+        <tr className="border-b border-slate-200 bg-white">
+          <td colSpan={7} className="p-4 sm:p-5">
+            {detail ? (
+              <section id={detailId} aria-label="任务详情" className="space-y-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-slate-500">任务详情</p>
+                    <h2 className="mt-1 break-words text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
+                    <p className="mt-1 text-sm text-slate-500">
+                      {toImportView(detail).status.label} · {toImportView(detail).progressLabel}
+                    </p>
+                  </div>
+                  <ImportActions
+                    job={detail}
+                    admin={admin}
+                    busyAction={busyAction}
+                    disabled={disabled}
+                    onAction={(action) => onAction(action, detail.id)}
+                  />
+                </div>
+                <JobTimeline job={detail} />
+                {detail.error_code ? (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                    {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
+                  </div>
+                ) : null}
+              </section>
+            ) : (
+              <section
+                id={detailId}
+                aria-live="polite"
+                className={`flex min-h-40 items-center justify-center rounded-xl border p-5 text-sm ${
+                  detailError
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : 'border-dashed border-slate-300 bg-white text-slate-500'
+                }`}
+              >
+                {detailLoading ? '正在加载任务详情' : detailError ? `任务详情加载失败：${detailError}` : '暂无任务详情'}
+              </section>
+            )}
+          </td>
+        </tr>
+      ) : null}
+    </>
+  )
+}
+
+function statusToneClass(tone: StatusTone) {
+  const classes: Record<StatusTone, string> = {
+    neutral: 'bg-slate-100 text-slate-700',
+    info: 'bg-blue-50 text-blue-700',
+    success: 'bg-emerald-50 text-emerald-700',
+    warning: 'bg-amber-50 text-amber-800',
+    danger: 'bg-red-50 text-red-700',
+  }
+  return classes[tone]
+}
+
+function formatCreatedAt(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
 }

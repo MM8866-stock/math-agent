@@ -7,10 +7,17 @@ interface ImportActionsProps {
   job: ImportJobDto
   admin: boolean
   busyAction: ImportAction | null
+  disabled?: boolean
   onAction: (action: ImportAction) => void
 }
 
-export function ImportActions({ job, admin, busyAction, onAction }: ImportActionsProps) {
+export function ImportActions({
+  job,
+  admin,
+  busyAction,
+  disabled = false,
+  onAction,
+}: ImportActionsProps) {
   const running = job.status === 'queued' || job.status === 'running'
   const terminal = !running
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
@@ -31,9 +38,9 @@ export function ImportActions({ job, admin, busyAction, onAction }: ImportAction
         <button
           key={button.action}
           type="button"
-          disabled={busyAction !== null}
+          disabled={disabled || busyAction !== null}
           onClick={() => onAction(button.action)}
-          className={`rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50 ${
+          className={`rounded-lg border px-3 py-2 text-sm font-medium transition-[background-color,border-color,color,transform] duration-150 ease-out active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none ${
             button.danger
               ? 'border-red-200 text-red-700 hover:bg-red-50'
               : 'border-slate-300 text-slate-700 hover:bg-slate-50'
