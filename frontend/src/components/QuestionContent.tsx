@@ -78,7 +78,7 @@ function renderMath(text: string): ReactNode[] {
 
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0
-    if (index > cursor) nodes.push(text.slice(cursor, index))
+    if (index > cursor) nodes.push(unescapePlainText(text.slice(cursor, index)))
     const token = match[0]
     const block = token.startsWith('$$') || token.startsWith('\\[')
     const delimiterLength = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2
@@ -92,8 +92,13 @@ function renderMath(text: string): ReactNode[] {
     )
     cursor = index + token.length
   }
-  if (cursor < text.length) nodes.push(text.slice(cursor))
+  if (cursor < text.length) nodes.push(unescapePlainText(text.slice(cursor)))
   return nodes
+}
+
+function unescapePlainText(value: string): string {
+  // OCR Markdown 将填空线写成 \_\_\_\_；这些反斜杠只用于 Markdown 转义。
+  return value.replace(/\\_/g, '_')
 }
 
 function optionEntries(value: unknown): Array<[string, string]> {
