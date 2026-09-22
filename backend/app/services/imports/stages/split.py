@@ -121,6 +121,8 @@ def run_split(
             _renew_split_lease(db, attempt, seconds=int(model.timeout_seconds) + 60)
 
         chunks = split_markdown_with_model(markdown, model, before_call=before_model_call)
+        # 切题只走 LLM：规则切题不作为兜底，非模型产出的题块一律拒绝发布。
+        _assert_model_split_result(chunks)
         _validate_zjw_marker_recovery(attempt.zjw_marker_metadata, chunks)
         if not chunks:
             raise _error("SPLIT_EMPTY", "切题模型未生成候选题", retryable=False)
@@ -501,6 +503,17 @@ def _is_resplit_job(job: ImportJob) -> bool:
 def _is_zjw_paper(db: Session, job: ImportJob) -> bool:
     paper = db.get(Paper, job.paper_id)
     return paper is not None and paper.source_provider == "zjw"
+
+
+def _assert_model_split_result(chunks: list[StableSplitChunk]) -> None:
+    """切题结果必须来自切题模型，规则切题不作为兜底。
+
+    规则切题暂不启用；LLM 失败时直接失败，不允许把规则切题的题块当作
+    兜底结果发布。
+    """
+
+    if any(chunk.metadata.get("source") != "llm" for chunk in chunks):
+        raise _error("SPLIT_RESULT_NOT_LLM", "切题结果不是由切题模型产生", retryable=False)
 
 
 def _validate_zjw_marker_recovery(
