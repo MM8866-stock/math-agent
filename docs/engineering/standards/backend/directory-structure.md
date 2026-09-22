@@ -1,29 +1,29 @@
-# Directory Structure
+# 后端目录结构
 
-> How backend code is organized in this project.
+> 本文说明后端代码的组织方式。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's backend directory structure here.
+在此记录项目后端目录结构。
 
-Questions to answer:
-- How are modules/packages organized?
-- Where does business logic live?
-- Where are API endpoints defined?
-- How are utilities and helpers organized?
+需要说明：
+- 模块和包如何组织？
+- 业务逻辑放在哪里？
+- API 端点定义在哪里？
+- 通用工具和辅助代码如何组织？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Directory Layout
+## 目录布局
 
 ```
-<!-- Replace with your actual structure -->
+<!-- 替换为项目实际目录结构 -->
 src/
 ├── ...
 └── ...
@@ -31,24 +31,24 @@ src/
 
 ---
 
-## Module Organization
+## 模块组织
 
-<!-- How should new features/modules be organized? -->
+<!-- 说明新功能和模块应如何组织 -->
 
-(To be filled by the team)
-
----
-
-## Naming Conventions
-
-<!-- File and folder naming rules -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Examples
+## 命名约定
 
-<!-- Link to well-organized modules as examples -->
+<!-- 说明文件和目录的命名规则 -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 示例
+
+<!-- 链接到组织良好的模块示例 -->
+
+（待项目补充）

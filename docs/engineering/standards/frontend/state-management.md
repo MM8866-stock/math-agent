@@ -1,51 +1,51 @@
-# State Management
+# 状态管理
 
-> How state is managed in this project.
+> 本文说明项目中的状态管理约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's state management conventions here.
+在此记录项目的状态管理约定。
 
-Questions to answer:
-- What state management solution do you use?
-- How is local vs global state decided?
-- How do you handle server state?
-- What are the patterns for derived state?
+需要说明：
+- 项目采用什么状态管理方案？
+- 如何判断使用本地状态还是全局状态？
+- 服务端状态如何管理？
+- 派生状态采用什么模式？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## State Categories
+## 状态分类
 
-<!-- Local state, global state, server state, URL state -->
+<!-- 本地状态、全局状态、服务端状态、URL 状态 -->
 
-(To be filled by the team)
-
----
-
-## When to Use Global State
-
-<!-- Criteria for promoting state to global -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Server State
+## 全局状态的适用场景
 
-<!-- How server data is cached and synchronized -->
+<!-- 说明将状态提升为全局状态的判断标准 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Common Mistakes
+## 服务端状态
 
-<!-- State management mistakes your team has made -->
+<!-- 说明服务端数据的缓存和同步方式 -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 常见问题
+
+<!-- 记录项目中遇到过的状态管理问题 -->
+
+（待项目补充）

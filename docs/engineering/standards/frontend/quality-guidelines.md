@@ -1,46 +1,42 @@
-# Quality Guidelines
+# 质量规范
 
-> Code quality standards for frontend development.
+> 本文说明前端开发的代码质量约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's quality standards here.
+在此记录项目的代码质量约定。
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
+需要说明：
+- 哪些模式是禁止的？
+- 项目执行哪些 lint 规则？
+- 有哪些验证要求？
+- 代码审查遵循什么标准？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Forbidden Patterns
+## 禁止模式
 
-<!-- Patterns that should never be used and why -->
+<!-- 记录不得使用的模式及其原因 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Required Patterns
+## 必须遵循的约定
 
-<!-- Patterns that must always be used -->
+<!-- 始终必须采用的实现模式 -->
 
-### React Effect State Updates
+### React 副作用中的状态更新
 
-React lint in this project enforces `react-hooks/set-state-in-effect`. Do not call
-state setters synchronously in an effect body just to derive or reset local UI
-state from props/state. Put reset logic in the user event or async loader that
-causes the transition, and let effects update state only from asynchronous
-callbacks or subscriptions.
+本项目的 React 静态检查强制执行 `react-hooks/set-state-in-effect`。不要只为了从组件属性或其他状态推导、重置本地界面状态，就在副作用主体中同步调用状态更新函数。应把重置逻辑放在触发状态转换的用户事件或异步加载器中；副作用只应在异步回调或订阅回调中更新状态。
 
-Wrong:
+错误写法：
 
 ```tsx
 useEffect(() => {
@@ -50,7 +46,7 @@ useEffect(() => {
 }, [id])
 ```
 
-Correct:
+正确写法：
 
 ```tsx
 function handleSelect(id: string) {
@@ -76,16 +72,16 @@ useEffect(() => {
 
 ---
 
-## Testing Requirements
+## 验证要求
 
-<!-- What level of testing is expected -->
+<!-- 说明预期的验证范围 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Code Review Checklist
+## 代码审查清单
 
-<!-- What reviewers should check -->
+<!-- 说明审查者需要检查的内容 -->
 
-(To be filled by the team)
+（待项目补充）

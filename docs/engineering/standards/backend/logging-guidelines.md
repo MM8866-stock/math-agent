@@ -1,51 +1,51 @@
-# Logging Guidelines
+# 日志规范
 
-> How logging is done in this project.
+> 本文说明项目中的日志记录约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's logging conventions here.
+在此记录项目的日志约定。
 
-Questions to answer:
-- What logging library do you use?
-- What are the log levels and when to use each?
-- What should be logged?
-- What should NOT be logged (PII, secrets)?
+需要说明：
+- 项目使用什么日志库？
+- 有哪些日志级别，分别在什么情况下使用？
+- 应记录哪些内容？
+- 哪些内容不得记录（个人信息、秘密等）？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Log Levels
+## 日志级别
 
-<!-- When to use each level: debug, info, warn, error -->
+<!-- 说明调试、信息、警告、错误等日志级别的适用场景 -->
 
-(To be filled by the team)
-
----
-
-## Structured Logging
-
-<!-- Log format, required fields -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## What to Log
+## 结构化日志
 
-<!-- Important events to log -->
+<!-- 说明日志格式和必需字段 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## What NOT to Log
+## 应记录的内容
 
-<!-- Sensitive data, PII, secrets -->
+<!-- 说明需要记录的重要事件 -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 不得记录的内容
+
+<!-- 说明敏感数据、个人信息和秘密等禁止记录的内容 -->
+
+（待项目补充）

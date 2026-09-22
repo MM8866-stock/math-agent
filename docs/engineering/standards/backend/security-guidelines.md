@@ -1,82 +1,71 @@
-# Security Guidelines
+# 安全规范
 
-> Security review checklist for backend development. Use this checklist whenever
-> a change touches authentication, authorization, file upload, SQL, or
-> sensitive-data handling.
+> 本文是后端安全审查清单。改动涉及身份认证、访问授权、文件上传、SQL 或敏感数据处理时，必须按本清单检查。
 
 ---
 
-## When This Applies (Trigger)
+## 适用范围（触发条件）
 
-Run this checklist during design review, code review, and completion verification when the diff touches any of:
+设计审查、代码审查和完成验证阶段，只要改动涉及以下任一方面，就必须执行本清单：
 
-- Authentication / JWT handling
-- Authorization / multi-tenant `tenant_id` scoping
-- File upload / storage paths
-- SQL queries (raw SQL, `text()`, string interpolation)
-- Logging or error responses that could leak secrets
-- New third-party dependencies
+- 身份认证或 JWT 处理
+- 访问授权或多租户 `tenant_id` 范围控制
+- 文件上传或存储路径
+- SQL 查询（原生 SQL、`text()`、字符串插值）
+- 可能泄漏秘密的日志或错误响应
+- 新增第三方依赖
 
-If none of these are touched, note "no security-sensitive surface" and move on.
-Do not pad the report.
-
----
-
-## Review Surface (project-specific)
-
-### 1. File Upload
-
-Files: `backend/app/api/files.py`, `backend/app/utils/security.py`,
-`backend/app/utils/storage.py`.
-
-- MIME / magic-bytes validation cannot be bypassed; declared extension is checked
-  against the real content type.
-- Filename is sanitized for path traversal (`sanitize_filename`); the on-disk path
-  cannot be constructed to escape the storage directory.
-- Size limit is enforced BEFORE the file is written to disk, not after.
-
-### 2. Authentication / JWT
-
-Files: `backend/app/utils/security.py` (`create_jwt_token` / `decode_jwt_token`).
-
-- `JWT_SECRET` is not hardcoded and has no weak default.
-- Algorithm cannot be downgraded (reject `alg=none`).
-- Expiry and signature verification are complete and not skippable.
-
-### 3. Multi-tenant Authorization
-
-- Every query is scoped by `tenant_id`.
-- No cross-tenant read/write; no IDOR (object id from the request is always
-  re-checked against the caller's tenant).
-
-### 4. SQL Injection
-
-- No string-concatenated SQL.
-- ORM binding or parameterized queries only; `text()` never interpolates raw user
-  input.
-
-### 5. Sensitive-data Leakage
-
-- Logs, error responses, and `llm_call_log` never write out secrets, tokens, or
-  user PII.
-- `.env` values are not read into any outbound-capable path.
-
-### 6. Dependencies
-
-- New dependencies are trusted, version-pinned, and not typosquatting variants.
+如果改动不涉及以上内容，注明“未涉及安全敏感区域”后继续即可，不要为了凑篇幅扩展报告。
 
 ---
 
-## Report Format (inside the check report)
+## 审查范围（项目约定）
 
-For each finding, cite `file:line` + a one-line severity call + the concrete
-exploit scenario + a fix direction. If nothing is found on a triggered surface,
-say so explicitly. Do not invent findings to look thorough.
+### 1. 文件上传
+
+文件：`backend/app/api/files.py`、`backend/app/utils/security.py`、
+`backend/app/utils/storage.py`。
+
+- MIME 类型和文件魔数校验不可绕过；必须核对声明的扩展名与实际内容类型是否一致。
+- 文件名必须经过路径穿越清理（`sanitize_filename`）；生成的磁盘路径不得逃逸存储目录。
+- 文件大小限制必须在写入磁盘之前执行，不得等写入后再检查。
+
+### 2. 身份认证与 JWT
+
+文件：`backend/app/utils/security.py`（`create_jwt_token` / `decode_jwt_token`）。
+
+- `JWT_SECRET` 不得硬编码，也不得设置弱默认值。
+- 签名算法不得被降级，必须拒绝 `alg=none`。
+- 必须完整执行且不可绕过过期时间与签名校验。
+
+### 3. 多租户授权
+
+- 每个查询都必须限制在对应的 `tenant_id` 范围内。
+- 不得跨租户读写，也不得存在不安全的直接对象引用（IDOR）；必须将请求中的对象 ID 与调用者所属租户重新核对。
+
+### 4. SQL 注入
+
+- 不得通过字符串拼接构造 SQL。
+- 只能使用 ORM 绑定或参数化查询；`text()` 中不得插入未经处理的用户输入。
+
+### 5. 敏感数据泄漏
+
+- 日志、错误响应和 `llm_call_log` 不得写入秘密、令牌或用户个人信息。
+- 不得将 `.env` 中的值读入可向外发送数据的代码路径。
+
+### 6. 依赖
+
+- 新增依赖必须可信、固定版本，并确认不是仿冒名称的恶意包。
 
 ---
 
-## Fix Ownership
+## 审查报告格式
 
-The implementation or review agent fixes findings that are safe and within scope.
-Findings that require a product or architecture decision must be escalated to the
-user instead of being silently resolved.
+每项发现都要包含 `文件:行号`、一行严重性判断、具体利用场景和修复方向。若触发了某项检查但没有发现问题，要明确说明。不要为了显得全面而编造问题。
+
+---
+
+## 问题修复责任
+
+实现或审查人员应修复安全且在任务范围内的问题。
+需要产品或架构决策的问题必须提交给用户决定，不得擅自处理。

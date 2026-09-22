@@ -1,39 +1,23 @@
-# Backend Development Guidelines
+# 后端开发规范
 
-> Best practices for backend development in this project.
+> 本目录记录 Math Agent 后端开发的项目约定。
 
----
+## 规范索引
 
-## Overview
-
-This directory contains guidelines for backend development. Fill in each file with your project's specific conventions.
-
----
-
-## Guidelines Index
-
-| Guide | Description | Status |
+| 规范 | 内容 | 状态 |
 |-------|-------------|--------|
-| [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
-| [Database Guidelines](./database-guidelines.md) | ORM patterns, queries, migrations | In use |
-| [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | In use |
-| [Security Guidelines](./security-guidelines.md) | Security review checklist for the check phase | In use |
-| [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
+| [目录结构](./directory-structure.md) | 模块组织与文件布局 | 待补充 |
+| [数据库规范](./database-guidelines.md) | ORM、查询与迁移约定 | 已记录具体场景 |
+| [错误处理](./error-handling.md) | 错误类型、处理方式与 API 响应 | 待补充 |
+| [质量规范](./quality-guidelines.md) | 代码质量与禁止模式 | 已记录部分约定 |
+| [安全规范](./security-guidelines.md) | 安全审查适用范围与检查清单 | 已生效 |
+| [日志规范](./logging-guidelines.md) | 日志级别、结构与内容 | 待补充 |
 
----
+## 维护原则
 
-## How to Fill These Guidelines
+1. 记录项目中实际采用的约定，不写脱离现状的理想方案。
+2. 尽可能提供来自代码库的示例。
+3. 说明禁止模式及其原因。
+4. 记录项目中已经遇到的常见问题。
 
-For each guideline file:
-
-1. Document your project's **actual conventions** (not ideals)
-2. Include **code examples** from your codebase
-3. List **forbidden patterns** and why
-4. Add **common mistakes** your team has made
-
-The goal is to help AI assistants and new team members understand how YOUR project works.
-
----
-
-**Language**: All documentation should be written in **English**.
+本文档使用简体中文；代码标识符和约定俗成的技术名称保留原文。

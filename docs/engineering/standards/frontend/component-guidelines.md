@@ -1,59 +1,59 @@
-# Component Guidelines
+# 组件规范
 
-> How components are built in this project.
+> 本文说明项目中的组件编写约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's component conventions here.
+在此记录项目的组件约定。
 
-Questions to answer:
-- What component patterns do you use?
-- How are props defined?
-- How do you handle composition?
-- What accessibility standards apply?
+需要说明：
+- 项目采用哪些组件模式？
+- 组件属性如何定义？
+- 组件如何组合？
+- 应遵守哪些无障碍要求？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Component Structure
+## 组件结构
 
-<!-- Standard structure of a component file -->
+<!-- 说明组件文件的标准结构 -->
 
-(To be filled by the team)
-
----
-
-## Props Conventions
-
-<!-- How props should be defined and typed -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Styling Patterns
+## 属性约定
 
-<!-- How styles are applied (CSS modules, styled-components, Tailwind, etc.) -->
+<!-- 说明组件属性的定义和类型标注方式 -->
 
-(To be filled by the team)
-
----
-
-## Accessibility
-
-<!-- A11y requirements and patterns -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Common Mistakes
+## 样式约定
 
-<!-- Component-related mistakes your team has made -->
+<!-- 说明样式方案，例如 CSS Modules、styled-components 或 Tailwind -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 无障碍要求
+
+<!-- 无障碍要求与实现模式 -->
+
+（待项目补充）
+
+---
+
+## 常见问题
+
+<!-- 记录项目中遇到过的组件开发问题 -->
+
+（待项目补充）

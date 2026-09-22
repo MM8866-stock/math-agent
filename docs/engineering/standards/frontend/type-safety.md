@@ -1,51 +1,51 @@
-# Type Safety
+# 类型安全
 
-> Type safety patterns in this project.
+> 本文说明项目中的类型安全约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's type safety conventions here.
+在此记录项目的类型安全约定。
 
-Questions to answer:
-- What type system do you use?
-- How are types organized?
-- What validation library do you use?
-- How do you handle type inference?
+需要说明：
+- 项目使用什么类型系统？
+- 类型如何组织？
+- 项目使用什么校验库？
+- 如何处理类型推导？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Type Organization
+## 类型组织
 
-<!-- Where types are defined, shared types vs local types -->
+<!-- 说明类型定义位置，以及共享类型和局部类型的边界 -->
 
-(To be filled by the team)
-
----
-
-## Validation
-
-<!-- Runtime validation patterns (Zod, Yup, io-ts, etc.) -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Common Patterns
+## 校验
 
-<!-- Type utilities, generics, type guards -->
+<!-- 说明运行时校验模式，例如 Zod、Yup、io-ts 等 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Forbidden Patterns
+## 常用模式
 
-<!-- any, type assertions, etc. -->
+<!-- 类型工具、泛型、类型守卫等 -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 禁止模式
+
+<!-- any、类型断言等 -->
+
+（待项目补充）

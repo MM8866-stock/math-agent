@@ -1,51 +1,51 @@
-# Error Handling
+# 错误处理
 
-> How errors are handled in this project.
+> 本文说明项目中的错误处理约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's error handling conventions here.
+在此记录项目的错误处理约定。
 
-Questions to answer:
-- What error types do you define?
-- How are errors propagated?
-- How are errors logged?
-- How are errors returned to clients?
+需要说明：
+- 项目定义了哪些错误类型？
+- 错误如何向上传递？
+- 错误如何记录到日志？
+- 错误如何返回给客户端？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Error Types
+## 错误类型
 
-<!-- Custom error classes/types -->
+<!-- 自定义错误类或类型 -->
 
-(To be filled by the team)
-
----
-
-## Error Handling Patterns
-
-<!-- Try-catch patterns, error propagation -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## API Error Responses
+## 错误处理模式
 
-<!-- Standard error response format -->
+<!-- try/except 模式与错误传递方式 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Common Mistakes
+## API 错误响应
 
-<!-- Error handling mistakes your team has made -->
+<!-- 标准错误响应格式 -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 常见问题
+
+<!-- 记录项目中遇到过的错误处理问题 -->
+
+（待项目补充）

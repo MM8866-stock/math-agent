@@ -1,94 +1,87 @@
-# Quality Guidelines
+# 质量规范
 
-> Code quality standards for backend development.
+> 本文说明后端开发的代码质量约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's quality standards here.
+在此记录项目的代码质量约定。
 
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
+需要说明：
+- 哪些模式是禁止的？
+- 项目执行哪些 lint 规则？
+- 有哪些验证要求？
+- 代码审查遵循什么标准？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Forbidden Patterns
+## 禁止模式
 
-<!-- Patterns that should never be used and why -->
+<!-- 记录不得使用的模式及其原因 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Required Patterns
+## 必须遵循的约定
 
-<!-- Patterns that must always be used -->
+<!-- 始终必须采用的实现模式 -->
 
-### Scenario: Secret and Env Overrides Must Preserve Explicit Empty Values
+### 场景：秘密和环境变量覆盖必须保留显式空值
 
-#### 1. Scope / Trigger
+#### 1. 适用范围与触发条件
 
-- Trigger: backend code that accepts secret, token, API key, endpoint, or env-backed
-  configuration overrides for an external integration.
-- Applies to direct client constructors such as `MinerUClient(token=...)`, test
-  doubles, and any service boundary that can otherwise fall back to `settings`.
+- 适用条件：后端代码为外部集成接受秘密、令牌、API 密钥、端点或来自环境配置的覆盖值。
+- 适用于 `MinerUClient(token=...)` 等客户端构造函数、测试替身，以及可能回退读取 `settings` 的服务边界。
 
-#### 2. Signatures
+#### 2. 函数签名
 
-- Constructor override pattern:
+- 构造函数覆盖值的处理方式：
   ```python
   def __init__(self, token: str | None = None):
       self.token = settings.SERVICE_TOKEN if token is None else token
   ```
 
-#### 3. Contracts
+#### 3. 约定
 
-- `None` means "no override was provided; read the configured environment value".
-- `""` means "an explicit empty credential was provided; treat it as missing".
-- Empty or whitespace-only credentials must fail before HTTP requests, queue
-  dispatch, or paid external calls.
+- `None` 表示“未提供覆盖值，读取环境配置”。
+- `""` 表示“显式提供了空凭据，应按缺少凭据处理”。
+- 空字符串或仅含空白字符的凭据，必须在发起 HTTP 请求、派发队列任务或调用付费外部服务之前报错。
 
-#### 4. Validation & Error Matrix
+#### 4. 校验与错误处理表
 
-| Condition | Required behavior |
+| 条件 | 必须采取的行为 |
 |---|---|
-| `token is None` and `settings.SERVICE_TOKEN` is set | Use the configured token |
-| `token is None` and `settings.SERVICE_TOKEN` is empty | Raise the integration's configured-token error before HTTP |
-| `token == ""` or whitespace | Raise the configured-token error before HTTP; do not fall back to settings |
-| `token` is non-empty | Use the explicit token |
+| `token is None` 且 `settings.SERVICE_TOKEN` 已设置 | 使用环境配置中的令牌 |
+| `token is None` 且 `settings.SERVICE_TOKEN` 为空 | 在发起 HTTP 请求前抛出该集成对应的“未配置令牌”错误 |
+| `token == ""` 或仅含空白字符 | 在发起 HTTP 请求前抛出“未配置令牌”错误，不得回退读取 settings |
+| `token` 非空 | 使用显式传入的令牌 |
 
-#### 5. Good/Base/Bad Cases
+#### 5. 正例、基准情况与反例
 
-- Good: production code constructs `MinerUClient()` and uses `MINERU_TOKEN` from
-  `backend/.env`.
-- Base: tests construct `MinerUClient(token="fake-token")` and assert request
-  headers or mocked behavior.
-- Bad: tests construct `MinerUClient(token="")` and accidentally use the real
-  `.env` token because the constructor used `token or settings.MINERU_TOKEN`.
+- 正例：生产代码使用 `MinerUClient()`，从 `backend/.env` 读取 `MINERU_TOKEN`。
+- 基准情况：测试使用 `MinerUClient(token="fake-token")`，并检查请求头或模拟行为。
+- 反例：构造函数使用了 `token or settings.MINERU_TOKEN`，导致测试传入 `MinerUClient(token="")` 时意外读取真实的 `.env` 令牌。
 
-#### 6. Tests Required
+#### 6. 验证要求
 
-- Unit tests for external clients must cover explicit empty credentials.
-- Assertion point: no HTTP request is made and the client raises the expected
-  business error before any paid or external side effect.
+- 外部客户端的单元测试必须覆盖显式空凭据。
+- 断言内容：客户端不得发出 HTTP 请求，且须在任何付费或外部副作用发生前抛出预期的业务错误。
 
-#### 7. Wrong vs Correct
+#### 7. 错误写法与正确写法
 
-Wrong:
+错误写法：
 
 ```python
 self.token = token or settings.MINERU_TOKEN
 ```
 
-Correct:
+正确写法：
 
 ```python
 self.token = settings.MINERU_TOKEN if token is None else token
@@ -96,20 +89,16 @@ self.token = settings.MINERU_TOKEN if token is None else token
 
 ---
 
-## Testing Requirements
+## 验证要求
 
-<!-- What level of testing is expected -->
+<!-- 说明预期的验证范围 -->
 
-- Tests that compare ORM rows created in the same flush must not rely on
-  `created_at` alone for deterministic ordering. PostgreSQL may assign the same
-  timestamp to multiple rows in one flush, so assertions should either add a
-  stable tie-breaker such as primary key / source order, or compare rows by the
-  business identifier being verified.
+- 比较同一次 flush 创建的 ORM 行时，不得仅依赖 `created_at` 保证排序稳定。PostgreSQL 可能为一次 flush 中的多行赋相同时间戳；断言应增加主键、来源顺序等稳定的次级排序条件，或按待验证的业务标识比较记录。
 
 ---
 
-## Code Review Checklist
+## 代码审查清单
 
-<!-- What reviewers should check -->
+<!-- 说明审查者需要检查的内容 -->
 
-(To be filled by the team)
+（待项目补充）

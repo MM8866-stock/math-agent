@@ -1,51 +1,51 @@
-# Hook Guidelines
+# 钩子规范
 
-> How hooks are used in this project.
+> 本文说明项目中的钩子使用约定。
 
 ---
 
-## Overview
+## 概览
 
 <!--
-Document your project's hook conventions here.
+在此记录项目的钩子约定。
 
-Questions to answer:
-- What custom hooks do you have?
-- How do you handle data fetching?
-- What are the naming conventions?
-- How do you share stateful logic?
+需要说明：
+- 项目有哪些自定义钩子？
+- 数据如何获取？
+- 命名规则是什么？
+- 有状态逻辑如何复用？
 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Custom Hook Patterns
+## 自定义钩子模式
 
-<!-- How to create and structure custom hooks -->
+<!-- 说明自定义钩子的创建和组织方式 -->
 
-(To be filled by the team)
-
----
-
-## Data Fetching
-
-<!-- How data fetching is handled (React Query, SWR, etc.) -->
-
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Naming Conventions
+## 数据获取
 
-<!-- Hook naming rules (use*, etc.) -->
+<!-- 说明数据获取方案，例如 React Query、SWR 等 -->
 
-(To be filled by the team)
+（待项目补充）
 
 ---
 
-## Common Mistakes
+## 命名约定
 
-<!-- Hook-related mistakes your team has made -->
+<!-- 说明钩子的命名规则（例如以 use 开头） -->
 
-(To be filled by the team)
+（待项目补充）
+
+---
+
+## 常见问题
+
+<!-- 记录项目中遇到过的钩子开发问题 -->
+
+（待项目补充）

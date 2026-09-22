@@ -48,3 +48,8 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
   可选全应用容器入口为 `scripts/integration-services.sh`，细节见
   `docs/guides/Mac-Docker-Compose运行指南.md`。仓库不安装 LaunchAgent，也不负责
   Homebrew、Docker Desktop 许可或 macOS 系统权限。
+
+## 前端开发补充约定
+
+- Next.js 的 API、约定和目录结构会随版本变化。编写前端代码前，先阅读 `frontend/node_modules/next/dist/docs/` 中与改动相关的指南，并遵循其中的弃用提示。
+- 在 frontend 目录及其子目录工作时，每完成一个可独立验收的小任务，必须立即提交一次本地 `git commit`，再继续下一个小任务；除非用户明确豁免，否则遵循本文件的其他协作和提交约定。
