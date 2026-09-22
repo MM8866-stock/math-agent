@@ -2,6 +2,24 @@
 
 import type { PaperPatchDto } from '@/lib/api'
 
+const regions = [
+  '全国', '北京', '天津', '河北', '山西', '内蒙古', '辽宁', '吉林', '黑龙江',
+  '上海', '江苏', '浙江', '安徽', '福建', '江西', '山东', '河南', '湖北',
+  '湖南', '广东', '广西', '海南', '重庆', '四川', '贵州', '云南', '西藏',
+  '陕西', '甘肃', '青海', '宁夏', '新疆', '香港', '澳门', '台湾',
+] as const
+const examTypes = [
+  '高考', '中考', '学业水平考试', '期中', '期末', '月考', '模拟', '联考', '统考', '单元测试', '竞赛', '其他',
+] as const
+const grades = [
+  '高一', '高二', '高三', '初一', '初二', '初三',
+  '小学一年级', '小学二年级', '小学三年级', '小学四年级', '小学五年级', '小学六年级',
+] as const
+
+function currentValueOption(value: string | null | undefined, options: readonly string[]) {
+  return value && !options.includes(value) ? <option value={value}>{value}（当前值）</option> : null
+}
+
 
 interface PaperMetadataFormProps {
   value: PaperPatchDto
@@ -11,6 +29,9 @@ interface PaperMetadataFormProps {
 }
 
 export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMetadataFormProps) {
+  const currentYear = new Date().getFullYear()
+  const years = Array.from({ length: currentYear - 1990 + 2 }, (_, index) => currentYear + 1 - index)
+
   return (
     <section aria-label="试卷信息" className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5">
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -25,36 +46,44 @@ export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMeta
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           年份
-          <input
-            type="number"
+          <select
             value={value.exam_year ?? ''}
             disabled={saving}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                exam_year: event.target.value ? Number(event.target.value) : null,
-              })
-            }
+            onChange={(event) => onChange({ ...value, exam_year: event.target.value ? Number(event.target.value) : null })}
             className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950"
-          />
+          >
+            <option value="">未填写</option>
+            {value.exam_year !== null && value.exam_year !== undefined && !years.includes(value.exam_year) ? (
+              <option value={value.exam_year}>{value.exam_year}年（当前值）</option>
+            ) : null}
+            {years.map((year) => <option key={year} value={year}>{year}年</option>)}
+          </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           地区
-          <input
+          <select
             value={value.region || ''}
             disabled={saving}
             onChange={(event) => onChange({ ...value, region: event.target.value || null })}
             className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950"
-          />
+          >
+            <option value="">未填写</option>
+            {currentValueOption(value.region, regions)}
+            {regions.map((region) => <option key={region} value={region}>{region}</option>)}
+          </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           考试类型
-          <input
+          <select
             value={value.exam_type || ''}
             disabled={saving}
             onChange={(event) => onChange({ ...value, exam_type: event.target.value || null })}
             className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950"
-          />
+          >
+            <option value="">未填写</option>
+            {currentValueOption(value.exam_type, examTypes)}
+            {examTypes.map((examType) => <option key={examType} value={examType}>{examType}</option>)}
+          </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           学科
@@ -72,12 +101,16 @@ export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMeta
         </label>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           年级
-          <input
+          <select
             value={value.grade || ''}
             disabled={saving}
             onChange={(event) => onChange({ ...value, grade: event.target.value || null })}
             className="rounded-lg border border-slate-300 px-3 py-2 font-normal text-slate-950"
-          />
+          >
+            <option value="">未填写</option>
+            {currentValueOption(value.grade, grades)}
+            {grades.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
+          </select>
         </label>
       </div>
       <div>
