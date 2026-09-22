@@ -32,6 +32,7 @@ from app.services.imports.artifact_versions import (
     STANDARD_PDF_ARTIFACT_VERSION,
 )
 from app.services.imports.mineru_quality import validate_mineru_result
+from app.services.zjw.paper_rule_splitter import reorder_markdown_by_marker_order
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
     _cleanup_asset,
@@ -377,6 +378,17 @@ def _mark_external_started(db: Session, attempt: _Attempt, batch_id: str) -> Non
     _assert_current(job, attempt)
 
 
+def _ordered_mineru_markdown(payload: bytes) -> bytes:
+    """MinerU 落盘前按题块标记的 order 恢复 Markdown 顺序。"""
+
+    try:
+        markdown = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload
+    return reorder_markdown_by_marker_order(markdown).encode("utf-8")
+
+
+
 def _publish(
     db: Session,
     attempt: _Attempt,
@@ -394,7 +406,7 @@ def _publish(
             db,
             job,
             created_assets,
-            result.markdown_path.read_bytes(),
+            _ordered_mineru_markdown(result.markdown_path.read_bytes()),
             suffix=".md",
             artifact_type="mineru_markdown",
             artifact_version=attempt.version,

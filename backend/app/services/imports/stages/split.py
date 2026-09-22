@@ -46,6 +46,7 @@ from app.services.imports.llm_question_split import (
 )
 from app.services.zjw.paper_rule_splitter import (
     StableSplitChunk,
+    reorder_markdown_by_marker_order,
     top_level_question_numbers,
 )
 
@@ -107,7 +108,9 @@ def run_split(
     attempt = claimed
     try:
         model = load_active_split_model(db)
-        markdown = _read_artifact(attempt.markdown_artifact).decode("utf-8")
+        markdown = reorder_markdown_by_marker_order(
+            _read_artifact(attempt.markdown_artifact).decode("utf-8")
+        )
         content_list = json.loads(_read_artifact(attempt.content_artifact))
         json.loads(_read_artifact(attempt.raw_artifact))
         if not isinstance(content_list, list):

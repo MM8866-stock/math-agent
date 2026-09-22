@@ -468,6 +468,26 @@ def _marker_values(line: str) -> dict[str, str]:
     }
 
 
+def reorder_markdown_by_marker_order(markdown: str) -> str:
+    """按 MAQBEGIN 的 order 重排题块，让 Markdown 恢复题目顺序。
+
+    MinerU 会打乱版面阅读顺序，但标记里的 order 仍然可信。题块从每个
+    MAQBEGIN 一直取到下一个 MAQBEGIN，序言留在最前面。没有标记或只有一块时
+    原样返回，不按行首题号重切。
+    """
+
+    begins = list(_MARKER_BEGIN_RE.finditer(markdown))
+    if len(begins) < 2:
+        return markdown
+    blocks: list[tuple[int, int, str]] = []
+    for index, begin in enumerate(begins):
+        next_start = begins[index + 1].start() if index + 1 < len(begins) else len(markdown)
+        order_text = _marker_values(begin.group(0)).get("order")
+        order = int(order_text) if order_text and order_text.isdecimal() else 1_000_000 + index
+        blocks.append((order, index, markdown[begin.start() : next_start]))
+    blocks.sort(key=lambda item: (item[0], item[1]))
+    return markdown[: begins[0].start()] + "".join(block for _, _, block in blocks)
+
 def _marker_question_no_value(value: str | None) -> str | None:
     if not value or value.lower() in {"none", "null", "na", "n/a"}:
         return None
