@@ -368,6 +368,13 @@ export interface ReviewQuestionDto {
   version: number
 }
 
+export interface ReviewPresentationDto {
+  markdown: string
+  stem_text: string
+  options: string[]
+  question_type: string
+}
+
 export interface ReviewContextDto {
   candidate: CandidateDto
   paper: {
@@ -381,6 +388,7 @@ export interface ReviewContextDto {
     markdown_span: JsonObject | null
     block_ids: string[] | null
   }
+  presentation?: ReviewPresentationDto | null
   relation_id: UUID | null
 }
 

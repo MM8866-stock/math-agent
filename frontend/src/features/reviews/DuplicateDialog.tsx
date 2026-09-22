@@ -10,12 +10,13 @@ import { toErrorView } from '@/lib/view-models/errors'
 interface DuplicateDialogProps {
   open: boolean
   context: ReviewContextDto
+  stem?: string
   busy: boolean
   onCancel: () => void
   onConfirm: (questionId: string) => void
 }
 
-export function DuplicateDialog({ open, context, busy, onCancel, onConfirm }: DuplicateDialogProps) {
+export function DuplicateDialog({ open, context, stem, busy, onCancel, onConfirm }: DuplicateDialogProps) {
   const [questionId, setQuestionId] = useState('')
   const [target, setTarget] = useState<QuestionDto | null>(null)
   const [loading, setLoading] = useState(false)
@@ -54,7 +55,7 @@ export function DuplicateDialog({ open, context, busy, onCancel, onConfirm }: Du
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <article className="rounded-xl border border-slate-200 p-4">
             <h3 className="text-sm font-semibold text-slate-700">当前候选题</h3>
-            <QuestionContent text={context.candidate.stem_text} className="mt-3 text-sm leading-7" />
+            <QuestionContent text={stem || context.candidate.stem_text} className="mt-3 text-sm leading-7" />
           </article>
           <article className="rounded-xl border border-slate-200 p-4">
             <h3 className="text-sm font-semibold text-slate-700">目标正式题</h3>

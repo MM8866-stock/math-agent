@@ -1,0 +1,152 @@
+"""把审核页上的题干、选项和来源对照还原成可读文本。
+
+切题结果里常混进 OCR 包装：```txt 围栏、【题目标记】、MinerU 空 div，
+以及把公式里的「C:」误当成选项。这里只生成展示和人工修订用的文本，
+不改动已经入库的原始切题证据。
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+
+_FENCE_LINE_RE = re.compile(r"^[ \t]*```[A-Za-z0-9]*[ \t]*$")
+_MARKER_TITLE_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]*)?【题目标记】")
+_MARKER_LINE_RE = re.compile(
+    r"(?i)^[ \t]*(?:#{1,6}[ \t]*)?"
+    r"(?:MAQBEGIN|MAQEND|MA(?:\\)?[_\t ]+(?:Q|0)(?:\\)?[_\t ]+(?:BEGIN|END))\b"
+)
+_MINERU_DIV_RE = re.compile(r"</?div\b[^>]*>", re.IGNORECASE)
+_TABLE_BOUNDARY_RE = re.compile(r"</t[dh]>\s*<t[dh]\b[^>]*>|</tr>\s*<tr\b[^>]*>", re.IGNORECASE)
+_TABLE_TAG_RE = re.compile(r"</?t(?:able|body|head|r|d|h)\b[^>]*>", re.IGNORECASE)
+_QUESTION_LINE_RE = re.compile(r"(?m)^[ \t]*\d{1,3}[ \t]*[.．、)）]")
+_MATH_RE = re.compile(
+    r"\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$",
+    re.DOTALL,
+)
+_OPTION_RE = re.compile(r"(?<![A-Za-z0-9])([A-H])[ \t]*[.．、)）][ \t]*")
+_OPTION_LABELS = tuple("ABCDEFGH")
+
+
+def clean_review_markdown(value: str | None) -> str:
+    """去掉题块包装，保留公式里的空格和反斜杠。"""
+
+    if not value:
+        return ""
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _TABLE_BOUNDARY_RE.sub("\n", normalized)
+    normalized = _TABLE_TAG_RE.sub("", normalized)
+    kept: list[str] = []
+    previous_blank = False
+    for raw_line in normalized.split("\n"):
+        if _MARKER_TITLE_RE.match(raw_line) or _MARKER_LINE_RE.match(raw_line):
+            continue
+        if _FENCE_LINE_RE.match(raw_line):
+            continue
+        line = _MINERU_DIV_RE.sub("", raw_line).replace("\\_", "_").rstrip()
+        if not line.strip():
+            if kept and not previous_blank:
+                kept.append("")
+            previous_blank = True
+            continue
+        kept.append(line)
+        previous_blank = False
+    return "\n".join(kept).strip()
+
+
+def present_review_content(
+    markdown: str | None,
+    *,
+    stem_text: str | None = None,
+    options_json: Any = None,
+    question_type: str | None = None,
+) -> dict[str, Any]:
+    """由切题原文恢复题干和选项；原文不可用时再整理已存字段。"""
+
+    source = clean_review_markdown(markdown)
+    stored_stem = clean_review_markdown(stem_text)
+    stored_options = _clean_option_list(options_json)
+    stem, options = _split_stem_and_options(source) if source else ("", [])
+    if not _options_usable(options):
+        options = stored_options if _options_usable(stored_options) else []
+    if not stem:
+        stem = stored_stem
+    resolved_type = question_type or "unknown"
+    if len(options) >= 2 and resolved_type in {"unknown", "choice"}:
+        resolved_type = "choice"
+    elif resolved_type == "choice" and not options:
+        resolved_type = "unknown"
+    return {
+        "markdown": source,
+        "stem_text": stem,
+        "options": options,
+        "question_type": resolved_type,
+    }
+
+
+def _split_stem_and_options(text: str) -> tuple[str, list[str]]:
+    masked = _MATH_RE.sub(lambda match: " " * len(match.group(0)), text)
+    matches = [
+        match
+        for match in _OPTION_RE.finditer(masked)
+        if _line_start(masked, match.start())
+    ]
+    start_index = next((index for index, match in enumerate(matches) if match.group(1) == "A"), None)
+    if start_index is None:
+        return text.strip(), []
+    run = [matches[start_index]]
+    expected = 1
+    for match in matches[start_index + 1 :]:
+        label = match.group(1)
+        if expected >= len(_OPTION_LABELS) or label != _OPTION_LABELS[expected]:
+            break
+        run.append(match)
+        expected += 1
+    if len(run) < 2:
+        return text.strip(), []
+    options: list[str] = []
+    for index, match in enumerate(run):
+        end = run[index + 1].start() if index + 1 < len(run) else len(text)
+        option = _cut_following_question(text[match.end() : end])
+        if not option:
+            return text.strip(), []
+        options.append(option)
+    return text[: run[0].start()].strip(), options
+
+
+def _line_start(text: str, index: int) -> bool:
+    line_start = text.rfind("\n", 0, index) + 1
+    return not text[line_start:index].strip()
+
+
+def _cut_following_question(fragment: str) -> str:
+    match = _QUESTION_LINE_RE.search(fragment)
+    if match and match.start() > 0:
+        fragment = fragment[: match.start()]
+    return fragment.strip()
+
+
+def _clean_option_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            return []
+        text = clean_review_markdown(item)
+        if not text:
+            return []
+        cleaned.append(text)
+    return cleaned
+
+
+def _options_usable(options: list[str]) -> bool:
+    if len(options) < 2:
+        return False
+    for option in options:
+        if len(option) > 280 or "```" in option or "mineru-algorithm" in option:
+            return False
+        if option.count("$") % 2 == 1:
+            return False
+    return True

@@ -6,14 +6,13 @@ import { useState } from 'react'
 import { API_BASE_URL, type ReviewContextDto } from '@/lib/api'
 
 
-export function SourceViewer({ context }: { context: ReviewContextDto }) {
+export function SourceViewer({ context, markdown }: { context: ReviewContextDto; markdown?: string | null }) {
   const [tab, setTab] = useState<'pdf' | 'markdown'>('markdown')
   const [fullScreen, setFullScreen] = useState(false)
   const [pdfFailed, setPdfFailed] = useState(false)
   const [pdfKey, setPdfKey] = useState(0)
-  const markdown = extractMarkdown(context.candidate.split_evidence)
+  const resolvedMarkdown = markdown === undefined ? extractMarkdown(context.candidate.split_evidence) : markdown
   const fileId = context.paper.standard_file_id
-
   return (
     <section
       aria-label="来源对照"
@@ -36,7 +35,7 @@ export function SourceViewer({ context }: { context: ReviewContextDto }) {
 
       <div className="mt-4 min-h-72 flex-1 overflow-auto rounded-lg bg-slate-50 p-4">
         {tab === 'markdown' ? (
-          markdown ? <pre className="whitespace-pre-wrap text-sm leading-7 text-slate-800">{markdown}</pre> : <SourceUnavailable context={context} />
+          resolvedMarkdown ? <pre className="whitespace-pre-wrap text-sm leading-7 text-slate-800">{resolvedMarkdown}</pre> : <SourceUnavailable context={context} />
         ) : fileId && !pdfFailed ? (
           <iframe
             key={pdfKey}

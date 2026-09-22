@@ -41,11 +41,11 @@ export function ReviewQueue({
   ] as const
 
   return (
-    <aside aria-label="审核队列" className="min-h-0 rounded-xl border border-slate-200 bg-white p-4 lg:overflow-y-auto">
+    <section aria-label="审核队列" className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-slate-950">审核队列</h2>
-          <p className="mt-1 text-xs text-slate-500">优先处理必须审核项。</p>
+          <h2 className="font-semibold text-slate-950">待审核题干</h2>
+          <p className="mt-1 text-xs text-slate-500">点开一道题后再对照来源审核。</p>
         </div>
         {loading ? <span className="text-xs text-slate-500">加载中</span> : null}
       </div>
@@ -130,6 +130,6 @@ export function ReviewQueue({
       <div className="mt-5 border-t border-slate-200 pt-4">
         <Pagination page={page} pageSize={pageSize} total={total} disabled={loading || busy} onPageChange={onPageChange} />
       </div>
-    </aside>
+    </section>
   )
 }

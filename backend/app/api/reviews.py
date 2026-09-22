@@ -33,6 +33,7 @@ from app.services.questions.review import (
     reject_candidate,
     update_candidate,
 )
+from app.services.questions.review_text import present_review_content
 from app.tasks.question_embedding_tasks import (
     dispatch_candidate_embedding_refresh,
     dispatch_question_embedding_refresh,
@@ -106,6 +107,7 @@ async def review_context(
             "markdown_span": candidate.markdown_span,
             "block_ids": candidate.block_ids,
         },
+        "presentation": _presentation(candidate),
         "relation_id": relation.id if relation is not None else None,
     }
 
@@ -259,12 +261,13 @@ def _review_item(candidate, paper, relation, question):
         and question.quality_status is QuestionQuality.provisional
         and candidate.status is CandidateStatus.approved
     )
+    presented = _presentation(candidate)
     return {
         "id": candidate.id,
         "review_route": "provisional" if provisional else "required",
         "status": candidate.status.value,
         "question_type": candidate.question_type.value,
-        "stem_text": candidate.stem_text,
+        "stem_text": presented["stem_text"] or "题干未能从原文恢复",
         "question_no": candidate.question_no,
         "paper_id": paper.id,
         "paper_title": paper.paper_title,
@@ -272,6 +275,17 @@ def _review_item(candidate, paper, relation, question):
         "quality_status": question.quality_status.value if question is not None else None,
         "version": candidate.version,
     }
+
+
+def _presentation(candidate: QuestionCandidate) -> dict:
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    markdown = evidence.get("content_markdown")
+    return present_review_content(
+        markdown if isinstance(markdown, str) else None,
+        stem_text=candidate.stem_text,
+        options_json=candidate.options_json,
+        question_type=candidate.question_type.value,
+    )
 
 
 def _candidate(candidate, *, detail=False):
