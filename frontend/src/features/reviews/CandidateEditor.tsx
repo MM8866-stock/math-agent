@@ -62,11 +62,15 @@ export function CandidateEditor({
     <section aria-label="候选题编辑" className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-slate-950">候选题</h2>
+          <h2 className="font-semibold text-slate-950">审核并编辑题目</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
         </div>
         <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{context.candidate.hard_gate_failed ? '必须审核' : '建议复核'}</span>
       </div>
+
+      <p className="mt-4 rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-700">
+        对照原卷，核对题型、题干、选项、答案和解析。发现错误可直接修改下方字段，再保存或通过；无法确认时填写原因并拒绝。
+      </p>
 
       {repaired ? <p className="mt-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-900">已按来源原文整理题干和选项，去掉围栏、题目标记和被公式误切出的内容。通过或保存后才会写回。</p> : null}
       {reasons.length ? (

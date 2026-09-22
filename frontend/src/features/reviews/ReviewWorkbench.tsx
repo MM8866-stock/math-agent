@@ -78,29 +78,37 @@ export function ReviewWorkbench() {
     }
   }, [])
 
-  const loadQueue = useCallback(async (nextFilters: ReviewListParams) => {
+  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false) => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
     setSelectedIds(new Set())
     try {
-      const result = await listReviews(nextFilters)
+      let effectiveFilters = nextFilters
+      let result = await listReviews(effectiveFilters)
+      if (result.items.length === 0 && result.total > 0 && result.page > 1) {
+        effectiveFilters = { ...nextFilters, page: Math.ceil(result.total / result.page_size) }
+        result = await listReviews(effectiveFilters)
+      }
       if (request !== queueRequestRef.current) return
+      if (effectiveFilters !== nextFilters) setFilters(effectiveFilters)
       setItems(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
-      selectId(null)
+      const firstId = openFirst ? result.items[0]?.id ?? null : null
+      selectId(firstId)
       setContext(null)
       setDraft(null)
       setBaseline('')
       setStoredBaseline('')
+      if (firstId) void loadContext(firstId)
     } catch (loadError) {
       if (request === queueRequestRef.current) setError(toErrorView(loadError).message)
     } finally {
       if (request === queueRequestRef.current) setQueueLoading(false)
     }
-  }, [selectId])
+  }, [loadContext, selectId])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadQueue({}), 0)
+    const timer = window.setTimeout(() => void loadQueue({}, true), 0)
     return () => {
       window.clearTimeout(timer)
       queueRequestRef.current += 1
@@ -237,7 +245,7 @@ export function ReviewWorkbench() {
   }
 
   const finishCurrent = async () => {
-    await loadQueue(filters)
+    await loadQueue(filters, true)
   }
 
   const approve = async () => {
@@ -319,41 +327,46 @@ export function ReviewWorkbench() {
   }
 
   return (
-    <main className={selectedId ? 'mx-auto max-w-5xl p-4 sm:p-6' : 'w-full p-4 sm:p-6'}>
+    <main className="w-full p-4 sm:p-6">
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-950">审核中心</h1>
-          <p className="mt-1 text-sm text-slate-600">{selectedId ? '对照来源确认这一道题。' : '先看题干，点进去再审。'}</p>
+          <p className="mt-1 text-sm text-slate-600">{selectedId ? '对照原卷核对题目，有误直接在编辑区修改。' : '选择题目或进行批量处理。'}</p>
         </div>
         <span className="text-sm text-slate-500">待处理 {pagination.total} 题</span>
       </header>
+      {notice ? <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p> : null}
 
       {selectedId ? (
         <div className="space-y-4">
-          <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">返回列表</button>
-          {context ? <SourceViewer context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载来源' : '请选择候选题'} />}
-          {context && draft ? (
-            <CandidateEditor
-              key={context.candidate.id}
-              context={context}
-              draft={draft}
-              repaired={repaired}
-              busy={busy}
-              submissionDisabled={submissionDisabled}
-              error={error}
-              onDraftChange={setDraft}
-              onSave={() => void save()}
-              onApprove={() => void approve()}
-              onDuplicate={() => setDuplicateOpen(true)}
-              onReject={(reason) => void reject(reason)}
-              onNext={() => requestMove(nextId)}
-            />
-          ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">选择题目 · 批量处理</button>
+            <span className="text-xs text-slate-500">本页第 {items.findIndex((item) => item.id === selectedId) + 1} / {items.length} 题</span>
+          </div>
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start">
+            {context && draft ? (
+              <CandidateEditor
+                key={context.candidate.id}
+                context={context}
+                draft={draft}
+                repaired={repaired}
+                busy={busy}
+                submissionDisabled={submissionDisabled}
+                error={error}
+                onDraftChange={setDraft}
+                onSave={() => void save()}
+                onApprove={() => void approve()}
+                onDuplicate={() => setDuplicateOpen(true)}
+                onReject={(reason) => void reject(reason)}
+                onNext={() => requestMove(nextId)}
+              />
+            ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
+            {context ? <SourceViewer key={context.candidate.id} context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
+          </div>
         </div>
       ) : (
         <>
           {error ? <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-          {notice ? <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p> : null}
           <ReviewQueue
             items={items}
             selectedId={selectedId}

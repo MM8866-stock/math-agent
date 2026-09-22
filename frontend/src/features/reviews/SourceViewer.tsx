@@ -7,42 +7,47 @@ import { API_BASE_URL, type ReviewContextDto } from '@/lib/api'
 
 
 export function SourceViewer({ context, markdown }: { context: ReviewContextDto; markdown?: string | null }) {
-  const [tab, setTab] = useState<'pdf' | 'markdown'>('markdown')
+  const fileId = context.paper.standard_file_id
+  const [tab, setTab] = useState<'pdf' | 'markdown'>(fileId ? 'pdf' : 'markdown')
   const [fullScreen, setFullScreen] = useState(false)
   const [pdfFailed, setPdfFailed] = useState(false)
   const [pdfKey, setPdfKey] = useState(0)
   const resolvedMarkdown = markdown === undefined ? extractMarkdown(context.candidate.split_evidence) : markdown
-  const fileId = context.paper.standard_file_id
+  const page = firstPage(context.source.page_range)
+  const pdfUrl = `${API_BASE_URL}/papers/${context.paper.id}/standard-pdf${page ? `#page=${page}` : ''}`
   return (
     <section
       aria-label="来源对照"
-      className={`${fullScreen ? 'fixed inset-4 z-40 shadow-2xl' : 'min-h-0'} flex flex-col rounded-xl border border-slate-200 bg-white p-4 lg:overflow-hidden`}
+      className={`${fullScreen ? 'fixed inset-4 z-40 shadow-2xl' : 'min-h-[42rem] xl:sticky xl:top-6 xl:h-[calc(100vh-3rem)]'} flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 lg:overflow-hidden`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-slate-950">来源对照</h2>
-          <p className="mt-1 text-xs text-slate-500">{context.paper.paper_title} · {formatPageRange(context.source.page_range)}</p>
+          <h2 className="font-semibold text-slate-950">原卷对照</h2>
+          <p className="mt-1 text-xs text-slate-500">{context.paper.paper_title} · {formatPageRange(context.source.page_range)}{context.candidate.question_no ? ` · 原卷第 ${context.candidate.question_no} 题` : ''}</p>
         </div>
-        <button type="button" onClick={() => setFullScreen((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">
-          {fullScreen ? '退出全屏' : '全屏查看'}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {fileId ? <a href={pdfUrl} target="_blank" rel="noreferrer" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">单独打开原卷</a> : null}
+          <button type="button" onClick={() => setFullScreen((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">
+            {fullScreen ? '退出全屏' : '全屏查看'}
+          </button>
+        </div>
       </div>
 
       <div className="mt-4 flex gap-2" role="tablist" aria-label="来源格式">
-        <button type="button" role="tab" aria-selected={tab === 'markdown'} onClick={() => setTab('markdown')} className={`rounded-lg px-3 py-2 text-sm ${tab === 'markdown' ? 'bg-slate-950 text-white' : 'border border-slate-300'}`}>Markdown</button>
-        <button type="button" role="tab" aria-selected={tab === 'pdf'} onClick={() => setTab('pdf')} className={`rounded-lg px-3 py-2 text-sm ${tab === 'pdf' ? 'bg-slate-950 text-white' : 'border border-slate-300'}`}>PDF</button>
+        <button type="button" role="tab" aria-selected={tab === 'pdf'} onClick={() => setTab('pdf')} className={`rounded-lg px-3 py-2 text-sm ${tab === 'pdf' ? 'bg-slate-950 text-white' : 'border border-slate-300'}`}>原卷 PDF</button>
+        <button type="button" role="tab" aria-selected={tab === 'markdown'} onClick={() => setTab('markdown')} className={`rounded-lg px-3 py-2 text-sm ${tab === 'markdown' ? 'bg-slate-950 text-white' : 'border border-slate-300'}`}>识别文本</button>
       </div>
 
-      <div className="mt-4 min-h-72 flex-1 overflow-auto rounded-lg bg-slate-50 p-4">
+      <div className="mt-4 min-h-72 flex-1 overflow-auto rounded-lg bg-slate-50 p-2">
         {tab === 'markdown' ? (
-          resolvedMarkdown ? <pre className="whitespace-pre-wrap text-sm leading-7 text-slate-800">{resolvedMarkdown}</pre> : <SourceUnavailable context={context} />
+          resolvedMarkdown ? <pre className="whitespace-pre-wrap p-2 text-sm leading-7 text-slate-800">{resolvedMarkdown}</pre> : <SourceUnavailable context={context} />
         ) : fileId && !pdfFailed ? (
           <iframe
             key={pdfKey}
             title="试卷 PDF"
-            src={`${API_BASE_URL}/papers/${context.paper.id}/standard-pdf`}
+            src={pdfUrl}
             onError={() => setPdfFailed(true)}
-            className="h-full min-h-[32rem] w-full rounded-md bg-white"
+            className="h-full min-h-[36rem] w-full rounded-md bg-white"
           />
         ) : (
           <div className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
@@ -86,4 +91,13 @@ function formatPageRange(value: ReviewContextDto['source']['page_range']) {
     if (typeof start === 'number' && typeof end === 'number') return start === end ? `第 ${start} 页` : `第 ${start}–${end} 页`
   }
   return '页码未知'
+}
+
+function firstPage(value: ReviewContextDto['source']['page_range']) {
+  if (Array.isArray(value)) return value.find((page) => typeof page === 'number' && page > 0) ?? null
+  if (value && typeof value === 'object' && 'start' in value) {
+    const start = value.start
+    return typeof start === 'number' && start > 0 ? start : null
+  }
+  return null
 }
