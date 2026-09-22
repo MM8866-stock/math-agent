@@ -39,6 +39,7 @@ from app.services.questions.normalization import (
     extract_formulas,
     extract_options,
     normalize_question,
+    normalize_options,
     question_body,
 )
 from app.services.imports.llm_question_split import (
@@ -139,7 +140,9 @@ def run_split(
         def before_model_call() -> None:
             _renew_split_lease(db, attempt, seconds=int(model.timeout_seconds) + 60)
 
-        chunks = split_markdown_with_model(markdown, model, before_call=before_model_call)
+        chunks = split_markdown_with_model(
+            markdown, model, content_list=content_list, before_call=before_model_call
+        )
         # 切题只走 LLM：规则切题不作为兜底，非模型产出的题块一律拒绝发布。
         _assert_model_split_result(chunks)
         _validate_zjw_marker_recovery(attempt.zjw_marker_metadata, chunks)
@@ -639,14 +642,22 @@ def _build_candidates(
     rows: list[QuestionCandidate] = []
     for source_order, chunk in enumerate(chunks, start=1):
         interval_reasons = candidate_interval_reasons[source_order - 1]
+        structured = chunk.metadata.get("structured")
+        structured = structured if isinstance(structured, dict) else None
         field_markdown = chunk.content_markdown
         if (
             global_heading_start is not None
             and chunk.markdown_span["start"] < global_heading_start < chunk.markdown_span["end"]
         ):
             field_markdown = markdown[chunk.markdown_span["start"] : global_heading_start]
-        body = question_body(field_markdown)
-        answer, solution = extract_answer_solution(field_markdown)
+        body = (
+            str(structured["stem_text"])
+            if structured is not None
+            else question_body(field_markdown)
+        )
+        parsed_answer, parsed_solution = extract_answer_solution(field_markdown)
+        answer = (structured.get("answer_text") or parsed_answer) if structured else parsed_answer
+        solution = (structured.get("solution_text") or parsed_solution) if structured else parsed_solution
         answer_source_span: dict[str, int] | None = None
         solution_source_span: dict[str, int] | None = None
         trailing = _trailing_answer_fields(markdown, chunks, chunk)
@@ -665,7 +676,11 @@ def _build_candidates(
             if not solution and global_entry.solution:
                 solution = global_entry.solution
                 solution_source_span = global_entry.markdown_span
-        options = extract_options(body)
+        options = (
+            normalize_options(structured["options_json"])
+            if structured is not None
+            else extract_options(body)
+        )
         formulas = extract_formulas(body)
         figure_paths = _extract_figure_paths(chunk.content_markdown)
         figures = [
@@ -673,8 +688,18 @@ def _build_candidates(
             for path in figure_paths
             if path in attempt.image_artifacts
         ]
-        normalized = normalize_question({"stem": body, "options": options, "formulas": formulas})
+        normalized = normalize_question(
+            {
+                "stem": body,
+                "options": options,
+                "formulas": formulas,
+                "question_type": structured.get("question_type") if structured else None,
+            }
+        )
         page_range, block_ids = _locate_evidence(chunk, content_list)
+        if structured is not None:
+            page_range = [page["page_no"] for page in structured["source_pages"]] or page_range
+            block_ids = structured["source_block_ids"] or block_ids
         reasons = sorted(
             interval_reasons
             | _content_reasons(
@@ -685,6 +710,15 @@ def _build_candidates(
                 attempt.image_artifacts,
             )
             | _mineru_reasons(attempt.mineru_quality, page_range, block_ids)
+            | (
+                {"llm_reported_incomplete"} if structured is not None and not structured["is_complete"] else set()
+            )
+            | (
+                {"llm_reported_problem"} if structured is not None and structured["problems"] else set()
+            )
+            | (
+                {"llm_window_problem"} if chunk.metadata.get("window_problems") else set()
+            )
         )
         marker_metadata = (
             chunk.metadata if chunk.metadata.get("source") == "zjw_question_marker" else None
@@ -709,6 +743,9 @@ def _build_candidates(
             "binding_id": chunk.metadata.get("binding_id") if split_source == "llm" else None,
             "config_version": chunk.metadata.get("config_version") if split_source == "llm" else None,
             "marker": marker_metadata.get("marker") if marker_metadata else None,
+            "llm_confidence": structured.get("confidence") if structured else None,
+            "llm_problems": structured.get("problems") if structured else None,
+            "window_problems": chunk.metadata.get("window_problems"),
         }
         completeness = {
             "stem_chars": len(normalized.stem),
@@ -716,6 +753,7 @@ def _build_candidates(
             "formula_count": len(formulas),
             "has_answer": bool(answer),
             "has_solution": bool(solution),
+            "llm_is_complete": structured.get("is_complete") if structured else None,
             "has_page_evidence": bool(page_range),
             "has_block_evidence": bool(block_ids),
         }
@@ -725,6 +763,9 @@ def _build_candidates(
             "options": options,
             "formulas": formulas,
         }
+        confidence = _confidence(reasons)
+        if structured is not None:
+            confidence = min(confidence, Decimal(str(structured["confidence"])))
         rows.append(
             QuestionCandidate(
                 import_job_id=attempt.job_id,
@@ -737,6 +778,7 @@ def _build_candidates(
                     "content_markdown": chunk.content_markdown,
                     "answer_markdown_span": answer_source_span,
                     "solution_markdown_span": solution_source_span,
+                    "llm_structured": structured,
                     "page_evidence": page_range,
                     "block_ids": block_ids,
                     "hard_gate_reasons": reasons,
@@ -745,7 +787,7 @@ def _build_candidates(
                 },
                 question_type=normalized.question_type,
                 stem_text=normalized.stem,
-                options_json=list(options) or None,
+                options_json=(structured["options_json"] if structured else list(options)) or None,
                 answer_text=answer,
                 solution_text=solution,
                 formulas=list(formulas) or None,
@@ -754,7 +796,7 @@ def _build_candidates(
                 mineru_metrics=attempt.mineru_quality,
                 splitting_metrics=splitting_metrics,
                 completeness_metrics=completeness,
-                confidence=_confidence(reasons),
+                confidence=confidence,
                 hard_gate_failed=bool(reasons),
                 status=CandidateStatus.review_required if reasons else CandidateStatus.processing,
             )
