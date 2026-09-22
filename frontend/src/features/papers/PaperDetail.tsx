@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { QuestionContent } from '@/components/QuestionContent'
 import type {
   AuditEventDto,
   PaperDto,
@@ -25,6 +26,7 @@ import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
+import { questionPreview } from '@/lib/view-models/question-preview'
 import { PaperMetadataForm } from './PaperMetadataForm'
 import { ProcessingHistory } from './ProcessingHistory'
 
@@ -262,7 +264,9 @@ function QuestionRelations({ items }: { items: PaperQuestionDto[] }) {
             <span>{item.question_type === 'choice' ? '选择题' : '题目'}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
           </div>
-          <Link href={`/questions/${item.question_id}`} className="mt-2 block text-sm text-slate-900 hover:underline">{item.stem_text}</Link>
+          <Link href={`/questions/${item.question_id}`} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
+            <QuestionContent text={questionPreview(item.stem_text)} className="max-h-28 overflow-hidden" />
+          </Link>
         </li>
       ))}
     </ol>
