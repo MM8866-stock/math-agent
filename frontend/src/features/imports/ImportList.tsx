@@ -73,7 +73,13 @@ export function ImportList({
           </tr>
         </thead>
         <tbody>
-          {jobs.map((job) => {
+          {jobs.length === 0 ? (
+            <tr>
+              <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+                <p role="status">本页暂无记录</p>
+              </td>
+            </tr>
+          ) : jobs.map((job) => {
             const view = toImportView(job)
             const status = toStatusView(job.status)
             const expanded = expandedId === job.id
@@ -161,21 +167,10 @@ function ImportRow({
   return (
     <>
       <tr
-        tabIndex={disabled ? -1 : 0}
-        aria-expanded={expanded}
-        aria-controls={detailId}
-        aria-disabled={disabled || undefined}
         onClick={toggleExpanded}
-        onKeyDown={(event) => {
-          if (event.key !== 'Enter' && event.key !== ' ') return
-          event.preventDefault()
-          toggleExpanded()
-        }}
         className={`border-b border-slate-100 align-top transition-[background-color,box-shadow] duration-150 ease-out motion-reduce:transition-none ${
           expanded ? 'bg-slate-50 shadow-[inset_3px_0_0_0_rgb(15_23_42)]' : 'hover:bg-slate-50'
-        } ${
-          disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-slate-950'
-        }`}
+        } ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
       >
         <td className="px-4 py-4">
           <input
@@ -189,8 +184,22 @@ function ImportRow({
             className="size-4 rounded border-slate-300 text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed"
           />
         </td>
-        <td className="min-w-64 px-4 py-4 font-medium text-slate-950">
-          <span className="block break-words">{title}</span>
+        <td className="min-w-64 px-4 py-4">
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={expanded ? `收起试卷 ${title} 的任务详情` : `展开试卷 ${title} 的任务详情`}
+            aria-expanded={expanded}
+            aria-controls={detailId}
+            onClick={(event) => {
+              event.stopPropagation()
+              toggleExpanded()
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+            className="block w-full break-words text-left font-medium text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed"
+          >
+            {title}
+          </button>
         </td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{sourceLabel}</td>
         <td className="whitespace-nowrap px-4 py-4">

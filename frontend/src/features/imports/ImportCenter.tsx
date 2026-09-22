@@ -158,13 +158,24 @@ export function ImportCenter() {
     nextFilters: ImportListParams,
     refresh = false,
     preferredId: string | null = selectedIdRef.current,
+    loadExpandedDetail = true,
   ) => {
     const request = listRequests.next()
+    // 轮询发起时锁定展开意图；响应不能覆盖用户在请求期间的新选择。
+    const intent = selectedIdRef.current
     if (refresh) setRefreshing(true)
     setError(null)
     try {
-      const result = await listImports(nextFilters)
+      let result = await listImports(nextFilters)
       if (!request.isCurrent()) return true
+      // 删除当前页全部记录后回退一页重载一次，避免分页被空状态吞掉。
+      if (result.page > 1 && result.items.length === 0 && result.total > 0) {
+        const fallbackFilters = { ...nextFilters, page: result.page - 1 }
+        setFilters(fallbackFilters)
+        filtersRef.current = fallbackFilters
+        result = await listImports(fallbackFilters)
+        if (!request.isCurrent()) return true
+      }
       setJobs(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       // 列表仅代表当前页：刷新后同步清掉不再可见的勾选项。
@@ -173,6 +184,9 @@ export function ImportCenter() {
         const next = new Set([...current].filter((id) => visibleIds.has(id)))
         return next.size === current.size ? current : next
       })
+
+      // 用户已收起或切换展开行时，只保留列表刷新，不触碰详情状态。
+      if (selectedIdRef.current !== intent) return true
 
       const nextSelected = preferredId && result.items.some((job) => job.id === preferredId)
         ? preferredId
@@ -185,6 +199,7 @@ export function ImportCenter() {
         selectId(nextSelected)
       }
       if (nextSelected) {
+        if (!loadExpandedDetail) return true
         return await loadDetail(nextSelected)
       }
       detailRequests.invalidate()
@@ -244,17 +259,27 @@ export function ImportCenter() {
     { intervalMs: 1000 },
   )
 
-  // 展开任务仍在排队/运行时自动刷新详情与列表，消费后端 polling 语义。
+  // 当前页有活跃任务时持续刷新列表，未展开也能看到阶段与进度推进。
+  const hasActiveJobs = jobs.some((job) => ['queued', 'running'].includes(job.status))
+  usePolling(
+    hasActiveJobs,
+    useCallback(async () => {
+      return await load(filtersRef.current, false, selectedIdRef.current, false)
+    }, [load]),
+    { intervalMs: 2000 },
+  )
+
+  // 展开任务仍在排队/运行时单独刷新详情，避免列表轮询覆盖用户的展开意图。
   const detailActive = Boolean(
     selectedId && detail && ['queued', 'running'].includes(detail.status),
   )
   usePolling(
-    detailActive && !discoveryActive,
+    detailActive,
     useCallback(async () => {
       const jobId = selectedIdRef.current
       if (!jobId) return false
-      return await load(filtersRef.current, false, jobId)
-    }, [load]),
+      return await loadDetail(jobId)
+    }, [loadDetail]),
     { intervalMs: 2000 },
   )
 
@@ -321,7 +346,16 @@ export function ImportCenter() {
       if (action === 'delete-result') await deleteImportResult(jobId)
       if (action === 'delete-import') await deleteImport(jobId)
 
-      if (updated) {
+      if (updated && (action === 'reparse' || action === 'resplit')) {
+        // 重新处理会创建子任务，不能用子任务替换父任务行或保留父任务勾选。
+        setSelectedIds((current) => {
+          if (!current.has(jobId)) return current
+          const next = new Set(current)
+          next.delete(jobId)
+          return next
+        })
+        await load(filters, true, updated.id)
+      } else if (updated) {
         setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)))
         if (selectedIdRef.current === jobId) {
           setDetail(updated)
@@ -387,6 +421,14 @@ export function ImportCenter() {
         }
       }
 
+      // 先在当前视图收敛，重载失败时不会留下已经删除或跳过的可操作行。
+      setJobs((current) => (
+        completedIds.size === 0
+          ? current
+          : current.filter((job) => !completedIds.has(job.id))
+      ))
+      const expandedId = selectedIdRef.current
+      if (expandedId && completedIds.has(expandedId)) closeDetail()
       setSelectedIds((current) => {
         const next = new Set([...current].filter((id) => !completedIds.has(id)))
         return next.size === current.size ? current : next
@@ -530,7 +572,7 @@ export function ImportCenter() {
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
-          {discovery ? <DiscoveryProgress batch={discovery} cancelling={cancellingDiscovery} onCancel={() => void cancelDiscovery()} /> : null}
+          {discovery ? <DiscoveryProgress batch={discovery} cancelling={cancellingDiscovery} disabled={controlsDisabled} onCancel={() => void cancelDiscovery()} /> : null}
           {duplicatePaper ? (
             <p className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
               已有试卷：
@@ -540,7 +582,7 @@ export function ImportCenter() {
             </p>
           ) : null}
 
-          {jobs.length === 0 ? (
+          {pagination.total === 0 ? (
             <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
               <h2 className="text-lg font-semibold text-slate-950">还没有导入任务</h2>
               <p className="mt-2 text-sm text-slate-500">新建导入后，处理进度会显示在这里。</p>
