@@ -8,4 +8,4 @@ purpose 区分用途。向量切换需要重建全部向量，切题模型只影
 QUESTION_SPLIT_PURPOSE = "question_split"
 
 # 切题提示词口径版本：更换提示词结构时递增，便于审计定位历史切题结果。
-SPLIT_PROMPT_VERSION = "split-v1"
+SPLIT_PROMPT_VERSION = "split-v2"

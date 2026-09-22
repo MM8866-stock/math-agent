@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -34,6 +35,7 @@ from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import (
     answer_section_start,
+    extract_answer_solution,
     extract_formulas,
     extract_options,
     normalize_question,
@@ -66,6 +68,13 @@ _SECTION_STRUCTURE_RE = re.compile(
     r"^(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+\s*[、.．]\s*)?"
     r"(?:单项|多项|不定项)?(?:选择题|填空题|解答题|证明题|判断题|计算题|综合题)$"
 )
+_GLOBAL_ANSWER_HEADING_RE = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?(?:【)?"
+    r"(?:参考答案|答案与解析|答案解析|试题解析|答案|解析)(?:】)?[ \t]*[:：]?[ \t]*$"
+)
+_NUMBERED_ANSWER_RE = re.compile(
+    r"(?m)^[ \t]*(?:第[ \t]*)?(?P<no>\d{1,3})[ \t]*[.．、)）][ \t]*"
+)
 
 
 @dataclass(frozen=True)
@@ -87,6 +96,13 @@ class _Attempt:
     mineru_quality: dict
     zjw_marker_metadata: dict | None
     image_artifacts: dict[str, _ArtifactSnapshot]
+
+
+@dataclass(frozen=True)
+class _AnswerFields:
+    answer: str | None
+    solution: str | None
+    markdown_span: dict[str, int]
 
 
 def run_split(
@@ -619,10 +635,36 @@ def _build_candidates(
     chunks: list[StableSplitChunk],
 ) -> list[QuestionCandidate]:
     candidate_interval_reasons, document_interval_evidence = _interval_analysis(markdown, chunks)
+    global_answers, global_heading_start = _global_answers(markdown, chunks)
     rows: list[QuestionCandidate] = []
     for source_order, chunk in enumerate(chunks, start=1):
         interval_reasons = candidate_interval_reasons[source_order - 1]
-        body = question_body(chunk.content_markdown)
+        field_markdown = chunk.content_markdown
+        if (
+            global_heading_start is not None
+            and chunk.markdown_span["start"] < global_heading_start < chunk.markdown_span["end"]
+        ):
+            field_markdown = markdown[chunk.markdown_span["start"] : global_heading_start]
+        body = question_body(field_markdown)
+        answer, solution = extract_answer_solution(field_markdown)
+        answer_source_span: dict[str, int] | None = None
+        solution_source_span: dict[str, int] | None = None
+        trailing = _trailing_answer_fields(markdown, chunks, chunk)
+        if trailing is not None:
+            if not answer and trailing.answer:
+                answer = trailing.answer
+                answer_source_span = trailing.markdown_span
+            if not solution and trailing.solution:
+                solution = trailing.solution
+                solution_source_span = trailing.markdown_span
+        global_entry = global_answers.get(_canonical_question_no(chunk.question_no))
+        if global_entry is not None:
+            if not answer and global_entry.answer:
+                answer = global_entry.answer
+                answer_source_span = global_entry.markdown_span
+            if not solution and global_entry.solution:
+                solution = global_entry.solution
+                solution_source_span = global_entry.markdown_span
         options = extract_options(body)
         formulas = extract_formulas(body)
         figure_paths = _extract_figure_paths(chunk.content_markdown)
@@ -672,6 +714,8 @@ def _build_candidates(
             "stem_chars": len(normalized.stem),
             "option_count": len(options),
             "formula_count": len(formulas),
+            "has_answer": bool(answer),
+            "has_solution": bool(solution),
             "has_page_evidence": bool(page_range),
             "has_block_evidence": bool(block_ids),
         }
@@ -691,6 +735,8 @@ def _build_candidates(
                 block_ids=block_ids,
                 split_evidence={
                     "content_markdown": chunk.content_markdown,
+                    "answer_markdown_span": answer_source_span,
+                    "solution_markdown_span": solution_source_span,
                     "page_evidence": page_range,
                     "block_ids": block_ids,
                     "hard_gate_reasons": reasons,
@@ -700,6 +746,8 @@ def _build_candidates(
                 question_type=normalized.question_type,
                 stem_text=normalized.stem,
                 options_json=list(options) or None,
+                answer_text=answer,
+                solution_text=solution,
                 formulas=list(formulas) or None,
                 figures=figures or None,
                 content_fingerprint=question_fingerprint(payload),
@@ -712,6 +760,74 @@ def _build_candidates(
             )
         )
     return rows
+
+
+def _canonical_question_no(value: str | None) -> str | None:
+    if value is None or re.fullmatch(r"\d{1,3}", value.strip()) is None:
+        return None
+    return str(int(value.strip()))
+
+
+def _global_answers(
+    markdown: str, chunks: list[StableSplitChunk]
+) -> tuple[dict[str, _AnswerFields], int | None]:
+    """只用明确的集中答案标题和唯一题号回填，避免跨题错配。"""
+
+    numbers = Counter(_canonical_question_no(chunk.question_no) for chunk in chunks)
+    last_start = max(chunk.markdown_span["start"] for chunk in chunks)
+    last_end = max(chunk.markdown_span["end"] for chunk in chunks)
+    for heading in _GLOBAL_ANSWER_HEADING_RE.finditer(markdown):
+        if heading.start() < last_start:
+            continue
+        matches = list(_NUMBERED_ANSWER_RE.finditer(markdown, heading.end()))
+        if heading.start() < last_end and len(matches) < 2 and len(chunks) != 1:
+            continue
+        entries: dict[str, _AnswerFields] = {}
+        duplicate_numbers: set[str] = set()
+        for index, match in enumerate(matches):
+            no = _canonical_question_no(match.group("no"))
+            if no is None or numbers[no] != 1:
+                continue
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(markdown)
+            content = markdown[match.end() : end].strip()
+            answer, solution = extract_answer_solution(content)
+            if not answer:
+                section_start = answer_section_start(content)
+                prefix = content[:section_start].strip() if section_start is not None else content
+                if prefix and (solution or "\n" not in prefix):
+                    answer = prefix
+            if no in entries:
+                duplicate_numbers.add(no)
+            elif answer or solution:
+                entries[no] = _AnswerFields(
+                    answer, solution, {"start": match.start(), "end": end}
+                )
+        for no in duplicate_numbers:
+            entries.pop(no, None)
+        if entries:
+            return entries, heading.start()
+    return {}, None
+
+
+def _trailing_answer_fields(
+    markdown: str, chunks: list[StableSplitChunk], chunk: StableSplitChunk
+) -> _AnswerFields | None:
+    """模型漏掉紧随题目的答案行时，从相邻区间补回明确标签。"""
+
+    start = chunk.markdown_span["end"]
+    end = min(
+        (other.markdown_span["start"] for other in chunks if other.markdown_span["start"] >= start),
+        default=len(markdown),
+    )
+    gap = markdown[start:end]
+    if answer_section_start(gap) != len(gap) - len(gap.lstrip()):
+        return None
+    if _NUMBERED_ANSWER_RE.search(gap) is not None:
+        return None
+    answer, solution = extract_answer_solution(gap)
+    if not answer and not solution:
+        return None
+    return _AnswerFields(answer, solution, {"start": start, "end": end})
 
 
 def _publish(db: Session, attempt: _Attempt, rows: list[QuestionCandidate]) -> list[QuestionCandidate]:
