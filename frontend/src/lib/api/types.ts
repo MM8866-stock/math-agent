@@ -388,6 +388,7 @@ export interface ReviewContextDto {
     id: UUID
     paper_title: string
     standard_file_id: UUID | null
+    source_url: string | null
   }
   formal_question: ReviewQuestionDto | null
   source: {

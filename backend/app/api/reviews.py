@@ -189,6 +189,7 @@ async def review_context(
             "id": paper.id,
             "paper_title": paper.paper_title,
             "standard_file_id": paper.standard_file_id,
+            "source_url": paper.source_url,
         },
         "formal_question": _question(question) if question is not None else None,
         "source": {

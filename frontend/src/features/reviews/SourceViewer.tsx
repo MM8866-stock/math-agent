@@ -15,6 +15,7 @@ export function SourceViewer({ context, markdown }: { context: ReviewContextDto;
   const resolvedMarkdown = markdown === undefined ? extractMarkdown(context.candidate.split_evidence) : markdown
   const page = firstPage(context.source.page_range)
   const pdfUrl = `${API_BASE_URL}/papers/${context.paper.id}/standard-pdf${page ? `#page=${page}` : ''}`
+  const sourceUrl = httpSourceUrl(context.paper.source_url)
   return (
     <section
       aria-label="来源对照"
@@ -26,6 +27,7 @@ export function SourceViewer({ context, markdown }: { context: ReviewContextDto;
           <p className="mt-1 text-xs text-slate-500">{context.paper.paper_title} · {formatPageRange(context.source.page_range)}{context.candidate.question_no ? ` · 原卷第 ${context.candidate.question_no} 题` : ''}</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">打开采集原页</a> : null}
           {fileId ? <a href={pdfUrl} target="_blank" rel="noreferrer" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">单独打开原卷</a> : null}
           <button type="button" onClick={() => setFullScreen((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium">
             {fullScreen ? '退出全屏' : '全屏查看'}
@@ -100,4 +102,14 @@ function firstPage(value: ReviewContextDto['source']['page_range']) {
     return typeof start === 'number' && start > 0 ? start : null
   }
   return null
+}
+
+function httpSourceUrl(value: string | null) {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
 }
