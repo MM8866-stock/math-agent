@@ -81,11 +81,11 @@ export function ReviewWorkbench() {
   const loadQueue = useCallback(async (nextFilters: ReviewListParams) => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
+    setSelectedIds(new Set())
     try {
       const result = await listReviews(nextFilters)
       if (request !== queueRequestRef.current) return
       setItems(result.items)
-      setSelectedIds(new Set())
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       selectId(null)
       setContext(null)
@@ -187,6 +187,8 @@ export function ReviewWorkbench() {
     } catch (batchError) {
       const view = toErrorView(batchError)
       if (view.conflict) {
+        setBatchAction(null)
+        setBatchReason('')
         await loadQueue(filters)
         setError('选中题目已发生变化，列表已刷新，请重新选择。')
       } else setError(view.message)
@@ -397,7 +399,7 @@ export function ReviewWorkbench() {
             ) : null}
             <div className="mt-6 flex justify-end gap-2">
               <button type="button" disabled={busy} onClick={() => setBatchAction(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
-              <button type="button" disabled={busy || (batchAction === 'reject' && !batchReason.trim())} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
+              <button type="button" disabled={busy || !selectedItems.length || (batchAction === 'reject' && !batchReason.trim())} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
                 {busy ? '处理中' : batchAction === 'approve' ? '确认通过' : batchAction === 'reject' ? '确认拒绝' : '确认删除'}
               </button>
             </div>
