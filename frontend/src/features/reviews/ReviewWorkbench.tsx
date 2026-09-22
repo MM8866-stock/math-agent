@@ -258,7 +258,7 @@ export function ReviewWorkbench() {
   }
 
   return (
-    <main className="mx-auto max-w-3xl p-4 sm:p-6">
+    <main className={selectedId ? 'mx-auto max-w-5xl p-4 sm:p-6' : 'w-full p-4 sm:p-6'}>
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-950">审核中心</h1>
