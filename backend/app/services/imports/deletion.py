@@ -112,7 +112,8 @@ async def delete_paper(db, paper_id: uuid.UUID, *, actor: Identity):
 async def delete_papers(db, paper_ids: list[uuid.UUID], *, actor: Identity):
     """批量删除试卷，逐张独立提交，返回每张的结果。
 
-    单张失败不回滚其他已删除的试卷：调用方按结果逐张反馈失败原因。
+    试卷库里的试卷都已导入成功，不再因为还有任务在跑而拒绝。
+    单张失败不回滚其他已删除的试卷。
     """
 
     _require_admin(actor)
@@ -228,7 +229,11 @@ async def _delete_paper_locked(db, *, paper, jobs, actor, action: str):
     ``paper.deleted`` 用于试卷库直接删除试卷。
     """
 
-    if any(job.status in {ImportJobStatus.queued, ImportJobStatus.running} for job in jobs):
+    # 导入中心按任务删除时，进行中的任务不能拆掉。试卷库删除的是已经导入成功的试卷，
+    # 不拿「还有任务在跑」挡删除。
+    if action != _PAPER_DELETED_ACTION and any(
+        job.status in {ImportJobStatus.queued, ImportJobStatus.running} for job in jobs
+    ):
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Paper has a running import")
     # 审计要记在创建该试卷的任务上，而该引用随后会被清空，因此先取出来。
     creator_job = next(

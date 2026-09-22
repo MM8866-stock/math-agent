@@ -14,7 +14,7 @@ import { toPaperView } from '@/lib/view-models/papers'
 
 // 删除失败时优先给出可行动的原因；未登记的错误码回落到全局文案。
 const failureReasons: Record<string, string> = {
-  RESOURCE_IN_USE: '仍有任务在跑，或题目、图片被其他试卷引用',
+  RESOURCE_IN_USE: '图片还被其他试卷的题目使用，删掉这张卷那些题会丢图',
   RESULT_IS_CURRENT: '当前生效结果不允许删除',
   RESOURCE_NOT_FOUND: '试卷已不存在',
 }
@@ -285,7 +285,7 @@ export function PaperLibrary() {
       <ConfirmDialog
         open={confirming}
         title="删除所选试卷？"
-        description={`将删除 ${selectedIds.length} 张试卷及其导入任务、候选题与处理产物；已被其他试卷引用的正式题会保留。删除后无法恢复。`}
+        description={`将删除这 ${selectedIds.length} 张试卷，以及只属于它们的题目和图片。别的试卷还在用的题目会留下来。删了不能恢复。`}
         confirmLabel="确认删除"
         busyLabel="删除中"
         busy={deleting}

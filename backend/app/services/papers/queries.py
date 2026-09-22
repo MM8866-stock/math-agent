@@ -50,6 +50,8 @@ async def list_papers(
         Paper,
         func.coalesce(counts.c.question_count, 0),
     ).outerjoin(counts, counts.c.paper_id == Paper.id)
+    # 试卷库只收录已经导入成功的试卷。成功收尾时才会写入 current_result_job_id。
+    statement = statement.where(Paper.current_result_job_id.is_not(None))
     if q:
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
