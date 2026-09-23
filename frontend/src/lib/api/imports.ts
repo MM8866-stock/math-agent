@@ -124,3 +124,50 @@ export async function getSplitOptions() {
   const { data } = await api.get<SplitOptionsDto>('/imports/split-options')
   return data
 }
+
+export interface RegionQuestionDto {
+  question_key: string
+  source_order: number
+  question_no: string | null
+  confidence: number
+  valid: boolean
+  errors: string[]
+  warnings: string[]
+  parts: Array<{ page_no: number; rect: number[]; role: string }>
+  preview_urls: string[]
+}
+
+export interface RegionDetailDto {
+  job_id: string
+  revision: number
+  confirmed_revision: number | null
+  recognition_mode: string | null
+  status: string
+  questions: RegionQuestionDto[]
+  errors: Array<{ question_key: string; code: string }>
+  low_confidence: string[]
+}
+
+export async function getImportRegions(jobId: string) {
+  const { data } = await api.get<RegionDetailDto>(`/imports/${jobId}/regions`)
+  return data
+}
+
+export async function confirmImportRegions(
+  jobId: string,
+  expectedRevision: number,
+  acceptedWarnings: string[],
+) {
+  const { data } = await api.post<{ confirmed: boolean; dispatched: boolean; revision: number }>(
+    `/imports/${jobId}/regions/confirm`,
+    { expected_revision: expectedRevision, accepted_warnings: acceptedWarnings },
+  )
+  return data
+}
+
+export async function getImportPagePreview(jobId: string, pageNo: number) {
+  const { data } = await api.get<Blob>(`/imports/${jobId}/pages/${pageNo}/preview`, {
+    responseType: 'blob',
+  })
+  return data
+}
