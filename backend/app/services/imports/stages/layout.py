@@ -80,7 +80,7 @@ def _locate(db: Session, attempt: dict, pdf_bytes: bytes, locator) -> dict:
     from app.services.imports.question_crops import render_page_preview
 
     snapshot = attempt["stage_inputs"].get("layout_binding")
-    if isinstance(snapshot, dict) and snapshot.get("supports_images") is True:
+    if _frozen_binding_supports_images(db, snapshot):
         model = load_frozen_model(db, snapshot, images=True)
         pages = [
             render_page_preview(pdf_bytes, page_no)
@@ -134,6 +134,23 @@ async def _request_layout(model, pages: list[bytes]) -> dict:
         custom_headers=model.custom_headers,
     )
     return _json_content(payload)
+
+def _frozen_binding_supports_images(db: Session, snapshot: object) -> bool:
+    """以数据库里的实际能力为准，旧快照的乐观标记不能决定走图片路径。"""
+
+    if not isinstance(snapshot, dict):
+        return False
+    try:
+        binding_id = uuid.UUID(str(snapshot["binding_id"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+    from app.models import ModelBinding
+
+    binding = db.get(ModelBinding, binding_id)
+    if binding is None or not isinstance(binding.parameters, dict):
+        return False
+    return binding.parameters.get("supports_images") is True
+
 
 _MAX_BLOCKS = 400
 _MAX_BLOCK_CHARS = 120
