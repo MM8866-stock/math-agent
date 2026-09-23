@@ -32,6 +32,10 @@ def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
         "confirmed_revision": regions.get("confirmed_revision"),
         "recognition_mode": (job.stage_inputs or {}).get("recognition_mode"),
         "status": job.status.value,
+        # 区域来源：vision_llm / text_anchor_rules / text_llm_blocks / injected_locator。
+        "route": regions.get("route"),
+        "route_reason": regions.get("route_reason"),
+        "route_note": regions.get("route_note"),
         "questions": [
             {
                 **question,

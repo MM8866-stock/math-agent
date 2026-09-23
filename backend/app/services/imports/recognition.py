@@ -113,8 +113,8 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
             "任务冻结的模型配置已被替换或停用；可重试以采用当前配置",
         )
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    shared = snapshot.get("shared_from") == QUESTION_SPLIT_PURPOSE
-    if images and not shared and not _binding_images_ok_sync(db, binding):
+    # 图片能力只看模型本身：共用绑定也不再绕过，否则定位和识别会对同一个绑定给出相反判定。
+    if images and not binding_images_ok_sync(db, binding):
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型不能接收图片")
     provider = db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
@@ -177,7 +177,7 @@ async def _resolve_binding(
         shared = binding is not None
     if binding is None:
         return None, "尚未启用"
-    images_ok = await _binding_images_ok(db, binding)
+    images_ok = await binding_images_ok(db, binding)
     if images and not images_ok and not shared:
         return None, "该模型的图片能力未开启；请在模型设置中确认模型能力后再绑定"
     provider = await db.get(ModelProvider, binding.provider_id)
@@ -196,8 +196,8 @@ async def _resolve_binding(
     )
 
 
-async def _binding_images_ok(db: AsyncSession, binding) -> bool:
-    """图片能力：绑定参数优先，其次看该模型在服务商发现记录里的能力标记。"""
+async def binding_images_ok(db: AsyncSession, binding) -> bool:
+    """图片能力的唯一判定：绑定参数优先，其次该模型在服务商发现记录里的能力标记。"""
 
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     if parameters.get("supports_images") is True:
@@ -211,7 +211,9 @@ async def _binding_images_ok(db: AsyncSession, binding) -> bool:
     return bool(record is not None and record.supports_images is True)
 
 
-def _binding_images_ok_sync(session, binding) -> bool:
+def binding_images_ok_sync(session, binding) -> bool:
+    """同步版图片能力判定，供 Celery 管线使用。"""
+
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     if parameters.get("supports_images") is True:
         return True
@@ -222,6 +224,27 @@ def _binding_images_ok_sync(session, binding) -> bool:
         )
     )
     return bool(record is not None and record.supports_images is True)
+
+
+def frozen_binding_images_ok(session, snapshot: object) -> tuple[bool, str | None]:
+    """冻结绑定能否接收图片；定位与识别共用同一套能力来源，避免两处判定不一致。
+
+    返回 (是否可用, 不可用原因)。原因会写进定位阶段的状态，界面据此说明为什么要
+    改用文本路径。
+    """
+
+    if not isinstance(snapshot, dict):
+        return False, "任务缺少模型快照"
+    try:
+        binding_id = uuid.UUID(str(snapshot["binding_id"]))
+    except (KeyError, TypeError, ValueError):
+        return False, "任务缺少模型快照"
+    binding = session.get(ModelBinding, binding_id)
+    if binding is None:
+        return False, "冻结的模型配置已被替换或停用"
+    if binding_images_ok_sync(session, binding):
+        return True, None
+    return False, "绑定参数与模型发现记录都没有标记该模型支持图片"
 
 
 async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None:
@@ -343,7 +366,7 @@ def frozen_binding_reason(session, snapshot: object, *, images: bool) -> str | N
     provider = session.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
         return "冻结的模型服务商已停用"
-    if images and not _binding_images_ok_sync(session, binding):
+    if images and not binding_images_ok_sync(session, binding):
         return "当前模型未标记图片能力，无法用于视觉识别；请在模型设置中确认该模型支持图片"
     revision = session.scalar(
         select(ModelProviderRevision).where(

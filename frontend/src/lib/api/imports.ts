@@ -143,6 +143,12 @@ export interface RegionDetailDto {
   confirmed_revision: number | null
   recognition_mode: string | null
   status: string
+  /** 区域来源：vision_llm / text_anchor_rules / text_llm_blocks / injected_locator。 */
+  route: string | null
+  /** 没用图片定位时的原因；为空表示按 route 走的那条路成功。 */
+  route_reason: string | null
+  /** 视觉结果里有多少题回落到题号锚点补齐。 */
+  route_note: string | null
   questions: RegionQuestionDto[]
   errors: Array<{ question_key: string; code: string }>
   low_confidence: string[]

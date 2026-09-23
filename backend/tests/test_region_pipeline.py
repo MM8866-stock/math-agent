@@ -23,6 +23,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
     Paper,
     ProcessingArtifact,
@@ -440,3 +441,464 @@ def test_frozen_binding_reason_requires_image_support_for_vision(sessions, tmp_p
         assert frozen_binding_reason(session, snapshot, images=False) is None
         reason = frozen_binding_reason(session, snapshot, images=True)
         assert reason is not None and "图片能力" in reason
+
+
+def _numbered_text_pdf() -> bytes:
+    """带题号锚点的文本层 PDF：用来区分规则路径与图片路径。"""
+
+    stream = b"BT /F1 12 Tf 40 360 Td (1. first) Tj 0 -60 Td (2. second) Tj 0 -60 Td (3. third) Tj ET\n"
+    return b"".join((
+        b"%PDF-1.4\n",
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+        b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n",
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>>>endobj\n",
+        f"4 0 obj<</Length {len(stream)}>>stream\n".encode() + stream + b"endstream\nendobj\n",
+        b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n",
+        b"trailer<</Root 1 0 R>>\n%%EOF\n",
+    ))
+
+
+def _use_numbered_pdf(
+    session, job, tmp_path, binding: ModelBinding | None = None
+) -> None:
+    """把任务的定位输入换成带题号锚点的 PDF，可选带上冻结的布局绑定。"""
+
+    content = _numbered_text_pdf()
+    name = f"{uuid.uuid4()}.pdf"
+    (tmp_path / "uploads").mkdir(exist_ok=True)
+    (tmp_path / "uploads" / name).write_bytes(content)
+    file_rec = File(
+        storage_key=f"uploads/{name}",
+        original_filename="numbered.pdf",
+        mime_type="application/pdf",
+        size_bytes=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        file_type="standard_pdf",
+    )
+    session.add(file_rec)
+    session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job.id,
+        file_id=file_rec.id,
+        stage=ImportJobStage.preparing_pdf,
+        artifact_type="standard_pdf",
+        artifact_version="test-numbered",
+        checksum=file_rec.sha256,
+    )
+    session.add(artifact)
+    session.flush()
+    outputs = dict(job.stage_outputs or {})
+    outputs["preparing_pdf"] = {"artifact_id": str(artifact.id)}
+    job.stage_outputs = outputs
+    if binding is not None:
+        job.stage_inputs = {
+            **job.stage_inputs,
+            "layout_binding": {
+                "binding_id": str(binding.id),
+                "config_version": binding.config_version,
+                "purpose": binding.purpose,
+                "model_name": binding.model_name,
+                "supports_images": bool((binding.parameters or {}).get("supports_images")),
+                "shared_from": None,
+            },
+        }
+    session.commit()
+
+
+def _layout_binding(session, *, supports_images: bool) -> ModelBinding:
+    """建（或复用）一条布局用途的绑定；图片能力只写在绑定参数里。"""
+
+    binding = session.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == "question_layout",
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    )
+    parameters = {"timeout_seconds": 30, "supports_images": supports_images}
+    if binding is not None:
+        binding.parameters = parameters
+        session.flush()
+        return binding
+    provider = ModelProvider(
+        display_name=f"layout-provider-{uuid.uuid4()}",
+        provider_type="custom",
+        api_base_url="https://api.example.invalid/v1",
+        api_key_ciphertext=b"test-ciphertext",
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    session.add(provider)
+    session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.flush()
+    binding = ModelBinding(
+        purpose="question_layout",
+        provider_id=provider.id,
+        provider_revision_id=revision.id,
+        model_name="test/layout-model",
+        parameters=parameters,
+        config_version=uuid.uuid4().int % 900_000 + 1000,
+        status=ModelBindingStatus.active,
+        is_enabled=True,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    session.add(binding)
+    session.flush()
+    return binding
+
+
+def test_image_capability_gate_reads_the_discovery_record(sessions):
+    """绑定参数没写图片能力时按发现记录判定：定位和识别不能对同一个绑定给出相反答案。"""
+
+    from app.services.imports.recognition import frozen_binding_images_ok
+
+    with sessions() as session:
+        provider = ModelProvider(
+            display_name=f"gate-provider-{uuid.uuid4()}",
+            provider_type="custom",
+            api_base_url="https://api.example.invalid/v1",
+            api_key_ciphertext=b"test-ciphertext",
+            api_key_mask="***-test",
+            is_enabled=True,
+            version=1,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(provider)
+        session.flush()
+        revision = ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
+        )
+        session.add(revision)
+        session.flush()
+        record = ModelProviderModel(
+            provider_id=provider.id,
+            model_id="gate/vision-model",
+            display_name="gate/vision-model",
+            supports_images=True,
+        )
+        binding = ModelBinding(
+            purpose="question_split",
+            provider_revision_id=revision.id,
+            provider_id=provider.id,
+            model_name="gate/vision-model",
+            parameters={"timeout_seconds": 30},
+            config_version=uuid.uuid4().int % 900_000 + 1000,
+            status=ModelBindingStatus.draft,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add_all([record, binding])
+        session.flush()
+        snapshot = {"binding_id": str(binding.id), "config_version": binding.config_version}
+
+        assert frozen_binding_images_ok(session, snapshot) == (True, None)
+
+        record.supports_images = False
+        session.flush()
+        allowed, reason = frozen_binding_images_ok(session, snapshot)
+        assert allowed is False and reason is not None and "图片" in reason
+
+
+def test_vision_regions_are_snapped_to_text_blocks():
+    """视觉区域按文本层落边界：不切字、把同题的行并进来、丢掉页边空白带。"""
+
+    from app.services.imports.stages.layout import _align_manifest_with_text
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 140.0], "text": "1. 甲"},
+        {"id": "p1b2", "page_no": 1, "rect": [70.0, 140.0, 400.0, 160.0], "text": "A. 选项一"},
+        {"id": "p1b3", "page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "text": "2. 乙"},
+        {"id": "p1b4", "page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "text": "3. 丙"},
+        {"id": "p1b5", "page_no": 1, "rect": [60.0, 950.0, 700.0, 960.0], "text": "第 1 页 共 1 页"},
+    ]
+    payload = {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {
+                "question_no": "1",
+                "confidence": 0.9,
+                "parts": [
+                    # 模型把题干切了一半，又多圈了一段页边空白
+                    {"page_no": 1, "rect": [60, 110, 700, 150], "role": "question"},
+                    {"page_no": 1, "rect": [60, 900, 700, 930], "role": "question"},
+                ],
+            },
+            {
+                "question_no": "2",
+                "confidence": 0.9,
+                "parts": [{"page_no": 1, "rect": [60, 205, 700, 230], "role": "question"}],
+            },
+        ],
+    }
+
+    aligned = _align_manifest_with_text(payload, blocks)
+
+    assert aligned is not None
+    first, second, third = aligned["questions"]
+    # 边界落到文字块上：题干和选项都完整，页边那份空白片段被丢掉。
+    assert first["parts"] == [
+        {"page_no": 1, "rect": [60.0, 100.0, 700.0, 160.0], "role": "question"}
+    ]
+    assert second["parts"] == [
+        {"page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "role": "question"}
+    ]
+    # 模型没给的第 3 题用题号条带补齐，置信度压低。
+    assert third["parts"] == [
+        {"page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "role": "question"}
+    ]
+    assert third["confidence"] == 0.6
+    parsed = parse_region_manifest(aligned, page_count=1)
+    assert all(question["valid"] for question in parsed["questions"])
+
+
+def test_vision_regions_fill_missed_questions_from_anchor_bands():
+    """模型漏掉的题用题号锚点补齐，补了几题要能看见，不整份退回规则路径。"""
+
+    from app.services.imports.stages.layout import _align_manifest_with_text
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "text": "1. 甲"},
+        {"id": "p1b2", "page_no": 1, "rect": [60.0, 200.0, 700.0, 220.0], "text": "2. 乙"},
+        {"id": "p1b3", "page_no": 1, "rect": [60.0, 300.0, 700.0, 320.0], "text": "3. 丙"},
+        {"id": "p1b4", "page_no": 1, "rect": [60.0, 400.0, 700.0, 420.0], "text": "4. 丁"},
+    ]
+    payload = {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {"question_no": "1", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 100, 700, 120], "role": "question"}]},
+            {"question_no": "4", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 400, 700, 420], "role": "question"}]},
+        ],
+    }
+    stats: dict = {}
+
+    aligned = _align_manifest_with_text(payload, blocks, stats)
+
+    assert aligned is not None
+    assert [question["question_no"] for question in aligned["questions"]] == ["1", "2", "3", "4"]
+    assert stats == {"anchor_fallbacks": 2}
+    # 补出来的区域来自锚点条带，置信度压低，校对页会提示多看一眼。
+    assert [question["confidence"] for question in aligned["questions"][1:3]] == [0.6, 0.6]
+    assert all(question["valid"] for question in parse_region_manifest(aligned, page_count=1)["questions"])
+
+
+def test_vision_regions_that_miss_the_text_layer_fall_back_per_question():
+    """模型把上下题的块圈在一起、或给等距网格时，只有逐题核对通过的才采用。
+
+    题号与顺序一律由题号条带决定：模型的编号哪怕整体错位，也不能给卷面题目改名。
+    """
+
+    from app.services.imports.stages.layout import _align_manifest_with_text
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 140.0], "text": "1. 甲"},
+        {"id": "p1b2", "page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "text": "2. 乙"},
+        {"id": "p1b3", "page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "text": "3. 丙"},
+    ]
+    payload = {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {"question_no": "1", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 90, 700, 150], "role": "question"}]},
+            # 这一条把第 1 题和第 2 题的块圈在了一起
+            {"question_no": "2", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 110, 700, 230], "role": "question"}]},
+            {"question_no": "3", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 300, 700, 360], "role": "question"}]},
+        ],
+    }
+    stats: dict = {}
+
+    aligned = _align_manifest_with_text(payload, blocks, stats)
+
+    assert aligned is not None
+    assert [question["question_no"] for question in aligned["questions"]] == ["1", "2", "3"]
+    assert [question["source_order"] for question in aligned["questions"]] == [1, 2, 3]
+    # 第 2 题那条对不上：改用题号条带的几何，置信度压低。
+    assert aligned["questions"][1]["parts"] == [
+        {"page_no": 1, "rect": [60.0, 200.0, 700.0, 296.0], "role": "question"}
+    ]
+    assert aligned["questions"][1]["confidence"] == 0.6
+    assert stats == {"anchor_fallbacks": 1, "dropped_regions": 1}
+    assert all(question["valid"] for question in parse_region_manifest(aligned, page_count=1)["questions"])
+
+def test_vision_regions_are_rejected_when_the_payload_is_unusable():
+    """结构上说不过去的返回直接判不可用：交给规则路径，并留下原因。"""
+
+    from app.services.imports.stages.layout import _align_manifest_with_text
+
+    blocks = [{"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "text": "1. 甲"}]
+    only_one = {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {"question_no": "1", "parts": [{"page_no": 1, "rect": [60, 100, 700, 120], "role": "question"}]},
+        ],
+    }
+    bad_rect = {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {"question_no": "1", "parts": [{"page_no": 1, "rect": [60, 100, 700, 120], "role": "question"}]},
+            {"question_no": "2", "parts": [{"page_no": 1, "rect": [700, 120, 60, 100], "role": "question"}]},
+        ],
+    }
+    wrong_schema = {
+        "schema_version": "question-regions-v2",
+        "questions": [
+            {"question_no": "1", "parts": [{"page_no": 1, "rect": [60, 100, 700, 120], "role": "question"}]},
+            {"question_no": "2", "parts": [{"page_no": 1, "rect": [60, 200, 700, 220], "role": "question"}]},
+        ],
+    }
+
+    assert _align_manifest_with_text(only_one, blocks) is None
+    assert _align_manifest_with_text(bad_rect, blocks) is None
+    assert _align_manifest_with_text(wrong_schema, blocks) is None
+
+
+def test_running_header_and_footer_are_kept_out_of_question_bands():
+    """跨页重复出现在同一位置的页眉页脚不算正文：条带不伸到页脚，续段不从页眉开始。"""
+
+    from app.services.imports.stages.layout import (
+        _edge_block_ids,
+        _manifest_from_anchors,
+        _rule_anchors,
+    )
+
+    blocks = [
+        {"id": "p1head", "page_no": 1, "rect": [40.0, 18.0, 680.0, 31.0], "text": "2026/8/31 17:26 试卷 -学生版"},
+        {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 140.0], "text": "1. 甲"},
+        {"id": "p1b2", "page_no": 1, "rect": [60.0, 600.0, 700.0, 640.0], "text": "2. 乙"},
+        {"id": "p1foot", "page_no": 1, "rect": [40.0, 972.0, 960.0, 982.0], "text": "about:blank 1/2"},
+        {"id": "p2head", "page_no": 2, "rect": [40.0, 18.0, 680.0, 31.0], "text": "2026/8/31 17:26 试卷 -学生版"},
+        {"id": "p2b1", "page_no": 2, "rect": [60.0, 100.0, 700.0, 300.0], "text": "（第 2 题的接续内容）"},
+        {"id": "p2b2", "page_no": 2, "rect": [60.0, 400.0, 700.0, 440.0], "text": "3. 丙"},
+        {"id": "p2foot", "page_no": 2, "rect": [40.0, 972.0, 960.0, 982.0], "text": "about:blank 2/2"},
+    ]
+
+    assert _edge_block_ids(blocks) == {"p1head", "p1foot", "p2head", "p2foot"}
+    questions = _manifest_from_anchors(_rule_anchors(blocks), blocks)["questions"]
+
+    second = questions[1]
+    assert second["parts"][0]["rect"] == [60.0, 600.0, 700.0, 640.0]
+    assert second["parts"][0]["rect"][3] < 972.0  # 不跟页脚连成一片
+    assert second["parts"][1]["page_no"] == 2
+    assert second["parts"][1]["rect"] == [60.0, 100.0, 700.0, 396.0]  # 从正文开始，不含页眉
+    assert all(part["rect"][3] <= 900.0 for q in questions for part in q["parts"])
+
+def test_layout_records_the_route_and_why_it_skipped_images(sessions, tmp_path, monkeypatch):
+    """不能用图片时必须走题号锚点，并把换路原因写进任务状态。"""
+
+    from app.services.imports.stages import layout as layout_module
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        binding = _layout_binding(session, supports_images=False)
+        _use_numbered_pdf(session, job, tmp_path, binding)
+        # 凭证与网络不在本用例范围内：这里只看门禁判定与路由记录。
+        monkeypatch.setattr(layout_module, "load_frozen_model", lambda *_args, **_kwargs: object())
+
+        run_locating_questions(session, job.id)
+        session.refresh(job)
+
+        assert job.status is ImportJobStatus.awaiting_region_review, (job.error_code, job.error_detail)
+        state = job.stage_states["locating_questions"]
+        regions = job.stage_outputs["regions"]
+        assert state["route"] == "text_anchor_rules"
+        assert regions["route"] == "text_anchor_rules"
+        assert "图片" in state["fallback"]
+        assert regions["route_reason"] == state["fallback"]
+        assert len(regions["original_manifest"]["questions"]) == 3
+
+
+def test_layout_uses_the_vision_route_when_the_binding_can_take_images(
+    sessions, tmp_path, monkeypatch
+):
+    """绑定能收图片时真的走视觉路径，route 记成 vision_llm。"""
+
+    from app.services.imports.stages import layout as layout_module
+
+    async def fake_layout(_model, pages):
+        assert pages
+        blocks = _page_text_blocks(_numbered_text_pdf())
+        return {
+            "schema_version": "question-regions-v1",
+            "questions": [
+                {
+                    "question_key": f"q{index:04d}",
+                    "source_order": index,
+                    "question_no": str(index),
+                    "confidence": 0.95,
+                    "parts": [
+                        {
+                            "page_no": block["page_no"],
+                            "rect": [0.0, block["rect"][1] - 10, 1000.0, block["rect"][3] + 10],
+                            "role": "question",
+                        }
+                    ],
+                }
+                for index, block in enumerate(blocks, start=1)
+            ],
+        }
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        binding = _layout_binding(session, supports_images=True)
+        _use_numbered_pdf(session, job, tmp_path, binding)
+        monkeypatch.setattr(layout_module, "load_frozen_model", lambda *_args, **_kwargs: object())
+        monkeypatch.setattr(layout_module, "_request_layout", fake_layout)
+
+        run_locating_questions(session, job.id)
+        session.refresh(job)
+
+        state = job.stage_states["locating_questions"]
+        assert state["route"] == "vision_llm"
+        assert "fallback" not in state
+        assert len(job.stage_outputs["regions"]["original_manifest"]["questions"]) == 3
+
+
+def test_relocating_refreshes_the_manifest_the_review_reads(sessions, tmp_path, monkeypatch):
+    """同一修订上重新定位后，校对页必须读到新的区域清单，不能复用旧产物。"""
+
+    from app.services.imports.region_review import region_detail
+
+    updated = _manifest()
+    updated["questions"][0]["parts"] = [{"page_no": 1, "rect": [0, 0, 1000, 500], "role": "question"}]
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        assert region_detail(session, job.id, ADMIN)["questions"][0]["parts"][0]["rect"] == [
+            0.0,
+            0.0,
+            1000.0,
+            400.0,
+        ]
+
+        job.current_stage = ImportJobStage.locating_questions
+        job.status = ImportJobStatus.queued
+        session.commit()
+        run_locating_questions(session, job.id, locator=lambda _pdf: updated)
+
+        assert region_detail(session, job.id, ADMIN)["questions"][0]["parts"][0]["rect"] == [
+            0.0,
+            0.0,
+            1000.0,
+            500.0,
+        ]
