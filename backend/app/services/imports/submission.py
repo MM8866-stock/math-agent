@@ -7,7 +7,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import UploadFile
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,7 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
     Paper,
+    PaperQuestion,
     ProcessingArtifact,
 )
 from app.schemas.imports import FileImportResponse
@@ -268,6 +269,122 @@ async def persist_local_pdf_submission(
     )
 
 
+async def _paper_has_results(db: AsyncSession, paper: Paper) -> bool:
+    """试卷是否已有入库题目、可用结果或正在执行的任务。"""
+
+    linked = await db.scalar(
+        select(func.count()).select_from(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+    )
+    if linked:
+        return True
+    active = await db.scalar(
+        select(func.count())
+        .select_from(ImportJob)
+        .where(
+            ImportJob.paper_id == paper.id,
+            ImportJob.status.in_(
+                (
+                    ImportJobStatus.queued,
+                    ImportJobStatus.running,
+                    ImportJobStatus.awaiting_region_review,
+                )
+            ),
+        )
+    )
+    if active:
+        return True
+    if paper.current_result_job_id is None:
+        return False
+    job = await db.get(ImportJob, paper.current_result_job_id)
+    return job is not None and job.status is not ImportJobStatus.result_deleted
+
+
+async def reimport_into_existing_paper(
+    db: AsyncSession,
+    *,
+    upload: StoredUpload,
+    metadata: LocalPdfMetadata,
+    identity: Identity,
+    paper: Paper,
+    selection: dict | None = None,
+) -> FileImportResponse:
+    """在已有空试卷上重开一次导入，避免删了任务后同一文件再也导不进来。"""
+
+    paper = await _lock_existing_paper(db, paper.id)
+    snapshot = await freeze_embedding_binding_snapshot(db)
+    selection = selection or {"pipeline_version": "legacy_markdown"}
+    if selection.get("pipeline_version") != PIPELINE_REGION:
+        await require_active_split_model(db)
+    paper_title = paper.paper_title or _derive_title(upload.original_filename, metadata.paper_title)
+    batch = ImportBatch(
+        created_by=identity.user_id,
+        source="local_upload",
+        input_payload={**_batch_payload(upload, metadata, paper_title), **selection},
+        discovery_status=ImportBatchDiscoveryStatus.completed,
+        discovered_count=1,
+        created_count=1,
+    )
+    file_rec = File(
+        storage_key=upload.storage_key,
+        original_filename=upload.original_filename,
+        mime_type=upload.mime_type,
+        size_bytes=upload.size_bytes,
+        sha256=upload.sha256,
+        file_type="standard_pdf",
+    )
+    db.add_all([batch, file_rec])
+    await db.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.preparing_pdf,
+        stage_states={},
+        stage_inputs={
+            "standard_file_id": str(file_rec.id),
+            "embedding_binding_snapshot": snapshot,
+            **selection,
+        },
+        stage_outputs={},
+    )
+    db.add(job)
+    await db.flush()
+    paper.standard_file_id = file_rec.id
+    paper.created_by_job_id = paper.created_by_job_id or job.id
+    db.add(
+        ProcessingArtifact(
+            import_job_id=job.id,
+            file_id=file_rec.id,
+            stage=ImportJobStage.preparing_pdf,
+            artifact_type="standard_pdf",
+            artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+            checksum=upload.sha256,
+            artifact_metadata={"size_bytes": upload.size_bytes},
+        )
+    )
+    await append_audit_event(
+        db,
+        entity_type="import_batch",
+        entity_id=batch.id,
+        action="import.reimported_empty_paper",
+        actor=identity,
+        changes={"content_hash": upload.sha256},
+        evidence={"file_id": str(file_rec.id), "paper_id": str(paper.id)},
+        context={"paper_id": paper.id, "import_job_id": job.id},
+    )
+    await db.flush()
+    return FileImportResponse(
+        duplicate=False,
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_id=job.id,
+        paper_title=paper.paper_title,
+        job_status=job.status,
+        polling_url=f"/api/v1/imports/{job.id}",
+    )
+
+
 async def _discard_duplicate_staging(upload: StoredUpload) -> None:
     try:
         await remove_stored_upload(upload)
@@ -316,13 +433,35 @@ async def submit_local_pdf(
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
-        return await _commit_duplicate(
-            db,
-            upload=upload,
-            metadata=metadata,
-            paper=existing,
-            identity=identity,
-        )
+        if await _paper_has_results(db, existing):
+            return await _commit_duplicate(
+                db,
+                upload=upload,
+                metadata=metadata,
+                paper=existing,
+                identity=identity,
+            )
+        # 试卷还在但没有任何题目或结果（例如只删了导入任务）：允许重新导入，不当作重复。
+        try:
+            result = await reimport_into_existing_paper(
+                db,
+                upload=upload,
+                metadata=metadata,
+                identity=identity,
+                paper=existing,
+                selection=selection,
+            )
+            await promote_stored_upload(upload)
+            await db.commit()
+            return result
+        except BusinessError:
+            await db.rollback()
+            await remove_stored_upload(upload)
+            raise
+        except Exception:
+            await db.rollback()
+            await remove_stored_upload(upload)
+            raise
 
     try:
         result = await persist_local_pdf_submission(

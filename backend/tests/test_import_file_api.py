@@ -22,6 +22,7 @@ from app.models import (
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
+    ImportJobType,
     Paper,
     ProcessingArtifact,
 )
@@ -29,6 +30,7 @@ from app.utils.security import create_jwt_token
 
 
 FAKE_PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+USER_ID = "00000000-0000-0000-0000-000000000001"
 pytestmark = pytest.mark.usefixtures("active_embedding_binding")
 
 
@@ -729,3 +731,42 @@ async def test_upload_and_duplicate_skip_are_audited_without_pdf_body(
     assert file_rec.storage_key not in response_payloads
     assert "storage_key" not in response_payloads
     assert first.json()["paper_id"] == second.json()["paper_id"]
+
+
+@pytest.mark.asyncio
+async def test_paper_without_results_can_be_reimported(db_session):
+    """删掉导入任务后，同一文件应能重新导入；有活动任务或有题目时仍按重复处理。"""
+
+    from app.services.imports.submission import _paper_has_results
+
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(
+        paper_title="空试卷",
+        source_provider="local_upload",
+        content_hash=hashlib.sha256(b"empty-paper").hexdigest(),
+    )
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+
+    # 没有任何任务：可以重新导入
+    assert await _paper_has_results(db_session, paper) is False
+
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.preparing_pdf,
+        stage_states={},
+        stage_inputs={},
+        stage_outputs={},
+    )
+    db_session.add(job)
+    await db_session.flush()
+
+    # 正在执行的任务：仍算重复，避免同一文件重复跑两遍
+    assert await _paper_has_results(db_session, paper) is True
+
+    job.status = ImportJobStatus.cancelled
+    await db_session.flush()
+    assert await _paper_has_results(db_session, paper) is False
