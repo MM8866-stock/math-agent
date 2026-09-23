@@ -290,19 +290,28 @@ def test_text_layout_groups_blocks_into_valid_regions():
     assert all(question["valid"] for question in parsed["questions"])
 
 
-def test_figure_blocks_expand_the_question_region():
-    """图形没有文字块，题干范围必须把相邻图形一并覆盖。"""
+def test_question_bands_cover_options_and_figures_up_to_the_next_question():
+    """模型只圈题号行时，区域要补齐到下一题之前，并含题干、选项和图形。"""
 
     blocks = [
-        {"id": "p1b1", "page_no": 1, "rect": [50.0, 100.0, 950.0, 200.0], "text": "1. 如图"},
-        {"id": "p1b2", "page_no": 1, "rect": [60.0, 210.0, 500.0, 420.0], "text": "", "image": True},
-        {"id": "p1b3", "page_no": 1, "rect": [60.0, 800.0, 500.0, 950.0], "text": "", "image": True},
-        {"id": "p1b4", "page_no": 1, "rect": [50.0, 430.0, 950.0, 520.0], "text": "2. 下一题"},
+        {"id": "p1b1", "page_no": 1, "rect": [50.0, 100.0, 300.0, 110.0], "text": "1."},
+        {"id": "p1b2", "page_no": 1, "rect": [50.0, 120.0, 950.0, 140.0], "text": "题干"},
+        {"id": "p1b3", "page_no": 1, "rect": [60.0, 150.0, 400.0, 170.0], "text": "A. 选项"},
+        {"id": "p1b4", "page_no": 1, "rect": [60.0, 200.0, 500.0, 300.0], "text": "", "image": True},
+        {"id": "p1b5", "page_no": 1, "rect": [50.0, 400.0, 300.0, 410.0], "text": "2."},
+        {"id": "p1b6", "page_no": 1, "rect": [50.0, 420.0, 950.0, 520.0], "text": "第二题题干"},
+        {"id": "p1b7", "page_no": 1, "rect": [400.0, 940.0, 600.0, 950.0], "text": "第 1 页 共 2 页"},
     ]
     manifest = _manifest_from_blocks(
-        {"questions": [{"question_no": "1", "block_ids": ["p1b1"]}]},
+        {
+            "questions": [
+                {"question_no": "1", "block_ids": ["p1b1"]},
+                {"question_no": "2", "block_ids": ["p1b5"]},
+            ]
+        },
         blocks,
     )
-    assert manifest["questions"][0]["parts"] == [
-        {"page_no": 1, "rect": [50.0, 100.0, 950.0, 420.0], "role": "question"}
-    ]
+    first, second = manifest["questions"]
+    assert first["parts"] == [{"page_no": 1, "rect": [50.0, 100.0, 950.0, 300.0], "role": "question"}]
+    # 末题不受页脚页码影响：下边界停在正文末行，而不是页面底部。
+    assert second["parts"] == [{"page_no": 1, "rect": [50.0, 400.0, 950.0, 520.0], "role": "question"}]

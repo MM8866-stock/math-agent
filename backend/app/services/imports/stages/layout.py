@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
+import re
 import uuid
 
 from sqlalchemy.orm import Session
@@ -200,7 +201,7 @@ async def _request_text_layout(model, blocks: list[dict]) -> dict:
 
     instruction = (
         "下面是一份 PDF 每页的文本块及归一化坐标（0 到 1000，左上为原点）。"
-        "把属于同一道题的块归为一组，只返回 question-regions-v1 JSON："
+        "请按题目分组：每道题要包含它的题号行、题干、选项和解答等所有属于该题的块，"
         '{"schema_version":"question-regions-v1","questions":['
         '{"question_key":"q0001","source_order":1,"question_no":"1",'
         '"block_ids":["p1b1","p1b2"],"confidence":0.9}]}。'
@@ -260,7 +261,58 @@ def _manifest_from_blocks(payload: dict, blocks: list[dict]) -> dict:
         question.setdefault("source_order", order)
         question.setdefault("question_key", f"q{order:04d}")
         converted.append(question)
-    return {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "questions": converted}
+    manifest = {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "questions": converted}
+    _fill_question_bands(manifest, blocks)
+    return manifest
+
+
+_FOOTER_PATTERN = re.compile(r"第\s*\d+\s*页|共\s*\d+\s*页|^\s*-?\s*\d+\s*-?\s*$")
+
+
+def _fill_question_bands(manifest: dict, blocks: list[dict]) -> None:
+    """按“本题到下一题之间”的版面范围补齐区域。
+
+    定位模型常只圈出题号那一行；题干、选项和图形都在下方，因此用相邻题目的
+    起始位置作为下边界，把这一段里的文字块和图形块都并进本题。
+    """
+
+    per_page: dict[int, list[list[float]]] = {}
+    for block in blocks:
+        if _is_footer(block):
+            continue
+        per_page.setdefault(int(block["page_no"]), []).append([float(v) for v in block["rect"]])
+
+    tops: dict[int, list[float]] = {}
+    for question in manifest["questions"]:
+        for part in question.get("parts") or []:
+            tops.setdefault(int(part["page_no"]), []).append(float(part["rect"][1]))
+
+    for question in manifest["questions"]:
+        for part in question.get("parts") or []:
+            page_no = int(part["page_no"])
+            rect = [float(value) for value in part["rect"]]
+            later = [value for value in tops.get(page_no, []) if value > rect[1] + 5]
+            if later:
+                band_bottom = min(later) - 8
+            else:
+                below = [item[3] for item in per_page.get(page_no, []) if item[1] >= rect[1] - 5]
+                band_bottom = max(below) if below else rect[3]
+            band_bottom = max(band_bottom, rect[3])
+            for candidate in per_page.get(page_no, []):
+                if candidate[1] >= rect[1] - 12 and candidate[3] <= band_bottom + 12:
+                    rect = [
+                        min(rect[0], candidate[0]),
+                        min(rect[1], candidate[1]),
+                        max(rect[2], candidate[2]),
+                        max(rect[3], candidate[3]),
+                    ]
+            rect[3] = min(rect[3], band_bottom)
+            part["rect"] = [round(value, 1) for value in rect]
+
+
+def _is_footer(block: dict) -> bool:
+    text = str(block.get("text") or "").strip()
+    return bool(text) and bool(_FOOTER_PATTERN.search(text))
 
 
 def _parts_from_blocks(ids: list, all_blocks: list[dict]) -> list[dict]:
