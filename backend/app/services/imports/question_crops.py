@@ -13,6 +13,7 @@ from app.services.imports.question_regions import question_geometry
 
 PADDING = 14.0
 PREVIEW_DPI = 170
+CROP_ALGORITHM_VERSION = "crop-v2"
 PAGE_PREVIEW_DPI = 130
 MAX_PIXELS = 9_000_000
 MAX_IMAGE_BYTES = 12 * 1024 * 1024

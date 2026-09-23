@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ProcessingArtifact
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
-from app.services.imports.question_crops import CropError, crop_question
+from app.services.imports.question_crops import CROP_ALGORITHM_VERSION, CropError, crop_question
 from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
 from app.services.imports.recognition import PIPELINE_REGION, load_frozen_model, pipeline_version
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
@@ -559,12 +559,21 @@ def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, mani
 
 
 def _store_question(db, job, question, pdf: bytes, previews: list[bytes], source_sha: str, revision: int) -> dict:
-    pdf_artifact = _persist(db, job, pdf, ".pdf", "application/pdf", f"{question['question_key']}.pdf", "question_crop_pdf", f"crop-pdf-{question['question_key']}-r{revision}", question, source_sha, revision)
+    """产物版本带上裁图算法与区域指纹：几何或算法变化都会生成新产物。"""
+
+    tag = _crop_tag(question)
+    pdf_artifact = _persist(db, job, pdf, ".pdf", "application/pdf", f"{question['question_key']}.pdf", "question_crop_pdf", f"crop-pdf-{question['question_key']}-r{revision}-{tag}", question, source_sha, revision)
     preview_ids = []
     for index, preview in enumerate(previews):
-        artifact = _persist(db, job, preview, ".png", "image/png", f"{question['question_key']}-{index}.png", "question_crop_preview", f"crop-img-{question['question_key']}-{index}-r{revision}", question, source_sha, revision)
+        artifact = _persist(db, job, preview, ".png", "image/png", f"{question['question_key']}-{index}.png", "question_crop_preview", f"crop-img-{question['question_key']}-{index}-r{revision}-{tag}", question, source_sha, revision)
         preview_ids.append(str(artifact.id))
     return {"pdf_artifact_id": str(pdf_artifact.id), "preview_artifact_ids": preview_ids, "checksum": hashlib.sha256(pdf).hexdigest()}
+
+
+def _crop_tag(question: dict) -> str:
+    parts = json.dumps(question.get("parts") or [], ensure_ascii=False, sort_keys=True)
+    digest = hashlib.sha256(parts.encode()).hexdigest()[:8]
+    return f"{CROP_ALGORITHM_VERSION}-{digest}"
 
 
 def _store_json(db, job, manifest, revision: int, source_sha: str):
