@@ -19,6 +19,25 @@ const MAX_PREVIEW_PAGES = 12
 
 type JsonQuestion = Record<string, unknown>
 
+// 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
+const routeLabels: Record<string, string> = {
+  vision_llm: '视觉模型定位',
+  text_anchor_rules: '题号锚点定位',
+  text_llm_blocks: '文本模型分组',
+  injected_locator: '测试注入定位',
+}
+
+function routeLabel(route: string | null): string {
+  if (!route) return '未知'
+  return routeLabels[route] || route
+}
+
+function shortReason(reason: string | null): string {
+  if (!reason) return ''
+  const cleaned = reason.replace(/\s+/g, ' ').trim()
+  return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned
+}
+
 export function CropReviewJob({ jobId }: { jobId: string }) {
   const [detail, setDetail] = useState<RegionDetailDto | null>(null)
   const [draft, setDraft] = useState<CropDraft | null>(null)
@@ -159,25 +178,6 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     return <main className="mx-auto max-w-3xl p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
   }
 
-
-// 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
-const routeLabels: Record<string, string> = {
-  vision_llm: '视觉模型定位',
-  text_anchor_rules: '题号锚点定位',
-  text_llm_blocks: '文本模型分组',
-  injected_locator: '测试注入定位',
-}
-
-function routeLabel(route: string | null): string {
-  if (!route) return '未知'
-  return routeLabels[route] || route
-}
-
-function shortReason(reason: string | null): string {
-  if (!reason) return ''
-  const cleaned = reason.replace(/\s+/g, ' ').trim()
-  return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned
-}
   const modeLabel = detail.recognition_mode === 'mineru_llm' ? 'MinerU + LLM' : '视觉 LLM'
   const reason = shortReason(detail.route_reason)
   const note = detail.route_note ? ` · ${detail.route_note}` : ''
