@@ -253,7 +253,7 @@ cd ..
 | `LLM_TEMPERATURE` | `0.1` | 采样温度 |
 | `LLM_TIMEOUT` | `120` | 请求超时（秒） |
 | `LLM_MAX_TOKENS` | `12000` | 单次最大输出 token |
-| `LLM_MAX_ATTEMPTS` | `3` | 失败重试次数 |
+| `LLM_MAX_ATTEMPTS` | `3` | 旧客户端兼容字段；纳管快照调用由统一执行器在总计 3 次内调度，不在客户端内重试 |
 | `LLM_SPLIT_ROUTER_MODEL` | `gpt-5.4-mini` | 切题路由模型 |
 | `LLM_SPLIT_MODEL` | `gpt-5.4` | 切题模型 |
 | `LLM_CLASSIFICATION_MODEL` | `gpt-5.5` | 分类模型 |
@@ -274,11 +274,11 @@ cd ..
 | `LLM_ANALYZER_API_URL` | 空 | analyzer 接口地址，空则回退共享配置 |
 | `LLM_ANALYZER_API_KEY` | 空 | analyzer 密钥 |
 | `LLM_ANALYZER_MODEL` | 空 | analyzer 模型名 |
-| `LLM_ANALYZER_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值 |
+| `LLM_ANALYZER_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值；`_MAX_ATTEMPTS` 仅兼容旧客户端，纳管调用不读取它做重试 |
 | `LLM_AUDITOR_API_URL` | 空 | auditor 接口地址，空则回退共享配置 |
 | `LLM_AUDITOR_API_KEY` | 空 | auditor 密钥（本地反代可留空） |
 | `LLM_AUDITOR_MODEL` | 空 | auditor 模型名 |
-| `LLM_AUDITOR_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值 |
+| `LLM_AUDITOR_TEMPERATURE` / `_MAX_TOKENS` / `_TIMEOUT` / `_MAX_ATTEMPTS` | 空 | 留空继承共享值；`_MAX_ATTEMPTS` 仅兼容旧客户端，纳管调用不读取它做重试 |
 
 ### 鉴权与应用
 
@@ -352,6 +352,9 @@ npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
 ## 📚 文档
 
 所有项目文档位于 [docs/](./docs/) 目录：
+
+- [模型服务中心使用手册](docs/guides/模型服务中心使用手册.md)：管理员接入服务商、配置用途、试算与常见问题。
+- [模型服务中心迁移与运维指南](docs/guides/模型服务中心迁移与运维指南.md)：部署预检、迁移与安全运维边界。
 - **架构设计**: `docs/architecture/` - 系统架构文档
 - **详细设计**: `docs/design/` - 模块设计文档
 - **功能规划**: `docs/planning/` - 迭代计划和功能规划

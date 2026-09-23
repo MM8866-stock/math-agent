@@ -11,6 +11,7 @@ from app.models import QuestionQuality, QuestionType
 from app.schemas.question import QuestionPatch
 from app.services.questions.editing import assert_version, update_question
 from app.services.questions.deletion import delete_question
+from app.services.questions.publication import lock_question_embedding_purpose
 from app.services.questions.queries import (
     duplicate_candidates,
     list_questions,
@@ -79,6 +80,7 @@ async def patch_question(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    await db.run_sync(lock_question_embedding_purpose)
     question = await question_or_404(db, question_id, for_update=True)
     assert_version(question, body.version)
     question, vector_content_changed = await update_question(

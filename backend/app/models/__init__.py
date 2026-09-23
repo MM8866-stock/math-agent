@@ -7,6 +7,7 @@ from app.models.difficulty import (
     DifficultyLevel,
     DifficultyRubric,
 )
+from app.models.diagnostic_budget import DiagnosticBudgetAttempt, DiagnosticBudgetCounter
 from app.models.embedding_rebuild_job import (
     EmbeddingRebuildJob,
     EmbeddingRebuildStatus,
@@ -16,12 +17,24 @@ from app.models.file import File
 from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_binding_fallback import ModelBindingFallback
+from app.models.model_binding_reference import ModelBindingReference
+from app.models.model_call_attempt import ModelCallAttempt
+from app.models.model_call_outcome import ModelCallOutcome
+from app.models.model_metric_daily import ModelMetricDaily
+from app.models.model_hub_outbox import ModelHubOutbox
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
+from app.models.model_purpose_control import ModelPurposeControl, ModelPurposeMode
+from app.models.model_purpose_operation import ModelPurposeOperation
 from app.models.paper import Paper
 from app.models.paper_question import PaperQuestion
 from app.models.processing_artifact import ProcessingArtifact
+from app.models.production_split_budget import (
+    ProductionSplitAttempt, ProductionSplitBudgetCounter, ProductionSplitRuntimeReservation,
+)
+from app.models.import_split_window import ImportSplitWindow as ImportSplitWindow
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
@@ -35,6 +48,8 @@ __all__ = [
     "DifficultyGradeMapping",
     "DifficultyLevel",
     "DifficultyRubric",
+    "DiagnosticBudgetAttempt",
+    "DiagnosticBudgetCounter",
     "EmbeddingRebuildJob",
     "EmbeddingRebuildStatus",
     "EmbeddingRefreshFailure",
@@ -46,13 +61,25 @@ __all__ = [
     "ImportJobStatus",
     "ImportJobType",
     "ModelBinding",
+    "ModelBindingFallback",
+    "ModelBindingReference",
+    "ModelCallAttempt",
+    "ModelCallOutcome",
+    "ModelMetricDaily",
+    "ModelHubOutbox",
     "ModelBindingStatus",
     "ModelProvider",
     "ModelProviderModel",
     "ModelProviderRevision",
+    "ModelPurposeControl",
+    "ModelPurposeMode",
+    "ModelPurposeOperation",
     "Paper",
     "PaperQuestion",
     "ProcessingArtifact",
+    "ProductionSplitAttempt",
+    "ProductionSplitBudgetCounter",
+    "ProductionSplitRuntimeReservation",
     "Question",
     "QuestionCandidate",
     "QuestionEmbedding",

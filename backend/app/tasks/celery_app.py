@@ -3,11 +3,15 @@
 import logging
 
 from celery import Celery
+from celery.schedules import crontab
+from celery.signals import worker_process_init, worker_process_shutdown
 
 from app.config import settings
+from app.services.settings.runtime_selection import runtime_selection_cache
 
-# httpx 在 INFO 级别会原样记录预签名上传 URL 的查询参数。
-logging.getLogger("httpx").setLevel(logging.WARNING)
+# Worker 与 API 进程一致禁用出站 SDK 的正文/URL 调试日志。
+for _outbound_logger in ("httpx", "httpcore", "openai", "openai._base_client"):
+    logging.getLogger(_outbound_logger).setLevel(logging.WARNING)
 
 celery_app = Celery(
     "questionbank",
@@ -19,11 +23,13 @@ celery_app = Celery(
         "app.tasks.parse_tasks",
         "app.tasks.embedding_rebuild_tasks",
         "app.tasks.question_embedding_tasks",
+        "app.tasks.model_metrics_tasks",
     ],
 )
 
 celery_app.conf.update(
     task_serializer="json",
+    task_routes={"app.tasks.maintain_model_metrics": {"queue": "model-metrics-maintenance"}},
     accept_content=["json"],
     result_serializer="json",
     timezone="UTC",
@@ -57,3 +63,24 @@ celery_app.conf.update(
         },
     },
 )
+
+if settings.MODEL_METRICS_MAINTENANCE_DATABASE_URL:
+    # Hourly reruns pick up late arrivals; the current UTC day is never closed.
+    celery_app.conf.beat_schedule["maintain-model-metrics"] = {
+        "task": "app.tasks.maintain_model_metrics",
+        "schedule": crontab(minute=15),
+    }
+
+
+@worker_process_init.connect
+def _start_runtime_selection_listener(**_: object) -> None:
+    """Worker 子进程显式启动可选的缓存失效监听。"""
+
+    runtime_selection_cache.start()
+
+
+@worker_process_shutdown.connect
+def _stop_runtime_selection_listener(**_: object) -> None:
+    """Worker 子进程退出前停止监听器，不在模块导入时建立 Redis 连接。"""
+
+    runtime_selection_cache.close()

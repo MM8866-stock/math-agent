@@ -24,6 +24,7 @@ from sqlalchemy.pool import NullPool
 from app.config import settings
 from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportJob
 from app.services.audit import append_audit_event
+from app.services.settings.binding_references import lock_owner_configuration, release_owner_reference
 from app.services.imports.submission import (
     ZjwBatchPolicy,
     persist_zjw_discovered_papers,
@@ -388,6 +389,15 @@ async def run_zjw_discovery_worker(
             checkpoint=None,
             audit_action="import.zjw_discovery_failed",
         )
+    finally:
+        # Release only the discovery owner's reference, after its final state
+        # commits; child references (including retryable failures) remain intact.
+        async with session_factory() as session, session.begin():
+            await session.run_sync(lambda db: lock_owner_configuration(db, owner_type="import_batch", owner_id=batch_id))
+            batch = await session.get(ImportBatch, batch_id, with_for_update=True)
+            if batch is not None and batch.discovery_status in TERMINAL_STATUSES:
+                await session.run_sync(lambda db: release_owner_reference(db,
+                    owner_type="import_batch", owner_id=batch_id, reason="discovery_finished"))
 
 
 async def claim_discovery_batch(
@@ -484,6 +494,8 @@ async def _persist_detail_batch(
     policy: ZjwBatchPolicy,
 ) -> tuple[bool, tuple[uuid.UUID, ...]]:
     async with session_factory() as session, session.begin():
+        await session.run_sync(lambda db: lock_owner_configuration(db, owner_type="import_batch",
+            owner_id=batch_id, extra_purposes=["question_embedding"]))
         batch = await session.scalar(
             select(ImportBatch).where(
                 ImportBatch.id == batch_id,
@@ -539,6 +551,8 @@ async def _persist_page(
     next_checkpoint = deepcopy(checkpoint)
     next_checkpoint["has_fetched"] = True
     async with session_factory() as session, session.begin():
+        await session.run_sync(lambda db: lock_owner_configuration(db, owner_type="import_batch",
+            owner_id=batch_id, extra_purposes=["question_embedding"]))
         batch = await session.scalar(
             select(ImportBatch).where(
                 ImportBatch.id == batch_id,

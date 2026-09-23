@@ -3,8 +3,6 @@
 import asyncio
 import uuid
 
-from sqlalchemy import select
-
 from app.clients.embedding import EmbeddingClient
 from app.database import SyncSessionLocal
 from app.models import (
@@ -12,7 +10,6 @@ from app.models import (
     EmbeddingRebuildStatus,
     ModelBinding,
     ModelBindingStatus,
-    ModelProvider,
     ModelProviderRevision,
 )
 from app.services.questions.embeddings import (
@@ -24,6 +21,11 @@ from app.services.settings.embedding_rebuilds import (
     embedding_text,
     recoverable_embedding_rebuild_ids,
     run_embedding_rebuild,
+)
+from app.services.settings.rebuild_outbox import (
+    drain_rebuild_outbox,
+    requeue_rebuild_outbox,
+    utcnow,
 )
 from app.services.settings.model_providers import get_model_http_gateway
 from app.tasks.celery_app import celery_app
@@ -52,24 +54,7 @@ def dispatch_embedding_rebuild(rebuild_id: str):
             def embed_many(questions, *, cancel_requested, heartbeat):
                 nonlocal client
                 if client is None:
-                    current = session.get(EmbeddingRebuildJob, parsed_id)
-                    binding = session.get(ModelBinding, current.new_binding_id)
-                    provider = session.get(ModelProvider, binding.provider_id)
-                    revision = session.scalar(
-                        select(ModelProviderRevision).where(
-                            ModelProviderRevision.provider_id == provider.id,
-                            ModelProviderRevision.provider_version == provider.version,
-                        )
-                    )
-                    snapshot = EmbeddingBindingSnapshot.from_models(binding, revision)
-                    resolved = resolve_embedding_binding(
-                        session,
-                        saved_snapshot=snapshot.to_stage_state(),
-                    )
-                    client = EmbeddingClient(
-                        config=resolved.client_config,
-                        gateway=get_model_http_gateway(),
-                    )
+                    client = _rebuild_embedding_client(parsed_id)
                 return asyncio.run(
                     client.embed(
                         [embedding_text(question) for question in questions],
@@ -124,10 +109,52 @@ def dispatch_embedding_rebuild(rebuild_id: str):
             session.commit()
 
 
+def _rebuild_embedding_client(rebuild_id: uuid.UUID) -> EmbeddingClient:
+    """Resolve credentials under short locks, then release them before HTTP."""
+    with SyncSessionLocal() as config_session:
+        try:
+            rebuild = config_session.get(EmbeddingRebuildJob, rebuild_id)
+            if rebuild is None:
+                raise RuntimeError("embedding rebuild not found")
+            binding = config_session.get(ModelBinding, rebuild.new_binding_id)
+            if binding is None:
+                raise RuntimeError("embedding rebuild binding not found")
+            revision = config_session.get(
+                ModelProviderRevision,
+                binding.provider_revision_id,
+            )
+            if revision is None:
+                raise RuntimeError("embedding rebuild provider revision not found")
+            snapshot = EmbeddingBindingSnapshot.from_models(binding, revision)
+            resolved = resolve_embedding_binding(
+                config_session,
+                saved_snapshot=snapshot.to_stage_state(),
+            )
+        finally:
+            # ``resolve_embedding_binding`` locks binding/provider/revision.
+            # The resulting client config is immutable, so never retain those
+            # locks while the provider request is in flight.
+            config_session.rollback()
+    return EmbeddingClient(
+        config=resolved.client_config,
+        gateway=get_model_http_gateway(),
+    )
+
+
 @celery_app.task(name="app.tasks.reconcile_embedding_rebuilds")
 def reconcile_embedding_rebuilds(limit: int = 100):
+    now = utcnow()
     with SyncSessionLocal() as session:
         rebuild_ids = recoverable_embedding_rebuild_ids(session, limit=limit)
-    for rebuild_id in rebuild_ids:
-        dispatch_embedding_rebuild.delay(str(rebuild_id))
-    return {"dispatched_count": len(rebuild_ids)}
+        for rebuild_id in rebuild_ids:
+            requeue_rebuild_outbox(session, rebuild_id=rebuild_id, now=now)
+        # The recovery decision must commit before dispatching.  Otherwise a
+        # worker can observe a message for an outbox state that rolls back.
+        session.commit()
+        dispatched_count = drain_rebuild_outbox(
+            session,
+            dispatcher=lambda rebuild_id: dispatch_embedding_rebuild.delay(rebuild_id),
+            now=now,
+            limit=limit,
+        )
+    return {"dispatched_count": dispatched_count}

@@ -108,11 +108,13 @@ async def get_current_identity(request: Request) -> Identity:
         BusinessError: 缺少令牌、令牌格式错误或解析失败（INVALID_TOKEN → 401）。
     """
 
-    # 测试环境没有真实登录态，用固定管理员身份旁路鉴权。
-    if _auth_bypass_enabled():
+    auth_header = request.headers.get("Authorization")
+
+    # 测试环境没有真实登录态时，用固定管理员身份旁路鉴权。显式提供令牌的
+    # 请求仍必须经过正常解析，避免测试旁路掩盖角色/权限契约。
+    if _auth_bypass_enabled() and not auth_header:
         return Identity(user_id=_AUTH_BYPASS_USER_ID, role=UserRole.admin)
 
-    auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith(_BEARER_PREFIX):
         raise BusinessError(
             ErrorCode.INVALID_TOKEN,

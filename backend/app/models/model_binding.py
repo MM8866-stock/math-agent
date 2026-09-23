@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -39,11 +39,31 @@ class ModelBinding(Base):
             "embedding_namespace_state IN ('trusted', 'quarantined')",
             name="ck_model_bindings_embedding_namespace_state",
         ),
+        CheckConstraint(
+            "vector_storage_state IN ('available', 'cleaning', 'cleaned')",
+            name="ck_model_bindings_vector_storage_state",
+        ),
+        # ``embedding_version`` remains non-null for backwards compatibility.
+        # Non-vector bindings deliberately use a virtual namespace so they can
+        # never be confused with a question-vector storage namespace.  Keep
+        # custom purposes unconstrained: historic deployments use extensions
+        # beyond the four built-in purposes.
+        CheckConstraint(
+            "purpose NOT IN ('llm_analyzer', 'llm_auditor', 'mineru_ocr') "
+            "OR embedding_version = 'none:' || purpose || ':' || id::text",
+            name="ck_model_bindings_non_vector_namespace",
+        ),
         Index(
             "uq_model_bindings_active_purpose",
             "purpose",
             unique=True,
             postgresql_where=text("status = 'active'"),
+        ),
+        ForeignKeyConstraint(
+            ["provider_revision_id", "provider_id"],
+            ["model_provider_revisions.id", "model_provider_revisions.provider_id"],
+            name="fk_model_bindings_revision_provider",
+            ondelete="RESTRICT",
         ),
     )
 
@@ -56,6 +76,11 @@ class ModelBinding(Base):
         ForeignKey("model_providers.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    provider_revision_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        nullable=False,
+    )
+    migration_evidence: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     model_name: Mapped[str] = mapped_column(String(256), nullable=False)
     parameters: Mapped[dict] = mapped_column(JSONB, nullable=False)
     embedding_version: Mapped[str] = mapped_column(
@@ -84,6 +109,18 @@ class ModelBinding(Base):
         server_default="draft",
     )
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rollback_protected_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    cleanup_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    vector_storage_state: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="available",
+        server_default="available",
+    )
     created_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     updated_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(

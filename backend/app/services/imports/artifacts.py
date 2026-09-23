@@ -3,12 +3,42 @@
 from __future__ import annotations
 
 import uuid
+import hashlib
+import json
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import ImportJobStage, ProcessingArtifact
+
+
+def store_split_checkpoint(payload):
+    """Write bounded validated boundaries using the immutable upload protocol.
+
+    Files written before a fenced/failed DB commit are deliberate orphans for
+    the grace-period reconciler. Never overwrite another window's result.
+    """
+    from app.services.imports.files import (
+        StoredUpload, _open_staging_file, _write_chunk, _sync_and_close,
+        _promote_staging_file,
+    )
+
+    content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if len(content) > 2 * 1024 * 1024:
+        raise ValueError("split checkpoint exceeds bounded size")
+    identity = uuid.uuid4()
+    final = f"{identity}.split.json"
+    staging = f".{final}.staging"
+    fd = _open_staging_file(staging)
+    try:
+        _write_chunk(fd, content)
+    finally:
+        _sync_and_close(fd)
+    _promote_staging_file(staging, final)
+    return StoredUpload(storage_key=f"uploads/{final}", staging_name=staging, final_name=final,
+        original_filename="split-checkpoint.json", mime_type="application/json",
+        size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
 
 
 def get_or_create_artifact(

@@ -23,6 +23,7 @@ class ModelProviderRevision(Base):
     __tablename__ = "model_provider_revisions"
     __table_args__ = (
         UniqueConstraint("provider_id", "provider_version", name="uq_provider_revision_version"),
+        UniqueConstraint("id", "provider_id", name="uq_model_provider_revisions_id_provider"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -48,6 +49,7 @@ class ModelProviderRevision(Base):
     api_key_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     api_key_mask: Mapped[str] = mapped_column(String(32), nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

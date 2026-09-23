@@ -20,6 +20,7 @@ from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
+from app.models.model_provider_revision import ModelProviderRevision
 from app.models.question import Question
 from app.models.question_embedding import QuestionEmbedding
 from app.schemas.settings import (
@@ -285,6 +286,21 @@ def _chat_model_parameters(model: ModelProviderModel) -> dict[str, object]:
     }
 
 
+async def _current_provider_revision_id(db: AsyncSession, provider: ModelProvider) -> uuid.UUID:
+    revision_id = await db.scalar(
+        select(ModelProviderRevision.id).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    if revision_id is None:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model provider has no revision for the current version",
+        )
+    return revision_id
+
+
 async def create_question_embedding_draft(
     db: AsyncSession,
     *,
@@ -329,6 +345,7 @@ async def create_question_embedding_draft(
         id=binding_id,
         purpose=QUESTION_EMBEDDING_PURPOSE,
         provider_id=provider.id,
+        provider_revision_id=await _current_provider_revision_id(db, provider),
         model_name=body.model_name,
         parameters=parameters,
         embedding_version=(
@@ -406,6 +423,7 @@ async def create_question_split_draft(
         id=binding_id,
         purpose=QUESTION_SPLIT_PURPOSE,
         provider_id=provider.id,
+        provider_revision_id=await _current_provider_revision_id(db, provider),
         model_name=body.model_name,
         parameters=parameters,
         config_version=(latest_version or 0) + 1,

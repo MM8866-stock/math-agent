@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1080" viewBox="0 0 1320 1080" role="img" aria-labelledby="title desc">
+  <title id="title">模型配置优化流程：选择、检查、应用</title>
+  <desc id="desc">待审设计。用户在同一个向导内选择用途和模型，同意后进行可能收费的能力检查，成功后确认应用。检查失败留在本步。系统按模型用途完成切换或向量重建，旧任务快照保持。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/></marker>
+    <marker id="red-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#c76b67"/></marker>
+    <style>
+      text { font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; fill: #172439; }
+      .title { font-size: 30px; font-weight: 650; }
+      .section { font-size: 24px; font-weight: 600; }
+      .body { font-size: 19px; fill: #45566e; }
+      .small { font-size: 17px; fill: #607189; }
+      .step { font-size: 20px; font-weight: 600; fill: #fff; text-anchor: middle; }
+      .button { font-size: 18px; font-weight: 550; fill: #fff; text-anchor: middle; }
+      .line { fill: none; stroke: #64748b; stroke-width: 2.5; stroke-linejoin: round; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1320" height="1080" fill="#f5f7fb"/>
+  <rect x="1176" y="27" width="96" height="34" rx="17" fill="#fff0cf"/>
+  <text x="1224" y="50" font-size="16" text-anchor="middle" fill="#8b631c">待审草案</text>
+  <text x="48" y="60" class="title">模型配置：三步完成，不再来回找入口</text>
+  <text x="48" y="96" class="body">一个向导处理本次修改；旧版本留在历史里，不再让用户自己挑草稿。</text>
+
+  <path class="line" d="M 416 246 H 473"/>
+  <path class="line" d="M 844 246 H 901"/>
+  <text x="446" y="224" class="small" text-anchor="middle">下一步</text>
+  <text x="874" y="224" class="small" text-anchor="middle">通过</text>
+
+  <rect x="48" y="132" width="368" height="226" rx="18" fill="#fff" stroke="#ced8e5" stroke-width="1.5"/>
+  <circle cx="82" cy="176" r="19" fill="#3466cf"/>
+  <text x="82" y="183" class="step">1</text>
+  <text x="116" y="185" class="section">选择用途与模型</text>
+  <text x="70" y="225" class="body">选择连接和所需模型</text>
+  <text x="70" y="253" class="body">没有连接？在这里直接添加</text>
+  <text x="70" y="281" class="body">常用参数预填，高级项折叠</text>
+  <rect x="70" y="306" width="264" height="34" rx="9" fill="#3466cf"/>
+  <text x="202" y="330" class="button">下一步：检查配置</text>
+
+  <rect x="476" y="132" width="368" height="226" rx="18" fill="#fff" stroke="#ced8e5" stroke-width="1.5"/>
+  <circle cx="510" cy="176" r="19" fill="#3466cf"/>
+  <text x="510" y="183" class="step">2</text>
+  <text x="544" y="185" class="section">检查配置</text>
+  <text x="498" y="225" class="body">按所选用途验证实际模型</text>
+  <text x="498" y="253" class="body">发送样例前明确目标及可能费用</text>
+  <text x="498" y="281" class="body">系统保存本次修改</text>
+  <rect x="498" y="306" width="264" height="34" rx="9" fill="#3466cf"/>
+  <text x="630" y="330" class="button">同意并检查</text>
+
+  <rect x="904" y="132" width="368" height="226" rx="18" fill="#edf3ff" stroke="#adc3ee" stroke-width="1.5"/>
+  <circle cx="938" cy="176" r="19" fill="#3466cf"/>
+  <text x="938" y="183" class="step">3</text>
+  <text x="972" y="185" class="section">确认应用</text>
+  <text x="926" y="225" class="body">查看新旧配置与影响范围</text>
+  <text x="926" y="253" class="body">只确认本次修改，不操作旧候选</text>
+  <text x="926" y="281" class="body">已开始的任务不改模型快照</text>
+  <rect x="926" y="306" width="264" height="34" rx="9" fill="#244fae"/>
+  <text x="1058" y="330" class="button">应用此配置</text>
+
+  <path d="M 660 358 V 395" fill="none" stroke="#c76b67" stroke-width="2" marker-end="url(#red-arrow)"/>
+  <text x="679" y="385" font-size="16" fill="#ae5752">未通过</text>
+  <path d="M 476 443 H 450 V 272 H 473" fill="none" stroke="#c76b67" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#red-arrow)"/>
+  <rect x="476" y="398" width="368" height="90" rx="14" fill="#fff1ef" stroke="#ecc5c1"/>
+  <text x="498" y="432" font-size="22" font-weight="600" fill="#a14e48">留在本步，保留输入</text>
+  <text x="498" y="463" font-size="18" fill="#a14e48">标出原因与修复动作，原配置不变</text>
+
+  <text x="48" y="529" class="section">按所选用途分流，系统完成后续处理</text>
+  <path d="M 1088 358 V 550 H 344 V 573" class="line"/>
+  <path d="M 1088 550 H 976 V 573" class="line"/>
+  <rect x="48" y="576" width="592" height="171" rx="16" fill="#fff" stroke="#ced8e5" stroke-width="1.5"/>
+  <text x="72" y="615" font-size="23" font-weight="600">切题大模型：切换新任务配置</text>
+  <text x="72" y="650" class="body">启用后仅新任务使用；旧任务保留快照</text>
+  <text x="72" y="682" class="body">配置成功后，直接引导去导入中心使用</text>
+  <text x="72" y="720" class="small">正式切题仍需部署开放，并在任务中确认费用与传输。</text>
+
+  <rect x="680" y="576" width="592" height="171" rx="16" fill="#fff" stroke="#ced8e5" stroke-width="1.5"/>
+  <text x="704" y="615" font-size="23" font-weight="600">题目向量：需要时自动重建</text>
+  <text x="704" y="650" class="body">空库可直接切换；已有题目先重建</text>
+  <text x="704" y="682" class="body">完成才切换，失败或取消不切到半成品</text>
+  <text x="704" y="720" class="small">原配置若已隔离，明确提示检索暂停，不伪装可用。</text>
+
+  <path d="M 344 747 V 788 H 660 V 817" class="line"/>
+  <path d="M 976 747 V 788 H 660" fill="none" stroke="#64748b" stroke-width="2.5" stroke-linejoin="round"/>
+  <rect x="250" y="820" width="820" height="96" rx="18" fill="#eaf7f0" stroke="#a9d5bf" stroke-width="1.5"/>
+  <text x="660" y="860" class="section" text-anchor="middle" fill="#21664c">完成：只展示当前配置与明确下一步</text>
+  <text x="660" y="890" class="body" text-anchor="middle">主要操作：配置 / 更换　　次要操作：试用 / 历史</text>
+
+  <rect x="48" y="950" width="1224" height="88" rx="14" fill="#fff" stroke="#dce3ed"/>
+  <text x="72" y="985" font-size="22" font-weight="600">页面入口：模型配置　｜　连接管理　｜　运行记录</text>
+  <text x="72" y="1017" class="body">收起旧候选与技术字段；OCR 只读，审核模型标注尚未接入自动审核。</text>
+  <text x="48" y="1063" font-size="15" fill="#718097">MathAgent · 流程优化方案 v1 · 2026-09-13 · 仅供审阅，尚未实施</text>
+</svg>

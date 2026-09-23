@@ -8,7 +8,7 @@
 
 **Approved Spec:** [`docs/superpowers/specs/2026-09-07-model-service-hub-redesign.md`](../specs/2026-09-07-model-service-hub-redesign.md)，第四版；正式 LLM 切题方向已获用户确认，安全底座基线 `ddc1e67`。
 
-**Status:** 按用户要求与设计同步生成，待最终书面确认；尚未实施。
+**Status:** 已完成原分支实现与隔离验收；C1=`f3e3eab`，C2=`5c243cd`，取消竞态修复=`0afce4a`。逐 Task 状态、提交与验证证据以 [实施总览](2026-09-07-model-service-hub-execution-overview.md) 为准；未合并、推送或部署。
 
 ## Global Constraints
 
@@ -17,11 +17,33 @@
 - 调用正文、Prompt 哈希等可能形成内容侧信道的数据不新增到大盘；key/revision 审计只展示脱敏元数据。
 - 无 usage 不等于 0，估算不伪装精确值；默认不显示货币费用。未调用的用途显示“暂无调用”，不是伪造正常率。
 
+## 2026-09-12 实际采集口径补充
+
+A6实际只有`token_usage`总量，且一次attempt成功不证明整个逻辑调用已结束。因此C1作最小加法：
+
+- 增加无正文、append-only的`model_call_outcomes`终态记录；新逻辑调用在重试/备用全部结束后
+  仅记一次。未准入单列rejected，旧调用/崩溃缺终态明确unknown，不据最后一条attempt猜成功率。
+- 明确新operation区分诊断、普通生产、production_split；无法证明的旧chat/embedding保留unknown。
+  流水仍展示每次真实目标，任务汇总按task_id，不把窗口调用数表述为试卷数。
+- DTO保留input_tokens/output_tokens但返回null（未采集），补total_tokens及known_usage_count；
+  unknown为总量缺失，estimated只计算有数值且标估算的记录。部分已知总量不能假装完整用量。
+- 近24h/7d平均与p95直接用窗口内attempt耗时，UI明确“尝试耗时”。日汇总只保留计数与耗时和，
+  不存可被误平均的每日p95。30天原始数据足以支撑近7天API。
+- 独立维护角色分批增量汇总已闭合UTC日，原始行的聚合标记与汇总同事务提交；晚到记录只累加
+  尚未聚合的部分，重复执行不覆盖已清理历史。日汇总逻辑结果仅含明确终态，不伪造旧调用结局。
+  原始明细和终态30天、汇总及模型配置审计365天；其他领域审计不在本任务清理范围。
+
+## 并行边界
+
+- C1 必须等待 A6 的真实采集与 B9 的联合验收完成；在此前只允许做只读查询样本、前端展示草图或测试数据设计，不能创建会假定未落地字段的 migration/API。
+- C2 以 C1 返回的窗口、游标、unknown/estimated 口径为唯一契约。可在 C1 DTO 冻结后并行准备无状态组件和 mock 测试，但不得在 C1 的保留期、索引、权限测试通过前合并页面或 E2E 改动。
+- 监控阶段刻意不再拆出第二条后端写入轨道：C1 的聚合、保留期和权限与 C2 的展示是单一审计口径，强行并行实现会造成指标与页面不一致。执行 worktree、数据库和 Redis 隔离继续遵守 A 计划的并行规则。
+
 ## 文件结构
 
 - `model_metrics.py` 负责只读聚合/游标查询；`model_metrics_tasks.py` 负责聚合及保留期维护，两者使用独立数据库权限。
 - 前端 `MetricsAndAuditTab.tsx` 组合 KPI/流水与已有 `ModelAuditTab.tsx`；不另造版本审计事实源。
-- 新 migration `0033_model_metrics_indexes.py` 接在 B7 的 0032 后；执行时若 head 变化先同步编号。
+- 新 migration 实际使用 `0034_model_metrics_indexes.py` 接在 B7 的 0033 后（A5补充0030使原编号顺延）；下列早期0033引用按此映射执行，执行时若 head 再变化先同步编号。
 
 ---
 
@@ -32,8 +54,9 @@
 **Outcome:** 管理员可查询 24h/7d 指标和最近流水，历史原始尝试按策略清理但聚合/审计保留。
 
 **Files:**
-- Create: `backend/app/services/settings/model_metrics.py`, `backend/app/models/model_metric_daily.py`, `backend/app/tasks/model_metrics_tasks.py`, `backend/alembic/versions/0033_model_metrics_indexes.py`, `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
+- Create: `backend/app/services/settings/model_metrics.py`, `backend/app/models/model_metric_daily.py`, `backend/app/models/model_call_outcome.py`, `backend/app/tasks/model_metrics_tasks.py`, `backend/alembic/versions/0034_model_metrics_indexes.py`, `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
 - Modify: `backend/app/api/settings.py`, `backend/app/schemas/model_hub.py`, `backend/app/models/__init__.py`, `backend/app/tasks/celery_app.py`, `backend/app/config.py`。
+- 补充采集：`call_telemetry.py`、六处已有CallTelemetryContext创建点；不增加正文、Prompt哈希或新的模型调用。
 - Test: `backend/tests/test_model_metrics.py`, `backend/tests/test_model_metrics_retention.py`。
 
 **Interfaces:**
@@ -47,11 +70,17 @@
 
 **Focused verification:**
 - RED/GREEN: `(cd backend && .venv/bin/python -m pytest tests/test_model_metrics.py tests/test_model_metrics_retention.py -q)` — RED 为重复用量/保留期行为缺失；GREEN PASS。
-- Batch check: `(cd backend && .venv/bin/ruff check app/)`；专用测试库执行 0033 迁移及索引/权限断言。
+- Batch check: `(cd backend && .venv/bin/ruff check app/)`；专用测试库执行 0034 迁移及索引/权限断言。
 
 **Commit:** `git commit -m "feat: 提供模型用量查询与保留期维护"`
 
 ### Task C2: 监控页面与整体交付验收
+
+**完成记录（2026-09-13）：** `5c243cd`。实际增加`ModelTaskDialog.tsx`和`model-metrics.ts`
+承接只读任务与状态映射；API沿用现有barrel导出，无需修改`api/index.ts`。最终后端1378、
+前端143、模型联合E2E5、原界面双端E2E12、代理1、平台合同102均通过；默认Turbopack构建、
+87客户端资源隔离、双lint和仓库预检通过。取消竞态另由`0afce4a`先RED后GREEN修复。
+稳定原分支预览已启动，保留worktree；这不代表真实供应商/生产网络或费用已获验收。
 
 **Spec:** §5、§8、§9；依赖 C1。
 

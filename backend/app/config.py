@@ -65,7 +65,17 @@ class Settings(BaseSettings):
     LLM_SPLIT_ROUTER_MODEL: str = "gpt-5.4-mini"
     LLM_SPLIT_MODEL: str = "gpt-5.4"
     LLM_CLASSIFICATION_MODEL: str = "gpt-5.5"
-    LLM_SPLIT_ROUTER_ENABLED: bool = True
+    # 导入切题 LLM 开关；默认关闭，避免未明确配置时触发额外模型调用。
+    LLM_IMPORT_SPLIT_ENABLED: bool = False
+    LLM_SPLIT_JOB_UNITS: int = Field(default=100_000, ge=1, le=100_000)
+    LLM_SPLIT_BATCH_UNITS: int = Field(default=300_000, ge=1, le=300_000)
+    LLM_SPLIT_ACTOR_DAILY_UNITS: int = Field(default=500_000, ge=1, le=500_000)
+    LLM_SPLIT_GLOBAL_DAILY_UNITS: int = Field(default=2_000_000, ge=1, le=2_000_000)
+    LLM_SPLIT_JOB_RUNTIME_MS: int = Field(default=900_000, ge=1, le=900_000)
+    MODEL_HUB_SPLIT_REDIS_URL: str = Field(default="", repr=False)
+    MODEL_HUB_SPLIT_REDIS_PREFIX: str = "math-agent"
+    # 旧环境变量兼容入口（已弃用）：仅在新开关未显式设置时作为回退。
+    LLM_SPLIT_ROUTER_ENABLED: bool = False
     LLM_CLASSIFICATION_BATCH_SIZE: int = 4
     LLM_CLASSIFICATION_MAX_CONCURRENCY: int = 3
     LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS: int = 24000
@@ -73,6 +83,37 @@ class Settings(BaseSettings):
     # 模型服务 API Key 的 Fernet 主密钥；开发环境可暂不配置。
     MODEL_SECRET_ENCRYPTION_KEY: str = ""
     MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: list[str] = Field(default_factory=list)
+    # 完整 A 阶段完成前关闭新的模型中心写入 API；读取仍走显式用途控制。
+    MODEL_HUB_ENABLED: bool = False
+    # 部署方登记内网服务；API 只能选择 target_id，不能覆盖 URL、端口或网络。
+    MATH_AGENT_INTRANET_ALLOWLIST: list[dict] = Field(default_factory=list, repr=False)
+    MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS: float = Field(default=60, gt=0, le=60)
+    # 模型诊断走独立 Redis key namespace；测试专用 URL 仅允许 loopback 的 DB 14。
+    MODEL_HUB_DIAGNOSTIC_REDIS_URL: str = Field(default="", repr=False)
+    MODEL_HUB_TEST_REDIS_URL: str = Field(default="", repr=False)
+    MODEL_HUB_DIAGNOSTIC_REDIS_PREFIX: str = "math-agent:diagnostic"
+    MODEL_HUB_DIAGNOSTIC_REDIS_TIMEOUT_SECONDS: float = Field(
+        default=0.5, gt=0, le=5
+    )
+    MODEL_HUB_DIAGNOSTIC_MAX_CONCURRENT: int = Field(default=3, ge=1, le=100)
+    MODEL_HUB_DIAGNOSTIC_ACTOR_PER_MINUTE: int = Field(default=20, ge=1, le=10_000)
+    MODEL_HUB_DIAGNOSTIC_IP_PER_MINUTE: int = Field(default=20, ge=1, le=10_000)
+    MODEL_HUB_DIAGNOSTIC_ACTOR_DAILY_UNITS: int = Field(
+        default=100_000, ge=1, le=10_000_000
+    )
+    MODEL_HUB_DIAGNOSTIC_GLOBAL_DAILY_UNITS: int = Field(
+        default=500_000, ge=1, le=100_000_000
+    )
+    MODEL_HUB_DIAGNOSTIC_PROBE_DEADLINE_SECONDS: int = Field(
+        default=10, ge=1, le=30
+    )
+    MODEL_HUB_TRUSTED_PROXY_CIDRS: list[str] = Field(default_factory=list)
+
+    # Only a separately authenticated maintenance worker may purge audit data.
+    MODEL_METRICS_MAINTENANCE_DATABASE_URL: str = Field(default="", repr=False)
+    MODEL_METRICS_RAW_RETENTION_DAYS: int = Field(default=30, ge=7, le=365)
+    MODEL_METRICS_SUMMARY_RETENTION_DAYS: int = Field(default=365, ge=30, le=3650)
+    MODEL_METRICS_MAINTENANCE_MAX_BATCHES: int = Field(default=20, ge=1, le=100)
 
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。
@@ -117,6 +158,12 @@ class Settings(BaseSettings):
     }
 
     @model_validator(mode="after")
+    def _validate_metrics_retention(self) -> "Settings":
+        if self.MODEL_METRICS_SUMMARY_RETENTION_DAYS < self.MODEL_METRICS_RAW_RETENTION_DAYS:
+            raise ValueError("Model metric summaries must outlive raw calls")
+        return self
+
+    @model_validator(mode="after")
     def _reject_weak_jwt_secret(self) -> "Settings":
         """生产环境拒绝启动在弱默认 JWT 密钥上。
 
@@ -126,6 +173,13 @@ class Settings(BaseSettings):
         异常:
             ValueError: 生产环境仍使用开发用弱默认密钥。
         """
+
+        from app.clients.provider_targets import validate_deployment_targets
+
+        try:
+            validate_deployment_targets(self.MATH_AGENT_INTRANET_ALLOWLIST)
+        except (ValueError, TypeError):
+            raise ValueError("Invalid MATH_AGENT_INTRANET_ALLOWLIST configuration") from None
 
         # 只认显式的 ENV=production，不再搭 DEBUG 便车：DEBUG 默认 True 时
         # 生产忘设会静默放行弱密钥，而独立标识默认非生产、需显式声明才收紧。

@@ -8,6 +8,7 @@ Identity 记录审计，成功只输出 action / binding id / dimension，失败
 
 import argparse
 import asyncio
+import json
 import sys
 import uuid
 
@@ -15,13 +16,15 @@ from app.api.dependencies import Identity, UserRole
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.services.settings.model_providers import get_model_http_gateway
+from app.services.settings.provider_catalog import list_provider_presets
+from app.services.settings.hub_preflight import run_model_hub_preflight
 from app.services.settings.runtime_model import (
     RuntimeModelResult,
     configure_runtime_embedding,
     replace_temporary_provider_key,
     runtime_model_status,
 )
-from app.utils.errors import BusinessError
+from app.utils.errors import BusinessError, ErrorCode
 
 # 固定系统操作者身份；审计的 created_by 列非空，需要一个稳定 UUID。
 _SYSTEM_IDENTITY = Identity(
@@ -70,14 +73,39 @@ async def _run_configure(*, replace_temporary_key: bool) -> int:
     return 0
 
 
+async def _run_model_hub_preflight(*, check_network: bool) -> int:
+    """输出脱敏预检 JSON；异常数据以退出码 1 供自动化脚本识别。"""
+
+    async with AsyncSessionLocal() as session:
+        report = await run_model_hub_preflight(session, check_network=check_network)
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    return 0 if report["status"] == "ready" else 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="app.cli", description="共享题库后端运维命令。")
+    parser = argparse.ArgumentParser(
+        prog="app.cli", description="共享题库后端运维命令。"
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser(
+        "model-provider-presets",
+        help="只读列出公网预设及已登记目标 ID，不连接网络或数据库。",
+    )
 
     subparsers.add_parser(
         "model-status",
         help="只读返回题目向量模型状态：active / bootstrap-required / "
         "rebuild-required / configuration-error。",
+    )
+
+    preflight = subparsers.add_parser(
+        "model-hub-preflight",
+        help="只读检查迁移、控制行与出站目标；默认不联网、不调用模型。",
+    )
+    preflight.add_argument(
+        "--check-network",
+        action="store_true",
+        help="仅做已验证 IP 的 DNS/TLS 诊断；不发送 HTTP 或模型请求。",
     )
 
     configure = subparsers.add_parser(
@@ -96,8 +124,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "model-provider-presets":
+            print(
+                json.dumps(
+                    [
+                        preset.model_dump(mode="json")
+                        for preset in list_provider_presets()
+                    ],
+                    ensure_ascii=False,
+                )
+            )
+            return 0
         if args.command == "model-status":
             return asyncio.run(_run_model_status())
+        if args.command == "model-hub-preflight":
+            return asyncio.run(
+                _run_model_hub_preflight(check_network=args.check_network)
+            )
         if args.command == "configure-model":
             return asyncio.run(
                 _run_configure(replace_temporary_key=args.replace_temporary_key)
@@ -105,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     except BusinessError as exc:
         # 只输出稳定错误码，绝不泄露密钥或底层 provider 异常。
         print(f"error={exc.code.value}", file=sys.stderr)
+        return 2
+    except Exception:
+        # CLI 不能把数据库、连接或配置异常的原文带到终端；详细排查留给受控日志。
+        print(f"error={ErrorCode.INTERNAL_ERROR.value}", file=sys.stderr)
         return 2
     parser.error("unknown command")
     return 2
