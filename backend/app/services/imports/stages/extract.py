@@ -267,6 +267,10 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
         "question_count": len(results),
         "finished_count": len(results),
     }
+    # 候选题已重新发布，下游输入已经变了：旧的向量/去重/分流结果必须作废，
+    # 否则分流看到“已成功”就直接返回，新候选题拿不到向量也不会被分流。
+    for stale in ("embedding", "deduplicating", "routing"):
+        states.pop(stale, None)
     job.stage_states = states
     job.current_stage = ImportJobStage.embedding
     job.status = ImportJobStatus.running

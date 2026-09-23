@@ -1049,3 +1049,42 @@ def test_extraction_fails_when_no_question_yields_a_stem(sessions, tmp_path, mon
             select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
         ).all()
         assert remaining == []
+
+
+def test_republishing_candidates_invalidates_downstream_stage_states(
+    sessions, tmp_path, monkeypatch
+):
+    """候选题重新发布后旧的向量/去重/分流状态必须作废，否则分流会跳过新候选题。"""
+
+    def extractor(question, _images, _pdf, _mode):
+        return {
+            "question_no": question.get("question_no"),
+            "stem_markdown": f"题干 {question['question_key']}",
+            "options": [],
+        }
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        session.refresh(job)
+        # 模拟这份任务此前已经跑完向量、去重与分流。
+        states = dict(job.stage_states or {})
+        states.update(
+            {
+                "embedding": {"status": "succeeded"},
+                "deduplicating": {"status": "succeeded"},
+                "routing": {"status": "succeeded"},
+            }
+        )
+        job.stage_states = states
+        session.commit()
+
+        run_extracting_questions(session, job.id, extractor=extractor)
+        session.refresh(job)
+
+        assert "embedding" not in job.stage_states
+        assert "deduplicating" not in job.stage_states
+        assert "routing" not in job.stage_states
+        assert job.current_stage is ImportJobStage.embedding
