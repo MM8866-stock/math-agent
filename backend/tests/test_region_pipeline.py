@@ -325,3 +325,29 @@ def test_layout_json_parser_tolerates_code_fences_and_prose():
     assert _loads_object(f"```json\n{payload}\n```") is not None
     assert _loads_object(f"结果如下：\n{payload}\n以上。") is not None
     assert _loads_object("完全不是 JSON") is None
+
+
+def test_question_number_anchors_split_the_paper_into_bands():
+    """题号行是分题锚点：每题覆盖到下一题之前，跨页自动接续。"""
+
+    from app.services.imports.stages.layout import _manifest_from_anchors, _rule_anchors
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [60, 100, 200, 120], "text": "一、选择题"},
+        {"id": "p1b2", "page_no": 1, "rect": [60, 130, 700, 150], "text": "1. 已知集合 A"},
+        {"id": "p1b3", "page_no": 1, "rect": [70, 160, 400, 180], "text": "A. 选项一"},
+        {"id": "p1b4", "page_no": 1, "rect": [60, 200, 700, 240], "text": "2. 下一题"},
+        {"id": "p2b1", "page_no": 2, "rect": [60, 90, 700, 110], "text": "3. 第三题"},
+        {"id": "p2b2", "page_no": 2, "rect": [60, 900, 700, 920], "text": "参考答案"},
+    ]
+    anchors = _rule_anchors(blocks)
+    assert [anchor["question_no"] for anchor in anchors] == ["1", "2", "3"]
+
+    manifest = _manifest_from_anchors(anchors, blocks)
+    first, second, third = manifest["questions"]
+    assert first["parts"] == [{"page_no": 1, "rect": [60.0, 130.0, 700.0, 196.0], "role": "question"}]
+    assert second["parts"] == [{"page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "role": "question"}]
+    # 末题停在正文末行，不把答案区圈进来。
+    assert third["parts"] == [{"page_no": 2, "rect": [60.0, 90.0, 700.0, 110.0], "role": "question"}]
+    parsed = parse_region_manifest(manifest, page_count=2)
+    assert all(question["valid"] for question in parsed["questions"])

@@ -98,7 +98,12 @@ def _locate(db: Session, attempt: dict, pdf_bytes: bytes, locator) -> dict:
                 "PDF 没有文本层，当前共用的文本模型无法定位题目",
                 retryable=False,
             )
-        raw = _manifest_from_blocks(_run_async(_request_text_layout(model, blocks)), blocks)
+        anchors = _rule_anchors(blocks)
+        if len(anchors) >= 3:
+            # 题号是可靠锚点：按版面顺序切段比让模型逐块分组稳定得多。
+            raw = _manifest_from_anchors(anchors, blocks)
+        else:
+            raw = _manifest_from_blocks(_run_async(_request_text_layout(model, blocks)), blocks)
     if isinstance(raw, dict) and raw.get("schema_version"):
         return raw
     raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
@@ -322,6 +327,129 @@ def _fill_question_bands(manifest: dict, blocks: list[dict]) -> None:
 def _is_footer(block: dict) -> bool:
     text = str(block.get("text") or "").strip()
     return bool(text) and bool(_FOOTER_PATTERN.search(text))
+
+
+_QUESTION_ANCHOR = re.compile(r"^\s*(\d{1,2})\s*[.．、)）]")
+_ANSWER_HEADER = re.compile(r"参考答案|答案与解析|答案详解|^\s*答案\s*$")
+_BAND_GAP = 4.0
+_MIN_BAND = 10.0
+
+
+def _rule_anchors(blocks: list[dict]) -> list[dict]:
+    """按“题号加分隔符”找题目起点；进入答案区后停止。"""
+
+    anchors: list[dict] = []
+    for block in blocks:
+        if block.get("image"):
+            continue
+        text = str(block.get("text") or "")
+        if _ANSWER_HEADER.search(text):
+            break
+        match = _QUESTION_ANCHOR.match(text)
+        if match is None:
+            continue
+        anchors.append(
+            {
+                "question_no": match.group(1),
+                "page_no": int(block["page_no"]),
+                "top": float(block["rect"][1]),
+            }
+        )
+    anchors.sort(key=lambda item: (item["page_no"], item["top"]))
+    return anchors
+
+
+def _content_bounds(blocks: list[dict]) -> tuple[dict[int, tuple[float, float]], dict[int, float]]:
+    """每页正文的上下边界，以及答案区标题所在位置。"""
+
+    bounds: dict[int, tuple[float, float]] = {}
+    answer_top: dict[int, float] = {}
+    for block in blocks:
+        page_no = int(block["page_no"])
+        rect = [float(value) for value in block["rect"]]
+        text = str(block.get("text") or "")
+        if text and _ANSWER_HEADER.search(text):
+            answer_top[page_no] = min(answer_top.get(page_no, rect[1]), rect[1])
+            continue
+        if _is_footer(block):
+            continue
+        current = bounds.get(page_no)
+        bounds[page_no] = (
+            min(current[0], rect[1]) if current else rect[1],
+            max(current[1], rect[3]) if current else rect[3],
+        )
+    return bounds, answer_top
+
+
+def _band_rect(page_no: int, top: float, bottom: float, blocks: list[dict]) -> list[float]:
+    """把一条版面条带收敛成区域：纵向用条带，横向取带内块的最小/最大边界。"""
+
+    if bottom <= top:
+        bottom = top + _MIN_BAND
+    inside = [
+        [float(value) for value in block["rect"]]
+        for block in blocks
+        if int(block["page_no"]) == page_no
+        and float(block["rect"][1]) >= top - 12
+        and float(block["rect"][3]) <= bottom + 12
+    ]
+    if not inside:
+        return [80.0, round(top, 1), 920.0, round(bottom, 1)]
+    return [
+        round(min(item[0] for item in inside), 1),
+        round(top, 1),
+        round(max(item[2] for item in inside), 1),
+        round(bottom, 1),
+    ]
+
+
+def _manifest_from_anchors(anchors: list[dict], blocks: list[dict]) -> dict:
+    """每题从自己的题号行延伸到下一题题号行之前，跨页自动接续。"""
+
+    from app.services.imports.question_regions import SCHEMA_VERSION
+
+    bounds, answer_top = _content_bounds(blocks)
+    questions: list[dict] = []
+    for index, anchor in enumerate(anchors):
+        page_no = int(anchor["page_no"])
+        top = float(anchor["top"])
+        following = next(
+            (item for item in anchors[index + 1 :] if int(item["page_no"]) == page_no),
+            None,
+        )
+        page_bottom = bounds.get(page_no, (top, top))[1]
+        if following is not None:
+            bottom = float(following["top"]) - _BAND_GAP
+        else:
+            bottom = min(page_bottom, answer_top.get(page_no, page_bottom))
+        parts = [
+            {"page_no": page_no, "rect": _band_rect(page_no, top, bottom, blocks), "role": "question"}
+        ]
+        next_anchor = anchors[index + 1] if index + 1 < len(anchors) else None
+        if following is None and next_anchor is not None and int(next_anchor["page_no"]) > page_no:
+            for middle in range(page_no + 1, int(next_anchor["page_no"]) + 1):
+                cont_top = bounds.get(middle, (None, None))[0]
+                if cont_top is None:
+                    continue
+                if middle == int(next_anchor["page_no"]):
+                    cont_bottom = float(next_anchor["top"]) - _BAND_GAP
+                else:
+                    cont_bottom = bounds[middle][1]
+                if cont_bottom - cont_top < _MIN_BAND:
+                    continue
+                parts.append(
+                    {"page_no": middle, "rect": _band_rect(middle, cont_top, cont_bottom, blocks), "role": "continuation"}
+                )
+        questions.append(
+            {
+                "question_key": f"q{index + 1:04d}",
+                "source_order": index + 1,
+                "question_no": anchor["question_no"],
+                "confidence": 1.0,
+                "parts": parts,
+            }
+        )
+    return {"schema_version": SCHEMA_VERSION, "questions": questions}
 
 
 def _parts_from_blocks(ids: list, all_blocks: list[dict]) -> list[dict]:
