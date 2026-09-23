@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
+from app.clients.split_constants import (
+    CHAT_PURPOSES,
+    LAYOUT_PURPOSE,
+    QUESTION_SPLIT_PURPOSE,
+    TEXT_PURPOSE,
+    VISION_PURPOSE,
+)
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
 from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.import_job import ImportJob, ImportJobStatus
@@ -42,13 +48,32 @@ from app.utils.errors import BusinessError, ErrorCode
 
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
 _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
-_QUESTION_SPLIT_VERSION_LOCK = 6_210_024_002
-# 切题探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
-_QUESTION_SPLIT_INPUT = (
+# 对话补全用途各自一条咨询锁：config_version 按用途独立递增，锁也必须按用途隔离，
+# 否则两个用途同时建草稿会互相阻塞。
+_CHAT_VERSION_LOCKS = {
+    QUESTION_SPLIT_PURPOSE: 6_210_024_002,
+    LAYOUT_PURPOSE: 6_210_024_003,
+    VISION_PURPOSE: 6_210_024_004,
+    TEXT_PURPOSE: 6_210_024_005,
+}
+# 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
+# 切题、题目定位与逐题识别都要求结构化输出，因此共用一个探测输入。
+_CHAT_PROBE_INPUT = (
     "请把下面内容按题号切成题目，只返回 JSON，不要解释。"
     '格式：{"questions":[{"no":"1","stem":"题目正文"}]}。'
     "内容：1. 求解方程 2x + 3 = 7。2. 计算 1 + 1。"
 )
+
+
+def _chat_version_lock(purpose: str) -> int:
+    lock = _CHAT_VERSION_LOCKS.get(purpose)
+    if lock is None:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Model binding purpose does not use chat parameters",
+            details={"purpose": purpose},
+        )
+    return lock
 
 
 @dataclass(frozen=True)
@@ -70,13 +95,14 @@ class BindingTestSnapshot:
 def _response_parameters(binding: ModelBinding) -> dict:
     """将绑定参数限制为公开响应契约允许的字段。
 
-    切题绑定会持久化模型能力快照（上下文窗口、推理档位等），供后台调用固定
-    业务行为；这些并非管理员提交的切题参数，也不属于 API 的公开 parameters
-    契约。保留在数据库中，但序列化响应时剥离，避免严格 Pydantic 模型报 500。
+    对话补全用途（切题与裁剪）的绑定会持久化模型能力快照（上下文窗口、推理档位
+    等），供后台调用固定业务行为；这些并非管理员提交的参数，也不属于 API 的公开
+    parameters 契约。保留在数据库中，但序列化响应时剥离，避免严格 Pydantic 模型
+    报 500。
     """
 
     parameters = binding.parameters or {}
-    if binding.purpose != QUESTION_SPLIT_PURPOSE:
+    if binding.purpose not in CHAT_PURPOSES:
         return parameters
     return {
         key: value
@@ -142,26 +168,17 @@ async def list_model_bindings(
 ) -> list[ModelBindingPurposeResponse]:
     """返回每个已接入用途的当前状态；向量用途附带最近一次重建。"""
 
+    purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_PURPOSES]
     bindings = (
         await db.scalars(
             select(ModelBinding)
-            .where(
-                ModelBinding.purpose.in_(
-                    [QUESTION_EMBEDDING_PURPOSE, QUESTION_SPLIT_PURPOSE]
-                )
-            )
+            .where(ModelBinding.purpose.in_(purposes))
             .order_by(ModelBinding.config_version.desc())
         )
     ).all()
     grouped = {
-        QUESTION_EMBEDDING_PURPOSE: [
-            binding
-            for binding in bindings
-            if binding.purpose == QUESTION_EMBEDDING_PURPOSE
-        ],
-        QUESTION_SPLIT_PURPOSE: [
-            binding for binding in bindings if binding.purpose == QUESTION_SPLIT_PURPOSE
-        ],
+        purpose: [binding for binding in bindings if binding.purpose == purpose]
+        for purpose in purposes
     }
     embedding_bindings = grouped[QUESTION_EMBEDDING_PURPOSE]
     binding_ids = [binding.id for binding in embedding_bindings]
@@ -176,34 +193,21 @@ async def list_model_bindings(
             )
             .limit(1)
         )
+    # 只有题目向量有重建任务；其余用途逐条返回同一套「当前/待启用/草稿」结构。
     return [
         ModelBindingPurposeResponse(
-            purpose=QUESTION_EMBEDDING_PURPOSE,
-            active=_latest_with_status(embedding_bindings, ModelBindingStatus.active),
-            ready=_latest_with_status(embedding_bindings, ModelBindingStatus.ready),
-            draft=_latest_with_status(embedding_bindings, ModelBindingStatus.draft),
-            versions=[
-                to_binding_response(binding) for binding in embedding_bindings
-            ],
-            latest_rebuild=_to_rebuild_response(latest_rebuild),
-        ),
-        ModelBindingPurposeResponse(
-            purpose=QUESTION_SPLIT_PURPOSE,
-            active=_latest_with_status(
-                grouped[QUESTION_SPLIT_PURPOSE], ModelBindingStatus.active
+            purpose=purpose,
+            active=_latest_with_status(versions, ModelBindingStatus.active),
+            ready=_latest_with_status(versions, ModelBindingStatus.ready),
+            draft=_latest_with_status(versions, ModelBindingStatus.draft),
+            versions=[to_binding_response(binding) for binding in versions],
+            latest_rebuild=(
+                _to_rebuild_response(latest_rebuild)
+                if purpose == QUESTION_EMBEDDING_PURPOSE
+                else None
             ),
-            ready=_latest_with_status(
-                grouped[QUESTION_SPLIT_PURPOSE], ModelBindingStatus.ready
-            ),
-            draft=_latest_with_status(
-                grouped[QUESTION_SPLIT_PURPOSE], ModelBindingStatus.draft
-            ),
-            versions=[
-                to_binding_response(binding)
-                for binding in grouped[QUESTION_SPLIT_PURPOSE]
-            ],
-            latest_rebuild=None,
-        ),
+        )
+        for purpose, versions in grouped.items()
     ]
 
 
@@ -382,15 +386,20 @@ async def create_question_embedding_draft(
     return to_binding_response(binding)
 
 
-async def create_question_split_draft(
+async def create_chat_binding_draft(
     db: AsyncSession,
     *,
+    purpose: str,
     body: QuestionSplitDraftCreate,
     actor: Identity,
 ) -> ModelBindingResponse:
-    """创建切题大模型草稿版本；启用不触发任何向量重建。"""
+    """创建对话补全用途（切题与裁剪三个用途）的草稿版本。
 
-    await db.execute(select(func.pg_advisory_xact_lock(_QUESTION_SPLIT_VERSION_LOCK)))
+    草稿按期用途独立编号；启用不触发任何向量重建。模型只校验对话能力，图片能力
+    由模型发现记录声明（视觉识别在导入时会据此拒绝或退回文本路径）。
+    """
+
+    await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
     provider = await db.scalar(
         select(ModelProvider)
         .where(ModelProvider.id == body.provider_id)
@@ -415,13 +424,13 @@ async def create_question_split_draft(
     }
     latest_version = await db.scalar(
         select(func.max(ModelBinding.config_version)).where(
-            ModelBinding.purpose == QUESTION_SPLIT_PURPOSE
+            ModelBinding.purpose == purpose
         )
     )
     binding_id = uuid.uuid4()
     binding = ModelBinding(
         id=binding_id,
-        purpose=QUESTION_SPLIT_PURPOSE,
+        purpose=purpose,
         provider_id=provider.id,
         provider_revision_id=await _current_provider_revision_id(db, provider),
         model_name=body.model_name,
@@ -453,14 +462,14 @@ async def create_question_split_draft(
     return to_binding_response(binding)
 
 
-async def activate_question_split_binding(
+async def activate_chat_binding(
     db: AsyncSession,
     *,
     binding_id: uuid.UUID,
     expected_version: int,
     actor: Identity,
 ) -> ModelBindingResponse:
-    """原子启用切题模型：停用旧版本并让新版本立即对后续导入生效。"""
+    """原子启用对话补全模型：停用同用途旧版本并让新版本立即对后续导入生效。"""
 
     new_binding = await db.scalar(
         select(ModelBinding)
@@ -470,7 +479,7 @@ async def activate_question_split_binding(
     )
     if new_binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if new_binding.purpose != QUESTION_SPLIT_PURPOSE:
+    if new_binding.purpose not in CHAT_PURPOSES:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "Model binding purpose mismatch",
@@ -491,7 +500,7 @@ async def activate_question_split_binding(
     old_binding = await db.scalar(
         select(ModelBinding)
         .where(
-            ModelBinding.purpose == QUESTION_SPLIT_PURPOSE,
+            ModelBinding.purpose == new_binding.purpose,
             ModelBinding.status == ModelBindingStatus.active,
             ModelBinding.id != new_binding.id,
         )
@@ -990,14 +999,14 @@ async def _probe_binding(
     gateway: ModelProviderHttpGateway,
     snapshot: BindingTestSnapshot,
 ) -> ProviderConnectionProbe:
-    """按用途选择探测方式：向量走 embeddings，切题走对话补全。"""
+    """按用途选择探测方式：向量走 embeddings，对话补全用途走对话补全。"""
 
-    if snapshot.purpose == QUESTION_SPLIT_PURPOSE:
+    if snapshot.purpose in CHAT_PURPOSES:
         return await gateway.probe_chat(
             api_url=snapshot.api_base_url,
             api_key=snapshot.api_key,
             model=snapshot.model_name,
-            prompt=_QUESTION_SPLIT_INPUT,
+            prompt=_CHAT_PROBE_INPUT,
             temperature=float(snapshot.parameters.get("temperature", 0.0)),
             top_p=float(snapshot.parameters.get("top_p", 1.0)),
             # 探测预算由网关固定为最小值；配置里的 max_output_tokens 只用于真实切题。

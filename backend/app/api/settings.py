@@ -11,7 +11,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
-from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
+from app.clients.split_constants import (
+    CHAT_PURPOSES,
+    QUESTION_SPLIT_PURPOSE,
+    REGION_PURPOSES,
+)
 from app.database import get_async_session
 from app.models.model_binding import ModelBinding
 from app.schemas.settings import (
@@ -34,9 +38,9 @@ from app.schemas.settings import (
     ReviewPolicyUpdate,
 )
 from app.services.settings.model_bindings import (
-    activate_question_split_binding,
+    activate_chat_binding,
+    create_chat_binding_draft,
     create_question_embedding_draft,
-    create_question_split_draft,
     delete_unactivated_model_binding,
     list_model_bindings,
     set_model_binding_enabled,
@@ -73,6 +77,9 @@ from app.utils.errors import BusinessError, ErrorCode, error_response
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
 logger = logging.getLogger(__name__)
+
+# 先裁题流水线的三个用途：题目定位、视觉识别、逐题文本识别。
+_REGION_DRAFT_PURPOSES = frozenset(REGION_PURPOSES)
 
 
 def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
@@ -168,7 +175,41 @@ async def post_question_split_draft(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    return await create_question_split_draft(db, body=body, actor=actor)
+    return await create_chat_binding_draft(
+        db,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        body=body,
+        actor=actor,
+    )
+
+
+@router.post(
+    "/model-bindings/{purpose}/drafts",
+    response_model=ModelBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_region_binding_draft(
+    purpose: str,
+    body: QuestionSplitDraftCreate = Depends(parse_question_split_draft),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """裁剪模型草稿：题目定位 / 视觉识别 / 逐题文本识别。
+
+    三个用途与切题模型同为对话补全用途，共用同一套参数契约，只是各自独立启停。
+    """
+
+    if purpose not in _REGION_DRAFT_PURPOSES:
+        raise BusinessError(
+            ErrorCode.RESOURCE_NOT_FOUND,
+            "Model binding purpose is not supported",
+        )
+    return await create_chat_binding_draft(
+        db,
+        purpose=purpose,
+        body=body,
+        actor=actor,
+    )
 
 
 @router.delete(
@@ -227,15 +268,15 @@ async def activate_model_binding(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """按用途启用：切题模型直接切换，向量模型需先重建全部向量。"""
+    """按用途启用：对话补全用途（切题与裁剪）直接切换，向量模型需先重建向量。"""
 
     purpose = await db.scalar(
         select(ModelBinding.purpose).where(ModelBinding.id == binding_id)
     )
     if purpose is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose == QUESTION_SPLIT_PURPOSE:
-        binding = await activate_question_split_binding(
+    if purpose in CHAT_PURPOSES:
+        binding = await activate_chat_binding(
             db,
             binding_id=binding_id,
             expected_version=body.version,

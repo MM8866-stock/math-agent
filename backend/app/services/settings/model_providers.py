@@ -25,7 +25,7 @@ from app.clients.embedding_constants import (
     QUESTION_EMBEDDING_PURPOSE,
 )
 from app.clients.embedding_validation import is_valid_embedding_vector
-from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
+from app.clients.split_constants import CHAT_PURPOSES
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
@@ -1740,8 +1740,8 @@ _PROBE_BINDING_PRIORITY = (
     ModelBindingStatus.retired,
 )
 # 同状态下的用途顺序：题目向量对响应结构和维度的要求更严，先验证它更有信息量；
-# 只有切题绑定的服务商则自然落到 chat 探测。
-_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, QUESTION_SPLIT_PURPOSE)
+# 只有对话补全绑定（切题与裁剪）的服务商则自然落到 chat 探测。
+_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, *CHAT_PURPOSES)
 
 
 async def _resolve_probe_target(
@@ -1753,7 +1753,7 @@ async def _resolve_probe_target(
     规则：先按状态优先级取 active，无 active 时依次退到 ready/switching/
     rebuilding/testing/draft，再退到 failed/retired 这类恢复来源；状态相同时
     按用途优先级，再取 config_version 最大的一条。命中哪个用途就用哪种探测：
-    question_split 走对话补全，question_embedding 走 /embeddings。
+    对话补全用途（切题与裁剪）走对话补全，question_embedding 走 /embeddings。
 
     该 provider 完全没有绑定时不能假定向量模型——纯切题服务商没有 embedding
     能力，硬套向量口径会永远失败。此时退到 /models 通用发现，只验证地址与密钥。
@@ -1810,7 +1810,7 @@ def _provider_probe_timeout(value: float | None) -> float:
     timeout_seconds 是给真实业务用的（切题默认 120 秒），直接拿来做连接测试必然
     超出前端预算，因此这里统一收敛到 _PROVIDER_PROBE_TIMEOUT_SECONDS。
 
-    这不会削弱绑定测试：SplitModelTab 的「测试」走 test_model_binding，仍用绑定
+    这不会削弱绑定测试：切题与裁剪模型页的「测试」走 test_model_binding，仍用绑定
     自己的完整预算，慢速推理模型的判定以那条路径为准。
     """
 
@@ -1829,7 +1829,7 @@ def _probe_target_from_binding(binding: ModelBinding) -> ProviderProbeTarget:
     timeout_seconds = _provider_probe_timeout(
         _positive_float(parameters.get("timeout_seconds")),
     )
-    if binding.purpose == QUESTION_SPLIT_PURPOSE:
+    if binding.purpose in CHAT_PURPOSES:
         response_format = parameters.get("response_format")
         return ProviderProbeTarget(
             kind="chat",

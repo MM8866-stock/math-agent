@@ -17,7 +17,12 @@ from app.models import (
     ModelProviderModel,
     ModelProviderRevision,
 )
-from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
+from app.clients.split_constants import (
+    LAYOUT_PURPOSE,
+    QUESTION_SPLIT_PURPOSE,
+    TEXT_PURPOSE,
+    VISION_PURPOSE,
+)
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -26,9 +31,6 @@ PIPELINE_LEGACY = "legacy_markdown"
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
-LAYOUT_PURPOSE = "question_layout"
-VISION_PURPOSE = "question_extract_vision"
-TEXT_PURPOSE = "question_extract_text"
 RENDER_LIMITS = {
     "dpi": 110,
     "padding": 8,
