@@ -26,14 +26,20 @@ from app.models import (
 )
 from app.services.imports.question_crops import crop_question
 from app.services.imports.region_review import confirm_regions, save_regions
+from app.services.imports.question_regions import parse_region_manifest
 from app.services.imports.stages.extract import run_extracting_questions
-from app.services.imports.stages.layout import run_locating_questions
+from app.services.imports.stages.layout import (
+    _manifest_from_blocks,
+    _page_text_blocks,
+    run_locating_questions,
+)
 from app.services.settings.model_providers import _chat_payload
 from app.tasks.import_pipeline.dispatcher import run_import_job
 from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
+
 
 
 def _colored_pdf() -> bytes:
@@ -230,3 +236,55 @@ def test_confirmed_extraction_publishes_only_after_every_question_succeeds(sessi
         rows = list(session.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)))
         assert sorted(row.question_no for row in rows) == ["1", "2"]
         assert calls == ["q0001", "q0002", "q0002"]
+
+
+def _text_pdf() -> bytes:
+    stream = b"BT /F1 12 Tf 40 340 Td (QUESTION-ONE) Tj 0 -260 Td (QUESTION-TWO) Tj ET\n"
+    return b"".join((
+        b"%PDF-1.4\n",
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+        b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n",
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>>>endobj\n",
+        f"4 0 obj<</Length {len(stream)}>>stream\n".encode() + stream + b"endstream\nendobj\n",
+        b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n",
+        b"trailer<</Root 1 0 R>>\n%%EOF\n",
+    ))
+
+
+def test_text_blocks_carry_normalized_coordinates():
+    blocks = _page_text_blocks(_text_pdf())
+    assert [block["text"] for block in blocks] == ["QUESTION-ONE", "QUESTION-TWO"]
+    assert all(block["page_no"] == 1 for block in blocks)
+    assert all(block["id"].startswith("p1b") for block in blocks)
+    for block in blocks:
+        x0, y0, x1, y1 = block["rect"]
+        assert 0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000
+    assert blocks[0]["rect"][1] < blocks[1]["rect"][1]
+
+
+def test_text_layout_groups_blocks_into_valid_regions():
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [50.0, 100.0, 950.0, 200.0], "text": "1."},
+        {"id": "p2b1", "page_no": 2, "rect": [50.0, 60.0, 950.0, 160.0], "text": "续"},
+        {"id": "p1b2", "page_no": 1, "rect": [50.0, 220.0, 950.0, 320.0], "text": "2."},
+    ]
+    manifest = _manifest_from_blocks(
+        {
+            "questions": [
+                {"question_no": "1", "block_ids": ["p1b1", "p2b1"], "confidence": 0.9},
+                {"question_no": "2", "block_ids": ["p1b2", "p1b9"]},
+            ]
+        },
+        blocks,
+    )
+    assert manifest["schema_version"] == "question-regions-v1"
+    first, second = manifest["questions"]
+    assert first["parts"] == [
+        {"page_no": 1, "rect": [50.0, 100.0, 950.0, 200.0], "role": "question"},
+        {"page_no": 2, "rect": [50.0, 60.0, 950.0, 160.0], "role": "question"},
+    ]
+    assert first["source_order"] == 1 and first["question_key"] == "q0001"
+    assert len(second["parts"]) == 1
+    parsed = parse_region_manifest(manifest, page_count=2)
+    assert all(question["valid"] for question in parsed["questions"])

@@ -132,11 +132,61 @@ async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
 
 
 def _mineru_extract(db, job, question, pdf: bytes) -> dict:
-    raise ImportStageError(
-        "MINERU_QUESTION_FAILED",
-        f"题目 {question['question_key']} 的 MinerU 解析尚未完成",
-        retryable=True,
+    """逐题 PDF 交给 MinerU，再让共用的文本模型整理成统一结构。"""
+
+    import tempfile
+    from pathlib import Path
+
+    from app.pipeline.mineru_client import MinerUClient, MinerUError
+
+    client = MinerUClient()
+    try:
+        with tempfile.TemporaryDirectory(prefix="mineru-question-") as temp_dir:
+            path = Path(temp_dir) / f"{question['question_key']}.pdf"
+            path.write_bytes(pdf)
+            batch_id = _run_async(client.submit_file(path))
+            result = _run_async(client.poll_result(batch_id, Path(temp_dir) / "result"))
+            markdown = result.full_md
+    except MinerUError as exc:
+        error = ImportStageError(exc.code, exc.message, retryable=exc.retryable)
+        raise error from exc
+    if not markdown.strip():
+        raise ImportStageError(
+            "MINERU_QUESTION_EMPTY",
+            f"题目 {question['question_key']} 的 MinerU 解析结果为空",
+            retryable=True,
+        )
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=False)
+    return _run_async(_structure_text(model, markdown))
+
+
+async def _structure_text(model, markdown: str) -> dict:
+    """只根据该题的 MinerU 文本整理字段，缺失内容留空。"""
+
+    instruction = (
+        "下面是一道题的 MinerU 文本。只根据这段文本整理内容，缺失字段留空，"
+        "不要补写，也不要引用其他题。返回 JSON："
+        '{"question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
+        '"answer":"","solution":"","formulas":[],"figure_refs":[],"problems":[]}'
     )
+    payload = await get_model_http_gateway().chat(
+        api_url=model.api_url,
+        api_key=model.api_key,
+        model=model.model_name,
+        messages=[
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": markdown[: model.max_input_chars]},
+        ],
+        temperature=0,
+        top_p=1,
+        max_output_tokens=model.max_output_tokens,
+        response_format="json_object",
+        api_path=model.api_path,
+        timeout_seconds=model.timeout_seconds,
+        api_style=model.api_style,
+        custom_headers=model.custom_headers,
+    )
+    return _json_content(payload)
 
 
 def _publish_candidates(db, attempt, results, mode, regions) -> None:

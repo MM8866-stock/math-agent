@@ -79,12 +79,24 @@ def _locate(db: Session, attempt: dict, pdf_bytes: bytes, locator) -> dict:
         return locator(pdf_bytes)
     from app.services.imports.question_crops import render_page_preview
 
-    model = load_frozen_model(db, attempt["stage_inputs"].get("layout_binding"), images=True)
-    pages = []
-    page_count = _page_count(pdf_bytes)
-    for page_no in range(1, page_count + 1):
-        pages.append(render_page_preview(pdf_bytes, page_no))
-    raw = _run_async(_request_layout(model, pages))
+    snapshot = attempt["stage_inputs"].get("layout_binding")
+    if isinstance(snapshot, dict) and snapshot.get("supports_images") is True:
+        model = load_frozen_model(db, snapshot, images=True)
+        pages = [
+            render_page_preview(pdf_bytes, page_no)
+            for page_no in range(1, _page_count(pdf_bytes) + 1)
+        ]
+        raw = _run_async(_request_layout(model, pages))
+    else:
+        model = load_frozen_model(db, snapshot, images=False)
+        blocks = _page_text_blocks(pdf_bytes)
+        if not blocks:
+            raise ImportStageError(
+                "REGION_LAYOUT_NO_TEXT",
+                "PDF 没有文本层，当前共用的文本模型无法定位题目",
+                retryable=False,
+            )
+        raw = _manifest_from_blocks(_run_async(_request_text_layout(model, blocks)), blocks)
     if isinstance(raw, dict) and raw.get("schema_version"):
         return raw
     raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
@@ -123,6 +135,143 @@ async def _request_layout(model, pages: list[bytes]) -> dict:
     )
     return _json_content(payload)
 
+_MAX_BLOCKS = 400
+_MAX_BLOCK_CHARS = 120
+_MAX_TEXT_PAYLOAD_CHARS = 20000
+
+
+def _page_text_blocks(pdf_bytes: bytes) -> list[dict[str, object]]:
+    """提取带归一化坐标的文本块，供只支持文本的定位模型使用。"""
+
+    import pymupdf
+
+    document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    blocks: list[dict[str, object]] = []
+    try:
+        for page_no, page in enumerate(document, start=1):
+            width = page.rect.width or 1
+            height = page.rect.height or 1
+            for index, value in enumerate(page.get_text("blocks"), start=1):
+                x0, y0, x1, y1, text = value[:5]
+                cleaned = " ".join(str(text).split())[:_MAX_BLOCK_CHARS]
+                if not cleaned:
+                    continue
+                blocks.append(
+                    {
+                        "id": f"p{page_no}b{index}",
+                        "page_no": page_no,
+                        "rect": [
+                            round(max(0.0, float(x0) / width * 1000), 1),
+                            round(max(0.0, float(y0) / height * 1000), 1),
+                            round(min(1000.0, float(x1) / width * 1000), 1),
+                            round(min(1000.0, float(y1) / height * 1000), 1),
+                        ],
+                        "text": cleaned,
+                    }
+                )
+                if len(blocks) >= _MAX_BLOCKS:
+                    return blocks
+    finally:
+        document.close()
+    return blocks
+
+
+async def _request_text_layout(model, blocks: list[dict]) -> dict:
+    """只发送文本块与坐标，要求模型按题分组。"""
+
+    instruction = (
+        "下面是一份 PDF 每页的文本块及归一化坐标（0 到 1000，左上为原点）。"
+        "把属于同一道题的块归为一组，只返回 question-regions-v1 JSON："
+        '{"schema_version":"question-regions-v1","questions":['
+        '{"question_key":"q0001","source_order":1,"question_no":"1",'
+        '"block_ids":["p1b1","p1b2"],"confidence":0.9}]}。'
+        "跨页题把多页的块放进同一个 block_ids；不要输出题目正文；不要编造不存在的块。"
+    )
+    payload = await get_model_http_gateway().chat(
+        api_url=model.api_url,
+        api_key=model.api_key,
+        model=model.model_name,
+        messages=[
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": _blocks_payload(blocks)},
+        ],
+        temperature=model.temperature,
+        top_p=model.top_p,
+        max_output_tokens=model.max_output_tokens,
+        response_format=model.response_format,
+        api_path=model.api_path,
+        timeout_seconds=model.timeout_seconds,
+        api_style=model.api_style,
+        custom_headers=model.custom_headers,
+    )
+    return _json_content(payload)
+
+
+def _blocks_payload(blocks: list[dict]) -> str:
+    """把文本块压进模型输入上限，仍保留每块的坐标与编号。"""
+
+    for limit in (_MAX_BLOCK_CHARS, 48, 24, 12):
+        trimmed = [
+            {**block, "text": str(block["text"])[:limit]}
+            for block in blocks
+        ]
+        text = json.dumps({"blocks": trimmed}, ensure_ascii=False)
+        if len(text) <= _MAX_TEXT_PAYLOAD_CHARS:
+            return text
+    raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "试卷文本超出定位模型输入上限", retryable=False)
+
+
+def _manifest_from_blocks(payload: dict, blocks: list[dict]) -> dict:
+    """把模型返回的块分组换算成区域清单；显式 parts 原样保留。"""
+
+    from app.services.imports.question_regions import SCHEMA_VERSION
+
+    raw_questions = payload.get("questions")
+    if not isinstance(raw_questions, list):
+        return payload
+    by_id = {str(block["id"]): block for block in blocks}
+    converted: list[dict] = []
+    for order, item in enumerate(raw_questions, start=1):
+        if not isinstance(item, dict):
+            continue
+        question = dict(item)
+        if not question.get("parts") and isinstance(question.get("block_ids"), list):
+            question["parts"] = _parts_from_blocks(question["block_ids"], by_id)
+        question.pop("block_ids", None)
+        question.setdefault("source_order", order)
+        question.setdefault("question_key", f"q{order:04d}")
+        converted.append(question)
+    return {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "questions": converted}
+
+
+def _parts_from_blocks(ids: list, by_id: dict[str, dict]) -> list[dict]:
+    grouped: dict[int, list[list[float]]] = {}
+    pages: list[int] = []
+    for block_id in ids:
+        block = by_id.get(str(block_id))
+        if block is None:
+            continue
+        page_no = int(block["page_no"])
+        if page_no not in grouped:
+            grouped[page_no] = []
+            pages.append(page_no)
+        grouped[page_no].append([float(item) for item in block["rect"]])
+    parts: list[dict] = []
+    for page_no in pages:
+        rects = grouped[page_no]
+        parts.append(
+            {
+                "page_no": page_no,
+                "rect": [
+                    min(rect[0] for rect in rects),
+                    min(rect[1] for rect in rects),
+                    max(rect[2] for rect in rects),
+                    max(rect[3] for rect in rects),
+                ],
+                "role": "question",
+            }
+        )
+    return parts
 
 def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, manifest: dict) -> None:
     job = db.get(ImportJob, attempt["job_id"], with_for_update=True)

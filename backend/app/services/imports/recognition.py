@@ -79,6 +79,11 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None) -> dict[st
     layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=True)
     extract_purpose = VISION_PURPOSE if mode == MODE_VISION else TEXT_PURPOSE
     extract = await _freeze_binding(db, extract_purpose, images=mode == MODE_VISION)
+    if mode == MODE_VISION and extract.get("supports_images") is not True:
+        raise BusinessError(
+            ErrorCode.RECOGNITION_MODEL_UNAVAILABLE,
+            "视觉识别需要支持图片的模型；当前可共用的切题模型只支持文本，请改选 MinerU + LLM",
+        )
     return {
         "pipeline_version": PIPELINE_REGION,
         "recognition_mode": mode,
@@ -144,7 +149,8 @@ async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> di
     if binding is None:
         raise _recognition_unavailable(purpose, "尚未启用")
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    if images and not shared and parameters.get("supports_images") is not True:
+    images_ok = parameters.get("supports_images") is True
+    if images and not images_ok and not shared:
         raise _recognition_unavailable(purpose, "尚未通过图片输入校验")
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
@@ -154,7 +160,7 @@ async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> di
         "config_version": binding.config_version,
         "purpose": binding.purpose,
         "model_name": binding.model_name,
-        "supports_images": images,
+        "supports_images": bool(images_ok),
         "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
     }
 
