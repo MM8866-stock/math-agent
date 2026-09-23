@@ -6,23 +6,17 @@
 
 ## 概览
 
-<!--
-在此记录项目的数据库约定。
-
-需要说明：
-- 项目使用什么 ORM 和查询工具？
-- 如何管理数据库迁移？
-- 表和字段采用什么命名约定？
-- 事务如何处理？
--->
-
-（待项目补充）
+- 主数据库为 PostgreSQL，使用 SQLAlchemy 2.x 声明式 ORM；模型共享 `backend/app/database.py` 中的 `Base`。
+- FastAPI 请求使用异步 `AsyncSession` / asyncpg；Celery 任务使用同步 `Session` / psycopg2，避免在同步任务内管理事件循环。
+- 新的 ORM 查询使用 SQLAlchemy `select()` 表达式。需要 PostgreSQL 专属能力时（如 JSONB、向量、GIN 或部分索引）明确其数据库依赖。
+- 表结构变更通过 `backend/alembic/versions/` 中的 Alembic 迁移管理。新增模型必须在 `backend/app/models/__init__.py` 登记，迁移与 ORM 元数据保持一致。
+- HTTP 请求会话由 `get_async_session` 在请求正常结束时提交、异常时回滚；Celery 任务使用自己的同步会话和事务边界。一个业务动作涉及数据库与文件、队列或外部 API 时，应明确哪些副作用能回滚、哪些需要补偿。
 
 ---
 
 ## 查询与写入模式
 
-<!-- 说明查询应如何编写、是否使用批量操作等 -->
+使用 `select()` 和绑定参数构造查询；按业务唯一标识查找，写入后需要主键或数据库生成值时使用 `flush()`。多行数据按业务顺序明确排序；`created_at` 可能相同，不能单独作为稳定次序依据。重复数据库往返时先确认是否可批量读取或写入，避免逐行查询。
 
 ### 场景：发布时回填来源关联
 
@@ -206,22 +200,32 @@ if has_mineru_external_call_started(task.stages):
 
 ## 数据库迁移
 
-<!-- 说明如何创建和执行数据库迁移 -->
+- 迁移放在 `backend/alembic/versions/`，使用单一连续的 `revision` / `down_revision` 链；文件名和迁移说明应能概括本次结构或数据变化。
+- 修改 ORM 后先生成候选迁移，再人工核对迁移操作、默认值、约束、索引以及升级/降级顺序。自动生成结果不能代替迁移审查；数据回填、部分索引和 PostgreSQL 特性可能需要手写操作。
+- 新增或修改迁移后，使用 CI 的临时 PostgreSQL 服务或明确隔离的临时数据库执行 `.venv/bin/python -m alembic upgrade head` 与 `.venv/bin/python -m alembic check`（CI 使用 `alembic upgrade head`、`alembic check`）。不要擅自将迁移应用到本机共享数据库；部署按仓库根 `AGENTS.md` 的主工作树流程执行。
+- 能安全回退的迁移提供准确的 `downgrade()`；不可逆的数据变化须在迁移说明中明确，不能编写会假装恢复数据的空降级。
+- 数据库元数据和迁移不一致时先定位差异来源，不要通过删除模型注册、跳过检查或修改既有迁移来消除报错。
 
-（待项目补充）
+常用命令（均从 `backend/` 目录执行）：
+
+~~~bash
+.venv/bin/python -m alembic revision --autogenerate -m "describe_change"
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m alembic check
+~~~
 
 ---
 
 ## 命名约定
 
-<!-- 说明表名、字段名和索引名的命名规则 -->
-
-（待项目补充）
+- 表名、字段名、枚举名和约束/索引名使用小写 `snake_case`。现有核心实体表多为复数名，如 `questions`、`papers`、`model_provider_models`；关系表按关系含义命名，如 `paper_questions`。
+- 列名使用能表达业务含义的英文标识；外键字段以被引用对象的实体名加 `_id` 表达，如 `paper_id`、`question_id`。
+- 普通索引沿用 `idx_<table>_<columns_or_purpose>`，唯一约束/索引沿用 `uq_<table>_<columns_or_purpose>`，具名外键沿用 `fk_<table>_<column>`。例如 `idx_question_candidates_embedding_stale`、`uq_model_provider_models_provider_model`。
+- 新索引只为明确的查询、唯一性或并发约束服务；复合索引的列顺序应对应实际过滤和排序路径。沿用现有 PostgreSQL 部分索引等定义时，迁移与 ORM 元数据保持同步。
+- 既有迁移中的旧命名是历史事实。新增内容采用上述当前模式，不为统一风格而重命名线上对象。
 
 ---
 
 ## 常见问题
-
-<!-- 记录项目中遇到过的数据库相关问题 -->
 
 - 草稿发布后，不得让其特定来源的草稿关联行仍处于 `active` 状态。来源证据行属于正式题追踪约定的一部分。

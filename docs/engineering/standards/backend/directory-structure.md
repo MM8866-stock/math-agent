@@ -1,54 +1,56 @@
 # 后端目录结构
 
-> 本文说明后端代码的组织方式。
-
----
+> 本文记录后端代码的实际分层，以及新代码应放置的位置。
 
 ## 概览
 
-<!--
-在此记录项目后端目录结构。
-
-需要说明：
-- 模块和包如何组织？
-- 业务逻辑放在哪里？
-- API 端点定义在哪里？
-- 通用工具和辅助代码如何组织？
--->
-
-（待项目补充）
-
----
+后端入口是 FastAPI，后台任务由 Celery 执行。HTTP 路由、业务用例、数据库模型、接口数据结构和外部服务客户端分开放置；新增功能优先归入已有业务域，避免在路由或入口文件中堆积业务流程。
 
 ## 目录布局
 
-```
-<!-- 替换为项目实际目录结构 -->
-src/
-├── ...
-└── ...
-```
+~~~text
+backend/
+├── alembic/
+│   ├── env.py
+│   └── versions/
+└── app/
+    ├── api/             # FastAPI 路由与请求依赖
+    ├── clients/         # 外部模型与向量服务客户端
+    ├── llm/             # 大模型配置、调用与结果类型
+    ├── models/          # SQLAlchemy ORM 模型
+    ├── pipeline/        # MinerU 等解析管线组件
+    ├── schemas/         # Pydantic 请求/响应结构
+    ├── services/
+    │   ├── imports/     # 导入用例及 stages/
+    │   ├── papers/      # 试卷业务
+    │   ├── questions/   # 题目、审核、发布与向量业务
+    │   ├── settings/    # 模型服务与审核策略设置
+    │   └── zjw/         # 组卷网采集、渲染、解析
+    ├── tasks/           # Celery 任务及 import_pipeline/
+    └── utils/           # 安全、文件描述符、存储、错误等通用工具
+~~~
 
----
+## 模块职责
 
-## 模块组织
+- `app/api`：解析 HTTP 输入、注入身份与数据库会话、调用服务并组织响应。不要在路由中编写多步骤业务规则或直接执行复杂 ORM 操作。
+- `app/services`：承载业务用例、状态转换和查询写入逻辑。按业务域拆分；导入子阶段放在 `services/imports/stages`。
+- `app/models`：定义 SQLAlchemy 表映射。新增模型后同步登记到 `app/models/__init__.py`，保证 Alembic 元数据发现完整。
+- `app/schemas`：定义 Pydantic 请求、响应和字段校验结构；不要把 ORM 模型直接当作 API 契约。
+- `app/tasks`：承载 Celery 任务入口、队列派发与后台协调；可复用业务服务，不复制一套业务规则。
+- `app/clients`、`app/llm`、`app/pipeline`：分别放服务客户端、大模型调用能力和解析管线组件。
+- `app/utils`：只放可跨业务域复用的基础能力；具有明确业务状态和事务语义的代码应留在对应服务域。
+- `backend/alembic/versions`：保存有序数据库迁移；迁移文件不放进应用运行模块。
 
-<!-- 说明新功能和模块应如何组织 -->
+## 模块组织与命名
 
-（待项目补充）
-
----
-
-## 命名约定
-
-<!-- 说明文件和目录的命名规则 -->
-
-（待项目补充）
-
----
+- Python 包、模块、函数和变量使用 `snake_case`；类使用 `PascalCase`；常量使用 `UPPER_SNAKE_CASE`。
+- 一个模块围绕单一业务职责组织。模块变大时按查询、编辑、发布、删除等稳定职责拆分，并同步调整包的导出。
+- 新增 API 时在对应业务路由文件中定义，并将业务规则委托给对应 service；新增持久化结构时同时更新 ORM、模型注册和迁移。
+- 沿用已有目录中的英文技术标识和业务名词，文件名与目录名不使用空格。
 
 ## 示例
 
-<!-- 链接到组织良好的模块示例 -->
-
-（待项目补充）
+- 题目查询与编辑：`backend/app/services/questions/queries.py`、`editing.py`、`publishing.py`。
+- 导入分阶段处理：`backend/app/services/imports/stages/`。
+- 试卷 API 与服务：`backend/app/api/papers.py`、`backend/app/services/papers/`。
+- 新增模型的注册入口：`backend/app/models/__init__.py`。
