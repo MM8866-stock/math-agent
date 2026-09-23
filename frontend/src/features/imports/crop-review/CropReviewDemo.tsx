@@ -276,7 +276,7 @@ export function CropReviewDemo() {
   }
 
   return (
-    <main className="mx-auto max-w-[1720px] space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto max-w-[1580px] space-y-5 p-4 sm:p-6 lg:p-8">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <Link href="/imports" className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-blue-700"><ArrowLeft className="size-4" aria-hidden="true" />返回导入中心</Link>
@@ -295,8 +295,8 @@ export function CropReviewDemo() {
         <span>3 解析识别</span><ChevronRight className="size-3" aria-hidden="true" /><span>4 审核入库</span>
       </div>
 
-      <div className="grid items-start gap-4 xl:grid-cols-[112px_minmax(0,1fr)_360px]">
-        <nav aria-label="试卷页码" className="flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-white p-3 xl:flex-col xl:overflow-visible">
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(380px,0.9fr)] 2xl:grid-cols-[96px_minmax(0,1fr)_minmax(500px,560px)]">
+        <nav aria-label="试卷页码" className="flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-white p-3 xl:col-span-2 2xl:col-span-1 2xl:flex-col 2xl:overflow-visible">
           {Array.from({ length: PAGE_COUNT }, (_, index) => index + 1).map((item) => (
             <button key={item} type="button" aria-pressed={page === item} onClick={() => selectPage(item)} className={`min-w-18 rounded-lg border p-2 text-center text-xs transition-colors ${page === item ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:border-slate-400'}`}>
               <span className="mx-auto mb-1 block h-13 w-10 rounded-sm border border-slate-200 bg-[#fffefa] p-2 shadow-sm"><span className="block h-0.5 bg-slate-300" /><span className="mt-2 block h-0.5 bg-slate-200" /><span className="mt-2 block h-0.5 bg-slate-200" /></span>
@@ -315,7 +315,7 @@ export function CropReviewDemo() {
             </div>
           </div>
           <div className="bg-slate-100 p-3 sm:p-5">
-            <div ref={sheet} className="relative mx-auto aspect-[3/4] w-full max-w-[600px] overflow-hidden border border-slate-300 bg-white shadow-lg">
+            <div ref={sheet} className="relative mx-auto aspect-[3/4] w-full max-w-[560px] overflow-hidden border border-slate-300 bg-white shadow-lg">
               <MockPaperArtwork page={page} className="absolute inset-0 size-full" />
               {pageRegions.map(({ region, question, index }) => {
                 const active = region.id === selectedRegion?.id
