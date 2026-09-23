@@ -1,0 +1,7 @@
+[
+  {"type": "text", "page_idx": 0, "text": "2026 高一数学函数单元卷 A"},
+  {"type": "text", "page_idx": 0, "text": "1. 已知集合 A={1,2,3}, B={2,3,4}, 则 A∩B=（ ）"},
+  {"type": "image", "page_idx": 0, "img_path": "images/q3.png"},
+  {"type": "text", "page_idx": 1, "text": "9. 若 f(x)=x^2, 则 f(3)=____。"},
+  {"type": "text", "page_idx": 2, "text": "15. 求函数 f(x)=1/(x-2)+sqrt(x+1) 的定义域。"}
+]

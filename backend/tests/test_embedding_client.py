@@ -1,0 +1,410 @@
+import asyncio
+import json
+import math
+
+import httpx
+import pytest
+
+from app.clients.embedding import (
+    EMBEDDING_DIMENSION,
+    EmbeddingClient,
+    EmbeddingClientConfig,
+    EmbeddingError,
+)
+from app.services.settings.model_providers import ModelProviderHttpGateway
+
+
+class StaticResolver:
+    async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        assert hostname == "api.siliconflow.cn"
+        assert port == 443
+        return ("93.184.216.34",)
+
+
+def _config(**overrides: object) -> EmbeddingClientConfig:
+    values = {
+        "api_url": "https://api.siliconflow.cn/v1",
+        "api_key": "test-key",
+        "model_name": "Qwen/Qwen3-Embedding-8B",
+        "api_path": "/embeddings",
+        "max_input_tokens": 256,
+        "batch_token_budget": 512,
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 30,
+        "max_attempts": 3,
+    }
+    values.update(overrides)
+    return EmbeddingClientConfig(**values)
+
+
+def _payload(inputs: list[str], *, invalid: str | None = None) -> dict:
+    data = []
+    for index, _text in enumerate(inputs):
+        vector = [float(index + 1)] * EMBEDDING_DIMENSION
+        if invalid == "nan" and index == 0:
+            vector[0] = math.nan
+        data.append({"object": "embedding", "index": index, "embedding": vector})
+    if invalid == "wrong_index":
+        data[0]["index"] = 1
+    if invalid == "short_vector":
+        data[0]["embedding"] = [1.0]
+    if invalid == "zero_vector":
+        data[0]["embedding"] = [0.0] * EMBEDDING_DIMENSION
+    if invalid == "near_zero_vector":
+        data[0]["embedding"] = [1e-15] * EMBEDDING_DIMENSION
+    return {
+        "object": "list",
+        "model": "Qwen/Qwen3-Embedding-8B",
+        "data": data,
+        "usage": {"prompt_tokens": len(inputs), "total_tokens": len(inputs)},
+    }
+
+
+def _client(handler, **config_overrides: object) -> EmbeddingClient:
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(handler),
+        total_timeout=60.0,
+    )
+    return EmbeddingClient(config=_config(**config_overrides), gateway=gateway)
+
+
+@pytest.mark.asyncio
+async def test_siliconflow_request_uses_fixed_shape():
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(200, json=_payload(inputs), request=request)
+
+    vectors = await _client(handler).embed(["选择题\n题干\nA. 1"])
+
+    request = requests[0]
+    payload = json.loads(request.content)
+    assert request.url == "https://api.siliconflow.cn/v1/embeddings"
+    assert request.headers["Authorization"] == "Bearer test-key"
+    assert payload == {
+        "model": "Qwen/Qwen3-Embedding-8B",
+        "input": ["选择题\n题干\nA. 1"],
+        "dimensions": 1024,
+        "encoding_format": "float",
+    }
+    assert len(vectors) == 1
+    assert len(vectors[0]) == EMBEDDING_DIMENSION
+
+
+@pytest.mark.asyncio
+async def test_empty_api_key_is_rejected_before_http():
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500, request=request)
+
+    with pytest.raises(EmbeddingError, match="not configured"):
+        await _client(handler, api_key="  ").embed(["题干"])
+
+    assert calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["zero_vector", "near_zero_vector"])
+async def test_client_rejects_degenerate_embedding_vectors(invalid):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json=_payload(["题干"], invalid=invalid), request=request
+        )
+
+    with pytest.raises(EmbeddingError, match="norm"):
+        await _client(handler).embed(["题干"])
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_remote_call_preserves_cancellation_code():
+    started = asyncio.Event()
+    cancellation_checks = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await asyncio.sleep(5)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    def cancel_requested() -> bool:
+        nonlocal cancellation_checks
+        cancellation_checks += 1
+        return cancellation_checks >= 3
+
+    with pytest.raises(EmbeddingError) as raised:
+        await _client(handler).embed(["题干"], cancel_requested=cancel_requested)
+
+    assert started.is_set()
+    assert raised.value.code == "EMBEDDING_CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_client_splits_more_than_sixty_four_inputs_and_preserves_order():
+    request_inputs: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        request_inputs.append(inputs)
+        return httpx.Response(200, json=_payload(inputs), request=request)
+
+    inputs = [f"题目 {index}" for index in range(65)]
+    vectors = await _client(
+        handler,
+        batch_size=64,
+        batch_token_budget=10_000,
+    ).embed(inputs)
+
+    assert [len(batch) for batch in request_inputs] == [64, 1]
+    assert [vector[0] for vector in vectors] == [
+        float(index + 1) for index in range(64)
+    ] + [1.0]
+
+
+@pytest.mark.asyncio
+async def test_client_splits_batches_at_token_budget():
+    request_inputs: list[list[str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        request_inputs.append(inputs)
+        return httpx.Response(200, json=_payload(inputs), request=request)
+
+    await _client(
+        handler,
+        max_input_tokens=3,
+        batch_token_budget=6,
+    ).embed(["abc", "def", "ghi"])
+
+    assert request_inputs == [["abc", "def"], ["ghi"]]
+
+
+@pytest.mark.asyncio
+async def test_client_stops_before_next_batch_when_cancel_requested():
+    request_inputs: list[list[str]] = []
+    cancelled = False
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal cancelled
+        inputs = json.loads(request.content)["input"]
+        request_inputs.append(inputs)
+        cancelled = True
+        return httpx.Response(200, json=_payload(inputs), request=request)
+
+    with pytest.raises(EmbeddingError, match="cancelled"):
+        await _client(
+            handler,
+            max_input_tokens=3,
+            batch_token_budget=3,
+            max_concurrency=1,
+        ).embed(["abc", "def"], cancel_requested=lambda: cancelled)
+
+    assert request_inputs == [["abc"]]
+
+
+@pytest.mark.asyncio
+async def test_client_prioritizes_cancellation_when_heartbeat_stops():
+    cancel_checks = 0
+    heartbeat_checks = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(2)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    def cancel_requested() -> bool:
+        nonlocal cancel_checks
+        cancel_checks += 1
+        return cancel_checks >= 3
+
+    def heartbeat() -> bool:
+        nonlocal heartbeat_checks
+        heartbeat_checks += 1
+        return heartbeat_checks == 1
+
+    with pytest.raises(EmbeddingError) as raised:
+        await _client(handler).embed(
+            ["题干"],
+            cancel_requested=cancel_requested,
+            heartbeat=heartbeat,
+        )
+
+    assert raised.value.code == "EMBEDDING_CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_client_rejects_overlong_single_input_before_http():
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=_payload(["unreachable"]), request=request)
+
+    with pytest.raises(EmbeddingError, match="too long"):
+        await _client(handler, max_input_tokens=3).embed(["四个汉字"])
+
+    assert calls == 0
+
+
+@pytest.mark.asyncio
+async def test_client_retries_transient_network_errors_up_to_three_attempts(
+    monkeypatch,
+):
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise httpx.ConnectError("temporary", request=request)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    vectors = await _client(handler).embed(["题干"])
+
+    assert calls == 3
+    assert len(vectors[0]) == EMBEDDING_DIMENSION
+
+
+@pytest.mark.asyncio
+async def test_client_honors_binding_batch_size_and_concurrency():
+    active = 0
+    peak_active = 0
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak_active, calls
+        calls += 1
+        active += 1
+        peak_active = max(peak_active, active)
+        await asyncio.sleep(0.01)
+        inputs = json.loads(request.content)["input"]
+        active -= 1
+        return httpx.Response(200, json=_payload(inputs), request=request)
+
+    vectors = await _client(
+        handler,
+        batch_size=1,
+        max_concurrency=2,
+    ).embed(["题一", "题二", "题三", "题四"])
+
+    assert calls == 4
+    assert peak_active == 2
+    assert len(vectors) == 4
+
+
+@pytest.mark.asyncio
+async def test_client_honors_binding_timeout_and_attempt_limit(monkeypatch):
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(503, request=request)
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0,))
+    with pytest.raises(EmbeddingError, match="HTTP 503"):
+        await _client(
+            handler,
+            timeout_seconds=7,
+            max_attempts=2,
+        ).embed(["题干"])
+
+    assert len(requests) == 2
+    assert requests[0].extensions["timeout"]["read"] == pytest.approx(7, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_batch_failure_cancels_and_awaits_other_in_flight_requests():
+    slow_started = asyncio.Event()
+    slow_cancelled = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        input_text = json.loads(request.content)["input"][0]
+        if input_text == "失败批次":
+            await slow_started.wait()
+            return httpx.Response(400, request=request)
+        slow_started.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            slow_cancelled.set()
+            raise
+        return httpx.Response(200, json=_payload([input_text]), request=request)
+
+    with pytest.raises(EmbeddingError, match="HTTP 400"):
+        await _client(
+            handler,
+            batch_size=1,
+            max_concurrency=2,
+        ).embed(["失败批次", "慢批次"])
+
+    assert slow_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_client_does_not_retry_non_transient_http_error(monkeypatch):
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            400, json={"error": {"message": "bad input"}}, request=request
+        )
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    with pytest.raises(EmbeddingError, match="HTTP 400") as raised:
+        await _client(handler).embed(["题干"])
+
+    assert raised.value.retryable is False
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["wrong_index", "short_vector", "nan"])
+async def test_client_rejects_malformed_embedding_response(invalid: str):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(
+            200,
+            content=json.dumps(_payload(inputs, invalid=invalid)).encode("utf-8"),
+            request=request,
+        )
+
+    with pytest.raises(EmbeddingError, match="invalid embedding response") as raised:
+        await _client(handler).embed(["题干"])
+
+    assert raised.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_client_sends_configured_model_name_verbatim():
+    sent: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(200, json=_payload(body["input"]), request=request)
+
+    await _client(handler, model_name="BAAI/bge-m3").embed(["题干"])
+
+    assert sent[0]["model"] == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_client_still_rejects_vectors_outside_the_canonical_dimension():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(
+            200,
+            content=json.dumps(_payload(inputs, invalid="short_vector")).encode("utf-8"),
+            request=request,
+        )
+
+    with pytest.raises(EmbeddingError, match="invalid embedding response"):
+        await _client(handler, model_name="BAAI/bge-m3").embed(["题干"])
