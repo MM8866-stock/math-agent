@@ -16,6 +16,7 @@ from app.models import (
     ModelProvider,
     ModelProviderRevision,
 )
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -101,7 +102,8 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     if binding is None or binding.config_version != config_version:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "任务冻结的模型版本已不存在")
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    if images and parameters.get("supports_images") is not True:
+    shared = snapshot.get("shared_from") == QUESTION_SPLIT_PURPOSE
+    if images and not shared and parameters.get("supports_images") is not True:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型不能接收图片")
     provider = db.get(ModelProvider, binding.provider_id)
     if provider is None:
@@ -134,16 +136,15 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
 
 
 async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> dict[str, object]:
-    binding = await db.scalar(
-        select(ModelBinding).where(
-            ModelBinding.purpose == purpose,
-            ModelBinding.status == ModelBindingStatus.active,
-        )
-    )
-    if binding is None or not binding.is_enabled:
+    binding = await _active_binding(db, purpose)
+    shared = False
+    if binding is None:
+        binding = await _active_binding(db, QUESTION_SPLIT_PURPOSE)
+        shared = binding is not None
+    if binding is None:
         raise _recognition_unavailable(purpose, "尚未启用")
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    if images and parameters.get("supports_images") is not True:
+    if images and not shared and parameters.get("supports_images") is not True:
         raise _recognition_unavailable(purpose, "尚未通过图片输入校验")
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
@@ -151,10 +152,23 @@ async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> di
     return {
         "binding_id": str(binding.id),
         "config_version": binding.config_version,
-        "purpose": purpose,
+        "purpose": binding.purpose,
         "model_name": binding.model_name,
         "supports_images": images,
+        "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
     }
+
+
+async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None:
+    binding = await db.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == purpose,
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    )
+    if binding is None or not binding.is_enabled:
+        return None
+    return binding
 
 
 _PURPOSE_LABELS = {
