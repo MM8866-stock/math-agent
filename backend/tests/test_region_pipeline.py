@@ -427,3 +427,16 @@ def test_confirm_reports_replaced_model_configuration(sessions, tmp_path, monkey
         session.commit()
         with pytest.raises(BusinessError, match="重试"):
             confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+
+
+def test_frozen_binding_reason_requires_image_support_for_vision(sessions, tmp_path, monkeypatch):
+    """纯文本绑定能用于文本识别，但不能用于视觉识别。"""
+
+    from app.services.imports.recognition import frozen_binding_reason
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        snapshot = job.stage_inputs["extract_binding"]
+        assert frozen_binding_reason(session, snapshot, images=False) is None
+        reason = frozen_binding_reason(session, snapshot, images=True)
+        assert reason is not None and "不支持图片" in reason
