@@ -54,6 +54,7 @@ def store_binary_asset(
     if suffix not in {".pdf", ".png", ".json"} or len(content) > max_bytes:
         raise ValueError("generated import asset is outside the allowed bounds")
     from app.services.imports.files import (
+        StoredUpload,
         _open_staging_file,
         _promote_staging_file,
         _sync_and_close,
