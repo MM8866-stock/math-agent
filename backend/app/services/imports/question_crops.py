@@ -11,10 +11,11 @@ import pymupdf
 
 from app.services.imports.question_regions import question_geometry
 
-PADDING = 8.0
-PREVIEW_DPI = 110
-MAX_PIXELS = 3_000_000
-MAX_IMAGE_BYTES = 6 * 1024 * 1024
+PADDING = 14.0
+PREVIEW_DPI = 170
+PAGE_PREVIEW_DPI = 130
+MAX_PIXELS = 9_000_000
+MAX_IMAGE_BYTES = 12 * 1024 * 1024
 
 
 class CropError(ValueError):
@@ -68,7 +69,7 @@ def render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
     try:
         if page_no < 1 or page_no > source.page_count:
             raise CropError("预览页码无效")
-        pixmap = source[page_no - 1].get_pixmap(dpi=72, alpha=False)
+        pixmap = source[page_no - 1].get_pixmap(dpi=PAGE_PREVIEW_DPI, alpha=False)
         if pixmap.width * pixmap.height > MAX_PIXELS:
             raise CropError("页面预览像素超出上限")
         preview = pixmap.tobytes("png")

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle2, ChevronLeft, ChevronRight,
@@ -74,12 +74,32 @@ export function CropReviewWorkspace({
   const selected = questions.find((question) => question.id === questionId) ?? questions[0]
   const selectedRegion = selected?.regions.find((region) => region.id === regionId) ?? selected?.regions[0]
   const page = pickedPage ?? selectedRegion?.page ?? 1
-  const aspect = aspects[page] ?? 3 / 4
+  const aspectFor = (pageNo: number) => aspects[pageNo] ?? 3 / 4
+  const aspect = aspectFor(page)
   const selectedPages = selected ? [...new Set(selected.regions.map((region) => region.page))].sort((a, b) => a - b) : []
   const warningCount = questions.filter((question) => question.confidence < 0.85 && !question.reviewed).length
   const pageRegions = questions.flatMap((question, index) =>
     question.regions.filter((region) => region.page === page).map((region) => ({ region, question, index })),
   )
+  // 预先量出每页宽高比，右侧裁切预览才能按真实页面比例对齐。
+  useEffect(() => {
+    if (!pageImages) return
+    let cancelled = false
+    Object.entries(pageImages).forEach(([key, url]) => {
+      const pageNo = Number(key)
+      const probe = new window.Image()
+      probe.onload = () => {
+        if (cancelled || probe.naturalWidth <= 0 || probe.naturalHeight <= 0) return
+        setAspects((previous) => (
+          previous[pageNo] ? previous : { ...previous, [pageNo]: probe.naturalWidth / probe.naturalHeight }
+        ))
+      }
+      probe.src = url
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [pageImages])
 
   function changeDraft(updater: (previous: CropDraft) => CropDraft) {
     if (locked) return
@@ -420,7 +440,7 @@ export function CropReviewWorkspace({
                     <div key={region.id} className={`rounded-lg border bg-white p-2 ${region.id === selectedRegion?.id ? 'border-blue-400' : 'border-slate-200'}`}>
                       <div className="mb-2 text-xs font-medium text-slate-600">片段 {index + 1} · 第 {region.page} 页{index > 0 && region.page !== selected.regions[index - 1].page ? '（续页）' : ''}</div>
                       {pageImages?.[region.page] ? (
-                        <div className="relative mx-auto w-full overflow-hidden border border-slate-200 bg-white shadow-sm" style={{ aspectRatio: `${region.width} / ${region.height}` }}>
+                        <div className="relative mx-auto w-full overflow-hidden border border-slate-200 bg-white shadow-sm" style={{ aspectRatio: `${region.width * aspectFor(region.page)} / ${region.height}` }}>
                           <img
                             src={pageImages[region.page]}
                             alt=""

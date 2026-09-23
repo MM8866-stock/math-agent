@@ -169,9 +169,10 @@ def _page_text_blocks(pdf_bytes: bytes) -> list[dict[str, object]]:
             width = page.rect.width or 1
             height = page.rect.height or 1
             for index, value in enumerate(page.get_text("blocks"), start=1):
-                x0, y0, x1, y1, text = value[:5]
+                x0, y0, x1, y1, text, *_rest = value
+                is_image = len(value) > 6 and int(value[6]) == 1
                 cleaned = " ".join(str(text).split())[:_MAX_BLOCK_CHARS]
-                if not cleaned:
+                if not cleaned and not is_image:
                     continue
                 blocks.append(
                     {
@@ -184,6 +185,7 @@ def _page_text_blocks(pdf_bytes: bytes) -> list[dict[str, object]]:
                             round(min(1000.0, float(y1) / height * 1000), 1),
                         ],
                         "text": cleaned,
+                        "image": bool(is_image),
                     }
                 )
                 if len(blocks) >= _MAX_BLOCKS:
@@ -227,10 +229,11 @@ async def _request_text_layout(model, blocks: list[dict]) -> dict:
 def _blocks_payload(blocks: list[dict]) -> str:
     """把文本块压进模型输入上限，仍保留每块的坐标与编号。"""
 
+    text_blocks = [block for block in blocks if str(block.get("text") or "").strip()]
     for limit in (_MAX_BLOCK_CHARS, 48, 24, 12):
         trimmed = [
             {**block, "text": str(block["text"])[:limit]}
-            for block in blocks
+            for block in text_blocks
         ]
         text = json.dumps({"blocks": trimmed}, ensure_ascii=False)
         if len(text) <= _MAX_TEXT_PAYLOAD_CHARS:
@@ -246,14 +249,13 @@ def _manifest_from_blocks(payload: dict, blocks: list[dict]) -> dict:
     raw_questions = payload.get("questions")
     if not isinstance(raw_questions, list):
         return payload
-    by_id = {str(block["id"]): block for block in blocks}
     converted: list[dict] = []
     for order, item in enumerate(raw_questions, start=1):
         if not isinstance(item, dict):
             continue
         question = dict(item)
         if not question.get("parts") and isinstance(question.get("block_ids"), list):
-            question["parts"] = _parts_from_blocks(question["block_ids"], by_id)
+            question["parts"] = _parts_from_blocks(question["block_ids"], blocks)
         question.pop("block_ids", None)
         question.setdefault("source_order", order)
         question.setdefault("question_key", f"q{order:04d}")
@@ -261,7 +263,14 @@ def _manifest_from_blocks(payload: dict, blocks: list[dict]) -> dict:
     return {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "questions": converted}
 
 
-def _parts_from_blocks(ids: list, by_id: dict[str, dict]) -> list[dict]:
+def _parts_from_blocks(ids: list, all_blocks: list[dict]) -> list[dict]:
+    by_id = {str(block["id"]): block for block in all_blocks}
+    images_by_page: dict[int, list[list[float]]] = {}
+    for block in all_blocks:
+        if block.get("image"):
+            images_by_page.setdefault(int(block["page_no"]), []).append(
+                [float(item) for item in block["rect"]]
+            )
     grouped: dict[int, list[list[float]]] = {}
     pages: list[int] = []
     for block_id in ids:
@@ -276,19 +285,46 @@ def _parts_from_blocks(ids: list, by_id: dict[str, dict]) -> list[dict]:
     parts: list[dict] = []
     for page_no in pages:
         rects = grouped[page_no]
+        merged = [
+            min(rect[0] for rect in rects),
+            min(rect[1] for rect in rects),
+            max(rect[2] for rect in rects),
+            max(rect[3] for rect in rects),
+        ]
+        # 图形没有文字块，模型点不到它们；把与题目范围重叠的图形一并扩进来。
+        for _round in range(3):
+            grown = [*merged]
+            for image in images_by_page.get(page_no, []):
+                if _overlaps(merged, image):
+                    grown = [
+                        min(grown[0], image[0]),
+                        min(grown[1], image[1]),
+                        max(grown[2], image[2]),
+                        max(grown[3], image[3]),
+                    ]
+            if grown == merged:
+                break
+            merged = grown
         parts.append(
             {
                 "page_no": page_no,
-                "rect": [
-                    min(rect[0] for rect in rects),
-                    min(rect[1] for rect in rects),
-                    max(rect[2] for rect in rects),
-                    max(rect[3] for rect in rects),
-                ],
+                "rect": merged,
                 "role": "question",
             }
         )
     return parts
+
+
+def _overlaps(left: list[float], right: list[float], margin: float = 25.0) -> bool:
+    """矩形相交（含少量容差）时返回真，容差用于把紧邻题干的图形并入。"""
+
+    return not (
+        left[2] + margin < right[0]
+        or right[2] + margin < left[0]
+        or left[3] + margin < right[1]
+        or right[3] + margin < left[1]
+    )
+
 
 def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, manifest: dict) -> None:
     job = db.get(ImportJob, attempt["job_id"], with_for_update=True)

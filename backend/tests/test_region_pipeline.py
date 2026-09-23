@@ -288,3 +288,21 @@ def test_text_layout_groups_blocks_into_valid_regions():
     assert len(second["parts"]) == 1
     parsed = parse_region_manifest(manifest, page_count=2)
     assert all(question["valid"] for question in parsed["questions"])
+
+
+def test_figure_blocks_expand_the_question_region():
+    """图形没有文字块，题干范围必须把相邻图形一并覆盖。"""
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [50.0, 100.0, 950.0, 200.0], "text": "1. 如图"},
+        {"id": "p1b2", "page_no": 1, "rect": [60.0, 210.0, 500.0, 420.0], "text": "", "image": True},
+        {"id": "p1b3", "page_no": 1, "rect": [60.0, 800.0, 500.0, 950.0], "text": "", "image": True},
+        {"id": "p1b4", "page_no": 1, "rect": [50.0, 430.0, 950.0, 520.0], "text": "2. 下一题"},
+    ]
+    manifest = _manifest_from_blocks(
+        {"questions": [{"question_no": "1", "block_ids": ["p1b1"]}]},
+        blocks,
+    )
+    assert manifest["questions"][0]["parts"] == [
+        {"page_no": 1, "rect": [50.0, 100.0, 950.0, 420.0], "role": "question"}
+    ]
