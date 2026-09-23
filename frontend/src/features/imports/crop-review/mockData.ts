@@ -37,7 +37,7 @@ export const INITIAL_DRAFT: CropDraft = {
       note: '单选题',
       confidence: 0.98,
       reviewed: true,
-      regions: [{ id: 'r-1', page: 2, x: 8, y: 17, width: 84, height: 17 }],
+      regions: [{ id: 'r-1', page: 2, x: 8, y: 19, width: 84, height: 16 }],
     },
     {
       id: 'q-2',
