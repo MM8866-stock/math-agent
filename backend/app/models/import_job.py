@@ -27,6 +27,7 @@ class ImportJobStatus(str, enum.Enum):
     cancelled = "cancelled"
     skipped_duplicate = "skipped_duplicate"
     result_deleted = "result_deleted"
+    awaiting_region_review = "awaiting_region_review"
 
 
 class ImportJobStage(str, enum.Enum):
@@ -36,6 +37,10 @@ class ImportJobStage(str, enum.Enum):
     embedding = "embedding"
     deduplicating = "deduplicating"
     routing = "routing"
+    locating_questions = "locating_questions"
+    cropping_questions = "cropping_questions"
+    awaiting_region_review = "awaiting_region_review"
+    extracting_questions = "extracting_questions"
 
 
 class ImportJob(Base):
@@ -52,7 +57,7 @@ class ImportJob(Base):
             "uq_import_jobs_one_running_per_paper",
             "paper_id",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running', 'awaiting_region_review')"),
         ),
     )
 

@@ -1,5 +1,7 @@
 """ImportJob 取消与重试控制。"""
 
+from datetime import datetime, timezone
+
 from sqlalchemy import select
 
 from app.models import (
@@ -14,8 +16,10 @@ from app.services.imports.embedding_snapshot import (
     freeze_embedding_binding_snapshot,
     replace_embedding_binding_snapshot,
 )
-from app.services.imports.llm_question_split import require_active_split_model
 from app.utils.errors import BusinessError, ErrorCode
+
+from app.services.imports.llm_question_split import require_active_split_model
+from app.services.imports.recognition import PIPELINE_REGION, pipeline_version
 
 
 async def cancel_job(db, *, job_id, identity):
@@ -24,6 +28,13 @@ async def cancel_job(db, *, job_id, identity):
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     await _assert_control_permission(db, job, identity)
     if job.status in {ImportJobStatus.succeeded, ImportJobStatus.failed, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
+        return job
+    if job.status is ImportJobStatus.awaiting_region_review:
+        job.cancel_requested = True
+        job.status = ImportJobStatus.cancelled
+        job.finished_at = datetime.now(timezone.utc)
+        db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
+        await db.commit()
         return job
     job.cancel_requested = True
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancel_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
@@ -40,11 +51,12 @@ async def retry_job(db, *, job_id, identity):
     await _assert_control_permission(db, job, identity)
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
     if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
-        if (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
+        region_job = pipeline_version(job.stage_inputs) == PIPELINE_REGION
+        if not region_job and (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
             await require_active_split_model(db)
         snapshot = await freeze_embedding_binding_snapshot(db)
         replace_embedding_binding_snapshot(job, snapshot)
-        if job.current_stage in {
+        if not region_job and job.current_stage in {
             ImportJobStage.embedding,
             ImportJobStage.deduplicating,
             ImportJobStage.routing,

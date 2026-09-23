@@ -34,6 +34,8 @@ from app.services.imports.files import (
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.services.imports.llm_question_split import require_active_split_model
+from app.services.imports.recognition import PIPELINE_REGION, freeze_region_selection, recognition_fields
+
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -175,16 +177,19 @@ async def persist_local_pdf_submission(
     upload: StoredUpload,
     metadata: LocalPdfMetadata,
     identity: Identity,
+    selection: dict | None = None,
 ) -> FileImportResponse:
     """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
     snapshot = await freeze_embedding_binding_snapshot(db)
-    await require_active_split_model(db)
+    selection = selection or {"pipeline_version": "legacy_markdown"}
+    if selection.get("pipeline_version") != PIPELINE_REGION:
+        await require_active_split_model(db)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
         source="local_upload",
-        input_payload=_batch_payload(upload, metadata, paper_title),
+        input_payload={**_batch_payload(upload, metadata, paper_title), **selection},
         discovery_status=ImportBatchDiscoveryStatus.completed,
         discovered_count=1,
         created_count=1,
@@ -223,6 +228,7 @@ async def persist_local_pdf_submission(
         stage_inputs={
             "standard_file_id": str(file_rec.id),
             "embedding_binding_snapshot": snapshot,
+            **selection,
         },
         stage_outputs={},
     )
@@ -302,9 +308,11 @@ async def submit_local_pdf(
     file: UploadFile,
     metadata: LocalPdfMetadata,
     identity: Identity,
+    recognition_mode: str | None = None,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
+    selection = await freeze_region_selection(db, recognition_mode)
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
@@ -322,6 +330,7 @@ async def submit_local_pdf(
             upload=upload,
             metadata=metadata,
             identity=identity,
+            selection=selection,
         )
         await promote_stored_upload(upload)
         await db.commit()
@@ -436,10 +445,12 @@ async def create_zjw_batch(
     auto_paginate: bool,
     identity: Identity,
     policy: ZjwBatchPolicy | None = None,
+    recognition_mode: str | None = None,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
     policy = policy or ZjwBatchPolicy()
+    selection = await freeze_region_selection(db, recognition_mode)
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
     source_request_policy = policy.payload_source_request_policy()
@@ -452,6 +463,7 @@ async def create_zjw_batch(
             "auto_paginate": auto_paginate,
             "limits": limits,
             "source_request_policy": source_request_policy,
+            **selection,
         },
         discovery_status=ImportBatchDiscoveryStatus.pending,
     )
@@ -565,7 +577,11 @@ async def _persist_zjw_paper(
         return "budget_exhausted", None
 
     snapshot = await freeze_embedding_binding_snapshot(db)
-    await require_active_split_model(db)
+    batch = await db.get(ImportBatch, batch_id)
+    payload = batch.input_payload if batch is not None and isinstance(batch.input_payload, dict) else {}
+    selection = recognition_fields(payload) if payload.get("pipeline_version") == PIPELINE_REGION else {}
+    if payload.get("pipeline_version") != PIPELINE_REGION:
+        await require_active_split_model(db)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",
@@ -596,6 +612,7 @@ async def _persist_zjw_paper(
         "source_url": paper.source_url,
         "canonical_url": paper.canonical_url,
         "embedding_binding_snapshot": snapshot,
+        **selection,
     }
     if source_request_policy is not None:
         stage_inputs["source_request_policy"] = {

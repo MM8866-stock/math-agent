@@ -41,6 +41,46 @@ def store_split_checkpoint(payload):
         size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
 
 
+def store_binary_asset(
+    content: bytes,
+    *,
+    suffix: str,
+    filename: str,
+    mime_type: str,
+    max_bytes: int,
+):
+    """按暂存、校验、提升的顺序写入不可变产物。"""
+
+    if suffix not in {".pdf", ".png", ".json"} or len(content) > max_bytes:
+        raise ValueError("generated import asset is outside the allowed bounds")
+    from app.services.imports.files import (
+        _open_staging_file,
+        _promote_staging_file,
+        _sync_and_close,
+        _write_chunk,
+    )
+    from app.utils.security import sanitize_filename
+
+    identity = uuid.uuid4()
+    final = f"{identity}{suffix}"
+    staging = f".{final}.staging"
+    file_fd = _open_staging_file(staging)
+    try:
+        _write_chunk(file_fd, content)
+    finally:
+        _sync_and_close(file_fd)
+    _promote_staging_file(staging, final)
+    return StoredUpload(
+        storage_key=f"uploads/{final}",
+        staging_name=staging,
+        final_name=final,
+        original_filename=sanitize_filename(filename),
+        mime_type=mime_type,
+        size_bytes=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+    )
+
+
 def get_or_create_artifact(
     db: Session,
     job_id: uuid.UUID,

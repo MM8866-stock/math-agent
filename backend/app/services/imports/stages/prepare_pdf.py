@@ -1197,7 +1197,11 @@ def _mark_succeeded(
     job.stage_states = states
     job.stage_outputs = outputs
     job.status = ImportJobStatus.running
-    job.current_stage = ImportJobStage.mineru
+    job.current_stage = (
+        ImportJobStage.locating_questions
+        if (job.stage_inputs or {}).get("pipeline_version") == "region-v1"
+        else ImportJobStage.mineru
+    )
     job.progress = max(job.progress, PREPARE_PDF_PROGRESS)
     job.error_code = None
     job.error_detail = None

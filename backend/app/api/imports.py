@@ -51,6 +51,7 @@ class ZjwBatchRequest(BaseModel):
     max_new_papers: int = Field(default=3, ge=1, le=3)
     request_interval_min_seconds: int = Field(default=10, ge=10, le=20)
     request_interval_max_seconds: int = Field(default=20, ge=10, le=20)
+    recognition_mode: str | None = None
 
     @field_validator("urls")
     @classmethod
@@ -173,6 +174,7 @@ async def import_local_pdf(
     exam_year: int | None = Form(None, ge=0, le=9999),
     region: str | None = Form(None, max_length=128),
     exam_type: str | None = Form(None, max_length=128),
+    recognition_mode: str | None = Form(None),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ) -> FileImportResponse:
@@ -193,6 +195,7 @@ async def import_local_pdf(
                 exam_type=exam_type,
             ),
             identity=identity,
+            recognition_mode=recognition_mode,
         )
     except BusinessError:
         raise
@@ -237,6 +240,7 @@ async def import_zjw_batch(
                 request_interval_min_seconds=request.request_interval_min_seconds,
                 request_interval_max_seconds=request.request_interval_max_seconds,
             ),
+            recognition_mode=request.recognition_mode,
         )
         dispatch_pending = False
         try:
@@ -391,3 +395,88 @@ def _zjw_batch_response(
         polling_url=f"/api/v1/imports/batches/{batch.id}",
         dispatch_pending=dispatch_pending,
     )
+
+
+class RegionManifestUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    expected_revision: int = Field(ge=1)
+    manifest: dict
+
+
+class RegionConfirmRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    expected_revision: int = Field(ge=1)
+    accepted_warnings: list[str] = Field(default_factory=list, max_length=80)
+
+
+@router.get("/{job_id}/regions")
+async def get_import_regions(
+    job_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import region_detail
+
+    return await db.run_sync(lambda sync: region_detail(sync, job_id, identity))
+
+
+@router.get("/{job_id}/pages/{page_no}/preview")
+async def get_import_page_preview(
+    job_id: uuid.UUID,
+    page_no: int,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import page_preview
+
+    content = await db.run_sync(lambda sync: page_preview(sync, job_id, page_no, identity))
+    return Response(content=content, media_type="image/png")
+
+
+@router.get("/{job_id}/regions/{question_key}/preview")
+async def get_question_crop_preview(
+    job_id: uuid.UUID,
+    question_key: str,
+    part: int = Query(0, ge=0, le=5),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import question_preview
+
+    content = await db.run_sync(
+        lambda sync: question_preview(sync, job_id, question_key, part, identity)
+    )
+    return Response(content=content, media_type="image/png")
+
+
+@router.put("/{job_id}/regions")
+async def update_import_regions(
+    job_id: uuid.UUID,
+    body: RegionManifestUpdate,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import save_regions
+
+    return await db.run_sync(
+        lambda sync: save_regions(sync, job_id, body.expected_revision, body.manifest, identity)
+    )
+
+
+@router.post("/{job_id}/regions/confirm")
+async def confirm_import_regions(
+    job_id: uuid.UUID,
+    body: RegionConfirmRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import confirm_regions
+
+    result = await db.run_sync(
+        lambda sync: confirm_regions(
+            sync, job_id, body.expected_revision, body.accepted_warnings, identity
+        )
+    )
+    if result.get("dispatched"):
+        try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
+    return result

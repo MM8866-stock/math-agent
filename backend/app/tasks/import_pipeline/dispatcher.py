@@ -10,13 +10,15 @@ from sqlalchemy import delete
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
 from app.services.imports.stages.embed import run_embedding
+from app.services.imports.stages.extract import run_extracting_questions
+from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded, prepare_standard_pdf
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
-_RUNNERS = {"preparing_pdf": prepare_standard_pdf, "mineru": run_mineru, "splitting": run_split, "embedding": run_embedding, "routing": run_route}
+_RUNNERS = {"preparing_pdf": prepare_standard_pdf, "mineru": run_mineru, "splitting": run_split, "embedding": run_embedding, "routing": run_route, "locating_questions": run_locating_questions, "extracting_questions": run_extracting_questions}
 
 
 def next_stage(stage: str | None, *, status: str | None = None) -> str | None:
@@ -40,6 +42,10 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         _cancel(db, job)
         db.commit()
         return False
+    if job.status is ImportJobStatus.awaiting_region_review:
+        db.commit()
+        return False
+
     stage = job.current_stage.value if job.current_stage else "preparing_pdf"
     if stage == "deduplicating":
         _complete_deduplicating(db, job)

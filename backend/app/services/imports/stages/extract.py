@@ -1,0 +1,257 @@
+"""确认裁剪后按冻结路径逐题识别，并一次性发布候选题。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import hashlib
+import json
+import os
+import uuid
+
+from sqlalchemy import delete
+from sqlalchemy.orm import Session
+
+from app.models import (
+    AuditEvent,
+    CandidateStatus,
+    File,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ProcessingArtifact,
+    QuestionCandidate,
+    QuestionType,
+)
+from app.services.imports.recognition import MODE_VISION, load_frozen_model, pipeline_version, PIPELINE_REGION
+from app.services.imports.stages.layout import _json_content, _run_async
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
+from app.services.settings.model_providers import get_model_http_gateway
+
+
+def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) -> None:
+    """逐题识别。任一题失败只保留该题错误，不发布半份候选题。"""
+
+    attempt = _claim(db, job_id)
+    if attempt is None:
+        return
+    job = db.get(ImportJob, job_id)
+    regions = (job.stage_outputs or {}).get("regions") if job else None
+    if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
+        _fail(db, attempt, "REGION_NOT_CONFIRMED", "裁剪清单尚未确认")
+        return
+    manifest = _manifest(db, regions)
+    mode = (job.stage_inputs or {}).get("recognition_mode")
+    results: list[dict] = []
+    progress = dict(((job.stage_states or {}).get("extracting_questions") or {}).get("questions") or {})
+    for question in manifest["questions"]:
+        if not question.get("valid"):
+            _fail(db, attempt, "REGION_INVALID", "确认清单仍包含无效区域")
+            return
+        key = question["question_key"]
+        saved = progress.get(key) or {}
+        if saved.get("status") == "succeeded" and saved.get("revision") == regions["revision"]:
+            results.append(saved["result"])
+            continue
+        try:
+            result = _extract_one(db, job, question, regions, mode, extractor)
+        except Exception as exc:
+            progress[key] = {"status": "failed", "revision": regions["revision"], "message": str(exc)}
+            _remember(db, attempt, progress, failed_key=key, message=str(exc))
+            return
+        progress[key] = {"status": "succeeded", "revision": regions["revision"], "result": result}
+        results.append(result)
+    _publish_candidates(db, attempt, results, mode, regions)
+
+
+def _extract_one(db, job, question, regions, mode, extractor) -> dict:
+    crop = (regions.get("crops") or {}).get(question["question_key"]) or {}
+    pdf = _artifact_bytes(db, crop.get("pdf_artifact_id"))
+    images = [_artifact_bytes(db, artifact_id) for artifact_id in crop.get("preview_artifact_ids") or []]
+    if extractor is not None:
+        result = extractor(question, images, pdf, mode)
+    elif mode == MODE_VISION:
+        result = _run_async(_vision_extract(db, job, question, images))
+    else:
+        result = _mineru_extract(db, job, question, pdf)
+    return _validated_result(question, result, crop)
+
+
+def _validated_result(question: dict, result: dict, crop: dict) -> dict:
+    if not isinstance(result, dict):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True)
+    stem = result.get("stem_markdown") if isinstance(result.get("stem_markdown"), str) else ""
+    options = result.get("options") if isinstance(result.get("options"), list) else []
+    problems = result.get("problems") if isinstance(result.get("problems"), list) else []
+    if not stem:
+        problems = [*problems, "missing_stem"]
+    return {
+        "question_key": question["question_key"],
+        "source_order": question["source_order"],
+        "question_no": result.get("question_no") or question.get("question_no"),
+        "stem_markdown": stem,
+        "options": [item for item in options if isinstance(item, dict)],
+        "answer": result.get("answer") if isinstance(result.get("answer"), str) else "",
+        "solution": result.get("solution") if isinstance(result.get("solution"), str) else "",
+        "formulas": result.get("formulas") if isinstance(result.get("formulas"), list) else [],
+        "figure_refs": result.get("figure_refs") if isinstance(result.get("figure_refs"), list) else [],
+        "problems": [str(item) for item in problems],
+        "parts": question["parts"],
+        "crop": crop,
+    }
+
+
+async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
+    import base64
+
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
+    content: list[dict[str, object]] = [{
+        "type": "text",
+        "text": "只转写这些裁剪图片中可见的一道题，缺失字段留空，返回 JSON。",
+    }]
+    for image in images:
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")},
+        })
+    payload = await get_model_http_gateway().chat(
+        api_url=model.api_url,
+        api_key=model.api_key,
+        model=model.model_name,
+        messages=[{"role": "user", "content": content}],
+        temperature=0,
+        top_p=1,
+        max_output_tokens=model.max_output_tokens,
+        response_format="json_object",
+        api_path=model.api_path,
+        timeout_seconds=model.timeout_seconds,
+        api_style=model.api_style,
+        custom_headers=model.custom_headers,
+    )
+    return _json_content(payload)
+
+
+def _mineru_extract(db, job, question, pdf: bytes) -> dict:
+    raise ImportStageError(
+        "MINERU_QUESTION_FAILED",
+        f"题目 {question['question_key']} 的 MinerU 解析尚未完成",
+        retryable=True,
+    )
+
+
+def _publish_candidates(db, attempt, results, mode, regions) -> None:
+    job = db.get(ImportJob, attempt["job_id"], with_for_update=True)
+    if job is None or job.cancel_requested:
+        db.commit()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
+    db.execute(delete(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id))
+    for result in results:
+        stem = result["stem_markdown"] or "（题干未识别）"
+        problems = result["problems"]
+        db.add(QuestionCandidate(
+            import_job_id=job.id,
+            source_order=result["source_order"],
+            question_no=result["question_no"],
+            page_range={"pages": [part["page_no"] for part in result["parts"]]},
+            split_evidence={
+                "question_key": result["question_key"],
+                "revision": regions["revision"],
+                "recognition_mode": mode,
+                "regions": result["parts"],
+                "crop_pdf_artifact_id": result["crop"].get("pdf_artifact_id"),
+                "preview_artifact_ids": result["crop"].get("preview_artifact_ids") or [],
+                "source_sha256": regions.get("source_sha256"),
+            },
+            question_type=QuestionType.choice if result["options"] else QuestionType.subjective,
+            stem_text=stem,
+            options_json={"options": result["options"]} if result["options"] else None,
+            answer_text=result["answer"] or None,
+            solution_text=result["solution"] or None,
+            formulas={"items": result["formulas"]} if result["formulas"] else None,
+            figures={"items": result["crop"].get("preview_artifact_ids") or []} if result["figure_refs"] else None,
+            content_fingerprint=hashlib.sha256(f"{result['question_key']}\n{stem}".encode()).hexdigest(),
+            confidence=Decimal("0.8000") if not problems else Decimal("0.4000"),
+            hard_gate_failed=bool(problems),
+            status=CandidateStatus.review_required if problems else CandidateStatus.processing,
+            splitting_metrics={"recognition_mode": mode, "problems": problems},
+        ))
+    states = dict(job.stage_states or {})
+    states["extracting_questions"] = {"status": "succeeded", "progress": 1, "question_count": len(results)}
+    job.stage_states = states
+    job.current_stage = ImportJobStage.embedding
+    job.status = ImportJobStatus.running
+    job.progress = max(job.progress, Decimal("0.5500"))
+    job.error_code = None
+    job.error_detail = None
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.questions_extracted", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"question_count": len(results), "recognition_mode": mode}))
+    db.commit()
+
+
+def _claim(db: Session, job_id: uuid.UUID):
+    job = db.get(ImportJob, job_id, with_for_update=True)
+    if job is None or pipeline_version(job.stage_inputs) != PIPELINE_REGION:
+        db.commit()
+        return None
+    if job.cancel_requested:
+        job.status = ImportJobStatus.cancelled
+        job.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        return None
+    if job.current_stage != ImportJobStage.extracting_questions:
+        db.commit()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
+    job.status = ImportJobStatus.running
+    db.commit()
+    return {"job_id": job_id}
+
+
+def _manifest(db, regions: dict) -> dict:
+    artifact = db.get(ProcessingArtifact, uuid.UUID(str(regions["manifest_artifact_id"])))
+    content = _artifact_bytes(db, artifact.id if artifact else None)
+    manifest = json.loads(content)
+    if not isinstance(manifest, dict):
+        raise ImportStageError("REGION_MANIFEST_INVALID", "裁剪清单无效", retryable=False)
+    return manifest
+
+
+def _artifact_bytes(db, artifact_id) -> bytes:
+    artifact = db.get(ProcessingArtifact, uuid.UUID(str(artifact_id)))
+    file_rec = db.get(File, artifact.file_id) if artifact else None
+    if file_rec is None:
+        raise ImportStageError("CROP_ARTIFACT_MISSING", "裁剪产物不存在", retryable=False)
+    file_fd = _open_file_record(file_rec)
+    try:
+        chunks = []
+        while chunk := os.read(file_fd, 1024 * 1024):
+            chunks.append(chunk)
+    finally:
+        os.close(file_fd)
+    content = b"".join(chunks)
+    if hashlib.sha256(content).hexdigest() != file_rec.sha256:
+        raise ImportStageError("CROP_ARTIFACT_CHANGED", "裁剪产物已变化", retryable=False)
+    return content
+
+
+def _remember(db, attempt, progress, *, failed_key: str, message: str) -> None:
+    db.rollback()
+    job = db.get(ImportJob, attempt["job_id"], with_for_update=True)
+    if job is None:
+        db.commit()
+        return
+    states = dict(job.stage_states or {})
+    states["extracting_questions"] = {"status": "failed", "questions": progress}
+    job.stage_states = states
+    job.status = ImportJobStatus.failed
+    job.current_stage = ImportJobStage.extracting_questions
+    job.error_code = "QUESTION_EXTRACT_FAILED"
+    job.error_detail = {"message": message, "question_key": failed_key, "retryable": True}
+    job.finished_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def _fail(db, attempt, code: str, message: str) -> None:
+    _remember(db, attempt, {}, failed_key="", message=message)
+    job = db.get(ImportJob, attempt["job_id"])
+    if job is not None:
+        job.error_code = code
+        db.commit()

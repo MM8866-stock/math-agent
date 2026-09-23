@@ -568,12 +568,22 @@ def _chat_path(api_style: str, model: str, api_key: str) -> str:
 def _chat_payload(
     api_style: str,
     model: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, object]],
     temperature: float,
     top_p: float,
     max_output_tokens: int,
     response_format: str,
 ) -> dict[str, object]:
+    if any(not isinstance(message.get("content"), str) for message in messages):
+        return _multimodal_chat_payload(
+            api_style,
+            model,
+            messages,
+            temperature,
+            top_p,
+            max_output_tokens,
+            response_format,
+        )
     if api_style == "responses":
         payload: dict[str, object] = {
             "model": model,
@@ -620,6 +630,118 @@ def _chat_payload(
     if response_format == "json_object":
         payload["response_format"] = {"type": "json_object"}
     return payload
+
+def _multimodal_chat_payload(
+    api_style: str,
+    model: str,
+    messages: list[dict[str, object]],
+    temperature: float,
+    top_p: float,
+    max_output_tokens: int,
+    response_format: str,
+) -> dict[str, object]:
+    """把文本加图片消息转换成当前服务商的请求体。字符串消息仍走原路径。"""
+
+    styled = [_style_multimodal_message(api_style, message) for message in messages]
+    if api_style == "google_generative_ai":
+        config: dict[str, object] = {
+            "temperature": temperature,
+            "topP": top_p,
+            "maxOutputTokens": max_output_tokens,
+        }
+        if response_format == "json_object":
+            config["responseMimeType"] = "application/json"
+        return {
+            "contents": [
+                {
+                    "role": "model" if item["role"] == "assistant" else "user",
+                    "parts": item["parts"],
+                }
+                for item in styled
+            ],
+            "generationConfig": config,
+        }
+    if api_style == "responses":
+        payload: dict[str, object] = {
+            "model": model,
+            "input": styled,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_output_tokens": max_output_tokens,
+        }
+        if response_format == "json_object":
+            payload["text"] = {"format": {"type": "json_object"}}
+        return payload
+    if api_style == "anthropic_messages":
+        return {
+            "model": model,
+            "messages": styled,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_output_tokens,
+        }
+    payload = {
+        "model": model,
+        "messages": styled,
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_output_tokens,
+        "stream": False,
+    }
+    if response_format == "json_object":
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
+def _style_multimodal_message(api_style: str, message: dict[str, object]) -> dict[str, object]:
+    role = str(message.get("role") or "user")
+    content = message.get("content")
+    parts = content if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
+    if api_style == "google_generative_ai":
+        return {"role": role, "parts": [_google_part(part) for part in parts]}
+    if api_style == "anthropic_messages":
+        return {"role": role, "content": [_anthropic_part(part) for part in parts]}
+    if api_style == "responses":
+        return {"role": role, "content": [_responses_part(part) for part in parts]}
+    return {"role": role, "content": parts}
+
+
+def _image_data_url(part: object) -> tuple[str, str]:
+    if not isinstance(part, dict):
+        raise ValueError("invalid_image_content")
+    image = part.get("image_url")
+    url = image.get("url") if isinstance(image, dict) else None
+    if not isinstance(url, str) or not url.startswith("data:") or "," not in url:
+        raise ValueError("invalid_image_content")
+    header, data = url.split(",", 1)
+    mime = header[5:].split(";", 1)[0]
+    if mime not in {"image/png", "image/jpeg", "image/webp"} or len(data) > 8 * 1024 * 1024:
+        raise ValueError("invalid_image_content")
+    return mime, data
+
+
+def _google_part(part: object) -> dict[str, object]:
+    if isinstance(part, dict) and part.get("type") == "text":
+        return {"text": str(part.get("text") or "")}
+    mime, data = _image_data_url(part)
+    return {"inline_data": {"mime_type": mime, "data": data}}
+
+
+def _anthropic_part(part: object) -> dict[str, object]:
+    if isinstance(part, dict) and part.get("type") == "text":
+        return {"type": "text", "text": str(part.get("text") or "")}
+    mime, data = _image_data_url(part)
+    return {"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
+
+
+def _responses_part(part: object) -> dict[str, object]:
+    if isinstance(part, dict) and part.get("type") == "text":
+        return {"type": "input_text", "text": str(part.get("text") or "")}
+    _mime, data_url = _image_data_url(part)
+    image = part.get("image_url") if isinstance(part, dict) else None
+    url = image.get("url") if isinstance(image, dict) else ""
+    del data_url
+    return {"type": "input_image", "image_url": url}
 
 
 def _normalize_chat_payload(payload: object, api_style: str, model: str) -> object:
@@ -984,7 +1106,7 @@ class ModelProviderHttpGateway:
         api_url: str,
         api_key: str,
         model: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, object]],
         temperature: float = 0.0,
         top_p: float = 1.0,
         max_output_tokens: int = 4096,
