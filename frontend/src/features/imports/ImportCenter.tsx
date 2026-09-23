@@ -1,6 +1,6 @@
 'use client'
 
-import { Plus, RefreshCw } from 'lucide-react'
+import { Crop, Plus, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -507,7 +507,14 @@ export function ImportCenter() {
           <h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">导入中心</h1>
           <p className="mt-2 text-sm text-slate-600">任务在后台持续执行，可随时查看阶段、取消或重试。</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/imports/crop-review"
+            className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100"
+          >
+            <Crop aria-hidden="true" className="size-4" />
+            裁剪校对演示
+          </Link>
           <button
             type="button"
             disabled={controlsDisabled}
