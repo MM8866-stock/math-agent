@@ -94,3 +94,14 @@ def test_legacy_pipeline_stays_on_mineru():
     assert pipeline_version({}) == "legacy_markdown"
     assert stage_after_prepare({}) is ImportJobStage.mineru
     assert stage_after_prepare({"pipeline_version": "region-v1"}) is ImportJobStage.locating_questions
+
+
+def test_reasoning_bindings_get_a_large_output_budget():
+    """推理模型的思考会占用输出预算，预算太小会只返回空正文。"""
+
+    from app.services.imports.recognition import _output_tokens
+
+    assert _output_tokens({"supports_reasoning": True, "max_output_tokens": 4096}) == 32768
+    assert _output_tokens({"max_output_tokens": 2048}) == 2048
+    assert _output_tokens({}) == 4096
+    assert _output_tokens({"max_output_tokens": "bad"}) == 4096

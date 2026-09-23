@@ -135,13 +135,25 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         model_name=binding.model_name,
         temperature=0,
         top_p=1,
-        max_output_tokens=4096,
+        max_output_tokens=_output_tokens(parameters),
         timeout_seconds=float(parameters.get("timeout_seconds") or 120),
         max_attempts=1,
-        max_input_chars=24000,
+        max_input_chars=int(parameters.get("max_input_chars") or 24000),
         response_format="json_object",
         api_path=str(parameters.get("api_path") or "/chat/completions"),
     )
+
+
+def _output_tokens(parameters: dict) -> int:
+    """推理模型会先消耗输出预算；预算太小会只返回空正文（上游报 502）。"""
+
+    if parameters.get("supports_reasoning") is True:
+        return 32768
+    try:
+        value = int(parameters.get("max_output_tokens") or 4096)
+    except (TypeError, ValueError):
+        return 4096
+    return max(256, min(value, 32768))
 
 
 async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> dict[str, object]:
