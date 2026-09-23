@@ -1,106 +1,185 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   confirmImportRegions,
   getImportPagePreview,
   getImportRegions,
+  saveImportRegions,
   type RegionDetailDto,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import { CropReviewWorkspace, type CropNotice } from './CropReviewWorkspace'
+import { draftFromRegions, regionsFromDraft, warningsToAccept } from './regionDraft'
+import type { CropDraft } from './mockData'
 
+/** 原页缩略图按需加载，避免一次任务取回几十页图片。 */
+const MAX_PREVIEW_PAGES = 12
+
+type JsonQuestion = Record<string, unknown>
 
 export function CropReviewJob({ jobId }: { jobId: string }) {
   const [detail, setDetail] = useState<RegionDetailDto | null>(null)
-  const [pageUrl, setPageUrl] = useState<string | null>(null)
-  const [accepted, setAccepted] = useState<string[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [message, setMessage] = useState<string | null>(null)
+  const [draft, setDraft] = useState<CropDraft | null>(null)
+  const [savedSnapshot, setSavedSnapshot] = useState('')
+  const [pageImages, setPageImages] = useState<Record<number, string>>({})
+  const [notice, setNotice] = useState<CropNotice | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const objectUrls = useRef<string[]>([])
+
+  const applyDetail = useCallback((next: RegionDetailDto) => {
+    const mode = next.recognition_mode === 'vision_llm' ? 'vision' : 'mineru'
+    const built = draftFromRegions(next.questions as unknown as JsonQuestion[], mode)
+    setDetail(next)
+    setDraft(built)
+    setSavedSnapshot(JSON.stringify(built))
+  }, [])
+
+  const load = useCallback(async () => {
+    try {
+      applyDetail(await getImportRegions(jobId))
+      setLoadError(null)
+    } catch (reason) {
+      setLoadError(toErrorView(reason).message)
+    }
+  }, [jobId, applyDetail])
 
   useEffect(() => {
     let cancelled = false
     getImportRegions(jobId)
-      .then((result) => {
-        if (!cancelled) setDetail(result)
+      .then((next) => {
+        if (cancelled) return
+        applyDetail(next)
+        setLoadError(null)
       })
       .catch((reason) => {
-        if (!cancelled) setError(toErrorView(reason).message)
+        if (!cancelled) setLoadError(toErrorView(reason).message)
       })
     return () => {
       cancelled = true
     }
-  }, [jobId])
+  }, [jobId, applyDetail])
+
+  useEffect(() => () => {
+    objectUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    objectUrls.current = []
+  }, [])
+
+  const pageCount = useMemo(() => {
+    if (!detail) return 1
+    const pages = detail.questions.flatMap((question) => question.parts.map((part) => part.page_no))
+    return Math.max(1, ...pages)
+  }, [detail])
+
+  const previewPages = Math.min(pageCount, MAX_PREVIEW_PAGES)
 
   useEffect(() => {
-    let url: string | null = null
+    if (!detail) return
     let cancelled = false
-    getImportPagePreview(jobId, 1)
-      .then((blob) => {
-        url = URL.createObjectURL(blob)
-        if (!cancelled) setPageUrl(url)
-      })
-      .catch(() => {
-        if (!cancelled) setPageUrl(null)
-      })
+    const hydrate = async () => {
+      for (let page = 1; page <= previewPages; page += 1) {
+        if (cancelled) return
+        try {
+          const blob = await getImportPagePreview(jobId, page)
+          const url = URL.createObjectURL(blob)
+          if (cancelled) {
+            URL.revokeObjectURL(url)
+            return
+          }
+          objectUrls.current.push(url)
+          setPageImages((previous) => ({ ...previous, [page]: url }))
+        } catch {
+          // 单页预览失败不阻塞校对，缺图时界面回落到内置示意图。
+        }
+      }
+    }
+    void hydrate()
     return () => {
       cancelled = true
-      if (url) URL.revokeObjectURL(url)
     }
-  }, [jobId])
+  }, [detail, jobId, previewPages])
 
-  const confirm = async () => {
-    if (!detail) return
+  const dirty = draft !== null && JSON.stringify(draft) !== savedSnapshot
+  const confirmed = detail !== null && detail.confirmed_revision === detail.revision
+  const locked = detail === null || detail.status !== 'awaiting_region_review'
+
+  const changeDraft = useCallback((next: CropDraft) => {
+    setDraft(next)
+    setNotice(null)
+  }, [])
+
+  async function save() {
+    if (!detail || !draft) return
     setBusy(true)
-    setError(null)
+    setNotice(null)
     try {
-      const result = await confirmImportRegions(detail.job_id, detail.revision, accepted)
-      setMessage(result.dispatched ? '已确认，开始逐题识别。' : '该修订已经确认。')
+      const manifest = {
+        schema_version: 'question-regions-v1',
+        questions: regionsFromDraft(draft, detail.questions as unknown as JsonQuestion[]),
+      }
+      const next = await saveImportRegions(jobId, detail.revision, manifest)
+      applyDetail(next)
+      setNotice({ kind: 'success', text: `裁剪修订 v${next.revision} 已保存，逐题裁图已重新生成。` })
     } catch (reason) {
-      setError(toErrorView(reason).message)
+      setNotice({ kind: 'error', text: toErrorView(reason).message })
     } finally {
       setBusy(false)
     }
   }
 
-  if (error && !detail) return <main className="p-6 text-sm text-red-700">{error}</main>
-  if (!detail) return <main className="p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
+  async function confirm() {
+    if (!detail || !draft) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const accepted = warningsToAccept(draft, detail.questions as unknown as JsonQuestion[])
+      const result = await confirmImportRegions(jobId, detail.revision, accepted)
+      setNotice({
+        kind: 'success',
+        text: result.dispatched ? '已确认裁剪，开始逐题识别。' : '该修订已经确认过，无需重复提交。',
+      })
+      await load()
+    } catch (reason) {
+      setNotice({ kind: 'error', text: toErrorView(reason).message })
+    } finally {
+      setBusy(false)
+    }
+  }
 
+  if (loadError && !detail) {
+    return (
+      <main className="mx-auto max-w-3xl p-6">
+        <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{loadError}</p>
+      </main>
+    )
+  }
+  if (!detail || !draft) {
+    return <main className="mx-auto max-w-3xl p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
+  }
+
+  const modeLabel = detail.recognition_mode === 'mineru_llm' ? 'MinerU + LLM' : '视觉 LLM'
   return (
-    <main className="mx-auto grid max-w-6xl gap-6 p-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-      <section className="rounded-2xl border border-slate-200 bg-white p-4">
-        <h1 className="text-xl font-semibold text-slate-950">裁剪校对</h1>
-        <p className="mt-1 text-sm text-slate-600">修订 {detail.revision} · {detail.recognition_mode === 'mineru_llm' ? 'MinerU + LLM' : '视觉 LLM'}</p>
-        {pageUrl ? <img src={pageUrl} alt="第 1 页原页预览" className="mt-4 w-full rounded-xl border border-slate-200" /> : null}
-      </section>
-      <section className="space-y-3">
-        {detail.questions.map((question) => (
-          <article key={question.question_key} className="rounded-xl border border-slate-200 bg-white p-3 text-sm">
-            <p className="font-medium">第 {question.source_order} 题 · {question.question_key}</p>
-            <p className="text-slate-500">{question.parts.map((part) => `第 ${part.page_no} 页`).join('，') || '无有效片段'}</p>
-            {question.errors.length ? <p className="text-red-700">需修正：{question.errors.join('、')}</p> : null}
-            {question.warnings.includes('low_confidence') ? (
-              <label className="mt-2 flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={accepted.includes(`${question.question_key}:low_confidence`)}
-                  onChange={(event) => {
-                    const token = `${question.question_key}:low_confidence`
-                    setAccepted((current) => event.target.checked ? [...current, token] : current.filter((item) => item !== token))
-                  }}
-                />
-                接受低置信区域
-              </label>
-            ) : null}
-          </article>
-        ))}
-        {error ? <p className="text-sm text-red-700">{error}</p> : null}
-        {message ? <p className="text-sm text-emerald-700">{message}</p> : null}
-        <button type="button" disabled={busy || detail.errors.length > 0 || detail.status !== 'awaiting_region_review'} onClick={() => void confirm()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
-          确认并开始识别
-        </button>
-      </section>
-    </main>
+    <CropReviewWorkspace
+      draft={draft}
+      pageCount={pageCount}
+      pageImages={previewPages > 0 ? pageImages : undefined}
+      title="裁剪校对"
+      subtitle={`${detail.questions.length} 道题 · 裁剪修订 v${detail.revision} · ${modeLabel}${previewPages < pageCount ? ` · 仅预览前 ${previewPages} 页` : ''}`}
+      footerNote="保存后由服务端按新坐标重新生成逐题 PDF 和图片；确认前不会调用逐题识别。"
+      notice={notice}
+      dirty={dirty}
+      confirmed={confirmed}
+      busy={busy}
+      locked={locked}
+      modeLocked
+      onDraftChange={changeDraft}
+      onSave={() => void save()}
+      onConfirm={() => void confirm()}
+      onReset={() => void load()}
+      resetLabel="恢复模型建议"
+      extraFooter={locked && !confirmed ? <p className="mt-1 text-amber-700">任务当前状态为 {detail.status}，不能修改裁剪。</p> : null}
+    />
   )
 }

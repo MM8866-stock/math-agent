@@ -148,6 +148,18 @@ export interface RegionDetailDto {
   low_confidence: string[]
 }
 
+
+export async function saveImportRegions(
+  jobId: string,
+  expectedRevision: number,
+  manifest: Record<string, unknown>,
+) {
+  const { data } = await api.put<RegionDetailDto>(`/imports/${jobId}/regions`, {
+    expected_revision: expectedRevision,
+    manifest,
+  })
+  return data
+}
 export async function getImportRegions(jobId: string) {
   const { data } = await api.get<RegionDetailDto>(`/imports/${jobId}/regions`)
   return data
