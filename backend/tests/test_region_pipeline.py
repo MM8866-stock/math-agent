@@ -1,0 +1,216 @@
+"""先裁题流水线的区域、确认和逐题发布测试。"""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+
+import pymupdf
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.api.dependencies import Identity, UserRole
+from app.config import settings
+from app.models import (
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    ProcessingArtifact,
+    QuestionCandidate,
+)
+from app.services.imports.question_crops import crop_question
+from app.services.imports.region_review import confirm_regions, save_regions
+from app.services.imports.stages.extract import run_extracting_questions
+from app.services.imports.stages.layout import run_locating_questions
+from app.services.settings.model_providers import _chat_payload
+from app.tasks.import_pipeline.dispatcher import run_import_job
+from app.utils.errors import BusinessError
+from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+
+
+ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
+
+
+def _colored_pdf() -> bytes:
+    stream = b"1 0 0 rg 0 0 200 220 re f\n0 1 0 rg 0 220 200 180 re f\n"
+    return b"".join((
+        b"%PDF-1.4\n",
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+        b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n",
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 400]/Contents 4 0 R>>endobj\n",
+        f"4 0 obj<</Length {len(stream)}>>stream\n".encode() + stream + b"endstream\nendobj\n",
+        b"trailer<</Root 1 0 R>>\n%%EOF\n",
+    ))
+
+
+def _manifest() -> dict:
+    return {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {
+                "question_key": "q0001",
+                "source_order": 1,
+                "question_no": "1",
+                "confidence": 0.95,
+                "parts": [{"page_no": 1, "rect": [0, 0, 1000, 400], "role": "question"}],
+            },
+            {
+                "question_key": "q0002",
+                "source_order": 2,
+                "question_no": "2",
+                "confidence": 0.5,
+                "parts": [{"page_no": 1, "rect": [0, 600, 1000, 1000], "role": "question"}],
+            },
+        ],
+    }
+
+
+def _center(image: bytes) -> tuple[int, int, int]:
+    document = pymupdf.open(stream=image, filetype="png")
+    try:
+        pixmap = document[0].get_pixmap()
+        return pixmap.pixel(pixmap.width // 2, pixmap.height // 2)[:3]
+    finally:
+        document.close()
+
+
+def test_crop_keeps_only_the_requested_color_region():
+    pdf = _colored_pdf()
+    _top_pdf, top_images = crop_question(pdf, _manifest()["questions"][0]["parts"])
+    _bottom_pdf, bottom_images = crop_question(pdf, _manifest()["questions"][1]["parts"])
+    top_red, top_green, _top_blue = _center(top_images[0])
+    bottom_red, bottom_green, _bottom_blue = _center(bottom_images[0])
+    assert top_green > top_red
+    assert bottom_red > bottom_green
+
+
+def test_text_chat_payload_is_unchanged_but_images_use_multimodal_content():
+    text = _chat_payload("chat_completions", "demo", [{"role": "user", "content": "只返回 JSON"}], 0, 1, 100, "json_object")
+    assert text["messages"] == [{"role": "user", "content": "只返回 JSON"}]
+    image = _chat_payload(
+        "chat_completions",
+        "demo",
+        [{"role": "user", "content": [
+            {"type": "text", "text": "定位"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,aaaa"}},
+        ]}],
+        0, 1, 100, "json_object",
+    )
+    assert image["messages"][0]["content"][1]["type"] == "image_url"
+
+
+@pytest.fixture
+def sessions(setup_database):
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def _seed(session, tmp_path, monkeypatch) -> ImportJob:
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    content = _colored_pdf()
+    name = f"{uuid.uuid4()}.pdf"
+    (tmp_path / "uploads").mkdir()
+    (tmp_path / "uploads" / name).write_bytes(content)
+    file_rec = File(
+        storage_key=f"uploads/{name}",
+        original_filename="sample.pdf",
+        mime_type="application/pdf",
+        size_bytes=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+        file_type="standard_pdf",
+    )
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(
+        paper_title="裁剪样本",
+        source_provider="local_upload",
+        content_hash=uuid.uuid4().hex,
+    )
+    session.add_all([file_rec, batch, paper])
+    session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.locating_questions,
+        stage_states={},
+        stage_inputs={"pipeline_version": "region-v1", "recognition_mode": "vision_llm"},
+        stage_outputs={},
+    )
+    session.add(job)
+    session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job.id,
+        file_id=file_rec.id,
+        stage=ImportJobStage.preparing_pdf,
+        artifact_type="standard_pdf",
+        artifact_version="test",
+        checksum=file_rec.sha256,
+    )
+    session.add(artifact)
+    session.flush()
+    job.stage_outputs = {"preparing_pdf": {"artifact_id": str(artifact.id)}}
+    session.commit()
+    return job
+
+
+def test_review_waits_for_confirmation_and_rejects_incomplete_warnings(sessions, tmp_path, monkeypatch):
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        assert job.status is ImportJobStatus.awaiting_region_review
+        assert run_import_job(session, job.id) is False
+        session.refresh(job)
+        assert job.status is ImportJobStatus.awaiting_region_review
+        with pytest.raises(BusinessError, match="低置信"):
+            confirm_regions(session, job.id, 1, [], ADMIN)
+
+
+def test_stale_region_save_does_not_overwrite_the_newer_revision(sessions, tmp_path, monkeypatch):
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+    with sessions() as first, sessions() as second:
+        updated = _manifest()
+        updated["questions"][0]["parts"][0]["rect"] = [0, 0, 1000, 350]
+        save_regions(first, job.id, 1, updated, ADMIN)
+        with pytest.raises(BusinessError, match="重新加载"):
+            save_regions(second, job.id, 1, _manifest(), ADMIN)
+
+
+def test_confirmed_extraction_publishes_only_after_every_question_succeeds(sessions, tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    def extract(question, images, _pdf, mode):
+        calls.append(question["question_key"])
+        assert mode == "vision_llm"
+        assert images and images[0].startswith(b"\x89PNG")
+        if question["question_key"] == "q0002" and calls.count("q0002") == 1:
+            raise RuntimeError("第二题暂时失败")
+        return {"stem_markdown": question["question_key"], "answer": "A"}
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        assert confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)["dispatched"] is True
+        assert confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)["dispatched"] is False
+        run_extracting_questions(session, job.id, extractor=extract)
+        session.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_detail["question_key"] == "q0002"
+        assert session.scalar(select(QuestionCandidate.id).where(QuestionCandidate.import_job_id == job.id)) is None
+        run_extracting_questions(session, job.id, extractor=extract)
+        rows = list(session.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)))
+        assert sorted(row.question_no for row in rows) == ["1", "2"]
+        assert calls == ["q0001", "q0002", "q0002"]
