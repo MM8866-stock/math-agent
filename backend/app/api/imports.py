@@ -117,6 +117,18 @@ async def list_jobs(
     return {**result, "page": page, "page_size": page_size}
 
 
+@router.get("/recognition-options")
+async def get_recognition_options(
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """新建导入时先说明每条逐题识别路径是否可用。"""
+
+    from app.services.imports.recognition import describe_recognition_options
+
+    return await describe_recognition_options(db)
+
+
 @router.get("/{job_id}")
 async def import_job_detail(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     return await get_import_job(db, job_id)

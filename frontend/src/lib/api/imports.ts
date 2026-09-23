@@ -183,3 +183,24 @@ export async function getImportPagePreview(jobId: string, pageNo: number) {
   })
   return data
 }
+
+
+export interface RecognitionModeOptionDto {
+  value: 'vision_llm' | 'mineru_llm'
+  label: string
+  available: boolean
+  reason: string | null
+  model_name: string | null
+  shared: boolean
+}
+
+export interface RecognitionOptionsDto {
+  layout: { available: boolean; reason: string | null; model_name: string | null; shared: boolean }
+  modes: RecognitionModeOptionDto[]
+  default_mode: 'vision_llm' | 'mineru_llm' | null
+}
+
+export async function getRecognitionOptions() {
+  const { data } = await api.get<RecognitionOptionsDto>('/imports/recognition-options')
+  return data
+}

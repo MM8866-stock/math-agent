@@ -82,7 +82,7 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None) -> dict[st
     if mode == MODE_VISION and extract.get("supports_images") is not True:
         raise BusinessError(
             ErrorCode.RECOGNITION_MODEL_UNAVAILABLE,
-            "视觉识别需要支持图片的模型；当前可共用的切题模型只支持文本，请改选 MinerU + LLM",
+            "视觉识别需要支持图片的模型，请改选 MinerU + LLM，或在模型设置中绑定支持图片的模型",
         )
     return {
         "pipeline_version": PIPELINE_REGION,
@@ -141,28 +141,42 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
 
 
 async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> dict[str, object]:
+    snapshot, reason = await _resolve_binding(db, purpose, images=images)
+    if snapshot is None:
+        raise _recognition_unavailable(purpose, reason or "不可用")
+    return snapshot
+
+
+async def _resolve_binding(
+    db: AsyncSession, purpose: str, *, images: bool
+) -> tuple[dict[str, object] | None, str | None]:
+    """解析某一用途的可用绑定；缺专用绑定时退回当前启用的切题模型。"""
+
     binding = await _active_binding(db, purpose)
     shared = False
     if binding is None:
         binding = await _active_binding(db, QUESTION_SPLIT_PURPOSE)
         shared = binding is not None
     if binding is None:
-        raise _recognition_unavailable(purpose, "尚未启用")
+        return None, "尚未启用"
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     images_ok = parameters.get("supports_images") is True
     if images and not images_ok and not shared:
-        raise _recognition_unavailable(purpose, "尚未通过图片输入校验")
+        return None, "尚未通过图片输入校验"
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
-        raise _recognition_unavailable(purpose, "的服务商已停用")
-    return {
-        "binding_id": str(binding.id),
-        "config_version": binding.config_version,
-        "purpose": binding.purpose,
-        "model_name": binding.model_name,
-        "supports_images": bool(images_ok),
-        "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
-    }
+        return None, "的服务商已停用"
+    return (
+        {
+            "binding_id": str(binding.id),
+            "config_version": binding.config_version,
+            "purpose": binding.purpose,
+            "model_name": binding.model_name,
+            "supports_images": bool(images_ok),
+            "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
+        },
+        None,
+    )
 
 
 async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None:
@@ -175,6 +189,47 @@ async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None
     if binding is None or not binding.is_enabled:
         return None
     return binding
+
+
+async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
+    """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。"""
+
+    layout, layout_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=True)
+    vision, vision_reason = await _resolve_binding(db, VISION_PURPOSE, images=True)
+    text, text_reason = await _resolve_binding(db, TEXT_PURPOSE, images=False)
+
+    vision_reason = layout_reason or vision_reason
+    if vision_reason is None and (vision is None or vision.get("supports_images") is not True):
+        vision_reason = "视觉识别需要支持图片的模型；当前可用模型只支持文本"
+    modes = [
+        {
+            "value": MODE_MINERU,
+            "label": "MinerU + LLM",
+            "available": layout is not None and text is not None,
+            "reason": layout_reason or text_reason,
+            "model_name": (text or {}).get("model_name"),
+            "shared": bool((text or {}).get("shared_from")),
+        },
+        {
+            "value": MODE_VISION,
+            "label": "视觉 LLM",
+            "available": layout is not None and vision is not None and vision.get("supports_images") is True,
+            "reason": vision_reason,
+            "model_name": (vision or {}).get("model_name"),
+            "shared": bool((vision or {}).get("shared_from")),
+        },
+    ]
+    available = [item["value"] for item in modes if item["available"]]
+    return {
+        "layout": {
+            "available": layout is not None,
+            "reason": layout_reason,
+            "model_name": (layout or {}).get("model_name"),
+            "shared": bool((layout or {}).get("shared_from")),
+        },
+        "modes": modes,
+        "default_mode": available[0] if available else None,
+    }
 
 
 _PURPOSE_LABELS = {

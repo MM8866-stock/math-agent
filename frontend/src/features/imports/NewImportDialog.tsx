@@ -2,8 +2,8 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, ZjwBatchDto } from '@/lib/api'
-import { createZjwBatch, uploadPdf } from '@/lib/api'
+import type { FileImportDto, RecognitionModeOptionDto, RecognitionOptionsDto, ZjwBatchDto } from '@/lib/api'
+import { createZjwBatch, getRecognitionOptions, uploadPdf } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
@@ -13,6 +13,11 @@ import { ZjwUrlForm } from './ZjwUrlForm'
 export type ImportSubmissionResult =
   | { kind: 'zjw'; result: ZjwBatchDto }
   | { kind: 'pdf'; result: FileImportDto }
+
+const FALLBACK_MODES: RecognitionModeOptionDto[] = [
+  { value: 'mineru_llm', label: 'MinerU + LLM', available: true, reason: null, model_name: null, shared: false },
+  { value: 'vision_llm', label: '视觉 LLM', available: true, reason: null, model_name: null, shared: false },
+]
 
 interface NewImportDialogProps {
   open: boolean
@@ -38,12 +43,37 @@ export function NewImportDialog({
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
+  const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
+  const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const classification = useMemo(() => classifyUrls(urls), [urls])
 
   useEffect(() => {
-    if (!open) uploadAbortRef.current?.abort()
-    return () => uploadAbortRef.current?.abort()
+    if (!open) {
+      uploadAbortRef.current?.abort()
+      return
+    }
+    let cancelled = false
+    getRecognitionOptions()
+      .then((result) => {
+        if (cancelled) return
+        setRecognitionOptions(result)
+        setRecognitionOptionsFailed(false)
+        setRecognitionMode((current) => {
+          if (current && result.modes.some((item) => item.value === current && item.available)) return current
+          return result.default_mode ?? ''
+        })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setRecognitionOptions(null)
+        setRecognitionOptionsFailed(true)
+        setRecognitionMode((current) => current || 'mineru_llm')
+      })
+    return () => {
+      cancelled = true
+      uploadAbortRef.current?.abort()
+    }
   }, [open])
 
   if (!open) return null
@@ -68,7 +98,11 @@ export function NewImportDialog({
     setLocalError(null)
   }
 
-  const canSubmit = Boolean(recognitionMode) && (mode === 'zjw'
+  const selectedOption = recognitionOptions?.modes.find((item) => item.value === recognitionMode)
+  // 读不到配置时不禁用提交，让后端给出准确原因，避免把界面问题当成用户错误。
+  const modesToRender = recognitionOptions?.modes ?? (recognitionOptionsFailed ? FALLBACK_MODES : [])
+  const modeReady = recognitionOptions === null ? Boolean(recognitionMode) : selectedOption?.available === true
+  const canSubmit = Boolean(recognitionMode) && modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : file !== null && localError === null)
 
@@ -192,9 +226,37 @@ export function NewImportDialog({
           </div>
           <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
-            <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。未选择时不能提交。</p>
-            <label className="flex items-start gap-2 text-sm"><input type="radio" name="recognition-mode" checked={recognitionMode === 'vision_llm'} onChange={() => setRecognitionMode('vision_llm')} disabled={submitting} />视觉 LLM</label>
-            <label className="flex items-start gap-2 text-sm"><input type="radio" name="recognition-mode" checked={recognitionMode === 'mineru_llm'} onChange={() => setRecognitionMode('mineru_llm')} disabled={submitting} />MinerU + LLM</label>
+            <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。不可用的路径不能选择。</p>
+            {modesToRender.map((option) => (
+              <label
+                key={option.value}
+                className={`flex items-start gap-2 rounded-lg border p-2 text-sm ${option.available ? 'cursor-pointer border-slate-200' : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'}`}
+              >
+                <input
+                  type="radio"
+                  name="recognition-mode"
+                  checked={recognitionMode === option.value}
+                  disabled={submitting || !option.available}
+                  onChange={() => setRecognitionMode(option.value)}
+                  className="mt-0.5"
+                />
+                <span className="min-w-0">
+                  <strong className="block text-slate-800">{option.label}{option.shared ? '（共用切题模型）' : ''}</strong>
+                  {option.available ? (
+                    <span className="text-xs text-slate-500">将使用 {option.model_name ?? '已启用模型'}</span>
+                  ) : (
+                    <span className="text-xs text-amber-700">不可用：{option.reason ?? '模型未就绪'}</span>
+                  )}
+                </span>
+              </label>
+            ))}
+            {recognitionOptions === null ? <p className="text-xs text-slate-500">正在读取识别模型配置…</p> : null}
+            {recognitionOptions !== null && !recognitionOptions.layout.available ? (
+              <p className="text-xs text-amber-800">题目定位模型不可用：{recognitionOptions.layout.reason ?? '未配置'}。请先在模型设置中绑定支持图片或文本的定位模型。</p>
+            ) : null}
+            {recognitionOptions !== null && recognitionOptions.modes.every((option) => !option.available) ? (
+              <p className="text-xs text-amber-800">两条路径当前都不可用，请先在模型设置中完成绑定。</p>
+            ) : null}
           </fieldset>
 
           {mode === 'zjw' ? (
