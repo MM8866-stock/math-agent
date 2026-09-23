@@ -39,6 +39,8 @@ def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
         "questions": [
             {
                 **question,
+                # 老清单里没有这个字段：统一回填，界面不必猜。
+                "reviewed": question.get("reviewed") is True,
                 "preview_urls": [
                     f"/api/v1/imports/{job.id}/regions/{question['question_key']}/preview?part={index}&revision={regions['revision']}"
                     for index, _part in enumerate(question["parts"])

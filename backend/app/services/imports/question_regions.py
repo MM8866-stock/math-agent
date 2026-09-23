@@ -1,7 +1,7 @@
 """题目区域清单校验。
 
 坐标使用渲染页面宽高归一化到 0..1000。校验失败的题目保留在清单中，
-但不能进入裁剪；低置信只产生警告，不阻止保存。
+但不能进入裁剪；低置信只产生警告，不阻止保存，人工核对过的题不再要求二次确认。
 """
 
 from __future__ import annotations
@@ -57,10 +57,16 @@ def manifest_errors(manifest: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def low_confidence_tokens(manifest: dict[str, Any]) -> list[str]:
-    """返回必须被人工明确接受的低置信标记。"""
+    """返回必须被人工明确接受的低置信标记。
+
+    人工已经核对过的题（reviewed）不再要求确认，否则保存一次就会被重新要求一次，
+    确认按钮永远点不动。
+    """
 
     tokens: list[str] = []
     for question in manifest.get("questions") or []:
+        if question.get("reviewed") is True:
+            continue
         if "low_confidence" in (question.get("warnings") or []):
             tokens.append(f"{question['question_key']}:low_confidence")
     return tokens
@@ -116,6 +122,7 @@ def _normalize_question(
         "confidence": round(float(confidence), 4),
         "errors": errors,
         "warnings": warnings,
+        "reviewed": raw.get("reviewed") is True,
         "valid": not errors,
     }
 
@@ -212,5 +219,6 @@ def _invalid_question(key: str, order: int, errors: list[str]) -> dict[str, Any]
         "confidence": 0,
         "errors": errors,
         "warnings": [],
+        "reviewed": False,
         "valid": False,
     }

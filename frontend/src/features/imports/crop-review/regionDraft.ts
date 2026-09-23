@@ -23,7 +23,8 @@ export function draftFromRegions(
           : `第 ${index + 1} 题`,
         note: parts.length > 1 ? `跨 ${parts.length} 个片段` : '单个片段',
         confidence,
-        reviewed: !warnings.includes('low_confidence'),
+        // 服务端记着人工核对的结果：保存后重载不能把勾选又抹掉，否则确认按钮永远点不动。
+        reviewed: question.reviewed === true || !warnings.includes('low_confidence'),
         regions: parts.map((part, partIndex) => regionFromPart(part, `${key}-${partIndex + 1}`)),
       }
     }),
@@ -43,6 +44,7 @@ export function regionsFromDraft(draft: CropDraft, questions: JsonQuestion[]): R
       question_no: typeof original.question_no === 'string' ? original.question_no : null,
       confidence: question.confidence,
       warnings,
+      reviewed: question.reviewed,
       parts: question.regions
         .slice()
         .sort((left, right) => left.page - right.page)
@@ -74,6 +76,7 @@ export function warningsToAccept(draft: CropDraft, questions: JsonQuestion[]): s
 
 export function requiredWarnings(questions: JsonQuestion[]): string[] {
   return questions
+    .filter((question) => question.reviewed !== true)
     .filter((question) => Array.isArray(question.warnings) && (question.warnings as string[]).includes('low_confidence'))
     .map((question) => `${String(question.question_key)}:low_confidence`)
 }

@@ -243,6 +243,28 @@ def test_review_waits_for_confirmation_and_rejects_incomplete_warnings(sessions,
             confirm_regions(session, job.id, 1, [], ADMIN)
 
 
+def test_reviewed_low_confidence_question_can_be_confirmed(sessions, tmp_path, monkeypatch):
+    """人工核对过的低置信题不再要求二次确认，否则保存一次被重新要求一次。"""
+
+    from app.services.imports.region_review import confirm_regions, region_detail, save_regions
+
+    reviewed = _manifest()
+    reviewed["questions"][1]["reviewed"] = True
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        detail = region_detail(session, job.id, ADMIN)
+        assert detail["low_confidence"] == ["q0002:low_confidence"]
+
+        saved = save_regions(session, job.id, detail["revision"], reviewed, ADMIN)
+
+        # 核对结果跟着清单存下来：重载后仍是已核对，确认不再要令牌。
+        assert saved["questions"][1]["reviewed"] is True
+        assert saved["low_confidence"] == []
+        assert confirm_regions(session, job.id, saved["revision"], [], ADMIN)["confirmed"] is True
+
 
 def test_model_configuration_failure_marks_the_job_failed(sessions, tmp_path, monkeypatch):
     """模型不可用时必须落到失败，不能把任务留在运行中等待租约。"""

@@ -133,6 +133,8 @@ export interface RegionQuestionDto {
   valid: boolean
   errors: string[]
   warnings: string[]
+  /** 人工是否已核对过这道题；核对过的低置信题不再要求二次确认。 */
+  reviewed: boolean
   parts: Array<{ page_no: number; rect: number[]; role: string }>
   preview_urls: string[]
 }
