@@ -104,6 +104,39 @@ async def test_delete_import_keeps_paper(client, db_session):
 
 
 @pytest.mark.asyncio
+async def test_delete_failed_import_drops_its_empty_paper(client, db_session):
+    """导入失败留下的空试卷：删掉任务后试卷也不该再留着。"""
+
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(
+        paper_title=f"失败导入-{uuid.uuid4().hex[:8]}",
+        source_provider="local_upload",
+    )
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.failed,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add(job)
+    await db_session.flush()
+    paper.created_by_job_id = job.id
+    await db_session.flush()
+
+    response = await client.delete(f"/api/v1/imports/{job.id}")
+
+    assert response.status_code == 200
+    assert response.json()["deleted_papers"] == 1
+    assert await db_session.get(ImportJob, job.id) is None
+    assert await db_session.get(Paper, paper.id) is None
+
+
+@pytest.mark.asyncio
 async def test_delete_question_api_blocks_referenced_question(client, db_session):
     paper, current, _ = await _jobs(db_session)
     question = Question(

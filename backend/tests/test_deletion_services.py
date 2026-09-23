@@ -254,6 +254,68 @@ async def test_delete_import_keeps_paper_and_its_questions(db_session):
     assert summary.deleted_questions == 0
 
 
+
+@pytest.mark.asyncio
+async def test_delete_import_drops_empty_paper_left_by_failed_import(db_session):
+    """导入失败后删掉那条任务，它留下的空试卷也跟着消失。"""
+
+    _, paper, failed = await _paper_job(
+        db_session,
+        title="失败导入留下的空试卷",
+        status=ImportJobStatus.failed,
+    )
+    standard_pdf = File(
+        storage_key=f"uploads/{uuid.uuid4()}.pdf",
+        original_filename="failed.pdf",
+        mime_type="application/pdf",
+        size_bytes=4,
+        sha256="d" * 64,
+        file_type="upload",
+    )
+    orphan = _question("失败任务写下的题", created_by_job_id=failed.id)
+    db_session.add_all([standard_pdf, orphan])
+    await db_session.flush()
+    paper.standard_file_id = standard_pdf.id
+    await db_session.flush()
+
+    summary = await delete_import(db_session, failed.id, actor=ADMIN)
+
+    assert await db_session.get(ImportJob, failed.id) is None
+    assert await db_session.get(Paper, paper.id) is None
+    assert await db_session.get(Question, orphan.id) is None
+    assert await db_session.get(File, standard_pdf.id) is None
+    assert summary.deleted_papers == 1
+    assert summary.deleted_jobs == 1
+    assert summary.deleted_questions == 1
+    assert summary.deleted_files >= 1
+
+
+@pytest.mark.asyncio
+async def test_delete_import_keeps_paper_that_still_has_questions(db_session):
+    """试卷里还有题目时，删掉最后一条导入任务不动试卷。"""
+
+    _, paper, job = await _paper_job(db_session, title="还有题目的试卷")
+    question = _question("留下来的题", created_by_job_id=job.id)
+    db_session.add(question)
+    await db_session.flush()
+    db_session.add(
+        PaperQuestion(
+            paper_id=paper.id,
+            question_id=question.id,
+            source_order=1,
+            linked_by_job_id=job.id,
+        )
+    )
+    await db_session.flush()
+
+    summary = await delete_import(db_session, job.id, actor=ADMIN)
+
+    assert await db_session.get(Paper, paper.id) is not None
+    assert await db_session.get(Question, question.id) is not None
+    assert summary.deleted_papers == 0
+    assert summary.deleted_questions == 0
+
+
 @pytest.mark.asyncio
 async def test_delete_historical_result_rejects_referenced_question_figure(
     db_session,

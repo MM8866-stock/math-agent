@@ -65,9 +65,18 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
         for job in jobs
     ):
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "A reprocess of this import is still running")
-    # 导入删除只拿掉这一条任务，以及不再被题目引用的产物。试卷、已入库题目和同卷的
-    # 其他导入都留下；试卷本身到试卷库单独删。
+    # 导入删除只拿掉这一条任务，以及不再被题目引用的产物。已入库题目和同卷的其他导入都
+    # 留下；试卷本身到试卷库单独删。但这条任务要是没留下任何结果（导入失败、被放弃），
+    # 那张空试卷会跟着一起消失：它不在试卷库里，却会挡住同一个文件重新导入。
     await _raise_if_artifacts_referenced_by_retained_questions(db, [root.id])
+    # 题目的 created_by_job_id 是 ON DELETE SET NULL，任务删掉后就找不到归属了，先取出来。
+    orphan_question_ids = set(
+        (
+            await db.scalars(
+                select(Question.id).where(Question.created_by_job_id == root.id)
+            )
+        ).all()
+    )
     if paper.current_result_job_id == root.id:
         paper.current_result_job_id = None
     if paper.created_by_job_id == root.id:
@@ -78,10 +87,20 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     artifacts, files = await _delete_artifacts(db, [root.id])
     summary.deleted_artifacts = artifacts
     summary.deleted_files = files
-    await _append_import_deleted_audit(db, root, actor, summary)
     batch_id = root.batch_id
     await db.delete(root)
     await db.flush()
+    dropped_paper = await _drop_paper_left_empty(
+        db,
+        paper=paper,
+        orphan_question_ids=orphan_question_ids,
+    )
+    if dropped_paper is not None:
+        summary.deleted_papers = dropped_paper.deleted_papers
+        summary.deleted_questions = dropped_paper.deleted_questions
+        summary.retained_questions = dropped_paper.retained_questions
+        summary.deleted_files += dropped_paper.deleted_files
+    await _append_import_deleted_audit(db, root, actor, summary)
     await _delete_empty_batch(db, batch_id)
     await db.commit()
     return summary
@@ -289,6 +308,43 @@ async def _delete_paper_locked(db, *, paper, jobs, actor, action: str):
         summary.deleted_files += await _delete_file_if_unreferenced(db, standard_file_id)
     for batch_id in batch_ids:
         await _delete_empty_batch(db, batch_id)
+    return summary
+
+
+async def _drop_paper_left_empty(db, *, paper, orphan_question_ids):
+    """删掉最后一个导入任务后，清掉它留下的空试卷。
+
+    只有这张试卷确实什么都没剩下时才动手：没有别的导入任务，也没有任何题目。这类试卷
+    来自失败的导入或被放弃的尝试，既不出现在试卷库里，又会挡住同一个文件重新导入。
+    返回 None 表示试卷还有内容，保持原样。
+    """
+
+    remaining_job_id = await db.scalar(
+        select(ImportJob.id).where(ImportJob.paper_id == paper.id).limit(1)
+    )
+    if remaining_job_id is not None:
+        return None
+    linked_question_id = await db.scalar(
+        select(PaperQuestion.id).where(PaperQuestion.paper_id == paper.id).limit(1)
+    )
+    if linked_question_id is not None:
+        return None
+    summary = DeletionSummary(deleted_papers=1)
+    if orphan_question_ids:
+        summary.deleted_questions, summary.retained_questions = (
+            await _delete_unreferenced_questions(db, orphan_question_ids)
+        )
+    # 先解除试卷对标准 PDF 的引用：该文件下一步就可能被删除，否则会违反
+    # papers_standard_file_id_fkey。
+    standard_file_id = paper.standard_file_id
+    paper.current_result_job_id = None
+    paper.created_by_job_id = None
+    paper.standard_file_id = None
+    await db.flush()
+    await db.delete(paper)
+    await db.flush()
+    if standard_file_id is not None:
+        summary.deleted_files = await _delete_file_if_unreferenced(db, standard_file_id)
     return summary
 
 
