@@ -86,7 +86,7 @@ async def test_delete_all_historical_results_for_paper(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_delete_import_removes_owned_paper(client, db_session):
+async def test_delete_import_keeps_paper(client, db_session):
     paper, current, historical = await _jobs(db_session)
     historical.status = ImportJobStatus.result_deleted
     await db_session.flush()
@@ -94,8 +94,13 @@ async def test_delete_import_removes_owned_paper(client, db_session):
     response = await client.delete(f"/api/v1/imports/{current.id}")
 
     assert response.status_code == 200
-    assert response.json()["deleted_papers"] == 1
-    assert await db_session.get(Paper, paper.id) is None
+    assert response.json()["deleted_papers"] == 0
+    assert response.json()["deleted_jobs"] == 1
+    saved = await db_session.get(Paper, paper.id)
+    assert saved is not None
+    assert saved.created_by_job_id is None
+    assert saved.current_result_job_id is None
+    assert await db_session.get(ImportJob, current.id) is None
 
 
 @pytest.mark.asyncio

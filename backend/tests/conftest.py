@@ -175,20 +175,21 @@ async def active_embedding_binding(clean_business_tables):
     async with TestSessionLocal() as session:
         session.add(provider)
         await session.flush()
-        session.add(
-            ModelProviderRevision(
-                provider_id=provider.id,
-                provider_version=provider.version,
-                provider_type=provider.provider_type,
-                api_base_url=provider.api_base_url,
-                api_key_ciphertext=provider.api_key_ciphertext,
-                api_key_mask=provider.api_key_mask,
-                created_by=USER_ID,
-            )
+        revision = ModelProviderRevision(
+            provider_id=provider.id,
+            provider_version=provider.version,
+            provider_type=provider.provider_type,
+            api_base_url=provider.api_base_url,
+            api_key_ciphertext=provider.api_key_ciphertext,
+            api_key_mask=provider.api_key_mask,
+            created_by=USER_ID,
         )
+        session.add(revision)
+        await session.flush()
         binding = ModelBinding(
             purpose="question_embedding",
             provider_id=provider.id,
+            provider_revision_id=revision.id,
             model_name="Qwen/Qwen3-Embedding-8B",
             parameters={
                 "dimension": 1024,

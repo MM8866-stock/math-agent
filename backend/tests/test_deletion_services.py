@@ -204,14 +204,14 @@ async def test_delete_historical_result_keeps_shared_files_and_referenced_questi
 
 
 @pytest.mark.asyncio
-async def test_delete_import_removes_only_now_unreferenced_questions(db_session):
+async def test_delete_import_keeps_paper_and_its_questions(db_session):
     batch, first_paper, first_job = await _paper_job(
         db_session,
-        title="待删除试卷",
+        title="待删除导入",
     )
     _, second_paper, second_job = await _paper_job(
         db_session,
-        title="保留试卷",
+        title="另一张试卷",
         batch=batch,
     )
     shared = _question("共享题", created_by_job_id=first_job.id)
@@ -244,13 +244,14 @@ async def test_delete_import_removes_only_now_unreferenced_questions(db_session)
 
     summary = await delete_import(db_session, first_job.id, actor=ADMIN)
 
-    assert await db_session.get(Paper, first_paper.id) is None
+    assert await db_session.get(ImportJob, first_job.id) is None
+    assert await db_session.get(Paper, first_paper.id) is not None
     assert await db_session.get(Paper, second_paper.id) is not None
     assert await db_session.get(Question, shared.id) is not None
-    assert await db_session.get(Question, unique.id) is None
-    assert summary.deleted_papers == 1
-    assert summary.deleted_questions == 1
-    assert summary.retained_questions == 1
+    assert await db_session.get(Question, unique.id) is not None
+    assert summary.deleted_jobs == 1
+    assert summary.deleted_papers == 0
+    assert summary.deleted_questions == 0
 
 
 @pytest.mark.asyncio
