@@ -30,6 +30,11 @@ from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 600
 
+_EXTRACT_SCHEMA = (
+    '{"question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
+    '"answer":"","solution":"","formulas":[],"figure_refs":[],"problems":[]}'
+)
+
 
 def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) -> None:
     """逐题识别。任一题失败只保留该题错误，不发布半份候选题。"""
@@ -68,6 +73,16 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
         progress[key] = {"status": "succeeded", "revision": regions["revision"], "result": result}
         results.append(result)
         _record_progress(db, attempt, progress, index, total)
+    # 整份都识别不出题干，说明模型没有按约定字段返回（或图片不可读）。这时发布
+    # 候选题只会把空壳当成功，宁可让任务失败并留下原因。
+    if results and all(not result["stem_markdown"] for result in results):
+        _fail(
+            db,
+            attempt,
+            "QUESTION_EXTRACT_EMPTY",
+            "全部题目都没有识别出题干，已停止发布候选题",
+        )
+        return
     _publish_candidates(db, attempt, results, mode, regions)
 
 
@@ -108,13 +123,23 @@ def _validated_result(question: dict, result: dict, crop: dict) -> dict:
     }
 
 
+def _vision_prompt() -> str:
+    """逐题视觉识别的提示词：必须给出字段模式，模型自创键名会导致题干全空。"""
+
+    return (
+        "下面这些图片是同一道题的裁剪。只根据图片里能看到的内容整理，缺失字段留空，"
+        "不要补写，也不要引用其他题。返回 JSON："
+        + _EXTRACT_SCHEMA
+    )
+
+
 async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
     import base64
 
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
     content: list[dict[str, object]] = [{
         "type": "text",
-        "text": "只转写这些裁剪图片中可见的一道题，缺失字段留空，返回 JSON。",
+        "text": _vision_prompt(),
     }]
     for image in images:
         content.append({
@@ -173,8 +198,7 @@ async def _structure_text(model, markdown: str) -> dict:
     instruction = (
         "下面是一道题的 MinerU 文本。只根据这段文本整理内容，缺失字段留空，"
         "不要补写，也不要引用其他题。返回 JSON："
-        '{"question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
-        '"answer":"","solution":"","formulas":[],"figure_refs":[],"problems":[]}'
+        + _EXTRACT_SCHEMA
     )
     payload = await get_model_http_gateway().chat(
         api_url=model.api_url,

@@ -1010,3 +1010,42 @@ def test_candidate_readiness_follows_the_pipeline_version():
         job_with(PIPELINE_LEGACY, extracting_questions={"status": "succeeded"})
     )
     assert not candidates_ready(SimpleNamespace(stage_inputs=None, stage_states={}))
+
+
+def test_extraction_prompts_declare_the_expected_json_fields():
+    """逐题识别的提示词必须给出字段模式：模型自创键名会让题干全空（线上实证）。"""
+
+    from app.services.imports.stages import extract
+
+    for key in ("question_no", "stem_markdown", "options", "answer", "solution", "problems"):
+        assert f'"{key}"' in extract._EXTRACT_SCHEMA
+    assert extract._EXTRACT_SCHEMA in extract._vision_prompt()
+
+
+def test_extraction_fails_when_no_question_yields_a_stem(sessions, tmp_path, monkeypatch):
+    """整份都识别不出题干时必须失败：把空壳候选题发布成成功会让整份导入白跑。"""
+
+    def extractor(question, _images, _pdf, _mode):
+        return {
+            "question_no": question.get("question_no"),
+            "stem_markdown": "",
+            "options": [],
+        }
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        session.refresh(job)
+
+        run_extracting_questions(session, job.id, extractor=extractor)
+        session.refresh(job)
+
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "QUESTION_EXTRACT_EMPTY"
+        assert job.current_stage is ImportJobStage.extracting_questions
+        remaining = session.scalars(
+            select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
+        ).all()
+        assert remaining == []
