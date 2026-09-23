@@ -107,6 +107,10 @@ def _validated_result(question: dict, result: dict, crop: dict) -> dict:
     problems = result.get("problems") if isinstance(result.get("problems"), list) else []
     if not stem:
         problems = [*problems, "missing_stem"]
+    if result.get("figure_refs"):
+        # 先裁题流水线还没有图形区域资产：带图形的题必须进人工审核，既不能拿整题
+        # 裁剪图冒充图形，也不能只凭模型的文字线索就当成完整题发布。
+        problems = [*problems, "figure_asset_missing"]
     return {
         "question_key": question["question_key"],
         "source_order": question["source_order"],
@@ -242,6 +246,7 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
                 "crop_pdf_artifact_id": result["crop"].get("pdf_artifact_id"),
                 "preview_artifact_ids": result["crop"].get("preview_artifact_ids") or [],
                 "source_sha256": regions.get("source_sha256"),
+                "figure_refs": result["figure_refs"] or [],
             },
             question_type=QuestionType.choice if result["options"] else QuestionType.subjective,
             stem_text=stem,
@@ -249,7 +254,7 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
             answer_text=result["answer"] or None,
             solution_text=result["solution"] or None,
             formulas={"items": result["formulas"]} if result["formulas"] else None,
-            figures={"items": result["crop"].get("preview_artifact_ids") or []} if result["figure_refs"] else None,
+            figures=None,
             content_fingerprint=hashlib.sha256(f"{result['question_key']}\n{stem}".encode()).hexdigest(),
             confidence=Decimal("0.8000") if not problems else Decimal("0.4000"),
             hard_gate_failed=bool(problems),

@@ -1088,3 +1088,42 @@ def test_republishing_candidates_invalidates_downstream_stage_states(
         assert "deduplicating" not in job.stage_states
         assert "routing" not in job.stage_states
         assert job.current_stage is ImportJobStage.embedding
+
+
+def test_candidate_with_figure_references_waits_for_a_real_figure_asset(
+    sessions, tmp_path, monkeypatch
+):
+    """带图形的题不能拿整题裁剪图冒充图形：标问题进人工审核，图形线索留在证据里。"""
+
+    from app.models import CandidateStatus
+
+    def extractor(question, _images, _pdf, _mode):
+        return {
+            "question_no": question.get("question_no"),
+            "stem_markdown": f"题干 {question['question_key']}",
+            "options": [{"label": "A", "text": "1"}],
+            "figure_refs": ["图中的三角形"],
+        }
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        session.refresh(job)
+
+        run_extracting_questions(session, job.id, extractor=extractor)
+        session.refresh(job)
+
+        candidates = session.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job.id)
+            .order_by(QuestionCandidate.source_order)
+        ).all()
+        assert len(candidates) == 2
+        first = candidates[0]
+        assert first.figures is None
+        assert first.hard_gate_failed is True
+        assert first.status is CandidateStatus.review_required
+        assert "figure_asset_missing" in (first.splitting_metrics or {})["problems"]
+        assert first.split_evidence["figure_refs"] == ["图中的三角形"]
