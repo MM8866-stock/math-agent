@@ -1,0 +1,223 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { ModelServiceSettings } from '@/features/settings/ModelServiceSettings'
+import { server } from '../msw/server'
+
+
+const BASE = 'http://localhost:3000/api/v1'
+
+function model(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    display_name: id,
+    alias: null,
+    context_window: 128000,
+    max_output_tokens: 8192,
+    thinking_levels: ['off'],
+    default_thinking_level: 'off',
+    supports_reasoning: false,
+    supports_chat: true,
+    supports_embeddings: false,
+    supports_images: null,
+    supports_documents: null,
+    supports_tools: false,
+    supports_structured_output: false,
+    supports_temperature: true,
+    available_for_subagents: false,
+    capabilities: {},
+    source: 'remote',
+    ...overrides,
+  }
+}
+
+const provider = {
+  id: 'provider-1',
+  name: '硅基流动',
+  provider_type: 'siliconflow',
+  api_url: 'https://api.siliconflow.cn/v1',
+  api_style: 'chat_completions',
+  enabled: true,
+  has_api_key: true,
+  key_mask: '****1234',
+  connection_status: 'succeeded',
+  last_connection_tested_at: '2026-07-14T00:00:00Z',
+  header_names: [],
+  header_masks: {},
+  version: 1,
+  created_at: '2026-07-14T00:00:00Z',
+  updated_at: '2026-07-14T00:00:00Z',
+  models: [
+    model('vision-chat', { supports_images: true }),
+    model('text-chat', { supports_images: false }),
+  ],
+}
+
+const splitParameters = {
+  temperature: 0,
+  top_p: 1,
+  max_output_tokens: 4096,
+  timeout_seconds: 120,
+  max_attempts: 1,
+  max_input_chars: 24000,
+  response_format: 'json_object' as const,
+  prompt_version: 'split-v1' as const,
+  api_path: '/chat/completions',
+}
+
+function binding(id: string, purpose: string, modelName: string, configVersion = 1) {
+  return {
+    id,
+    purpose,
+    provider_id: 'provider-1',
+    model_name: modelName,
+    parameters: splitParameters,
+    config_version: configVersion,
+    status: 'active',
+    namespace_state: 'trusted' as const,
+    enabled: true,
+    created_at: '2026-07-14T00:00:00Z',
+    updated_at: '2026-07-14T00:00:00Z',
+  }
+}
+
+function purposeDto(purpose: string, versions: ReturnType<typeof binding>[] = []) {
+  return {
+    purpose,
+    active: versions.find((item) => item.status === 'active') || null,
+    ready: null,
+    draft: null,
+    versions,
+    latest_rebuild: null,
+  }
+}
+
+/** 切题模型只支持文本，裁剪用途的前两个因此拿不到图片能力。 */
+function bindings(versions: ReturnType<typeof binding>[] = []) {
+  return ['question_embedding', 'question_split', 'question_layout', 'question_extract_vision', 'question_extract_text']
+    .map((purpose) => purposeDto(purpose, versions.filter((item) => item.purpose === purpose)))
+}
+
+beforeEach(() => {
+  server.use(
+    http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([provider])),
+    http.get(`${BASE}/settings/model-bindings`, () =>
+      HttpResponse.json(bindings([binding('binding-split', 'question_split', 'text-chat')])),
+    ),
+  )
+})
+
+async function openCropTab() {
+  const user = userEvent.setup()
+  render(<ModelServiceSettings />)
+  await user.click(await screen.findByRole('button', { name: '裁剪模型' }))
+  return user
+}
+
+function panel(name: string) {
+  return screen.getByRole('region', { name })
+}
+
+describe('crop model settings', () => {
+  it('dedicates one panel per crop purpose', async () => {
+    await openCropTab()
+
+    expect(panel('题目定位模型配置')).toBeVisible()
+    expect(panel('视觉识别模型配置')).toBeVisible()
+    expect(panel('逐题文本识别模型配置')).toBeVisible()
+  })
+
+  it('explains that unconfigured purposes fall back to the split model', async () => {
+    await openCropTab()
+
+    const layout = panel('题目定位模型配置')
+    expect(within(layout).getByText(/沿用切题模型/)).toBeVisible()
+    expect(within(layout).getByText('text-chat')).toBeVisible()
+    // 切题模型不能接收图片，定位与视觉识别必须说清后果。
+    expect(within(layout).getByText(/该模型未声明图片能力/)).toBeVisible()
+  })
+
+  it('does not warn about images on the text-only purpose', async () => {
+    await openCropTab()
+
+    const text = panel('逐题文本识别模型配置')
+    expect(within(text).getByText(/沿用切题模型/)).toBeVisible()
+    expect(within(text).queryByText(/未声明图片能力/)).not.toBeInTheDocument()
+  })
+
+  it('marks models without image capability when picking a crop model', async () => {
+    const user = await openCropTab()
+
+    const layout = panel('题目定位模型配置')
+    await user.click(within(layout).getByRole('button', { name: '添加配置' }))
+
+    const select = within(layout).getByLabelText('题目定位模型')
+    expect(within(select).getByRole('option', { name: 'text-chat（未声明图片能力）' })).toBeInTheDocument()
+    expect(within(select).getByRole('option', { name: 'vision-chat' })).toBeInTheDocument()
+
+    // 选中不能接收图片的模型时给出提醒，但不阻断添加。
+    await user.selectOptions(select, 'text-chat')
+    expect(within(layout).getByText(/导入会在定位阶段失败/)).toBeVisible()
+  })
+
+  it('creates a crop draft through the purpose route', async () => {
+    let draftUrl = ''
+    let draftPayload: unknown = null
+    server.use(
+      http.post(`${BASE}/settings/model-bindings/:purpose/drafts`, async ({ request, params }) => {
+        draftUrl = `/settings/model-bindings/${params.purpose}/drafts`
+        draftPayload = await request.json()
+        return HttpResponse.json({ ...binding('binding-new', 'question_layout', 'vision-chat'), status: 'draft' })
+      }),
+    )
+    const user = await openCropTab()
+
+    const layout = panel('题目定位模型配置')
+    await user.click(within(layout).getByRole('button', { name: '添加配置' }))
+    await user.selectOptions(within(layout).getByLabelText('题目定位模型'), 'vision-chat')
+    await user.click(within(layout).getByRole('button', { name: '添加' }))
+
+    await waitFor(() => expect(draftPayload).toEqual({
+      provider_id: 'provider-1',
+      model_name: 'vision-chat',
+    }))
+    expect(draftUrl).toBe('/settings/model-bindings/question_layout/drafts')
+  })
+
+  it('shows the image capability of every configured binding', async () => {
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () =>
+        HttpResponse.json(bindings([
+          binding('binding-split', 'question_split', 'text-chat'),
+          binding('binding-vision', 'question_extract_vision', 'text-chat'),
+        ])),
+      ),
+    )
+    await openCropTab()
+
+    expect(screen.getAllByText('未声明图片能力').length).toBeGreaterThan(0)
+    expect(screen.queryByText('可识别图片')).not.toBeInTheDocument()
+  })
+
+  it('keeps the split model tab on its own route', async () => {
+    let draftUrl = ''
+    server.use(
+      http.post(`${BASE}/settings/model-bindings/question-split/drafts`, async () => {
+        draftUrl = '/settings/model-bindings/question-split/drafts'
+        return HttpResponse.json({ ...binding('binding-new', 'question_split', 'vision-chat'), status: 'draft' })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+
+    await user.click(await screen.findByRole('button', { name: '切题模型' }))
+    const split = panel('切题模型配置')
+    await user.click(within(split).getByRole('button', { name: '添加配置' }))
+    await user.selectOptions(within(split).getByLabelText('切题模型'), 'vision-chat')
+    await user.click(within(split).getByRole('button', { name: '添加' }))
+
+    await waitFor(() => expect(draftUrl).toBe('/settings/model-bindings/question-split/drafts'))
+  })
+})

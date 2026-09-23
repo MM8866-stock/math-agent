@@ -1,6 +1,7 @@
 import { api } from './client'
 import type {
   ActivateBindingDto,
+  ChatBindingPurpose,
   EmbeddingRebuildDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
@@ -117,14 +118,18 @@ export async function createEmbeddingDraft(payload: {
   return data
 }
 
-export async function createQuestionSplitDraft(payload: {
-  provider_id: string
-  model_name: string
-}) {
-  const { data } = await api.post<ModelBindingDto>(
-    '/settings/model-bindings/question-split/drafts',
-    payload,
-  )
+export async function createChatBindingDraft(
+  purpose: ChatBindingPurpose,
+  payload: {
+    provider_id: string
+    model_name: string
+  },
+) {
+  // 切题有独立的稳定路由；裁剪三用途走按用途取值的通用草稿路由。
+  const path = purpose === 'question_split'
+    ? '/settings/model-bindings/question-split/drafts'
+    : `/settings/model-bindings/${purpose}/drafts`
+  const { data } = await api.post<ModelBindingDto>(path, payload)
   return data
 }
 

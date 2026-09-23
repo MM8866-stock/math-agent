@@ -12,7 +12,7 @@ import {
   type ModelProviderTestFailureDetails,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
-import { toProviderView } from '@/lib/view-models/settings'
+import { PURPOSE_ORDER, toProviderView, toPurposeLabel } from '@/lib/view-models/settings'
 
 import { ProviderSetupDialog } from './ProviderSetupDialog'
 
@@ -71,13 +71,16 @@ export function ProviderTab({
   const [message, setMessage] = useState<string | null>(null)
 
   const latestByProvider = useMemo(() => {
-    const result = new Map<string, { embedding?: ModelBindingDto; split?: ModelBindingDto }>()
+    // 服务商卡片要说明它的配置被哪些用途使用；每个用途只展示最新的配置版本。
+    const result = new Map<string, Map<string, ModelBindingDto>>()
     for (const binding of bindings) {
-      const item = result.get(binding.provider_id) || {}
-      const key = binding.purpose === 'question_embedding' ? 'embedding' : binding.purpose === 'question_split' ? 'split' : null
-      if (!key) continue
-      if (!item[key] || item[key]!.config_version < binding.config_version) item[key] = binding
-      result.set(binding.provider_id, item)
+      if (!PURPOSE_ORDER.includes(binding.purpose as (typeof PURPOSE_ORDER)[number])) continue
+      const byPurpose = result.get(binding.provider_id) || new Map<string, ModelBindingDto>()
+      const latest = byPurpose.get(binding.purpose)
+      if (!latest || latest.config_version < binding.config_version) {
+        byPurpose.set(binding.purpose, binding)
+      }
+      result.set(binding.provider_id, byPurpose)
     }
     return result
   }, [bindings])
@@ -151,7 +154,6 @@ export function ProviderTab({
           const view = toProviderView(provider)
           const protectedBinding = protectedProviderIds.has(provider.id)
           const bound = boundProviderIds.has(provider.id)
-          const latest = latestByProvider.get(provider.id)
           const disableDisabled = busyId === provider.id || !provider.enabled || protectedBinding
           const deleteDisabled = busyId === provider.id || provider.enabled || bound
           return (
@@ -165,8 +167,15 @@ export function ProviderTab({
                 <div className="text-right text-xs text-slate-500"><p>{view.enabledLabel}</p><p className="mt-1">{view.connectionStatus.label}</p></div>
               </div>
               <dl className="mt-3 grid gap-1 text-xs text-slate-600">
-                <div className="flex gap-1"><dt className="text-slate-500">题目向量：</dt><dd>{latest?.embedding ? `${latest.embedding.model_name} · v${latest.embedding.config_version}` : '未绑定'}</dd></div>
-                <div className="flex gap-1"><dt className="text-slate-500">切题模型：</dt><dd>{latest?.split ? `${latest.split.model_name} · v${latest.split.config_version}` : '未绑定'}</dd></div>
+                {PURPOSE_ORDER.map((purpose) => {
+                  const latest = latestByProvider.get(provider.id)?.get(purpose)
+                  return (
+                    <div key={purpose} className="flex gap-1">
+                      <dt className="text-slate-500">{toPurposeLabel(purpose)}：</dt>
+                      <dd>{latest ? `${latest.model_name} · v${latest.config_version}` : '未绑定'}</dd>
+                    </div>
+                  )
+                })}
               </dl>
               {bound ? <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">{protectedBinding ? '正在进行的配置仍使用此服务，不能停用或删除。' : '此服务仍有历史用途配置，删除前需先清理绑定。'}</p> : null}
               <div className="mt-4 flex flex-wrap gap-2">

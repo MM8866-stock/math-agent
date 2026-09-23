@@ -1,15 +1,16 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   activateModelBinding,
-  createQuestionSplitDraft,
+  createChatBindingDraft,
   deactivateModelBinding,
   reactivateModelBinding,
   deleteModelBinding,
   testModelBinding,
+  type ChatBindingPurpose,
   type ModelBindingDto,
   type ModelBindingPurposeDto,
   type ModelProviderDto,
@@ -24,13 +25,56 @@ type ConfirmAction =
   | { kind: 'delete'; binding: ModelBindingDto }
   | null
 
-interface SplitModelTabProps {
-  purpose: ModelBindingPurposeDto | null
+/** 每个对话补全用途各自的文案；结构复用，措辞不共用。 */
+export interface ChatBindingCopy {
+  /** 用途名，用于标题与确认弹窗，例如「切题模型」「题目定位模型」。 */
+  noun: string
+  heading: string
+  description: string
+  empty: string
+  /** 模型下拉框的字段名。 */
+  modelField: string
+  activateImpact: string
+  deactivateImpact: string
+  deleteImpact: string
+  /** 该用途必须能接收图片时才传；用于标记与提醒不支持图片的模型。 */
+  imageWarning?: string
+}
+
+interface ChatBindingPanelProps {
+  purpose: ChatBindingPurpose
+  purposeDto: ModelBindingPurposeDto | null
   providers: ModelProviderDto[]
+  copy: ChatBindingCopy
+  /** 说明该用途当前实际生效的模型（例如未配置时沿用切题模型）。 */
+  note?: ReactNode
   onRefresh: () => Promise<void>
 }
 
-export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabProps) {
+/** 绑定行的图片能力只看服务商配置里的模型能力标记：这是流水线判定的同一来源。 */
+function modelImagesOk(
+  providers: ModelProviderDto[],
+  providerId: string,
+  modelId: string,
+): boolean {
+  return providers
+    .find((provider) => provider.id === providerId)
+    ?.models.find((model) => model.id === modelId)
+    ?.supports_images === true
+}
+
+function modelLabel(model: { alias?: string | null; display_name?: string | null; id: string }) {
+  return model.alias || model.display_name || model.id
+}
+
+export function ChatBindingPanel({
+  purpose,
+  purposeDto,
+  providers,
+  copy,
+  note,
+  onRefresh,
+}: ChatBindingPanelProps) {
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')
   const [modelName, setModelName] = useState('')
@@ -38,14 +82,17 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const active = purpose?.active || null
-  const versions = purpose?.versions || []
+  const active = purposeDto?.active || null
+  const versions = purposeDto?.versions || []
+  const requiresImages = Boolean(copy.imageWarning)
   const configuredChatProviders = providers.filter(
     (provider) => provider.enabled && provider.models.some((model) => model.supports_chat),
   )
-  const configuredChatModels = (
-    configuredChatProviders.find((provider) => provider.id === providerId)?.models || []
-  ).filter((model) => model.supports_chat)
+  const chosenProvider = configuredChatProviders.find((provider) => provider.id === providerId)
+  const configuredChatModels = (chosenProvider?.models || []).filter((model) => model.supports_chat)
+  const chosenModelImagesOk = providerId && modelName
+    ? modelImagesOk(providers, providerId, modelName)
+    : false
 
   const refreshAfterMutation = async () => {
     try {
@@ -104,7 +151,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
       return
     }
     const succeeded = await run(() =>
-      createQuestionSplitDraft({ provider_id: providerId, model_name: modelName.trim() }),
+      createChatBindingDraft(purpose, { provider_id: providerId, model_name: modelName.trim() }),
     )
     if (succeeded) closeEditor()
   }
@@ -137,16 +184,14 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
     if (confirmation.kind === 'delete') await deleteBinding(confirmation.binding)
   }
 
-  const confirmationContent = getConfirmationContent(confirmation)
+  const confirmationContent = getConfirmationContent(confirmation, copy)
 
   return (
-    <section aria-label="切题模型用途" className="space-y-4">
+    <section aria-label={copy.heading} className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">切题模型配置</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            配置切题使用的大模型；启用后对后续导入任务立即生效，不影响已有候选题。
-          </p>
+          <h2 className="text-lg font-semibold">{copy.heading}</h2>
+          <p className="mt-1 text-sm text-slate-600">{copy.description}</p>
         </div>
         <button
           type="button"
@@ -165,6 +210,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
 
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
+      {note ? <div className="rounded-lg bg-slate-50 p-3">{note}</div> : null}
 
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
         {versions.length > 0 ? versions.map((binding) => (
@@ -173,6 +219,9 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
             binding={binding}
             isCurrent={binding.id === active?.id}
             busy={busy}
+            imagesOk={requiresImages
+              ? modelImagesOk(providers, binding.provider_id, binding.model_name)
+              : null}
             onTest={() => void run(() => testModelBinding(binding.id, binding.config_version))}
             onActivate={() => setConfirmation({ kind: 'activate', binding })}
             onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
@@ -180,14 +229,14 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
             onDelete={() => setConfirmation({ kind: 'delete', binding })}
           />
         )) : (
-          <div className="p-8 text-center text-sm text-slate-500">尚未添加切题模型配置</div>
+          <div className="p-8 text-center text-sm text-slate-500">{copy.empty}</div>
         )}
       </div>
 
       {editing ? (
         <section className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4">
           <div className="flex items-center justify-between gap-3">
-            <h3 className="font-semibold text-slate-950">添加切题模型配置</h3>
+            <h3 className="font-semibold text-slate-950">添加{copy.noun}配置</h3>
             <button
               type="button"
               disabled={busy}
@@ -213,7 +262,7 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
               </select>
             </label>
             <label className="grid gap-1 text-sm font-medium text-slate-800">
-              切题模型
+              {copy.modelField}
               <select
                 value={modelName}
                 disabled={busy || !providerId}
@@ -222,7 +271,9 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
               >
                 <option value="">请选择</option>
                 {configuredChatModels.map((model) => (
-                  <option key={model.id} value={model.id}>{model.alias || model.display_name || model.id}</option>
+                  <option key={model.id} value={model.id}>
+                    {modelLabel(model)}{requiresImages && model.supports_images !== true ? '（未声明图片能力）' : ''}
+                  </option>
                 ))}
               </select>
             </label>
@@ -230,6 +281,11 @@ export function SplitModelTab({ purpose, providers, onRefresh }: SplitModelTabPr
           <p className="mt-3 text-xs text-slate-500">
             模型来自服务商配置中标记为“聊天”的模型；创建后需先测试通过才能启用。
           </p>
+          {requiresImages && modelName && !chosenModelImagesOk ? (
+            <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+              {copy.imageWarning}
+            </p>
+          ) : null}
           <div className="mt-4 flex gap-2">
             <button
               type="button"
@@ -262,6 +318,7 @@ function BindingRow({
   binding,
   isCurrent,
   busy,
+  imagesOk,
   onTest,
   onActivate,
   onDeactivate,
@@ -271,6 +328,8 @@ function BindingRow({
   binding: ModelBindingDto
   isCurrent: boolean
   busy: boolean
+  /** 该用途需要图片时为该绑定是否具备图片能力；不需要图片时为 null。 */
+  imagesOk: boolean | null
   onTest: () => void
   onActivate: () => void
   onDeactivate: () => void
@@ -287,6 +346,8 @@ function BindingRow({
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="truncate font-semibold text-slate-950">{binding.model_name}</h3>
           <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${status.badgeClass}`}>{status.label}</span>
+          {imagesOk === true ? <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">可识别图片</span> : null}
+          {imagesOk === false ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">未声明图片能力</span> : null}
         </div>
         <p className="mt-1 text-sm text-slate-600">配置版本 {binding.config_version}</p>
       </div>
@@ -302,11 +363,11 @@ function BindingRow({
   )
 }
 
-function getConfirmationContent(confirmation: ConfirmAction) {
+function getConfirmationContent(confirmation: ConfirmAction, copy: ChatBindingCopy) {
   if (confirmation?.kind === 'activate') {
     return {
-      title: '启用此切题模型？',
-      description: '启用后立即对后续导入任务生效；当前生效版本会转为已停用历史配置。',
+      title: `启用此${copy.noun}？`,
+      description: copy.activateImpact,
       confirmLabel: '确认启用',
       busyLabel: '正在启用',
       danger: false,
@@ -314,8 +375,8 @@ function getConfirmationContent(confirmation: ConfirmAction) {
   }
   if (confirmation?.kind === 'deactivate') {
     return {
-      title: '停用此切题模型？',
-      description: '停用后新建导入会因没有可用切题模型而被拒绝；配置与历史记录保留，随时可恢复。',
+      title: `停用此${copy.noun}？`,
+      description: copy.deactivateImpact,
       confirmLabel: '确认停用',
       busyLabel: '正在停用',
       danger: true,
@@ -323,7 +384,7 @@ function getConfirmationContent(confirmation: ConfirmAction) {
   }
   if (confirmation?.kind === 'reactivate') {
     return {
-      title: '恢复此切题模型？',
+      title: `恢复此${copy.noun}？`,
       description: '恢复后立即对后续导入任务生效。',
       confirmLabel: '确认启用',
       busyLabel: '正在启用',
@@ -333,9 +394,7 @@ function getConfirmationContent(confirmation: ConfirmAction) {
   if (confirmation?.kind === 'delete') {
     return {
       title: '删除此配置？',
-      description: confirmation.binding.status === 'active'
-        ? '该配置正在使用中；删除后新建导入将无法切题，配置版本与历史记录会被删除，无法恢复。'
-        : '此操作会删除该切题模型配置版本，无法恢复。',
+      description: confirmation.binding.status === 'active' ? copy.deleteImpact : `此操作会删除该${copy.noun}配置版本，无法恢复。`,
       confirmLabel: '确认删除',
       busyLabel: '正在删除',
       danger: true,

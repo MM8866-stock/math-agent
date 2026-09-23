@@ -378,6 +378,34 @@
   text-align: center;
 }
 
+/* 图片能力直接决定题目定位与视觉识别能不能用，选模型时就要看得见。 */
+.provider-model-capability {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.provider-model-capability.is-image {
+  border-color: #0369a1;
+  background: #082f49;
+  color: #7dd3fc;
+}
+
+.provider-model-capability.is-text-only {
+  border-color: #7f1d1d;
+  background: #2a1114;
+  color: #fca5a5;
+}
+
+.provider-model-capability.is-unknown {
+  border-color: #475569;
+  color: #94a3b8;
+}
+
 .provider-chosen-list-wrap {
   padding-bottom: 2px;
 }

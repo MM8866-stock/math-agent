@@ -33,7 +33,7 @@ export interface BindingPurposeView {
 
 export function toBindingPurposeView(dto: ModelBindingPurposeDto): BindingPurposeView {
   return {
-    purposeLabel: dto.purpose === 'question_embedding' ? '题目向量' : '其他模型用途',
+    purposeLabel: toPurposeLabel(dto.purpose),
     activeStatus: dto.active ? toStatusView(dto.active.status) : null,
     hasDraft: dto.draft !== null,
     versionCount: dto.versions.length,
@@ -77,8 +77,23 @@ export function toBindingStatusView(
   return bindingStatusViews[status] || failedBindingStatusView
 }
 
+/** 模型用途的展示顺序：设置页的服务商卡片与变更记录都按这个顺序渲染。 */
+export const PURPOSE_ORDER = [
+  'question_embedding',
+  'question_split',
+  'question_layout',
+  'question_extract_vision',
+  'question_extract_text',
+] as const
+
+const PURPOSE_LABELS: Record<string, string> = {
+  question_embedding: '题目向量',
+  question_split: '切题模型',
+  question_layout: '题目定位模型',
+  question_extract_vision: '视觉识别模型',
+  question_extract_text: '逐题文本识别模型',
+}
+
 export function toPurposeLabel(purpose: string): string {
-  if (purpose === 'question_embedding') return '题目向量'
-  if (purpose === 'question_split') return '切题模型'
-  return '其他模型用途'
+  return PURPOSE_LABELS[purpose] || '其他模型用途'
 }

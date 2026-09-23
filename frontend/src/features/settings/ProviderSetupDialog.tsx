@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   createModelProvider,
   testModelProvider,
@@ -111,6 +112,7 @@ export function ProviderSetupDialog({
   const [error, setError] = useState('')
   const [testResult, setTestResult] = useState('')
   const [urlTouched, setUrlTouched] = useState(false)
+  const [imageReminderOpen, setImageReminderOpen] = useState(false)
 
   const headers = useMemo(() => pairsToHeaders(headerPairs), [headerPairs])
   const normalizedUrl = normalizeBaseUrl(apiUrl, apiStyle)
@@ -131,12 +133,14 @@ export function ProviderSetupDialog({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || saving) return
+      // 图片能力提醒开着时，Esc 只关提醒，不关整个配置对话框。
+      if (imageReminderOpen) return
       if (advancedOpen) setAdvancedOpen(false)
       else onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [advancedOpen, onClose, saving])
+  }, [advancedOpen, imageReminderOpen, onClose, saving])
 
   const chooseApiStyle = (next: ProviderApiStyle) => {
     setApiStyle(next)
@@ -146,6 +150,12 @@ export function ProviderSetupDialog({
     }
     setError('')
   }
+
+  // 图片能力是题目定位与视觉识别的前提。这里只在保存前提醒一次，不阻断保存：
+  // 服务商也可能稍后再补上能力标记，或本来就只用于文本用途。
+  const chatModelsMissingImages = models.filter((model) => model.supports_chat)
+  const needsImageReminder = chatModelsMissingImages.length > 0
+    && chatModelsMissingImages.every((model) => model.supports_images !== true)
 
   const save = async () => {
     const providerName = name.trim()
@@ -164,6 +174,16 @@ export function ProviderSetupDialog({
       setError('每个模型必须至少支持聊天或向量用途。')
       return
     }
+    if (needsImageReminder) {
+      setImageReminderOpen(true)
+      return
+    }
+    await performSave()
+  }
+
+  const performSave = async () => {
+    const providerName = name.trim()
+    const providerUrl = normalizeBaseUrl(apiUrl, apiStyle)
     setSaving(true)
     setError('')
     try {
@@ -289,6 +309,20 @@ export function ProviderSetupDialog({
           </section>
         </div>
       ) : null}
+
+      <ConfirmDialog
+        open={imageReminderOpen}
+        title="所选聊天模型都没有声明图片能力"
+        description={`题目定位与视觉识别需要能接收图片的模型；继续保存后，这两条识别路径会不可用，导入时会被拒绝或退回文本路径。可以在「模型能力」里勾选「图像输入」，或改选支持图片的模型。${models.filter((model) => model.supports_chat).length > 1 ? '（当前已选多个聊天模型，只要有一个支持图片即可。）' : ''}`}
+        confirmLabel="仍然保存"
+        busyLabel="保存中"
+        busy={saving}
+        onCancel={() => setImageReminderOpen(false)}
+        onConfirm={async () => {
+          setImageReminderOpen(false)
+          await performSave()
+        }}
+      />
     </div>
   )
 }

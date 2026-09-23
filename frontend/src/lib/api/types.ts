@@ -622,6 +622,15 @@ export interface ModelBindingDto {
   updated_at: ISODateTime
 }
 
+/** 先裁题流水线的三个裁剪用途：题目定位、视觉识别、逐题文本识别。 */
+export type RegionPurpose =
+  | 'question_layout'
+  | 'question_extract_vision'
+  | 'question_extract_text'
+
+/** 所有走对话补全、共用同一套参数契约的用途：切题与裁剪三用途。 */
+export type ChatBindingPurpose = 'question_split' | RegionPurpose
+
 export interface ModelBindingPurposeDto {
   purpose: string
   active: ModelBindingDto | null

@@ -1,0 +1,145 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ProviderSetupDialog } from '@/features/settings/ProviderSetupDialog'
+import type { ModelProviderDto, ModelProviderModelDto } from '@/lib/api'
+import { server } from '../msw/server'
+
+
+const BASE = 'http://localhost:3000/api/v1'
+
+function model(
+  id: string,
+  overrides: Partial<ModelProviderModelDto> = {},
+): ModelProviderModelDto {
+  return {
+    id,
+    display_name: id,
+    alias: null,
+    context_window: 128000,
+    max_output_tokens: 8192,
+    thinking_levels: ['off'],
+    default_thinking_level: 'off',
+    supports_reasoning: false,
+    supports_chat: true,
+    supports_embeddings: false,
+    supports_images: null,
+    supports_documents: null,
+    supports_tools: false,
+    supports_structured_output: false,
+    supports_temperature: true,
+    available_for_subagents: false,
+    capabilities: {},
+    source: 'remote',
+    ...overrides,
+  }
+}
+
+function provider(models: ModelProviderModelDto[]): ModelProviderDto {
+  return {
+    id: 'provider-1',
+    name: '硅基流动',
+    provider_type: 'siliconflow',
+    api_url: 'https://api.siliconflow.cn/v1',
+    api_style: 'chat_completions' as const,
+    enabled: true,
+    has_api_key: true,
+    key_mask: '****1234',
+    connection_status: 'succeeded',
+    last_connection_tested_at: '2026-07-14T00:00:00Z',
+    header_names: [],
+    header_masks: {},
+    version: 1,
+    created_at: '2026-07-14T00:00:00Z',
+    updated_at: '2026-07-14T00:00:00Z',
+    models,
+  }
+}
+
+const imageModel = model('vision-chat', { supports_images: true })
+const textModel = model('text-chat', { supports_images: false })
+
+beforeEach(() => {
+  server.use(
+    http.post(`${BASE}/settings/model-providers/discover-models`, () =>
+      HttpResponse.json({ status: 'success', models: [], truncated: false }),
+    ),
+  )
+})
+
+function renderDialog(providerDto: ReturnType<typeof provider>) {
+  const onClose = vi.fn()
+  const onSaved = vi.fn().mockResolvedValue(undefined)
+  render(<ProviderSetupDialog provider={providerDto} onClose={onClose} onSaved={onSaved} />)
+  return { onClose, onSaved }
+}
+
+describe('provider setup image capability', () => {
+  it('labels the image capability of every model in both panes', () => {
+    renderDialog(provider([imageModel, textModel]))
+
+    const available = screen.getByRole('region', { name: '该服务的模型' })
+    expect(within(available).getByText('可识别图片')).toBeVisible()
+    expect(within(available).getByText('不支持图片')).toBeVisible()
+
+    const chosen = screen.getByRole('region', { name: '模型设置' })
+    expect(within(chosen).getByText('可识别图片')).toBeVisible()
+    expect(within(chosen).getByText('不支持图片')).toBeVisible()
+  })
+
+  it('reminds before saving when no chat model declares image capability', async () => {
+    const user = userEvent.setup()
+    let updated = false
+    server.use(
+      http.patch(`${BASE}/settings/model-providers/provider-1`, () => {
+        updated = true
+        return HttpResponse.json(provider([textModel]))
+      }),
+    )
+    renderDialog(provider([textModel]))
+
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+
+    expect(await screen.findByText('所选聊天模型都没有声明图片能力')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '返回' }))
+    await waitFor(() => expect(screen.queryByText('所选聊天模型都没有声明图片能力')).not.toBeInTheDocument())
+    expect(updated).toBe(false)
+  })
+
+  it('saves after the reminder is confirmed', async () => {
+    const user = userEvent.setup()
+    let payload: { models?: Array<{ id: string }> } | null = null
+    server.use(
+      http.patch(`${BASE}/settings/model-providers/provider-1`, async ({ request }) => {
+        payload = (await request.json()) as { models?: Array<{ id: string }> }
+        return HttpResponse.json(provider([textModel]))
+      }),
+    )
+    const { onSaved } = renderDialog(provider([textModel]))
+
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+    await user.click(await screen.findByRole('button', { name: '仍然保存' }))
+
+    await waitFor(() => expect(payload?.models?.map((item) => item.id)).toEqual(['text-chat']))
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('saves without any reminder when a chat model accepts images', async () => {
+    const user = userEvent.setup()
+    let updated = false
+    server.use(
+      http.patch(`${BASE}/settings/model-providers/provider-1`, () => {
+        updated = true
+        return HttpResponse.json(provider([imageModel]))
+      }),
+    )
+    renderDialog(provider([imageModel]))
+
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+
+    await waitFor(() => expect(updated).toBe(true))
+    expect(screen.queryByText('所选聊天模型都没有声明图片能力')).not.toBeInTheDocument()
+  })
+})

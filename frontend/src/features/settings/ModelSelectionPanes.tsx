@@ -75,6 +75,18 @@ function capabilityAllowed(apiStyle: ProviderApiStyle, capability: 'chat' | 'emb
   return apiStyle === 'chat_completions' || apiStyle === 'google_generative_ai'
 }
 
+/** 图片能力是题目定位与视觉识别的前提，列表里必须一眼可见。 */
+function imageCapability(value: boolean | null | undefined) {
+  if (value === true) return { text: '可识别图片', tone: 'is-image' }
+  if (value === false) return { text: '不支持图片', tone: 'is-text-only' }
+  return { text: '未声明图片能力', tone: 'is-unknown' }
+}
+
+function ImageCapabilityChip({ value }: { value: boolean | null | undefined }) {
+  const { text, tone } = imageCapability(value)
+  return <span className={`provider-model-capability ${tone}`} title={`图片能力：${text}`}>{text}</span>
+}
+
 export function ModelSelectionPanes({
   discovery,
   models,
@@ -236,6 +248,7 @@ export function ModelSelectionPanes({
                     <span className="provider-model-row-id">{row.id}</span>
                     {row.display_name && row.display_name !== row.id ? <span>{row.display_name}</span> : null}
                   </span>
+                  <ImageCapabilityChip value={row.supports_images} />
                   <span className="provider-model-row-limit">{row.context_window || 8192} / {row.max_output_tokens || 4096}</span>
                 </label>
               </li>
@@ -280,6 +293,7 @@ export function ModelSelectionPanes({
                       <ChevronDown size={15} aria-hidden />
                       <span>{model.id}</span>
                     </button>
+                    <ImageCapabilityChip value={model.supports_images} />
                     <span className="provider-model-row-limit">{model.context_window} / {model.max_output_tokens}</span>
                     <button
                       type="button"
@@ -331,7 +345,7 @@ export function ModelSelectionPanes({
                         <legend>模型能力</legend>
                         <label><input type="checkbox" checked={model.supports_chat} onChange={(event) => update(model.id, { supports_chat: event.target.checked })} />聊天</label>
                         <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求'}><input type="checkbox" checked={model.supports_embeddings} disabled={!embeddingAllowed} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
-                        <label><input type="checkbox" checked={model.supports_images === true} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
+                        <label title="题目定位与视觉识别模型需要能接收图片；未勾选时这两条识别路径会不可用。"><input type="checkbox" checked={model.supports_images === true} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
                         <label><input type="checkbox" checked={model.supports_documents === true} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
                         <label><input type="checkbox" checked={model.supports_tools} onChange={(event) => update(model.id, { supports_tools: event.target.checked })} />工具调用</label>
                         <label><input type="checkbox" checked={model.supports_structured_output} onChange={(event) => update(model.id, { supports_structured_output: event.target.checked })} />结构化输出</label>

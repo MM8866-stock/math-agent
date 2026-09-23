@@ -7,14 +7,27 @@ import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
+import { ChatBindingPanel, type ChatBindingCopy } from './ChatBindingPanel'
+import { CropModelTab } from './CropModelTab'
 import { EmbeddingTab } from './EmbeddingTab'
 import { ModelAuditTab } from './ModelAuditTab'
 import { ProviderTab } from './ProviderTab'
-import { SplitModelTab } from './SplitModelTab'
 import { AccessDenied } from './ReviewPolicySettings'
 
 
-type SettingsTab = 'purpose' | 'split' | 'provider' | 'audit'
+type SettingsTab = 'purpose' | 'split' | 'crop' | 'provider' | 'audit'
+
+/** 切题模型的文案只有一处用途，直接写在这里，不跟随裁剪用途复用。 */
+const SPLIT_COPY: ChatBindingCopy = {
+  noun: '切题模型',
+  heading: '切题模型配置',
+  description: '配置切题使用的大模型；启用后对后续导入任务立即生效，不影响已有候选题。',
+  empty: '尚未添加切题模型配置',
+  modelField: '切题模型',
+  activateImpact: '启用后立即对后续导入任务生效；当前生效版本会转为已停用历史配置。',
+  deactivateImpact: '停用后新建导入会因没有可用切题模型而被拒绝；配置与历史记录保留，随时可恢复。',
+  deleteImpact: '该配置正在使用中；删除后新建导入将无法切题，配置版本与历史记录会被删除，无法恢复。',
+}
 
 const PROTECTED_BINDING_STATUSES = new Set([
   'active',
@@ -72,8 +85,14 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
         {providers.map((provider) => <div key={provider.id} className="rounded-xl border border-slate-200 bg-white p-4"><p className="font-medium">{provider.name}</p><p className="mt-1 text-sm text-slate-600">{toProviderView(provider).keyLabel}</p></div>)}
       </div>
       <div className="rounded-xl border border-slate-200 bg-white">
-        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['provider', '服务商连接'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
-        <div className="p-5">{tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : tab === 'split' ? <SplitModelTab purpose={splitPurpose} providers={providers} onRefresh={refresh} /> : tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} bindings={allBindings} onRefresh={refresh} /> : <ModelAuditTab providers={providers} purposes={purposes} />}</div>
+        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['crop', '裁剪模型'], ['provider', '服务商连接'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
+        <div className="p-5">
+          {tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : null}
+          {tab === 'split' ? <ChatBindingPanel purpose="question_split" purposeDto={splitPurpose} providers={providers} copy={SPLIT_COPY} onRefresh={refresh} /> : null}
+          {tab === 'crop' ? <CropModelTab purposes={purposes} providers={providers} splitPurpose={splitPurpose} onRefresh={refresh} /> : null}
+          {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} bindings={allBindings} onRefresh={refresh} /> : null}
+          {tab === 'audit' ? <ModelAuditTab providers={providers} purposes={purposes} /> : null}
+        </div>
       </div>
     </section>
   )
