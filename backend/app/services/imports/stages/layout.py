@@ -81,31 +81,37 @@ def _locate(db: Session, attempt: dict, pdf_bytes: bytes, locator) -> dict:
         return locator(pdf_bytes)
     from app.services.imports.question_crops import render_page_preview
 
+    blocks = _page_text_blocks(pdf_bytes)
     snapshot = attempt["stage_inputs"].get("layout_binding")
     if _frozen_binding_supports_images(db, snapshot):
-        model = load_frozen_model(db, snapshot, images=True)
-        pages = [
-            render_page_preview(pdf_bytes, page_no)
-            for page_no in range(1, _page_count(pdf_bytes) + 1)
-        ]
-        raw = _run_async(_request_layout(model, pages))
-    else:
-        model = load_frozen_model(db, snapshot, images=False)
-        blocks = _page_text_blocks(pdf_bytes)
-        if not blocks:
-            raise ImportStageError(
-                "REGION_LAYOUT_NO_TEXT",
-                "PDF 没有文本层，当前共用的文本模型无法定位题目",
-                retryable=False,
-            )
-        anchors = _rule_anchors(blocks)
-        if len(anchors) >= 3:
-            # 题号是可靠锚点：按版面顺序切段比让模型逐块分组稳定得多。
-            raw = _manifest_from_anchors(anchors, blocks)
-        else:
-            raw = _manifest_from_blocks(_run_async(_request_text_layout(model, blocks)), blocks)
-    if isinstance(raw, dict) and raw.get("schema_version"):
-        return raw
+        try:
+            model = load_frozen_model(db, snapshot, images=True)
+            pages = [
+                render_page_preview(pdf_bytes, page_no)
+                for page_no in range(1, _page_count(pdf_bytes) + 1)
+            ]
+            raw = _run_async(_request_layout(model, pages))
+            if isinstance(raw, dict) and raw.get("schema_version"):
+                return raw
+        except ImportStageError as exc:
+            if not exc.retryable:
+                raise
+            attempt["fallback_reason"] = exc.safe_message
+        except Exception as exc:
+            # 端点的图片能力标记和实际行为可能不一致，退回文本块定位，别让整次导入白跑。
+            attempt["fallback_reason"] = f"{type(exc).__name__}: {exc}"[:200]
+    model = load_frozen_model(db, snapshot, images=False)
+    if not blocks:
+        raise ImportStageError(
+            "REGION_LAYOUT_NO_TEXT",
+            "PDF 没有文本层，图片定位又失败，无法定位题目",
+            retryable=False,
+        )
+    anchors = _rule_anchors(blocks)
+    if len(anchors) >= 3:
+        # 题号是可靠锚点：按版面顺序切段比让模型逐块分组稳定得多。
+        return _manifest_from_anchors(anchors, blocks)
+    raw = _manifest_from_blocks(_run_async(_request_text_layout(model, blocks)), blocks)
     raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
 
 
@@ -530,7 +536,11 @@ def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, mani
     manifest_artifact = _store_json(db, job, manifest, 1, source_sha)
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
-    states["locating_questions"] = {**state, "status": "succeeded", "progress": 1, "finished_at": now.isoformat()}
+    state = {**state, "status": "succeeded", "progress": 1, "finished_at": now.isoformat()}
+    if attempt.get("fallback_reason"):
+        # 图片定位退回文本定位时留下原因，便于排查模型能力与实际行为不一致。
+        state["fallback"] = attempt["fallback_reason"]
+    states["locating_questions"] = state
     states["cropping_questions"] = {"status": "succeeded", "progress": 1, "finished_at": now.isoformat()}
     outputs = dict(job.stage_outputs or {})
     outputs["regions"] = {
