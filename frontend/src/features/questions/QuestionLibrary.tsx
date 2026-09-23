@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
+import { QuestionContent } from '@/components/QuestionContent'
 import type { QuestionDto, QuestionListParams } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -167,7 +168,9 @@ export function QuestionLibrary() {
                     <span>{view.status.label}</span>
                     <span>{view.paperCountLabel}</span>
                   </div>
-                  <h2 className="mt-3 font-semibold leading-7 text-slate-950">{view.stemPreview}</h2>
+                  <div className="mt-3 font-semibold leading-7 text-slate-950">
+                    <QuestionContent text={view.stemPreview} className="max-h-28 overflow-hidden" />
+                  </div>
                   <p className="mt-3 text-xs text-slate-400">{view.numberLabel}</p>
                 </Link>
                 {admin ? (

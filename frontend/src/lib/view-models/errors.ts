@@ -207,6 +207,12 @@ export function toErrorView(error: unknown): ErrorView {
   }
 }
 
+/** 按错误码取既有中文提示；未登记的错误码回落到调用方给的说明。 */
+export function describeErrorCode(code: string, fallback: string): string {
+  return messages[code] || fallback
+}
+
+
 function responseData(error: unknown): unknown {
   if (!error || typeof error !== 'object') return undefined
   const response = (error as { response?: unknown }).response

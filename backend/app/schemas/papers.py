@@ -1,5 +1,7 @@
 """试卷资源请求模型。"""
 
+import uuid
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -22,3 +24,15 @@ class PaperPatch(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("value must not be blank")
         return value.strip() if value is not None else None
+
+
+# 批量删除一次最多接受的试卷数：一次请求只处理一页选择，避免超长事务。
+MAX_BATCH_DELETE_PAPERS = 100
+
+
+class PaperBatchDelete(BaseModel):
+    """试卷库批量删除请求。重复的 id 由服务层按顺序去重。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    paper_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_BATCH_DELETE_PAPERS)
