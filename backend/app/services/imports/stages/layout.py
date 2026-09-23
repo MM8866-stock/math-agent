@@ -24,6 +24,7 @@ from app.services.settings.model_providers import get_model_http_gateway
 from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 600
+_LAYOUT_ATTEMPTS = 3
 _MAX_ASSET_BYTES = 8 * 1024 * 1024
 
 def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> None:
@@ -202,29 +203,37 @@ async def _request_text_layout(model, blocks: list[dict]) -> dict:
     instruction = (
         "下面是一份 PDF 每页的文本块及归一化坐标（0 到 1000，左上为原点）。"
         "请按题目分组：每道题要包含它的题号行、题干、选项和解答等所有属于该题的块，"
+        "从该题题号所在块一直到下一题题号之前。只输出 question-regions-v1 JSON，"
+        "不要输出解释或代码块标记："
         '{"schema_version":"question-regions-v1","questions":['
         '{"question_key":"q0001","source_order":1,"question_no":"1",'
-        '"block_ids":["p1b1","p1b2"],"confidence":0.9}]}。'
-        "跨页题把多页的块放进同一个 block_ids；不要输出题目正文；不要编造不存在的块。"
+        '"block_ids":["p1b1","p1b2"],"confidence":0.9}]}'
+        "。跨页题把多页的块放进同一个 block_ids；不要输出题目正文；不要编造不存在的块。"
     )
-    payload = await get_model_http_gateway().chat(
-        api_url=model.api_url,
-        api_key=model.api_key,
-        model=model.model_name,
-        messages=[
-            {"role": "system", "content": instruction},
-            {"role": "user", "content": _blocks_payload(blocks)},
-        ],
-        temperature=model.temperature,
-        top_p=model.top_p,
-        max_output_tokens=model.max_output_tokens,
-        response_format=model.response_format,
-        api_path=model.api_path,
-        timeout_seconds=model.timeout_seconds,
-        api_style=model.api_style,
-        custom_headers=model.custom_headers,
-    )
-    return _json_content(payload)
+    last_error: ImportStageError | None = None
+    for _attempt in range(_LAYOUT_ATTEMPTS):
+        payload = await get_model_http_gateway().chat(
+            api_url=model.api_url,
+            api_key=model.api_key,
+            model=model.model_name,
+            messages=[
+                {"role": "system", "content": instruction},
+                {"role": "user", "content": _blocks_payload(blocks)},
+            ],
+            temperature=model.temperature,
+            top_p=model.top_p,
+            max_output_tokens=model.max_output_tokens,
+            response_format=model.response_format,
+            api_path=model.api_path,
+            timeout_seconds=model.timeout_seconds,
+            api_style=model.api_style,
+            custom_headers=model.custom_headers,
+        )
+        try:
+            return _json_content(payload)
+        except ImportStageError as exc:
+            last_error = exc
+    raise last_error or ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
 
 
 def _blocks_payload(blocks: list[dict]) -> str:
@@ -506,13 +515,33 @@ def _json_content(payload: object) -> dict:
         return content
     if not isinstance(content, str):
         raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
-    try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True) from exc
-    if not isinstance(parsed, dict):
+    parsed = _loads_object(content)
+    if parsed is None:
         raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
     return parsed
+
+
+def _loads_object(content: str) -> dict | None:
+    """容忍 ```json 代码块和前后解释文字，只取第一个完整 JSON 对象。"""
+
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    candidates = [text.strip()]
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
 
 
 def _fail(db: Session, attempt: dict, exc: Exception) -> None:

@@ -315,3 +315,13 @@ def test_question_bands_cover_options_and_figures_up_to_the_next_question():
     assert first["parts"] == [{"page_no": 1, "rect": [50.0, 100.0, 950.0, 300.0], "role": "question"}]
     # 末题不受页脚页码影响：下边界停在正文末行，而不是页面底部。
     assert second["parts"] == [{"page_no": 1, "rect": [50.0, 400.0, 950.0, 520.0], "role": "question"}]
+
+
+def test_layout_json_parser_tolerates_code_fences_and_prose():
+    from app.services.imports.stages.layout import _loads_object
+
+    payload = '{"schema_version":"question-regions-v1","questions":[]}'
+    assert _loads_object(payload) == {"schema_version": "question-regions-v1", "questions": []}
+    assert _loads_object(f"```json\n{payload}\n```") is not None
+    assert _loads_object(f"结果如下：\n{payload}\n以上。") is not None
+    assert _loads_object("完全不是 JSON") is None
