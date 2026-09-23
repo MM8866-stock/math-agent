@@ -20,6 +20,10 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ImportJobType,
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderRevision,
     Paper,
     ProcessingArtifact,
     QuestionCandidate,
@@ -140,8 +144,53 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
         source_provider="local_upload",
         content_hash=uuid.uuid4().hex,
     )
-    session.add_all([file_rec, batch, paper])
+    provider = ModelProvider(
+        display_name=f"test-provider-{uuid.uuid4()}",
+        provider_type="siliconflow",
+        api_base_url="https://api.example.invalid/v1",
+        api_key_ciphertext=b"test-ciphertext",
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    session.add_all([file_rec, batch, paper, provider])
     session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.flush()
+    # 每个用途只能有一个启用绑定，且 (purpose, config_version) 唯一；已存在就复用。
+    binding = session.scalar(
+        select(ModelBinding).where(
+            ModelBinding.purpose == "question_extract_text",
+            ModelBinding.status == ModelBindingStatus.active,
+        )
+    )
+    if binding is None:
+        binding = ModelBinding(
+            purpose="question_extract_text",
+            provider_id=provider.id,
+            provider_revision_id=revision.id,
+            model_name="test/text-model",
+            parameters={"timeout_seconds": 30},
+            config_version=uuid.uuid4().int % 900_000 + 1000,
+            status=ModelBindingStatus.active,
+            is_enabled=True,
+            created_by=USER_ID,
+            updated_by=USER_ID,
+        )
+        session.add(binding)
+        session.flush()
+    config_version = binding.config_version
     job = ImportJob(
         batch_id=batch.id,
         paper_id=paper.id,
@@ -149,7 +198,18 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
         status=ImportJobStatus.queued,
         current_stage=ImportJobStage.locating_questions,
         stage_states={},
-        stage_inputs={"pipeline_version": "region-v1", "recognition_mode": "vision_llm"},
+        stage_inputs={
+            "pipeline_version": "region-v1",
+            "recognition_mode": "mineru_llm",
+            "extract_binding": {
+                "binding_id": str(binding.id),
+                "config_version": config_version,
+                "purpose": "question_extract_text",
+                "model_name": "test/text-model",
+                "supports_images": False,
+                "shared_from": None,
+            },
+        },
         stage_outputs={},
     )
     session.add(job)
@@ -216,7 +276,7 @@ def test_confirmed_extraction_publishes_only_after_every_question_succeeds(sessi
 
     def extract(question, images, _pdf, mode):
         calls.append(question["question_key"])
-        assert mode == "vision_llm"
+        assert mode == "mineru_llm"
         assert images and images[0].startswith(b"\x89PNG")
         if question["question_key"] == "q0002" and calls.count("q0002") == 1:
             raise RuntimeError("第二题暂时失败")
@@ -351,3 +411,19 @@ def test_question_number_anchors_split_the_paper_into_bands():
     assert third["parts"] == [{"page_no": 2, "rect": [60.0, 90.0, 700.0, 110.0], "role": "question"}]
     parsed = parse_region_manifest(manifest, page_count=2)
     assert all(question["valid"] for question in parsed["questions"])
+
+
+def test_confirm_reports_replaced_model_configuration(sessions, tmp_path, monkeypatch):
+    """创建后换掉模型配置时，确认必须说明原因而不是让识别中途失败。"""
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        binding = session.get(
+            ModelBinding,
+            uuid.UUID(job.stage_inputs["extract_binding"]["binding_id"]),
+        )
+        binding.config_version += 1
+        session.commit()
+        with pytest.raises(BusinessError, match="重试"):
+            confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)

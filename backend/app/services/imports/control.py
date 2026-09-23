@@ -19,7 +19,7 @@ from app.services.imports.embedding_snapshot import (
 from app.utils.errors import BusinessError, ErrorCode
 
 from app.services.imports.llm_question_split import require_active_split_model
-from app.services.imports.recognition import PIPELINE_REGION, pipeline_version
+from app.services.imports.recognition import PIPELINE_REGION, pipeline_version, refresh_region_selection
 
 
 async def cancel_job(db, *, job_id, identity):
@@ -52,6 +52,9 @@ async def retry_job(db, *, job_id, identity):
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
     if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
         region_job = pipeline_version(job.stage_inputs) == PIPELINE_REGION
+        if region_job:
+            # 中途换模型后仍要能重试：采用当前配置，并让新模型的逐题结果重跑。
+            await refresh_region_selection(db, job)
         if not region_job and (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
             await require_active_split_model(db)
         snapshot = await freeze_embedding_binding_snapshot(db)

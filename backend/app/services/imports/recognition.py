@@ -105,14 +105,17 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "区域识别模型快照无效") from exc
     binding = db.get(ModelBinding, binding_id)
     if binding is None or binding.config_version != config_version:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "任务冻结的模型版本已不存在")
+        raise BusinessError(
+            ErrorCode.MODEL_NOT_CONFIGURED,
+            "任务冻结的模型配置已被替换或停用；可重试以采用当前配置",
+        )
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     shared = snapshot.get("shared_from") == QUESTION_SPLIT_PURPOSE
     if images and not shared and parameters.get("supports_images") is not True:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型不能接收图片")
     provider = db.get(ModelProvider, binding.provider_id)
-    if provider is None:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型服务商不存在")
+    if provider is None or not provider.is_enabled:
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型服务商已停用")
     revision = db.scalar(
         select(ModelProviderRevision).where(
             ModelProviderRevision.provider_id == provider.id,
@@ -237,6 +240,79 @@ _PURPOSE_LABELS = {
     "question_extract_vision": "视觉识别模型",
     "question_extract_text": "逐题文本识别模型",
 }
+
+
+
+
+async def refresh_region_selection(db: AsyncSession, job) -> bool:
+    """重试时把定位与识别快照换成当前配置；识别模型变了就丢弃逐题结果重跑。"""
+
+    inputs = dict(job.stage_inputs or {})
+    mode = inputs.get("recognition_mode")
+    if mode not in RECOGNITION_MODES:
+        return False
+    layout, layout_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=True)
+    extract_purpose = VISION_PURPOSE if mode == MODE_VISION else TEXT_PURPOSE
+    extract, extract_reason = await _resolve_binding(db, extract_purpose, images=mode == MODE_VISION)
+    if extract is not None and mode == MODE_VISION and extract.get("supports_images") is not True:
+        extract, extract_reason = None, "当前没有支持图片的模型可用于视觉识别，请新建导入并选择 MinerU + LLM"
+    if extract is None:
+        raise BusinessError(
+            ErrorCode.RECOGNITION_MODEL_UNAVAILABLE,
+            extract_reason or layout_reason or "逐题识别模型当前不可用",
+        )
+    changed = False
+    if layout is not None and inputs.get("layout_binding") != layout:
+        inputs["layout_binding"] = layout
+        changed = True
+    if inputs.get("extract_binding") != extract:
+        inputs["extract_binding"] = extract
+        changed = True
+        _discard_extraction_progress(job)
+    if changed:
+        job.stage_inputs = inputs
+    return changed
+
+
+def _discard_extraction_progress(job) -> None:
+    """换用别的识别模型后，旧的逐题结果不能再复用。"""
+
+    res = (job.stage_states or {}).get("extracting_questions") or {}
+    if not res.get("questions"):
+        return
+    states = dict(job.stage_states or {})
+    states["extracting_questions"] = {**res, "questions": {}}
+    job.stage_states = states
+
+
+def frozen_binding_reason(session, snapshot: object, *, images: bool) -> str | None:
+    """同步检查冻结绑定当前是否仍可用；不可用时返回可读原因。"""
+
+    if not isinstance(snapshot, dict):
+        return "任务缺少模型快照，请重新创建导入"
+    try:
+        binding = session.get(ModelBinding, uuid.UUID(str(snapshot["binding_id"])))
+    except (KeyError, TypeError, ValueError):
+        return "任务缺少模型快照，请重新创建导入"
+    if binding is None or binding.config_version != int(snapshot.get("config_version") or 0):
+        return "冻结的模型配置已被替换或停用；可重试以采用当前配置"
+    if not binding.is_enabled or binding.status is not ModelBindingStatus.active:
+        return "冻结的模型已停用；可重试以采用当前配置"
+    provider = session.get(ModelProvider, binding.provider_id)
+    if provider is None or not provider.is_enabled:
+        return "冻结的模型服务商已停用"
+    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
+    if images and parameters.get("supports_images") is not True:
+        return "当前模型不支持图片，无法用于视觉识别；请新建导入并选择 MinerU + LLM"
+    revision = session.scalar(
+        select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    if revision is None or not revision.api_key_ciphertext or not revision.api_base_url:
+        return "冻结的模型凭证不可用"
+    return None
 
 
 def _recognition_unavailable(purpose: str, reason: str) -> BusinessError:

@@ -16,6 +16,7 @@ from app.services.imports.question_regions import (
     parse_region_manifest,
 )
 from app.services.imports.stages.extract import _artifact_bytes
+from app.services.imports.recognition import MODE_VISION, frozen_binding_reason
 from app.services.imports.stages.layout import _page_count, _read_standard_pdf, _store_json, _store_question
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError, ErrorCode
@@ -125,6 +126,14 @@ def confirm_regions(db: Session, job_id: uuid.UUID, expected_revision: int, acce
     required = set(low_confidence_tokens(manifest))
     if not required.issubset(set(accepted)):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "低置信区域尚未明确接受")
+    # 模型在创建后换掉或停用时先说明原因，别等逐题识别跑到一半才失败。
+    reason = frozen_binding_reason(
+        db,
+        (job.stage_inputs or {}).get("extract_binding"),
+        images=(job.stage_inputs or {}).get("recognition_mode") == MODE_VISION,
+    )
+    if reason:
+        raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, reason)
     outputs = dict(job.stage_outputs or {})
     outputs["regions"] = {**regions, "confirmed_revision": expected_revision, "accepted_warnings": sorted(required)}
     job.stage_outputs = outputs
