@@ -22,20 +22,21 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
-import { toImportView } from '@/lib/view-models/imports'
-import { ImportActions, type ImportAction } from './ImportActions'
+import { type ImportAction } from './ImportActions'
 import { DiscoveryProgress } from './DiscoveryProgress'
 import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
 import { ImportSummary } from './ImportSummary'
-import { JobTimeline } from './JobTimeline'
 import {
   NewImportDialog,
   type ImportSubmissionResult,
 } from './NewImportDialog'
 
 
-interface Confirmation {
+type BatchAction = 'delete-import'
+
+interface SingleConfirmation {
+  kind: 'single'
   action: ImportAction
   jobId: string
   title: string
@@ -44,18 +45,60 @@ interface Confirmation {
   danger?: boolean
 }
 
+interface BatchItem {
+  id: string
+  title: string
+  status: string
+}
+
+interface BatchConfirmation {
+  kind: 'batch'
+  action: BatchAction
+  items: BatchItem[]
+  title: string
+  description: string
+  confirmLabel: string
+  danger?: boolean
+}
+
+type Confirmation = SingleConfirmation | BatchConfirmation
+
+interface BatchProgress {
+  current: number
+  total: number
+}
+
+interface BatchFailure {
+  title: string
+  message: string
+}
+
+interface BatchResult {
+  action: BatchAction
+  succeeded: number
+  failures: BatchFailure[]
+}
+
 export function ImportCenter() {
   const user = useCurrentUser()
+  const isAdmin = user.role === 'admin'
   const [filters, setFilters] = useState<ImportListParams>({})
   const [jobs, setJobs] = useState<ImportJobDto[]>([])
+  // selectedId 代表当前展开的详情行；勾选集合独立保存批量操作选择。
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [detail, setDetail] = useState<ImportJobDto | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
+  const [batchAction, setBatchAction] = useState<BatchAction | null>(null)
+  const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null)
+  const [batchResult, setBatchResult] = useState<BatchResult | null>(null)
   const [newImportOpen, setNewImportOpen] = useState(false)
   const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string } | null>(null)
   const [discovery, setDiscovery] = useState<ZjwBatchDto | null>(null)
@@ -76,47 +119,94 @@ export function ImportCenter() {
     setSelectedId(jobId)
   }, [])
 
+  const closeDetail = useCallback(() => {
+    detailRequests.invalidate()
+    selectId(null)
+    setDetail(null)
+    setDetailLoading(false)
+    setDetailError(null)
+  }, [detailRequests, selectId])
+
   const loadDetail = useCallback(async (jobId: string) => {
     const request = detailRequests.next()
+    if (selectedIdRef.current === jobId) {
+      setDetailLoading(true)
+      setDetailError(null)
+    }
     try {
       const result = await getImport(jobId)
       if (request.isCurrent() && selectedIdRef.current === jobId) {
         setDetail(result)
+        setDetailError(null)
       }
       return true
-    } catch (detailError) {
+    } catch (loadDetailError) {
       if (!request.isCurrent() || selectedIdRef.current !== jobId) return true
-      setError(toErrorView(detailError).message)
+      const message = toErrorView(loadDetailError).message
+      setError(message)
+      setDetailError(message)
       return false
+    } finally {
+      if (request.isCurrent() && selectedIdRef.current === jobId) {
+        setDetailLoading(false)
+      }
     }
   }, [detailRequests])
 
   const load = useCallback(async (
     nextFilters: ImportListParams,
     refresh = false,
-    preferredId: string | null = null,
+    preferredId: string | null = selectedIdRef.current,
+    loadExpandedDetail = true,
   ) => {
     const request = listRequests.next()
+    // 轮询发起时锁定展开意图；响应不能覆盖用户在请求期间的新选择。
+    const intent = selectedIdRef.current
     if (refresh) setRefreshing(true)
     setError(null)
     try {
-      const result = await listImports(nextFilters)
+      let result = await listImports(nextFilters)
       if (!request.isCurrent()) return true
+      // 删除当前页全部记录后回退一页重载一次，避免分页被空状态吞掉。
+      if (result.page > 1 && result.items.length === 0 && result.total > 0) {
+        const fallbackFilters = { ...nextFilters, page: result.page - 1 }
+        setFilters(fallbackFilters)
+        filtersRef.current = fallbackFilters
+        result = await listImports(fallbackFilters)
+        if (!request.isCurrent()) return true
+      }
       setJobs(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
-      const nextSelected =
-        (preferredId && result.items.some((job) => job.id === preferredId) && preferredId) ||
-        result.items[0]?.id ||
-        null
-      if (selectedIdRef.current !== nextSelected) setDetail(null)
-      selectId(nextSelected)
-      if (nextSelected) {
-        return await loadDetail(nextSelected)
-      } else {
+      // 列表仅代表当前页：刷新后同步清掉不再可见的勾选项。
+      const visibleIds = new Set(result.items.map((job) => job.id))
+      setSelectedIds((current) => {
+        const next = new Set([...current].filter((id) => visibleIds.has(id)))
+        return next.size === current.size ? current : next
+      })
+
+      // 用户已收起或切换展开行时，只保留列表刷新，不触碰详情状态。
+      if (selectedIdRef.current !== intent) return true
+
+      const nextSelected = preferredId && result.items.some((job) => job.id === preferredId)
+        ? preferredId
+        : null
+      if (selectedIdRef.current !== nextSelected) {
         detailRequests.invalidate()
         setDetail(null)
-        return true
+        setDetailLoading(false)
+        setDetailError(null)
+        selectId(nextSelected)
       }
+      if (nextSelected) {
+        if (!loadExpandedDetail) return true
+        return await loadDetail(nextSelected)
+      }
+      detailRequests.invalidate()
+      setDetail(null)
+      setDetailLoading(false)
+      setDetailError(null)
+      if (selectedIdRef.current !== null) selectId(null)
+      return true
     } catch (loadError) {
       if (!request.isCurrent()) return true
       setError(toErrorView(loadError).message)
@@ -168,36 +258,82 @@ export function ImportCenter() {
     { intervalMs: 1000 },
   )
 
-  // 选中任务仍在排队/运行时自动刷新详情与列表，消费后端 polling 语义。
-  const detailActive = Boolean(
-    detail && ['queued', 'running'].includes(detail.status),
-  )
+  // 当前页有活跃任务时持续刷新列表，未展开也能看到阶段与进度推进。
+  const hasActiveJobs = jobs.some((job) => ['queued', 'running'].includes(job.status))
   usePolling(
-    detailActive && !discoveryActive,
+    hasActiveJobs,
     useCallback(async () => {
-      const jobId = selectedIdRef.current
-      if (!jobId) return false
-      return await load(filtersRef.current, false, jobId)
+      return await load(filtersRef.current, false, selectedIdRef.current, false)
     }, [load]),
     { intervalMs: 2000 },
   )
 
-  const selectJob = async (jobId: string) => {
-    if (selectedIdRef.current !== jobId) {
-      detailRequests.invalidate()
-      setDetail(null)
+  // 展开任务仍在排队/运行时单独刷新详情，避免列表轮询覆盖用户的展开意图。
+  const detailActive = Boolean(
+    selectedId && detail && ['queued', 'running'].includes(detail.status),
+  )
+  usePolling(
+    detailActive,
+    useCallback(async () => {
+      const jobId = selectedIdRef.current
+      if (!jobId) return false
+      return await loadDetail(jobId)
+    }, [loadDetail]),
+    { intervalMs: 2000 },
+  )
+
+  const toggleJob = async (jobId: string) => {
+    if (selectedIdRef.current === jobId) {
+      closeDetail()
+      return
     }
+    detailRequests.invalidate()
+    setDetail(null)
+    setDetailLoading(false)
+    setDetailError(null)
     selectId(jobId)
     setError(null)
     await loadDetail(jobId)
   }
 
-  const runConfirmedAction = async () => {
-    if (!confirmation) return
-    const action = confirmation.action
-    const jobId = confirmation.jobId
+  const toggleSelected = useCallback((jobId: string) => {
+    setBatchResult(null)
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      if (next.has(jobId)) {
+        next.delete(jobId)
+      } else {
+        next.add(jobId)
+      }
+      return next
+    })
+  }, [])
+
+  const toggleAll = () => {
+    setBatchResult(null)
+    setSelectedIds((current) => {
+      const allCurrentSelected = jobs.length > 0 && jobs.every((job) => current.has(job.id))
+      const next = new Set(current)
+      if (allCurrentSelected) {
+        jobs.forEach((job) => next.delete(job.id))
+      } else {
+        jobs.forEach((job) => next.add(job.id))
+      }
+      return next
+    })
+  }
+
+  const clearSelection = useCallback(() => {
+    setBatchResult(null)
+    setSelectedIds((current) => (current.size === 0 ? current : new Set()))
+  }, [])
+
+  const runSingleAction = async (singleConfirmation: SingleConfirmation) => {
+    const action = singleConfirmation.action
+    const jobId = singleConfirmation.jobId
     const selectedAtStart = selectedIdRef.current
     setBusyAction(action)
+    setBatchResult(null)
     setError(null)
     setSuccess(null)
     try {
@@ -209,7 +345,16 @@ export function ImportCenter() {
       if (action === 'delete-result') await deleteImportResult(jobId)
       if (action === 'delete-import') await deleteImport(jobId)
 
-      if (updated) {
+      if (updated && (action === 'reparse' || action === 'resplit')) {
+        // 重新处理会创建子任务，不能用子任务替换父任务行或保留父任务勾选。
+        setSelectedIds((current) => {
+          if (!current.has(jobId)) return current
+          const next = new Set(current)
+          next.delete(jobId)
+          return next
+        })
+        await load(filters, true, updated.id)
+      } else if (updated) {
         setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)))
         if (selectedIdRef.current === jobId) {
           setDetail(updated)
@@ -235,6 +380,76 @@ export function ImportCenter() {
     } finally {
       setBusyAction(null)
     }
+  }
+
+  const runBatchAction = async (batchConfirmation: BatchConfirmation) => {
+    const { action, items } = batchConfirmation
+    const completedIds = new Set<string>()
+    const failures: BatchFailure[] = []
+    let succeeded = 0
+
+    setBatchAction(action)
+    setBatchProgress({ current: 0, total: items.length })
+    setBatchResult(null)
+    setError(null)
+    setSuccess(null)
+    try {
+      // 删除接口逐条串行调用，避免对后端的权限与引用检查造成并发压力。
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index]
+        setBatchProgress({ current: index + 1, total: items.length })
+        try {
+          await deleteImport(item.id)
+          succeeded += 1
+          completedIds.add(item.id)
+        } catch (deleteError) {
+          failures.push({
+            title: item.title,
+            message: toErrorView(deleteError).message,
+          })
+        }
+      }
+
+      // 先在当前视图收敛，重载失败时不会留下已经删除或跳过的可操作行。
+      setJobs((current) => (
+        completedIds.size === 0
+          ? current
+          : current.filter((job) => !completedIds.has(job.id))
+      ))
+      const expandedId = selectedIdRef.current
+      if (expandedId && completedIds.has(expandedId)) closeDetail()
+      setSelectedIds((current) => {
+        const next = new Set([...current].filter((id) => !completedIds.has(id)))
+        return next.size === current.size ? current : next
+      })
+      setBatchResult({ action, succeeded, failures })
+      await load(filters, true, selectedIdRef.current)
+      setConfirmation(null)
+    } catch (batchError) {
+      setError(toErrorView(batchError).message)
+    } finally {
+      setBatchAction(null)
+      setBatchProgress(null)
+    }
+  }
+
+  const runConfirmedAction = async () => {
+    if (!confirmation) return
+    if (confirmation.kind === 'batch') {
+      await runBatchAction(confirmation)
+      return
+    }
+    await runSingleAction(confirmation)
+  }
+
+  const startBatchAction = (action: BatchAction) => {
+    if (!isAdmin) return
+    const items = jobs
+      .filter((job) => selectedIds.has(job.id))
+      .map((job) => ({ id: job.id, title: job.paper_title, status: job.status }))
+    if (items.length === 0) return
+    setBatchResult(null)
+    setConfirmation(confirmBatchAction(action, items))
   }
 
   const imported = async (submission: ImportSubmissionResult) => {
@@ -273,6 +488,17 @@ export function ImportCenter() {
     }
   }
 
+  const selectedCount = selectedIds.size
+  const actionBusy = busyAction !== null || batchAction !== null
+  const controlsDisabled = refreshing || actionBusy || confirmation !== null
+  const confirmationBusyLabel = batchAction && batchProgress
+    ? `正在删除 ${batchProgress.current}/${batchProgress.total}`
+    : busyAction === 'cancel'
+      ? '取消中'
+      : busyAction?.startsWith('delete')
+        ? '删除中'
+        : '提交中'
+
   return (
     <main className="mx-auto max-w-[1500px] space-y-5 p-4 sm:p-6 lg:p-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -284,17 +510,18 @@ export function ImportCenter() {
         <div className="flex gap-2">
           <button
             type="button"
+            disabled={controlsDisabled}
             onClick={() => setNewImportOpen(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white transition-[background-color,transform] duration-150 ease-out hover:bg-slate-800 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
           >
             <Plus aria-hidden="true" className="size-4" />
             新建导入
           </button>
           <button
             type="button"
-            disabled={refreshing}
-            onClick={() => void load(filters, true, selectedId)}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            disabled={controlsDisabled}
+            onClick={() => void load(filters, true, selectedIdRef.current)}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-slate-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
           >
             <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
             {refreshing ? '刷新中' : '刷新'}
@@ -303,21 +530,24 @@ export function ImportCenter() {
       </header>
 
       {loading && jobs.length === 0 ? (
-        <div aria-label="正在加载导入任务" className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(360px,0.8fr)]">
-          <div className="h-64 animate-pulse rounded-xl bg-slate-200" />
-          <div className="h-64 animate-pulse rounded-xl bg-slate-200" />
-        </div>
+        <div aria-label="正在加载导入任务" className="h-80 animate-pulse rounded-xl bg-slate-200" />
       ) : (
         <>
           <ImportSummary jobs={jobs} />
           <ImportFilters
             value={filters}
-            disabled={refreshing}
-            onChange={setFilters}
+            disabled={controlsDisabled}
+            onChange={(nextFilters) => {
+              setFilters(nextFilters)
+              clearSelection()
+              closeDetail()
+            }}
             onSubmit={() => {
               const nextFilters = { ...filters, page: 1 }
               setFilters(nextFilters)
-              void load(nextFilters, true, selectedIdRef.current)
+              clearSelection()
+              closeDetail()
+              void load(nextFilters, true, null)
             }}
           />
           {error ? (
@@ -330,7 +560,8 @@ export function ImportCenter() {
               {success}
             </p>
           ) : null}
-          {discovery ? <DiscoveryProgress batch={discovery} cancelling={cancellingDiscovery} onCancel={() => void cancelDiscovery()} /> : null}
+          {batchResult ? <BatchResultNotice result={batchResult} /> : null}
+          {discovery ? <DiscoveryProgress batch={discovery} cancelling={cancellingDiscovery} disabled={controlsDisabled} onCancel={() => void cancelDiscovery()} /> : null}
           {duplicatePaper ? (
             <p className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
               已有试卷：
@@ -340,56 +571,78 @@ export function ImportCenter() {
             </p>
           ) : null}
 
-          {jobs.length === 0 ? (
+          {pagination.total === 0 ? (
             <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
               <h2 className="text-lg font-semibold text-slate-950">还没有导入任务</h2>
               <p className="mt-2 text-sm text-slate-500">新建导入后，处理进度会显示在这里。</p>
             </section>
           ) : (
-            <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,0.8fr)_minmax(0,1.2fr)]">
-              <div className="space-y-3">
-                <ImportList jobs={jobs} selectedId={selectedId} disabled={refreshing || busyAction !== null || confirmation !== null} onSelect={(id) => void selectJob(id)} />
-                <Pagination
-                  page={pagination.page}
-                  pageSize={pagination.pageSize}
-                  total={pagination.total}
-                  disabled={refreshing || busyAction !== null || confirmation !== null}
-                  onPageChange={(page) => {
-                    const nextFilters = { ...filters, page }
-                    setFilters(nextFilters)
-                    void load(nextFilters, true)
-                  }}
-                />
-              </div>
-              {detail ? (
-                <section aria-label="任务详情" className="space-y-5 rounded-xl border border-slate-200 bg-white p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500">任务详情</p>
-                      <h2 className="mt-1 text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
-                      <p className="mt-1 text-sm text-slate-500">
-                        {toImportView(detail).status.label} · {toImportView(detail).progressLabel}
+            <div className="space-y-3">
+              {selectedCount > 0 ? (
+                <section aria-label="批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+                  <div>
+                    <p className="text-sm font-medium text-slate-950">已选 {selectedCount} 项</p>
+                    {batchAction && batchProgress ? (
+                      <p role="status" className="mt-1 text-sm text-slate-500">
+                        正在删除 {batchProgress.current}/{batchProgress.total}
                       </p>
-                    </div>
-                    <ImportActions
-                      job={detail}
-                      admin={user.role === 'admin'}
-                      busyAction={busyAction}
-                      onAction={(action) => setConfirmation(confirmAction(action, detail.id))}
-                    />
+                    ) : !isAdmin ? (
+                      <p className="mt-1 text-sm text-slate-500">需要管理员权限才能执行批量删除。</p>
+                    ) : null}
                   </div>
-                  <JobTimeline job={detail} />
-                  {detail.error_code ? (
-                    <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
-                      {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
-                    </div>
-                  ) : null}
-                </section>
-              ) : selectedId ? (
-                <section aria-label="正在加载任务详情" className="flex min-h-64 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">
-                  正在加载任务详情
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isAdmin ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={controlsDisabled}
+                          onClick={() => startBatchAction('delete-import')}
+                          className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-red-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                        >
+                          批量删除导入
+                        </button>
+
+                      </>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={controlsDisabled}
+                      onClick={clearSelection}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-slate-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                    >
+                      清空选择
+                    </button>
+                  </div>
                 </section>
               ) : null}
+              <ImportList
+                jobs={jobs}
+                expandedId={selectedId}
+                selectedIds={selectedIds}
+                detail={detail}
+                detailLoading={detailLoading}
+                detailError={detailError}
+                admin={isAdmin}
+                busyAction={busyAction}
+                disabled={controlsDisabled}
+                onToggleExpanded={(jobId) => void toggleJob(jobId)}
+                onToggleSelected={toggleSelected}
+                onToggleAll={toggleAll}
+                onAction={(action, jobId) => setConfirmation(confirmAction(action, jobId))}
+              />
+              <Pagination
+                page={pagination.page}
+                pageSize={pagination.pageSize}
+                total={pagination.total}
+                disabled={controlsDisabled}
+                onPageChange={(page) => {
+                  const nextFilters = { ...filters, page }
+                  setFilters(nextFilters)
+                  clearSelection()
+                  closeDetail()
+                  void load(nextFilters, true, null)
+                }}
+              />
             </div>
           )}
         </>
@@ -400,8 +653,8 @@ export function ImportCenter() {
         title={confirmation?.title || ''}
         description={confirmation?.description || ''}
         confirmLabel={confirmation?.confirmLabel || '确认'}
-        busyLabel={busyAction === 'cancel' ? '取消中' : busyAction?.startsWith('delete') ? '删除中' : '提交中'}
-        busy={busyAction !== null}
+        busyLabel={confirmationBusyLabel}
+        busy={actionBusy}
         danger={confirmation?.danger}
         onCancel={() => setConfirmation(null)}
         onConfirm={runConfirmedAction}
@@ -415,18 +668,35 @@ export function ImportCenter() {
   )
 }
 
-function stageFailureMessage(job: ImportJobDto): string | null {
-  if (!job.stage) return null
-  const state = job.stage_states[job.stage]
-  const error = state?.error
-  if (!error || typeof error !== 'object' || Array.isArray(error)) return null
-  const message = 'message' in error ? error.message : null
-  return typeof message === 'string' && message.trim() ? message : null
+function BatchResultNotice({ result }: { result: BatchResult }) {
+  const failed = result.failures.length > 0
+  return (
+    <section
+      role={failed ? 'alert' : 'status'}
+      className={`rounded-lg border px-4 py-3 text-sm ${
+        failed
+          ? 'border-red-200 bg-red-50 text-red-700'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+      }`}
+    >
+      <p>
+        批量删除导入完成：成功 {result.succeeded} 项 / 失败 {result.failures.length} 项。
+      </p>
+      {failed ? (
+        <ul className="mt-2 list-inside list-disc space-y-1">
+          {result.failures.map((failure, index) => (
+            <li key={`${failure.title}-${failure.message}-${index}`}>
+              {failure.title}：{failure.message}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  )
 }
 
-
-function confirmAction(action: ImportAction, jobId: string): Confirmation {
-  const configurations: Record<ImportAction, Omit<Confirmation, 'jobId'>> = {
+function confirmAction(action: ImportAction, jobId: string): SingleConfirmation {
+  const configurations: Record<ImportAction, Omit<SingleConfirmation, 'kind' | 'jobId'>> = {
     cancel: {
       action,
       title: '取消当前任务？',
@@ -455,20 +725,33 @@ function confirmAction(action: ImportAction, jobId: string): Confirmation {
     'delete-result': {
       action,
       title: '删除历史结果？',
-      description: '此操作删除该次历史处理产物，但不会自动删除共享正式题。',
+      description: '只清除这次处理留下的候选题和文件，试卷和已入库题目都保留。当前生效的结果不能这样删。',
       confirmLabel: '确认删除结果',
       danger: true,
     },
     'delete-import': {
       action,
-      title: '删除整次导入？',
-      description: '将删除本次导入及可删除的关联内容；仍被其他试卷引用的题目会保留。',
+      title: '删除这条导入？',
+      description: '只删除这条导入任务及其不再被题目使用的产物，不会删除试卷。试卷请到试卷库单独删除。',
       confirmLabel: '确认删除导入',
       danger: true,
     },
   }
-  return { ...configurations[action], jobId }
+  return { kind: 'single', ...configurations[action], jobId }
 }
+
+function confirmBatchAction(action: BatchAction, items: BatchItem[]): BatchConfirmation {
+  return {
+    kind: 'batch',
+    action,
+    items,
+    title: `确认删除 ${items.length} 次导入？`,
+    description: '只删除这些导入任务及其不再被题目使用的产物，不会删除试卷和已入库题目。试卷请到试卷库单独删除。',
+    confirmLabel: '批量删除导入',
+    danger: true,
+  }
+}
+
 
 function successMessage(action: ImportAction) {
   if (action === 'cancel') return '任务已取消。'

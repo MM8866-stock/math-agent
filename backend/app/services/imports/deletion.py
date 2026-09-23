@@ -37,8 +37,7 @@ class DeletionSummary:
         return asdict(self)
 
 
-# 删除审计主体：按导入任务删除沿用既有口径，试卷库直接删除试卷时记在试卷上。
-_IMPORT_DELETED_ACTION = "import.deleted"
+# 试卷库直接删除试卷时，审计记在试卷上；按导入任务删除的审计在写入处使用 import.deleted。
 _PAPER_DELETED_ACTION = "paper.deleted"
 
 
@@ -60,35 +59,30 @@ async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
     root, paper, jobs = await _lock_job_and_paper(db, job_id)
     if root.status in {ImportJobStatus.queued, ImportJobStatus.running}:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Running import cannot be deleted")
-    owns_paper = paper.created_by_job_id == root.id
-    if root.status is ImportJobStatus.skipped_duplicate:
-        owns_paper = False
-    if not owns_paper:
-        if paper.current_result_job_id == root.id:
-            raise BusinessError(
-                ErrorCode.RESULT_IS_CURRENT,
-                "Current result cannot be deleted",
-            )
-        await _raise_if_artifacts_referenced_by_retained_questions(db, [root.id])
-        summary = DeletionSummary(deleted_jobs=1)
-        summary.deleted_candidates = await _delete_candidates(db, [root.id])
-        artifacts, files = await _delete_artifacts(db, [root.id])
-        summary.deleted_artifacts = artifacts
-        summary.deleted_files = files
-        await _append_import_deleted_audit(db, root, actor, summary)
-        batch_id = root.batch_id
-        await db.delete(root)
-        await db.flush()
-        await _delete_empty_batch(db, batch_id)
-        await db.commit()
-        return summary
-    summary = await _delete_paper_locked(
-        db,
-        paper=paper,
-        jobs=jobs,
-        actor=actor,
-        action=_IMPORT_DELETED_ACTION,
-    )
+    if any(
+        job.parent_job_id == root.id
+        and job.status in {ImportJobStatus.queued, ImportJobStatus.running}
+        for job in jobs
+    ):
+        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "A reprocess of this import is still running")
+    # 导入删除只拿掉这一条任务，以及不再被题目引用的产物。试卷、已入库题目和同卷的
+    # 其他导入都留下；试卷本身到试卷库单独删。
+    await _raise_if_artifacts_referenced_by_retained_questions(db, [root.id])
+    if paper.current_result_job_id == root.id:
+        paper.current_result_job_id = None
+    if paper.created_by_job_id == root.id:
+        paper.created_by_job_id = None
+    await db.flush()
+    summary = DeletionSummary(deleted_jobs=1)
+    summary.deleted_candidates = await _delete_candidates(db, [root.id])
+    artifacts, files = await _delete_artifacts(db, [root.id])
+    summary.deleted_artifacts = artifacts
+    summary.deleted_files = files
+    await _append_import_deleted_audit(db, root, actor, summary)
+    batch_id = root.batch_id
+    await db.delete(root)
+    await db.flush()
+    await _delete_empty_batch(db, batch_id)
     await db.commit()
     return summary
 

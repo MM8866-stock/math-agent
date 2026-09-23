@@ -13,15 +13,16 @@ from app.models.question import QuestionType
 _FORMULA_RE = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$|\\\[(.+?)\\\]|\\\((.+?)\\\)", re.DOTALL)
 _OPTION_MARKER_RE = re.compile(r"(?<![A-Za-z0-9])([A-HＡ-Ｈ])\s*[\.．、:)）]\s*")
 _QUESTION_NO_RE = re.compile(r"^\s*(?:(?:第\s*)?([^\s.．、)）]+)\s*[.．、)）]\s*)")
-_ANSWER_LABEL_PATTERN = r"(?:参考答案|答案(?:与解析)?|答案解析|解析|试题解析|解答)"
+_ANSWER_LABEL_PATTERN = r"(?:参考答案|答案与解析|答案解析|试题解析|答案|解析|分析|详解|解答)"
 _ANSWER_SECTION_START_RE = re.compile(
-    rf"(?mi)(?:"
-    rf"^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?(?:(?:\*\*|__)[^\S\n]*)?"
-    rf"{_ANSWER_LABEL_PATTERN}[^\S\n]*(?:(?:\*\*|__)[^\S\n]*)?(?=$|[:：])"
-    rf"|(?<=[^\S\n])(?:(?:\*\*|__)[^\S\n]*)?{_ANSWER_LABEL_PATTERN}"
-    rf"[^\S\n]*(?:(?:\*\*|__)[^\S\n]*)?[:：]"
+    rf"(?mi)(?:^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?|(?<=[^\S\n]))"
+    rf"(?:\*\*|__)?(?:"
+    rf"【{_ANSWER_LABEL_PATTERN}】(?:\*\*|__)?[^\S\n]*[:：]?"
+    rf"|{_ANSWER_LABEL_PATTERN}(?:\*\*|__)?[^\S\n]*[:：](?:\*\*|__)?"
+    rf"|{_ANSWER_LABEL_PATTERN}(?:\*\*|__)?[^\S\n]*(?=$)"
     rf")"
 )
+_ANSWER_LABEL_RE = re.compile(_ANSWER_LABEL_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,31 @@ def answer_section_start(value: str) -> int | None:
 def question_body(value: str) -> str:
     start = answer_section_start(value)
     return value[:start] if start is not None else value
+
+
+def extract_answer_solution(value: str) -> tuple[str | None, str | None]:
+    """只提取原文有明确标签的答案与解析，不推断缺失字段。"""
+
+    matches = list(_ANSWER_SECTION_START_RE.finditer(value))
+    answer: str | None = None
+    solution_parts: list[tuple[str, str]] = []
+    for index, match in enumerate(matches):
+        label_match = _ANSWER_LABEL_RE.search(match.group())
+        if label_match is None:
+            continue
+        label = label_match.group()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(value)
+        content = value[match.end() : end].strip()
+        if not content:
+            continue
+        if label in {"答案", "参考答案"} and answer is None:
+            answer = content
+        elif label in {"解析", "试题解析", "分析", "详解", "解答", "答案解析", "答案与解析"}:
+            solution_parts.append((label, content))
+    if len(solution_parts) == 1:
+        return answer, solution_parts[0][1]
+    solution = "\n\n".join(f"【{label}】{content}" for label, content in solution_parts)
+    return answer, solution or None
 
 
 def _normalize_formula(value: str) -> str:
