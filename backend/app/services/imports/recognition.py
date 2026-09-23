@@ -14,6 +14,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
 )
 from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
@@ -111,7 +112,7 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         )
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     shared = snapshot.get("shared_from") == QUESTION_SPLIT_PURPOSE
-    if images and not shared and parameters.get("supports_images") is not True:
+    if images and not shared and not _binding_images_ok_sync(db, binding):
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型不能接收图片")
     provider = db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
@@ -162,10 +163,9 @@ async def _resolve_binding(
         shared = binding is not None
     if binding is None:
         return None, "尚未启用"
-    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    images_ok = parameters.get("supports_images") is True
+    images_ok = await _binding_images_ok(db, binding)
     if images and not images_ok and not shared:
-        return None, "尚未通过图片输入校验"
+        return None, "该模型的图片能力未开启；请在模型设置中确认模型能力后再绑定"
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
         return None, "的服务商已停用"
@@ -180,6 +180,34 @@ async def _resolve_binding(
         },
         None,
     )
+
+
+async def _binding_images_ok(db: AsyncSession, binding) -> bool:
+    """图片能力：绑定参数优先，其次看该模型在服务商发现记录里的能力标记。"""
+
+    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
+    if parameters.get("supports_images") is True:
+        return True
+    record = await db.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == binding.provider_id,
+            ModelProviderModel.model_id == binding.model_name,
+        )
+    )
+    return bool(record is not None and record.supports_images is True)
+
+
+def _binding_images_ok_sync(session, binding) -> bool:
+    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
+    if parameters.get("supports_images") is True:
+        return True
+    record = session.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == binding.provider_id,
+            ModelProviderModel.model_id == binding.model_name,
+        )
+    )
+    return bool(record is not None and record.supports_images is True)
 
 
 async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None:
@@ -301,9 +329,8 @@ def frozen_binding_reason(session, snapshot: object, *, images: bool) -> str | N
     provider = session.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
         return "冻结的模型服务商已停用"
-    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    if images and parameters.get("supports_images") is not True:
-        return "当前模型不支持图片，无法用于视觉识别；请新建导入并选择 MinerU + LLM"
+    if images and not _binding_images_ok_sync(session, binding):
+        return "当前模型未标记图片能力，无法用于视觉识别；请在模型设置中确认该模型支持图片"
     revision = session.scalar(
         select(ModelProviderRevision).where(
             ModelProviderRevision.provider_id == provider.id,

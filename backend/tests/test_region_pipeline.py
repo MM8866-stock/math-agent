@@ -439,4 +439,4 @@ def test_frozen_binding_reason_requires_image_support_for_vision(sessions, tmp_p
         snapshot = job.stage_inputs["extract_binding"]
         assert frozen_binding_reason(session, snapshot, images=False) is None
         reason = frozen_binding_reason(session, snapshot, images=True)
-        assert reason is not None and "不支持图片" in reason
+        assert reason is not None and "图片能力" in reason
