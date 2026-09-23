@@ -100,3 +100,27 @@ export async function cancelZjwDiscovery(batchId: string) {
   )
   return data
 }
+
+export interface SplitOptionsDto {
+  analyzer: {
+    provider_name: string
+    model_name: string
+    config_version: number
+    generation?: number
+    fallback_provider_name?: string
+    fallback_model_name?: string
+  } | null
+  limits: { job_units: number; batch_units: number; max_windows: number } | null
+  strategies: Array<{ value: string; available: boolean }>
+}
+
+export interface SplitSelectionRequest {
+  split_strategy: 'rule' | 'llm'
+  llm_cost_acknowledged?: boolean
+  expected_analyzer_generation?: number
+}
+
+export async function getSplitOptions() {
+  const { data } = await api.get<SplitOptionsDto>('/imports/split-options')
+  return data
+}

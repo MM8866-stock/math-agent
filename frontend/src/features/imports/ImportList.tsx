@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useEffect, useRef } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
@@ -222,7 +223,13 @@ function ImportRow({
                     <h2 className="mt-1 break-words text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
                     <p className="mt-1 text-sm text-slate-500">
                       {toImportView(detail).status.label} · {toImportView(detail).progressLabel}
+                      {detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
                     </p>
+                    {detail.status === 'awaiting_region_review' ? (
+                      <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
+                        打开裁剪校对
+                      </Link>
+                    ) : null}
                   </div>
                   <ImportActions
                     job={detail}

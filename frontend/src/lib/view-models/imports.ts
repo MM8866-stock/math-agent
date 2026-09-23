@@ -9,6 +9,10 @@ const stageLabels: Record<string, string> = {
   embedding: '向量化',
   deduplicating: '重复判断',
   routing: '审核分流',
+  locating_questions: '定位题目',
+  cropping_questions: '裁剪题目',
+  awaiting_region_review: '裁剪校对',
+  extracting_questions: '逐题识别',
 }
 
 const sourceLabels: Record<string, string> = {
@@ -35,7 +39,7 @@ export function toImportView(dto: ImportJobDto): ImportView {
     status: toStatusView(dto.status),
     stageLabel: (dto.stage && stageLabels[dto.stage]) || '尚未开始',
     progressLabel: `${Math.round(dto.progress * 100)}%`,
-    canCancel: dto.status === 'queued' || dto.status === 'running',
+    canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',
     canRetry: dto.status === 'failed' || dto.status === 'cancelled',
   }
 }

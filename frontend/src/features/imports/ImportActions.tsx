@@ -18,8 +18,8 @@ export function ImportActions({
   disabled = false,
   onAction,
 }: ImportActionsProps) {
-  const running = job.status === 'queued' || job.status === 'running'
-  const terminal = !running
+  const running = job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_region_review'
+  const terminal = job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'skipped_duplicate' || job.status === 'result_deleted'
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
   if (job.status === 'failed') buttons.push({ action: 'retry', label: '重试失败阶段' })

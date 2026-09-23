@@ -11,10 +11,22 @@ const stages = [
   ['routing', '审核分流'],
 ] as const
 
+const regionStages = [
+  ['preparing_pdf', '标准 PDF'],
+  ['locating_questions', '定位题目'],
+  ['cropping_questions', '裁剪题目'],
+  ['awaiting_region_review', '裁剪校对'],
+  ['extracting_questions', '逐题识别'],
+  ['embedding', '向量化'],
+  ['deduplicating', '重复判断'],
+  ['routing', '审核分流'],
+] as const
+
 export function JobTimeline({ job }: { job: ImportJobDto }) {
+  const visible = job.pipeline_version === 'region-v1' ? regionStages : stages
   return (
     <ol aria-label="处理阶段" className="space-y-3">
-      {stages.map(([key, label]) => {
+      {visible.map(([key, label]) => {
         const state = job.stage_states[key]
         const rawStatus = typeof state?.status === 'string' ? state.status : null
         const status = rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const }

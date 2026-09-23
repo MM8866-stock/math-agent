@@ -28,6 +28,7 @@ export type ImportJobStatus =
   | 'cancelled'
   | 'skipped_duplicate'
   | 'result_deleted'
+  | 'awaiting_region_review'
 
 export type ImportJobStage =
   | 'preparing_pdf'
@@ -36,6 +37,10 @@ export type ImportJobStage =
   | 'embedding'
   | 'deduplicating'
   | 'routing'
+  | 'locating_questions'
+  | 'cropping_questions'
+  | 'awaiting_region_review'
+  | 'extracting_questions'
 
 export interface ImportJobDto {
   id: UUID
@@ -53,6 +58,8 @@ export interface ImportJobDto {
   retry_count: number
   cancel_requested: boolean
   stage_states: Record<string, JsonObject>
+  recognition_mode?: 'vision_llm' | 'mineru_llm' | null
+  pipeline_version?: string
 }
 
 export interface ImportListParams {
@@ -78,6 +85,7 @@ export interface LocalPdfMetadata {
   exam_year?: number
   region?: string
   exam_type?: string
+  recognition_mode?: 'vision_llm' | 'mineru_llm'
 }
 
 export interface FileImportDto {
@@ -94,6 +102,7 @@ export interface ZjwBatchRequest {
   urls: string | string[]
   subject?: string
   auto_paginate?: boolean
+  recognition_mode?: 'vision_llm' | 'mineru_llm'
 }
 
 export interface ZjwBatchDto {

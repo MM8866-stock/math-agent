@@ -37,6 +37,7 @@ export function NewImportDialog({
   const [submitting, setSubmitting] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
   const uploadAbortRef = useRef<AbortController | null>(null)
   const classification = useMemo(() => classifyUrls(urls), [urls])
 
@@ -67,9 +68,9 @@ export function NewImportDialog({
     setLocalError(null)
   }
 
-  const canSubmit = mode === 'zjw'
+  const canSubmit = Boolean(recognitionMode) && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
-    : file !== null && localError === null
+    : file !== null && localError === null)
 
   const resetForm = () => {
     setUrls('')
@@ -79,6 +80,7 @@ export function NewImportDialog({
     setLocalError(null)
     setSubmitError(null)
     setUploadProgress(null)
+    setRecognitionMode('')
   }
 
   const submit = async () => {
@@ -93,6 +95,7 @@ export function NewImportDialog({
           urls: classification.acceptedUrls,
           subject,
           auto_paginate: autoPaginate,
+          recognition_mode: recognitionMode || undefined,
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -104,6 +107,7 @@ export function NewImportDialog({
           {
             paper_title: paperTitle.trim() || undefined,
             subject,
+            recognition_mode: recognitionMode || undefined,
           },
           {
             signal: uploadController.signal,
@@ -186,6 +190,12 @@ export function NewImportDialog({
               PDF 文件
             </button>
           </div>
+          <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+            <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
+            <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。未选择时不能提交。</p>
+            <label className="flex items-start gap-2 text-sm"><input type="radio" name="recognition-mode" checked={recognitionMode === 'vision_llm'} onChange={() => setRecognitionMode('vision_llm')} disabled={submitting} />视觉 LLM</label>
+            <label className="flex items-start gap-2 text-sm"><input type="radio" name="recognition-mode" checked={recognitionMode === 'mineru_llm'} onChange={() => setRecognitionMode('mineru_llm')} disabled={submitting} />MinerU + LLM</label>
+          </fieldset>
 
           {mode === 'zjw' ? (
             <ZjwUrlForm
