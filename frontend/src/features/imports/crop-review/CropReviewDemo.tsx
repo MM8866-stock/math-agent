@@ -1,0 +1,391 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import type { PointerEvent } from 'react'
+import Link from 'next/link'
+import {
+  ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle2, ChevronLeft, ChevronRight,
+  CircleAlert, Crop, Grip, Layers2, Plus, RotateCcw, Save, Scissors, Trash2,
+} from 'lucide-react'
+import { MockPaperArtwork } from './MockPaperArtwork'
+import { INITIAL_DRAFT, PAGE_COUNT, isCropDraft } from './mockData'
+import type { CropDraft, CropQuestion, CropRect, CropRegion, RecognitionMode } from './mockData'
+
+const STORAGE_KEY = 'mathagent:crop-review-demo:v1'
+const MIN_SIZE = 5
+
+interface DragState {
+  regionId: string
+  mode: 'move' | 'resize'
+  startX: number
+  startY: number
+  rect: CropRect
+}
+
+interface StoredDraft {
+  draft: CropDraft
+  revision: number
+  confirmed: boolean
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const freshId = () => crypto.randomUUID()
+
+function readStoredDraft(): StoredDraft | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const record = parsed as Record<string, unknown>
+    if (!isCropDraft(record.draft) || typeof record.revision !== 'number' || typeof record.confirmed !== 'boolean') return null
+    return { draft: record.draft, revision: record.revision, confirmed: record.confirmed }
+  } catch {
+    return null
+  }
+}
+
+function writeStoredDraft(stored: StoredDraft): boolean {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stored))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function normalizeRect(rect: CropRect): CropRect {
+  const x = clamp(rect.x, 0, 100 - MIN_SIZE)
+  const y = clamp(rect.y, 0, 100 - MIN_SIZE)
+  return {
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+    width: Math.round(clamp(rect.width, MIN_SIZE, 100 - x) * 10) / 10,
+    height: Math.round(clamp(rect.height, MIN_SIZE, 100 - y) * 10) / 10,
+  }
+}
+
+export function CropReviewDemo() {
+  const [draft, setDraft] = useState<CropDraft>(INITIAL_DRAFT)
+  const [savedSnapshot, setSavedSnapshot] = useState(JSON.stringify(INITIAL_DRAFT))
+  const [revision, setRevision] = useState(0)
+  const [confirmed, setConfirmed] = useState(false)
+  const [page, setPage] = useState(2)
+  const [questionId, setQuestionId] = useState('q-3')
+  const [regionId, setRegionId] = useState('r-3')
+  const [notice, setNotice] = useState<{ kind: 'error' | 'success'; text: string } | null>(null)
+  const drag = useRef<DragState | null>(null)
+  const sheet = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const stored = readStoredDraft()
+      if (!stored) return
+      setDraft(stored.draft)
+      setSavedSnapshot(JSON.stringify(stored.draft))
+      setRevision(stored.revision)
+      setConfirmed(stored.confirmed)
+      const first = stored.draft.questions[0]
+      setQuestionId(first.id)
+      setRegionId(first.regions[0].id)
+      setPage(first.regions[0].page)
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const questions = draft.questions
+  const selectedIndex = questions.findIndex((question) => question.id === questionId)
+  const selected = questions[selectedIndex] ?? questions[0]
+  const selectedRegion = selected?.regions.find((region) => region.id === regionId) ?? selected?.regions[0]
+  const dirty = JSON.stringify(draft) !== savedSnapshot
+  const warningCount = questions.filter((question) => question.confidence < 0.85 && !question.reviewed).length
+  const pageRegions = questions.flatMap((question, index) => question.regions.filter((region) => region.page === page).map((region) => ({ region, question, index })))
+
+  function changeDraft(updater: (previous: CropDraft) => CropDraft) {
+    setDraft(updater)
+    setConfirmed(false)
+    setNotice(null)
+  }
+
+  function selectQuestion(question: CropQuestion) {
+    setQuestionId(question.id)
+    setRegionId(question.regions[0].id)
+    setPage(question.regions[0].page)
+  }
+
+  function selectPage(nextPage: number) {
+    const target = clamp(nextPage, 1, PAGE_COUNT)
+    setPage(target)
+    const firstOnPage = questions.find((question) => question.regions.some((region) => region.page === target))
+    if (firstOnPage) {
+      setQuestionId(firstOnPage.id)
+      const region = firstOnPage.regions.find((part) => part.page === target)
+      if (region) setRegionId(region.id)
+    }
+  }
+
+  function updateRegion(targetId: string, rect: CropRect) {
+    const normalized = normalizeRect(rect)
+    changeDraft((previous) => ({
+      ...previous,
+      questions: previous.questions.map((question) => ({
+        ...question,
+        regions: question.regions.map((region) => region.id === targetId ? { ...region, ...normalized } : region),
+      })),
+    }))
+  }
+
+  function startDrag(event: PointerEvent<HTMLElement>, region: CropRegion, mode: DragState['mode']) {
+    event.preventDefault()
+    event.stopPropagation()
+    setQuestionId(questions.find((question) => question.regions.some((part) => part.id === region.id))?.id ?? questionId)
+    setRegionId(region.id)
+    drag.current = { regionId: region.id, mode, startX: event.clientX, startY: event.clientY, rect: region }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function moveDrag(event: PointerEvent<HTMLElement>) {
+    if (!drag.current || !sheet.current) return
+    const bounds = sheet.current.getBoundingClientRect()
+    const dx = (event.clientX - drag.current.startX) / bounds.width * 100
+    const dy = (event.clientY - drag.current.startY) / bounds.height * 100
+    const start = drag.current.rect
+    updateRegion(drag.current.regionId, drag.current.mode === 'move'
+      ? { ...start, x: clamp(start.x + dx, 0, 100 - start.width), y: clamp(start.y + dy, 0, 100 - start.height) }
+      : { ...start, width: clamp(start.width + dx, MIN_SIZE, 100 - start.x), height: clamp(start.height + dy, MIN_SIZE, 100 - start.y) })
+  }
+
+  function addRegion(asQuestion: boolean) {
+    const lastBottom = Math.max(8, ...pageRegions.map(({ region }) => region.y + region.height + 3))
+    const region: CropRegion = { id: freshId(), page, x: 8, y: lastBottom <= 72 ? lastBottom : 12, width: 84, height: 18 }
+    if (asQuestion) {
+      const question: CropQuestion = { id: freshId(), label: '新题目', note: '待分类', confidence: 1, reviewed: true, regions: [region] }
+      changeDraft((previous) => ({ ...previous, questions: [...previous.questions, question] }))
+      setQuestionId(question.id)
+    } else {
+      changeDraft((previous) => ({
+        ...previous,
+        questions: previous.questions.map((question) => question.id === selected.id ? { ...question, regions: [...question.regions, region] } : question),
+      }))
+    }
+    setRegionId(region.id)
+    setNotice({ kind: 'success', text: '已添加区域。拖动边框调整位置，拖动右下角调整大小。' })
+  }
+
+  function splitQuestion() {
+    const current = selectedRegion
+    if (!current || selected.regions.length === 1 && current.height < MIN_SIZE * 2) return
+    const newQuestionId = freshId()
+    const newRegionId = freshId()
+    changeDraft((previous) => {
+      const index = previous.questions.findIndex((question) => question.id === selected.id)
+      if (index < 0) return previous
+      const source = previous.questions[index]
+      const hasSeveral = source.regions.length > 1
+      const half = Math.max(MIN_SIZE, Math.floor(current.height / 2))
+      const upper = { ...current, height: half }
+      const lower = { ...current, id: newRegionId, y: current.y + half, height: current.height - half }
+      const remaining = hasSeveral ? source.regions.filter((region) => region.id !== current.id) : source.regions.map((region) => region.id === current.id ? upper : region)
+      const next = [...previous.questions]
+      next[index] = { ...source, regions: remaining }
+      next.splice(index + 1, 0, {
+        id: newQuestionId, label: `${source.label}（拆分）`, note: source.note,
+        confidence: source.confidence, reviewed: false,
+        regions: [hasSeveral ? current : lower],
+      })
+      return { ...previous, questions: next }
+    })
+    setQuestionId(newQuestionId)
+    setRegionId(selected.regions.length > 1 ? current.id : newRegionId)
+    setNotice({ kind: 'success', text: '已拆分为两题，请检查新的裁剪边界。' })
+  }
+
+  function mergeNext() {
+    if (selectedIndex < 0 || selectedIndex >= questions.length - 1) return
+    const next = questions[selectedIndex + 1]
+    changeDraft((previous) => ({
+      ...previous,
+      questions: previous.questions
+        .map((question) => question.id === selected.id ? {
+          ...question, label: `${question.label} + ${next.label}`,
+          regions: [...question.regions, ...next.regions],
+          confidence: Math.min(question.confidence, next.confidence), reviewed: question.reviewed && next.reviewed,
+        } : question)
+        .filter((question) => question.id !== next.id),
+    }))
+    setNotice({ kind: 'success', text: '已合并为一道题，跨页片段会依页码保留。' })
+  }
+
+  function moveQuestion(direction: -1 | 1) {
+    const target = selectedIndex + direction
+    if (selectedIndex < 0 || target < 0 || target >= questions.length) return
+    changeDraft((previous) => {
+      const next = [...previous.questions]
+      ;[next[selectedIndex], next[target]] = [next[target], next[selectedIndex]]
+      return { ...previous, questions: next }
+    })
+  }
+
+  function deleteRegion() {
+    if (!selectedRegion || questions.length === 1 && selected.regions.length === 1) return
+    if (!window.confirm(selected.regions.length === 1 ? '删除这道题及其裁剪区域？' : '删除这个裁剪片段？')) return
+    const remainingQuestions = questions.flatMap((question) => {
+      if (question.id !== selected.id) return [question]
+      const regions = question.regions.filter((region) => region.id !== selectedRegion.id)
+      return regions.length > 0 ? [{ ...question, regions }] : []
+    })
+    changeDraft((previous) => ({ ...previous, questions: remainingQuestions }))
+    const next = remainingQuestions.find((question) => question.id === selected.id) ?? remainingQuestions[0]
+    selectQuestion(next)
+  }
+
+  function save() {
+    const nextRevision = revision + 1
+    if (!writeStoredDraft({ draft, revision: nextRevision, confirmed: false })) {
+      setNotice({ kind: 'error', text: '浏览器本地保存失败，请检查存储空间或浏览器设置。' })
+      return
+    }
+    setRevision(nextRevision)
+    setSavedSnapshot(JSON.stringify(draft))
+    setConfirmed(false)
+    setNotice({ kind: 'success', text: `裁剪修订 v${nextRevision} 已保存在此浏览器。` })
+  }
+
+  function confirm() {
+    if (dirty || warningCount > 0 || revision === 0) return
+    if (!writeStoredDraft({ draft, revision, confirmed: true })) {
+      setNotice({ kind: 'error', text: '确认状态保存失败，请重试。' })
+      return
+    }
+    setConfirmed(true)
+    setNotice({ kind: 'success', text: `已确认修订 v${revision}。当前为前端演示，不会发起解析任务。` })
+  }
+
+  function reset() {
+    if (!window.confirm('重置演示数据并删除本浏览器保存的裁剪修订？')) return
+    window.localStorage.removeItem(STORAGE_KEY)
+    setDraft(INITIAL_DRAFT)
+    setSavedSnapshot(JSON.stringify(INITIAL_DRAFT))
+    setRevision(0)
+    setConfirmed(false)
+    setPage(2)
+    setQuestionId('q-3')
+    setRegionId('r-3')
+    setNotice({ kind: 'success', text: '已恢复初始演示数据。' })
+  }
+
+  return (
+    <main className="mx-auto max-w-[1720px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Link href="/imports" className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-blue-700"><ArrowLeft className="size-4" aria-hidden="true" />返回导入中心</Link>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <h1 className="text-3xl font-semibold tracking-tight text-slate-950">裁剪校对</h1>
+            <span className="rounded-full bg-blue-100 px-3 py-1 text-xs font-semibold text-blue-700">前端 Mock 演示</span>
+          </div>
+          <p className="mt-2 text-sm text-slate-600">2025 高三数学模拟卷.pdf · {PAGE_COUNT} 页 · {questions.length} 道题 · 裁剪修订 v{revision}</p>
+        </div>
+        <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${confirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{confirmed ? '已确认裁剪' : dirty ? '有未保存修改' : '待确认裁剪'}</span>
+      </header>
+
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
+        <span className="font-semibold text-emerald-700">1 上传文件 ✓</span><ChevronRight className="size-3" aria-hidden="true" />
+        <span className="font-semibold text-blue-700">2 裁剪校对</span><ChevronRight className="size-3" aria-hidden="true" />
+        <span>3 解析识别</span><ChevronRight className="size-3" aria-hidden="true" /><span>4 审核入库</span>
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-[112px_minmax(0,1fr)_360px]">
+        <nav aria-label="试卷页码" className="flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-white p-3 xl:flex-col xl:overflow-visible">
+          {Array.from({ length: PAGE_COUNT }, (_, index) => index + 1).map((item) => (
+            <button key={item} type="button" aria-pressed={page === item} onClick={() => selectPage(item)} className={`min-w-18 rounded-lg border p-2 text-center text-xs transition-colors ${page === item ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:border-slate-400'}`}>
+              <span className="mx-auto mb-1 block h-13 w-10 rounded-sm border border-slate-200 bg-[#fffefa] p-2 shadow-sm"><span className="block h-0.5 bg-slate-300" /><span className="mt-2 block h-0.5 bg-slate-200" /><span className="mt-2 block h-0.5 bg-slate-200" /></span>
+              第 {item} 页 <span className="block text-[10px]">{questions.flatMap((question) => question.regions).filter((region) => region.page === item).length} 区域</span>
+            </button>
+          ))}
+        </nav>
+
+        <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white" aria-label="试卷页面与裁剪框">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+            <div><h2 className="font-semibold text-slate-900">原始页面 · 第 {page} 页</h2><p className="text-xs text-slate-500">拖动题目框调整位置，拖动右下角调整大小</p></div>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => selectPage(page - 1)} disabled={page === 1} aria-label="上一页" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40"><ChevronLeft className="size-4" /></button>
+              <span className="min-w-12 text-center text-sm text-slate-600">{page}/{PAGE_COUNT}</span>
+              <button type="button" onClick={() => selectPage(page + 1)} disabled={page === PAGE_COUNT} aria-label="下一页" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40"><ChevronRight className="size-4" /></button>
+            </div>
+          </div>
+          <div className="bg-slate-100 p-3 sm:p-5">
+            <div ref={sheet} className="relative mx-auto aspect-[3/4] w-full max-w-[600px] overflow-hidden border border-slate-300 bg-white shadow-lg">
+              <MockPaperArtwork page={page} className="absolute inset-0 size-full" />
+              {pageRegions.map(({ region, question, index }) => {
+                const active = region.id === selectedRegion?.id
+                const warning = question.confidence < 0.85 && !question.reviewed
+                return (
+                  <div key={region.id} role="button" tabIndex={0} aria-label={`第 ${index + 1} 题裁剪区域，拖动可移动`} aria-pressed={active}
+                    onClick={() => { setQuestionId(question.id); setRegionId(region.id) }}
+                    onKeyDown={(event) => {
+                      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+                      event.preventDefault()
+                      setQuestionId(question.id); setRegionId(region.id)
+                      const step = event.shiftKey ? 1 : 0.5
+                      updateRegion(region.id, {
+                        ...region,
+                        x: region.x + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0),
+                        y: region.y + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0),
+                      })
+                    }}
+                    onPointerDown={(event) => startDrag(event, region, 'move')}
+                    onPointerMove={moveDrag}
+                    onPointerUp={() => { drag.current = null }}
+                    onPointerCancel={() => { drag.current = null }}
+                    className={`absolute cursor-move touch-none rounded border-2 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active ? 'z-10 border-blue-600 bg-blue-500/10' : warning ? 'border-dashed border-amber-600 bg-amber-400/10' : 'border-slate-500/80 bg-slate-500/5'}`}
+                    style={{ left: `${region.x}%`, top: `${region.y}%`, width: `${region.width}%`, height: `${region.height}%` }}>
+                    <span className={`absolute -top-5 left-0 rounded-t px-2 py-0.5 text-[10px] font-semibold text-white ${warning ? 'bg-amber-600' : active ? 'bg-blue-600' : 'bg-slate-500'}`}>第 {index + 1} 题{question.regions.length > 1 ? ` · 片段 ${question.regions.findIndex((item) => item.id === region.id) + 1}` : ''}</span>
+                    {active ? <button type="button" aria-label="拖动调整裁剪框大小" onPointerDown={(event) => startDrag(event, region, 'resize')} className="absolute -right-2 -bottom-2 flex size-5 cursor-nwse-resize touch-none items-center justify-center rounded-sm border border-blue-700 bg-white text-blue-700 shadow"><Grip className="size-3" aria-hidden="true" /></button> : null}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 text-xs text-slate-500"><span>坐标按页宽和页高百分比保存</span><span>{pageRegions.length} 个裁剪区域</span></div>
+        </section>
+
+        <aside className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white" aria-label="题目裁剪预览与操作">
+          <div className="border-b border-slate-200 px-4 py-3"><h2 className="font-semibold text-slate-900">逐题预览</h2><p className="mt-1 text-xs text-slate-500">选择题目，核对边界和识别路径</p></div>
+          <div className="flex gap-1 overflow-x-auto border-b border-slate-100 p-3" role="group" aria-label="选择题目">
+            {questions.map((question, index) => <button key={question.id} type="button" aria-pressed={question.id === selected.id} onClick={() => selectQuestion(question)} className={`min-w-9 rounded-md border px-2 py-1 text-xs font-medium ${question.id === selected.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}>{index + 1}{question.confidence < 0.85 && !question.reviewed ? ' ⚠' : ''}</button>)}
+          </div>
+          <div className="space-y-4 p-4">
+            <div className="flex items-start justify-between gap-2"><div><h3 className="font-semibold text-slate-900">第 {selectedIndex + 1} 题 · {selected.label}</h3><p className="mt-0.5 text-xs text-slate-500">{selected.note} · {selected.regions.length} 个片段</p></div><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${selected.confidence < 0.85 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>{Math.round(selected.confidence * 100)}% 置信度</span></div>
+            <div className="space-y-2">
+              {selected.regions.map((region, index) => <button key={region.id} type="button" onClick={() => { setRegionId(region.id); setPage(region.page) }} aria-pressed={region.id === selectedRegion.id} className={`w-full rounded-lg border p-2 text-left text-xs ${region.id === selectedRegion.id ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600'}`}>片段 {index + 1} · 第 {region.page} 页 · {Math.round(region.width)}% × {Math.round(region.height)}%</button>)}
+            </div>
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100 p-3">
+              <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>实时裁剪预览</span><Crop className="size-4" aria-hidden="true" /></div>
+              <MockPaperArtwork page={selectedRegion.page} viewBox={`${selectedRegion.x * 6} ${selectedRegion.y * 8} ${selectedRegion.width * 6} ${selectedRegion.height * 8}`} className="mx-auto max-h-65 w-full border border-slate-200 bg-white shadow-sm" />
+            </div>
+            {selected.confidence < 0.85 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><div className="flex items-center gap-1 font-semibold"><CircleAlert className="size-4" aria-hidden="true" />低置信度，请检查图形边缘</div><label className="mt-2 flex cursor-pointer items-start gap-2"><input type="checkbox" checked={selected.reviewed} onChange={(event) => changeDraft((previous) => ({ ...previous, questions: previous.questions.map((question) => question.id === selected.id ? { ...question, reviewed: event.target.checked } : question) }))} className="mt-0.5 accent-amber-700" /><span>已核对本题所有裁剪区域</span></label></div> : null}
+            <fieldset className="space-y-2"><legend className="text-xs font-semibold text-slate-700">后续识别路径</legend><label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"><input type="radio" name="recognition-mode" value="vision" checked={draft.mode === 'vision'} onChange={() => changeDraft((previous) => ({ ...previous, mode: 'vision' as RecognitionMode }))} className="mt-0.5 accent-blue-600" /><span><strong className="block text-slate-800">裁剪图片 → 视觉 LLM</strong><span className="text-slate-500">直接识别图片中的题目</span></span></label><label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"><input type="radio" name="recognition-mode" value="mineru" checked={draft.mode === 'mineru'} onChange={() => changeDraft((previous) => ({ ...previous, mode: 'mineru' as RecognitionMode }))} className="mt-0.5 accent-blue-600" /><span><strong className="block text-slate-800">裁剪文档 → MinerU → LLM</strong><span className="text-slate-500">先解析版面，再识别题目</span></span></label></fieldset>
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+              <button type="button" onClick={() => addRegion(true)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-xs font-medium hover:bg-slate-50"><Plus className="size-3.5" aria-hidden="true" />新建题目</button>
+              <button type="button" onClick={() => addRegion(false)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-xs font-medium hover:bg-slate-50"><Layers2 className="size-3.5" aria-hidden="true" />添加片段</button>
+              <button type="button" onClick={splitQuestion} disabled={selected.regions.length === 1 && selectedRegion.height < MIN_SIZE * 2} className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-xs font-medium hover:bg-slate-50 disabled:opacity-40"><Scissors className="size-3.5" aria-hidden="true" />拆成两题</button>
+              <button type="button" onClick={mergeNext} disabled={selectedIndex === questions.length - 1} className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-xs font-medium hover:bg-slate-50 disabled:opacity-40"><Layers2 className="size-3.5" aria-hidden="true" />与下一题合并</button>
+              <button type="button" onClick={() => moveQuestion(-1)} disabled={selectedIndex === 0} className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-xs font-medium hover:bg-slate-50 disabled:opacity-40"><ArrowUp className="size-3.5" aria-hidden="true" />上移题序</button>
+              <button type="button" onClick={() => moveQuestion(1)} disabled={selectedIndex === questions.length - 1} className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-xs font-medium hover:bg-slate-50 disabled:opacity-40"><ArrowDown className="size-3.5" aria-hidden="true" />下移题序</button>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {(['x', 'y', 'width', 'height'] as const).map((field) => <label key={field} className="text-[11px] text-slate-500">{field === 'x' ? '左' : field === 'y' ? '上' : field === 'width' ? '宽' : '高'} %<input type="number" min="0" max="100" step="0.1" value={selectedRegion[field]} onChange={(event) => { const value = Number(event.target.value); if (Number.isFinite(value)) updateRegion(selectedRegion.id, { ...selectedRegion, [field]: value }) }} className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-xs text-slate-800" /></label>)}
+            </div>
+            <button type="button" onClick={deleteRegion} disabled={questions.length === 1 && selected.regions.length === 1} className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 disabled:opacity-40"><Trash2 className="size-3.5" aria-hidden="true" />删除当前区域</button>
+          </div>
+        </aside>
+      </div>
+
+      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="text-xs text-slate-500"><p>{warningCount > 0 ? `还有 ${warningCount} 道低置信度题目待核对。` : '所有低置信度题目已核对。'}{dirty ? ' 当前修改尚未保存。' : ''}</p><p className="mt-1">此页仅使用模拟试卷和浏览器本地存储，不调用后端识别。</p></div>
+        <div className="flex flex-wrap gap-2"><button type="button" onClick={reset} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"><RotateCcw className="size-4" aria-hidden="true" />重置演示</button><button type="button" onClick={save} disabled={!dirty && revision > 0} className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-40"><Save className="size-4" aria-hidden="true" />保存修订</button><button type="button" onClick={confirm} disabled={dirty || warningCount > 0 || revision === 0 || confirmed} className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40">{confirmed ? <CheckCircle2 className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}{confirmed ? '已确认' : '确认裁剪结果'}</button></div>
+        {notice ? <p role={notice.kind === 'error' ? 'alert' : 'status'} className={`w-full rounded-lg px-3 py-2 text-xs ${notice.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{notice.text}</p> : null}
+      </footer>
+    </main>
+  )
+}
