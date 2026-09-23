@@ -176,7 +176,9 @@ export function toErrorView(error: unknown): ErrorView {
       ? serverValidationText(detail.message)
       : null
     return {
-      message: described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
+      message: detail.code === 'RECOGNITION_MODEL_UNAVAILABLE' && detail.message
+        ? detail.message
+        : described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,
       conflict: detail.code === 'VERSION_CONFLICT',
       forbidden: detail.code === 'PERMISSION_DENIED' || detail.code === 'ACCESS_DENIED',
