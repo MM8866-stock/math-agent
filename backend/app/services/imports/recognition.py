@@ -141,13 +141,13 @@ async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> di
         )
     )
     if binding is None or not binding.is_enabled:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, f"{purpose} 模型尚未启用")
+        raise _recognition_unavailable(purpose, "尚未启用")
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     if images and parameters.get("supports_images") is not True:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, f"{purpose} 模型未通过图片输入校验")
+        raise _recognition_unavailable(purpose, "尚未通过图片输入校验")
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
-        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, f"{purpose} 模型服务商已停用")
+        raise _recognition_unavailable(purpose, "的服务商已停用")
     return {
         "binding_id": str(binding.id),
         "config_version": binding.config_version,
@@ -155,3 +155,15 @@ async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> di
         "model_name": binding.model_name,
         "supports_images": images,
     }
+
+
+_PURPOSE_LABELS = {
+    "question_layout": "题目定位模型",
+    "question_extract_vision": "视觉识别模型",
+    "question_extract_text": "逐题文本识别模型",
+}
+
+
+def _recognition_unavailable(purpose: str, reason: str) -> BusinessError:
+    label = _PURPOSE_LABELS.get(purpose, "所选识别模型")
+    return BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, f"{label}{reason}")
