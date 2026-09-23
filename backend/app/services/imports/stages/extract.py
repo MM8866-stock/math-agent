@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
@@ -28,6 +28,8 @@ from app.services.imports.stages.layout import _json_content, _run_async
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.settings.model_providers import get_model_http_gateway
 
+ATTEMPT_LEASE_SECONDS = 600
+
 
 def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) -> None:
     """逐题识别。任一题失败只保留该题错误，不发布半份候选题。"""
@@ -43,15 +45,19 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
     manifest = _manifest(db, regions)
     mode = (job.stage_inputs or {}).get("recognition_mode")
     results: list[dict] = []
-    progress = dict(((job.stage_states or {}).get("extracting_questions") or {}).get("questions") or {})
-    for question in manifest["questions"]:
+    state = dict((job.stage_states or {}).get("extracting_questions") or {})
+    progress = dict(state.get("questions") or {})
+    total = len(manifest["questions"])
+    for index, question in enumerate(manifest["questions"], start=1):
         if not question.get("valid"):
             _fail(db, attempt, "REGION_INVALID", "确认清单仍包含无效区域")
             return
         key = question["question_key"]
         saved = progress.get(key) or {}
         if saved.get("status") == "succeeded" and saved.get("revision") == regions["revision"]:
+            # 上一轮已经识别过的题直接复用：重试不会把同一道题再调一遍模型。
             results.append(saved["result"])
+            _record_progress(db, attempt, progress, index, total)
             continue
         try:
             result = _extract_one(db, job, question, regions, mode, extractor)
@@ -61,6 +67,7 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
             return
         progress[key] = {"status": "succeeded", "revision": regions["revision"], "result": result}
         results.append(result)
+        _record_progress(db, attempt, progress, index, total)
     _publish_candidates(db, attempt, results, mode, regions)
 
 
@@ -226,7 +233,16 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
             splitting_metrics={"recognition_mode": mode, "problems": problems},
         ))
     states = dict(job.stage_states or {})
-    states["extracting_questions"] = {"status": "succeeded", "progress": 1, "question_count": len(results)}
+    state = dict(states.get("extracting_questions") or {})
+    if not _holds_attempt(state, attempt):
+        db.rollback()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    states["extracting_questions"] = {
+        "status": "succeeded",
+        "progress": 1,
+        "question_count": len(results),
+        "finished_count": len(results),
+    }
     job.stage_states = states
     job.current_stage = ImportJobStage.embedding
     job.status = ImportJobStatus.running
@@ -238,6 +254,8 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
 
 
 def _claim(db: Session, job_id: uuid.UUID):
+    """占住识别阶段并写下租约，让对账知道这阶段还活着。"""
+
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None or pipeline_version(job.stage_inputs) != PIPELINE_REGION:
         db.commit()
@@ -250,9 +268,22 @@ def _claim(db: Session, job_id: uuid.UUID):
     if job.current_stage != ImportJobStage.extracting_questions:
         db.commit()
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
+    token = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    # 重试要能接着跑：认领时保留已经识别过的逐题进度，只更新租约与状态。
+    states["extracting_questions"] = {
+        **dict(states.get("extracting_questions") or {}),
+        "status": "running",
+        "attempt_token": token,
+        "attempt_expires_at": (now + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
+        "started_at": now.isoformat(),
+        "error": None,
+    }
+    job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()
-    return {"job_id": job_id}
+    return {"job_id": job_id, "token": token}
 
 
 def _manifest(db, regions: dict) -> dict:
@@ -289,6 +320,10 @@ def _remember(db, attempt, progress, *, failed_key: str, message: str) -> None:
         db.commit()
         return
     states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    if not _holds_attempt(state, attempt):
+        db.rollback()
+        return
     states["extracting_questions"] = {"status": "failed", "questions": progress}
     job.stage_states = states
     job.status = ImportJobStatus.failed
@@ -300,8 +335,51 @@ def _remember(db, attempt, progress, *, failed_key: str, message: str) -> None:
 
 
 def _fail(db, attempt, code: str, message: str) -> None:
+    # 被接管的执行不能写失败状态：那会把正在跑的另一次执行的进度覆盖掉。
+    job = db.get(ImportJob, attempt["job_id"])
+    state = dict(((job.stage_states or {}).get("extracting_questions") or {})) if job else {}
+    if not _holds_attempt(state, attempt):
+        return
     _remember(db, attempt, {}, failed_key="", message=message)
     job = db.get(ImportJob, attempt["job_id"])
     if job is not None:
         job.error_code = code
         db.commit()
+
+
+def _record_progress(db, attempt, progress, done: int, total: int) -> None:
+    """每完成一题就把进度写回数据库并续租。
+
+    识别是逐题调模型的长阶段：状态只留在内存里，界面看不到进度，对账还会以为
+    任务卡死而反复重派，同一个任务会被并发跑好几遍。进度与租约都必须落库。
+    """
+
+    job = db.get(ImportJob, attempt["job_id"], with_for_update=True)
+    if job is None:
+        db.commit()
+        return
+    states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    if not _holds_attempt(state, attempt):
+        db.rollback()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    state.update(
+        {
+            "questions": dict(progress),
+            "finished_count": done,
+            "question_count": total,
+            "attempt_expires_at": (
+                datetime.now(timezone.utc) + timedelta(seconds=ATTEMPT_LEASE_SECONDS)
+            ).isoformat(),
+        }
+    )
+    states["extracting_questions"] = state
+    job.stage_states = states
+    db.commit()
+
+
+def _holds_attempt(state: dict, attempt: dict) -> bool:
+    """这次执行是否还持有该阶段的租约。"""
+
+    token = state.get("attempt_token")
+    return token is None or token == attempt.get("token")

@@ -22,6 +22,7 @@ from app.models import (
     QuestionEmbedding,
 )
 from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
+from app.services.imports.recognition import PIPELINE_REGION, pipeline_version
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
@@ -123,6 +124,15 @@ def run_embedding(
         raise stage_error from exc
 
 
+
+def candidates_ready(job) -> bool:
+    """候选题是否已就绪：旧流水线写在 splitting，先裁题流水线写在 extracting_questions。"""
+
+    states = dict(job.stage_states or {})
+    if pipeline_version(job.stage_inputs) == PIPELINE_REGION:
+        return dict(states.get("extracting_questions") or {}).get("status") == "succeeded"
+    return dict(states.get("splitting") or {}).get("status") == "succeeded"
+
 def _default_client(config):
     return EmbeddingClient(config=config, gateway=get_model_http_gateway())
 
@@ -152,7 +162,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         _mark_failed(db, job, error)
         db.commit()
         raise error
-    if dict((job.stage_states or {}).get("splitting") or {}).get("status") != "succeeded":
+    if not candidates_ready(job):
         db.rollback()
         raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
     if not candidates:

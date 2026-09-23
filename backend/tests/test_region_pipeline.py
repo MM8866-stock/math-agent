@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+
+from datetime import datetime, timezone
 import hashlib
 import uuid
 
@@ -924,3 +926,87 @@ def test_relocating_refreshes_the_manifest_the_review_reads(sessions, tmp_path, 
             1000.0,
             500.0,
         ]
+
+def test_running_extraction_holds_a_lease_so_reconcile_keeps_hands_off(
+    sessions, tmp_path, monkeypatch
+):
+    """识别是分钟级长阶段：必须写下租约，否则对账会把它当卡死任务反复并发重派。"""
+
+    from app.services.imports.stages import extract as extract_module
+    from app.tasks.parse_tasks import _job_requires_dispatch
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        session.refresh(job)
+
+        attempt = extract_module._claim(session, job.id)
+        session.refresh(job)
+
+        state = job.stage_states["extracting_questions"]
+        assert state["status"] == "running"
+        assert state["attempt_token"] == attempt["token"]
+        assert state["attempt_expires_at"]
+        assert _job_requires_dispatch(job, now=datetime.now(timezone.utc)) is False
+
+
+def test_extraction_marks_candidates_ready_for_the_embedding_stage(
+    sessions, tmp_path, monkeypatch
+):
+    """识别发布候选题后，向量阶段必须认为候选题已就绪（先裁题流水线看 extracting_questions）。"""
+
+    from app.services.imports.stages.embed import candidates_ready
+    from app.services.imports.stages.extract import run_extracting_questions
+
+    def extractor(question, _images, _pdf, _mode):
+        return {
+            "question_no": question.get("question_no"),
+            "stem_markdown": f"题干 {question['question_key']}",
+            "options": [],
+        }
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        session.refresh(job)
+        confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        session.refresh(job)
+
+        run_extracting_questions(session, job.id, extractor=extractor)
+        session.refresh(job)
+
+        states = job.stage_states
+        assert states["extracting_questions"]["status"] == "succeeded"
+        assert states["extracting_questions"]["finished_count"] == 2
+        # 先裁题流水线不伪造旧流水线的 splitting 状态，就绪判定按流水线版本分流。
+        assert "splitting" not in states
+        assert candidates_ready(job) is True
+        assert job.current_stage is ImportJobStage.embedding
+        assert job.status is ImportJobStatus.running
+        assert job.error_code is None
+
+
+def test_candidate_readiness_follows_the_pipeline_version():
+    """旧流水线仍按 splitting 判定，先裁题流水线按 extracting_questions，两者不互认。"""
+
+    from types import SimpleNamespace
+
+    from app.services.imports.recognition import PIPELINE_LEGACY, PIPELINE_REGION
+    from app.services.imports.stages.embed import candidates_ready
+
+    def job_with(pipeline, **states):
+        return SimpleNamespace(
+            stage_inputs={"pipeline_version": pipeline}, stage_states=states
+        )
+
+    assert candidates_ready(
+        job_with(PIPELINE_REGION, extracting_questions={"status": "succeeded"})
+    )
+    assert not candidates_ready(job_with(PIPELINE_REGION, splitting={"status": "succeeded"}))
+    assert candidates_ready(job_with(PIPELINE_LEGACY, splitting={"status": "succeeded"}))
+    assert not candidates_ready(
+        job_with(PIPELINE_LEGACY, extracting_questions={"status": "succeeded"})
+    )
+    assert not candidates_ready(SimpleNamespace(stage_inputs=None, stage_states={}))
