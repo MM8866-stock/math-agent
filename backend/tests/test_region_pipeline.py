@@ -30,9 +30,8 @@ from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
 from app.services.settings.model_providers import _chat_payload
 from app.tasks.import_pipeline.dispatcher import run_import_job
-from app.utils.errors import BusinessError
+from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import TEST_DB_SYNC_URL, USER_ID
-
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
 
@@ -176,6 +175,23 @@ def test_review_waits_for_confirmation_and_rejects_incomplete_warnings(sessions,
         with pytest.raises(BusinessError, match="低置信"):
             confirm_regions(session, job.id, 1, [], ADMIN)
 
+
+
+def test_model_configuration_failure_marks_the_job_failed(sessions, tmp_path, monkeypatch):
+    """模型不可用时必须落到失败，不能把任务留在运行中等待租约。"""
+
+    def unavailable(_pdf):
+        raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "题目定位模型尚未启用")
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=unavailable)
+        session.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "RECOGNITION_MODEL_UNAVAILABLE"
+        state = job.stage_states["locating_questions"]
+        assert state["status"] == "failed"
+        assert state["error"]["message"] == "题目定位模型尚未启用"
 
 def test_stale_region_save_does_not_overwrite_the_newer_revision(sessions, tmp_path, monkeypatch):
     with sessions() as session:

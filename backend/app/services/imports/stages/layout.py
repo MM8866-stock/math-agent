@@ -20,6 +20,7 @@ from app.services.imports.question_regions import RegionManifestError, parse_reg
 from app.services.imports.recognition import PIPELINE_REGION, load_frozen_model, pipeline_version
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.settings.model_providers import get_model_http_gateway
+from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 600
 _MAX_ASSET_BYTES = 8 * 1024 * 1024
@@ -39,7 +40,9 @@ def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> N
         _publish(db, attempt, pdf_bytes, source_sha, manifest)
     except ImportStageSuperseded:
         raise
-    except (ImportStageError, RegionManifestError, CropError) as exc:
+    except (ImportStageError, RegionManifestError, CropError, BusinessError) as exc:
+        _fail(db, attempt, exc)
+    except Exception as exc:
         _fail(db, attempt, exc)
 
 
@@ -265,7 +268,8 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
         db.commit()
         return
     code = getattr(exc, "code", None) or "REGION_LAYOUT_FAILED"
-    message = getattr(exc, "safe_message", None) or str(exc)
+    code = getattr(code, "value", code)
+    message = getattr(exc, "safe_message", None) or getattr(exc, "message", None) or str(exc)
     states = dict(job.stage_states or {})
     states["locating_questions"] = {"status": "failed", "error": {"code": code, "message": message, "retryable": True}}
     job.stage_states = states
