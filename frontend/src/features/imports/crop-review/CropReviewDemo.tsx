@@ -11,7 +11,7 @@ import { MockPaperArtwork } from './MockPaperArtwork'
 import { INITIAL_DRAFT, PAGE_COUNT, isCropDraft } from './mockData'
 import type { CropDraft, CropQuestion, CropRect, CropRegion, RecognitionMode } from './mockData'
 
-const STORAGE_KEY = 'mathagent:crop-review-demo:v1'
+const STORAGE_KEY = 'mathagent:crop-review-demo:v2'
 const MIN_SIZE = 5
 
 interface DragState {
@@ -70,9 +70,9 @@ export function CropReviewDemo() {
   const [savedSnapshot, setSavedSnapshot] = useState(JSON.stringify(INITIAL_DRAFT))
   const [revision, setRevision] = useState(0)
   const [confirmed, setConfirmed] = useState(false)
-  const [page, setPage] = useState(2)
-  const [questionId, setQuestionId] = useState('q-3')
-  const [regionId, setRegionId] = useState('r-3')
+  const [page, setPage] = useState(3)
+  const [questionId, setQuestionId] = useState('q-4')
+  const [regionId, setRegionId] = useState('r-4a')
   const [notice, setNotice] = useState<{ kind: 'error' | 'success'; text: string } | null>(null)
   const drag = useRef<DragState | null>(null)
   const sheet = useRef<HTMLDivElement | null>(null)
@@ -85,10 +85,10 @@ export function CropReviewDemo() {
       setSavedSnapshot(JSON.stringify(stored.draft))
       setRevision(stored.revision)
       setConfirmed(stored.confirmed)
-      const first = stored.draft.questions[0]
-      setQuestionId(first.id)
-      setRegionId(first.regions[0].id)
-      setPage(first.regions[0].page)
+      const example = stored.draft.questions.find((question) => new Set(question.regions.map((region) => region.page)).size > 1) ?? stored.draft.questions[0]
+      setQuestionId(example.id)
+      setRegionId(example.regions[0].id)
+      setPage(example.regions[0].page)
     }, 0)
     return () => window.clearTimeout(timer)
   }, [])
@@ -97,6 +97,7 @@ export function CropReviewDemo() {
   const selectedIndex = questions.findIndex((question) => question.id === questionId)
   const selected = questions[selectedIndex] ?? questions[0]
   const selectedRegion = selected?.regions.find((region) => region.id === regionId) ?? selected?.regions[0]
+  const selectedPages = [...new Set(selected.regions.map((region) => region.page))].sort((left, right) => left - right)
   const dirty = JSON.stringify(draft) !== savedSnapshot
   const warningCount = questions.filter((question) => question.confidence < 0.85 && !question.reviewed).length
   const pageRegions = questions.flatMap((question, index) => question.regions.filter((region) => region.page === page).map((region) => ({ region, question, index })))
@@ -268,9 +269,9 @@ export function CropReviewDemo() {
     setSavedSnapshot(JSON.stringify(INITIAL_DRAFT))
     setRevision(0)
     setConfirmed(false)
-    setPage(2)
-    setQuestionId('q-3')
-    setRegionId('r-3')
+    setPage(3)
+    setQuestionId('q-4')
+    setRegionId('r-4a')
     setNotice({ kind: 'success', text: '已恢复初始演示数据。' })
   }
 
@@ -294,7 +295,7 @@ export function CropReviewDemo() {
         <span>3 解析识别</span><ChevronRight className="size-3" aria-hidden="true" /><span>4 审核入库</span>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[112px_minmax(0,1fr)_360px]">
+      <div className="grid items-start gap-4 xl:grid-cols-[112px_minmax(0,1fr)_360px]">
         <nav aria-label="试卷页码" className="flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-white p-3 xl:flex-col xl:overflow-visible">
           {Array.from({ length: PAGE_COUNT }, (_, index) => index + 1).map((item) => (
             <button key={item} type="button" aria-pressed={page === item} onClick={() => selectPage(item)} className={`min-w-18 rounded-lg border p-2 text-center text-xs transition-colors ${page === item ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:border-slate-400'}`}>
@@ -352,16 +353,24 @@ export function CropReviewDemo() {
         <aside className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white" aria-label="题目裁剪预览与操作">
           <div className="border-b border-slate-200 px-4 py-3"><h2 className="font-semibold text-slate-900">逐题预览</h2><p className="mt-1 text-xs text-slate-500">选择题目，核对边界和识别路径</p></div>
           <div className="flex gap-1 overflow-x-auto border-b border-slate-100 p-3" role="group" aria-label="选择题目">
-            {questions.map((question, index) => <button key={question.id} type="button" aria-pressed={question.id === selected.id} onClick={() => selectQuestion(question)} className={`min-w-9 rounded-md border px-2 py-1 text-xs font-medium ${question.id === selected.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}>{index + 1}{question.confidence < 0.85 && !question.reviewed ? ' ⚠' : ''}</button>)}
+            {questions.map((question, index) => <button key={question.id} type="button" aria-pressed={question.id === selected.id} onClick={() => selectQuestion(question)} className={`min-w-9 rounded-md border px-2 py-1 text-xs font-medium ${question.id === selected.id ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}>{index + 1}{question.confidence < 0.85 && !question.reviewed ? ' ⚠' : new Set(question.regions.map((region) => region.page)).size > 1 ? ' 跨页' : ''}</button>)}
           </div>
           <div className="space-y-4 p-4">
-            <div className="flex items-start justify-between gap-2"><div><h3 className="font-semibold text-slate-900">第 {selectedIndex + 1} 题 · {selected.label}</h3><p className="mt-0.5 text-xs text-slate-500">{selected.note} · {selected.regions.length} 个片段</p></div><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${selected.confidence < 0.85 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>{Math.round(selected.confidence * 100)}% 置信度</span></div>
+            <div className="flex items-start justify-between gap-2"><div><h3 className="font-semibold text-slate-900">第 {selectedIndex + 1} 题 · {selected.label}</h3><p className="mt-0.5 text-xs text-slate-500">{selected.note} · {selected.regions.length} 个片段{selectedPages.length > 1 ? ` · 跨第 ${selectedPages.join('、')} 页` : ''}</p></div><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${selected.confidence < 0.85 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>{Math.round(selected.confidence * 100)}% 置信度</span></div>
             <div className="space-y-2">
               {selected.regions.map((region, index) => <button key={region.id} type="button" onClick={() => { setRegionId(region.id); setPage(region.page) }} aria-pressed={region.id === selectedRegion.id} className={`w-full rounded-lg border p-2 text-left text-xs ${region.id === selectedRegion.id ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600'}`}>片段 {index + 1} · 第 {region.page} 页 · {Math.round(region.width)}% × {Math.round(region.height)}%</button>)}
             </div>
             <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-100 p-3">
-              <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>实时裁剪预览</span><Crop className="size-4" aria-hidden="true" /></div>
-              <MockPaperArtwork page={selectedRegion.page} viewBox={`${selectedRegion.x * 6} ${selectedRegion.y * 8} ${selectedRegion.width * 6} ${selectedRegion.height * 8}`} className="mx-auto max-h-65 w-full border border-slate-200 bg-white shadow-sm" />
+              <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>实时裁剪预览 · 按片段顺序</span><Crop className="size-4" aria-hidden="true" /></div>
+              {selectedPages.length > 1 ? <p className="mb-3 text-xs text-blue-700">同一道题跨 {selectedPages.length} 页；点击上方片段可跳到对应原页调整边界。</p> : null}
+              <div className="space-y-3">
+                {selected.regions.map((region, index) => (
+                  <div key={region.id} className={`rounded-lg border bg-white p-2 ${region.id === selectedRegion.id ? 'border-blue-400' : 'border-slate-200'}`}>
+                    <div className="mb-2 text-xs font-medium text-slate-600">片段 {index + 1} · 第 {region.page} 页{index > 0 && region.page !== selected.regions[index - 1].page ? '（续页）' : ''}</div>
+                    <MockPaperArtwork page={region.page} viewBox={`${region.x * 6} ${region.y * 8} ${region.width * 6} ${region.height * 8}`} className="mx-auto w-full border border-slate-200 bg-white shadow-sm" />
+                  </div>
+                ))}
+              </div>
             </div>
             {selected.confidence < 0.85 ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"><div className="flex items-center gap-1 font-semibold"><CircleAlert className="size-4" aria-hidden="true" />低置信度，请检查图形边缘</div><label className="mt-2 flex cursor-pointer items-start gap-2"><input type="checkbox" checked={selected.reviewed} onChange={(event) => changeDraft((previous) => ({ ...previous, questions: previous.questions.map((question) => question.id === selected.id ? { ...question, reviewed: event.target.checked } : question) }))} className="mt-0.5 accent-amber-700" /><span>已核对本题所有裁剪区域</span></label></div> : null}
             <fieldset className="space-y-2"><legend className="text-xs font-semibold text-slate-700">后续识别路径</legend><label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"><input type="radio" name="recognition-mode" value="vision" checked={draft.mode === 'vision'} onChange={() => changeDraft((previous) => ({ ...previous, mode: 'vision' as RecognitionMode }))} className="mt-0.5 accent-blue-600" /><span><strong className="block text-slate-800">裁剪图片 → 视觉 LLM</strong><span className="text-slate-500">直接识别图片中的题目</span></span></label><label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"><input type="radio" name="recognition-mode" value="mineru" checked={draft.mode === 'mineru'} onChange={() => changeDraft((previous) => ({ ...previous, mode: 'mineru' as RecognitionMode }))} className="mt-0.5 accent-blue-600" /><span><strong className="block text-slate-800">裁剪文档 → MinerU → LLM</strong><span className="text-slate-500">先解析版面，再识别题目</span></span></label></fieldset>

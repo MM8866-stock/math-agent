@@ -61,7 +61,10 @@ export const INITIAL_DRAFT: CropDraft = {
       note: '解答题',
       confidence: 0.94,
       reviewed: true,
-      regions: [{ id: 'r-4', page: 3, x: 8, y: 19, width: 84, height: 35 }],
+      regions: [
+        { id: 'r-4a', page: 3, x: 8, y: 19, width: 84, height: 70 },
+        { id: 'r-4b', page: 4, x: 8, y: 20, width: 84, height: 25 },
+      ],
     },
   ],
 }
