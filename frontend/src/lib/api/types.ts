@@ -330,7 +330,14 @@ export interface ReviewItemDto {
   paper_title: string
   question_id: UUID | null
   quality_status: string | null
+  question_version: number | null
   version: number
+}
+
+export interface ReviewBatchDto {
+  action: 'approve' | 'reject' | 'delete'
+  items: Array<{ id: UUID; version: number; question_version?: number }>
+  reason?: string
 }
 
 export interface CandidateDto {
@@ -368,12 +375,20 @@ export interface ReviewQuestionDto {
   version: number
 }
 
+export interface ReviewPresentationDto {
+  markdown: string
+  stem_text: string
+  options: string[]
+  question_type: string
+}
+
 export interface ReviewContextDto {
   candidate: CandidateDto
   paper: {
     id: UUID
     paper_title: string
     standard_file_id: UUID | null
+    source_url: string | null
   }
   formal_question: ReviewQuestionDto | null
   source: {
@@ -381,6 +396,7 @@ export interface ReviewContextDto {
     markdown_span: JsonObject | null
     block_ids: string[] | null
   }
+  presentation?: ReviewPresentationDto | null
   relation_id: UUID | null
 }
 

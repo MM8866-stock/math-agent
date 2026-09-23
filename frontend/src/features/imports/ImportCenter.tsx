@@ -420,7 +420,7 @@ function stageFailureMessage(job: ImportJobDto): string | null {
   const state = job.stage_states[job.stage]
   const error = state?.error
   if (!error || typeof error !== 'object' || Array.isArray(error)) return null
-  const message = error.message
+  const message = 'message' in error ? error.message : undefined
   return typeof message === 'string' && message.trim() ? message : null
 }
 

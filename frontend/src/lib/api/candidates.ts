@@ -4,6 +4,7 @@ import type {
   CandidatePatchDto,
   PaginatedResponse,
   ReviewActionDto,
+  ReviewBatchDto,
   ReviewContextDto,
   ReviewItemDto,
   ReviewListParams,
@@ -15,6 +16,14 @@ export async function listReviews(params: ReviewListParams = {}) {
   const { data } = await api.get<PaginatedResponse<ReviewItemDto>>('/reviews', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
   })
+  return data
+}
+
+export async function batchReviews(payload: ReviewBatchDto) {
+  const { data } = await api.post<{ action: ReviewBatchDto['action']; processed: number }>(
+    '/reviews/batch',
+    payload,
+  )
   return data
 }
 
