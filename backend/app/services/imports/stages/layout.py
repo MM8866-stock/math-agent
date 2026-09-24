@@ -383,7 +383,7 @@ def _assemble_from_bands(
         merged.append(
             {
                 **band,
-                "parts": _band_geometry(band, content, candidate),
+                "parts": _band_geometry(band, content),
                 "confidence": _candidate_confidence(candidate, band),
             }
         )
@@ -453,10 +453,8 @@ def _matches_band(
     return True
 
 
-def _band_geometry(
-    band: dict, content: dict[int, list[dict]], candidate: dict
-) -> list[dict]:
-    """模型定分组、文本层定坐标：从块外沿起，下沿到模型的结束位置，封顶在条带内。"""
+def _band_geometry(band: dict, content: dict[int, list[dict]]) -> list[dict]:
+    """模型定分组、文本层定坐标：矩形取内容外沿加裁剪边距。"""
 
     parts: list[dict] = []
     for band_part in band["parts"]:
@@ -465,23 +463,20 @@ def _band_geometry(
         if not page_blocks:
             continue
         outer = _union_rect(page_blocks)
-        lowest = max(
-            (
-                float(part["_raw"][3])
-                for part in candidate["parts"]
-                if int(part["page_no"]) == page_no
-            ),
-            default=outer[3],
+        # 定位模型给的是整页等距网格，它的下沿常比本题内容低一行；裁剪边距只认内容
+        # 外沿，模型下沿只用于不越过条带。
+        bottom = min(
+            outer[3] + _CROP_PADDING_BOTTOM,
+            float(band_part["rect"][3]) + _SNAP_SLACK,
         )
-        bottom = min(max(lowest, outer[3]), float(band_part["rect"][3]) + _SNAP_SLACK)
         parts.append(
             {
                 "page_no": page_no,
                 "rect": [
-                    round(outer[0], 1),
-                    round(outer[1], 1),
-                    round(outer[2], 1),
-                    round(bottom, 1),
+                    round(max(0.0, outer[0] - _CROP_PADDING_LEFT), 1),
+                    round(max(0.0, outer[1] - _CROP_PADDING_TOP), 1),
+                    round(min(1000.0, outer[2] + _CROP_PADDING_RIGHT), 1),
+                    round(min(1000.0, bottom), 1),
                 ],
                 "role": band_part.get("role") or "question",
             }
@@ -540,8 +535,57 @@ _MAX_BLOCK_CHARS = 120
 _MAX_TEXT_PAYLOAD_CHARS = 20000
 
 
+_MAX_PAGE_ELEMENTS = 120
+
+
+def _is_page_margin(box: list[float], height: float) -> bool:
+    """页眉页脚区域内的图形（装订线、页眉横线）不算题目内容。坐标是 PDF 点。"""
+
+    top = box[1] / height * 1000
+    bottom = box[3] / height * 1000
+    return top < _EDGE_MARGIN_TOP or bottom > _EDGE_MARGIN_BOTTOM
+
+
+def _is_background(box: list[float], width: float, height: float) -> bool:
+    """整页背景或边框：占据绝大部分页面，不能当成题目内容。"""
+
+    return (box[2] - box[0]) > width * 0.9 and (box[3] - box[1]) > height * 0.5
+
+
+def _is_content_element(box: list[float], width: float, height: float) -> bool:
+    """值得进裁剪的图形元素：细长横线（答题线）或成块图形，忽略字形轮廓级碎片。"""
+
+    box_width = box[2] - box[0]
+    box_height = box[3] - box[1]
+    if _is_background(box, width, height):
+        return False
+    if box_width >= 40 and box_height <= 4:
+        return True
+    return box_width >= 16 and box_height >= 16
+
+
+def _element_block(
+    page_no: int, suffix: str, box: list[float], width: float, height: float
+) -> dict[str, object]:
+    """把图形/图片包成“没有文字的内容块”，让区域几何能把它算进内容外沿。"""
+
+    return {
+        "id": f"p{page_no}{suffix}",
+        "page_no": page_no,
+        "rect": [
+            round(max(0.0, box[0] / width * 1000), 1),
+            round(max(0.0, box[1] / height * 1000), 1),
+            round(min(1000.0, box[2] / width * 1000), 1),
+            round(min(1000.0, box[3] / height * 1000), 1),
+        ],
+        "text": "",
+        "image": True,
+        "element": True,
+    }
+
+
 def _page_text_blocks(pdf_bytes: bytes) -> list[dict[str, object]]:
-    """提取带归一化坐标的文本块，供只支持文本的定位模型使用。"""
+    """提取带归一化坐标的文本块与图形块。文字块供定位模型分组，图形块让裁剪不切图。"""
 
     import pymupdf
 
@@ -571,8 +615,25 @@ def _page_text_blocks(pdf_bytes: bytes) -> list[dict[str, object]]:
                         "image": bool(is_image),
                     }
                 )
-                if len(blocks) >= _MAX_BLOCKS:
-                    return blocks
+            for index, info in enumerate(page.get_image_info(), start=1):
+                box = [float(value) for value in info["bbox"]]
+                if _is_page_margin(box, height) or _is_background(box, width, height):
+                    continue
+                blocks.append(_element_block(page_no, f"e{index}", box, width, height))
+                if index >= _MAX_PAGE_ELEMENTS:
+                    break
+            for index, drawing in enumerate(page.get_drawings(), start=1):
+                rect = drawing.get("rect")
+                if rect is None:
+                    continue
+                box = [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)]
+                if _is_page_margin(box, height) or not _is_content_element(box, width, height):
+                    continue
+                blocks.append(_element_block(page_no, f"g{index}", box, width, height))
+                if index >= _MAX_PAGE_ELEMENTS:
+                    break
+            if len(blocks) >= _MAX_BLOCKS:
+                return blocks
     finally:
         document.close()
     return blocks
@@ -697,7 +758,12 @@ def _fill_question_bands(manifest: dict, blocks: list[dict]) -> None:
                         max(rect[3], candidate[3]),
                     ]
             rect[3] = min(rect[3], band_bottom)
-            part["rect"] = [round(value, 1) for value in rect]
+            part["rect"] = [
+                round(max(0.0, rect[0] - _CROP_PADDING_LEFT), 1),
+                round(max(0.0, rect[1] - _CROP_PADDING_TOP), 1),
+                round(min(1000.0, rect[2] + _CROP_PADDING_RIGHT), 1),
+                round(min(1000.0, min(rect[3] + _CROP_PADDING_BOTTOM, band_bottom)), 1),
+            ]
 
 
 def _is_footer(block: dict) -> bool:
@@ -709,6 +775,12 @@ _QUESTION_ANCHOR = re.compile(r"^\s*(\d{1,2})\s*[.．、)）]")
 _ANSWER_HEADER = re.compile(r"参考答案|答案与解析|答案详解|^\s*答案\s*$")
 _BAND_GAP = 4.0
 _MIN_BAND = 10.0
+# 裁剪边距（归一化 1000）：取自两份人工核验清单的均值——上/左约 5~10、下 22~26、
+# 右 17~23。取整后既不再切图形与答题线，也不再把下一题的整段空白带进来。
+_CROP_PADDING_TOP = 8.0
+_CROP_PADDING_BOTTOM = 24.0
+_CROP_PADDING_LEFT = 8.0
+_CROP_PADDING_RIGHT = 20.0
 
 
 def _rule_anchors(blocks: list[dict]) -> list[dict]:
@@ -763,7 +835,7 @@ def _content_bounds(blocks: list[dict]) -> tuple[dict[int, tuple[float, float]],
 
 
 def _band_rect(page_no: int, top: float, bottom: float, blocks: list[dict]) -> list[float]:
-    """把一条版面条带收敛成区域：纵向用条带，横向取带内正文块的最小/最大边界。"""
+    """条带只决定收哪些内容；矩形取内容外沿加裁剪边距，不再等于条带本身。"""
 
     if bottom <= top:
         bottom = top + _MIN_BAND
@@ -779,10 +851,10 @@ def _band_rect(page_no: int, top: float, bottom: float, blocks: list[dict]) -> l
     if not inside:
         return [80.0, round(top, 1), 920.0, round(bottom, 1)]
     return [
-        round(min(item[0] for item in inside), 1),
-        round(top, 1),
-        round(max(item[2] for item in inside), 1),
-        round(bottom, 1),
+        round(max(0.0, min(item[0] for item in inside) - _CROP_PADDING_LEFT), 1),
+        round(max(0.0, min(item[1] for item in inside) - _CROP_PADDING_TOP), 1),
+        round(min(1000.0, max(item[2] for item in inside) + _CROP_PADDING_RIGHT), 1),
+        round(min(1000.0, min(max(item[3] for item in inside) + _CROP_PADDING_BOTTOM, bottom)), 1),
     ]
 
 

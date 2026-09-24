@@ -366,8 +366,8 @@ def test_text_layout_groups_blocks_into_valid_regions():
     assert manifest["schema_version"] == "question-regions-v1"
     first, second = manifest["questions"]
     assert first["parts"] == [
-        {"page_no": 1, "rect": [50.0, 100.0, 950.0, 200.0], "role": "question"},
-        {"page_no": 2, "rect": [50.0, 60.0, 950.0, 160.0], "role": "question"},
+        {"page_no": 1, "rect": [42.0, 92.0, 970.0, 212.0], "role": "question"},
+        {"page_no": 2, "rect": [42.0, 52.0, 970.0, 160.0], "role": "question"},
     ]
     assert first["source_order"] == 1 and first["question_key"] == "q0001"
     assert len(second["parts"]) == 1
@@ -397,9 +397,9 @@ def test_question_bands_cover_options_and_figures_up_to_the_next_question():
         blocks,
     )
     first, second = manifest["questions"]
-    assert first["parts"] == [{"page_no": 1, "rect": [50.0, 100.0, 950.0, 300.0], "role": "question"}]
+    assert first["parts"] == [{"page_no": 1, "rect": [42.0, 92.0, 970.0, 324.0], "role": "question"}]
     # 末题不受页脚页码影响：下边界停在正文末行，而不是页面底部。
-    assert second["parts"] == [{"page_no": 1, "rect": [50.0, 400.0, 950.0, 520.0], "role": "question"}]
+    assert second["parts"] == [{"page_no": 1, "rect": [42.0, 392.0, 970.0, 520.0], "role": "question"}]
 
 
 def test_layout_json_parser_tolerates_code_fences_and_prose():
@@ -430,10 +430,10 @@ def test_question_number_anchors_split_the_paper_into_bands():
 
     manifest = _manifest_from_anchors(anchors, blocks)
     first, second, third = manifest["questions"]
-    assert first["parts"] == [{"page_no": 1, "rect": [60.0, 130.0, 700.0, 196.0], "role": "question"}]
-    assert second["parts"] == [{"page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "role": "question"}]
+    assert first["parts"] == [{"page_no": 1, "rect": [52.0, 122.0, 720.0, 196.0], "role": "question"}]
+    assert second["parts"] == [{"page_no": 1, "rect": [52.0, 192.0, 720.0, 240.0], "role": "question"}]
     # 末题停在正文末行，不把答案区圈进来。
-    assert third["parts"] == [{"page_no": 2, "rect": [60.0, 90.0, 700.0, 110.0], "role": "question"}]
+    assert third["parts"] == [{"page_no": 2, "rect": [52.0, 82.0, 720.0, 110.0], "role": "question"}]
     parsed = parse_region_manifest(manifest, page_count=2)
     assert all(question["valid"] for question in parsed["questions"])
 
@@ -683,14 +683,14 @@ def test_vision_regions_are_snapped_to_text_blocks():
     first, second, third = aligned["questions"]
     # 边界落到文字块上：题干和选项都完整，页边那份空白片段被丢掉。
     assert first["parts"] == [
-        {"page_no": 1, "rect": [60.0, 100.0, 700.0, 160.0], "role": "question"}
+        {"page_no": 1, "rect": [52.0, 92.0, 720.0, 184.0], "role": "question"}
     ]
     assert second["parts"] == [
-        {"page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "role": "question"}
+        {"page_no": 1, "rect": [52.0, 192.0, 720.0, 264.0], "role": "question"}
     ]
     # 模型没给的第 3 题用题号条带补齐，置信度压低。
     assert third["parts"] == [
-        {"page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "role": "question"}
+        {"page_no": 1, "rect": [52.0, 292.0, 720.0, 340.0], "role": "question"}
     ]
     assert third["confidence"] == 0.6
     parsed = parse_region_manifest(aligned, page_count=1)
@@ -758,7 +758,7 @@ def test_vision_regions_that_miss_the_text_layer_fall_back_per_question():
     assert [question["source_order"] for question in aligned["questions"]] == [1, 2, 3]
     # 第 2 题那条对不上：改用题号条带的几何，置信度压低。
     assert aligned["questions"][1]["parts"] == [
-        {"page_no": 1, "rect": [60.0, 200.0, 700.0, 296.0], "role": "question"}
+        {"page_no": 1, "rect": [52.0, 192.0, 720.0, 264.0], "role": "question"}
     ]
     assert aligned["questions"][1]["confidence"] == 0.6
     assert stats == {"anchor_fallbacks": 1, "dropped_regions": 1}
@@ -820,10 +820,10 @@ def test_running_header_and_footer_are_kept_out_of_question_bands():
     questions = _manifest_from_anchors(_rule_anchors(blocks), blocks)["questions"]
 
     second = questions[1]
-    assert second["parts"][0]["rect"] == [60.0, 600.0, 700.0, 640.0]
+    assert second["parts"][0]["rect"] == [52.0, 592.0, 720.0, 640.0]
     assert second["parts"][0]["rect"][3] < 972.0  # 不跟页脚连成一片
     assert second["parts"][1]["page_no"] == 2
-    assert second["parts"][1]["rect"] == [60.0, 100.0, 700.0, 396.0]  # 从正文开始，不含页眉
+    assert second["parts"][1]["rect"] == [52.0, 92.0, 720.0, 324.0]  # 从正文开始，不含页眉
     assert all(part["rect"][3] <= 900.0 for q in questions for part in q["parts"])
 
 def test_layout_records_the_route_and_why_it_skipped_images(sessions, tmp_path, monkeypatch):
