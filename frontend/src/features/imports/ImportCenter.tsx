@@ -15,7 +15,6 @@ import {
   getZjwBatch,
   getImport,
   listImports,
-  reprocessImport,
   retryImport,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -31,6 +30,7 @@ import {
   NewImportDialog,
   type ImportSubmissionResult,
 } from './NewImportDialog'
+import { ReprocessDialog } from './ReprocessDialog'
 
 
 type BatchAction = 'delete-import'
@@ -340,21 +340,10 @@ export function ImportCenter() {
       let updated: ImportJobDto | null = null
       if (action === 'cancel') updated = await cancelImport(jobId)
       if (action === 'retry') updated = await retryImport(jobId)
-      if (action === 'reparse') updated = await reprocessImport(jobId, { mode: 'reparse' })
-      if (action === 'resplit') updated = await reprocessImport(jobId, { mode: 'resplit' })
       if (action === 'delete-result') await deleteImportResult(jobId)
       if (action === 'delete-import') await deleteImport(jobId)
 
-      if (updated && (action === 'reparse' || action === 'resplit')) {
-        // 重新处理会创建子任务，不能用子任务替换父任务行或保留父任务勾选。
-        setSelectedIds((current) => {
-          if (!current.has(jobId)) return current
-          const next = new Set(current)
-          next.delete(jobId)
-          return next
-        })
-        await load(filters, true, updated.id)
-      } else if (updated) {
+      if (updated) {
         setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)))
         if (selectedIdRef.current === jobId) {
           setDetail(updated)
@@ -655,8 +644,28 @@ export function ImportCenter() {
         </>
       )}
 
+      {confirmation?.kind === 'single' && (confirmation.action === 'reparse' || confirmation.action === 'resplit') ? (
+        <ReprocessDialog
+          key={`${confirmation.jobId}:${confirmation.action}`}
+          jobId={confirmation.jobId}
+          mode={confirmation.action}
+          parentPipeline={jobs.find((job) => job.id === confirmation.jobId)?.pipeline_version}
+          onClose={() => setConfirmation(null)}
+          onSubmitted={async (child) => {
+            // 子任务不覆盖父任务行；清掉父任务勾选并刷新列表。
+            setSelectedIds((current) => {
+              const next = new Set(current)
+              next.delete(confirmation.jobId)
+              return next
+            })
+            setBatchResult(null)
+            await load(filters, true, child.id)
+            setSuccess(successMessage(confirmation.action))
+          }}
+        />
+      ) : null}
       <ConfirmDialog
-        open={confirmation !== null}
+        open={confirmation !== null && !(confirmation.kind === 'single' && (confirmation.action === 'reparse' || confirmation.action === 'resplit'))}
         title={confirmation?.title || ''}
         description={confirmation?.description || ''}
         confirmLabel={confirmation?.confirmLabel || '确认'}

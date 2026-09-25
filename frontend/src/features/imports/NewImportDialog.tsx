@@ -8,6 +8,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
+import { MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } from './MineruRegionChoice'
 
 
 export type ImportSubmissionResult =
@@ -43,6 +44,7 @@ export function NewImportDialog({
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
+  const [useMineruRegion, setUseMineruRegion] = useState(false)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
   const uploadAbortRef = useRef<AbortController | null>(null)
@@ -59,6 +61,7 @@ export function NewImportDialog({
         if (cancelled) return
         setRecognitionOptions(result)
         setRecognitionOptionsFailed(false)
+        setUseMineruRegion(false)
         setRecognitionMode((current) => {
           if (current && result.modes.some((item) => item.value === current && item.available)) return current
           return result.default_mode ?? ''
@@ -68,6 +71,7 @@ export function NewImportDialog({
         if (cancelled) return
         setRecognitionOptions(null)
         setRecognitionOptionsFailed(true)
+        setUseMineruRegion(false)
         setRecognitionMode((current) => current || 'mineru_llm')
       })
     return () => {
@@ -101,8 +105,11 @@ export function NewImportDialog({
   const selectedOption = recognitionOptions?.modes.find((item) => item.value === recognitionMode)
   // 读不到配置时不禁用提交，让后端给出准确原因，避免把界面问题当成用户错误。
   const modesToRender = recognitionOptions?.modes ?? (recognitionOptionsFailed ? FALLBACK_MODES : [])
-  const modeReady = recognitionOptions === null ? Boolean(recognitionMode) : selectedOption?.available === true
-  const canSubmit = Boolean(recognitionMode) && modeReady && (mode === 'zjw'
+  const modeReady = useMineruRegion
+    ? mineruRegionAvailable(recognitionOptions?.mineru_region)
+    : recognitionOptions === null ? Boolean(recognitionMode) : selectedOption?.available === true
+  const recognitionSelection = useMineruRegion ? MINERU_REGION_SELECTION : { recognition_mode: recognitionMode || undefined }
+  const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : file !== null && localError === null)
 
@@ -115,6 +122,7 @@ export function NewImportDialog({
     setSubmitError(null)
     setUploadProgress(null)
     setRecognitionMode('')
+    setUseMineruRegion(false)
   }
 
   const submit = async () => {
@@ -129,7 +137,7 @@ export function NewImportDialog({
           urls: classification.acceptedUrls,
           subject,
           auto_paginate: autoPaginate,
-          recognition_mode: recognitionMode || undefined,
+          ...recognitionSelection,
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -141,7 +149,7 @@ export function NewImportDialog({
           {
             paper_title: paperTitle.trim() || undefined,
             subject,
-            recognition_mode: recognitionMode || undefined,
+            ...recognitionSelection,
           },
           {
             signal: uploadController.signal,
@@ -224,7 +232,8 @@ export function NewImportDialog({
               PDF 文件
             </button>
           </div>
-          <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+          <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={setUseMineruRegion} disabled={submitting} />
+          {!useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
             <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。不可用的路径不能选择。</p>
             {modesToRender.map((option) => (
@@ -250,14 +259,14 @@ export function NewImportDialog({
                 </span>
               </label>
             ))}
-            {recognitionOptions === null ? <p className="text-xs text-slate-500">正在读取识别模型配置…</p> : null}
+            {recognitionOptions === null ? <p className="text-xs text-slate-500">{recognitionOptionsFailed ? '读取模型配置失败，旧流程提交时由后端校验；新版入口保持禁用。' : '正在读取识别模型配置…'}</p> : null}
             {recognitionOptions !== null && !recognitionOptions.layout.available ? (
               <p className="text-xs text-amber-800">题目定位模型不可用：{recognitionOptions.layout.reason ?? '未配置'}。请先在模型设置中绑定支持图片或文本的定位模型。</p>
             ) : null}
             {recognitionOptions !== null && recognitionOptions.modes.every((option) => !option.available) ? (
               <p className="text-xs text-amber-800">两条路径当前都不可用，请先在模型设置中完成绑定。</p>
             ) : null}
-          </fieldset>
+          </fieldset> : null}
 
           {mode === 'zjw' ? (
             <ZjwUrlForm

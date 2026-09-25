@@ -219,10 +219,21 @@ export interface RecognitionModeOptionDto {
   shared: boolean
 }
 
+export interface MineruRegionOptionDto {
+  pipeline_version: 'mineru-region-v1'
+  recognition_mode: 'vision_llm'
+  review_policy: 'two-human-gates-v1'
+  enabled: boolean
+  configured: boolean
+  available: boolean
+  reason: string | null
+}
+
 export interface RecognitionOptionsDto {
   layout: { available: boolean; reason: string | null; model_name: string | null; shared: boolean }
   modes: RecognitionModeOptionDto[]
   default_mode: 'vision_llm' | 'mineru_llm' | null
+  mineru_region?: MineruRegionOptionDto
 }
 
 export async function getRecognitionOptions() {

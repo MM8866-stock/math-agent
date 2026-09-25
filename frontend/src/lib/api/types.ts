@@ -74,6 +74,9 @@ export interface ReprocessImportRequest {
   mode: 'reparse' | 'resplit' | string
   source_job_id?: UUID
   markdown_artifact_id?: UUID
+  pipeline_version?: 'mineru-region-v1'
+  /** 新版由 pipeline_version 固定为视觉识别；不指定版本时不覆盖父快照。 */
+  recognition_mode?: 'vision_llm'
 }
 
 export interface LocalPdfMetadata {
@@ -86,6 +89,7 @@ export interface LocalPdfMetadata {
   region?: string
   exam_type?: string
   recognition_mode?: 'vision_llm' | 'mineru_llm'
+  pipeline_version?: 'mineru-region-v1'
 }
 
 export interface FileImportDto {
@@ -103,6 +107,7 @@ export interface ZjwBatchRequest {
   subject?: string
   auto_paginate?: boolean
   recognition_mode?: 'vision_llm' | 'mineru_llm'
+  pipeline_version?: 'mineru-region-v1'
 }
 
 export interface ZjwBatchDto {
