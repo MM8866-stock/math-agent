@@ -151,6 +151,8 @@ export interface RegionDiagnosticDto {
 
 export interface RegionDetailDto {
   job_id: string
+  /** 旧响应缺省为 v1；不得将显式 v2 降级提交。 */
+  schema_version?: string
   revision: number
   confirmed_revision: number | null
   recognition_mode: string | null

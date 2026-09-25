@@ -59,6 +59,75 @@ export function regionsFromDraft(draft: CropDraft, questions: readonly unknown[]
   })
 }
 
+interface ManifestSource {
+  schema_version?: string
+  questions: readonly unknown[]
+  shared_materials?: readonly unknown[]
+  manual_regions?: readonly unknown[]
+  block_overrides?: readonly unknown[]
+  errors?: readonly unknown[]
+  valid?: boolean
+}
+
+// 与 question_regions.py 的解析白名单一致；草稿可保留展示数据，保存时不回传只读资源。
+const QUESTION_KEYS = ['question_key', 'source_order', 'question_no', 'confidence', 'reviewed', 'errors', 'warnings', 'valid']
+const QUESTION_V2_KEYS = [...QUESTION_KEYS, 'section_key', 'shared_material_keys', 'answer_status', 'solution_status']
+const PART_KEYS = ['page_no', 'rect', 'role']
+const PART_V2_KEYS = [...PART_KEYS, 'part_id', 'block_ids', 'source', 'column', 'material_key', 'shared_part_id', 'reason', 'replaces_block_ids']
+const MANUAL_KEYS = ['manual_id', 'page_no', 'rect', 'question_key', 'role', 'reason', 'owner_type', 'owner_key', 'replaces_block_ids']
+const OVERRIDE_KEYS = ['block_id', 'rect', 'owner_type', 'owner_key', 'role', 'disposition', 'reason', 'suppressed']
+
+export function manifestFromDraft(draft: CropDraft, detail: ManifestSource): Record<string, unknown> {
+  return manifestForSave({ ...detail, questions: regionsFromDraft(draft, detail.questions) })
+}
+
+/** 版本只在缺省时回落 v1；顺序由数组表达，不向 v2 片段塞入解析器不接受的 order。 */
+export function manifestForSave(detail: ManifestSource): Record<string, unknown> {
+  const version = detail.schema_version === undefined ? 'question-regions-v1' : detail.schema_version
+  if (version !== 'question-regions-v1' && version !== 'question-regions-v2') throw new Error('不支持的裁剪清单版本，请刷新后重试。')
+  const v2 = version === 'question-regions-v2'
+  const parts = (value: unknown) => (Array.isArray(value) ? value : []).map((part) => pick(part, v2 ? PART_V2_KEYS : PART_KEYS))
+  const result: Record<string, unknown> = {
+    schema_version: version,
+    questions: detail.questions.map((question) => ({
+      ...pick(question, v2 ? QUESTION_V2_KEYS : QUESTION_KEYS),
+      parts: parts(asRecord(question).parts),
+    })),
+  }
+  if (v2) {
+    result.shared_materials = (detail.shared_materials ?? []).map((material) => ({
+      ...pick(material, ['material_key', 'question_keys']), parts: parts(asRecord(material).parts),
+    }))
+    result.manual_regions = (detail.manual_regions ?? []).map((region) => pick(region, MANUAL_KEYS))
+    result.block_overrides = (detail.block_overrides ?? []).map((override) => pick(override, OVERRIDE_KEYS))
+    if (detail.errors !== undefined) result.errors = detail.errors
+    if (detail.valid !== undefined) result.valid = detail.valid
+  }
+  return result
+}
+
+/** 全清单 ID（含未显示的手工框和共享 canonical），只供新框避让，不重写已有身份。 */
+export function manualRegionIds(draft: CropDraft, detail?: ManifestSource): string[] {
+  const ids = new Set<string>()
+  const add = (value: unknown) => { if (typeof value === 'string' && value) ids.add(value) }
+  draft.questions.forEach((question) => {
+    add(question.id)
+    question.regions.forEach((region) => { add(region.id); add(region.sourceFields?.part_id) })
+  })
+  const owners = [...(detail?.questions ?? []), ...(detail?.shared_materials ?? [])]
+  owners.forEach((owner) => {
+    const parts = asRecord(owner).parts
+    if (Array.isArray(parts)) parts.forEach((part) => add(asRecord(part).part_id))
+  })
+  detail?.manual_regions?.forEach((region) => add(asRecord(region).manual_id))
+  return [...ids]
+}
+
+function pick(value: unknown, keys: readonly string[]): Record<string, unknown> {
+  const record = asRecord(value)
+  return Object.fromEntries(keys.filter((key) => record[key] !== undefined).map((key) => [key, record[key]]))
+}
+
 /** 低置信题目必须在界面里逐题核对后才能确认。 */
 export function warningsToAccept(draft: CropDraft, questions: readonly unknown[]): string[] {
   const original = new Set(

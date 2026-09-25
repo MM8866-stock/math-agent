@@ -10,7 +10,7 @@ import {
 
 import { MockPaperArtwork } from './MockPaperArtwork'
 import type { CropDraft, CropQuestion, CropRect, CropRegion, RecognitionMode } from './mockData'
-import { createManualRegion } from './regionDraft'
+import { createManualRegion, manualRegionIds } from './regionDraft'
 
 const MIN_SIZE = 5
 
@@ -22,6 +22,7 @@ export interface CropNotice {
 export interface CropReviewWorkspaceProps {
   draft: CropDraft
   pageCount: number
+  reservedRegionIds?: readonly string[]
   /** 真实任务提供每页原图。传入后缺页不再回落模拟试卷。 */
   pageImages?: Record<number, string>
   /** 原页预览失败原因。有条目时不能把该页当成已核对原件。 */
@@ -54,6 +55,7 @@ export interface CropReviewWorkspaceProps {
 export function CropReviewWorkspace({
   draft,
   pageCount,
+  reservedRegionIds = [],
   pageImages,
   previewErrors,
   previewMode = 'mock',
@@ -194,10 +196,7 @@ export function CropReviewWorkspace({
 
   function addRegion(asQuestion: boolean) {
     const lastBottom = Math.max(8, ...pageRegions.map(({ region }) => region.y + region.height + 3))
-    const existingIds = questions.flatMap((question) => [
-      question.id,
-      ...question.regions.map((region) => region.id),
-    ])
+    const existingIds = [...reservedRegionIds, ...manualRegionIds(draft)]
     const region = createManualRegion({
       page,
       x: 8,
@@ -234,7 +233,7 @@ export function CropReviewWorkspace({
     const newQuestionId = freshId('q')
     const hasSeveral = selected.regions.length > 1
     const half = Math.max(MIN_SIZE, Math.floor(current.height / 2))
-    const existingIds = questions.flatMap((question) => question.regions.map((region) => region.id))
+    const existingIds = [...reservedRegionIds, ...manualRegionIds(draft)]
     const manual = hasSeveral
       ? null
       : createManualRegion({

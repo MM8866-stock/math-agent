@@ -11,7 +11,7 @@ import {
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CropReviewWorkspace, type CropNotice } from './CropReviewWorkspace'
-import { draftFromRegions, regionsFromDraft, warningsToAccept } from './regionDraft'
+import { draftFromRegions, manifestFromDraft, manualRegionIds, warningsToAccept } from './regionDraft'
 import type { CropDraft } from './mockData'
 
 // 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
@@ -216,10 +216,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     setBusy(true)
     setNotice(null)
     try {
-      const manifest = {
-        schema_version: 'question-regions-v1',
-        questions: regionsFromDraft(draft, detail.questions),
-      }
+      const manifest = manifestFromDraft(draft, detail)
       const next = await saveImportRegions(jobId, detail.revision, manifest)
       applyDetail(next)
       setNotice({ kind: 'success', text: `裁剪修订 v${next.revision} 已保存，逐题裁图已重新生成。` })
@@ -280,6 +277,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   return (
     <CropReviewWorkspace
       draft={draft}
+      reservedRegionIds={manualRegionIds(draft, detail)}
       pageCount={pageCount}
       pageImages={showingPreviews ? pageImages : {}}
       previewErrors={showingPreviews ? previewErrors : {}}
