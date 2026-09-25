@@ -435,4 +435,53 @@ describe('第二次审核动作', () => {
     expect(screen.getByRole('button', { name: '确认通过' })).toBeDisabled()
     expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(false)
   })
+
+  it('展示稿与候选原值不同时先保存，再按保存后的版本和摘要批准', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+    )
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
+    expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
+    const approve = screen.getByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    const patchIndex = calls.findIndex((call) => call.method === 'PATCH')
+    const approveIndex = calls.findIndex((call) => call.url.endsWith('/approve'))
+    expect(patchIndex).toBeGreaterThanOrEqual(0)
+    expect(patchIndex).toBeLessThan(approveIndex)
+    expect(calls[patchIndex]?.body).toMatchObject({ version: 1, stem_text: '已按来源原文整理的题干' })
+    expect(calls[approveIndex]?.body).toMatchObject({ version: 2, bundle_hash: BUNDLE, content_hash: NEXT })
+  })
+
+  it('展示稿保存失败时不批准', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext(),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
+        calls.push({ method: 'PATCH', url: request.url, body: await request.json() })
+        return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'save failed' } }, { status: 500 })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    await waitFor(() => expect(screen.getAllByRole('alert').length).toBeGreaterThan(0))
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+    expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
+  })
 })

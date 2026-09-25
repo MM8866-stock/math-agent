@@ -379,7 +379,9 @@ export function ReviewWorkbench() {
       return
     }
     const questionVersion = context.formal_question?.version
-    const candidate = decision.kind === 'confirmed' ? context.candidate : await persistIfNeeded()
+    // 展示稿可能与候选原值不同（例如已按来源原文整理），批准前必须先把它保存成当前候选，
+    // 再按保存后的版本和两份摘要提交，否则批准的是用户看不到的旧内容。
+    const candidate = await persistIfNeeded()
     if (!candidate || candidate.id !== candidateId) return
     if (selectedIdRef.current !== candidateId) return
     const approved = reviewTokens(candidate)
