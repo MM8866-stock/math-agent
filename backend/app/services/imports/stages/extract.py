@@ -6,10 +6,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
+import re
 import os
 import uuid
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -23,16 +24,36 @@ from app.models import (
     QuestionCandidate,
     QuestionType,
 )
-from app.services.imports.recognition import MODE_VISION, load_frozen_model, pipeline_version, PIPELINE_REGION
+from app.services.imports.question_crops import MAX_IMAGE_BYTES
+from app.services.imports.recognition import (
+    MODE_VISION,
+    PIPELINE_MINERU_REGION,
+    PIPELINE_REGION,
+    load_frozen_model,
+    pipeline_version,
+)
 from app.services.imports.stages.layout import _json_content, _run_async
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
+from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.source_review import (
+    absent_source,
+    candidate_content_hash,
+    plan_candidate_release,
+)
 from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 600
+_EXTRACT_ATTEMPTS = 3
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 _EXTRACT_SCHEMA = (
     '{"question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
     '"answer":"","solution":"","formulas":[],"figure_refs":[],"problems":[]}'
+)
+_MINERU_EXTRACT_SCHEMA = (
+    '{"question_key":"q0001","question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
+    '"answer":"","solution":"","formulas":[],"figure_refs":[{"figure_id":"f0001","source_part_id":"part01"}],'
+    '"source_refs":{"stem_markdown":["part01"],"answer":[],"solution":[]},"problems":[]}'
 )
 
 
@@ -43,6 +64,9 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
     if attempt is None:
         return
     job = db.get(ImportJob, job_id)
+    if job is not None and pipeline_version(job.stage_inputs) == PIPELINE_MINERU_REGION:
+        _run_mineru_region_extract(db, attempt, job, extractor)
+        return
     regions = (job.stage_outputs or {}).get("regions") if job else None
     if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
         _fail(db, attempt, "REGION_NOT_CONFIRMED", "裁剪清单尚未确认")
@@ -289,8 +313,8 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
 def _claim(db: Session, job_id: uuid.UUID):
     """占住识别阶段并写下租约，让对账知道这阶段还活着。"""
 
-    job = db.get(ImportJob, job_id, with_for_update=True)
-    if job is None or pipeline_version(job.stage_inputs) != PIPELINE_REGION:
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if job is None or pipeline_version(job.stage_inputs) not in {PIPELINE_REGION, PIPELINE_MINERU_REGION}:
         db.commit()
         return None
     if job.cancel_requested:
@@ -301,9 +325,12 @@ def _claim(db: Session, job_id: uuid.UUID):
     if job.current_stage != ImportJobStage.extracting_questions:
         db.commit()
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
-    token = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     states = dict(job.stage_states or {})
+    if _live_extract_lease(states.get("extracting_questions") or {}, now):
+        db.commit()
+        return None
+    token = str(uuid.uuid4())
     # 重试要能接着跑：认领时保留已经识别过的逐题进度，只更新租约与状态。
     states["extracting_questions"] = {
         **dict(states.get("extracting_questions") or {}),
@@ -317,6 +344,19 @@ def _claim(db: Session, job_id: uuid.UUID):
     job.status = ImportJobStatus.running
     db.commit()
     return {"job_id": job_id, "token": token}
+
+
+def _live_extract_lease(state: dict, now: datetime) -> bool:
+    token, deadline = state.get("attempt_token"), state.get("attempt_expires_at")
+    if state.get("status") != "running" or not isinstance(token, str) or not token or not isinstance(deadline, str):
+        return False
+    try:
+        expires = datetime.fromisoformat(deadline)
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires > now
 
 
 def _manifest(db, regions: dict) -> dict:
@@ -416,3 +456,954 @@ def _holds_attempt(state: dict, attempt: dict) -> bool:
 
     token = state.get("attempt_token")
     return token is None or token == attempt.get("token")
+
+
+_SOURCE_REF_FIELDS = ("stem_markdown", "options", "answer", "solution", "formulas")
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_PROBLEM_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def confirmed_bundle_index(regions: dict, manifest: dict | None = None) -> list[tuple[str, str, int]]:
+    """读取当前确认材料索引。顺序只来自清单或显式 source_order，不按 dict 键猜测。"""
+
+    bundles = regions.get("bundles") if isinstance(regions, dict) else None
+    orders = question_orders_from_manifest(manifest) if manifest is not None else None
+    if isinstance(bundles, dict) and isinstance(bundles.get("questions"), dict):
+        return _confirmed_bundle_map(regions, bundles, orders)
+    questions = None
+    if isinstance(bundles, dict) and isinstance(bundles.get("questions"), list):
+        questions = bundles["questions"]
+    elif isinstance(bundles, list):
+        questions = bundles
+    if not questions:
+        raise ImportStageError("REGION_BUNDLE_MISSING", "确认材料包不存在", retryable=False)
+    if orders is not None:
+        questions = _rows_with_manifest_orders(questions, orders)
+    return _confirmed_bundle_rows(questions)
+
+
+def question_orders_from_manifest(manifest: dict) -> dict[str, int]:
+    """规范化清单里的 question_key -> source_order。人工重排后的序号优先于键名。"""
+
+    questions = manifest.get("questions") if isinstance(manifest, dict) else None
+    if not isinstance(questions, list) or not questions:
+        raise ImportStageError("REGION_MANIFEST_INVALID", "裁剪清单没有题目顺序", retryable=False)
+    orders: dict[str, int] = {}
+    seen: set[int] = set()
+    for item in questions:
+        if not isinstance(item, dict):
+            raise ImportStageError("REGION_MANIFEST_INVALID", "裁剪清单没有题目顺序", retryable=False)
+        key = item.get("question_key")
+        order = item.get("source_order")
+        if not isinstance(key, str) or not _TOKEN_RE.fullmatch(key) or key in orders:
+            raise ImportStageError("REGION_MANIFEST_INVALID", "裁剪清单题目编号无效", retryable=False)
+        if type(order) is not int or order < 1 or order >= 1_000_000_000 or order in seen:
+            raise ImportStageError("REGION_MANIFEST_INVALID", "裁剪清单题目顺序无效", retryable=False)
+        orders[key] = order
+        seen.add(order)
+    return orders
+
+
+def _rows_with_manifest_orders(questions: list, orders: dict[str, int]) -> list:
+    rows = []
+    keys: list[str] = []
+    for item in questions:
+        if not isinstance(item, dict) or not isinstance(item.get("question_key"), str):
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        keys.append(item["question_key"])
+        payload = dict(item)
+        if item["question_key"] in orders:
+            payload["source_order"] = orders[item["question_key"]]
+        rows.append(payload)
+    if set(keys) != set(orders) or len(keys) != len(orders):
+        raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料与清单题目不一致", retryable=False)
+    return rows
+
+
+def _confirmed_bundle_map(regions: dict, bundles: dict, orders: dict[str, int] | None) -> list[tuple[str, str, int]]:
+    if bundles.get("active") is False:
+        raise ImportStageError("REGION_BUNDLE_MISSING", "确认材料包不存在", retryable=False)
+    questions = bundles.get("questions")
+    if not questions:
+        raise ImportStageError("REGION_BUNDLE_MISSING", "确认材料包不存在", retryable=False)
+    if orders is None:
+        orders = {}
+        for item in regions.get("questions") or []:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("question_key")
+            order = item.get("source_order")
+            if isinstance(key, str) and type(order) is int:
+                orders[key] = order
+        exact = False
+    else:
+        exact = True
+    if exact and set(orders) != set(questions):
+        raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料与清单题目不一致", retryable=False)
+    rows = []
+    for key, item in questions.items():
+        payload = dict(item) if isinstance(item, dict) else None
+        if payload is None:
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        payload.setdefault("question_key", key)
+        if key in orders:
+            payload["source_order"] = orders[key]
+        if type(payload.get("source_order")) is not int:
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        rows.append(payload)
+    return _confirmed_bundle_rows(rows)
+
+
+def _confirmed_bundle_rows(questions: list) -> list[tuple[str, str, int]]:
+    parsed: list[tuple[str, str, int]] = []
+    seen_keys: set[str] = set()
+    seen_orders: set[int] = set()
+    for item in questions:
+        if not isinstance(item, dict):
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        key = item.get("question_key")
+        bundle_hash = item.get("bundle_hash")
+        order = item.get("source_order")
+        if not isinstance(key, str) or not _TOKEN_RE.fullmatch(key) or key in seen_keys:
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        if not isinstance(bundle_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", bundle_hash):
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        if type(order) is not int or order < 1 or order >= 1_000_000_000 or order in seen_orders:
+            raise ImportStageError("REGION_BUNDLE_INVALID", "确认材料索引无效", retryable=False)
+        seen_keys.add(key)
+        seen_orders.add(order)
+        parsed.append((key, bundle_hash, order))
+    parsed.sort(key=lambda row: row[2])
+    return parsed
+
+
+def _bundle_index(db, regions: dict) -> list[tuple[str, str, int]]:
+    """生产路径以当前 manifest_artifact_id 的题目顺序为准，缺清单时不猜测。"""
+
+    if isinstance(regions, dict) and regions.get("manifest_artifact_id"):
+        return confirmed_bundle_index(regions, _manifest(db, regions))
+    return confirmed_bundle_index(regions)
+
+
+
+def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
+    """只放本题高清图和片段身份。不放全卷、MinerU 正文或文件路径。"""
+
+    parts = bundle.get("parts") or []
+    if len(images) != len(parts):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "确认图片数量与片段不一致", retryable=False)
+    lines = [f"question_key: {bundle.get('question_key')}"]
+    for part in parts:
+        lines.append(f"part_id: {part.get('part_id')} role: {part.get('role')}")
+    for figure in bundle.get("figure_assets") or []:
+        if isinstance(figure, dict):
+            lines.append(
+                f"figure_id: {figure.get('figure_id')} source_part_id: {figure.get('source_part_id')}"
+            )
+    text = (
+        "下面按顺序给出同一道题已经确认的高清图片。只根据这些图片忠实转写，"
+        "保留小问层级，数学表达式使用 $...$。不要解题，不要补写原文没有的答案或解析，"
+        "也不要引用其他题。看不清的字段写入 problems，不要猜。"
+        "figure_refs 只能使用上面给出的 figure_id 和 source_part_id。"
+        "source_refs 的每个值只能是上面给出的 part_id。返回 JSON："
+        + _MINERU_EXTRACT_SCHEMA
+        + "\n"
+        + "\n".join(lines)
+    )
+    content: list[dict[str, object]] = [{"type": "text", "text": text}]
+    for image in images:
+        encoded = __import__("base64").b64encode(image).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}})
+    return [{"role": "user", "content": content}]
+
+
+def validate_visual_result(bundle: dict, raw: object, *, source_order: int) -> dict:
+    if not isinstance(raw, dict):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True)
+    if raw.get("question_key") not in (None, bundle.get("question_key")):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果的题号身份无效", retryable=True)
+    bundle_no = "" if bundle.get("question_no") in (None, "") else str(bundle.get("question_no"))
+    if "question_no" in raw and raw.get("question_no") not in (None, "") and str(raw.get("question_no")) != bundle_no:
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果的题号身份无效", retryable=True)
+    stem = raw.get("stem_markdown")
+    if not isinstance(stem, str) or not stem.strip():
+        raise ImportStageError("QUESTION_EXTRACT_EMPTY_STEM", "题目没有识别出题干", retryable=True)
+    options = _strict_options(raw.get("options", []))
+    formulas = _strict_formulas(raw.get("formulas", []))
+    answer = _strict_text(raw, "answer")
+    solution = _strict_text(raw, "solution")
+    if absent_source(bundle.get("answer_state")):
+        answer = ""
+    if absent_source(bundle.get("solution_state")):
+        solution = ""
+    part_ids = [part["part_id"] for part in bundle["parts"]]
+    source_refs = _strict_source_refs(raw.get("source_refs"), set(part_ids))
+    figure_refs, missing_asset = _strict_figure_refs(raw.get("figure_refs", []), bundle, set(part_ids))
+    problems = _strict_problems(raw.get("problems", []))
+    if missing_asset and "figure_asset_missing" not in problems:
+        problems.append("figure_asset_missing")
+    for code in _bundle_problem_codes(bundle):
+        if code not in problems:
+            problems.append(code)
+    return {
+        "question_key": bundle["question_key"],
+        "source_order": source_order,
+        "question_no": bundle_no or None,
+        "stem_markdown": stem,
+        "options": options,
+        "answer": answer,
+        "solution": solution,
+        "formulas": formulas,
+        "figure_refs": figure_refs,
+        "source_refs": source_refs,
+        "problems": problems,
+        "bundle_hash": bundle["bundle_hash"],
+        "region_revision": bundle.get("region_revision"),
+        "part_refs": [
+            {"part_id": part["part_id"], "role": part["role"], "page_no": part.get("page_no")}
+            for part in bundle["parts"]
+        ],
+        "materials": {
+            "crop_pdf_artifact_id": bundle.get("crop_pdf_artifact_id"),
+            "crop_pdf_sha256": bundle.get("crop_pdf_sha256"),
+            "image_artifact_ids": list(bundle.get("image_artifact_ids") or []),
+            "image_sha256": [part.get("image_sha256") for part in bundle["parts"]],
+        },
+        "answer_state": bundle.get("answer_state"),
+        "solution_state": bundle.get("solution_state"),
+    }
+
+
+def safe_extract_error(exc: Exception) -> str:
+    if isinstance(exc, ImportStageError):
+        message = exc.safe_message
+    else:
+        return f"{type(exc).__name__}: 逐题识别未完成"
+    redacted = re.sub(r"https?://\S+", "[url]", message, flags=re.IGNORECASE)
+    redacted = re.sub(r"(?i)(bearer\s+)\S+", r"\1[redacted]", redacted)
+    redacted = re.sub(r"(?i)(api[_-]?key|token)=([^\s&]+)", r"\1=[redacted]", redacted)
+    return redacted[:300]
+
+
+def run_visual_attempts(*, saved: dict | None, budget: int, gate, invoke, reserve=None) -> dict:
+    """单题最多 budget 次真实调用。网关不再额外循环。"""
+
+    used = int((saved or {}).get("attempt_count") or 0)
+    if used >= budget:
+        raise ImportStageError("QUESTION_EXTRACT_BUDGET", "逐题识别调用预算已用完", retryable=False)
+    calls = 0
+    last_error: Exception | None = None
+    while used < budget:
+        gate()
+        used = reserve() if reserve is not None else used + 1
+        calls += 1
+        try:
+            raw = invoke()
+        except ImportStageSuperseded:
+            raise
+        except ImportStageError as exc:
+            gate()
+            exc.attempt_count = used  # type: ignore[attr-defined]
+            exc.calls = calls  # type: ignore[attr-defined]
+            if not exc.retryable:
+                raise
+            last_error = exc
+            continue
+        except Exception as exc:
+            gate()
+            last_error = exc
+            continue
+        gate()
+        return {"raw": raw, "attempt_count": used, "calls": calls}
+    message = safe_extract_error(last_error) if last_error else "逐题识别调用预算已用完"
+    error = ImportStageError("QUESTION_EXTRACT_BUDGET", message, retryable=False)
+    error.attempt_count = used  # type: ignore[attr-defined]
+    error.calls = calls  # type: ignore[attr-defined]
+    raise error from last_error
+
+
+def _run_mineru_region_extract(db, attempt, job, extractor) -> None:
+    regions = (job.stage_outputs or {}).get("regions") if isinstance(job.stage_outputs, dict) else None
+    if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
+        _fail_mineru(
+            db, attempt, {}, 0,
+            code="REGION_NOT_CONFIRMED", message="裁剪清单尚未确认", failed_key="", retryable=False,
+        )
+        return
+    try:
+        index = _bundle_index(db, regions)
+    except ImportStageError as exc:
+        _fail_mineru(
+            db, attempt, {}, 0,
+            code=exc.code, message=exc.safe_message, failed_key="", retryable=exc.retryable,
+        )
+        return
+    revision = regions.get("revision")
+    bundle_hashes = {key: bundle_hash for key, bundle_hash, _order in index}
+    state = dict((job.stage_states or {}).get("extracting_questions") or {})
+    progress = dict(state.get("questions") or {})
+    model_calls = state.get("model_calls") if type(state.get("model_calls")) is int else 0
+    results: list[dict] = []
+    reused = 0
+    total = len(index)
+    for position, (question_key, bundle_hash, source_order) in enumerate(index, start=1):
+        fingerprint = None
+        try:
+            _gate_mineru(db, attempt, revision=revision, bundle_hashes=bundle_hashes)
+            bundle = _load_confirmed_bundle(db, job, question_key, bundle_hash)
+            fingerprint = _input_fingerprint(bundle, job.stage_inputs or {})
+            saved = progress.get(question_key) or {}
+            if (
+                saved.get("status") == "succeeded"
+                and saved.get("input_fingerprint") == fingerprint
+                and saved.get("bundle_hash") == bundle_hash
+            ):
+                result = dict(saved["result"])
+                result["source_order"] = source_order
+                result["input_fingerprint"] = fingerprint
+                results.append(result)
+                reused += 1
+                _record_mineru_progress(
+                    db, attempt, progress, position, total, model_calls, revision, bundle_hashes,
+                    fingerprints={question_key: fingerprint},
+                )
+                continue
+            def reserve():
+                nonlocal model_calls
+                used, model_calls = _reserve_visual_call(
+                    db, attempt, progress, question_key=question_key, fingerprint=fingerprint,
+                    revision=revision, bundle_hashes=bundle_hashes,
+                )
+                return used
+
+            outcome = run_visual_attempts(
+                saved=saved,
+                budget=_extract_budget(job),
+                gate=lambda revision=revision, bundle_hashes=bundle_hashes: _gate_mineru(
+                    db, attempt, revision=revision, bundle_hashes=bundle_hashes,
+                    fingerprints={question_key: fingerprint},
+                ),
+                invoke=lambda bundle=bundle, source_order=source_order: _invoke_visual(
+                    db, job, bundle, extractor, source_order,
+                ),
+                reserve=reserve,
+            )
+            result = outcome["raw"]
+            result["input_fingerprint"] = fingerprint
+            progress[question_key] = {
+                "status": "succeeded",
+                "attempt_count": outcome["attempt_count"],
+                "input_fingerprint": fingerprint,
+                "bundle_hash": bundle_hash,
+                "region_revision": bundle.get("region_revision"),
+                "result": _state_result(result),
+            }
+            results.append(result)
+            _record_mineru_progress(
+                db, attempt, progress, position, total, model_calls, revision, bundle_hashes,
+                fingerprints={question_key: fingerprint},
+            )
+        except ImportStageSuperseded:
+            raise
+        except Exception as exc:
+            attempt_count = getattr(exc, "attempt_count", None)
+            progress[question_key] = {
+                "status": "failed",
+                "attempt_count": attempt_count if type(attempt_count) is int else int((progress.get(question_key) or {}).get("attempt_count") or 0),
+                "input_fingerprint": fingerprint,
+                "bundle_hash": bundle_hash,
+                "code": str(getattr(exc, "code", "QUESTION_EXTRACT_FAILED"))[:64],
+                "message": safe_extract_error(exc),
+            }
+            retryable = exc.retryable if isinstance(exc, ImportStageError) else True
+            code = exc.code if isinstance(exc, ImportStageError) else "QUESTION_EXTRACT_FAILED"
+            _fail_mineru(
+                db, attempt, progress, model_calls,
+                code=code, message=safe_extract_error(exc), failed_key=question_key, retryable=retryable,
+                revision=revision, bundle_hashes=bundle_hashes,
+                fingerprints=None if fingerprint is None else {question_key: fingerprint},
+            )
+            return
+    _gate_mineru(db, attempt, revision=revision, bundle_hashes=bundle_hashes)
+    _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, model_calls, reused)
+
+
+def _extract_budget(job) -> int:
+    config = (job.stage_inputs or {}).get("layout_config")
+    budgets = config.get("budgets") if isinstance(config, dict) else None
+    raw = budgets.get("extract_attempts") if isinstance(budgets, dict) else None
+    if type(raw) is int and 1 <= raw <= _EXTRACT_ATTEMPTS:
+        return raw
+    return _EXTRACT_ATTEMPTS
+
+
+def _bundle_module():
+    try:
+        from app.services.imports import question_source_bundle as module
+    except ImportError as exc:
+        raise ImportStageError("QUESTION_BUNDLE_UNAVAILABLE", "确认材料包还不可用", retryable=False) from exc
+    return module
+
+
+def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str) -> dict:
+    try:
+        bundle = _bundle_module().load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash)
+    except ImportStageError:
+        raise
+    except Exception as exc:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料包无效", retryable=False) from exc
+    if (
+        not isinstance(bundle, dict)
+        or bundle.get("schema_version") != "question-source-bundle-v1"
+        or bundle.get("question_key") != question_key
+        or bundle.get("bundle_hash") != bundle_hash
+    ):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料包无效", retryable=False)
+    parts = bundle.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料包没有片段", retryable=False)
+    seen: set[str] = set()
+    for part in parts:
+        part_id = part.get("part_id") if isinstance(part, dict) else None
+        role = part.get("role") if isinstance(part, dict) else None
+        if not isinstance(part_id, str) or not _TOKEN_RE.fullmatch(part_id) or part_id in seen:
+            raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料片段无效", retryable=False)
+        if not isinstance(role, str) or not _TOKEN_RE.fullmatch(role):
+            raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料片段无效", retryable=False)
+        seen.add(part_id)
+    figures = bundle.get("figure_assets") or []
+    if not isinstance(figures, list):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认配图无效", retryable=False)
+    figure_ids: set[str] = set()
+    for figure in figures:
+        figure_id = figure.get("figure_id") if isinstance(figure, dict) else None
+        source_part_id = figure.get("source_part_id") if isinstance(figure, dict) else None
+        if (
+            not isinstance(figure_id, str)
+            or not _TOKEN_RE.fullmatch(figure_id)
+            or figure_id in figure_ids
+            or source_part_id not in seen
+        ):
+            raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认配图无效", retryable=False)
+        figure_ids.add(figure_id)
+    return bundle
+
+
+def _input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
+    value = _bundle_module().bundle_input_fingerprint(bundle, stage_inputs)
+    if not isinstance(value, str) or not value or "://" in value:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "识别输入指纹无效", retryable=False)
+    return value
+
+
+def _lock_mineru_job(db, attempt):
+    return db.get(ImportJob, attempt["job_id"], with_for_update=True, populate_existing=True)
+
+
+def _mineru_attempt_current(db, job, attempt, *, revision=None, bundle_hashes=None, fingerprints=None) -> bool:
+    """同一把锁里用刚提交的数据核对租约、阶段、取消、修订和材料/输入摘要。"""
+
+    if job is None:
+        return False
+    state = dict(((job.stage_states or {}).get("extracting_questions") or {}))
+    if state.get("status") != "running" or not attempt.get("token") or state.get("attempt_token") != attempt["token"]:
+        return False
+    if getattr(job, "cancel_requested", False):
+        return False
+    if getattr(job, "status", None) not in {ImportJobStatus.running, ImportJobStatus.queued}:
+        return False
+    if getattr(job, "current_stage", None) != ImportJobStage.extracting_questions:
+        return False
+    if revision is None and bundle_hashes is None and not fingerprints:
+        return True
+    regions = (job.stage_outputs or {}).get("regions") if isinstance(job.stage_outputs, dict) else None
+    if not isinstance(regions, dict):
+        return False
+    if revision is not None and (
+        regions.get("confirmed_revision") != regions.get("revision") or regions.get("revision") != revision
+    ):
+        return False
+    if bundle_hashes is not None:
+        try:
+            current = {key: digest for key, digest, _order in _bundle_index(db, regions)}
+        except ImportStageError:
+            return False
+        if current != bundle_hashes:
+            return False
+    if fingerprints:
+        stage_inputs = job.stage_inputs or {}
+        for key, fingerprint in fingerprints.items():
+            expected_hash = None if bundle_hashes is None else bundle_hashes.get(key)
+            if not isinstance(fingerprint, str) or not expected_hash:
+                return False
+            try:
+                bundle = _load_confirmed_bundle(db, job, key, expected_hash)
+                if _input_fingerprint(bundle, stage_inputs) != fingerprint:
+                    return False
+            except Exception:
+                return False
+    return True
+
+
+def _gate_mineru(db, attempt, *, revision, bundle_hashes, fingerprints=None) -> None:
+    job = _lock_mineru_job(db, attempt)
+    current = _mineru_attempt_current(
+        db, job, attempt, revision=revision, bundle_hashes=bundle_hashes, fingerprints=fingerprints,
+    )
+    db.rollback()
+    if not current:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
+
+
+def _reserve_visual_call(db, attempt, progress, *, question_key, fingerprint, revision, bundle_hashes) -> tuple[int, int]:
+    """外部调用前在短事务里占用预算并续租，迟到响应不能退还已发出的调用。"""
+
+    job = _lock_mineru_job(db, attempt)
+    if not _mineru_attempt_current(
+        db, job, attempt, revision=revision, bundle_hashes=bundle_hashes,
+        fingerprints={question_key: fingerprint},
+    ):
+        db.rollback()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
+    states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    questions = dict(state.get("questions") or {})
+    used = (questions.get(question_key) or {}).get("attempt_count", 0)
+    if type(used) is not int or used < 0 or used >= _extract_budget(job):
+        db.rollback()
+        raise ImportStageError("QUESTION_EXTRACT_BUDGET", "逐题识别调用预算已用完，请显式重新处理", retryable=False)
+    model_calls = state.get("model_calls") if type(state.get("model_calls")) is int else 0
+    question = {
+        "status": "running",
+        "attempt_count": used + 1,
+        "input_fingerprint": fingerprint,
+        "bundle_hash": bundle_hashes[question_key],
+        "region_revision": revision,
+    }
+    questions[question_key] = question
+    states["extracting_questions"] = {
+        **state,
+        "questions": questions,
+        "model_calls": model_calls + 1,
+        "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
+    }
+    job.stage_states = states
+    db.commit()
+    progress[question_key] = question
+    return used + 1, model_calls + 1
+
+
+def _record_mineru_progress(db, attempt, progress, done, total, model_calls, revision, bundle_hashes, fingerprints=None) -> None:
+    job = _lock_mineru_job(db, attempt)
+    if not _mineru_attempt_current(
+        db, job, attempt, revision=revision, bundle_hashes=bundle_hashes, fingerprints=fingerprints,
+    ):
+        db.rollback()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    state.update(
+        {
+            "questions": dict(progress),
+            "finished_count": done,
+            "question_count": total,
+            "model_calls": model_calls,
+            "attempt_expires_at": (
+                datetime.now(timezone.utc) + timedelta(seconds=ATTEMPT_LEASE_SECONDS)
+            ).isoformat(),
+        }
+    )
+    states["extracting_questions"] = state
+    job.stage_states = states
+    db.commit()
+
+
+def _fail_mineru(
+    db, attempt, progress, model_calls, *, code, message, failed_key, retryable,
+    revision=None, bundle_hashes=None, fingerprints=None,
+) -> None:
+    db.rollback()
+    job = _lock_mineru_job(db, attempt)
+    if not _mineru_attempt_current(
+        db, job, attempt, revision=revision, bundle_hashes=bundle_hashes, fingerprints=fingerprints,
+    ):
+        db.rollback()
+        return
+    states = dict(job.stage_states or {})
+    states["extracting_questions"] = {
+        "status": "failed",
+        "questions": progress,
+        "model_calls": model_calls,
+        "error": {"code": code, "message": message, "retryable": retryable},
+    }
+    job.stage_states = states
+    job.status = ImportJobStatus.failed
+    job.current_stage = ImportJobStage.extracting_questions
+    job.error_code = str(code)[:64]
+    job.error_detail = {"message": message, "question_key": failed_key, "retryable": retryable}
+    job.finished_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+
+def _invoke_visual(db, job, bundle: dict, extractor, source_order: int) -> dict:
+    try:
+        pdf, images = _bundle_module().read_bundle_materials(db, job, bundle)
+    except ImportStageError:
+        raise
+    except Exception as exc:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料无法读取", retryable=False) from exc
+    if not isinstance(pdf, (bytes, bytearray)) or not isinstance(images, list):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料无法读取", retryable=False)
+    pdf_bytes = bytes(pdf)
+    image_bytes = [bytes(item) if isinstance(item, (bytes, bytearray)) else b"" for item in images]
+    if len(pdf_bytes) > MAX_IMAGE_BYTES or hashlib.sha256(pdf_bytes).hexdigest() != bundle.get("crop_pdf_sha256"):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "逐题 PDF 摘要不一致", retryable=False)
+    _assert_part_images(bundle, image_bytes)
+    request = build_visual_request(bundle, image_bytes)
+    if extractor is not None:
+        raw = extractor(bundle, image_bytes, request)
+    else:
+        raw = _run_async(_vision_region_extract(db, job, request))
+    return validate_visual_result(bundle, raw, source_order=source_order)
+
+
+def _assert_part_images(bundle: dict, images: list[bytes]) -> None:
+    parts = bundle["parts"]
+    if len(images) != len(parts):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "确认图片数量与片段不一致", retryable=False)
+    for image, part in zip(images, parts):
+        if len(image) > MAX_IMAGE_BYTES or not image.startswith(_PNG_MAGIC):
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "确认图片无效", retryable=False)
+        if hashlib.sha256(image).hexdigest() != part.get("image_sha256"):
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "确认图片摘要不一致", retryable=False)
+
+
+async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
+    payload = await get_model_http_gateway().chat(
+        api_url=model.api_url,
+        api_key=model.api_key,
+        model=model.model_name,
+        messages=messages,
+        temperature=0,
+        top_p=1,
+        max_output_tokens=model.max_output_tokens,
+        response_format="json_object",
+        api_path=model.api_path,
+        timeout_seconds=model.timeout_seconds,
+        api_style=model.api_style,
+        custom_headers=model.custom_headers,
+    )
+    return _json_content(payload)
+
+
+def _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, model_calls, reused) -> None:
+    fingerprints = {
+        result["question_key"]: result.get("input_fingerprint")
+        for result in results
+        if isinstance(result, dict) and isinstance(result.get("question_key"), str)
+    }
+    job = _lock_mineru_job(db, attempt)
+    if not _mineru_attempt_current(
+        db, job, attempt, revision=revision, bundle_hashes=bundle_hashes, fingerprints=fingerprints,
+    ):
+        db.rollback()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "确认材料已变化，本次识别结果作废", retryable=False)
+    existing = list(
+        db.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job.id)
+            .order_by(QuestionCandidate.source_order)
+        ).all()
+    )
+    actions = plan_candidate_release(existing, results)
+    temporary_order = max([
+        1_000_000_000,
+        *(candidate.source_order for candidate in existing),
+        *(action["source_order"] for action in actions if action["op"] == "supersede"),
+    ])
+    changed = False
+    # 先腾空所有要换位的序号；直接交换会触发 (import_job_id, source_order) 唯一约束。
+    for action in actions:
+        if action["op"] == "supersede":
+            _supersede_candidate(action["candidate"], action["source_order"])
+            changed = True
+        elif action["op"] == "keep" and action["candidate"].source_order != action["result"]["source_order"]:
+            temporary_order += 1
+            action["candidate"].source_order = temporary_order
+    db.flush()
+    for action in actions:
+        if action["op"] == "keep":
+            _bind_reused_candidate(action["candidate"], action["result"], revision)
+        elif action["op"] == "insert":
+            _insert_mineru_candidate(db, job, action["result"])
+            changed = True
+    states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    if not _holds_attempt(state, attempt):
+        db.rollback()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    states["extracting_questions"] = {
+        **state,
+        "status": "succeeded",
+        "progress": 1,
+        "question_count": len(results),
+        "finished_count": len(results),
+        "model_calls": model_calls,
+        "error": None,
+    }
+    if changed:
+        for stale in ("embedding", "deduplicating", "routing"):
+            states.pop(stale, None)
+    job.stage_states = states
+    job.current_stage = ImportJobStage.embedding
+    job.status = ImportJobStatus.running
+    job.progress = max(job.progress, Decimal("0.5500"))
+    job.error_code = None
+    job.error_detail = None
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action="import.questions_extracted",
+            actor_role="system",
+            import_job_id=job.id,
+            paper_id=job.paper_id,
+            evidence={
+                "question_count": len(results),
+                "recognition_mode": MODE_VISION,
+                "model_calls": model_calls,
+                "reused_count": reused,
+                "pipeline_version": PIPELINE_MINERU_REGION,
+            },
+        )
+    )
+    db.commit()
+
+
+def _supersede_candidate(candidate, source_order: int) -> None:
+    evidence = dict(candidate.split_evidence or {})
+    evidence["original_source_order"] = candidate.source_order
+    evidence["superseded_reason"] = "source_changed"
+    candidate.split_evidence = evidence
+    candidate.source_order = source_order
+    candidate.status = CandidateStatus.superseded
+
+
+def _bind_reused_candidate(candidate, result: dict, revision) -> None:
+    candidate.source_order = result["source_order"]
+    evidence = dict(candidate.split_evidence or {})
+    if evidence.get("bound_region_revision") == revision and evidence.get("reused_from_fingerprint") == result.get("input_fingerprint"):
+        return
+    evidence["bound_region_revision"] = revision
+    evidence["reused_from_fingerprint"] = result.get("input_fingerprint")
+    candidate.split_evidence = evidence
+
+
+def _insert_mineru_candidate(db, job, result: dict):
+    question_type = QuestionType.choice if result["options"] else QuestionType.subjective
+    options_json = {"options": result["options"]} if result["options"] else None
+    formulas = {"items": result["formulas"]} if result["formulas"] else None
+    candidate = QuestionCandidate(
+        import_job_id=job.id,
+        source_order=result["source_order"],
+        question_no=result["question_no"],
+        page_range={"pages": [part["page_no"] for part in result["part_refs"]]},
+        split_evidence={},
+        question_type=question_type,
+        stem_text=result["stem_markdown"],
+        options_json=options_json,
+        answer_text=result["answer"] or None,
+        solution_text=result["solution"] or None,
+        formulas=formulas,
+        figures=None,
+        content_fingerprint=question_fingerprint(
+            {
+                "question_type": question_type,
+                "stem_text": result["stem_markdown"],
+                "options_json": options_json,
+                "formulas": formulas,
+            }
+        ),
+        confidence=Decimal("0.4000") if result["problems"] else Decimal("0.8000"),
+        hard_gate_failed=bool(result["problems"]),
+        status=CandidateStatus.review_required,
+        splitting_metrics={"recognition_mode": MODE_VISION, "problems": result["problems"]},
+    )
+    db.add(candidate)
+    db.flush()
+    figures = _figure_values(result, candidate.id)
+    candidate.figures = figures or None
+    evidence = _split_evidence(job, result, figures, candidate_id=candidate.id)
+    evidence["content_hash"] = candidate_content_hash(
+        question_type=question_type,
+        stem_text=candidate.stem_text,
+        options_json=options_json,
+        answer_text=candidate.answer_text,
+        solution_text=candidate.solution_text,
+        formulas=formulas,
+        figures=figures,
+    )
+    candidate.split_evidence = evidence
+    return candidate
+
+
+def _figure_values(result: dict, candidate_id) -> list[dict[str, str]]:
+    figures = []
+    for ref in result["figure_refs"]:
+        artifact_id = ref.get("artifact_id")
+        if not artifact_id:
+            continue
+        path = ref.get("path")
+        if not path and candidate_id is not None:
+            path = f"/api/v1/question-candidates/{candidate_id}/figures/{artifact_id}"
+        if path and _controlled_material_path(path):
+            figures.append({"artifact_id": str(artifact_id), "path": path})
+    return figures
+
+
+def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candidate_id) -> dict:
+    binding = (job.stage_inputs or {}).get("extract_binding") if isinstance(job.stage_inputs, dict) else {}
+    layout = (job.stage_inputs or {}).get("layout_config") if isinstance(job.stage_inputs, dict) else {}
+    binding = binding if isinstance(binding, dict) else {}
+    layout = layout if isinstance(layout, dict) else {}
+    return {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "review_policy": "two-human-gates-v1",
+        "question_key": result["question_key"],
+        "region_revision": result.get("region_revision"),
+        "bound_region_revision": result.get("region_revision"),
+        "bundle_hash": result["bundle_hash"],
+        "input_fingerprint": result.get("input_fingerprint"),
+        "source_refs": result["source_refs"],
+        "part_refs": result["part_refs"],
+        "materials": result["materials"],
+        "figure_refs": result["figure_refs"],
+        "answer_state": result.get("answer_state"),
+        "solution_state": result.get("solution_state"),
+        "problems": result["problems"],
+        "model": {
+            "binding_id": binding.get("binding_id"),
+            "config_version": binding.get("config_version"),
+            "prompt_version": layout.get("extract_prompt_version"),
+            "schema_version": layout.get("extract_schema_version"),
+        },
+        "comparison": {
+            "crop_pdf_path": f"/api/v1/question-candidates/{candidate_id}/source-materials/pdf",
+            "part_paths": [
+                f"/api/v1/question-candidates/{candidate_id}/source-materials/parts/{part['part_id']}"
+                for part in result["part_refs"]
+            ],
+            "page_preview_paths": [
+                f"/api/v1/imports/{job.id}/pages/{part['page_no']}/preview"
+                for part in result["part_refs"]
+                if type(part.get("page_no")) is int
+            ],
+        },
+        "figure_count": len(figures),
+    }
+
+
+def _state_result(result: dict) -> dict:
+    cached = {key: value for key, value in result.items() if key != "figure_refs"}
+    cached["figure_refs"] = [
+        {key: value for key, value in ref.items() if key != "path"}
+        for ref in result.get("figure_refs") or []
+        if isinstance(ref, dict)
+    ]
+    return cached
+
+
+def _bundle_problem_codes(bundle: dict) -> list[str]:
+    codes = []
+    for item in bundle.get("problems") or []:
+        code = item.get("code") if isinstance(item, dict) else item
+        if code == "figure_asset_missing" and code not in codes:
+            codes.append(code)
+    return codes
+
+def _controlled_material_path(path: object) -> bool:
+    if not isinstance(path, str) or len(path) > 512:
+        return False
+    if "\\" in path or ".." in path or "://" in path or path.startswith("//"):
+        return False
+    return path.startswith("/api/v1/")
+
+
+def _strict_options(value: object) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目选项无效", retryable=True)
+    options = []
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get("label"), str) or not isinstance(item.get("text"), str):
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目选项无效", retryable=True)
+        options.append({"label": item["label"], "text": item["text"]})
+    return options
+
+
+def _strict_formulas(value: object) -> list[str]:
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目公式无效", retryable=True)
+    return list(value)
+
+
+def _strict_text(raw: dict, key: str) -> str:
+    if key not in raw or raw.get(key) in (None, ""):
+        return ""
+    if not isinstance(raw.get(key), str):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目文本字段无效", retryable=True)
+    return raw[key]
+
+
+def _strict_source_refs(value: object, part_ids: set[str]) -> dict[str, list[str]]:
+    if not isinstance(value, dict) or any(key not in _SOURCE_REF_FIELDS for key in value):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目来源引用无效", retryable=True)
+    cleaned = {}
+    for key in _SOURCE_REF_FIELDS:
+        items = value.get(key, [])
+        if not isinstance(items, list) or any(item not in part_ids for item in items):
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目来源引用无效", retryable=True)
+        cleaned[key] = list(items)
+    return cleaned
+
+
+def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str]) -> tuple[list[dict], bool]:
+    if not isinstance(value, list):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
+    assets = {figure["figure_id"]: figure for figure in bundle.get("figure_assets") or []}
+    refs = []
+    missing = False
+    for item in value:
+        if not isinstance(item, dict) or item.get("figure_id") not in assets:
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
+        asset = assets[item["figure_id"]]
+        if item.get("source_part_id") != asset.get("source_part_id") or item.get("source_part_id") not in part_ids:
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
+        path = asset.get("path") if _controlled_material_path(asset.get("path")) else None
+        artifact_id = asset.get("artifact_id")
+        if not artifact_id or not asset.get("sha256") or path is None:
+            missing = True
+            artifact_id = None
+            path = None
+        refs.append(
+            {
+                "figure_id": item["figure_id"],
+                "source_part_id": item["source_part_id"],
+                "artifact_id": None if artifact_id is None else str(artifact_id),
+                "path": path,
+            }
+        )
+    return refs, missing
+
+
+def _strict_problems(value: object) -> list[str]:
+    if value in (None, []):
+        return []
+    if not isinstance(value, list):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目问题标记无效", retryable=True)
+    problems = []
+    for item in value:
+        if isinstance(item, str) and _PROBLEM_RE.fullmatch(item) and item not in problems:
+            problems.append(item)
+    return problems

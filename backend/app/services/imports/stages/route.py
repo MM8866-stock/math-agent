@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, pipeline_version
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
@@ -60,13 +61,13 @@ def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
 
 
 def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     state = dict((job.stage_states or {}).get("routing") or {})
     candidates = _candidates(db, job.id)
-    if state.get("status") == "succeeded":
+    if state.get("status") in {"succeeded", "awaiting_human_review"}:
         db.commit()
         return candidates
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
@@ -97,9 +98,14 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
 
 
 def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
-    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True, populate_existing=True)
     _assert_current(job, attempt)
     candidates = _candidates(db, attempt.job_id)
+    mineru_gate = pipeline_version(job.stage_inputs) == PIPELINE_MINERU_REGION
+    if mineru_gate:
+        from app.services.questions.source_review import is_active_candidate
+
+        candidates = [candidate for candidate in candidates if is_active_candidate(candidate)]
     # 一次取出本 job 全部候选向量，避免循环内 N 次主键查询。
     embeddings_by_candidate = {
         row.candidate_id: row
@@ -118,6 +124,9 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     defer_relations = job.job_type is not ImportJobType.initial_import
     pending_relations = []
     for candidate in candidates:
+        # 识别完成后即可人工审核，迟到的分流不能撤销当前材料与内容的结论。
+        if mineru_gate and _has_current_human_decision(candidate):
+            continue
         embedding = embeddings_by_candidate.get(candidate.id)
         if embedding is None:
             raise _error("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
@@ -129,7 +138,21 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
             skip_namespace_check=True,
         )
         duplicate = decide_duplicate(candidate, matches)
-        if duplicate.kind == "must_review":
+        if mineru_gate:
+            quality = None if duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
+            _kind, evidence = mineru_route_decision(duplicate, quality)
+            publication = publish_candidate(
+                db,
+                candidate=candidate,
+                paper_id=job.paper_id,
+                job_id=job.id,
+                kind="review_required",
+                embedding_version=attempt.embedding_version,
+                duplicate_evidence=evidence,
+                review_policy_version=attempt.policy.version,
+                link_relation=False,
+            )
+        elif duplicate.kind == "must_review":
             publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="review_required", embedding_version=attempt.embedding_version, duplicate_evidence={"reason": duplicate.reason}, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
         elif duplicate.kind == "duplicate":
             publication = publish_candidate(db, candidate=candidate, paper_id=job.paper_id, job_id=job.id, kind="duplicate", embedding_version=attempt.embedding_version, duplicate_question_id=duplicate.question_id, duplicate_evidence=duplicate.evidence, review_policy_version=attempt.policy.version, link_relation=not defer_relations)
@@ -157,14 +180,22 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         }
     )
     states["routing"] = state
-    job.stage_states = states
     outputs = dict(job.stage_outputs or {})
-    outputs["routing"] = {
+    routing_output = {
         **routing_counts,
         "review_policy_version": attempt.policy.version,
         "relations": pending_relations if defer_relations else None,
     }
+    if mineru_gate:
+        routing_output["relations"] = None
+        routing_output["release"] = "pending_question_review"
+        review_status = pending_question_review_status(outputs.get("question_review"))
+        if review_status == "pending":
+            outputs["question_review"] = {"status": "pending", "policy": "two-human-gates-v1"}
+        job.status = ImportJobStatus.succeeded
+    outputs["routing"] = routing_output
     job.stage_outputs = outputs
+    job.stage_states = states
     job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
     db.add(
         AuditEvent(
@@ -243,7 +274,24 @@ def _embedding_version(job: ImportJob) -> str:
 
 
 def _candidates(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
-    return list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id).order_by(QuestionCandidate.source_order)))
+    # 审核和分流共用任务锁；锁内重读候选，不能沿用 claim 前的 ORM 缓存。
+    return list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id).order_by(QuestionCandidate.source_order).execution_options(populate_existing=True)))
+
+
+def _has_current_human_decision(candidate: QuestionCandidate) -> bool:
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    approval = evidence.get("human_approval")
+    if not isinstance(approval, dict):
+        return False
+    actor = str(approval.get("actor_user_id") or "")
+    return (
+        approval.get("decision") in {"approve", "reject", "duplicate"}
+        and actor not in {"", "system", "None"}
+        and bool(evidence.get("bundle_hash"))
+        and approval.get("bundle_hash") == evidence.get("bundle_hash")
+        and bool(evidence.get("content_hash"))
+        and approval.get("content_hash") == evidence.get("content_hash")
+    )
 
 
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
@@ -256,7 +304,7 @@ def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
 
 def _fail_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
     db.rollback()
-    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True, populate_existing=True)
     if job is None or dict((job.stage_states or {}).get("routing") or {}).get("attempt_token") != attempt.token:
         db.rollback()
         return
@@ -266,7 +314,7 @@ def _fail_current(db: Session, attempt: _Attempt, error: ImportStageError) -> No
 
 def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
     db.rollback()
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is not None:
         _mark_failed(db, job, error)
         db.commit()
@@ -289,3 +337,34 @@ def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
 
 def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
     return ImportStageError(code, message, retryable=retryable)
+
+
+def mineru_route_decision(duplicate, quality) -> tuple[str, dict]:
+    """新版去重和质量结果只作为建议，不能决定发布。"""
+
+    evidence: dict[str, object] = {"suggestion_only": True}
+    if duplicate.kind == "duplicate":
+        evidence.update(dict(duplicate.evidence or {}))
+        evidence["reason"] = "duplicate_suggestion"
+        if duplicate.question_id is not None:
+            evidence["suggested_question_id"] = str(duplicate.question_id)
+    elif duplicate.kind == "must_review":
+        evidence.update(dict(duplicate.evidence or {}))
+        evidence["reason"] = duplicate.reason or "must_review"
+    else:
+        evidence["reason"] = quality.reason if quality is not None else duplicate.kind
+        if quality is not None:
+            evidence["quality_kind"] = quality.kind
+        if duplicate.evidence:
+            evidence["similar_matches"] = duplicate.evidence.get("similar_matches")
+    evidence["suggestion_only"] = True
+    return "review_required", evidence
+
+
+def pending_question_review_status(existing: object) -> str:
+    """重复收尾不能把已经终审的新版改回待审。"""
+
+    if isinstance(existing, dict) and existing.get("status") in {"finalized", "rejected"}:
+        return existing["status"]
+    return "pending"
+

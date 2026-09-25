@@ -6,8 +6,10 @@ import uuid
 from sqlalchemy import select
 
 from app.models import File, ImportJob, Paper, ProcessingArtifact, QuestionCandidate
-from app.services.imports.stages.split import _read_artifact, _snapshot_artifact
+from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.stages.split import _read_artifact, _snapshot_artifact
+from app.services.questions.source_review import assert_mineru_actor, private_review_candidate, reviewable_job_clause
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -24,7 +26,7 @@ async def _current_candidate(db, candidate_id):
         .join(Paper, ImportJob.paper_id == Paper.id)
         .where(
             QuestionCandidate.id == candidate_id,
-            Paper.current_result_job_id == ImportJob.id,
+            reviewable_job_clause(),
         )
     )
     if candidate is None:
@@ -102,8 +104,15 @@ async def read_split_evidence(db, candidate_id, *, kind, page, page_size):
     return {"items": items, "total": len(ranges), "page": page, "page_size": page_size}
 
 
-async def read_candidate_figure(db, candidate_id, artifact_id):
+async def read_candidate_figure(db, candidate_id, artifact_id, *, identity):
     candidate = await _current_candidate(db, candidate_id)
+    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+    if job is None:
+        raise _missing()
+    if private_review_candidate(candidate, job):
+        if identity is None:
+            raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
+        await db.run_sync(lambda sync: assert_mineru_actor(sync, job, identity))
     if not any(
         isinstance(item, dict) and item.get("artifact_id") == str(artifact_id)
         for item in (candidate.figures or [])
@@ -113,7 +122,7 @@ async def read_candidate_figure(db, candidate_id, artifact_id):
     if (
         artifact is None
         or artifact.import_job_id != candidate.import_job_id
-        or artifact.artifact_type != "mineru_image"
+        or not _figure_artifact_visible(artifact, candidate)
     ):
         raise _missing()
     file = await db.get(File, artifact.file_id)
@@ -125,5 +134,20 @@ async def read_candidate_figure(db, candidate_id, artifact_id):
     }:
         raise _missing()
     mime = file.mime_type
-    content = await _read_verified(db, artifact, maximum=20 * 1024 * 1024)
+    maximum = MAX_IMAGE_BYTES if artifact.artifact_type == "question_figure" else 20 * 1024 * 1024
+    content = await _read_verified(db, artifact, maximum=maximum)
     return content, mime
+
+
+def _figure_artifact_visible(artifact, _candidate) -> bool:
+    if artifact.artifact_type == "mineru_image":
+        return True
+    if artifact.artifact_type != "question_figure":
+        return False
+    metadata = artifact.artifact_metadata if isinstance(artifact.artifact_metadata, dict) else {}
+    return bool(
+        metadata.get("source_part_id")
+        and metadata.get("bundle_hash")
+        and metadata.get("question_key")
+        and metadata.get("derived_from") == "confirmed_part_png"
+    )

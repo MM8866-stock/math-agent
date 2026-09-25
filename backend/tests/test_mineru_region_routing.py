@@ -1,0 +1,300 @@
+"""新版 mineru-region-v1 的版本、阶段和整卷复用决策。"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from app.config import settings
+from app.models import ImportJobStage
+from app.services.imports.mineru_snapshot import (
+    frozen_mineru_limits,
+    mineru_config_snapshot,
+    mineru_fingerprint,
+    require_mineru_snapshot,
+)
+from app.services.imports.recognition import (
+    PIPELINE_LEGACY,
+    PIPELINE_MINERU_REGION,
+    PIPELINE_REGION,
+    freeze_region_selection,
+    pipeline_version,
+    stage_after_mineru,
+    stage_after_prepare,
+    uses_legacy_markdown,
+)
+from app.services.imports.reprocessing import reprocess_plan
+from app.services.imports.stages.embed import candidates_ready
+from app.services.imports.stages.mineru import (
+    mineru_output_conflict,
+    reusable_mineru_batch,
+    validate_region_mineru_output,
+)
+from app.services.imports.stages.mineru import _select_content_list
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.tasks.import_pipeline.dispatcher import dispatch_decision, next_stage
+from app.utils.errors import BusinessError
+from app.pipeline.mineru_client import MinerUResult
+
+
+def test_missing_version_stays_legacy_and_unknown_version_is_rejected():
+    assert pipeline_version({}) == PIPELINE_LEGACY
+    assert pipeline_version({"pipeline_version": PIPELINE_REGION}) == PIPELINE_REGION
+    assert uses_legacy_markdown(None) is True
+    with pytest.raises(BusinessError, match="未回退到历史流程"):
+        pipeline_version({"pipeline_version": "future-pipeline"})
+
+
+def test_prepare_and_mineru_choose_stages_without_falling_back_to_splitting():
+    assert stage_after_prepare({}) is ImportJobStage.mineru
+    assert stage_after_prepare({"pipeline_version": PIPELINE_REGION}) is ImportJobStage.locating_questions
+    assert stage_after_prepare({"pipeline_version": PIPELINE_MINERU_REGION}) is ImportJobStage.mineru
+    assert stage_after_mineru({}) is ImportJobStage.splitting
+    assert stage_after_mineru({"pipeline_version": PIPELINE_MINERU_REGION}) is ImportJobStage.locating_questions
+    with pytest.raises(BusinessError):
+        stage_after_mineru({"pipeline_version": "future-pipeline"})
+
+
+def test_dispatcher_does_not_send_the_new_pipeline_to_splitting():
+    assert next_stage("mineru") == "splitting"
+    assert next_stage("mineru", pipeline=PIPELINE_MINERU_REGION) == "locating_questions"
+    assert next_stage("awaiting_region_review", pipeline=PIPELINE_MINERU_REGION) == "extracting_questions"
+    assert next_stage("splitting", pipeline=PIPELINE_MINERU_REGION) is None
+    assert next_stage("mineru", pipeline="future-pipeline") is None
+    assert dispatch_decision("splitting", {"pipeline_version": PIPELINE_MINERU_REGION}, "running") == "fail"
+    assert dispatch_decision("splitting", {"pipeline_version": PIPELINE_REGION}, "running") == "fail"
+    assert dispatch_decision("mineru", {"pipeline_version": PIPELINE_REGION}, "running") == "fail"
+    assert dispatch_decision("locating_questions", {"pipeline_version": PIPELINE_REGION}, "running") == "run"
+    assert dispatch_decision("mineru", {"pipeline_version": PIPELINE_MINERU_REGION}, "running") == "run"
+    assert dispatch_decision("awaiting_region_review", {"pipeline_version": PIPELINE_MINERU_REGION}, "running") == "pause"
+    assert dispatch_decision("preparing_pdf", {"pipeline_version": "future-pipeline"}, "queued") == "fail"
+    assert dispatch_decision("cropping_questions", {}, "running") == "fail"
+
+
+def test_embedding_reads_the_new_pipeline_from_extraction_not_splitting():
+    ready = SimpleNamespace(
+        stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION},
+        stage_states={"extracting_questions": {"status": "succeeded"}},
+    )
+    split_only = SimpleNamespace(
+        stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION},
+        stage_states={"splitting": {"status": "succeeded"}},
+    )
+    assert candidates_ready(ready) is True
+    assert candidates_ready(split_only) is False
+
+
+def test_mineru_snapshot_has_no_secret_and_fingerprint_tracks_source_and_config():
+    snapshot = mineru_config_snapshot()
+    encoded = json.dumps(snapshot)
+    assert settings.MINERU_TOKEN not in encoded
+    assert "token" not in encoded.lower()
+    assert snapshot["parser_version"] is None
+    assert snapshot["artifact_schema_version"] == "mineru-layout-3.4.4-v1"
+    assert require_mineru_snapshot(snapshot) == snapshot
+    first = mineru_fingerprint("a" * 64, snapshot)
+    assert mineru_fingerprint("b" * 64, snapshot) != first
+    changed = {**snapshot, "request_parameters": {"is_ocr": False, "model_version": "vlm"}}
+    with pytest.raises(BusinessError, match="未自动切换服务"):
+        require_mineru_snapshot(changed)
+
+
+def test_same_batch_is_reused_only_when_source_and_fingerprint_match():
+    state = {
+        "batch_id": "batch-1",
+        "standard_pdf_checksum": "a" * 64,
+        "mineru_fingerprint": "fp",
+        "status": "failed",
+    }
+    assert reusable_mineru_batch(state, fingerprint="fp", checksum="a" * 64) == "batch-1"
+    assert reusable_mineru_batch(state, fingerprint="other", checksum="a" * 64) is None
+    assert reusable_mineru_batch(state, fingerprint=None, checksum="a" * 64) is None
+    legacy = {"batch_id": "batch-1", "standard_pdf_checksum": "a" * 64, "status": "failed"}
+    assert reusable_mineru_batch(legacy, fingerprint=None, checksum="a" * 64) == "batch-1"
+    assert mineru_output_conflict(
+        {**state, "status": "succeeded"}, fingerprint="other", checksum="a" * 64
+    ) is True
+    assert mineru_output_conflict(
+        {"status": "failed", "mineru_fingerprint": "old"}, fingerprint="new", checksum="a" * 64
+    ) is False
+
+
+def test_region_layout_validation_ignores_bad_formula_text(tmp_path):
+    root = tmp_path / "out"
+    (root / "images").mkdir(parents=True)
+    (root / "images" / "p1.png").write_bytes(b"png")
+    (root / "full.md").write_text("公式 $x+1", encoding="utf-8")
+    (root / "content_list_v2.json").write_text("[]", encoding="utf-8")
+    (root / "content_list.json").write_text('[{"page_idx": 0}]', encoding="utf-8")
+    (root / "layout.json").write_text(
+        json.dumps(
+            {
+                "_version_name": "3.4.4",
+                "_backend": "vlm",
+                "pdf_info": [
+                    {
+                        "page_idx": 0,
+                        "page_size": [10, 20],
+                        "para_blocks": [{"image_path": "images/p1.png"}],
+                        "discarded_blocks": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = MinerUResult(
+        batch_id="batch",
+        markdown_path=root / "content_list_v2.json",
+        content_list_path=root / "content_list_v2.json",
+        asset_dir=root,
+    )
+    summary = validate_region_mineru_output(result, pdf_page_count=1)
+    assert summary["text_quality_gate"] == "not_applied"
+    assert summary["content_list_file"] == "content_list.json"
+    assert summary["image_count"] == 1
+    assert summary["parser_backend"] == "vlm"
+    assert _select_content_list(root).name == "content_list.json"
+
+
+def test_region_layout_rejects_incomplete_structure_without_guessing(tmp_path):
+    root = tmp_path / "out"
+    root.mkdir()
+    (root / "full.md").write_text("x", encoding="utf-8")
+    (root / "content_list.json").write_text("[]", encoding="utf-8")
+    (root / "layout.json").write_text(
+        json.dumps(
+            {
+                "_version_name": "9.9.9",
+                "_backend": "vlm",
+                "pdf_info": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = MinerUResult(batch_id="batch", asset_dir=root, markdown_path=root / "full.md", content_list_path=root / "content_list.json")
+    with pytest.raises(ImportStageError) as raised:
+        validate_region_mineru_output(result, pdf_page_count=1)
+    assert raised.value.code == "MINERU_CONTRACT_UNSUPPORTED"
+
+
+def test_reprocess_preserves_explicit_pipeline_and_rejects_markdown_resplit():
+    parent = {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "recognition_mode": "vision_llm",
+        "review_policy": "two-human-gates-v1",
+    }
+    kept = reprocess_plan(parent, None, "reparse")
+    assert kept["pipeline_version"] == PIPELINE_MINERU_REGION
+    assert kept["copy_parent_snapshot"] is True
+    assert kept["freeze_new"] is False
+    legacy = reprocess_plan({}, None, "resplit")
+    assert legacy["pipeline_version"] == PIPELINE_LEGACY
+    assert reprocess_plan({"pipeline_version": PIPELINE_REGION}, None, "resplit")["pipeline_version"] == PIPELINE_LEGACY
+    with pytest.raises(BusinessError, match="重新解析"):
+        reprocess_plan(parent, None, "resplit")
+    explicit = reprocess_plan(parent, PIPELINE_MINERU_REGION, "reparse")
+    assert explicit["pipeline_version"] == PIPELINE_MINERU_REGION
+    assert explicit["copy_parent_snapshot"] is False
+    assert explicit["freeze_new"] is True
+    assert parent["pipeline_version"] == PIPELINE_MINERU_REGION
+    upgraded = reprocess_plan({}, PIPELINE_MINERU_REGION, "reparse")
+    assert upgraded["freeze_new"] is True
+    with pytest.raises(BusinessError):
+        reprocess_plan({}, "future-pipeline", "reparse")
+
+
+@pytest.mark.asyncio
+async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled():
+    with pytest.raises(BusinessError, match="尚未开放"):
+        await freeze_region_selection(object(), None, version=PIPELINE_MINERU_REGION)
+    assert settings.MINERU_REGION_ENABLED is False
+    legacy = await freeze_region_selection(object(), None)
+    assert legacy == {"pipeline_version": PIPELINE_LEGACY}
+
+
+def test_require_mineru_snapshot_keeps_historical_budgets(monkeypatch):
+    snapshot = mineru_config_snapshot()
+    historical = {**snapshot, "max_submits": 2, "max_polls": 4}
+    monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 9)
+    monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 9)
+    kept = require_mineru_snapshot(historical)
+    assert kept is historical
+    assert kept["max_submits"] == 2
+    assert kept["max_polls"] == 4
+    assert frozen_mineru_limits(historical) == (2, 4)
+    missing = dict(snapshot)
+    missing.pop("max_polls")
+    with pytest.raises(BusinessError, match="未改写历史预算"):
+        require_mineru_snapshot(missing)
+
+
+def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
+    root = tmp_path / "out"
+    (root / "a").mkdir(parents=True)
+    (root / "b").mkdir()
+    (root / "a" / "content_list.json").write_text("[1]", encoding="utf-8")
+    (root / "b" / "content_list.json").write_text("[2]", encoding="utf-8")
+    with pytest.raises(ImportStageError) as raised:
+        _select_content_list(root)
+    assert raised.value.code == "MINERU_OUTPUT_AMBIGUOUS"
+    single = tmp_path / "single"
+    (single / "nested").mkdir(parents=True)
+    chosen = single / "nested" / "content_list_v2.json"
+    chosen.write_text("[]", encoding="utf-8")
+    assert _select_content_list(single) == chosen
+
+
+def test_question_review_completion_sets_progress_and_keeps_reviewed_state():
+    from app.tasks.import_pipeline.dispatcher import _record_question_review
+
+    class Guard:
+        def __init__(self):
+            self.added = []
+
+        def add(self, item):
+            self.added.append(item)
+
+        def get(self, *_args, **_kwargs):
+            raise AssertionError("must not load paper")
+
+        def execute(self, *_args, **_kwargs):
+            raise AssertionError("must not change paper questions")
+
+    db = Guard()
+    job = SimpleNamespace(
+        id=uuid.uuid4(),
+        paper_id=uuid.uuid4(),
+        stage_states={},
+        stage_outputs={},
+        status=None,
+        finished_at=None,
+        progress=Decimal("0.8000"),
+        error_code="OLD",
+        error_detail={"message": "old"},
+        current_result_job_id="untouched",
+    )
+    _record_question_review(db, job)
+    assert job.progress == 1
+    assert job.stage_outputs["question_review"]["status"] == "pending"
+    assert job.current_result_job_id == "untouched"
+    assert db.added
+    job.stage_outputs = {
+        "question_review": {"status": "finalized", "published_count": 2}
+    }
+    job.stage_states = {"question_review": {"status": "finalized", "summary": "kept"}}
+    job.progress = Decimal("0.8000")
+    db.added.clear()
+    _record_question_review(db, job)
+    assert job.progress == 1
+    assert job.stage_outputs["question_review"] == {
+        "status": "finalized",
+        "published_count": 2,
+    }
+    assert job.stage_states["question_review"]["summary"] == "kept"
+    assert db.added == []
+    assert job.current_result_job_id == "untouched"

@@ -1,5 +1,6 @@
 """管理员受控创建重新处理任务。"""
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import uuid
 
@@ -17,11 +18,70 @@ from app.models import (
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.services.imports.llm_question_split import require_active_split_model
+from app.services.imports.recognition import (
+    MODE_VISION,
+    PIPELINE_LEGACY,
+    PIPELINE_MINERU_REGION,
+    PIPELINE_REGION,
+    RECOGNITION_MODES,
+    freeze_region_selection,
+    pipeline_version,
+    recognition_fields,
+)
 from app.services.imports.artifact_versions import (
     MINERU_ARTIFACT_VERSION,
     STANDARD_PDF_ARTIFACT_VERSION,
 )
 from app.utils.errors import BusinessError, ErrorCode
+
+
+def reprocess_plan(
+    parent_inputs: Mapping[str, object] | None,
+    requested: str | None,
+    mode: str,
+) -> dict[str, object]:
+    """决定重新处理沿用的流水线。不读取当前模型，也不改历史任务。"""
+
+    parent_version = pipeline_version(parent_inputs)
+    if requested is None:
+        if parent_version == PIPELINE_MINERU_REGION:
+            effective = PIPELINE_MINERU_REGION
+            copy_parent = True
+            freeze_new = False
+        else:
+            # 未点名时保持原重新处理阶段，不把 region-v1 或 legacy 静默升到新流程。
+            effective = PIPELINE_LEGACY
+            copy_parent = False
+            freeze_new = False
+    else:
+        effective = pipeline_version({"pipeline_version": requested or "invalid"})
+        if effective == PIPELINE_MINERU_REGION:
+            # 只有 requested 为 None 才沿用父快照。显式点名时即使版本相同也重新冻结，
+            # 否则已更改的 MinerU / 视觉绑定无法通过重新处理生效。开关由冻结函数把关。
+            copy_parent = False
+            freeze_new = True
+        elif effective == PIPELINE_REGION:
+            copy_parent = parent_version == PIPELINE_REGION
+            freeze_new = not copy_parent
+        else:
+            copy_parent = False
+            freeze_new = False
+    if effective == PIPELINE_MINERU_REGION and mode == "resplit":
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "新版导入不能通过 Markdown 重新切题，请显式重新解析",
+        )
+    if effective == PIPELINE_REGION and mode == "resplit":
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "区域流程不支持 Markdown 重新切题",
+        )
+    return {
+        "pipeline_version": effective,
+        "copy_parent_snapshot": copy_parent,
+        "freeze_new": freeze_new,
+    }
+
 
 
 async def create_reprocess_job(
@@ -32,6 +92,7 @@ async def create_reprocess_job(
     identity,
     source_job_id=None,
     markdown_artifact_id=None,
+    pipeline_version: str | None = None,
 ):
     if identity.role.value != "admin":
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Only administrators may reprocess imports")
@@ -54,6 +115,7 @@ async def create_reprocess_job(
         raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Import job is not terminal")
     if mode not in {"reparse", "resplit"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
+    plan = reprocess_plan(parent.stage_inputs, pipeline_version, mode)
     if artifact_job is None or artifact_job.paper_id != paper.id:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -106,8 +168,20 @@ async def create_reprocess_job(
             # 脏候选题，因此必须能证明来源标准 PDF 是完整的 v2 渲染产物。
             await _require_complete_zjw_mineru_provenance(db, markdown)
     snapshot = await freeze_embedding_binding_snapshot(db)
-    await require_active_split_model(db)
-    inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode}
+    if plan["pipeline_version"] == PIPELINE_LEGACY:
+        await require_active_split_model(db)
+    if plan["copy_parent_snapshot"]:
+        selection = recognition_fields(parent.stage_inputs)
+    elif plan["freeze_new"] and plan["pipeline_version"] == PIPELINE_MINERU_REGION:
+        selection = await freeze_region_selection(db, MODE_VISION, version=PIPELINE_MINERU_REGION)
+    elif plan["freeze_new"]:
+        mode_value = (parent.stage_inputs or {}).get("recognition_mode")
+        if mode_value not in RECOGNITION_MODES:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "显式区域重新处理缺少识别路径")
+        selection = await freeze_region_selection(db, str(mode_value), version=PIPELINE_REGION)
+    else:
+        selection = {}
+    inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode, **selection}
     states = {}
     if mode == "resplit":
         states["mineru"] = {
@@ -117,17 +191,23 @@ async def create_reprocess_job(
             "finished_at": datetime.now(timezone.utc).isoformat(),
             "error": None,
         }
+    if plan["pipeline_version"] == PIPELINE_MINERU_REGION:
+        current_stage = ImportJobStage.preparing_pdf if rerender_zjw else ImportJobStage.mineru
+    elif plan["pipeline_version"] == PIPELINE_REGION:
+        current_stage = ImportJobStage.preparing_pdf if rerender_zjw else ImportJobStage.locating_questions
+    else:
+        current_stage = (
+            ImportJobStage.preparing_pdf
+            if rerender_zjw
+            else ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting
+        )
     child = ImportJob(
         batch_id=parent.batch_id,
         paper_id=parent.paper_id,
         job_type=ImportJobType.reparse if mode == "reparse" else ImportJobType.resplit,
         parent_job_id=parent.id,
         status=ImportJobStatus.queued,
-        current_stage=(
-            ImportJobStage.preparing_pdf
-            if rerender_zjw
-            else ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting
-        ),
+        current_stage=current_stage,
         stage_inputs=inputs,
         stage_states=states,
         stage_outputs={},
@@ -153,6 +233,15 @@ async def create_reprocess_job(
             db.add(copied_standard)
             await db.flush()
             inputs["standard_file_id"] = str(copied_standard.file_id)
+            # 复用 PDF 也要写入子任务的准备产物引用，供定位和材料包核验。
+            outputs = dict(child.stage_outputs or {})
+            outputs["preparing_pdf"] = {
+                "artifact_id": str(copied_standard.id),
+                "file_id": str(copied_standard.file_id),
+                "artifact_version": copied_standard.artifact_version,
+                "checksum": copied_standard.checksum,
+            }
+            child.stage_outputs = outputs
     else:
         copied_markdown = _copy_artifact(
             child.id, markdown, artifact_version=MINERU_ARTIFACT_VERSION

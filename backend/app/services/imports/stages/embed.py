@@ -22,13 +22,13 @@ from app.models import (
     QuestionEmbedding,
 )
 from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
-from app.services.imports.recognition import PIPELINE_REGION, pipeline_version
+from app.services.imports.recognition import REGION_PIPELINES, pipeline_version
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
     ImportStageSuperseded,
 )
-from app.services.questions.embedding_text import build_embedding_text
+from app.services.questions.embedding_text import build_embedding_text, embedding_content_hash
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
     ResolvedEmbeddingBinding,
@@ -36,6 +36,7 @@ from app.services.questions.embeddings import (
     resolve_embedding_binding,
     upsert_candidate_embeddings,
 )
+from app.services.questions.source_review import is_active_candidate
 from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 300
@@ -50,19 +51,12 @@ _TERMINAL_JOB_STATUSES = frozenset(
         ImportJobStatus.result_deleted,
     }
 )
-# 本阶段之后的阶段；显式重试会先把 current_stage 退回 embedding，
-# 所以这里出现后续阶段只可能是别的 worker 已经推进了任务。
-_STAGES_AFTER_EMBEDDING = frozenset(
-    {
-        ImportJobStage.deduplicating,
-        ImportJobStage.routing,
-    }
-)
 
 
 @dataclass(frozen=True)
 class _CandidateSnapshot:
     id: uuid.UUID
+    content_hash: str
     content: dict[str, object]
 
 
@@ -129,12 +123,30 @@ def candidates_ready(job) -> bool:
     """候选题是否已就绪：旧流水线写在 splitting，先裁题流水线写在 extracting_questions。"""
 
     states = dict(job.stage_states or {})
-    if pipeline_version(job.stage_inputs) == PIPELINE_REGION:
+    if pipeline_version(job.stage_inputs) in REGION_PIPELINES:
         return dict(states.get("extracting_questions") or {}).get("status") == "succeeded"
     return dict(states.get("splitting") or {}).get("status") == "succeeded"
 
 def _default_client(config):
     return EmbeddingClient(config=config, gateway=get_model_http_gateway())
+
+
+def _region_review_reopened(job: ImportJob) -> bool:
+    """重开裁剪是否已作废本阶段的输入。
+
+    重开在同一个事务里撤销 ``stage_outputs["regions"]["bundles"]["active"]``，
+    并把 ``extracting_questions`` 标成 superseded；两者都只在这段窗口内存在
+    （重新确认与重新识别会分别恢复），可以安全地当作迟到领取的判据。
+    ``applicable`` 之类的历史标记会留在阶段状态里，不能作为判据。
+    """
+
+    extract = dict((job.stage_states or {}).get("extracting_questions") or {})
+    if extract.get("status") == "superseded":
+        return True
+    outputs = job.stage_outputs if isinstance(job.stage_outputs, dict) else {}
+    regions = outputs.get("regions")
+    bundles = regions.get("bundles") if isinstance(regions, dict) else None
+    return isinstance(bundles, dict) and bundles.get("active") is False
 
 
 def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
@@ -148,9 +160,15 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.commit()
         raise _error("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
     # 调度器读取 current_stage 后会先提交再调用 runner，两者之间另一个 worker
-    # 可能已经跑完整个任务。持锁复核终态与适用阶段，迟到的领取只能放弃：
-    # 既不回退状态，也不清除后续阶段产物，更不能被失败处理器标成失败。
-    if job.status in _TERMINAL_JOB_STATUSES or job.current_stage in _STAGES_AFTER_EMBEDDING:
+    # 可能已经跑完整个任务，用户也可能重开裁剪（撤销确认材料、把本阶段标成
+    # superseded）。显式重试会先把 current_stage 退回 embedding，所以阶段不是
+    # embedding 就只可能是迟到的领取。持锁复核后只能放弃：既不回退状态，也不
+    # 清除后续阶段产物，更不能被失败处理器标成失败。
+    if (
+        job.status in _TERMINAL_JOB_STATUSES
+        or job.current_stage != ImportJobStage.embedding
+        or _region_review_reopened(job)
+    ):
         db.commit()
         raise ImportStageSuperseded(
             "EMBEDDING_STAGE_NOT_APPLICABLE",
@@ -225,11 +243,15 @@ def _publish(
 ) -> list[QuestionCandidate]:
     if len(vectors) != len(attempt.candidates):
         raise _error("EMBEDDING_RESPONSE_INVALID", "题目向量数量与候选题不一致", retryable=False)
+    # 模型/向量调用已经结束，这里另起一个短事务：锁内复核尝试身份，再重新读取
+    # 候选并逐题比对请求发出时记录的内容摘要。审核允许在请求飞行期间改题干，
+    # 摘要不一致就说明这批向量属于旧正文，不能落库，也不能把候选标成 succeeded。
+    db.rollback()
     job = _locked_job(db, attempt.job_id)
     _assert_current(job, attempt)
-    candidates = _candidate_rows(db, attempt.job_id)
-    if [candidate.id for candidate in candidates] != [candidate.id for candidate in attempt.candidates]:
-        raise _error("EMBEDDING_CANDIDATES_CHANGED", "候选题在向量生成期间发生变化", retryable=False)
+    candidates = _assert_candidates_match_attempt(
+        _candidate_rows(db, attempt.job_id), attempt.candidates
+    )
     upsert_candidate_embeddings(db, candidates, vectors, attempt.binding.snapshot)
     for candidate in candidates:
         candidate.embedding_status = "succeeded"
@@ -267,25 +289,72 @@ def _publish(
 
 
 def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
-    return list(
-        db.scalars(
+    """当前活动候选：重开裁剪留下的历史 superseded 候选不进本批向量。
+
+    重开裁剪会先把旧候选标成 superseded，再次识别再插入新的活动候选；把两批
+    一起交给向量请求与写回复核，整批向量必然作废，重试也永远失败。
+    """
+
+    return [
+        candidate
+        for candidate in db.scalars(
             select(QuestionCandidate)
             .where(QuestionCandidate.import_job_id == job_id)
             .order_by(QuestionCandidate.source_order)
         )
-    )
+        if is_active_candidate(candidate)
+    ]
 
 
 def _candidate_snapshot(candidate: QuestionCandidate) -> _CandidateSnapshot:
+    content = _vector_content(candidate)
     return _CandidateSnapshot(
         id=candidate.id,
-        content={
-            "question_type": candidate.question_type.value,
-            "stem_text": candidate.stem_text,
-            "options_json": candidate.options_json,
-            "formulas": candidate.formulas,
-        },
+        content_hash=embedding_content_hash(content),
+        content=content,
     )
+
+
+def _vector_content(candidate: QuestionCandidate) -> dict[str, object]:
+    return {
+        "question_type": candidate.question_type.value,
+        "stem_text": candidate.stem_text,
+        "options_json": candidate.options_json,
+        "formulas": candidate.formulas,
+    }
+
+
+def _assert_candidates_match_attempt(
+    candidates: list[QuestionCandidate],
+    snapshots: tuple[_CandidateSnapshot, ...],
+) -> list[QuestionCandidate]:
+    """用锁内的当前活动候选复核请求发出时的快照，返回与请求同序的候选行。
+
+    重开裁剪留下的历史 superseded 候选不在当前活动集合里：它们既不进本批请求，
+    也不会阻止新候选的向量落库。只有请求里的候选自己变化才作废这批向量：正文
+    摘要不符，或已不再活动。返回值与 ``snapshots`` 一一对应，向量才能按请求
+    顺序落库。
+    """
+
+    by_id = {candidate.id: candidate for candidate in candidates}
+    matched: list[QuestionCandidate] = []
+    for snapshot in snapshots:
+        candidate = by_id.get(snapshot.id)
+        if candidate is None or not is_active_candidate(candidate):
+            raise _error(
+                "EMBEDDING_CANDIDATES_CHANGED",
+                "候选题已不是当前有效结果",
+                retryable=False,
+            )
+        # 题目正文变化后 content_hash 会指向新正文，旧向量不能再绑上去。
+        if embedding_content_hash(_vector_content(candidate)) != snapshot.content_hash:
+            raise _error(
+                "EMBEDDING_CANDIDATES_CHANGED",
+                "候选题正文在向量生成期间发生变化",
+                retryable=False,
+            )
+        matched.append(candidate)
+    return matched
 
 
 def _has_all_embeddings(
@@ -390,6 +459,18 @@ def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None
     db.rollback()
     job = _locked_job(db, job_id)
     if job is None:
+        db.rollback()
+        return
+    # 领取失败（例如向量绑定不可用）时 _claim 已经回滚并释放了锁：用户可能在这段
+    # 窗口里取消任务或重开裁剪，别的执行也可能推进了阶段指针。这里持锁重新读取
+    # 当前任务，只有仍停在本次 embedding 且未被取消/重开才写失败，否则原样放弃，
+    # 不改 status、stage 与 error。
+    if (
+        job.status in _TERMINAL_JOB_STATUSES
+        or job.cancel_requested
+        or job.current_stage != ImportJobStage.embedding
+        or _region_review_reopened(job)
+    ):
         db.rollback()
         return
     _mark_failed(db, job, error)

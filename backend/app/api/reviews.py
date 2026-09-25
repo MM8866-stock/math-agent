@@ -3,6 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +11,7 @@ from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.database import get_async_session
 from app.models import (
     CandidateStatus,
+    ImportBatch,
     ImportJob,
     Paper,
     PaperQuestion,
@@ -21,6 +23,7 @@ from app.models import (
 from app.schemas.candidates import (
     CandidatePatch,
     DuplicateLink,
+    FigureSupplement,
     RejectCandidate,
     ReviewAction,
     ReviewBatch,
@@ -29,12 +32,21 @@ from app.services.questions.review import (
     append_review_audit,
     approve_candidate,
     assert_version,
-    candidate_or_404,
     candidate_for_mutation,
     link_duplicate,
     linked_question,
     reject_candidate,
     update_candidate,
+)
+from app.services.imports.review_evidence import read_candidate_figure
+from app.services.questions.source_review import (
+    build_source_comparison,
+    is_mineru_region_candidate,
+    load_current_bundle,
+    read_source_material,
+    reviewable_job_clause,
+    mineru_review_visibility,
+    supplement_candidate_figure,
 )
 from app.services.questions.review_text import present_review_content
 from app.tasks.question_embedding_tasks import (
@@ -57,8 +69,7 @@ async def list_reviews(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    del identity
-    statement = _review_rows_statement(route, paper_id, question_type)
+    statement = _review_rows_statement(route, paper_id, question_type, identity)
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
         await db.execute(
@@ -96,7 +107,7 @@ async def batch_reviews(
     # back the whole batch, so the UI never reports a partial success.
     candidates = []
     for item in sorted(body.items, key=lambda value: str(value.id)):
-        candidate = await candidate_for_mutation(db, item.id)
+        candidate = await candidate_for_mutation(db, item.id, identity)
         assert_version(candidate, item.version)
         question = await linked_question(db, item.id, for_update=True)
         required = candidate.status is CandidateStatus.review_required and question is None
@@ -116,35 +127,45 @@ async def batch_reviews(
     refresh_ids = []
     for candidate, item in candidates:
         if body.action == "approve":
-            presented = _presentation(candidate)
-            if not presented["stem_text"].strip():
-                raise BusinessError(ErrorCode.VALIDATION_ERROR, "Candidate stem is empty")
-            repaired_values = {
-                "question_type": presented["question_type"],
-                "stem_text": presented["stem_text"],
-                "options_json": presented["options"] or None,
-            }
-            if (
-                candidate.question_type.value != repaired_values["question_type"]
-                or candidate.stem_text != repaired_values["stem_text"]
-                or candidate.options_json != repaired_values["options_json"]
-            ):
-                await update_candidate(
-                    db,
-                    candidate=candidate,
-                    values=repaired_values,
-                    identity=identity,
-                )
+            if batch_repairs_unchecked_content(candidate):
+                presented = _presentation(candidate)
+                if not presented["stem_text"].strip():
+                    raise BusinessError(ErrorCode.VALIDATION_ERROR, "Candidate stem is empty")
+                repaired_values = {
+                    "question_type": presented["question_type"],
+                    "stem_text": presented["stem_text"],
+                    "options_json": presented["options"] or None,
+                }
+                if (
+                    candidate.question_type.value != repaired_values["question_type"]
+                    or candidate.stem_text != repaired_values["stem_text"]
+                    or candidate.options_json != repaired_values["options_json"]
+                ):
+                    await update_candidate(
+                        db,
+                        candidate=candidate,
+                        values=repaired_values,
+                        identity=identity,
+                    )
             question, needs_refresh = await approve_candidate(
                 db,
                 candidate=candidate,
                 identity=identity,
                 question_version=item.question_version,
+                bundle_hash=item.bundle_hash,
+                content_hash=item.content_hash,
             )
             if needs_refresh:
                 refresh_ids.append(question.id)
         elif body.action == "reject":
-            await reject_candidate(db, candidate=candidate, reason=reason, identity=identity)
+            await reject_candidate(
+                db,
+                candidate=candidate,
+                reason=reason,
+                identity=identity,
+                bundle_hash=item.bundle_hash,
+                content_hash=item.content_hash,
+            )
         else:
             await append_review_audit(
                 db,
@@ -170,17 +191,17 @@ async def review_context(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    del identity
     row = (
         await db.execute(
             _candidate_context_statement().where(
                 QuestionCandidate.id == candidate_id,
-                ImportJob.id == Paper.current_result_job_id,
+                reviewable_job_clause(),
+                mineru_review_visibility(identity),
             )
         )
     ).one_or_none()
     if row is None:
-        await candidate_for_mutation(db, candidate_id)
+        await candidate_for_mutation(db, candidate_id, identity)
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate review context not found")
     candidate, paper, relation, question = row
     return {
@@ -209,7 +230,7 @@ async def patch_candidate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_for_mutation(db, candidate_id)
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     candidate, vector_content_changed = await update_candidate(
         db,
@@ -233,13 +254,15 @@ async def approve(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_for_mutation(db, candidate_id)
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     question, needs_embedding_refresh = await approve_candidate(
         db,
         candidate=candidate,
         identity=identity,
         question_version=body.question_version,
+        bundle_hash=body.bundle_hash,
+        content_hash=body.content_hash,
     )
     await db.commit()
     if needs_embedding_refresh:
@@ -259,8 +282,7 @@ async def refresh_candidate_vector(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    del identity
-    await candidate_or_404(db, candidate_id)
+    await candidate_for_mutation(db, candidate_id, identity)
     queued = try_dispatch_embedding_refresh(
         candidate_id,
         dispatcher=dispatch_candidate_embedding_refresh.delay,
@@ -279,13 +301,15 @@ async def duplicate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_for_mutation(db, candidate_id)
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     await link_duplicate(
         db,
         candidate=candidate,
         question_id=body.question_id,
         identity=identity,
+        bundle_hash=body.bundle_hash,
+        content_hash=body.content_hash,
     )
     await db.commit()
     return _candidate(candidate, detail=True)
@@ -298,21 +322,125 @@ async def reject(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    candidate = await candidate_for_mutation(db, candidate_id)
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     await reject_candidate(
         db,
         candidate=candidate,
         reason=body.reason,
         identity=identity,
+        bundle_hash=body.bundle_hash,
+        content_hash=body.content_hash,
     )
     await db.commit()
     return _candidate(candidate, detail=True)
 
 
-def _review_rows_statement(route, paper_id, question_type):
+@router.get("/question-candidates/{candidate_id}/source-comparison")
+async def source_comparison(
+    candidate_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+
+
+    def _compare(sync):
+        current = sync.get(QuestionCandidate, candidate.id)
+        job = sync.get(ImportJob, candidate.import_job_id) if current is not None else None
+        if current is None or job is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source evidence not found")
+        evidence = current.split_evidence if isinstance(current.split_evidence, dict) else {}
+        bundle = load_current_bundle(sync, job, current, expected_hash=evidence.get("bundle_hash"))
+        return build_source_comparison(current, job.id, bundle)
+
+    return await db.run_sync(_compare)
+
+
+@router.get("/question-candidates/{candidate_id}/source-materials/pdf")
+async def source_pdf(
+    candidate_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    return await _source_material_response(db, candidate_id, identity, kind="pdf")
+
+
+
+@router.get("/question-candidates/{candidate_id}/source-materials/parts/{part_id}")
+async def source_part(
+    candidate_id: uuid.UUID,
+    part_id: str,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    return await _source_material_response(db, candidate_id, identity, kind="part", part_id=part_id)
+
+
+
+@router.get("/question-candidates/{candidate_id}/figures/{artifact_id}")
+async def candidate_figure(
+    candidate_id: uuid.UUID,
+    artifact_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    content, mime = await read_candidate_figure(db, candidate_id, artifact_id, identity=identity)
+    return Response(content=content, media_type=mime)
+
+
+@router.post("/question-candidates/{candidate_id}/figures")
+async def add_candidate_figure(
+    candidate_id: uuid.UUID,
+    body: FigureSupplement,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+
+    assert_version(candidate, body.version)
+
+    def _add(sync):
+        current = sync.get(QuestionCandidate, candidate.id)
+        if current is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question candidate not found")
+        return supplement_candidate_figure(
+            sync,
+            current,
+            source_part_id=body.source_part_id,
+            rect=list(body.rect),
+            reason=body.reason,
+            bundle_hash=body.bundle_hash,
+            identity=identity,
+        )
+
+    result = await db.run_sync(_add)
+    await db.commit()
+    return result
+
+
+async def _source_material_response(db, candidate_id, identity, *, kind, part_id=None):
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+
+    def _read(sync):
+        current = sync.get(QuestionCandidate, candidate.id)
+        job = sync.get(ImportJob, candidate.import_job_id) if current is not None else None
+        if current is None or job is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source evidence not found")
+        return read_source_material(sync, job, current, kind=kind, part_id=part_id)
+
+    content, mime = await db.run_sync(_read)
+    return Response(content=content, media_type=mime)
+
+
+def batch_repairs_unchecked_content(candidate: QuestionCandidate) -> bool:
+    return not is_mineru_region_candidate(candidate)
+
+
+def _review_rows_statement(route, paper_id, question_type, identity):
     statement = _candidate_context_statement().where(
-        ImportJob.id == Paper.current_result_job_id
+        reviewable_job_clause(),
+        mineru_review_visibility(identity),
     )
     required = QuestionCandidate.status == CandidateStatus.review_required
     provisional = and_(
@@ -336,6 +464,7 @@ def _candidate_context_statement():
     return (
         select(QuestionCandidate, Paper, PaperQuestion, Question)
         .join(ImportJob, ImportJob.id == QuestionCandidate.import_job_id)
+        .join(ImportBatch, ImportBatch.id == ImportJob.batch_id)
         .join(Paper, Paper.id == ImportJob.paper_id)
         .outerjoin(
             PaperQuestion,
@@ -397,6 +526,7 @@ def _candidate(candidate, *, detail=False):
         "duplicate_of_question_id": candidate.duplicate_of_question_id,
     }
     if detail:
+        evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
         data.update(
             {
                 "question_no": candidate.question_no,
@@ -405,6 +535,8 @@ def _candidate(candidate, *, detail=False):
                 "block_ids": candidate.block_ids,
                 "split_evidence": candidate.split_evidence,
                 "duplicate_evidence": candidate.duplicate_evidence,
+                "bundle_hash": evidence.get("bundle_hash"),
+                "content_hash": evidence.get("content_hash"),
             }
         )
     return data

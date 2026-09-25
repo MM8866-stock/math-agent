@@ -1,0 +1,489 @@
+"""MinerU 新版从整卷解析到两次人工审核的真实 Session 链路。
+
+只替换 MinerU 客户端和模型 HTTP 网关。区域、材料包、精识别、分流和发布都走生产代码。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from pathlib import Path
+
+import fitz
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.models import (
+    CandidateStatus,
+    File,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    Paper,
+    PaperQuestion,
+    ProcessingArtifact,
+    Question,
+    QuestionCandidate,
+    QuestionEmbedding,
+)
+from app.services.imports.question_source_bundle import load_confirmed_bundle, read_bundle_materials
+from app.services.imports.region_review import (
+    bundle_image,
+    confirm_regions,
+    question_preview,
+    region_detail,
+    reopen_regions,
+    save_regions,
+)
+from app.services.imports.stages.embed import run_embedding
+from app.services.imports.stages.extract import run_extracting_questions
+from app.services.imports.stages.layout import run_locating_questions
+from app.services.imports.stages.mineru import run_mineru
+from app.services.imports.stages.route import run_route
+from app.services.questions.review import approve_candidate, link_duplicate, update_candidate
+from app.services.questions.source_review import content_hash_of
+from app.utils.errors import BusinessError
+from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from tests.mineru_region_fixtures import (
+    ADMIN,
+    FakeMinerUClient,
+    RecordingGateway,
+    confirm_kwargs,
+    install_gateway,
+    manifest_payload,
+    mineru_result,
+    seed_region_job,
+)
+
+
+@pytest.fixture
+def sessions(clean_business_tables):
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def test_visual_pipeline_keeps_old_relations_until_every_review(
+    sessions, tmp_path, monkeypatch
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeMinerUClient(mineru_result(tmp_path))
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job_id = seeded["job_id"]
+        run_mineru(session, job_id, client=client)
+        job = session.get(ImportJob, job_id)
+        assert job.current_stage == ImportJobStage.locating_questions
+        assert client.submit_calls == 1 and client.poll_calls == 1
+        run_locating_questions(session, job_id)
+        session.refresh(job)
+        assert job.status is ImportJobStatus.awaiting_region_review, job.error_detail
+        assert gateway.vision_calls == 0
+        assert gateway.label_calls == 1
+
+        first = region_detail(session, job_id, ADMIN)
+        # 定位一进入第一次审核，逐题材料就必须已经生成：缺草稿只能是硬错误或无效题
+        # 造成的，原因要摆在清单里，不能靠随后一次无改动保存补齐。
+        assert first["revision"] == 1
+        assert first["hard_errors"] == [], first["hard_errors"]
+        assert [question["question_key"] for question in first["questions"] if not question.get("valid")] == []
+        hashes = first.get("draft_bundle_hashes") or {}
+        assert [key for key in ("q0001", "q0002") if not hashes.get(key)] == []
+        assert hashes["q0001"] != hashes["q0002"]
+        _confirm(session, job_id, first)
+        session.refresh(job)
+        assert gateway.vision_calls == 0
+        _assert_confirmed_pixels(session, job)
+
+        run_extracting_questions(session, job_id)
+        assert gateway.vision_calls == 2
+        _assert_visual_matches_bundles(session, job, gateway)
+        run_embedding(session, job_id)
+        assert gateway.embed_calls == 1
+        run_route(session, job_id)
+        session.refresh(job)
+        candidates = _active_candidates(session, job_id)
+        assert [row.status for row in candidates] == [CandidateStatus.review_required] * 2
+        assert job.stage_states["routing"]["status"] == "succeeded"
+        assert (job.stage_outputs.get("question_review") or {}).get("status") == "pending"
+        assert _relations(session, seeded) == _old_relations(seeded)
+        assert session.scalar(select(Question).where(Question.stem_text == "第一题题干")) is None
+        before_last = None
+
+    async def review():
+        nonlocal before_last
+        async with TestSessionLocal() as db:
+            rows = list(
+                (
+                    await db.scalars(
+                        select(QuestionCandidate)
+                        .where(QuestionCandidate.import_job_id == job_id)
+                        .order_by(QuestionCandidate.source_order)
+                    )
+                ).all()
+            )
+            active = [row for row in rows if row.status is CandidateStatus.review_required]
+            first_row, second_row = active
+            await approve_candidate(
+                db,
+                candidate=first_row,
+                identity=ADMIN,
+                bundle_hash=first_row.split_evidence["bundle_hash"],
+                content_hash=first_row.split_evidence["content_hash"],
+            )
+            await db.commit()
+        with sessions() as session:
+            before_last = _relations(session, seeded)
+            assert before_last == _old_relations(seeded)
+        async with TestSessionLocal() as db:
+            second_row = await db.get(QuestionCandidate, second_row.id)
+            await link_duplicate(
+                db,
+                candidate=second_row,
+                question_id=seeded["old_question_ids"][1],
+                identity=ADMIN,
+                bundle_hash=second_row.split_evidence["bundle_hash"],
+                content_hash=content_hash_of(second_row),
+            )
+            await db.commit()
+
+    asyncio.run(review())
+    with sessions() as session:
+        paper = session.get(Paper, seeded["paper_id"])
+        assert paper.current_result_job_id == job_id
+        assert before_last == _old_relations(seeded)
+        linked = {
+            row.source_order: row.question_id
+            for row in session.scalars(
+                select(PaperQuestion).where(PaperQuestion.paper_id == seeded["paper_id"])
+            )
+        }
+        assert linked[2] == seeded["old_question_ids"][1]
+        assert linked[1] != seeded["old_question_ids"][0]
+        assert set(seeded["old_question_ids"]).issubset(
+            set(session.scalars(select(Question.id)).all())
+        )
+        assert session.scalar(
+            select(QuestionEmbedding).where(QuestionEmbedding.question_id == linked[1])
+        ) is not None
+
+
+def test_reopen_reuses_same_material_and_rejects_stale_confirmation(
+    sessions, tmp_path, monkeypatch
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job_id = seeded["job_id"]
+        mineru = FakeMinerUClient(mineru_result(tmp_path))
+        _prepare_confirmed(session, job_id, tmp_path, client=mineru)
+        assert gateway.vision_calls == 0
+        run_extracting_questions(session, job_id)
+        job = session.get(ImportJob, job_id)
+        assert job.status is not ImportJobStatus.failed, job.error_detail
+        calls_after_extract = gateway.vision_calls
+        opened = reopen_regions(session, job_id, job.stage_outputs["regions"]["revision"], ADMIN)
+        assert opened["bundle_confirmation"]["active"] is False
+        original = _candidate_by_key(session, job_id)
+        assert set(original) == {"q0001", "q0002"}
+        fingerprints = {
+            key: (job.stage_states["extracting_questions"]["questions"][key]["input_fingerprint"])
+            for key in original
+        }
+        hashes = {
+            key: value
+            for key, value in opened["draft_bundle_hashes"].items()
+            if isinstance(value, str)
+        }
+
+    async def edit():
+        async with TestSessionLocal() as db:
+            candidate = await db.get(QuestionCandidate, original["q0001"])
+            await update_candidate(
+                db, candidate=candidate, values={"stem_text": "人工改过的第一题"}, identity=ADMIN
+            )
+            await db.commit()
+
+    asyncio.run(edit())
+    with sessions() as session:
+        detail = region_detail(session, job_id, ADMIN)
+        saved = save_regions(
+            session, job_id, detail["revision"], manifest_payload(detail), ADMIN
+        )
+        assert saved["draft_bundle_hashes"] == hashes
+        _confirm(session, job_id, saved)
+        run_extracting_questions(session, job_id)
+        assert gateway.vision_calls == calls_after_extract
+        kept = _candidate_by_key(session, job_id)
+        assert kept["q0001"] == original["q0001"]
+        stem = session.get(QuestionCandidate, kept["q0001"]).stem_text
+        assert stem == "人工改过的第一题"
+        job = session.get(ImportJob, job_id)
+        progress = job.stage_states["extracting_questions"]["questions"]
+        assert progress["q0001"]["input_fingerprint"] == fingerprints["q0001"]
+        assert progress["q0002"]["input_fingerprint"] == fingerprints["q0002"]
+
+        reopened = reopen_regions(session, job_id, job.stage_outputs["regions"]["revision"], ADMIN)
+        second = next(question for question in reopened["questions"] if question["question_key"] == "q0002")
+        block_id = second["parts"][0]["block_ids"][0]
+        manual = manifest_payload(
+            reopened,
+            manual_regions=[
+                {
+                    "manual_id": "manualq2",
+                    "page_no": 1,
+                    "rect": [90, 470, 520, 680],
+                    "role": "question",
+                    "reason": "人工收紧第二题有效范围",
+                    "owner_type": "question",
+                    "owner_key": "q0002",
+                    "question_key": "q0002",
+                    "replaces_block_ids": [block_id],
+                }
+            ],
+        )
+        revised = save_regions(session, job_id, reopened["revision"], manual, ADMIN)
+        assert revised["draft_bundle_hashes"]["q0001"] == hashes["q0001"]
+        assert revised["draft_bundle_hashes"]["q0002"] != hashes["q0002"]
+        stale = dict(revised["draft_bundle_hashes"])
+        stale["q0002"] = hashes["q0002"]
+        with pytest.raises(BusinessError):
+            confirm_regions(
+                session,
+                job_id,
+                revised["revision"],
+                [],
+                ADMIN,
+                **{**confirm_kwargs(revised), "bundle_hashes": stale},
+            )
+        _confirm(session, job_id, revised)
+        run_extracting_questions(session, job_id)
+        assert gateway.vision_calls == calls_after_extract + 1
+        rerun = _candidate_by_key(session, job_id)
+        assert rerun["q0001"] == original["q0001"]
+        assert rerun["q0002"] != original["q0002"]
+        assert session.get(QuestionCandidate, rerun["q0001"]).stem_text == "人工改过的第一题"
+        # T-24：重开、改框只让受影响题失效，整卷 MinerU 解析不能被重新提交。
+        assert mineru.submit_calls == 1
+        assert mineru.poll_calls == 1
+        mineru_state = _mineru_state(session, job_id)
+        assert mineru_state["submit_count"] == 1
+        assert mineru_state["poll_count"] == 1
+        assert [call["action"] for call in mineru_state["external_calls"]] == ["submit"]
+    async def reject_stale():
+        async with TestSessionLocal() as db:
+            rows = (
+                await db.scalars(
+                    select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id)
+                )
+            ).all()
+            changed_row = next(
+                row
+                for row in rows
+                if (row.split_evidence or {}).get("question_key") == "q0002"
+                and row.status is not CandidateStatus.superseded
+            )
+            with pytest.raises(BusinessError):
+                await approve_candidate(
+                    db,
+                    candidate=changed_row,
+                    identity=ADMIN,
+                    bundle_hash=hashes["q0002"],
+                    content_hash=changed_row.split_evidence["content_hash"],
+                )
+
+    asyncio.run(reject_stale())
+
+
+def test_tampered_confirmed_png_is_rejected_instead_of_recropped(
+    sessions, tmp_path, monkeypatch
+):
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job = _prepare_confirmed(session, seeded["job_id"], tmp_path)
+        bundle = load_confirmed_bundle(session, job, "q0001")
+        part = bundle["parts"][0]
+        displayed = bundle_image(
+            session,
+            job.id,
+            "q0001",
+            part["part_id"],
+            ADMIN,
+            bundle_hash=bundle["bundle_hash"],
+            revision=bundle["region_revision"],
+        )
+        preview = question_preview(
+            session,
+            job.id,
+            "q0001",
+            0,
+            ADMIN,
+            revision=bundle["region_revision"],
+            bundle_hash=bundle["bundle_hash"],
+        )
+        stored = _artifact_bytes(session, part["image_artifact_id"])
+        assert displayed == stored == preview
+        assert hashlib.sha256(stored).hexdigest() == part["image_sha256"]
+        _assert_png_matches_crop_pdf(session, bundle)
+        _artifact_path(session, part["image_artifact_id"]).write_bytes(stored + b"tamper")
+        with pytest.raises(BusinessError):
+            read_bundle_materials(session, job, bundle)
+        with pytest.raises(BusinessError):
+            bundle_image(
+                session,
+                job.id,
+                "q0001",
+                part["part_id"],
+                ADMIN,
+                bundle_hash=bundle["bundle_hash"],
+                revision=bundle["region_revision"],
+            )
+        with pytest.raises(BusinessError):
+            question_preview(
+                session,
+                job.id,
+                "q0001",
+                0,
+                ADMIN,
+                revision=bundle["region_revision"],
+                bundle_hash=bundle["bundle_hash"],
+            )
+
+
+def _prepare_confirmed(
+    session, job_id, tmp_path: Path, *, client: FakeMinerUClient | None = None
+):
+    mineru = FakeMinerUClient(mineru_result(tmp_path)) if client is None else client
+    run_mineru(session, job_id, client=mineru)
+    run_locating_questions(session, job_id)
+    detail = region_detail(session, job_id, ADMIN)
+    # 定位发布就要带齐逐题材料：确认不再依赖一次无改动保存。
+    assert detail["hard_errors"] == [], detail["hard_errors"]
+    hashes = detail.get("draft_bundle_hashes") or {}
+    assert [key for key in ("q0001", "q0002") if not hashes.get(key)] == []
+    _confirm(session, job_id, detail)
+    return session.get(ImportJob, job_id)
+
+
+def _confirm(session, job_id, detail: dict) -> None:
+    accepted = list(detail.get("warning_tokens") or [])
+    result = confirm_regions(session, job_id, detail["revision"], accepted, ADMIN, **confirm_kwargs(detail))
+    assert result["confirmed"] is True
+
+
+def _assert_confirmed_pixels(session, job) -> None:
+    for key in ("q0001", "q0002"):
+        bundle = load_confirmed_bundle(session, job, key)
+        _pdf, images = read_bundle_materials(session, job, bundle)
+        for index, (part, image) in enumerate(zip(bundle["parts"], images, strict=True)):
+            shown = bundle_image(
+                session,
+                job.id,
+                key,
+                part["part_id"],
+                ADMIN,
+                bundle_hash=bundle["bundle_hash"],
+                revision=bundle["region_revision"],
+            )
+            assert shown == image
+            assert hashlib.sha256(image).hexdigest() == part["image_sha256"]
+            assert question_preview(
+                session, job.id, key, index, ADMIN, revision=bundle["region_revision"], bundle_hash=bundle["bundle_hash"]
+            ) == image
+        _assert_png_matches_crop_pdf(session, bundle)
+
+
+def _assert_visual_matches_bundles(session, job, gateway: RecordingGateway) -> None:
+    assert len(gateway.vision_images) == 2
+    for key, images, parts in zip(("q0001", "q0002"), gateway.vision_images, gateway.vision_parts, strict=True):
+        bundle = load_confirmed_bundle(session, job, key)
+        assert [part["part_id"] for part in bundle["parts"]] == [part_id for part_id, _role in parts]
+        assert [part["role"] for part in bundle["parts"]] == [role for _part_id, role in parts]
+        assert [hashlib.sha256(image).hexdigest() for image in images] == [
+            part["image_sha256"] for part in bundle["parts"]
+        ]
+
+
+def _assert_png_matches_crop_pdf(session, bundle: dict) -> None:
+    pdf = _artifact_bytes(session, bundle["crop_pdf_artifact_id"])
+    assert hashlib.sha256(pdf).hexdigest() == bundle["crop_pdf_sha256"]
+    with fitz.open(stream=pdf, filetype="pdf") as document:
+        assert document.page_count == len(bundle["parts"])
+        for page, part in zip(document, bundle["parts"], strict=True):
+            stored = _artifact_bytes(session, part["image_artifact_id"])
+            assert hashlib.sha256(stored).hexdigest() == part["image_sha256"]
+            with fitz.open(stream=stored, filetype="png") as image:
+                assert image.page_count == 1
+                assert image[0].rect.width > 1 and image[0].rect.height > 1
+            # insert_image 会按 PNG 分辨率重采样，页 pixmap 与 xref 尺寸不必等于确认 PNG。
+            assert len(page.get_images()) == 1
+            assert not page.get_text("text").strip()
+
+
+def _artifact_bytes(session, artifact_id) -> bytes:
+    return _artifact_path(session, artifact_id).read_bytes()
+
+
+def _artifact_path(session, artifact_id) -> Path:
+    artifact = session.get(ProcessingArtifact, artifact_id)
+    file_rec = session.get(File, artifact.file_id)
+    return settings.STORAGE_ROOT / file_rec.storage_key
+
+
+def _active_candidates(session, job_id):
+    return [
+        row
+        for row in session.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job_id)
+            .order_by(QuestionCandidate.source_order)
+        )
+        if row.status is CandidateStatus.review_required
+    ]
+
+
+def _candidate_by_key(session, job_id) -> dict[str, object]:
+    found = {}
+    for row in session.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id)):
+        if row.status is CandidateStatus.superseded:
+            continue
+        found[(row.split_evidence or {})["question_key"]] = row.id
+    return found
+
+
+def _mineru_state(session, job_id) -> dict:
+    """整卷 MinerU 阶段的落库状态：提交/轮询计数必须是持久化事实，不是桩计数。"""
+
+    job = session.get(ImportJob, job_id)
+    session.refresh(job)
+    return dict(job.stage_states["mineru"])
+
+
+def _relations(session, seeded) -> tuple:
+    paper = session.get(Paper, seeded["paper_id"])
+    rows = session.scalars(
+        select(PaperQuestion)
+        .where(PaperQuestion.paper_id == seeded["paper_id"])
+        .order_by(PaperQuestion.source_order)
+    ).all()
+    return paper.current_result_job_id, [(row.question_id, row.source_order, row.linked_by_job_id) for row in rows]
+
+
+def _old_relations(seeded) -> tuple:
+    return seeded["old_job_id"], [
+        (question_id, index, seeded["old_job_id"])
+        for index, question_id in enumerate(seeded["old_question_ids"], start=1)
+    ]

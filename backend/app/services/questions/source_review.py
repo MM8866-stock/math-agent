@@ -1,0 +1,875 @@
+"""新版逐题材料的内容摘要、人工批准与配图补充。
+
+不读取或修改冻结材料包模块；调用方只使用 question_source_bundle 的公开函数。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import uuid
+from datetime import datetime, timezone
+
+import pymupdf
+from sqlalchemy import and_, or_, select, true
+from sqlalchemy.orm import Session
+
+from app.models import (
+    AuditEvent,
+    CandidateStatus,
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    PaperQuestion,
+    ProcessingArtifact,
+    Question,
+    QuestionCandidate,
+)
+from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
+from app.services.imports.question_crops import MAX_IMAGE_BYTES
+from app.services.imports.recognition import PIPELINE_MINERU_REGION
+from app.utils.errors import BusinessError, ErrorCode
+
+REVIEW_POLICY = "two-human-gates-v1"
+SUPERSEDED_SOURCE_ORDER_BASE = 1_000_000_000
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_PART_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ABSENT_SOURCE = frozenset({"source_absent", "not_selected"})
+_STRUCTURAL_FIELDS = frozenset(
+    {
+        "question_type",
+        "stem_text",
+        "options_json",
+        "answer_text",
+        "solution_text",
+        "formulas",
+        "figures",
+    }
+)
+
+
+def is_mineru_region_job(stage_inputs: object) -> bool:
+    return isinstance(stage_inputs, dict) and stage_inputs.get("pipeline_version") == PIPELINE_MINERU_REGION
+
+
+def is_mineru_region_candidate(candidate: object) -> bool:
+    evidence = getattr(candidate, "split_evidence", None)
+    if not isinstance(evidence, dict):
+        return False
+    return evidence.get("pipeline_version") == PIPELINE_MINERU_REGION or evidence.get("review_policy") == REVIEW_POLICY
+
+
+def private_review_candidate(candidate: object, job: object) -> bool:
+    stage_inputs = getattr(job, "stage_inputs", None)
+    return is_mineru_region_job(stage_inputs) or is_mineru_region_candidate(candidate)
+
+
+def assert_mineru_actor(db: Session, job, identity) -> None:
+    """未发布新版材料只给管理员，或初次导入批次的创建者。重处理只给管理员。"""
+
+    role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
+    if role == "admin":
+        return
+    job_type = getattr(job, "job_type", None)
+    job_type_value = getattr(job_type, "value", job_type)
+    if job_type_value != ImportJobType.initial_import.value:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
+    batch = db.get(ImportBatch, getattr(job, "batch_id", None))
+    if batch is None or batch.created_by != getattr(identity, "user_id", None):
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
+
+
+def mineru_review_visibility(identity):
+    """历史审核队列仍共享；新版未发布结果按任务所有者收窄。"""
+
+    legacy = or_(
+        ImportJob.stage_inputs["pipeline_version"].astext.is_(None),
+        ImportJob.stage_inputs["pipeline_version"].astext != PIPELINE_MINERU_REGION,
+    )
+    role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
+    if role == "admin":
+        return true()
+    if identity is None:
+        return legacy
+    return or_(
+        legacy,
+        and_(
+            ImportJob.job_type == ImportJobType.initial_import,
+            ImportBatch.created_by == identity.user_id,
+        ),
+    )
+
+
+def locked_review_job(db: Session, job_id: uuid.UUID) -> ImportJob:
+    """锁内读取提交后的任务，避免 expire_on_commit=False 时拿到取消前的旧对象。"""
+
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    if getattr(job, "cancel_requested", False) or getattr(job, "status", None) == ImportJobStatus.cancelled:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
+    return job
+
+
+
+def is_active_candidate(candidate: object) -> bool:
+    status = getattr(candidate, "status", None)
+    if status is CandidateStatus.superseded or status == CandidateStatus.superseded:
+        return False
+    try:
+        order = int(getattr(candidate, "source_order"))
+    except (TypeError, ValueError):
+        return False
+    return 0 < order < SUPERSEDED_SOURCE_ORDER_BASE
+
+
+def candidate_content_hash(
+    *,
+    question_type: object,
+    stem_text: object,
+    options_json: object,
+    answer_text: object,
+    solution_text: object,
+    formulas: object,
+    figures: object,
+) -> str:
+    """覆盖题型、题干、选项、答案、解析、公式和配图，不是向量指纹。"""
+
+    import json
+
+    type_value = question_type.value if hasattr(question_type, "value") else question_type
+    payload = {
+        "question_type": type_value,
+        "stem_text": stem_text or "",
+        "options_json": options_json,
+        "answer_text": answer_text or "",
+        "solution_text": solution_text or "",
+        "formulas": formulas,
+        "figures": list(figures or []),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def content_hash_of(candidate: object) -> str:
+    return candidate_content_hash(
+        question_type=getattr(candidate, "question_type", None),
+        stem_text=getattr(candidate, "stem_text", None),
+        options_json=getattr(candidate, "options_json", None),
+        answer_text=getattr(candidate, "answer_text", None),
+        solution_text=getattr(candidate, "solution_text", None),
+        formulas=getattr(candidate, "formulas", None),
+        figures=getattr(candidate, "figures", None),
+    )
+
+
+def assert_review_tokens(candidate: object, bundle_hash: str | None, content_hash: str | None) -> None:
+    """新版必须同时匹配材料摘要和内容摘要；历史候选可以不传。"""
+
+    if not is_mineru_region_candidate(candidate):
+        if bundle_hash is None and content_hash is None:
+            return
+        evidence = getattr(candidate, "split_evidence", None) or {}
+        if bundle_hash is not None and bundle_hash != evidence.get("bundle_hash"):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
+        if content_hash is not None and content_hash != evidence.get("content_hash"):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
+        return
+    evidence = getattr(candidate, "split_evidence", None) or {}
+    expected_bundle = evidence.get("bundle_hash")
+    expected_content = evidence.get("content_hash") or content_hash_of(candidate)
+    if not _HASH_RE.fullmatch(bundle_hash or "") or bundle_hash != expected_bundle:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
+    if not _HASH_RE.fullmatch(content_hash or "") or content_hash != expected_content:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
+
+
+def approval_blockers(candidate: object) -> list[str]:
+    evidence = getattr(candidate, "split_evidence", None) or {}
+    problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
+    blockers = []
+    stem = getattr(candidate, "stem_text", None) or ""
+    if not str(stem).strip() or stem == "（题干未识别）" or "missing_stem" in problems:
+        blockers.append("missing_stem")
+    if "figure_asset_missing" in problems and not _figures_cover_refs(candidate):
+        blockers.append("figure_asset_missing")
+    return blockers
+
+
+def human_approval_payload(
+    candidate: object,
+    *,
+    actor_user_id: uuid.UUID,
+    decision: str,
+    bundle_hash: str,
+    content_hash: str,
+) -> dict[str, object]:
+    if decision not in {"approve", "duplicate"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Human review decision is required")
+    if not actor_user_id:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Human review decision is required")
+    return {
+        "actor_user_id": str(actor_user_id),
+        "decision": decision,
+        "bundle_hash": bundle_hash,
+        "content_hash": content_hash,
+        "candidate_version": int(candidate.version),
+    }
+
+
+def remember_human_decision(candidate, approval: dict, *, published_question_id: uuid.UUID | None = None) -> None:
+    evidence = dict(candidate.split_evidence or {})
+    evidence["human_approval"] = {
+        "actor_user_id": approval["actor_user_id"],
+        "decision": approval["decision"],
+        "bundle_hash": approval["bundle_hash"],
+        "content_hash": approval["content_hash"],
+        "candidate_version": approval["candidate_version"],
+    }
+    if published_question_id is not None:
+        evidence["published_question_id"] = str(published_question_id)
+    candidate.split_evidence = evidence
+
+
+def revoke_content_approval(candidate) -> bool:
+    """内容变化后撤销旧批准和依赖内容的去重建议，但保留用户刚写入的正文。"""
+
+    if not is_mineru_region_candidate(candidate):
+        return False
+    evidence = dict(candidate.split_evidence or {})
+    evidence["content_hash"] = content_hash_of(candidate)
+    evidence.pop("human_approval", None)
+    evidence.pop("published_question_id", None)
+    problems = list(evidence.get("problems") or [])
+    if not str(candidate.stem_text or "").strip():
+        if "missing_stem" not in problems:
+            problems.append("missing_stem")
+    else:
+        problems = [item for item in problems if item != "missing_stem"]
+    if _figures_cover_refs(candidate, evidence):
+        problems = [item for item in problems if item != "figure_asset_missing"]
+    elif any(isinstance(item, dict) and not item.get("artifact_id") for item in evidence.get("figure_refs") or []):
+        if "figure_asset_missing" not in problems:
+            problems.append("figure_asset_missing")
+    evidence["problems"] = problems
+    candidate.split_evidence = evidence
+    candidate.hard_gate_failed = bool(approval_blockers(candidate))
+    if candidate.status in {CandidateStatus.approved, CandidateStatus.duplicate}:
+        candidate.status = CandidateStatus.review_required
+    candidate.reviewed_by = None
+    candidate.reviewed_at = None
+    candidate.duplicate_of_question_id = None
+    candidate.duplicate_similarity = None
+    candidate.duplicate_evidence = None
+    candidate.embedding_status = "stale"
+    return True
+
+
+def structural_fields() -> frozenset[str]:
+    return _STRUCTURAL_FIELDS
+
+
+def plan_candidate_release(existing: list, results: list[dict]) -> list[dict]:
+    """未变题保留原行；变化或删除题腾出 source_order 后标记为历史。"""
+
+    active = [item for item in existing if is_active_candidate(item)]
+    by_key = {}
+    for item in active:
+        evidence = item.split_evidence if isinstance(item.split_evidence, dict) else {}
+        key = evidence.get("question_key")
+        if isinstance(key, str):
+            by_key[key] = item
+    used_orders = {int(item.source_order) for item in existing}
+    actions: list[dict] = []
+    seen: set[str] = set()
+    for result in results:
+        key = result["question_key"]
+        seen.add(key)
+        current = by_key.get(key)
+        fingerprint = result.get("input_fingerprint")
+        if current is not None and (current.split_evidence or {}).get("input_fingerprint") == fingerprint:
+            actions.append({"op": "keep", "candidate": current, "result": result})
+            continue
+        if current is not None:
+            actions.append({"op": "supersede", "candidate": current, "source_order": _tombstone_order(used_orders)})
+        actions.append({"op": "insert", "result": result})
+    for key, current in by_key.items():
+        if key not in seen:
+            actions.append({"op": "supersede", "candidate": current, "source_order": _tombstone_order(used_orders)})
+    return actions
+
+
+def reviewable_job_clause():
+    """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
+
+    pending = and_(
+        ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_MINERU_REGION,
+        ImportJob.status.in_((ImportJobStatus.running, ImportJobStatus.succeeded)),
+        or_(
+            ImportJob.stage_states["routing"]["status"].astext.in_(("awaiting_human_review", "succeeded")),
+            ImportJob.stage_states["extracting_questions"]["status"].astext == "succeeded",
+        ),
+        or_(
+            ImportJob.stage_outputs["question_review"]["status"].astext.is_(None),
+            ImportJob.stage_outputs["question_review"]["status"].astext.in_((
+                "awaiting",
+                "pending",
+                "",
+            )),
+        ),
+    )
+    latest = (
+        select(ImportJob.id)
+        .where(pending)
+        .distinct(ImportJob.paper_id)
+        .order_by(ImportJob.paper_id, ImportJob.created_at.desc(), ImportJob.id.desc())
+    )
+    return or_(ImportJob.id == Paper.current_result_job_id, ImportJob.id.in_(latest))
+
+
+def assert_job_reviewable(job: ImportJob, paper: Paper, latest_pending_id: uuid.UUID | None) -> None:
+    if paper.current_result_job_id == job.id:
+        return
+    if latest_pending_id == job.id and is_mineru_region_job(job.stage_inputs):
+        review = ((job.stage_outputs or {}).get("question_review") or {})
+        if review.get("status") not in {"finalized", "rejected"}:
+            return
+    raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Candidate belongs to a historical import result")
+
+
+def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash: str):
+    evidence = candidate.split_evidence or {}
+    question_key = evidence.get("question_key")
+    if not isinstance(question_key, str) or not question_key:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
+    bundle_api = _bundle_api()
+    try:
+        bundle = bundle_api.load_confirmed_bundle(db, job, question_key, expected_hash=expected_hash)
+    except BusinessError:
+        raise
+    except Exception as exc:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict") from exc
+    if not isinstance(bundle, dict) or bundle.get("bundle_hash") != expected_hash:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
+    return bundle
+
+
+def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
+    """全部活动候选都有人工结论后才替换试卷关联；拒绝不会假装整卷入库。"""
+
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if job is None or not is_mineru_region_job(job.stage_inputs):
+        return {"status": "not_applicable"}
+    if getattr(job, "cancel_requested", False) or job.status == ImportJobStatus.cancelled:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
+    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    review = dict(((job.stage_outputs or {}).get("question_review") or {}))
+    candidates = [
+        row
+        for row in db.scalars(
+            select(QuestionCandidate)
+            .where(QuestionCandidate.import_job_id == job.id)
+            .order_by(QuestionCandidate.source_order)
+        ).all()
+        if is_active_candidate(row)
+    ]
+    pending = sum(
+        1
+        for row in candidates
+        if row.status not in {CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected}
+        or row.reviewed_by is None
+    )
+    if not candidates or pending:
+        return {"status": "awaiting", "pending": pending}
+    accepted = []
+    rejected = 0
+    for candidate in candidates:
+        evidence = candidate.split_evidence or {}
+        approval = evidence.get("human_approval") or {}
+        if candidate.status is CandidateStatus.rejected:
+            rejected += 1
+            continue
+        if approval.get("content_hash") != evidence.get("content_hash") or approval.get("bundle_hash") != evidence.get("bundle_hash"):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
+        if candidate.status is CandidateStatus.duplicate:
+            if approval.get("decision") != "duplicate" or candidate.duplicate_of_question_id is None:
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Duplicate review decision is incomplete")
+            question_id = candidate.duplicate_of_question_id
+        else:
+            if approval.get("decision") != "approve" or not evidence.get("published_question_id"):
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approval is incomplete")
+            question_id = uuid.UUID(str(evidence["published_question_id"]))
+        question = db.get(Question, question_id, with_for_update=True, populate_existing=True)
+        if question is None:
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
+        if candidate.status is CandidateStatus.approved and content_hash_of(question) != content_hash_of(candidate):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
+        accepted.append((candidate, question))
+    if review.get("status") in {"finalized", "rejected"}:
+        return {
+            "status": review["status"],
+            "partial": bool(review.get("partial")),
+            "published_count": review.get("published_count", 0),
+            "rejected_count": review.get("rejected_count", 0),
+        }
+    if not accepted:
+        _store_question_review(
+            job,
+            {
+                "status": "rejected",
+                "partial": True,
+                "published_count": 0,
+                "rejected_count": rejected,
+                "current_result_replaced": False,
+            },
+        )
+        db.add(
+            AuditEvent(
+                entity_type="import_job",
+                entity_id=job.id,
+                action="import.question_review_rejected",
+                actor_role="user",
+                import_job_id=job.id,
+                paper_id=paper.id,
+                evidence={"published_count": 0, "rejected_count": rejected, "complete": False},
+            )
+        )
+        db.flush()
+        return {"status": "rejected", "partial": True, "published_count": 0, "rejected_count": rejected}
+    existing = list(db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).with_for_update()).all())
+    for relation in existing:
+        db.delete(relation)
+    db.flush()
+    for candidate, question in accepted:
+        db.add(
+            PaperQuestion(
+                paper_id=paper.id,
+                question_id=question.id,
+                candidate_id=candidate.id,
+                source_order=candidate.source_order,
+                question_no=candidate.question_no,
+                page_range=candidate.page_range,
+                markdown_span=candidate.markdown_span,
+                block_ids=candidate.block_ids,
+                source_evidence={
+                    "review_decision": candidate.status.value,
+                    "bundle_hash": (candidate.split_evidence or {}).get("bundle_hash"),
+                    "content_hash": (candidate.split_evidence or {}).get("content_hash"),
+                },
+                linked_by_job_id=job.id,
+            )
+        )
+    paper.current_result_job_id = job.id
+    partial = rejected > 0
+    _store_question_review(
+        job,
+        {
+            "status": "finalized",
+            "partial": partial,
+            "published_count": len(accepted),
+            "rejected_count": rejected,
+            "current_result_replaced": True,
+        },
+    )
+    job.status = ImportJobStatus.succeeded
+    job.finished_at = datetime.now(timezone.utc)
+    job.progress = 1
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action="import.question_review_finalized",
+            actor_role="user",
+            import_job_id=job.id,
+            paper_id=paper.id,
+            evidence={"published_count": len(accepted), "rejected_count": rejected, "complete": not partial},
+        )
+    )
+    db.flush()
+    return {"status": "finalized", "partial": partial, "published_count": len(accepted), "rejected_count": rejected}
+
+
+def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    parts = []
+    for part in bundle.get("parts") or []:
+        if not isinstance(part, dict):
+            continue
+        page_no = part.get("page_no")
+        part_id = part.get("part_id")
+        item = {
+            "part_id": part_id,
+            "role": part.get("role"),
+            "page_no": page_no,
+            "rect": part.get("rect"),
+            "image_sha256": part.get("image_sha256"),
+            "image_path": f"/api/v1/question-candidates/{candidate.id}/source-materials/parts/{part_id}",
+        }
+        if isinstance(page_no, int) and not isinstance(page_no, bool):
+            item["page_preview_path"] = f"/api/v1/imports/{job_id}/pages/{page_no}/preview"
+        parts.append(item)
+    figures = []
+    for figure in bundle.get("figure_assets") or []:
+        if not isinstance(figure, dict):
+            continue
+        path = figure.get("path") if _controlled_path(figure.get("path")) else None
+        figures.append(
+            {
+                "figure_id": figure.get("figure_id"),
+                "source_part_id": figure.get("source_part_id"),
+                "artifact_id": figure.get("artifact_id"),
+                "sha256": figure.get("sha256"),
+                "path": path,
+            }
+        )
+    return {
+        "candidate_id": candidate.id,
+        "version": candidate.version,
+        "question_key": evidence.get("question_key"),
+        "bundle_hash": evidence.get("bundle_hash"),
+        "content_hash": evidence.get("content_hash"),
+        "input_fingerprint": evidence.get("input_fingerprint"),
+        "region_revision": evidence.get("region_revision"),
+        "bound_region_revision": evidence.get("bound_region_revision"),
+        "crop_pdf_path": f"/api/v1/question-candidates/{candidate.id}/source-materials/pdf",
+        "crop_pdf_sha256": bundle.get("crop_pdf_sha256"),
+        "parts": parts,
+        "field_refs": evidence.get("source_refs") if isinstance(evidence.get("source_refs"), dict) else {},
+        "figure_assets": figures,
+        "answer_state": bundle.get("answer_state"),
+        "solution_state": bundle.get("solution_state"),
+    }
+
+
+def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, part_id: str | None = None) -> tuple[bytes, str]:
+    evidence = candidate.split_evidence or {}
+    bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    pdf, images = _read_materials(db, job, bundle)
+    if kind == "pdf":
+        _verify_bytes(pdf, bundle.get("crop_pdf_sha256"))
+        return pdf, "application/pdf"
+    if not _PART_ID_RE.fullmatch(part_id or ""):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Source part is invalid")
+    parts = [part for part in bundle.get("parts") or [] if isinstance(part, dict)]
+    for index, part in enumerate(parts):
+        if part.get("part_id") == part_id:
+            if index >= len(images):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed")
+            _verify_bytes(images[index], part.get("image_sha256"))
+            return images[index], "image/png"
+    raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source evidence not found")
+
+
+def supplement_candidate_figure(
+    db: Session,
+    candidate,
+    *,
+    source_part_id: str,
+    rect: list[float],
+    reason: str,
+    bundle_hash: str,
+    identity=None,
+) -> dict:
+    if not is_mineru_region_candidate(candidate):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Only a confirmed visual candidate can add a figure")
+    if not _PART_ID_RE.fullmatch(source_part_id):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Source part is invalid")
+    evidence = dict(candidate.split_evidence or {})
+    if evidence.get("bundle_hash") != bundle_hash:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
+    job = db.get(ImportJob, candidate.import_job_id, with_for_update=True, populate_existing=True)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    if identity is not None:
+        assert_mineru_actor(db, job, identity)
+    if getattr(job, "cancel_requested", False) or getattr(job, "status", None) == ImportJobStatus.cancelled:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
+    bundle = load_current_bundle(db, job, candidate, expected_hash=bundle_hash)
+    parts = [part for part in bundle.get("parts") or [] if isinstance(part, dict)]
+    selected = next((part for part in parts if part.get("part_id") == source_part_id), None)
+    if selected is None:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Source part is not in the confirmed bundle")
+    if not rect_within(selected.get("rect"), rect):
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "裁剪范围超出已确认片段，需要重开裁剪",
+            details={"reopen_crop": True},
+        )
+    _pdf, images = _read_materials(db, job, bundle)
+    index = parts.index(selected)
+    png = images[index]
+    _verify_bytes(png, selected.get("image_sha256"))
+    try:
+        cropped = crop_confirmed_part_png(png, selected["rect"], rect)
+    except ValueError as exc:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "裁剪范围超出已确认片段，需要重开裁剪",
+            details={"reopen_crop": True},
+        ) from exc
+    digest = hashlib.sha256(cropped).hexdigest()
+    question_key = evidence.get("question_key")
+    version = _figure_artifact_version(
+        digest,
+        bundle_hash=bundle_hash,
+        question_key=question_key,
+        source_part_id=source_part_id,
+    )
+    # 历史产物只按像素摘要命名；同任务别的题可能已占用该版本，复用前必须核对产物身份。
+    existing = _reusable_figure_artifact(
+        db,
+        job.id,
+        (f"question-figure-{digest[:20]}", version),
+        bundle_hash=bundle_hash,
+        question_key=question_key,
+        source_part_id=source_part_id,
+    )
+    if existing is None:
+        stored = store_binary_asset(
+            cropped,
+            suffix=".png",
+            filename=f"{source_part_id}.png",
+            mime_type="image/png",
+            max_bytes=MAX_IMAGE_BYTES,
+        )
+        file_rec = File(
+            storage_key=stored.storage_key,
+            original_filename=stored.original_filename,
+            mime_type="image/png",
+            size_bytes=stored.size_bytes,
+            sha256=stored.sha256,
+            file_type="question_figure",
+        )
+        db.add(file_rec)
+        db.flush()
+        existing = get_or_create_artifact(
+            db,
+            job.id,
+            "question_figure",
+            version,
+            file_id=file_rec.id,
+            stage=ImportJobStage.extracting_questions,
+            checksum=digest,
+            artifact_metadata={
+                "question_key": question_key,
+                "candidate_id": str(candidate.id),
+                "source_part_id": source_part_id,
+                "bundle_hash": bundle_hash,
+                "candidate_version": candidate.version,
+                "rect": rect,
+                "reason": reason,
+                "source_sha256": selected.get("image_sha256"),
+                "derived_from": "confirmed_part_png",
+            },
+        )
+    path = f"/api/v1/question-candidates/{candidate.id}/figures/{existing.id}"
+    figures = [dict(item) for item in candidate.figures or [] if isinstance(item, dict)]
+    if not any(item.get("artifact_id") == str(existing.id) for item in figures):
+        figures.append({"artifact_id": str(existing.id), "path": path})
+        candidate.figures = figures
+        refs = [dict(item) for item in evidence.get("figure_refs") or [] if isinstance(item, dict)]
+        for ref in refs:
+            if ref.get("source_part_id") == source_part_id and not ref.get("artifact_id"):
+                ref["artifact_id"] = str(existing.id)
+                ref["path"] = path
+        evidence["figure_refs"] = refs
+        if _figures_cover_refs(candidate, evidence):
+            evidence["problems"] = [item for item in evidence.get("problems") or [] if item != "figure_asset_missing"]
+        candidate.split_evidence = evidence
+        revoke_content_approval(candidate)
+    db.flush()
+    return {
+        "artifact_id": existing.id,
+        "path": path,
+        "sha256": digest,
+        "content_hash": (candidate.split_evidence or {}).get("content_hash"),
+        "bundle_hash": bundle_hash,
+        "version": candidate.version,
+    }
+
+
+def rect_within(outer: object, inner: object) -> bool:
+    parsed_outer = _rect(outer)
+    parsed_inner = _rect(inner)
+    if parsed_outer is None or parsed_inner is None:
+        return False
+    return (
+        parsed_inner[0] >= parsed_outer[0]
+        and parsed_inner[1] >= parsed_outer[1]
+        and parsed_inner[2] <= parsed_outer[2]
+        and parsed_inner[3] <= parsed_outer[3]
+    )
+
+
+def crop_confirmed_part_png(png: bytes, part_rect: list[float], requested: list[float]) -> bytes:
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_IMAGE_BYTES:
+        raise ValueError("confirmed part image is invalid")
+    if not rect_within(part_rect, requested):
+        raise ValueError("crop exceeds confirmed part")
+    try:
+        pixmap = pymupdf.Pixmap(png)
+    except Exception as exc:
+        raise ValueError("confirmed part image is invalid") from exc
+    box = _pixel_box(part_rect, requested, pixmap.width, pixmap.height)
+    try:
+        cropped = pymupdf.Pixmap(pixmap.colorspace, pymupdf.IRect(*box), bool(pixmap.alpha))
+        cropped.copy(pixmap, pymupdf.IRect(*box))
+        rendered = cropped.tobytes("png")
+    except Exception as exc:
+        raise ValueError("confirmed part image is invalid") from exc
+    if len(rendered) > MAX_IMAGE_BYTES:
+        raise ValueError("cropped figure exceeds 8MiB")
+    return rendered
+
+
+def absent_source(state: object) -> bool:
+    return state in _ABSENT_SOURCE
+
+
+def _figures_cover_refs(candidate, evidence: dict | None = None) -> bool:
+    payload = evidence if evidence is not None else (getattr(candidate, "split_evidence", None) or {})
+    refs = payload.get("figure_refs") if isinstance(payload.get("figure_refs"), list) else []
+    figures = getattr(candidate, "figures", None) or []
+    owned = {str(item.get("artifact_id")) for item in figures if isinstance(item, dict) and item.get("artifact_id")}
+    if not refs:
+        return "figure_asset_missing" not in (payload.get("problems") or [])
+    for ref in refs:
+        if not isinstance(ref, dict) or not ref.get("artifact_id") or str(ref.get("artifact_id")) not in owned:
+            return False
+    return True
+
+def _figure_artifact_version(
+    digest: str,
+    *,
+    bundle_hash: str,
+    question_key: object,
+    source_part_id: str,
+) -> str:
+    """把题目身份并入版本，让同任务里不同题的相同像素各写各的产物。"""
+
+    owner = hashlib.sha256(
+        f"{question_key}|{source_part_id}|{bundle_hash}".encode("utf-8")
+    ).hexdigest()[:12]
+    return f"question-figure-{digest[:20]}-{owner}"
+
+
+def _reusable_figure_artifact(
+    db: Session,
+    job_id: uuid.UUID,
+    versions: tuple[str, ...],
+    *,
+    bundle_hash: str,
+    question_key: object,
+    source_part_id: str,
+) -> ProcessingArtifact | None:
+    """只复用属于本任务、且身份就是当前题当前片段的补图产物。"""
+
+    for version in versions:
+        artifact = db.scalar(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id,
+                ProcessingArtifact.artifact_type == "question_figure",
+                ProcessingArtifact.artifact_version == version,
+            )
+        )
+        if artifact is None or getattr(artifact, "import_job_id", None) != job_id:
+            continue
+        metadata = artifact.artifact_metadata if isinstance(getattr(artifact, "artifact_metadata", None), dict) else {}
+        if (
+            metadata.get("derived_from") == "confirmed_part_png"
+            and metadata.get("bundle_hash") == bundle_hash
+            and metadata.get("question_key") == question_key
+            and metadata.get("source_part_id") == source_part_id
+        ):
+            return artifact
+    return None
+
+
+def _store_question_review(job: ImportJob, review: dict) -> None:
+    outputs = dict(job.stage_outputs or {})
+    outputs["question_review"] = review
+    job.stage_outputs = outputs
+
+
+def _bundle_api():
+    try:
+        from app.services.imports import question_source_bundle as bundle_api
+    except ImportError as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "确认材料还不可用") from exc
+    return bundle_api
+
+
+def _read_materials(db: Session, job: ImportJob, bundle: dict):
+    try:
+        pdf, images = _bundle_api().read_bundle_materials(db, job, bundle)
+    except BusinessError:
+        raise
+    except Exception as exc:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed") from exc
+    if not isinstance(pdf, (bytes, bytearray)) or not isinstance(images, list):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed")
+    return bytes(pdf), [bytes(item) if isinstance(item, (bytes, bytearray)) else b"" for item in images]
+
+
+def _verify_bytes(content: bytes, expected_sha: object) -> None:
+    if (
+        len(content) > MAX_IMAGE_BYTES
+        or not isinstance(expected_sha, str)
+        or hashlib.sha256(content).hexdigest() != expected_sha
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed")
+
+
+def _controlled_path(path: object) -> bool:
+    if not isinstance(path, str) or len(path) > 512:
+        return False
+    if "\\" in path or ".." in path or "://" in path or path.startswith("//"):
+        return False
+    return path.startswith("/api/v1/")
+
+
+def _rect(value: object) -> tuple[float, float, float, float] | None:
+    if not isinstance(value, list) or len(value) != 4:
+        return None
+    try:
+        numbers = tuple(float(item) for item in value)
+    except (TypeError, ValueError):
+        return None
+    if any(isinstance(item, bool) or not math.isfinite(number) or not 0 <= number <= 1000 for item, number in zip(value, numbers)):
+        return None
+    if numbers[0] >= numbers[2] or numbers[1] >= numbers[3]:
+        return None
+    return numbers  # type: ignore[return-value]
+
+
+def _pixel_box(part_rect: list[float], requested: list[float], width: int, height: int) -> tuple[int, int, int, int]:
+    outer = _rect(part_rect)
+    inner = _rect(requested)
+    if outer is None or inner is None or width < 1 or height < 1:
+        raise ValueError("crop exceeds confirmed part")
+    scale_x = width / (outer[2] - outer[0])
+    scale_y = height / (outer[3] - outer[1])
+    x0 = math.floor((inner[0] - outer[0]) * scale_x)
+    y0 = math.floor((inner[1] - outer[1]) * scale_y)
+    x1 = math.ceil((inner[2] - outer[0]) * scale_x)
+    y1 = math.ceil((inner[3] - outer[1]) * scale_y)
+    x0 = max(0, min(width - 1, x0))
+    y0 = max(0, min(height - 1, y0))
+    x1 = max(x0 + 1, min(width, x1))
+    y1 = max(y0 + 1, min(height, y1))
+    return x0, y0, x1, y1
+
+
+def _tombstone_order(used: set[int]) -> int:
+    order = max([SUPERSEDED_SOURCE_ORDER_BASE, *used]) + 1
+    while order in used:
+        order += 1
+    used.add(order)
+    return order

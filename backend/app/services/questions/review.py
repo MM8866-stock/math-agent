@@ -11,6 +11,7 @@ from app.models import (
     AuditEvent,
     CandidateStatus,
     ImportJob,
+    ImportJobStatus,
     Paper,
     PaperQuestion,
     Question,
@@ -25,6 +26,22 @@ from app.services.questions.figure_references import (
     validate_question_figures,
 )
 from app.services.questions.publishing import PublishingError, publish_candidate
+from app.services.questions.source_review import (
+    approval_blockers,
+    assert_mineru_actor,
+    assert_review_tokens,
+    finalize_reviewed_import,
+    human_approval_payload,
+    is_active_candidate,
+    is_mineru_region_candidate,
+    load_current_bundle,
+    locked_review_job,
+    private_review_candidate,
+    remember_human_decision,
+    reviewable_job_clause,
+    revoke_content_approval,
+    structural_fields,
+)
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 
 
@@ -45,29 +62,59 @@ async def candidate_or_404(
     return candidate
 
 
+async def authorize_review_candidate(db: AsyncSession, candidate, identity: Identity | None) -> None:
+    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    if not private_review_candidate(candidate, job):
+        return
+    if identity is None:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
+    await db.run_sync(lambda sync: assert_mineru_actor(sync, job, identity))
+    if getattr(job, "cancel_requested", False) or job.status == ImportJobStatus.cancelled:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
+
+
 async def candidate_for_mutation(
     db: AsyncSession,
     candidate_id: uuid.UUID,
+    identity: Identity | None = None,
 ) -> QuestionCandidate:
     candidate = await candidate_or_404(db, candidate_id)
     job = await db.scalar(
         select(ImportJob)
         .where(ImportJob.id == candidate.import_job_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    await authorize_review_candidate(db, candidate, identity)
     paper = await db.scalar(
-        select(Paper).where(Paper.id == job.paper_id).with_for_update()
+        select(Paper)
+        .where(Paper.id == job.paper_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
-    if paper.current_result_job_id != job.id:
+    if is_mineru_region_candidate(candidate) and not is_active_candidate(candidate):
+        raise BusinessError(
+            ErrorCode.DRAFT_NOT_PUBLISHABLE,
+            "Candidate belongs to a historical import result",
+        )
+    visible = await db.scalar(
+        select(ImportJob.id)
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .where(ImportJob.id == job.id, reviewable_job_clause())
+    )
+    if visible is None:
         raise BusinessError(
             ErrorCode.DRAFT_NOT_PUBLISHABLE,
             "Candidate belongs to a historical import result",
         )
     return await candidate_or_404(db, candidate_id, for_update=True)
+
 
 
 def assert_version(candidate: QuestionCandidate, version: int) -> None:
@@ -85,6 +132,7 @@ async def update_candidate(
     values: dict,
     identity: Identity,
 ) -> tuple[QuestionCandidate, bool]:
+    await authorize_review_candidate(db, candidate, identity)
     changes: dict[str, dict[str, object]] = {}
     if "figures" in values:
         values["figures"] = await validate_question_figures(
@@ -111,10 +159,27 @@ async def update_candidate(
             ErrorCode.VALIDATION_ERROR,
             "Choice questions require options",
         )
-    vector_content_changed = bool(
-        changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}
-    )
-    if vector_content_changed:
+    structural = set(changes) & structural_fields()
+    vector_fields = {"question_type", "stem_text", "options_json", "formulas"}
+    vector_content_changed = bool(set(changes) & vector_fields)
+    if is_mineru_region_candidate(candidate) and structural:
+        if vector_content_changed:
+            candidate.content_fingerprint = question_fingerprint(
+                {
+                    "question_type": candidate.question_type,
+                    "stem_text": candidate.stem_text,
+                    "options_json": candidate.options_json,
+                    "formulas": candidate.formulas,
+                }
+            )
+        revoke_content_approval(candidate)
+        await db.execute(
+            delete(QuestionEmbedding).where(
+                QuestionEmbedding.candidate_id == candidate.id
+            )
+        )
+        vector_content_changed = True
+    elif vector_content_changed:
         candidate.content_fingerprint = question_fingerprint(
             {
                 "question_type": candidate.question_type,
@@ -146,10 +211,22 @@ async def approve_candidate(
     candidate: QuestionCandidate,
     identity: Identity,
     question_version: int | None = None,
+    bundle_hash: str | None = None,
+    content_hash: str | None = None,
 ) -> tuple[Question, bool]:
-    job = await db.get(ImportJob, candidate.import_job_id)
+    await authorize_review_candidate(db, candidate, identity)
+    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    if is_mineru_region_candidate(candidate):
+        return await _approve_mineru_candidate(
+            db,
+            candidate=candidate,
+            job=job,
+            identity=identity,
+            bundle_hash=bundle_hash,
+            content_hash=content_hash,
+        )
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
         if question_version is None or existing.version != question_version:
@@ -250,7 +327,19 @@ async def link_duplicate(
     candidate: QuestionCandidate,
     question_id: uuid.UUID,
     identity: Identity,
+    bundle_hash: str | None = None,
+    content_hash: str | None = None,
 ) -> QuestionCandidate:
+    await authorize_review_candidate(db, candidate, identity)
+    if is_mineru_region_candidate(candidate):
+        return await _link_mineru_duplicate(
+            db,
+            candidate=candidate,
+            question_id=question_id,
+            identity=identity,
+            bundle_hash=bundle_hash,
+            content_hash=content_hash,
+        )
     question = await db.get(Question, question_id)
     if question is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
@@ -317,7 +406,19 @@ async def reject_candidate(
     candidate: QuestionCandidate,
     reason: str,
     identity: Identity,
+    bundle_hash: str | None = None,
+    content_hash: str | None = None,
 ) -> QuestionCandidate:
+    await authorize_review_candidate(db, candidate, identity)
+    if is_mineru_region_candidate(candidate):
+        return await _reject_mineru_candidate(
+            db,
+            candidate=candidate,
+            reason=reason,
+            identity=identity,
+            bundle_hash=bundle_hash,
+            content_hash=content_hash,
+        )
     candidate.status = CandidateStatus.rejected
     candidate.reviewed_by = identity.user_id
     candidate.reviewed_at = datetime.now(timezone.utc)
@@ -394,3 +495,188 @@ def _copy_candidate_content(candidate, question, *, figures):
     ):
         setattr(question, field, getattr(candidate, field))
     question.figures = figures
+
+
+async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash, content_hash):
+    assert_review_tokens(candidate, bundle_hash, content_hash)
+    if approval_blockers(candidate):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Candidate content is not ready for approval")
+    await db.run_sync(
+        lambda sync: load_current_bundle(
+            sync, sync.get(ImportJob, job.id, populate_existing=True), candidate, expected_hash=bundle_hash
+        )
+    )
+    evidence = candidate.split_evidence or {}
+    approval = evidence.get("human_approval") or {}
+    if (
+        candidate.status is CandidateStatus.approved
+        and approval.get("decision") == "approve"
+        and approval.get("content_hash") == content_hash
+        and evidence.get("published_question_id")
+    ):
+        question = await db.get(Question, uuid.UUID(str(evidence["published_question_id"])))
+        if question is not None:
+            await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
+            return question, False
+    granted = human_approval_payload(
+        candidate,
+        actor_user_id=identity.user_id,
+        decision="approve",
+        bundle_hash=bundle_hash,
+        content_hash=content_hash,
+    )
+    embedding_version = await db.scalar(
+        select(QuestionEmbedding.embedding_version)
+        .where(QuestionEmbedding.candidate_id == candidate.id)
+        .order_by(QuestionEmbedding.created_at.desc())
+        .limit(1)
+    )
+
+    def _publish(sync):
+        fresh = locked_review_job(sync, job.id)
+        try:
+            publication = publish_candidate(
+                sync,
+                candidate=candidate,
+                paper_id=fresh.paper_id,
+                job_id=fresh.id,
+                kind="active",
+                embedding_version=embedding_version,
+                copy_embedding=embedding_version is not None,
+                human_approval=granted,
+                link_relation=False,
+            )
+        except PublishingError as exc:
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+        remember_human_decision(candidate, granted, published_question_id=publication.question_id)
+        now = datetime.now(timezone.utc)
+        candidate.reviewed_by = identity.user_id
+        candidate.reviewed_at = now
+        question = sync.get(Question, publication.question_id)
+        question.created_by = identity.user_id
+        question.reviewed_by = identity.user_id
+        question.reviewed_at = now
+        question.updated_by = identity.user_id
+        finalize_reviewed_import(sync, fresh.id)
+        return publication.question_id, embedding_version is None
+
+    question_id, needs_refresh = await db.run_sync(_publish)
+    question = await db.get(Question, question_id)
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.approved",
+        question_id=question.id,
+        paper_id=job.paper_id,
+        evidence={"route": "human", "bundle_hash": bundle_hash, "content_hash": content_hash},
+    )
+    await db.flush()
+    return question, needs_refresh
+
+
+async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle_hash, content_hash):
+    assert_review_tokens(candidate, bundle_hash, content_hash)
+    question = await db.get(Question, question_id)
+    if question is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    await db.run_sync(
+        lambda sync: load_current_bundle(
+            sync, sync.get(ImportJob, candidate.import_job_id, populate_existing=True), candidate, expected_hash=bundle_hash
+        )
+    )
+    evidence = candidate.split_evidence or {}
+    approval = evidence.get("human_approval") or {}
+    if (
+        candidate.status is CandidateStatus.duplicate
+        and candidate.duplicate_of_question_id == question.id
+        and approval.get("decision") == "duplicate"
+        and approval.get("content_hash") == content_hash
+    ):
+        await db.run_sync(lambda sync: finalize_reviewed_import(sync, candidate.import_job_id))
+        return candidate
+    granted = human_approval_payload(
+        candidate,
+        actor_user_id=identity.user_id,
+        decision="duplicate",
+        bundle_hash=bundle_hash,
+        content_hash=content_hash,
+    )
+    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+
+    def _link(sync):
+        fresh = locked_review_job(sync, job.id)
+        try:
+            publish_candidate(
+                sync,
+                candidate=candidate,
+                paper_id=fresh.paper_id,
+                job_id=fresh.id,
+                kind="duplicate",
+                embedding_version=None,
+                duplicate_question_id=question.id,
+                duplicate_evidence={"review_link": True, "suggestion_only": False},
+                human_approval=granted,
+                link_relation=False,
+                copy_embedding=False,
+            )
+        except PublishingError as exc:
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+        remember_human_decision(candidate, granted)
+        candidate.reviewed_by = identity.user_id
+        candidate.reviewed_at = datetime.now(timezone.utc)
+        finalize_reviewed_import(sync, fresh.id)
+
+    await db.run_sync(_link)
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.duplicate_linked",
+        question_id=question.id,
+        paper_id=job.paper_id,
+        evidence={"question_id": str(question.id), "bundle_hash": bundle_hash, "content_hash": content_hash},
+    )
+    await db.flush()
+    return candidate
+
+
+async def _reject_mineru_candidate(db, *, candidate, reason, identity, bundle_hash, content_hash):
+    assert_review_tokens(candidate, bundle_hash, content_hash)
+    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    await db.run_sync(
+        lambda sync: load_current_bundle(sync, sync.get(ImportJob, job.id, populate_existing=True), candidate, expected_hash=bundle_hash)
+    )
+    evidence = dict(candidate.split_evidence or {})
+    approval = evidence.get("human_approval") or {}
+    if (
+        candidate.status is CandidateStatus.rejected
+        and approval.get("decision") == "reject"
+        and approval.get("content_hash") == content_hash
+    ):
+        await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
+        return candidate
+    evidence["human_approval"] = {
+        "actor_user_id": str(identity.user_id),
+        "decision": "reject",
+        "bundle_hash": bundle_hash,
+        "content_hash": content_hash,
+        "candidate_version": candidate.version,
+    }
+    candidate.split_evidence = evidence
+    candidate.status = CandidateStatus.rejected
+    candidate.reviewed_by = identity.user_id
+    candidate.reviewed_at = datetime.now(timezone.utc)
+    await append_review_audit(
+        db,
+        candidate=candidate,
+        identity=identity,
+        action="review.rejected",
+        reason=reason,
+        evidence={"bundle_hash": bundle_hash, "content_hash": content_hash, "complete": False},
+    )
+    await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
+    await db.flush()
+    return candidate

@@ -53,6 +53,8 @@ async def validate_question_figures(
             ProcessingArtifact.id,
             ProcessingArtifact.artifact_type,
             File.mime_type,
+            ProcessingArtifact.artifact_metadata,
+            ProcessingArtifact.import_job_id,
         )
         .join(File, File.id == ProcessingArtifact.file_id)
         .where(ProcessingArtifact.id.in_(artifact_ids))
@@ -63,7 +65,7 @@ async def validate_question_figures(
             ProcessingArtifact.import_job_id == import_job_id
         )
     rows = (await db.execute(statement)).all()
-    _validate_artifact_rows(artifact_ids, rows)
+    _validate_artifact_rows(artifact_ids, rows, import_job_id=import_job_id)
     return normalized
 
 
@@ -82,6 +84,8 @@ def validate_question_figures_sync(
             ProcessingArtifact.id,
             ProcessingArtifact.artifact_type,
             File.mime_type,
+            ProcessingArtifact.artifact_metadata,
+            ProcessingArtifact.import_job_id,
         )
         .join(File, File.id == ProcessingArtifact.file_id)
         .where(ProcessingArtifact.id.in_(artifact_ids))
@@ -92,7 +96,7 @@ def validate_question_figures_sync(
             ProcessingArtifact.import_job_id == import_job_id
         )
     rows = db.execute(statement).all()
-    _validate_artifact_rows(artifact_ids, rows)
+    _validate_artifact_rows(artifact_ids, rows, import_job_id=import_job_id)
     return normalized
 
 
@@ -155,14 +159,37 @@ def _reference_rows(
     ]
 
 
-def _validate_artifact_rows(artifact_ids, rows) -> None:
+def _validate_artifact_rows(artifact_ids, rows, *, import_job_id=None) -> None:
     valid_ids = {
         artifact_id
-        for artifact_id, artifact_type, mime_type in rows
-        if artifact_type == "mineru_image" and mime_type.startswith("image/")
+        for artifact_id, artifact_type, mime_type, metadata, row_job_id in rows
+        if _figure_artifact_allowed(
+            artifact_type,
+            mime_type,
+            metadata,
+            row_job_id=row_job_id,
+            import_job_id=import_job_id,
+        )
     }
     if valid_ids != artifact_ids:
         raise _invalid_figures()
+
+
+def _figure_artifact_allowed(artifact_type, mime_type, metadata, *, row_job_id, import_job_id) -> bool:
+    if not isinstance(mime_type, str) or not mime_type.startswith("image/"):
+        return False
+    if artifact_type == "mineru_image":
+        return True
+    if artifact_type != "question_figure" or not isinstance(metadata, dict):
+        return False
+    if import_job_id is not None and row_job_id != import_job_id:
+        return False
+    return bool(
+        metadata.get("source_part_id")
+        and metadata.get("bundle_hash")
+        and metadata.get("question_key")
+        and metadata.get("derived_from") == "confirmed_part_png"
+    )
 
 
 def _invalid_figures() -> BusinessError:

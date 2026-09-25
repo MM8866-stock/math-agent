@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 import uuid
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditEvent, CandidateStatus, PaperQuestion, Question, QuestionEmbedding, QuestionQuality
+from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
+from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
 )
+from app.services.questions.source_review import content_hash_of, is_mineru_region_candidate, is_mineru_region_job
 
 
 class PublishingError(RuntimeError):
@@ -38,7 +41,23 @@ def publish_candidate(
     review_policy_version: int | None = None,
     link_relation: bool = True,
     copy_embedding: bool = True,
+    human_approval: dict | None = None,
 ) -> Publication:
+    job = _publish_job(db, job_id)
+    if job is not None and is_mineru_region_job(getattr(job, "stage_inputs", None)):
+        if kind != "review_required":
+            if kind == "provisional":
+                raise PublishingError("human approval cannot be bypassed by provisional publication")
+            if not _mineru_evidence_present(candidate):
+                raise PublishingError("new pipeline candidate evidence is missing")
+            _require_mineru_approval(candidate, kind, human_approval)
+            _require_mineru_source(db, job, candidate)
+            link_relation = False
+    elif is_mineru_region_candidate(candidate) and kind != "review_required":
+        if kind == "provisional":
+            raise PublishingError("human approval cannot be bypassed by provisional publication")
+        _require_mineru_approval(candidate, kind, human_approval)
+        link_relation = False
     if kind == "review_required":
         candidate.status = CandidateStatus.review_required
         candidate.duplicate_evidence = duplicate_evidence
@@ -70,6 +89,12 @@ def publish_candidate(
 
     existing = db.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == candidate.id).with_for_update())
     if existing is not None:
+        question = db.get(Question, existing.question_id, with_for_update=True, populate_existing=True)
+        if question is None:
+            raise PublishingError("published question is unavailable")
+        if content_hash_of(question) != content_hash_of(candidate):
+            raise PublishingError("published question content hash conflict")
+        candidate.status = CandidateStatus.approved
         return Publication(existing.question_id, existing)
     figures = validate_question_figures_sync(
         db,
@@ -140,3 +165,108 @@ def _paper_question(db: Session, candidate, paper_id: uuid.UUID, job_id: uuid.UU
 
 def _audit(db: Session, candidate, paper_id, job_id, action, review_policy_version, evidence, question_id=None) -> None:
     db.add(AuditEvent(entity_type="question_candidate", entity_id=candidate.id, action=action, actor_role="system", evidence=evidence, import_job_id=job_id, candidate_id=candidate.id, question_id=question_id, paper_id=paper_id, review_policy_version=review_policy_version))
+
+
+def _require_mineru_approval(candidate, kind: str, approval: dict | None) -> None:
+    expected = "duplicate" if kind == "duplicate" else "approve"
+    if not isinstance(approval, dict) or approval.get("decision") != expected:
+        raise PublishingError("human approval is required")
+    actor = str(approval.get("actor_user_id") or "")
+    if not actor or actor in {"system", "None"}:
+        raise PublishingError("human approval is required")
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if approval.get("bundle_hash") != evidence.get("bundle_hash"):
+        raise PublishingError("human approval does not match source bundle")
+    expected_hash = evidence.get("content_hash") or content_hash_of(candidate)
+    if approval.get("content_hash") != expected_hash:
+        raise PublishingError("human approval does not match candidate content")
+    try:
+        approved_version = int(approval.get("candidate_version"))
+    except (TypeError, ValueError) as exc:
+        raise PublishingError("human approval does not match candidate version") from exc
+    if approved_version != int(candidate.version):
+        raise PublishingError("human approval does not match candidate version")
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _publish_job(db, job_id):
+    return db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+
+
+def _mineru_evidence_present(candidate) -> bool:
+    evidence = getattr(candidate, "split_evidence", None)
+    if not isinstance(evidence, dict):
+        return False
+    key = evidence.get("question_key")
+    bundle_hash = evidence.get("bundle_hash")
+    return isinstance(key, str) and bool(key) and isinstance(bundle_hash, str) and _HASH_RE.fullmatch(bundle_hash) is not None
+
+
+def _require_mineru_source(db, job, candidate) -> None:
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    regions = job.stage_outputs.get("regions") if isinstance(getattr(job, "stage_outputs", None), dict) else None
+    if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
+        raise PublishingError("human approval does not match confirmed source")
+    bundles = regions.get("bundles") if isinstance(regions.get("bundles"), dict) else {}
+    if bundles.get("active") is False:
+        raise PublishingError("human approval does not match confirmed source")
+    questions = bundles.get("questions") if isinstance(bundles.get("questions"), dict) else {}
+    entry = questions.get(evidence.get("question_key"))
+    if not isinstance(entry, dict) or entry.get("bundle_hash") != evidence.get("bundle_hash"):
+        raise PublishingError("human approval does not match confirmed source")
+    materials = evidence.get("materials")
+    images = materials.get("image_sha256") if isinstance(materials, dict) else None
+    pdf_sha = materials.get("crop_pdf_sha256") if isinstance(materials, dict) else None
+    if (
+        not isinstance(pdf_sha, str)
+        or _HASH_RE.fullmatch(pdf_sha) is None
+        or not isinstance(images, list)
+        or not images
+        or any(not isinstance(item, str) or _HASH_RE.fullmatch(item) is None for item in images)
+    ):
+        raise PublishingError("human approval does not match source materials")
+    if "figure_asset_missing" in (evidence.get("problems") or []):
+        raise PublishingError("source figure asset is missing")
+    refs = evidence.get("figure_refs") or []
+    if not isinstance(refs, list):
+        raise PublishingError("source figure asset is missing")
+    for ref in refs:
+        if not isinstance(ref, dict) or not ref.get("artifact_id"):
+            raise PublishingError("source figure asset is missing")
+    figures = validate_question_figures_sync(db, candidate.figures, import_job_id=candidate.import_job_id)
+    owned = {item["artifact_id"] for item in figures or []}
+    for ref in refs:
+        if str(ref["artifact_id"]) not in owned:
+            raise PublishingError("source figure asset is missing")
+        _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
+
+
+def _assert_source_asset(db, candidate, ref, bundle_hash) -> None:
+    try:
+        artifact_id = uuid.UUID(str(ref["artifact_id"]))
+    except (TypeError, ValueError) as exc:
+        raise PublishingError("source figure asset is missing") from exc
+    artifact = db.get(ProcessingArtifact, artifact_id)
+    if artifact is None or getattr(artifact, "import_job_id", None) != candidate.import_job_id:
+        raise PublishingError("source figure asset is missing")
+    if getattr(artifact, "artifact_type", None) not in {"question_figure", "mineru_image"}:
+        raise PublishingError("source figure asset is missing")
+    file_rec = db.get(File, getattr(artifact, "file_id", None))
+    if file_rec is None or not str(getattr(file_rec, "mime_type", "")).startswith("image/"):
+        raise PublishingError("source figure asset is missing")
+    if artifact.artifact_type == "mineru_image":
+        return
+    metadata = artifact.artifact_metadata if isinstance(getattr(artifact, "artifact_metadata", None), dict) else {}
+    size = getattr(file_rec, "size_bytes", None)
+    if (
+        metadata.get("derived_from") != "confirmed_part_png"
+        or metadata.get("bundle_hash") != bundle_hash
+        or not metadata.get("source_part_id")
+        or metadata.get("source_part_id") != ref.get("source_part_id")
+        or getattr(artifact, "checksum", None) != getattr(file_rec, "sha256", None)
+        or type(size) is not int
+        or size < 1
+        or size > MAX_IMAGE_BYTES
+    ):
+        raise PublishingError("source figure asset is missing")
+
