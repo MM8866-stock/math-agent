@@ -3,16 +3,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto } from '@/lib/api'
-import { approveCandidate, batchReviews, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, updateCandidate } from '@/lib/api'
+import { approveCandidate, batchReviews, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, supplementCandidateFigure, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
 import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
-import { SourceBundleViewer } from './SourceBundleViewer'
-import { evidenceProblems, sourceReviewMode } from './sourceReview'
+import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
+import { evidenceProblems, reopenCropRequested, reviewTokens, sourceReviewMode } from './sourceReview'
 
+interface BatchSnapshotItem {
+  id: string
+  version: number
+  question_version?: number
+  bundle_hash?: string
+  content_hash?: string
+  mode: 'legacy' | 'confirmed'
+  label: string
+}
+
+type BatchCheck =
+  | { status: 'checking' }
+  | { status: 'blocked'; reason: string }
+  | { status: 'ready'; items: BatchSnapshotItem[] }
+
+const CROP_REOPEN_MESSAGE = '裁剪范围超出已确认片段，请回到第一次裁剪审核重开。当前页不会修改原确认包。'
 
 export function ReviewWorkbench() {
   const user = useCurrentUser()
@@ -37,9 +53,12 @@ export function ReviewWorkbench() {
   const [conflictOpen, setConflictOpen] = useState(false)
   const [submissionDisabled, setSubmissionDisabled] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
+  const [sourceGate, setSourceGate] = useState<{ identity: string; ready: boolean; reason: string | null }>({ identity: '', ready: false, reason: null })
+  const [batchCheck, setBatchCheck] = useState<BatchCheck | null>(null)
   const selectedIdRef = useRef<string | null>(null)
   const queueRequestRef = useRef(0)
   const contextRequestRef = useRef(0)
+  const batchRequestRef = useRef(0)
 
   const dirty = draft ? serializeDraft(draft) !== baseline : false
   const repaired = baseline !== '' && baseline !== storedBaseline
@@ -154,6 +173,74 @@ export function ReviewWorkbench() {
     return items[index + 1]?.id || items[0]?.id || null
   }, [items, selectedId])
   const selectedItems = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds])
+  const sourceIdentity = `${context?.candidate.id ?? ''}:${context?.candidate.bundle_hash ?? ''}:${context?.candidate.content_hash ?? ''}`
+  const sourceReady = sourceGate.identity === sourceIdentity && sourceGate.ready
+  const sourceBlockReason = sourceGate.identity === sourceIdentity ? sourceGate.reason : null
+  const reviewDecision = context ? reviewTokens(context.candidate) : null
+  const approveBlockedReason = !reviewDecision || reviewDecision.kind === 'legacy'
+    ? null
+    : reviewDecision.kind === 'incomplete'
+      ? '材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。'
+      : dirty
+        ? '还有未保存的修改，不能批准。请先保存；保存后会重新加载当前内容摘要，并保留你的编辑。'
+        : sourceReady
+          ? null
+          : (sourceBlockReason || '确认材料没有加载完成，不能据此通过。')
+
+  const onSourceReadiness = useCallback((readiness: SourceReadiness) => {
+    setSourceGate({ identity: sourceIdentity, ready: readiness.ready, reason: readiness.reason })
+  }, [sourceIdentity])
+
+  const beginBatch = (action: ReviewBatchDto['action']) => {
+    setBatchAction(action)
+    setBatchReason('')
+    setError(null)
+    const request = ++batchRequestRef.current
+    if (action === 'delete') {
+      setBatchCheck(null)
+      return
+    }
+    setBatchCheck({ status: 'checking' })
+    const currentItems = selectedItems
+    void (async () => {
+      try {
+        const ready: BatchSnapshotItem[] = []
+        for (const item of currentItems) {
+          const loaded = await getReviewContext(item.id)
+          if (request !== batchRequestRef.current) return
+          const decision = reviewTokens(loaded.candidate)
+          const formalVersion = loaded.formal_question?.version
+          const listedFormal = item.question_version ?? undefined
+          const drifted = loaded.candidate.version !== item.version
+            || (listedFormal !== undefined && formalVersion !== listedFormal)
+          if (drifted || decision.kind === 'incomplete') {
+            if (request === batchRequestRef.current) {
+              setBatchCheck({
+                status: 'blocked',
+                reason: '有题目无法安全核对当前版本或确认材料。请逐题审核。不会自动改正文稿，也不会改用未经你确认的新版本。',
+              })
+            }
+            return
+          }
+          ready.push({
+            id: item.id,
+            version: loaded.candidate.version,
+            ...(formalVersion !== undefined || listedFormal !== undefined ? { question_version: formalVersion ?? listedFormal } : {}),
+            ...(decision.kind === 'confirmed' ? { bundle_hash: decision.bundleHash, content_hash: decision.contentHash, mode: 'confirmed' as const } : { mode: 'legacy' as const }),
+            label: item.stem_text,
+          })
+        }
+        if (request === batchRequestRef.current) setBatchCheck({ status: 'ready', items: ready })
+      } catch (checkError) {
+        if (request === batchRequestRef.current) {
+          setBatchCheck({
+            status: 'blocked',
+            reason: `没能逐题核对审核版本：${toErrorView(checkError).message} 请逐题审核，不会自动提交。`,
+          })
+        }
+      }
+    })()
+  }
 
   const toggleSelected = (candidateId: string) => {
     setSelectedIds((current) => {
@@ -172,23 +259,36 @@ export function ReviewWorkbench() {
     if (!batchAction || !selectedItems.length) return
     if (batchAction === 'reject' && !batchReason.trim()) return
     if (batchAction === 'delete' && selectedItems.some((item) => item.review_route !== 'required')) return
+    if ((batchAction === 'approve' || batchAction === 'reject') && batchCheck?.status !== 'ready') return
     const action = batchAction
-    const count = selectedItems.length
+    const payloadItems = action === 'delete'
+      ? selectedItems.map((item) => ({
+        id: item.id,
+        version: item.version,
+        question_version: item.question_version ?? undefined,
+      }))
+      : batchCheck?.status === 'ready'
+        ? batchCheck.items.map((item) => ({
+          id: item.id,
+          version: item.version,
+          ...(item.question_version !== undefined ? { question_version: item.question_version } : {}),
+          ...(item.bundle_hash && item.content_hash ? { bundle_hash: item.bundle_hash, content_hash: item.content_hash } : {}),
+        }))
+        : []
+    if (!payloadItems.length) return
+    const count = payloadItems.length
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
       await batchReviews({
         action,
-        items: selectedItems.map((item) => ({
-          id: item.id,
-          version: item.version,
-          question_version: item.question_version ?? undefined,
-        })),
+        items: payloadItems,
         reason: action === 'reject' ? batchReason.trim() : undefined,
       })
       setBatchAction(null)
       setBatchReason('')
+      setBatchCheck(null)
       const nextPage = Math.min(filters.page ?? 1, Math.max(1, Math.ceil((pagination.total - count) / pagination.pageSize)))
       const nextFilters = { ...filters, page: nextPage }
       setFilters(nextFilters)
@@ -199,6 +299,7 @@ export function ReviewWorkbench() {
       if (view.conflict) {
         setBatchAction(null)
         setBatchReason('')
+        setBatchCheck(null)
         await loadQueue(filters)
         setError('选中题目已发生变化，列表已刷新，请重新选择。')
       } else setError(view.message)
@@ -214,15 +315,26 @@ export function ReviewWorkbench() {
     setSubmissionDisabled(true)
   }
 
+  const keepSavedDraft = (candidateId: string, candidate: CandidateDto, snapshot: CandidateDraft) => {
+    setContext((current) => current && current.candidate.id === candidateId ? { ...current, candidate } : current)
+    setDraft(snapshot)
+    const serialized = serializeDraft(snapshot)
+    setBaseline(serialized)
+    setStoredBaseline(serialized)
+  }
+
   const save = async () => {
     if (!context || !draft) return null
     const candidateId = context.candidate.id
+    const snapshot = draft
+    const before = reviewTokens(context.candidate)
     setBusy(true)
     setError(null)
     try {
-      const candidate = await updateCandidate(candidateId, toPatch(draft, context.candidate.version))
+      const candidate = await updateCandidate(candidateId, toPatch(snapshot, context.candidate.version))
       if (selectedIdRef.current !== candidateId) return null
-      applyCandidate(candidate)
+      if (before.kind === 'confirmed' || reviewTokens(candidate).kind === 'confirmed') keepSavedDraft(candidateId, candidate, snapshot)
+      else applyCandidate(candidate)
       return candidate
     } catch (saveError) {
       if (selectedIdRef.current !== candidateId) return null
@@ -251,18 +363,37 @@ export function ReviewWorkbench() {
   }
 
   const approve = async () => {
-    if (!context) return
+    if (!context || !draft) return
     const candidateId = context.candidate.id
+    const decision = reviewTokens(context.candidate)
+    if (decision.kind === 'incomplete') {
+      setError('材料摘要不完整，不能据此通过。')
+      return
+    }
+    if (decision.kind === 'confirmed' && serializeDraft(draft) !== baseline) {
+      setError('还有未保存的修改，不能批准。请先保存；保存后会重新加载当前内容摘要，并保留你的编辑。')
+      return
+    }
+    if (decision.kind === 'confirmed' && !sourceReady) {
+      setError(sourceBlockReason || '确认材料没有加载完成，不能据此通过。')
+      return
+    }
     const questionVersion = context.formal_question?.version
-    const candidate = await persistIfNeeded()
+    const candidate = decision.kind === 'confirmed' ? context.candidate : await persistIfNeeded()
     if (!candidate || candidate.id !== candidateId) return
     if (selectedIdRef.current !== candidateId) return
+    const approved = reviewTokens(candidate)
+    if (approved.kind === 'incomplete') {
+      setError('材料摘要不完整，不能据此通过。')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
       await approveCandidate(candidateId, {
         version: candidate.version,
         question_version: questionVersion,
+        ...(approved.kind === 'confirmed' ? { bundle_hash: approved.bundleHash, content_hash: approved.contentHash } : {}),
       })
       if (selectedIdRef.current === candidateId) await finishCurrent()
     } catch (approveError) {
@@ -278,11 +409,20 @@ export function ReviewWorkbench() {
   const linkDuplicate = async (questionId: string) => {
     if (!context) return
     const candidateId = context.candidate.id
+    const decision = reviewTokens(context.candidate)
+    if (decision.kind === 'incomplete') {
+      setError('材料摘要不完整，不能提交审核结论。')
+      return
+    }
     const version = context.candidate.version
     setBusy(true)
     setError(null)
     try {
-      await linkDuplicateCandidate(candidateId, { version, question_id: questionId })
+      await linkDuplicateCandidate(candidateId, {
+        version,
+        question_id: questionId,
+        ...(decision.kind === 'confirmed' ? { bundle_hash: decision.bundleHash, content_hash: decision.contentHash } : {}),
+      })
       if (selectedIdRef.current !== candidateId) return
       setDuplicateOpen(false)
       await finishCurrent()
@@ -299,16 +439,81 @@ export function ReviewWorkbench() {
   const reject = async (reason: string) => {
     if (!context) return
     const candidateId = context.candidate.id
+    const decision = reviewTokens(context.candidate)
+    if (decision.kind === 'incomplete') {
+      setError('材料摘要不完整，不能提交审核结论。')
+      return
+    }
     const version = context.candidate.version
     setBusy(true)
     setError(null)
     try {
-      await rejectCandidate(candidateId, { version, reason })
+      await rejectCandidate(candidateId, {
+        version,
+        reason,
+        ...(decision.kind === 'confirmed' ? { bundle_hash: decision.bundleHash, content_hash: decision.contentHash } : {}),
+      })
       if (selectedIdRef.current === candidateId) await finishCurrent()
     } catch (rejectError) {
       if (selectedIdRef.current !== candidateId) return
       const view = toErrorView(rejectError)
       if (view.conflict) await handleConflict()
+      else setError(view.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitSupplement = async (request: { sourcePartId: string; rect: [number, number, number, number]; reason: string }) => {
+    if (!context || !draft) return
+    const candidateId = context.candidate.id
+    const decision = reviewTokens(context.candidate)
+    if (decision.kind !== 'confirmed') return
+    if (serializeDraft(draft) !== baseline) {
+      setError('还有未保存的修改。请先保存，再补图；未保存的内容不会被覆盖。')
+      return
+    }
+    const snapshot = draft
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await supplementCandidateFigure(candidateId, {
+        version: context.candidate.version,
+        source_part_id: request.sourcePartId,
+        rect: request.rect,
+        reason: request.reason,
+        bundle_hash: decision.bundleHash,
+      })
+      if (selectedIdRef.current !== candidateId) return
+      try {
+        const refreshed = await getReviewContext(candidateId)
+        if (selectedIdRef.current !== candidateId) return
+        if (refreshed.candidate.version !== result.version || refreshed.candidate.content_hash !== result.content_hash) {
+          keepSavedDraft(candidateId, {
+            ...refreshed.candidate,
+            version: result.version,
+            bundle_hash: result.bundle_hash,
+            content_hash: result.content_hash,
+          }, snapshot)
+          setError('配图已保存，但加载到的题目不是这次补图后的版本。请重新打开后再审核，不会沿用旧的批准信息。')
+          return
+        }
+        keepSavedDraft(candidateId, refreshed.candidate, snapshot)
+        setNotice('已补上配图，并撤销了原来的批准信息。请按新的内容摘要重新审核；这还不是正式入库。')
+      } catch (reloadError) {
+        keepSavedDraft(candidateId, {
+          ...context.candidate,
+          version: result.version,
+          bundle_hash: result.bundle_hash,
+          content_hash: result.content_hash ?? '',
+        }, snapshot)
+        setError(`配图已保存，但新版本没有加载完成，不能沿用旧的批准信息。${toErrorView(reloadError).message}`)
+      }
+    } catch (supplementError) {
+      if (selectedIdRef.current !== candidateId) return
+      const view = toErrorView(supplementError)
+      if (reopenCropRequested(view.details)) setError(CROP_REOPEN_MESSAGE)
+      else if (view.conflict) await handleConflict()
       else setError(view.message)
     } finally {
       setBusy(false)
@@ -328,6 +533,19 @@ export function ReviewWorkbench() {
     void loadQueue(pagedFilters)
   }
 
+  const batchCopy = batchAction === 'delete'
+    ? '将永久删除选中的未入库候选题，此操作不可撤销。'
+    : batchCheck?.status === 'blocked'
+      ? batchCheck.reason
+      : batchCheck?.status === 'checking' || (batchAction === 'approve' || batchAction === 'reject') && !batchCheck
+        ? '正在逐题核对当前版本和材料摘要。此过程不会修改文稿，也不会在确认前提交。'
+        : batchCheck?.status === 'ready' && batchCheck.items.some((item) => item.mode === 'confirmed')
+          ? '下面是刚才逐题核对到的版本和摘要。确认后只提交这份快照，不会自动改正文稿，也不会再偷偷换成更新的版本。没有确认材料摘要的题目仍沿用原来的审核。'
+          : batchAction === 'approve'
+            ? '将按当前题目内容逐题入库或完成复核。'
+            : '选中题目将退出审核队列。'
+  const batchNeedsCheck = batchAction === 'approve' || batchAction === 'reject'
+
   return (
     <main className="w-full p-4 sm:p-6">
       <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -345,6 +563,9 @@ export function ReviewWorkbench() {
             <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">选择题目 · 批量处理</button>
             <span className="text-xs text-slate-500">本页第 {items.findIndex((item) => item.id === selectedId) + 1} / {items.length} 题</span>
           </div>
+          {reviewDecision && reviewDecision.kind !== 'legacy' ? (
+            <p role="note" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-950">自动处理完成只表示这道题进入人工题目审核，还没有正式入库。在这批活动候选都有明确结论之前，已有正式结果仍然有效。模型没有自动校对完成。</p>
+          ) : null}
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start">
             {context && draft ? (
               <CandidateEditor
@@ -355,6 +576,7 @@ export function ReviewWorkbench() {
                 busy={busy}
                 submissionDisabled={submissionDisabled}
                 error={error}
+                approveBlockedReason={approveBlockedReason}
                 onDraftChange={setDraft}
                 onSave={() => void save()}
                 onApprove={() => void approve()}
@@ -370,6 +592,10 @@ export function ReviewWorkbench() {
                 bundleHash={context.candidate.bundle_hash}
                 contentHash={context.candidate.content_hash}
                 problems={evidenceProblems(context.candidate.split_evidence)}
+                onReadiness={onSourceReadiness}
+                onSupplement={(request) => void submitSupplement(request)}
+                supplementDisabled={busy || dirty}
+                supplementNote={dirty ? '还有未保存的修改。请先保存，再补图；未保存的内容不会被覆盖。' : null}
               />
             ) : context && sourceReviewMode(context.candidate) === 'incomplete' ? (
               <section aria-label="确认材料对照" role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。</section>
@@ -401,7 +627,7 @@ export function ReviewWorkbench() {
             onSelect={requestMove}
             onToggle={toggleSelected}
             onToggleAll={toggleAll}
-            onBatchAction={(action) => { setBatchAction(action); setBatchReason(''); setError(null) }}
+            onBatchAction={beginBatch}
           />
         </>
       )}
@@ -412,9 +638,19 @@ export function ReviewWorkbench() {
             <h2 id="batch-title" className="text-lg font-semibold text-slate-950">
               {batchAction === 'approve' ? '批量通过' : batchAction === 'reject' ? '批量拒绝' : '批量删除'} {selectedItems.length} 道题
             </h2>
-            <p className="mt-3 text-sm text-slate-600">
-              {batchAction === 'delete' ? '将永久删除选中的未入库候选题，此操作不可撤销。' : batchAction === 'approve' ? '将按当前题目内容逐题入库或完成复核。' : '选中题目将退出审核队列。'}
-            </p>
+            <div className="mt-3 space-y-2 text-sm text-slate-600">
+              <p>{batchCopy}</p>
+              {batchCheck?.status === 'ready' ? (
+                <ul aria-label="批量核对快照" className="max-h-40 space-y-1 overflow-auto text-xs">
+                  {batchCheck.items.map((item) => (
+                    <li key={item.id}>
+                      {item.label} · v{item.version}
+                      {item.mode === 'confirmed' && item.bundle_hash && item.content_hash ? ` · 材料 ${item.bundle_hash.slice(0, 12)} · 内容 ${item.content_hash.slice(0, 12)}` : ' · 沿用原审核'}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
             {error ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
             {batchAction === 'reject' ? (
               <label className="mt-4 grid gap-1.5 text-sm font-medium text-slate-700">
@@ -423,8 +659,8 @@ export function ReviewWorkbench() {
               </label>
             ) : null}
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" disabled={busy} onClick={() => setBatchAction(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
-              <button type="button" disabled={busy || !selectedItems.length || (batchAction === 'reject' && !batchReason.trim())} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
+              <button type="button" disabled={busy} onClick={() => { batchRequestRef.current += 1; setBatchAction(null) }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
+              <button type="button" disabled={busy || !selectedItems.length || (batchAction === 'reject' && !batchReason.trim()) || (batchNeedsCheck && batchCheck?.status !== 'ready')} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
                 {busy ? '处理中' : batchAction === 'approve' ? '确认通过' : batchAction === 'reject' ? '确认拒绝' : '确认删除'}
               </button>
             </div>

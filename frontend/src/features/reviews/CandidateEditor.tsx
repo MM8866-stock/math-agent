@@ -27,6 +27,7 @@ interface CandidateEditorProps {
   onDuplicate: () => void
   onReject: (reason: string) => void
   onNext: () => void
+  approveBlockedReason?: string | null
 }
 
 const OPTION_LABELS = 'ABCDEFGH'
@@ -44,6 +45,7 @@ export function CandidateEditor({
   onDuplicate,
   onReject,
   onNext,
+  approveBlockedReason = null,
 }: CandidateEditorProps) {
   const [expanded, setExpanded] = useState(false)
   const [rejecting, setRejecting] = useState(false)
@@ -143,8 +145,9 @@ export function CandidateEditor({
       ) : null}
 
       <div className="mt-6 grid gap-2 sm:grid-cols-2">
+        {approveBlockedReason ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 sm:col-span-2">{approveBlockedReason}</p> : null}
         <button type="button" disabled={disabled || !draft.stem.trim()} onClick={onSave} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">{busy ? '处理中' : '保存修改'}</button>
-        <button type="button" disabled={disabled || !draft.stem.trim()} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
+        <button type="button" disabled={disabled || !draft.stem.trim() || Boolean(approveBlockedReason)} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
         <button type="button" disabled={disabled} onClick={onDuplicate} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">关联相似题</button>
         <button type="button" disabled={disabled} onClick={() => setRejecting(true)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-50">拒绝候选</button>
         <button type="button" disabled={busy} onClick={onNext} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium sm:col-span-2">下一题</button>

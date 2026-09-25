@@ -128,3 +128,22 @@ export function pageRectFromImageBox(
 function roundUnit(value: number): number {
   return Math.round(Math.min(1000, Math.max(0, value)) * 100) / 100
 }
+
+export type ReviewTokens =
+  | { kind: 'legacy' }
+  | { kind: 'incomplete' }
+  | { kind: 'confirmed'; bundleHash: string; contentHash: string }
+
+export function reviewTokens(candidate: Pick<CandidateDto, 'bundle_hash' | 'content_hash'>): ReviewTokens {
+  const mode = sourceReviewMode(candidate)
+  if (mode === 'legacy') return { kind: 'legacy' }
+  if (mode !== 'confirmed') return { kind: 'incomplete' }
+  const hashes = confirmedSourceHashes(candidate)
+  if (!hashes) return { kind: 'incomplete' }
+  return { kind: 'confirmed', bundleHash: hashes.bundleHash, contentHash: hashes.contentHash }
+}
+
+export function reopenCropRequested(details: unknown): boolean {
+  return typeof details === 'object' && details !== null && !Array.isArray(details)
+    && (details as { reopen_crop?: unknown }).reopen_crop === true
+}

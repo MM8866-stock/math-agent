@@ -1,0 +1,438 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
+import { reviewTokens } from '@/features/reviews/sourceReview'
+import { server } from '../msw/server'
+
+const BASE = 'http://localhost:3000/api/v1'
+const BUNDLE = 'a'.repeat(64)
+const CONTENT = 'b'.repeat(64)
+const NEXT = 'c'.repeat(64)
+const CROP = '裁剪范围超出已确认片段，请回到第一次裁剪审核重开。当前页不会修改原确认包。'
+
+function candidate(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'candidate-1',
+    status: 'review_required',
+    question_type: 'choice',
+    stem_text: '已知集合 A…',
+    options_json: ['1', '2'],
+    answer_text: 'A',
+    solution_text: '解析正文',
+    formulas: null,
+    figures: [],
+    content_fingerprint: 'd'.repeat(64),
+    embedding_status: 'ready',
+    version: 1,
+    hard_gate_failed: true,
+    duplicate_of_question_id: null,
+    question_no: '12',
+    page_range: { start: 1, end: 1 },
+    markdown_span: { start: 0, end: 20 },
+    block_ids: ['block-1'],
+    split_evidence: { problems: [] },
+    duplicate_evidence: null,
+    bundle_hash: BUNDLE,
+    content_hash: CONTENT,
+    ...overrides,
+  }
+}
+
+function reviewContext(overrides: Record<string, unknown> = {}) {
+  return {
+    candidate: candidate(overrides),
+    paper: { id: 'paper-1', paper_title: '2026年徐汇期末', standard_file_id: null },
+    formal_question: null,
+    source: { page_range: { start: 1, end: 1 }, markdown_span: { start: 0, end: 20 }, block_ids: ['block-1'] },
+    relation_id: null,
+  }
+}
+
+function comparison(contentHash = CONTENT) {
+  return {
+    candidate_id: 'candidate-1',
+    version: contentHash === NEXT ? 2 : 1,
+    question_key: 'q0001',
+    bundle_hash: BUNDLE,
+    content_hash: contentHash,
+    input_fingerprint: 'f'.repeat(64),
+    region_revision: 4,
+    bound_region_revision: 4,
+    crop_pdf_path: '/api/v1/question-candidates/candidate-1/source-materials/pdf',
+    crop_pdf_sha256: 'e'.repeat(64),
+    parts: [
+      {
+        part_id: 'stem-1',
+        role: 'question',
+        page_no: 2,
+        rect: [10, 20, 400, 300],
+        image_sha256: '1'.repeat(64),
+        image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/stem-1',
+        page_preview_path: '/api/v1/imports/job-1/pages/2/preview',
+      },
+    ],
+    field_refs: { stem_markdown: ['stem-1'], answer: [], solution: [] },
+    figure_assets: [],
+    answer_state: 'source_absent',
+    solution_state: 'not_selected',
+  }
+}
+
+describe('第二次审核动作', () => {
+  let contentHash = CONTENT
+  const calls: Array<{ method: string; url: string; body: unknown }> = []
+
+  beforeEach(() => {
+    contentHash = CONTENT
+    calls.length = 0
+    if (typeof URL.createObjectURL !== 'function') URL.createObjectURL = () => ''
+    if (typeof URL.revokeObjectURL !== 'function') URL.revokeObjectURL = () => {}
+    let serial = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:review-${serial++}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    server.use(
+      http.get(`${BASE}/reviews`, () => HttpResponse.json({
+        items: [{
+          id: 'candidate-1',
+          review_route: 'required',
+          status: 'review_required',
+          question_type: 'choice',
+          stem_text: '已知集合 A…',
+          question_no: '12',
+          paper_id: 'paper-1',
+          paper_title: '2026年徐汇期末',
+          question_id: null,
+          quality_status: null,
+          version: 1,
+        }],
+        total: 1,
+        page: 1,
+        page_size: 20,
+      })),
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }))),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison(contentHash))),
+      http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, () => new HttpResponse(new Blob(['pdf']))),
+      http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, () => new HttpResponse(new Blob(['png']))),
+      http.get(`${BASE}/imports/:jobId/pages/:page/preview`, () => new HttpResponse(new Blob(['page']))),
+      http.post(`${BASE}/question-candidates/:id/approve`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({ id: 'question-1', question_number: 12, question_type: 'choice', stem_text: '已知集合 A…', options_json: null, answer_text: null, solution_text: null, quality_status: 'active', version: 1 })
+      }),
+      http.post(`${BASE}/question-candidates/:id/reject`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json(candidate())
+      }),
+      http.post(`${BASE}/question-candidates/:id/link-duplicate`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json(candidate())
+      }),
+      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
+        const body = await request.json() as { stem_text?: string; version?: number }
+        calls.push({ method: 'PATCH', url: request.url, body })
+        contentHash = NEXT
+        return HttpResponse.json(candidate({ version: (body.version ?? 1) + 1, stem_text: body.stem_text, content_hash: NEXT }))
+      }),
+      http.post(`${BASE}/question-candidates/:id/figures`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        contentHash = NEXT
+        return HttpResponse.json({
+          artifact_id: 'artifact-1',
+          path: '/api/v1/question-candidates/candidate-1/figures/artifact-1',
+          sha256: '9'.repeat(64),
+          content_hash: NEXT,
+          bundle_hash: BUNDLE,
+          version: 2,
+        })
+      }),
+      http.post(`${BASE}/reviews/batch`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({ action: 'approve', processed: 1 })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('区分摘要齐全、缺失和历史题目', () => {
+    expect(reviewTokens({ bundle_hash: BUNDLE, content_hash: CONTENT })).toEqual({ kind: 'confirmed', bundleHash: BUNDLE, contentHash: CONTENT })
+    expect(reviewTokens({})).toEqual({ kind: 'legacy' })
+    expect(reviewTokens({ bundle_hash: BUNDLE, content_hash: null })).toEqual({ kind: 'incomplete' })
+  })
+
+  it('新版批准提交当前展示的版本和两份摘要，并标明尚未正式入库', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByText('答案：原卷没有')).toBeVisible()
+    expect(screen.getByText('解析：未纳入')).toBeVisible()
+    expect(screen.getByRole('note')).toHaveTextContent('还没有正式入库')
+    expect(screen.getByRole('note')).toHaveTextContent('模型没有自动校对完成')
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    const body = calls.find((call) => call.url.endsWith('/approve'))?.body as Record<string, unknown>
+    expect(body).toMatchObject({ version: 1, bundle_hash: BUNDLE, content_hash: CONTENT })
+    expect(calls.some((call) => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('未保存编辑不能批准；保存后沿用新内容摘要并保留编辑', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    const stem = await screen.findByLabelText('题干')
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.type(stem, '已改')
+
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+    expect(screen.getByText(/还有未保存的修改，不能批准/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+
+    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('已知集合 A…已改'))
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    const patch = calls.find((call) => call.method === 'PATCH')?.body as Record<string, unknown>
+    const approved = calls.find((call) => call.url.endsWith('/approve'))?.body as Record<string, unknown>
+    expect(patch.version).toBe(1)
+    expect(approved).toMatchObject({ version: 2, bundle_hash: BUNDLE, content_hash: NEXT })
+    expect(approved.content_hash).not.toBe(CONTENT)
+  })
+
+  it('批准遇到 409 时提示刷新冲突，遇到 403 时不假装成功', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post(`${BASE}/question-candidates/:id/approve`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: 'Question candidate content hash conflict' } }, { status: 409 })
+      }),
+    )
+    render(<ReviewWorkbench />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+
+    expect(await screen.findByText('候选题已被其他操作更新')).toBeVisible()
+    expect(calls.filter((call) => call.url.endsWith('/approve'))).toHaveLength(1)
+
+    server.use(
+      http.post(`${BASE}/question-candidates/:id/approve`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({ error: { code: 'PERMISSION_DENIED', message: 'denied' } }, { status: 403 })
+      }),
+    )
+    render(<ReviewWorkbench />)
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '通过并保存' })[1]).toBeEnabled())
+    await user.click(screen.getAllByRole('button', { name: '通过并保存' })[1])
+
+    expect(await screen.findByText('当前账号没有执行此操作的权限。')).toBeVisible()
+    expect(screen.getAllByLabelText('题干')[1]).toHaveValue('已知集合 A…')
+  })
+
+  it('拒绝和重复关联也提交当前摘要', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/questions/target-question`, () => HttpResponse.json({
+        id: 'target-question',
+        question_number: 99,
+        question_type: 'choice',
+        stem_text: '真正的重复目标题',
+        quality_status: 'active',
+        subject: 'math',
+        stage: null,
+        grade: null,
+        difficulty_score: null,
+        difficulty_label: null,
+        paper_count: 1,
+        version: 1,
+        created_at: '2026-07-12T00:00:00Z',
+        updated_at: '2026-07-12T00:00:00Z',
+      })),
+    )
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
+    await user.type(screen.getByLabelText('拒绝原因'), '原卷对不上')
+    await user.click(screen.getByRole('button', { name: '确认拒绝' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/reject'))).toBe(true))
+    expect(calls.find((call) => call.url.endsWith('/reject'))?.body).toMatchObject({
+      version: 1,
+      bundle_hash: BUNDLE,
+      content_hash: CONTENT,
+      reason: '原卷对不上',
+    })
+
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '关联相似题' }))
+    await user.type(screen.getByLabelText('目标题目 UUID'), 'target-question')
+    await user.click(screen.getByRole('button', { name: '查询题目' }))
+    await user.click(await screen.findByRole('button', { name: '确认关联重复题' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/link-duplicate'))).toBe(true))
+    expect(calls.find((call) => call.url.endsWith('/link-duplicate'))?.body).toMatchObject({
+      version: 1,
+      question_id: 'target-question',
+      bundle_hash: BUNDLE,
+      content_hash: CONTENT,
+    })
+  })
+
+  it('补图只接受确认片段内的范围和理由，成功后改用新摘要', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    await screen.findByRole('img', { name: '补图选框 stem-1' })
+    await user.type(screen.getByLabelText('补图左边界'), '0')
+    await user.type(screen.getByLabelText('补图上边界'), '0')
+    await user.type(screen.getByLabelText('补图右边界'), '900')
+    await user.type(screen.getByLabelText('补图下边界'), '900')
+    await user.type(screen.getByLabelText('补图理由'), '补漏掉的图')
+    await user.click(screen.getByRole('button', { name: '提交补图' }))
+
+    expect(await screen.findByText(/请回到第一次裁剪审核重开/)).toBeVisible()
+    expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(false)
+
+    await user.clear(screen.getByLabelText('补图左边界'))
+    await user.clear(screen.getByLabelText('补图上边界'))
+    await user.clear(screen.getByLabelText('补图右边界'))
+    await user.clear(screen.getByLabelText('补图下边界'))
+    await user.type(screen.getByLabelText('补图左边界'), '20')
+    await user.type(screen.getByLabelText('补图上边界'), '30')
+    await user.type(screen.getByLabelText('补图右边界'), '100')
+    await user.type(screen.getByLabelText('补图下边界'), '80')
+    await user.click(screen.getByRole('button', { name: '提交补图' }))
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(true))
+    expect(calls.find((call) => call.url.endsWith('/figures'))?.body).toEqual({
+      version: 1,
+      source_part_id: 'stem-1',
+      rect: [20, 30, 100, 80],
+      reason: '补漏掉的图',
+      bundle_hash: BUNDLE,
+    })
+    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    expect(calls.find((call) => call.url.endsWith('/approve'))?.body).toMatchObject({ version: 2, content_hash: NEXT, bundle_hash: BUNDLE })
+  })
+
+  it('服务器要求重开时不修改确认包', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post(`${BASE}/question-candidates/:id/figures`, () => HttpResponse.json({
+        error: { code: 'VALIDATION_ERROR', message: 'crop exceeds', details: { reopen_crop: true } },
+      }, { status: 400 })),
+    )
+    render(<ReviewWorkbench />)
+    await screen.findByLabelText('补图左边界')
+    await user.type(screen.getByLabelText('补图左边界'), '20')
+    await user.type(screen.getByLabelText('补图上边界'), '30')
+    await user.type(screen.getByLabelText('补图右边界'), '100')
+    await user.type(screen.getByLabelText('补图下边界'), '80')
+    await user.type(screen.getByLabelText('补图理由'), '想补图')
+    await user.click(screen.getByRole('button', { name: '提交补图' }))
+    expect(await screen.findByText(CROP)).toBeVisible()
+    expect(screen.queryByText(/撤销了原来的批准信息/)).not.toBeInTheDocument()
+  })
+
+  it('补图没有权限时不假装成功', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post(`${BASE}/question-candidates/:id/figures`, () => HttpResponse.json({
+        error: { code: 'PERMISSION_DENIED', message: 'denied' },
+      }, { status: 403 })),
+    )
+    render(<ReviewWorkbench />)
+    await screen.findByLabelText('补图左边界')
+    await user.type(screen.getByLabelText('补图左边界'), '20')
+    await user.type(screen.getByLabelText('补图上边界'), '30')
+    await user.type(screen.getByLabelText('补图右边界'), '100')
+    await user.type(screen.getByLabelText('补图下边界'), '80')
+    await user.type(screen.getByLabelText('补图理由'), '想补图')
+    await user.click(screen.getByRole('button', { name: '提交补图' }))
+    expect(await screen.findByText('当前账号没有执行此操作的权限。')).toBeVisible()
+    expect(screen.queryByText(/撤销了原来的批准信息/)).not.toBeInTheDocument()
+  })
+
+  it('未保存时不能补图，也不会覆盖编辑', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    await user.type(await screen.findByLabelText('题干'), '先别丢')
+    expect(screen.getByRole('button', { name: '提交补图' })).toBeDisabled()
+    expect(screen.getByText(/请先保存，再补图/)).toBeVisible()
+    expect(screen.getByLabelText('题干')).toHaveValue('已知集合 A…先别丢')
+    expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(false)
+  })
+
+  it('材料没加载完时不能批准', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison(NEXT))),
+    )
+    render(<ReviewWorkbench />)
+    expect((await screen.findAllByText('确认材料与当前题目不一致，不能据此通过。')).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+  })
+
+  it('历史题目仍用原来源对照，批准不带摘要', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ bundle_hash: null, content_hash: null }))),
+      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
+        const body = await request.json() as { stem_text?: string; version?: number }
+        calls.push({ method: 'PATCH', url: request.url, body })
+        return HttpResponse.json(candidate({
+          version: (body.version ?? 1) + 1,
+          stem_text: body.stem_text,
+          bundle_hash: null,
+          content_hash: null,
+        }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+    expect(await screen.findByLabelText('来源对照')).toBeVisible()
+    expect(screen.queryByLabelText('确认材料对照')).not.toBeInTheDocument()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('题干'), '旧题修改')
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    const approved = calls.find((call) => call.url.endsWith('/approve'))?.body as Record<string, unknown>
+    expect(approved.version).toBe(2)
+    expect(approved.bundle_hash).toBeUndefined()
+    expect(approved.content_hash).toBeUndefined()
+  })
+
+  it('新版批量通过使用核对快照', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
+    await user.click(await screen.findByRole('checkbox', { name: /2026年徐汇期末/ }))
+    await user.click(screen.getByRole('button', { name: '批量通过' }))
+
+    expect(await screen.findByText(/不会自动改正文稿/)).toBeVisible()
+    expect(screen.getByLabelText('批量核对快照')).toHaveTextContent(`材料 ${BUNDLE.slice(0, 12)}`)
+    expect(screen.getByLabelText('批量核对快照')).toHaveTextContent(`内容 ${CONTENT.slice(0, 12)}`)
+    await user.click(screen.getByRole('button', { name: '确认通过' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(true))
+    expect(calls.find((call) => call.url.endsWith('/reviews/batch'))?.body).toMatchObject({
+      action: 'approve',
+      items: [{ id: 'candidate-1', version: 1, bundle_hash: BUNDLE, content_hash: CONTENT }],
+    })
+  })
+
+  it('核对时版本已经变化就改为逐题审核', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ version: 9 }))),
+    )
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
+    await user.click(screen.getByRole('checkbox', { name: /2026年徐汇期末/ }))
+    await user.click(screen.getByRole('button', { name: '批量通过' }))
+    expect(await screen.findByText(/请逐题审核/)).toBeVisible()
+    expect(screen.getByRole('button', { name: '确认通过' })).toBeDisabled()
+    expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(false)
+  })
+})

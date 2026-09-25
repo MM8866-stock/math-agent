@@ -15,7 +15,10 @@ import { toErrorView } from '@/lib/view-models/errors'
 import {
   comparisonAgrees,
   fieldLabel,
+  pageRectFromImageBox,
   parseOriginalPage,
+  partRect,
+  rectWithinPart,
   roleLabel,
   shortHash,
   sourceStateLabel,
@@ -29,12 +32,21 @@ export interface SourceReadiness {
   reason: string | null
 }
 
+interface SupplementRequest {
+  sourcePartId: string
+  rect: [number, number, number, number]
+  reason: string
+}
+
 interface SourceBundleViewerProps {
   candidateId: string
   bundleHash: string
   contentHash: string
   problems?: readonly string[]
   onReadiness?: (readiness: SourceReadiness) => void
+  onSupplement?: (request: SupplementRequest) => void
+  supplementDisabled?: boolean
+  supplementNote?: string | null
 }
 
 interface LoadedBundle {
@@ -52,6 +64,9 @@ export function SourceBundleViewer({
   contentHash,
   problems = [],
   onReadiness,
+  onSupplement,
+  supplementDisabled = false,
+  supplementNote = null,
 }: SourceBundleViewerProps) {
   const [attempt, setAttempt] = useState(0)
   const [failure, setFailure] = useState<string | null>(null)
@@ -167,6 +182,16 @@ export function SourceBundleViewer({
               ) : <p className="text-sm text-red-700">对应原页没有加载，不能用示意图代替。</p>}
             </figure>
           </div>
+          {onSupplement ? (
+            <PartSupplement
+              key={selected.part_id}
+              part={selected}
+              imageUrl={loaded.partUrls[selected.part_id]}
+              disabled={supplementDisabled}
+              note={supplementNote}
+              onSubmit={onSupplement}
+            />
+          ) : null}
           <div className="rounded-lg border border-slate-200 p-3">
             <h3 className="text-sm font-medium text-slate-800">逐题材料 PDF</h3>
             <iframe title="逐题材料 PDF" src={loaded.pdfUrl} className="mt-2 h-72 w-full rounded-md bg-white" />
@@ -280,4 +305,143 @@ function ownedFigurePath(candidateId: string, artifactId: string, path: string |
 
 export function selectedPart(parts: SourceComparisonPartDto[], pickedPartId: string | null): SourceComparisonPartDto | undefined {
   return parts.find((part) => part.part_id === pickedPartId) ?? parts[0]
+}
+
+const REOPEN_CROP = '这个范围超出了已确认片段。请回到第一次裁剪审核重开，当前页不会修改原确认包。'
+
+function PartSupplement({
+  part,
+  imageUrl,
+  disabled,
+  note,
+  onSubmit,
+}: {
+  part: SourceComparisonPartDto
+  imageUrl: string | undefined
+  disabled: boolean
+  note: string | null
+  onSubmit: (request: SupplementRequest) => void
+}) {
+  const bounds = partRect(part)
+  const [values, setValues] = useState<[string, string, string, string]>(['', '', '', ''])
+  const [box, setBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
+  const [reason, setReason] = useState('')
+  const [localError, setLocalError] = useState<string | null>(null)
+  const drag = useRef<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
+
+
+  const updateValue = (index: 0 | 1 | 2 | 3, value: string) => {
+    setValues((current) => {
+      const next = [...current] as [string, string, string, string]
+      next[index] = value
+      return next
+    })
+    setBox(null)
+  }
+
+  const pointOf = (event: { clientX: number; clientY: number; currentTarget: HTMLDivElement }) => {
+    const area = event.currentTarget.getBoundingClientRect()
+    if (area.width <= 0 || area.height <= 0) return null
+    return {
+      x: Math.min(100, Math.max(0, ((event.clientX - area.left) / area.width) * 100)),
+      y: Math.min(100, Math.max(0, ((event.clientY - area.top) / area.height) * 100)),
+    }
+  }
+
+  const applyDrag = (session: { start: { x: number; y: number }; current: { x: number; y: number } }) => {
+    if (!bounds) return
+    const next = {
+      x: Math.min(session.start.x, session.current.x),
+      y: Math.min(session.start.y, session.current.y),
+      width: Math.abs(session.current.x - session.start.x),
+      height: Math.abs(session.current.y - session.start.y),
+    }
+    setBox(next)
+    if (next.width < 1 || next.height < 1) return
+    const page = pageRectFromImageBox(bounds, next)
+    if (!page) {
+      setLocalError(REOPEN_CROP)
+      return
+    }
+    setLocalError(null)
+    setValues(page.map((item) => String(item)) as [string, string, string, string])
+  }
+
+  const submit = () => {
+    const numbers = values.map((item) => Number(item))
+    const rect = numbers.length === 4 && numbers.every((item) => Number.isFinite(item))
+      ? partRect({ rect: numbers })
+      : null
+    if (!bounds || !rect || !rectWithinPart(bounds, rect)) {
+      setLocalError(REOPEN_CROP)
+      return
+    }
+    if (!reason.trim()) return
+    setLocalError(null)
+    onSubmit({ sourcePartId: part.part_id, rect, reason: reason.trim() })
+  }
+
+  return (
+    <section aria-label="受限补图" className="rounded-lg border border-slate-200 p-3">
+      <h3 className="text-sm font-medium text-slate-800">在已确认片段内补图</h3>
+      <p className="mt-1 text-xs text-slate-500">只能框选当前片段 {part.part_id} 里面的范围。越界要回到第一次裁剪审核重开，这里不会改原确认包。</p>
+      {note ? <p role="status" className="mt-2 text-xs text-amber-800">{note}</p> : null}
+      {!bounds || !imageUrl ? <p className="mt-2 text-sm text-red-700">这个片段没有可框选的图像或原页范围，不能在这里补图。</p> : (
+        <div
+          className="relative mt-3 inline-block max-w-full touch-none"
+          onPointerDown={(event) => {
+            if (disabled) return
+            const point = pointOf(event)
+            if (!point) return
+            event.currentTarget.setPointerCapture(event.pointerId)
+            drag.current = { start: point, current: point }
+            setBox({ x: point.x, y: point.y, width: 0, height: 0 })
+          }}
+          onPointerMove={(event) => {
+            if (!drag.current) return
+            const point = pointOf(event)
+            if (!point) return
+            drag.current = { ...drag.current, current: point }
+            const session = drag.current
+            setBox({
+              x: Math.min(session.start.x, session.current.x),
+              y: Math.min(session.start.y, session.current.y),
+              width: Math.abs(session.current.x - session.start.x),
+              height: Math.abs(session.current.y - session.start.y),
+            })
+          }}
+          onPointerUp={() => {
+            const session = drag.current
+            drag.current = null
+            if (session) applyDrag(session)
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer. */}
+          <img src={imageUrl} alt={`补图选框 ${part.part_id}`} className="block max-h-80 max-w-full" />
+          {box ? <div className="pointer-events-none absolute border-2 border-blue-600 bg-blue-500/20" style={{ left: `${box.x}%`, top: `${box.y}%`, width: `${box.width}%`, height: `${box.height}%` }} /> : null}
+        </div>
+      )}
+      <div className="mt-3 grid grid-cols-4 gap-2">
+        {(['补图左边界', '补图上边界', '补图右边界', '补图下边界'] as const).map((label, index) => (
+          <label key={label} className="grid gap-1 text-xs text-slate-600">
+            {label.slice(2)}
+            <input
+              aria-label={label}
+              inputMode="decimal"
+              disabled={disabled || !bounds}
+              value={values[index] ?? ''}
+              onChange={(event) => updateValue(index as 0 | 1 | 2 | 3, event.target.value)}
+              className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+            />
+          </label>
+        ))}
+      </div>
+      <label className="mt-3 grid gap-1 text-xs text-slate-600">
+        补图理由
+        <textarea aria-label="补图理由" value={reason} disabled={disabled} rows={2} maxLength={4000} onChange={(event) => setReason(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" />
+      </label>
+      {localError ? <p role="alert" className="mt-2 text-sm text-red-700">{localError}</p> : null}
+      <button type="button" disabled={disabled || !bounds || !imageUrl || !reason.trim()} onClick={submit} className="mt-3 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">提交补图</button>
+    </section>
+  )
 }
