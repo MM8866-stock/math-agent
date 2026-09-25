@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -533,5 +533,22 @@ describe('第二次审核动作', () => {
     expect(await screen.findByText(/确认材料没有就绪/)).toBeVisible()
     expect(screen.getByRole('button', { name: '确认通过' })).toBeDisabled()
     expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(false)
+  })
+
+  it('图片解码失败后不能批准，重新加载确认材料后恢复', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    const part = await screen.findByRole('img', { name: '片段 stem-1' })
+    const approve = screen.getByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+
+    fireEvent.error(part)
+
+    expect((await screen.findAllByText('有片段图像没有解码成功，不能据此通过。')).length).toBeGreaterThan(0)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled())
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: '重新加载确认材料' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
   })
 })
