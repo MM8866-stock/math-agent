@@ -39,6 +39,10 @@ interface SourceBundleViewerProps {
   bundleHash: string
   contentHash: string
   problems?: readonly string[]
+  /** 候选当前的补图资产（候选 DTO 的 figures），确认包里没有这些图。 */
+  figures?: unknown
+  /** 候选的 split_evidence，用来读取补图后的 figure_refs。 */
+  evidence?: unknown
   onReadiness?: (readiness: SourceReadiness) => void
   onSupplement?: (request: SupplementRequest) => void
   supplementDisabled?: boolean
@@ -50,6 +54,8 @@ export function SourceBundleViewer({
   bundleHash,
   contentHash,
   problems = [],
+  figures,
+  evidence,
   onReadiness,
   onSupplement,
   supplementDisabled = false,
@@ -83,7 +89,8 @@ export function SourceBundleViewer({
     const report = (readiness: SourceReadiness) => {
       if (active) readinessRef.current?.(readiness)
     }
-    void loadSourceMaterials(expected, currentProblems, controller.signal, urls)
+    // 补图资产只在候选当前 figures/figure_refs 里；确认包看不到它们，但要和确认包配图一起核对。
+    void loadSourceMaterials(expected, currentProblems, controller.signal, urls, { figures, evidence })
       .then((result) => {
         if (!active) return
         if (result.kind === 'failed') {
@@ -115,7 +122,7 @@ export function SourceBundleViewer({
       controller.abort()
       urls.forEach((url) => URL.revokeObjectURL(url))
     }
-  }, [attempt, bundleHash, candidateId, contentHash, problemKey])
+  }, [attempt, bundleHash, candidateId, contentHash, evidence, figures, problemKey])
 
   // 图片解码失败必须撤销 ready：看不到图像的确认材料不能批准。
   useEffect(() => {
@@ -208,15 +215,19 @@ export function SourceBundleViewer({
               <p key={group.field} className="text-xs text-slate-600">{fieldLabel(group.field)}：{group.partIds.join('、')}</p>
             )) : <p className="text-xs text-slate-500">这份材料没有字段对应关系。</p>}
           </div>
-          {comparison.figure_assets.length ? (
+          {loaded.figureAssets.length ? (
             <div className="space-y-2">
               <h3 className="text-sm font-medium text-slate-800">配图资产</h3>
-              {comparison.figure_assets.map((figure) => {
+              {loaded.figureAssets.map(({ asset: figure, origin }) => {
                 const key = figureAssetKey(figure)
                 const url = loaded.figureUrls[key]
+                // 补图资产不在确认包里，要写清它来自候选当前 figures，不能冒充已确认材料。
+                const label = origin === 'candidate'
+                  ? `候选补图 ${shortHash(figure.artifact_id || '')}`
+                  : figure.figure_id || '未命名配图'
                 return (
-                  <figure key={key} className="rounded-lg border border-slate-200 p-2">
-                    <figcaption className="text-xs text-slate-600">{figure.figure_id || '未命名配图'} · 来源片段 {figure.source_part_id || '未知'}</figcaption>
+                  <figure key={`${origin}-${key}`} className="rounded-lg border border-slate-200 p-2">
+                    <figcaption className="text-xs text-slate-600">{label} · 来源片段 {figure.source_part_id || '未知'}</figcaption>
                     {url ? (
                       // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
                       <img src={url} alt={figure.figure_id || '配图'} className="mt-2 max-h-40 object-contain" onError={() => noteImageProblem(FIGURE_IMAGE_PROBLEM)} />

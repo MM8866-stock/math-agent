@@ -12,6 +12,18 @@ const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const OTHER = 'c'.repeat(64)
 
+/** 让测试环境表现得像"浏览器确认这张图解不出来"，确认材料里的每张图共用同一条解码门禁。 */
+function installFailedImageDecode() {
+  Object.defineProperty(window.Image.prototype, 'decode', {
+    configurable: true,
+    value: () => Promise.reject(new Error('image decode failed')),
+  })
+}
+
+function restoreImageDecode() {
+  delete (window.Image.prototype as { decode?: unknown }).decode
+}
+
 function comparison(overrides: Record<string, unknown> = {}) {
   return {
     candidate_id: 'candidate-1',
@@ -300,5 +312,79 @@ describe('确认材料对照', () => {
 
     await user.click(screen.getByRole('button', { name: '重新加载确认材料' }))
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it('候选补图按候选 figures 加载并显示，不依赖确认包', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
+      }),
+    )
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        figures={[{ artifact_id: 'artifact-9', path: '/api/v1/question-candidates/candidate-1/figures/artifact-9' }]}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByRole('img', { name: '配图' })).toBeInTheDocument()
+    expect(screen.getByText('候选补图 artifact-9 · 来源片段 未知')).toBeInTheDocument()
+    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true)
+    expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it('候选补图加载失败时不能 ready', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
+        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+      )),
+    )
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        figures={[{ artifact_id: 'artifact-9', path: '/api/v1/question-candidates/candidate-1/figures/artifact-9' }]}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByText('配图 artifact-9 的图像没有加载，不能据此通过。')).toBeInTheDocument()
+    expect(screen.getByText('候选补图 artifact-9 · 来源片段 未知')).toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+  })
+
+  it('候选补图解不出图像时不能 ready', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
+        new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
+      )),
+    )
+    installFailedImageDecode()
+    try {
+      const readiness: SourceReadiness[] = []
+      render(
+        <SourceBundleViewer
+          candidateId="candidate-1"
+          bundleHash={BUNDLE}
+          contentHash={CONTENT}
+          figures={[{ artifact_id: 'artifact-9', path: '/api/v1/question-candidates/candidate-1/figures/artifact-9' }]}
+          onReadiness={(value) => readiness.push(value)}
+        />,
+      )
+
+      expect((await screen.findAllByText('有配图图像没有解码成功，不能据此通过。')).length).toBeGreaterThan(0)
+      expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
+      await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+    } finally {
+      restoreImageDecode()
+    }
   })
 })

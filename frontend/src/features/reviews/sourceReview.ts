@@ -154,12 +154,19 @@ export function reopenCropRequested(details: unknown): boolean {
 }
 
 
+export interface LoadedFigureAsset {
+  asset: SourceFigureAssetDto
+  /** 确认包配图 → confirmed；候选当前 figures/figure_refs 里的补图 → candidate。 */
+  origin: 'confirmed' | 'candidate'
+}
+
 export interface LoadedSourceMaterials {
   comparison: SourceComparisonDto
   pdfUrl: string
   partUrls: Record<string, string>
   pageUrls: Record<number, string>
   figureUrls: Record<string, string>
+  figureAssets: LoadedFigureAsset[]
   issues: string[]
 }
 
@@ -173,6 +180,72 @@ export type FigureLoadTarget =
 
 export function figureAssetKey(figure: Pick<SourceFigureAssetDto, 'artifact_id' | 'figure_id'>): string {
   return figure.artifact_id || figure.figure_id || 'missing'
+}
+
+/**
+ * 候选当前的补图资产来源。
+ *
+ * 确认包（source-comparison.figure_assets）是对外冻结的，补图成功后的资产不在里面，
+ * 只在候选当前数据：figures 多一条，split_evidence.figure_refs 也会补上 artifact_id 和 path。
+ */
+export interface CandidateFigureSource {
+  /** 候选 DTO 的 figures。 */
+  figures?: unknown
+  /** 候选的 split_evidence，用来读取 figure_refs。 */
+  evidence?: unknown
+}
+
+/**
+ * 把候选当前数据里的补图资产归一成和确认包配图一样的描述。
+ *
+ * 参数:
+ * source: 候选的 figures 和 split_evidence；缺省表示没有补图。
+ *
+ * 返回:
+ * 归一化后的配图资产；同一个 artifact_id（或同一条路径）只保留一条。
+ */
+export function candidateFigureAssets(source?: CandidateFigureSource | null): SourceFigureAssetDto[] {
+  const assets: SourceFigureAssetDto[] = []
+  const seen = new Set<string>()
+  const add = (asset: SourceFigureAssetDto) => {
+    const key = asset.artifact_id || asset.path
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    assets.push(asset)
+  }
+  for (const figure of recordsOf(source?.figures)) {
+    const path = textOf(figure.path)
+    const artifactId = textOf(figure.artifact_id)
+    if (!path && !artifactId) continue
+    add({ figure_id: null, source_part_id: null, artifact_id: artifactId, sha256: null, path })
+  }
+  for (const ref of recordsOf(recordOf(source?.evidence)?.figure_refs)) {
+    const path = textOf(ref.path)
+    const artifactId = textOf(ref.artifact_id)
+    if (!path && !artifactId) continue
+    add({
+      figure_id: textOf(ref.figure_id),
+      source_part_id: textOf(ref.source_part_id),
+      artifact_id: artifactId,
+      sha256: null,
+      path,
+    })
+  }
+  return assets
+}
+
+function recordsOf(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null && !Array.isArray(item))
+}
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function textOf(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 export type ImageDecodeOutcome = 'decoded' | 'failed' | 'unsupported'
@@ -254,6 +327,7 @@ export function figureLoadTarget(candidateId: string, figure: SourceFigureAssetD
  * problems: 候选题证据里已经登记的材料问题。
  * signal: 切换候选题或重试时用来中止旧请求。
  * urls: 收集本次创建的对象 URL，调用方负责释放。
+ * candidateFigures: 候选当前 figures 与 split_evidence；补图资产不在确认包里，必须从这里读。
  *
  * 返回:
  * 必需资源全部拿到 → ok；任何必需资源没拿到 → failed，调用方必须保持不可批准。
@@ -263,6 +337,7 @@ export async function loadSourceMaterials(
   problems: readonly string[],
   signal: AbortSignal,
   urls: string[],
+  candidateFigures?: CandidateFigureSource | null,
 ): Promise<SourceMaterialsResult> {
   const comparison = await getSourceComparison(expected.candidateId, signal)
   if (!comparisonAgrees(comparison, expected)) {
@@ -293,8 +368,17 @@ export async function loadSourceMaterials(
       urls.push(url)
       pageUrls[page] = url
     }
+    // 确认包里的配图 + 候选当前的补图：后者只在候选 figures/figure_refs 里，确认包看不到。
+    const figureAssets: LoadedFigureAsset[] = comparison.figure_assets.map((asset) => ({ asset, origin: 'confirmed' as const }))
+    const seenFigureKeys = new Set(comparison.figure_assets.map((asset) => figureIdentity(asset)))
+    for (const asset of candidateFigureAssets(candidateFigures)) {
+      const key = figureIdentity(asset)
+      if (seenFigureKeys.has(key)) continue
+      seenFigureKeys.add(key)
+      figureAssets.push({ asset, origin: 'candidate' })
+    }
     const figureUrls: Record<string, string> = {}
-    for (const figure of comparison.figure_assets) {
+    for (const { asset: figure } of figureAssets) {
       const target = figureLoadTarget(expected.candidateId, figure)
       if (!target) {
         // 没有路径的配图本来就没有图像；有路径却读不到的必须算作材料未就绪。
@@ -327,7 +411,7 @@ export async function loadSourceMaterials(
     }
     const missingPage = comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])
     if (missingPage) issues.push('有确认片段缺少对应原页，不能据此通过。')
-    return { kind: 'ok', bundle: { comparison, pdfUrl, partUrls, pageUrls, figureUrls, issues } }
+    return { kind: 'ok', bundle: { comparison, pdfUrl, partUrls, pageUrls, figureUrls, figureAssets, issues } }
   } catch (reason) {
     if (signal.aborted) throw reason
     return { kind: 'failed', message: toErrorView(reason).message }
@@ -344,6 +428,11 @@ async function loadConfirmedFigure(jobId: string, questionKey: string, figureId:
 
 function figureLabel(figure: SourceFigureAssetDto): string {
   return figure.figure_id || figure.artifact_id || '未命名'
+}
+
+/** 同一条配图资产的合并键：优先 artifact_id，其次受控路径，最后退回原有的显示键。 */
+function figureIdentity(figure: SourceFigureAssetDto): string {
+  return figure.artifact_id || figure.path || figureAssetKey(figure)
 }
 
 function materialIssues(comparison: SourceComparisonDto, problems: readonly string[], partIds: Set<string>): string[] {

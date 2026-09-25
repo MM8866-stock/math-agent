@@ -235,6 +235,7 @@ export function ReviewWorkbench() {
               evidenceProblems(loaded.candidate.split_evidence),
               controller.signal,
               created,
+              loaded.candidate,
             )
             if (request !== batchRequestRef.current) return
             if (problem) {
@@ -613,6 +614,8 @@ export function ReviewWorkbench() {
                 bundleHash={context.candidate.bundle_hash}
                 contentHash={context.candidate.content_hash}
                 problems={evidenceProblems(context.candidate.split_evidence)}
+                figures={context.candidate.figures}
+                evidence={context.candidate.split_evidence}
                 onReadiness={onSourceReadiness}
                 onSupplement={(request) => void submitSupplement(request)}
                 supplementDisabled={busy || dirty}
@@ -763,6 +766,7 @@ function toPatch(draft: CandidateDraft, version: number): CandidatePatchDto {
  * problems: 候选题证据里登记的材料问题。
  * signal: 取消或重新核对时中止旧请求。
  * created: 收集本次创建的对象 URL，调用方负责释放。
+ * candidate: 刚核到的候选题，用来把候选当前的补图资产一起加载。
  *
  * 返回:
  * 可以批量批准 → null；材料没就绪 → 给用户看的阻断原因。
@@ -773,12 +777,15 @@ async function batchMaterialProblem(
   problems: readonly string[],
   signal: AbortSignal,
   created: string[],
+  candidate: Pick<CandidateDto, 'figures' | 'split_evidence'>,
 ): Promise<string | null> {
   const materials = await loadSourceMaterials(
     { candidateId, bundleHash: tokens.bundleHash, contentHash: tokens.contentHash },
     problems,
     signal,
     created,
+    // 批量通过要和逐题审核看同一批材料：确认包配图 + 候选当前的补图。
+    { figures: candidate.figures, evidence: candidate.split_evidence },
   )
   const problem = materials.kind === 'failed' ? materials.message : materials.bundle.issues[0] ?? null
   if (!problem) return null

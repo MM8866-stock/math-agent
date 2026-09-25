@@ -81,6 +81,7 @@ function comparison(contentHash = CONTENT) {
   }
 }
 
+
 /** 在确认片段内框一块范围并提交补图。 */
 async function submitSupplement(user: ReturnType<typeof userEvent.setup>) {
   await user.type(await screen.findByLabelText('补图左边界'), '20')
@@ -102,7 +103,6 @@ function installFailedImageDecode() {
 function restoreImageDecode() {
   delete (window.Image.prototype as { decode?: unknown }).decode
 }
-
 describe('第二次审核动作', () => {
   let contentHash = CONTENT
   const calls: Array<{ method: string; url: string; body: unknown }> = []
@@ -626,6 +626,56 @@ describe('第二次审核动作', () => {
     expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
     expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
     expect(screen.getAllByRole('alert').length).toBeGreaterThan(0)
+  })
+
+  it('补图后的候选资产按候选 figures 加载并显示', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
+        content_hash: contentHash,
+        version: contentHash === NEXT ? 2 : 1,
+        figures: contentHash === NEXT
+          ? [{ artifact_id: 'artifact-1', path: '/api/v1/question-candidates/candidate-1/figures/artifact-1' }]
+          : [],
+      }))),
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
+        calls.push({ method: 'GET', url: request.url, body: null })
+        return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    await submitSupplement(user)
+    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
+
+    // 补图资产不在确认包里，必须按候选当前 figures 的受控路径加载并显示。
+    expect(await screen.findByText('候选补图 artifact-1 · 来源片段 未知')).toBeVisible()
+    expect(calls.some((call) => call.url.endsWith('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
+    expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+  })
+
+  it('补图资产加载失败时不能批准', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
+        content_hash: contentHash,
+        version: contentHash === NEXT ? 2 : 1,
+        figures: contentHash === NEXT
+          ? [{ artifact_id: 'artifact-1', path: '/api/v1/question-candidates/candidate-1/figures/artifact-1' }]
+          : [],
+      }))),
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
+        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+      )),
+    )
+    render(<ReviewWorkbench />)
+
+    await submitSupplement(user)
+    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
+    expect((await screen.findAllByText('配图 artifact-1 的图像没有加载，不能据此通过。')).length).toBeGreaterThan(0)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled())
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
   })
 
   it('图片解码失败时批量通过也必须被拦下', async () => {
