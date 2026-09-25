@@ -1,9 +1,12 @@
 'use client'
 
+import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+
 import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto } from '@/lib/api'
-import { approveCandidate, batchReviews, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, supplementCandidateFigure, updateCandidate } from '@/lib/api'
+import { approveCandidate, batchReviews, getImportRegions, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, supplementCandidateFigure, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
@@ -11,7 +14,7 @@ import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
-import { evidenceProblems, loadSourceMaterials, reopenCropRequested, reviewTokens, sourceReviewMode } from './sourceReview'
+import { evidenceProblems, loadSourceMaterials, reopenCropFailure, reopenCropRequested, reviewTokens, sourceReviewMode } from './sourceReview'
 
 interface BatchSnapshotItem {
   id: string
@@ -29,6 +32,8 @@ type BatchCheck =
   | { status: 'ready'; items: BatchSnapshotItem[] }
 
 const CROP_REOPEN_MESSAGE = '裁剪范围超出已确认片段，请回到第一次裁剪审核重开。当前页不会修改原确认包。'
+/** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
+const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
 
 export function ReviewWorkbench() {
   const user = useCurrentUser()
@@ -55,6 +60,8 @@ export function ReviewWorkbench() {
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
   const [sourceGate, setSourceGate] = useState<{ identity: string; ready: boolean; reason: string | null }>({ identity: '', ready: false, reason: null })
   const [batchCheck, setBatchCheck] = useState<BatchCheck | null>(null)
+  const [reopenJobId, setReopenJobId] = useState<string | null>(null)
+  const [reopenedJobId, setReopenedJobId] = useState<string | null>(null)
   const selectedIdRef = useRef<string | null>(null)
   const queueRequestRef = useRef(0)
   const contextRequestRef = useRef(0)
@@ -542,6 +549,55 @@ export function ReviewWorkbench() {
     }
   }
 
+  /**
+   * 第二次审核里发现裁漏内容时的退回入口。
+   *
+   * 参数:
+   * jobId: 这道候选所属的裁剪任务，由确认材料的受控预览路径读回。
+   *
+   * 返回:
+   * 无；先二次确认，再读服务端当前修订号并退回，成功后才刷新队列。
+   */
+  const askReopenCrop = (jobId: string) => {
+    if (busy) return
+    if (dirty) {
+      setError('还有未保存的修改。请先保存或放弃，再退回裁剪修改。')
+      return
+    }
+    setError(null)
+    setReopenJobId(jobId)
+  }
+
+  const reopenCrop = async () => {
+    const jobId = reopenJobId
+    if (!context || !jobId || busy) return
+    const candidateId = context.candidate.id
+    let reopened = false
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      // 先读服务端此刻的修订号再退回：拿旧修订号提交只会被拒绝，用户还会以为已经退回。
+      const regions = await getImportRegions(jobId)
+      await reopenImportRegions(jobId, regions.revision)
+      reopened = true
+    } catch (cause) {
+      if (selectedIdRef.current === candidateId) {
+        setReopenJobId(null)
+        setError(reopenCropFailure(cause))
+      }
+    } finally {
+      setBusy(false)
+    }
+    if (!reopened || selectedIdRef.current !== candidateId) return
+    setReopenJobId(null)
+    setReopenedJobId(jobId)
+    setNotice(REOPEN_CROP_DONE)
+    // 退回后这道题不再属于可审核范围：刷新队列让眼前的范围和服务端一致；
+    // 刷新只影响列表，失败也不会被说成退回失败。这里不自动确认、不自动重新识别。
+    await loadQueue(filters, true)
+  }
+
   const changeFilters = (nextFilters: ReviewListParams) => {
     if (dirty) {
       setError('请先保存或放弃当前修改，再切换筛选条件。')
@@ -577,7 +633,17 @@ export function ReviewWorkbench() {
         </div>
         <span className="text-sm text-slate-500">待处理 {pagination.total} 题</span>
       </header>
-      {notice ? <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p> : null}
+      {notice ? (
+        <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">
+          {notice}
+          {reopenedJobId && notice === REOPEN_CROP_DONE ? (
+            <>
+              {' '}
+              <Link href={`/imports/crop-review?job=${encodeURIComponent(reopenedJobId)}`} className="font-medium underline">去第一次裁剪审核</Link>
+            </>
+          ) : null}
+        </p>
+      ) : null}
 
       {selectedId ? (
         <div className="space-y-4">
@@ -620,6 +686,8 @@ export function ReviewWorkbench() {
                 onSupplement={(request) => void submitSupplement(request)}
                 supplementDisabled={busy || dirty}
                 supplementNote={dirty ? '还有未保存的修改。请先保存，再补图；未保存的内容不会被覆盖。' : null}
+                onReopenCrop={askReopenCrop}
+                reopenDisabled={busy || submissionDisabled}
               />
             ) : context && sourceReviewMode(context.candidate) === 'incomplete' ? (
               <section aria-label="确认材料对照" role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。</section>
@@ -692,6 +760,17 @@ export function ReviewWorkbench() {
         </div>
       ) : null}
 
+      <ConfirmDialog
+        open={reopenJobId !== null}
+        title="退回裁剪修改"
+        description="退回后当前确认材料会失效，已识别的候选需要重新生成：必须先回第一次裁剪审核重新确认材料，再由你显式重新开始识别。这里不会自动重跑 MinerU，也不会自动确认。"
+        confirmLabel="确认退回裁剪"
+        busyLabel="退回中"
+        busy={busy}
+        danger
+        onCancel={() => { if (!busy) setReopenJobId(null) }}
+        onConfirm={reopenCrop}
+      />
       {context && duplicateOpen ? <DuplicateDialog key={context.candidate.id} open context={context} stem={draft?.stem} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
       {leaveOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">

@@ -699,4 +699,72 @@ describe('第二次审核动作', () => {
       restoreImageDecode()
     }
   })
+
+  it('新版候选发现裁漏内容时可以退回裁剪：先读修订号再退回，成功后提示并给出裁剪审核入口', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/imports/job-1/regions`, () => HttpResponse.json({ job_id: 'job-1', revision: 7, status: 'awaiting_region_review' })),
+      http.post(`${BASE}/imports/job-1/regions/reopen`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({ job_id: 'job-1', revision: 8, status: 'awaiting_region_review' })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    await user.click(await screen.findByRole('button', { name: '退回裁剪修改' }))
+
+    // 二次确认必须写清后果，未确认前不能退回。
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('当前确认材料会失效')
+    expect(dialog).toHaveTextContent('已识别的候选需要重新生成')
+    expect(calls.some((call) => call.url.endsWith('/regions/reopen'))).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: '确认退回裁剪' }))
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/regions/reopen'))).toBe(true))
+    // 修订号只能来自服务端当前值，不能本地猜一个。
+    expect(calls.find((call) => call.url.endsWith('/regions/reopen'))?.body).toEqual({ expected_revision: 7 })
+    expect(await screen.findByRole('status')).toHaveTextContent('已退回裁剪审核，需重新确认材料并重新识别')
+    expect(screen.getByRole('link', { name: '去第一次裁剪审核' })).toHaveAttribute('href', '/imports/crop-review?job=job-1')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('服务端拒绝退回裁剪时显示服务端原因并引导显式重新处理', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/imports/job-1/regions`, () => HttpResponse.json({ job_id: 'job-1', revision: 3 })),
+      http.post(`${BASE}/imports/job-1/regions/reopen`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({
+          error: { code: 'VALIDATION_ERROR', message: '已正式发布或已建立正式关联的候选不能重开裁剪，请显式重新处理' },
+        }, { status: 400 })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    await user.click(await screen.findByRole('button', { name: '退回裁剪修改' }))
+    await user.click(await screen.findByRole('button', { name: '确认退回裁剪' }))
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/regions/reopen'))).toBe(true))
+    expect(calls.find((call) => call.url.endsWith('/regions/reopen'))?.body).toEqual({ expected_revision: 3 })
+    expect(await screen.findByText(/已正式发布或已建立正式关联的候选不能重开裁剪，请显式重新处理/)).toBeVisible()
+    expect(screen.getByText(/这里不会自动重跑 MinerU 或自动重新识别，请在导入中心对这道题所属的任务显式重新处理/)).toBeVisible()
+    expect(screen.queryByText(/已退回裁剪审核/)).not.toBeInTheDocument()
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+  })
+
+  it('历史候选没有确认材料，不显示退回裁剪修改', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ bundle_hash: null, content_hash: null }))),
+    )
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByLabelText('来源对照')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
+    expect(calls.some((call) => call.url.endsWith('/regions/reopen'))).toBe(false)
+    await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
+    expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+  })
 })

@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
 import { api, getCandidateFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -71,6 +72,26 @@ export function parseOriginalPage(path: string | undefined): { jobId: string; pa
   const page = Number(match[2])
   if (!jobId || !Number.isInteger(page)) return null
   return { jobId, page }
+}
+
+/**
+ * 这道候选所属的裁剪任务 id。
+ *
+ * 参数:
+ * comparison: 第二次审核加载到的确认材料。
+ *
+ * 返回:
+ * 全部片段指向同一个裁剪任务 → 该任务 id；
+ * 没有片段或片段指向不同任务 → null，调用方不能猜一个任务去退回。
+ */
+export function sourceJobId(comparison: Pick<SourceComparisonDto, 'parts'>): string | null {
+  const ids = new Set<string>()
+  for (const part of comparison.parts) {
+    const located = parseOriginalPage(part.page_preview_path)
+    if (located) ids.add(located.jobId)
+  }
+  if (ids.size !== 1) return null
+  return ids.values().next().value ?? null
 }
 
 export function comparisonAgrees(
@@ -151,6 +172,35 @@ export function reviewTokens(candidate: Pick<CandidateDto, 'bundle_hash' | 'cont
 export function reopenCropRequested(details: unknown): boolean {
   return typeof details === 'object' && details !== null && !Array.isArray(details)
     && (details as { reopen_crop?: unknown }).reopen_crop === true
+}
+
+/**
+ * 退回裁剪失败的原因文案。
+ *
+ * 第二次审核只有这里能解释能不能退回：后端用一句可执行的服务端原因说明拒绝
+ * （例如已正式发布或已有正式关联），通用文案会把它吞成「内容不符合要求」，
+ * 用户就不知道下一步该做什么。
+ *
+ * 参数:
+ * cause: reopen 请求抛出的错误。
+ *
+ * 返回:
+ * 服务端原因（可读到时）或通用说明，附带显式重新处理的做法。
+ */
+export function reopenCropFailure(cause: unknown): string {
+  const reason = serverReason(cause) ?? toErrorView(cause).message
+  const sentence = /[。！？!?]$/.test(reason) ? reason : `${reason}。`
+  return `退回裁剪失败：${sentence}这里不会自动重跑 MinerU 或自动重新识别，请在导入中心对这道题所属的任务显式重新处理。`
+}
+
+/** 只读后端错误体里那句给用户看的原因；读不到就交给调用方回落。 */
+function serverReason(cause: unknown): string | null {
+  const data: unknown = isAxiosError(cause) ? cause.response?.data : null
+  if (typeof data !== 'object' || data === null) return null
+  const error = (data as { error?: unknown }).error
+  if (typeof error !== 'object' || error === null) return null
+  const message = (error as { message?: unknown }).message
+  return typeof message === 'string' && message.trim() ? message.trim() : null
 }
 
 

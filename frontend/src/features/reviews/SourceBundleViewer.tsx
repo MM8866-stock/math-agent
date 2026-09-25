@@ -16,6 +16,7 @@ import {
   rectWithinPart,
   roleLabel,
   shortHash,
+  sourceJobId,
   sourceStateLabel,
   type LoadedSourceMaterials,
 } from './sourceReview'
@@ -47,6 +48,9 @@ interface SourceBundleViewerProps {
   onSupplement?: (request: SupplementRequest) => void
   supplementDisabled?: boolean
   supplementNote?: string | null
+  /** 发现裁漏内容时的退回入口；旧候选没有确认材料和裁剪任务，调用方不传。 */
+  onReopenCrop?: (jobId: string) => void
+  reopenDisabled?: boolean
 }
 
 export function SourceBundleViewer({
@@ -60,6 +64,8 @@ export function SourceBundleViewer({
   onSupplement,
   supplementDisabled = false,
   supplementNote = null,
+  onReopenCrop,
+  reopenDisabled = false,
 }: SourceBundleViewerProps) {
   const [attempt, setAttempt] = useState(0)
   const [failure, setFailure] = useState<string | null>(null)
@@ -134,6 +140,8 @@ export function SourceBundleViewer({
   const comparison = loaded?.comparison
   const selected = comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
   const fieldGroups = comparison ? fieldGroupsFor(comparison) : []
+  // 候选 DTO 不带裁剪任务 id，只能从确认材料的受控预览路径读回来；读不到就不给退回入口。
+  const jobId = comparison ? sourceJobId(comparison) : null
 
   return (
     <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4">
@@ -204,6 +212,13 @@ export function SourceBundleViewer({
               note={supplementNote}
               onSubmit={onSupplement}
             />
+          ) : null}
+          {onReopenCrop && jobId ? (
+            <section aria-label="退回裁剪" className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <h3 className="text-sm font-medium text-amber-950">发现裁漏内容</h3>
+              <p className="mt-1 text-xs text-amber-900">退回裁剪会作废当前确认材料，已识别的候选必须重新生成：先回第一次裁剪审核重新确认材料，再显式重新识别。这里不会自动重跑 MinerU。</p>
+              <button type="button" disabled={reopenDisabled} onClick={() => onReopenCrop(jobId)} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">退回裁剪修改</button>
+            </section>
           ) : null}
           <div className="rounded-lg border border-slate-200 p-3">
             <h3 className="text-sm font-medium text-slate-800">逐题材料 PDF</h3>
