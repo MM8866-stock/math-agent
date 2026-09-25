@@ -11,7 +11,7 @@ import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
-import { evidenceProblems, reopenCropRequested, reviewTokens, sourceReviewMode } from './sourceReview'
+import { evidenceProblems, loadSourceMaterials, reopenCropRequested, reviewTokens, sourceReviewMode } from './sourceReview'
 
 interface BatchSnapshotItem {
   id: string
@@ -59,6 +59,7 @@ export function ReviewWorkbench() {
   const queueRequestRef = useRef(0)
   const contextRequestRef = useRef(0)
   const batchRequestRef = useRef(0)
+  const batchControllerRef = useRef<AbortController | null>(null)
 
   const dirty = draft ? serializeDraft(draft) !== baseline : false
   const repaired = baseline !== '' && baseline !== storedBaseline
@@ -202,7 +203,11 @@ export function ReviewWorkbench() {
     }
     setBatchCheck({ status: 'checking' })
     const currentItems = selectedItems
+    batchControllerRef.current?.abort()
+    const controller = new AbortController()
+    batchControllerRef.current = controller
     void (async () => {
+      const created: string[] = []
       try {
         const ready: BatchSnapshotItem[] = []
         for (const item of currentItems) {
@@ -222,6 +227,21 @@ export function ReviewWorkbench() {
             }
             return
           }
+          if (action === 'approve' && decision.kind === 'confirmed') {
+            // 批量通过必须和逐题审核共用同一份材料门禁：材料没加载完成就不能批量批准。
+            const problem = await batchMaterialProblem(
+              item.id,
+              decision,
+              evidenceProblems(loaded.candidate.split_evidence),
+              controller.signal,
+              created,
+            )
+            if (request !== batchRequestRef.current) return
+            if (problem) {
+              setBatchCheck({ status: 'blocked', reason: problem })
+              return
+            }
+          }
           ready.push({
             id: item.id,
             version: loaded.candidate.version,
@@ -238,6 +258,8 @@ export function ReviewWorkbench() {
             reason: `没能逐题核对审核版本：${toErrorView(checkError).message} 请逐题审核，不会自动提交。`,
           })
         }
+      } finally {
+        created.forEach((url) => URL.revokeObjectURL(url))
       }
     })()
   }
@@ -657,7 +679,7 @@ export function ReviewWorkbench() {
               </label>
             ) : null}
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" disabled={busy} onClick={() => { batchRequestRef.current += 1; setBatchAction(null) }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
+              <button type="button" disabled={busy} onClick={() => { batchRequestRef.current += 1; batchControllerRef.current?.abort(); setBatchAction(null) }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
               <button type="button" disabled={busy || !selectedItems.length || (batchAction === 'reject' && !batchReason.trim()) || (batchNeedsCheck && batchCheck?.status !== 'ready')} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
                 {busy ? '处理中' : batchAction === 'approve' ? '确认通过' : batchAction === 'reject' ? '确认拒绝' : '确认删除'}
               </button>
@@ -729,4 +751,35 @@ function toPatch(draft: CandidateDraft, version: number): CandidatePatchDto {
     answer_text: draft.answer || null,
     solution_text: draft.solution || null,
   }
+}
+
+/**
+ * 批量通过的预检不能只看版本和摘要，必须和逐题审核一样把材料加载一遍。
+ *
+ * 参数:
+ * candidateId: 待批量批准的候选题 id。
+ * tokens: 逐题核到的材料摘要和内容摘要。
+ * problems: 候选题证据里登记的材料问题。
+ * signal: 取消或重新核对时中止旧请求。
+ * created: 收集本次创建的对象 URL，调用方负责释放。
+ *
+ * 返回:
+ * 可以批量批准 → null；材料没就绪 → 给用户看的阻断原因。
+ */
+async function batchMaterialProblem(
+  candidateId: string,
+  tokens: { bundleHash: string; contentHash: string },
+  problems: readonly string[],
+  signal: AbortSignal,
+  created: string[],
+): Promise<string | null> {
+  const materials = await loadSourceMaterials(
+    { candidateId, bundleHash: tokens.bundleHash, contentHash: tokens.contentHash },
+    problems,
+    signal,
+    created,
+  )
+  const problem = materials.kind === 'failed' ? materials.message : materials.bundle.issues[0] ?? null
+  if (!problem) return null
+  return `有题目的确认材料没有就绪：${problem} 不能批量通过，请逐题审核，不会自动提交。`
 }

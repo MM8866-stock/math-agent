@@ -513,4 +513,25 @@ describe('第二次审核动作', () => {
     expect(screen.queryByText(`内容 ${NEXT.slice(0, 12)}`)).not.toBeInTheDocument()
     expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
   })
+
+  it('材料加载失败时单题不能批准，批量预检也不能通过', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, () => (
+        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+      )),
+    )
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByText('确认材料没有加载完成，不能据此通过。')).toBeVisible()
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
+    await user.click(await screen.findByRole('checkbox', { name: /2026年徐汇期末/ }))
+    await user.click(screen.getByRole('button', { name: '批量通过' }))
+
+    expect(await screen.findByText(/确认材料没有就绪/)).toBeVisible()
+    expect(screen.getByRole('button', { name: '确认通过' })).toBeDisabled()
+    expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(false)
+  })
 })
