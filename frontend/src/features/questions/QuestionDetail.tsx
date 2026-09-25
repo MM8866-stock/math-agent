@@ -21,7 +21,12 @@ import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions } from './SimilarQuestions'
 
 
-export function QuestionDetail({ questionId }: { questionId: string }) {
+interface QuestionDetailProps {
+  questionId: string
+  fromPaperId?: string
+}
+
+export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps) {
   const user = useCurrentUser()
   const [question, setQuestion] = useState<QuestionDto | null>(null)
   const [papers, setPapers] = useState<QuestionPaperDto[]>([])
@@ -98,14 +103,35 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
     }
   }
 
+  const sourcePaper = papers.find((paper) => paper.paper_id === fromPaperId)
+  const backHref = fromPaperId ? `/papers/${encodeURIComponent(fromPaperId)}` : '/questions'
+  const backLabel = fromPaperId
+    ? sourcePaper ? `返回试卷：${sourcePaper.paper_title}` : '返回试卷'
+    : '返回题目库'
+  const backLink = (
+    <Link href={backHref} className="text-sm text-slate-500 hover:text-slate-900">← {backLabel}</Link>
+  )
+
   if (loading) {
     return <main aria-label="正在加载题目详情" className="mx-auto max-w-6xl p-8"><div className="h-96 animate-pulse rounded-xl bg-slate-200" /></main>
   }
   if (deleted) {
-    return <main className="mx-auto max-w-6xl p-8"><section className="rounded-xl border border-slate-200 bg-white p-10 text-center"><h1 className="text-2xl font-semibold">题目已删除</h1><Link href="/questions" className="mt-4 inline-block text-sm underline">返回题目库</Link></section></main>
+    return (
+      <main className="mx-auto max-w-6xl p-8">
+        <section className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+          <h1 className="text-2xl font-semibold">题目已删除</h1>
+          <div className="mt-4">{backLink}</div>
+        </section>
+      </main>
+    )
   }
   if (!question) {
-    return <main className="mx-auto max-w-6xl p-8"><p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-red-700">{error || '题目不存在。'}</p></main>
+    return (
+      <main className="mx-auto max-w-6xl space-y-5 p-8">
+        {backLink}
+        <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-red-700">{error || '题目不存在。'}</p>
+      </main>
+    )
   }
 
   const view = toQuestionView(question)
@@ -113,7 +139,7 @@ export function QuestionDetail({ questionId }: { questionId: string }) {
   return (
     <main className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
       <header>
-        <Link href="/questions" className="text-sm text-slate-500 hover:text-slate-900">← 返回题目库</Link>
+        {backLink}
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-3xl font-semibold text-slate-950">{view.title}</h1>

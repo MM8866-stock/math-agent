@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -150,7 +150,7 @@ describe('paper library and detail', () => {
     render(<PaperDetail paperId="paper-1" />)
 
     expect(await screen.findByLabelText('学科')).toHaveValue('')
-    expect(screen.getByRole('option', { name: '未填写' })).toBeVisible()
+    expect(within(screen.getByLabelText('学科')).getByRole('option', { name: '未填写' })).toBeVisible()
   })
 
   it('exposes question, PDF, audit, and administrator cleanup entry points', async () => {
@@ -182,7 +182,7 @@ describe('paper library and detail', () => {
     const user = userEvent.setup()
     render(<PaperDetail paperId="paper-1" user={{ name: '管理员', role: 'admin' }} />)
 
-    expect(await screen.findByRole('link', { name: '可跳转题目' })).toHaveAttribute('href', '/questions/question-1')
+    expect(await screen.findByRole('link', { name: '可跳转题目' })).toHaveAttribute('href', '/questions/question-1?fromPaper=paper-1')
     expect(screen.getByRole('link', { name: '打开标准 PDF' })).toHaveAttribute('href', '/api/v1/papers/paper-1/standard-pdf')
     await user.click(screen.getByRole('tab', { name: '审计记录' }))
     expect(screen.getByText('paper.updated')).toBeVisible()

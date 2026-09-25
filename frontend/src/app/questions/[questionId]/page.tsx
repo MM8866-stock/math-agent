@@ -3,9 +3,12 @@ import { QuestionDetail } from '@/features/questions/QuestionDetail'
 
 export default async function QuestionPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ questionId: string }>
+  searchParams: Promise<{ fromPaper?: string | string[] }>
 }) {
-  const { questionId } = await params
-  return <QuestionDetail questionId={questionId} />
+  const [{ questionId }, { fromPaper }] = await Promise.all([params, searchParams])
+  const fromPaperId = typeof fromPaper === 'string' && fromPaper ? fromPaper : undefined
+  return <QuestionDetail questionId={questionId} fromPaperId={fromPaperId} />
 }

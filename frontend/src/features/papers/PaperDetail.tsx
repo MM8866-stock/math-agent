@@ -210,7 +210,7 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
           ))}
         </div>
         <div className="p-5">
-          {tab === 'questions' ? <QuestionRelations items={questions} /> : null}
+          {tab === 'questions' ? <QuestionRelations items={questions} paperId={paper.id} /> : null}
           {tab === 'source' ? <SourceInformation paper={paper} /> : null}
           {tab === 'history' ? (
             <div className="space-y-4">
@@ -254,7 +254,7 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
   )
 }
 
-function QuestionRelations({ items }: { items: PaperQuestionDto[] }) {
+function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; paperId: string }) {
   if (items.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
   return (
     <ol className="space-y-3">
@@ -264,7 +264,7 @@ function QuestionRelations({ items }: { items: PaperQuestionDto[] }) {
             <span>{item.question_type === 'choice' ? '选择题' : '题目'}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
           </div>
-          <Link href={`/questions/${item.question_id}`} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
+          <Link href={{ pathname: `/questions/${item.question_id}`, query: { fromPaper: paperId } }} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
             <QuestionContent text={questionPreview(item.stem_text)} className="max-h-28 overflow-hidden" />
           </Link>
         </li>
