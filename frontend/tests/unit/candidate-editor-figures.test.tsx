@@ -1,0 +1,192 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { CandidateEditor, type CandidateDraft } from '@/features/reviews/CandidateEditor'
+import type { ReviewContextDto } from '@/lib/api'
+import { server } from '../msw/server'
+
+const BASE = 'http://localhost:3000/api/v1'
+const BUNDLE = 'a'.repeat(64)
+const CONTENT = 'b'.repeat(64)
+const FIGURE_PATH = '/api/v1/question-candidates/candidate-1/figures/artifact-1'
+const MISSING_ASSET = '这条题图没有 artifact_id，缺少可核对的资产：请在来源 PDF 中查看题图'
+
+const draft: CandidateDraft = {
+  questionType: 'choice',
+  stem: '已知集合 A…',
+  options: ['1', '2'],
+  answer: 'A',
+  solution: '解析正文',
+}
+
+function context(figures: unknown, candidateId = 'candidate-1'): ReviewContextDto {
+  return {
+    candidate: {
+      id: candidateId,
+      status: 'review_required',
+      question_type: 'choice',
+      stem_text: '已知集合 A…',
+      options_json: ['1', '2'],
+      answer_text: 'A',
+      solution_text: '解析正文',
+      formulas: null,
+      figures: figures as ReviewContextDto['candidate']['figures'],
+      content_fingerprint: 'd'.repeat(64),
+      embedding_status: 'ready',
+      version: 1,
+      hard_gate_failed: true,
+      duplicate_of_question_id: null,
+      question_no: '12',
+      page_range: { start: 1, end: 1 },
+      markdown_span: { start: 0, end: 20 },
+      block_ids: ['block-1'],
+      split_evidence: { problems: [] },
+      duplicate_evidence: null,
+      bundle_hash: BUNDLE,
+      content_hash: CONTENT,
+    },
+    paper: { id: 'paper-1', paper_title: '2026年徐汇期末', standard_file_id: null, source_url: null },
+    formal_question: null,
+    source: { page_range: { start: 1, end: 1 }, markdown_span: { start: 0, end: 20 }, block_ids: ['block-1'] },
+    relation_id: null,
+  }
+}
+
+function editor(figures: unknown, candidateId = 'candidate-1') {
+  return (
+    <CandidateEditor
+      context={context(figures, candidateId)}
+      draft={draft}
+      repaired={false}
+      busy={false}
+      submissionDisabled={false}
+      error={null}
+      onDraftChange={() => {}}
+      onSave={() => {}}
+      onApprove={() => {}}
+      onDuplicate={() => {}}
+      onReject={() => {}}
+      onNext={() => {}}
+    />
+  )
+}
+
+/** 让测试环境表现得像“浏览器确认这张图解不出来”，候选编辑区必须和确认材料走同一条解码门禁。 */
+function installFailedImageDecode() {
+  Object.defineProperty(window.Image.prototype, 'decode', {
+    configurable: true,
+    value: () => Promise.reject(new Error('image decode failed')),
+  })
+}
+
+function restoreImageDecode() {
+  delete (window.Image.prototype as { decode?: unknown }).decode
+}
+
+describe('候选编辑区题图', () => {
+  const calls: string[] = []
+  const revoked: string[] = []
+
+  beforeEach(() => {
+    calls.length = 0
+    revoked.length = 0
+    if (typeof URL.createObjectURL !== 'function') URL.createObjectURL = () => ''
+    if (typeof URL.revokeObjectURL !== 'function') URL.revokeObjectURL = () => {}
+    let serial = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:candidate-figure-${serial++}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => {
+      revoked.push(String(url))
+    })
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('有 artifact_id 的题图按认证接口读 blob，不拿候选里的 path 当 img src', async () => {
+    render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
+
+    const image = await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })
+    expect(image).toHaveAttribute('src', 'blob:candidate-figure-0')
+    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
+    expect(screen.queryByText(/缺少可核对的资产/)).not.toBeInTheDocument()
+  })
+
+  it('没有 artifact_id 的题图保持占位并说明缺少可核对资产', async () => {
+    render(editor([
+      { artifact_id: 'artifact-1', path: FIGURE_PATH },
+      { artifact_id: null, path: '/api/v1/imports/job-1/question-source-bundles/q0001/figures/f1' },
+    ]))
+
+    expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toBeInTheDocument()
+    expect(screen.getByText(MISSING_ASSET)).toBeVisible()
+    expect(screen.getByLabelText('缺少可核对资产的题图')).toBeVisible()
+    // 缺资产的那条不能拿 path 去请求，只能保留占位说明。
+    expect(calls.length).toBe(1)
+  })
+
+  it('题图加载失败时显示错误，不把占位当成成功', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
+        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+      )),
+    )
+    render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(`题图 ${FIGURE_PATH} 没有加载成图像：这张题图的资产不存在或已被删除。`)
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    expect(screen.queryByText(/请在来源 PDF 中查看题图/)).not.toBeInTheDocument()
+  })
+
+  it('题图解码失败时显示错误，重新加载后恢复', async () => {
+    const user = userEvent.setup()
+    installFailedImageDecode()
+    try {
+      render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
+
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(`题图 ${FIGURE_PATH} 没有加载成图像：题图没有解码成图像。`)
+      expect(screen.queryByRole('img')).not.toBeInTheDocument()
+      expect(screen.queryByText(/请在来源 PDF 中查看题图/)).not.toBeInTheDocument()
+      // 解码失败的 blob URL 当场释放，不留给下一次渲染。
+      expect(revoked).toContain('blob:candidate-figure-0')
+
+      restoreImageDecode()
+      await user.click(screen.getByRole('button', { name: '重试加载题图' }))
+      expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toBeInTheDocument()
+      expect(screen.queryByText(/没有加载成图像/)).not.toBeInTheDocument()
+    } finally {
+      restoreImageDecode()
+    }
+  })
+
+  it('切换候选题和卸载时释放对象 URL', async () => {
+    const view = render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
+    expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toBeInTheDocument()
+    expect(revoked).toEqual([])
+
+    view.rerender(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }], 'candidate-2'))
+    await waitFor(() => expect(revoked).toContain('blob:candidate-figure-0'))
+
+    expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toHaveAttribute('src', 'blob:candidate-figure-1')
+    view.unmount()
+    await waitFor(() => expect(revoked).toContain('blob:candidate-figure-1'))
+  })
+
+  it('候选没有题图时不显示题图区，也不发请求', async () => {
+    render(editor([]))
+
+    expect(screen.queryByLabelText('缺少可核对资产的题图')).not.toBeInTheDocument()
+    expect(screen.queryByText('正在加载题图资产…')).not.toBeInTheDocument()
+    expect(calls.length).toBe(0)
+  })
+})

@@ -1,10 +1,14 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { isAxiosError } from 'axios'
 
 import type { ReviewContextDto } from '@/lib/api'
+import { getCandidateFigure } from '@/lib/api'
 import { QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { toErrorView } from '@/lib/view-models/errors'
 
+import { probeImageDecodes } from './sourceReview'
 
 export interface CandidateDraft {
   questionType: string
@@ -106,7 +110,7 @@ export function CandidateEditor({
               ))}
             </ol>
           ) : null}
-          <QuestionFigures value={context.candidate.figures} />
+          <CandidateFigures candidateId={context.candidate.id} value={context.candidate.figures} />
         </div>
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           题干
@@ -153,6 +157,152 @@ export function CandidateEditor({
         <button type="button" disabled={busy} onClick={onNext} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium sm:col-span-2">下一题</button>
       </div>
     </section>
+  )
+}
+
+/** 候选 figures 里的一条：只有带 artifact_id 的条目才有可读取的真实资产。 */
+interface CandidateFigureEntry {
+  key: string
+  artifactId: string | null
+  path: string
+}
+
+const FIGURE_MISSING_ASSET = '这条题图没有 artifact_id，缺少可核对的资产：请在来源 PDF 中查看题图'
+const FIGURE_EMPTY_ASSET = '题图资产是空文件，没有可核对的图像。'
+const FIGURE_DECODE_PROBLEM = '题图没有解码成图像。'
+
+function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item, index) => {
+    if (!item || typeof item !== 'object') return []
+    const record = item as Record<string, unknown>
+    const artifactId = typeof record.artifact_id === 'string' && record.artifact_id ? record.artifact_id : null
+    const path = typeof record.path === 'string' ? record.path : ''
+    if (!artifactId && !path) return []
+    return [{ key: `${artifactId || 'no-artifact'}-${index}`, artifactId, path }]
+  })
+}
+
+/** 本次加载的身份：换候选题、换 figures、重试都会变，旧结果不能顶替新身份。 */
+function candidateFiguresKey(candidateId: string, value: unknown, attempt: number): string {
+  const entries = candidateFigureEntries(value).map((entry) => `${entry.artifactId || ''}:${entry.path}`)
+  return `${candidateId}|${attempt}|${entries.join('|')}`
+}
+
+/** blob 响应的错误体读不到结构化错误码，按状态给可执行说明；本地失败（空文件等）保留自己的原因。 */
+function figureProblem(cause: unknown): string {
+  if (isAxiosError(cause)) {
+    const status = cause.response?.status
+    if (status === 403) return '当前账号没有读取这张题图的权限。'
+    if (status === 404) return '这张题图的资产不存在或已被删除。'
+    return '题图接口没有返回图像，请重试。'
+  }
+  if (cause instanceof Error && cause.message) return cause.message
+  return toErrorView(cause).message
+}
+
+function figureAssetLabel(entry: CandidateFigureEntry): string {
+  return entry.path || entry.artifactId || '未命名'
+}
+
+/**
+ * 候选编辑区的题图：只从认证接口读 blob，不把候选里的 path 当 img src。
+ *
+ * 参数:
+ * candidateId: 当前候选题 id，接口按它限制作用域。
+ * value: 候选 DTO 的 figures。
+ *
+ * 返回:
+ * 有 artifact_id → 取回 blob 后交给 QuestionFigures 显示；
+ * 加载或解码失败 → 报错，占位说明不算成功；
+ * 没有 artifact_id → 保留占位并说明缺少可核对资产。
+ */
+function CandidateFigures({ candidateId, value }: { candidateId: string; value: unknown }) {
+  const [attempt, setAttempt] = useState(0)
+  const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    // 本次加载创建的对象 URL 全在这里释放：切换候选题、重试、卸载和失败都不留给下一次。
+    const urls: string[] = []
+    const expectedKey = candidateFiguresKey(candidateId, value, attempt)
+    let active = true
+    const load = async () => {
+      const ready: Record<string, string> = {}
+      const errors: Record<string, string> = {}
+      for (const entry of candidateFigureEntries(value)) {
+        if (!entry.artifactId) continue
+        try {
+          const blob = await getCandidateFigure(candidateId, entry.artifactId, controller.signal)
+          if (!active || controller.signal.aborted) return
+          if (!blob.size) throw new Error(FIGURE_EMPTY_ASSET)
+          const url = URL.createObjectURL(blob)
+          urls.push(url)
+          // HTTP 200 不等于能看：同一份 Blob 要让浏览器解出图像才算可核对。
+          if (await probeImageDecodes(url) === 'failed') {
+            URL.revokeObjectURL(url)
+            urls.splice(urls.indexOf(url), 1)
+            errors[entry.artifactId] = FIGURE_DECODE_PROBLEM
+            continue
+          }
+          ready[entry.artifactId] = url
+        } catch (cause) {
+          if (controller.signal.aborted) return
+          errors[entry.artifactId] = figureProblem(cause)
+        }
+      }
+      if (!active) return
+      setLoaded({ key: expectedKey, urls: ready, errors })
+    }
+    void load()
+    return () => {
+      active = false
+      controller.abort()
+      urls.forEach((url) => URL.revokeObjectURL(url))
+    }
+  }, [attempt, candidateId, value])
+
+  const entries = candidateFigureEntries(value)
+  if (!entries.length) return null
+  // 旧结果只在身份一致时使用：换候选题、换 figures、重试期间一律按加载中处理。
+  const current = loaded?.key === candidateFiguresKey(candidateId, value, attempt) ? loaded : null
+  const withArtifact = entries.filter((entry): entry is CandidateFigureEntry & { artifactId: string } => entry.artifactId !== null)
+  const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
+  const ready = withArtifact.flatMap((entry) => {
+    const url = current?.urls[entry.artifactId]
+    return url ? [{ artifact_id: entry.artifactId, path: entry.path }] : []
+  })
+  const failed = withArtifact.flatMap((entry) => {
+    const problem = current?.errors[entry.artifactId]
+    return problem ? [{ entry, problem }] : []
+  })
+
+  return (
+    <div className="mt-4 space-y-3">
+      {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
+      {ready.length ? (
+        <QuestionFigures value={ready} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+      ) : null}
+      {failed.length ? (
+        <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+          {failed.map(({ entry, problem }) => (
+            <p key={entry.key} className="break-all">题图 {figureAssetLabel(entry)} 没有加载成图像：{problem}</p>
+          ))}
+          <p className="mt-1">占位说明不代表题图已经核对，请重试或按材料处理。</p>
+          <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
+        </div>
+      ) : null}
+      {withoutArtifact.length ? (
+        <section aria-label="缺少可核对资产的题图" className="grid gap-3 sm:grid-cols-2">
+          {withoutArtifact.map((entry) => (
+            <figure key={entry.key} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="flex min-h-28 items-center justify-center p-2 text-center text-sm text-slate-500">{FIGURE_MISSING_ASSET}</div>
+              {entry.path ? <figcaption className="mt-2 break-all text-xs text-slate-500">{entry.path}</figcaption> : null}
+            </figure>
+          ))}
+        </section>
+      ) : null}
+    </div>
   )
 }
 
