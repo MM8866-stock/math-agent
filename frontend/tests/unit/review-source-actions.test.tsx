@@ -3,8 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { SourceComparisonPartDto } from '@/lib/api'
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
-import { reviewTokens } from '@/features/reviews/sourceReview'
+import { reviewTokens, sourceJobId } from '@/features/reviews/sourceReview'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -12,6 +13,9 @@ const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const NEXT = 'c'.repeat(64)
 const CROP = '裁剪范围超出已确认片段，请回到第一次裁剪审核重开。当前页不会修改原确认包。'
+/** 确认材料里的裁剪任务 id：后端给的是规范 UUID，不是示例串。 */
+const JOB = '3f1a6c2e-5b47-4c9d-9f0a-1c2d3e4f5a6b'
+const OTHER_JOB = '9c8b7a65-4d3e-42f1-8a09-7b6c5d4e3f21'
 
 function candidate(overrides: Record<string, unknown> = {}) {
   return {
@@ -71,7 +75,7 @@ function comparison(contentHash = CONTENT) {
         rect: [10, 20, 400, 300],
         image_sha256: '1'.repeat(64),
         image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/stem-1',
-        page_preview_path: '/api/v1/imports/job-1/pages/2/preview',
+        page_preview_path: `/api/v1/imports/${JOB}/pages/2/preview`,
       },
     ],
     field_refs: { stem_markdown: ['stem-1'], answer: [], solution: [] },
@@ -79,6 +83,30 @@ function comparison(contentHash = CONTENT) {
     answer_state: 'source_absent',
     solution_state: 'not_selected',
   }
+}
+
+/**
+ * 造一段确认片段。
+ *
+ * 参数:
+ * partId: 片段 id。
+ * pageNo: 片段所在原页。
+ * pagePreviewPath: 受控原页预览路径；后端只在有原页时才给这个字段，所以可以缺席。
+ *
+ * 返回:
+ * 确认包 parts 里的一段。
+ */
+function previewPart(partId: string, pageNo: number, pagePreviewPath?: string): SourceComparisonPartDto {
+  const part: SourceComparisonPartDto = {
+    part_id: partId,
+    role: 'question',
+    page_no: pageNo,
+    rect: [10, 20, 400, 300],
+    image_sha256: '1'.repeat(64),
+    image_path: `/api/v1/question-candidates/candidate-1/source-materials/parts/${partId}`,
+  }
+  if (pagePreviewPath !== undefined) part.page_preview_path = pagePreviewPath
+  return part
 }
 
 
@@ -703,10 +731,10 @@ describe('第二次审核动作', () => {
   it('新版候选发现裁漏内容时可以退回裁剪：先读修订号再退回，成功后提示并给出裁剪审核入口', async () => {
     const user = userEvent.setup()
     server.use(
-      http.get(`${BASE}/imports/job-1/regions`, () => HttpResponse.json({ job_id: 'job-1', revision: 7, status: 'awaiting_region_review' })),
-      http.post(`${BASE}/imports/job-1/regions/reopen`, async ({ request }) => {
+      http.get(`${BASE}/imports/${JOB}/regions`, () => HttpResponse.json({ job_id: JOB, revision: 7, status: 'awaiting_region_review' })),
+      http.post(`${BASE}/imports/${JOB}/regions/reopen`, async ({ request }) => {
         calls.push({ method: 'POST', url: request.url, body: await request.json() })
-        return HttpResponse.json({ job_id: 'job-1', revision: 8, status: 'awaiting_region_review' })
+        return HttpResponse.json({ job_id: JOB, revision: 8, status: 'awaiting_region_review' })
       }),
     )
     render(<ReviewWorkbench />)
@@ -725,15 +753,15 @@ describe('第二次审核动作', () => {
     // 修订号只能来自服务端当前值，不能本地猜一个。
     expect(calls.find((call) => call.url.endsWith('/regions/reopen'))?.body).toEqual({ expected_revision: 7 })
     expect(await screen.findByRole('status')).toHaveTextContent('已退回裁剪审核，需重新确认材料并重新识别')
-    expect(screen.getByRole('link', { name: '去第一次裁剪审核' })).toHaveAttribute('href', '/imports/crop-review?job=job-1')
+    expect(screen.getByRole('link', { name: '去第一次裁剪审核' })).toHaveAttribute('href', `/imports/crop-review?job=${JOB}`)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('服务端拒绝退回裁剪时显示服务端原因并引导显式重新处理', async () => {
     const user = userEvent.setup()
     server.use(
-      http.get(`${BASE}/imports/job-1/regions`, () => HttpResponse.json({ job_id: 'job-1', revision: 3 })),
-      http.post(`${BASE}/imports/job-1/regions/reopen`, async ({ request }) => {
+      http.get(`${BASE}/imports/${JOB}/regions`, () => HttpResponse.json({ job_id: JOB, revision: 3 })),
+      http.post(`${BASE}/imports/${JOB}/regions/reopen`, async ({ request }) => {
         calls.push({ method: 'POST', url: request.url, body: await request.json() })
         return HttpResponse.json({
           error: { code: 'VALIDATION_ERROR', message: '已正式发布或已建立正式关联的候选不能重开裁剪，请显式重新处理' },
@@ -766,5 +794,91 @@ describe('第二次审核动作', () => {
     expect(calls.some((call) => call.url.endsWith('/regions/reopen'))).toBe(false)
     await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+  })
+
+  it('受控预览路径用反斜杠伪造任务段时不显示退回入口，也不发任何退回请求', async () => {
+    const imports: string[] = []
+    const parts: SourceComparisonPartDto[] = [previewPart('stem-1', 2, `/api/v1/imports/${JOB}\\..\\${OTHER_JOB}/pages/2/preview`)]
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), parts })),
+      http.get(`${BASE}/imports/:jobId/regions`, ({ request }) => {
+        imports.push(`GET ${request.url}`)
+        return HttpResponse.json({ job_id: JOB, revision: 7, status: 'awaiting_region_review' })
+      }),
+      http.post(`${BASE}/imports/:jobId/regions/reopen`, ({ request }) => {
+        imports.push(`POST ${request.url}`)
+        return HttpResponse.json({ job_id: JOB, revision: 8, status: 'awaiting_region_review' })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    await screen.findByRole('img', { name: '片段 stem-1' })
+    expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
+    expect(imports).toEqual([])
+    // 根因：`\` 会被 axios / 浏览器当成 '/' 并把 '..' 折叠掉，这段路径不能被当成本任务。
+    expect(sourceJobId({ parts })).toBeNull()
+  })
+
+  it('一段路径是空串、另一段指向另一个任务时，退回入口不出现，也不发 reopen 请求', async () => {
+    const imports: string[] = []
+    const parts: SourceComparisonPartDto[] = [
+      previewPart('stem-1', 2, ''),
+      previewPart('ans-1', 6, `/api/v1/imports/${OTHER_JOB}/pages/6/preview`),
+    ]
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), parts })),
+      http.get(`${BASE}/imports/:jobId/regions`, ({ request }) => {
+        imports.push(`GET ${request.url}`)
+        return HttpResponse.json({ job_id: OTHER_JOB, revision: 5, status: 'awaiting_region_review' })
+      }),
+      http.post(`${BASE}/imports/:jobId/regions/reopen`, ({ request }) => {
+        imports.push(`POST ${request.url}`)
+        return HttpResponse.json({ job_id: OTHER_JOB, revision: 6, status: 'awaiting_region_review' })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    await screen.findByRole('img', { name: '片段 stem-1' })
+    expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
+    expect(imports).toEqual([])
+    // 根因：空串是带了 page_preview_path 却核对不出任务，不能跳过；跳过后就会拿另一个任务去退回。
+    expect(sourceJobId({ parts })).toBeNull()
+  })
+
+  it('多段路径都指向同一个任务时仍能退回裁剪：先读修订号再退回，成功后提示', async () => {
+    const user = userEvent.setup()
+    const flow: string[] = []
+    const parts: SourceComparisonPartDto[] = [
+      previewPart('stem-1', 2, `/api/v1/imports/${JOB}/pages/2/preview`),
+      previewPart('ans-1', 6, `/api/v1/imports/${JOB}/pages/6/preview`),
+    ]
+    expect(sourceJobId({ parts })).toBe(JOB)
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), parts })),
+      http.get(`${BASE}/imports/${JOB}/regions`, ({ request }) => {
+        flow.push(`GET ${request.url}`)
+        return HttpResponse.json({ job_id: JOB, revision: 11, status: 'awaiting_region_review' })
+      }),
+      http.post(`${BASE}/imports/${JOB}/regions/reopen`, async ({ request }) => {
+        flow.push(`POST ${request.url}`)
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json({ job_id: JOB, revision: 12, status: 'awaiting_region_review' })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const reopen = await screen.findByRole('button', { name: '退回裁剪修改' })
+    await waitFor(() => expect(reopen).toBeEnabled())
+    await user.click(reopen)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('当前确认材料会失效')
+    await user.click(screen.getByRole('button', { name: '确认退回裁剪' }))
+
+    await waitFor(() => expect(flow).toHaveLength(2))
+    expect(flow[0]).toBe(`GET ${BASE}/imports/${JOB}/regions`)
+    expect(flow[1]).toBe(`POST ${BASE}/imports/${JOB}/regions/reopen`)
+    expect(calls.find((call) => call.url.endsWith('/regions/reopen'))?.body).toEqual({ expected_revision: 11 })
+    expect(await screen.findByRole('status')).toHaveTextContent('已退回裁剪审核，需重新确认材料并重新识别')
   })
 })

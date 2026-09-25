@@ -5,7 +5,14 @@ import { toErrorView } from '@/lib/view-models/errors'
 
 const HASH_RE = /^[0-9a-f]{64}$/
 const PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/pages\/([1-9]\d*)\/preview$/
-
+/**
+ * 受控原页预览路径的严格形式：任务段必须是规范 UUID（8-4-4-12 小写十六进制）。
+ *
+ * 退回裁剪要把任务 id 拼进写请求，而任务 id 只能从这条路径读回来：axios 和浏览器会把 `\` 当成 `/`、
+ * 折叠 `.` 和 `..`，`/api/v1/imports/<A>\..\<B>/pages/2/preview` 这种值能骗过宽松匹配，
+ * 实际请求却落到另一个任务上，所以整条路径必须完全匹配，不允许多余字符。
+ */
+const STRICT_PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/pages\/([1-9]\d*)\/preview$/
 const CANDIDATE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 const CONFIRMED_FIGURE_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/question-source-bundles\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 
@@ -81,17 +88,32 @@ export function parseOriginalPage(path: string | undefined): { jobId: string; pa
  * comparison: 第二次审核加载到的确认材料。
  *
  * 返回:
- * 全部片段指向同一个裁剪任务 → 该任务 id；
- * 没有片段或片段指向不同任务 → null，调用方不能猜一个任务去退回。
+ * 全部带 page_preview_path 的片段都解析成同一个规范任务 id → 该任务 id；
+ * 任何一段带着这个值却解析不出任务、或各段指向不同任务 → null；
+ * 没有片段带这个值（后端只在片段有原页时才给）同样是 null，调用方不能猜一个任务去退回。
  */
 export function sourceJobId(comparison: Pick<SourceComparisonDto, 'parts'>): string | null {
-  const ids = new Set<string>()
+  let jobId: string | null = null
   for (const part of comparison.parts) {
-    const located = parseOriginalPage(part.page_preview_path)
-    if (located) ids.add(located.jobId)
+    // 字段本身不存在是正常情况；但只要给了值，就必须完整核对出任务归属，空串和畸形路径一律拒绝，不能跳过。
+    const path: string | null | undefined = part.page_preview_path
+    if (path === undefined || path === null) continue
+    const located = strictPagePreviewJob(path)
+    if (!located) return null
+    if (jobId === null) jobId = located
+    else if (jobId !== located) return null
   }
-  if (ids.size !== 1) return null
-  return ids.values().next().value ?? null
+  return jobId
+}
+
+/** 只按严格形式读受控预览路径里的任务 id：多一个反斜杠、斜杠、点号或空格都算读不到。 */
+function strictPagePreviewJob(path: string): string | null {
+  const match = STRICT_PAGE_PREVIEW_RE.exec(path)
+  if (!match) return null
+  const jobId = match[1]
+  const page = Number(match[2])
+  if (!jobId || !Number.isInteger(page) || page < 1) return null
+  return jobId
 }
 
 export function comparisonAgrees(
