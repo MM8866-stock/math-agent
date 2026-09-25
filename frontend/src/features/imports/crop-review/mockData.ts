@@ -4,10 +4,18 @@ export interface CropRect {
   width: number
   height: number
 }
+export type PartSourceValue = string | number | boolean | null | readonly string[] | readonly number[]
 
 export interface CropRegion extends CropRect {
   id: string
   page: number
+  /** 保存时保留题干、续段、配图、答案等片段语义。旧清单可以没有。 */
+  role?: string
+  /**
+   * 原片段上除页码、矩形、角色以外、可以原样回传的来源字段。
+   * 人工新框只写 part_id 与 source，不伪造 block_ids，也不表达共享材料根协议。
+   */
+  sourceFields?: Readonly<Record<string, PartSourceValue>>
 }
 
 export interface CropQuestion {

@@ -10,6 +10,7 @@ import {
 
 import { MockPaperArtwork } from './MockPaperArtwork'
 import type { CropDraft, CropQuestion, CropRect, CropRegion, RecognitionMode } from './mockData'
+import { createManualRegion } from './regionDraft'
 
 const MIN_SIZE = 5
 
@@ -160,14 +161,17 @@ export function CropReviewWorkspace({
 
   function addRegion(asQuestion: boolean) {
     const lastBottom = Math.max(8, ...pageRegions.map(({ region }) => region.y + region.height + 3))
-    const region: CropRegion = {
-      id: freshId('r'),
+    const existingIds = questions.flatMap((question) => [
+      question.id,
+      ...question.regions.map((region) => region.id),
+    ])
+    const region = createManualRegion({
       page,
       x: 8,
       y: lastBottom <= 72 ? lastBottom : 12,
       width: 84,
       height: 18,
-    }
+    }, existingIds)
     if (asQuestion) {
       const question: CropQuestion = {
         id: freshId('q'),
@@ -195,16 +199,25 @@ export function CropReviewWorkspace({
     if (!selected || !current) return
     if (selected.regions.length === 1 && current.height < MIN_SIZE * 2) return
     const newQuestionId = freshId('q')
-    const newRegionId = freshId('r')
+    const hasSeveral = selected.regions.length > 1
+    const half = Math.max(MIN_SIZE, Math.floor(current.height / 2))
+    const existingIds = questions.flatMap((question) => question.regions.map((region) => region.id))
+    const manual = hasSeveral
+      ? null
+      : createManualRegion({
+          page: current.page,
+          x: current.x,
+          y: current.y + half,
+          width: current.width,
+          height: current.height - half,
+        }, existingIds)
     changeDraft((previous) => {
       const index = previous.questions.findIndex((question) => question.id === selected.id)
       if (index < 0) return previous
       const source = previous.questions[index]
-      const hasSeveral = source.regions.length > 1
-      const half = Math.max(MIN_SIZE, Math.floor(current.height / 2))
+      const several = source.regions.length > 1
       const upper = { ...current, height: half }
-      const lower = { ...current, id: newRegionId, y: current.y + half, height: current.height - half }
-      const remaining = hasSeveral
+      const remaining = several
         ? source.regions.filter((region) => region.id !== current.id)
         : source.regions.map((region) => (region.id === current.id ? upper : region))
       const next = [...previous.questions]
@@ -215,12 +228,12 @@ export function CropReviewWorkspace({
         note: source.note,
         confidence: source.confidence,
         reviewed: false,
-        regions: [hasSeveral ? current : lower],
+        regions: [several ? current : (manual ?? current)],
       })
       return { ...previous, questions: next }
     })
     setQuestionId(newQuestionId)
-    setRegionId(selected.regions.length > 1 ? current.id : newRegionId)
+    setRegionId(hasSeveral ? current.id : (manual?.id ?? current.id))
   }
 
   function mergeNext() {

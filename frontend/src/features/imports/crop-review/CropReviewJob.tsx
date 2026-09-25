@@ -17,7 +17,6 @@ import type { CropDraft } from './mockData'
 /** 原页缩略图按需加载，避免一次任务取回几十页图片。 */
 const MAX_PREVIEW_PAGES = 12
 
-type JsonQuestion = Record<string, unknown>
 
 // 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
 const routeLabels: Record<string, string> = {
@@ -52,7 +51,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
 
   const applyDetail = useCallback((next: RegionDetailDto) => {
     const mode = next.recognition_mode === 'vision_llm' ? 'vision' : 'mineru'
-    const built = draftFromRegions(next.questions as unknown as JsonQuestion[], mode)
+    const built = draftFromRegions(next.questions, mode)
     setDetail(next)
     setDraft(built)
     setSavedSnapshot(JSON.stringify(built))
@@ -138,7 +137,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     try {
       const manifest = {
         schema_version: 'question-regions-v1',
-        questions: regionsFromDraft(draft, detail.questions as unknown as JsonQuestion[]),
+        questions: regionsFromDraft(draft, detail.questions),
       }
       const next = await saveImportRegions(jobId, detail.revision, manifest)
       applyDetail(next)
@@ -155,7 +154,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     setBusy(true)
     setNotice(null)
     try {
-      const accepted = warningsToAccept(draft, detail.questions as unknown as JsonQuestion[])
+      const accepted = warningsToAccept(draft, detail.questions)
       const result = await confirmImportRegions(jobId, detail.revision, accepted)
       setNotice({
         kind: 'success',
