@@ -340,9 +340,10 @@ export function ReviewWorkbench() {
   const keepSavedDraft = (candidateId: string, candidate: CandidateDto, snapshot: CandidateDraft) => {
     setContext((current) => current && current.candidate.id === candidateId ? { ...current, candidate } : current)
     setDraft(snapshot)
-    const serialized = serializeDraft(snapshot)
-    setBaseline(serialized)
-    setStoredBaseline(serialized)
+    setBaseline(serializeDraft(snapshot))
+    // 展示稿可能还没写回候选（补图和刷新都不写正文）。这里只能记候选真正存的内容，
+    // 否则 persistIfNeeded 会以为已经保存，批准时就会用旧正文的版本和摘要。
+    setStoredBaseline(serializeDraft(storedDraft(candidate)))
   }
 
   const save = async () => {

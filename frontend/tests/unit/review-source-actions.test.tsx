@@ -81,6 +81,16 @@ function comparison(contentHash = CONTENT) {
   }
 }
 
+/** 在确认片段内框一块范围并提交补图。 */
+async function submitSupplement(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByLabelText('补图左边界'), '20')
+  await user.type(screen.getByLabelText('补图上边界'), '30')
+  await user.type(screen.getByLabelText('补图右边界'), '100')
+  await user.type(screen.getByLabelText('补图下边界'), '80')
+  await user.type(screen.getByLabelText('补图理由'), '补漏掉的图')
+  await user.click(screen.getByRole('button', { name: '提交补图' }))
+}
+
 describe('第二次审核动作', () => {
   let contentHash = CONTENT
   const calls: Array<{ method: string; url: string; body: unknown }> = []
@@ -550,5 +560,59 @@ describe('第二次审核动作', () => {
 
     await user.click(screen.getByRole('button', { name: '重新加载确认材料' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+  })
+
+  it('补图后展示稿还没写回候选时，批准前必须先保存用户看到的展示稿', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+    )
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
+    await submitSupplement(user)
+    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
+    const approve = screen.getByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    const patchIndex = calls.findIndex((call) => call.method === 'PATCH')
+    const approveIndex = calls.findIndex((call) => call.url.endsWith('/approve'))
+    // 补图只改配图和摘要，没有写回正文；批准前必须先把用户看到的展示稿存成候选。
+    expect(patchIndex).toBeGreaterThanOrEqual(0)
+    expect(patchIndex).toBeLessThan(approveIndex)
+    expect(calls[patchIndex]?.body).toMatchObject({ version: 2, stem_text: '已按来源原文整理的题干' })
+    expect(calls[approveIndex]?.body).toMatchObject({ version: 3, bundle_hash: BUNDLE, content_hash: NEXT })
+  })
+
+  it('补图后展示稿保存失败时不批准，也不丢编辑', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
+        calls.push({ method: 'PATCH', url: request.url, body: await request.json() })
+        return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'save failed' } }, { status: 500 })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
+    await submitSupplement(user)
+    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
+    const approve = screen.getByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+    expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
+    expect(screen.getAllByRole('alert').length).toBeGreaterThan(0)
   })
 })
