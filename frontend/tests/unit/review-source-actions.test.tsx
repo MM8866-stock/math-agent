@@ -484,4 +484,33 @@ describe('第二次审核动作', () => {
     expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
     expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
   })
+
+  it('补图后刷新上下文失败时保持不可批准，也不拼接新旧数据', async () => {
+    const user = userEvent.setup()
+    let contexts = 0
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => {
+        contexts += 1
+        if (contexts === 1) return HttpResponse.json(reviewContext())
+        return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'reload failed' } }, { status: 500 })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    await user.type(await screen.findByLabelText('补图左边界'), '20')
+    await user.type(screen.getByLabelText('补图上边界'), '30')
+    await user.type(screen.getByLabelText('补图右边界'), '100')
+    await user.type(screen.getByLabelText('补图下边界'), '80')
+    await user.type(screen.getByLabelText('补图理由'), '补漏掉的图')
+    await user.click(screen.getByRole('button', { name: '提交补图' }))
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(true))
+    expect(await screen.findByText(/新版本没有加载完成/)).toBeVisible()
+    expect(screen.queryByText(/撤销了原来的批准信息/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled()
+    expect(screen.getByText(`内容 ${CONTENT.slice(0, 12)}`)).toBeVisible()
+    expect(screen.queryByText(`内容 ${NEXT.slice(0, 12)}`)).not.toBeInTheDocument()
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+  })
 })

@@ -503,13 +503,9 @@ export function ReviewWorkbench() {
         keepSavedDraft(candidateId, refreshed.candidate, snapshot)
         setNotice('已补上配图，并撤销了原来的批准信息。请按新的内容摘要重新审核；这还不是正式入库。')
       } catch (reloadError) {
-        keepSavedDraft(candidateId, {
-          ...context.candidate,
-          version: result.version,
-          bundle_hash: result.bundle_hash,
-          content_hash: result.content_hash ?? '',
-        }, snapshot)
-        setError(`配图已保存，但新版本没有加载完成，不能沿用旧的批准信息。${toErrorView(reloadError).message}`)
+        // 刷新失败时上下文还停在补图前的版本，不能把新旧数据拼在一起继续批准。
+        setSubmissionDisabled(true)
+        setError(`配图已保存，但新版本没有加载完成，不能沿用旧的批准信息，请重新打开这道题再审核。${toErrorView(reloadError).message}`)
       }
     } catch (supplementError) {
       if (selectedIdRef.current !== candidateId) return
