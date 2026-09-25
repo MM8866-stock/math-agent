@@ -139,6 +139,16 @@ export interface RegionQuestionDto {
   preview_urls: string[]
 }
 
+export interface RegionDiagnosticDto {
+  code: string
+  severity: 'warning' | 'error'
+  block_id: string
+  page_no: number
+  rect: number[]
+  question_keys: string[]
+  token: string
+}
+
 export interface RegionDetailDto {
   job_id: string
   revision: number
@@ -149,8 +159,12 @@ export interface RegionDetailDto {
   route: string | null
   /** 没用图片定位时的原因；为空表示按 route 走的那条路成功。 */
   route_reason: string | null
-  /** 视觉结果里有多少题回落到题号锚点补齐。 */
+  /** 实际使用的标签、规则归属和待核对内容摘要。 */
   route_note: string | null
+  crop_profile?: string
+  page_count?: number | null
+  layout_stats?: Record<string, unknown>
+  diagnostics?: RegionDiagnosticDto[]
   questions: RegionQuestionDto[]
   errors: Array<{ question_key: string; code: string }>
   low_confidence: string[]
@@ -185,9 +199,10 @@ export async function confirmImportRegions(
   return data
 }
 
-export async function getImportPagePreview(jobId: string, pageNo: number) {
+export async function getImportPagePreview(jobId: string, pageNo: number, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(`/imports/${jobId}/pages/${pageNo}/preview`, {
     responseType: 'blob',
+    signal,
   })
   return data
 }

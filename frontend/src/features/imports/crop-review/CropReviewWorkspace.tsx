@@ -22,8 +22,15 @@ export interface CropNotice {
 export interface CropReviewWorkspaceProps {
   draft: CropDraft
   pageCount: number
-  /** 真实任务提供每页原图；缺省时用内置模拟试卷。 */
+  /** 真实任务提供每页原图。传入后缺页不再回落模拟试卷。 */
   pageImages?: Record<number, string>
+  /** 原页预览失败原因。有条目时不能把该页当成已核对原件。 */
+  previewErrors?: Readonly<Record<number, string>>
+  /**
+   * source：真实原页。即使还没传入 pageImages，也不显示模拟试卷。
+   * 缺省且未传 pageImages 时才允许演示图。
+   */
+  previewMode?: 'mock' | 'source'
   title: string
   subtitle: string
   badge?: string
@@ -35,6 +42,8 @@ export interface CropReviewWorkspaceProps {
   locked?: boolean
   modeLocked?: boolean
   onDraftChange: (draft: CropDraft) => void
+  onPageChange?: (page: number) => void
+  onRequestPage?: (page: number) => void
   onSave: () => void
   onConfirm: () => void
   onReset: () => void
@@ -46,6 +55,8 @@ export function CropReviewWorkspace({
   draft,
   pageCount,
   pageImages,
+  previewErrors,
+  previewMode = 'mock',
   title,
   subtitle,
   badge,
@@ -57,6 +68,8 @@ export function CropReviewWorkspace({
   locked = false,
   modeLocked = false,
   onDraftChange,
+  onPageChange,
+  onRequestPage,
   onSave,
   onConfirm,
   onReset,
@@ -69,6 +82,7 @@ export function CropReviewWorkspace({
   const [aspects, setAspects] = useState<Record<number, number>>({})
   const drag = useRef<DragState | null>(null)
   const sheet = useRef<HTMLDivElement | null>(null)
+  const askedPages = useRef(new Set<number>())
 
   const questions = draft.questions
   const selectedIndex = Math.max(questions.findIndex((question) => question.id === questionId), 0)
@@ -101,6 +115,25 @@ export function CropReviewWorkspace({
       cancelled = true
     }
   }, [pageImages])
+  const allowMock = previewMode !== 'source' && pageImages === undefined
+  const selectedPageKey = selected?.regions.map((region) => `${region.page}`).join(',') ?? ''
+  const failedPages = allowMock ? [] : failedPreviewPages(previewErrors)
+  const previewBlocked = failedPages.length > 0
+  useEffect(() => {
+    if (allowMock) return
+    onPageChange?.(page)
+    const needed = [page, ...selectedPageKey.split(',').filter(Boolean).map(Number)]
+    needed.forEach((item) => {
+      if (!Number.isInteger(item) || item < 1 || askedPages.current.has(item)) return
+      askedPages.current.add(item)
+      onRequestPage?.(item)
+    })
+  }, [allowMock, page, selectedPageKey, onPageChange, onRequestPage])
+
+  function retryPage(pageNo: number) {
+    askedPages.current.delete(pageNo)
+    onRequestPage?.(pageNo)
+  }
 
   function changeDraft(updater: (previous: CropDraft) => CropDraft) {
     if (locked) return
@@ -318,9 +351,13 @@ export function CropReviewWorkspace({
             >
               {pageImages?.[item] ? (
                 <img src={pageImages[item]} alt="" className="mx-auto mb-1 h-13 w-10 rounded-sm border border-slate-200 object-cover shadow-sm" />
-              ) : (
+              ) : allowMock ? (
                 <span className="mx-auto mb-1 block h-13 w-10 rounded-sm border border-slate-200 bg-[#fffefa] p-2 shadow-sm">
                   <span className="block h-0.5 bg-slate-300" /><span className="mt-2 block h-0.5 bg-slate-200" /><span className="mt-2 block h-0.5 bg-slate-200" />
+                </span>
+              ) : (
+                <span className={`mx-auto mb-1 flex h-13 w-10 items-center justify-center rounded-sm border text-[10px] ${previewErrors?.[item] ? 'border-red-200 bg-red-50 text-red-700' : 'border-slate-200 bg-slate-50 text-slate-400'}`}>
+                  {previewErrors?.[item] ? '失败' : '未加载'}
                 </span>
               )}
               第 {item} 页
@@ -354,8 +391,10 @@ export function CropReviewWorkspace({
                   }}
                   className="absolute inset-0 size-full object-contain"
                 />
-              ) : (
+              ) : allowMock ? (
                 <MockPaperArtwork page={page} className="absolute inset-0 size-full" />
+              ) : (
+                <SourcePagePlaceholder page={page} error={previewErrors?.[page]} onRetry={() => retryPage(page)} />
               )}
               {pageRegions.map(({ region, question, index }) => {
                 const active = region.id === selectedRegion?.id
@@ -462,8 +501,16 @@ export function CropReviewWorkspace({
                             style={{ width: `${10000 / region.width}%`, left: `${(-region.x / region.width) * 100}%`, top: `${(-region.y / region.height) * 100}%` }}
                           />
                         </div>
-                      ) : (
+                      ) : allowMock ? (
                         <MockPaperArtwork page={region.page} viewBox={`${region.x * 6} ${region.y * 8} ${region.width * 6} ${region.height * 8}`} className="mx-auto w-full border border-slate-200 bg-white shadow-sm" />
+                      ) : region.page === page ? (
+                        <p className="rounded-md bg-slate-50 px-3 py-4 text-center text-xs text-slate-600">
+                          {previewErrors?.[region.page]
+                            ? `第 ${region.page} 页原页加载失败，不能用示意图代替这一片段。`
+                            : `正在加载第 ${region.page} 页原页…`}
+                        </p>
+                      ) : (
+                        <SourcePagePlaceholder page={region.page} error={previewErrors?.[region.page]} onRetry={() => retryPage(region.page)} compact />
                       )}
                     </div>
                   ))}
@@ -551,10 +598,15 @@ export function CropReviewWorkspace({
           <p className="mt-1">{footerNote}</p>
           {extraFooter}
         </div>
+        {previewBlocked ? (
+          <p role="alert" className="w-full rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
+            第 {failedPages.join('、')} 页原页预览加载失败，不能据此确认裁剪。请重试加载后再确认。
+          </p>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={onReset} disabled={busy} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40"><RotateCcw className="size-4" aria-hidden="true" />{resetLabel}</button>
           <button type="button" onClick={onSave} disabled={busy || locked || !dirty} className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-40"><Save className="size-4" aria-hidden="true" />保存修订</button>
-          <button type="button" onClick={onConfirm} disabled={busy || locked || dirty || warningCount > 0 || confirmed} className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40">{confirmed ? <CheckCircle2 className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}{confirmed ? '已确认' : '确认裁剪结果'}</button>
+          <button type="button" onClick={() => { if (!previewBlocked) onConfirm() }} disabled={busy || locked || dirty || warningCount > 0 || confirmed} className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40">{confirmed ? <CheckCircle2 className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}{confirmed ? '已确认' : '确认裁剪结果'}</button>
         </div>
         {notice ? <p role={notice.kind === 'error' ? 'alert' : 'status'} className={`w-full rounded-lg px-3 py-2 text-xs ${notice.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{notice.text}</p> : null}
       </footer>
@@ -587,4 +639,45 @@ function normalizeRect(rect: CropRect): CropRect {
 
 function freshId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+function failedPreviewPages(errors: Readonly<Record<number, string>> | undefined): number[] {
+  if (!errors) return []
+  return Object.entries(errors)
+    .filter(([, message]) => message.trim().length > 0)
+    .map(([item]) => Number(item))
+    .filter((item) => Number.isInteger(item))
+    .sort((left, right) => left - right)
+}
+
+function SourcePagePlaceholder({
+  page,
+  error,
+  onRetry,
+  compact = false,
+}: {
+  page: number
+  error?: string
+  onRetry: () => void
+  compact?: boolean
+}) {
+  const frame = compact
+    ? 'relative min-h-24'
+    : 'absolute inset-0'
+  if (error) {
+    return (
+      <div role="alert" className={`${frame} flex flex-col items-center justify-center gap-2 bg-white p-4 text-center text-sm text-red-700`}>
+        <p>第 {page} 页原页加载失败，不能用示意图代替原件。</p>
+        <p>{error}</p>
+        <button type="button" onClick={onRetry} className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50">
+          重试加载第 {page} 页
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div role="status" className={`${frame} flex items-center justify-center bg-white p-4 text-center text-sm text-slate-600`}>
+      正在加载第 {page} 页原页…
+    </div>
+  )
 }

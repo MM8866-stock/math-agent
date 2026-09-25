@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   confirmImportRegions,
@@ -14,10 +14,6 @@ import { CropReviewWorkspace, type CropNotice } from './CropReviewWorkspace'
 import { draftFromRegions, regionsFromDraft, warningsToAccept } from './regionDraft'
 import type { CropDraft } from './mockData'
 
-/** 原页缩略图按需加载，避免一次任务取回几十页图片。 */
-const MAX_PREVIEW_PAGES = 12
-
-
 // 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
 const routeLabels: Record<string, string> = {
   vision_labels: '图文标注定位',
@@ -28,6 +24,12 @@ const routeLabels: Record<string, string> = {
   injected_locator: '测试注入定位',
 }
 
+interface PreviewBucket {
+  urls: Map<number, string>
+  inflight: Map<number, AbortController>
+  failed: Set<number>
+  generation: number
+}
 function routeLabel(route: string | null): string {
   if (!route) return '未知'
   return routeLabels[route] || route
@@ -39,15 +41,53 @@ function shortReason(reason: string | null): string {
   return cleaned.length > 48 ? `${cleaned.slice(0, 48)}…` : cleaned
 }
 
+function pageCountFromDetail(detail: RegionDetailDto): number {
+  const declared = detail.page_count
+  if (typeof declared === 'number' && Number.isInteger(declared) && declared >= 1) return declared
+  let maxPage = 1
+  detail.questions.forEach((question) => {
+    question.parts.forEach((part) => {
+      if (typeof part.page_no === 'number' && Number.isInteger(part.page_no) && part.page_no >= 1) {
+        maxPage = Math.max(maxPage, part.page_no)
+      }
+    })
+  })
+  return maxPage
+}
+
+function isAbortError(reason: unknown): boolean {
+  if (typeof reason !== 'object' || reason === null) return false
+  const name = 'name' in reason ? reason.name : undefined
+  const code = 'code' in reason ? reason.code : undefined
+  return name === 'AbortError' || name === 'CanceledError' || code === 'ERR_CANCELED'
+}
+
+function releaseBucket(bucket: PreviewBucket) {
+  bucket.generation += 1
+  bucket.inflight.forEach((controller) => controller.abort())
+  bucket.inflight.clear()
+  bucket.failed.clear()
+  bucket.urls.forEach((url) => URL.revokeObjectURL(url))
+  bucket.urls.clear()
+}
+
 export function CropReviewJob({ jobId }: { jobId: string }) {
   const [detail, setDetail] = useState<RegionDetailDto | null>(null)
   const [draft, setDraft] = useState<CropDraft | null>(null)
   const [savedSnapshot, setSavedSnapshot] = useState('')
   const [pageImages, setPageImages] = useState<Record<number, string>>({})
+  const [previewErrors, setPreviewErrors] = useState<Record<number, string>>({})
+  const [previewJobId, setPreviewJobId] = useState(jobId)
   const [notice, setNotice] = useState<CropNotice | null>(null)
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const objectUrls = useRef<string[]>([])
+  const bucket = useRef<PreviewBucket>({
+    urls: new Map(),
+    inflight: new Map(),
+    failed: new Set(),
+    generation: 0,
+  })
+  const ownerJobId = useRef(jobId)
 
   const applyDetail = useCallback((next: RegionDetailDto) => {
     const mode = next.recognition_mode === 'vision_llm' ? 'vision' : 'mineru'
@@ -82,48 +122,89 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     }
   }, [jobId, applyDetail])
 
-  useEffect(() => () => {
-    objectUrls.current.forEach((url) => URL.revokeObjectURL(url))
-    objectUrls.current = []
-  }, [])
-
-  const pageCount = useMemo(() => {
-    if (!detail) return 1
-    const pages = detail.questions.flatMap((question) => question.parts.map((part) => part.page_no))
-    return Math.max(1, ...pages)
-  }, [detail])
-
-  const previewPages = Math.min(pageCount, MAX_PREVIEW_PAGES)
-
   useEffect(() => {
-    if (!detail) return
-    let cancelled = false
-    const hydrate = async () => {
-      for (let page = 1; page <= previewPages; page += 1) {
-        if (cancelled) return
-        try {
-          const blob = await getImportPagePreview(jobId, page)
-          const url = URL.createObjectURL(blob)
-          if (cancelled) {
-            URL.revokeObjectURL(url)
-            return
-          }
-          objectUrls.current.push(url)
-          setPageImages((previous) => ({ ...previous, [page]: url }))
-        } catch {
-          // 单页预览失败不阻塞校对，缺图时界面回落到内置示意图。
-        }
-      }
-    }
-    void hydrate()
+    const current = bucket.current
     return () => {
-      cancelled = true
+      releaseBucket(current)
     }
-  }, [detail, jobId, previewPages])
+  }, [jobId])
+
+  const detailMatches = detail?.job_id === jobId
+  const pageCount = detail && detailMatches ? pageCountFromDetail(detail) : 1
+  const showingPreviews = previewJobId === jobId
+
+  const requestPage = useCallback((page: number, force = false) => {
+    if (!Number.isInteger(page) || page < 1 || page > pageCount) return
+    const current = bucket.current
+    if (ownerJobId.current !== jobId) {
+      releaseBucket(current)
+      ownerJobId.current = jobId
+      setPreviewJobId(jobId)
+      setPageImages({})
+      setPreviewErrors({})
+    }
+    if (!force && (current.urls.has(page) || current.inflight.has(page) || current.failed.has(page))) return
+    current.inflight.get(page)?.abort()
+    if (force && current.urls.has(page)) {
+      const previousUrl = current.urls.get(page)
+      if (previousUrl) URL.revokeObjectURL(previousUrl)
+      current.urls.delete(page)
+      setPageImages((previous) => {
+        if (!(page in previous)) return previous
+        const next = { ...previous }
+        delete next[page]
+        return next
+      })
+    }
+    setPreviewErrors((previous) => {
+      if (!(page in previous)) return previous
+      const next = { ...previous }
+      delete next[page]
+      return next
+    })
+    const controller = new AbortController()
+    current.inflight.set(page, controller)
+    const generation = current.generation
+    const requestedJob = jobId
+    void getImportPagePreview(jobId, page, controller.signal)
+      .then((blob) => {
+        if (current.generation !== generation || ownerJobId.current !== requestedJob || current.inflight.get(page) !== controller) {
+          return
+        }
+        const url = URL.createObjectURL(blob)
+        if (current.generation !== generation || ownerJobId.current !== requestedJob) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        const previousUrl = current.urls.get(page)
+        if (previousUrl) URL.revokeObjectURL(previousUrl)
+        current.urls.set(page, url)
+        current.failed.delete(page)
+        setPageImages((previous) => ({ ...previous, [page]: url }))
+      })
+      .catch((reason: unknown) => {
+        if (isAbortError(reason)) return
+        if (current.generation !== generation || ownerJobId.current !== requestedJob) return
+        current.failed.add(page)
+        setPreviewErrors((previous) => ({ ...previous, [page]: toErrorView(reason).message }))
+      })
+      .finally(() => {
+        if (current.inflight.get(page) === controller) current.inflight.delete(page)
+      })
+  }, [jobId, pageCount])
+
+  const handlePageChange = useCallback((page: number) => {
+    requestPage(page)
+  }, [requestPage])
+
+  const handleRequestPage = useCallback((page: number) => {
+    const failed = ownerJobId.current === jobId && bucket.current.failed.has(page)
+    requestPage(page, failed)
+  }, [jobId, requestPage])
 
   const dirty = draft !== null && JSON.stringify(draft) !== savedSnapshot
-  const confirmed = detail !== null && detail.confirmed_revision === detail.revision
-  const locked = detail === null || detail.status !== 'awaiting_region_review'
+  const confirmed = detailMatches && detail !== null && detail.confirmed_revision === detail.revision
+  const locked = !detailMatches || detail === null || detail.status !== 'awaiting_region_review'
 
   const changeDraft = useCallback((next: CropDraft) => {
     setDraft(next)
@@ -131,7 +212,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   }, [])
 
   async function save() {
-    if (!detail || !draft) return
+    if (!detail || !draft || !detailMatches) return
     setBusy(true)
     setNotice(null)
     try {
@@ -150,7 +231,21 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   }
 
   async function confirm() {
-    if (!detail || !draft) return
+    if (!detail || !draft || !detailMatches) return
+    const failedPages = showingPreviews
+      ? Object.entries(previewErrors)
+        .filter(([, message]) => message.trim().length > 0)
+        .map(([page]) => Number(page))
+        .filter((page) => Number.isInteger(page))
+        .sort((left, right) => left - right)
+      : []
+    if (failedPages.length > 0) {
+      setNotice({
+        kind: 'error',
+        text: `第 ${failedPages.join('、')} 页原页预览加载失败，不能据此确认裁剪。请重试加载后再确认。`,
+      })
+      return
+    }
     setBusy(true)
     setNotice(null)
     try {
@@ -168,14 +263,14 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     }
   }
 
-  if (loadError && !detail) {
+  if (loadError && !detailMatches) {
     return (
       <main className="mx-auto max-w-3xl p-6">
         <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{loadError}</p>
       </main>
     )
   }
-  if (!detail || !draft) {
+  if (!detail || !draft || !detailMatches) {
     return <main className="mx-auto max-w-3xl p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
   }
 
@@ -186,9 +281,11 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
     <CropReviewWorkspace
       draft={draft}
       pageCount={pageCount}
-      pageImages={previewPages > 0 ? pageImages : undefined}
+      pageImages={showingPreviews ? pageImages : {}}
+      previewErrors={showingPreviews ? previewErrors : {}}
+      previewMode="source"
       title="裁剪校对"
-      subtitle={`${detail.questions.length} 道题 · 裁剪修订 v${detail.revision} · ${modeLabel}${previewPages < pageCount ? ` · 仅预览前 ${previewPages} 页` : ''}${reason ? ` · ${reason}` : ''}${note}`}
+      subtitle={`${detail.questions.length} 道题 · 裁剪修订 v${detail.revision} · ${modeLabel}${reason ? ` · ${reason}` : ''}${note}`}
       badge={`区域来源：${routeLabel(detail.route)}`}
       footerNote="保存后由服务端按新坐标重新生成逐题 PDF 和图片；确认前不会调用逐题识别。"
       notice={notice}
@@ -198,6 +295,8 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
       locked={locked}
       modeLocked
       onDraftChange={changeDraft}
+      onPageChange={handlePageChange}
+      onRequestPage={handleRequestPage}
       onSave={() => void save()}
       onConfirm={() => void confirm()}
       onReset={() => void load()}
