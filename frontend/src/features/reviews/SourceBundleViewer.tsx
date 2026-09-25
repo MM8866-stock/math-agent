@@ -2,26 +2,19 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-import {
-  getCandidateFigure,
-  getCandidateSourcePart,
-  getCandidateSourcePdf,
-  getImportPagePreview,
-  getSourceComparison,
-  type SourceComparisonDto,
-  type SourceComparisonPartDto,
-} from '@/lib/api'
+import type { SourceComparisonDto, SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import {
-  comparisonAgrees,
   fieldLabel,
+  figureAssetKey,
+  loadSourceMaterials,
   pageRectFromImageBox,
-  parseOriginalPage,
   partRect,
   rectWithinPart,
   roleLabel,
   shortHash,
   sourceStateLabel,
+  type LoadedSourceMaterials,
 } from './sourceReview'
 
 export interface SourceReadiness {
@@ -49,15 +42,6 @@ interface SourceBundleViewerProps {
   supplementNote?: string | null
 }
 
-interface LoadedBundle {
-  comparison: SourceComparisonDto
-  pdfUrl: string
-  partUrls: Record<string, string>
-  pageUrls: Record<number, string>
-  figureUrls: Record<string, string>
-  issues: string[]
-}
-
 export function SourceBundleViewer({
   candidateId,
   bundleHash,
@@ -70,7 +54,8 @@ export function SourceBundleViewer({
 }: SourceBundleViewerProps) {
   const [attempt, setAttempt] = useState(0)
   const [failure, setFailure] = useState<string | null>(null)
-  const [loaded, setLoaded] = useState<LoadedBundle | null>(null)
+  const [loaded, setLoaded] = useState<LoadedSourceMaterials | null>(null)
+  const [imageFailure, setImageFailure] = useState<{ identity: string; message: string } | null>(null)
   const [pickedPartId, setPickedPartId] = useState<string | null>(null)
   const readinessRef = useRef(onReadiness)
 
@@ -79,6 +64,12 @@ export function SourceBundleViewer({
   }, [onReadiness])
 
   const problemKey = problems.join('\0')
+
+  const materialsIdentity = `${attempt}:${candidateId}:${bundleHash}:${contentHash}`
+  const imageProblem = imageFailure?.identity === materialsIdentity ? imageFailure.message : null
+  const noteImageProblem = (message: string) => {
+    setImageFailure((current) => current?.identity === materialsIdentity ? current : { identity: materialsIdentity, message })
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -89,7 +80,7 @@ export function SourceBundleViewer({
     const report = (readiness: SourceReadiness) => {
       if (active) readinessRef.current?.(readiness)
     }
-    void loadBundle(expected, currentProblems, controller.signal, urls)
+    void loadSourceMaterials(expected, currentProblems, controller.signal, urls)
       .then((result) => {
         if (!active) return
         if (result.kind === 'failed') {
@@ -123,6 +114,12 @@ export function SourceBundleViewer({
     }
   }, [attempt, bundleHash, candidateId, contentHash, problemKey])
 
+  // 图片解码失败必须撤销 ready：看不到图像的确认材料不能批准。
+  useEffect(() => {
+    if (!imageProblem) return
+    readinessRef.current?.({ ready: false, version: null, bundleHash, contentHash, reason: imageProblem })
+  }, [imageProblem, bundleHash, contentHash])
+
 
   const comparison = loaded?.comparison
   const selected = comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
@@ -153,6 +150,12 @@ export function SourceBundleViewer({
             <span className="rounded-full bg-slate-100 px-2 py-1">解析：{sourceStateLabel(comparison.solution_state)}</span>
           </div>
           {loaded.issues.map((issue) => <p key={issue} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{issue}</p>)}
+          {imageProblem ? (
+            <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              {imageProblem}
+              <button type="button" onClick={() => setAttempt((value) => value + 1)} className="ml-3 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium">重新加载确认材料</button>
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2" role="group" aria-label="已确认片段">
             {comparison.parts.map((part, index) => (
               <button
@@ -171,14 +174,14 @@ export function SourceBundleViewer({
               <figcaption className="mb-2 text-xs font-medium text-slate-700">片段图像 · {roleLabel(selected.role)} · {selected.part_id}</figcaption>
               {loaded.partUrls[selected.part_id] ? (
                 // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                <img src={loaded.partUrls[selected.part_id]} alt={`片段 ${selected.part_id}`} className="max-h-80 w-full object-contain" />
+                <img src={loaded.partUrls[selected.part_id]} alt={`片段 ${selected.part_id}`} className="max-h-80 w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
               ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
             </figure>
             <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
               <figcaption className="mb-2 text-xs font-medium text-slate-700">对应原页 · 第 {selected.page_no ?? '未知'} 页</figcaption>
               {selected.page_no !== null && loaded.pageUrls[selected.page_no] ? (
                 // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                <img src={loaded.pageUrls[selected.page_no]} alt={`第 ${selected.page_no} 页原页`} className="max-h-80 w-full object-contain" />
+                <img src={loaded.pageUrls[selected.page_no]} alt={`第 ${selected.page_no} 页原页`} className="max-h-80 w-full object-contain" onError={() => noteImageProblem(PAGE_IMAGE_PROBLEM)} />
               ) : <p className="text-sm text-red-700">对应原页没有加载，不能用示意图代替。</p>}
             </figure>
           </div>
@@ -206,14 +209,14 @@ export function SourceBundleViewer({
             <div className="space-y-2">
               <h3 className="text-sm font-medium text-slate-800">配图资产</h3>
               {comparison.figure_assets.map((figure) => {
-                const key = figure.artifact_id || figure.figure_id || 'missing'
-                const url = figure.artifact_id ? loaded.figureUrls[figure.artifact_id] : undefined
+                const key = figureAssetKey(figure)
+                const url = loaded.figureUrls[key]
                 return (
                   <figure key={key} className="rounded-lg border border-slate-200 p-2">
                     <figcaption className="text-xs text-slate-600">{figure.figure_id || '未命名配图'} · 来源片段 {figure.source_part_id || '未知'}</figcaption>
                     {url ? (
                       // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                      <img src={url} alt={figure.figure_id || '配图'} className="mt-2 max-h-40 object-contain" />
+                      <img src={url} alt={figure.figure_id || '配图'} className="mt-2 max-h-40 object-contain" onError={() => noteImageProblem(FIGURE_IMAGE_PROBLEM)} />
                     ) : <p className="mt-2 text-xs text-amber-800">这张配图还没有可核对的图像。</p>}
                   </figure>
                 )
@@ -226,70 +229,6 @@ export function SourceBundleViewer({
   )
 }
 
-async function loadBundle(
-  expected: { candidateId: string; bundleHash: string; contentHash: string },
-  problems: readonly string[],
-  signal: AbortSignal,
-  urls: string[],
-): Promise<{ kind: 'ok'; bundle: LoadedBundle } | { kind: 'failed'; message: string }> {
-  const comparison = await getSourceComparison(expected.candidateId, signal)
-  if (!comparisonAgrees(comparison, expected)) {
-    return { kind: 'failed', message: '确认材料与当前题目不一致，不能据此通过。' }
-  }
-  const partIds = new Set(comparison.parts.map((part) => part.part_id))
-  const issues = materialIssues(comparison, problems, partIds)
-  try {
-    const pdf = await getCandidateSourcePdf(expected.candidateId, signal)
-    const pdfUrl = URL.createObjectURL(pdf)
-    urls.push(pdfUrl)
-    const partUrls: Record<string, string> = {}
-    for (const part of comparison.parts) {
-      const blob = await getCandidateSourcePart(expected.candidateId, part.part_id, signal)
-      const url = URL.createObjectURL(blob)
-      urls.push(url)
-      partUrls[part.part_id] = url
-    }
-    const pageUrls: Record<number, string> = {}
-    const pages = new Map<number, string>()
-    comparison.parts.forEach((part) => {
-      const located = parseOriginalPage(part.page_preview_path)
-      if (located && part.page_no === located.page) pages.set(located.page, located.jobId)
-    })
-    for (const [page, jobId] of pages) {
-      const blob = await getImportPagePreview(jobId, page, signal)
-      const url = URL.createObjectURL(blob)
-      urls.push(url)
-      pageUrls[page] = url
-    }
-    const figureUrls: Record<string, string> = {}
-    for (const figure of comparison.figure_assets) {
-      if (!figure.artifact_id || !ownedFigurePath(expected.candidateId, figure.artifact_id, figure.path)) continue
-      const blob = await getCandidateFigure(expected.candidateId, figure.artifact_id, signal)
-      const url = URL.createObjectURL(blob)
-      urls.push(url)
-      figureUrls[figure.artifact_id] = url
-    }
-    const missingPage = comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])
-    if (missingPage) issues.push('有确认片段缺少对应原页，不能据此通过。')
-    return { kind: 'ok', bundle: { comparison, pdfUrl, partUrls, pageUrls, figureUrls, issues } }
-  } catch (reason) {
-    if (signal.aborted) throw reason
-    return { kind: 'failed', message: toErrorView(reason).message }
-  }
-}
-
-function materialIssues(comparison: SourceComparisonDto, problems: readonly string[], partIds: Set<string>): string[] {
-  const issues: string[] = []
-  if (problems.includes('figure_asset_missing')) issues.push('配图缺失，需要处理后再通过。')
-  comparison.figure_assets.forEach((figure) => {
-    if (figure.source_part_id && !partIds.has(figure.source_part_id)) {
-      const name = figure.figure_id || figure.artifact_id || '未命名'
-      issues.push(`配图 ${name} 的归属片段不在已确认材料中。`)
-    }
-  })
-  return issues
-}
-
 function fieldGroupsFor(comparison: SourceComparisonDto): Array<{ field: string; partIds: string[] }> {
   return Object.entries(comparison.field_refs).flatMap(([field, partIds]) => {
     if (!Array.isArray(partIds)) return []
@@ -298,16 +237,16 @@ function fieldGroupsFor(comparison: SourceComparisonDto): Array<{ field: string;
   })
 }
 
-function ownedFigurePath(candidateId: string, artifactId: string, path: string | null): boolean {
-  if (path === null) return true
-  return path === `/api/v1/question-candidates/${candidateId}/figures/${artifactId}`
-}
-
 export function selectedPart(parts: SourceComparisonPartDto[], pickedPartId: string | null): SourceComparisonPartDto | undefined {
   return parts.find((part) => part.part_id === pickedPartId) ?? parts[0]
 }
 
 const REOPEN_CROP = '这个范围超出了已确认片段。请回到第一次裁剪审核重开，当前页不会修改原确认包。'
+
+// 图片解码失败要撤销 ready，并且不能因为换一张图片就悄悄恢复。
+const PART_IMAGE_PROBLEM = '有片段图像没有解码成功，不能据此通过。'
+const PAGE_IMAGE_PROBLEM = '有原页图像没有解码成功，不能据此通过。'
+const FIGURE_IMAGE_PROBLEM = '有配图图像没有解码成功，不能据此通过。'
 
 function PartSupplement({
   part,

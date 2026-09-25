@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -202,5 +202,103 @@ describe('确认材料对照', () => {
     view.rerender(<SourceBundleViewer candidateId="candidate-2" bundleHash={OTHER} contentHash={CONTENT} />)
     await waitFor(() => expect(revoked.length).toBeGreaterThan(created))
     expect(revoked).toContain('blob:source-0')
+  })
+
+  it('原确认包配图和候选补图都按各自的受控路径加载', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({
+        figure_assets: [
+          {
+            figure_id: 'f1',
+            source_part_id: 'stem-1',
+            artifact_id: null,
+            sha256: '7'.repeat(64),
+            path: '/api/v1/imports/job-1/question-source-bundles/q0001/figures/f1',
+          },
+          {
+            figure_id: 'f2',
+            source_part_id: 'stem-1',
+            artifact_id: 'artifact-2',
+            sha256: '8'.repeat(64),
+            path: '/api/v1/question-candidates/candidate-1/figures/artifact-2',
+          },
+        ],
+      }))),
+      http.get(`${BASE}/imports/:jobId/question-source-bundles/:questionKey/figures/:figureId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['bundle-figure'], { type: 'image/png' }))
+      }),
+    )
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByRole('img', { name: 'f1' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: 'f2' })).toBeInTheDocument()
+    expect(calls.some((url) => url.endsWith('/imports/job-1/question-source-bundles/q0001/figures/f1'))).toBe(true)
+    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-2'))).toBe(true)
+    expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it('原确认包配图加载失败时不能 ready', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({
+        figure_assets: [
+          {
+            figure_id: 'f1',
+            source_part_id: 'stem-1',
+            artifact_id: null,
+            sha256: '7'.repeat(64),
+            path: '/api/v1/imports/job-1/question-source-bundles/q0001/figures/f1',
+          },
+        ],
+      }))),
+      http.get(`${BASE}/imports/:jobId/question-source-bundles/:questionKey/figures/:figureId`, () => (
+        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+      )),
+    )
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByText('配图 f1 的图像没有加载，不能据此通过。')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+  })
+
+  it('图片解码失败会撤销 ready，重新加载后恢复', async () => {
+    const user = userEvent.setup()
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+    const part = await screen.findByRole('img', { name: '片段 stem-1' })
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+
+    fireEvent.error(part)
+
+    expect(await screen.findByText('有片段图像没有解码成功，不能据此通过。')).toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+
+    await user.click(screen.getByRole('button', { name: '重新加载确认材料' }))
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
   })
 })

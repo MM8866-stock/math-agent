@@ -1,7 +1,12 @@
-import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto } from '@/lib/api'
+import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
+import { api, getCandidateFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
+import { toErrorView } from '@/lib/view-models/errors'
 
 const HASH_RE = /^[0-9a-f]{64}$/
 const PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/pages\/([1-9]\d*)\/preview$/
+
+const CANDIDATE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([^/]{1,80})\/figures\/([^/]{1,80})$/
+const CONFIRMED_FIGURE_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/question-source-bundles\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 
 export type SourceReviewMode = 'legacy' | 'confirmed' | 'incomplete'
 
@@ -146,4 +151,160 @@ export function reviewTokens(candidate: Pick<CandidateDto, 'bundle_hash' | 'cont
 export function reopenCropRequested(details: unknown): boolean {
   return typeof details === 'object' && details !== null && !Array.isArray(details)
     && (details as { reopen_crop?: unknown }).reopen_crop === true
+}
+
+
+export interface LoadedSourceMaterials {
+  comparison: SourceComparisonDto
+  pdfUrl: string
+  partUrls: Record<string, string>
+  pageUrls: Record<number, string>
+  figureUrls: Record<string, string>
+  issues: string[]
+}
+
+export type SourceMaterialsResult =
+  | { kind: 'ok'; bundle: LoadedSourceMaterials }
+  | { kind: 'failed'; message: string }
+
+export type FigureLoadTarget =
+  | { kind: 'candidate'; candidateId: string; artifactId: string }
+  | { kind: 'confirmed'; jobId: string; questionKey: string; figureId: string }
+
+export function figureAssetKey(figure: Pick<SourceFigureAssetDto, 'artifact_id' | 'figure_id'>): string {
+  return figure.artifact_id || figure.figure_id || 'missing'
+}
+
+/**
+ * 配图只从服务端给出的受控路径加载。
+ *
+ * 参数:
+ * candidateId: 当前候选题 id。
+ * figure: 确认材料里的一条配图资产。
+ *
+ * 返回:
+ * 候选补图路径 → 候选配图接口；原确认包配图路径 → 导入包接口；
+ * 两种受控路径都不是时返回 null，表示这张配图无法核对。
+ */
+export function figureLoadTarget(candidateId: string, figure: SourceFigureAssetDto): FigureLoadTarget | null {
+  if (figure.path) {
+    const candidatePath = CANDIDATE_FIGURE_RE.exec(figure.path)
+    if (candidatePath) {
+      const ownerId = candidatePath[1] ?? ''
+      const artifactId = candidatePath[2] ?? ''
+      if (!ownerId || !artifactId || ownerId !== candidateId) return null
+      return { kind: 'candidate', candidateId: ownerId, artifactId }
+    }
+    const bundlePath = CONFIRMED_FIGURE_RE.exec(figure.path)
+    if (bundlePath) {
+      const jobId = bundlePath[1] ?? ''
+      const questionKey = bundlePath[2] ?? ''
+      const figureId = bundlePath[3] ?? ''
+      if (!jobId || !questionKey || !figureId) return null
+      return { kind: 'confirmed', jobId, questionKey, figureId }
+    }
+    return null
+  }
+  return figure.artifact_id ? { kind: 'candidate', candidateId, artifactId: figure.artifact_id } : null
+}
+
+/**
+ * 加载一份确认材料：逐题 PDF、每段图像、对应原页和两类配图。
+ *
+ * 参数:
+ * expected: 当前候选题 id 与两份摘要，用来拒绝加载到别的材料。
+ * problems: 候选题证据里已经登记的材料问题。
+ * signal: 切换候选题或重试时用来中止旧请求。
+ * urls: 收集本次创建的对象 URL，调用方负责释放。
+ *
+ * 返回:
+ * 必需资源全部拿到 → ok；任何必需资源没拿到 → failed，调用方必须保持不可批准。
+ */
+export async function loadSourceMaterials(
+  expected: { candidateId: string; bundleHash: string; contentHash: string },
+  problems: readonly string[],
+  signal: AbortSignal,
+  urls: string[],
+): Promise<SourceMaterialsResult> {
+  const comparison = await getSourceComparison(expected.candidateId, signal)
+  if (!comparisonAgrees(comparison, expected)) {
+    return { kind: 'failed', message: '确认材料与当前题目不一致，不能据此通过。' }
+  }
+  const partIds = new Set(comparison.parts.map((part) => part.part_id))
+  const issues = materialIssues(comparison, problems, partIds)
+  try {
+    const pdf = await getCandidateSourcePdf(expected.candidateId, signal)
+    const pdfUrl = URL.createObjectURL(pdf)
+    urls.push(pdfUrl)
+    const partUrls: Record<string, string> = {}
+    for (const part of comparison.parts) {
+      const blob = await getCandidateSourcePart(expected.candidateId, part.part_id, signal)
+      const url = URL.createObjectURL(blob)
+      urls.push(url)
+      partUrls[part.part_id] = url
+    }
+    const pageUrls: Record<number, string> = {}
+    const pages = new Map<number, string>()
+    comparison.parts.forEach((part) => {
+      const located = parseOriginalPage(part.page_preview_path)
+      if (located && part.page_no === located.page) pages.set(located.page, located.jobId)
+    })
+    for (const [page, jobId] of pages) {
+      const blob = await getImportPagePreview(jobId, page, signal)
+      const url = URL.createObjectURL(blob)
+      urls.push(url)
+      pageUrls[page] = url
+    }
+    const figureUrls: Record<string, string> = {}
+    for (const figure of comparison.figure_assets) {
+      const target = figureLoadTarget(expected.candidateId, figure)
+      if (!target) {
+        // 没有路径的配图本来就没有图像；有路径却读不到的必须算作材料未就绪。
+        if (!figure.path) continue
+        issues.push(`配图 ${figureLabel(figure)} 的路径无法核对，不能据此通过。`)
+        continue
+      }
+      try {
+        const blob = target.kind === 'candidate'
+          ? await getCandidateFigure(target.candidateId, target.artifactId, signal)
+          : await loadConfirmedFigure(target.jobId, target.questionKey, target.figureId, signal)
+        const url = URL.createObjectURL(blob)
+        urls.push(url)
+        figureUrls[figureAssetKey(figure)] = url
+      } catch (figureError) {
+        // 一张配图没加载不丢弃整份材料，但必须让它不能通过。
+        if (signal.aborted) throw figureError
+        issues.push(`配图 ${figureLabel(figure)} 的图像没有加载，不能据此通过。`)
+      }
+    }
+    const missingPage = comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])
+    if (missingPage) issues.push('有确认片段缺少对应原页，不能据此通过。')
+    return { kind: 'ok', bundle: { comparison, pdfUrl, partUrls, pageUrls, figureUrls, issues } }
+  } catch (reason) {
+    if (signal.aborted) throw reason
+    return { kind: 'failed', message: toErrorView(reason).message }
+  }
+}
+
+async function loadConfirmedFigure(jobId: string, questionKey: string, figureId: string, signal: AbortSignal) {
+  const { data } = await api.get<Blob>(
+    `/imports/${encodeURIComponent(jobId)}/question-source-bundles/${encodeURIComponent(questionKey)}/figures/${encodeURIComponent(figureId)}`,
+    { responseType: 'blob', signal },
+  )
+  return data
+}
+
+function figureLabel(figure: SourceFigureAssetDto): string {
+  return figure.figure_id || figure.artifact_id || '未命名'
+}
+
+function materialIssues(comparison: SourceComparisonDto, problems: readonly string[], partIds: Set<string>): string[] {
+  const issues: string[] = []
+  if (problems.includes('figure_asset_missing')) issues.push('配图缺失，需要处理后再通过。')
+  comparison.figure_assets.forEach((figure) => {
+    if (figure.source_part_id && !partIds.has(figure.source_part_id)) {
+      issues.push(`配图 ${figureLabel(figure)} 的归属片段不在已确认材料中。`)
+    }
+  })
+  return issues
 }
