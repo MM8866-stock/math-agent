@@ -13,6 +13,7 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ImportJobType,
+    ImportSplitWindow,
     Paper,
     PaperQuestion,
     ProcessingArtifact,
@@ -479,3 +480,58 @@ async def test_delete_question_requires_zero_paper_references(db_session):
     await delete_question(db_session, question.id, actor=ADMIN)
 
     assert await db_session.get(Question, question.id) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_import_clears_split_window_referencing_its_artifact(db_session):
+    """切题检查点属于被删任务自己，不能挡住产物删除。
+
+    import_split_windows.result_artifact_id 指向同一条任务的 llm_split_checkpoint
+    产物。删产物前必须先清掉这些检查点行，否则会撞上
+    fk_import_split_windows_result_artifact_id_fkey，抛出裸 IntegrityError（HTTP 500）。
+    """
+
+    _, _, job = await _paper_job(db_session, title="带切题检查点的导入")
+    checkpoint_file = File(
+        storage_key=f"artifacts/{uuid.uuid4()}.json",
+        original_filename="split-window.json",
+        mime_type="application/json",
+        size_bytes=8,
+        sha256=uuid.uuid4().hex * 2,
+        file_type="llm_split_checkpoint",
+    )
+    db_session.add(checkpoint_file)
+    await db_session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job.id,
+        file_id=checkpoint_file.id,
+        stage=ImportJobStage.splitting,
+        artifact_type="llm_split_checkpoint",
+        artifact_version="a" * 64,
+        checksum=checkpoint_file.sha256,
+    )
+    db_session.add(artifact)
+    await db_session.flush()
+    window = ImportSplitWindow(
+        job_id=job.id,
+        plan_version="split-v1",
+        window_hash="b" * 64,
+        source_hash="c" * 64,
+        config_hash="d" * 64,
+        core={"start": 0, "end": 8},
+        visible={"unit_start": 0, "unit_end": 8},
+        state="validated",
+        result_artifact_id=artifact.id,
+    )
+    db_session.add(window)
+    await db_session.flush()
+    window_id = window.id
+
+    summary = await delete_import(db_session, job.id, actor=ADMIN)
+
+    assert await db_session.get(ImportSplitWindow, window_id) is None
+    assert await db_session.get(ImportJob, job.id) is None
+    assert await db_session.get(ProcessingArtifact, artifact.id) is None
+    assert await db_session.get(File, checkpoint_file.id) is None
+    assert summary.deleted_artifacts == 1
+    assert summary.deleted_files == 1

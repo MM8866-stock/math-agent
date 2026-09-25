@@ -2,12 +2,14 @@
 
 import asyncio
 import uuid
+from functools import partial
 
 import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.dependencies import Identity, UserRole
+from app.config import settings
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -27,10 +29,13 @@ from app.models import (
     QuestionType,
 )
 from app.services.imports import deletion as deletion_service
+from app.services.imports.artifacts import store_binary_asset
 from app.services.imports.deletion import (
     delete_historical_results,
     delete_import,
     delete_job_result,
+    delete_paper,
+    delete_papers,
 )
 from app.services.imports import reprocessing as reprocessing_service
 from app.services.imports import submission as submission_service
@@ -805,3 +810,327 @@ async def test_delete_import_rechecks_duplicate_job_committed_while_waiting_for_
             select(ImportJob.id).where(ImportJob.paper_id == paper_id).limit(1)
         )
         assert remaining_jobs is None
+
+
+NEW_PIPELINE_VERSION = "mineru-region-v1"
+
+# 新版流水线（mineru-region-v1）在任务上留下的验收产物：类型、写入阶段、落盘扩展名与 MIME。
+# 来源：stages/layout.py（裁图/标签/证据）、question_source_bundle_io.py（材料包）、
+# questions/source_review.py（从确认片段裁出的配图）。
+NEW_PIPELINE_ARTIFACTS = (
+    ("question_source_bundle", ImportJobStage.cropping_questions, ".json", "application/json"),
+    ("question_crop_pdf", ImportJobStage.cropping_questions, ".pdf", "application/pdf"),
+    ("question_crop_preview", ImportJobStage.cropping_questions, ".png", "image/png"),
+    ("question_region_manifest", ImportJobStage.cropping_questions, ".json", "application/json"),
+    ("question_block_labels", ImportJobStage.cropping_questions, ".json", "application/json"),
+    ("layout_evidence", ImportJobStage.cropping_questions, ".json", "application/json"),
+    ("question_figure", ImportJobStage.extracting_questions, ".png", "image/png"),
+)
+
+# 生产侧写 question_figure 时会带上这些字段，figure_references 校验也要求它们存在。
+QUESTION_FIGURE_METADATA = {
+    "question_key": "q1",
+    "source_part_id": "part-1",
+    "bundle_hash": "ab" * 32,
+    "derived_from": "confirmed_part_png",
+}
+
+
+async def _mineru_region_paper(db, *, title):
+    """建一张新版流水线导入的试卷，返回 (batch, paper, current_job)。"""
+
+    batch, paper, current = await _paper_with_current_job(db, title=title)
+    current.stage_inputs = {"pipeline_version": NEW_PIPELINE_VERSION}
+    await db.flush()
+    return batch, paper, current
+
+
+async def _mineru_region_job(db, *, batch, paper, parent):
+    """同一张试卷上的历史重切任务，仍然是新版流水线。"""
+
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.resplit,
+        parent_job_id=parent.id,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.awaiting_region_review,
+        stage_inputs={"pipeline_version": NEW_PIPELINE_VERSION},
+        stage_states={"awaiting_region_review": {"status": "succeeded"}},
+        stage_outputs={"regions": {"revision": 2, "confirmed_revision": 2}},
+    )
+    db.add(job)
+    await db.flush()
+    return job
+
+
+async def _stored_artifact(db, *, job, artifact_type, stage, suffix, mime_type, metadata):
+    """按生产路径写一份真实落盘产物，返回 (StoredUpload, File, ProcessingArtifact)。"""
+
+    content = f"{artifact_type}:{uuid.uuid4().hex}".encode()
+    stored = store_binary_asset(
+        content,
+        suffix=suffix,
+        filename=f"{artifact_type}{suffix}",
+        mime_type=mime_type,
+        max_bytes=8 * 1024 * 1024,
+    )
+    file_record = File(
+        storage_key=stored.storage_key,
+        original_filename=stored.original_filename,
+        mime_type=mime_type,
+        size_bytes=stored.size_bytes,
+        sha256=stored.sha256,
+        file_type=artifact_type,
+    )
+    db.add(file_record)
+    await db.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job.id,
+        file_id=file_record.id,
+        stage=stage,
+        artifact_type=artifact_type,
+        artifact_version=f"1:{uuid.uuid4().hex}",
+        checksum=stored.sha256,
+        artifact_metadata=metadata,
+    )
+    db.add(artifact)
+    await db.flush()
+    return stored, file_record, artifact
+
+
+@pytest.mark.asyncio
+async def test_delete_import_removes_mineru_region_artifacts_and_files(
+    clean_business_tables,
+    monkeypatch,
+    tmp_path,
+):
+    """删掉新版任务：材料包、裁图、标签、证据与配图的产物和独占文件全部消失。"""
+
+    del clean_business_tables
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    async with TestSessionLocal() as setup_session:
+        batch, paper, current = await _mineru_region_paper(
+            setup_session,
+            title="新版导入产物清理",
+        )
+        historical = await _mineru_region_job(
+            setup_session,
+            batch=batch,
+            paper=paper,
+            parent=current,
+        )
+        deleted_artifacts = []
+        for artifact_type, stage, suffix, mime_type in NEW_PIPELINE_ARTIFACTS:
+            stored, file_record, artifact = await _stored_artifact(
+                setup_session,
+                job=historical,
+                artifact_type=artifact_type,
+                stage=stage,
+                suffix=suffix,
+                mime_type=mime_type,
+                metadata=(
+                    QUESTION_FIGURE_METADATA
+                    if artifact_type == "question_figure"
+                    else {"question_key": "q1", "revision": 2}
+                ),
+            )
+            deleted_artifacts.append((stored.storage_key, file_record.id, artifact.id))
+        # 与保留任务共享的一份文件：删掉目标任务不能带走它。
+        shared_stored, shared_file, shared_artifact = await _stored_artifact(
+            setup_session,
+            job=current,
+            artifact_type="mineru_image",
+            stage=ImportJobStage.mineru,
+            suffix=".png",
+            mime_type="image/png",
+            metadata={"page": 1},
+        )
+        await setup_session.commit()
+        historical_id = historical.id
+        paper_id = paper.id
+        current_id = current.id
+        shared_artifact_id = shared_artifact.id
+        shared_file_id = shared_file.id
+
+    for storage_key, _, _ in deleted_artifacts:
+        assert (settings.STORAGE_ROOT / storage_key).is_file()
+
+    async with TestSessionLocal() as delete_session:
+        summary = await delete_import(delete_session, historical_id, actor=ADMIN)
+
+    assert summary.deleted_jobs == 1
+    assert summary.deleted_artifacts == len(NEW_PIPELINE_ARTIFACTS)
+    assert summary.deleted_files == len(NEW_PIPELINE_ARTIFACTS)
+    assert summary.deleted_papers == 0
+
+    async with TestSessionLocal() as verify_session:
+        assert await verify_session.get(ImportJob, historical_id) is None
+        assert await verify_session.get(ImportJob, current_id) is not None
+        assert await verify_session.get(Paper, paper_id) is not None
+        for _, file_id, artifact_id in deleted_artifacts:
+            assert await verify_session.get(ProcessingArtifact, artifact_id) is None
+            assert await verify_session.get(File, file_id) is None
+        assert await verify_session.get(ProcessingArtifact, shared_artifact_id) is not None
+        assert await verify_session.get(File, shared_file_id) is not None
+        shared_key_row = await verify_session.scalar(
+            select(File.storage_key).where(
+                File.storage_key == shared_stored.storage_key
+            )
+        )
+        assert shared_key_row == shared_stored.storage_key
+        # 磁盘侧：这些 key 不再被任何 File 行引用，落盘文件已可被孤儿对账任务回收。
+        # （删除只负责 File 行，落盘字节按宽限期由 reconcile_import_storage 收回。）
+        remaining_keys = set(
+            (
+                await verify_session.scalars(
+                    select(File.storage_key).where(
+                        File.storage_key.in_(
+                            [storage_key for storage_key, _, _ in deleted_artifacts]
+                        )
+                    )
+                )
+            ).all()
+        )
+        assert remaining_keys == set()
+
+
+@pytest.mark.asyncio
+async def test_mineru_region_figure_shared_with_other_paper_is_kept(
+    clean_business_tables,
+    monkeypatch,
+    tmp_path,
+):
+    """题图仍被另一张试卷的正式题引用时，删任务或删试卷都必须明确失败且不留孤儿引用。"""
+
+    del clean_business_tables
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    async with TestSessionLocal() as setup_session:
+        _, first_paper, first_job = await _mineru_region_paper(
+            setup_session,
+            title="新版题图来源卷",
+        )
+        _, second_paper, second_job = await _mineru_region_paper(
+            setup_session,
+            title="新版题图引用卷",
+        )
+        _, figure_file, figure_artifact = await _stored_artifact(
+            setup_session,
+            job=first_job,
+            artifact_type="question_figure",
+            stage=ImportJobStage.extracting_questions,
+            suffix=".png",
+            mime_type="image/png",
+            metadata=QUESTION_FIGURE_METADATA,
+        )
+        question = _question(
+            created_by_job_id=first_job.id,
+            artifact=figure_artifact,
+            stem="跨卷共享题图",
+        )
+        setup_session.add(question)
+        await setup_session.flush()
+        await _add_reference(
+            setup_session,
+            question=question,
+            artifact=figure_artifact,
+        )
+        setup_session.add_all(
+            [
+                PaperQuestion(
+                    paper_id=first_paper.id,
+                    question_id=question.id,
+                    source_order=1,
+                    linked_by_job_id=first_job.id,
+                ),
+                PaperQuestion(
+                    paper_id=second_paper.id,
+                    question_id=question.id,
+                    source_order=1,
+                    linked_by_job_id=second_job.id,
+                ),
+            ]
+        )
+        await setup_session.commit()
+        first_job_id = first_job.id
+        first_paper_id = first_paper.id
+        second_paper_id = second_paper.id
+        figure_artifact_id = figure_artifact.id
+        figure_file_id = figure_file.id
+        figure_storage_key = figure_file.storage_key
+        question_id = question.id
+
+    assert (settings.STORAGE_ROOT / figure_storage_key).is_file()
+
+    for attempt, target_id in (
+        (partial(delete_import, actor=ADMIN), first_job_id),
+        (partial(delete_paper, actor=ADMIN), first_paper_id),
+    ):
+        async with TestSessionLocal() as attempt_session:
+            with pytest.raises(BusinessError) as caught:
+                await attempt(attempt_session, target_id)
+        assert caught.value.code is ErrorCode.RESOURCE_IN_USE
+        assert caught.value.message == (
+            "Import artifacts are referenced by retained questions"
+        )
+
+    async with TestSessionLocal() as verify_session:
+        assert await verify_session.get(ImportJob, first_job_id) is not None
+        assert await verify_session.get(Paper, first_paper_id) is not None
+        assert await verify_session.get(Paper, second_paper_id) is not None
+        assert await verify_session.get(Question, question_id) is not None
+        assert (
+            await verify_session.get(ProcessingArtifact, figure_artifact_id)
+            is not None
+        )
+        assert await verify_session.get(File, figure_file_id) is not None
+        reference = await verify_session.get(
+            QuestionFigureReference,
+            (question_id, 0),
+        )
+        assert reference is not None
+        assert reference.artifact_id == figure_artifact_id
+        # 全表没有指向已删除产物的孤儿引用。
+        orphan = await verify_session.scalar(
+            select(QuestionFigureReference.question_id)
+            .outerjoin(
+                ProcessingArtifact,
+                ProcessingArtifact.id == QuestionFigureReference.artifact_id,
+            )
+            .where(ProcessingArtifact.id.is_(None))
+            .limit(1)
+        )
+        assert orphan is None
+    assert (settings.STORAGE_ROOT / figure_storage_key).is_file()
+
+
+@pytest.mark.asyncio
+async def test_mineru_region_deletion_requires_admin(db_session, monkeypatch, tmp_path):
+    """非管理员删除新版任务、结果或试卷都被拒绝，且不产生任何改动。"""
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    _, paper, current = await _mineru_region_paper(db_session, title="新版删除授权")
+    _, file_record, artifact = await _stored_artifact(
+        db_session,
+        job=current,
+        artifact_type="question_figure",
+        stage=ImportJobStage.extracting_questions,
+        suffix=".png",
+        mime_type="image/png",
+        metadata=QUESTION_FIGURE_METADATA,
+    )
+    member = Identity(user_id=USER_ID, role=UserRole.user)
+    for attempt in (
+        partial(delete_import, db_session, current.id, actor=member),
+        partial(delete_job_result, db_session, current.id, actor=member),
+        partial(delete_paper, db_session, paper.id, actor=member),
+        partial(delete_papers, db_session, [paper.id], actor=member),
+    ):
+        with pytest.raises(BusinessError) as caught:
+            await attempt()
+        assert caught.value.code is ErrorCode.PERMISSION_DENIED
+
+    assert await db_session.get(ImportJob, current.id) is not None
+    assert await db_session.get(Paper, paper.id) is not None
+    assert await db_session.get(ProcessingArtifact, artifact.id) is not None
+    assert await db_session.get(File, file_record.id) is not None

@@ -13,6 +13,7 @@ from app.models import (
     ImportBatch,
     ImportJob,
     ImportJobStatus,
+    ImportSplitWindow,
     Paper,
     PaperQuestion,
     ProcessingArtifact,
@@ -555,6 +556,12 @@ async def _delete_artifacts(db, job_ids):
         )
     ).all()
     file_ids = {artifact.file_id for artifact in artifacts}
+    # 切题检查点是这条任务自己的中间态：import_split_windows.job_id 是 ON DELETE
+    # CASCADE，result_artifact_id 只指向本任务的 llm_split_checkpoint 产物。先清掉
+    # 这些行，否则删产物会撞上 fk_import_split_windows_result_artifact_id_fkey。
+    await db.execute(
+        delete(ImportSplitWindow).where(ImportSplitWindow.job_id.in_(job_ids))
+    )
     try:
         await db.execute(
             delete(ProcessingArtifact).where(
