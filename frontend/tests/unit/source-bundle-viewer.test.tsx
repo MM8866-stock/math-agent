@@ -1,0 +1,206 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { SourceBundleViewer } from '@/features/reviews/SourceBundleViewer'
+import type { SourceReadiness } from '@/features/reviews/SourceBundleViewer'
+import { server } from '../msw/server'
+
+const BASE = 'http://localhost:3000/api/v1'
+const BUNDLE = 'a'.repeat(64)
+const CONTENT = 'b'.repeat(64)
+const OTHER = 'c'.repeat(64)
+
+function comparison(overrides: Record<string, unknown> = {}) {
+  return {
+    candidate_id: 'candidate-1',
+    version: 3,
+    question_key: 'q0001',
+    bundle_hash: BUNDLE,
+    content_hash: CONTENT,
+    input_fingerprint: 'f'.repeat(64),
+    region_revision: 4,
+    bound_region_revision: 4,
+    crop_pdf_path: '/api/v1/question-candidates/candidate-1/source-materials/pdf',
+    crop_pdf_sha256: 'd'.repeat(64),
+    parts: [
+      {
+        part_id: 'stem-1',
+        role: 'question',
+        page_no: 2,
+        rect: [10, 20, 400, 300],
+        image_sha256: 'e'.repeat(64),
+        image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/stem-1',
+        page_preview_path: '/api/v1/imports/job-1/pages/2/preview',
+      },
+      {
+        part_id: 'ans-1',
+        role: 'answer',
+        page_no: 6,
+        rect: [10, 40, 500, 120],
+        image_sha256: '1'.repeat(64),
+        image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/ans-1',
+        page_preview_path: '/api/v1/imports/job-1/pages/6/preview',
+      },
+    ],
+    field_refs: { stem_markdown: ['stem-1'], answer: ['ans-1'], solution: [] },
+    figure_assets: [],
+    answer_state: 'source_absent',
+    solution_state: 'not_selected',
+    ...overrides,
+  }
+}
+
+describe('确认材料对照', () => {
+  const calls: string[] = []
+  const revoked: string[] = []
+
+  beforeEach(() => {
+    calls.length = 0
+    revoked.length = 0
+    if (typeof URL.createObjectURL !== 'function') URL.createObjectURL = () => ''
+    if (typeof URL.revokeObjectURL !== 'function') URL.revokeObjectURL = () => {}
+    let serial = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:source-${serial++}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => {
+      revoked.push(String(url))
+    })
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ request }) => {
+        calls.push(request.url)
+        return HttpResponse.json(comparison())
+      }),
+      http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['pdf'], { type: 'application/pdf' }))
+      }),
+      http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['png'], { type: 'image/png' }))
+      }),
+      http.get(`${BASE}/imports/:jobId/pages/:page/preview`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['page'], { type: 'image/png' }))
+      }),
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('按确认顺序展示片段、原页、逐题 PDF 和字段角色，且不叠加 API 前缀', async () => {
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '第 2 页原页' })).toBeInTheDocument()
+    expect(screen.getByTitle('逐题材料 PDF')).toHaveAttribute('src', 'blob:source-0')
+    expect(screen.getByRole('button', { name: /题面/ })).toHaveTextContent('stem-1')
+    expect(screen.getByRole('button', { name: /答案/ })).toHaveTextContent('第 6 页')
+    expect(screen.getByText('题干：stem-1')).toBeInTheDocument()
+    expect(screen.getByText('答案：ans-1')).toBeInTheDocument()
+    expect(screen.getByText('答案：原卷没有')).toBeInTheDocument()
+    expect(screen.getByText('解析：未纳入')).toBeInTheDocument()
+    expect(screen.getByText('材料修订 v4')).toBeInTheDocument()
+    expect(screen.getByText(`材料 ${BUNDLE.slice(0, 12)}`)).toBeInTheDocument()
+    expect(calls.some((url) => url.includes('/api/v1/api/v1'))).toBe(false)
+    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/source-comparison'))).toBe(true)
+    expect(calls.some((url) => url.endsWith('/imports/job-1/pages/2/preview'))).toBe(true)
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+    expect(screen.queryByRole('img', { name: /模拟试卷/ })).not.toBeInTheDocument()
+  })
+
+  it('片段图像失败时给出重试，并且不能通过', async () => {
+    const user = userEvent.setup()
+    const readiness: SourceReadiness[] = []
+    let parts = 0
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, () => {
+        parts += 1
+        if (parts === 1) return HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+        return new HttpResponse(new Blob(['png'], { type: 'image/png' }))
+      }),
+    )
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByText('确认材料没有加载完成，不能据此通过。')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /模拟试卷/ })).not.toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+
+    await user.click(screen.getByRole('button', { name: '重试加载确认材料' }))
+    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it('材料摘要不一致时不展示成已核对原件', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({ bundle_hash: OTHER }))),
+    )
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByText('确认材料与当前题目不一致，不能据此通过。')).toBeInTheDocument()
+    expect(screen.queryByTitle('逐题材料 PDF')).not.toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+  })
+
+  it('配图缺失和错归属会明确标出，并阻止通过', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({
+        figure_assets: [
+          { figure_id: 'f1', source_part_id: 'missing-part', artifact_id: null, sha256: null, path: null },
+        ],
+      }))),
+    )
+    const readiness: SourceReadiness[] = []
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        problems={['figure_asset_missing']}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByText('配图缺失，需要处理后再通过。')).toBeInTheDocument()
+    expect(screen.getByText('配图 f1 的归属片段不在已确认材料中。')).toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+  })
+
+  it('切换题目时取消旧地址并释放对象 URL', async () => {
+    const view = render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} />)
+    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    const created = revoked.length
+    view.rerender(<SourceBundleViewer candidateId="candidate-2" bundleHash={OTHER} contentHash={CONTENT} />)
+    await waitFor(() => expect(revoked.length).toBeGreaterThan(created))
+    expect(revoked).toContain('blob:source-0')
+  })
+})

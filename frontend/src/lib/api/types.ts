@@ -358,9 +358,17 @@ export interface ReviewItemDto {
   version: number
 }
 
+export interface ReviewBatchItemDto {
+  id: UUID
+  version: number
+  question_version?: number
+  bundle_hash?: string
+  content_hash?: string
+}
+
 export interface ReviewBatchDto {
   action: 'approve' | 'reject' | 'delete'
-  items: Array<{ id: UUID; version: number; question_version?: number }>
+  items: ReviewBatchItemDto[]
   reason?: string
 }
 
@@ -385,6 +393,9 @@ export interface CandidateDto {
   block_ids?: string[] | null
   split_evidence?: JsonObject | null
   duplicate_evidence?: JsonObject | null
+  /** 新版确认包摘要。与 content_hash 同时存在时按第二次审核处理。 */
+  bundle_hash?: string | null
+  content_hash?: string | null
 }
 
 export interface ReviewQuestionDto {
@@ -438,6 +449,61 @@ export interface CandidatePatchDto {
 export interface ReviewActionDto {
   version: number
   question_version?: number
+  bundle_hash?: string
+  content_hash?: string
+}
+
+export interface SourceComparisonPartDto {
+  part_id: string
+  role: string | null
+  page_no: number | null
+  rect: number[] | null
+  image_sha256: string | null
+  image_path: string
+  page_preview_path?: string
+}
+
+export interface SourceFigureAssetDto {
+  figure_id: string | null
+  source_part_id: string | null
+  artifact_id: string | null
+  sha256: string | null
+  path: string | null
+}
+
+export interface SourceComparisonDto {
+  candidate_id: UUID
+  version: number
+  question_key: string | null
+  bundle_hash: string
+  content_hash: string
+  input_fingerprint: string | null
+  region_revision: number | null
+  bound_region_revision: number | null
+  crop_pdf_path: string
+  crop_pdf_sha256: string | null
+  parts: SourceComparisonPartDto[]
+  field_refs: Record<string, string[]>
+  figure_assets: SourceFigureAssetDto[]
+  answer_state: string | null
+  solution_state: string | null
+}
+
+export interface FigureSupplementDto {
+  version: number
+  source_part_id: string
+  rect: [number, number, number, number]
+  reason: string
+  bundle_hash: string
+}
+
+export interface FigureSupplementResultDto {
+  artifact_id: UUID
+  path: string
+  sha256: string
+  content_hash: string | null
+  bundle_hash: string
+  version: number
 }
 
 export interface ReviewPolicyDto {

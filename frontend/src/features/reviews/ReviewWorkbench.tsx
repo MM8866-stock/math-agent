@@ -10,6 +10,8 @@ import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
 import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
+import { SourceBundleViewer } from './SourceBundleViewer'
+import { evidenceProblems, sourceReviewMode } from './sourceReview'
 
 
 export function ReviewWorkbench() {
@@ -361,7 +363,17 @@ export function ReviewWorkbench() {
                 onNext={() => requestMove(nextId)}
               />
             ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
-            {context ? <SourceViewer key={`source-${context.candidate.id}`} context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
+            {context && sourceReviewMode(context.candidate) === 'confirmed' && context.candidate.bundle_hash && context.candidate.content_hash ? (
+              <SourceBundleViewer
+                key={`${context.candidate.id}:${context.candidate.content_hash}`}
+                candidateId={context.candidate.id}
+                bundleHash={context.candidate.bundle_hash}
+                contentHash={context.candidate.content_hash}
+                problems={evidenceProblems(context.candidate.split_evidence)}
+              />
+            ) : context && sourceReviewMode(context.candidate) === 'incomplete' ? (
+              <section aria-label="确认材料对照" role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。</section>
+            ) : context ? <SourceViewer key={`source-${context.candidate.id}`} context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
           </div>
         </div>
       ) : (
