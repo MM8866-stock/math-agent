@@ -26,15 +26,34 @@ export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisab
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [blockId, setBlockId] = useState('')
+  const [locatedFocus, setLocatedFocus] = useState('')
   const hardIds = new Set([...detail.hard_errors, ...detail.diagnostics.filter((issue) => issue.severity === 'error')].map((issue) => issue.block_id))
-  const blocks = detail.blocks.filter((block) => {
-    if (block.page_no !== page) return false
+  const matchesFilter = (block: RegionBlockDto, targetPage: number) => {
+    if (block.page_no !== targetPage) return false
     const owner = blockOwnership(draft, block.id)
     if (filter === 'hard' && !hardIds.has(block.id)) return false
     if (filter !== 'all' && filter !== 'hard' && owner.kind !== filter) return false
     return `${block.id} ${block.text ?? ''} ${block.kind}`.toLowerCase().includes(query.trim().toLowerCase())
-  })
+  }
+  const blocks = detail.blocks.filter((block) => matchesFilter(block, page))
   const selected = blocks.find((block) => block.id === blockId) ?? blocks[0]
+  // 定位目标被当前搜索或筛选隐藏时，先清空搜索并回到“全部”，否则标出的块在列表里不可见；只改视图条件，不写草稿也不确认。
+  const revealLocated = (targetBlockId: string, targetPage: number) => {
+    const target = detail.blocks.find((block) => block.id === targetBlockId)
+    if (!target || matchesFilter(target, targetPage)) return
+    setQuery('')
+    setFilter('all')
+  }
+  const locate = (targetBlockId: string, targetPage: number) => {
+    setLocatedFocus(targetBlockId)
+    revealLocated(targetBlockId, targetPage)
+    onLocate(targetBlockId, targetPage)
+  }
+  if (focusBlockId && focusBlockId !== locatedFocus) {
+    // 面板外的“定位到原页”（服务端校验区）只更新 focusBlockId，这里做同样的放开。
+    setLocatedFocus(focusBlockId)
+    revealLocated(focusBlockId, page)
+  }
   const overlay = <>
     {draft.questions.flatMap((question) => question.parts.filter((part) => part.page_no === page).map((part) => (
       <div key={`${question.question_key}:${part.part_id}`} aria-hidden="true" className="pointer-events-none absolute border-2 border-blue-600 bg-blue-500/5" style={rectStyle(part.rect)}>
@@ -78,7 +97,7 @@ export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisab
         const label = `${issue.severity} · ${issue.block_id || '无块 ID'} · ${issue.code} · ${(issue.question_keys ?? []).join('、')}`
         return <li key={issue.token ?? `${issue.block_id}:${index}`} className={issue.severity === 'error' ? 'text-red-700' : 'text-amber-800'}>
           {target
-            ? <button type="button" className="underline" onClick={() => onLocate(target.blockId, target.page)}>{label} · 第 {target.page} 页 · 定位到原页</button>
+            ? <button type="button" className="underline" onClick={() => locate(target.blockId, target.page)}>{label} · 第 {target.page} 页 · 定位到原页</button>
             : <span>{label} · 缺少可定位页码或块 ID，无法定位到原页</span>}
         </li>
       })}

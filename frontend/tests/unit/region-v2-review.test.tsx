@@ -346,6 +346,42 @@ describe('第一次人工裁剪审核', () => {
     expect(calls.saves).toEqual([])
     expect(calls.confirms).toEqual([])
   })
+  it('搜索会隐藏定位目标时，点击硬错误先清空搜索再标出目标块', async () => {
+    const calls = serve(regionV2Detail({
+      hard_errors: [{ code: 'exclusive_pollution', severity: 'error', block_id: 'footer', page_no: 2, question_keys: ['q1'], token: 'hard-footer' }],
+    }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    await user.type(screen.getByLabelText('搜索块证据'), 'b1')
+    expect(screen.getByLabelText('搜索块证据')).toHaveValue('b1')
+    await user.click(screen.getByRole('button', { name: /footer · exclusive_pollution · 第 2 页 · 定位到原页/ }))
+    expect(screen.getByRole('button', { name: '第 2 页' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('搜索块证据')).toHaveValue('')
+    const marked = screen.getByRole('button', { name: /^footer\b.*text/ })
+    expect(marked).toHaveAttribute('aria-current', 'true')
+    expect(marked).toHaveTextContent('诊断定位')
+    expect(calls.saves).toEqual([])
+    expect(calls.confirms).toEqual([])
+  })
+
+  it('筛选会隐藏定位目标时，点击本页诊断先回到全部筛选再标出目标块', async () => {
+    const calls = serve(regionV2Detail({
+      diagnostics: [{ code: 'touching_edge', severity: 'warning', block_id: 'b1', page_no: 1, rect: [100, 200, 800, 400], question_keys: ['q1'], token: WARNING_TOKEN }],
+    }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    await user.selectOptions(screen.getByLabelText('块筛选'), 'unresolved')
+    expect(screen.getByText('本页没有匹配的块证据。')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /touching_edge · q1 · 第 1 页 · 定位到原页/ }))
+    expect(screen.getByLabelText('块筛选')).toHaveValue('all')
+    const marked = screen.getByRole('button', { name: /^b1\b.*text/ })
+    expect(marked).toHaveAttribute('aria-current', 'true')
+    expect(marked).toHaveTextContent('诊断定位')
+    expect(calls.saves).toEqual([])
+    expect(calls.confirms).toEqual([])
+  })
 
   it('没有页码的硬错误不可点、说明无法定位，也不改变当前页', async () => {
     const calls = serve(regionV2Detail({
