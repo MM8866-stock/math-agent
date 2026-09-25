@@ -1,0 +1,174 @@
+"""新定位阶段的真实数据库租约与调用预算回归。"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
+from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.stages import layout
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
+from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+
+
+@pytest.fixture
+def sessions(setup_database):
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    try:
+        yield sessionmaker(bind=engine, expire_on_commit=False)
+    finally:
+        engine.dispose()
+
+
+def _new_job(db):
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(paper_title="定位租约回归", source_provider="local_upload", content_hash=uuid.uuid4().hex)
+    db.add_all([batch, paper])
+    db.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.locating_questions,
+        stage_inputs={"pipeline_version": "mineru-region-v1", "layout_config": mineru_layout_config()},
+        stage_states={},
+        stage_outputs={},
+    )
+    db.add(job)
+    db.commit()
+    return job
+
+
+def test_live_label_lease_cannot_be_claimed_twice(sessions):
+    with sessions() as db:
+        job = _new_job(db)
+        first = layout._claim(db, job.id)
+        duplicate = layout._claim(db, job.id)
+        assert first is not None
+        assert duplicate is None
+        db.refresh(job)
+        assert job.stage_states["locating_questions"]["attempt_token"] == first["token"]
+
+
+def test_label_claim_refreshes_a_previously_loaded_job(sessions):
+    with sessions() as stale:
+        job = _new_job(stale)
+        with sessions() as other:
+            current = layout._claim(other, job.id)
+        assert job.stage_states == {}
+        assert layout._claim(stale, job.id) is None
+        stale.refresh(job)
+        assert job.stage_states["locating_questions"]["attempt_token"] == current["token"]
+
+
+def test_label_retry_preserves_spent_call_budget(sessions):
+    with sessions() as db:
+        job = _new_job(db)
+        job.status = ImportJobStatus.failed
+        job.stage_states = {"locating_questions": {"status": "failed", "external_calls": 2}}
+        db.commit()
+        attempt = layout._claim(db, job.id)
+        assert attempt["external_calls"] == 2
+        db.refresh(job)
+        assert job.stage_states["locating_questions"]["external_calls"] == 2
+
+
+def test_label_call_budget_is_saved_before_external_work(sessions):
+    with sessions() as worker:
+        job = _new_job(worker)
+        attempt = layout._claim(worker, job.id)
+
+        async def provider():
+            with sessions() as observer:
+                state = observer.get(ImportJob, job.id).stage_states["locating_questions"]
+                assert state["external_calls"] == 1
+                assert state["attempt_token"] == attempt["token"]
+            raise RuntimeError("simulated provider failure")
+
+        with pytest.raises(RuntimeError, match="simulated provider failure"):
+            layout._call(attempt, provider, db=worker)
+        with sessions() as observer:
+            assert observer.get(ImportJob, job.id).stage_states["locating_questions"]["external_calls"] == 1
+
+
+def test_cancelled_label_attempt_cannot_start_an_external_call(sessions):
+    with sessions() as worker:
+        job = _new_job(worker)
+        attempt = layout._claim(worker, job.id)
+        with sessions() as cancelling:
+            current = cancelling.get(ImportJob, job.id)
+            current.cancel_requested = True
+            current.status = ImportJobStatus.cancelled
+            cancelling.commit()
+        invoked = False
+
+        async def provider():
+            nonlocal invoked
+            invoked = True
+            return {}
+
+        with pytest.raises(ImportStageSuperseded):
+            layout._call(attempt, provider, db=worker)
+        assert not invoked
+        with sessions() as observer:
+            current = observer.get(ImportJob, job.id)
+            assert current.cancel_requested
+            assert current.status is ImportJobStatus.cancelled
+
+
+def test_exhausted_label_budget_never_calls_provider(sessions):
+    with sessions() as worker:
+        job = _new_job(worker)
+        job.status = ImportJobStatus.failed
+        job.stage_states = {"locating_questions": {"status": "failed", "external_calls": 3}}
+        worker.commit()
+        attempt = layout._claim(worker, job.id)
+        invoked = False
+
+        async def provider():
+            nonlocal invoked
+            invoked = True
+            return {}
+
+        with pytest.raises(ImportStageError) as caught:
+            layout._call(attempt, provider, db=worker)
+        assert caught.value.code == "REGION_LAYOUT_BUDGET"
+        assert not caught.value.retryable
+        assert not invoked
+
+
+@pytest.mark.parametrize("provider_fails", [False, True], ids=["success-response", "error-response"])
+def test_late_label_response_cannot_overwrite_cancellation(sessions, provider_fails):
+    with sessions() as worker:
+        job = _new_job(worker)
+        attempt = layout._claim(worker, job.id)
+
+        async def provider():
+            with sessions() as cancelling:
+                current = cancelling.get(ImportJob, job.id)
+                current.cancel_requested = True
+                current.status = ImportJobStatus.cancelled
+                cancelling.commit()
+            if provider_fails:
+                raise ImportStageError("PROVIDER_FAILED", "simulated late error")
+            return {"late": "response"}
+
+        try:
+            layout._call(attempt, provider, db=worker)
+        except ImportStageError as exc:
+            if not isinstance(exc, ImportStageSuperseded):
+                layout._fail(worker, attempt, exc)
+        else:
+            pytest.fail("已取消任务的迟到结果被接受")
+        with sessions() as observer:
+            current = observer.get(ImportJob, job.id)
+            assert current.cancel_requested
+            assert current.status is ImportJobStatus.cancelled
+            assert current.error_code is None
+            assert current.stage_states["locating_questions"]["external_calls"] == 1

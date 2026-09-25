@@ -358,7 +358,7 @@ def test_text_layout_groups_blocks_into_valid_regions():
         {
             "questions": [
                 {"question_no": "1", "block_ids": ["p1b1", "p2b1"], "confidence": 0.9},
-                {"question_no": "2", "block_ids": ["p1b2", "p1b9"]},
+                {"question_no": "2", "block_ids": ["p1b2"]},
             ]
         },
         blocks,
@@ -366,8 +366,8 @@ def test_text_layout_groups_blocks_into_valid_regions():
     assert manifest["schema_version"] == "question-regions-v1"
     first, second = manifest["questions"]
     assert first["parts"] == [
-        {"page_no": 1, "rect": [42.0, 92.0, 970.0, 212.0], "role": "question"},
-        {"page_no": 2, "rect": [42.0, 52.0, 970.0, 160.0], "role": "question"},
+        {"page_no": 1, "rect": [42.0, 92.0, 970.0, 208.0], "role": "question"},
+        {"page_no": 2, "rect": [42.0, 52.0, 970.0, 184.0], "role": "continuation"},
     ]
     assert first["source_order"] == 1 and first["question_key"] == "q0001"
     assert len(second["parts"]) == 1
@@ -376,7 +376,7 @@ def test_text_layout_groups_blocks_into_valid_regions():
 
 
 def test_question_bands_cover_options_and_figures_up_to_the_next_question():
-    """模型只圈题号行时，区域要补齐到下一题之前，并含题干、选项和图形。"""
+    """完整的块分组必须包括题干、选项与无文字图形，页脚显式排除。"""
 
     blocks = [
         {"id": "p1b1", "page_no": 1, "rect": [50.0, 100.0, 300.0, 110.0], "text": "1."},
@@ -390,16 +390,17 @@ def test_question_bands_cover_options_and_figures_up_to_the_next_question():
     manifest = _manifest_from_blocks(
         {
             "questions": [
-                {"question_no": "1", "block_ids": ["p1b1"]},
-                {"question_no": "2", "block_ids": ["p1b5"]},
-            ]
+                {"question_no": "1", "block_ids": ["p1b1", "p1b2", "p1b3", "p1b4"]},
+                {"question_no": "2", "block_ids": ["p1b5", "p1b6"]},
+            ],
+            "excluded_block_ids": ["p1b7"],
         },
         blocks,
     )
     first, second = manifest["questions"]
     assert first["parts"] == [{"page_no": 1, "rect": [42.0, 92.0, 970.0, 324.0], "role": "question"}]
     # 末题不受页脚页码影响：下边界停在正文末行，而不是页面底部。
-    assert second["parts"] == [{"page_no": 1, "rect": [42.0, 392.0, 970.0, 520.0], "role": "question"}]
+    assert second["parts"] == [{"page_no": 1, "rect": [42.0, 392.0, 970.0, 544.0], "role": "question"}]
 
 
 def test_layout_json_parser_tolerates_code_fences_and_prose():
@@ -430,10 +431,10 @@ def test_question_number_anchors_split_the_paper_into_bands():
 
     manifest = _manifest_from_anchors(anchors, blocks)
     first, second, third = manifest["questions"]
-    assert first["parts"] == [{"page_no": 1, "rect": [52.0, 122.0, 720.0, 196.0], "role": "question"}]
-    assert second["parts"] == [{"page_no": 1, "rect": [52.0, 192.0, 720.0, 240.0], "role": "question"}]
+    assert first["parts"] == [{"page_no": 1, "rect": [52.0, 122.0, 720.0, 188.0], "role": "question"}]
+    assert second["parts"] == [{"page_no": 1, "rect": [52.0, 192.0, 720.0, 264.0], "role": "question"}]
     # 末题停在正文末行，不把答案区圈进来。
-    assert third["parts"] == [{"page_no": 2, "rect": [52.0, 82.0, 720.0, 110.0], "role": "question"}]
+    assert third["parts"] == [{"page_no": 2, "rect": [52.0, 82.0, 720.0, 134.0], "role": "question"}]
     parsed = parse_region_manifest(manifest, page_count=2)
     assert all(question["valid"] for question in parsed["questions"])
 
@@ -746,7 +747,7 @@ def test_block_labels_are_rejected_when_they_cannot_be_used():
         {"id": "p1b2", "page_no": 1, "rect": [60.0, 200.0, 700.0, 220.0], "text": "2. 乙"},
     ]
 
-    # 只认出一道题：不足两道，用不了。
+    # 漏标了第二个输入块，不能以不完整标签发布成功。
     assert _manifest_from_labels(
         {"blocks": [{"block_id": "p1b1", "question": 1, "role": "question_start"}]}, blocks
     ) is None
@@ -811,7 +812,7 @@ def test_scanned_pdf_keeps_the_vision_rectangles_as_given():
     assert normalized["questions"][0]["parts"] == [
         {"page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "role": "question"}
     ]
-    assert _normalize_vision_manifest(only_one) is None
+    assert _normalize_vision_manifest(only_one) is not None
     assert _normalize_vision_manifest(bad_rect) is None
     assert _normalize_vision_manifest(wrong_schema) is None
 
@@ -840,7 +841,7 @@ def test_running_header_and_footer_are_kept_out_of_question_bands():
     questions = _manifest_from_anchors(_rule_anchors(blocks), blocks)["questions"]
 
     second = questions[1]
-    assert second["parts"][0]["rect"] == [52.0, 592.0, 720.0, 640.0]
+    assert second["parts"][0]["rect"] == [52.0, 592.0, 720.0, 664.0]
     assert second["parts"][0]["rect"][3] < 972.0  # 不跟页脚连成一片
     assert second["parts"][1]["page_no"] == 2
     assert second["parts"][1]["rect"] == [52.0, 92.0, 720.0, 324.0]  # 从正文开始，不含页眉
@@ -1185,3 +1186,140 @@ def test_candidate_with_figure_references_waits_for_a_real_figure_asset(
         assert first.status is CandidateStatus.review_required
         assert "figure_asset_missing" in (first.splitting_metrics or {})["problems"]
         assert first.split_evidence["figure_refs"] == ["图中的三角形"]
+
+
+def test_layout_failure_retains_route_and_real_retryability(sessions, tmp_path, monkeypatch):
+    from app.services.imports.stages import layout
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        attempt = layout._claim(session, job.id)
+        layout._route_result(attempt, "text_labels", "failed", "标签不完整")
+        layout._fail(session, attempt, ImportStageError("REGION_LAYOUT_TOO_LARGE", "完整清单超限", retryable=False))
+        session.refresh(job)
+        state = job.stage_states["locating_questions"]
+        assert state["fallback"] == "标签不完整"
+        assert state["route_history"][-1]["route"] == "text_labels"
+        assert state["attempt_token"] == attempt["token"]
+        assert state["error"]["retryable"] is False
+        assert job.error_detail["retryable"] is False
+
+
+@pytest.mark.parametrize("superseded", ["new_attempt", "cancelled", "advanced"])
+def test_late_layout_failure_does_not_overwrite_current_state(sessions, tmp_path, monkeypatch, superseded):
+    from copy import deepcopy
+    from app.services.imports.stages import layout
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        attempt = layout._claim(session, job.id)
+        if superseded == "new_attempt":
+            job.stage_states = {"locating_questions": {"status": "running", "attempt_token": "new-token"}}
+        elif superseded == "cancelled":
+            job.cancel_requested = True
+            job.status = ImportJobStatus.cancelled
+        else:
+            job.current_stage = ImportJobStage.awaiting_region_review
+            job.status = ImportJobStatus.awaiting_region_review
+        session.commit()
+        prior = (job.status, job.current_stage, deepcopy(job.stage_states))
+        layout._fail(session, attempt, RuntimeError("late failure"))
+        session.refresh(job)
+        assert (job.status, job.current_stage, job.stage_states) == prior
+
+
+def test_old_region_save_keeps_legacy_crop_profile(sessions, tmp_path, monkeypatch):
+    from app.services.imports.layout_config import CROP_PROFILE, LEGACY_CROP_PROFILE
+    from app.services.imports.region_review import region_detail
+    from app.services.imports.stages.extract import _artifact_bytes
+    from app.services.imports.stages.layout import _store_question
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        assert region_detail(session, job.id, ADMIN)["crop_profile"] == CROP_PROFILE
+        regions = dict(job.stage_outputs["regions"])
+        old_crops = {}
+        for question in _manifest()["questions"]:
+            pdf, images = crop_question(_colored_pdf(), question["parts"], profile=LEGACY_CROP_PROFILE)
+            old_crops[question["question_key"]] = _store_question(session, job, question, pdf, images, regions["source_sha256"], 1, crop_profile=LEGACY_CROP_PROFILE)
+        regions.update(crops=old_crops)
+        regions.pop("crop_profile")
+        regions.pop("layout_config")
+        job.stage_outputs = {**job.stage_outputs, "regions": regions}
+        session.commit()
+        updated = _manifest()
+        updated["questions"][0]["parts"][0]["rect"] = [0, 0, 1000, 350]
+        saved = save_regions(session, job.id, 1, updated, ADMIN)
+        assert saved["crop_profile"] == LEGACY_CROP_PROFILE
+        assert job.stage_outputs["regions"]["crops"]["q0002"] == old_crops["q0002"]
+        crop = job.stage_outputs["regions"]["crops"]["q0001"]
+        assert crop["crop_profile"] == LEGACY_CROP_PROFILE
+        actual = _artifact_bytes(session, crop["preview_artifact_ids"][0])
+        _, expected = crop_question(_colored_pdf(), updated["questions"][0]["parts"], profile=LEGACY_CROP_PROFILE)
+        assert actual == expected[0]
+
+
+def test_unassigned_content_requires_revision_specific_acceptance_even_if_reviewed(sessions, tmp_path, monkeypatch):
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        regions = dict(job.stage_outputs["regions"])
+        regions["block_evidence"] = [{"block_id": "p1g1", "page_no": 1, "rect": [100, 450, 400, 550], "disposition": "unassigned", "question_key": None}]
+        job.stage_outputs = {**job.stage_outputs, "regions": regions}
+        session.commit()
+        reviewed = _manifest()
+        for question in reviewed["questions"]:
+            question["reviewed"] = True
+        first = save_regions(session, job.id, 1, reviewed, ADMIN)
+        assert first["diagnostics"][0]["code"] == "unassigned_content"
+        old_token = first["diagnostics"][0]["token"]
+        with pytest.raises(BusinessError, match="未归属"):
+            confirm_regions(session, job.id, first["revision"], [], ADMIN)
+        second = save_regions(session, job.id, first["revision"], reviewed, ADMIN)
+        token = second["diagnostics"][0]["token"]
+        assert token != old_token
+        with pytest.raises(BusinessError, match="未归属"):
+            confirm_regions(session, job.id, second["revision"], [old_token], ADMIN)
+        assert confirm_regions(session, job.id, second["revision"], [token], ADMIN)["confirmed"]
+
+
+def test_owned_content_cut_is_invalid_until_the_saved_frame_is_fixed(sessions, tmp_path, monkeypatch):
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        regions = dict(job.stage_outputs["regions"])
+        regions["block_evidence"] = [{"block_id": "p1g1", "page_no": 1, "rect": [100, 350, 400, 450], "disposition": "assigned", "question_key": "q0001"}]
+        job.stage_outputs = {**job.stage_outputs, "regions": regions}
+        session.commit()
+        reviewed = _manifest()
+        for question in reviewed["questions"]:
+            question["reviewed"] = True
+        saved = save_regions(session, job.id, 1, reviewed, ADMIN)
+        assert saved["questions"][0]["valid"] is False
+        assert "content_cut" in saved["questions"][0]["errors"]
+        assert "q0001" not in job.stage_outputs["regions"]["crops"]
+        with pytest.raises(BusinessError, match="无效"):
+            confirm_regions(session, job.id, saved["revision"], [item["token"] for item in saved["diagnostics"]], ADMIN)
+        reviewed["questions"][0]["parts"][0]["rect"][3] = 500
+        fixed = save_regions(session, job.id, saved["revision"], reviewed, ADMIN)
+        assert fixed["questions"][0]["valid"] is True
+        assert fixed["diagnostics"] == []
+        assert confirm_regions(session, job.id, fixed["revision"], [], ADMIN)["confirmed"]
+
+
+def test_confirmed_region_cannot_be_relocated(sessions, tmp_path, monkeypatch):
+    from copy import deepcopy
+    from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        confirm_regions(session, job.id, 1, ["q0002:low_confidence"], ADMIN)
+        job.current_stage = ImportJobStage.locating_questions
+        session.commit()
+        before = deepcopy(job.stage_outputs["regions"])
+        with pytest.raises(ImportStageSuperseded):
+            run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
+        assert job.stage_outputs["regions"] == before
