@@ -21,6 +21,8 @@ type JsonQuestion = Record<string, unknown>
 
 // 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
 const routeLabels: Record<string, string> = {
+  vision_labels: '图文标注定位',
+  text_labels: '文本标注定位',
   vision_llm: '视觉模型定位',
   text_anchor_rules: '题号锚点定位',
   text_llm_blocks: '文本模型分组',

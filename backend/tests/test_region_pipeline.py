@@ -645,131 +645,146 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
         assert allowed is False and reason is not None and "图片" in reason
 
 
-def test_vision_regions_are_snapped_to_text_blocks():
-    """视觉区域按文本层落边界：不切字、把同题的行并进来、丢掉页边空白带。"""
+def test_block_labels_become_regions_with_computed_geometry():
+    """模型只给标签，坐标由文本层算：内容外沿加裁剪边距，题号照抄卷面。"""
 
-    from app.services.imports.stages.layout import _align_manifest_with_text
+    from app.services.imports.stages.layout import _manifest_from_labels
 
     blocks = [
+        {"id": "p1b0", "page_no": 1, "rect": [40.0, 18.0, 680.0, 31.0], "text": "2026/8/31 试卷"},
         {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 140.0], "text": "1. 甲"},
         {"id": "p1b2", "page_no": 1, "rect": [70.0, 140.0, 400.0, 160.0], "text": "A. 选项一"},
-        {"id": "p1b3", "page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "text": "2. 乙"},
-        {"id": "p1b4", "page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "text": "3. 丙"},
-        {"id": "p1b5", "page_no": 1, "rect": [60.0, 950.0, 700.0, 960.0], "text": "第 1 页 共 1 页"},
+        {"id": "p1b3", "page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "text": "12. 乙"},
+        {"id": "p1b4", "page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "text": "一、解答题"},
     ]
     payload = {
-        "schema_version": "question-regions-v1",
-        "questions": [
-            {
-                "question_no": "1",
-                "confidence": 0.9,
-                "parts": [
-                    # 模型把题干切了一半，又多圈了一段页边空白
-                    {"page_no": 1, "rect": [60, 110, 700, 150], "role": "question"},
-                    {"page_no": 1, "rect": [60, 900, 700, 930], "role": "question"},
-                ],
-            },
-            {
-                "question_no": "2",
-                "confidence": 0.9,
-                "parts": [{"page_no": 1, "rect": [60, 205, 700, 230], "role": "question"}],
-            },
-        ],
+        "blocks": [
+            {"block_id": "p1b0", "question": None, "role": "page_furniture"},
+            {"block_id": "p1b1", "question": 1, "role": "question_start", "question_no": "1"},
+            {"block_id": "p1b2", "question": 1, "role": "option"},
+            {"block_id": "p1b3", "question": 2, "role": "question_start", "question_no": "12."},
+            {"block_id": "p1b4", "question": None, "role": "structure"},
+        ]
     }
+    stats: dict = {}
 
-    aligned = _align_manifest_with_text(payload, blocks)
+    manifest = _manifest_from_labels(payload, blocks, stats)
 
-    assert aligned is not None
-    first, second, third = aligned["questions"]
-    # 边界落到文字块上：题干和选项都完整，页边那份空白片段被丢掉。
+    assert manifest is not None
+    first, second = manifest["questions"]
+    # 同一道题的题干与选项合成一条，矩形是这些块的外沿加固定边距。
     assert first["parts"] == [
         {"page_no": 1, "rect": [52.0, 92.0, 720.0, 184.0], "role": "question"}
     ]
-    assert second["parts"] == [
-        {"page_no": 1, "rect": [52.0, 192.0, 720.0, 264.0], "role": "question"}
+    # 卷面题号照抄并去掉尾部标点；分组标题和页眉都没进任何区域。
+    assert [question["question_no"] for question in manifest["questions"]] == ["1", "12"]
+    assert second["parts"][0]["rect"][1] == 192.0
+    assert [question["source_order"] for question in manifest["questions"]] == [1, 2]
+    assert stats["labelled_questions"] == 2
+    assert stats["skipped_blocks"] == 2
+    assert all(question["valid"] for question in parse_region_manifest(manifest, page_count=1)["questions"])
+
+
+def test_block_labels_close_each_region_before_the_next_question():
+    """下沿收在同页下一题开始之前：裁剪边距不会把下一题的题干带进来。"""
+
+    from app.services.imports.stages.layout import _manifest_from_labels
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "text": "1. 甲"},
+        {"id": "p1b2", "page_no": 1, "rect": [60.0, 130.0, 700.0, 150.0], "text": "2. 乙"},
     ]
-    # 模型没给的第 3 题用题号条带补齐，置信度压低。
-    assert third["parts"] == [
-        {"page_no": 1, "rect": [52.0, 292.0, 720.0, 340.0], "role": "question"}
+    payload = {
+        "blocks": [
+            {"block_id": "p1b1", "question": 1, "role": "question_start", "question_no": "1"},
+            {"block_id": "p1b2", "question": 2, "role": "question_start", "question_no": "2"},
+        ]
+    }
+
+    manifest = _manifest_from_labels(payload, blocks)
+
+    assert manifest is not None
+    first, second = manifest["questions"]
+    # 第 1 题内容下沿 120，加 24 的边距本会盖到第 2 题的题号行，被收在它上方。
+    assert first["parts"][0]["rect"][3] == round(second["parts"][0]["rect"][1] - 4.0, 1)
+    assert first["parts"][0]["rect"][3] < 130.0
+
+
+def test_block_labels_span_pages_as_continuation_parts():
+    """跨页题按页拆成 parts，第二段起 role 是 continuation。"""
+
+    from app.services.imports.stages.layout import _manifest_from_labels
+
+    blocks = [
+        {"id": "p1b1", "page_no": 1, "rect": [60.0, 800.0, 700.0, 860.0], "text": "5. 甲"},
+        {"id": "p2b1", "page_no": 2, "rect": [60.0, 100.0, 700.0, 200.0], "text": "（接续）"},
+        {"id": "p2b2", "page_no": 2, "rect": [60.0, 300.0, 700.0, 340.0], "text": "6. 乙"},
     ]
-    assert third["confidence"] == 0.6
-    parsed = parse_region_manifest(aligned, page_count=1)
-    assert all(question["valid"] for question in parsed["questions"])
+    payload = {
+        "blocks": [
+            {"block_id": "p1b1", "question": 1, "role": "question_start", "question_no": "5"},
+            {"block_id": "p2b1", "question": 1, "role": "question_body"},
+            {"block_id": "p2b2", "question": 2, "role": "question_start", "question_no": "6"},
+        ]
+    }
+
+    manifest = _manifest_from_labels(payload, blocks)
+
+    assert manifest is not None
+    first = manifest["questions"][0]
+    assert [part["page_no"] for part in first["parts"]] == [1, 2]
+    assert [part["role"] for part in first["parts"]] == ["question", "continuation"]
 
 
-def test_vision_regions_fill_missed_questions_from_anchor_bands():
-    """模型漏掉的题用题号锚点补齐，补了几题要能看见，不整份退回规则路径。"""
+def test_block_labels_are_rejected_when_they_cannot_be_used():
+    """标注用不了时返回 None，让定位换下一条路，而不是硬凑出区域。"""
 
-    from app.services.imports.stages.layout import _align_manifest_with_text
+    from app.services.imports.stages.layout import _manifest_from_labels
 
     blocks = [
         {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "text": "1. 甲"},
         {"id": "p1b2", "page_no": 1, "rect": [60.0, 200.0, 700.0, 220.0], "text": "2. 乙"},
-        {"id": "p1b3", "page_no": 1, "rect": [60.0, 300.0, 700.0, 320.0], "text": "3. 丙"},
-        {"id": "p1b4", "page_no": 1, "rect": [60.0, 400.0, 700.0, 420.0], "text": "4. 丁"},
     ]
-    payload = {
+
+    # 只认出一道题：不足两道，用不了。
+    assert _manifest_from_labels(
+        {"blocks": [{"block_id": "p1b1", "question": 1, "role": "question_start"}]}, blocks
+    ) is None
+    # 块编号全是模型编的，对不上文本层。
+    assert _manifest_from_labels(
+        {
+            "blocks": [
+                {"block_id": "x9", "question": 1, "role": "question_start"},
+                {"block_id": "x8", "question": 2, "role": "question_start"},
+            ]
+        },
+        blocks,
+    ) is None
+    # 全是页眉页脚与分组标题：没有题目。
+    assert _manifest_from_labels(
+        {
+            "blocks": [
+                {"block_id": "p1b1", "question": None, "role": "page_furniture"},
+                {"block_id": "p1b2", "question": None, "role": "structure"},
+            ]
+        },
+        blocks,
+    ) is None
+    assert _manifest_from_labels({"blocks": []}, blocks) is None
+
+
+def test_scanned_pdf_keeps_the_vision_rectangles_as_given():
+    """没有文本层时坐标只能来自模型：原样收下，只做结构校验。"""
+
+    from app.services.imports.stages.layout import _normalize_vision_manifest
+
+    usable = {
         "schema_version": "question-regions-v1",
         "questions": [
             {"question_no": "1", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 100, 700, 120], "role": "question"}]},
-            {"question_no": "4", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 400, 700, 420], "role": "question"}]},
+            {"question_no": "2", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 200, 700, 220], "role": "question"}]},
         ],
     }
-    stats: dict = {}
-
-    aligned = _align_manifest_with_text(payload, blocks, stats)
-
-    assert aligned is not None
-    assert [question["question_no"] for question in aligned["questions"]] == ["1", "2", "3", "4"]
-    assert stats == {"anchor_fallbacks": 2}
-    # 补出来的区域来自锚点条带，置信度压低，校对页会提示多看一眼。
-    assert [question["confidence"] for question in aligned["questions"][1:3]] == [0.6, 0.6]
-    assert all(question["valid"] for question in parse_region_manifest(aligned, page_count=1)["questions"])
-
-
-def test_vision_regions_that_miss_the_text_layer_fall_back_per_question():
-    """模型把上下题的块圈在一起、或给等距网格时，只有逐题核对通过的才采用。
-
-    题号与顺序一律由题号条带决定：模型的编号哪怕整体错位，也不能给卷面题目改名。
-    """
-
-    from app.services.imports.stages.layout import _align_manifest_with_text
-
-    blocks = [
-        {"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 140.0], "text": "1. 甲"},
-        {"id": "p1b2", "page_no": 1, "rect": [60.0, 200.0, 700.0, 240.0], "text": "2. 乙"},
-        {"id": "p1b3", "page_no": 1, "rect": [60.0, 300.0, 700.0, 340.0], "text": "3. 丙"},
-    ]
-    payload = {
-        "schema_version": "question-regions-v1",
-        "questions": [
-            {"question_no": "1", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 90, 700, 150], "role": "question"}]},
-            # 这一条把第 1 题和第 2 题的块圈在了一起
-            {"question_no": "2", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 110, 700, 230], "role": "question"}]},
-            {"question_no": "3", "confidence": 0.9, "parts": [{"page_no": 1, "rect": [60, 300, 700, 360], "role": "question"}]},
-        ],
-    }
-    stats: dict = {}
-
-    aligned = _align_manifest_with_text(payload, blocks, stats)
-
-    assert aligned is not None
-    assert [question["question_no"] for question in aligned["questions"]] == ["1", "2", "3"]
-    assert [question["source_order"] for question in aligned["questions"]] == [1, 2, 3]
-    # 第 2 题那条对不上：改用题号条带的几何，置信度压低。
-    assert aligned["questions"][1]["parts"] == [
-        {"page_no": 1, "rect": [52.0, 192.0, 720.0, 264.0], "role": "question"}
-    ]
-    assert aligned["questions"][1]["confidence"] == 0.6
-    assert stats == {"anchor_fallbacks": 1, "dropped_regions": 1}
-    assert all(question["valid"] for question in parse_region_manifest(aligned, page_count=1)["questions"])
-
-def test_vision_regions_are_rejected_when_the_payload_is_unusable():
-    """结构上说不过去的返回直接判不可用：交给规则路径，并留下原因。"""
-
-    from app.services.imports.stages.layout import _align_manifest_with_text
-
-    blocks = [{"id": "p1b1", "page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "text": "1. 甲"}]
     only_one = {
         "schema_version": "question-regions-v1",
         "questions": [
@@ -791,9 +806,14 @@ def test_vision_regions_are_rejected_when_the_payload_is_unusable():
         ],
     }
 
-    assert _align_manifest_with_text(only_one, blocks) is None
-    assert _align_manifest_with_text(bad_rect, blocks) is None
-    assert _align_manifest_with_text(wrong_schema, blocks) is None
+    normalized = _normalize_vision_manifest(usable)
+    assert normalized is not None
+    assert normalized["questions"][0]["parts"] == [
+        {"page_no": 1, "rect": [60.0, 100.0, 700.0, 120.0], "role": "question"}
+    ]
+    assert _normalize_vision_manifest(only_one) is None
+    assert _normalize_vision_manifest(bad_rect) is None
+    assert _normalize_vision_manifest(wrong_schema) is None
 
 
 def test_running_header_and_footer_are_kept_out_of_question_bands():
@@ -827,9 +847,24 @@ def test_running_header_and_footer_are_kept_out_of_question_bands():
     assert all(part["rect"][3] <= 900.0 for q in questions for part in q["parts"])
 
 def test_layout_records_the_route_and_why_it_skipped_images(sessions, tmp_path, monkeypatch):
-    """不能用图片时必须走题号锚点，并把换路原因写进任务状态。"""
+    """不能用图片时仍然走标签路径，并把不能用图片的原因写进任务状态。"""
 
     from app.services.imports.stages import layout as layout_module
+
+    async def fake_labels(_model, blocks, pages):
+        # 不能用图片时不该渲染整页预览。
+        assert pages == []
+        return {
+            "blocks": [
+                {
+                    "block_id": block["id"],
+                    "question": index,
+                    "role": "question_start",
+                    "question_no": str(index),
+                }
+                for index, block in enumerate(blocks, start=1)
+            ]
+        }
 
     with sessions() as session:
         job = _seed(session, tmp_path, monkeypatch)
@@ -837,6 +872,7 @@ def test_layout_records_the_route_and_why_it_skipped_images(sessions, tmp_path, 
         _use_numbered_pdf(session, job, tmp_path, binding)
         # 凭证与网络不在本用例范围内：这里只看门禁判定与路由记录。
         monkeypatch.setattr(layout_module, "load_frozen_model", lambda *_args, **_kwargs: object())
+        monkeypatch.setattr(layout_module, "_request_block_labels", fake_labels)
 
         run_locating_questions(session, job.id)
         session.refresh(job)
@@ -844,41 +880,60 @@ def test_layout_records_the_route_and_why_it_skipped_images(sessions, tmp_path, 
         assert job.status is ImportJobStatus.awaiting_region_review, (job.error_code, job.error_detail)
         state = job.stage_states["locating_questions"]
         regions = job.stage_outputs["regions"]
-        assert state["route"] == "text_anchor_rules"
-        assert regions["route"] == "text_anchor_rules"
+        assert state["route"] == "text_labels"
+        assert regions["route"] == "text_labels"
         assert "图片" in state["fallback"]
         assert regions["route_reason"] == state["fallback"]
         assert len(regions["original_manifest"]["questions"]) == 3
 
 
-def test_layout_uses_the_vision_route_when_the_binding_can_take_images(
-    sessions, tmp_path, monkeypatch
-):
-    """绑定能收图片时真的走视觉路径，route 记成 vision_llm。"""
+def test_layout_falls_back_to_anchor_rules_when_labelling_fails(sessions, tmp_path, monkeypatch):
+    """标注这条路走不通时退回题号锚点规则，并留下原因，不静默换路。"""
 
     from app.services.imports.stages import layout as layout_module
 
-    async def fake_layout(_model, pages):
+    async def broken_labels(_model, _blocks, _pages):
+        raise RuntimeError("endpoint refused")
+
+    with sessions() as session:
+        job = _seed(session, tmp_path, monkeypatch)
+        binding = _layout_binding(session, supports_images=False)
+        _use_numbered_pdf(session, job, tmp_path, binding)
+        monkeypatch.setattr(layout_module, "load_frozen_model", lambda *_args, **_kwargs: object())
+        monkeypatch.setattr(layout_module, "_request_block_labels", broken_labels)
+
+        run_locating_questions(session, job.id)
+        session.refresh(job)
+
+        assert job.status is ImportJobStatus.awaiting_region_review, (job.error_code, job.error_detail)
+        state = job.stage_states["locating_questions"]
+        assert state["route"] == "text_anchor_rules"
+        assert "RuntimeError" in state["fallback"]
+        assert len(job.stage_outputs["regions"]["original_manifest"]["questions"]) == 3
+
+
+def test_layout_uses_the_vision_labels_route_when_the_binding_can_take_images(
+    sessions, tmp_path, monkeypatch
+):
+    """绑定能收图片时把整页图一起送去标注，route 记成 vision_labels。
+
+    图片只是版面参考：坐标仍然由文本层算，模型在这条路上不给矩形。
+    """
+
+    from app.services.imports.stages import layout as layout_module
+
+    async def fake_labels(_model, blocks, pages):
         assert pages
-        blocks = _page_text_blocks(_numbered_text_pdf())
         return {
-            "schema_version": "question-regions-v1",
-            "questions": [
+            "blocks": [
                 {
-                    "question_key": f"q{index:04d}",
-                    "source_order": index,
+                    "block_id": block["id"],
+                    "question": index,
+                    "role": "question_start",
                     "question_no": str(index),
-                    "confidence": 0.95,
-                    "parts": [
-                        {
-                            "page_no": block["page_no"],
-                            "rect": [0.0, block["rect"][1] - 10, 1000.0, block["rect"][3] + 10],
-                            "role": "question",
-                        }
-                    ],
                 }
                 for index, block in enumerate(blocks, start=1)
-            ],
+            ]
         }
 
     with sessions() as session:
@@ -886,15 +941,18 @@ def test_layout_uses_the_vision_route_when_the_binding_can_take_images(
         binding = _layout_binding(session, supports_images=True)
         _use_numbered_pdf(session, job, tmp_path, binding)
         monkeypatch.setattr(layout_module, "load_frozen_model", lambda *_args, **_kwargs: object())
-        monkeypatch.setattr(layout_module, "_request_layout", fake_layout)
+        monkeypatch.setattr(layout_module, "_request_block_labels", fake_labels)
 
         run_locating_questions(session, job.id)
         session.refresh(job)
 
         state = job.stage_states["locating_questions"]
-        assert state["route"] == "vision_llm"
+        assert state["route"] == "vision_labels"
         assert "fallback" not in state
-        assert len(job.stage_outputs["regions"]["original_manifest"]["questions"]) == 3
+        manifest = job.stage_outputs["regions"]["original_manifest"]
+        assert len(manifest["questions"]) == 3
+        # 坐标来自文本层，不是模型：每条都贴着自己的块外沿加边距。
+        assert all(part["rect"][2] <= 1000.0 for q in manifest["questions"] for part in q["parts"])
 
 
 def test_relocating_refreshes_the_manifest_the_review_reads(sessions, tmp_path, monkeypatch):

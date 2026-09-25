@@ -145,7 +145,7 @@ export interface RegionDetailDto {
   confirmed_revision: number | null
   recognition_mode: string | null
   status: string
-  /** 区域来源：vision_llm / text_anchor_rules / text_llm_blocks / injected_locator。 */
+  /** 区域来源：vision_labels / text_labels / text_anchor_rules / text_llm_blocks / vision_llm / injected_locator。 */
   route: string | null
   /** 没用图片定位时的原因；为空表示按 route 走的那条路成功。 */
   route_reason: string | null

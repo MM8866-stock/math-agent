@@ -85,60 +85,110 @@ def _locate(db: Session, attempt: dict, pdf_bytes: bytes, locator) -> dict:
     if locator is not None:
         attempt["route"] = "injected_locator"
         return locator(pdf_bytes)
-    from app.services.imports.question_crops import render_page_preview
 
     blocks = _page_text_blocks(pdf_bytes)
     snapshot = attempt["stage_inputs"].get("layout_binding")
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
-    if images_ok:
-        try:
-            model = load_frozen_model(db, snapshot, images=True)
-            pages = [
-                render_page_preview(pdf_bytes, page_no)
-                for page_no in range(1, _page_count(pdf_bytes) + 1)
-            ]
-            raw = _run_async(_request_layout(model, pages))
-            if not isinstance(raw, dict) or not raw.get("schema_version"):
-                attempt["fallback_reason"] = "视觉模型没有返回 question-regions-v1 区域清单"
-            else:
-                stats: dict = {}
-                aligned = _align_manifest_with_text(raw, blocks, stats)
-                if aligned is not None and stats.get("anchor_fallbacks", 0) >= len(
-                    aligned["questions"]
-                ):
-                    # 一道题的模型几何都没过检：这时是规则在切，不能对外说是视觉切的。
-                    aligned = None
-                if aligned is not None:
-                    attempt["route"] = "vision_llm"
-                    attempt["route_note"] = _layout_note(stats)
-                    return aligned
-                attempt["fallback_reason"] = (
-                    "视觉模型的区域与文本层逐题核对不通过（漏题、重叠或只切到页边）"
-                )
-        except ImportStageError as exc:
-            if not exc.retryable:
-                raise
-            attempt["fallback_reason"] = exc.safe_message
-        except Exception as exc:
-            # 端点的图片能力标记和实际行为可能不一致，退回文本定位，别让整次导入白跑。
-            attempt["fallback_reason"] = f"{type(exc).__name__}: {exc}"[:200]
-    else:
-        # 与识别路径共用同一套图片能力判定；不能用图片时说明原因，不做静默换路。
-        attempt["fallback_reason"] = images_reason or "冻结的模型不能接收图片"
-    model = load_frozen_model(db, snapshot, images=False)
     if not blocks:
-        raise ImportStageError(
-            "REGION_LAYOUT_NO_TEXT",
-            "PDF 没有文本层，图片定位又失败，无法定位题目",
-            retryable=False,
-        )
+        # 扫描件没有文本层：坐标只能由模型给，这是唯一让它出矩形的场合。
+        return _locate_without_text_layer(db, attempt, pdf_bytes, snapshot, images_ok, images_reason)
+    # 有文本层时模型只做标注：实测同一个模型出坐标会返回整页等距网格、整体错一行，
+    # 而只让它认“这块属于第几题、是什么角色”，题目名单与顺序一次就对。
+    manifest = _locate_by_labels(db, attempt, blocks, pdf_bytes, snapshot, images_ok, images_reason)
+    if manifest is not None:
+        return manifest
     anchors = _rule_anchors(blocks)
     if len(anchors) >= 3:
         # 题号是可靠锚点：按版面顺序切段比让模型逐块分组稳定得多。
         attempt["route"] = "text_anchor_rules"
         return _manifest_from_anchors(anchors, blocks)
+    model = load_frozen_model(db, snapshot, images=False)
     attempt["route"] = "text_llm_blocks"
     return _manifest_from_blocks(_run_async(_request_text_layout(model, blocks)), blocks)
+
+
+def _locate_without_text_layer(
+    db: Session,
+    attempt: dict,
+    pdf_bytes: bytes,
+    snapshot,
+    images_ok: bool,
+    images_reason: str | None,
+) -> dict:
+    """没有文本层的扫描件：只能让视觉模型直接给矩形，程序无从校正。"""
+
+    from app.services.imports.question_crops import render_page_preview
+
+    if not images_ok:
+        raise ImportStageError(
+            "REGION_LAYOUT_NO_TEXT",
+            "PDF 没有文本层，冻结的模型又不能接收图片，无法定位题目",
+            retryable=False,
+        )
+    model = load_frozen_model(db, snapshot, images=True)
+    pages = [
+        render_page_preview(pdf_bytes, page_no)
+        for page_no in range(1, _page_count(pdf_bytes) + 1)
+    ]
+    raw = _run_async(_request_layout(model, pages))
+    aligned = _normalize_vision_manifest(raw) if isinstance(raw, dict) else None
+    if aligned is None:
+        raise ImportStageError(
+            "REGION_LAYOUT_NO_TEXT",
+            "PDF 没有文本层，视觉模型也没给出可用的区域清单",
+            retryable=True,
+        )
+    attempt["route"] = "vision_llm"
+    if images_reason:
+        attempt["fallback_reason"] = images_reason
+    return aligned
+
+
+def _locate_by_labels(
+    db: Session,
+    attempt: dict,
+    blocks: list[dict],
+    pdf_bytes: bytes,
+    snapshot,
+    images_ok: bool,
+    images_reason: str | None,
+) -> dict | None:
+    """模型只回标签，坐标全部由文本层算出。返回 None 表示这条路不可用，换下一条。"""
+
+    pages: list[bytes] = []
+    if images_ok:
+        from app.services.imports.question_crops import render_page_preview
+
+        try:
+            pages = [
+                render_page_preview(pdf_bytes, page_no)
+                for page_no in range(1, _page_count(pdf_bytes) + 1)
+            ]
+        except Exception as exc:
+            # 整页预览渲染不出来也还能只用文本块标注，别让整次导入白跑。
+            attempt["fallback_reason"] = f"整页预览渲染失败：{type(exc).__name__}"
+    elif images_reason:
+        # 与识别路径共用同一套图片能力判定；不能用图片时说明原因，不做静默换路。
+        attempt["fallback_reason"] = images_reason
+    try:
+        model = load_frozen_model(db, snapshot, images=bool(pages))
+        payload = _run_async(_request_block_labels(model, blocks, pages))
+    except ImportStageError as exc:
+        if not exc.retryable:
+            raise
+        attempt["fallback_reason"] = exc.safe_message
+        return None
+    except Exception as exc:
+        attempt["fallback_reason"] = f"{type(exc).__name__}: {exc}"[:200]
+        return None
+    stats: dict = {}
+    manifest = _manifest_from_labels(payload, blocks, stats)
+    if manifest is None:
+        attempt["fallback_reason"] = "分块标注无法用于切题：题目不足两道，或块编号对不上文本层"
+        return None
+    attempt["route"] = "vision_labels" if pages else "text_labels"
+    attempt["route_note"] = _label_note(stats)
+    return manifest
 
 
 _LAYOUT_SCHEMA_EXAMPLE = (
@@ -215,18 +265,222 @@ _SNAP_SLACK = 6.0
 _MASKED_DIGITS = re.compile(r"\d+")
 
 
-def _align_manifest_with_text(
+# 标注角色：模型只需要认出每块的身份，坐标一律由程序算。
+_LABEL_ROLES = (
+    "question_start",
+    "question_body",
+    "option",
+    "subquestion",
+    "figure",
+    "table",
+    "answer",
+    "structure",
+    "page_furniture",
+    "unknown",
+)
+# 这些角色属于题目本体，进裁剪范围。
+_LABEL_CONTENT_ROLES = {
+    "question_start",
+    "question_body",
+    "option",
+    "subquestion",
+    "figure",
+    "table",
+    "answer",
+}
+# 这些角色不属于任何题：分组标题、页眉页脚，不能并进裁剪范围。
+_LABEL_SKIP_ROLES = {"structure", "page_furniture"}
+
+_LABEL_INSTRUCTION = (
+    "你是试卷与讲义的分块标注器。输入是按阅读顺序编号的文本块，每块有 block_id、页码和文字；"
+    "如果同时给了整页图片，图片只用来帮你判断版面，不要从图片里读坐标。"
+    "你只做标注，不输出任何坐标、不输出矩形、不复述题目正文。"
+    "对每个输入块输出一条记录，字段只有三个："
+    "block_id 照抄输入；question 是这一块属于阅读顺序里的第几道题（从 1 开始的整数），不属于任何题写 null；"
+    "role 从这个固定集合里取一个：" + "、".join(_LABEL_ROLES) + "。"
+    "起点块额外给 question_no，照抄卷面题号原文（如 1、12、例3、(3)），其他块不要这个字段。"
+    "判定要点："
+    "1) 题目起点的写法不固定：数字加点或顿号、【例N】、第N题、例N、Example N 都算；"
+    "2) 教学目标、重点、难点、学习目标这些说明性小节下面的编号条目不是题目，标 structure；"
+    "3) 小节标题（如（一）平面及其基本性质）、知识梳理、例题精讲、巩固训练这类标签行标 structure；"
+    "4) 页眉、页脚、页码、打印信息、版权与声明标 page_furniture；"
+    "5) 卷面题号可能在每个小节重新从 1 编号，也可能跳号；question 一律按阅读顺序递增，不要跟着卷面编号走；"
+    "6) 每道题恰好一个 question_start；选项标 option，小问 (1)(2)①② 标 subquestion，答案解析标 answer；"
+    "7) 拿不准的块标 unknown，不要猜。"
+    '只输出一个 JSON 对象：{"blocks":[{"block_id":"p1b2","question":1,"role":"question_start","question_no":"1"}]}'
+    "不要解释、不要 Markdown 代码块。"
+)
+
+
+async def _request_block_labels(model, blocks: list[dict], pages: list[bytes]) -> dict:
+    """要模型给每个文本块打标签。整页图片只作版面参考，坐标不从模型来。"""
+
+    content: list[dict[str, object]] = [{"type": "text", "text": _blocks_payload(blocks)}]
+    if pages:
+        import base64
+
+        content.append({"type": "text", "text": f"另附整页图片 {len(pages)} 张，仅供版面参考："})
+        for index, image in enumerate(pages, start=1):
+            content.append({"type": "text", "text": f"第 {index} 页"})
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+                    },
+                }
+            )
+    last_error: ImportStageError | None = None
+    for _attempt in range(_LAYOUT_ATTEMPTS):
+        payload = await get_model_http_gateway().chat(
+            api_url=model.api_url,
+            api_key=model.api_key,
+            model=model.model_name,
+            messages=[
+                {"role": "system", "content": _LABEL_INSTRUCTION},
+                {"role": "user", "content": content if pages else _blocks_payload(blocks)},
+            ],
+            temperature=model.temperature,
+            top_p=model.top_p,
+            max_output_tokens=model.max_output_tokens,
+            response_format=model.response_format,
+            api_path=model.api_path,
+            timeout_seconds=model.timeout_seconds,
+            api_style=model.api_style,
+            custom_headers=model.custom_headers,
+        )
+        try:
+            return _json_content(payload)
+        except ImportStageError as exc:
+            last_error = exc
+    raise last_error or ImportStageError(
+        "REGION_LAYOUT_INVALID", "分块标注结果无法解析", retryable=True
+    )
+
+
+def _manifest_from_labels(
     payload: dict, blocks: list[dict], stats: dict | None = None
 ) -> dict | None:
-    """用文本层核对视觉图层：题号条带定名单与顺序，模型几何逐题过检才采用。
+    """把「块 → 题号 + 角色」的标注换算成区域清单。坐标全部由文本层算。
 
-    - 区域吸附到“块中心落在区域里”的正文块边界，不切字，也不向外吞页边；
-    - 每题跟题号条带逐题核对：条带里的正文块要基本盖住，边界不得越过条带；
-      没过检的题改用条带几何并记进 stats，绝不静默换路；
-    - 和题号条带对不上的多余区域直接丢掉并计数，整页假网格不会被当成题目；
-    - 只有结构性错误（schema、题数、坐标非法）才整份判不可用，退回规则路径。
-    返回 None 表示整份结果不可用。
+    模型在这条路上没有任何坐标话语权：它只说哪些块属于同一道题，矩形由这些块的
+    内容外沿加固定裁剪边距得出，下沿再收在同页下一题开始之前。
+    返回 None 表示这份标注用不了（题目不足两道，或块编号全对不上）。
     """
+
+    from app.services.imports.question_regions import SCHEMA_VERSION
+
+    rows = payload.get("blocks")
+    if not isinstance(rows, list) or not rows:
+        return None
+    by_id = {str(block["id"]): block for block in blocks}
+    edges = _edge_block_ids(blocks)
+    groups: dict[int, dict] = {}
+    order_seen: list[int] = []
+    unknown_ids = 0
+    skipped = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        block = by_id.get(str(row.get("block_id")))
+        if block is None:
+            unknown_ids += 1
+            continue
+        role = row.get("role") if row.get("role") in _LABEL_ROLES else "unknown"
+        if role in _LABEL_SKIP_ROLES or str(block.get("id")) in edges:
+            skipped += 1
+            continue
+        index = row.get("question")
+        if not isinstance(index, int) or isinstance(index, bool) or index < 1:
+            continue
+        if role not in _LABEL_CONTENT_ROLES:
+            # unknown 只在已经成形的题里跟着走，不能自己开一道新题。
+            if index not in groups:
+                continue
+        group = groups.get(index)
+        if group is None:
+            group = {"blocks": [], "question_no": None}
+            groups[index] = group
+            order_seen.append(index)
+        group["blocks"].append(block)
+        if role == "question_start" and group["question_no"] is None:
+            label = row.get("question_no")
+            if isinstance(label, (str, int)) and not isinstance(label, bool):
+                group["question_no"] = str(label).strip().rstrip(".。、．)）") or None
+    order_seen.sort()
+    questions: list[dict] = []
+    for position, index in enumerate(order_seen, start=1):
+        group = groups[index]
+        parts = _label_parts(group["blocks"])
+        if not parts:
+            continue
+        questions.append(
+            {
+                "question_key": f"q{len(questions) + 1:04d}",
+                "source_order": len(questions) + 1,
+                "question_no": group["question_no"] or str(position),
+                "confidence": 1.0 if group["question_no"] else 0.6,
+                "parts": parts,
+            }
+        )
+    if len(questions) < 2:
+        return None
+    _close_bands(questions)
+    if stats is not None:
+        stats["labelled_questions"] = len(questions)
+        if unknown_ids:
+            stats["unknown_block_ids"] = unknown_ids
+        if skipped:
+            stats["skipped_blocks"] = skipped
+        missing = [question for question in questions if question["confidence"] < 1.0]
+        if missing:
+            stats["questions_without_label"] = len(missing)
+    return {"schema_version": SCHEMA_VERSION, "questions": questions}
+
+
+def _label_parts(group_blocks: list[dict]) -> list[dict]:
+    """一道题的块按页合并成 parts：矩形取内容外沿加裁剪边距。"""
+
+    by_page: dict[int, list[dict]] = {}
+    pages: list[int] = []
+    for block in group_blocks:
+        page_no = int(block["page_no"])
+        if page_no not in by_page:
+            by_page[page_no] = []
+            pages.append(page_no)
+        by_page[page_no].append(block)
+    pages.sort()
+    parts: list[dict] = []
+    for position, page_no in enumerate(pages):
+        outer = _union_rect(by_page[page_no])
+        parts.append(
+            {
+                "page_no": page_no,
+                "rect": [
+                    round(max(0.0, outer[0] - _CROP_PADDING_LEFT), 1),
+                    round(max(0.0, outer[1] - _CROP_PADDING_TOP), 1),
+                    round(min(1000.0, outer[2] + _CROP_PADDING_RIGHT), 1),
+                    round(min(1000.0, outer[3] + _CROP_PADDING_BOTTOM), 1),
+                ],
+                "role": "question" if position == 0 else "continuation",
+            }
+        )
+    return parts
+
+
+def _label_note(stats: dict) -> str | None:
+    """把标注里需要人看一眼的部分写成人话。"""
+
+    notes: list[str] = []
+    if stats.get("questions_without_label"):
+        notes.append(f"{stats['questions_without_label']} 题没认出卷面题号，已按顺序编号")
+    if stats.get("unknown_block_ids"):
+        notes.append(f"{stats['unknown_block_ids']} 个块编号不在文本层里，已忽略")
+    return "；".join(notes) or None
+
+
+def _normalize_vision_manifest(payload: dict) -> dict | None:
+    """没有文本层时的唯一出路：原样收下模型矩形，只做结构校验。"""
 
     from app.services.imports.question_regions import SCHEMA_VERSION
 
@@ -235,17 +489,13 @@ def _align_manifest_with_text(
     raw_questions = payload.get("questions")
     if not isinstance(raw_questions, list) or len(raw_questions) < 2:
         return None
-    pages_with_blocks = {int(block["page_no"]) for block in blocks}
-    edges = _edge_block_ids(blocks)
     questions: list[dict] = []
     for order, item in enumerate(raw_questions, start=1):
         if not isinstance(item, dict):
             return None
         parts = item.get("parts")
         if not isinstance(parts, list) or not parts:
-            if not isinstance(item.get("block_ids"), list):
-                return None
-            parts = _parts_from_blocks(item["block_ids"], blocks)
+            return None
         aligned: list[dict] = []
         for part in parts:
             if not isinstance(part, dict):
@@ -254,18 +504,11 @@ def _align_manifest_with_text(
             rect = _rect_values(part.get("rect"))
             if not isinstance(page_no, int) or isinstance(page_no, bool) or rect is None:
                 return None
-            role = part.get("role") if part.get("role") in _PART_ROLES else "question"
-            covered = _blocks_in_rect(blocks, page_no, rect, edges) if page_no in pages_with_blocks else []
-            if page_no in pages_with_blocks and not covered:
-                # 区域里没有任何正文块：页边空白带，丢掉。
-                continue
             aligned.append(
                 {
                     "page_no": page_no,
-                    "rect": _union_rect(covered) if covered else [round(value, 1) for value in rect],
-                    # 模型原始坐标留着核对分组用，出清单前会摘掉。
-                    "_raw": rect,
-                    "role": role,
+                    "rect": [round(value, 1) for value in rect],
+                    "role": part.get("role") if part.get("role") in _PART_ROLES else "question",
                 }
             )
         question = {key: value for key, value in item.items() if key not in {"parts", "block_ids"}}
@@ -273,14 +516,6 @@ def _align_manifest_with_text(
         question.setdefault("source_order", order)
         question["parts"] = aligned
         questions.append(question)
-    if blocks:
-        questions = _assemble_from_bands(questions, blocks, stats)
-    if not any(question["parts"] for question in questions):
-        return None
-    for question in questions:
-        for part in question["parts"]:
-            part.pop("_raw", None)
-    _close_bands(questions)
     return {"schema_version": SCHEMA_VERSION, "questions": questions}
 
 
@@ -345,160 +580,6 @@ def _covers_center(rect: list[float], block_rect: list[float]) -> bool:
     center_y = (float(block_rect[1]) + float(block_rect[3])) / 2
     return rect[0] <= center_x <= rect[2] and rect[1] <= center_y <= rect[3]
 
-
-def _band_content(band: dict, blocks: list[dict], edges: set[str]) -> dict[int, list[dict]]:
-    """题号条带每页里的正文块：这道题真正要盖住的内容。"""
-
-    content: dict[int, list[dict]] = {}
-    for part in band["parts"]:
-        page_no = int(part["page_no"])
-        content[page_no] = _blocks_in_rect(
-            blocks, page_no, [float(value) for value in part["rect"]], edges
-        )
-    return content
-
-
-def _assemble_from_bands(
-    questions: list[dict], blocks: list[dict], stats: dict | None = None
-) -> list[dict]:
-    """题号条带定名单与顺序；模型的分组跟条带一致才采用，否则用条带几何兜底。"""
-
-    anchors = _rule_anchors(blocks)
-    if len(anchors) < 3:
-        return [question for question in questions if question["parts"]]
-    edges = _edge_block_ids(blocks)
-    bands = _manifest_from_anchors(anchors, blocks)["questions"]
-    pending = [question for question in questions if question["parts"]]
-    merged: list[dict] = []
-    filled = 0
-    for band in bands:
-        content = _band_content(band, blocks, edges)
-        candidate = _take_verified_candidate(pending, band, content, blocks, edges)
-        if candidate is None:
-            # 模型没给、或者它的分组跟文本层对不上：用题号条带兜底，置信度压低。
-            merged.append({**band, "confidence": 0.6})
-            filled += 1
-            continue
-        # 题号与顺序一律以条带为准：模型只决定分组，不能凭它的编号给题改名。
-        merged.append(
-            {
-                **band,
-                "parts": _band_geometry(band, content),
-                "confidence": _candidate_confidence(candidate, band),
-            }
-        )
-    if stats is not None:
-        if filled:
-            stats["anchor_fallbacks"] = filled
-        if pending:
-            stats["dropped_regions"] = len(pending)
-    return merged
-
-
-def _candidate_confidence(candidate: dict, band: dict) -> float:
-    """采纳模型分组时用模型的置信度，缺了就用条带自己的。"""
-
-    value = candidate.get("confidence", band.get("confidence", 1.0))
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 1.0
-    return round(min(max(float(value), 0.0), 1.0), 4)
-
-
-def _take_verified_candidate(
-    pending: list[dict],
-    band: dict,
-    content: dict[int, list[dict]],
-    blocks: list[dict],
-    edges: set[str],
-) -> dict | None:
-    """从还没用过的模型区域里取出分组跟条带一致的那一条。"""
-
-    for index, candidate in enumerate(pending):
-        if _matches_band(candidate, band, content, blocks, edges):
-            pending.pop(index)
-            return candidate
-    return None
-
-
-def _matches_band(
-    candidate: dict,
-    band: dict,
-    content: dict[int, list[dict]],
-    blocks: list[dict],
-    edges: set[str],
-) -> bool:
-    """模型区域圈的块，跟题号条带圈到的块是不是同一批。
-
-    这是逐题核对的裁判：模型给整页等距网格、把页脚当题目、或者把上下题的块混进来，
-    分页或块集合就对不上，这一题改由条带几何接管，并记进 stats 让人看见。
-    """
-
-    if {int(part["page_no"]) for part in candidate["parts"]} != {
-        int(part["page_no"]) for part in band["parts"]
-    }:
-        return False
-    for page_no, expected in content.items():
-        if not expected:
-            continue
-        picked: set[str] = set()
-        for part in candidate["parts"]:
-            if int(part["page_no"]) != page_no:
-                continue
-            picked.update(
-                str(block["id"])
-                for block in _blocks_in_rect(blocks, page_no, part["_raw"], edges)
-            )
-        if picked != {str(block["id"]) for block in expected}:
-            return False
-    return True
-
-
-def _band_geometry(band: dict, content: dict[int, list[dict]]) -> list[dict]:
-    """模型定分组、文本层定坐标：矩形取内容外沿加裁剪边距。"""
-
-    parts: list[dict] = []
-    for band_part in band["parts"]:
-        page_no = int(band_part["page_no"])
-        page_blocks = content.get(page_no) or []
-        if not page_blocks:
-            continue
-        outer = _union_rect(page_blocks)
-        # 定位模型给的是整页等距网格，它的下沿常比本题内容低一行；裁剪边距只认内容
-        # 外沿，模型下沿只用于不越过条带。
-        bottom = min(
-            outer[3] + _CROP_PADDING_BOTTOM,
-            float(band_part["rect"][3]) + _SNAP_SLACK,
-        )
-        parts.append(
-            {
-                "page_no": page_no,
-                "rect": [
-                    round(max(0.0, outer[0] - _CROP_PADDING_LEFT), 1),
-                    round(max(0.0, outer[1] - _CROP_PADDING_TOP), 1),
-                    round(min(1000.0, outer[2] + _CROP_PADDING_RIGHT), 1),
-                    round(min(1000.0, bottom), 1),
-                ],
-                "role": band_part.get("role") or "question",
-            }
-        )
-    if parts:
-        return parts
-    # 条带这一页没有正文块（整页都是页眉页脚之类的极端情况）：保持条带原样。
-    return [
-        {"page_no": part["page_no"], "rect": list(part["rect"]), "role": part.get("role")}
-        for part in band["parts"]
-    ]
-
-
-def _layout_note(stats: dict) -> str | None:
-    """把模型没做到的部分写成人话：补了几题、丢了几块。"""
-
-    notes: list[str] = []
-    if stats.get("anchor_fallbacks"):
-        notes.append(f"{stats['anchor_fallbacks']} 题改用题号条带")
-    if stats.get("dropped_regions"):
-        notes.append(f"{stats['dropped_regions']} 个模型区域与题号对不上，已忽略")
-    return "；".join(notes) or None
 
 
 def _rect_values(value: object) -> list[float] | None:
