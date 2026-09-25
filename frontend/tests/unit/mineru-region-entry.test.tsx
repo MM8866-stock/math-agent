@@ -156,4 +156,29 @@ describe('新版整卷 MinerU 入口', () => {
     await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1' }]))
     expect(await screen.findByText('已创建重新解析任务。')).toBeInTheDocument()
   })
+
+  it('新版任务进入识别后仍能从导入中心打开只读裁剪清单并明确重开', async () => {
+    const recognizing = { ...job, pipeline_version: 'mineru-region-v1', status: 'running', stage: 'extracting_questions' }
+    server.use(
+      http.get(`${BASE}/imports`, () => HttpResponse.json({ items: [recognizing], page: 1, page_size: 20, total: 1 })),
+      http.get(`${BASE}/imports/parent`, () => HttpResponse.json(recognizing)),
+    )
+    const user = userEvent.setup()
+    render(<ImportCenter />)
+    await user.click(await screen.findByRole('button', { name: /测试试卷/ }))
+    expect(await screen.findByRole('link', { name: '查看裁剪清单 / 重开' })).toHaveAttribute('href', '/imports/crop-review?job=parent')
+  })
+})
+
+it('关闭创建弹窗再打开时立即默认旧流程，不沿用缓存的新流程选择或开关', async () => {
+  serveOptions()
+  const user = userEvent.setup()
+  const view = render(<NewImportDialog open onClose={vi.fn()} />)
+  await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
+  await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+  await user.click(screen.getByRole('button', { name: '关闭' }))
+  view.rerender(<NewImportDialog open={false} onClose={vi.fn()} />)
+  view.rerender(<NewImportDialog open onClose={vi.fn()} />)
+  expect(screen.getByRole('radio', { name: /旧流程（默认）/ })).toBeChecked()
+  expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeDisabled()
 })

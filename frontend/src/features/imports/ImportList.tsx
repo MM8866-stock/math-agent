@@ -225,9 +225,9 @@ function ImportRow({
                       {toImportView(detail).status.label} · {toImportView(detail).progressLabel}
                       {detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
                     </p>
-                    {detail.status === 'awaiting_region_review' ? (
+                    {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
                       <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
-                        打开裁剪校对
+                        {detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}
                       </Link>
                     ) : null}
                   </div>

@@ -141,12 +141,12 @@ export interface RegionQuestionDto {
 
 export interface RegionDiagnosticDto {
   code: string
-  severity: 'warning' | 'error'
+  severity: 'info' | 'warning' | 'error'
   block_id: string
-  page_no: number
-  rect: number[]
-  question_keys: string[]
-  token: string
+  page_no?: number | null
+  rect?: number[] | null
+  question_keys?: string[]
+  token?: string
 }
 
 export interface RegionDetailDto {
@@ -172,6 +172,127 @@ export interface RegionDetailDto {
   low_confidence: string[]
 }
 
+export type RegionPartRole = 'question' | 'continuation' | 'answer' | 'solution' | 'figure' | 'table' | 'material'
+export type RegionLinkStatus = 'linked' | 'source_absent' | 'not_selected' | 'unresolved'
+export type RegionOwnerType = 'question' | 'shared_material' | 'excluded' | 'unresolved'
+
+export interface RegionPartV2Dto {
+  part_id: string
+  page_no: number
+  rect: number[]
+  role: RegionPartRole
+  block_ids: string[]
+  source: 'blocks' | 'manual_region' | 'manual_override' | 'shared_material'
+  column: number
+  material_key?: string
+  shared_part_id?: string
+  reason?: string
+  replaces_block_ids?: string[]
+}
+
+export interface RegionQuestionV2Dto extends RegionQuestionDto {
+  section_key: string | null
+  shared_material_keys: string[]
+  answer_status: RegionLinkStatus
+  solution_status: RegionLinkStatus
+  parts: RegionPartV2Dto[]
+  draft_bundle_hash?: string | null
+  pdf_url?: string | null
+}
+
+export interface RegionSharedMaterialDto {
+  material_key: string
+  question_keys: string[]
+  parts: RegionPartV2Dto[]
+}
+
+export interface RegionManualDto {
+  manual_id: string
+  page_no: number
+  rect: number[]
+  question_key?: string
+  owner_type: 'question' | 'shared_material'
+  owner_key: string
+  role: RegionPartRole
+  reason: string
+  replaces_block_ids?: string[]
+}
+
+export interface RegionBlockOverrideDto {
+  block_id: string
+  rect?: number[]
+  owner_type?: RegionOwnerType | null
+  owner_key?: string | null
+  role?: string | null
+  disposition?: string | null
+  reason?: string | null
+  suppressed?: boolean
+}
+
+export interface RegionBlockDto {
+  id: string
+  page_no: number
+  rect: number[]
+  kind: string
+  text?: string
+  column?: number
+  reading_order?: number
+  label_input?: boolean
+  reason_code?: string
+}
+
+export interface RegionPartEvidenceDto {
+  part_id: string
+  question_key: string
+  page_no: number
+  role: string
+  rect: number[]
+  content_rect?: number[]
+  padded_rect?: number[]
+  block_ids: string[]
+  shrink_reason?: string | null
+}
+
+export interface RegionManifestV2Dto {
+  schema_version: 'question-regions-v2'
+  questions: RegionQuestionV2Dto[]
+  shared_materials: RegionSharedMaterialDto[]
+  manual_regions: RegionManualDto[]
+  block_overrides: RegionBlockOverrideDto[]
+}
+
+export interface RegionDetailV2Dto extends RegionDetailDto, RegionManifestV2Dto {
+  schema_version: 'question-regions-v2'
+  pipeline_version: 'mineru-region-v1'
+  questions: RegionQuestionV2Dto[]
+  evidence_hash: string
+  page_count: number
+  pages: Array<{ page_no: number; width?: number | null; height?: number | null }>
+  coverage_pages: number[]
+  blocks: RegionBlockDto[]
+  diagnostics: RegionDiagnosticDto[]
+  hard_errors: RegionDiagnosticDto[]
+  warning_tokens: string[]
+  part_evidence: RegionPartEvidenceDto[]
+  draft_bundle_hashes: Record<string, string | null>
+  bundle_confirmation: {
+    active: boolean
+    confirmed_revision: number | null
+    questions: Record<string, { bundle_hash: string | null; region_revision: number | null }>
+  }
+}
+
+export function isRegionDetailV2(detail: RegionDetailDto): detail is RegionDetailV2Dto {
+  return detail.schema_version === 'question-regions-v2'
+}
+
+export interface RegionConfirmationEvidence {
+  evidence_hash: string
+  page_reviewed: true | number[]
+  accepted_warning_reasons: Record<string, string>
+  bundle_hashes: Record<string, string>
+}
+
 
 export async function saveImportRegions(
   jobId: string,
@@ -184,8 +305,8 @@ export async function saveImportRegions(
   })
   return data
 }
-export async function getImportRegions(jobId: string) {
-  const { data } = await api.get<RegionDetailDto>(`/imports/${jobId}/regions`)
+export async function getImportRegions(jobId: string, signal?: AbortSignal) {
+  const { data } = await api.get<RegionDetailDto>(`/imports/${jobId}/regions`, { signal })
   return data
 }
 
@@ -193,10 +314,11 @@ export async function confirmImportRegions(
   jobId: string,
   expectedRevision: number,
   acceptedWarnings: string[],
+  evidence?: RegionConfirmationEvidence,
 ) {
   const { data } = await api.post<{ confirmed: boolean; dispatched: boolean; revision: number }>(
     `/imports/${jobId}/regions/confirm`,
-    { expected_revision: expectedRevision, accepted_warnings: acceptedWarnings },
+    { expected_revision: expectedRevision, accepted_warnings: acceptedWarnings, ...evidence },
   )
   return data
 }
@@ -205,6 +327,30 @@ export async function getImportPagePreview(jobId: string, pageNo: number, signal
   const { data } = await api.get<Blob>(`/imports/${jobId}/pages/${pageNo}/preview`, {
     responseType: 'blob',
     signal,
+  })
+  return data
+}
+
+export async function reopenImportRegions(jobId: string, expectedRevision: number) {
+  const { data } = await api.post<RegionDetailDto>(`/imports/${jobId}/regions/reopen`, { expected_revision: expectedRevision })
+  return data
+}
+
+export async function getImportBundlePdf(jobId: string, questionKey: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
+  return getBundleAsset(jobId, questionKey, 'pdf', bundleHash, revision, signal)
+}
+
+export async function getImportBundleImage(jobId: string, questionKey: string, partId: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
+  return getBundleAsset(jobId, questionKey, `images/${encodeURIComponent(partId)}`, bundleHash, revision, signal)
+}
+
+export async function getImportBundleFigure(jobId: string, questionKey: string, figureId: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
+  return getBundleAsset(jobId, questionKey, `figures/${encodeURIComponent(figureId)}`, bundleHash, revision, signal)
+}
+
+async function getBundleAsset(jobId: string, questionKey: string, resource: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
+  const { data } = await api.get<Blob>(`/imports/${encodeURIComponent(jobId)}/bundles/${encodeURIComponent(questionKey)}/${resource}`, {
+    params: definedParams({ bundle_hash: bundleHash, revision }), responseType: 'blob', signal,
   })
   return data
 }

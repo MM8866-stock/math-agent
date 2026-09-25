@@ -1,0 +1,375 @@
+import type {
+  RegionBlockOverrideDto, RegionDetailV2Dto, RegionLinkStatus, RegionManifestV2Dto,
+  RegionManualDto, RegionPartV2Dto, RegionQuestionV2Dto, RegionSharedMaterialDto,
+} from '@/lib/api'
+import { createManualRegion, manualRegionIds } from './regionDraft'
+
+export type PartPatch = Partial<Pick<RegionPartV2Dto, 'page_no' | 'rect' | 'role' | 'reason' | 'replaces_block_ids'>>
+export const REGION_ROLES = ['question', 'continuation', 'figure', 'table', 'answer', 'solution', 'material'] as const
+export const LINK_STATUSES = ['linked', 'source_absent', 'not_selected', 'unresolved'] as const
+
+/** 服务端校验信息保留供对照；任何本地编辑都不伪造 valid 或清除 errors。 */
+export function v2DraftFromDetail(detail: RegionDetailV2Dto): RegionManifestV2Dto {
+  return structuredClone({
+    schema_version: 'question-regions-v2', questions: detail.questions,
+    shared_materials: detail.shared_materials ?? [], manual_regions: detail.manual_regions ?? [],
+    block_overrides: detail.block_overrides ?? [],
+  })
+}
+
+export function quantizeRegionRect(rect: readonly number[]): number[] {
+  return rect.map((value) => Math.round(Math.min(1000, Math.max(0, value)) * 100) / 100)
+}
+
+function revisedPart(part: RegionPartV2Dto, patch: PartPatch): RegionPartV2Dto {
+  return {
+    ...part, ...patch, part_id: part.part_id,
+    rect: quantizeRegionRect(patch.rect ?? part.rect),
+    source: part.source === 'manual_region' ? 'manual_region' : 'manual_override',
+  }
+}
+
+export function updateQuestionPart(draft: RegionManifestV2Dto, key: string, partId: string, patch: PartPatch): RegionManifestV2Dto {
+  const existing = draft.questions.find((q) => q.question_key === key)?.parts.find((p) => p.part_id === partId)
+  if (!existing) return draft
+  if (existing.material_key) return updateSharedPart(draft, existing.material_key, existing.shared_part_id ?? existing.part_id, patch)
+  const next = structuredClone(draft)
+  const question = next.questions.find((q) => q.question_key === key)
+  if (!question) return draft
+  question.parts = question.parts.map((part) => part.part_id === partId ? revisedPart(part, patch) : part)
+  const changed = question.parts.find((part) => part.part_id === partId)
+  if (changed) {
+    next.manual_regions = next.manual_regions.map((region) => region.manual_id === partId && region.owner_type === 'question' && region.owner_key === key
+      ? { ...region, ...manualFromPart(changed, 'question', key) } : region)
+  }
+  syncStatuses(question)
+  return next
+}
+
+export function updateSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, patch: PartPatch): RegionManifestV2Dto {
+  const next = structuredClone(draft)
+  const material = next.shared_materials.find((item) => item.material_key === key)
+  if (!material) return draft
+  material.parts = material.parts.map((part) => part.part_id === partId ? revisedPart(part, { ...patch, role: 'material' }) : part)
+  // 后端只认一份 canonical；有手工根记录时必须一起更新，否则重算会用旧根覆盖新范围。
+  if (next.manual_regions.some((region) => region.owner_type === 'shared_material' && region.owner_key === key)) {
+    syncSharedManuals(next, material)
+  }
+  syncSharedCopies(next)
+  return next
+}
+
+export function moveSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, direction: -1 | 1, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  const next = structuredClone(draft)
+  const material = next.shared_materials.find((item) => item.material_key === key)
+  if (!material) return draft
+  const index = material.parts.findIndex((part) => part.part_id === partId)
+  const part = material.parts[index]
+  const other = material.parts[index + direction]
+  if (!part || !other) return draft
+  material.parts[index] = other
+  material.parts[index + direction] = part
+  material.parts = material.parts.map((item) => revisedPart(item, { reason: reason.trim() }))
+  if (next.manual_regions.some((region) => region.owner_type === 'shared_material' && region.owner_key === key)) syncSharedManuals(next, material)
+  // 显式重排 canonical 时，各题共享片段也采用同一顺序；平常往返不重排。
+  next.questions.forEach((question) => { question.parts = question.parts.filter((item) => item.material_key !== key) })
+  syncSharedCopies(next)
+  return next
+}
+
+export function deleteSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  const next = structuredClone(draft)
+  const material = next.shared_materials.find((item) => item.material_key === key)
+  const removed = material?.parts.find((part) => part.part_id === partId)
+  if (!material || !removed) return draft
+  material.parts = material.parts.filter((part) => part.part_id !== partId).map((part) => revisedPart(part, { reason: reason.trim() }))
+  next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'shared_material' && region.owner_key === key && region.manual_id === partId))
+  if (!material.parts.length) {
+    next.shared_materials = next.shared_materials.filter((item) => item.material_key !== key)
+    next.questions.forEach((q) => { q.shared_material_keys = q.shared_material_keys.filter((item) => item !== key) })
+  } else if (next.manual_regions.some((region) => region.owner_type === 'shared_material' && region.owner_key === key)) syncSharedManuals(next, material)
+  syncSharedCopies(next)
+  return excludeUnused(next, [removed], reason)
+}
+
+export function setSharedReferences(draft: RegionManifestV2Dto, key: string, questionKeys: readonly string[]): RegionManifestV2Dto {
+  const next = structuredClone(draft)
+  next.questions.forEach((question) => {
+    question.shared_material_keys = question.shared_material_keys.filter((item) => item !== key)
+    if (questionKeys.includes(question.question_key)) question.shared_material_keys.push(key)
+  })
+  syncSharedCopies(next)
+  return next
+}
+
+export function addSharedMaterial(draft: RegionManifestV2Dto, questionKey: string, page: number): RegionManifestV2Dto {
+  const next = structuredClone(draft)
+  const key = freshKey('material', allIds(next))
+  const question = next.questions.find((item) => item.question_key === questionKey)
+  if (!question) return draft
+  next.shared_materials.push({ material_key: key, question_keys: [questionKey], parts: [] })
+  question.shared_material_keys.push(key)
+  return addManualPart(next, 'shared_material', key, page)
+}
+
+export function addManualPart(draft: RegionManifestV2Dto, owner: 'question' | 'shared_material', key: string, page: number): RegionManifestV2Dto {
+  const next = structuredClone(draft)
+  const region = createManualRegion({ page, x: 8, y: 12, width: 84, height: 18 }, allIds(next))
+  const part: RegionPartV2Dto = {
+    part_id: region.id, page_no: page, rect: [80, 120, 920, 300], role: owner === 'question' ? 'question' : 'material',
+    source: 'manual_region', block_ids: [], column: 0, reason: '',
+  }
+  if (owner === 'question') {
+    const question = next.questions.find((item) => item.question_key === key)
+    if (!question) return draft
+    question.parts.push(part)
+    next.manual_regions.push(manualFromPart(part, owner, key))
+  } else {
+    const material = next.shared_materials.find((item) => item.material_key === key)
+    if (!material) return draft
+    material.parts.push(part)
+    // 人工共享根会替换整个 canonical，不能只提交新增框而丢掉旧片段。
+    syncSharedManuals(next, material)
+    syncSharedCopies(next)
+  }
+  return next
+}
+
+export function addQuestion(draft: RegionManifestV2Dto): RegionManifestV2Dto {
+  const next = structuredClone(draft)
+  next.questions.push(emptyQuestion(freshKey('manualq', allIds(next)), next.questions.length + 1))
+  return next
+}
+
+export function setQuestionStatus(draft: RegionManifestV2Dto, key: string, field: 'answer_status' | 'solution_status', status: RegionLinkStatus): RegionManifestV2Dto {
+  const question = draft.questions.find((q) => q.question_key === key)
+  if (!question) return draft
+  const role = field === 'answer_status' ? 'answer' : 'solution'
+  const label = role === 'answer' ? '答案' : '解析'
+  const hasRole = question.parts.some((part) => part.role === role)
+  if (status === 'linked' && !hasRole) throw new Error(`请先添加${label}片段，再选择已关联。`)
+  if (status !== 'linked' && hasRole) throw new Error(`请先移除${label}片段并处置原块，再选择不关联状态。`)
+  return { ...draft, questions: draft.questions.map((q) => q.question_key === key ? { ...q, [field]: status } : q) }
+}
+
+export function movePart(draft: RegionManifestV2Dto, key: string, partId: string, direction: -1 | 1, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  const next = structuredClone(draft)
+  const question = next.questions.find((q) => q.question_key === key)
+  if (!question) return draft
+  const index = question.parts.findIndex((part) => part.part_id === partId)
+  const part = question.parts[index]
+  const target = index + direction
+  const other = question.parts[target]
+  if (!part || !other) return draft
+  if (part.material_key || other.material_key) throw new Error('共享材料在 canonical 中排序，不能单独移动某题的共享副本。')
+  question.parts[index] = other
+  question.parts[target] = revisedPart(part, { reason: reason.trim() })
+  return next
+}
+
+export function splitQuestion(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  let next = structuredClone(draft)
+  const index = next.questions.findIndex((q) => q.question_key === key)
+  const question = next.questions[index]
+  const part = question?.parts.find((p) => p.part_id === partId)
+  if (!question || !part) return draft
+  if (part.material_key) throw new Error('共享材料不能拆成独占题目，请修改 canonical 或引用关系。')
+  const newKey = freshKey('manualq', allIds(next))
+  const added = emptyQuestion(newKey, index + 2)
+  added.section_key = question.section_key
+  added.shared_material_keys = [...question.shared_material_keys]
+  const exclusive = question.parts.filter((p) => !p.material_key)
+  if (exclusive.length > 1) {
+    question.parts = question.parts.filter((p) => p.part_id !== partId)
+    added.parts = [revisedPart(part, { reason: reason.trim() })]
+    next.manual_regions = next.manual_regions.map((region) => region.owner_type === 'question' && region.owner_key === key && region.manual_id === partId
+      ? { ...region, owner_key: newKey, question_key: newKey } : region)
+    next = reassignBlocks(next, [part], newKey, reason, true)
+  } else {
+    const [x0, y0, x1, y1] = part.rect
+    if (x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined || y1 - y0 < 0.02) throw new Error('当前片段太薄，不能沿中线拆分。')
+    const middle = Math.round((y0 + y1) * 50) / 100
+    const lowerId = createManualRegion({ page: part.page_no, x: 0, y: 0, width: 1, height: 1 }, allIds(next)).id
+    const replaces = [...new Set([...part.block_ids, ...(part.replaces_block_ids ?? [])])]
+    const upper: RegionPartV2Dto = { ...part, rect: [x0, y0, x1, middle], source: 'manual_region', reason: reason.trim(), replaces_block_ids: replaces }
+    const lower: RegionPartV2Dto = { ...upper, part_id: lowerId, rect: [x0, middle, x1, y1] }
+    question.parts = question.parts.map((p) => p.part_id === partId ? upper : p)
+    added.parts = [lower]
+    next.manual_regions = next.manual_regions.filter((region) => region.manual_id !== partId)
+    next.manual_regions.push(manualFromPart(upper, 'question', key), manualFromPart(lower, 'question', newKey))
+  }
+  question.reviewed = false
+  syncStatuses(question)
+  syncStatuses(added)
+  next.questions.splice(index + 1, 0, added)
+  renumber(next)
+  syncSharedCopies(next)
+  return next
+}
+
+export function mergeQuestion(draft: RegionManifestV2Dto, key: string, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  let next = structuredClone(draft)
+  const index = next.questions.findIndex((q) => q.question_key === key)
+  const question = next.questions[index]
+  const following = next.questions[index + 1]
+  if (!question || !following) return draft
+  question.shared_material_keys = [...new Set([...question.shared_material_keys, ...following.shared_material_keys])]
+  const parts = following.parts.filter((part) => !part.material_key)
+  question.parts.push(...parts.map((part) => revisedPart(part, { reason: reason.trim() })))
+  question.reviewed = false
+  syncStatuses(question)
+  next.manual_regions = next.manual_regions.map((region) => region.owner_type === 'question' && region.owner_key === following.question_key
+    ? { ...region, owner_key: key, question_key: key } : region)
+  next.block_overrides = next.block_overrides.map((item) => item.owner_type === 'question' && item.owner_key === following.question_key ? { ...item, owner_key: key, reason: reason.trim() } : item)
+  next = reassignBlocks(next, parts, key, reason, false)
+  next.questions.splice(index + 1, 1)
+  renumber(next)
+  syncSharedCopies(next)
+  return next
+}
+
+export function deletePart(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  const next = structuredClone(draft)
+  const question = next.questions.find((q) => q.question_key === key)
+  const part = question?.parts.find((p) => p.part_id === partId)
+  if (!question || !part) return draft
+  if (part.material_key) throw new Error('请在共享材料中修改引用，不能只删除某题的共享副本。')
+  question.parts = question.parts.filter((p) => p.part_id !== partId)
+  next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'question' && region.owner_key === key && region.manual_id === partId))
+  syncStatuses(question)
+  return excludeUnused(next, [part], reason)
+}
+
+export function deleteQuestion(draft: RegionManifestV2Dto, key: string, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  const next = structuredClone(draft)
+  const deleted = next.questions.find((q) => q.question_key === key)
+  if (!deleted) return draft
+  next.questions = next.questions.filter((q) => q.question_key !== key)
+  next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'question' && region.owner_key === key))
+  renumber(next)
+  syncSharedCopies(next)
+  return excludeUnused(next, deleted.parts.filter((part) => !part.material_key), reason)
+}
+
+export function upsertBlockOverride(draft: RegionManifestV2Dto, override: RegionBlockOverrideDto): RegionManifestV2Dto {
+  const found = draft.block_overrides.some((item) => item.block_id === override.block_id)
+  return {
+    ...draft,
+    block_overrides: found ? draft.block_overrides.map((item) => item.block_id === override.block_id ? { ...item, ...override } : item) : [...draft.block_overrides, override],
+  }
+}
+
+export function v2LocalIssues(draft: RegionManifestV2Dto): string[] {
+  const issues: string[] = []
+  if (!draft.questions.length) issues.push('清单至少需要一道题。')
+  if (draft.questions.length > 80) issues.push('题目数量不能超过 80。')
+  const parts = [...draft.questions.flatMap((q) => q.parts), ...draft.shared_materials.flatMap((m) => m.parts)]
+  parts.forEach((part) => {
+    if ((part.source === 'manual_region' || part.source === 'manual_override') && !validReason(part.reason, 200)) issues.push(`片段 ${part.part_id} 需要具体的人工修改理由（1–200 字）。`)
+  })
+  draft.manual_regions.forEach((region) => {
+    if (!validReason(region.reason, 200)) issues.push(`片段 ${region.manual_id} 需要具体的人工修改理由（1–200 字）。`)
+  })
+  draft.block_overrides.forEach((item) => {
+    if (!validReason(item.reason, 80)) issues.push(`块 ${item.block_id} 需要具体的覆盖或排除理由（1–80 字）。`)
+  })
+  draft.questions.forEach((question) => {
+    if (!question.parts.length || question.parts.length > 6) issues.push(`题目 ${question.question_key} 需要 1–6 个片段。`)
+    for (const [field, role] of [['answer_status', 'answer'], ['solution_status', 'solution']] as const) {
+      if ((question[field] === 'linked') !== question.parts.some((part) => part.role === role)) issues.push(`题目 ${question.question_key} 的${role === 'answer' ? '答案' : '解析'}状态与片段角色不一致。`)
+    }
+  })
+  return [...new Set(issues)]
+}
+
+function validReason(reason: string | null | undefined, max: number): boolean {
+  return Boolean(reason?.trim()) && (reason?.trim().length ?? 0) <= max
+}
+function requireReason(reason: string) {
+  if (!validReason(reason, 80)) throw new Error('请填写具体的操作理由（1–80 字）。')
+}
+function allIds(draft: RegionManifestV2Dto): string[] {
+  return [...manualRegionIds({ mode: 'vision', questions: [] }, draft), ...draft.questions.map((q) => q.question_key), ...draft.shared_materials.map((m) => m.material_key)]
+}
+function freshKey(prefix: string, existing: readonly string[]): string {
+  let serial = 1
+  while (existing.includes(`${prefix}${serial}`)) serial += 1
+  return `${prefix}${serial}`
+}
+function emptyQuestion(key: string, order: number): RegionQuestionV2Dto {
+  return {
+    question_key: key, source_order: order, question_no: null, section_key: null, confidence: 1,
+    reviewed: false, valid: false, errors: [], warnings: [], preview_urls: [], parts: [],
+    shared_material_keys: [], answer_status: 'unresolved', solution_status: 'unresolved',
+  }
+}
+function renumber(draft: RegionManifestV2Dto) { draft.questions.forEach((q, index) => { q.source_order = index + 1 }) }
+function syncStatuses(question: RegionQuestionV2Dto) {
+  for (const [field, role] of [['answer_status', 'answer'], ['solution_status', 'solution']] as const) {
+    if (question.parts.some((part) => part.role === role)) question[field] = 'linked'
+    else if (question[field] === 'linked') question[field] = 'unresolved'
+  }
+}
+function manualFromPart(part: RegionPartV2Dto, owner: 'question' | 'shared_material', key: string): RegionManualDto {
+  return {
+    manual_id: part.part_id, page_no: part.page_no, rect: [...part.rect], owner_type: owner, owner_key: key,
+    ...(owner === 'question' ? { question_key: key } : {}), role: part.role, reason: part.reason ?? '',
+    ...(part.replaces_block_ids ? { replaces_block_ids: [...part.replaces_block_ids] } : {}),
+  }
+}
+function syncSharedManuals(draft: RegionManifestV2Dto, material: RegionSharedMaterialDto) {
+  const old = draft.manual_regions.filter((region) => region.owner_type === 'shared_material' && region.owner_key === material.material_key)
+  material.parts = material.parts.map((part) => ({
+    ...part, source: 'manual_region', role: 'material',
+    replaces_block_ids: part.replaces_block_ids ?? old.find((item) => item.manual_id === part.part_id)?.replaces_block_ids ?? [...part.block_ids],
+  }))
+  draft.manual_regions = draft.manual_regions.filter((region) => !(region.owner_type === 'shared_material' && region.owner_key === material.material_key))
+  material.parts.forEach((part) => draft.manual_regions.push({ ...old.find((item) => item.manual_id === part.part_id), ...manualFromPart(part, 'shared_material', material.material_key) }))
+}
+function sharedCopy(materialKey: string, part: RegionPartV2Dto): RegionPartV2Dto {
+  return { ...structuredClone(part), role: 'material', source: 'shared_material', material_key: materialKey, shared_part_id: part.part_id }
+}
+function syncSharedCopies(draft: RegionManifestV2Dto) {
+  draft.shared_materials.forEach((material) => {
+    material.question_keys = draft.questions.filter((q) => q.shared_material_keys.includes(material.material_key)).map((q) => q.question_key)
+  })
+  draft.questions.forEach((question) => {
+    const copies = draft.shared_materials.filter((m) => question.shared_material_keys.includes(m.material_key)).flatMap((m) => m.parts.map((p) => sharedCopy(m.material_key, p)))
+    const used = new Set<string>()
+    const parts = question.parts.flatMap((part) => {
+      if (!part.material_key) return [part]
+      const canonical = copies.find((copy) => copy.material_key === part.material_key && copy.shared_part_id === (part.shared_part_id ?? part.part_id))
+      if (!canonical) return []
+      const id = `${canonical.material_key}:${canonical.shared_part_id}`
+      if (used.has(id)) return []
+      used.add(id)
+      return [canonical]
+    })
+    question.parts = [...copies.filter((copy) => !used.has(`${copy.material_key}:${copy.shared_part_id}`)), ...parts]
+  })
+}
+function excludeUnused(draft: RegionManifestV2Dto, removed: RegionPartV2Dto[], reason: string): RegionManifestV2Dto {
+  const used = new Set([...draft.questions.flatMap((q) => q.parts), ...draft.shared_materials.flatMap((m) => m.parts)].flatMap((p) => [...p.block_ids, ...(p.replaces_block_ids ?? [])]))
+  let next = draft
+  for (const blockId of new Set(removed.flatMap((p) => [...p.block_ids, ...(p.replaces_block_ids ?? [])]))) {
+    if (!used.has(blockId)) next = upsertBlockOverride(next, { block_id: blockId, suppressed: true, reason: reason.trim() })
+  }
+  return next
+}
+function reassignBlocks(draft: RegionManifestV2Dto, parts: RegionPartV2Dto[], ownerKey: string, reason: string, start: boolean): RegionManifestV2Dto {
+  let next = draft
+  let first = start
+  parts.forEach((part) => part.block_ids.forEach((id) => {
+    const role = part.role === 'question' || part.role === 'continuation' ? (first ? 'question_start' : 'question_body') : part.role
+    next = upsertBlockOverride(next, { block_id: id, owner_type: 'question', owner_key: ownerKey, role, suppressed: false, reason: reason.trim() })
+    first = false
+  }))
+  return next
+}

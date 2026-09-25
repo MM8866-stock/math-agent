@@ -6,6 +6,7 @@ import {
   confirmImportRegions,
   getImportPagePreview,
   getImportRegions,
+  isRegionDetailV2,
   saveImportRegions,
   type RegionDetailDto,
 } from '@/lib/api'
@@ -13,6 +14,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { CropReviewWorkspace, type CropNotice } from './CropReviewWorkspace'
 import { draftFromRegions, manifestFromDraft, manualRegionIds, warningsToAccept } from './regionDraft'
 import type { CropDraft } from './mockData'
+import { MineruRegionReview } from './MineruRegionReview'
 
 // 区域来源必须显式写出来：模型不可用时系统会退回本地规则，用户不该被蒙在鼓里。
 const routeLabels: Record<string, string> = {
@@ -108,7 +110,8 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
 
   useEffect(() => {
     let cancelled = false
-    getImportRegions(jobId)
+    const controller = new AbortController()
+    getImportRegions(jobId, controller.signal)
       .then((next) => {
         if (cancelled) return
         applyDetail(next)
@@ -119,6 +122,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
       })
     return () => {
       cancelled = true
+      controller.abort()
     }
   }, [jobId, applyDetail])
 
@@ -204,7 +208,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
 
   const dirty = draft !== null && JSON.stringify(draft) !== savedSnapshot
   const confirmed = detailMatches && detail !== null && detail.confirmed_revision === detail.revision
-  const locked = !detailMatches || detail === null || detail.status !== 'awaiting_region_review'
+  const locked = !detailMatches || detail === null || detail.status !== 'awaiting_region_review' || confirmed
 
   const changeDraft = useCallback((next: CropDraft) => {
     setDraft(next)
@@ -212,7 +216,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   }, [])
 
   async function save() {
-    if (!detail || !draft || !detailMatches) return
+    if (!detail || !draft || !detailMatches || busy || locked) return
     setBusy(true)
     setNotice(null)
     try {
@@ -228,7 +232,11 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   }
 
   async function confirm() {
-    if (!detail || !draft || !detailMatches) return
+    if (!detail || !draft || !detailMatches || busy || locked || dirty) return
+    if (detail.errors.length || detail.questions.some((question) => !question.valid)) {
+      setNotice({ kind: 'error', text: '仍有无效裁剪区域，请修正并保存后再确认。' })
+      return
+    }
     const failedPages = showingPreviews
       ? Object.entries(previewErrors)
         .filter(([, message]) => message.trim().length > 0)
@@ -270,6 +278,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   if (!detail || !draft || !detailMatches) {
     return <main className="mx-auto max-w-3xl p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
   }
+  if (isRegionDetailV2(detail)) return <MineruRegionReview key={jobId} initialDetail={detail} />
 
   const modeLabel = detail.recognition_mode === 'mineru_llm' ? 'MinerU + LLM' : '视觉 LLM'
   const reason = shortReason(detail.route_reason)
@@ -290,7 +299,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
       dirty={dirty}
       confirmed={confirmed}
       busy={busy}
-      locked={locked}
+      locked={locked || busy}
       modeLocked
       onDraftChange={changeDraft}
       onPageChange={handlePageChange}
