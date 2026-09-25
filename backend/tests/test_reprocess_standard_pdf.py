@@ -1,0 +1,220 @@
+"""重新解析复用标准 PDF 的回归测试，不连接数据库或调用渲染服务。"""
+
+from copy import deepcopy
+import hashlib
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import uuid
+
+import pymupdf
+import pytest
+
+from app.api.dependencies import Identity, UserRole
+from app.models import File, ImportJob, ImportJobStage, ImportJobStatus, Paper, ProcessingArtifact
+from app.services.imports import question_source_bundle_io, reprocessing
+from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
+from app.services.imports.recognition import MODE_VISION, PIPELINE_MINERU_REGION
+from app.services.imports.stages import layout, mineru
+
+
+class ReprocessSession:
+    def __init__(self, parent, paper, standard, pdf_file, source, html_file):
+        self.parent = parent
+        self.rows = {
+            (type(row), row.id): row
+            for row in (parent, paper, standard, pdf_file, source, html_file)
+        }
+        self.scalar_results = iter((paper, standard, source))
+        self.added = []
+        self.committed = False
+
+    async def scalars(self, _statement):
+        return [self.parent]
+
+    async def scalar(self, _statement):
+        return next(self.scalar_results)
+
+    def lookup(self, model, ident):
+        return self.rows.get((model, ident))
+
+    async def get(self, model, ident):
+        return self.lookup(model, ident)
+
+    def add(self, row):
+        self.added.append(row)
+
+    async def flush(self):
+        for row in self.added:
+            if row.id is None:
+                row.id = uuid.uuid4()
+            self.rows[type(row), row.id] = row
+
+    async def commit(self):
+        await self.flush()
+        self.committed = True
+
+
+def _source_job(monkeypatch, *, provider, complete_assets=False):
+    with pymupdf.open() as document:
+        document.new_page()
+        content = document.tobytes()
+    pdf_file = File(
+        id=uuid.uuid4(),
+        storage_key="uploads/standard.pdf",
+        original_filename="standard.pdf",
+        file_type="standard_pdf",
+        mime_type="application/pdf",
+        size_bytes=len(content),
+        sha256=hashlib.sha256(content).hexdigest(),
+    )
+    html_file = File(
+        id=uuid.uuid4(),
+        size_bytes=10,
+        sha256="c" * 64,
+    )
+    paper = Paper(id=uuid.uuid4(), source_provider=provider, standard_file_id=pdf_file.id)
+    parent = ImportJob(
+        id=uuid.uuid4(),
+        batch_id=uuid.uuid4(),
+        paper_id=paper.id,
+        status=ImportJobStatus.succeeded,
+        stage_inputs={
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "recognition_mode": MODE_VISION,
+            "review_policy": "two-human-gates-v1",
+            "layout_binding": {"binding_id": "parent-layout"},
+            "extract_binding": {"binding_id": "parent-extract"},
+            "mineru_config": {"max_polls": 4},
+            "layout_config": {"profile": "parent"},
+        },
+        stage_states={"preparing_pdf": {"status": "succeeded"}},
+    )
+    metadata = {"page_count": 1}
+    if complete_assets:
+        metadata["zjw_render_assets"] = {
+            "mode": "data_uri",
+            "missing_count": 0,
+            "inlined_count": 1,
+            "render_byte_size": len(content),
+            "assets": [],
+        }
+    standard = ProcessingArtifact(
+        id=uuid.uuid4(),
+        import_job_id=parent.id,
+        file_id=pdf_file.id,
+        stage=ImportJobStage.preparing_pdf,
+        artifact_type="standard_pdf",
+        artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+        checksum=pdf_file.sha256,
+        artifact_metadata=metadata,
+    )
+    source = ProcessingArtifact(
+        id=uuid.uuid4(),
+        import_job_id=parent.id,
+        file_id=html_file.id,
+        stage=ImportJobStage.preparing_pdf,
+        artifact_type="source_html",
+        artifact_version="1",
+        checksum=html_file.sha256,
+        artifact_metadata={"provider": "zjw"},
+    )
+    parent.stage_outputs = {
+        "preparing_pdf": {
+            "artifact_id": str(standard.id),
+            "file_id": str(pdf_file.id),
+            "artifact_version": standard.artifact_version,
+            "checksum": standard.checksum,
+        },
+        "mineru": {"artifact_id": str(uuid.uuid4())},
+    }
+    monkeypatch.setattr(
+        reprocessing,
+        "freeze_embedding_binding_snapshot",
+        AsyncMock(return_value={"embedding_version": "test-embedding"}),
+    )
+    db = ReprocessSession(parent, paper, standard, pdf_file, source, html_file)
+    return db, parent, standard, source, pdf_file, content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["local_upload", "zjw"])
+async def test_reparse_reused_pdf_is_readable_by_layout_and_source_bundle(monkeypatch, tmp_path, provider):
+    db, parent, standard, _source, pdf_file, content = _source_job(
+        monkeypatch, provider=provider, complete_assets=provider == "zjw"
+    )
+    parent_inputs = deepcopy(parent.stage_inputs)
+    parent_outputs = deepcopy(parent.stage_outputs)
+    parent_metadata = deepcopy(standard.artifact_metadata)
+
+    child = await reprocessing.create_reprocess_job(
+        db,
+        job_id=parent.id,
+        mode="reparse",
+        identity=Identity(user_id=uuid.uuid4(), role=UserRole.admin),
+    )
+
+    assert db.committed
+    assert child.current_stage is ImportJobStage.mineru
+    assert child.status is ImportJobStatus.queued
+    assert child.stage_inputs["standard_file_id"] == str(pdf_file.id)
+    assert "render_upgrade_source_html_artifact_id" not in child.stage_inputs
+    copied, = [row for row in db.added if isinstance(row, ProcessingArtifact)]
+    assert copied.id != standard.id
+    assert copied.import_job_id == child.id
+    assert copied.file_id == standard.file_id
+    assert child.stage_outputs == {
+        "preparing_pdf": {
+            "artifact_id": str(copied.id),
+            "file_id": str(copied.file_id),
+            "artifact_version": STANDARD_PDF_ARTIFACT_VERSION,
+            "checksum": pdf_file.sha256,
+        }
+    }
+    assert copied.artifact_metadata == parent_metadata
+    assert standard.artifact_metadata == parent_metadata
+    assert standard.import_job_id == parent.id
+    assert db.lookup(ProcessingArtifact, standard.id) is standard
+    assert parent.stage_inputs == parent_inputs
+    assert parent.stage_outputs == parent_outputs
+    assert parent.status is ImportJobStatus.succeeded
+
+    path = tmp_path / "standard.pdf"
+    path.write_bytes(content)
+
+    def open_standard(file_rec):
+        assert file_rec is pdf_file
+        return os.open(path, os.O_RDONLY)
+
+    monkeypatch.setattr(layout, "_open_file_record", open_standard)
+    monkeypatch.setattr(question_source_bundle_io, "_open_file_record", open_standard)
+    reader = SimpleNamespace(get=db.lookup)
+    assert mineru._select_standard_pdf(reader, child) is copied
+    assert layout._read_standard_pdf(reader, {"job_id": child.id}) == (content, pdf_file.sha256)
+    assert question_source_bundle_io.current_source_sha256(reader, child) == pdf_file.sha256
+
+
+@pytest.mark.asyncio
+async def test_reparse_incomplete_zjw_assets_still_starts_with_rerender(monkeypatch):
+    db, parent, standard, source, _pdf_file, _content = _source_job(monkeypatch, provider="zjw")
+    parent_outputs = deepcopy(parent.stage_outputs)
+
+    child = await reprocessing.create_reprocess_job(
+        db,
+        job_id=parent.id,
+        mode="reparse",
+        identity=Identity(user_id=uuid.uuid4(), role=UserRole.admin),
+    )
+
+    assert child.current_stage is ImportJobStage.preparing_pdf
+    assert child.stage_outputs == {}
+    assert "standard_file_id" not in child.stage_inputs
+    copied, = [row for row in db.added if isinstance(row, ProcessingArtifact)]
+    assert copied.artifact_type == "source_html"
+    assert copied.id != source.id
+    assert copied.import_job_id == child.id
+    assert copied.file_id == source.file_id
+    assert child.stage_inputs["render_upgrade_source_html_artifact_id"] == str(copied.id)
+    assert db.lookup(ProcessingArtifact, standard.id) is standard
+    assert db.lookup(ProcessingArtifact, source.id) is source
+    assert parent.stage_outputs == parent_outputs

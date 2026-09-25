@@ -1,0 +1,178 @@
+"""MinerU layout.json 适配器：只用页面 point，缺页或缺框必须失败。"""
+
+import hashlib
+
+import pymupdf
+import pytest
+
+from app.services.imports.mineru_layout_adapter import (
+    MineruLayoutError,
+    adapt_mineru_layout,
+    label_leaves,
+    load_mineru_layout,
+)
+
+
+def _pdf(width=300, height=400, *, rotation=0, text="Q1"):
+    with pymupdf.open() as document:
+        page = document.new_page(width=width, height=height)
+        if text:
+            page.insert_text((40, 80), text)
+        if rotation:
+            page.set_rotation(rotation)
+        return document.tobytes(), (page.rect.width, page.rect.height)
+
+
+def _block(kind, bbox, text="", *, spans=None):
+    if spans is None:
+        spans = [{"bbox": bbox, "content": text, "type": kind}]
+    return {"type": kind, "bbox": bbox, "lines": [{"spans": spans}]}
+
+
+def _layout(pages, *, version="3.4.4", backend="hybrid"):
+    return {"_version_name": version, "_backend": backend, "pdf_info": pages}
+
+
+def _page(index, size, blocks, discarded=None):
+    return {
+        "page_idx": index,
+        "page_size": [size[0], size[1]],
+        "para_blocks": blocks,
+        "discarded_blocks": discarded or [],
+        "preproc_blocks": blocks,
+    }
+
+
+def test_layout_points_map_to_display_space_without_guessing_units():
+    pdf, size = _pdf()
+    layout = _layout([_page(0, size, [_block("text", [30, 40, 150, 80], "Q1")])])
+    result = adapt_mineru_layout(layout, pdf, artifact_id="artifact-1", artifact_sha256="abc")
+    assert result["ok"] is True
+    assert result["schema_version"] == "mineru-page-blocks-v1"
+    assert result["coordinate_space"] == "mineru-page-points-3.4.4"
+    assert result["parser"]["verified_locally"] is True
+    block = result["blocks"][0]
+    assert block["rect"] == [100.0, 100.0, 500.0, 200.0]
+    assert block["page_no"] == 1
+    assert block["bbox_source"].startswith("layout.json:")
+    assert block["label_input"] is True
+
+
+def test_vlm_backend_is_accepted_but_not_marked_locally_verified():
+    pdf, size = _pdf(text="")
+    layout = _layout([_page(0, size, [_block("text", [30, 40, 90, 80], "Q1")])], backend="vlm")
+    result = adapt_mineru_layout(layout, pdf)
+    assert result["ok"] is True
+    assert result["parser"]["verified_locally"] is False
+
+
+def test_empty_figure_formula_and_table_stay_in_the_label_input():
+    pdf, size = _pdf(text="")
+    image = _block("image", [40, 100, 120, 180], spans=[{"bbox": [40, 100, 120, 180], "type": "image", "image_path": "images/a.jpg"}])
+    formula = _block("interline_equation", [40, 190, 120, 220], spans=[{"bbox": [40, 190, 120, 220], "type": "equation"}])
+    table = _block("table", [40, 230, 160, 280], spans=[{"bbox": [40, 230, 160, 280], "type": "table"}])
+    result = adapt_mineru_layout(_layout([_page(0, size, [image, formula, table])]), pdf)
+    leaves = label_leaves(result)
+    assert [block["kind"] for block in leaves] == ["figure", "formula", "table"]
+    assert all(block["text"] == "" for block in leaves)
+    assert leaves[0]["asset_ref"] == "images/a.jpg"
+
+
+def test_real_vertical_spans_split_and_a_single_atom_does_not():
+    pdf, size = _pdf(text="")
+    split = _block("text", [30, 40, 200, 120], spans=[
+        {"bbox": [30, 40, 200, 70], "content": "1. One"},
+        {"bbox": [30, 80, 200, 120], "content": "2. Two"},
+    ])
+    atom = _block("text", [30, 140, 220, 180], "1. One\n2. Two")
+    result = adapt_mineru_layout(_layout([_page(0, size, [split, atom])]), pdf)
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves[:2]] == ["1. One", "2. Two"]
+    assert leaves[2]["reason_code"] == "multi_question_atom"
+    assert all(block["parent_id"] for block in leaves[:2])
+
+
+def test_missing_page_unknown_version_and_unmappable_size_fail_closed():
+    pdf, size = _pdf()
+    missing = adapt_mineru_layout(_layout([_page(0, size, []), _page(3, size, [])]), pdf)
+    assert missing["ok"] is False
+    assert missing["error_code"] == "MINERU_LAYOUT_PAGE_MISSING"
+    assert missing["blocks"] == []
+    unknown = adapt_mineru_layout(_layout([_page(0, size, [])], version="9.9.9"), pdf)
+    assert unknown["error_code"] == "MINERU_LAYOUT_VERSION"
+    mismatch = adapt_mineru_layout(_layout([_page(0, (size[0] + 20, size[1]), [_block("text", [1, 1, 2, 2], "Q1")])]), pdf)
+    assert mismatch["error_code"] == "MINERU_COORDINATES_UNMAPPABLE"
+
+
+def test_missing_bbox_and_normalized_units_are_not_invented():
+    pdf, size = _pdf(text="")
+    missing = adapt_mineru_layout(_layout([_page(0, size, [{"type": "text", "lines": []}])]), pdf)
+    assert missing["error_code"] == "MINERU_BBOX_MISSING"
+    assert missing["blocks"] == []
+    unit = adapt_mineru_layout(_layout([_page(0, size, [_block("text", [0.1, 0.1, 0.4, 0.2], "Q1")])]), pdf)
+    assert unit["error_code"] == "MINERU_BBOX_MISSING"
+
+
+def test_rotated_page_uses_display_size_and_rejects_unrotated_mismatch():
+    pdf, _media = _pdf(rotation=90, text="")
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        display = (document[0].rect.width, document[0].rect.height)
+    mapped = adapt_mineru_layout(_layout([_page(0, display, [_block("text", [20, 30, 80, 90], "Q1")])]), pdf)
+    assert mapped["ok"] is True
+    assert mapped["pages"][0]["rotation"] == 90
+    rejected = adapt_mineru_layout(_layout([_page(0, (300, 400), [_block("text", [20, 30, 80, 90], "Q1")])]), pdf)
+    assert rejected["error_code"] == "MINERU_COORDINATES_UNMAPPABLE"
+
+
+def test_content_list_is_not_a_coordinate_source_and_duplicate_layouts_conflict():
+    pdf, size = _pdf(text="")
+    layout = _layout([_page(0, size, [_block("text", [30, 40, 90, 80], "Q1")])])
+    body = b'{"pdf_info":[]}'
+    artifacts = [
+        {"artifact_id": "layout", "relative_path": "layout.json", "content": __import__("json").dumps(layout).encode()},
+        {"artifact_id": "content", "relative_path": "auto/content_list.json", "content": b'[{"bbox":[1,2,3,4]}]'},
+        {"artifact_id": "other", "relative_path": "nested/layout.json", "content": body},
+    ]
+    result = load_mineru_layout(None, None, pdf, artifacts=artifacts)
+    assert result["ok"] is True
+    assert result["source_artifact_id"] == "layout"
+    assert any(item["code"] == "content_list_not_coordinate_source" for item in result["diagnostics"])
+    conflict = [
+        {"relative_path": "a/layout.json", "content": b"{}"},
+        {"relative_path": "b/layout.json", "content": b"[]"},
+    ]
+    with pytest.raises(MineruLayoutError) as exc:
+        load_mineru_layout(None, None, pdf, artifacts=conflict)
+    assert exc.value.code == "MINERU_LAYOUT_AMBIGUOUS"
+
+
+def test_block_limit_fails_instead_of_returning_a_prefix():
+    pdf, size = _pdf(text="")
+    blocks = [_block("text", [30, 40 + index, 80, 41 + index], "Q1") for index in range(5)]
+    layout = _layout([_page(0, size, blocks)])
+    artifacts = [{"relative_path": "layout.json", "content": __import__("json").dumps(layout).encode()}]
+    result = load_mineru_layout(None, None, pdf, artifacts=artifacts, max_blocks=2)
+    assert result["ok"] is False
+    assert result["error_code"] == "REGION_LAYOUT_TOO_LARGE"
+    assert result["blocks"] == []
+    assert hashlib.sha256(artifacts[0]["content"]).hexdigest() == result["artifact_sha256"]
+
+
+def test_page_limit_fails_instead_of_truncating_pages():
+    with pymupdf.open() as document:
+        for _ in range(2):
+            page = document.new_page(width=300, height=400)
+            page.insert_text((40, 80), "Q1")
+        pdf = document.tobytes()
+        size = (document[0].rect.width, document[0].rect.height)
+    pages = [_page(index, size, [_block("text", [30, 40, 150, 80], "Q1")]) for index in range(2)]
+    artifacts = [{"relative_path": "layout.json", "content": __import__("json").dumps(_layout(pages)).encode()}]
+    assert load_mineru_layout(None, None, pdf, artifacts=artifacts)["ok"] is True
+    result = load_mineru_layout(None, None, pdf, artifacts=artifacts, max_pages=1)
+    assert result["ok"] is False
+    assert result["error_code"] == "REGION_LAYOUT_TOO_LARGE"
+    assert result["error_message"] == "PDF 超过 1 页，未截断任何页面"
+    assert result["blocks"] == []
+    assert label_leaves(result) == []
+    assert [item["code"] for item in result["diagnostics"] if item["severity"] == "error"] == ["REGION_LAYOUT_TOO_LARGE"]
+    assert hashlib.sha256(artifacts[0]["content"]).hexdigest() == result["artifact_sha256"]

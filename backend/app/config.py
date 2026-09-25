@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     MINERU_MODEL_VERSION: str = "vlm"
     MINERU_POLL_INTERVAL: int = 10  # 轮询间隔，单位秒。
     MINERU_POLL_TIMEOUT: int = 300  # 单文件轮询超时，默认 5 分钟。
+    # 新版整卷 MinerU 双审核入口默认关闭；只影响显式 mineru-region-v1，不改变旧任务。
+    MINERU_REGION_ENABLED: bool = False
+    MINERU_MAX_SUBMITS: int = 3  # 新建任务时冻结的上传预占上限，运行中不再动态改历史任务。
+    MINERU_MAX_POLLS: int = 6  # 新建任务时冻结的 poll_result 启动次数，不是单次轮询内部的 HTTP 次数。
 
     # 文件存储和上传限制。
     STORAGE_ROOT: Path = Path("storage")

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,11 +7,38 @@ import { EmbeddingTab } from '@/features/settings/EmbeddingTab'
 import { ModelServiceSettings } from '@/features/settings/ModelServiceSettings'
 import { ProviderTab } from '@/features/settings/ProviderTab'
 import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
+import type {
+  EmbeddingParametersDto,
+  ModelBindingDto,
+  ModelBindingPurposeDto,
+  ModelProviderDto,
+  ModelProviderModelDto,
+} from '@/lib/api'
 import { server } from '../msw/server'
 
 
 const BASE = 'http://localhost:3000/api/v1'
-const provider = {
+const embeddingModel: ModelProviderModelDto = {
+  id: 'Qwen/Qwen3-Embedding-8B',
+  display_name: 'Qwen3 Embedding',
+  alias: null,
+  context_window: 8192,
+  max_output_tokens: 0,
+  thinking_levels: [],
+  default_thinking_level: null,
+  supports_reasoning: false,
+  supports_chat: false,
+  supports_embeddings: true,
+  supports_images: null,
+  supports_documents: null,
+  supports_tools: false,
+  supports_structured_output: false,
+  supports_temperature: false,
+  available_for_subagents: false,
+  capabilities: {},
+  source: 'custom',
+}
+const provider: ModelProviderDto = {
   id: 'provider-1',
   name: '硅基流动',
   provider_type: 'siliconflow',
@@ -24,8 +51,12 @@ const provider = {
   version: 2,
   created_at: '2026-07-14T00:00:00Z',
   updated_at: '2026-07-14T00:00:00Z',
+  api_style: 'chat_completions',
+  models: [embeddingModel],
+  header_names: [],
+  header_masks: {},
 }
-const parameters = {
+const parameters: EmbeddingParametersDto = {
   dimension: 1024,
   encoding_format: 'float',
   batch_size: 16,
@@ -87,16 +118,16 @@ describe('administrator settings', () => {
     expect(screen.queryByDisplayValue('sk-secret-value')).not.toBeInTheDocument()
   })
 
-  it('keeps old embedding configuration active while rebuild fails', async () => {
+  it('keeps the current embedding configuration visible while another version failed', async () => {
     render(<ModelServiceSettings />)
 
-    expect(await screen.findByText('已生效')).toBeVisible()
-    expect(screen.getByText('重建失败')).toBeVisible()
-    expect(screen.getByText('当前检索仍使用原配置')).toBeVisible()
+    expect(await screen.findByText('当前使用')).toBeVisible()
+    expect(screen.getByText('失败')).toBeVisible()
+    expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
   })
 
   it('does not claim that search remains available while repair is quarantined', async () => {
-    const quarantined = { ...activeBinding, namespace_state: 'quarantined' as const }
+    const quarantined: ModelBindingDto = { ...activeBinding, namespace_state: 'quarantined' }
     server.use(
       http.get(`${BASE}/settings/model-bindings`, () =>
         HttpResponse.json([bindingPurpose(rebuild('failed', 0.5), quarantined)]),
@@ -105,9 +136,9 @@ describe('administrator settings', () => {
 
     render(<ModelServiceSettings />)
 
-    expect(await screen.findByText('隔离中')).toBeVisible()
-    expect(screen.getByText('检索保持暂停，请重试修复任务。')).toBeVisible()
+    expect(await screen.findByText('当前使用')).toBeVisible()
     expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
+    expect(screen.queryByText('检索保持暂停，请重试修复任务。')).not.toBeInTheDocument()
   })
 
   it('restores the latest rebuild from the server for another administrator', async () => {
@@ -131,7 +162,7 @@ describe('administrator settings', () => {
     expect(rebuildRead).toBe(false)
   })
 
-  it('delegates the embedding model contract to backend defaults', async () => {
+  it('delegates the embedding model contract to the configured provider model', async () => {
     let draftPayload: unknown = null
     server.use(
       http.post(`${BASE}/settings/model-bindings/question-embedding/drafts`, async ({ request }) => {
@@ -142,13 +173,15 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '编辑配置' }))
+    await user.click(await screen.findByRole('button', { name: '添加配置' }))
     expect(screen.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
     expect(screen.queryByText('固定输出维度 1024', { exact: false })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '保存草稿' }))
+    await user.selectOptions(screen.getByLabelText('题目向量模型'), embeddingModel.id)
+    await user.click(screen.getByRole('button', { name: '添加' }))
 
     await waitFor(() => expect(draftPayload).toEqual({
       provider_id: 'provider-1',
+      model_name: embeddingModel.id,
     }))
   })
 
@@ -333,9 +366,9 @@ describe('administrator settings', () => {
 
   it('does not let a deferred poll from an older retry overwrite newer props', async () => {
     let requestCount = 0
-    let releasePoll: (() => void) | null = null
+    const pollGate: { release: () => void } = { release: () => undefined }
     const pollReleased = new Promise<void>((resolve) => {
-      releasePoll = resolve
+      pollGate.release = resolve
     })
     server.use(
       http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, async () => {
@@ -363,7 +396,7 @@ describe('administrator settings', () => {
     )
     expect(await screen.findByText('20%')).toBeVisible()
 
-    releasePoll?.()
+    pollGate.release()
     await delay(100)
 
     expect(screen.getByText('20%')).toBeVisible()
@@ -432,111 +465,103 @@ describe('administrator settings', () => {
     expect(screen.queryByText('80%')).not.toBeInTheDocument()
   }, 6000)
 
-  it('reports a successful provider mutation separately from refresh failure', async () => {
+  it('keeps the provider editor open when refresh fails after a successful save', async () => {
+    let patched = false
     server.use(
-      http.patch(`${BASE}/settings/model-providers/provider-1`, () =>
-        HttpResponse.json({ ...provider, name: '新名称', version: 3 }),
-      ),
+      http.patch(`${BASE}/settings/model-providers/provider-1`, () => {
+        patched = true
+        return HttpResponse.json({ ...provider, name: '新名称', version: 3 })
+      }),
     )
     const user = userEvent.setup()
     const onRefresh = vi.fn().mockRejectedValue(new Error('refresh failed'))
-    render(<ProviderTab providers={[provider]} boundProviderIds={new Set()} onRefresh={onRefresh} />)
+    renderProviderTab(onRefresh)
 
     await user.click(screen.getByRole('button', { name: '编辑' }))
-    await user.clear(screen.getByLabelText('显示名称'))
-    await user.type(screen.getByLabelText('显示名称'), '新名称')
-    await user.click(screen.getByRole('button', { name: '保存' }))
+    const name = screen.getByLabelText('名称')
+    await user.clear(name)
+    await user.type(name, '新名称')
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
 
-    expect(await screen.findByText('服务商信息已更新。')).toBeVisible()
-    expect(screen.getByText('操作已完成，但服务商列表刷新失败，请刷新页面确认最新状态。')).toBeVisible()
-    expect(screen.queryByRole('heading', { name: /编辑/ })).not.toBeInTheDocument()
+    expect(await screen.findByText('操作失败，请稍后重试。')).toBeVisible()
+    expect(patched).toBe(true)
+    expect(onRefresh).toHaveBeenCalled()
+    expect(screen.getByRole('heading', { name: '编辑 AI 服务' })).toBeVisible()
   })
 
-  it('probes the draft provider with the model typed into the form', async () => {
-    let probePayload: unknown = null
+  it('tests a saved provider from the list without sending the stored key', async () => {
+    let testBody: unknown = null
     server.use(
-      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
-        probePayload = await request.json()
+      http.post(`${BASE}/settings/model-providers/provider-1/test`, async ({ request }) => {
+        testBody = await request.json()
         return HttpResponse.json({
           status: 'success',
           latency_ms: 342,
           tested_at: '2026-07-14T00:00:00Z',
-          expected_dimension: 1024,
-          response_dimension: 1024,
-          response_model: 'BAAI/bge-m3',
+          version: 2,
+          probe_kind: 'embedding',
+          purpose: 'question_embedding',
+          model_name: embeddingModel.id,
           failure_reason: null,
         })
       }),
     )
     const user = userEvent.setup()
-    render(
-      <ProviderTab
-        providers={[provider]}
-        boundProviderIds={new Set()}
-        onRefresh={vi.fn().mockResolvedValue(undefined)}
-      />,
-    )
+    renderProviderTab()
 
-    await user.click(screen.getByRole('button', { name: '添加服务商' }))
-    await user.type(screen.getByLabelText('显示名称'), '本地嵌入')
-    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
-    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
-    await user.type(screen.getByLabelText('模型'), 'BAAI/bge-m3')
-    // 列表行里也有「测试连接」，这里限定在新增表单内。
-    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await user.click(screen.getByRole('button', { name: '测试连接' }))
 
-    expect(await screen.findByText(/连接成功/)).toBeVisible()
-    expect(probePayload).toEqual({
-      api_url: 'https://api.example.com/v1',
-      api_key: 'sk-test-key-1234',
-      model_name: 'BAAI/bge-m3',
-    })
+    expect(await screen.findByText(`连接成功 · embedding · ${embeddingModel.id} · 342 ms`)).toBeVisible()
+    expect(testBody).toEqual({ version: 2 })
+    expect(screen.queryByDisplayValue('sk-secret-value')).not.toBeInTheDocument()
   })
 
-  it('shows the real dimension when the model does not match it', async () => {
+  it('explains an embedding capability failure without echoing raw dimensions', async () => {
     server.use(
-      http.post(`${BASE}/settings/model-providers/probe`, () =>
-        HttpResponse.json({
-          status: 'failed',
-          latency_ms: 120,
-          tested_at: '2026-07-14T00:00:00Z',
-          expected_dimension: 1024,
-          response_dimension: 768,
-          response_model: 'some/768-dim-model',
-          failure_reason: 'invalid_embedding_response',
-        }),
+      http.post(`${BASE}/settings/model-providers/provider-1/test`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'BINDING_FAILED',
+              message: 'dimension mismatch',
+              details: {
+                status: 'failed',
+                probe_kind: 'embedding',
+                model_name: 'some/768-dim-model',
+                failure_reason: 'invalid_embedding_response',
+              },
+            },
+          },
+          { status: 422 },
+        ),
       ),
     )
     const user = userEvent.setup()
-    render(
-      <ProviderTab
-        providers={[provider]}
-        boundProviderIds={new Set()}
-        onRefresh={vi.fn().mockResolvedValue(undefined)}
-      />,
-    )
+    renderProviderTab()
 
-    await user.click(screen.getByRole('button', { name: '添加服务商' }))
-    await user.type(screen.getByLabelText('API 地址'), 'https://api.example.com/v1')
-    await user.type(screen.getByLabelText('API Key'), 'sk-test-key-1234')
-    await user.type(screen.getByLabelText('模型'), 'some/768-dim-model')
-    await user.click(within(addFormSection()).getByRole('button', { name: '测试连接' }))
+    await user.click(screen.getByRole('button', { name: '测试连接' }))
 
-    expect(await screen.findByText(/期望 1024，实际 768/)).toBeVisible()
+    expect(await screen.findByText('向量响应不可用，请确认模型能力与维度。')).toBeVisible()
+    expect(screen.queryByText(/期望 1024，实际 768/)).not.toBeInTheDocument()
   })
 })
 
-function addFormSection(): HTMLElement {
-  const heading = screen.getByRole('heading', { name: '添加服务商' })
-  const section = heading.closest('section')
-  if (!section) throw new Error('add provider form section is not mounted')
-  return section
+function renderProviderTab(onRefresh: () => Promise<void> = vi.fn().mockResolvedValue(undefined)) {
+  return render(
+    <ProviderTab
+      providers={[provider]}
+      boundProviderIds={new Set()}
+      protectedProviderIds={new Set()}
+      bindings={[]}
+      onRefresh={onRefresh}
+    />,
+  )
 }
 
 function bindingPurpose(
   latestRebuild: ReturnType<typeof rebuild> | null,
-  active = activeBinding,
-) {
+  active: ModelBindingDto = activeBinding,
+): ModelBindingPurposeDto {
   return {
     purpose: 'question_embedding',
     active,

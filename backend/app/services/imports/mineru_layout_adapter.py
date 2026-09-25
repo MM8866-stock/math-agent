@@ -1,0 +1,655 @@
+"""把已验证的 MinerU 3.4.4 版面产物收成完整块清单。
+
+坐标只来自文件名确定的 ``layout.json``。本地已核对的 ``content_list.json`` /
+``content_list_v2.json`` 使用 0..1000 归一化坐标，``model.json`` 使用 0..1；
+它们都不能替换 layout 的页面 point。缺页、缺框、未知版本或无法逆映射时失败，
+不按数值大小猜单位，也不截断成一份看似完整的清单。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import uuid
+from pathlib import PurePosixPath
+from typing import Any
+
+import pymupdf
+
+from app.services.imports.layout_blocks import QUESTION_START, reading_order
+from app.services.imports.mineru_snapshot import canonical_hash
+
+LAYOUT_FILENAME = "layout.json"
+BLOCK_SCHEMA_VERSION = "mineru-page-blocks-v1"
+COORDINATE_SPACE = "mineru-page-points-3.4.4"
+COORDINATE_TRANSFORM_VERSION = "mineru-display-space-v1"
+SUPPORTED_VERSION = "3.4.4"
+SUPPORTED_BACKENDS = frozenset({"hybrid", "vlm"})
+_MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
+_PAGE_SIZE_TOLERANCE = 2.0
+_UNVERIFIED_COORDINATE_SPACE = (
+    "该页显示空间与原始坐标空间尺寸相同，无法自动核验 MinerU 坐标属于哪个空间，"
+    "请在第一次审核对照原页确认题框位置"
+)
+_START_ANYWHERE = re.compile(
+    r"(?:^|[\n。；;])\s*(?:\d{1,3}\s*[.．、)）]|[【\[]?例\s*\d+|第\s*\d+\s*题|Example\s+\d+)",
+    re.I,
+)
+_KIND = {
+    "text": "text",
+    "title": "text",
+    "header": "text",
+    "footer": "text",
+    "page_number": "text",
+    "code": "text",
+    "code_body": "text",
+    "algorithm": "text",
+    "interline_equation": "formula",
+    "equation": "formula",
+    "equation_interline": "formula",
+    "image": "figure",
+    "image_body": "figure",
+    "figure": "figure",
+    "table": "table",
+    "table_body": "table",
+}
+
+
+class MineruLayoutError(ValueError):
+    """产物缺失或无法读取；不是某一页的坐标诊断。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+def label_leaves(adapted: dict[str, Any]) -> list[dict]:
+    """归题输入只含有效叶块。契约失败时不返回半份清单。"""
+
+    if not adapted.get("ok"):
+        return []
+    return [block for block in adapted.get("blocks") or [] if block.get("label_input")]
+
+
+def load_mineru_layout(
+    db,
+    job_id,
+    pdf_bytes: bytes,
+    *,
+    artifacts: list[dict[str, Any]] | None = None,
+    max_pages: int = 40,
+    max_blocks: int = 400,
+) -> dict[str, Any]:
+    """读取任务上已保存的 MinerU 产物，或使用调用方给出的同形清单。"""
+
+    selected = artifacts if artifacts is not None else _artifacts_from_job(db, job_id)
+    layout_artifact = _select_named(selected, LAYOUT_FILENAME)
+    if layout_artifact is None:
+        return _failed("MINERU_LAYOUT_MISSING", "已验证产物里没有 layout.json")
+    try:
+        payload = json.loads(_artifact_bytes(layout_artifact).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _failed("MINERU_LAYOUT_INVALID", "layout.json 不是合法 JSON")
+    adapted = adapt_mineru_layout(
+        payload,
+        pdf_bytes,
+        artifact_id=layout_artifact.get("artifact_id"),
+        artifact_sha256=hashlib.sha256(_artifact_bytes(layout_artifact)).hexdigest(),
+        relative_path=str(layout_artifact.get("relative_path") or LAYOUT_FILENAME),
+    )
+    _note_unused_content_lists(adapted, selected)
+    leaves = [block for block in adapted["blocks"] if block.get("label_input")]
+    if adapted["page_count"] > max_pages:
+        _reject(adapted, "REGION_LAYOUT_TOO_LARGE", f"PDF 超过 {max_pages} 页，未截断任何页面")
+    elif len(leaves) > max_blocks:
+        _reject(adapted, "REGION_LAYOUT_TOO_LARGE", f"内容块超过 {max_blocks} 个，未截断任何块")
+    return adapted
+
+
+def adapt_mineru_layout(
+    layout: object,
+    pdf_bytes: bytes,
+    *,
+    artifact_id: str | None = None,
+    artifact_sha256: str | None = None,
+    relative_path: str = LAYOUT_FILENAME,
+) -> dict[str, Any]:
+    """把一份 layout 对象映射到标准 PDF 的 0..1000 显示坐标。"""
+
+    result = _empty_result(layout, artifact_id, artifact_sha256, relative_path)
+    if not isinstance(layout, dict) or not isinstance(layout.get("pdf_info"), list):
+        return _fail_result(result, "MINERU_LAYOUT_INVALID", "layout.json 缺少 pdf_info")
+    version = layout.get("_version_name")
+    backend = layout.get("_backend")
+    if version != SUPPORTED_VERSION or backend not in SUPPORTED_BACKENDS:
+        return _fail_result(result, "MINERU_LAYOUT_VERSION", "MinerU 版面版本或后端不在已验证契约内")
+    result["parser"] = {
+        "version_name": version,
+        "backend": backend,
+        "contract": f"mineru-layout-{version}",
+        "verified_locally": backend == "hybrid",
+    }
+    try:
+        document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception as exc:
+        raise MineruLayoutError("STANDARD_PDF_INVALID", "标准 PDF 无法读取") from exc
+    try:
+        pages = layout["pdf_info"]
+        if document.page_count < 1 or len(pages) != document.page_count:
+            return _fail_result(result, "MINERU_LAYOUT_PAGE_MISSING", "layout 页数与标准 PDF 不一致，未补造空页")
+        seen: set[int] = set()
+        mapped_blocks: list[dict] = []
+        for expected, (page, raw_page) in enumerate(zip(document, pages, strict=True)):
+            page_error = _take_page(result, page, raw_page, expected, artifact_id, mapped_blocks)
+            if page_error is not None:
+                return page_error
+            seen.add(expected)
+        if seen != set(range(document.page_count)):
+            return _fail_result(result, "MINERU_LAYOUT_PAGE_MISSING", "layout 页码没有覆盖全部原页")
+    finally:
+        document.close()
+    _annotate(mapped_blocks)
+    result["blocks"] = mapped_blocks
+    result["ok"] = True
+    return result
+
+
+def _take_page(result, page, raw_page, expected: int, artifact_id, mapped_blocks) -> dict | None:
+    if not isinstance(raw_page, dict):
+        return _fail_result(result, "MINERU_LAYOUT_INVALID", "layout 页面不是对象")
+    page_idx = raw_page.get("page_idx")
+    if page_idx != expected:
+        return _fail_result(result, "MINERU_LAYOUT_PAGE_MISSING", "layout 页码缺失、重复或被重排")
+    page_size = _page_size(raw_page.get("page_size"))
+    if page_size is None:
+        return _fail_result(result, "MINERU_COORDINATES_UNMAPPABLE", "layout 页面尺寸无效")
+    display = page.rect
+    if page.rotation not in {0, 90, 180, 270} or not _size_matches(page_size, display.width, display.height):
+        return _fail_result(result, "MINERU_COORDINATES_UNMAPPABLE", "版面坐标无法逆映射到原页显示空间")
+    if _coordinate_space_unverified(page):
+        result["diagnostics"].append(_issue(
+            "rotated_page_coordinate_space_unverified", "warning",
+            page_no=expected + 1, message=_UNVERIFIED_COORDINATE_SPACE,
+        ))
+    if any(_nonzero_angle(block) for block in _raw_blocks(raw_page)):
+        return _fail_result(result, "MINERU_COORDINATES_UNMAPPABLE", "块旋转角无法逆映射，未猜测坐标")
+    para_boxes = _boxes(raw_page.get("para_blocks"))
+    pre_boxes = _boxes(raw_page.get("preproc_blocks"))
+    if raw_page.get("preproc_blocks") is not None and para_boxes != pre_boxes:
+        result["diagnostics"].append(_issue("preproc_blocks_differ", "info", page_no=expected + 1))
+    leaves_here: list[dict] = []
+    for source in ("para_blocks", "discarded_blocks"):
+        raw_blocks = raw_page.get(source)
+        if not isinstance(raw_blocks, list):
+            return _fail_result(result, "MINERU_LAYOUT_INVALID", "layout 块列表无效")
+        for ordinal, raw in enumerate(raw_blocks):
+            built = _convert_block(
+                raw, source, ordinal, expected + 1,
+                page_idx=expected, page_size=page_size, display=display, artifact_id=artifact_id,
+            )
+            if isinstance(built, str):
+                return _fail_result(result, built, "layout 块缺少可用边界，未伪造坐标")
+            mapped_blocks.extend(built)
+            leaves_here.extend(block for block in built if block["label_input"])
+    content = _pdf_has_content(page)
+    blank = not leaves_here and not content
+    if not leaves_here and content:
+        result["diagnostics"].append(
+            _issue("page_content_unmapped", "warning", page_no=expected + 1, block_id=f"page-{expected + 1}")
+        )
+    result["pages"].append({
+        "page_no": expected + 1,
+        "page_idx": expected,
+        "page_size": [page_size[0], page_size[1]],
+        "display_size": [round(display.width, 2), round(display.height, 2)],
+        "rotation": page.rotation,
+        "cropbox": [round(float(value), 2) for value in page.cropbox],
+        "blank": blank,
+        "block_count": len(leaves_here),
+    })
+    result["page_count"] = expected + 1
+    return None
+
+
+def _convert_block(raw, source: str, ordinal: int, page_no: int, *, page_idx: int, page_size, display, artifact_id):
+    if not isinstance(raw, dict) or not _bbox_in_page(raw.get("bbox"), page_size):
+        return "MINERU_BBOX_MISSING"
+    children = raw.get("blocks")
+    if isinstance(children, list) and children:
+        parent_id = _block_id(page_no, source, ordinal, None)
+        parent = _node(
+            raw, source, ordinal, None, page_no, page_idx, page_size, display, artifact_id,
+            label_input=False, parent_id=None,
+        )
+        converted = [parent]
+        for index, child in enumerate(children):
+            if not isinstance(child, dict) or not _bbox_in_page(child.get("bbox"), page_size):
+                return "MINERU_BBOX_MISSING"
+            converted.append(_node(
+                child, source, ordinal, index, page_no, page_idx, page_size, display, artifact_id,
+                label_input=True, parent_id=parent_id,
+            ))
+        parent["child_ids"] = [block["block_id"] for block in converted[1:]]
+        return converted
+    rows = _vertical_rows(raw)
+    if rows:
+        parent_id = _block_id(page_no, source, ordinal, None)
+        parent = _node(
+            raw, source, ordinal, None, page_no, page_idx, page_size, display, artifact_id,
+            label_input=False, parent_id=None,
+        )
+        children = []
+        for index, row in enumerate(rows):
+            child = _node(
+                raw, source, ordinal, index, page_no, page_idx, page_size, display, artifact_id,
+                label_input=True, parent_id=parent_id,
+            )
+            child["rect"] = _normalize(_union(row), page_size, display)
+            child["text"] = _span_text(row)
+            child["asset_ref"] = _asset_ref(row)
+            child["source_locator"] += f".rows[{index}]"
+            child["reason_code"] = "multi_question_atom" if _multi_question(child["text"]) else None
+            children.append(child)
+        parent["child_ids"] = [child["block_id"] for child in children]
+        parent["reason_code"] = None
+        return [parent, *children]
+    return [_node(
+        raw, source, ordinal, None, page_no, page_idx, page_size, display, artifact_id,
+        label_input=True, parent_id=None,
+    )]
+
+
+def _node(raw, source, ordinal, child, page_no, page_idx, page_size, display, artifact_id, *, label_input, parent_id) -> dict:
+    block_id = _block_id(page_no, source, ordinal, child)
+    text = _block_text(raw)
+    kind = _KIND.get(str(raw.get("type") or "text").lower(), "text")
+    locator = f"pdf_info[{page_idx}].{source}[{ordinal}]"
+    if child is not None and isinstance(raw.get("blocks"), list):
+        locator += f".blocks[{child}]"
+    return {
+        "id": block_id,
+        "block_id": block_id,
+        "page_no": page_no,
+        "kind": kind,
+        "source_type": raw.get("type"),
+        "text": text,
+        "image": kind in {"figure", "table"},
+        "bbox_source": f"layout.json:pdf_info[{page_idx}].{source}",
+        "coordinate_space": COORDINATE_SPACE,
+        "rect": _normalize(raw["bbox"], page_size, display),
+        "source_artifact_id": artifact_id,
+        "source_locator": locator,
+        "parent_id": parent_id,
+        "child_ids": [],
+        "asset_ref": _asset_ref(_spans(raw)),
+        "reading_order": 0,
+        "column": 0,
+        "column_id": 0,
+        "zone": 0,
+        "zone_id": 0,
+        "disposition": "container" if not label_input else "candidate",
+        "reason_code": "multi_question_atom" if label_input and _multi_question(text) else None,
+        "label_input": label_input,
+    }
+
+
+def _annotate(blocks: list[dict]) -> None:
+    leaves = [block for block in blocks if block.get("label_input")]
+    if not leaves:
+        return
+    probed = {block["id"]: block for block in reading_order(leaves)}
+    leaf_index = 0
+    for block in blocks:
+        if not block.get("label_input"):
+            continue
+        found = probed[block["id"]]
+        block["column"] = found["column"]
+        block["column_id"] = found["column"]
+        block["zone"] = found["zone"]
+        block["zone_id"] = found["zone"]
+        block["reading_order"] = leaf_index
+        leaf_index += 1
+
+
+def _normalize(bbox, page_size, display) -> list[float]:
+    width, height = page_size
+    box = (
+        display.x0 + float(bbox[0]) / width * display.width,
+        display.y0 + float(bbox[1]) / height * display.height,
+        display.x0 + float(bbox[2]) / width * display.width,
+        display.y0 + float(bbox[3]) / height * display.height,
+    )
+    origins = (display.x0, display.y0, display.x0, display.y0)
+    spans = (display.width, display.height, display.width, display.height)
+    return [
+        round(min(1000.0, max(0.0, 1000.0 * (value - origin) / span)), 2)
+        for value, origin, span in zip(box, origins, spans, strict=True)
+    ]
+
+
+def _artifacts_from_job(db, job_id) -> list[dict[str, Any]]:
+    from app.models import File, ImportJob, ProcessingArtifact
+    from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
+
+    try:
+        job_uuid = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
+    except (TypeError, ValueError) as exc:
+        raise MineruLayoutError("MINERU_OUTPUT_INCOMPLETE", "导入任务不存在") from exc
+    job = db.get(ImportJob, job_uuid)
+    state = ((job.stage_states or {}).get("mineru") or {}) if job is not None else {}
+    artifact_ids = (state.get("artifact_ids") or {}) if isinstance(state, dict) else {}
+    if job is None or state.get("status") != "succeeded":
+        raise MineruLayoutError("MINERU_OUTPUT_INCOMPLETE", "当前任务缺少已验证 MinerU 产物")
+    wanted = [*(artifact_ids.get("raw_json") or [])]
+    if artifact_ids.get("content_list"):
+        wanted.append(artifact_ids["content_list"])
+    artifacts = []
+    for artifact_id in wanted:
+        try:
+            parsed_id = uuid.UUID(str(artifact_id))
+        except (TypeError, ValueError) as exc:
+            raise MineruLayoutError("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物引用无效") from exc
+        artifact = db.get(ProcessingArtifact, parsed_id)
+        file_rec = db.get(File, artifact.file_id) if artifact is not None else None
+        if (
+            artifact is None
+            or artifact.import_job_id != job.id
+            or file_rec is None
+            or artifact.checksum != file_rec.sha256
+        ):
+            raise MineruLayoutError("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物引用无效")
+        try:
+            file_fd = _open_file_record(file_rec)
+            try:
+                chunks: list[bytes] = []
+                total = 0
+                while chunk := os.read(file_fd, 1024 * 1024):
+                    total += len(chunk)
+                    if total > _MAX_ARTIFACT_BYTES:
+                        raise MineruLayoutError("REGION_LAYOUT_TOO_LARGE", "MinerU 产物超过读取上限，未截断")
+                    chunks.append(chunk)
+            finally:
+                os.close(file_fd)
+        except ImportStageError as exc:
+            raise MineruLayoutError("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物无法读取") from exc
+        content = b"".join(chunks)
+        if hashlib.sha256(content).hexdigest() != file_rec.sha256:
+            raise MineruLayoutError("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物校验失败")
+        relative = (artifact.artifact_metadata or {}).get("relative_path") or file_rec.original_filename
+        artifacts.append({"artifact_id": str(artifact.id), "relative_path": relative, "content": content})
+    return artifacts
+
+
+def _select_named(artifacts: list[dict], filename: str) -> dict | None:
+    matches = []
+    for artifact in artifacts:
+        relative = str(artifact.get("relative_path") or "")
+        path = PurePosixPath(relative)
+        if path.name != filename or ".." in path.parts or path.is_absolute():
+            continue
+        matches.append(artifact)
+    if not matches:
+        return None
+    matches.sort(key=lambda artifact: (len(PurePosixPath(str(artifact.get("relative_path"))).parts), str(artifact.get("relative_path"))))
+    shortest = len(PurePosixPath(str(matches[0].get("relative_path"))).parts)
+    chosen = [artifact for artifact in matches if len(PurePosixPath(str(artifact.get("relative_path"))).parts) == shortest]
+    digests = {hashlib.sha256(_artifact_bytes(artifact)).hexdigest() for artifact in chosen}
+    if len(digests) != 1:
+        raise MineruLayoutError("MINERU_LAYOUT_AMBIGUOUS", "存在多份不一致的 layout.json，未猜测使用哪一份")
+    return chosen[0]
+
+
+def _note_unused_content_lists(result: dict, artifacts: list[dict]) -> None:
+    for artifact in artifacts:
+        name = PurePosixPath(str(artifact.get("relative_path") or "")).name
+        if name == LAYOUT_FILENAME:
+            continue
+        if name.endswith("model.json"):
+            kind = "model-json-norm-1"
+        elif name.endswith("content_list_v2.json"):
+            kind = "content-list-v2-norm-1000"
+        elif name.endswith("content_list.json"):
+            kind = "content-list-norm-1000"
+        else:
+            continue
+        result["diagnostics"].append({
+            "code": "content_list_not_coordinate_source",
+            "severity": "info",
+            "block_id": f"artifact-{kind}",
+            "page_no": None,
+            "coordinate_contract": kind,
+        })
+
+
+def _empty_result(layout, artifact_id, artifact_sha256, relative_path) -> dict[str, Any]:
+    canonical = canonical_hash(layout) if isinstance(layout, (dict, list)) else None
+    return {
+        "schema_version": BLOCK_SCHEMA_VERSION,
+        "ok": False,
+        "error_code": None,
+        "error_message": None,
+        "artifact_hash": canonical,
+        "artifact_sha256": artifact_sha256,
+        "source_artifact_id": artifact_id,
+        "relative_path": relative_path,
+        "parser": None,
+        "coordinate_space": COORDINATE_SPACE,
+        "coordinate_transform_version": COORDINATE_TRANSFORM_VERSION,
+        "page_count": 0,
+        "pages": [],
+        "blocks": [],
+        "diagnostics": [],
+    }
+
+
+def _fail_result(result: dict, code: str, message: str) -> dict:
+    result["ok"] = False
+    result["error_code"] = code
+    result["error_message"] = message
+    result["blocks"] = []
+    result["diagnostics"].append(_issue(code, "error", page_no=None, block_id="layout"))
+    return result
+
+
+def _failed(code: str, message: str) -> dict:
+    return _fail_result(_empty_result({}, None, None, LAYOUT_FILENAME), code, message)
+
+
+def _reject(result: dict, code: str, message: str) -> None:
+    result["ok"] = False
+    result["error_code"] = code
+    result["error_message"] = message
+    result["blocks"] = []
+    result["diagnostics"].append(_issue(code, "error", page_no=None, block_id="layout"))
+
+
+def _issue(code: str, severity: str, *, page_no, block_id: str | None = None, message: str | None = None) -> dict:
+    issue = {
+        "code": code,
+        "severity": severity,
+        "block_id": block_id or f"page-{page_no}",
+        "page_no": page_no,
+        "question_keys": [],
+    }
+    if message is not None:
+        issue["message"] = message
+    return issue
+
+
+def _artifact_bytes(artifact: dict) -> bytes:
+    content = artifact.get("content")
+    if isinstance(content, bytes):
+        return content
+    if isinstance(content, str):
+        return content.encode("utf-8")
+    raise MineruLayoutError("MINERU_LAYOUT_INVALID", "MinerU 产物内容无效")
+
+
+def _page_size(value) -> tuple[float, float] | None:
+    if not isinstance(value, list) or len(value) < 2 or any(isinstance(item, bool) for item in value[:2]):
+        return None
+    try:
+        width, height = float(value[0]), float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if width <= 1 or height <= 1:
+        return None
+    return width, height
+
+
+def _size_matches(page_size, width: float, height: float) -> bool:
+    return abs(page_size[0] - width) <= _PAGE_SIZE_TOLERANCE and abs(page_size[1] - height) <= _PAGE_SIZE_TOLERANCE
+
+
+def _coordinate_space_unverified(page) -> bool:
+    """显示空间与未旋转坐标空间在尺寸比对下无法区分时，本地分辨不出 MinerU 报的是哪一套。
+
+    两种来源：
+
+    1. 显示空间是未旋转页面的点镜像（180°）或整体平移（CropBox 原点不为 (0,0)）：两套空间
+       的尺寸必然一致，``page_size`` 分辨不出 bbox 属于哪一套。
+    2. 90°/270° 交换宽高：非正方形页面上未旋转尺寸与显示尺寸相差超过
+       ``_PAGE_SIZE_TOLERANCE``，按未旋转尺寸声明会在尺寸比对处失败关闭；只有正方形或近
+       正方形页面（宽高差落在该容差内）两套尺寸都能通过比对，本地同样分辨不出。
+
+    rotation=0 且 CropBox 原点为 (0,0) 时显示空间就是未旋转坐标空间本身，不存在错配，不告警。
+    """
+
+    if page.rotation == 180 or page.cropbox.x0 != 0 or page.cropbox.y0 != 0:
+        return True
+    if page.rotation in {90, 270}:
+        display = page.rect
+        return _size_matches((page.cropbox.width, page.cropbox.height), display.width, display.height)
+    return False
+
+
+def _bbox_in_page(value, page_size) -> bool:
+    box = _finite_bbox(value)
+    if box is None or page_size is None:
+        return False
+    width, height = page_size
+    if max(box) <= 1.5 and max(width, height) > 50:
+        return False
+    limits = (width, height, width, height)
+    inside = all(-1 <= number <= limit + 1 for number, limit in zip(box, limits, strict=True))
+    return inside and box[2] > box[0] and box[3] > box[1]
+
+
+def _finite_bbox(value) -> list[float] | None:
+    if not isinstance(value, list) or len(value) != 4 or any(isinstance(item, bool) for item in value):
+        return None
+    try:
+        box = [float(item) for item in value]
+    except (TypeError, ValueError):
+        return None
+    if not all(number == number and abs(number) != float("inf") for number in box):
+        return None
+    return box
+
+
+def _raw_blocks(page: dict) -> list[dict]:
+    blocks = []
+    for key in ("para_blocks", "discarded_blocks"):
+        blocks.extend(block for block in page.get(key) or [] if isinstance(block, dict))
+        for block in page.get(key) or []:
+            if isinstance(block, dict):
+                blocks.extend(child for child in block.get("blocks") or [] if isinstance(child, dict))
+    return blocks
+
+
+def _boxes(blocks) -> list[tuple] | None:
+    if not isinstance(blocks, list):
+        return None
+    boxes = []
+    for block in blocks:
+        if not isinstance(block, dict) or not isinstance(block.get("bbox"), list):
+            return None
+        boxes.append(tuple(block["bbox"]))
+    return boxes
+
+
+def _nonzero_angle(block: dict) -> bool:
+    if block.get("angle") not in (None, 0):
+        return True
+    return any(_nonzero_angle(child) for child in block.get("blocks") or [] if isinstance(child, dict))
+
+
+def _spans(block: dict) -> list[dict]:
+    spans = []
+    for line in block.get("lines") or []:
+        if isinstance(line, dict):
+            spans.extend(span for span in line.get("spans") or [] if isinstance(span, dict))
+    return spans
+
+
+def _vertical_rows(block: dict) -> list[list[dict]] | None:
+    spans = [span for span in _spans(block) if _finite_bbox(span.get("bbox"))]
+    if len(spans) < 2:
+        return None
+    spans.sort(key=lambda span: (span["bbox"][1], span["bbox"][0]))
+    rows = [[spans[0]]]
+    for span in spans[1:]:
+        if span["bbox"][1] >= rows[-1][-1]["bbox"][3] - 0.5:
+            rows.append([span])
+        else:
+            rows[-1].append(span)
+    return rows if len(rows) > 1 else None
+
+
+def _union(spans: list[dict]) -> list[float]:
+    boxes = [span["bbox"] for span in spans]
+    return [
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    ]
+
+
+def _block_text(block: dict) -> str:
+    return _span_text(_spans(block))
+
+
+def _span_text(spans: list[dict]) -> str:
+    parts = []
+    for span in spans:
+        value = span.get("content")
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(span.get("html"), str):
+            parts.append(span["html"])
+    return "".join(parts).strip()
+
+
+def _asset_ref(spans: list[dict]) -> str | None:
+    for span in spans:
+        reference = span.get("image_path")
+        if not isinstance(reference, str) or not reference.strip():
+            continue
+        path = PurePosixPath(reference.strip())
+        if path.is_absolute() or ".." in path.parts or ":" in reference:
+            return None
+        return path.as_posix()
+    return None
+
+
+def _multi_question(text: str) -> bool:
+    return len(_START_ANYWHERE.findall(text or "")) >= 2
+
+
+def _block_id(page_no: int, source: str, ordinal: int, child: int | None) -> str:
+    prefix = "b" if source == "para_blocks" else "x"
+    base = f"p{page_no}{prefix}{ordinal:04d}"
+    return base if child is None else f"{base}c{child:02d}"
+
+
+def _pdf_has_content(page) -> bool:
+    if page.get_text("text").strip() or page.get_images():
+        return True
+    return bool(page.get_drawings())
+
+
+# 题号形态与原生文本块共用，避免两套定义。
+_ = QUESTION_START

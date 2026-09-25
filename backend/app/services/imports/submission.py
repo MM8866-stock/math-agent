@@ -35,7 +35,13 @@ from app.services.imports.files import (
 )
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.services.imports.llm_question_split import require_active_split_model
-from app.services.imports.recognition import PIPELINE_REGION, freeze_region_selection, recognition_fields
+from app.services.imports.recognition import (
+    PIPELINE_LEGACY,
+    freeze_region_selection,
+    pipeline_version,
+    recognition_fields,
+    uses_legacy_markdown,
+)
 
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
@@ -184,7 +190,7 @@ async def persist_local_pdf_submission(
 
     snapshot = await freeze_embedding_binding_snapshot(db)
     selection = selection or {"pipeline_version": "legacy_markdown"}
-    if selection.get("pipeline_version") != PIPELINE_REGION:
+    if uses_legacy_markdown(selection):
         await require_active_split_model(db)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
@@ -313,7 +319,7 @@ async def reimport_into_existing_paper(
     paper = await _lock_existing_paper(db, paper.id)
     snapshot = await freeze_embedding_binding_snapshot(db)
     selection = selection or {"pipeline_version": "legacy_markdown"}
-    if selection.get("pipeline_version") != PIPELINE_REGION:
+    if uses_legacy_markdown(selection):
         await require_active_split_model(db)
     paper_title = paper.paper_title or _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
@@ -426,10 +432,11 @@ async def submit_local_pdf(
     metadata: LocalPdfMetadata,
     identity: Identity,
     recognition_mode: str | None = None,
+    pipeline_version: str | None = None,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
-    selection = await freeze_region_selection(db, recognition_mode)
+    selection = await freeze_region_selection(db, recognition_mode, version=pipeline_version)
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
@@ -585,11 +592,12 @@ async def create_zjw_batch(
     identity: Identity,
     policy: ZjwBatchPolicy | None = None,
     recognition_mode: str | None = None,
+    pipeline_version: str | None = None,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
     policy = policy or ZjwBatchPolicy()
-    selection = await freeze_region_selection(db, recognition_mode)
+    selection = await freeze_region_selection(db, recognition_mode, version=pipeline_version)
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
     source_request_policy = policy.payload_source_request_policy()
@@ -718,9 +726,12 @@ async def _persist_zjw_paper(
     snapshot = await freeze_embedding_binding_snapshot(db)
     batch = await db.get(ImportBatch, batch_id)
     payload = batch.input_payload if batch is not None and isinstance(batch.input_payload, dict) else {}
-    selection = recognition_fields(payload) if payload.get("pipeline_version") == PIPELINE_REGION else {}
-    if payload.get("pipeline_version") != PIPELINE_REGION:
+    resolved = pipeline_version(payload)
+    if resolved == PIPELINE_LEGACY:
+        selection = {}
         await require_active_split_model(db)
+    else:
+        selection = recognition_fields(payload)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",

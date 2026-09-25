@@ -68,14 +68,13 @@ describe('NewImportDialog', () => {
   })
 
   it('rejects a non-PDF filename even when the browser reports a PDF MIME type', async () => {
-    const user = userEvent.setup()
+    const user = userEvent.setup({ applyAccept: false })
     render(<NewImportDialog open />)
     await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
 
     await user.upload(
       screen.getByLabelText('选择 PDF 文件'),
       new File(['not-a-pdf'], '伪装文件.txt', { type: 'application/pdf' }),
-      { applyAccept: false },
     )
 
     expect(screen.getByText('当前仅支持 PDF 文件。')).toBeVisible()

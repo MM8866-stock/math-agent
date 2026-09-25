@@ -9,7 +9,7 @@ from decimal import Decimal
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tempfile
 import uuid
 
@@ -32,6 +32,19 @@ from app.services.imports.artifact_versions import (
     STANDARD_PDF_ARTIFACT_VERSION,
 )
 from app.services.imports.mineru_quality import validate_mineru_result
+from app.services.imports.mineru_snapshot import (
+    MINERU_CONTRACT,
+    frozen_mineru_limits,
+    mineru_fingerprint,
+    require_mineru_snapshot,
+)
+from app.services.imports.recognition import (
+    PIPELINE_LEGACY,
+    PIPELINE_MINERU_REGION,
+    pipeline_version,
+    stage_after_mineru,
+)
+from app.utils.errors import BusinessError
 from app.services.zjw.paper_rule_splitter import reorder_markdown_by_marker_order
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
@@ -66,6 +79,256 @@ def _fd_content_factory(file_fd: int):
     return chunks
 
 
+def reusable_mineru_batch(state: dict | None, *, fingerprint: str | None, checksum: str | None) -> str | None:
+    """同指纹且源 PDF 未变时，返回可继续轮询的批次；否则不复用。"""
+
+    if not isinstance(state, dict):
+        return None
+    batch = state.get("batch_id") or state.get("mineru_batch_id")
+    if not isinstance(batch, str) or not batch.strip():
+        return None
+    if state.get("standard_pdf_checksum") != checksum:
+        return None
+    stored = state.get("mineru_fingerprint")
+    if fingerprint is None:
+        return None if stored else batch
+    return batch if stored == fingerprint else None
+
+
+def mineru_output_conflict(state: dict | None, *, fingerprint: str | None, checksum: str | None) -> bool:
+    """已有批次或成功产物与当前源/指纹不一致时，禁止复用或静默重传。"""
+
+    if not isinstance(state, dict) or fingerprint is None:
+        return False
+    batch = state.get("batch_id") or state.get("mineru_batch_id")
+    has_batch = isinstance(batch, str) and bool(batch.strip())
+    succeeded = state.get("status") == "succeeded"
+    if not has_batch and not succeeded:
+        return False
+    return state.get("mineru_fingerprint") != fingerprint or state.get("standard_pdf_checksum") != checksum
+
+
+def validate_region_mineru_output(result: MinerUResult, *, pdf_page_count: int) -> dict:
+    """新流程只校验版面结构、页映射和资产，不用 Markdown 题干或公式质量挡下。"""
+
+    asset_dir = result.asset_dir
+    if asset_dir is None or not asset_dir.is_dir():
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出缺少产物目录")
+    _reject_symlinks(asset_dir)
+    markdown = _one_named_file(asset_dir, "full.md")
+    content_list = _select_content_list(asset_dir)
+    layout = asset_dir / "layout.json"
+    if layout.parent != asset_dir or layout.is_symlink() or not layout.is_file():
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出缺少根目录 layout.json")
+    _read_text(markdown)
+    content = _read_json(content_list)
+    if not isinstance(content, list):
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU content list 不是数组")
+    payload = _read_json(layout)
+    pages = _validated_layout_pages(payload, pdf_page_count=pdf_page_count)
+    image_count = _validate_layout_assets(asset_dir, pages)
+    return {
+        "contract": MINERU_CONTRACT,
+        "parser_version": payload.get("_version_name"),
+        "parser_backend": payload.get("_backend"),
+        "pdf_pages": pdf_page_count,
+        "layout_pages": len(pages),
+        "para_block_count": sum(len(page["para_blocks"]) for page in pages),
+        "discarded_block_count": sum(len(page["discarded_blocks"]) for page in pages),
+        "image_count": image_count,
+        "layout_file": "layout.json",
+        "content_list_file": content_list.relative_to(asset_dir).as_posix(),
+        "markdown_file": markdown.relative_to(asset_dir).as_posix(),
+        "layout_sha256": hashlib.sha256(layout.read_bytes()).hexdigest(),
+        "text_quality_gate": "not_applied",
+    }
+
+
+def _validated_layout_pages(payload: object, *, pdf_page_count: int) -> list[dict]:
+    if not isinstance(payload, dict):
+        raise _local_error("MINERU_CONTRACT_UNSUPPORTED", "MinerU layout.json 不是对象")
+    if payload.get("_version_name") != "3.4.4" or payload.get("_backend") not in ("hybrid", "vlm"):
+        raise _local_error(
+            "MINERU_CONTRACT_UNSUPPORTED", "MinerU 版面契约不是 3.4.4/hybrid 或 3.4.4/vlm，未猜测坐标"
+        )
+    pages = payload.get("pdf_info")
+    if not isinstance(pages, list) or pdf_page_count < 1 or len(pages) != pdf_page_count:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 页面数量与标准 PDF 不一致")
+    checked: list[dict] = []
+    for index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU page_idx 不是连续的 0 基页码")
+        page_idx = page.get("page_idx")
+        if isinstance(page_idx, bool) or page_idx != index:
+            raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU page_idx 不是连续的 0 基页码")
+        size = page.get("page_size")
+        if (
+            not isinstance(size, list)
+            or len(size) != 2
+            or any(isinstance(item, bool) or not isinstance(item, (int, float)) or item <= 0 for item in size)
+        ):
+            raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU page_size 无效")
+        if not isinstance(page.get("para_blocks"), list) or not isinstance(page.get("discarded_blocks"), list):
+            raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 页面缺少 para_blocks 或 discarded_blocks")
+        checked.append(page)
+    return checked
+
+
+def _validate_layout_assets(asset_dir: Path, pages: list[dict]) -> int:
+    count = 0
+    for reference in _image_references(pages):
+        _safe_asset(asset_dir, reference)
+        count += 1
+    return count
+
+
+def _image_references(value: object) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in {"image_path", "img_path"} and isinstance(item, str) and item.strip():
+                found.append(item)
+            else:
+                found.extend(_image_references(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(_image_references(item))
+    return found
+
+
+def _safe_asset(asset_dir: Path, reference: str) -> None:
+    relative = PurePosixPath(reference.strip())
+    if (
+        not reference.strip()
+        or "\\" in reference
+        or "://" in reference
+        or relative.is_absolute()
+        or ".." in relative.parts
+    ):
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用路径不安全")
+    candidate = asset_dir.joinpath(*relative.parts)
+    if candidate.is_symlink() or not candidate.is_file():
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片资产不存在或不是普通文件")
+    root = asset_dir.resolve()
+    resolved = candidate.resolve()
+    if root != resolved and root not in resolved.parents:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用越界")
+
+
+def _content_list_rank(name: str) -> int | None:
+    if name.endswith("content_list_v2.json"):
+        return 1
+    if name.endswith("content_list.json"):
+        return 0
+    return None
+
+
+def _select_content_list(asset_dir: Path) -> Path:
+    """优先根目录 content_list.json，其次 content_list_v2.json。
+
+    根契约之外，同一优先级出现多个文件时直接报歧义，不按文件名猜测。
+    """
+
+    for name in ("content_list.json", "content_list_v2.json"):
+        path = asset_dir / name
+        if path.is_file() and not path.is_symlink():
+            return path
+    grouped: dict[int, list[Path]] = {0: [], 1: []}
+    for dirpath, dirnames, filenames in os.walk(asset_dir):
+        dirnames.sort()
+        for filename in filenames:
+            rank = _content_list_rank(filename)
+            if rank is None:
+                continue
+            path = Path(dirpath) / filename
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.parent == asset_dir and filename in {"content_list.json", "content_list_v2.json"}:
+                continue
+            grouped[rank].append(path)
+    for rank in (0, 1):
+        found = grouped[rank]
+        if len(found) > 1:
+            raise _local_error(
+                "MINERU_OUTPUT_AMBIGUOUS",
+                "MinerU content list 存在多个同级候选，未按文件名猜测",
+            )
+        if len(found) == 1:
+            return found[0]
+    raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出缺少 content list")
+
+
+def _content_list_metadata(result: MinerUResult) -> dict:
+    """记录实际写入的 content list，而不是固定文件名。"""
+
+    metadata: dict[str, str] = {"batch_id": result.batch_id}
+    path = result.content_list_path
+    root = result.asset_dir
+    if path is None:
+        return metadata
+    if root is not None:
+        try:
+            metadata["content_list_file"] = path.resolve().relative_to(root.resolve()).as_posix()
+            return metadata
+        except (OSError, ValueError):
+            pass
+    metadata["content_list_file"] = path.name
+    return metadata
+
+
+def _one_named_file(asset_dir: Path, name: str) -> Path:
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(asset_dir):
+        dirnames.sort()
+        if name in filenames:
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出文件不是普通文件")
+            found.append(path)
+    if len(found) != 1:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出文件不唯一或不存在")
+    return found[0]
+
+
+def _reject_symlinks(asset_dir: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(asset_dir):
+        for name in [*dirnames, *filenames]:
+            if (Path(dirpath) / name).is_symlink():
+                raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出包含符号链接")
+
+
+def _read_text(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU Markdown 不可读") from exc
+    if not text.strip():
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU Markdown 为空")
+    return text
+
+
+def _read_json(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU JSON 产物不可读") from exc
+
+
+def _pipeline_of(job: ImportJob) -> str:
+    try:
+        return pipeline_version(job.stage_inputs)
+    except BusinessError as exc:
+        raise _local_error("PIPELINE_VERSION_UNSUPPORTED", str(exc.message)) from exc
+
+
+def _count(state: dict, key: str) -> int:
+    try:
+        return max(0, int(state.get(key) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+
 @dataclass(frozen=True)
 class _Attempt:
     job_id: uuid.UUID
@@ -77,6 +340,10 @@ class _Attempt:
     standard_file_id: uuid.UUID
     standard_checksum: str | None
     pdf_page_count: int
+    pipeline: str = PIPELINE_LEGACY
+    resume_batch_id: str | None = None
+    mineru_fingerprint: str | None = None
+    mineru_snapshot: dict | None = None
 
 
 def _standard_pdf_reference(attempt: _Attempt) -> dict[str, str | None]:
@@ -112,19 +379,33 @@ def run_mineru(
     created_assets: list[_StagedAsset] = []
     remote = client or MinerUClient()
     try:
+        if attempt.pipeline == PIPELINE_MINERU_REGION:
+            try:
+                require_mineru_snapshot(attempt.mineru_snapshot)
+            except BusinessError as exc:
+                raise _local_error("MINERU_CONFIG_MISMATCH", str(exc.message)) from exc
+        if _cancelled(db, attempt):
+            raise _local_error("MINERU_CANCELLED", "MinerU 阶段已取消")
         file_rec = _standard_file(db, attempt.standard_artifact_id)
         file_fd = _open_file_record(file_rec)
         try:
             with verified_fd_path(file_fd) as pdf_path:
-                batch_id = _run_async(
-                    remote.submit_file(
-                        pdf_path,
-                        content_factory=_fd_content_factory(file_fd),
-                        cancel_requested=lambda: _cancelled(db, attempt),
+                if attempt.resume_batch_id:
+                    batch_id = attempt.resume_batch_id
+                else:
+                    if attempt.pipeline == PIPELINE_MINERU_REGION:
+                        _reserve_submit_attempt(db, attempt)
+                    batch_id = _run_async(
+                        remote.submit_file(
+                            pdf_path,
+                            content_factory=_fd_content_factory(file_fd),
+                            cancel_requested=lambda: _cancelled(db, attempt),
+                        )
                     )
-                )
-                _mark_external_started(db, attempt, batch_id)
+                    _mark_external_started(db, attempt, batch_id)
                 with tempfile.TemporaryDirectory(prefix="mineru-") as temp_dir:
+                    if attempt.pipeline == PIPELINE_MINERU_REGION:
+                        _mark_poll_started(db, attempt)
                     result = _run_async(
                         remote.poll_result(
                             batch_id,
@@ -132,7 +413,19 @@ def run_mineru(
                             cancel_requested=lambda: _cancelled(db, attempt),
                         )
                     )
-                    quality = validate_mineru_result(result, pdf_page_count=attempt.pdf_page_count)
+                    if attempt.pipeline == PIPELINE_MINERU_REGION:
+                        if result.asset_dir is None:
+                            raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 输出缺少产物目录")
+                        result.markdown_path = _one_named_file(result.asset_dir, "full.md")
+                        result.content_list_path = _select_content_list(result.asset_dir)
+                        layout_path = result.asset_dir / "layout.json"
+                        if layout_path not in result.raw_json_paths:
+                            result.raw_json_paths = (*result.raw_json_paths, layout_path)
+                        quality = validate_region_mineru_output(
+                            result, pdf_page_count=attempt.pdf_page_count
+                        )
+                    else:
+                        quality = validate_mineru_result(result, pdf_page_count=attempt.pdf_page_count)
                     return _publish(db, attempt, result, quality, created_assets)
         finally:
             os.close(file_fd)
@@ -170,7 +463,15 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         )
     ).all()
     state = dict((job.stage_states or {}).get("mineru") or {})
-    if markdown and content and raw_artifacts and state.get("status") == "succeeded":
+    pipeline = _pipeline_of(job)
+    new_pipeline = pipeline == PIPELINE_MINERU_REGION
+    if (
+        not new_pipeline
+        and markdown
+        and content
+        and raw_artifacts
+        and state.get("status") == "succeeded"
+    ):
         _validate_existing_artifact(db, markdown)
         _validate_existing_artifact(db, content)
         for artifact in raw_artifacts:
@@ -209,8 +510,80 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         db.commit()
         raise error
     inspection = _inspect_pdf_file(file_rec)
+    snapshot = None
+    fingerprint = None
+    source_checksum = standard.checksum
+    if new_pipeline:
+        raw_snapshot = (job.stage_inputs or {}).get("mineru_config")
+        try:
+            snapshot = require_mineru_snapshot(raw_snapshot)
+        except BusinessError as exc:
+            error = _local_error("MINERU_CONFIG_MISMATCH", str(exc.message))
+            _mark_failed(db, job, error)
+            db.commit()
+            raise error from exc
+        if standard.checksum != inspection.sha256:
+            error = _local_error("STANDARD_ARTIFACT_MISMATCH", "标准 PDF 与解析指纹不一致，未复用旧产物")
+            _mark_failed(db, job, error)
+            db.commit()
+            raise error
+        source_checksum = inspection.sha256
+        fingerprint = mineru_fingerprint(source_checksum, snapshot)
+        if mineru_output_conflict(state, fingerprint=fingerprint, checksum=source_checksum):
+            error = _local_error(
+                "MINERU_FINGERPRINT_MISMATCH",
+                "标准 PDF 或解析配置与已提交批次不符，未复用旧产物，请显式重新处理",
+            )
+            _mark_failed(db, job, error)
+            db.commit()
+            raise error
+        if (
+            markdown
+            and content
+            and raw_artifacts
+            and state.get("status") == "succeeded"
+            and state.get("mineru_fingerprint") == fingerprint
+            and state.get("standard_pdf_checksum") == source_checksum
+        ):
+            _validate_existing_artifact(db, markdown)
+            _validate_existing_artifact(db, content)
+            for artifact in raw_artifacts:
+                _validate_existing_artifact(db, artifact)
+            db.commit()
+            return markdown
+    resume_batch = reusable_mineru_batch(state, fingerprint=fingerprint, checksum=source_checksum)
+    submit_count = _count(state, "submit_count")
+    poll_count = _count(state, "poll_count")
+    submit_attempt_count = 0
+    if new_pipeline:
+        submit_attempt_count = _count(state, "submit_attempt_count")
+        submit_limit, poll_limit = frozen_mineru_limits(snapshot)
+        if resume_batch and poll_count >= poll_limit:
+            error = _local_error("MINERU_POLL_BUDGET", "整卷 MinerU 轮询次数已用尽，未重新上传")
+            _mark_failed(db, job, error)
+            db.commit()
+            raise error
+        if not resume_batch and submit_attempt_count >= submit_limit:
+            error = _local_error("MINERU_SUBMIT_BUDGET", "整卷 MinerU 提交次数已用尽")
+            _mark_failed(db, job, error)
+            db.commit()
+            raise error
+    elif resume_batch:
+        poll_count += 1
+    else:
+        submit_count += 1
     token = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
+    evidence = list(state.get("external_calls") or [])
+    if resume_batch:
+        evidence.append(
+            {
+                "attempt_token": token,
+                "mineru_batch_id": resume_batch,
+                "action": "poll",
+                "recorded_at": now.isoformat(),
+            }
+        )
     states = dict(job.stage_states or {})
     states["mineru"] = {
         "status": "running",
@@ -223,13 +596,20 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         "standard_pdf_artifact_id": str(standard.id),
         "standard_pdf_artifact_version": standard.artifact_version,
         "standard_pdf_file_id": str(standard.file_id),
-        "standard_pdf_checksum": standard.checksum,
+        "standard_pdf_checksum": source_checksum,
         "started_at": now.isoformat(),
         "finished_at": None,
-        "external_call_started": False,
-        "batch_id": None,
+        "external_call_started": bool(resume_batch),
+        "batch_id": resume_batch,
+        "mineru_batch_id": resume_batch,
+        "external_calls": evidence,
+        "submit_count": submit_count,
+        "poll_count": poll_count,
+        "mineru_fingerprint": fingerprint,
         "error": None,
     }
+    if new_pipeline:
+        states["mineru"]["submit_attempt_count"] = submit_attempt_count
     job.stage_states = states
     job.status = ImportJobStatus.running
     job.current_stage = ImportJobStage.mineru
@@ -247,8 +627,12 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         standard.id,
         standard.artifact_version,
         standard.file_id,
-        standard.checksum,
+        source_checksum,
         inspection.page_count or 0,
+        pipeline,
+        resume_batch,
+        fingerprint,
+        snapshot,
     )
 
 
@@ -346,6 +730,73 @@ def _has_complete_zjw_render_assets(artifact: ProcessingArtifact) -> bool:
     )
 
 
+def _reserve_submit_attempt(db: Session, attempt: _Attempt) -> None:
+    """预占一次上传。配置失败和取消不会进入这里。"""
+
+    job, state = _locked_attempt_state(db, attempt)
+    try:
+        submit_limit, _poll_limit = frozen_mineru_limits(attempt.mineru_snapshot)
+    except BusinessError as exc:
+        db.rollback()
+        error = _local_error("MINERU_CONFIG_MISMATCH", str(exc.message))
+        _fail_if_current(db, attempt, error)
+        raise error from exc
+    attempts = _count(state, "submit_attempt_count")
+    if attempts >= submit_limit:
+        db.rollback()
+        error = _local_error("MINERU_SUBMIT_BUDGET", "整卷 MinerU 提交次数已用尽")
+        _fail_if_current(db, attempt, error)
+        raise error
+    state["submit_attempt_count"] = attempts + 1
+    _store_mineru_state(job, state)
+    db.commit()
+    db.refresh(job)
+    _assert_current(job, attempt)
+
+
+def _mark_poll_started(db: Session, attempt: _Attempt) -> None:
+    """记录一次 poll_result 启动，不是该次调用内部的 HTTP 轮询次数。"""
+
+    job, state = _locked_attempt_state(db, attempt)
+    try:
+        _submit_limit, poll_limit = frozen_mineru_limits(attempt.mineru_snapshot)
+    except BusinessError as exc:
+        db.rollback()
+        error = _local_error("MINERU_CONFIG_MISMATCH", str(exc.message))
+        _fail_if_current(db, attempt, error)
+        raise error from exc
+    polls = _count(state, "poll_count")
+    if polls >= poll_limit:
+        db.rollback()
+        error = _local_error("MINERU_POLL_BUDGET", "整卷 MinerU 轮询次数已用尽，未重新上传")
+        _fail_if_current(db, attempt, error)
+        raise error
+    state["poll_count"] = polls + 1
+    _store_mineru_state(job, state)
+    db.commit()
+    db.refresh(job)
+    _assert_current(job, attempt)
+
+
+def _locked_attempt_state(db: Session, attempt: _Attempt) -> tuple[ImportJob, dict]:
+    job = db.get(ImportJob, attempt.job_id, with_for_update=True)
+    if job is None:
+        db.rollback()
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    db.refresh(job)
+    state = dict((job.stage_states or {}).get("mineru") or {})
+    if state.get("attempt_token") != attempt.token:
+        db.rollback()
+        raise _local_error("MINERU_ATTEMPT_STALE", "MinerU 尝试已失效")
+    return job, state
+
+
+def _store_mineru_state(job: ImportJob, state: dict) -> None:
+    states = dict(job.stage_states or {})
+    states["mineru"] = state
+    job.stage_states = states
+
+
 def _mark_external_started(db: Session, attempt: _Attempt, batch_id: str) -> None:
     job = db.get(ImportJob, attempt.job_id, with_for_update=True)
     if job is None:
@@ -353,22 +804,29 @@ def _mark_external_started(db: Session, attempt: _Attempt, batch_id: str) -> Non
         raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     db.refresh(job)
     state = dict((job.stage_states or {}).get("mineru") or {})
+    if state.get("attempt_token") != attempt.token:
+        db.rollback()
+        raise _local_error("MINERU_ATTEMPT_STALE", "MinerU 尝试已失效")
     evidence = list(state.get("external_calls") or [])
     evidence.append(
         {
             "attempt_token": attempt.token,
             "mineru_batch_id": batch_id,
+            "action": "submit",
             "recorded_at": datetime.now(timezone.utc).isoformat(),
         }
     )
-    state.update(
-        {
-            "external_call_started": True,
-            "batch_id": batch_id,
-            "mineru_batch_id": batch_id,
-            "external_calls": evidence,
-        }
-    )
+    counted = {
+        "external_call_started": True,
+        "batch_id": batch_id,
+        "mineru_batch_id": batch_id,
+        "external_calls": evidence,
+    }
+    if attempt.pipeline == PIPELINE_MINERU_REGION:
+        counted["submit_count"] = _count(state, "submit_count") + 1
+    else:
+        counted["poll_count"] = _count(state, "poll_count") + 1
+    state.update(counted)
     states = dict(job.stage_states or {})
     states["mineru"] = state
     job.stage_states = states
@@ -417,6 +875,11 @@ def _publish(
                 "quality": quality,
                 "batch_id": result.batch_id,
                 "standard_pdf": _standard_pdf_reference(attempt),
+                **(
+                    {"mineru_fingerprint": attempt.mineru_fingerprint}
+                    if attempt.mineru_fingerprint
+                    else {}
+                ),
             },
         ),
         _persist_bytes(
@@ -430,7 +893,7 @@ def _publish(
             filename="content_list.json",
             mime_type="application/json",
             file_type="mineru_content_list",
-            metadata={"batch_id": result.batch_id},
+            metadata=_content_list_metadata(result),
         ),
     ]
     image_artifact_ids: list[str] = []
@@ -498,7 +961,10 @@ def _publish(
     job.stage_states = states
     job.stage_outputs = outputs
     job.status = ImportJobStatus.running
-    job.current_stage = ImportJobStage.splitting
+    try:
+        job.current_stage = stage_after_mineru(job.stage_inputs)
+    except BusinessError as exc:
+        raise _local_error("PIPELINE_VERSION_UNSUPPORTED", str(exc.message)) from exc
     job.progress = max(job.progress, MINERU_PROGRESS)
     job.finished_at = None
     job.error_code = None

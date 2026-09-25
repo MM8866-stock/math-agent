@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Mapping
 
 import uuid
@@ -23,11 +24,16 @@ from app.clients.split_constants import (
     TEXT_PURPOSE,
     VISION_PURPOSE,
 )
+from app.config import settings
+from app.services.imports.layout_config import mineru_layout_config, new_layout_config
+from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
 from app.utils.errors import BusinessError, ErrorCode
 
 PIPELINE_REGION = "region-v1"
 PIPELINE_LEGACY = "legacy_markdown"
+PIPELINE_MINERU_REGION = "mineru-region-v1"
+REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
@@ -43,9 +49,10 @@ RENDER_LIMITS = {
 def pipeline_version(stage_inputs: Mapping[str, object] | None) -> str:
     """没有新字段的历史任务继续走整卷 Markdown 流水线。"""
 
-    if (stage_inputs or {}).get("pipeline_version") == PIPELINE_REGION:
-        return PIPELINE_REGION
-    return PIPELINE_LEGACY
+    version = (stage_inputs or {}).get("pipeline_version") or PIPELINE_LEGACY
+    if version not in {PIPELINE_LEGACY, *REGION_PIPELINES}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入流水线版本不受支持，未回退到历史流程")
+    return str(version)
 
 
 def stage_after_prepare(stage_inputs: Mapping[str, object] | None) -> ImportJobStage:
@@ -54,12 +61,34 @@ def stage_after_prepare(stage_inputs: Mapping[str, object] | None) -> ImportJobS
     return ImportJobStage.mineru
 
 
+
+def is_region_pipeline(stage_inputs: Mapping[str, object] | None) -> bool:
+    return pipeline_version(stage_inputs) in REGION_PIPELINES
+
+
+def uses_legacy_markdown(stage_inputs: Mapping[str, object] | None) -> bool:
+    """缺省和显式 legacy_markdown 才走旧切题；未知版本由 pipeline_version 拒绝。"""
+
+    return pipeline_version(stage_inputs) == PIPELINE_LEGACY
+
+
+def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobStage:
+    return ImportJobStage.locating_questions if pipeline_version(stage_inputs) == PIPELINE_MINERU_REGION else ImportJobStage.splitting
+
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
     """复制到新任务的不可变选择。旧快照不带这些字段。"""
 
     payload = dict(stage_inputs or {})
-    if payload.get("pipeline_version") != PIPELINE_REGION:
+    version = pipeline_version(payload)
+    if version == PIPELINE_LEGACY:
         return {}
+    if version == PIPELINE_MINERU_REGION:
+        if payload.get("recognition_mode") != MODE_VISION or payload.get("review_policy") != "two-human-gates-v1":
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入必须采用视觉识别与双人工审核")
+        required = ("layout_binding", "extract_binding", "mineru_config", "layout_config")
+        if any(not isinstance(payload.get(key), dict) for key in required):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入缺少冻结快照")
+        return deepcopy({key: payload[key] for key in ("pipeline_version", "recognition_mode", "review_policy", *required)})
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
@@ -69,11 +98,33 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         "layout_binding": payload.get("layout_binding"),
         "extract_binding": payload.get("extract_binding"),
         "render_limits": payload.get("render_limits") or RENDER_LIMITS,
+        "layout_config": deepcopy(payload.get("layout_config") or new_layout_config()),
     }
 
 
-async def freeze_region_selection(db: AsyncSession, mode: str | None) -> dict[str, object]:
+async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None) -> dict[str, object]:
     """新界面显式选择路径时冻结绑定版本；缺省保持旧流水线。"""
+
+    if version is not None:
+        pipeline_version({"pipeline_version": version})
+    if version == PIPELINE_MINERU_REGION:
+        if not settings.MINERU_REGION_ENABLED:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版整卷 MinerU 双审核入口尚未开放")
+        if mode not in {None, MODE_VISION}:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入只支持确认材料后的视觉识别")
+        layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=False)
+        extract = await _freeze_binding(db, VISION_PURPOSE, images=True)
+        if extract.get("supports_images") is not True:
+            raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
+        if not settings.MINERU_TOKEN:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
+        return {
+            "pipeline_version": PIPELINE_MINERU_REGION, "recognition_mode": MODE_VISION,
+            "review_policy": "two-human-gates-v1", "mineru_config": mineru_config_snapshot(),
+            "layout_config": mineru_layout_config(), "layout_binding": layout, "extract_binding": extract,
+        }
+    if version == PIPELINE_LEGACY and mode:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "历史 Markdown 流程不能携带逐题模式")
 
     if mode is None or mode == "":
         return {"pipeline_version": PIPELINE_LEGACY}
@@ -93,6 +144,7 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None) -> dict[st
         "layout_binding": layout,
         "extract_binding": extract,
         "render_limits": RENDER_LIMITS,
+        "layout_config": new_layout_config(),
     }
 
 
@@ -113,6 +165,8 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
             "任务冻结的模型配置已被替换或停用；可重试以采用当前配置",
         )
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
+    if isinstance(snapshot.get("request_parameters"), dict):
+        parameters = snapshot["request_parameters"]
     # 图片能力只看模型本身：共用绑定也不再绕过，否则定位和识别会对同一个绑定给出相反判定。
     if images and not binding_images_ok_sync(db, binding):
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型不能接收图片")
@@ -122,7 +176,7 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     revision = db.scalar(
         select(ModelProviderRevision).where(
             ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version == provider.version,
+            ModelProviderRevision.provider_version == int(snapshot.get("provider_version") or provider.version),
         )
     )
     if revision is None or not revision.api_key_ciphertext or not revision.api_base_url:
@@ -191,6 +245,12 @@ async def _resolve_binding(
             "model_name": binding.model_name,
             "supports_images": bool(images_ok),
             "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
+            "provider_id": str(provider.id),
+            "provider_version": provider.version,
+            "request_parameters": {
+                key: value for key, value in (binding.parameters or {}).items()
+                if key in {"max_output_tokens", "max_input_chars", "timeout_seconds", "supports_reasoning", "api_path"}
+            },
         },
         None,
     )
@@ -263,10 +323,11 @@ async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
     """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。"""
 
     layout, layout_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=True)
-    vision, vision_reason = await _resolve_binding(db, VISION_PURPOSE, images=True)
+    label_layout, label_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=False)
+    vision, extract_reason = await _resolve_binding(db, VISION_PURPOSE, images=True)
     text, text_reason = await _resolve_binding(db, TEXT_PURPOSE, images=False)
 
-    vision_reason = layout_reason or vision_reason
+    vision_reason = layout_reason or extract_reason
     if vision_reason is None and (vision is None or vision.get("supports_images") is not True):
         vision_reason = "视觉识别需要支持图片的模型；当前可用模型只支持文本"
     modes = [
@@ -297,7 +358,50 @@ async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
         },
         "modes": modes,
         "default_mode": available[0] if available else None,
+        "mineru_region": {
+            "pipeline_version": PIPELINE_MINERU_REGION,
+            "recognition_mode": MODE_VISION,
+            "review_policy": "two-human-gates-v1",
+            "enabled": settings.MINERU_REGION_ENABLED,
+            "configured": bool(settings.MINERU_TOKEN),
+            "available": bool(
+                settings.MINERU_REGION_ENABLED
+                and settings.MINERU_TOKEN
+                and label_layout is not None
+                and vision is not None
+                and vision.get("supports_images") is True
+            ),
+            "reason": _mineru_region_reason(
+                enabled=settings.MINERU_REGION_ENABLED,
+                configured=bool(settings.MINERU_TOKEN),
+                label_layout=label_layout,
+                vision=vision,
+                label_reason=label_reason,
+                extract_reason=extract_reason,
+            ),
+        },
     }
+
+
+def _mineru_region_reason(*, enabled, configured, label_layout, vision, label_reason, extract_reason):
+    if (
+        enabled
+        and configured
+        and label_layout is not None
+        and vision is not None
+        and vision.get("supports_images") is True
+    ):
+        return None
+    if not enabled:
+        return "新版整卷 MinerU 双审核入口尚未开放"
+    if not configured:
+        return "整卷 MinerU 服务尚未配置"
+    if label_layout is None:
+        return label_reason or "题目定位模型尚未启用"
+    if vision is None or vision.get("supports_images") is not True:
+        return extract_reason or "视觉识别需要支持图片的模型"
+    return "新版整卷 MinerU 双审核暂不可用"
+
 
 
 _PURPOSE_LABELS = {
@@ -314,6 +418,10 @@ async def refresh_region_selection(db: AsyncSession, job) -> bool:
 
     inputs = dict(job.stage_inputs or {})
     mode = inputs.get("recognition_mode")
+    if pipeline_version(inputs) == PIPELINE_MINERU_REGION:
+        # 新版重试保留解析、材料和模型配置；变更模型必须显式重新处理。
+        recognition_fields(inputs)
+        return False
     if mode not in RECOGNITION_MODES:
         return False
     layout, layout_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=True)

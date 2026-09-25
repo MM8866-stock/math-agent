@@ -34,6 +34,7 @@ from app.models import (
 )
 from app.services.imports.artifacts import find_artifact, get_or_create_artifact
 from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
+from app.utils.errors import BusinessError
 from app.services.imports.files import (
     PDF_MIME_TYPE,
     _open_uploads_directory,
@@ -1197,11 +1198,16 @@ def _mark_succeeded(
     job.stage_states = states
     job.stage_outputs = outputs
     job.status = ImportJobStatus.running
-    job.current_stage = (
-        ImportJobStage.locating_questions
-        if (job.stage_inputs or {}).get("pipeline_version") == "region-v1"
-        else ImportJobStage.mineru
-    )
+    try:
+        from app.services.imports.recognition import stage_after_prepare
+
+        job.current_stage = stage_after_prepare(job.stage_inputs)
+    except BusinessError as exc:
+        raise ImportStageError(
+            "PIPELINE_VERSION_UNSUPPORTED",
+            str(exc.message),
+            retryable=False,
+        ) from exc
     job.progress = max(job.progress, PREPARE_PDF_PROGRESS)
     job.error_code = None
     job.error_detail = None

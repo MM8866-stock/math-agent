@@ -92,13 +92,19 @@ beforeEach(() => {
 })
 
 describe('review workbench', () => {
-  it('renders three columns and keeps answer and solution collapsed', async () => {
+  it('opens the first candidate and returns to the queue without showing the solution', async () => {
+    const user = userEvent.setup()
     render(<ReviewWorkbench />)
 
-    expect(await screen.findByLabelText('审核队列')).toBeVisible()
+    expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
     expect(screen.getByLabelText('来源对照')).toBeVisible()
-    expect(screen.getByLabelText('候选题编辑')).toBeVisible()
+    expect(screen.queryByLabelText('审核队列')).not.toBeInTheDocument()
     expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
+
+    expect(await screen.findByLabelText('审核队列')).toBeVisible()
+    expect(screen.queryByLabelText('候选题编辑')).not.toBeInTheDocument()
   })
 
   it('prompts before leaving a dirty candidate', async () => {
@@ -129,6 +135,7 @@ describe('review workbench', () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
 
+    await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
     await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
     expect(screen.queryByRole('button', { name: '通过并保存' })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
@@ -151,7 +158,8 @@ describe('review workbench', () => {
 
     await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
     await user.type(screen.getByLabelText('拒绝原因'), '只属于第一题')
-    await user.click(screen.getByRole('button', { name: /第二道候选题/ }))
+    await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
+    await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
 
     await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
     expect(screen.queryByLabelText('拒绝原因')).not.toBeInTheDocument()
@@ -223,6 +231,7 @@ describe('review workbench', () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
 
+    await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
     await screen.findByRole('button', { name: /已知集合 A/ })
     await user.click(screen.getByRole('button', { name: '下一页' }))
 

@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
+from app.api.dependencies import Identity, UserRole
 from app.config import settings
 from app.models import (
     AuditEvent,
@@ -23,20 +24,33 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ImportJobType,
+    ModelBinding,
+    ModelBindingStatus,
     Paper,
     ProcessingArtifact,
 )
-from app.pipeline.mineru_client import MinerUResult
+from app.pipeline.mineru_client import MinerUError, MinerUResult
 from app.services.imports.mineru_quality import validate_mineru_result
 from app.services.imports.mineru_quality import _formula_delimiters_balanced
+from app.services.imports.mineru_snapshot import (
+    frozen_mineru_limits,
+    mineru_config_snapshot,
+    require_mineru_snapshot,
+)
+from app.services.imports.recognition import PIPELINE_MINERU_REGION
+from app.services.imports.reprocessing import create_reprocess_job, reprocess_plan
 from app.services.imports.stages.mineru import (
+    _Attempt,
     _lease_expired,
     _local_error,
     _localize_error,
+    _mark_external_started,
+    _select_content_list,
     run_mineru,
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError
-from tests.conftest import TEST_DB_SYNC_URL
+from app.utils.errors import BusinessError
+from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -700,3 +714,484 @@ def _create_ready_job(session, storage_root: Path) -> uuid.UUID:
     )
     session.commit()
     return job.id
+
+
+def _region_layout(backend: str = "vlm") -> dict:
+    return {
+        "_version_name": "3.4.4",
+        "_backend": backend,
+        "pdf_info": [
+            {
+                "page_idx": 0,
+                "page_size": [595, 842],
+                "para_blocks": [],
+                "discarded_blocks": [],
+            }
+        ],
+    }
+
+
+def _region_result(tmp_path: Path, *, markdown: str = "$x", backend: str = "vlm") -> MinerUResult:
+    result = _result(tmp_path, markdown=markdown)
+    (result.asset_dir / "layout.json").write_text(
+        json.dumps(_region_layout(backend)), encoding="utf-8"
+    )
+    return result
+
+
+def _use_region_pipeline(session, job_id: uuid.UUID) -> None:
+    job = session.get(ImportJob, job_id)
+    job.stage_inputs = {
+        "pipeline_version": "mineru-region-v1",
+        "recognition_mode": "vision_llm",
+        "review_policy": "two-human-gates-v1",
+        "mineru_config": mineru_config_snapshot(),
+    }
+    session.commit()
+
+
+@pytest.mark.parametrize("backend", ["hybrid", "vlm"])
+def test_region_mineru_keeps_formula_errors_and_routes_to_locating(
+    sync_session_factory, tmp_path, monkeypatch, backend
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    result = _region_result(tmp_path, markdown="# 试卷\n\n公式 $x+1=2", backend=backend)
+    with pytest.raises(ImportStageError) as legacy:
+        validate_mineru_result(result, pdf_page_count=1)
+    assert legacy.value.code == "MINERU_QUALITY_FAILED"
+    client = FakeClient(result)
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        run_mineru(session, job_id, client=client)
+        repeated = run_mineru(session, job_id, client=client)
+        job = session.get(ImportJob, job_id)
+        assert repeated.artifact_type == "mineru_markdown"
+        assert client.submit_calls == 1
+        assert client.poll_calls == 1
+        assert job.current_stage == ImportJobStage.locating_questions
+        assert job.stage_states["mineru"]["quality"]["text_quality_gate"] == "not_applied"
+        assert job.stage_states["mineru"]["quality"]["parser_version"] == "3.4.4"
+        assert job.stage_states["mineru"]["quality"]["parser_backend"] == backend
+        assert job.stage_states["mineru"]["mineru_fingerprint"]
+
+
+def test_submitted_batch_is_polled_again_instead_of_reuploaded(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    result = _result(tmp_path)
+
+    class PollOnce(FakeClient):
+        async def poll_result(self, batch_id, output_dir, *, cancel_requested=None):
+            if self.poll_calls == 0:
+                self.poll_calls += 1
+                raise MinerUError("MINERU_POLL_TIMEOUT", "MinerU 轮询超过总时限", retryable=True)
+            return await super().poll_result(
+                batch_id, output_dir, cancel_requested=cancel_requested
+            )
+
+    client = PollOnce(result)
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        with pytest.raises(ImportStageError):
+            run_mineru(session, job_id, client=client)
+        run_mineru(session, job_id, client=client)
+        job = session.get(ImportJob, job_id)
+        assert client.submit_calls == 1
+        assert client.poll_calls == 2
+        assert job.stage_states["mineru"]["submit_count"] == 1
+        assert job.stage_states["mineru"]["poll_count"] == 2
+        assert job.current_stage == ImportJobStage.splitting
+
+
+def test_region_poll_budget_does_not_upload_the_pdf_again(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 1)
+    result = _region_result(tmp_path, markdown="# 试卷\n\n第 1 题：$x+1=2$\n")
+    client = FakeClient(result, poll_error=MinerUError("MINERU_POLL_TIMEOUT", "超时", retryable=True))
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        with pytest.raises(ImportStageError):
+            run_mineru(session, job_id, client=client)
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+        assert raised.value.code == "MINERU_POLL_BUDGET"
+        assert client.submit_calls == 1
+        assert client.poll_calls == 1
+
+
+def test_region_fingerprint_mismatch_does_not_reuse_or_resubmit(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    result = _region_result(tmp_path, markdown="# 试卷\n\n第 1 题：$x+1=2$\n")
+    client = FakeClient(result)
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        run_mineru(session, job_id, client=client)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        state = dict(job.stage_states["mineru"])
+        state["mineru_fingerprint"] = "0" * 64
+        job.stage_states = {**job.stage_states, "mineru": state}
+        session.commit()
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+        assert raised.value.code == "MINERU_FINGERPRINT_MISMATCH"
+        assert client.submit_calls == 1
+
+
+def test_late_external_start_does_not_overwrite_a_new_attempt(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        job.stage_states = {
+            **job.stage_states,
+            "mineru": {
+                "status": "running",
+                "attempt_token": "current-token",
+                "batch_id": "old-batch",
+                "mineru_batch_id": "old-batch",
+            },
+        }
+        session.commit()
+        attempt = _Attempt(
+            job.id,
+            job.paper_id,
+            "stale-token",
+            "mineru-v2",
+            uuid.uuid4(),
+            "2",
+            uuid.uuid4(),
+            "a" * 64,
+            1,
+        )
+        with pytest.raises(ImportStageError) as raised:
+            _mark_external_started(session, attempt, "new-batch")
+        assert raised.value.code == "MINERU_ATTEMPT_STALE"
+        session.refresh(job)
+        assert job.stage_states["mineru"]["attempt_token"] == "current-token"
+        assert job.stage_states["mineru"]["batch_id"] == "old-batch"
+
+
+
+def test_explicit_same_version_reprocess_plan_freezes_new_config():
+    parent = {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "mineru_config": {"max_submits": 2, "max_polls": 4},
+    }
+    original = dict(parent)
+    kept = reprocess_plan(parent, None, "reparse")
+    assert kept["copy_parent_snapshot"] is True
+    assert kept["freeze_new"] is False
+    explicit = reprocess_plan(parent, PIPELINE_MINERU_REGION, "reparse")
+    assert explicit["pipeline_version"] == PIPELINE_MINERU_REGION
+    assert explicit["copy_parent_snapshot"] is False
+    assert explicit["freeze_new"] is True
+    assert parent == original
+
+
+def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
+    root = tmp_path / "out"
+    (root / "a").mkdir(parents=True)
+    (root / "b").mkdir()
+    (root / "a" / "content_list.json").write_text("[1]", encoding="utf-8")
+    (root / "b" / "content_list.json").write_text("[2]", encoding="utf-8")
+    with pytest.raises(ImportStageError) as raised:
+        _select_content_list(root)
+    assert raised.value.code == "MINERU_OUTPUT_AMBIGUOUS"
+
+
+def test_historical_mineru_budget_is_not_replaced_by_live_settings(monkeypatch):
+    snapshot = mineru_config_snapshot()
+    historical = {**snapshot, "max_submits": 2, "max_polls": 4}
+    monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 9)
+    monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 9)
+    kept = require_mineru_snapshot(historical)
+    assert kept is historical
+    assert frozen_mineru_limits(historical) == (2, 4)
+    missing = dict(snapshot)
+    missing.pop("max_submits")
+    with pytest.raises(BusinessError, match="未改写历史预算"):
+        require_mineru_snapshot(missing)
+
+
+def test_region_content_list_metadata_names_the_selected_file(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    result = _region_result(tmp_path, markdown="# 试卷\n\n第 1 题：$x+1=2$\n")
+    (result.asset_dir / "content_list.json").unlink()
+    (result.asset_dir / "content_list_v2.json").write_text(
+        '[{"page_idx": 0, "type": "text", "text": "selected-v2"}]',
+        encoding="utf-8",
+    )
+    nested = result.asset_dir / "nested"
+    nested.mkdir()
+    (nested / "content_list.json").write_text(
+        '[{"page_idx": 0, "type": "text", "text": "decoy"}]',
+        encoding="utf-8",
+    )
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        run_mineru(session, job_id, client=FakeClient(result))
+        content = session.scalar(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id,
+                ProcessingArtifact.artifact_type == "mineru_content_list",
+            )
+        )
+        assert content.artifact_metadata["content_list_file"] == "content_list_v2.json"
+        stored = session.get(File, content.file_id)
+        text = (settings.STORAGE_ROOT / stored.storage_key).read_text(encoding="utf-8")
+        assert "selected-v2" in text
+        assert "decoy" not in text
+        job = session.get(ImportJob, job_id)
+        assert job.stage_states["mineru"]["quality"]["content_list_file"] == "content_list_v2.json"
+
+
+def test_region_config_or_cancel_does_not_count_as_submit(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeClient(_region_result(tmp_path))
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        job = session.get(ImportJob, job_id, with_for_update=True)
+        inputs = dict(job.stage_inputs)
+        config = dict(inputs["mineru_config"])
+        config["request_parameters"] = {"is_ocr": False, "model_version": "other"}
+        inputs["mineru_config"] = config
+        job.stage_inputs = inputs
+        session.commit()
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+        assert raised.value.code == "MINERU_CONFIG_MISMATCH"
+        assert client.submit_calls == 0
+        assert client.poll_calls == 0
+        session.refresh(job)
+        state = job.stage_states["mineru"]
+        assert state.get("submit_count", 0) == 0
+        assert state.get("submit_attempt_count", 0) == 0
+        assert state.get("poll_count", 0) == 0
+
+        cancelled_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, cancelled_id)
+        cancelled = session.get(ImportJob, cancelled_id, with_for_update=True)
+        cancelled.cancel_requested = True
+        session.commit()
+        with pytest.raises(ImportStageError) as cancelled_error:
+            run_mineru(session, cancelled_id, client=client)
+        assert cancelled_error.value.code == "MINERU_CANCELLED"
+        assert client.submit_calls == 0
+        session.refresh(cancelled)
+        cancelled_state = cancelled.stage_states["mineru"]
+        assert cancelled_state.get("submit_count", 0) == 0
+        assert cancelled_state.get("submit_attempt_count", 0) == 0
+
+
+def test_failed_submit_reserves_attempt_but_not_successful_batch(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 1)
+
+    class FailSubmit(FakeClient):
+        async def submit_file(self, file_path, *, content_factory=None, cancel_requested=None):
+            self.submit_calls += 1
+            raise MinerUError("MINERU_UPSTREAM", "上传失败", retryable=True)
+
+    client = FailSubmit(_region_result(tmp_path))
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        with pytest.raises(ImportStageError):
+            run_mineru(session, job_id, client=client)
+        job = session.get(ImportJob, job_id)
+        assert job.stage_states["mineru"]["submit_attempt_count"] == 1
+        assert job.stage_states["mineru"]["submit_count"] == 0
+        assert job.stage_states["mineru"]["poll_count"] == 0
+        assert client.poll_calls == 0
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+        assert raised.value.code == "MINERU_SUBMIT_BUDGET"
+        assert client.submit_calls == 1
+
+
+def test_region_poll_budget_stays_frozen_when_settings_change(
+    sync_session_factory, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeClient(
+        _region_result(tmp_path),
+        poll_error=MinerUError("MINERU_POLL_TIMEOUT", "超时", retryable=True),
+    )
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        _use_region_pipeline(session, job_id)
+        monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 1)
+        with pytest.raises(ImportStageError):
+            run_mineru(session, job_id, client=client)
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+        assert raised.value.code != "MINERU_POLL_BUDGET"
+        job = session.get(ImportJob, job_id)
+        assert client.submit_calls == 1
+        assert client.poll_calls == 2
+        assert job.stage_states["mineru"]["submit_count"] == 1
+        assert job.stage_states["mineru"]["poll_count"] == 2
+        assert job.stage_states["mineru"]["submit_attempt_count"] == 1
+
+
+def _parent_region_inputs() -> dict:
+    return {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "recognition_mode": "vision_llm",
+        "review_policy": "two-human-gates-v1",
+        "mineru_config": {
+            "config_ref": "application_mineru",
+            "config_revision": "parent-revision",
+            "request_parameters": {"is_ocr": True, "model_version": "vlm-parent"},
+            "artifact_schema_version": "mineru-layout-3.4.4-v1",
+            "parser_version": None,
+            "max_submits": 2,
+            "max_polls": 4,
+        },
+        "layout_config": {"marker": "parent-layout"},
+        "layout_binding": {"binding_id": "parent-layout"},
+        "extract_binding": {"binding_id": "parent-extract"},
+    }
+
+
+async def _region_parent(session, stage_inputs: dict) -> uuid.UUID:
+    payload = b"%PDF-1.4 parent"
+    digest = hashlib.sha256(payload).hexdigest()
+    file_id = uuid.uuid4()
+    session.add(
+        File(
+            id=file_id,
+            storage_key=f"uploads/{file_id}.pdf",
+            original_filename="paper.pdf",
+            mime_type="application/pdf",
+            size_bytes=len(payload),
+            sha256=digest,
+            file_type="standard_pdf",
+        )
+    )
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(
+        paper_title="重新处理",
+        source_provider="local_upload",
+        standard_file_id=file_id,
+    )
+    session.add_all([batch, paper])
+    await session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.mineru,
+        stage_inputs=stage_inputs,
+        stage_states={},
+        stage_outputs={},
+    )
+    session.add(job)
+    await session.flush()
+    session.add(
+        ProcessingArtifact(
+            import_job_id=job.id,
+            file_id=file_id,
+            stage=ImportJobStage.preparing_pdf,
+            artifact_type="standard_pdf",
+            artifact_version="2",
+            checksum=digest,
+            artifact_metadata={"page_count": 1},
+        )
+    )
+    await session.commit()
+    return job.id
+
+
+@pytest.mark.asyncio
+async def test_reprocess_without_request_copies_parent_snapshot(
+    active_embedding_binding, monkeypatch
+):
+    del active_embedding_binding
+    parent_inputs = _parent_region_inputs()
+    async with TestSessionLocal() as session:
+        parent_id = await _region_parent(session, parent_inputs)
+    monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm-live")
+    monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 9)
+    monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 9)
+    async with TestSessionLocal() as session:
+        child = await create_reprocess_job(
+            session,
+            job_id=parent_id,
+            mode="reparse",
+            identity=Identity(user_id=USER_ID, role=UserRole.admin),
+        )
+        await session.refresh(child)
+        assert child.stage_inputs["mineru_config"] == parent_inputs["mineru_config"]
+    async with TestSessionLocal() as session:
+        parent = await session.get(ImportJob, parent_id)
+        assert parent.stage_inputs == parent_inputs
+
+
+@pytest.mark.asyncio
+async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
+    active_embedding_binding, monkeypatch
+):
+    parent_inputs = _parent_region_inputs()
+    async with TestSessionLocal() as session:
+        embedding = await session.get(ModelBinding, active_embedding_binding)
+        session.add(
+            ModelBinding(
+                purpose="question_split",
+                provider_id=embedding.provider_id,
+                provider_revision_id=embedding.provider_revision_id,
+                model_name="vision-current",
+                parameters={"supports_images": True, "timeout_seconds": 30},
+                config_version=1000,
+                status=ModelBindingStatus.active,
+                is_enabled=True,
+                created_by=USER_ID,
+                updated_by=USER_ID,
+            )
+        )
+        parent_id = await _region_parent(session, parent_inputs)
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "test-token")
+    monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm-current")
+    monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 7)
+    monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 8)
+    async with TestSessionLocal() as session:
+        child = await create_reprocess_job(
+            session,
+            job_id=parent_id,
+            mode="reparse",
+            identity=Identity(user_id=USER_ID, role=UserRole.admin),
+            pipeline_version=PIPELINE_MINERU_REGION,
+        )
+        await session.refresh(child)
+        child_config = child.stage_inputs["mineru_config"]
+        child_binding = child.stage_inputs["extract_binding"]
+    async with TestSessionLocal() as session:
+        parent = await session.get(ImportJob, parent_id)
+        assert parent.stage_inputs == parent_inputs
+        assert parent.status == ImportJobStatus.succeeded
+        assert child_config["max_submits"] == 7
+        assert child_config["max_polls"] == 8
+        assert child_config["request_parameters"]["model_version"] == "vlm-current"
+        assert child_config != parent.stage_inputs["mineru_config"]
+        assert child_binding["model_name"] == "vision-current"
+        assert parent.stage_inputs["extract_binding"]["binding_id"] == "parent-extract"

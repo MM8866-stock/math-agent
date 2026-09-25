@@ -1,0 +1,571 @@
+"""合成两题标准 PDF、MinerU 3.4.4 hybrid 产物，以及只替换外部 HTTP 的网关。"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from decimal import Decimal
+from pathlib import Path
+import uuid
+
+import fitz
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import Identity, UserRole
+from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDDING_PURPOSE
+from app.clients.split_constants import LAYOUT_PURPOSE, VISION_PURPOSE
+from app.models import (
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderRevision,
+    Paper,
+    PaperQuestion,
+    ProcessingArtifact,
+    Question,
+    QuestionQuality,
+    QuestionType,
+    ReviewPolicy,
+)
+from app.pipeline.mineru_client import MinerUResult
+from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
+from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.mineru_snapshot import mineru_config_snapshot
+from app.services.imports.question_regions import _V2_PART_KEYS, _V2_QUESTION_KEYS
+from app.services.secrets import encrypt_secret
+
+USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
+PAGE_SIZE = (595, 842)
+MARKER = "MINERU-BODY-MARKER-7f3a"
+QUESTION_TEXT = ("1. 已知集合 A", "2. 求函数值")
+
+
+def standard_pdf() -> bytes:
+    """595x842 的一页两题，文字落在版面框内。"""
+
+    document = fitz.open()
+    page = document.new_page(width=PAGE_SIZE[0], height=PAGE_SIZE[1])
+    page.insert_text((72, 120), QUESTION_TEXT[0])
+    page.insert_text((72, 460), QUESTION_TEXT[1])
+    content = document.tobytes()
+    document.close()
+    return content
+
+
+def _span(bbox: list[float], text: str) -> dict:
+    return {"bbox": bbox, "content": text, "type": "text"}
+
+
+def _text_block(bbox: list[float], text: str) -> dict:
+    return {"type": "text", "bbox": bbox, "lines": [{"spans": [_span(bbox, text)]}]}
+
+
+def layout_document() -> dict:
+    """页面 point 与标准 PDF 同尺寸，坐标只来自 layout.json。"""
+
+    blocks = [
+        _text_block([60, 90, 280, 140], QUESTION_TEXT[0]),
+        _text_block([60, 420, 280, 480], QUESTION_TEXT[1]),
+    ]
+    return {
+        "_version_name": "3.4.4",
+        "_backend": "hybrid",
+        "pdf_info": [
+            {
+                "page_idx": 0,
+                "page_size": [PAGE_SIZE[0], PAGE_SIZE[1]],
+                "para_blocks": blocks,
+                "discarded_blocks": [],
+                "preproc_blocks": blocks,
+            }
+        ],
+    }
+
+
+def mineru_result(tmp_path: Path) -> MinerUResult:
+    root = tmp_path / "mineru-result"
+    root.mkdir(parents=True)
+    markdown = root / "full.md"
+    markdown.write_text(f"# 试卷\n\n公式 $x+1=2\n\n{MARKER}\n", encoding="utf-8")
+    content_list = root / "content_list.json"
+    content_list.write_text(
+        json.dumps([{"page_idx": 0, "type": "text", "text": MARKER}], ensure_ascii=False),
+        encoding="utf-8",
+    )
+    layout = root / "layout.json"
+    layout.write_text(json.dumps(layout_document(), ensure_ascii=False), encoding="utf-8")
+    model = root / "model.json"
+    model.write_text("[]", encoding="utf-8")
+    return MinerUResult(
+        batch_id="batch-region-v2",
+        request_id="request-region-v2",
+        markdown_path=markdown,
+        content_list_path=content_list,
+        asset_dir=root,
+        raw_json_paths=(layout, model),
+    )
+
+
+class FakeMinerUClient:
+    def __init__(self, result: MinerUResult):
+        self.result = result
+        self.submit_calls = 0
+        self.poll_calls = 0
+        self.submitted_names: list[str] = []
+
+    async def submit_file(self, file_path, *, content_factory=None, cancel_requested=None):
+        self.submit_calls += 1
+        self.submitted_names.append(Path(file_path).name)
+        if content_factory is None:
+            content = Path(file_path).read_bytes()
+        else:
+            content = b"".join([chunk async for chunk in content_factory()])
+        assert content.startswith(b"%PDF")
+        assert cancel_requested is None or not cancel_requested()
+        return self.result.batch_id
+
+    async def poll_result(self, batch_id, output_dir, *, cancel_requested=None):
+        del output_dir
+        self.poll_calls += 1
+        assert batch_id == self.result.batch_id
+        assert cancel_requested is None or not cancel_requested()
+        return self.result
+
+
+class RecordingGateway:
+    """只替代外部模型响应。未识别的调用直接失败，避免悄悄打到网络。"""
+
+    def __init__(self):
+        self.label_calls = 0
+        self.vision_calls = 0
+        self.embed_calls = 0
+        self.vision_images: list[list[bytes]] = []
+        self.vision_parts: list[list[tuple[str, str]]] = []
+        self.embed_inputs: list[list[str]] = []
+
+    async def chat(self, **kwargs):
+        messages = kwargs.get("messages") or []
+        instruction = _message_text(messages, "system")
+        user = _message_text(messages, "user")
+        if "块归题器" in instruction or "question-block-labels-v3" in instruction:
+            self.label_calls += 1
+            if MARKER in user or MARKER in instruction:
+                raise AssertionError("标签请求带入了整卷 MinerU 正文")
+            return _chat_body(_labels_for(user))
+        if _is_visual_request(messages):
+            self.vision_calls += 1
+            images, parts = _visual_payload(messages)
+            if MARKER in user or any(text in user for text in QUESTION_TEXT):
+                raise AssertionError("精识别请求包含全卷正文或逐题 MinerU 文本")
+            self.vision_images.append(images)
+            self.vision_parts.append(parts)
+            return _chat_body(_visual_result(user, parts))
+        raise AssertionError(f"意外的模型对话: {instruction[:120] or user[:120]}")
+
+    async def embed(self, **kwargs):
+        self.embed_calls += 1
+        inputs = list(kwargs.get("input_texts") or [])
+        if kwargs.get("dimensions") != EMBEDDING_DIMENSION:
+            raise AssertionError("向量维度与冻结配置不一致")
+        if any(MARKER in text or any(piece in text for piece in QUESTION_TEXT) for text in inputs):
+            raise AssertionError("向量请求包含全卷或 MinerU 正文")
+        self.embed_inputs.append(inputs)
+        data = []
+        for index, _text in enumerate(inputs):
+            vector = [0.0] * EMBEDDING_DIMENSION
+            vector[index % EMBEDDING_DIMENSION] = 1.0
+            vector[(index + 3) % EMBEDDING_DIMENSION] = 0.25
+            data.append({"index": index, "embedding": vector})
+        return {"data": data}
+
+    def unexpected(self, *_args, **_kwargs):
+        raise AssertionError("网关出现未允许的外部调用")
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self.unexpected
+
+
+def install_gateway(monkeypatch, gateway: RecordingGateway) -> None:
+    monkeypatch.setattr(
+        "app.services.imports.stages.layout.get_model_http_gateway", lambda: gateway
+    )
+    monkeypatch.setattr(
+        "app.services.imports.stages.extract.get_model_http_gateway", lambda: gateway
+    )
+    monkeypatch.setattr(
+        "app.services.imports.stages.embed.get_model_http_gateway", lambda: gateway
+    )
+
+
+def seed_region_job(session: Session, storage_root: Path) -> dict:
+    content = standard_pdf()
+    file_id = uuid.uuid4()
+    storage_key = f"uploads/{file_id}.pdf"
+    path = storage_root / storage_key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    file_rec = File(
+        id=file_id,
+        storage_key=storage_key,
+        original_filename="paper.pdf",
+        mime_type="application/pdf",
+        size_bytes=len(content),
+        sha256=digest,
+        file_type="standard_pdf",
+    )
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(
+        paper_title="旧正式卷", source_provider="local_upload", content_hash=uuid.uuid4().hex
+    )
+    provider = _provider()
+    session.add_all([file_rec, batch, paper, provider])
+    session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.flush()
+    layout = _binding(provider, revision, LAYOUT_PURPOSE, 3101, images=True)
+    vision = _binding(provider, revision, VISION_PURPOSE, 3102, images=True)
+    embedding = _binding(provider, revision, QUESTION_EMBEDDING_PURPOSE, 3103, images=False)
+    embedding.parameters = {
+        "dimension": EMBEDDING_DIMENSION,
+        "encoding_format": "float",
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings",
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "batch_size": 16,
+        "max_concurrency": 1,
+        "timeout_seconds": 30,
+        "max_attempts": 1,
+    }
+    embedding.embedding_version = f"question-v1:test:{uuid.uuid4()}"
+    old_questions = [
+        Question(
+            question_type=QuestionType.subjective,
+            stem_text=f"旧正式题{index}",
+            content_fingerprint=hashlib.sha256(f"old-{index}".encode()).hexdigest(),
+            quality_status=QuestionQuality.active,
+        )
+        for index in (1, 2)
+    ]
+    session.add_all([layout, vision, embedding, *old_questions])
+    session.flush()
+    old_job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.routing,
+        stage_states={"routing": {"status": "succeeded"}},
+        stage_inputs={},
+        stage_outputs={"question_review": {"status": "finalized"}},
+    )
+    session.add(old_job)
+    session.flush()
+    paper.created_by_job_id = old_job.id
+    paper.current_result_job_id = old_job.id
+    for index, question in enumerate(old_questions, start=1):
+        session.add(
+            PaperQuestion(
+                paper_id=paper.id,
+                question_id=question.id,
+                source_order=index,
+                question_no=str(index),
+                linked_by_job_id=old_job.id,
+            )
+        )
+    session.add(
+        ReviewPolicy(
+            version=1,
+            auto_approve_enabled=True,
+            auto_approve_min_confidence=Decimal("0.9900"),
+            provisional_min_confidence=Decimal("0.8000"),
+            random_sample_rate=Decimal("0"),
+            similar_candidate_threshold=Decimal("0.9000"),
+            auto_duplicate_threshold=Decimal("0.9800"),
+            is_current=True,
+            created_by=USER_ID,
+        )
+    )
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.mineru,
+        stage_states={"preparing_pdf": {"status": "succeeded"}},
+        stage_inputs={
+            "pipeline_version": "mineru-region-v1",
+            "recognition_mode": "vision_llm",
+            "review_policy": "two-human-gates-v1",
+            "mineru_config": mineru_config_snapshot(),
+            "layout_config": mineru_layout_config(),
+            "layout_binding": _snapshot(layout, images=True),
+            "extract_binding": _snapshot(vision, images=True),
+        },
+        stage_outputs={},
+    )
+    session.add(job)
+    session.flush()
+    artifact = ProcessingArtifact(
+        import_job_id=job.id,
+        file_id=file_id,
+        stage=ImportJobStage.preparing_pdf,
+        artifact_type="standard_pdf",
+        artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+        checksum=digest,
+        artifact_metadata={"page_count": 1},
+    )
+    session.add(artifact)
+    session.flush()
+    job.stage_outputs = {
+        "preparing_pdf": {
+            "artifact_id": str(artifact.id),
+            "file_id": str(file_id),
+            "artifact_version": artifact.artifact_version,
+            "checksum": digest,
+        }
+    }
+    session.commit()
+    return {
+        "job_id": job.id,
+        "paper_id": paper.id,
+        "old_job_id": old_job.id,
+        "old_question_ids": [question.id for question in old_questions],
+    }
+
+
+def manifest_payload(detail: dict, *, manual_regions: list[dict] | None = None) -> dict:
+    questions = []
+    for question in detail["questions"]:
+        item = {
+            key: question[key]
+            for key in question
+            if key in _V2_QUESTION_KEYS and key != "parts"
+        }
+        item["parts"] = [
+            {key: part[key] for key in part if key in _V2_PART_KEYS}
+            for part in question.get("parts") or []
+        ]
+        questions.append(item)
+    shared = []
+    for material in detail.get("shared_materials") or []:
+        shared.append(
+            {
+                "material_key": material.get("material_key"),
+                "question_keys": list(material.get("question_keys") or []),
+                "parts": [
+                    {key: part[key] for key in part if key in _V2_PART_KEYS}
+                    for part in material.get("parts") or []
+                ],
+            }
+        )
+    regions = detail.get("manual_regions") or [] if manual_regions is None else manual_regions
+    return {
+        "schema_version": "question-regions-v2",
+        "questions": questions,
+        "shared_materials": shared,
+        "block_overrides": detail.get("block_overrides") or [],
+        "manual_regions": regions,
+    }
+
+
+def confirm_kwargs(detail: dict) -> dict:
+    tokens = list(detail.get("warning_tokens") or [])
+    return {
+        "evidence_hash": detail["evidence_hash"],
+        "page_reviewed": list(detail.get("coverage_pages") or []),
+        "accepted_warning_reasons": {token: "已核对原页" for token in tokens},
+        "bundle_hashes": dict(detail.get("draft_bundle_hashes") or {}),
+    }
+
+
+def _provider() -> ModelProvider:
+    return ModelProvider(
+        display_name=f"region-gateway-{uuid.uuid4()}",
+        provider_type="custom",
+        api_base_url="https://models.example.invalid/v1",
+        api_key_ciphertext=encrypt_secret("sk-test-not-sent"),
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+
+
+def _binding(provider, revision, purpose: str, config_version: int, *, images: bool) -> ModelBinding:
+    return ModelBinding(
+        purpose=purpose,
+        provider_id=provider.id,
+        provider_revision_id=revision.id,
+        model_name=f"test/{purpose}",
+        parameters={
+            "timeout_seconds": 30,
+            "supports_images": images,
+            "max_output_tokens": 4096,
+        },
+        embedding_version=f"none:{purpose}:{uuid.uuid4()}",
+        config_version=config_version,
+        status=ModelBindingStatus.active,
+        is_enabled=True,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+
+
+def _snapshot(binding: ModelBinding, *, images: bool) -> dict:
+    return {
+        "binding_id": str(binding.id),
+        "config_version": binding.config_version,
+        "purpose": binding.purpose,
+        "model_name": binding.model_name,
+        "supports_images": images,
+        "provider_version": 1,
+        "shared_from": None,
+    }
+
+
+def _chat_body(payload: dict) -> dict:
+    return {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
+
+
+def _message_text(messages: list, role: str) -> str:
+    chunks = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != role:
+            continue
+        chunks.append(_content_text(message.get("content")))
+    return "\n".join(chunks)
+
+
+def _content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        item.get("text", "")
+        for item in content
+        if isinstance(item, dict) and item.get("type") == "text"
+    )
+
+
+def _labels_for(user_text: str) -> dict:
+    blocks = _blocks_from_label_input(user_text)
+    ordered = sorted(blocks, key=lambda item: (item.get("reading_order", 0), item["rect"][1]))
+    if len(ordered) < 2:
+        raise AssertionError(f"标签输入不是两道题的块: {len(ordered)}")
+    midpoint = (ordered[0]["rect"][1] + ordered[-1]["rect"][1]) / 2
+    rows = []
+    seen_start: set[str] = set()
+    for block in ordered:
+        key = "q0001" if block["rect"][1] <= midpoint else "q0002"
+        role = "question_start" if key not in seen_start else "question_body"
+        seen_start.add(key)
+        rows.append(
+            {"block_id": block["id"], "owner_type": "question", "owner_key": key, "role": role}
+        )
+    return {
+        "schema_version": "question-block-labels-v3",
+        "questions": [
+            {"question_key": "q0001", "question_no": "1", "section_key": "s1"},
+            {"question_key": "q0002", "question_no": "2", "section_key": "s1"},
+        ],
+        "shared_materials": [],
+        "blocks": rows,
+    }
+
+
+def _blocks_from_label_input(user_text: str) -> list[dict]:
+    start = user_text.find("{")
+    end = user_text.rfind("}")
+    if start < 0 or end <= start:
+        raise AssertionError("标签请求没有块 JSON")
+    payload = json.loads(user_text[start : end + 1])
+    rows = payload.get("blocks")
+    if not isinstance(rows, list) or not rows:
+        raise AssertionError("标签请求没有块")
+    if isinstance(rows[0], dict):
+        return rows
+    columns = payload.get("columns")
+    if not isinstance(columns, list):
+        raise AssertionError("列式标签请求缺少 columns")
+    return [dict(zip(columns, row, strict=True)) for row in rows]
+
+
+def _is_visual_request(messages: list) -> bool:
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        has_image = any(isinstance(item, dict) and item.get("type") == "image_url" for item in content)
+        if has_image and "part_id:" in _content_text(content):
+            return True
+    return False
+
+
+def _visual_payload(messages: list) -> tuple[list[bytes], list[tuple[str, str]]]:
+    content = next(
+        message.get("content")
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+    )
+    text = _content_text(content)
+    parts = []
+    for line in text.splitlines():
+        if not line.startswith("part_id:"):
+            continue
+        label, part_id, role_label, role = line.split()
+        if label != "part_id:" or role_label != "role:":
+            raise AssertionError(f"精识别片段行无法识别: {line}")
+        parts.append((part_id, role))
+    images = []
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "image_url":
+            continue
+        url = item["image_url"]["url"]
+        if not url.startswith("data:image/png;base64,"):
+            raise AssertionError("精识别图片不是确认 PNG")
+        images.append(base64.b64decode(url.removeprefix("data:image/png;base64,")))
+    if not parts or len(images) != len(parts):
+        raise AssertionError("精识别图片数量与 part 不一致")
+    return images, parts
+
+def _visual_result(user_text: str, parts: list[tuple[str, str]]) -> dict:
+    key = "q0002" if "q0002" in user_text else "q0001"
+    return {
+        "question_key": key,
+        "question_no": "2" if key == "q0002" else "1",
+        "stem_markdown": "第二题题干" if key == "q0002" else "第一题题干",
+        "options": [],
+        "answer": "",
+        "solution": "",
+        "formulas": [],
+        "figure_refs": [],
+        "source_refs": {
+            "stem_markdown": [part_id for part_id, _role in parts],
+            "answer": [],
+            "solution": [],
+        },
+        "problems": [],
+    }

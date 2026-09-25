@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy import delete
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
+from app.services.imports.recognition import PIPELINE_LEGACY, PIPELINE_MINERU_REGION, PIPELINE_REGION, pipeline_version
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
@@ -16,20 +17,83 @@ from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded, prepare_standard_pdf
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
+from app.utils.errors import BusinessError
 
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
-_RUNNERS = {"preparing_pdf": prepare_standard_pdf, "mineru": run_mineru, "splitting": run_split, "embedding": run_embedding, "routing": run_route, "locating_questions": run_locating_questions, "extracting_questions": run_extracting_questions}
+_REGION_ORDER = (
+    "preparing_pdf",
+    "locating_questions",
+    "awaiting_region_review",
+    "extracting_questions",
+    "embedding",
+    "deduplicating",
+    "routing",
+)
+_MINERU_REGION_ORDER = (
+    "preparing_pdf",
+    "mineru",
+    "locating_questions",
+    "awaiting_region_review",
+    "extracting_questions",
+    "embedding",
+    "deduplicating",
+    "routing",
+)
+_RUNNERS = {
+    "preparing_pdf": prepare_standard_pdf,
+    "mineru": run_mineru,
+    "splitting": run_split,
+    "embedding": run_embedding,
+    "routing": run_route,
+    "locating_questions": run_locating_questions,
+    "extracting_questions": run_extracting_questions,
+}
+_QUESTION_REVIEW_SUMMARY = "识别完成，待题目审核"
 
 
-def next_stage(stage: str | None, *, status: str | None = None) -> str | None:
+def next_stage(stage: str | None, *, status: str | None = None, pipeline: str | None = None) -> str | None:
     if status in {"succeeded", "cancelled", "failed", "skipped_duplicate"}:
         return None
+    if pipeline is None:
+        version = PIPELINE_LEGACY
+    else:
+        try:
+            version = pipeline_version({"pipeline_version": pipeline})
+        except BusinessError:
+            return None
+    if version == PIPELINE_MINERU_REGION:
+        order = _MINERU_REGION_ORDER
+    elif version == PIPELINE_REGION:
+        order = _REGION_ORDER
+    else:
+        order = STAGE_ORDER
     if stage is None:
-        return STAGE_ORDER[0]
+        return order[0]
     try:
-        return STAGE_ORDER[STAGE_ORDER.index(stage) + 1]
+        return order[order.index(stage) + 1]
     except (ValueError, IndexError):
         return None
+
+
+def dispatch_decision(stage: str | None, stage_inputs, status: str | None) -> str:
+    """返回 run、pause 或 fail。错阶段失败，不会改跑 splitting。"""
+
+    if status == "awaiting_region_review" or stage == "awaiting_region_review":
+        return "pause"
+    try:
+        version = pipeline_version(stage_inputs)
+    except BusinessError:
+        return "fail"
+    current = stage or "preparing_pdf"
+    if version == PIPELINE_MINERU_REGION:
+        allowed = _MINERU_REGION_ORDER
+    elif version == PIPELINE_REGION:
+        allowed = _REGION_ORDER
+    else:
+        allowed = STAGE_ORDER
+    if current not in allowed or (current not in _RUNNERS and current != "deduplicating"):
+        return "fail"
+    return "run"
 
 
 def run_import_job(db, job_id: uuid.UUID) -> bool:
@@ -42,11 +106,21 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         _cancel(db, job)
         db.commit()
         return False
-    if job.status is ImportJobStatus.awaiting_region_review:
+    stage = job.current_stage.value if job.current_stage else "preparing_pdf"
+    decision = dispatch_decision(stage, job.stage_inputs, job.status.value if job.status else None)
+    if decision == "pause":
         db.commit()
         return False
-
-    stage = job.current_stage.value if job.current_stage else "preparing_pdf"
+    if decision == "fail":
+        _fail_route(db, job)
+        db.commit()
+        return False
+    previous_stage = stage
+    previous_status = job.status
+    try:
+        version = pipeline_version(job.stage_inputs)
+    except BusinessError:
+        version = None
     if stage == "deduplicating":
         _complete_deduplicating(db, job)
         db.commit()
@@ -63,8 +137,25 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
         db.commit()
         return False
-    if job.current_stage == ImportJobStage.routing and (job.stage_states or {}).get("routing", {}).get("status") == "succeeded":
+    routing_status = ((job.stage_states or {}).get("routing") or {}).get("status")
+    if job.current_stage == ImportJobStage.routing and routing_status == "succeeded":
         _finalize(db, job)
+        db.commit()
+        return False
+    if (
+        version == PIPELINE_MINERU_REGION
+        and job.current_stage == ImportJobStage.routing
+        and routing_status == "awaiting_human_review"
+    ):
+        _finalize(db, job)
+        db.commit()
+        return False
+    if (
+        version == PIPELINE_MINERU_REGION
+        and job.current_stage is not None
+        and job.current_stage.value == previous_stage
+        and job.status == previous_status
+    ):
         db.commit()
         return False
     db.commit()
@@ -81,6 +172,14 @@ def _complete_deduplicating(db, job):
 
 
 def _finalize(db, job):
+    try:
+        version = pipeline_version(job.stage_inputs)
+    except BusinessError:
+        _fail_route(db, job)
+        return
+    if version == PIPELINE_MINERU_REGION:
+        _record_question_review(db, job)
+        return
     paper = db.get(Paper, job.paper_id, with_for_update=True)
     if paper is None:
         raise RuntimeError("import paper is unavailable")
@@ -106,6 +205,84 @@ def _finalize(db, job):
     job.finished_at = datetime.now(timezone.utc)
     job.progress = 1
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.result_switched", actor_role="system", import_job_id=job.id, paper_id=paper.id))
+
+
+def _review_status(payload: object) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    status = payload.get("status")
+    return status if isinstance(status, str) and status else None
+
+
+def _record_question_review(db, job) -> None:
+    """自动处理可以结束，但第二次人工审核前不替换正式试卷关系。
+
+    进度定为 1。已经离开 pending 的审核状态在重复收尾时保持原样。
+    """
+
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    outputs = dict(job.stage_outputs or {})
+    state_status = _review_status(states.get("question_review"))
+    output_status = _review_status(outputs.get("question_review"))
+    decided = any(status not in {None, "pending"} for status in (state_status, output_status))
+    if not decided:
+        states["question_review"] = {
+            "status": "pending",
+            "summary": _QUESTION_REVIEW_SUMMARY,
+            "finished_at": now.isoformat(),
+        }
+        outputs["question_review"] = {"status": "pending", "summary": _QUESTION_REVIEW_SUMMARY}
+        job.stage_states = states
+        job.stage_outputs = outputs
+        db.add(
+            AuditEvent(
+                entity_type="import_job",
+                entity_id=job.id,
+                action="import.question_review_pending",
+                actor_role="system",
+                evidence={"summary": _QUESTION_REVIEW_SUMMARY},
+                import_job_id=job.id,
+                paper_id=job.paper_id,
+            )
+        )
+    job.status = ImportJobStatus.succeeded
+    job.finished_at = now
+    job.progress = 1
+    job.error_code = None
+    job.error_detail = None
+
+
+def _fail_route(db, job) -> None:
+    now = datetime.now(timezone.utc)
+    stage = job.current_stage.value if job.current_stage else "dispatch"
+    message = "导入阶段与冻结流水线不匹配，未回退到历史切题"
+    states = dict(job.stage_states or {})
+    state = dict(states.get(stage) or {})
+    state.update(
+        {
+            "status": "failed",
+            "finished_at": now.isoformat(),
+            "error": {"code": "PIPELINE_STAGE_UNSUPPORTED", "message": message, "retryable": False},
+        }
+    )
+    states[stage] = state
+    job.stage_states = states
+    job.status = ImportJobStatus.failed
+    job.finished_at = now
+    job.error_code = "PIPELINE_STAGE_UNSUPPORTED"
+    job.error_detail = {"message": message, "retryable": False}
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action="import.pipeline_route_rejected",
+            actor_role="system",
+            reason=message,
+            import_job_id=job.id,
+            paper_id=job.paper_id,
+        )
+    )
 
 
 def _pending_relations(db, job):

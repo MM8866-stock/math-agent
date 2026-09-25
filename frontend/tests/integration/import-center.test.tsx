@@ -119,6 +119,7 @@ describe('ImportCenter', () => {
     const user = userEvent.setup()
     render(<ImportCenter />)
 
+    await user.click(await screen.findByRole('button', { name: '展开试卷 2026年徐汇期末 的任务详情' }))
     await user.click(await screen.findByRole('button', { name: '取消任务' }))
     expect(
       screen.getByText('取消后将停止当前及后续处理，已生成的排错信息会保留。'),
@@ -165,8 +166,10 @@ describe('ImportCenter', () => {
   })
 
   it('reports a detail refresh failure to the polling backoff', async () => {
+    const user = userEvent.setup()
     render(<ImportCenter />)
-    expect((await screen.findAllByText('2026年徐汇期末')).length).toBeGreaterThan(0)
+    await user.click(await screen.findByRole('button', { name: '展开试卷 2026年徐汇期末 的任务详情' }))
+    expect(await screen.findByRole('heading', { name: '2026年徐汇期末' })).toBeVisible()
     failDetailRefresh = true
 
     const result = await runActiveJobPollTick()
