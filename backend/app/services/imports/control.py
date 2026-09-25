@@ -19,7 +19,13 @@ from app.services.imports.embedding_snapshot import (
 from app.utils.errors import BusinessError, ErrorCode
 
 from app.services.imports.llm_question_split import require_active_split_model
-from app.services.imports.recognition import PIPELINE_REGION, pipeline_version, refresh_region_selection
+from app.services.imports.recognition import (
+    PIPELINE_MINERU_REGION,
+    REGION_PIPELINES,
+    pipeline_version,
+    refresh_region_selection,
+    uses_legacy_markdown,
+)
 
 
 async def cancel_job(db, *, job_id, identity):
@@ -51,21 +57,19 @@ async def retry_job(db, *, job_id, identity):
     await _assert_control_permission(db, job, identity)
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
     if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
-        region_job = pipeline_version(job.stage_inputs) == PIPELINE_REGION
-        if region_job:
-            # 中途换模型后仍要能重试：采用当前配置，并让新模型的逐题结果重跑。
+        version = pipeline_version(job.stage_inputs)
+        if version in REGION_PIPELINES:
             await refresh_region_selection(db, job)
-        if not region_job and (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
+        if version != PIPELINE_MINERU_REGION:
+            snapshot = await freeze_embedding_binding_snapshot(db)
+            replace_embedding_binding_snapshot(job, snapshot)
+        if uses_legacy_markdown(job.stage_inputs) and (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
             await require_active_split_model(db)
-        snapshot = await freeze_embedding_binding_snapshot(db)
-        replace_embedding_binding_snapshot(job, snapshot)
-        if not region_job and job.current_stage in {
+        if uses_legacy_markdown(job.stage_inputs) and job.current_stage in {
             ImportJobStage.embedding,
             ImportJobStage.deduplicating,
             ImportJobStage.routing,
         }:
-            # 即使此刻配置未变，也由向量阶段在实际执行时再次读取当前配置。
-            # 配置一致且向量完整时会复用结果，不重复请求模型。
             job.current_stage = ImportJobStage.embedding
     job.status = ImportJobStatus.queued
     job.cancel_requested = False

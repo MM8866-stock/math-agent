@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 
 from sqlalchemy.orm import Session
 
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
-from app.services.imports.question_crops import CropError, changed_question_keys, crop_question, render_page_preview
+from app.services.imports.layout_config import LEGACY_CROP_PROFILE
+from app.services.imports.layout_geometry import content_diagnostics
+from app.services.imports.question_crops import CropError, QuestionCropper, changed_question_keys, render_page_preview
 from app.services.imports.question_regions import (
     RegionManifestError,
     low_confidence_tokens,
     manifest_errors,
     parse_region_manifest,
 )
-from app.services.imports.stages.extract import _artifact_bytes
 from app.services.imports.recognition import MODE_VISION, frozen_binding_reason
+from app.services.imports.region_review_assets import preview_bytes
+from app.services.imports.region_review_v2 import is_mineru_region
+from app.services.imports.stages.extract import _artifact_bytes
 from app.services.imports.stages.layout import _page_count, _read_standard_pdf, _store_json, _store_question
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError, ErrorCode
@@ -24,6 +29,10 @@ from app.utils.errors import BusinessError, ErrorCode
 
 def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
     job = _job_for_actor(db, job_id, identity)
+    if is_mineru_region(job):
+        from app.services.imports.region_review_v2 import region_detail as detail_v2
+
+        return detail_v2(db, job, identity)
     regions = _regions(job)
     manifest = _manifest(db, regions)
     return {
@@ -37,6 +46,10 @@ def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
         "route": regions.get("route"),
         "route_reason": regions.get("route_reason"),
         "route_note": regions.get("route_note"),
+        "crop_profile": regions.get("crop_profile") or LEGACY_CROP_PROFILE,
+        "page_count": regions.get("page_count"),
+        "layout_stats": regions.get("layout_stats", {}),
+        "diagnostics": _diagnostics(regions),
         "questions": [
             {
                 **question,
@@ -54,29 +67,50 @@ def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
     }
 
 
-def page_preview(db: Session, job_id: uuid.UUID, page_no: int, identity) -> bytes:
+def page_preview(db: Session, job_id: uuid.UUID, page_no: int, identity, *, source_sha256: str | None = None) -> bytes:
     job = _job_for_actor(db, job_id, identity)
-    pdf_bytes, _sha = _read_standard_pdf(db, {"job_id": job.id})
+    pdf_bytes, sha = _read_standard_pdf(db, {"job_id": job.id})
+    if source_sha256 is not None and source_sha256 != sha:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "原页与当前标准 PDF 不一致")
     try:
         return render_page_preview(pdf_bytes, page_no)
     except CropError as exc:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
 
 
-def question_preview(db: Session, job_id: uuid.UUID, question_key: str, part: int, identity) -> bytes:
+def question_preview(
+    db: Session,
+    job_id: uuid.UUID,
+    question_key: str,
+    part: int,
+    identity,
+    *,
+    revision: int | None = None,
+    bundle_hash: str | None = None,
+) -> bytes:
     job = _job_for_actor(db, job_id, identity)
+    if is_mineru_region(job):
+        from app.services.imports.region_review_v2 import question_preview as preview_v2
+
+        return preview_v2(db, job, question_key, part, revision=revision, bundle_hash=bundle_hash)
     regions = _regions(job)
+    if bundle_hash is not None:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪预览与材料摘要不一致")
     crop = (regions.get("crops") or {}).get(question_key)
     if not isinstance(crop, dict):
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "题目裁剪不存在")
     ids = crop.get("preview_artifact_ids") or []
     if part < 0 or part >= len(ids):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪片段不存在")
-    return _artifact_bytes(db, ids[part])
+    return preview_bytes(db, job, ids[part], revision=revision, current_revision=regions.get("revision"))
 
 
 def save_regions(db: Session, job_id: uuid.UUID, expected_revision: int, payload: dict, identity) -> dict:
     job = _job_for_actor(db, job_id, identity, lock=True)
+    if is_mineru_region(job):
+        from app.services.imports.region_review_v2 import save_regions as save_v2
+
+        return save_v2(db, job, expected_revision, payload, identity)
     if job.status is not ImportJobStatus.awaiting_region_review:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前任务不能修改裁剪")
     regions = _regions(job)
@@ -89,35 +123,66 @@ def save_regions(db: Session, job_id: uuid.UUID, expected_revision: int, payload
         manifest = parse_region_manifest(payload, page_count=_page_count(pdf_bytes))
     except RegionManifestError as exc:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
+    if not manifest["questions"]:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪清单至少需要一道题")
+    diagnostics = content_diagnostics(manifest, regions.get("block_evidence", []), manual=True)
+    profile = regions.get("crop_profile") or LEGACY_CROP_PROFILE
+    dpi = (regions.get("layout_config") or {}).get("crop_dpi", 170)
     previous = _manifest(db, regions)
     revision = int(regions["revision"]) + 1
     crops = dict(regions.get("crops") or {})
     changed = changed_question_keys(previous, manifest)
-    for question in manifest["questions"]:
-        key = question["question_key"]
-        if key not in changed:
-            continue
-        crops.pop(key, None)
-        if not question["valid"]:
-            continue
-        try:
-            pdf, previews = crop_question(pdf_bytes, question["parts"])
-        except CropError as exc:
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
-        crops[key] = _store_question(db, job, question, pdf, previews, source_sha, revision)
+    try:
+        with QuestionCropper(pdf_bytes, profile=profile, dpi=dpi) as cropper:
+            for question in manifest["questions"]:
+                key = question["question_key"]
+                if key not in changed:
+                    continue
+                crops.pop(key, None)
+                if not question["valid"]:
+                    continue
+                pdf, previews = cropper.crop(question["parts"])
+                crops[key] = _store_question(db, job, question, pdf, previews, source_sha, revision, crop_profile=profile, dpi=dpi)
+    except CropError as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
     for key in list(crops):
         if key not in {question["question_key"] for question in manifest["questions"]}:
             crops.pop(key, None)
     artifact = _store_json(db, job, manifest, revision, source_sha)
     outputs = dict(job.stage_outputs or {})
-    outputs["regions"] = {**regions, "revision": revision, "manifest_artifact_id": str(artifact.id), "crops": crops}
+    outputs["regions"] = {**regions, "revision": revision, "manifest_artifact_id": str(artifact.id), "crops": crops, "crop_profile": profile, "diagnostics": diagnostics, "accepted_warnings": []}
     job.stage_outputs = outputs
     db.commit()
     return region_detail(db, job.id, identity)
 
 
-def confirm_regions(db: Session, job_id: uuid.UUID, expected_revision: int, accepted: list[str], identity) -> dict:
+def confirm_regions(
+    db: Session,
+    job_id: uuid.UUID,
+    expected_revision: int,
+    accepted: list[str],
+    identity,
+    *,
+    evidence_hash: str | None = None,
+    page_reviewed: bool | list[int] | None = None,
+    accepted_warning_reasons: dict | list | None = None,
+    bundle_hashes: dict | None = None,
+) -> dict:
     job = _job_for_actor(db, job_id, identity, lock=True)
+    if is_mineru_region(job):
+        from app.services.imports.region_review_v2 import confirm_regions as confirm_v2
+
+        return confirm_v2(
+            db,
+            job,
+            expected_revision,
+            accepted,
+            identity,
+            evidence_hash=evidence_hash,
+            page_reviewed=page_reviewed,
+            accepted_warning_reasons=accepted_warning_reasons,
+            bundle_hashes=bundle_hashes,
+        )
     regions = _regions(job)
     if regions.get("confirmed_revision") == expected_revision and job.status is not ImportJobStatus.awaiting_region_review:
         db.commit()
@@ -128,11 +193,13 @@ def confirm_regions(db: Session, job_id: uuid.UUID, expected_revision: int, acce
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪清单不是最新修订")
     manifest = _manifest(db, regions)
     errors = manifest_errors(manifest)
-    if errors:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "仍有无效裁剪区域")
-    required = set(low_confidence_tokens(manifest))
+    if errors or not manifest["questions"]:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "仍有无效裁剪区域或清单为空")
+    required = set(low_confidence_tokens(manifest)) | {
+        item["token"] for item in _diagnostics(regions) if item["severity"] == "warning"
+    }
     if not required.issubset(set(accepted)):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "低置信区域尚未明确接受")
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "低置信区域或未归属内容尚未明确接受")
     # 模型在创建后换掉或停用时先说明原因，别等逐题识别跑到一半才失败。
     reason = frozen_binding_reason(
         db,
@@ -150,6 +217,40 @@ def confirm_regions(db: Session, job_id: uuid.UUID, expected_revision: int, acce
     job.error_detail = None
     db.commit()
     return {"confirmed": True, "dispatched": True, "revision": expected_revision}
+
+
+def reopen_regions(db: Session, job_id: uuid.UUID, expected_revision: int, identity) -> dict:
+    job = _job_for_actor(db, job_id, identity, lock=True)
+    if not is_mineru_region(job):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前流程不能重开裁剪审核")
+    from app.services.imports.region_review_v2 import reopen_regions as reopen_v2
+
+    return reopen_v2(db, job, expected_revision, identity)
+
+
+def bundle_pdf(db: Session, job_id: uuid.UUID, question_key: str, identity, *, bundle_hash: str, revision: int | None = None) -> bytes:
+    job = _job_for_actor(db, job_id, identity)
+    from app.services.imports.region_review_v2 import bundle_pdf as pdf_v2
+
+    return pdf_v2(db, job, question_key, bundle_hash=bundle_hash, revision=revision)
+
+
+def bundle_image(
+    db: Session, job_id: uuid.UUID, question_key: str, part_id: str, identity, *, bundle_hash: str, revision: int | None = None,
+) -> bytes:
+    job = _job_for_actor(db, job_id, identity)
+    from app.services.imports.region_review_v2 import bundle_image as image_v2
+
+    return image_v2(db, job, question_key, part_id, bundle_hash=bundle_hash, revision=revision)
+
+
+def bundle_figure(
+    db: Session, job_id: uuid.UUID, question_key: str, figure_id: str, identity, *, bundle_hash: str | None = None, revision: int | None = None,
+) -> bytes:
+    job = _job_for_actor(db, job_id, identity)
+    from app.services.imports.region_review_v2 import bundle_figure as figure_v2
+
+    return figure_v2(db, job, question_key, figure_id, bundle_hash=bundle_hash, revision=revision)
 
 
 def _job_for_actor(db: Session, job_id: uuid.UUID, identity, *, lock: bool = False) -> ImportJob:
@@ -181,3 +282,12 @@ def _manifest(db: Session, regions: dict) -> dict:
     if not isinstance(manifest, dict):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪清单无法读取")
     return manifest
+
+
+def _diagnostics(regions: dict) -> list[dict]:
+    """警告接受记录绑定修订与具体块，不能用旧勾选接受新问题。"""
+    result = []
+    for issue in regions.get("diagnostics") or []:
+        digest = hashlib.sha256(json.dumps(issue, sort_keys=True).encode()).hexdigest()[:12]
+        result.append({**issue, "token": f"r{regions['revision']}:{issue['block_id']}:{issue['code']}:{digest}"})
+    return result

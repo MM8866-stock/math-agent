@@ -52,6 +52,7 @@ class ZjwBatchRequest(BaseModel):
     request_interval_min_seconds: int = Field(default=10, ge=10, le=20)
     request_interval_max_seconds: int = Field(default=20, ge=10, le=20)
     recognition_mode: str | None = None
+    pipeline_version: str | None = Field(default=None, max_length=64)
 
     @field_validator("urls")
     @classmethod
@@ -101,7 +102,7 @@ class ReprocessRequest(BaseModel):
     mode: str
     source_job_id: uuid.UUID | None = None
     markdown_artifact_id: uuid.UUID | None = None
-
+    pipeline_version: str | None = None
 
 @router.get("")
 async def list_jobs(
@@ -113,7 +114,7 @@ async def list_jobs(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    result = await list_import_jobs(db, status=status, source=source, title=title, page=page, page_size=page_size)
+    result = await list_import_jobs(db, identity=identity, status=status, source=source, title=title, page=page, page_size=page_size)
     return {**result, "page": page, "page_size": page_size}
 
 
@@ -131,27 +132,27 @@ async def get_recognition_options(
 
 @router.get("/{job_id}")
 async def import_job_detail(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
-    return await get_import_job(db, job_id)
+    return await get_import_job(db, job_id, identity=identity)
 
 
 @router.post("/{job_id}/cancel")
 async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     job = await cancel_job(db, job_id=job_id, identity=identity)
-    return await get_import_job(db, job.id)
+    return await get_import_job(db, job.id, identity=identity)
 
 
 @router.post("/{job_id}/retry", status_code=202)
 async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     job = await retry_job(db, job_id=job_id, identity=identity)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
-    return await get_import_job(db, job.id)
+    return await get_import_job(db, job.id, identity=identity)
 
 
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
-    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id)
+    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
-    return await get_import_job(db, job.id)
+    return await get_import_job(db, job.id, identity=identity)
 
 
 @router.delete("/{job_id}")
@@ -187,6 +188,7 @@ async def import_local_pdf(
     region: str | None = Form(None, max_length=128),
     exam_type: str | None = Form(None, max_length=128),
     recognition_mode: str | None = Form(None),
+    pipeline_version: str | None = Form(None, max_length=64),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ) -> FileImportResponse:
@@ -208,6 +210,7 @@ async def import_local_pdf(
             ),
             identity=identity,
             recognition_mode=recognition_mode,
+            pipeline_version=pipeline_version,
         )
     except BusinessError:
         raise
@@ -253,6 +256,7 @@ async def import_zjw_batch(
                 request_interval_max_seconds=request.request_interval_max_seconds,
             ),
             recognition_mode=request.recognition_mode,
+            pipeline_version=request.pipeline_version,
         )
         dispatch_pending = False
         try:
@@ -418,7 +422,17 @@ class RegionManifestUpdate(BaseModel):
 class RegionConfirmRequest(BaseModel):
     model_config = {"extra": "forbid"}
     expected_revision: int = Field(ge=1)
-    accepted_warnings: list[str] = Field(default_factory=list, max_length=80)
+    # 最多 80 个题目警告 + 400 个内容块诊断，仍限制单次确认资源。
+    accepted_warnings: list[str] = Field(default_factory=list, max_length=480)
+    evidence_hash: str | None = None
+    page_reviewed: bool | list[int] | None = None
+    accepted_warning_reasons: dict | list | None = None
+    bundle_hashes: dict[str, str] | None = None
+
+
+class RegionReopenRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    expected_revision: int = Field(ge=1)
 
 
 @router.get("/{job_id}/regions")
@@ -436,12 +450,15 @@ async def get_import_regions(
 async def get_import_page_preview(
     job_id: uuid.UUID,
     page_no: int,
+    source_sha256: str | None = Query(default=None, min_length=64, max_length=64),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
     from app.services.imports.region_review import page_preview
 
-    content = await db.run_sync(lambda sync: page_preview(sync, job_id, page_no, identity))
+    content = await db.run_sync(
+        lambda sync: page_preview(sync, job_id, page_no, identity, source_sha256=source_sha256)
+    )
     return Response(content=content, media_type="image/png")
 
 
@@ -450,13 +467,17 @@ async def get_question_crop_preview(
     job_id: uuid.UUID,
     question_key: str,
     part: int = Query(0, ge=0, le=5),
+    revision: int | None = Query(default=None, ge=1),
+    bundle_hash: str | None = Query(default=None, min_length=64, max_length=64),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
     from app.services.imports.region_review import question_preview
 
     content = await db.run_sync(
-        lambda sync: question_preview(sync, job_id, question_key, part, identity)
+        lambda sync: question_preview(
+            sync, job_id, question_key, part, identity, revision=revision, bundle_hash=bundle_hash,
+        )
     )
     return Response(content=content, media_type="image/png")
 
@@ -486,9 +507,115 @@ async def confirm_import_regions(
 
     result = await db.run_sync(
         lambda sync: confirm_regions(
-            sync, job_id, body.expected_revision, body.accepted_warnings, identity
+            sync,
+            job_id,
+            body.expected_revision,
+            body.accepted_warnings,
+            identity,
+            evidence_hash=body.evidence_hash,
+            page_reviewed=body.page_reviewed,
+            accepted_warning_reasons=body.accepted_warning_reasons,
+            bundle_hashes=body.bundle_hashes,
         )
     )
     if result.get("dispatched"):
         try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
     return result
+
+
+@router.post("/{job_id}/regions/reopen")
+async def reopen_import_regions(
+    job_id: uuid.UUID,
+    body: RegionReopenRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import reopen_regions
+
+    return await db.run_sync(lambda sync: reopen_regions(sync, job_id, body.expected_revision, identity))
+
+
+@router.get("/{job_id}/bundles/{question_key}/pdf")
+async def get_bundle_pdf(
+    job_id: uuid.UUID,
+    question_key: str,
+    bundle_hash: str = Query(min_length=64, max_length=64),
+    revision: int | None = Query(default=None, ge=1),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import bundle_pdf
+
+    content = await db.run_sync(
+        lambda sync: bundle_pdf(sync, job_id, question_key, identity, bundle_hash=bundle_hash, revision=revision)
+    )
+    return Response(content=content, media_type="application/pdf")
+
+
+@router.get("/{job_id}/bundles/{question_key}/images/{part_id}")
+async def get_bundle_image(
+    job_id: uuid.UUID,
+    question_key: str,
+    part_id: str,
+    bundle_hash: str = Query(min_length=64, max_length=64),
+    revision: int | None = Query(default=None, ge=1),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.region_review import bundle_image
+
+    content = await db.run_sync(
+        lambda sync: bundle_image(
+            sync, job_id, question_key, part_id, identity, bundle_hash=bundle_hash, revision=revision,
+        )
+    )
+    return Response(content=content, media_type="image/png")
+
+
+@router.get("/{job_id}/bundles/{question_key}/figures/{figure_id}")
+async def get_bundle_figure(
+    job_id: uuid.UUID,
+    question_key: str,
+    figure_id: str,
+    bundle_hash: str = Query(min_length=64, max_length=64),
+    revision: int | None = Query(default=None, ge=1),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    return await _figure_response(db, job_id, question_key, figure_id, identity, bundle_hash, revision)
+
+
+@router.get("/{job_id}/question-source-bundles/{question_key}/figures/{figure_id}")
+async def get_confirmed_bundle_figure(
+    job_id: uuid.UUID,
+    question_key: str,
+    figure_id: str,
+    bundle_hash: str | None = Query(default=None, min_length=64, max_length=64),
+    revision: int | None = Query(default=None, ge=1),
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """C1 写入的配图路径没有摘要。省略摘要时只读当前确认，带上则再核对摘要。"""
+
+    return await _figure_response(db, job_id, question_key, figure_id, identity, bundle_hash, revision)
+
+
+async def _figure_response(db, job_id, question_key, figure_id, identity, bundle_hash, revision):
+    from app.services.imports.region_review import bundle_figure
+
+    content = await db.run_sync(
+        lambda sync: bundle_figure(
+            sync, job_id, question_key, figure_id, identity, bundle_hash=bundle_hash, revision=revision,
+        )
+    )
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        media = "image/png"
+    elif content.startswith(b"\xff\xd8\xff"):
+        media = "image/jpeg"
+    elif content.startswith(b"GIF8"):
+        media = "image/gif"
+    elif content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        media = "image/webp"
+    else:
+        media = "application/octet-stream"
+    return Response(content=content, media_type=media)

@@ -1,13 +1,23 @@
 """导入中心的安全查询投影。"""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
-from app.models import ImportJob, Paper
+from app.models import ImportBatch, ImportJob, Paper
+from app.services.questions.source_review import (
+    assert_mineru_actor,
+    is_mineru_region_job,
+    mineru_review_visibility,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
-async def list_import_jobs(db, *, status=None, source=None, title=None, page=1, page_size=20):
-    statement = select(ImportJob, Paper).join(Paper, Paper.id == ImportJob.paper_id)
+async def list_import_jobs(db, *, identity, status=None, source=None, title=None, page=1, page_size=20):
+    statement = (
+        select(ImportJob, Paper)
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
+        .where(or_(Paper.current_result_job_id == ImportJob.id, mineru_review_visibility(identity)))
+    )
     if status:
         statement = statement.where(ImportJob.status == status)
     if source:
@@ -19,11 +29,14 @@ async def list_import_jobs(db, *, status=None, source=None, title=None, page=1, 
     return {"items": [_serialize(job, paper) for job, paper in rows], "total": total or 0}
 
 
-async def get_import_job(db, job_id):
+async def get_import_job(db, job_id, *, identity):
     row = (await db.execute(select(ImportJob, Paper).join(Paper, Paper.id == ImportJob.paper_id).where(ImportJob.id == job_id))).one_or_none()
     if row is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    return _serialize(*row)
+    job, paper = row
+    if is_mineru_region_job(job.stage_inputs) and paper.current_result_job_id != job.id:
+        await db.run_sync(lambda sync: assert_mineru_actor(sync, job, identity))
+    return _serialize(job, paper)
 
 
 def _serialize(job, paper):
