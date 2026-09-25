@@ -309,4 +309,57 @@ describe('第一次人工裁剪审核', () => {
     expect(screen.getByLabelText(`警告理由 ${low}`)).toHaveValue('')
     expect(screen.getByRole('checkbox', { name: `接受警告 ${low}` })).toBeDisabled()
   })
+
+  it('点击带页码的硬错误切到该原页，并在证据列表标出对应块', async () => {
+    const calls = serve(regionV2Detail({
+      hard_errors: [{ code: 'exclusive_pollution', severity: 'error', block_id: 'footer', page_no: 2, question_keys: ['q1'], token: 'hard-footer' }],
+    }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    expect(screen.getByRole('button', { name: '第 1 页' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText('诊断定位')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /footer · exclusive_pollution · 第 2 页 · 定位到原页/ }))
+    expect(screen.getByRole('button', { name: '第 2 页' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('heading', { name: '原页与块证据 · 第 2 页' })).toBeInTheDocument()
+    const marked = screen.getByRole('button', { name: /^footer\b.*text/ })
+    expect(marked).toHaveAttribute('aria-current', 'true')
+    expect(marked).toHaveTextContent('诊断定位')
+    expect(calls.saves).toEqual([])
+    expect(calls.confirms).toEqual([])
+  })
+
+  it('点击本页诊断标出对应块，不换页也不改清单或自动确认', async () => {
+    const calls = serve(regionV2Detail({
+      diagnostics: [{ code: 'touching_edge', severity: 'warning', block_id: 'b1', page_no: 1, rect: [100, 200, 800, 400], question_keys: ['q1'], token: WARNING_TOKEN }],
+    }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    expect(screen.queryByText('诊断定位')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /touching_edge · q1 · 第 1 页 · 定位到原页/ }))
+    expect(screen.getByRole('button', { name: '第 1 页' })).toHaveAttribute('aria-pressed', 'true')
+    const marked = screen.getByRole('button', { name: /^b1\b.*text/ })
+    expect(marked).toHaveAttribute('aria-current', 'true')
+    expect(marked).toHaveTextContent('诊断定位')
+    expect(screen.getByText('1. 原始 OCR 文本')).toBeInTheDocument()
+    expect(calls.saves).toEqual([])
+    expect(calls.confirms).toEqual([])
+  })
+
+  it('没有页码的硬错误不可点、说明无法定位，也不改变当前页', async () => {
+    const calls = serve(regionV2Detail({
+      hard_errors: [{ code: 'unknown_block_override', severity: 'error', block_id: 'ghost', page_no: null, question_keys: [], token: 'hard-no-page' }],
+    }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    expect(screen.queryByRole('button', { name: /unknown_block_override/ })).not.toBeInTheDocument()
+    await user.click(screen.getByText(/ghost · unknown_block_override · 缺少可定位页码或块 ID，无法定位到原页/))
+    expect(screen.getByRole('button', { name: '第 1 页' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('heading', { name: '原页与块证据 · 第 1 页' })).toBeInTheDocument()
+    expect(screen.queryByText('诊断定位')).not.toBeInTheDocument()
+    expect(calls.saves).toEqual([])
+    expect(calls.confirms).toEqual([])
+  })
 })

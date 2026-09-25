@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   confirmImportRegions, getImportRegions, isRegionDetailV2, reopenImportRegions, saveImportRegions,
-  type RegionDetailDto, type RegionDetailV2Dto, type RegionManifestV2Dto,
+  type RegionDetailDto, type RegionDetailV2Dto, type RegionDiagnosticDto, type RegionManifestV2Dto,
 } from '@/lib/api'
 import type { CropNotice } from './CropReviewWorkspace'
 import { RegionBundlePreview } from './RegionBundlePreview'
@@ -24,6 +24,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   const [page, setPage] = useState(initialDetail.coverage_pages[0] ?? 1)
   const [selectedKey, setSelectedKey] = useState(initialDetail.questions[0]?.question_key ?? '')
   const [reviewedPages, setReviewedPages] = useState<number[]>([])
+  const [focusBlockId, setFocusBlockId] = useState('')
   const [acceptedWarnings, setAcceptedWarnings] = useState<Record<string, boolean>>({})
   const [warningReasons, setWarningReasons] = useState<Record<string, string>>({})
   const [assets, setAssets] = useState<Record<string, RegionAssetStatus>>({})
@@ -94,6 +95,11 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     setDraft(next)
     clearReviewChecks()
     setNotice(null)
+  }
+  // 只切换原页并标出定位块；不写草稿、不确认、不改变清单数据。
+  function locate(blockId: string, pageNo: number) {
+    setPage(pageNo)
+    setFocusBlockId(blockId)
   }
   const assetStatus = useCallback((key: string, state: RegionAssetStatus) => {
     if (!active.current || activeRevision.current !== detail.revision) return
@@ -219,7 +225,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         reviewed={reviewedPages.includes(page)} onReviewed={(value, checked) => {
           if (locked || dirty || operation !== null || assets[`page:${value}`] !== 'ready' || !coverage.includes(value)) return
           setReviewedPages((previous) => checked ? [...new Set([...previous, value])] : previous.filter((item) => item !== value))
-        }} onAssetStatus={assetStatus} onChange={changeDraft} />
+        }} onAssetStatus={assetStatus} onChange={changeDraft} focusBlockId={focusBlockId} onLocate={locate} />
       <RegionManifestEditor draft={draft} blocks={detail.blocks} page={page} pageCount={detail.page_count} readOnly={readOnly} selectedKey={questionKey}
         onSelect={setSelectedKey} onChange={changeDraft} onError={(text) => setNotice({ kind: 'error', text })} />
       <RegionBundlePreview key={`${assetGeneration}:${detail.job_id}:${detail.revision}:${questionKey}:${detail.draft_bundle_hashes[questionKey] ?? ''}`}
@@ -230,7 +236,12 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       <h2 className="font-semibold">上次保存的服务端校验结果</h2>
       <p className="text-xs text-slate-500">本地修改不会清除这里的硬错误。保存后才更新 valid、errors 与材料 hash。</p>
       {!hard ? <p className="text-sm text-emerald-800">当前保存版本无硬错误。</p> : <ul className="space-y-1 text-xs text-red-700">
-        {detail.hard_errors.map((issue, index) => <li key={`hard:${index}`}>{issue.block_id} · {issue.code} · 第 {issue.page_no ?? '未知'} 页</li>)}
+        {detail.hard_errors.map((issue, index) => {
+          const target = locateTarget(issue, detail.page_count)
+          return <li key={`hard:${index}`}>{target
+            ? <button type="button" onClick={() => locate(target.blockId, target.page)} className="underline">{target.blockId} · {issue.code} · 第 {target.page} 页 · 定位到原页</button>
+            : <span>{issue.block_id || '无块 ID'} · {issue.code} · 缺少可定位页码或块 ID，无法定位到原页</span>}</li>
+        })}
         {serverErrors.map((issue, index) => <li key={`error:${index}`}>{issue.question_key} · {issue.code}</li>)}
         {detail.questions.filter((q) => !q.valid && !q.errors.length).map((q) => <li key={q.question_key}>{q.question_key} · 无效裁剪</li>)}
       </ul>}
@@ -269,3 +280,9 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
 
 function snapshot(draft: RegionManifestV2Dto): string { return JSON.stringify(manifestForSave(draft)) }
 function hasHash(value: unknown): value is string { return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value) }
+
+function locateTarget(issue: RegionDiagnosticDto, pageCount: number): { blockId: string; page: number } | null {
+  const { block_id: blockId, page_no: pageNo } = issue
+  if (!blockId || typeof pageNo !== 'number' || !Number.isInteger(pageNo) || pageNo < 1 || pageNo > pageCount) return null
+  return { blockId, page: pageNo }
+}

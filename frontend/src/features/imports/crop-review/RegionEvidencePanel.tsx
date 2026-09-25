@@ -2,14 +2,14 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { getImportPagePreview, type RegionBlockDto, type RegionBlockOverrideDto, type RegionDetailV2Dto, type RegionManifestV2Dto } from '@/lib/api'
+import { getImportPagePreview, type RegionBlockDto, type RegionBlockOverrideDto, type RegionDetailV2Dto, type RegionDiagnosticDto, type RegionManifestV2Dto } from '@/lib/api'
 import { RegionRectFields } from './RegionRectFields'
 import { upsertBlockOverride } from './regionV2Draft'
 import { useRegionAsset, type RegionAssetStatus } from './useRegionAsset'
 
 const BLOCK_ROLES = ['question_start', 'question_body', 'option', 'subquestion', 'figure', 'table', 'answer', 'solution', 'material', 'structure', 'page_furniture', 'unknown']
 
-export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisabled, reviewed, onReviewed, onAssetStatus, onChange }: {
+export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisabled, reviewed, onReviewed, onAssetStatus, onChange, focusBlockId, onLocate }: {
   detail: RegionDetailV2Dto
   draft: RegionManifestV2Dto
   page: number
@@ -19,6 +19,9 @@ export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisab
   onReviewed: (page: number, checked: boolean) => void
   onAssetStatus: (key: string, status: RegionAssetStatus) => void
   onChange: (draft: RegionManifestV2Dto) => void
+  /** 点击诊断定位后要标出的块；空串表示当前没有定位目标。 */
+  focusBlockId: string
+  onLocate: (blockId: string, pageNo: number) => void
 }) {
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
@@ -61,16 +64,24 @@ export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisab
     </div>
     <div className="max-h-52 space-y-1 overflow-auto" aria-label="证据块列表">
       {blocks.map((block) => <button key={block.id} type="button" onClick={() => setBlockId(block.id)} aria-pressed={selected?.id === block.id}
-        className={`w-full rounded border p-2 text-left text-xs ${selected?.id === block.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200'}`}>
+        aria-current={block.id === focusBlockId ? 'true' : undefined}
+        className={`w-full rounded border p-2 text-left text-xs ${selected?.id === block.id ? 'border-blue-500 bg-blue-50' : 'border-slate-200'} ${block.id === focusBlockId ? 'ring-2 ring-red-500' : ''}`}>
         <strong>{block.id}</strong> · {block.kind} · {blockOwnership(draft, block.id).label}{hardIds.has(block.id) ? ' · 硬错误' : ''}
+        {block.id === focusBlockId ? <span className="ml-1 rounded bg-red-100 px-1 text-red-700">诊断定位</span> : null}
       </button>)}
       {!blocks.length ? <p className="text-xs text-slate-500">本页没有匹配的块证据。</p> : null}
     </div>
     {selected ? <BlockEditor key={`${page}:${selected.id}`} block={selected} draft={draft} readOnly={readOnly} onChange={onChange} /> : null}
     <ul className="space-y-1 text-xs">
-      {detail.diagnostics.filter((issue) => issue.page_no === page).map((issue, index) => <li key={issue.token ?? `${issue.block_id}:${index}`} className={issue.severity === 'error' ? 'text-red-700' : 'text-amber-800'}>
-        {issue.severity} · {issue.block_id} · {issue.code} · {(issue.question_keys ?? []).join('、')}
-      </li>)}
+      {detail.diagnostics.filter((issue) => issue.page_no === page).map((issue, index) => {
+        const target = locateTarget(issue, detail.page_count)
+        const label = `${issue.severity} · ${issue.block_id || '无块 ID'} · ${issue.code} · ${(issue.question_keys ?? []).join('、')}`
+        return <li key={issue.token ?? `${issue.block_id}:${index}`} className={issue.severity === 'error' ? 'text-red-700' : 'text-amber-800'}>
+          {target
+            ? <button type="button" className="underline" onClick={() => onLocate(target.blockId, target.page)}>{label} · 第 {target.page} 页 · 定位到原页</button>
+            : <span>{label} · 缺少可定位页码或块 ID，无法定位到原页</span>}
+        </li>
+      })}
     </ul>
     <details className="text-xs text-slate-600"><summary className="cursor-pointer">本页片段追溯（只读）</summary>
       <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(detail.part_evidence.filter((item) => item.page_no === page), null, 2)}</pre>
@@ -178,4 +189,10 @@ function rectStyle(rect: readonly number[]): CSSProperties {
 function pageAspect(detail: RegionDetailV2Dto, page: number): number {
   const size = detail.pages.find((item) => item.page_no === page)
   return size?.width && size?.height && size.width > 0 && size.height > 0 ? size.width / size.height : 3 / 4
+}
+
+function locateTarget(issue: RegionDiagnosticDto, pageCount: number): { blockId: string; page: number } | null {
+  const { block_id: blockId, page_no: pageNo } = issue
+  if (!blockId || typeof pageNo !== 'number' || !Number.isInteger(pageNo) || pageNo < 1 || pageNo > pageCount) return null
+  return { blockId, page: pageNo }
 }
