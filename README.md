@@ -50,11 +50,15 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 ├── docs/                             # 项目文档中心
 │   ├── architecture/                 # 架构与模块边界说明
 │   ├── decisions/                    # 架构决策记录
-│   ├── design/                       # 详细设计文档
+│   ├── design/                       # 模块参考与既有设计
+│   ├── engineering/standards/        # 长期工程规范
 │   ├── guides/                       # 使用指南和联调指南
-│   ├── planning/                     # 阶段计划和实施路线
+│   ├── planning/                     # 路线图、阶段规划与既有专题
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
+│   ├── superpowers/                  # 设计与计划归档，插件按需使用
+│   │   ├── specs/                    # 新建独立功能设计
+│   │   └── plans/                    # 对应实施计划
 │   └── 教训账本.md                    # 已验证问题和规避规则
 ├── scripts/                          # 原生环境、基础设施、集成栈与 ZJW 工具
 ├── storage/                          # 项目级本地数据与导入产物
@@ -64,6 +68,8 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 ├── .github/                          # CI 工作流
 └── .vscode/                          # VS Code 工作区配置
 ```
+
+新建独立功能设计、实施计划和实际报告分别归档到 `docs/superpowers/specs/`、`docs/superpowers/plans/` 和 `docs/reports/`；已有文档默认原位维护，不自动搬迁或复制。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/decisions/0009-停用-trellis-与-superpowers-约束.md)。
 
 ## 环境要求
 
