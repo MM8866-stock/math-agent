@@ -175,6 +175,44 @@ export function figureAssetKey(figure: Pick<SourceFigureAssetDto, 'artifact_id' 
   return figure.artifact_id || figure.figure_id || 'missing'
 }
 
+export type ImageDecodeOutcome = 'decoded' | 'failed' | 'unsupported'
+
+/**
+ * 用浏览器 Image 解码同一个 blob URL，确认这张图真的能显示。
+ *
+ * 参数:
+ * url: 由取回的 Blob 创建的对象 URL。
+ *
+ * 返回:
+ * decoded → 浏览器解出了这张图；
+ * failed → 浏览器明确报告解码失败，调用方必须保持不可批准；
+ * unsupported → 当前环境没有 Image.decode（例如测试用的 jsdom），
+ * 这时既不把它当成已解码，也不当成解码失败，只保留 <img> onError 的兜底。
+ */
+export async function probeImageDecodes(url: string): Promise<ImageDecodeOutcome> {
+  if (typeof Image !== 'function') return 'unsupported'
+  const image = new Image()
+  if (typeof image.decode !== 'function') return 'unsupported'
+  image.src = url
+  try {
+    await image.decode()
+    return 'decoded'
+  } catch {
+    return 'failed'
+  }
+}
+
+/** 解码失败的原因文案；单题的 onError 和批量预检共用同一句。 */
+export const PART_IMAGE_PROBLEM = '有片段图像没有解码成功，不能据此通过。'
+export const PAGE_IMAGE_PROBLEM = '有原页图像没有解码成功，不能据此通过。'
+export const FIGURE_IMAGE_PROBLEM = '有配图图像没有解码成功，不能据此通过。'
+
+async function imagesDecode(urls: readonly string[]): Promise<boolean> {
+  if (!urls.length) return true
+  const outcomes = await Promise.all(urls.map((url) => probeImageDecodes(url)))
+  return !outcomes.includes('failed')
+}
+
 /**
  * 配图只从服务端给出的受控路径加载。
  *
@@ -276,6 +314,16 @@ export async function loadSourceMaterials(
         if (signal.aborted) throw figureError
         issues.push(`配图 ${figureLabel(figure)} 的图像没有加载，不能据此通过。`)
       }
+    }
+    // 光有 HTTP 200 不够：同一个 Blob 要让浏览器真的解出图像，才有资格批准。
+    const decodeChecks: Array<{ urls: readonly string[]; message: string }> = [
+      { urls: Object.values(partUrls), message: PART_IMAGE_PROBLEM },
+      { urls: Object.values(pageUrls), message: PAGE_IMAGE_PROBLEM },
+      { urls: Object.values(figureUrls), message: FIGURE_IMAGE_PROBLEM },
+    ]
+    for (const check of decodeChecks) {
+      if (await imagesDecode(check.urls)) continue
+      issues.push(check.message)
     }
     const missingPage = comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])
     if (missingPage) issues.push('有确认片段缺少对应原页，不能据此通过。')

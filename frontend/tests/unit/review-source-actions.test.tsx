@@ -91,6 +91,18 @@ async function submitSupplement(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: '提交补图' }))
 }
 
+/** 让测试环境表现得像"浏览器确认这张图解不出来"，单题和批量走同一条解码门禁。 */
+function installFailedImageDecode() {
+  Object.defineProperty(window.Image.prototype, 'decode', {
+    configurable: true,
+    value: () => Promise.reject(new Error('image decode failed')),
+  })
+}
+
+function restoreImageDecode() {
+  delete (window.Image.prototype as { decode?: unknown }).decode
+}
+
 describe('第二次审核动作', () => {
   let contentHash = CONTENT
   const calls: Array<{ method: string; url: string; body: unknown }> = []
@@ -614,5 +626,27 @@ describe('第二次审核动作', () => {
     expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
     expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
     expect(screen.getAllByRole('alert').length).toBeGreaterThan(0)
+  })
+
+  it('图片解码失败时批量通过也必须被拦下', async () => {
+    const user = userEvent.setup()
+    installFailedImageDecode()
+    try {
+      render(<ReviewWorkbench />)
+
+      expect((await screen.findAllByText('有片段图像没有解码成功，不能据此通过。')).length).toBeGreaterThan(0)
+      expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+
+      await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
+      await user.click(await screen.findByRole('checkbox', { name: /2026年徐汇期末/ }))
+      await user.click(screen.getByRole('button', { name: '批量通过' }))
+
+      expect(await screen.findByText(/确认材料没有就绪/)).toBeVisible()
+      expect(screen.getByText(/有片段图像没有解码成功/)).toBeVisible()
+      expect(screen.getByRole('button', { name: '确认通过' })).toBeDisabled()
+      expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(false)
+    } finally {
+      restoreImageDecode()
+    }
   })
 })

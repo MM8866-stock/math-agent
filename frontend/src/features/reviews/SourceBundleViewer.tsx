@@ -7,9 +7,12 @@ import { toErrorView } from '@/lib/view-models/errors'
 import {
   fieldLabel,
   figureAssetKey,
+  FIGURE_IMAGE_PROBLEM,
   loadSourceMaterials,
+  PAGE_IMAGE_PROBLEM,
   pageRectFromImageBox,
   partRect,
+  PART_IMAGE_PROBLEM,
   rectWithinPart,
   roleLabel,
   shortHash,
@@ -243,10 +246,7 @@ export function selectedPart(parts: SourceComparisonPartDto[], pickedPartId: str
 
 const REOPEN_CROP = '这个范围超出了已确认片段。请回到第一次裁剪审核重开，当前页不会修改原确认包。'
 
-// 图片解码失败要撤销 ready，并且不能因为换一张图片就悄悄恢复。
-const PART_IMAGE_PROBLEM = '有片段图像没有解码成功，不能据此通过。'
-const PAGE_IMAGE_PROBLEM = '有原页图像没有解码成功，不能据此通过。'
-const FIGURE_IMAGE_PROBLEM = '有配图图像没有解码成功，不能据此通过。'
+// 图片解码失败要撤销 ready，并且不能因为换一张图片就悄悄恢复；文案和加载器里的解码门禁共用一份。
 
 function PartSupplement({
   part,
