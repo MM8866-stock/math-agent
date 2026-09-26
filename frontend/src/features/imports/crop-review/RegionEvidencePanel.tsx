@@ -9,7 +9,9 @@ import { useRegionAsset, type RegionAssetStatus } from './useRegionAsset'
 
 const BLOCK_ROLES = ['question_start', 'question_body', 'option', 'subquestion', 'figure', 'table', 'answer', 'solution', 'material', 'structure', 'page_furniture', 'unknown']
 
-export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisabled, reviewed, onReviewed, onAssetStatus, onChange, focusBlockId, onLocate }: {
+export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisabled, reviewed, onReviewed, onAssetStatus, onChange, focusBlockId, onLocate, embedded = false }: {
+  /** 嵌在高级区时原页已由主画布展示，这里只保留块列表与块覆盖编辑。 */
+  embedded?: boolean
   detail: RegionDetailV2Dto
   draft: RegionManifestV2Dto
   page: number
@@ -67,9 +69,9 @@ export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisab
   return <section className="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="原页与块证据">
     <h2 className="font-semibold">原页与块证据 · 第 {page} 页</h2>
     <p className="text-xs text-slate-500">蓝框为当前草稿，橙色虚框为不可改写的原始证据；覆盖只记录人工修订，保存后以服务器重算为准。</p>
-    <OriginalPage key={`${detail.revision}:${page}`} jobId={detail.job_id} page={page} revision={detail.revision}
+    {embedded ? null : <OriginalPage key={`${detail.revision}:${page}`} jobId={detail.job_id} page={page} revision={detail.revision}
       declaredAspect={pageAspect(detail, page)} overlay={overlay} reviewed={reviewed} reviewDisabled={reviewDisabled}
-      onReviewed={onReviewed} onStatus={onAssetStatus} />
+      onReviewed={onReviewed} onStatus={onAssetStatus} />}
     <div className="grid grid-cols-2 gap-3">
       <label className="text-xs text-slate-600">块筛选
         <select aria-label="块筛选" value={filter} onChange={(event) => setFilter(event.target.value)} className="mt-1 w-full rounded border p-2">

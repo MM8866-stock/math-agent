@@ -258,6 +258,48 @@ export function deleteQuestion(draft: RegionManifestV2Dto, key: string, reason: 
   return excludeUnused(next, deleted.parts.filter((part) => !part.material_key), reason)
 }
 
+const TEXT_ROLES = new Set(['question', 'continuation'])
+
+/** 同一题本页可合并的文字片段（题干/续段，不含共享材料、图表、答案解析）。 */
+export function mergeablePageParts(question: RegionQuestionV2Dto, page: number): RegionPartV2Dto[] {
+  return question.parts.filter((part) => !part.material_key && part.page_no === page && TEXT_ROLES.has(part.role))
+}
+
+/**
+ * 把一题在本页的多个文字片段合成一个外接框。
+ * 新框是替代原块的手工片段（replaces_block_ids），服务端据此丢弃原块片段并校验新框盖住原块。
+ */
+export function mergePageParts(draft: RegionManifestV2Dto, key: string, page: number, reason: string): RegionManifestV2Dto {
+  requireReason(reason)
+  const next = structuredClone(draft)
+  const question = next.questions.find((q) => q.question_key === key)
+  if (!question) return draft
+  const targets = mergeablePageParts(question, page)
+  const first = targets[0]
+  if (!first || targets.length < 2) return draft
+  const replaces = [...new Set(targets.flatMap((part) => [...part.block_ids, ...(part.replaces_block_ids ?? [])]))]
+  if (replaces.length > 40) throw new Error('合并涉及的原块超过 40 个，请分几次合并。')
+  const union = [
+    Math.min(...targets.map((part) => part.rect[0] ?? 1000)), Math.min(...targets.map((part) => part.rect[1] ?? 1000)),
+    Math.max(...targets.map((part) => part.rect[2] ?? 0)), Math.max(...targets.map((part) => part.rect[3] ?? 0)),
+  ]
+  const merged: RegionPartV2Dto = {
+    part_id: createManualRegion({ page, x: 0, y: 0, width: 1, height: 1 }, allIds(next)).id,
+    page_no: page, rect: quantizeRegionRect(union), role: targets.some((part) => part.role === 'question') ? 'question' : 'continuation',
+    source: 'manual_region', block_ids: replaces, column: first.column, reason: reason.trim(), replaces_block_ids: replaces,
+  }
+  const ids = new Set(targets.map((part) => part.part_id))
+  const position = question.parts.indexOf(first)
+  const kept = question.parts.filter((part) => !ids.has(part.part_id))
+  kept.splice(position, 0, merged)
+  question.parts = kept
+  question.reviewed = false
+  next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'question' && region.owner_key === key && ids.has(region.manual_id)))
+  next.manual_regions.push(manualFromPart(merged, 'question', key))
+  syncStatuses(question)
+  return next
+}
+
 export function upsertBlockOverride(draft: RegionManifestV2Dto, override: RegionBlockOverrideDto): RegionManifestV2Dto {
   const found = draft.block_overrides.some((item) => item.block_id === override.block_id)
   return {

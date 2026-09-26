@@ -331,6 +331,14 @@ export async function getImportPagePreview(jobId: string, pageNo: number, signal
   return data
 }
 
+/** 保存版本的逐题裁剪预览（按片段序号）；bundle_hash 与 revision 不匹配时服务端返回冲突。 */
+export async function getImportRegionPreview(jobId: string, questionKey: string, part: number, bundleHash: string, revision: number, signal?: AbortSignal) {
+  const { data } = await api.get<Blob>(`/imports/${encodeURIComponent(jobId)}/regions/${encodeURIComponent(questionKey)}/preview`, {
+    params: definedParams({ part, revision, bundle_hash: bundleHash }), responseType: 'blob', signal,
+  })
+  return data
+}
+
 export async function reopenImportRegions(jobId: string, expectedRevision: number) {
   const { data } = await api.post<RegionDetailDto>(`/imports/${jobId}/regions/reopen`, { expected_revision: expectedRevision })
   return data
