@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.services.safe_http import SystemPublicResolver
+from app.services.safe_http import SystemPublicResolver, resolve_public_https_target
 
 
 class RecordingResolver:
@@ -141,3 +141,40 @@ async def test_system_resolver_does_not_treat_public_ipv6_as_clash_fake_ip(monke
 
     assert addresses == ("2400:3200::1",)
     assert fallback.calls == []
+
+
+@pytest.mark.asyncio
+async def test_mixed_fake_and_public_system_answer_is_not_rescued_by_fallback(monkeypatch):
+    """假 IP 与真实公网 IP 混合时不得回退 DoH，整组结果须经公网校验并被拒绝。
+
+    防回归：若把「全部是假 IP」误改为「任一是假 IP」，这里会回退 DoH 而通过校验。
+    """
+
+    fallback = RecordingResolver(("93.184.216.34",))
+    resolver = SystemPublicResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        return ("198.18.0.9", "2400:3200::1")
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    with pytest.raises(ValueError, match="public_addresses"):
+        await resolve_public_https_target("https://mixed-fake.example.com/x", resolver=resolver)
+    assert fallback.calls == []
+
+
+@pytest.mark.asyncio
+async def test_private_address_from_doh_fallback_is_still_rejected(monkeypatch):
+    """回退 DoH 后返回的私网地址仍须被公网校验拒绝，回退不是 SSRF 豁免。"""
+
+    fallback = RecordingResolver(("10.0.0.8",))
+    resolver = SystemPublicResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        return ("2001:2::75",)
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    with pytest.raises(ValueError, match="public_addresses"):
+        await resolve_public_https_target("https://doh-private.example.com/x", resolver=resolver)
+    assert fallback.calls == [("doh-private.example.com", 443)]
