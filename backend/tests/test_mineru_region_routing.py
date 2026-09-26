@@ -239,6 +239,67 @@ def test_region_layout_rejects_bare_image_name_missing_from_every_asset_dir(tmp_
 
     assert raised.value.code == "MINERU_OUTPUT_INCOMPLETE"
 
+def _bare_image_result(root, copies: dict[str, bytes]) -> MinerUResult:
+    """构造 layout.json 只引用裸文件名 p1.png、同名文件分布在给定目录下的产物。"""
+
+    root.mkdir(parents=True)
+    for directory, content in copies.items():
+        (root / directory).mkdir(exist_ok=True)
+        (root / directory / "p1.png").write_bytes(content)
+    (root / "full.md").write_text("题干", encoding="utf-8")
+    (root / "content_list.json").write_text('[{"page_idx": 0}]', encoding="utf-8")
+    (root / "layout.json").write_text(
+        json.dumps(
+            {
+                "_version_name": "3.4.4",
+                "_backend": "hybrid",
+                "pdf_info": [
+                    {
+                        "page_idx": 0,
+                        "page_size": [10, 20],
+                        "para_blocks": [{"image_path": "p1.png"}],
+                        "discarded_blocks": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return MinerUResult(
+        batch_id="batch",
+        markdown_path=root / "full.md",
+        content_list_path=root / "content_list.json",
+        asset_dir=root,
+    )
+
+
+def test_region_layout_rejects_bare_image_name_with_conflicting_copies(tmp_path):
+    """同名裸引用在 images/ 与 pages/ 下内容不同，无法唯一对应，须报歧义而不是取第一个。"""
+
+    result = _bare_image_result(tmp_path / "out", {"images": b"png-a", "pages": b"png-b"})
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_region_mineru_output(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_OUTPUT_AMBIGUOUS"
+
+
+def test_region_layout_accepts_bare_image_name_with_identical_copies(tmp_path):
+    """多个目录下是同一份内容时对应关系唯一，不算歧义。"""
+
+    result = _bare_image_result(tmp_path / "out", {"images": b"png", "pages": b"png"})
+
+    summary = validate_region_mineru_output(result, pdf_page_count=1)
+
+    assert summary["image_count"] == 1
+
+
+def test_mineru_region_pipeline_is_disabled_by_default():
+    """字段默认值必须是关闭；只看代码默认，不读本机 .env。"""
+
+    assert type(settings).model_fields["MINERU_REGION_ENABLED"].default is False
+
+
 
 def test_region_layout_rejects_incomplete_structure_without_guessing(tmp_path):
     root = tmp_path / "out"

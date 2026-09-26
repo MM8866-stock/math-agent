@@ -229,14 +229,27 @@ def _safe_asset(asset_dir: Path, reference: str) -> None:
     ):
         raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用路径不安全")
     root = asset_dir.resolve()
+    found: list[Path] = []
     for candidate in _asset_candidates(asset_dir, relative):
         if candidate.is_symlink() or not candidate.is_file():
             continue
         resolved = candidate.resolve()
         if root != resolved and root not in resolved.parents:
             raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用越界")
-        return
-    raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片资产不存在或不是普通文件")
+        found.append(resolved)
+    if not found:
+        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片资产不存在或不是普通文件")
+    # 裸文件名可能在多个资产目录下各有一份；内容不同就无法唯一对应，不按目录顺序猜。
+    if len({_file_digest(path) for path in found}) > 1:
+        raise _local_error("MINERU_OUTPUT_AMBIGUOUS", "MinerU 图片引用对应多个内容不同的文件，未按目录猜测")
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _content_list_rank(name: str) -> int | None:
