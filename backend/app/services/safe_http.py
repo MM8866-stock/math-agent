@@ -15,7 +15,13 @@ import httpx
 
 
 _CLASH_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
-_CLASH_FAKE_IPV6_NETWORK = ipaddress.ip_network("fdfe:dcba:9876::/64")
+# IPv6 假 IP 网段随 Clash 发行版与配置而异：fdfe:dcba:9876::/64 是常见默认，Clash Verge
+# 在本机配置里用的是 2001:2::/64（其 fake-ip-range6）。这里只按网段识别「这是假 IP」，
+# 识别到就回退公开 DoH 取真实地址；「最终必须解析为公网地址」的判定不因此放宽。
+_CLASH_FAKE_IPV6_NETWORKS = (
+    ipaddress.ip_network("fdfe:dcba:9876::/64"),
+    ipaddress.ip_network("2001:2::/64"),
+)
 _CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query"
 _DOH_TIMEOUT_SECONDS = 10.0
 _DOH_MAX_RESPONSE_BYTES = 64 * 1024
@@ -150,10 +156,10 @@ def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
     except ValueError:
         return False
     return all(
-        (
-            address.version == 4 and address in _CLASH_FAKE_IP_NETWORK
-        ) or (
-            address.version == 6 and address in _CLASH_FAKE_IPV6_NETWORK
+        (address.version == 4 and address in _CLASH_FAKE_IP_NETWORK)
+        or (
+            address.version == 6
+            and any(address in network for network in _CLASH_FAKE_IPV6_NETWORKS)
         )
         for address in parsed
     )
