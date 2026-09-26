@@ -67,8 +67,9 @@ def test_confirm_request_keeps_legacy_body_and_accepts_review_fields():
     assert ReprocessRequest(mode="reparse").pipeline_version is None
 
 
-async def test_new_pipeline_stays_closed_until_the_setting_is_enabled():
-    assert settings.MINERU_REGION_ENABLED is False
+async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatch):
+    # 显式关闭：本机 .env 可能为验证真实链路而打开入口，用例不该依赖环境取值。
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(None, "vision_llm", version=PIPELINE_MINERU_REGION)
     legacy = await freeze_region_selection(None, None)

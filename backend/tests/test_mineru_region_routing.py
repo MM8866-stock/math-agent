@@ -161,6 +161,85 @@ def test_region_layout_validation_ignores_bad_formula_text(tmp_path):
     assert _select_content_list(root).name == "content_list.json"
 
 
+def test_region_layout_accepts_bare_image_name_that_lives_in_images_directory(tmp_path):
+    """MinerU 3.4.4 的 layout.json 只给裸图片文件名，文件实际解在 images/ 下。
+
+    同一批产物的 content_list 给的是 "images/<name>"；只按相对解包根目录解析时，
+    layout.json 的引用全部落空，真实任务会在 mineru 阶段直接失败
+    （实测：MINERU_OUTPUT_INCOMPLETE「MinerU 图片资产不存在或不是普通文件」）。
+    """
+
+    root = tmp_path / "out"
+    (root / "images").mkdir(parents=True)
+    (root / "images" / "p1.png").write_bytes(b"png")
+    (root / "full.md").write_text("题干", encoding="utf-8")
+    (root / "content_list.json").write_text('[{"page_idx": 0}]', encoding="utf-8")
+    (root / "layout.json").write_text(
+        json.dumps(
+            {
+                "_version_name": "3.4.4",
+                "_backend": "hybrid",
+                "pdf_info": [
+                    {
+                        "page_idx": 0,
+                        "page_size": [10, 20],
+                        "para_blocks": [{"image_path": "p1.png"}],
+                        "discarded_blocks": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = MinerUResult(
+        batch_id="batch",
+        markdown_path=root / "full.md",
+        content_list_path=root / "content_list.json",
+        asset_dir=root,
+    )
+
+    summary = validate_region_mineru_output(result, pdf_page_count=1)
+
+    assert summary["image_count"] == 1
+
+
+def test_region_layout_rejects_bare_image_name_missing_from_every_asset_dir(tmp_path):
+    """裸文件名在所有资产目录里都找不到时仍然显式失败，不静默丢图。"""
+
+    root = tmp_path / "out"
+    (root / "images").mkdir(parents=True)
+    (root / "full.md").write_text("题干", encoding="utf-8")
+    (root / "content_list.json").write_text('[{"page_idx": 0}]', encoding="utf-8")
+    (root / "layout.json").write_text(
+        json.dumps(
+            {
+                "_version_name": "3.4.4",
+                "_backend": "hybrid",
+                "pdf_info": [
+                    {
+                        "page_idx": 0,
+                        "page_size": [10, 20],
+                        "para_blocks": [{"image_path": "missing.png"}],
+                        "discarded_blocks": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = MinerUResult(
+        batch_id="batch",
+        markdown_path=root / "full.md",
+        content_list_path=root / "content_list.json",
+        asset_dir=root,
+    )
+
+    with pytest.raises(ImportStageError) as raised:
+        validate_region_mineru_output(result, pdf_page_count=1)
+
+    assert raised.value.code == "MINERU_OUTPUT_INCOMPLETE"
+
+
 def test_region_layout_rejects_incomplete_structure_without_guessing(tmp_path):
     root = tmp_path / "out"
     root.mkdir()
@@ -209,10 +288,11 @@ def test_reprocess_preserves_explicit_pipeline_and_rejects_markdown_resplit():
 
 
 @pytest.mark.asyncio
-async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled():
+async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled(monkeypatch):
+    # 显式关闭：本机 .env 可能为验证真实链路而打开入口，用例不该依赖环境取值。
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(object(), None, version=PIPELINE_MINERU_REGION)
-    assert settings.MINERU_REGION_ENABLED is False
     legacy = await freeze_region_selection(object(), None)
     assert legacy == {"pipeline_version": PIPELINE_LEGACY}
 

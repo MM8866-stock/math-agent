@@ -67,6 +67,10 @@ DEFAULT_ARTIFACT_VERSION = MINERU_ARTIFACT_VERSION
 MINERU_PROGRESS = Decimal("0.3000")
 ATTEMPT_LEASE_SECONDS = 600
 MAX_RAW_JSON_BYTES = 64 * 1024 * 1024
+# layout.json 可能只给裸图片文件名（MinerU 3.4.4/hybrid 实测如此），而实际文件解在
+# images/ 这类目录里；content_list 则给 "images/<name>"。两种形状都要能解析，解析不到
+# 仍然显式失败，不静默丢图。目录名与下载端的资产目录白名单保持一致。
+LAYOUT_ASSET_DIRECTORIES = ("images", "page_images", "pages")
 
 
 def _fd_content_factory(file_fd: int):
@@ -196,6 +200,24 @@ def _image_references(value: object) -> list[str]:
     return found
 
 
+def _asset_candidates(asset_dir: Path, relative: PurePosixPath) -> tuple[Path, ...]:
+    """按 MinerU 实际产物形状列出候选路径。
+
+    layout.json（3.4.4/hybrid 实测）里的 image_path 只有裸文件名，图片实际解在
+    images/ 下；同一批产物的 content_list 给的是 "images/<name>"。只按相对解包根目录
+    解析会让前者全部落空，于是整批产物被判成不完整。这里按「先按原样、再按已知资产
+    目录」的顺序找，找不到仍然显式失败。
+    """
+
+    candidates = [asset_dir.joinpath(*relative.parts)]
+    if len(relative.parts) == 1:
+        candidates.extend(
+            asset_dir / directory / relative.name
+            for directory in LAYOUT_ASSET_DIRECTORIES
+        )
+    return tuple(candidates)
+
+
 def _safe_asset(asset_dir: Path, reference: str) -> None:
     relative = PurePosixPath(reference.strip())
     if (
@@ -206,13 +228,15 @@ def _safe_asset(asset_dir: Path, reference: str) -> None:
         or ".." in relative.parts
     ):
         raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用路径不安全")
-    candidate = asset_dir.joinpath(*relative.parts)
-    if candidate.is_symlink() or not candidate.is_file():
-        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片资产不存在或不是普通文件")
     root = asset_dir.resolve()
-    resolved = candidate.resolve()
-    if root != resolved and root not in resolved.parents:
-        raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用越界")
+    for candidate in _asset_candidates(asset_dir, relative):
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        if root != resolved and root not in resolved.parents:
+            raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片引用越界")
+        return
+    raise _local_error("MINERU_OUTPUT_INCOMPLETE", "MinerU 图片资产不存在或不是普通文件")
 
 
 def _content_list_rank(name: str) -> int | None:
