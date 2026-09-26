@@ -328,6 +328,8 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   }
 
   const pageReady = assets[`page:${page}`] === 'ready'
+  /** 本页还有保存版本判定的待修题：修好并保存前不能声称“本页没问题”。 */
+  const pageBlocked = (pageErrors.get(page) ?? 0) > 0
   const selectedLabel = selectedQuestion ? questionLabel(selectedQuestion) : ''
   return <main className="mx-auto max-w-[1680px] space-y-3 p-4 pb-28 sm:px-6">
     <header className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -377,10 +379,10 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       <aside className="space-y-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-auto" aria-label="本页题目">
         <div className="flex items-center gap-2 rounded-lg border bg-white p-3">
           <div className="text-sm">
-            <p className="font-medium">本页 {pageQuestions.length} 道题{pageErrors.get(page) ? <span className="text-red-700"> · {pageErrors.get(page)} 道待修</span> : null}</p>
-            <p className="text-xs text-slate-500">{pageOk(page) ? '本页已核对' : '看过原页和右侧裁剪预览后点确认'}</p>
+            <p className="font-medium">本页 {pageQuestions.length} 道题{pageBlocked ? <span className="text-red-700"> · {pageErrors.get(page)} 道待修</span> : null}</p>
+            <p className="text-xs text-slate-500">{pageOk(page) ? '本页已核对' : pageBlocked ? '先修好本页待修题并保存，再逐页核对' : '看过原页和右侧裁剪预览后点确认'}</p>
           </div>
-          <button type="button" onClick={markPage} disabled={locked || !pageReady || pageOk(page) || !coverage.includes(page)}
+          <button type="button" onClick={markPage} disabled={locked || pageBlocked || !pageReady || pageOk(page) || !coverage.includes(page)}
             className="ml-auto rounded bg-emerald-600 px-3 py-2 text-sm text-white disabled:opacity-40">本页没问题，下一页</button>
         </div>
         <RegionQuestionList jobId={detail.job_id} revision={detail.revision} page={page} questions={pageQuestions} saved={saved}

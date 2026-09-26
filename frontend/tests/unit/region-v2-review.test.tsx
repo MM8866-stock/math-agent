@@ -257,8 +257,12 @@ describe('第一次人工裁剪审核', () => {
     expect(screen.getByText(/待修：框里混入了其他题的内容/)).toBeInTheDocument()
 
     await viewMaterial()
-    await reviewPage(user, 1)
+    await readyPage(1)
+    // 本页还有待修题（原页已成功加载，所以禁用只可能来自待修）：不许声称“本页没问题”。
+    expect(markButton()).toBeDisabled()
+    expect(screen.getByText(/先修好本页待修题并保存/)).toBeInTheDocument()
     await reviewPage(user, 2)
+    expect(screen.getByText(/已核对 1\/2 页/)).toBeInTheDocument()
     expect(screen.getByText(/还有 1 处待修/)).toBeInTheDocument()
     expect(confirmButton()).toBeDisabled()
     expect(calls.confirms).toEqual([])
