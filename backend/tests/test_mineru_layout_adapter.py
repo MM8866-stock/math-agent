@@ -119,8 +119,137 @@ def test_stray_span_moves_back_to_the_empty_block_on_the_next_page():
     assert [block["text"] for block in first] == ["A. 选项"]
     assert first[0]["rect"][1] >= 690  # 不在第 1 页页顶造框
     assert [block["text"] for block in second] == ["如图，跨页题干"]
-    assert any(item["code"] == "mineru_span_relocated" for item in result["diagnostics"])
+    relocated = next(item for item in result["diagnostics"] if item["code"] == "mineru_span_relocated")
+    assert relocated["severity"] == "warning"
     assert layout["pdf_info"][0]["para_blocks"][0]["lines"][0]["spans"][1]["content"] == "如图，跨页题干"  # 原产物不被改写
+
+
+def test_stray_span_is_not_relocated_into_an_oversized_host():
+    pdf, size = _two_page_pdf()
+    oversized_host = {"type": "text", "bbox": [20, 10, 250, 70], "lines": []}
+    layout = _layout([_page(0, size, [_mixed_bottom_block()]), _page(1, size, [oversized_host])])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves] == ["A. 选项", ""]
+    assert not any(item["code"] == "mineru_span_relocated" for item in result["diagnostics"])
+    assert any(
+        item["code"] == "mineru_span_outside_parent" and item["severity"] == "warning"
+        for item in result["diagnostics"]
+    )
+
+
+def test_stray_span_moves_to_a_unique_empty_text_leaf_on_the_same_page():
+    pdf, size = _two_page_pdf()
+    same_page_host = {"type": "text", "bbox": [25, 15, 220, 50], "lines": []}
+    layout = _layout([_page(0, size, [_mixed_bottom_block(), same_page_host]), _page(1, size, [])])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves if block["page_no"] == 1] == ["A. 选项", "如图，跨页题干"]
+    relocated = next(item for item in result["diagnostics"] if item["code"] == "mineru_span_relocated")
+    assert relocated["severity"] == "warning" and relocated["page_no"] == 1
+
+
+def test_stray_span_bbox_numeric_strings_are_normalized_before_comparison():
+    pdf, size = _two_page_pdf()
+    source = _block("text", [30, 280, 200, 300], spans=[
+        {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
+        {"bbox": ["30", "20", "210", "40"], "content": "如图，跨页题干"},
+    ])
+    empty_host = {"type": "text", "bbox": ["30", "20", "210", "40"], "lines": []}
+    layout = _layout([_page(0, size, [source]), _page(1, size, [empty_host])])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves if block["page_no"] == 2] == ["如图，跨页题干"]
+    assert any(item["code"] == "mineru_span_relocated" for item in result["diagnostics"])
+
+
+
+def test_multiple_same_page_hosts_prevent_fallback_to_the_next_page():
+    pdf, size = _two_page_pdf()
+    first_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
+    second_host = {"type": "title", "bbox": [30, 20, 210, 40], "lines": []}
+    next_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
+    layout = _layout([
+        _page(0, size, [_mixed_bottom_block(), first_host, second_host]),
+        _page(1, size, [next_host]),
+    ])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    assert [block["text"] for block in label_leaves(result)] == ["A. 选项", "", "", ""]
+    assert not any(item["code"] == "mineru_span_relocated" for item in result["diagnostics"])
+    assert any(item["code"] == "mineru_span_outside_parent" for item in result["diagnostics"])
+
+
+def test_strays_from_multiple_sources_can_share_one_empty_host():
+    pdf, size = _two_page_pdf()
+    first = _block("text", [30, 280, 200, 300], spans=[
+        {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
+        {"bbox": [30, 20, 210, 40], "content": "第一段"},
+    ])
+    second = _block("text", [40, 260, 220, 280], spans=[
+        {"bbox": [40, 260, 220, 280], "content": "B. 选项"},
+        {"bbox": [30, 20, 210, 40], "content": "第二段"},
+    ])
+    empty_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
+    layout = _layout([_page(0, size, [first, second]), _page(1, size, [empty_host])])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves if block["page_no"] == 2] == ["第一段第二段"]
+    assert len([item for item in result["diagnostics"] if item["code"] == "mineru_span_relocated"]) == 2
+
+
+def test_strays_from_one_source_can_move_to_same_and_following_page_hosts():
+    pdf, size = _two_page_pdf()
+    source = _block("text", [30, 280, 200, 300], spans=[
+        {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
+        {"bbox": [30, 20, 100, 40], "content": "本页题干"},
+        {"bbox": [120, 20, 210, 40], "content": "下一页题干"},
+    ])
+    local_host = {"type": "text", "bbox": [25, 15, 110, 45], "lines": []}
+    next_host = {"type": "text", "bbox": [115, 15, 220, 45], "lines": []}
+    layout = _layout([_page(0, size, [source, local_host]), _page(1, size, [next_host])])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves if block["page_no"] == 1] == ["A. 选项", "本页题干"]
+    assert [block["text"] for block in leaves if block["page_no"] == 2] == ["下一页题干"]
+    assert len([item for item in result["diagnostics"] if item["code"] == "mineru_span_relocated"]) == 2
+
+
+def test_nontext_stray_span_is_not_moved_into_an_empty_text_host():
+    pdf, size = _two_page_pdf()
+    source = _block("text", [30, 280, 200, 300], spans=[
+        {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
+        {"bbox": [30, 20, 210, 40], "type": "image", "image_path": "images/figure.jpg"},
+    ])
+    empty_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
+    layout = _layout([_page(0, size, [source]), _page(1, size, [empty_host])])
+
+    result = adapt_mineru_layout(layout, pdf)
+
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves] == ["A. 选项", ""]
+    assert leaves[1]["kind"] == "text" and leaves[1]["image"] is False and leaves[1]["asset_ref"] is None
+    assert not any(item["code"] == "mineru_span_relocated" for item in result["diagnostics"])
+    assert any(item["code"] == "mineru_span_outside_parent" for item in result["diagnostics"])
+    assert layout["pdf_info"][0]["para_blocks"][0]["lines"][0]["spans"][1]["image_path"] == "images/figure.jpg"
 
 
 def test_stray_span_without_a_unique_host_is_dropped_with_a_warning():

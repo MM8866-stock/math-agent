@@ -593,6 +593,9 @@ def _inside(outer, inner, tolerance: float = _SPAN_TOLERANCE) -> bool:
         and inner[2] <= outer[2] + tolerance and inner[3] <= outer[3] + tolerance
     )
 
+def _bbox_area(bbox: list[float]) -> float:
+    return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
+
 
 def _leaf_nodes(page: dict) -> list[dict]:
     nodes = []
@@ -609,67 +612,132 @@ def _leaf_nodes(page: dict) -> list[dict]:
 
 
 def _detach_stray_spans(pages: list, diagnostics: list[dict]) -> list:
-    """把落在父框外的 span 从父块摘下，不让它在本页造出错误题框。
-
-    实测 MinerU 3.4.4 会把下一页页顶的题干 span 串进上一页页底块，而下一页同坐标
-    只留一个空文本块。只有下一页恰有一个能完整容纳这些 span 的空文本块时才迁回，
-    否则丢弃并留警告交人工核对；绝不按 span 坐标在本页生成内容块。
-    """
+    """摘下父框外的 span；仅在唯一、尺寸相称的空文本叶块中保留越界文字。"""
 
     import copy
 
     pages = copy.deepcopy(pages)
+    stray_sources = []
     for page_index, page in enumerate(pages):
         if not isinstance(page, dict):
             continue
         for node in _leaf_nodes(page):
-            parent = node.get("bbox")
-            if not _finite_bbox(parent):
+            parent = _finite_bbox(node.get("bbox"))
+            if parent is None:
                 continue
             stray = []
             for line in node.get("lines") or []:
                 if not isinstance(line, dict):
                     continue
                 spans = [span for span in line.get("spans") or [] if isinstance(span, dict)]
-                outside = [span for span in spans if _finite_bbox(span.get("bbox")) and not _inside(parent, span["bbox"])]
+                outside = [
+                    (span, bbox)
+                    for span in spans
+                    if (bbox := _finite_bbox(span.get("bbox"))) is not None and not _inside(parent, bbox)
+                ]
                 if outside:
                     stray.extend(outside)
-                    line["spans"] = [span for span in spans if span not in outside]
+                    outside_ids = {id(span) for span, _bbox in outside}
+                    line["spans"] = [span for span in spans if id(span) not in outside_ids]
             if not stray:
                 continue
             node["lines"] = [line for line in node.get("lines") or [] if not isinstance(line, dict) or line.get("spans")]
-            union = _union(stray)
+            stray_sources.append({"page_index": page_index, "source": node, "strays": stray})
+
+    assignments = {}
+    unresolved_sources = set()
+    for record in stray_sources:
+        page_index = record["page_index"]
+        source = record["source"]
+        for span, bbox in record["strays"]:
+            if not _text_span(span):
+                unresolved_sources.add(id(source))
+                continue
+            local_hosts = _empty_text_hosts(pages[page_index], bbox, source)
             target = None
-            following = pages[page_index + 1] if page_index + 1 < len(pages) and isinstance(pages[page_index + 1], dict) else None
-            if following is not None:
-                hosts = [
-                    candidate for candidate in _leaf_nodes(following)
-                    if _finite_bbox(candidate.get("bbox")) and not _block_text(candidate)
-                    and str(candidate.get("type") or "text").lower() in {"text", "title"}
-                    and _inside(candidate["bbox"], union)
-                ]
-                target = hosts[0] if len(hosts) == 1 else None
-            if target is not None:
-                target["lines"] = [*(target.get("lines") or []), {"bbox": list(target["bbox"]), "spans": stray}]
-                diagnostics.append(_issue(
-                    "mineru_span_relocated", "info", page_no=page_index + 2,
-                    message="MinerU 把本页页顶文字串进了上一页页底块，已按坐标迁回本页空文本块",
-                ))
-            else:
-                diagnostics.append(_issue(
-                    "mineru_span_outside_parent", "warning", page_no=page_index + 1,
-                    message="MinerU 有文字坐标落在所属块外，已丢弃这段文字，请对照原页核对",
-                ))
+            target_page = page_index
+            if len(local_hosts) == 1:
+                target = local_hosts[0]
+            elif not local_hosts and page_index + 1 < len(pages) and isinstance(pages[page_index + 1], dict):
+                following_hosts = _empty_text_hosts(pages[page_index + 1], bbox, source)
+                if len(following_hosts) == 1:
+                    target = following_hosts[0]
+                    target_page = page_index + 1
+            if target is None:
+                unresolved_sources.add(id(source))
+                continue
+            key = (target_page, id(target))
+            assignments.setdefault(key, {"target": target, "items": []})["items"].append((record, span))
+
+    relocated = set()
+    for (target_page, _target_id), assignment in assignments.items():
+        target = assignment["target"]
+        items = assignment["items"]
+        spans = [span for _record, span in items]
+        union = _union(spans)
+        target_bbox = _finite_bbox(target.get("bbox"))
+        if (
+            target_bbox is None
+            or not _inside(target_bbox, union)
+            or _bbox_area(target_bbox) > 2 * _bbox_area(union) + _SPAN_HOST_AREA_TOLERANCE
+        ):
+            unresolved_sources.update(id(record["source"]) for record, _span in items)
+            continue
+        target["lines"] = [
+            *(target.get("lines") or []),
+            {"bbox": list(target["bbox"]), "spans": spans},
+        ]
+        for record, _span in items:
+            relocation = (id(record["source"]), target_page)
+            if relocation in relocated:
+                continue
+            relocated.add(relocation)
+            diagnostics.append(_issue(
+                "mineru_span_relocated", "warning", page_no=target_page + 1,
+                message="MinerU 越界文字已按坐标迁入唯一空文本叶块，请人工核对",
+            ))
+
+    for record in stray_sources:
+        if id(record["source"]) not in unresolved_sources:
+            continue
+        diagnostics.append(_issue(
+            "mineru_span_outside_parent", "warning", page_no=record["page_index"] + 1,
+            message="MinerU 有 span 坐标落在所属块外且没有唯一合适的空文本宿主，已丢弃，请对照原页核对",
+        ))
     return pages
 
+
+def _empty_text_hosts(page: dict, bbox: list[float], source: dict) -> list[dict]:
+    hosts = []
+    for candidate in _leaf_nodes(page):
+        candidate_bbox = _finite_bbox(candidate.get("bbox"))
+        if (
+            candidate is source
+            or candidate_bbox is None
+            or _block_text(candidate)
+            or str(candidate.get("type") or "text").lower() not in {"text", "title"}
+            or not _inside(candidate_bbox, bbox)
+        ):
+            continue
+        hosts.append(candidate)
+    return hosts
+
+
+_SPAN_HOST_AREA_TOLERANCE = 1.0
+
 def _vertical_rows(block: dict) -> list[list[dict]] | None:
-    spans = [span for span in _spans(block) if _finite_bbox(span.get("bbox"))]
+    spans = [
+        (span, bbox)
+        for span in _spans(block)
+        if (bbox := _finite_bbox(span.get("bbox"))) is not None
+    ]
     if len(spans) < 2:
         return None
-    spans.sort(key=lambda span: (span["bbox"][1], span["bbox"][0]))
-    rows = [[spans[0]]]
-    for span in spans[1:]:
-        if span["bbox"][1] >= rows[-1][-1]["bbox"][3] - 0.5:
+    spans.sort(key=lambda row: (row[1][1], row[1][0]))
+    rows = [[spans[0][0]]]
+    for span, bbox in spans[1:]:
+        previous_bbox = _finite_bbox(rows[-1][-1].get("bbox"))
+        if bbox[1] >= previous_bbox[3] - 0.5:
             rows.append([span])
         else:
             rows[-1].append(span)
@@ -677,7 +745,7 @@ def _vertical_rows(block: dict) -> list[list[dict]] | None:
 
 
 def _union(spans: list[dict]) -> list[float]:
-    boxes = [span["bbox"] for span in spans]
+    boxes = [box for span in spans if (box := _finite_bbox(span.get("bbox"))) is not None]
     return [
         min(box[0] for box in boxes),
         min(box[1] for box in boxes),
@@ -688,6 +756,14 @@ def _union(spans: list[dict]) -> list[float]:
 
 def _block_text(block: dict) -> str:
     return _span_text(_spans(block))
+
+def _text_span(span: dict) -> bool:
+    if span.get("image_path"):
+        return False
+    return any(
+        isinstance(span.get(field), str) and bool(span[field].strip())
+        for field in ("content", "html")
+    )
 
 
 def _span_text(spans: list[dict]) -> str:
