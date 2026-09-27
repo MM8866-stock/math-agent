@@ -224,7 +224,8 @@ def _mark_overlaps(questions: list[dict[str, Any]], *, ignore_material: bool = F
             if ignore_material and (part.get("role") == "material" or part.get("source") == "shared_material"):
                 continue
             for page_no, rect, other in placed:
-                if page_no == part["page_no"] and _overlap_ratio(rect, part["rect"]) > OVERLAP_RATIO:
+                # 同一题的配图与选项交叠是正常版面，只有跨题交叠才是归属冲突。
+                if other is not question and page_no == part["page_no"] and _overlap_ratio(rect, part["rect"]) > OVERLAP_RATIO:
                     conflict = True
                     if "overlap" not in other["errors"]:
                         other["errors"].append("overlap")

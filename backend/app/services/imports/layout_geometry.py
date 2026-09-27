@@ -296,7 +296,7 @@ def finite_rect(value: object) -> list[float] | None:
 REGION_SCHEMA_V2 = "question-regions-v2"
 _BODY_ROLES = {"question_start", "question_body", "option", "subquestion"}
 _GRAPHIC_ROLES = {"figure", "table"}
-_PART_RANK = {"material": 0, "question": 1, "continuation": 2, "figure": 3, "table": 4, "answer": 5, "solution": 6}
+_PART_RANK = {"material": 0, "question": 1, "continuation": 2, "figure": 3, "table": 4, "answer": 5, "solution": 6}  # 旧调用方兼容
 
 
 def build_question_regions(questions: list[dict], shared: list[dict], labels: dict[str, dict], blocks: list[dict]) -> tuple[dict, dict]:
@@ -399,6 +399,7 @@ def build_question_regions(questions: list[dict], shared: list[dict], labels: di
                 "code": "too_many_parts", "severity": "error", "block_id": question["question_key"],
                 "page_no": question["parts"][0]["page_no"], "question_keys": [question["question_key"]],
             })
+    diagnostics.extend(_interleaved_questions(leaves, labels, questions))
     stats = {
         "labelled_questions": len(manifest_questions),
         "rule_assigned_elements": len(rule_assigned),
@@ -538,7 +539,11 @@ def _same_channel(left: dict, right: dict) -> bool:
 def _near(outer: list[float], rect: list[float]) -> bool:
     gap_x = max(0.0, max(outer[0], rect[0]) - min(outer[2], rect[2]))
     gap_y = max(0.0, max(outer[1], rect[1]) - min(outer[3], rect[3]))
-    return gap_x <= 12 and gap_y <= 36
+    if gap_x <= 12 and gap_y <= 36:
+        return True
+    # 同一行的选项 A/B/C/D 横向间距大，但属于一行，合成一个片段。
+    overlap = min(outer[3], rect[3]) - max(outer[1], rect[1])
+    return overlap > 0.5 * min(outer[3] - outer[1], rect[3] - rect[1])
 
 
 def _fragment(group: list[dict], role: str, owner_key: str) -> dict:
@@ -562,8 +567,44 @@ def _mark_continuations(question_parts: dict[str, list[dict]]) -> None:
             part["role"] = "continuation"
 
 
+_PART_GROUP = {"material": 0, "answer": 2, "solution": 3}
+
+
 def _sort_parts(parts: list[dict]) -> list[dict]:
-    return sorted(parts, key=lambda part: (_PART_RANK.get(part["role"], 9), part["order"], part["page_no"]))
+    # 题面、续段和配图按页内阅读次序排列（裁剪与视觉识别都沿用此序）；
+    # 共享材料在前，答案和解析另作语义分组放最后。
+    return sorted(parts, key=lambda part: (_PART_GROUP.get(part["role"], 1), part["order"], part["page_no"]))
+
+
+def _interleaved_questions(leaves: list[dict], labels: dict[str, dict], questions: list[dict]) -> list[dict]:
+    """题面块在阅读序上跨过了别题的起点：多半是起点被放错位置，交人工核对。"""
+
+    starts: dict[str, dict] = {}
+    for block in leaves:
+        label = labels[block["id"]]
+        if label["owner_type"] == "question" and label["role"] == "question_start":
+            starts.setdefault(label["owner_key"], block)
+    issues = []
+    for question in questions:
+        key = question["question_key"]
+        own = [
+            block for block in leaves
+            if labels[block["id"]]["owner_type"] == "question" and labels[block["id"]]["owner_key"] == key
+            and labels[block["id"]]["role"] not in {"answer", "solution"}
+        ]
+        if len(own) < 2:
+            continue
+        first = min(own, key=lambda block: block.get("reading_order", 0))
+        last = max(block.get("reading_order", 0) for block in own)
+        if any(
+            other_key != key and first.get("reading_order", 0) < start.get("reading_order", 0) < last
+            for other_key, start in starts.items()
+        ):
+            issues.append({
+                "code": "question_interleaved", "severity": "warning", "block_id": first["id"],
+                "page_no": first["page_no"], "rect": first["rect"], "question_keys": [key],
+            })
+    return issues
 
 
 def _role_state(parts: list[dict], role: str) -> str:

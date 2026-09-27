@@ -207,3 +207,73 @@ def test_last_page_answer_table_does_not_swallow_the_next_question():
     assert parsed["questions"][1]["valid"] is False
     assert parsed["valid"] is False
     assert parsed["errors"] == [{"question_key": "q0002", "code": "content_cut"}]
+
+
+def _v3_leaf(block_id, rect, text="", kind="text"):
+    return {
+        "id": block_id, "block_id": block_id, "page_no": 1, "rect": rect, "text": text, "kind": kind,
+        "image": kind != "text", "column": 0, "zone": 0, "reading_order": 0, "label_input": True,
+    }
+
+
+def _v3_one_question(blocks, roles):
+    from app.services.imports.layout_labels import manifest_from_block_labels
+
+    payload = {
+        "schema_version": "question-block-labels-v3",
+        "questions": [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}],
+        "shared_materials": [],
+        "blocks": [
+            {"block_id": block["id"], "owner_type": "question", "owner_key": "q0001", "role": role}
+            for block, role in zip(blocks, roles)
+        ],
+    }
+    return manifest_from_block_labels(payload, blocks)
+
+
+def test_options_on_one_row_form_a_single_part():
+    blocks = [_v3_leaf("s", [60, 100, 900, 130], "1. 题干")] + [
+        _v3_leaf(f"o{i}", [100 + i * 200, 200, 200 + i * 200, 220], "A") for i in range(4)
+    ]
+    manifest, _extras = _v3_one_question(blocks, ["question_start", *["option"] * 4])
+    parts = manifest["questions"][0]["parts"]
+    assert [part["block_ids"] for part in parts] == [["s"], ["o0", "o1", "o2", "o3"]]
+
+
+def test_parts_follow_reading_order_not_role_rank():
+    blocks = [
+        _v3_leaf("s", [60, 100, 900, 140], "1. 题干"),
+        _v3_leaf("g", [600, 200, 900, 300], kind="figure"),
+        _v3_leaf("o", [60, 320, 500, 340], "A. B."),
+    ]
+    manifest, _extras = _v3_one_question(blocks, ["question_start", "figure", "option"])
+    parts = manifest["questions"][0]["parts"]
+    assert [part["block_ids"] for part in parts] == [["s"], ["g"], ["o"]]
+    assert [part["role"] for part in parts] == ["question", "figure", "continuation"]
+
+
+def test_overlap_only_conflicts_across_questions():
+    from app.services.imports.question_regions import parse_region_manifest
+
+    def part(part_id, rect, role="question", block="b"):
+        return {"part_id": part_id, "page_no": 1, "rect": rect, "role": role, "block_ids": [block], "source": "blocks", "column": 0}
+
+    def row(key, order, parts):
+        return {
+            "question_key": key, "source_order": order, "question_no": str(order), "confidence": 0.95,
+            "answer_status": "source_absent", "solution_status": "source_absent", "parts": parts,
+        }
+
+    same = parse_region_manifest({
+        "schema_version": "question-regions-v2",
+        "questions": [row("q0001", 1, [part("q0001p01", [60, 100, 900, 300]), part("q0001p02", [600, 150, 900, 320], "figure", "g")])],
+    }, page_count=1)
+    assert same["valid"] is True
+    across = parse_region_manifest({
+        "schema_version": "question-regions-v2",
+        "questions": [
+            row("q0001", 1, [part("q0001p01", [60, 100, 900, 300])]),
+            row("q0002", 2, [part("q0002p01", [60, 150, 900, 320], block="c")]),
+        ],
+    }, page_count=1)
+    assert across["valid"] is False
