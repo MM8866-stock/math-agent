@@ -174,6 +174,28 @@ describe('第一次人工裁剪审核', () => {
     expect(await screen.findByText(/已保存为修订 v2/)).toBeInTheDocument()
   })
 
+  it('已有题目超过 6 个片段时允许保存中间修订，但不允许确认', async () => {
+    const parts = Array.from({ length: 8 }, (_, index) => v2Part({
+      part_id: `q1p${index + 1}`, rect: [100, 100 + index * 80, 800, 150 + index * 80],
+      block_ids: [`b${index + 1}`],
+    }))
+    const calls = serve(regionV2Detail({
+      questions: [v2Question({ valid: false, errors: ['too_many_parts'], parts, draft_bundle_hash: null })],
+      draft_bundle_hashes: { q1: null },
+      errors: [{ question_key: 'q1', code: 'too_many_parts' }],
+    }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+
+    expect(screen.getByText(/题目 q1 需要 1–6 个片段/)).toBeInTheDocument()
+    expect(confirmButton()).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(calls.saves).toHaveLength(1))
+    expect(calls.saves[0]).toMatchObject({ expected_revision: 1, manifest: { questions: [expect.objectContaining({ parts: expect.arrayContaining([expect.objectContaining({ part_id: 'q1p8' })]) })] } })
+    expect(calls.confirms).toEqual([])
+  })
+
   it('用方向键微调题框会写入人工理由，并使该页核对失效、保存后也不自动恢复', async () => {
     const calls = serve()
     const user = userEvent.setup()

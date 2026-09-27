@@ -63,6 +63,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   const readOnly = locked || (operation !== null && operation !== 'save')
   const dirty = snapshot(draft) !== savedSnapshot
   const localIssues = v2LocalIssues(draft)
+  const saveIssues = v2LocalIssues(draft, true)
   const invalid = useMemo(() => invalidQuestionErrors(detail), [detail])
   const pageErrors = useMemo(() => errorCountByPage(detail, invalid), [detail, invalid])
   const colors = useMemo(() => new Map(draft.questions.map((q, index) => [q.question_key, questionColor(index)])), [draft.questions])
@@ -245,7 +246,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   const isCurrent = (ticket: number) => active.current && ticket === request.current
 
   async function save() {
-    if (locked || localIssues.length) return
+    if (locked || saveIssues.length) return
     const ticket = begin('save')
     if (ticket === null) return
     const editing = editVersion.current
@@ -425,7 +426,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     <footer className="fixed inset-x-0 bottom-0 z-40 border-t bg-white/95 px-4 py-3 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] backdrop-blur sm:px-6">
       <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-2">
         <button type="button" onClick={undo} disabled={locked || operation !== null || !history.length} className="rounded border px-3 py-2 text-sm disabled:opacity-40">撤销</button>
-        <button type="button" disabled={operation !== null || locked || localIssues.length > 0 || (!dirty && !missingHashes)} onClick={() => void save()}
+        <button type="button" disabled={operation !== null || locked || saveIssues.length > 0 || (!dirty && !missingHashes)} onClick={() => void save()}
           className="rounded border border-blue-500 px-3 py-2 text-sm text-blue-800 disabled:opacity-40">{operation === 'save' ? '保存中…' : dirty ? '保存修改' : '保存'}</button>
         <button type="button" disabled={operation !== null} onClick={() => dirty ? setDialog('refresh') : void refresh()} className="rounded border px-3 py-2 text-sm text-slate-600 disabled:opacity-40">刷新</button>
         <p className="min-w-0 flex-1 text-xs text-slate-600" aria-live="polite">

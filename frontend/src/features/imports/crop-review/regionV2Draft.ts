@@ -308,7 +308,8 @@ export function upsertBlockOverride(draft: RegionManifestV2Dto, override: Region
   }
 }
 
-export function v2LocalIssues(draft: RegionManifestV2Dto): string[] {
+/** allowOversizedQuestions 只用于保存中间修订；确认仍必须满足每题 1–6 片段。 */
+export function v2LocalIssues(draft: RegionManifestV2Dto, allowOversizedQuestions = false): string[] {
   const issues: string[] = []
   if (!draft.questions.length) issues.push('清单至少需要一道题。')
   if (draft.questions.length > 80) issues.push('题目数量不能超过 80。')
@@ -323,7 +324,7 @@ export function v2LocalIssues(draft: RegionManifestV2Dto): string[] {
     if (!validReason(item.reason, 80)) issues.push(`块 ${item.block_id} 需要具体的覆盖或排除理由（1–80 字）。`)
   })
   draft.questions.forEach((question) => {
-    if (!question.parts.length || question.parts.length > 6) issues.push(`题目 ${question.question_key} 需要 1–6 个片段。`)
+    if (!question.parts.length || (!allowOversizedQuestions && question.parts.length > 6)) issues.push(`题目 ${question.question_key} 需要 1–6 个片段。`)
     for (const [field, role] of [['answer_status', 'answer'], ['solution_status', 'solution']] as const) {
       if ((question[field] === 'linked') !== question.parts.some((part) => part.role === role)) issues.push(`题目 ${question.question_key} 的${role === 'answer' ? '答案' : '解析'}状态与片段角色不一致。`)
     }
