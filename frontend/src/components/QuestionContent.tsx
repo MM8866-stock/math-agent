@@ -71,28 +71,65 @@ export function questionFigures(value: unknown): QuestionFigure[] {
   })
 }
 
-function renderMath(text: string): ReactNode[] {
-  const pattern = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
-  const nodes: ReactNode[] = []
+export interface MathSegment {
+  kind: 'text' | 'math'
+  text: string
+}
+
+/** 公式分词的唯一规则：QuestionContent 渲染与分段编辑器共用，不复制第二份正则。 */
+function mathTokenPattern(): RegExp {
+  return /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
+}
+
+/**
+ * 按渲染规则把一整段来源文本切成文本段和原样保留的公式 token。
+ *
+ * 参数:
+ * text: 候选里的原始字符串（OCR Markdown 与 LaTeX 混排）。
+ *
+ * 返回:
+ * 与 renderMath 同一条分隔规则切出的段落，按原顺序排列；
+ * math 段的 text 是含分隔符的原 token，逐字节可直接拼回原字符串；
+ * 纯文本给一段 text；空串没有任何段落。
+ */
+export function splitMathSegments(text: string): MathSegment[] {
+  const segments: MathSegment[] = []
   let cursor = 0
 
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(mathTokenPattern())) {
     const index = match.index ?? 0
-    if (index > cursor) nodes.push(unescapePlainText(text.slice(cursor, index)))
-    const token = match[0]
+    if (index > cursor) segments.push({ kind: 'text', text: text.slice(cursor, index) })
+    segments.push({ kind: 'math', text: match[0] })
+    cursor = index + match[0].length
+  }
+  if (cursor < text.length) segments.push({ kind: 'text', text: text.slice(cursor) })
+  return segments
+}
+
+function renderMath(text: string): ReactNode[] {
+  const nodes: ReactNode[] = []
+  // cursor 是当前段落在原文里的起始位置，同时用作 React key，和改造前一致。
+  let cursor = 0
+
+  for (const segment of splitMathSegments(text)) {
+    if (segment.kind === 'text') {
+      nodes.push(unescapePlainText(segment.text))
+      cursor += segment.text.length
+      continue
+    }
+    const token = segment.text
     const block = token.startsWith('$$') || token.startsWith('\\[')
     const delimiterLength = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2
     const source = token.slice(delimiterLength, -delimiterLength)
     nodes.push(
       block ? (
-        <BlockMath key={`${index}-${token}`} math={source} renderError={() => <code>{token}</code>} />
+        <BlockMath key={`${cursor}-${token}`} math={source} renderError={() => <code>{token}</code>} />
       ) : (
-        <InlineMath key={`${index}-${token}`} math={source} renderError={() => <code>{token}</code>} />
+        <InlineMath key={`${cursor}-${token}`} math={source} renderError={() => <code>{token}</code>} />
       ),
     )
-    cursor = index + token.length
+    cursor += token.length
   }
-  if (cursor < text.length) nodes.push(unescapePlainText(text.slice(cursor)))
   return nodes
 }
 

@@ -5,10 +5,11 @@ import { isAxiosError } from 'axios'
 
 import type { ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
-import { QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { QuestionFigures } from '@/components/QuestionContent'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
+import { MathSegmentedEditor } from './MathSegmentedEditor'
 
 export interface CandidateDraft {
   questionType: string
@@ -98,23 +99,14 @@ export function CandidateEditor({
             <option value="unknown">题型待确认</option>
           </select>
         </label>
-        <div aria-label="题干预览" className="rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
-          <QuestionContent text={draft.stem || '暂无题干'} />
-          {draft.options.length ? (
-            <ol aria-label="选项预览" className="mt-3 space-y-2">
-              {draft.options.map((option, index) => (
-                <li key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr] gap-2">
-                  <span className="font-medium">{OPTION_LABELS[index] || index + 1}</span>
-                  <QuestionContent text={option || '空选项'} />
-                </li>
-              ))}
-            </ol>
-          ) : null}
-          <CandidateFigures candidateId={context.candidate.id} value={context.candidate.figures} />
-        </div>
+        {candidateFigureEntries(context.candidate.figures).length ? (
+          <div aria-label="题干预览" className="rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
+            <CandidateFigures candidateId={context.candidate.id} value={context.candidate.figures} />
+          </div>
+        ) : null}
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
           题干
-          <textarea value={draft.stem} disabled={disabled} onChange={(event) => change({ stem: event.target.value })} rows={7} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+          <MathSegmentedEditor value={draft.stem} disabled={disabled} placeholder="暂无题干" onChange={(next) => change({ stem: next })} />
         </label>
         <div className="grid gap-2">
           <div className="flex items-center justify-between gap-3">
@@ -122,18 +114,21 @@ export function CandidateEditor({
             <button type="button" disabled={disabled || draft.options.length >= OPTION_LABELS.length} onClick={() => change({ options: [...draft.options, ''] })} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50">添加选项</button>
           </div>
           {draft.options.length ? draft.options.map((option, index) => (
-            <label key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr_auto] items-start gap-2 text-sm">
-              <span className="pt-2 font-medium text-slate-700">{OPTION_LABELS[index]}</span>
-              <textarea value={option} disabled={disabled} onChange={(event) => changeOption(index, event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+            <div key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr_auto] items-start gap-2 text-sm">
+              {/* 删除按钮必须留在 label 外：纯公式选项没有输入框时，点 label 里的公式会被浏览器转发成“删除”。 */}
+              <label className="contents">
+                <span className="pt-2 font-medium text-slate-700">{OPTION_LABELS[index]}</span>
+                <MathSegmentedEditor value={option} disabled={disabled} placeholder="空选项" onChange={(next) => changeOption(index, next)} />
+              </label>
               <button type="button" disabled={disabled} onClick={() => change({ options: draft.options.filter((_, optionIndex) => optionIndex !== index) })} className="pt-2 text-xs text-slate-500">删除</button>
-            </label>
+            </div>
           )) : <p className="text-sm text-slate-500">这道题没有识别出选项。</p>}
         </div>
         <button type="button" onClick={() => setExpanded((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{expanded ? '收起答案与解析' : '展开答案与解析'}</button>
         {expanded ? (
           <div className="space-y-4">
-            <label className="grid gap-1.5 text-sm font-medium text-slate-700">答案<textarea value={draft.answer} disabled={disabled} onChange={(event) => change({ answer: event.target.value })} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" /></label>
-            <label className="grid gap-1.5 text-sm font-medium text-slate-700">解析<textarea value={draft.solution} disabled={disabled} onChange={(event) => change({ solution: event.target.value })} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" /></label>
+            <label className="grid gap-1.5 text-sm font-medium text-slate-700">答案<MathSegmentedEditor value={draft.answer} disabled={disabled} placeholder="暂无答案" onChange={(next) => change({ answer: next })} /></label>
+            <label className="grid gap-1.5 text-sm font-medium text-slate-700">解析<MathSegmentedEditor value={draft.solution} disabled={disabled} placeholder="暂无解析" onChange={(next) => change({ solution: next })} /></label>
           </div>
         ) : null}
       </div>
