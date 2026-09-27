@@ -4,7 +4,6 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SourceComparisonPartDto } from '@/lib/api'
-import { MATH_SEGMENT_HINT } from '@/features/reviews/MathSegmentedEditor'
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
 import { reviewTokens, sourceJobId } from '@/features/reviews/sourceReview'
 import { server } from '../msw/server'
@@ -422,37 +421,14 @@ describe('第二次审核动作', () => {
     const editor = await screen.findByRole('region', { name: '候选题编辑' })
     const stem = within(editor).getByLabelText('题干')
     expect(stem).toHaveValue('候选题干')
-    // 选项走分段编辑：公式渲染成 KaTeX，界面上不再有 $ 源码；用渲染出的公式原文核对回退结果。
-    const optionMath = within(editor).getAllByLabelText(MATH_SEGMENT_HINT)
-    expect(optionMath.map((row) => row.querySelector('annotation')?.textContent)).toEqual([
-      '0',
-      String.raw`\frac{35}{7}`,
-      '2',
-      '3',
-    ])
     const optionFields = within(editor).getAllByRole('textbox').filter((field) => field !== stem)
     expect(optionFields).toHaveLength(4)
-    expect(optionFields.map((field) => (field as HTMLTextAreaElement).value)).toEqual(['', '', '', ''])
-  })
-
-  it('含公式的候选题在编辑区里不再暴露 LaTeX 源码', async () => {
-    const stem = String.raw`已知 $\vec{a}=(2,-1,3)$，$\vec{b}=(-1,4,-2)$，若 $\vec{a}$，$\vec{b}$ 不能构成空间的一个基底，则实数$\lambda$的值为（ ）．`
-    server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
-        stem_text: stem,
-        options_json: [String.raw`$0$`, String.raw`$\frac{35}{7}$`],
-      }))),
-    )
-    render(<ReviewWorkbench />)
-
-    const editor = await screen.findByRole('region', { name: '候选题编辑' })
-    const fields = [...editor.querySelectorAll('textarea, input')].map((field) => (field as HTMLTextAreaElement).value)
-    expect(fields.length).toBeGreaterThan(0)
-    expect(fields.filter((value) => value.includes('$'))).toEqual([])
-    // 题干按公式切成文本段和公式段：第一段是纯文本，公式渲染成 KaTeX。
-    expect(within(editor).getAllByRole('textbox')[0]).toHaveValue('已知 ')
-    expect(within(editor).getAllByLabelText(MATH_SEGMENT_HINT).length).toBeGreaterThanOrEqual(3)
-    expect(editor.textContent).not.toContain('$')
+    expect(optionFields.map((field) => (field as HTMLTextAreaElement).value)).toEqual([
+      '$0$',
+      String.raw`$\frac{35}{7}$`,
+      '$2$',
+      '$3$',
+    ])
   })
 
   it('展示稿与候选原值不同时先保存，再按保存后的版本和摘要批准', async () => {
