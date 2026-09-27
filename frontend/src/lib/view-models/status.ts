@@ -26,6 +26,7 @@ const statuses: Record<string, StatusView> = {
   skipped_duplicate: { label: '已跳过重复试卷', tone: 'info' },
   result_deleted: { label: '结果已删除', tone: 'neutral' },
   awaiting_region_review: { label: '待校对裁剪', tone: 'warning' },
+  finalized: { label: '审核已定稿', tone: 'success' },
   draft: { label: '草稿', tone: 'neutral' },
   testing: { label: '测试中', tone: 'info' },
   ready: { label: '待启用', tone: 'info' },

@@ -61,6 +61,27 @@ export function questionProgressLabel(job: ImportJobDto): string {
 }
 
 /**
+ * 新版双门禁流程自动跑完后停在第二次人工审核；在审核定稿前不会写入正式试卷关系，
+ * 因此这套试卷此时还不会出现在试卷库，界面要说清楚去哪儿接着做。
+ */
+export function questionReviewPending(job: ImportJobDto): boolean {
+  return job.pipeline_version === 'mineru-region-v1' && job.stage_states?.question_review?.status === 'pending'
+}
+
+/** 待审核时给出一句可读说明；后端已写明就用后端的，没有则回退到固定文案。 */
+export function questionReviewLabel(job: ImportJobDto): string | null {
+  if (!questionReviewPending(job)) return null
+  const summary = job.stage_states?.question_review?.summary
+  return typeof summary === 'string' && summary.trim() ? summary.trim() : '识别完成，待题目审核'
+}
+
+
+/** 列表与详情共用：新版等人审时不能显示成「已完成」，否则用户以为已入库。 */
+export function importStatusView(job: ImportJobDto): StatusView {
+  if (questionReviewPending(job)) return { label: '待第二次审核', tone: 'warning' }
+  return toStatusView(job.status)
+}
+/**
  * 取当前失败阶段的原始错误说明。
  *
  * 说明:

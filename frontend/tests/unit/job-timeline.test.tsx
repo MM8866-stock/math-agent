@@ -1,8 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-
 import { JobTimeline } from '@/features/imports/JobTimeline'
-import { questionProgressLabel } from '@/lib/view-models/imports'
+import { importStatusView, questionProgressLabel, questionReviewLabel, questionReviewPending } from '@/lib/view-models/imports'
 import type { ImportJobDto } from '@/lib/api/types'
 
 
@@ -82,5 +81,61 @@ describe('JobTimeline', () => {
     expect(screen.getByText('模型切题')).toBeInTheDocument()
     expect(screen.queryByText('逐题识别')).toBeNull()
     expect(screen.queryByText('裁剪校对')).toBeNull()
+  })
+})
+
+
+describe('待第二次审核', () => {
+  it('新版任务停在 question_review=pending 时判定为待审核', () => {
+    const pending = job({
+      status: 'succeeded',
+      stage: 'routing',
+      stage_states: { question_review: { status: 'pending', summary: '识别完成，待题目审核' } },
+    })
+    expect(questionReviewPending(pending)).toBe(true)
+    expect(questionReviewLabel(pending)).toBe('识别完成，待题目审核')
+    expect(importStatusView(pending)).toEqual({ label: '待第二次审核', tone: 'warning' })
+  })
+
+  it('裁剪校对门禁通过后不再显示未开始', () => {
+    render(<JobTimeline job={job({
+      status: 'succeeded',
+      stage: 'routing',
+      stage_states: {
+        extracting_questions: { status: 'succeeded' },
+        question_review: { status: 'pending' },
+      },
+    })} />)
+    const gate = screen.getByText('裁剪校对').closest('li')
+    expect(gate?.textContent).toContain('已完成')
+  })
+
+  it('还没确认裁剪时门禁显示待校对', () => {
+    render(<JobTimeline job={job({
+      status: 'awaiting_region_review',
+      stage: 'awaiting_region_review',
+      stage_states: { locating_questions: { status: 'succeeded' } },
+    })} />)
+    const gate = screen.getByText('裁剪校对').closest('li')
+    expect(gate?.textContent).toContain('待校对裁剪')
+  })
+
+  it('审核已定稿或旧流程都不算待审核', () => {
+    const finalized = job({ stage_states: { question_review: { status: 'finalized' } } })
+    expect(questionReviewPending(finalized)).toBe(false)
+    expect(questionReviewLabel(finalized)).toBeNull()
+    const legacy = job({ pipeline_version: 'legacy_markdown', status: 'succeeded', stage_states: {} })
+    expect(questionReviewPending(legacy)).toBe(false)
+    expect(importStatusView(legacy)).toEqual({ label: '已完成', tone: 'success' })
+  })
+
+  it('后端没写 summary 时用固定文案', () => {
+    expect(questionReviewLabel(job({ stage_states: { question_review: { status: 'pending' } } }))).toBe('识别完成，待题目审核')
+  })
+
+  it('时间线显示人工题目审核阶段', () => {
+    render(<JobTimeline job={job({ stage_states: { question_review: { status: 'pending' } } })} />)
+    expect(screen.getByText('题目审核（人工）')).toBeInTheDocument()
+    expect(screen.getByText('等待处理')).toBeInTheDocument()
   })
 })

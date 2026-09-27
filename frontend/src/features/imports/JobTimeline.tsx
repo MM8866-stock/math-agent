@@ -34,12 +34,26 @@ const mineruRegionStages = [
   ['embedding', '向量化'],
   ['deduplicating', '重复判断'],
   ['routing', '审核分流'],
+  ['question_review', '题目审核（人工）'],
 ] as const
 
 function stagesFor(job: ImportJobDto) {
   if (job.pipeline_version === 'mineru-region-v1') return mineruRegionStages
   if (job.pipeline_version === 'region-v1') return regionStages
   return stages
+}
+
+const laterStages = ['extracting_questions', 'embedding', 'deduplicating', 'routing']
+
+/**
+ * 裁剪校对是人工门禁，后端不写它的阶段状态：确认裁剪后它会直接消失。
+ * 后面的阶段已经出现就说明这道门已经过了，不能一直显示「未开始」。
+ */
+function reviewGateStatus(job: ImportJobDto, key: string, rawStatus: string | null) {
+  if (rawStatus || key !== 'awaiting_region_review') return null
+  if (job.status === 'awaiting_region_review') return { label: '待校对裁剪', tone: 'warning' as const }
+  if (laterStages.some((stage) => job.stage_states[stage])) return { label: '已完成', tone: 'success' as const }
+  return null
 }
 
 export function JobTimeline({ job }: { job: ImportJobDto }) {
@@ -50,7 +64,7 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
       {visible.map(([key, label]) => {
         const state = job.stage_states[key]
         const rawStatus = typeof state?.status === 'string' ? state.status : null
-        const status = rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const }
+        const status = reviewGateStatus(job, key, rawStatus) ?? (rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const })
         // 逐题识别期间 job.progress 是固定值，只能靠逐题计数看出还在推进。
         const detail = key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
         return (

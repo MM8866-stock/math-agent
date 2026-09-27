@@ -4,8 +4,8 @@ import Link from 'next/link'
 import { useEffect, useRef } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { stageFailureMessage, toImportView } from '@/lib/view-models/imports'
-import { toStatusView, type StatusTone } from '@/lib/view-models/status'
+import { importStatusView, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
+import type { StatusTone } from '@/lib/view-models/status'
 import { ImportActions, type ImportAction } from './ImportActions'
 import { JobTimeline } from './JobTimeline'
 
@@ -82,7 +82,8 @@ export function ImportList({
             </tr>
           ) : jobs.map((job) => {
             const view = toImportView(job)
-            const status = toStatusView(job.status)
+            // 新版双门禁自动跑完是 succeeded，但试卷要等人审，状态列不能只写「已完成」。
+            const status = importStatusView(job)
             const expanded = expandedId === job.id
             const detailId = `import-detail-${job.id}`
             const rowDetail = detail?.id === job.id ? detail : null
@@ -95,7 +96,8 @@ export function ImportList({
                 sourceLabel={view.sourceLabel}
                 stageLabel={view.stageLabel}
                 progressLabel={view.progressLabel}
-                stageDetail={view.stageDetail}
+                // 逐题计数只在该阶段进行时有意义，阶段结束后不再展示。
+                stageDetail={job.stage === 'extracting_questions' ? view.stageDetail : ''}
                 statusLabel={status.label}
                 statusTone={status.tone}
                 selected={selectedIds.has(job.id)}
@@ -225,13 +227,21 @@ function ImportRow({
                     <p className="text-xs font-medium text-slate-500">任务详情</p>
                     <h2 className="mt-1 break-words text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
                     <p className="mt-1 text-sm text-slate-500">
-                      {toImportView(detail).status.label} · {toImportView(detail).progressLabel}
+                      {importStatusView(detail).label} · {toImportView(detail).progressLabel}
                       {detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
                     </p>
                     {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
                       <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
                         {detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}
                       </Link>
+                    ) : null}
+                    {questionReviewPending(detail) ? (
+                      <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                        {questionReviewLabel(detail)}：自动处理已结束，试卷要等题目审核定稿后才进入试卷库。
+                        <Link href="/reviews" className="ml-1 font-medium underline">
+                          去审核
+                        </Link>
+                      </p>
                     ) : null}
                   </div>
                   <ImportActions
