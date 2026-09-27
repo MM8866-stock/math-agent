@@ -5,7 +5,7 @@ import { isAxiosError } from 'axios'
 
 import type { ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
-import { QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
@@ -214,9 +214,6 @@ function figureProblem(cause: unknown): string {
   return toErrorView(cause).message
 }
 
-function figureAssetLabel(entry: CandidateFigureEntry): string {
-  return entry.path || entry.artifactId || '未命名'
-}
 
 /**
  * 候选编辑区的题图：只从认证接口读 blob，不把候选里的 path 当 img src。
@@ -275,15 +272,15 @@ function CandidateFigures({ candidateId, value }: { candidateId: string; value: 
     }
   }, [attempt, candidateId, value])
 
-  const entries = candidateFigureEntries(value)
+  const entries = candidateFigureEntries(value).map((entry, position) => ({ ...entry, caption: figureCaption(entry.path, position) }))
   if (!entries.length) return null
   // 旧结果只在身份一致时使用：换候选题、换 figures、重试期间一律按加载中处理。
   const current = loaded?.key === candidateFiguresKey(candidateId, value, attempt) ? loaded : null
-  const withArtifact = entries.filter((entry): entry is CandidateFigureEntry & { artifactId: string } => entry.artifactId !== null)
+  const withArtifact = entries.filter((entry): entry is CandidateFigureEntry & { artifactId: string; caption: string } => entry.artifactId !== null)
   const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
   const ready = withArtifact.flatMap((entry) => {
     const url = current?.urls[entry.artifactId]
-    return url ? [{ artifact_id: entry.artifactId, path: entry.path }] : []
+    return url ? [{ artifact_id: entry.artifactId, path: entry.caption }] : []
   })
   const failed = withArtifact.flatMap((entry) => {
     const problem = current?.errors[entry.artifactId]
@@ -299,7 +296,7 @@ function CandidateFigures({ candidateId, value }: { candidateId: string; value: 
       {failed.length ? (
         <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
           {failed.map(({ entry, problem }) => (
-            <p key={entry.key} className="break-all">题图 {figureAssetLabel(entry)} 没有加载成图像：{problem}</p>
+            <p key={entry.key} className="break-all">题图 {entry.caption} 没有加载成图像：{problem}</p>
           ))}
           <p className="mt-1">占位说明不代表题图已经核对，请重试或按材料处理。</p>
           <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
@@ -310,7 +307,7 @@ function CandidateFigures({ candidateId, value }: { candidateId: string; value: 
           {withoutArtifact.map((entry) => (
             <figure key={entry.key} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
               <div className="flex min-h-28 items-center justify-center p-2 text-center text-sm text-slate-500">{FIGURE_MISSING_ASSET}</div>
-              {entry.path ? <figcaption className="mt-2 break-all text-xs text-slate-500">{entry.path}</figcaption> : null}
+              {entry.path ? <figcaption className="mt-2 break-all text-xs text-slate-500">{entry.caption}</figcaption> : null}
             </figure>
           ))}
         </section>

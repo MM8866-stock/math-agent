@@ -114,7 +114,7 @@ describe('候选编辑区题图', () => {
   it('有 artifact_id 的题图按认证接口读 blob，不拿候选里的 path 当 img src', async () => {
     render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
 
-    const image = await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })
+    const image = await screen.findByRole('img', { name: '题图 1' })
     expect(image).toHaveAttribute('src', 'blob:candidate-figure-0')
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
     expect(screen.queryByText(/缺少可核对的资产/)).not.toBeInTheDocument()
@@ -126,9 +126,11 @@ describe('候选编辑区题图', () => {
       { artifact_id: null, path: '/api/v1/imports/job-1/question-source-bundles/q0001/figures/f1' },
     ]))
 
-    expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '题图 1' })).toBeInTheDocument()
     expect(screen.getByText(MISSING_ASSET)).toBeVisible()
     expect(screen.getByLabelText('缺少可核对资产的题图')).toBeVisible()
+    expect(screen.getByText('题图 2')).toBeVisible()
+    expect(screen.queryByText('/api/v1/imports/job-1/question-source-bundles/q0001/figures/f1')).toBeNull()
     // 缺资产的那条不能拿 path 去请求，只能保留占位说明。
     expect(calls.length).toBe(1)
   })
@@ -142,7 +144,7 @@ describe('候选编辑区题图', () => {
     render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(`题图 ${FIGURE_PATH} 没有加载成图像：这张题图的资产不存在或已被删除。`)
+    expect(alert).toHaveTextContent('题图 1 没有加载成图像：这张题图的资产不存在或已被删除。')
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
     expect(screen.queryByText(/请在来源 PDF 中查看题图/)).not.toBeInTheDocument()
   })
@@ -154,7 +156,7 @@ describe('候选编辑区题图', () => {
       render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
 
       const alert = await screen.findByRole('alert')
-      expect(alert).toHaveTextContent(`题图 ${FIGURE_PATH} 没有加载成图像：题图没有解码成图像。`)
+      expect(alert).toHaveTextContent('题图 1 没有加载成图像：题图没有解码成图像。')
       expect(screen.queryByRole('img')).not.toBeInTheDocument()
       expect(screen.queryByText(/请在来源 PDF 中查看题图/)).not.toBeInTheDocument()
       // 解码失败的 blob URL 当场释放，不留给下一次渲染。
@@ -162,7 +164,7 @@ describe('候选编辑区题图', () => {
 
       restoreImageDecode()
       await user.click(screen.getByRole('button', { name: '重试加载题图' }))
-      expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toBeInTheDocument()
+      expect(await screen.findByRole('img', { name: '题图 1' })).toBeInTheDocument()
       expect(screen.queryByText(/没有加载成图像/)).not.toBeInTheDocument()
     } finally {
       restoreImageDecode()
@@ -171,13 +173,13 @@ describe('候选编辑区题图', () => {
 
   it('切换候选题和卸载时释放对象 URL', async () => {
     const view = render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }]))
-    expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '题图 1' })).toBeInTheDocument()
     expect(revoked).toEqual([])
 
     view.rerender(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH }], 'candidate-2'))
     await waitFor(() => expect(revoked).toContain('blob:candidate-figure-0'))
 
-    expect(await screen.findByRole('img', { name: `题图 ${FIGURE_PATH}` })).toHaveAttribute('src', 'blob:candidate-figure-1')
+    expect(await screen.findByRole('img', { name: '题图 1' })).toHaveAttribute('src', 'blob:candidate-figure-1')
     view.unmount()
     await waitFor(() => expect(revoked).toContain('blob:candidate-figure-1'))
   })

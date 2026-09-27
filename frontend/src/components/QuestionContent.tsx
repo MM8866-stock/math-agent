@@ -29,6 +29,31 @@ export function QuestionOptions({ value }: { value: unknown }) {
   )
 }
 
+/** 受控配图路径本身就是接口 URL，标题位置显示它等于给审核员看一串乱码；非 URL 路径（旧流程）原样保留。 */
+const CONTROLLED_FIGURE_URL_RE =
+  /^\/api\/v1\/(?:question-candidates\/[^/]{1,80}\/figures\/[^/]{1,80}|imports\/[^/]{1,80}\/question-source-bundles\/[^/]{1,80}\/figures\/[^/]{1,80})$/
+
+export function figureCaption(path: string, index: number): string {
+  return CONTROLLED_FIGURE_URL_RE.test(path) ? `题图 ${index + 1}` : path
+}
+
+/** 已经是序号标题的图注，例如 figureCaption 的输出，也是调用方直接传进来的图注。 */
+const INDEXED_CAPTION_RE = /^题图 \d+$/
+
+/**
+ * 图片的可访问名：真实路径沿用旧行为带 `题图` 前缀，序号标题不重复加前缀。
+ *
+ * 参数:
+ * caption: 图注（可见文本）。
+ * path: 原始路径，与 caption 相同表示这条路径本身就是图注。
+ *
+ * 返回:
+ * 用作 img alt 的字符串。
+ */
+export function figureImageLabel(caption: string, path: string): string {
+  return caption === path && !INDEXED_CAPTION_RE.test(caption) ? `题图 ${caption}` : caption
+}
+
 export interface QuestionFigure {
   artifactId: string
   path: string
@@ -46,17 +71,20 @@ export function QuestionFigures({
 
   return (
     <section aria-label="题图" className="mt-4 grid gap-3 sm:grid-cols-2">
-      {figures.map((figure, position) => (
-        <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
-          {resolveUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
-            <img src={resolveUrl(figure)} alt={`题图 ${figure.path}`} className="max-h-96 w-full object-contain" />
-          ) : (
-            <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
-          )}
-          <figcaption className="mt-2 break-all text-xs text-slate-500">{figure.path}</figcaption>
-        </figure>
-      ))}
+      {figures.map((figure, position) => {
+        const caption = figureCaption(figure.path, position)
+        return (
+          <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
+            {resolveUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
+              <img src={resolveUrl(figure)} alt={figureImageLabel(caption, figure.path)} className="max-h-96 w-full object-contain" />
+            ) : (
+              <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
+            )}
+            <figcaption title={figure.path} className="mt-2 break-all text-xs text-slate-500">{caption}</figcaption>
+          </figure>
+        )
+      })}
     </section>
   )
 }
