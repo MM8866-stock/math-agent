@@ -92,6 +92,49 @@ def test_real_vertical_spans_split_and_a_single_atom_does_not():
     assert all(block["parent_id"] for block in leaves[:2])
 
 
+def _two_page_pdf():
+    with pymupdf.open() as document:
+        for _ in range(2):
+            document.new_page(width=300, height=400)
+        return document.tobytes(), (300, 400)
+
+
+def _mixed_bottom_block():
+    # 实测 MinerU 3.4.4：上一页页底选项块里夹着下一页页顶题干的 span。
+    return _block("text", [30, 280, 200, 300], spans=[
+        {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
+        {"bbox": [30, 20, 210, 40], "content": "如图，跨页题干"},
+    ])
+
+
+def test_stray_span_moves_back_to_the_empty_block_on_the_next_page():
+    pdf, size = _two_page_pdf()
+    empty_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
+    layout = _layout([_page(0, size, [_mixed_bottom_block()]), _page(1, size, [empty_host])])
+    result = adapt_mineru_layout(layout, pdf)
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    first = [block for block in leaves if block["page_no"] == 1]
+    second = [block for block in leaves if block["page_no"] == 2]
+    assert [block["text"] for block in first] == ["A. 选项"]
+    assert first[0]["rect"][1] >= 690  # 不在第 1 页页顶造框
+    assert [block["text"] for block in second] == ["如图，跨页题干"]
+    assert any(item["code"] == "mineru_span_relocated" for item in result["diagnostics"])
+    assert layout["pdf_info"][0]["para_blocks"][0]["lines"][0]["spans"][1]["content"] == "如图，跨页题干"  # 原产物不被改写
+
+
+def test_stray_span_without_a_unique_host_is_dropped_with_a_warning():
+    pdf, size = _two_page_pdf()
+    layout = _layout([_page(0, size, [_mixed_bottom_block()]), _page(1, size, [])])
+    result = adapt_mineru_layout(layout, pdf)
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    assert [block["text"] for block in leaves] == ["A. 选项"]
+    assert all(block["rect"][1] >= 690 for block in leaves)
+    warning = next(item for item in result["diagnostics"] if item["code"] == "mineru_span_outside_parent")
+    assert warning["severity"] == "warning" and warning["page_no"] == 1
+
+
 def test_missing_page_unknown_version_and_unmappable_size_fail_closed():
     pdf, size = _pdf()
     missing = adapt_mineru_layout(_layout([_page(0, size, []), _page(3, size, [])]), pdf)

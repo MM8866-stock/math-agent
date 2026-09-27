@@ -136,7 +136,7 @@ def adapt_mineru_layout(
     except Exception as exc:
         raise MineruLayoutError("STANDARD_PDF_INVALID", "标准 PDF 无法读取") from exc
     try:
-        pages = layout["pdf_info"]
+        pages = _detach_stray_spans(layout["pdf_info"], result["diagnostics"])
         if document.page_count < 1 or len(pages) != document.page_count:
             return _fail_result(result, "MINERU_LAYOUT_PAGE_MISSING", "layout 页数与标准 PDF 不一致，未补造空页")
         seen: set[int] = set()
@@ -583,6 +583,84 @@ def _spans(block: dict) -> list[dict]:
             spans.extend(span for span in line.get("spans") or [] if isinstance(span, dict))
     return spans
 
+
+_SPAN_TOLERANCE = 2.0
+
+
+def _inside(outer, inner, tolerance: float = _SPAN_TOLERANCE) -> bool:
+    return (
+        inner[0] >= outer[0] - tolerance and inner[1] >= outer[1] - tolerance
+        and inner[2] <= outer[2] + tolerance and inner[3] <= outer[3] + tolerance
+    )
+
+
+def _leaf_nodes(page: dict) -> list[dict]:
+    nodes = []
+    for source in ("para_blocks", "discarded_blocks"):
+        for raw in page.get(source) or []:
+            if not isinstance(raw, dict):
+                continue
+            children = raw.get("blocks")
+            if isinstance(children, list) and children:
+                nodes.extend(child for child in children if isinstance(child, dict))
+            else:
+                nodes.append(raw)
+    return nodes
+
+
+def _detach_stray_spans(pages: list, diagnostics: list[dict]) -> list:
+    """把落在父框外的 span 从父块摘下，不让它在本页造出错误题框。
+
+    实测 MinerU 3.4.4 会把下一页页顶的题干 span 串进上一页页底块，而下一页同坐标
+    只留一个空文本块。只有下一页恰有一个能完整容纳这些 span 的空文本块时才迁回，
+    否则丢弃并留警告交人工核对；绝不按 span 坐标在本页生成内容块。
+    """
+
+    import copy
+
+    pages = copy.deepcopy(pages)
+    for page_index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            continue
+        for node in _leaf_nodes(page):
+            parent = node.get("bbox")
+            if not _finite_bbox(parent):
+                continue
+            stray = []
+            for line in node.get("lines") or []:
+                if not isinstance(line, dict):
+                    continue
+                spans = [span for span in line.get("spans") or [] if isinstance(span, dict)]
+                outside = [span for span in spans if _finite_bbox(span.get("bbox")) and not _inside(parent, span["bbox"])]
+                if outside:
+                    stray.extend(outside)
+                    line["spans"] = [span for span in spans if span not in outside]
+            if not stray:
+                continue
+            node["lines"] = [line for line in node.get("lines") or [] if not isinstance(line, dict) or line.get("spans")]
+            union = _union(stray)
+            target = None
+            following = pages[page_index + 1] if page_index + 1 < len(pages) and isinstance(pages[page_index + 1], dict) else None
+            if following is not None:
+                hosts = [
+                    candidate for candidate in _leaf_nodes(following)
+                    if _finite_bbox(candidate.get("bbox")) and not _block_text(candidate)
+                    and str(candidate.get("type") or "text").lower() in {"text", "title"}
+                    and _inside(candidate["bbox"], union)
+                ]
+                target = hosts[0] if len(hosts) == 1 else None
+            if target is not None:
+                target["lines"] = [*(target.get("lines") or []), {"bbox": list(target["bbox"]), "spans": stray}]
+                diagnostics.append(_issue(
+                    "mineru_span_relocated", "info", page_no=page_index + 2,
+                    message="MinerU 把本页页顶文字串进了上一页页底块，已按坐标迁回本页空文本块",
+                ))
+            else:
+                diagnostics.append(_issue(
+                    "mineru_span_outside_parent", "warning", page_no=page_index + 1,
+                    message="MinerU 有文字坐标落在所属块外，已丢弃这段文字，请对照原页核对",
+                ))
+    return pages
 
 def _vertical_rows(block: dict) -> list[list[dict]] | None:
     spans = [span for span in _spans(block) if _finite_bbox(span.get("bbox"))]
