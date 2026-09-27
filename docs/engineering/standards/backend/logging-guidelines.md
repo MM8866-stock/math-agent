@@ -31,6 +31,6 @@
 - API Key、JWT、密码、Cookie、授权头、Fernet 密钥及其他秘密。
 - 预签名上传/下载 URL 的完整查询参数。应用入口和 Celery 初始化已将 `httpx` logger 级别调到 `WARNING`，这是为了避免 INFO 日志泄漏此类参数；不要随意调低该级别。
 - 完整提示词、模型响应、上传文件内容、未经清理的用户输入，以及可能包含这些数据的异常消息或上游响应体。
-- 前端可见的错误详情也应遵循 `backend/security-guidelines.md`，日志不能成为绕过该边界的出口。
+- 前端可见的错误详情也应遵循 `docs/engineering/standards/backend/security-guidelines.md`，日志不能成为绕过该边界的出口。
 
 当异常来源不可信或消息可能含请求地址、响应正文时，只记录异常类型、状态码和内部对象 ID；禁止为了方便排查直接附加 `exc_info=True`。

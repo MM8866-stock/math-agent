@@ -5,6 +5,8 @@
 - 后端规范：[`backend/index.md`](backend/index.md)
 - 前端规范：[`frontend/index.md`](frontend/index.md)
 
-涉及认证、权限、文件上传、SQL 或敏感信息时，必须额外读取并执行 [`backend/security-guidelines.md`](backend/security-guidelines.md)。
+涉及认证、权限、文件上传、SQL 或敏感信息时，必须额外读取并执行 [`backend/security-guidelines.md`](backend/security-guidelines.md)；出站网络的信任边界见 [`../safe-http-convergence.md`](../safe-http-convergence.md)（`safe_http` 与模型服务配置两条路径策略不同，不得混用）。
+
+各规范的逐文件清单在[后端规范索引](backend/index.md)与[前端规范索引](frontend/index.md)里；本文件只做顶层入口。
 
 这些文件是项目的工程事实源，持续维护。
