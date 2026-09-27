@@ -1,6 +1,6 @@
 # 文档规范
 
-本文件是仓库文档规则的唯一事实源：[AGENTS.md](../../../AGENTS.md) 只保留摘要与入口，各目录 README 只写该目录特有的要求，不重复命名与归档规则。规则来源：ADR-0009、[文档目录归位与命名统一-2026-09-28.md](../../reports/文档目录归位与命名统一-2026-09-28.md)、[文档资产梳理-2026-09-28.md](../../reports/文档资产梳理-2026-09-28.md) 的核对结论。
+本文件是仓库文档规则的唯一事实源：[AGENTS.md](../../../AGENTS.md) 只保留摘要与入口，各目录 README 只写该目录特有的要求，不重复命名与归档规则。规则来源：ADR-0009、[2026-09-28-文档目录归位与命名统一.md](../../delivery/reports/2026-09-28-文档目录归位与命名统一.md)、[2026-09-28-文档资产梳理.md](../../delivery/reports/2026-09-28-文档资产梳理.md) 的核对结论。
 
 本文写的是应当执行的做法。规范与现有文档不一致时按规范执行，差异登记在梳理报告里，不靠修改规范追认现状；反过来，如果某条规则长期无人执行且不必要，应删掉规则而不是留着。
 
@@ -15,20 +15,19 @@
 
 | 文档类型 | 位置 | 说明 |
 |---|---|---|
-| 功能设计与需求确认 | `docs/specs/` | 目标、非目标、方案取舍、接口/状态、验收条件 |
-| 实施计划 | `docs/plans/` | 引用已确认设计；文件、接口、步骤、验证命令、提交边界 |
-| 运行目标账本 | `docs/runs/` | 滚动记录，随执行追加，不新建副本 |
-| 实施、测试、排障、迁移与分析报告 | `docs/reports/` | 实际改动、执行的检查、证据、未完成项；子目录 `analysis/`、`planning/` 按需 |
-| 代码审查与修复记录 | `docs/reviews/` | 被审提交或分支、问题清单、处理状态 |
+| 功能设计与需求确认 | `docs/delivery/specs/` | 目标、非目标、方案取舍、接口/状态、验收条件 |
+| 实施计划 | `docs/delivery/plans/` | 引用已确认设计；文件、接口、步骤、验证命令、提交边界 |
+| 项目级路线图、运行目标账本 | `docs/delivery/plans/` | 路线图与滚动账本随实施计划同目录 |
+| 实施、测试、排障、迁移、代码审查与分析报告 | `docs/delivery/reports/` | 实际改动、执行的检查、证据、未完成项；子目录 `analysis/`、`planning/` 按需 |
 | 使用、部署、联调、运维指南 | `docs/guides/` | 操作型文档，写“怎么做” |
 | 长期工程规范、工程收敛约定 | `docs/engineering/standards/`、`docs/engineering/` | 后端、前端与本文档规范；跨模块约定（如 `safe-http-convergence.md`）放 `engineering/` 顶层 |
-| 架构总览与模块边界 | `docs/architecture/` | 描述当前系统 |
-| 模块参考与既有设计、评审素材 | `docs/design/` | 模块级实现参考长期原位维护；图片素材放 `design/assets/` |
-| 项目级路线图 | `docs/roadmap/` | 只放路线图，不放功能计划 |
-| 架构决策记录（ADR） | `docs/decisions/` | 决策、备选方案、影响 |
+| 架构总览、模块参考、架构快照与素材 | `docs/engineering/architecture/` | 描述当前系统；模块级实现参考与图片素材（`architecture/assets/`）同目录 |
+| 架构决策记录（ADR） | `docs/engineering/decisions/` | 决策、备选方案、影响 |
 | 跨会话教训 | `docs/教训账本.md` | 已验证问题与规避规则，滚动追加 |
-| 可复用模板 | 跟随用途目录，文件名以“模板”结尾 | 如 `docs/reports/组卷网真实站点E2E报告模板.md` |
-| 目录索引 | 各目录 `README.md` | `docs/decisions/` 的索引是《架构决策记录.md》，不放 README |
+| 可复用模板 | 跟随用途目录，文件名以“模板”结尾 | 如 `docs/delivery/reports/组卷网真实站点E2E报告模板.md` |
+| 目录索引 | 顶层与叶子目录各一个 `README.md` | `docs/engineering/decisions/` 的索引是《架构决策记录.md》，不放 README |
+
+目录分两级：顶层只有 `guides/`、`engineering/`、`delivery/` 三类（另有 `docs/README.md` 与 `教训账本.md`），文档按上表落进对应叶子目录，不再新开顶层目录。
 
 - 一份内容只有一个可编辑事实源：不把设计复制进计划、把计划复制进报告，也不用“最新版”副本替代原文件更新。
 - 模板、素材、索引都不承载结论，只被文档引用；结论写在正文里。
@@ -38,16 +37,17 @@
 
 | 类型 | 规则 | 例子 |
 |---|---|---|
-| 归档型（报告、审查、实施记录、专题设计/方案等一次性产物） | `主题-YYYY-MM-DD.md` | `文档资产梳理-2026-09-28.md` |
+| 归档型（报告、审查、实施记录、专题设计/方案等一次性产物） | `YYYY-MM-DD-主题.md`（日期在前，便于排序） | `2026-09-28-文档资产梳理.md` |
 | 参考型（指南、手册、规范、架构总览、实现细节参考、模板、README） | 不带日期 | `前后端联调测试指南.md` |
 | 滚动记录（教训账本、集成测试记录、目标账本） | 不带日期，主题即用途 | `教训账本.md`、`集成测试记录.md` |
 | 架构决策记录 | 文件 `编号-标题.md`，正文标题 `# ADR-编号: 标题` | `0009-停用-trellis-与-superpowers-约束.md` |
-| 图片素材目录 | `assets/用途-YYYYMMDD/`，文件用英文短横线小写 | `design/assets/model-service-ux-review-20260913/simple-flow.svg` |
+| 图片素材目录 | `assets/用途-YYYYMMDD/`，文件用英文短横线小写 | `docs/engineering/architecture/assets/model-service-ux-review-20260913/simple-flow.svg` |
 
 - 主题用中文，可含必要英文术语（如 `Java`、`Embedding`）；文件名不含空格和 `:`、`/`、`\` 等字符。
 - 文件名不用 `draft`、`temp`、`WIP`、`sensitive` 等词，`.gitignore` 会静默忽略（见第 10 节）。
 - 日期取该文档的定稿日期；取不到时用文内声明的日期，其次取首次提交日期，并在改动说明里写清来源。文件名里的日期不随每次修订变化。
 - 已有 `0005-multi-agent-collaboration-architecture.md` 是全英文标题的历史 ADR；改名会牵动多处引用，需单独确认后按第 8 节流程处理。
+- 归档型的日期前置形式自 2026-09-28 起使用，取代此前的 `主题-YYYY-MM-DD.md`（后者不便排序）；同日之前的文件名按“历史记录不改写”保留原样，不改名追认。
 
 ## 4. 文档头部与状态
 
@@ -82,10 +82,9 @@
 
 - 新增、改名、删除、改变状态时，同一次改动内更新所在目录索引；索引遗漏视为该改动未完成。
 - 索引条目写一句能判断内容的说明，不写“见正文”；除滚动记录外，逐条给相对链接。
-- 各目录索引用 `README.md`；`docs/decisions/` 用《架构决策记录.md》承担索引与 ADR 模板两件事。
-- 子目录（`reports/analysis/`、`reports/planning/`、`design/assets/`）不另建 README，其文档逐条登记在父目录索引里。
-- 单文件目录（`docs/runs/`）不另建 README，在 `docs/README.md` 的目录地图里登记。
-- `docs/README.md` 只做目录地图与常见入口：每个目录一行职责加索引链接，单文件文档（如 `教训账本.md`）直接登记，不逐文件登记。
+- 各目录索引用 `README.md`；`docs/engineering/decisions/` 用《架构决策记录.md》承担索引与 ADR 模板两件事。
+- 两级结构下的索引：顶层 `engineering/`、`delivery/` 各有一个 README 做二级导航；叶子目录 README 登记本级每个文件；`delivery/reports/analysis/`、`delivery/reports/planning/` 不另建 README，逐条登记在 `delivery/reports/README.md`。
+- `docs/README.md` 只做目录地图与常见入口：列出顶层三类与它们的叶子目录、各给索引链接；单文件文档（如 `教训账本.md`）直接登记，不逐文件登记。
 
 ## 8. 变更、归位与历史
 

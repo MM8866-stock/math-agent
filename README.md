@@ -47,18 +47,16 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── src/features/import-stage/    # 导入三阶段页面实现和阶段状态工具
 │   ├── src/lib/api/                  # 按领域拆分的前端 API 客户端
 │   └── tests/                        # Vitest / Testing Library / Playwright 测试
-├── docs/                             # 项目文档中心
-│   ├── architecture/                 # 架构与模块边界说明
-│   ├── decisions/                    # 架构决策记录
-│   ├── design/                       # 模块参考与既有设计
-│   ├── engineering/standards/        # 长期工程规范
-│   ├── guides/                       # 使用指南和联调指南
-│   ├── roadmap/                      # 项目路线图（roadmap，勿与 plans 混）
-│   ├── plans/                        # 实施计划（2026-09-28 由 superpowers/plans 上移）
-│   ├── reports/                      # 分析报告、测试记录和迁移报告
-│   ├── reviews/                      # 代码审查报告
-│   ├── runs/                         # 运行目标账本（滚动记录）
-│   ├── specs/                        # 功能设计与需求确认（由 superpowers/specs 上移）
+├── docs/                             # 项目文档中心（两级：guides / engineering / delivery）
+│   ├── guides/                       # 使用、部署、联调与验证指南
+│   ├── engineering/                  # 长期事实源
+│   │   ├── standards/                # 工程规范（含 backend/、frontend/）
+│   │   ├── architecture/             # 架构总览、模块参考与评审素材
+│   │   └── decisions/                # 架构决策记录（ADR）
+│   ├── delivery/                     # 一次性交付物
+│   │   ├── specs/                    # 功能设计与需求确认
+│   │   ├── plans/                    # 实施计划、项目路线图、运行目标账本
+│   │   └── reports/                  # 实施、测试、排障、迁移、审查与分析报告
 │   └── 教训账本.md                    # 已验证问题和规避规则
 ├── scripts/                          # 原生环境、基础设施、集成栈与 ZJW 工具
 ├── storage/                          # 项目级本地数据与导入产物
@@ -69,7 +67,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 └── .vscode/                          # VS Code 工作区配置
 ```
 
-新建独立功能设计、实施计划和实际报告分别归档到 `docs/specs/`、`docs/plans/` 和 `docs/reports/`，命名与归档规则以[文档规范](docs/engineering/standards/docs-guidelines.md)为准；已有文档默认原位维护，不自动搬迁或复制，确需归位时先确认并记录（见 [2026-09-28 文档归位记录](docs/reports/文档目录归位与命名统一-2026-09-28.md)）。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/decisions/0009-停用-trellis-与-superpowers-约束.md)。
+新建独立功能设计、实施计划和实际报告分别归档到 `docs/delivery/specs/`、`docs/delivery/plans/` 和 `docs/delivery/reports/`，命名与归档规则以[文档规范](docs/engineering/standards/docs-guidelines.md)为准；已有文档默认原位维护，不自动搬迁或复制，确需归位时先确认并记录（见 [2026-09-28 归位记录](docs/delivery/reports/2026-09-28-文档目录归位与命名统一.md)）。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/engineering/decisions/0009-停用-trellis-与-superpowers-约束.md)。
 
 ## 环境要求
 
@@ -361,13 +359,9 @@ npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
 
 - [模型服务中心使用手册](docs/guides/模型服务中心使用手册.md)：管理员接入服务商、配置用途、试算与常见问题。
 - [模型服务中心迁移与运维指南](docs/guides/模型服务中心迁移与运维指南.md)：部署预检、迁移与安全运维边界。
-- **架构设计**: `docs/architecture/` - 系统架构文档
-- **详细设计**: `docs/design/` - 模块设计文档
-- **功能规划**: `docs/roadmap/` - 项目路线图
-- **设计与计划**: `docs/specs/`、`docs/plans/` - 功能设计、专题设计与实施计划
-- **工程报告**: `docs/reports/` - 集成测试、分析、排障与迁移报告
-- **代码审查**: `docs/reviews/` - 审查报告和修复记录
-- **架构决策**: `docs/decisions/` - 重大技术决策（ADR）
+- **工程事实源**: `docs/engineering/` - 规范（`standards/`）、架构与模块参考（`architecture/`）、架构决策（`decisions/`）
+- **设计与计划**: `docs/delivery/specs/`、`docs/delivery/plans/` - 功能设计、专题设计、实施计划、项目路线图与运行账本
+- **工程报告与审查**: `docs/delivery/reports/` - 集成测试、分析、排障、迁移报告与代码审查记录
 - **使用指南**: `docs/guides/` - 开发指南和最佳实践
 
 ## 清理说明
