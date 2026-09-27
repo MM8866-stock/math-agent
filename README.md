@@ -53,12 +53,12 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── design/                       # 模块参考与既有设计
 │   ├── engineering/standards/        # 长期工程规范
 │   ├── guides/                       # 使用指南和联调指南
-│   ├── planning/                     # 路线图、阶段规划与既有专题
+│   ├── planning/                     # 项目路线图
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
 │   ├── superpowers/                  # 设计与计划归档，插件按需使用
-│   │   ├── specs/                    # 新建独立功能设计
-│   │   └── plans/                    # 对应实施计划
+│   │   ├── specs/                    # 独立功能设计与归位专题设计
+│   │   └── plans/                    # 实施计划（含归位专题计划）
 │   └── 教训账本.md                    # 已验证问题和规避规则
 ├── scripts/                          # 原生环境、基础设施、集成栈与 ZJW 工具
 ├── storage/                          # 项目级本地数据与导入产物
@@ -69,7 +69,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 └── .vscode/                          # VS Code 工作区配置
 ```
 
-新建独立功能设计、实施计划和实际报告分别归档到 `docs/superpowers/specs/`、`docs/superpowers/plans/` 和 `docs/reports/`；已有文档默认原位维护，不自动搬迁或复制。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/decisions/0009-停用-trellis-与-superpowers-约束.md)。
+新建独立功能设计、实施计划和实际报告分别归档到 `docs/superpowers/specs/`、`docs/superpowers/plans/` 和 `docs/reports/`，新文件名统一为 `主题-YYYY-MM-DD.md`；已有文档默认原位维护，不自动搬迁或复制，确需归位时先确认并记录（见 [2026-09-28 文档归位记录](docs/reports/文档目录归位与命名统一-2026-09-28.md)）。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/decisions/0009-停用-trellis-与-superpowers-约束.md)。
 
 ## 环境要求
 
@@ -363,7 +363,9 @@ npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
 - [模型服务中心迁移与运维指南](docs/guides/模型服务中心迁移与运维指南.md)：部署预检、迁移与安全运维边界。
 - **架构设计**: `docs/architecture/` - 系统架构文档
 - **详细设计**: `docs/design/` - 模块设计文档
-- **功能规划**: `docs/planning/` - 迭代计划和功能规划
+- **功能规划**: `docs/planning/` - 项目路线图
+- **设计与计划**: `docs/superpowers/specs/`、`docs/superpowers/plans/` - 功能设计、专题设计与实施计划
+- **工程报告**: `docs/reports/` - 集成测试、分析、排障与迁移报告
 - **代码审查**: `docs/reviews/` - 审查报告和修复记录
 - **架构决策**: `docs/decisions/` - 重大技术决策（ADR）
 - **使用指南**: `docs/guides/` - 开发指南和最佳实践
