@@ -99,6 +99,38 @@ export function questionFigures(value: unknown): QuestionFigure[] {
   })
 }
 
+function escapeFillInUnderscores(source: string): string {
+  let result = ''
+  let index = 0
+
+  while (index < source.length) {
+    if (source[index] !== '_') {
+      result += source[index]
+      index += 1
+      continue
+    }
+
+    let end = index + 1
+    while (end < source.length && source[end] === '_') end += 1
+
+    let precedingBackslashes = 0
+    for (let cursor = index - 1; cursor >= 0 && source[cursor] === '\\'; cursor -= 1) {
+      precedingBackslashes += 1
+    }
+    const escapedFirstUnderscore = precedingBackslashes % 2 === 1
+    const unescapedStart = index + (escapedFirstUnderscore ? 1 : 0)
+    if (end - unescapedStart >= 2) {
+      result += source.slice(index, unescapedStart)
+      for (let cursor = unescapedStart; cursor < end; cursor += 1) result += '\\_'
+    } else {
+      result += source.slice(index, end)
+    }
+    index = end
+  }
+
+  return result
+}
+
 function renderMath(text: string): ReactNode[] {
   const pattern = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
   const nodes: ReactNode[] = []
@@ -110,7 +142,7 @@ function renderMath(text: string): ReactNode[] {
     const token = match[0]
     const block = token.startsWith('$$') || token.startsWith('\\[')
     const delimiterLength = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2
-    const source = token.slice(delimiterLength, -delimiterLength)
+    const source = escapeFillInUnderscores(token.slice(delimiterLength, -delimiterLength))
     nodes.push(
       block ? (
         <BlockMath key={`${index}-${token}`} math={source} renderError={() => <code>{token}</code>} />
