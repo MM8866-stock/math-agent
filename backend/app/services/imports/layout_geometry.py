@@ -475,10 +475,11 @@ def _owner_parts(owner_key: str, owner_type: str, forced_role: str | None, block
         block for block in blocks
         if labels[block["id"]]["owner_type"] == owner_type and labels[block["id"]]["owner_key"] == owner_key
     ]
-    foreign = [
-        block for block in blocks
-        if labels[block["id"]]["owner_type"] == "question" and labels[block["id"]]["owner_key"] != owner_key
-    ]
+    # 别题块按页分组：归一化坐标在不同页会重合，跨页比较会误判成冲突。
+    foreign: dict[int, list[dict]] = {}
+    for block in blocks:
+        if labels[block["id"]]["owner_type"] == "question" and labels[block["id"]]["owner_key"] != owner_key:
+            foreign.setdefault(block["page_no"], []).append(block)
     if forced_role == "material":
         return [_fragment(group, "material", owner_key) for group in _cluster(selected, foreign)]
     body = [
@@ -497,7 +498,7 @@ def _owner_parts(owner_key: str, owner_type: str, forced_role: str | None, block
             if not _same_channel(graphic, group[0]) or not intersects(graphic["rect"], union_rect(group)):
                 continue
             merged = union_rect([*group, graphic])
-            if any(intersects(merged, other["rect"]) for other in foreign):
+            if any(intersects(merged, other["rect"]) for other in foreign.get(graphic["page_no"], [])):
                 continue
             hosts.append(group)
         if len(hosts) == 1:
@@ -523,10 +524,10 @@ def _cluster(members: list[dict], foreign: list[dict]) -> list[list[dict]]:
     return groups
 
 
-def _can_join(group: list[dict], block: dict, foreign: list[dict]) -> bool:
+def _can_join(group: list[dict], block: dict, foreign: dict[int, list[dict]]) -> bool:
     if not _same_channel(group[-1], block) or not _near(union_rect(group), block["rect"]):
         return False
-    return not any(intersects(union_rect([*group, block]), other["rect"]) for other in foreign)
+    return not any(intersects(union_rect([*group, block]), other["rect"]) for other in foreign.get(block["page_no"], []))
 
 
 def _same_channel(left: dict, right: dict) -> bool:
