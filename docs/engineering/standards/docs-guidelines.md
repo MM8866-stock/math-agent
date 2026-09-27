@@ -15,9 +15,9 @@
 
 | 文档类型 | 位置 | 说明 |
 |---|---|---|
-| 功能设计与需求确认 | `docs/superpowers/specs/` | 目标、非目标、方案取舍、接口/状态、验收条件 |
-| 实施计划 | `docs/superpowers/plans/` | 引用已确认设计；文件、接口、步骤、验证命令、提交边界 |
-| 运行目标账本 | `docs/superpowers/runs/` | 滚动记录，随执行追加，不新建副本 |
+| 功能设计与需求确认 | `docs/specs/` | 目标、非目标、方案取舍、接口/状态、验收条件 |
+| 实施计划 | `docs/plans/` | 引用已确认设计；文件、接口、步骤、验证命令、提交边界 |
+| 运行目标账本 | `docs/runs/` | 滚动记录，随执行追加，不新建副本 |
 | 实施、测试、排障、迁移与分析报告 | `docs/reports/` | 实际改动、执行的检查、证据、未完成项；子目录 `analysis/`、`planning/` 按需 |
 | 代码审查与修复记录 | `docs/reviews/` | 被审提交或分支、问题清单、处理状态 |
 | 使用、部署、联调、运维指南 | `docs/guides/` | 操作型文档，写“怎么做” |
@@ -83,7 +83,7 @@
 - 索引条目写一句能判断内容的说明，不写“见正文”；除滚动记录外，逐条给相对链接。
 - 各目录索引用 `README.md`；`docs/decisions/` 用《架构决策记录.md》承担索引与 ADR 模板两件事。
 - 子目录（`reports/analysis/`、`reports/planning/`、`design/assets/`）不另建 README，其文档逐条登记在父目录索引里。
-- 单文件目录（`docs/superpowers/runs/`）不另建 README，在 `docs/README.md` 的目录地图里登记。
+- 单文件目录（`docs/runs/`）不另建 README，在 `docs/README.md` 的目录地图里登记。
 - `docs/README.md` 只做目录地图与常见入口：每个目录一行职责加索引链接，单文件文档（如 `教训账本.md`）直接登记，不逐文件登记。
 
 ## 8. 变更、归位与历史

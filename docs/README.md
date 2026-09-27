@@ -12,15 +12,17 @@
 | `engineering/` | 长期有效的工程规范与收敛约定 | [规范索引](engineering/standards/README.md) |
 | `guides/` | 使用、部署、联调与验证指南 | [README](guides/README.md) |
 | `planning/` | 项目级路线图 | [README](planning/README.md) |
+| `plans/` | 实施计划（2026-09-28 由 `superpowers/plans/` 上移） | [计划索引](plans/README.md) |
 | `reports/` | 实施、测试、排障、迁移与分析报告 | [报告索引](reports/README.md) |
 | `reviews/` | 代码审查与修复记录 | [README](reviews/README.md) |
-| `superpowers/` | 设计（`specs/`）、实施计划（`plans/`）与运行目标账本（`runs/`），插件按需使用 | [设计索引](superpowers/specs/README.md)、[计划索引](superpowers/plans/README.md)、[运行目标账本](superpowers/runs/共享题库V1运行目标账本-2026-07-17.md) |
+| `runs/` | 运行目标账本（滚动记录） | [运行目标账本](runs/共享题库V1运行目标账本-2026-07-17.md) |
+| `specs/` | 功能设计与需求确认（2026-09-28 由 `superpowers/specs/` 上移） | [设计索引](specs/README.md) |
 | `教训账本.md` | 已验证问题与规避规则（滚动记录） | — |
 
 ## 归档规则
 
 - 命名、归档与索引规则的唯一事实源是[文档规范（docs-guidelines.md）](engineering/standards/docs-guidelines.md)；本文件只做目录地图，不逐文件登记。
-- 文档目录的按类型归位与命名统一过程见[文档目录归位与命名统一-2026-09-28.md](reports/文档目录归位与命名统一-2026-09-28.md)。
+- 文档目录的按类型归位与命名统一见[文档目录归位与命名统一-2026-09-28.md](reports/文档目录归位与命名统一-2026-09-28.md)；同日把 `docs/superpowers/` 下的设计与计划目录上移到 `docs/` 顶层，见[文档目录第二次归位-2026-09-28.md](reports/文档目录第二次归位-2026-09-28.md)。
 
 ## 常见入口
 
