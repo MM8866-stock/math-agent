@@ -406,6 +406,49 @@ def test_finalization_rejects_published_content_conflict(review_status):
     assert db.added == db.deleted == []
 
 
+
+def test_finalization_accepts_published_option_shape_normalization():
+    candidate = _candidate()
+    candidate.options_json = {
+        "options": [
+            {"label": "A", "text": "$0$"},
+            {"label": "B", "text": "$1$"},
+        ]
+    }
+    candidate.split_evidence["content_hash"] = content_hash_of(candidate)
+    db = PublishedDatabase(candidate)
+    db.question.options_json = ["$0$", "$1$"]
+
+    assert finalize_reviewed_import(db, db.job.id)["status"] == "finalized"
+
+
+def test_republishing_normalized_options_reuses_existing_question():
+    candidate = _candidate()
+    candidate.options_json = {
+        "options": [
+            {"label": "A", "text": "$0$"},
+            {"label": "B", "text": "$1$"},
+        ]
+    }
+    candidate.split_evidence["content_hash"] = content_hash_of(candidate)
+    db = PublishedDatabase(candidate)
+    db.question.options_json = ["$0$", "$1$"]
+
+    publication = publish_candidate(
+        db,
+        candidate=candidate,
+        paper_id=db.paper.id,
+        job_id=db.job.id,
+        kind="active",
+        embedding_version=None,
+        copy_embedding=False,
+        human_approval=_approval(candidate),
+    )
+
+    assert publication.question_id == db.question.id
+    assert publication.paper_question is db.relation
+
+
 def test_finalized_job_does_not_hide_revoked_approval():
     candidate = _candidate()
     db = PublishedDatabase(candidate)

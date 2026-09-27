@@ -168,6 +168,22 @@ def content_hash_of(candidate: object) -> str:
     )
 
 
+def comparable_content_hash(subject: object) -> str:
+    """发布时选项会被归一成字符串数组；比对已发布题目与候选必须按归一后的形状，否则这条既定转换会被误判为内容被改过。"""
+    # publishing imports this module at module scope, so import its normalizer locally to avoid a circular import.
+    from app.services.questions.publishing import normalize_options_json
+
+    return candidate_content_hash(
+        question_type=getattr(subject, "question_type", None),
+        stem_text=getattr(subject, "stem_text", None),
+        options_json=normalize_options_json(getattr(subject, "options_json", None)),
+        answer_text=getattr(subject, "answer_text", None),
+        solution_text=getattr(subject, "solution_text", None),
+        formulas=getattr(subject, "formulas", None),
+        figures=getattr(subject, "figures", None),
+    )
+
+
 def assert_review_tokens(candidate: object, bundle_hash: str | None, content_hash: str | None) -> None:
     """新版必须同时匹配材料摘要和内容摘要；历史候选可以不传。"""
 
@@ -409,7 +425,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         question = db.get(Question, question_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
-        if candidate.status is CandidateStatus.approved and content_hash_of(question) != content_hash_of(candidate):
+        if candidate.status is CandidateStatus.approved and comparable_content_hash(question) != comparable_content_hash(candidate):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         accepted.append((candidate, question))
     if review.get("status") in {"finalized", "rejected"}:

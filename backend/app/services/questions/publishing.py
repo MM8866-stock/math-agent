@@ -16,7 +16,12 @@ from app.services.questions.figure_references import (
     validate_question_figures_sync,
 )
 from app.services.questions.review_text import clean_option_list
-from app.services.questions.source_review import content_hash_of, is_mineru_region_candidate, is_mineru_region_job
+from app.services.questions.source_review import (
+    comparable_content_hash,
+    content_hash_of,
+    is_mineru_region_candidate,
+    is_mineru_region_job,
+)
 
 
 class PublishingError(RuntimeError):
@@ -113,7 +118,7 @@ def publish_candidate(
         question = db.get(Question, existing.question_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise PublishingError("published question is unavailable")
-        if content_hash_of(question) != content_hash_of(candidate):
+        if comparable_content_hash(question) != comparable_content_hash(candidate):
             raise PublishingError("published question content hash conflict")
         candidate.status = CandidateStatus.approved
         return Publication(existing.question_id, existing)
