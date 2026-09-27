@@ -328,9 +328,10 @@ def _compose_question(question, saved, previous, regions, replaced_ids, diagnost
             need_reason = True
     covered = {block_id for part in result for block_id in part.get("block_ids") or []}
     for part in built_parts:
-        if id(part) in used or covered.intersection(part.get("block_ids") or []):
+        block_ids = set(part.get("block_ids") or [])
+        if id(part) in used or (block_ids and block_ids <= covered):
             continue
-        if replaced_ids.intersection(part.get("block_ids") or []):
+        if replaced_ids.intersection(block_ids):
             continue
         result.append(part)
     if need_reason:
@@ -564,13 +565,27 @@ def _reuse_part_ids(built: dict, previous: dict) -> None:
             if isinstance(part, dict) and isinstance(part.get("part_id"), str):
                 catalog[(question.get("question_key"), part.get("role"), tuple(part.get("block_ids") or []))] = part["part_id"]
     for question in built["questions"]:
+        reserved = set()
+        reused = set()
         for part in question["parts"]:
             if part.get("source") in _MANUAL_SOURCES or part.get("source") == "shared_material":
+                if isinstance(part.get("part_id"), str):
+                    reserved.add(part["part_id"])
                 continue
             found = catalog.get((question["question_key"], part.get("role"), tuple(part.get("block_ids") or [])))
             if found:
                 part["part_id"] = found
-
+                reserved.add(found)
+                reused.add(id(part))
+        next_number = 1
+        for part in question["parts"]:
+            if part.get("source") in _MANUAL_SOURCES or part.get("source") == "shared_material" or id(part) in reused:
+                continue
+            while f"{question['question_key']}p{next_number:02d}" in reserved:
+                next_number += 1
+            part["part_id"] = f"{question['question_key']}p{next_number:02d}"
+            reserved.add(part["part_id"])
+            next_number += 1
 
 def _keep_review_marks(built: dict, previous: dict) -> None:
     old = _question_index(previous)
@@ -655,6 +670,7 @@ def _part_match(part, candidates):
         for candidate in candidates:
             if tuple(candidate.get("block_ids") or []) == block_ids:
                 return candidate
+        return None
     part_id = part.get("part_id")
     if isinstance(part_id, str):
         for candidate in candidates:

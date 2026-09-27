@@ -463,3 +463,62 @@ def test_deleting_leading_parts_with_suppressed_blocks_recomputes_cleanly():
     assert updated["hard_errors"] == []
     assert updated["manifest"]["valid"] is True
     assert not any(item["code"] == "question_interleaved" for item in updated["diagnostics"])
+
+
+def test_recompute_keeps_uncovered_option_when_old_parts_merge():
+    blocks = [
+        leaf("a", [60, 100, 200, 130], "A", order=1),
+        leaf("b", [60, 220, 200, 250], "B", order=2),
+    ]
+    manifest, extras = labelled(
+        blocks,
+        [question("q0001")],
+        [block("a", "question", "q0001", "question_start"), block("b", "question", "q0001", "option")],
+    )
+    assert [part["block_ids"] for part in manifest["questions"][0]["parts"]] == [["a"], ["b"]]
+    previous = copy.deepcopy(manifest)
+    first = manifest["questions"][0]["parts"][0]
+    first["rect"] = [50, 90, 220, 145]
+    first["source"] = "manual_override"
+    first["reason"] = "只调整 A 的裁剪框"
+    blocks[1]["rect"] = [260, 100, 410, 130]
+
+    updated = recompute_effective_regions(
+        manifest, blocks, extras["labels"], page_count=1, previous_manifest=previous,
+    )
+
+    row = updated["manifest"]["questions"][0]
+    assert any("b" in part["block_ids"] for part in row["parts"])
+    assert updated["manifest"]["valid"] is True
+    assert not any(item["code"] == "unassigned_content" and item["block_id"] == "b" for item in updated["diagnostics"])
+
+
+def test_recompute_assigns_unique_part_ids_when_a_block_is_inserted_between_parts():
+    blocks = [
+        leaf("a", [60, 100, 200, 130], "1.", order=1),
+        leaf("x", [60, 260, 200, 290], "inserted", order=2),
+        leaf("b", [60, 420, 200, 450], "body", order=3),
+    ]
+    manifest, extras = labelled(
+        blocks,
+        [question("q0001")],
+        [
+            block("a", "question", "q0001", "question_start"),
+            block("x", "unresolved", None, "unknown"),
+            block("b", "question", "q0001", "question_body"),
+        ],
+    )
+    assert [part["block_ids"] for part in manifest["questions"][0]["parts"]] == [["a"], ["b"]]
+    manifest["block_overrides"] = [{
+        "block_id": "x", "owner_type": "question", "owner_key": "q0001", "role": "option",
+    }]
+
+    updated = recompute_effective_regions(manifest, blocks, extras["labels"], page_count=1)
+
+    assert "invalid_part_id" not in [item["code"] for item in updated["hard_errors"]]
+    assert "invalid_part_id" not in [item["code"] for item in updated["manifest"]["errors"]]
+    parts = updated["manifest"]["questions"][0]["parts"]
+    assert any("b" in part["block_ids"] for part in parts)
+    part_ids = [part["part_id"] for part in parts]
+    assert len(part_ids) == len(set(part_ids))
+    assert next(part["part_id"] for part in parts if "b" in part["block_ids"]) == "q0001p02"
