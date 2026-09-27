@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto } from '@/lib/api'
-import { approveCandidate, batchReviews, getImportRegions, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, supplementCandidateFigure, updateCandidate } from '@/lib/api'
+import { approveCandidate, batchReviews, getImportRegions, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
@@ -14,7 +14,7 @@ import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
-import { evidenceProblems, loadSourceMaterials, reopenCropFailure, reopenCropRequested, reviewTokens, sourceReviewMode } from './sourceReview'
+import { evidenceProblems, loadSourceMaterials, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
 
 interface BatchSnapshotItem {
   id: string
@@ -31,7 +31,6 @@ type BatchCheck =
   | { status: 'blocked'; reason: string }
   | { status: 'ready'; items: BatchSnapshotItem[] }
 
-const CROP_REOPEN_MESSAGE = '裁剪范围超出已确认片段，请回到第一次裁剪审核重开。当前页不会修改原确认包。'
 /** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
 const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
 
@@ -498,58 +497,6 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
     }
   }
 
-  const submitSupplement = async (request: { sourcePartId: string; rect: [number, number, number, number]; reason: string }) => {
-    if (!context || !draft) return
-    const candidateId = context.candidate.id
-    const decision = reviewTokens(context.candidate)
-    if (decision.kind !== 'confirmed') return
-    if (serializeDraft(draft) !== baseline) {
-      setError('还有未保存的修改。请先保存，再补图；未保存的内容不会被覆盖。')
-      return
-    }
-    const snapshot = draft
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await supplementCandidateFigure(candidateId, {
-        version: context.candidate.version,
-        source_part_id: request.sourcePartId,
-        rect: request.rect,
-        reason: request.reason,
-        bundle_hash: decision.bundleHash,
-      })
-      if (selectedIdRef.current !== candidateId) return
-      try {
-        const refreshed = await getReviewContext(candidateId)
-        if (selectedIdRef.current !== candidateId) return
-        if (refreshed.candidate.version !== result.version || refreshed.candidate.content_hash !== result.content_hash) {
-          keepSavedDraft(candidateId, {
-            ...refreshed.candidate,
-            version: result.version,
-            bundle_hash: result.bundle_hash,
-            content_hash: result.content_hash,
-          }, snapshot)
-          setError('配图已保存，但加载到的题目不是这次补图后的版本。请重新打开后再审核，不会沿用旧的批准信息。')
-          return
-        }
-        keepSavedDraft(candidateId, refreshed.candidate, snapshot)
-        setNotice('已补上配图，并撤销了原来的批准信息。请按新的内容摘要重新审核；这还不是正式入库。')
-      } catch (reloadError) {
-        // 刷新失败时上下文还停在补图前的版本，不能把新旧数据拼在一起继续批准。
-        setSubmissionDisabled(true)
-        setError(`配图已保存，但新版本没有加载完成，不能沿用旧的批准信息，请重新打开这道题再审核。${toErrorView(reloadError).message}`)
-      }
-    } catch (supplementError) {
-      if (selectedIdRef.current !== candidateId) return
-      const view = toErrorView(supplementError)
-      if (reopenCropRequested(view.details)) setError(CROP_REOPEN_MESSAGE)
-      else if (view.conflict) await handleConflict()
-      else setError(view.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   /**
    * 第二次审核里发现裁漏内容时的退回入口。
    *
@@ -694,9 +641,6 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
                 figures={context.candidate.figures}
                 evidence={context.candidate.split_evidence}
                 onReadiness={onSourceReadiness}
-                onSupplement={(request) => void submitSupplement(request)}
-                supplementDisabled={busy || dirty}
-                supplementNote={dirty ? '还有未保存的修改。请先保存，再补图；未保存的内容不会被覆盖。' : null}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
               />

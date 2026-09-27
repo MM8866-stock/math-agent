@@ -13,7 +13,6 @@ const BASE = 'http://localhost:3000/api/v1'
 const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const NEXT = 'c'.repeat(64)
-const CROP = '裁剪范围超出已确认片段，请回到第一次裁剪审核重开。当前页不会修改原确认包。'
 /** 确认材料里的裁剪任务 id：后端给的是规范 UUID，不是示例串。 */
 const JOB = '3f1a6c2e-5b47-4c9d-9f0a-1c2d3e4f5a6b'
 const OTHER_JOB = '9c8b7a65-4d3e-42f1-8a09-7b6c5d4e3f21'
@@ -108,17 +107,6 @@ function previewPart(partId: string, pageNo: number, pagePreviewPath?: string): 
   }
   if (pagePreviewPath !== undefined) part.page_preview_path = pagePreviewPath
   return part
-}
-
-
-/** 在确认片段内框一块范围并提交补图。 */
-async function submitSupplement(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(await screen.findByLabelText('补图左边界'), '20')
-  await user.type(screen.getByLabelText('补图上边界'), '30')
-  await user.type(screen.getByLabelText('补图右边界'), '100')
-  await user.type(screen.getByLabelText('补图下边界'), '80')
-  await user.type(screen.getByLabelText('补图理由'), '补漏掉的图')
-  await user.click(screen.getByRole('button', { name: '提交补图' }))
 }
 
 /** 让测试环境表现得像"浏览器确认这张图解不出来"，单题和批量走同一条解码门禁。 */
@@ -331,92 +319,21 @@ describe('第二次审核动作', () => {
     })
   })
 
-  it('补图只接受确认片段内的范围和理由，成功后改用新摘要', async () => {
-    const user = userEvent.setup()
+  it('已确认区域不再显示补图入口，确认材料照常可用', async () => {
     render(<ReviewWorkbench />)
-    await screen.findByRole('img', { name: '补图选框 stem-1' })
-    await user.type(screen.getByLabelText('补图左边界'), '0')
-    await user.type(screen.getByLabelText('补图上边界'), '0')
-    await user.type(screen.getByLabelText('补图右边界'), '900')
-    await user.type(screen.getByLabelText('补图下边界'), '900')
-    await user.type(screen.getByLabelText('补图理由'), '补漏掉的图')
-    await user.click(screen.getByRole('button', { name: '提交补图' }))
 
-    expect(await screen.findByText(/请回到第一次裁剪审核重开/)).toBeVisible()
-    expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(false)
-
-    await user.clear(screen.getByLabelText('补图左边界'))
-    await user.clear(screen.getByLabelText('补图上边界'))
-    await user.clear(screen.getByLabelText('补图右边界'))
-    await user.clear(screen.getByLabelText('补图下边界'))
-    await user.type(screen.getByLabelText('补图左边界'), '20')
-    await user.type(screen.getByLabelText('补图上边界'), '30')
-    await user.type(screen.getByLabelText('补图右边界'), '100')
-    await user.type(screen.getByLabelText('补图下边界'), '80')
-    await user.click(screen.getByRole('button', { name: '提交补图' }))
-
-    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(true))
-    expect(calls.find((call) => call.url.endsWith('/figures'))?.body).toEqual({
-      version: 1,
-      source_part_id: 'stem-1',
-      rect: [20, 30, 100, 80],
-      reason: '补漏掉的图',
-      bundle_hash: BUNDLE,
-    })
-    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
+    // 先等这一块渲染出来：片段图像在，说明正是原来放补图入口的那块区域，接着才能断言入口不在。
+    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '提交补图' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('补图左边界')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('补图理由')).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: '补图选框 stem-1' })).not.toBeInTheDocument()
+    expect(screen.queryByText('在已确认片段内补图')).not.toBeInTheDocument()
+    // 材料对照本身照常工作：没有补图入口也不影响可批准状态。
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: '通过并保存' }))
-    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
-    expect(calls.find((call) => call.url.endsWith('/approve'))?.body).toMatchObject({ version: 2, content_hash: NEXT, bundle_hash: BUNDLE })
-  })
-
-  it('服务器要求重开时不修改确认包', async () => {
-    const user = userEvent.setup()
-    server.use(
-      http.post(`${BASE}/question-candidates/:id/figures`, () => HttpResponse.json({
-        error: { code: 'VALIDATION_ERROR', message: 'crop exceeds', details: { reopen_crop: true } },
-      }, { status: 400 })),
-    )
-    render(<ReviewWorkbench />)
-    await screen.findByLabelText('补图左边界')
-    await user.type(screen.getByLabelText('补图左边界'), '20')
-    await user.type(screen.getByLabelText('补图上边界'), '30')
-    await user.type(screen.getByLabelText('补图右边界'), '100')
-    await user.type(screen.getByLabelText('补图下边界'), '80')
-    await user.type(screen.getByLabelText('补图理由'), '想补图')
-    await user.click(screen.getByRole('button', { name: '提交补图' }))
-    expect(await screen.findByText(CROP)).toBeVisible()
-    expect(screen.queryByText(/撤销了原来的批准信息/)).not.toBeInTheDocument()
-  })
-
-  it('补图没有权限时不假装成功', async () => {
-    const user = userEvent.setup()
-    server.use(
-      http.post(`${BASE}/question-candidates/:id/figures`, () => HttpResponse.json({
-        error: { code: 'PERMISSION_DENIED', message: 'denied' },
-      }, { status: 403 })),
-    )
-    render(<ReviewWorkbench />)
-    await screen.findByLabelText('补图左边界')
-    await user.type(screen.getByLabelText('补图左边界'), '20')
-    await user.type(screen.getByLabelText('补图上边界'), '30')
-    await user.type(screen.getByLabelText('补图右边界'), '100')
-    await user.type(screen.getByLabelText('补图下边界'), '80')
-    await user.type(screen.getByLabelText('补图理由'), '想补图')
-    await user.click(screen.getByRole('button', { name: '提交补图' }))
-    expect(await screen.findByText('当前账号没有执行此操作的权限。')).toBeVisible()
-    expect(screen.queryByText(/撤销了原来的批准信息/)).not.toBeInTheDocument()
-  })
-
-  it('未保存时不能补图，也不会覆盖编辑', async () => {
-    const user = userEvent.setup()
-    render(<ReviewWorkbench />)
-    await user.type(await screen.findByLabelText('题干'), '先别丢')
-    expect(screen.getByRole('button', { name: '提交补图' })).toBeDisabled()
-    expect(screen.getByText(/请先保存，再补图/)).toBeVisible()
-    expect(screen.getByLabelText('题干')).toHaveValue('已知集合 A…先别丢')
     expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(false)
   })
+
 
   it('材料没加载完时不能批准', async () => {
     server.use(
@@ -587,35 +504,6 @@ describe('第二次审核动作', () => {
     expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
   })
 
-  it('补图后刷新上下文失败时保持不可批准，也不拼接新旧数据', async () => {
-    const user = userEvent.setup()
-    let contexts = 0
-    server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => {
-        contexts += 1
-        if (contexts === 1) return HttpResponse.json(reviewContext())
-        return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'reload failed' } }, { status: 500 })
-      }),
-    )
-    render(<ReviewWorkbench />)
-
-    await user.type(await screen.findByLabelText('补图左边界'), '20')
-    await user.type(screen.getByLabelText('补图上边界'), '30')
-    await user.type(screen.getByLabelText('补图右边界'), '100')
-    await user.type(screen.getByLabelText('补图下边界'), '80')
-    await user.type(screen.getByLabelText('补图理由'), '补漏掉的图')
-    await user.click(screen.getByRole('button', { name: '提交补图' }))
-
-    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/figures'))).toBe(true))
-    expect(await screen.findByText(/新版本没有加载完成/)).toBeVisible()
-    expect(screen.queryByText(/撤销了原来的批准信息/)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled()
-    expect(screen.getByText(`内容 ${CONTENT.slice(0, 12)}`)).toBeVisible()
-    expect(screen.queryByText(`内容 ${NEXT.slice(0, 12)}`)).not.toBeInTheDocument()
-    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
-  })
-
   it('材料加载失败时单题不能批准，批量预检也不能通过', async () => {
     const user = userEvent.setup()
     server.use(
@@ -652,110 +540,6 @@ describe('第二次审核动作', () => {
 
     await user.click(screen.getByRole('button', { name: '重新加载确认材料' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
-  })
-
-  it('补图后展示稿还没写回候选时，批准前必须先保存用户看到的展示稿', async () => {
-    const user = userEvent.setup()
-    server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
-        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
-        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
-      })),
-    )
-    render(<ReviewWorkbench />)
-
-    expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
-    await submitSupplement(user)
-    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
-    const approve = screen.getByRole('button', { name: '通过并保存' })
-    await waitFor(() => expect(approve).toBeEnabled())
-    await user.click(approve)
-
-    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
-    const patchIndex = calls.findIndex((call) => call.method === 'PATCH')
-    const approveIndex = calls.findIndex((call) => call.url.endsWith('/approve'))
-    // 补图只改配图和摘要，没有写回正文；批准前必须先把用户看到的展示稿存成候选。
-    expect(patchIndex).toBeGreaterThanOrEqual(0)
-    expect(patchIndex).toBeLessThan(approveIndex)
-    expect(calls[patchIndex]?.body).toMatchObject({ version: 2, stem_text: '已按来源原文整理的题干' })
-    expect(calls[approveIndex]?.body).toMatchObject({ version: 3, bundle_hash: BUNDLE, content_hash: NEXT })
-  })
-
-  it('补图后展示稿保存失败时不批准，也不丢编辑', async () => {
-    const user = userEvent.setup()
-    server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
-        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
-        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
-      })),
-      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
-        calls.push({ method: 'PATCH', url: request.url, body: await request.json() })
-        return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'save failed' } }, { status: 500 })
-      }),
-    )
-    render(<ReviewWorkbench />)
-
-    expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
-    await submitSupplement(user)
-    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
-    const approve = screen.getByRole('button', { name: '通过并保存' })
-    await waitFor(() => expect(approve).toBeEnabled())
-    await user.click(approve)
-
-    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
-    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
-    expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
-    expect(screen.getAllByRole('alert').length).toBeGreaterThan(0)
-  })
-
-  it('补图后的候选资产按候选 figures 加载并显示', async () => {
-    const user = userEvent.setup()
-    server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
-        content_hash: contentHash,
-        version: contentHash === NEXT ? 2 : 1,
-        figures: contentHash === NEXT
-          ? [{ artifact_id: 'artifact-1', path: '/api/v1/question-candidates/candidate-1/figures/artifact-1' }]
-          : [],
-      }))),
-      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
-        calls.push({ method: 'GET', url: request.url, body: null })
-        return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
-      }),
-    )
-    render(<ReviewWorkbench />)
-
-    await submitSupplement(user)
-    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
-
-    // 补图资产不在确认包里，必须按候选当前 figures 的受控路径加载并显示。
-    expect(await screen.findByText('候选补图 artifact-1 · 来源片段 未知')).toBeVisible()
-    expect(calls.some((call) => call.url.endsWith('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
-    expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
-  })
-
-  it('补图资产加载失败时不能批准', async () => {
-    const user = userEvent.setup()
-    server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
-        content_hash: contentHash,
-        version: contentHash === NEXT ? 2 : 1,
-        figures: contentHash === NEXT
-          ? [{ artifact_id: 'artifact-1', path: '/api/v1/question-candidates/candidate-1/figures/artifact-1' }]
-          : [],
-      }))),
-      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
-        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
-      )),
-    )
-    render(<ReviewWorkbench />)
-
-    await submitSupplement(user)
-    expect(await screen.findByText(/撤销了原来的批准信息/)).toBeVisible()
-    expect((await screen.findAllByText('配图 artifact-1 的图像没有加载，不能据此通过。')).length).toBeGreaterThan(0)
-    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled())
-    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
   })
 
   it('图片解码失败时批量通过也必须被拦下', async () => {
