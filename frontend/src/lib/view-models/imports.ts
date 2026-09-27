@@ -27,6 +27,8 @@ export interface ImportView {
   status: StatusView
   stageLabel: string
   progressLabel: string
+  /** 阶段内细分进度，例如逐题识别的 12/56；没有时为空串。 */
+  stageDetail: string
   canCancel: boolean
   canRetry: boolean
 }
@@ -39,9 +41,23 @@ export function toImportView(dto: ImportJobDto): ImportView {
     status: toStatusView(dto.status),
     stageLabel: (dto.stage && stageLabels[dto.stage]) || '尚未开始',
     progressLabel: `${Math.round(dto.progress * 100)}%`,
+    stageDetail: questionProgressLabel(dto),
     canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',
     canRetry: dto.status === 'failed' || dto.status === 'cancelled',
   }
+}
+
+/**
+ * 逐题识别是整卷里最长的阶段，但 job.progress 在该阶段是固定值，界面会显得停住。
+ * 这里读后端已经写进 stage_states 的逐题计数，让进度可观察。
+ */
+export function questionProgressLabel(job: ImportJobDto): string {
+  const state = job.stage_states?.extracting_questions
+  if (!state) return ''
+  const finished = typeof state.finished_count === 'number' ? state.finished_count : null
+  const total = typeof state.question_count === 'number' ? state.question_count : null
+  if (finished === null || total === null || total <= 0 || finished < 0) return ''
+  return `${Math.min(finished, total)}/${total}`
 }
 
 /**

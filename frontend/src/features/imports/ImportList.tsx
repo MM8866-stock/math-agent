@@ -95,6 +95,7 @@ export function ImportList({
                 sourceLabel={view.sourceLabel}
                 stageLabel={view.stageLabel}
                 progressLabel={view.progressLabel}
+                stageDetail={view.stageDetail}
                 statusLabel={status.label}
                 statusTone={status.tone}
                 selected={selectedIds.has(job.id)}
@@ -126,6 +127,7 @@ interface ImportRowProps {
   statusTone: StatusTone
   stageLabel: string
   progressLabel: string
+  stageDetail: string
   selected: boolean
   expanded: boolean
   detailId: string
@@ -148,6 +150,7 @@ function ImportRow({
   statusTone,
   stageLabel,
   progressLabel,
+  stageDetail,
   selected,
   expanded,
   detailId,
@@ -208,7 +211,7 @@ function ImportRow({
             {statusLabel}
           </span>
         </td>
-        <td className="whitespace-nowrap px-4 py-4 text-slate-600">{stageLabel}</td>
+        <td className="whitespace-nowrap px-4 py-4 text-slate-600">{stageLabel}{stageDetail ? ` · ${stageDetail}` : ''}</td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{progressLabel}</td>
         <td className="hidden whitespace-nowrap px-4 py-4 text-slate-500 md:table-cell">{formatCreatedAt(job.created_at)}</td>
       </tr>
