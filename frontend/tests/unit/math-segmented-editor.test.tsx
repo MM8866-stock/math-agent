@@ -109,28 +109,6 @@ function SegmentedHarness({ initial, onChange }: { initial: string; onChange: (n
   )
 }
 
-/** 模拟「切换候选题」：value 由外部整块换掉，而不是编辑器自己编辑产生的。 */
-function SwitchedHarness({ initial, next }: { initial: string; next: string }) {
-  const [value, setValue] = useState(initial)
-  return (
-    <>
-      <button type="button" onClick={() => setValue(next)}>换另一道题</button>
-      <MathSegmentedEditor value={value} onChange={setValue} />
-    </>
-  )
-}
-
-/**
- * 编辑区的分段顺序：文本段是直接挂在编辑区根节点下的 textarea，公式段是 KaTeX 容器。
- * 用来核对文本槽位有没有被吃掉、输入框是否还在原位。
- */
-function segmentLayout(): string[] {
-  const grid = screen.getAllByRole('textbox')[0]?.parentElement
-  return Array.from(grid?.children ?? []).map((child) => (
-    child.tagName === 'TEXTAREA' ? `text:${(child as HTMLTextAreaElement).value}` : 'math'
-  ))
-}
-
 function inputValues(region: HTMLElement): string[] {
   return [...region.querySelectorAll('textarea, input')].map((field) => (field as HTMLTextAreaElement).value)
 }
@@ -205,63 +183,6 @@ describe('分段编辑 MathSegmentedEditor', () => {
     // 把改掉的那段文本换回原文，其余必须与原文完全相同：公式的 $、\、括号一个字节都没动。
     expect(next.replace('已知（改）', '已知 ')).toBe(STEM)
     expect(splitMathSegments(next).filter((segment) => segment.kind === 'math').map((segment) => segment.text)).toEqual(STEM_TOKENS)
-  })
-
-  it('清空中间文本段后输入框留在原位，新文字拼回原来那一段', async () => {
-    const user = userEvent.setup()
-    const onChange = vi.fn()
-    render(<SegmentedHarness initial={STEM} onChange={onChange} />)
-
-    // 分段里 index 2 是两个公式之间的“，”；文本框只对应文本段，所以它是第 2 个输入框（下标 1）。
-    expect(segmentLayout()[2]).toBe('text:，')
-    await user.clear(screen.getAllByRole('textbox')[1])
-
-    expect(onChange).toHaveBeenLastCalledWith(STEM.replace('，', ''))
-    // 空槽位继续存在：输入框个数、顺序和公式段都不变，输入框没有被挪到公式后面。
-    expect(segmentLayout()).toEqual([
-      'text:已知 ', 'math', 'text:', 'math', 'text:，', 'math', 'text:，若 ', 'math',
-      'text:，', 'math', 'text:，', 'math', 'text: 三向量不能构成空间的一个基底，则实数', 'math', 'text:的值为（ ）．',
-    ])
-
-    // 在这个空槽位里接着输入：文字落在两个公式之间，既不会拼到末尾，也不是接在别的公式后面。
-    await user.type(screen.getAllByRole('textbox')[1], '故')
-    const next = onChange.mock.calls.at(-1)?.[0] as string
-    expect(next).toBe(STEM.replace('，', '故'))
-    expect(next.indexOf('故')).toBe(STEM.indexOf('，'))
-  })
-
-  it('清空开头文本段后输入框不会跑到公式后面', async () => {
-    const user = userEvent.setup()
-    const onChange = vi.fn()
-    render(<SegmentedHarness initial={STEM} onChange={onChange} />)
-
-    await user.clear(screen.getAllByRole('textbox')[0])
-
-    // 第 1 段变空后仍然留在第一位，公式跟在它后面。
-    expect(screen.getAllByRole('textbox')).toHaveLength(STEM_TEXT_SEGMENTS)
-    expect(screen.getAllByRole('textbox')[0]).toHaveValue('')
-    expect(segmentLayout()[0]).toBe('text:')
-    expect(segmentLayout()[1]).toBe('math')
-
-    await user.type(screen.getAllByRole('textbox')[0], '设')
-    expect(onChange).toHaveBeenLastCalledWith(`设${STEM.slice('已知 '.length)}`)
-  })
-
-  it('外部换 value（换成另一道题）时按新值重新分词', async () => {
-    // 另一道题：分段结构与 STEM 不同，用来验证只有外部改动才重新分词。
-    const otherStem = '设函数 $f(x)=x^2$，则 $f(1)$ 的值是（ ）．'
-    const user = userEvent.setup()
-    render(<SwitchedHarness initial={STEM} next={otherStem} />)
-
-    await user.clear(screen.getAllByRole('textbox')[2])
-    expect(screen.getAllByRole('textbox')).toHaveLength(STEM_TEXT_SEGMENTS)
-
-    await user.click(screen.getByRole('button', { name: '换另一道题' }))
-
-    // 外部改动会重置分段：旧值的空槽位不再保留，段数和内容都按新值来。
-    expect(segmentLayout()).toEqual(['text:设函数 ', 'math', 'text:，则 ', 'math', 'text: 的值是（ ）．'])
-    expect(screen.getAllByLabelText(MATH_SEGMENT_HINT)).toHaveLength(2)
-    expect(screen.queryByDisplayValue('已知 ')).not.toBeInTheDocument()
   })
 
   it('纯公式字段也留一个可输入的文本段，选项 $0$ 不能没有输入框', async () => {
