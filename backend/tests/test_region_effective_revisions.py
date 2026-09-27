@@ -414,3 +414,52 @@ def test_manual_question_for_a_missed_region_needs_no_replaced_block():
     assert updated["manifest"]["valid"] is True
     assert all(row["valid"] is True and row["warnings"] == [] for row in rows)
     assert any(item["block_id"] == "missed" for item in updated["evidence"])
+
+
+def _stray_start_case():
+    # 实测形状：q0002 的起点被错放到 q0001 上方，其余片段在 q0001 之后。
+    blocks = [
+        leaf("stray", [60, 40, 800, 70], "如图，题干", order=0),
+        leaf("a", [60, 100, 800, 150], "1.", order=1),
+        leaf("no", [60, 200, 120, 220], "2", order=2),
+        leaf("stem", [60, 300, 800, 340], "题干续", order=3),
+        leaf("opt", [60, 420, 800, 440], "A. B. C. D.", order=4),
+    ]
+    return labelled(
+        blocks,
+        [question("q0001"), question("q0002", "2")],
+        [
+            block("a", "question", "q0001", "question_start"),
+            block("stray", "question", "q0002", "question_start"),
+            block("no", "question", "q0002", "question_body"),
+            block("stem", "question", "q0002", "question_body"),
+            block("opt", "question", "q0002", "option"),
+        ],
+    ), blocks
+
+
+def test_start_crossing_another_question_is_flagged():
+    (manifest, extras), _blocks = _stray_start_case()
+    flagged = [item for item in extras["diagnostics"] if item["code"] == "question_interleaved"]
+    assert [item["question_keys"] for item in flagged] == [["q0002"]]
+    assert flagged[0]["severity"] == "warning"
+
+
+def test_deleting_leading_parts_with_suppressed_blocks_recomputes_cleanly():
+    (manifest, extras), blocks = _stray_start_case()
+    previous = copy.deepcopy(manifest)
+    row = manifest["questions"][1]
+    assert [part["block_ids"] for part in row["parts"]] == [["stray"], ["no"], ["stem"], ["opt"]]
+    row["parts"] = row["parts"][2:]
+    manifest["block_overrides"] = [
+        {"block_id": "stray", "suppressed": True, "reason": "MinerU 串页错块"},
+        {"block_id": "no", "suppressed": True, "reason": "误归片段"},
+    ]
+    updated = recompute_effective_regions(manifest, blocks, extras["labels"], page_count=1, previous_manifest=previous)
+    saved = updated["manifest"]["questions"][1]
+    assert [part["block_ids"] for part in saved["parts"]] == [["stem"], ["opt"]]
+    ids = [part["part_id"] for part in saved["parts"]]
+    assert len(set(ids)) == len(ids)
+    assert updated["hard_errors"] == []
+    assert updated["manifest"]["valid"] is True
+    assert not any(item["code"] == "question_interleaved" for item in updated["diagnostics"])

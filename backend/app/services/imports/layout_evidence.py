@@ -278,7 +278,7 @@ def _compose_question(question, saved, previous, regions, replaced_ids, diagnost
         part for part in (previous or {}).get("parts") or []
         if isinstance(part, dict) and not part.get("material_key")
     ]
-    order_changed = previous is not None and [_ident(part) for part in saved_parts] != [_ident(part) for part in previous_parts]
+    order_changed = previous is not None and _order_changed(saved_parts, previous_parts)
     manual_ids = {region.get("manual_id") for region in regions}
     any_lock = bool(regions) or order_changed or any(
         _marked_manual(part) or _geometry_locked(part, _part_match(part, previous_parts), order_changed)
@@ -326,8 +326,9 @@ def _compose_question(question, saved, previous, regions, replaced_ids, diagnost
         result.append(_part_from_region(region))
         if not _justified(region):
             need_reason = True
+    covered = {block_id for part in result for block_id in part.get("block_ids") or []}
     for part in built_parts:
-        if id(part) in used:
+        if id(part) in used or covered.intersection(part.get("block_ids") or []):
             continue
         if replaced_ids.intersection(part.get("block_ids") or []):
             continue
@@ -634,16 +635,30 @@ def _copy_part(part: dict) -> dict:
     return copied
 
 
+def _part_identity(part) -> tuple:
+    """片段身份以块引用优先：跨修订时片段编号会因删除重排而变。"""
+
+    block_ids = tuple(part.get("block_ids") or [])
+    if block_ids:
+        return (block_ids, part.get("role"))
+    return ((part.get("part_id"),), part.get("role"))
+
+
 def _part_match(part, candidates):
+    identity = _part_identity(part)
+    for candidate in candidates:
+        if _part_identity(candidate) == identity:
+            return candidate
+    # 删除前序片段会让原续段变成新片段里的题面：同一批块仍要认作同一片段。
+    block_ids = tuple(part.get("block_ids") or [])
+    if block_ids:
+        for candidate in candidates:
+            if tuple(candidate.get("block_ids") or []) == block_ids:
+                return candidate
     part_id = part.get("part_id")
     if isinstance(part_id, str):
         for candidate in candidates:
             if candidate.get("part_id") == part_id:
-                return candidate
-    block_ids = tuple(part.get("block_ids") or [])
-    if block_ids:
-        for candidate in candidates:
-            if tuple(candidate.get("block_ids") or []) == block_ids and candidate.get("role") == part.get("role"):
                 return candidate
     return None
 
@@ -686,8 +701,14 @@ def _rect_key(value):
         return None
 
 
-def _ident(part) -> tuple:
-    return (part.get("part_id"), tuple(part.get("block_ids") or []), part.get("role"))
+def _order_changed(saved_parts, previous_parts) -> bool:
+    """只比较两次修订共同保留片段的相对次序；纯删除不算改顺序。"""
+
+    common = {_part_identity(part) for part in previous_parts} & {_part_identity(part) for part in saved_parts}
+    return (
+        [identity for identity in (_part_identity(part) for part in saved_parts) if identity in common]
+        != [identity for identity in (_part_identity(part) for part in previous_parts) if identity in common]
+    )
 
 
 def _reason_issue(diagnostics, owner_key):
