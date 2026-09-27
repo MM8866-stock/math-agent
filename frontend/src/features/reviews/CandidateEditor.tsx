@@ -9,6 +9,7 @@ import { QuestionContent, QuestionFigures } from '@/components/QuestionContent'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
+import { QuestionSourceField } from './QuestionSourceField'
 
 export interface CandidateDraft {
   questionType: string
@@ -112,28 +113,40 @@ export function CandidateEditor({
           ) : null}
           <CandidateFigures candidateId={context.candidate.id} value={context.candidate.figures} />
         </div>
-        <label className="grid gap-1.5 text-sm font-medium text-slate-700">
-          题干
-          <textarea value={draft.stem} disabled={disabled} onChange={(event) => change({ stem: event.target.value })} rows={7} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
-        </label>
+        <QuestionSourceField
+          label="题干"
+          value={draft.stem}
+          onChange={(next) => change({ stem: next })}
+          disabled={disabled}
+          rows={7}
+          placeholder="暂无题干"
+        />
         <div className="grid gap-2">
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium text-slate-700">选项</span>
             <button type="button" disabled={disabled || draft.options.length >= OPTION_LABELS.length} onClick={() => change({ options: [...draft.options, ''] })} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50">添加选项</button>
           </div>
           {draft.options.length ? draft.options.map((option, index) => (
-            <label key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr_auto] items-start gap-2 text-sm">
+            <div key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr_auto] items-start gap-2 text-sm">
               <span className="pt-2 font-medium text-slate-700">{OPTION_LABELS[index]}</span>
-              <textarea value={option} disabled={disabled} onChange={(event) => changeOption(index, event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+              <QuestionSourceField
+                label={`选项 ${OPTION_LABELS[index] || index + 1}`}
+                value={option}
+                onChange={(next) => changeOption(index, next)}
+                disabled={disabled}
+                rows={2}
+                placeholder="空选项"
+                hideVisibleLabel
+              />
               <button type="button" disabled={disabled} onClick={() => change({ options: draft.options.filter((_, optionIndex) => optionIndex !== index) })} className="pt-2 text-xs text-slate-500">删除</button>
-            </label>
+            </div>
           )) : <p className="text-sm text-slate-500">这道题没有识别出选项。</p>}
         </div>
         <button type="button" onClick={() => setExpanded((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{expanded ? '收起答案与解析' : '展开答案与解析'}</button>
         {expanded ? (
           <div className="space-y-4">
-            <label className="grid gap-1.5 text-sm font-medium text-slate-700">答案<textarea value={draft.answer} disabled={disabled} onChange={(event) => change({ answer: event.target.value })} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" /></label>
-            <label className="grid gap-1.5 text-sm font-medium text-slate-700">解析<textarea value={draft.solution} disabled={disabled} onChange={(event) => change({ solution: event.target.value })} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" /></label>
+            <QuestionSourceField label="答案" value={draft.answer} onChange={(next) => change({ answer: next })} disabled={disabled} rows={2} placeholder="暂无答案" />
+            <QuestionSourceField label="解析" value={draft.solution} onChange={(next) => change({ solution: next })} disabled={disabled} rows={5} placeholder="暂无解析" />
           </div>
         ) : null}
       </div>

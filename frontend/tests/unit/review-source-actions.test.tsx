@@ -223,8 +223,11 @@ describe('第二次审核动作', () => {
   it('未保存编辑不能批准；保存后沿用新内容摘要并保留编辑', async () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
-    const stem = await screen.findByLabelText('题干')
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    // 默认只读：这个字段此刻只有渲染结果，没有输入框；点按钮才进入源码编辑态。
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+    const stem = screen.getByLabelText('题干')
     await user.type(stem, '已改')
 
     expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
@@ -269,7 +272,7 @@ describe('第二次审核动作', () => {
     await user.click(screen.getAllByRole('button', { name: '通过并保存' })[1])
 
     expect(await screen.findByText('当前账号没有执行此操作的权限。')).toBeVisible()
-    expect(screen.getAllByLabelText('题干')[1]).toHaveValue('已知集合 A…')
+    expect(screen.getAllByLabelText('题干')[1]).toHaveTextContent('已知集合 A…')
   })
 
   it('拒绝和重复关联也提交当前摘要', async () => {
@@ -362,6 +365,7 @@ describe('第二次审核动作', () => {
     expect(await screen.findByLabelText('来源对照')).toBeVisible()
     expect(screen.queryByLabelText('确认材料对照')).not.toBeInTheDocument()
     expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
     await user.type(screen.getByLabelText('题干'), '旧题修改')
     await user.click(screen.getByRole('button', { name: '通过并保存' }))
     await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
@@ -418,10 +422,18 @@ describe('第二次审核动作', () => {
     )
     render(<ReviewWorkbench />)
 
+    const user = userEvent.setup()
     const editor = await screen.findByRole('region', { name: '候选题编辑' })
-    const stem = within(editor).getByLabelText('题干')
-    expect(stem).toHaveValue('候选题干')
-    const optionFields = within(editor).getAllByRole('textbox').filter((field) => field !== stem)
+    // 默认只读：题干显示候选存储的正文，页面上没有这个字段的输入框。
+    expect(within(editor).getByLabelText('题干')).toHaveTextContent('候选题干')
+    expect(within(editor).queryAllByRole('textbox')).toHaveLength(0)
+    // 进入源码编辑态后才看得到四行选项的原始值（含 $）。
+    for (const label of ['选项 A', '选项 B', '选项 C', '选项 D']) {
+      await user.click(within(editor).getByRole('button', { name: `编辑${label}源码` }))
+    }
+    // 「选项 A」这个字段名仍然指向该字段：只读容器与编辑态 textarea 都被它标住。
+    expect(within(editor).getByLabelText('选项 A')).toHaveValue('$0$')
+    const optionFields = within(editor).getAllByRole('textbox')
     expect(optionFields).toHaveLength(4)
     expect(optionFields.map((field) => (field as HTMLTextAreaElement).value)).toEqual([
       '$0$',
@@ -442,7 +454,7 @@ describe('第二次审核动作', () => {
     render(<ReviewWorkbench />)
 
     expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
-    expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
+    expect(screen.getByLabelText('题干')).toHaveTextContent('已按来源原文整理的题干')
     const approve = screen.getByRole('button', { name: '通过并保存' })
     await waitFor(() => expect(approve).toBeEnabled())
     await user.click(approve)
@@ -477,7 +489,7 @@ describe('第二次审核动作', () => {
     await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
     await waitFor(() => expect(screen.getAllByRole('alert').length).toBeGreaterThan(0))
     expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
-    expect(screen.getByLabelText('题干')).toHaveValue('已按来源原文整理的题干')
+    expect(screen.getByLabelText('题干')).toHaveTextContent('已按来源原文整理的题干')
   })
 
   it('材料加载失败时单题不能批准，批量预检也不能通过', async () => {

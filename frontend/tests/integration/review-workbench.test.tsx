@@ -111,7 +111,9 @@ describe('review workbench', () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
 
-    await user.type(await screen.findByLabelText('题干'), '修改')
+    // 默认只读：先点「编辑题干源码」才拿得到这个字段的输入框。
+    await user.click(await screen.findByRole('button', { name: '编辑题干源码' }))
+    await user.type(screen.getByLabelText('题干'), '修改')
     await user.click(screen.getByRole('button', { name: '下一题' }))
 
     expect(screen.getByText('当前修改尚未保存')).toBeVisible()
@@ -138,10 +140,10 @@ describe('review workbench', () => {
     await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
     await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
     expect(screen.queryByRole('button', { name: '通过并保存' })).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
+    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveTextContent('第二道候选题'))
     await delay(180)
 
-    expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题')
+    expect(screen.getByLabelText('题干')).toHaveTextContent('第二道候选题')
   })
 
   it('resets the rejection form when the selected candidate changes', async () => {
@@ -161,7 +163,7 @@ describe('review workbench', () => {
     await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
     await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
 
-    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveValue('第二道候选题'))
+    await waitFor(() => expect(screen.getByLabelText('题干')).toHaveTextContent('第二道候选题'))
     expect(screen.queryByLabelText('拒绝原因')).not.toBeInTheDocument()
   })
 
