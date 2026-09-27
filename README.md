@@ -69,7 +69,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 └── .vscode/                          # VS Code 工作区配置
 ```
 
-新建独立功能设计、实施计划和实际报告分别归档到 `docs/superpowers/specs/`、`docs/superpowers/plans/` 和 `docs/reports/`，新文件名统一为 `主题-YYYY-MM-DD.md`；已有文档默认原位维护，不自动搬迁或复制，确需归位时先确认并记录（见 [2026-09-28 文档归位记录](docs/reports/文档目录归位与命名统一-2026-09-28.md)）。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/decisions/0009-停用-trellis-与-superpowers-约束.md)。
+新建独立功能设计、实施计划和实际报告分别归档到 `docs/superpowers/specs/`、`docs/superpowers/plans/` 和 `docs/reports/`，命名与归档规则以[文档规范](docs/engineering/standards/docs-guidelines.md)为准；已有文档默认原位维护，不自动搬迁或复制，确需归位时先确认并记录（见 [2026-09-28 文档归位记录](docs/reports/文档目录归位与命名统一-2026-09-28.md)）。Superpowers 仅按需用于设计与计划生成，不是所有任务的前提，使用边界见 [AGENTS.md](AGENTS.md) 及 [ADR-0009](docs/decisions/0009-停用-trellis-与-superpowers-约束.md)。
 
 ## 环境要求
 

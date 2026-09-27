@@ -13,16 +13,14 @@
 | `guides/` | 使用、部署、联调与验证指南 | [README](guides/README.md) |
 | `planning/` | 项目级路线图 | [README](planning/README.md) |
 | `reports/` | 实施、测试、排障、迁移与分析报告 | [报告索引](reports/README.md) |
-| `reviews/` | 代码审查与修复记录 | — |
-| `superpowers/` | 设计（`specs/`）与实施计划（`plans/`）归档，插件按需使用 | [设计索引](superpowers/specs/README.md)、[计划索引](superpowers/plans/README.md) |
+| `reviews/` | 代码审查与修复记录 | [README](reviews/README.md) |
+| `superpowers/` | 设计（`specs/`）、实施计划（`plans/`）与运行目标账本（`runs/`），插件按需使用 | [设计索引](superpowers/specs/README.md)、[计划索引](superpowers/plans/README.md)、[运行目标账本](superpowers/runs/共享题库V1运行目标账本-2026-07-17.md) |
 | `教训账本.md` | 已验证问题与规避规则（滚动记录） | — |
 
 ## 归档规则
 
-- 归档型文档（报告、审查、实施记录、专题设计/方案、目标账本等一次性产物）文件名用 `主题-YYYY-MM-DD.md`。
-- 参考型文档（指南、手册、规范、架构总览、实现细节参考、滚动记录、模板、README）不带日期，长期原位维护。
-- 架构决策记录用 `ADR-编号-标题.md`。
-- 完整规则见 [AGENTS.md](../AGENTS.md)；文档目录的按类型归位与命名统一过程见[文档目录归位与命名统一-2026-09-28.md](reports/文档目录归位与命名统一-2026-09-28.md)。
+- 命名、归档与索引规则的唯一事实源是[文档规范（docs-guidelines.md）](engineering/standards/docs-guidelines.md)；本文件只做目录地图，不逐文件登记。
+- 文档目录的按类型归位与命名统一过程见[文档目录归位与命名统一-2026-09-28.md](reports/文档目录归位与命名统一-2026-09-28.md)。
 
 ## 常见入口
 

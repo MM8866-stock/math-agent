@@ -2,6 +2,7 @@
 
 本目录保存项目长期有效的工程约定，在需求设计、实施计划、编码和审查阶段读取。
 
+- 文档规范：[`docs-guidelines.md`](docs-guidelines.md)：语言与基本形态、归档位置、命名、文档头部与状态、内容要求、引用与链接、索引维护、变更与归位、验证、临时产物。文档相关的规则以它为准，其他位置只引用不重复。
 - 后端规范：[`backend/index.md`](backend/index.md)
 - 前端规范：[`frontend/index.md`](frontend/index.md)
 
