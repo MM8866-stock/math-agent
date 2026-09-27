@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.questions.review_text import present_review_content
+from app.services.questions.review_text import clean_review_markdown, present_review_content
 
 
 def test_present_review_content_reads_new_wrapped_option_objects_in_order():
@@ -65,3 +65,30 @@ def test_present_review_content_rejects_an_option_list_with_missing_or_empty_tex
 
     assert presentation["options"] == []
     assert presentation["question_type"] == "unknown"
+
+
+# 真实候选题（题号 29）：数学段里的填空线是 Markdown 转义写法 \_\_\_\_。
+QUESTION_29_STEM = (
+    "已知向量 $\\vec{a}=(1,5,-2)$、$\\vec{b}=(2,4,1)$、$\\vec{c}=(3,3,t)$，"
+    "若向量 $\\vec{a}$、$\\vec{b}$、$\\vec{c}$ 共面，则 $t=\\_\\_\\_\\_$ ."
+)
+
+
+def test_present_review_content_keeps_markdown_escaped_underscores_inside_math():
+    presentation = present_review_content(None, stem_text=QUESTION_29_STEM)
+
+    # 反转义公式里的 \_ 会让 KaTeX 把连续下划线当非法下标，整段公式退回源码显示。
+    assert presentation["stem_text"] == QUESTION_29_STEM
+
+
+def test_clean_review_markdown_unescapes_underscores_only_outside_math():
+    cleaned = clean_review_markdown("已知 $\\vec{a}$ 共面，则 \\_\\_\\_\\_\\_ ，向量 $t=\\_\\_$ ．")
+
+    # 正文的填空线要还原成下划线，同一行里的数学段必须原样保留。
+    assert cleaned == "已知 $\\vec{a}$ 共面，则 _____ ，向量 $t=\\_\\_$ ．"
+
+
+def test_clean_review_markdown_keeps_multiline_display_math_untouched():
+    cleaned = clean_review_markdown("$$\nt=\\_\\_\\_\\_\n$$")
+
+    assert cleaned == "$$\nt=\\_\\_\\_\\_\n$$"

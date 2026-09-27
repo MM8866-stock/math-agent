@@ -29,14 +29,33 @@ _OPTION_RE = re.compile(r"(?<![A-Za-z0-9])([A-H])[ \t]*[.．、)）][ \t]*")
 _OPTION_LABELS = tuple("ABCDEFGH")
 
 
+def _unescape_plain_underscores(value: str) -> str:
+    """把正文里 Markdown 转义的填空线还原成下划线，数学段原样保留。
+
+    公式里的 ``\\_`` 是 KaTeX 渲染字面下划线的写法；连它一起反转义会让连续下划线
+    变成非法下标（KaTeX 报 "Expected group after '_'"），整段公式只能退回源码显示。
+    """
+
+    parts: list[str] = []
+    cursor = 0
+    for match in _MATH_RE.finditer(value):
+        parts.append(value[cursor : match.start()].replace("\\_", "_"))
+        parts.append(match.group(0))
+        cursor = match.end()
+    parts.append(value[cursor:].replace("\\_", "_"))
+    return "".join(parts)
+
+
 def clean_review_markdown(value: str | None) -> str:
-    """去掉题块包装，保留公式里的空格和反斜杠。"""
+    """去掉题块包装；公式段原样保留（含空格和反斜杠），只在正文还原 Markdown 转义。"""
 
     if not value:
         return ""
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
     normalized = _TABLE_BOUNDARY_RE.sub("\n", normalized)
     normalized = _TABLE_TAG_RE.sub("", normalized)
+    # 逐行做反转义会漏掉跨行 $$...$$，所以整段先按数学段切分。
+    normalized = _unescape_plain_underscores(normalized)
     kept: list[str] = []
     previous_blank = False
     for raw_line in normalized.split("\n"):
@@ -44,7 +63,7 @@ def clean_review_markdown(value: str | None) -> str:
             continue
         if _FENCE_LINE_RE.match(raw_line):
             continue
-        line = _MINERU_DIV_RE.sub("", raw_line).replace("\\_", "_").rstrip()
+        line = _MINERU_DIV_RE.sub("", raw_line).rstrip()
         if not line.strip():
             if kept and not previous_blank:
                 kept.append("")
