@@ -578,20 +578,25 @@ def _sort_parts(parts: list[dict]) -> list[dict]:
 
 
 def _interleaved_questions(leaves: list[dict], labels: dict[str, dict], questions: list[dict]) -> list[dict]:
-    """题面块在阅读序上跨过了别题的起点：多半是起点被放错位置，交人工核对。"""
-
+    """题面文字在阅读序上跨过了别题起点时，交人工核对。"""
     starts: dict[str, dict] = {}
     for block in leaves:
         label = labels[block["id"]]
-        if label["owner_type"] == "question" and label["role"] == "question_start":
+        if (
+            is_text(block)
+            and label["owner_type"] == "question"
+            and label["role"] == "question_start"
+        ):
             starts.setdefault(label["owner_key"], block)
     issues = []
     for question in questions:
         key = question["question_key"]
         own = [
             block for block in leaves
-            if labels[block["id"]]["owner_type"] == "question" and labels[block["id"]]["owner_key"] == key
-            and labels[block["id"]]["role"] not in {"answer", "solution"}
+            if is_text(block)
+            and labels[block["id"]]["owner_type"] == "question"
+            and labels[block["id"]]["owner_key"] == key
+            and labels[block["id"]]["role"] in _BODY_ROLES
         ]
         if len(own) < 2:
             continue

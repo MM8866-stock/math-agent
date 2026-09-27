@@ -209,6 +209,48 @@ def test_last_page_answer_table_does_not_swallow_the_next_question():
     assert parsed["errors"] == [{"question_key": "q0002", "code": "content_cut"}]
 
 
+
+def test_figure_below_another_question_start_does_not_interleave_text():
+    blocks = [
+        leaf("a", [60, 100, 800, 140], "1.", order=1),
+        leaf("b", [60, 200, 800, 240], "2.", order=2),
+        leaf("g", [600, 300, 900, 420], "", kind="figure", order=3),
+    ]
+    labels = payload(
+        [question("q0001"), question("q0002", "2")],
+        [
+            block("a", "question", "q0001", "question_start"),
+            block("b", "question", "q0002", "question_start"),
+            block("g", "question", "q0001", "figure"),
+        ],
+    )
+
+    _manifest, extras = manifest_from_block_labels(labels, blocks)
+
+    assert not any(item["code"] == "question_interleaved" for item in extras["diagnostics"])
+
+
+def test_question_text_after_another_question_start_is_interleaved():
+    blocks = [
+        leaf("a", [60, 100, 800, 140], "1.", order=1),
+        leaf("b", [60, 200, 800, 240], "2.", order=2),
+        leaf("c", [60, 300, 800, 340], "continued", order=3),
+    ]
+    labels = payload(
+        [question("q0001"), question("q0002", "2")],
+        [
+            block("a", "question", "q0001", "question_start"),
+            block("b", "question", "q0002", "question_start"),
+            block("c", "question", "q0001", "question_body"),
+        ],
+    )
+
+    _manifest, extras = manifest_from_block_labels(labels, blocks)
+
+    flagged = [item for item in extras["diagnostics"] if item["code"] == "question_interleaved"]
+    assert [item["question_keys"] for item in flagged] == [["q0001"]]
+
+
 def _v3_leaf(block_id, rect, text="", kind="text"):
     return {
         "id": block_id, "block_id": block_id, "page_no": 1, "rect": rect, "text": text, "kind": kind,
