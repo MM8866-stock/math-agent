@@ -53,7 +53,7 @@ describe('导入中心的第二次审核提示', () => {
     expect(screen.getAllByText('待第二次审核').length).toBeGreaterThan(0)
     expect(screen.queryByText(/已完成/)).toBeNull()
     expect(screen.getByText(/识别完成，待题目审核：自动处理已结束，试卷要等题目审核定稿后才进入试卷库。/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '去审核' })).toHaveAttribute('href', '/reviews')
+    expect(screen.getByRole('link', { name: '去审核' })).toHaveAttribute('href', '/reviews?paper=paper')
   })
 
   it('审核定稿后的任务显示已完成，且不再显示审核提示', () => {

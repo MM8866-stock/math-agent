@@ -35,10 +35,11 @@ const CROP_REOPEN_MESSAGE = '裁剪范围超出已确认片段，请回到第一
 /** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
 const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
 
-export function ReviewWorkbench() {
+export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: string | null } = {}) {
   const user = useCurrentUser()
   const [items, setItems] = useState<ReviewItemDto[]>([])
-  const [filters, setFilters] = useState<ReviewListParams>({})
+  // 从导入中心「去审核」进来时只看这一套试卷，默认仍是全部队列。
+  const [filters, setFilters] = useState<ReviewListParams>(initialPaperId ? { paper_id: initialPaperId } : {})
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [batchAction, setBatchAction] = useState<ReviewBatchDto['action'] | null>(null)
@@ -137,13 +138,13 @@ export function ReviewWorkbench() {
   }, [loadContext, selectId])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadQueue({}, true), 0)
+    const timer = window.setTimeout(() => void loadQueue(initialPaperId ? { paper_id: initialPaperId } : {}, true), 0)
     return () => {
       window.clearTimeout(timer)
       queueRequestRef.current += 1
       contextRequestRef.current += 1
     }
-  }, [loadQueue])
+  }, [loadQueue, initialPaperId])
 
   const moveTo = (candidateId: string | null) => {
     setLeaveOpen(false)
@@ -623,6 +624,7 @@ export function ReviewWorkbench() {
             ? '将按当前题目内容逐题入库或完成复核。'
             : '选中题目将退出审核队列。'
   const batchNeedsCheck = batchAction === 'approve' || batchAction === 'reject'
+  const paperFilterTitle = items[0]?.paper_title ?? context?.paper.paper_title ?? null
 
   return (
     <main className="w-full p-4 sm:p-6">
@@ -645,6 +647,15 @@ export function ReviewWorkbench() {
         </p>
       ) : null}
 
+
+      {filters.paper_id ? (
+        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          只显示{paperFilterTitle ? `《${paperFilterTitle}》` : '本试卷'}的候选题。
+          <button type="button" className="ml-2 font-medium underline" onClick={() => changeFilters({})}>
+            查看全部试卷
+          </button>
+        </p>
+      ) : null}
       {selectedId ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
