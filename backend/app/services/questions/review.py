@@ -25,7 +25,7 @@ from app.services.questions.figure_references import (
     replace_question_figure_references,
     validate_question_figures,
 )
-from app.services.questions.publishing import PublishingError, publish_candidate
+from app.services.questions.publishing import PublishingError, normalize_options_json, publish_candidate
 from app.services.questions.source_review import (
     approval_blockers,
     assert_mineru_actor,
@@ -493,7 +493,10 @@ def _copy_candidate_content(candidate, question, *, figures):
         "formulas",
         "content_fingerprint",
     ):
-        setattr(question, field, getattr(candidate, field))
+        value = getattr(candidate, field)
+        if field == "options_json":
+            value = normalize_options_json(value)
+        setattr(question, field, value)
     question.figures = figures
 
 

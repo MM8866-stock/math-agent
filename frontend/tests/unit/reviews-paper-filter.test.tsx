@@ -100,4 +100,25 @@ describe('审核队列的试卷过滤', () => {
     expect(calls[0]).not.toContain('paper_id')
     expect(screen.queryByRole('button', { name: '查看全部试卷' })).toBeNull()
   })
+  it('在审核队列中渲染题干数学并为空题干显示占位', async () => {
+    server.use(
+      http.get(`${BASE}/reviews`, () => HttpResponse.json({
+        items: [
+          reviewItem({ stem_text: '已知 $x^2$' }),
+          reviewItem({ id: 'candidate-2', stem_text: '' }),
+        ],
+        total: 2,
+        page: 1,
+        page_size: 20,
+      })),
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext())),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
+
+    const queue = await screen.findByRole('region', { name: '审核队列' })
+    await waitFor(() => expect(queue.querySelector('.katex')).toBeInTheDocument())
+    expect(screen.getByText('暂无题干')).toBeInTheDocument()
+  })
 })

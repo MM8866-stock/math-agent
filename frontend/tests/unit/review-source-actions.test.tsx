@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -484,6 +484,34 @@ describe('第二次审核动作', () => {
     expect(await screen.findByText(/请逐题审核/)).toBeVisible()
     expect(screen.getByRole('button', { name: '确认通过' })).toBeDisabled()
     expect(calls.some((call) => call.url.endsWith('/reviews/batch'))).toBe(false)
+  })
+
+  it('展示稿选项为空时回退到新版存储选项和候选题干', async () => {
+    const options = [
+      { label: 'A', text: '$0$' },
+      { label: 'B', text: String.raw`$\frac{35}{7}$` },
+      { label: 'C', text: '$2$' },
+      { label: 'D', text: '$3$' },
+    ]
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext({ stem_text: '候选题干', options_json: { options } }),
+        presentation: { markdown: '', stem_text: '', options: [], question_type: 'unknown' },
+      })),
+    )
+    render(<ReviewWorkbench />)
+
+    const editor = await screen.findByRole('region', { name: '候选题编辑' })
+    const stem = within(editor).getByLabelText('题干')
+    expect(stem).toHaveValue('候选题干')
+    const optionFields = within(editor).getAllByRole('textbox').filter((field) => field !== stem)
+    expect(optionFields).toHaveLength(4)
+    expect(optionFields.map((field) => (field as HTMLTextAreaElement).value)).toEqual([
+      '$0$',
+      String.raw`$\frac{35}{7}$`,
+      '$2$',
+      '$3$',
+    ])
   })
 
   it('展示稿与候选原值不同时先保存，再按保存后的版本和摘要批准', async () => {

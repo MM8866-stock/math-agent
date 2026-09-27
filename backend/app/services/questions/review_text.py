@@ -66,7 +66,7 @@ def present_review_content(
 
     source = clean_review_markdown(markdown)
     stored_stem = clean_review_markdown(stem_text)
-    stored_options = _clean_option_list(options_json)
+    stored_options = clean_option_list(options_json)
     stem, options = _split_stem_and_options(source) if source else ("", [])
     if not _options_usable(options):
         options = stored_options if _options_usable(stored_options) else []
@@ -127,14 +127,22 @@ def _cut_following_question(fragment: str) -> str:
     return fragment.strip()
 
 
-def _clean_option_list(value: Any) -> list[str]:
+def clean_option_list(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        value = value.get("options")
     if not isinstance(value, list):
         return []
     cleaned: list[str] = []
     for item in value:
-        if not isinstance(item, str):
+        if isinstance(item, str):
+            option_text = item
+        elif isinstance(item, dict):
+            option_text = item.get("text")
+        else:
             return []
-        text = clean_review_markdown(item)
+        if not isinstance(option_text, str):
+            return []
+        text = clean_review_markdown(option_text)
         if not text:
             return []
         cleaned.append(text)

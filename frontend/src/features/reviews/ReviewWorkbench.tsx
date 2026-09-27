@@ -816,8 +816,8 @@ function PanelPlaceholder({ label }: { label: string }) {
 function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto | null): CandidateDraft {
   return {
     questionType: presentation?.question_type || candidate.question_type,
-    stem: presentation?.stem_text ?? candidate.stem_text,
-    options: presentation?.options ?? storedOptions(candidate.options_json),
+    stem: presentation?.stem_text || candidate.stem_text,
+    options: presentation?.options?.length ? presentation.options : storedOptions(candidate.options_json),
     answer: candidate.answer_text || '',
     solution: candidate.solution_text || '',
   }
@@ -827,10 +827,26 @@ function storedDraft(candidate: CandidateDto): CandidateDraft {
   return toDraft(candidate)
 }
 
-function storedOptions(value: unknown) {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-}
+function storedOptions(value: unknown): string[] {
+  const options = Array.isArray(value)
+    ? value
+    : value && typeof value === 'object' && 'options' in value
+      ? (value as { options?: unknown }).options
+      : null
+  if (!Array.isArray(options)) return []
 
+  const cleaned: string[] = []
+  for (const item of options) {
+    const optionText = typeof item === 'string'
+      ? item
+      : item && typeof item === 'object' && !Array.isArray(item)
+        ? (item as Record<string, unknown>).text
+        : null
+    if (typeof optionText !== 'string' || !optionText.trim()) return []
+    cleaned.push(optionText)
+  }
+  return cleaned
+}
 function serializeDraft(draft: CandidateDraft) {
   return JSON.stringify(draft)
 }

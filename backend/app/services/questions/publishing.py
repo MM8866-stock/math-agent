@@ -15,6 +15,7 @@ from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
 )
+from app.services.questions.review_text import clean_option_list
 from app.services.questions.source_review import content_hash_of, is_mineru_region_candidate, is_mineru_region_job
 
 
@@ -26,6 +27,26 @@ class PublishingError(RuntimeError):
 class Publication:
     question_id: uuid.UUID | None
     paper_question: PaperQuestion | None
+
+
+
+def normalize_options_json(value):
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    if isinstance(value, dict):
+        options = value.get("options")
+    elif isinstance(value, list):
+        options = value
+    else:
+        return value
+    if (
+        not isinstance(options, list)
+        or not options
+        or not all(isinstance(item, dict) for item in options)
+    ):
+        return value
+    cleaned = clean_option_list(value)
+    return cleaned if cleaned else value
 
 
 def publish_candidate(
@@ -104,7 +125,7 @@ def publish_candidate(
     question = Question(
         question_type=candidate.question_type,
         stem_text=candidate.stem_text,
-        options_json=candidate.options_json,
+        options_json=normalize_options_json(candidate.options_json),
         answer_text=candidate.answer_text,
         solution_text=candidate.solution_text,
         formulas=candidate.formulas,

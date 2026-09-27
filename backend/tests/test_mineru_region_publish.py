@@ -25,6 +25,7 @@ from app.models import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
 from app.services.imports.stages.route import mineru_route_decision
+from app.services.questions.review import _copy_candidate_content
 from app.services.questions.publishing import PublishingError, publish_candidate
 from app.services.questions.source_review import (
     content_hash_of,
@@ -118,6 +119,82 @@ def _confirmed_job(job_id):
         status=None,
     )
 
+
+
+
+
+def test_copy_candidate_content_normalizes_new_option_objects_in_order():
+    candidate = _candidate()
+    candidate.options_json = {
+        "options": [
+            {"label": "A", "text": "$0$"},
+            {"label": "B", "text": r"$\frac{35}{7}$"},
+        ]
+    }
+    question = SimpleNamespace()
+
+    _copy_candidate_content(candidate, question, figures=[])
+
+    assert question.options_json == ["$0$", r"$\frac{35}{7}$"]
+
+
+def test_copy_candidate_content_preserves_legacy_string_options():
+    candidate = _candidate()
+    candidate.options_json = ["旧格式 A", "旧格式 B"]
+    question = SimpleNamespace()
+
+    _copy_candidate_content(candidate, question, figures=[])
+
+    assert question.options_json == ["旧格式 A", "旧格式 B"]
+
+
+def test_copy_candidate_content_preserves_unparseable_nonempty_options():
+    candidate = _candidate()
+    candidate.options_json = {
+        "options": [
+            {"label": "A", "text": "```txt\n【题目标记】\nMAQBEGIN\n```"},
+            {"label": "B", "text": "```txt\n【题目标记】\nMAQEND\n```"},
+        ]
+    }
+    question = SimpleNamespace()
+
+    _copy_candidate_content(candidate, question, figures=[])
+
+    assert question.options_json == candidate.options_json
+
+
+def test_publish_candidate_normalizes_new_option_objects_in_order():
+    candidate = _candidate()
+    candidate.options_json = {
+        "options": [
+            {"label": "A", "text": "$0$"},
+            {"label": "B", "text": r"$\frac{35}{7}$"},
+        ]
+    }
+    candidate.split_evidence["content_hash"] = content_hash_of(candidate)
+    db = Database()
+    approval = human_approval_payload(
+        candidate,
+        actor_user_id=uuid.uuid4(),
+        decision="approve",
+        bundle_hash=HASH,
+        content_hash=candidate.split_evidence["content_hash"],
+    )
+
+    publication = publish_candidate(
+        db,
+        candidate=candidate,
+        paper_id=uuid.uuid4(),
+        job_id=candidate.import_job_id,
+        kind="active",
+        embedding_version=None,
+        copy_embedding=False,
+        human_approval=approval,
+    )
+
+    question = next(item for item in db.added if isinstance(item, Question))
+    assert publication.question_id == question.id
+    assert question.options_json == ["$0$", r"$\frac{35}{7}$"]
 
 
 def test_route_suggestions_never_publish_by_themselves():

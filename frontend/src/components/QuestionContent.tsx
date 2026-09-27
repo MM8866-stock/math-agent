@@ -103,12 +103,23 @@ function unescapePlainText(value: string): string {
 
 function optionEntries(value: unknown): Array<[string, string]> {
   if (Array.isArray(value)) {
-    return value.flatMap((item, index) =>
-      typeof item === 'string' ? [[String.fromCharCode(65 + index), item] as [string, string]] : [],
-    )
+    return value.flatMap((item, index) => {
+      if (typeof item === 'string') {
+        return [[String.fromCharCode(65 + index), item] as [string, string]]
+      }
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+      const record = item as Record<string, unknown>
+      if (typeof record.text !== 'string') return []
+      const label = typeof record.label === 'string' && record.label
+        ? record.label
+        : String.fromCharCode(65 + index)
+      return [[label, record.text] as [string, string]]
+    })
   }
   if (!value || typeof value !== 'object') return []
-  return Object.entries(value).flatMap(([label, content]) =>
+  const record = value as Record<string, unknown>
+  if (Array.isArray(record.options)) return optionEntries(record.options)
+  return Object.entries(record).flatMap(([label, content]) =>
     typeof content === 'string' || typeof content === 'number'
       ? [[label, String(content)] as [string, string]]
       : [],
