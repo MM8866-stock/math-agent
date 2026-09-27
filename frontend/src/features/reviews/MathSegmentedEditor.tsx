@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { QuestionContent, splitMathSegments, type MathSegment } from '@/components/QuestionContent'
 
@@ -25,18 +25,28 @@ interface MathSegmentedEditorProps {
  *
  * 返回:
  * 文本段是自适应高度的多行输入框；公式段用 KaTeX 渲染、不可编辑。
+ * 一次编辑会话内分段结构保持稳定：公式之间的文本槽位被清空后继续留在原位，
+ * 只有外部换掉的 value（切换候选题、刷新、回退）才重新分词。
  */
 export function MathSegmentedEditor({ value, onChange, disabled = false, placeholder }: MathSegmentedEditorProps) {
-  const segments = useMemo(() => editableSegments(value), [value])
+  // 分段结构在一次编辑会话内保持稳定：文本槽位被清空后仍然留着，
+  // 否则输入框会跑到公式后面，接着输入的文字就落到了错误位置。
+  const [model, setModel] = useState<Segmentation>(() => buildSegmentation(value))
 
-  /** 只替换被改的那一段文字，公式段与顺序原样拼回。 */
+  // 只有外部传入的 value 与上一次自己交回去的字符串不同（切换候选题、刷新、回退）才重新分词。
+  if (model.source !== value) setModel(buildSegmentation(value))
+
+  /** 只替换被改的那一段文字，公式段与顺序原样拼回；空槽位拼进去就是空串。 */
   const changeSegment = (position: number, next: string) => {
-    onChange(segments.map((segment, index) => (index === position ? next : segment.text)).join(''))
+    const segments = model.segments.map((segment, index) => (index === position ? { ...segment, text: next } : segment))
+    const merged = segments.map((segment) => segment.text).join('')
+    setModel({ source: merged, segments })
+    onChange(merged)
   }
 
   return (
     <div className="grid gap-1">
-      {segments.map((segment, index) => segment.kind === 'math' ? (
+      {model.segments.map((segment, index) => segment.kind === 'math' ? (
         <div
           key={`${index}-math`}
           role="group"
@@ -66,6 +76,16 @@ export function MathSegmentedEditor({ value, onChange, disabled = false, placeho
 function editableSegments(value: string): MathSegment[] {
   const segments = splitMathSegments(value)
   return segments.some((segment) => segment.kind === 'text') ? segments : [...segments, { kind: 'text', text: '' }]
+}
+
+/** 组件自己的段落模型：source 是这份分段对应的完整字符串，用来判断是不是外部改动。 */
+interface Segmentation {
+  source: string
+  segments: MathSegment[]
+}
+
+function buildSegmentation(value: string): Segmentation {
+  return { source: value, segments: editableSegments(value) }
 }
 
 function TextSegment({
