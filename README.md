@@ -53,7 +53,7 @@ Math Agent 是一个面向数学资料的题库导入、解析、审核、分类
 │   ├── design/                       # 模块参考与既有设计
 │   ├── engineering/standards/        # 长期工程规范
 │   ├── guides/                       # 使用指南和联调指南
-│   ├── planning/                     # 项目路线图
+│   ├── roadmap/                      # 项目路线图（roadmap，勿与 plans 混）
 │   ├── plans/                        # 实施计划（2026-09-28 由 superpowers/plans 上移）
 │   ├── reports/                      # 分析报告、测试记录和迁移报告
 │   ├── reviews/                      # 代码审查报告
@@ -363,7 +363,7 @@ npm run test:e2e -- tests/e2e/backend-proxy.spec.ts --project=chromium
 - [模型服务中心迁移与运维指南](docs/guides/模型服务中心迁移与运维指南.md)：部署预检、迁移与安全运维边界。
 - **架构设计**: `docs/architecture/` - 系统架构文档
 - **详细设计**: `docs/design/` - 模块设计文档
-- **功能规划**: `docs/planning/` - 项目路线图
+- **功能规划**: `docs/roadmap/` - 项目路线图
 - **设计与计划**: `docs/specs/`、`docs/plans/` - 功能设计、专题设计与实施计划
 - **工程报告**: `docs/reports/` - 集成测试、分析、排障与迁移报告
 - **代码审查**: `docs/reviews/` - 审查报告和修复记录

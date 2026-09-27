@@ -11,7 +11,7 @@
 | `design/` | 模块参考与既有设计（含交互稿素材） | [README](design/README.md) |
 | `engineering/` | 长期有效的工程规范与收敛约定 | [规范索引](engineering/standards/README.md) |
 | `guides/` | 使用、部署、联调与验证指南 | [README](guides/README.md) |
-| `planning/` | 项目级路线图 | [README](planning/README.md) |
+| `roadmap/` | 项目级路线图 | [README](roadmap/README.md) |
 | `plans/` | 实施计划（2026-09-28 由 `superpowers/plans/` 上移） | [计划索引](plans/README.md) |
 | `reports/` | 实施、测试、排障、迁移与分析报告 | [报告索引](reports/README.md) |
 | `reviews/` | 代码审查与修复记录 | [README](reviews/README.md) |
@@ -31,4 +31,4 @@
 - 模型服务中心日常配置与运维：[使用手册](guides/模型服务中心使用手册.md)、[迁移与运维指南](guides/模型服务中心迁移与运维指南.md)。
 - 代码目录与模块边界：[系统完整架构](architecture/系统完整架构.md)。
 - 工程规范：[规范索引](engineering/standards/README.md)。
-- 当前方向与阶段：[项目整体路线图](planning/项目整体路线图-题库到讲义-2026-08-01.md)。
+- 当前方向与阶段：[项目整体路线图](roadmap/项目整体路线图-题库到讲义-2026-08-01.md)。
