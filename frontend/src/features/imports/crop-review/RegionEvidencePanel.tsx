@@ -185,8 +185,8 @@ function BlockEditor({ block, draft, readOnly, onChange }: {
         }} className="rounded border p-2"><option value="">保留原标签角色</option>{BLOCK_ROLES.map((role) => <option key={role} value={role}>{role}</option>)}</select>
       </label>
       <label className="flex gap-2 text-xs"><input type="checkbox" checked={override?.suppressed === true} onChange={(event) => update({ suppressed: event.target.checked })} />排除块 {block.id}</label>
-      <label className="grid gap-1 text-xs">块覆盖理由
-        <input aria-label={`块 ${block.id} 覆盖理由`} maxLength={80} value={override?.reason ?? ''} onChange={(event) => update({ reason: event.target.value })} className="rounded border p-2" />
+      <label className="grid gap-1 text-xs">块覆盖理由（可选）
+        <input aria-label={`块 ${block.id} 覆盖理由`} maxLength={80} value={override?.reason ?? ''} placeholder="可补充覆盖或排除理由" onChange={(event) => update({ reason: event.target.value })} className="rounded border p-2" />
       </label>
       <button type="button" disabled={!override} onClick={() => onChange({ ...draft, block_overrides: draft.block_overrides.filter((item) => item.block_id !== block.id) })} className="rounded border px-3 py-1 text-xs disabled:opacity-40">移除本块人工覆盖</button>
     </fieldset>

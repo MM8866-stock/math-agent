@@ -46,11 +46,12 @@ describe('第一次审核的有效修订草稿', () => {
     expect(updated.questions[1]?.parts.filter((part) => part.role === 'material')).toHaveLength(1)
   })
 
-  it('补框不伪造理由，填写后保存 owner、替代块和两位小数坐标', () => {
+  it('补框自动记录真实操作，填写后保存 owner、替代块和两位小数坐标', () => {
     const draft = addManualPart(v2DraftFromDetail(regionV2Detail()), 'question', 'q1', 2)
     const part = draft.questions[0]?.parts.find((item) => item.source === 'manual_region')
     expect(part?.part_id).toBe('manual-p1')
-    expect(v2LocalIssues(draft)).toContain('片段 manual-p1 需要具体的人工修改理由（1–200 字）。')
+    expect(part?.reason).toContain('补框')
+    expect(v2LocalIssues(draft)).toEqual([])
     const updated = updateQuestionPart(draft, 'q1', 'manual-p1', {
       rect: [-1, 120.125, 1001, 400.457], role: 'continuation', reason: '拆出底部续题，保留原块追溯', replaces_block_ids: ['atom'],
     })
@@ -89,7 +90,7 @@ describe('第一次审核的有效修订草稿', () => {
 
   it('片段角色和顺序调整带人工理由，不重排到页码顺序', () => {
     const draft = v2DraftFromDetail(regionV2Detail({ questions: [v2Question({ parts: [v2Part(), v2Part({ part_id: 'last', page_no: 2, block_ids: ['b2'] })] })] }))
-    expect(() => movePart(draft, 'q1', 'last', -1, '')).toThrow('理由')
+    expect(movePart(draft, 'q1', 'last', -1, '').questions[0]?.parts[0]?.reason).toContain('重排')
     const moved = movePart(draft, 'q1', 'last', -1, '第二页材料先读')
     const updated = updateQuestionPart(moved, 'q1', 'last', { role: 'solution', reason: '此段为解析' })
     expect(updated.questions[0]?.parts.map((p) => p.part_id)).toEqual(['last', 'q1p1'])
@@ -121,10 +122,10 @@ describe('第一次审核的有效修订草稿', () => {
     expect(deleted.block_overrides).toEqual(expect.arrayContaining([expect.objectContaining({ block_id: 'b1', suppressed: true, reason: '误收的题目，排除专属块' })]))
   })
 
-  it('块排除没有理由不可保存，reviewed 不移除服务端硬错误', () => {
+  it('块排除理由可空，reviewed 不移除服务端硬错误', () => {
     const draft = v2DraftFromDetail(regionV2Detail({ questions: [v2Question({ reviewed: true, valid: false, errors: ['exclusive_pollution'] })] }))
     const excluded = upsertBlockOverride(draft, { block_id: 'b1', suppressed: true, reason: '' })
-    expect(v2LocalIssues(excluded).some((issue) => issue.includes('b1') && issue.includes('理由'))).toBe(true)
+    expect(v2LocalIssues(excluded).some((issue) => issue.includes('b1') && issue.includes('理由'))).toBe(false)
     expect(excluded.questions[0]?.errors).toEqual(['exclusive_pollution'])
     expect(excluded.questions[0]?.valid).toBe(false)
   })

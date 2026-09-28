@@ -74,9 +74,9 @@ export function RegionManifestEditor({ draft, blocks, page, pageCount, readOnly,
           })}
         </div>
         <p className="text-xs text-slate-500">答案与解析分别保存；要不选已有内容，请先删除对应片段并处置源块。无片段时不能选择 linked。</p>
-        <p className="text-xs text-slate-500">服务端 reviewed 标记：{question.reviewed ? '是' : '否'}（只读）。低置信警告须在下方逐条填写理由并接受，不能用勾选绕过；硬错误仍须修正。</p>
-        <label className="grid gap-1 text-xs">操作理由（拆分、合并、删除、排序）
-          <input maxLength={80} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="针对当前对象说明修改原因" className="rounded border p-2" />
+        <p className="text-xs text-slate-500">服务端 reviewed 标记：{question.reviewed ? '是' : '否'}（只读）。低置信警告可在下方逐条接受，理由可选；硬错误仍须修正。</p>
+        <label className="grid gap-1 text-xs">操作理由（可选，留空将自动记录准确操作描述）
+          <input maxLength={80} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="可补充当前操作理由" className="rounded border p-2" />
         </label>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={buttonClass} onClick={() => {
@@ -84,11 +84,11 @@ export function RegionManifestEditor({ draft, blocks, page, pageCount, readOnly,
             const added = next.questions.find((q) => q.question_key === question.question_key)?.parts.at(-1)
             if (added) setPartId(added.part_id)
           }}>手工补框</button>
-          <button type="button" className={buttonClass} disabled={!reason.trim() || !part || Boolean(part.material_key)} onClick={() => part && act(() => splitQuestion(draft, question.question_key, part.part_id, reason))}>拆成两题</button>
-          <button type="button" className={buttonClass} disabled={!reason.trim() || index >= draft.questions.length - 1} onClick={() => act(() => mergeQuestion(draft, question.question_key, reason))}>与下一题合并</button>
+          <button type="button" className={buttonClass} disabled={!part || Boolean(part.material_key)} onClick={() => part && act(() => splitQuestion(draft, question.question_key, part.part_id, reason))}>拆成两题</button>
+          <button type="button" className={buttonClass} disabled={index >= draft.questions.length - 1} onClick={() => act(() => mergeQuestion(draft, question.question_key, reason))}>与下一题合并</button>
           <button type="button" className={buttonClass} disabled={index <= 0} onClick={() => moveQuestion(-1)}>上移题序</button>
           <button type="button" className={buttonClass} disabled={index >= draft.questions.length - 1} onClick={() => moveQuestion(1)}>下移题序</button>
-          <button type="button" className={`${buttonClass} text-red-700`} disabled={!reason.trim()} onClick={() => act(() => deleteQuestion(draft, question.question_key, reason))}>删除题目并排除专属原块</button>
+          <button type="button" className={`${buttonClass} text-red-700`} onClick={() => act(() => deleteQuestion(draft, question.question_key, reason))}>删除题目并排除专属原块</button>
         </div>
         <p className="text-xs text-slate-500">单片段按水平中线拆分；多片段将当前片段移为新题。删除仅排除不再被其他题或材料引用的源块，原始证据仍保留。</p>
       </> : null}
@@ -104,15 +104,15 @@ export function RegionManifestEditor({ draft, blocks, page, pageCount, readOnly,
         <legend className="px-1 text-xs">当前片段 {part.part_id}</legend>
         <PartFields part={part} label={`片段 ${part.part_id}`} blocks={blocks} pageCount={pageCount} onChange={(patch) => act(() => updateQuestionPart(draft, question.question_key, part.part_id, patch))} />
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={buttonClass} disabled={!reason.trim() || partIndex <= 0 || Boolean(question.parts[partIndex - 1]?.material_key)} onClick={() => act(() => movePart(draft, question.question_key, part.part_id, -1, reason))}>上移片段</button>
-          <button type="button" className={buttonClass} disabled={!reason.trim() || partIndex >= question.parts.length - 1 || Boolean(question.parts[partIndex + 1]?.material_key)} onClick={() => act(() => movePart(draft, question.question_key, part.part_id, 1, reason))}>下移片段</button>
-          <button type="button" className={`${buttonClass} text-red-700`} disabled={!reason.trim()} onClick={() => act(() => deletePart(draft, question.question_key, part.part_id, reason))}>删除片段并排除未引用原块</button>
+          <button type="button" className={buttonClass} disabled={partIndex <= 0 || Boolean(question.parts[partIndex - 1]?.material_key)} onClick={() => act(() => movePart(draft, question.question_key, part.part_id, -1, reason))}>上移片段</button>
+          <button type="button" className={buttonClass} disabled={partIndex >= question.parts.length - 1 || Boolean(question.parts[partIndex + 1]?.material_key)} onClick={() => act(() => movePart(draft, question.question_key, part.part_id, 1, reason))}>下移片段</button>
+          <button type="button" className={`${buttonClass} text-red-700`} onClick={() => act(() => deletePart(draft, question.question_key, part.part_id, reason))}>删除片段并排除未引用原块</button>
         </div>
       </fieldset> : null}
     </> : null}
     <fieldset disabled={readOnly} className="space-y-4 border-t border-slate-200 pt-3">
       <legend className="font-semibold">共享材料（单一 canonical）</legend>
-      <p className="text-xs text-slate-500">不能复制为各题不同的框。新增手工范围时，须说明每个 canonical 片段的理由；修改后全部引用同步。</p>
+      <p className="text-xs text-slate-500">不能复制为各题不同的框。新增手工范围自动记录操作描述，修改后全部引用同步。</p>
       <button type="button" className={buttonClass} disabled={!question} onClick={() => question && act(() => addSharedMaterial(draft, question.question_key, page))}>新建共享材料并引用当前题</button>
       {draft.shared_materials.map((material) => <div key={material.material_key} className="space-y-3 rounded-lg border border-blue-200 p-3">
         <h3 className="text-sm font-semibold">共享材料 {material.material_key}</h3>
@@ -125,9 +125,9 @@ export function RegionManifestEditor({ draft, blocks, page, pageCount, readOnly,
         {material.parts.map((p, offset) => <div key={p.part_id} className="space-y-2 border-t pt-2">
           <PartFields part={p} label={`共享 ${material.material_key} 片段 ${p.part_id}`} blocks={blocks} pageCount={pageCount} material onChange={(patch) => act(() => updateSharedPart(draft, material.material_key, p.part_id, patch))} />
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonClass} disabled={!reason.trim() || offset === 0} onClick={() => act(() => moveSharedPart(draft, material.material_key, p.part_id, -1, reason))}>上移共享片段 {p.part_id}</button>
-            <button type="button" className={buttonClass} disabled={!reason.trim() || offset === material.parts.length - 1} onClick={() => act(() => moveSharedPart(draft, material.material_key, p.part_id, 1, reason))}>下移共享片段 {p.part_id}</button>
-            <button type="button" className={`${buttonClass} text-red-700`} disabled={!reason.trim()} onClick={() => act(() => deleteSharedPart(draft, material.material_key, p.part_id, reason))}>删除共享片段 {p.part_id} 及全部引用</button>
+            <button type="button" className={buttonClass} disabled={offset === 0} onClick={() => act(() => moveSharedPart(draft, material.material_key, p.part_id, -1, reason))}>上移共享片段 {p.part_id}</button>
+            <button type="button" className={buttonClass} disabled={offset === material.parts.length - 1} onClick={() => act(() => moveSharedPart(draft, material.material_key, p.part_id, 1, reason))}>下移共享片段 {p.part_id}</button>
+            <button type="button" className={`${buttonClass} text-red-700`} onClick={() => act(() => deleteSharedPart(draft, material.material_key, p.part_id, reason))}>删除共享片段 {p.part_id} 及全部引用</button>
           </div>
         </div>)}
         <button type="button" className={buttonClass} onClick={() => act(() => addManualPart(draft, 'shared_material', material.material_key, page))}>给 {material.material_key} 添加共享补框</button>
@@ -166,7 +166,7 @@ function PartFields({ part, label, blocks, pageCount, material = false, onChange
     </div>
     <RegionRectFields rect={part.rect} label={label} onChange={(rect) => onChange({ rect })} />
     <p className="text-[11px] text-slate-500">坐标范围 0..1000，保存保留两位小数；先对照原页再精调。</p>
-    <label className="grid gap-1 text-xs">人工修改理由
+    <label className="grid gap-1 text-xs">人工修改理由（可选）
       <textarea aria-label={`${label} 修改理由`} maxLength={200} rows={2} value={part.reason ?? ''} onChange={(event) => onChange({ reason: event.target.value })} className="rounded border p-2" />
     </label>
     <details className="text-xs"><summary className="cursor-pointer">替代源块（原始证据不会删除）</summary>

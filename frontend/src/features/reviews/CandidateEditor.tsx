@@ -155,7 +155,7 @@ export function CandidateEditor({
         <div className="mt-5 rounded-lg border border-red-200 bg-red-50 p-3">
           <label className="grid gap-1.5 text-sm font-medium text-red-900">拒绝原因<textarea value={reason} disabled={disabled} onChange={(event) => setReason(event.target.value)} rows={3} className="rounded-lg border border-red-200 bg-white px-3 py-2 font-normal text-slate-900" /></label>
           <div className="mt-3 flex gap-2">
-            <button type="button" disabled={disabled || !reason.trim()} onClick={() => onReject(reason.trim())} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">确认拒绝</button>
+            <button type="button" disabled={disabled} onClick={() => onReject(reason.trim())} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">确认拒绝</button>
             <button type="button" disabled={disabled} onClick={() => setRejecting(false)} className="rounded-lg border border-red-200 bg-white px-3 py-2 text-sm">取消</button>
           </div>
         </div>

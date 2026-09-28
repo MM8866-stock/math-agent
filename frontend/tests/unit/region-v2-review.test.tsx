@@ -144,7 +144,7 @@ describe('第一次人工裁剪审核', () => {
 
     await waitFor(() => expect(calls.confirms).toEqual([{
       expected_revision: 1, accepted_warnings: [WARNING_TOKEN], evidence_hash: EVIDENCE_HASH,
-      page_reviewed: [1, 2],
+      confirmation_mode: 'individual', page_reviewed: [1, 2],
       accepted_warning_reasons: { [WARNING_TOKEN]: '该块靠近页边，但原件文字与图形均完整' },
       bundle_hashes: { q1: BUNDLE_HASH },
     }]))
@@ -152,6 +152,39 @@ describe('第一次人工裁剪审核', () => {
     await user.click(pageButton(1))
     await openQuestion(user, /第 1 题/)
     expect(screen.getByLabelText('题号')).toBeDisabled()
+  })
+
+  it('一键确认整卷无需逐页或预览记录，弹窗确认后接受全部非硬性警告且理由可空', async () => {
+    const calls = serve(regionV2Detail({ warning_tokens: [WARNING_TOKEN] }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    expect(confirmButton()).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '一键确认全部裁剪' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('当前试卷共 1 题')
+    expect(screen.getByRole('dialog')).toHaveTextContent('全部非硬性警告')
+    expect(calls.confirms).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: '确认全部裁剪' }))
+    await waitFor(() => expect(calls.confirms).toEqual([{
+      expected_revision: 1, confirmation_mode: 'bulk', accepted_warnings: [WARNING_TOKEN],
+      accepted_warning_reasons: { [WARNING_TOKEN]: '' }, evidence_hash: EVIDENCE_HASH,
+      bundle_hashes: { q1: BUNDLE_HASH }, page_reviewed: [],
+    }]))
+  })
+
+  it('逐页流程接受空理由的警告', async () => {
+    const calls = serve(regionV2Detail({ warning_tokens: [WARNING_TOKEN] }))
+    const user = userEvent.setup()
+    render(<CropReviewJob jobId="v2-job" />)
+    await screen.findByRole('heading', { name: '第一次裁剪审核' })
+    await viewMaterial()
+    await reviewPage(user, 1)
+    await reviewPage(user, 2)
+    await user.click(screen.getByRole('checkbox', { name: `接受警告 ${WARNING_TOKEN}` }))
+    expect(confirmButton()).toBeEnabled()
+    await user.click(confirmButton())
+    await waitFor(() => expect(calls.confirms).toHaveLength(1))
+    expect(calls.confirms[0]).toMatchObject({ confirmation_mode: 'individual', accepted_warning_reasons: { [WARNING_TOKEN]: '' } })
   })
 
   it('材料摘要为空时先保存，不猜摘要也不隐式确认', async () => {
@@ -284,7 +317,7 @@ describe('第一次人工裁剪审核', () => {
     expect(markButton()).toBeDisabled()
     expect(screen.getByText(/先修好本页待修题并保存/)).toBeInTheDocument()
     await reviewPage(user, 2)
-    expect(screen.getByText(/已核对 1\/2 页/)).toBeInTheDocument()
+    expect(pageButton(2)).toHaveTextContent('✓')
     expect(screen.getByText(/还有 1 处待修/)).toBeInTheDocument()
     expect(confirmButton()).toBeDisabled()
     expect(calls.confirms).toEqual([])

@@ -68,7 +68,7 @@ export function questionReviewPending(job: ImportJobDto): boolean {
   return job.pipeline_version === 'mineru-region-v1' && job.stage_states?.question_review?.status === 'pending'
 }
 
-/** 待审核时给出一句可读说明；后端已写明就用后端的，没有则回退到固定文案。 */
+/** 待审核或规则异常转人工时优先展示后端阶段摘要。 */
 export function questionReviewLabel(job: ImportJobDto): string | null {
   if (!questionReviewPending(job)) return null
   const summary = job.stage_states?.question_review?.summary

@@ -293,6 +293,10 @@ export interface RegionConfirmationEvidence {
   bundle_hashes: Record<string, string>
 }
 
+export interface RegionConfirmationOptions {
+  confirmation_mode?: 'individual' | 'bulk'
+}
+
 
 export async function saveImportRegions(
   jobId: string,
@@ -315,10 +319,16 @@ export async function confirmImportRegions(
   expectedRevision: number,
   acceptedWarnings: string[],
   evidence?: RegionConfirmationEvidence,
+  options: RegionConfirmationOptions = {},
 ) {
   const { data } = await api.post<{ confirmed: boolean; dispatched: boolean; revision: number }>(
     `/imports/${jobId}/regions/confirm`,
-    { expected_revision: expectedRevision, accepted_warnings: acceptedWarnings, ...evidence },
+    {
+      expected_revision: expectedRevision,
+      accepted_warnings: acceptedWarnings,
+      ...evidence,
+      ...options,
+    },
   )
   return data
 }

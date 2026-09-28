@@ -82,14 +82,62 @@ describe('新版整卷 MinerU 入口', () => {
     render(<NewImportDialog open />)
     await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
-    expect(screen.getByText(/整卷 MinerU → 人工裁剪确认 → 视觉精识别 → 人工题目审核/)).toBeInTheDocument()
-    expect(screen.getByText(/自动处理结束不等于正式入库/)).toBeInTheDocument()
+    expect(screen.getByText(/整卷 MinerU → 裁剪确认 → 视觉精识别 → 题目审核/)).toBeInTheDocument()
+    expect(screen.getByText(/有异常的题目仍进入人工审核/)).toBeInTheDocument()
     await user.type(screen.getByLabelText('组卷网链接'), 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html')
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toEqual([{
       urls: ['https://zujuan.xkw.com/gzsx/shijuan/123p1.html'], subject: 'math', auto_paginate: true,
-      recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1',
+      recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1', review_mode: 'manual',
     }]))
+  })
+
+  it('新版组卷网可显式选择规则自动审核，关闭、切换非 MinerU 后恢复人工默认', async () => {
+    serveOptions()
+    const payloads: unknown[] = []
+    server.use(http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
+      payloads.push(await request.json())
+      return HttpResponse.json({ batch_id: 'batch', status: 'pending' })
+    }))
+    const user = userEvent.setup()
+    const view = render(<NewImportDialog open onClose={vi.fn()} />)
+    await user.click(await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
+    await user.click(screen.getByRole('radio', { name: /规则自动审核/ }))
+    await user.type(screen.getByLabelText('组卷网链接'), 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html')
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+    await waitFor(() => expect(payloads).toHaveLength(1))
+    expect(payloads[0]).toMatchObject({ pipeline_version: 'mineru-region-v1', review_mode: 'automatic' })
+    expect(localStorage.getItem('review_mode')).toBeNull()
+    view.rerender(<NewImportDialog open={false} onClose={vi.fn()} />)
+    view.rerender(<NewImportDialog open onClose={vi.fn()} />)
+    await user.click(await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
+    await user.click(screen.getByRole('radio', { name: /规则自动审核/ }))
+    await user.click(screen.getByRole('radio', { name: /旧流程（默认）/ }))
+    expect(screen.queryByRole('radio', { name: /规则自动审核/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
+  })
+
+  it('新版 PDF 的规则自动审核通过 multipart 传递', async () => {
+    serveOptions()
+    const payloads: string[] = []
+    server.use(http.post(`${BASE}/imports/file`, async ({ request }) => {
+      payloads.push(await request.text())
+      return HttpResponse.json({ job_id: 'child', duplicate: false })
+    }))
+    const user = userEvent.setup()
+    render(<NewImportDialog open />)
+    await user.click(await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+    await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
+    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
+    await user.click(screen.getByRole('radio', { name: /规则自动审核/ }))
+    await user.upload(screen.getByLabelText('选择 PDF 文件'), new File(['%PDF-test'], 'paper.pdf', { type: 'application/pdf' }))
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+    await waitFor(() => expect(payloads).toHaveLength(1))
+    expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
+    expect(payloads[0]).toContain('name="review_mode"\r\n\r\nautomatic')
   })
 
   it('新版本地 multipart 发送固定视觉识别模式与流水线版本', async () => {
@@ -112,6 +160,7 @@ describe('新版整卷 MinerU 入口', () => {
     await waitFor(() => expect(payloads).toHaveLength(1))
     expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nvision_llm')
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
+    expect(payloads[0]).toContain('name="review_mode"\r\n\r\nmanual')
     expect(payloads[0]).toContain('name="paper_title"\r\n\r\n新版试卷')
     expect(payloads[0]).toContain('name="file"; filename=')
   })

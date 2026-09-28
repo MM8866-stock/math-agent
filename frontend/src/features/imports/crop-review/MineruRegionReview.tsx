@@ -47,7 +47,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   const [warningReasons, setWarningReasons] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState<CropNotice | null>(null)
   const [operation, setOperation] = useState<Operation>(null)
-  const [dialog, setDialog] = useState<'reopen' | 'refresh' | null>(null)
+  const [dialog, setDialog] = useState<'reopen' | 'refresh' | 'bulk' | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const request = useRef(0)
   const editVersion = useRef(0)
@@ -84,17 +84,20 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     return !hash || !q.parts.length || q.parts.some((part) => !viewed.has(`${q.question_key}:${hash}:${part.part_id}`))
   }).length
   const failedAssets = Object.entries(assets).filter(([, state]) => state === 'error').map(([key]) => key)
-  const reasonsReady = warnings.every((token) => acceptedWarnings[token] === true && Boolean(warningReasons[token]?.trim()) && (warningReasons[token]?.trim().length ?? 0) <= 200)
-  const blockers = [
+  const reasonsReady = warnings.every((token) => acceptedWarnings[token] === true && (warningReasons[token]?.trim().length ?? 0) <= 200)
+  const commonBlockers = [
     ...(dirty ? [`有 ${Math.max(history.length, 1)} 处修改未保存`] : []),
     ...(hard ? [`还有 ${invalid.size || unboundErrors.length} 处待修`] : []),
     ...(!dirty && missingHashes && !hard ? ['部分题目还没有裁剪预览，请先保存'] : []),
     ...(!hasHash(detail.evidence_hash) ? ['缺少证据摘要，请刷新'] : []),
+    ...(failedAssets.length ? ['有原页或预览加载失败'] : []),
+    ...localIssues,
+  ]
+  const blockers = [
+    ...commonBlockers,
     ...(reviewedCount < coverage.length ? [`已核对 ${reviewedCount}/${coverage.length} 页`] : []),
     ...(!dirty && !missingHashes && unviewed ? [`${unviewed} 道题的裁剪预览尚未显示过`] : []),
-    ...(failedAssets.length ? ['有原页或预览加载失败'] : []),
-    ...(!reasonsReady ? ['警告需要逐条说明并接受'] : []),
-    ...localIssues,
+    ...(!reasonsReady ? ['警告需要逐条接受'] : []),
   ]
 
   function applyDetail(value: RegionDetailDto, replaceDraft = true) {
@@ -262,8 +265,8 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     } finally { finish(ticket) }
   }
 
-  async function confirm() {
-    if (locked || blockers.length) return
+  async function confirm(mode: 'individual' | 'bulk' = 'individual') {
+    if (locked || (mode === 'bulk' ? commonBlockers.length : blockers.length)) return
     const ticket = begin('confirm')
     if (ticket === null) return
     try {
@@ -275,11 +278,11 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       }
       const result = await confirmImportRegions(detail.job_id, detail.revision, warnings, {
         evidence_hash: detail.evidence_hash,
-        // 只在全部 coverage_pages 都由用户逐页点过“本页没问题”后提交，绝不自动生成。
-        page_reviewed: [...coverage],
+        // bulk 不声称逐页已看；individual 仅发送用户已明确逐页核对的页码。
+        page_reviewed: mode === 'bulk' ? [] : [...coverage],
         accepted_warning_reasons: Object.fromEntries(warnings.map((token) => [token, warningReasons[token]?.trim() ?? ''])),
         bundle_hashes: hashes,
-      })
+      }, { confirmation_mode: mode })
       if (!isCurrent(ticket)) return
       if (!result.confirmed) throw new Error('服务器尚未确认此修订，请刷新。')
       // 即便随后 GET 失败也保持只读，不允许在已经冻结的版本上继续编辑。
@@ -288,7 +291,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         const next = await getImportRegions(detail.job_id)
         if (!isCurrent(ticket)) return
         applyDetail(next)
-        setNotice({ kind: 'success', text: result.dispatched ? '已确认裁剪，进入视觉精识别；识别完成后还需第二次人工审核，未正式入库。' : '该修订已经确认过，无需重复提交。' })
+        setNotice({ kind: 'success', text: result.dispatched ? '已确认裁剪，进入视觉精识别；识别完成后按任务审核方式处理题目。' : '该修订已经确认过，无需重复提交。' })
       } catch (cause) {
         if (isCurrent(ticket)) setNotice({ kind: 'error', text: `确认已提交，详情刷新失败，页面保持只读。${regionReviewError(cause)}` })
       }
@@ -397,13 +400,13 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       <legend className="px-1 text-sm font-semibold text-amber-900">需要说明的警告（{warnings.length}）</legend>
       {warnings.map((token) => <div key={token} className="grid gap-1 text-xs">
         <p className="break-all text-amber-900">{token}</p>
-        <textarea aria-label={`警告理由 ${token}`} rows={2} maxLength={200} value={warningReasons[token] ?? ''} placeholder="对照原页后，说明为什么可以接受"
+        <textarea aria-label={`警告理由 ${token}`} rows={2} maxLength={200} value={warningReasons[token] ?? ''} placeholder="理由可选；对照原页后可补充说明"
           onChange={(event) => {
             setWarningReasons((previous) => ({ ...previous, [token]: event.target.value }))
             setAcceptedWarnings((previous) => ({ ...previous, [token]: false }))
           }} className="rounded border bg-white p-2" />
-        <label className="flex gap-2"><input type="checkbox" aria-label={`接受警告 ${token}`} checked={acceptedWarnings[token] === true} disabled={!warningReasons[token]?.trim()}
-          onChange={(event) => setAcceptedWarnings((previous) => ({ ...previous, [token]: event.target.checked }))} />按上述理由接受</label>
+        <label className="flex gap-2"><input type="checkbox" aria-label={`接受警告 ${token}`} checked={acceptedWarnings[token] === true}
+          onChange={(event) => setAcceptedWarnings((previous) => ({ ...previous, [token]: event.target.checked }))} />接受此警告</label>
       </div>)}
     </fieldset> : null}
 
@@ -430,18 +433,22 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
           className="rounded border border-blue-500 px-3 py-2 text-sm text-blue-800 disabled:opacity-40">{operation === 'save' ? '保存中…' : dirty ? '保存修改' : '保存'}</button>
         <button type="button" disabled={operation !== null} onClick={() => dirty ? setDialog('refresh') : void refresh()} className="rounded border px-3 py-2 text-sm text-slate-600 disabled:opacity-40">刷新</button>
         <p className="min-w-0 flex-1 text-xs text-slate-600" aria-live="polite">
-          {locked ? '已确认，裁剪只读。' : blockers.length ? blockers.join(' · ') : '全部就绪，可以确认。'}
+          {locked ? '已确认，裁剪只读。' : commonBlockers.length ? commonBlockers.join(' · ') : blockers.length ? `逐页确认还需：${blockers.filter((item) => !commonBlockers.includes(item)).join(' · ')}；或一键确认全部裁剪。` : '全部就绪，可以确认。'}
         </p>
         {locked ? <button type="button" disabled={operation !== null || detail.status === 'cancelled'} onClick={() => setDialog('reopen')}
           className="rounded border border-amber-400 px-3 py-2 text-sm text-amber-900 disabled:opacity-40">重开裁剪</button>
-          : <button type="button" disabled={operation !== null || blockers.length > 0} onClick={() => void confirm()}
-            className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">确认裁剪并开始视觉精识别</button>}
+          : <>
+            <button type="button" disabled={operation !== null || commonBlockers.length > 0} onClick={() => setDialog('bulk')}
+              className="rounded border border-emerald-600 px-3 py-2 text-sm text-emerald-800 disabled:opacity-40">一键确认全部裁剪</button>
+            <button type="button" disabled={operation !== null || blockers.length > 0} onClick={() => void confirm()}
+              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">确认裁剪并开始视觉精识别</button>
+          </>}
       </div>
     </footer>
-    <ConfirmDialog open={dialog !== null} title={dialog === 'reopen' ? '重开裁剪？' : '放弃未保存修改并刷新？'}
-      description={dialog === 'reopen' ? '重开会撤销旧的材料确认与识别租约并载入新修订；不会重跑 MinerU，也不会直接开始识别。已正式批准的任务需要在导入中心显式重新处理。' : '会丢弃本地未保存的修改和警告说明，读取服务器最新修订。'}
-      confirmLabel={dialog === 'reopen' ? '确认重开裁剪' : '放弃修改并刷新'} busy={operation !== null}
-      onCancel={() => setDialog(null)} onConfirm={dialog === 'reopen' ? reopen : refresh} />
+    <ConfirmDialog open={dialog !== null} title={dialog === 'reopen' ? '重开裁剪？' : dialog === 'bulk' ? '一键确认全部裁剪？' : '放弃未保存修改并刷新？'}
+      description={dialog === 'reopen' ? '重开会撤销旧的材料确认与识别租约并载入新修订；不会重跑 MinerU，也不会直接开始识别。已正式批准的任务需要在导入中心显式重新处理。' : dialog === 'bulk' ? `当前试卷共 ${detail.questions.length} 题。确认后接受本次全部非硬性警告，不要求逐页或逐题预览记录；服务端仍会校验实际素材并继续精识别。` : '会丢弃本地未保存的修改和警告说明，读取服务器最新修订。'}
+      confirmLabel={dialog === 'reopen' ? '确认重开裁剪' : dialog === 'bulk' ? '确认全部裁剪' : '放弃修改并刷新'} busy={operation !== null}
+      onCancel={() => setDialog(null)} onConfirm={dialog === 'reopen' ? reopen : dialog === 'bulk' ? async () => { setDialog(null); await confirm('bulk') } : refresh} />
   </main>
 }
 

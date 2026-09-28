@@ -51,7 +51,7 @@ export function updateSharedPart(draft: RegionManifestV2Dto, key: string, partId
   const material = next.shared_materials.find((item) => item.material_key === key)
   if (!material) return draft
   material.parts = material.parts.map((part) => part.part_id === partId ? revisedPart(part, { ...patch, role: 'material' }) : part)
-  // 后端只认一份 canonical；有手工根记录时必须一起更新，否则重算会用旧根覆盖新范围。
+  // 根手工记录与 canonical 同步，否则服务端重算会覆盖最新范围。
   if (next.manual_regions.some((region) => region.owner_type === 'shared_material' && region.owner_key === key)) {
     syncSharedManuals(next, material)
   }
@@ -60,7 +60,7 @@ export function updateSharedPart(draft: RegionManifestV2Dto, key: string, partId
 }
 
 export function moveSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, direction: -1 | 1, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工重排共享材料 ${key} 的片段`)
   const next = structuredClone(draft)
   const material = next.shared_materials.find((item) => item.material_key === key)
   if (!material) return draft
@@ -70,28 +70,28 @@ export function moveSharedPart(draft: RegionManifestV2Dto, key: string, partId: 
   if (!part || !other) return draft
   material.parts[index] = other
   material.parts[index + direction] = part
-  material.parts = material.parts.map((item) => revisedPart(item, { reason: reason.trim() }))
+  material.parts = material.parts.map((item) => revisedPart(item, { reason: operation }))
   if (next.manual_regions.some((region) => region.owner_type === 'shared_material' && region.owner_key === key)) syncSharedManuals(next, material)
-  // 显式重排 canonical 时，各题共享片段也采用同一顺序；平常往返不重排。
+  // 显式重排 canonical 时，各题引用按同一顺序重建。
   next.questions.forEach((question) => { question.parts = question.parts.filter((item) => item.material_key !== key) })
   syncSharedCopies(next)
   return next
 }
 
 export function deleteSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工删除共享材料 ${key} 的片段`)
   const next = structuredClone(draft)
   const material = next.shared_materials.find((item) => item.material_key === key)
   const removed = material?.parts.find((part) => part.part_id === partId)
   if (!material || !removed) return draft
-  material.parts = material.parts.filter((part) => part.part_id !== partId).map((part) => revisedPart(part, { reason: reason.trim() }))
+  material.parts = material.parts.filter((part) => part.part_id !== partId).map((part) => revisedPart(part, { reason: operation }))
   next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'shared_material' && region.owner_key === key && region.manual_id === partId))
   if (!material.parts.length) {
     next.shared_materials = next.shared_materials.filter((item) => item.material_key !== key)
     next.questions.forEach((q) => { q.shared_material_keys = q.shared_material_keys.filter((item) => item !== key) })
   } else if (next.manual_regions.some((region) => region.owner_type === 'shared_material' && region.owner_key === key)) syncSharedManuals(next, material)
   syncSharedCopies(next)
-  return excludeUnused(next, [removed], reason)
+  return excludeUnused(next, [removed], operation)
 }
 
 export function setSharedReferences(draft: RegionManifestV2Dto, key: string, questionKeys: readonly string[]): RegionManifestV2Dto {
@@ -117,9 +117,10 @@ export function addSharedMaterial(draft: RegionManifestV2Dto, questionKey: strin
 export function addManualPart(draft: RegionManifestV2Dto, owner: 'question' | 'shared_material', key: string, page: number): RegionManifestV2Dto {
   const next = structuredClone(draft)
   const region = createManualRegion({ page, x: 8, y: 12, width: 84, height: 18 }, allIds(next))
+  const operation = `人工在第 ${page} 页为${owner === 'question' ? `题目 ${key}` : `共享材料 ${key}`}补框`
   const part: RegionPartV2Dto = {
     part_id: region.id, page_no: page, rect: [80, 120, 920, 300], role: owner === 'question' ? 'question' : 'material',
-    source: 'manual_region', block_ids: [], column: 0, reason: '',
+    source: 'manual_region', block_ids: [], column: 0, reason: operation,
   }
   if (owner === 'question') {
     const question = next.questions.find((item) => item.question_key === key)
@@ -130,7 +131,7 @@ export function addManualPart(draft: RegionManifestV2Dto, owner: 'question' | 's
     const material = next.shared_materials.find((item) => item.material_key === key)
     if (!material) return draft
     material.parts.push(part)
-    // 人工共享根会替换整个 canonical，不能只提交新增框而丢掉旧片段。
+    // 根手工清单替换 canonical，保存时须包含已有片段。
     syncSharedManuals(next, material)
     syncSharedCopies(next)
   }
@@ -155,7 +156,7 @@ export function setQuestionStatus(draft: RegionManifestV2Dto, key: string, field
 }
 
 export function movePart(draft: RegionManifestV2Dto, key: string, partId: string, direction: -1 | 1, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工重排题目 ${key} 的片段`)
   const next = structuredClone(draft)
   const question = next.questions.find((q) => q.question_key === key)
   if (!question) return draft
@@ -166,12 +167,12 @@ export function movePart(draft: RegionManifestV2Dto, key: string, partId: string
   if (!part || !other) return draft
   if (part.material_key || other.material_key) throw new Error('共享材料在 canonical 中排序，不能单独移动某题的共享副本。')
   question.parts[index] = other
-  question.parts[target] = revisedPart(part, { reason: reason.trim() })
+  question.parts[target] = revisedPart(part, { reason: operation })
   return next
 }
 
 export function splitQuestion(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工拆分题目 ${key}`)
   let next = structuredClone(draft)
   const index = next.questions.findIndex((q) => q.question_key === key)
   const question = next.questions[index]
@@ -185,17 +186,17 @@ export function splitQuestion(draft: RegionManifestV2Dto, key: string, partId: s
   const exclusive = question.parts.filter((p) => !p.material_key)
   if (exclusive.length > 1) {
     question.parts = question.parts.filter((p) => p.part_id !== partId)
-    added.parts = [revisedPart(part, { reason: reason.trim() })]
+    added.parts = [revisedPart(part, { reason: operation })]
     next.manual_regions = next.manual_regions.map((region) => region.owner_type === 'question' && region.owner_key === key && region.manual_id === partId
       ? { ...region, owner_key: newKey, question_key: newKey } : region)
-    next = reassignBlocks(next, [part], newKey, reason, true)
+    next = reassignBlocks(next, [part], newKey, operation, true)
   } else {
     const [x0, y0, x1, y1] = part.rect
     if (x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined || y1 - y0 < 0.02) throw new Error('当前片段太薄，不能沿中线拆分。')
     const middle = Math.round((y0 + y1) * 50) / 100
     const lowerId = createManualRegion({ page: part.page_no, x: 0, y: 0, width: 1, height: 1 }, allIds(next)).id
     const replaces = [...new Set([...part.block_ids, ...(part.replaces_block_ids ?? [])])]
-    const upper: RegionPartV2Dto = { ...part, rect: [x0, y0, x1, middle], source: 'manual_region', reason: reason.trim(), replaces_block_ids: replaces }
+    const upper: RegionPartV2Dto = { ...part, rect: [x0, y0, x1, middle], source: 'manual_region', reason: operation, replaces_block_ids: replaces }
     const lower: RegionPartV2Dto = { ...upper, part_id: lowerId, rect: [x0, middle, x1, y1] }
     question.parts = question.parts.map((p) => p.part_id === partId ? upper : p)
     added.parts = [lower]
@@ -212,7 +213,7 @@ export function splitQuestion(draft: RegionManifestV2Dto, key: string, partId: s
 }
 
 export function mergeQuestion(draft: RegionManifestV2Dto, key: string, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工合并题目 ${key} 与下一题`)
   let next = structuredClone(draft)
   const index = next.questions.findIndex((q) => q.question_key === key)
   const question = next.questions[index]
@@ -220,13 +221,13 @@ export function mergeQuestion(draft: RegionManifestV2Dto, key: string, reason: s
   if (!question || !following) return draft
   question.shared_material_keys = [...new Set([...question.shared_material_keys, ...following.shared_material_keys])]
   const parts = following.parts.filter((part) => !part.material_key)
-  question.parts.push(...parts.map((part) => revisedPart(part, { reason: reason.trim() })))
+  question.parts.push(...parts.map((part) => revisedPart(part, { reason: operation })))
   question.reviewed = false
   syncStatuses(question)
   next.manual_regions = next.manual_regions.map((region) => region.owner_type === 'question' && region.owner_key === following.question_key
     ? { ...region, owner_key: key, question_key: key } : region)
-  next.block_overrides = next.block_overrides.map((item) => item.owner_type === 'question' && item.owner_key === following.question_key ? { ...item, owner_key: key, reason: reason.trim() } : item)
-  next = reassignBlocks(next, parts, key, reason, false)
+  next.block_overrides = next.block_overrides.map((item) => item.owner_type === 'question' && item.owner_key === following.question_key ? { ...item, owner_key: key, reason: operation } : item)
+  next = reassignBlocks(next, parts, key, operation, false)
   next.questions.splice(index + 1, 1)
   renumber(next)
   syncSharedCopies(next)
@@ -234,7 +235,7 @@ export function mergeQuestion(draft: RegionManifestV2Dto, key: string, reason: s
 }
 
 export function deletePart(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工删除题目 ${key} 的片段`)
   const next = structuredClone(draft)
   const question = next.questions.find((q) => q.question_key === key)
   const part = question?.parts.find((p) => p.part_id === partId)
@@ -243,11 +244,11 @@ export function deletePart(draft: RegionManifestV2Dto, key: string, partId: stri
   question.parts = question.parts.filter((p) => p.part_id !== partId)
   next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'question' && region.owner_key === key && region.manual_id === partId))
   syncStatuses(question)
-  return excludeUnused(next, [part], reason)
+  return excludeUnused(next, [part], operation)
 }
 
 export function deleteQuestion(draft: RegionManifestV2Dto, key: string, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工删除题目 ${key}`)
   const next = structuredClone(draft)
   const deleted = next.questions.find((q) => q.question_key === key)
   if (!deleted) return draft
@@ -255,7 +256,7 @@ export function deleteQuestion(draft: RegionManifestV2Dto, key: string, reason: 
   next.manual_regions = next.manual_regions.filter((region) => !(region.owner_type === 'question' && region.owner_key === key))
   renumber(next)
   syncSharedCopies(next)
-  return excludeUnused(next, deleted.parts.filter((part) => !part.material_key), reason)
+  return excludeUnused(next, deleted.parts.filter((part) => !part.material_key), operation)
 }
 
 const TEXT_ROLES = new Set(['question', 'continuation'])
@@ -265,12 +266,9 @@ export function mergeablePageParts(question: RegionQuestionV2Dto, page: number):
   return question.parts.filter((part) => !part.material_key && part.page_no === page && TEXT_ROLES.has(part.role))
 }
 
-/**
- * 把一题在本页的多个文字片段合成一个外接框。
- * 新框是替代原块的手工片段（replaces_block_ids），服务端据此丢弃原块片段并校验新框盖住原块。
- */
+/** 合并本页文字框，保留被替代的原块 ID 供服务端验证。 */
 export function mergePageParts(draft: RegionManifestV2Dto, key: string, page: number, reason: string): RegionManifestV2Dto {
-  requireReason(reason)
+  const operation = operationReason(reason, `人工合并题目 ${key} 在第 ${page} 页的片段`)
   const next = structuredClone(draft)
   const question = next.questions.find((q) => q.question_key === key)
   if (!question) return draft
@@ -286,7 +284,7 @@ export function mergePageParts(draft: RegionManifestV2Dto, key: string, page: nu
   const merged: RegionPartV2Dto = {
     part_id: createManualRegion({ page, x: 0, y: 0, width: 1, height: 1 }, allIds(next)).id,
     page_no: page, rect: quantizeRegionRect(union), role: targets.some((part) => part.role === 'question') ? 'question' : 'continuation',
-    source: 'manual_region', block_ids: replaces, column: first.column, reason: reason.trim(), replaces_block_ids: replaces,
+    source: 'manual_region', block_ids: replaces, column: first.column, reason: operation, replaces_block_ids: replaces,
   }
   const ids = new Set(targets.map((part) => part.part_id))
   const position = question.parts.indexOf(first)
@@ -315,13 +313,13 @@ export function v2LocalIssues(draft: RegionManifestV2Dto, allowOversizedQuestion
   if (draft.questions.length > 80) issues.push('题目数量不能超过 80。')
   const parts = [...draft.questions.flatMap((q) => q.parts), ...draft.shared_materials.flatMap((m) => m.parts)]
   parts.forEach((part) => {
-    if ((part.source === 'manual_region' || part.source === 'manual_override') && !validReason(part.reason, 200)) issues.push(`片段 ${part.part_id} 需要具体的人工修改理由（1–200 字）。`)
+    if ((part.reason?.trim().length ?? 0) > 200) issues.push(`片段 ${part.part_id} 的人工修改理由不能超过 200 字。`)
   })
   draft.manual_regions.forEach((region) => {
-    if (!validReason(region.reason, 200)) issues.push(`片段 ${region.manual_id} 需要具体的人工修改理由（1–200 字）。`)
+    if ((region.reason?.trim().length ?? 0) > 200) issues.push(`片段 ${region.manual_id} 的人工修改理由不能超过 200 字。`)
   })
   draft.block_overrides.forEach((item) => {
-    if (!validReason(item.reason, 80)) issues.push(`块 ${item.block_id} 需要具体的覆盖或排除理由（1–80 字）。`)
+    if ((item.reason?.trim().length ?? 0) > 80) issues.push(`块 ${item.block_id} 的覆盖理由不能超过 80 字。`)
   })
   draft.questions.forEach((question) => {
     if (!question.parts.length || (!allowOversizedQuestions && question.parts.length > 6)) issues.push(`题目 ${question.question_key} 需要 1–6 个片段。`)
@@ -332,11 +330,8 @@ export function v2LocalIssues(draft: RegionManifestV2Dto, allowOversizedQuestion
   return [...new Set(issues)]
 }
 
-function validReason(reason: string | null | undefined, max: number): boolean {
-  return Boolean(reason?.trim()) && (reason?.trim().length ?? 0) <= max
-}
-function requireReason(reason: string) {
-  if (!validReason(reason, 80)) throw new Error('请填写具体的操作理由（1–80 字）。')
+function operationReason(reason: string, fallback: string): string {
+  return reason.trim() || fallback
 }
 function allIds(draft: RegionManifestV2Dto): string[] {
   return [...manualRegionIds({ mode: 'vision', questions: [] }, draft), ...draft.questions.map((q) => q.question_key), ...draft.shared_materials.map((m) => m.material_key)]

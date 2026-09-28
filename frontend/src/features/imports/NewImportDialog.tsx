@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, RecognitionModeOptionDto, RecognitionOptionsDto, ZjwBatchDto } from '@/lib/api'
+import type { FileImportDto, RecognitionModeOptionDto, RecognitionOptionsDto, ReviewMode, ZjwBatchDto } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions, uploadPdf } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
@@ -44,6 +44,7 @@ export function NewImportDialog({
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
+  const [reviewMode, setReviewMode] = useState<ReviewMode>('manual')
   const [useMineruRegion, setUseMineruRegion] = useState(false)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
@@ -62,6 +63,7 @@ export function NewImportDialog({
         setRecognitionOptions(result)
         setRecognitionOptionsFailed(false)
         setUseMineruRegion(false)
+        setReviewMode('manual')
         setRecognitionMode((current) => {
           if (current && result.modes.some((item) => item.value === current && item.available)) return current
           return result.default_mode ?? ''
@@ -72,6 +74,7 @@ export function NewImportDialog({
         setRecognitionOptions(null)
         setRecognitionOptionsFailed(true)
         setUseMineruRegion(false)
+        setReviewMode('manual')
         setRecognitionMode((current) => current || 'mineru_llm')
       })
     return () => {
@@ -123,12 +126,14 @@ export function NewImportDialog({
     setUploadProgress(null)
     setRecognitionMode('')
     setUseMineruRegion(false)
+    setReviewMode('manual')
     setRecognitionOptions(null)
     setRecognitionOptionsFailed(false)
   }
 
   const closeDialog = () => {
     setUseMineruRegion(false)
+    setReviewMode('manual')
     setRecognitionOptions(null)
     setRecognitionOptionsFailed(false)
     onClose()
@@ -147,6 +152,7 @@ export function NewImportDialog({
           subject,
           auto_paginate: autoPaginate,
           ...recognitionSelection,
+          ...(useMineruRegion ? { review_mode: reviewMode } : {}),
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -159,6 +165,7 @@ export function NewImportDialog({
             paper_title: paperTitle.trim() || undefined,
             subject,
             ...recognitionSelection,
+            ...(useMineruRegion ? { review_mode: reviewMode } : {}),
           },
           {
             signal: uploadController.signal,
@@ -227,7 +234,7 @@ export function NewImportDialog({
             <button
               type="button"
               disabled={submitting}
-              onClick={() => setMode('zjw')}
+              onClick={() => { setMode('zjw'); setReviewMode('manual') }}
               className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'zjw' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
             >
               组卷网链接
@@ -235,13 +242,30 @@ export function NewImportDialog({
             <button
               type="button"
               disabled={submitting}
-              onClick={() => setMode('pdf')}
+              onClick={() => { setMode('pdf'); setReviewMode('manual') }}
               className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'pdf' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
             >
               PDF 文件
             </button>
           </div>
-          <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={setUseMineruRegion} disabled={submitting} />
+          <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
+            setUseMineruRegion(selected)
+            setReviewMode('manual')
+          }} disabled={submitting} />
+          {useMineruRegion ? (
+            <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+              <legend className="px-1 text-sm font-semibold text-slate-900">审核方式</legend>
+              <p className="text-xs leading-5 text-slate-600">仅新版整卷 MinerU 支持规则自动审核；默认由人工审核。自动模式按规则处理，异常转人工。</p>
+              <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
+                <input type="radio" name="review-mode" value="manual" checked={reviewMode === 'manual'} disabled={submitting} onChange={() => setReviewMode('manual')} className="mt-0.5" />
+                <span><strong className="block text-slate-800">人工审核（默认）</strong><span className="text-xs text-slate-500">保留第一次裁剪审核和第二次题目审核。</span></span>
+              </label>
+              <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
+                <input type="radio" name="review-mode" value="automatic" checked={reviewMode === 'automatic'} disabled={submitting} onChange={() => setReviewMode('automatic')} className="mt-0.5" />
+                <span><strong className="block text-slate-800">规则自动审核</strong><span className="text-xs text-slate-500">按后端规则处理可自动放行项，异常仍会转人工。</span></span>
+              </label>
+            </fieldset>
+          ) : null}
           {!useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
             <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。不可用的路径不能选择。</p>

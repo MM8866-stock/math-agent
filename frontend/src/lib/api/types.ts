@@ -42,6 +42,8 @@ export type ImportJobStage =
   | 'awaiting_region_review'
   | 'extracting_questions'
 
+export type ReviewMode = 'manual' | 'automatic'
+
 export interface ImportJobDto {
   id: UUID
   batch_id: UUID
@@ -60,6 +62,8 @@ export interface ImportJobDto {
   stage_states: Record<string, JsonObject>
   recognition_mode?: 'vision_llm' | 'mineru_llm' | null
   pipeline_version?: string
+  /** 规则自动审核仅由新版导入显式选择；旧响应允许缺省。 */
+  review_mode?: ReviewMode
 }
 
 export interface ImportListParams {
@@ -90,6 +94,7 @@ export interface LocalPdfMetadata {
   exam_type?: string
   recognition_mode?: 'vision_llm' | 'mineru_llm'
   pipeline_version?: 'mineru-region-v1'
+  review_mode?: ReviewMode
 }
 
 export interface FileImportDto {
@@ -108,6 +113,7 @@ export interface ZjwBatchRequest {
   auto_paginate?: boolean
   recognition_mode?: 'vision_llm' | 'mineru_llm'
   pipeline_version?: 'mineru-region-v1'
+  review_mode?: ReviewMode
 }
 
 export interface ZjwBatchDto {
@@ -375,6 +381,7 @@ export interface ReviewBatchDto {
   action: 'approve' | 'reject' | 'delete'
   items: ReviewBatchItemDto[]
   reason?: string
+  labels?: string[]
 }
 
 export interface CandidateDto {
@@ -456,6 +463,8 @@ export interface ReviewActionDto {
   question_version?: number
   bundle_hash?: string
   content_hash?: string
+  reason?: string
+  labels?: string[]
 }
 
 export interface SourceComparisonPartDto {

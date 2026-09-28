@@ -35,8 +35,8 @@ export function MineruRegionChoice({ option, selected, onChange, disabled = fals
         <input type="radio" name={group} checked={selected} disabled={disabled || !available} onChange={() => onChange(true)} />
         新版整卷 MinerU 双审核
       </label>
-      <p className="text-xs text-slate-600">整卷 MinerU → 人工裁剪确认 → 视觉精识别 → 人工题目审核。</p>
-      <p className="text-xs text-amber-800">自动处理结束不等于正式入库；只有完成两次人工审核后才能正式批准。</p>
+      <p className="text-xs text-slate-600">整卷 MinerU → 裁剪确认 → 视觉精识别 → 题目审核。</p>
+      <p className="text-xs text-amber-800">新建导入可选择人工或规则自动审核；有异常的题目仍进入人工审核，完成审核后才会正式入库。</p>
       {!available ? <p className="text-xs text-amber-800">{option?.reason || '新版入口尚未就绪或未提供可用配置。'}</p> : null}
       {reprocess ? <p className="text-xs text-slate-500">未选择新版时省略流水线版本：新版父任务沿用冻结快照，旧任务按原重新处理流程。显式选择新版才按当前配置重新冻结并重新解析整卷。</p> : null}
     </fieldset>
