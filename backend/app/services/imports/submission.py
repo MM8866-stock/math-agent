@@ -37,6 +37,8 @@ from app.services.imports.embedding_snapshot import freeze_embedding_binding_sna
 from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.recognition import (
     PIPELINE_LEGACY,
+    REVIEW_MODE_MANUAL,
+    REVIEW_MODES,
     freeze_region_selection,
     pipeline_version,
     recognition_fields,
@@ -110,15 +112,26 @@ async def _existing_job(db: AsyncSession, paper_id: uuid.UUID) -> ImportJob | No
     )
 
 
-def _duplicate_stage_inputs(existing_job: ImportJob | None) -> dict[str, object]:
-    snapshot = (
-        (existing_job.stage_inputs or {}).get("embedding_binding_snapshot")
-        if existing_job is not None
-        else None
-    )
-    if not isinstance(snapshot, Mapping):
-        return {}
-    return {"embedding_binding_snapshot": dict(snapshot)}
+def _duplicate_stage_inputs(
+    existing_job: ImportJob | None,
+    selection: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """重复跳过任务保留父任务冻结的审核方式；父任务没有快照时用本次选择。
+
+    旧任务和旧批次不带审核方式，界面按缺省人工门禁展示；这里不伪造模式。
+    """
+
+    inputs = (existing_job.stage_inputs or {}) if existing_job is not None else {}
+    snapshot = inputs.get("embedding_binding_snapshot")
+    review_mode = inputs.get("review_mode")
+    if review_mode not in REVIEW_MODES:
+        review_mode = (selection or {}).get("review_mode")
+    result: dict[str, object] = {}
+    if isinstance(snapshot, Mapping):
+        result["embedding_binding_snapshot"] = dict(snapshot)
+    if review_mode in REVIEW_MODES:
+        result["review_mode"] = review_mode
+    return result
 
 
 async def _create_duplicate_submission(
@@ -128,6 +141,7 @@ async def _create_duplicate_submission(
     metadata: LocalPdfMetadata,
     paper: Paper,
     identity: Identity,
+    selection: Mapping[str, object] | None = None,
 ) -> FileImportResponse:
     paper = await _lock_existing_paper(db, paper.id)
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
@@ -149,7 +163,7 @@ async def _create_duplicate_submission(
         status=ImportJobStatus.skipped_duplicate,
         current_stage=None,
         stage_states={},
-        stage_inputs=_duplicate_stage_inputs(existing_job),
+        stage_inputs=_duplicate_stage_inputs(existing_job, selection),
         stage_outputs={
             "duplicate_of_paper_id": str(paper.id),
             "duplicate_of_job_id": str(existing_job.id) if existing_job else None,
@@ -408,6 +422,7 @@ async def _commit_duplicate(
     metadata: LocalPdfMetadata,
     paper: Paper,
     identity: Identity,
+    selection: Mapping[str, object] | None = None,
 ) -> FileImportResponse:
     await _discard_duplicate_staging(upload)
     try:
@@ -417,6 +432,7 @@ async def _commit_duplicate(
             metadata=metadata,
             paper=paper,
             identity=identity,
+            selection=selection,
         )
         await db.commit()
         return result
@@ -433,10 +449,13 @@ async def submit_local_pdf(
     identity: Identity,
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
+    review_mode: str = REVIEW_MODE_MANUAL,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
-    selection = await freeze_region_selection(db, recognition_mode, version=pipeline_version)
+    selection = await freeze_region_selection(
+        db, recognition_mode, version=pipeline_version, review_mode=review_mode,
+    )
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
@@ -447,6 +466,7 @@ async def submit_local_pdf(
                 metadata=metadata,
                 paper=existing,
                 identity=identity,
+                selection=selection,
             )
         # 试卷还在但没有任何题目或结果（例如只删了导入任务）：允许重新导入，不当作重复。
         try:
@@ -493,6 +513,7 @@ async def submit_local_pdf(
             metadata=metadata,
             paper=existing,
             identity=identity,
+            selection=selection,
         )
     except BusinessError as exc:
         await db.rollback()
@@ -593,11 +614,14 @@ async def create_zjw_batch(
     policy: ZjwBatchPolicy | None = None,
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
+    review_mode: str = REVIEW_MODE_MANUAL,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
     policy = policy or ZjwBatchPolicy()
-    selection = await freeze_region_selection(db, recognition_mode, version=pipeline_version)
+    selection = await freeze_region_selection(
+        db, recognition_mode, version=pipeline_version, review_mode=review_mode,
+    )
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
     source_request_policy = policy.payload_source_request_policy()
@@ -812,6 +836,8 @@ async def _create_zjw_skip_job(
 ) -> ImportJob:
     existing = await _lock_existing_paper(db, existing.id)
     existing_job = await _existing_job(db, existing.id)
+    batch = await db.get(ImportBatch, batch_id)
+    batch_selection = batch.input_payload if batch is not None and isinstance(batch.input_payload, Mapping) else None
     job = ImportJob(
         batch_id=batch_id,
         paper_id=existing.id,
@@ -821,7 +847,7 @@ async def _create_zjw_skip_job(
         status=ImportJobStatus.skipped_duplicate,
         current_stage=None,
         stage_states={},
-        stage_inputs=_duplicate_stage_inputs(existing_job),
+        stage_inputs=_duplicate_stage_inputs(existing_job, batch_selection),
         stage_outputs={
             "duplicate_of_paper_id": str(existing.id),
             "duplicate_match": "source_external_id"

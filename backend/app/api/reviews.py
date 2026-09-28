@@ -99,9 +99,8 @@ async def batch_reviews(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Duplicate candidate IDs")
     if body.action == "delete" and identity.role is not UserRole.admin:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
+    # 审核理由选填：空理由如实传空，不为用户编造原因。
     reason = (body.reason or "").strip()
-    if body.action == "reject" and not reason:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Rejection reason is required")
 
     # Lock every selected row before mutating any of them. A stale selection rolls
     # back the whole batch, so the UI never reports a partial success.

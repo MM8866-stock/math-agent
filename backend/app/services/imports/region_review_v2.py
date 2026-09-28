@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from app.models import ImportJobStage, ImportJobStatus, Paper, PaperQuestion, QuestionCandidate
+from app.models import AuditEvent, ImportJobStage, ImportJobStatus, Paper, PaperQuestion, QuestionCandidate
 from app.services.imports.layout_config import CROP_PROFILE
 from app.services.imports.layout_evidence import recompute_effective_regions
 from app.services.imports.question_crops import CropError, QuestionCropper
@@ -37,6 +37,7 @@ from app.services.imports.question_source_bundle_io import (
     sha256_hex,
 )
 from app.services.imports.recognition import MODE_VISION, PIPELINE_MINERU_REGION, frozen_binding_reason
+from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
 from app.services.imports.region_review_assets import (
     bundle_figure as figure_record,
     bundle_part,
@@ -220,11 +221,18 @@ def confirm_regions(
     page_reviewed: bool | list[int] | None = None,
     accepted_warning_reasons: dict | list | None = None,
     bundle_hashes: dict | None = None,
+    confirmation_mode: str = "individual",
+    commit: bool = True,
 ) -> dict:
+    if confirmation_mode not in {"individual", "bulk", "system"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪确认方式无效")
+    if confirmation_mode == "system" and (identity is not None or not automatic_review_enabled(job)):
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "当前任务未开启规则自动审核")
     _refresh(db, job)
     regions = _regions(job)
     if _already_confirmed(job, regions, expected_revision, evidence_hash):
-        db.commit()
+        if commit:
+            db.commit()
         return {"confirmed": True, "dispatched": False, "revision": expected_revision}
     if job.status is not ImportJobStatus.awaiting_region_review:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前任务不在裁剪确认阶段")
@@ -236,7 +244,7 @@ def confirm_regions(
     diagnostics = _annotate(regions.get("revision"), current_hash, plain)
     if evidence_hash != current_hash:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "证据摘要与当前修订不一致")
-    if not _pages_reviewed(page_reviewed, _pages(regions, manifest)):
+    if confirmation_mode == "individual" and not _pages_reviewed(page_reviewed, _pages(regions, manifest)):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "原页覆盖尚未核对")
     hard = [item for item in diagnostics if item.get("severity") == "error"]
     invalid = manifest.get("valid") is False or bool(manifest_errors(manifest)) or not manifest.get("questions")
@@ -245,8 +253,10 @@ def confirm_regions(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "仍有无效裁剪区域或未处置的硬错误")
     reasons = _reasons(accepted_warning_reasons)
     required = _required_tokens(manifest, diagnostics, regions.get("revision"), current_hash)
-    if not set(required).issubset(set(accepted)) or any(not reasons.get(token) for token in required):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "警告尚未按对象说明理由")
+    if confirmation_mode == "system" and required:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪有待确认警告，已转人工审核")
+    if confirmation_mode != "system" and not set(required).issubset(set(accepted)):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪警告尚未接受")
     reason = frozen_binding_reason(
         db,
         (job.stage_inputs or {}).get("extract_binding"),
@@ -264,7 +274,7 @@ def confirm_regions(
             db,
             job,
             drafts,
-            confirmed_by=str(identity.user_id),
+            confirmed_by="system:rules-v1" if confirmation_mode == "system" else str(identity.user_id),
             confirmed_at=datetime.now(timezone.utc).isoformat(),
         )
         stored = _regions(job)
@@ -272,20 +282,71 @@ def confirm_regions(
         outputs["regions"] = {
             **stored,
             "accepted_warnings": sorted(required),
-            "accepted_warning_reasons": {token: reasons[token] for token in required},
+            "accepted_warning_reasons": {token: reasons.get(token, "") for token in required},
             "evidence_hash": current_hash,
-            "page_review": {"coverage_reviewed": True, "pages": [item["page_no"] for item in _pages(stored, manifest)]},
+            "page_review": {
+                "mode": confirmation_mode,
+                "coverage_reviewed": confirmation_mode == "individual",
+                "pages": [item["page_no"] for item in _pages(stored, manifest)] if confirmation_mode == "individual" else [],
+            },
         }
         job.stage_outputs = outputs
         job.status = ImportJobStatus.queued
         job.current_stage = ImportJobStage.extracting_questions
         job.error_code = None
         job.error_detail = None
-        db.commit()
+        now = datetime.now(timezone.utc).isoformat()
+        states = dict(job.stage_states or {})
+        states["awaiting_region_review"] = {
+            "status": "succeeded", "finished_at": now, "mode": confirmation_mode,
+            "summary": "系统规则审核：裁剪已通过" if confirmation_mode == "system" else "整卷裁剪已确认" if confirmation_mode == "bulk" else "裁剪已逐页确认",
+        }
+        job.stage_states = states
+        db.add(AuditEvent(
+            entity_type="import_job", entity_id=job.id, action="import.regions_confirmed",
+            actor_role="system" if confirmation_mode == "system" else identity.role.value,
+            actor_user_id=None if confirmation_mode == "system" else identity.user_id,
+            import_job_id=job.id, paper_id=job.paper_id,
+            evidence={"mode": confirmation_mode, "revision": expected_revision, "evidence_hash": current_hash},
+        ))
+        if commit:
+            db.commit()
     except BusinessError:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
     return {"confirmed": True, "dispatched": True, "revision": expected_revision, "evidence_hash": current_hash}
+
+
+def auto_confirm_regions(db, job) -> bool:
+    """定位事务内执行规则确认；失败只转人工，不伪造用户逐页查看记录。"""
+    if not automatic_review_enabled(job):
+        return False
+    try:
+        with db.begin_nested():
+            regions = _regions(job)
+            manifest = _stored_manifest(db, job, regions)
+            plain = _issue_list(regions.get("diagnostics"))
+            evidence = _evidence_hash(db, job, regions, manifest, plain)
+            confirm_regions(
+                db, job, regions["revision"], [], None,
+                evidence_hash=evidence, confirmation_mode="system", commit=False,
+            )
+    except BusinessError as exc:
+        states = dict(job.stage_states or {})
+        states["awaiting_region_review"] = {
+            "status": "pending", "mode": "system", "policy": RULES_POLICY,
+            "summary": "规则校验未通过，已转人工裁剪审核",
+            "error_code": exc.code.value,
+        }
+        job.stage_states = states
+        db.add(AuditEvent(
+            entity_type="import_job", entity_id=job.id, action="import.region_auto_review_deferred",
+            actor_role="system", import_job_id=job.id, paper_id=job.paper_id,
+            evidence={"policy": RULES_POLICY, "code": exc.code.value},
+        ))
+        return False
+    return True
 
 
 def reopen_regions(db, job, expected_revision: int, identity) -> dict:
@@ -998,7 +1059,7 @@ def _reasons(value) -> dict[str, str]:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "警告理由无效")
     result = {}
     for token, reason in pairs:
-        if not isinstance(token, str) or not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 200:
+        if not isinstance(token, str) or not isinstance(reason, str) or len(reason.strip()) > 200:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "警告理由必须指向具体对象")
         result[token] = reason.strip()
     return result

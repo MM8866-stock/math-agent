@@ -26,10 +26,12 @@ from app.services.questions.figure_references import (
     validate_question_figures,
 )
 from app.services.questions.publishing import PublishingError, normalize_options_json, publish_candidate
+from app.services.questions.automatic_review import valid_system_decision
 from app.services.questions.source_review import (
     approval_blockers,
     assert_mineru_actor,
     assert_review_tokens,
+    comparable_content_hash,
     finalize_reviewed_import,
     human_approval_payload,
     is_active_candidate,
@@ -510,7 +512,7 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         )
     )
     evidence = candidate.split_evidence or {}
-    approval = evidence.get("human_approval") or {}
+    approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
     if (
         candidate.status is CandidateStatus.approved
         and approval.get("decision") == "approve"
@@ -519,6 +521,8 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
     ):
         question = await db.get(Question, uuid.UUID(str(evidence["published_question_id"])))
         if question is not None:
+            if comparable_content_hash(question) != comparable_content_hash(candidate):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
             await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
             return question, False
     granted = human_approval_payload(

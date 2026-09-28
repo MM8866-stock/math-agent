@@ -260,6 +260,7 @@ def revoke_content_approval(candidate) -> bool:
     evidence = dict(candidate.split_evidence or {})
     evidence["content_hash"] = content_hash_of(candidate)
     evidence.pop("human_approval", None)
+    evidence.pop("system_approval", None)
     evidence.pop("published_question_id", None)
     problems = list(evidence.get("problems") or [])
     if not str(candidate.stem_text or "").strip():
@@ -376,7 +377,9 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
 
 
 def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
-    """全部活动候选都有人工结论后才替换试卷关联；拒绝不会假装整卷入库。"""
+    """全部活动候选都有有效审核结论后才替换试卷关联；拒绝不会假装整卷入库。"""
+
+    from app.services.questions.automatic_review import valid_system_decision
 
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None or not is_mineru_region_job(job.stage_inputs):
@@ -400,15 +403,16 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         1
         for row in candidates
         if row.status not in {CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected}
-        or row.reviewed_by is None
+        or (row.reviewed_by is None and not valid_system_decision(row, job))
     )
     if not candidates or pending:
         return {"status": "awaiting", "pending": pending}
     accepted = []
     rejected = 0
+    system_count = sum(valid_system_decision(row, job) for row in candidates)
     for candidate in candidates:
         evidence = candidate.split_evidence or {}
-        approval = evidence.get("human_approval") or {}
+        approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
         if candidate.status is CandidateStatus.rejected:
             rejected += 1
             continue
@@ -480,6 +484,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
                     "review_decision": candidate.status.value,
                     "bundle_hash": (candidate.split_evidence or {}).get("bundle_hash"),
                     "content_hash": (candidate.split_evidence or {}).get("content_hash"),
+                    "review_mode": "system" if valid_system_decision(candidate, job) else "human",
                 },
                 linked_by_job_id=job.id,
             )
@@ -494,6 +499,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
             "published_count": len(accepted),
             "rejected_count": rejected,
             "current_result_replaced": True,
+            "automatic_count": system_count,
         },
     )
     job.status = ImportJobStatus.succeeded
@@ -504,10 +510,10 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
             entity_type="import_job",
             entity_id=job.id,
             action="import.question_review_finalized",
-            actor_role="user",
+            actor_role="system" if system_count == len(candidates) else "user",
             import_job_id=job.id,
             paper_id=paper.id,
-            evidence={"published_count": len(accepted), "rejected_count": rejected, "complete": not partial},
+            evidence={"published_count": len(accepted), "rejected_count": rejected, "automatic_count": system_count, "complete": not partial},
         )
     )
     db.flush()
@@ -825,6 +831,10 @@ def _sync_question_review_state(job, review: dict) -> None:
         rejected_count = review.get("rejected_count", 0)
         partial = bool(review.get("partial"))
         summary = f"审核定稿：{published_count} 题入库"
+        automatic_count = review.get("automatic_count", 0)
+        if automatic_count:
+            summary += f"（系统规则通过 {automatic_count} 题）"
+        state["automatic_count"] = automatic_count
         if partial:
             summary += f"（含 {rejected_count} 题被拒绝）"
         state["summary"] = summary

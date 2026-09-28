@@ -642,6 +642,8 @@ def _copy_part(part: dict) -> dict:
     }
     if isinstance(part.get("reason"), str) and part["reason"].strip():
         copied["reason"] = part["reason"].strip()
+    elif _marked_manual(part):
+        copied["reason"] = "人工调整裁剪片段"
     if part.get("replaces_block_ids"):
         copied["replaces_block_ids"] = list(part["replaces_block_ids"])
     for key in ("material_key", "shared_part_id"):
@@ -697,7 +699,7 @@ def _justified(part) -> bool:
     if not isinstance(part, dict):
         return False
     reason = part.get("reason")
-    return _marked_manual(part) and isinstance(reason, str) and bool(reason.strip())
+    return _marked_manual(part) and (reason is None or isinstance(reason, str) and len(reason) <= 200)
 
 
 def _geom_changed(left, right) -> bool:

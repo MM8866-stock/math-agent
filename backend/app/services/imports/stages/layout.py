@@ -598,13 +598,14 @@ def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, mani
     job.stage_outputs = outputs
     # 第一次审核就要能直接确认：发布成功后立刻按刚裁好的逐题 PDF/PNG 补齐材料草稿。
     # region_review_v2 反向引用本模块的裁剪工具，只能在调用点导入以避免循环导入。
-    from app.services.imports.region_review_v2 import bootstrap_drafts
+    from app.services.imports.region_review_v2 import auto_confirm_regions, bootstrap_drafts
 
     bootstrap_drafts(db, job, pdf_bytes)
     job.status = ImportJobStatus.awaiting_region_review
     job.current_stage = ImportJobStage.awaiting_region_review
     job.progress = max(job.progress, Decimal("0.4000"))
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.region_review_ready", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"revision": 1, "question_count": len(manifest["questions"]), "crop_profile": config["crop_profile"]}))
+    auto_confirm_regions(db, job)
     db.commit()
 
 

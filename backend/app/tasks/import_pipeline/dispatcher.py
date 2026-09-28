@@ -227,12 +227,15 @@ def _record_question_review(db, job) -> None:
     output_status = _review_status(outputs.get("question_review"))
     decided = any(status not in {None, "pending"} for status in (state_status, output_status))
     if not decided:
+        review = dict(outputs.get("question_review") or {})
+        summary = review.get("summary") or _QUESTION_REVIEW_SUMMARY
         states["question_review"] = {
+            **review,
             "status": "pending",
-            "summary": _QUESTION_REVIEW_SUMMARY,
+            "summary": summary,
             "finished_at": now.isoformat(),
         }
-        outputs["question_review"] = {"status": "pending", "summary": _QUESTION_REVIEW_SUMMARY}
+        outputs["question_review"] = {**review, "status": "pending", "summary": summary}
         job.stage_states = states
         job.stage_outputs = outputs
         db.add(
@@ -241,7 +244,7 @@ def _record_question_review(db, job) -> None:
                 entity_id=job.id,
                 action="import.question_review_pending",
                 actor_role="system",
-                evidence={"summary": _QUESTION_REVIEW_SUMMARY},
+                evidence={"summary": summary},
                 import_job_id=job.id,
                 paper_id=job.paper_id,
             )

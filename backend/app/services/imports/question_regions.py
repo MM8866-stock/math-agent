@@ -518,8 +518,8 @@ def _block_overrides(raw: object) -> list[dict[str, Any]]:
             if isinstance(item[key], str) and len(item[key]) > 80:
                 raise RegionManifestError("块覆盖无效")
             override[key] = item[key]
-        if override["suppressed"] and not override.get("reason"):
-            raise RegionManifestError("人工排除块必须写明理由")
+        if override["suppressed"] and not (override.get("reason") or "").strip():
+            override["reason"] = "人工排除识别块"
         overrides.append(override)
     return overrides
 
@@ -539,15 +539,16 @@ def _manual_regions(raw: object, page_count: int) -> list[dict[str, Any]]:
         if rect is None or not isinstance(page_no, int) or isinstance(page_no, bool) or not 1 <= page_no <= page_count:
             raise RegionManifestError("人工补框坐标无效")
         manual_id = item.get("manual_id")
-        reason = item.get("reason")
+        reason = item.get("reason", "")
         owner_type = item.get("owner_type") or "question"
         owner_key = item.get("owner_key")
         question_key = item.get("question_key")
         role = item.get("role") or ("material" if owner_type == "shared_material" else "question")
         if owner_type not in _MANUAL_OWNERS or not isinstance(manual_id, str) or not _valid_key(manual_id) or manual_id in seen:
             raise RegionManifestError("人工补框无效")
-        if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
-            raise RegionManifestError("人工补框无效")
+        if not isinstance(reason, str) or len(reason) > 200:
+            raise RegionManifestError("人工补框说明无效")
+        reason = reason.strip() or "人工补充裁剪范围"
         if owner_type == "question":
             if owner_key is None:
                 owner_key = question_key
@@ -599,10 +600,10 @@ def _part_revision(item: dict[str, Any], source: str) -> tuple[str | None, list[
     reason = None
     raw_reason = item.get("reason")
     if source in {"manual_override", "manual_region"}:
-        if not isinstance(raw_reason, str) or not raw_reason.strip() or len(raw_reason) > 200:
+        if raw_reason is not None and (not isinstance(raw_reason, str) or len(raw_reason) > 200):
             errors.append("manual_reason_required")
         else:
-            reason = raw_reason.strip()
+            reason = (raw_reason or "").strip() or "人工调整裁剪片段"
     elif isinstance(raw_reason, str) and raw_reason.strip():
         if len(raw_reason) > 200:
             errors.append("manual_reason_required")

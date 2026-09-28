@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -53,6 +54,7 @@ class ZjwBatchRequest(BaseModel):
     request_interval_max_seconds: int = Field(default=20, ge=10, le=20)
     recognition_mode: str | None = None
     pipeline_version: str | None = Field(default=None, max_length=64)
+    review_mode: Literal["manual", "automatic"] = "manual"
 
     @field_validator("urls")
     @classmethod
@@ -189,6 +191,7 @@ async def import_local_pdf(
     exam_type: str | None = Form(None, max_length=128),
     recognition_mode: str | None = Form(None),
     pipeline_version: str | None = Form(None, max_length=64),
+    review_mode: Literal["manual", "automatic"] = Form("manual"),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ) -> FileImportResponse:
@@ -211,6 +214,7 @@ async def import_local_pdf(
             identity=identity,
             recognition_mode=recognition_mode,
             pipeline_version=pipeline_version,
+            review_mode=review_mode,
         )
     except BusinessError:
         raise
@@ -257,6 +261,7 @@ async def import_zjw_batch(
             ),
             recognition_mode=request.recognition_mode,
             pipeline_version=request.pipeline_version,
+            review_mode=request.review_mode,
         )
         dispatch_pending = False
         try:
@@ -428,6 +433,7 @@ class RegionConfirmRequest(BaseModel):
     page_reviewed: bool | list[int] | None = None
     accepted_warning_reasons: dict | list | None = None
     bundle_hashes: dict[str, str] | None = None
+    confirmation_mode: Literal["individual", "bulk"] = "individual"
 
 
 class RegionReopenRequest(BaseModel):
@@ -516,6 +522,7 @@ async def confirm_import_regions(
             page_reviewed=body.page_reviewed,
             accepted_warning_reasons=body.accepted_warning_reasons,
             bundle_hashes=body.bundle_hashes,
+            confirmation_mode=body.confirmation_mode,
         )
     )
     if result.get("dispatched"):

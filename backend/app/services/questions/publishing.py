@@ -11,12 +11,15 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
+from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
+from app.services.questions.quality_router import route_quality
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
 )
 from app.services.questions.review_text import clean_option_list
 from app.services.questions.source_review import (
+    approval_blockers,
     comparable_content_hash,
     content_hash_of,
     is_mineru_region_candidate,
@@ -68,6 +71,7 @@ def publish_candidate(
     link_relation: bool = True,
     copy_embedding: bool = True,
     human_approval: dict | None = None,
+    system_approval: dict | None = None,
 ) -> Publication:
     job = _publish_job(db, job_id)
     if job is not None and is_mineru_region_job(getattr(job, "stage_inputs", None)):
@@ -76,7 +80,10 @@ def publish_candidate(
                 raise PublishingError("human approval cannot be bypassed by provisional publication")
             if not _mineru_evidence_present(candidate):
                 raise PublishingError("new pipeline candidate evidence is missing")
-            _require_mineru_approval(candidate, kind, human_approval)
+            if system_approval is not None:
+                _require_system_approval(job, candidate, kind, system_approval)
+            else:
+                _require_mineru_approval(candidate, kind, human_approval)
             _require_mineru_source(db, job, candidate)
             link_relation = False
     elif is_mineru_region_candidate(candidate) and kind != "review_required":
@@ -200,6 +207,10 @@ def _require_mineru_approval(candidate, kind: str, approval: dict | None) -> Non
     actor = str(approval.get("actor_user_id") or "")
     if not actor or actor in {"system", "None"}:
         raise PublishingError("human approval is required")
+    _require_approval_tokens(candidate, approval)
+
+
+def _require_approval_tokens(candidate, approval: dict) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     if approval.get("bundle_hash") != evidence.get("bundle_hash"):
         raise PublishingError("human approval does not match source bundle")
@@ -213,6 +224,26 @@ def _require_mineru_approval(candidate, kind: str, approval: dict | None) -> Non
     if approved_version != int(candidate.version):
         raise PublishingError("human approval does not match candidate version")
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
+    from app.services.questions.quality_router import ReviewPolicySnapshot
+
+    if not automatic_review_enabled(job) or kind != "active":
+        raise PublishingError("system approval requires an automatic import")
+    if approval.get("actor_role") != "system" or approval.get("policy") != RULES_POLICY or approval.get("decision") != "approve":
+        raise PublishingError("system approval policy is invalid")
+    policy = (job.stage_inputs or {}).get("review_policy_snapshot")
+    if not isinstance(policy, dict) or approval.get("review_policy_version") != policy.get("version"):
+        raise PublishingError("system approval policy is stale")
+    evidence = candidate.split_evidence or {}
+    if approval_blockers(candidate) or evidence.get("problems"):
+        raise PublishingError("candidate requires manual review")
+    if route_quality(candidate, ReviewPolicySnapshot.from_state(policy)).kind not in {"active", "provisional"}:
+        raise PublishingError("candidate requires manual quality review")
+    if approval.get("content_hash") != content_hash_of(candidate):
+        raise PublishingError("system approval does not match current content")
+    _require_approval_tokens(candidate, approval)
 
 
 def _publish_job(db, job_id):

@@ -37,6 +37,9 @@ REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
+REVIEW_MODE_MANUAL = "manual"
+REVIEW_MODE_AUTOMATIC = "automatic"
+REVIEW_MODES = {REVIEW_MODE_MANUAL, REVIEW_MODE_AUTOMATIC}
 RENDER_LIMITS = {
     "dpi": 110,
     "padding": 8,
@@ -88,7 +91,13 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         required = ("layout_binding", "extract_binding", "mineru_config", "layout_config")
         if any(not isinstance(payload.get(key), dict) for key in required):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入缺少冻结快照")
-        return deepcopy({key: payload[key] for key in ("pipeline_version", "recognition_mode", "review_policy", *required)})
+        review_mode = payload.get("review_mode") or REVIEW_MODE_MANUAL
+        if review_mode not in REVIEW_MODES:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "审核方式不受支持")
+        fields = {key: payload[key] for key in ("pipeline_version", "recognition_mode", "review_policy", *required)}
+        # 旧快照没有审核方式：缺省仍是双人工门禁，旧任务不因此改变。
+        fields["review_mode"] = review_mode
+        return deepcopy(fields)
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
@@ -102,11 +111,25 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
     }
 
 
-async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None) -> dict[str, object]:
-    """新界面显式选择路径时冻结绑定版本；缺省保持旧流水线。"""
+async def freeze_region_selection(
+    db: AsyncSession,
+    mode: str | None,
+    *,
+    version: str | None = None,
+    review_mode: str = REVIEW_MODE_MANUAL,
+) -> dict[str, object]:
+    """新界面显式选择路径时冻结绑定版本；缺省保持旧流水线。
+
+    审核方式只有新版整卷 MinerU 流程能显式选择自动；其他流程送出自动一律拒绝，
+    缺省与显式 manual 都保持双人工门禁。
+    """
 
     if version is not None:
         pipeline_version({"pipeline_version": version})
+    if review_mode not in REVIEW_MODES:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "审核方式不受支持")
+    if review_mode == REVIEW_MODE_AUTOMATIC and version != PIPELINE_MINERU_REGION:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "自动审核只支持新版整卷 MinerU 流程")
     if version == PIPELINE_MINERU_REGION:
         if not settings.MINERU_REGION_ENABLED:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版整卷 MinerU 双审核入口尚未开放")
@@ -120,7 +143,8 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
         return {
             "pipeline_version": PIPELINE_MINERU_REGION, "recognition_mode": MODE_VISION,
-            "review_policy": "two-human-gates-v1", "mineru_config": mineru_config_snapshot(),
+            "review_policy": "two-human-gates-v1", "review_mode": review_mode,
+            "mineru_config": mineru_config_snapshot(),
             "layout_config": mineru_layout_config(), "layout_binding": layout, "extract_binding": extract,
         }
     if version == PIPELINE_LEGACY and mode:

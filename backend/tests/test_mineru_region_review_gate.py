@@ -473,8 +473,8 @@ def test_reopen_revokes_live_downstream_attempt_tokens(world):
         bundles.load_confirmed_bundle(db, job, "q0001", expected_hash=detail["draft_bundle_hashes"]["q0001"])
 
 
-def test_source_layout_warnings_survive_save_and_still_need_reasons(world):
-    """不改裁剪直接保存也必须保留源版面警告，确认仍要逐对象理由。"""
+def test_source_layout_warnings_survive_save_and_still_need_acceptance(world):
+    """源版面警告仍须明确接受，但解释理由可以留空。"""
 
     db, root, calls = world
     job = _source_warning_job(db, root)
@@ -488,7 +488,7 @@ def test_source_layout_warnings_survive_save_and_still_need_reasons(world):
     assert saved["hard_errors"] == []
     assert all(question["valid"] for question in saved["questions"])
 
-    with pytest.raises(BusinessError, match="理由") as missing:
+    with pytest.raises(BusinessError, match="尚未接受") as missing:
         region_review.confirm_regions(
             db, job.id, saved["revision"], [], ADMIN,
             evidence_hash=saved["evidence_hash"], page_reviewed=True, accepted_warning_reasons={},
@@ -496,7 +496,11 @@ def test_source_layout_warnings_survive_save_and_still_need_reasons(world):
         )
     assert missing.value.code is ErrorCode.VALIDATION_ERROR
     assert calls["confirm"] == 0
-    assert _confirm(db, job, saved)["dispatched"] is True
+    assert region_review.confirm_regions(
+        db, job.id, saved["revision"], saved["warning_tokens"], ADMIN,
+        evidence_hash=saved["evidence_hash"], page_reviewed=True, accepted_warning_reasons={},
+        bundle_hashes=saved["draft_bundle_hashes"],
+    )["dispatched"] is True
     assert calls["confirm"] == 1
 
 

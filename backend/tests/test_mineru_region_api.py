@@ -79,7 +79,7 @@ async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatc
 async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
     captured = {}
 
-    async def fake_submit(db, *, file, metadata, identity, recognition_mode=None, pipeline_version=None):
+    async def fake_submit(db, *, file, metadata, identity, recognition_mode=None, pipeline_version=None, review_mode="manual"):
         captured["file"] = pipeline_version
         return _response()
 

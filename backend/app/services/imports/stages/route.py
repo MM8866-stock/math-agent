@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, pipeline_version
+from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
@@ -21,7 +22,10 @@ from app.services.questions.embeddings import (
     assert_embedding_namespace_readable,
     find_similar_questions,
 )
-from app.services.questions.publishing import publish_candidate
+from app.services.questions.publishing import PublishingError, publish_candidate
+from app.services.questions.automatic_review import approve_automatically, automatic_candidate_problem, valid_system_decision
+from app.services.questions.source_review import finalize_reviewed_import
+from app.utils.errors import BusinessError
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
 
 ATTEMPT_LEASE_SECONDS = 300
@@ -102,6 +106,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     _assert_current(job, attempt)
     candidates = _candidates(db, attempt.job_id)
     mineru_gate = pipeline_version(job.stage_inputs) == PIPELINE_MINERU_REGION
+    automatic = automatic_review_enabled(job)
     if mineru_gate:
         from app.services.questions.source_review import is_active_candidate
 
@@ -125,7 +130,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     pending_relations = []
     for candidate in candidates:
         # 识别完成后即可人工审核，迟到的分流不能撤销当前材料与内容的结论。
-        if mineru_gate and _has_current_human_decision(candidate):
+        if mineru_gate and (_has_current_human_decision(candidate) or valid_system_decision(candidate, job)):
             continue
         embedding = embeddings_by_candidate.get(candidate.id)
         if embedding is None:
@@ -141,6 +146,21 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         if mineru_gate:
             quality = None if duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
             _kind, evidence = mineru_route_decision(duplicate, quality)
+            if automatic:
+                problem = automatic_candidate_problem(candidate, duplicate, quality)
+                if problem is None:
+                    try:
+                        with db.begin_nested():
+                            approve_automatically(
+                                db, job, candidate, embedding_version=attempt.embedding_version,
+                                policy_version=attempt.policy.version,
+                            )
+                    except (BusinessError, PublishingError):
+                        # 保存点撤回该题的部分发布；材料问题转人工，不吞掉基础设施异常。
+                        problem = "source_requires_review"
+                    else:
+                        continue
+                evidence["automatic_review"] = {"status": "needs_review", "reason": problem}
             publication = publish_candidate(
                 db,
                 candidate=candidate,
@@ -196,6 +216,21 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     outputs["routing"] = routing_output
     job.stage_outputs = outputs
     job.stage_states = states
+    if automatic:
+        finalize_reviewed_import(db, job.id)
+        if pending_question_review_status((job.stage_outputs or {}).get("question_review")) == "pending":
+            automatic_count = sum(valid_system_decision(row, job) for row in candidates)
+            pending_count = routing_counts["review_required_count"]
+            summary = f"系统规则已通过 {automatic_count} 题，{pending_count} 题需人工审核"
+            outputs = dict(job.stage_outputs or {})
+            outputs["question_review"] = {
+                "status": "pending", "summary": summary,
+                "automatic_count": automatic_count, "pending_count": pending_count,
+            }
+            states = dict(job.stage_states or {})
+            states["question_review"] = {**outputs["question_review"], "finished_at": now.isoformat()}
+            job.stage_outputs = outputs
+            job.stage_states = states
     job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
     db.add(
         AuditEvent(

@@ -167,6 +167,7 @@ def confirm_regions(
     page_reviewed: bool | list[int] | None = None,
     accepted_warning_reasons: dict | list | None = None,
     bundle_hashes: dict | None = None,
+    confirmation_mode: str = "individual",
 ) -> dict:
     job = _job_for_actor(db, job_id, identity, lock=True)
     if is_mineru_region(job):
@@ -182,7 +183,11 @@ def confirm_regions(
             page_reviewed=page_reviewed,
             accepted_warning_reasons=accepted_warning_reasons,
             bundle_hashes=bundle_hashes,
+            confirmation_mode=confirmation_mode,
         )
+    if confirmation_mode != "individual":
+        # 批量确认只属于新版整卷流程；旧清单没有批量核对语义，明确拒绝而不是假装接受。
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "旧流程只支持逐题确认")
     regions = _regions(job)
     if regions.get("confirmed_revision") == expected_revision and job.status is not ImportJobStatus.awaiting_region_review:
         db.commit()
