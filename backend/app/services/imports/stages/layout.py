@@ -30,7 +30,7 @@ from app.services.imports.layout_geometry import (
     finite_rect,
     manifest_from_labels as _manifest_from_labels,
 )
-from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels
+from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels, validate_block_labels
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.question_crops import CropError, QuestionCropper, render_page_preview
 from app.services.imports.question_regions import RegionManifestError, SCHEMA_VERSION, parse_region_manifest
@@ -371,11 +371,12 @@ async def _chat(model, instruction: str, content) -> dict:
     return _json_content(payload)
 
 
-def _layout_content(pages: list[bytes]) -> list[dict]:
+def _layout_content(pages: list[bytes], *, page_numbers: list[int] | None = None) -> list[dict]:
+    numbers = page_numbers if page_numbers is not None else list(range(1, len(pages) + 1))
     content: list[dict] = [{"type": "text", "text": f"共 {len(pages)} 页，按原 PDF 页码排列："}]
-    for index, image in enumerate(pages, 1):
+    for page_no, image in zip(numbers, pages, strict=True):
         content.extend([
-            {"type": "text", "text": f"第 {index} 页"},
+            {"type": "text", "text": f"第 {page_no} 页"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")}},
         ])
     return content
@@ -759,9 +760,12 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     if not leaves:
         attempt["diagnostics"] = attempt["layout_diagnostics"]
         raise ImportStageError("REGION_LAYOUT_EMPTY", "MinerU 没有可归题的内容块", retryable=False)
-    max_chars = int(budgets.get("max_input_chars", 24000))
-    _v3_blocks_payload(leaves, max_chars=max_chars)
     snapshot = attempt["stage_inputs"].get("layout_binding")
+    model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
+    max_chars = min(int(budgets.get("max_input_chars", 24000)), model_limit)
+    batches = _v3_label_batches(leaves, max_chars=max_chars)
+    if len(batches) > _attempt_budget(attempt) - attempt.get("external_calls", 0):
+        raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "完整块清单需要超过定位调用预算的分批请求，未截断任何块或文本", retryable=False)
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
     pages: list[bytes] = []
     if images_ok:
@@ -771,6 +775,8 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             _route_result(attempt, "mineru_block_labels", "unavailable", f"参考图不可用：{_safe_error(exc)}")
     else:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
+    if len(batches) > 1:
+        return _locate_mineru_batches(db, attempt, leaves, batches, pages, snapshot, adapted, max_chars)
     last_error: Exception | None = None
     while attempt.get("external_calls", 0) < _attempt_budget(attempt):
         use_images = bool(pages)
@@ -814,6 +820,153 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     ) from last_error
 
 
+
+def _v3_label_batches(blocks: list[dict], *, max_chars: int) -> list[list[dict]]:
+    """按整页装箱；跨批重用上一批末页以保留跨页题目的归属锚点。"""
+    _by_page: dict[int, list[dict]] = {}
+    for block in blocks:
+        _by_page.setdefault(block["page_no"], []).append(block)
+    pages = list(_by_page.values())
+    try:
+        _v3_blocks_payload(blocks, max_chars=max_chars)
+        return [blocks]
+    except ImportStageError as exc:
+        if exc.code != "REGION_LAYOUT_TOO_LARGE":
+            raise
+    batches: list[list[dict]] = []
+    index = 0
+    while index < len(pages):
+        batch = list(pages[index - 1]) if index else []
+        first_new = index
+        while index < len(pages):
+            candidate = [*batch, *pages[index]]
+            try:
+                _v3_blocks_payload(candidate, max_chars=max_chars)
+            except ImportStageError as exc:
+                if exc.code != "REGION_LAYOUT_TOO_LARGE":
+                    raise
+                break
+            batch = candidate
+            index += 1
+        if index == first_new:
+            raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "单页块清单或跨页锚点超出定位模型输入上限，未截断任何块或文本", retryable=False)
+        batches.append(batch)
+    return batches
+
+
+def _merge_v3_batch(payload: dict, blocks: list[dict], combined: dict, seen: dict[str, dict]) -> None:
+    labels, questions, materials, error = validate_block_labels(payload, blocks, partial=True)
+    if labels is None:
+        raise ImportStageError("REGION_LABELS_INVALID", error or "分批标签无效", retryable=False)
+    old_questions = {row["question_key"]: row for row in combined["questions"]}
+    old_materials = {row["material_key"]: row for row in combined["shared_materials"]}
+    key_maps: dict[str, dict[str, str]] = {"question": {}, "shared_material": {}}
+    for block_id in set(labels) & set(seen):
+        current, previous = labels[block_id], seen[block_id]
+        if current["owner_type"] != previous["owner_type"] or current["role"] != previous["role"]:
+            raise ImportStageError("REGION_LABELS_INVALID", "分批重叠页归属不一致，请人工重新处理", retryable=False)
+        owner_type = current["owner_type"]
+        if owner_type in key_maps:
+            source, target = current["owner_key"], previous["owner_key"]
+            if (source in key_maps[owner_type] and key_maps[owner_type][source] != target) or (
+                target in key_maps[owner_type].values() and key_maps[owner_type].get(source) != target
+            ):
+                raise ImportStageError("REGION_LABELS_INVALID", "分批重叠页归属映射冲突", retryable=False)
+            key_maps[owner_type][source] = target
+    for row in questions:
+        key = row["question_key"]
+        key_maps["question"].setdefault(key, f"q{len(old_questions) + 1:04d}")
+        if key_maps["question"][key] not in old_questions:
+            old_questions[key_maps["question"][key]] = None
+    for row in materials:
+        key = row["material_key"]
+        key_maps["shared_material"].setdefault(key, f"m{len(old_materials) + 1:04d}")
+        if key_maps["shared_material"][key] not in old_materials:
+            old_materials[key_maps["shared_material"][key]] = None
+    section_map = {
+        row["section_key"]: old_questions[key_maps["question"][row["question_key"]]]["section_key"]
+        for row in questions
+        if row["section_key"] and old_questions[key_maps["question"][row["question_key"]]] is not None
+    }
+    used_sections = {item["section_key"] for item in combined["questions"] if item["section_key"]}
+    for row in questions:
+        key = key_maps["question"][row["question_key"]]
+        section = row["section_key"]
+        if section and section not in section_map:
+            candidate = len(used_sections) + 1
+            while f"s{candidate:04d}" in used_sections:
+                candidate += 1
+            section_map[section] = f"s{candidate:04d}"
+            used_sections.add(section_map[section])
+        translated = {**row, "question_key": key, "section_key": section_map.get(section),
+                      "shared_material_keys": [key_maps["shared_material"][item] for item in row["shared_material_keys"]]}
+        existing = old_questions[key]
+        if existing is None:
+            combined["questions"].append(translated)
+            old_questions[key] = translated
+        elif existing["question_no"] != translated["question_no"]:
+            raise ImportStageError("REGION_LABELS_INVALID", "分批重叠页题号不一致", retryable=False)
+        else:
+            existing["shared_material_keys"] = list(dict.fromkeys([*existing["shared_material_keys"], *translated["shared_material_keys"]]))
+    for row in materials:
+        key = key_maps["shared_material"][row["material_key"]]
+        if old_materials[key] is None:
+            translated = {"material_key": key}
+            combined["shared_materials"].append(translated)
+            old_materials[key] = translated
+    for block in blocks:
+        row = labels[block["id"]]
+        if block["id"] in seen:
+            if row["owner_type"] in key_maps and key_maps[row["owner_type"]][row["owner_key"]] != seen[block["id"]]["owner_key"]:
+                raise ImportStageError("REGION_LABELS_INVALID", "分批重叠页归属不一致", retryable=False)
+            continue
+        translated = {key: row[key] for key in ("block_id", "owner_type", "role")}
+        translated["owner_key"] = key_maps[row["owner_type"]][row["owner_key"]] if row["owner_type"] in key_maps else None
+        if row["reason"] is not None:
+            translated["reason"] = row["reason"]
+        combined["blocks"].append(translated)
+        seen[block["id"]] = translated
+
+
+def _locate_mineru_batches(db, attempt, leaves, batches, pages, snapshot, adapted, max_chars):
+    combined = {"schema_version": "question-block-labels-v3", "questions": [], "shared_materials": [], "blocks": []}
+    seen: dict[str, dict] = {}
+    for batch_index, batch in enumerate(batches):
+        page_numbers = {block["page_no"] for block in batch}
+        batch_pages = [page for number, page in enumerate(pages, 1) if number in page_numbers]
+        while True:
+            use_images = bool(batch_pages)
+            route = "mineru_block_labels" if use_images else "mineru_text_labels"
+            before = attempt.get("external_calls", 0)
+            try:
+                model = load_frozen_model(db, snapshot, images=use_images)
+                payload = _call(attempt, lambda: _request_v3_labels(model, batch, batch_pages, max_chars=max_chars), db=db)
+                _merge_v3_batch(payload, batch, combined, seen)
+                break
+            except ImportStageSuperseded:
+                raise
+            except Exception as exc:
+                _route_result(attempt, route, "failed", _safe_error(exc))
+                remaining_batches = len(batches) - batch_index - 1
+                if (attempt.get("external_calls", 0) == before or isinstance(exc, BusinessError)
+                    or (isinstance(exc, ImportStageError) and not exc.retryable)
+                    or _attempt_budget(attempt) - attempt.get("external_calls", 0) <= remaining_batches):
+                    raise
+                if use_images:
+                    batch_pages = []
+    stats: dict = {}
+    manifest, extras = manifest_from_block_labels(combined, leaves, stats)
+    if manifest is None:
+        raise ImportStageError("REGION_LABELS_INVALID", stats.get("invalid_reason") or "分批标签合并无效", retryable=False)
+    attempt["raw_labels"] = combined
+    attempt["verified_labels"] = extras.get("labels")
+    attempt["part_evidence"] = extras.get("part_evidence", [])
+    attempt["layout_stats"] = {**stats, **extras.get("stats", {})}
+    attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *(extras.get("diagnostics") or [])]
+    attempt["route_note"] = _label_note(attempt["layout_stats"])
+    _route_result(attempt, "mineru_block_labels" if pages else "mineru_text_labels", "succeeded")
+    return manifest
+
 def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
     columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
     rows = [{
@@ -837,8 +990,10 @@ def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
 
 
 async def _request_v3_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int) -> dict:
-    text = _v3_blocks_payload(blocks, max_chars=max_chars)
-    content = [{"type": "text", "text": text}, *_layout_content(pages)] if pages else text
+    text = _v3_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars))
+    block_pages = sorted({block["page_no"] for block in blocks})
+    page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
+    content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
     return await _chat(model, V3_INSTRUCTION, content)
 
 
