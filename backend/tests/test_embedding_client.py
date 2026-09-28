@@ -13,7 +13,11 @@ from app.clients.embedding import (
     EmbeddingClientConfig,
     EmbeddingError,
 )
-from app.services.settings.model_providers import ModelProviderHttpGateway
+from app.services.settings.model_providers import (
+    ModelProviderHttpGateway,
+    ProviderProbeTarget,
+    _probe_with_target,
+)
 
 
 class StaticResolver:
@@ -577,3 +581,72 @@ async def test_probe_embedding_falls_back_to_gateway_default():
 
     assert probe.status == "success"
     assert requests[0].extensions["timeout"]["read"] == pytest.approx(30, abs=0.05)
+
+
+def _models_handler(requests: list[httpx.Request]):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={"object": "list", "data": [{"id": "Qwen/Qwen3-Embedding-8B"}]},
+            request=request,
+        )
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_list_models_default_budget_is_sixty_seconds():
+    """模型发现不传预算时用 60 秒默认值：20 秒对慢网关太短。"""
+
+    requests: list[httpx.Request] = []
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(_models_handler(requests)),
+    )
+    result = await gateway.list_models(
+        api_url="https://api.siliconflow.cn/v1",
+        api_key="test-key",
+    )
+
+    assert result.status == "success"
+    assert requests[0].extensions["timeout"]["read"] == pytest.approx(60, abs=0.05)
+
+
+@pytest.mark.asyncio
+async def test_list_models_caller_budget_is_not_clamped_to_default():
+    """调用方给的预算不再被默认值截短，慢网关可以要更长的读取时间。"""
+
+    requests: list[httpx.Request] = []
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(_models_handler(requests)),
+    )
+    result = await gateway.list_models(
+        api_url="https://api.siliconflow.cn/v1",
+        api_key="test-key",
+        timeout_seconds=90,
+    )
+
+    assert result.status == "success"
+    assert requests[0].extensions["timeout"]["read"] == pytest.approx(90, abs=0.05)
+
+
+@pytest.mark.asyncio
+async def test_probe_with_target_keeps_models_probe_inside_frontend_budget():
+    """provider 级连接测试仍收敛在前端 30 秒预算内，不跟模型发现一起变长。"""
+
+    requests: list[httpx.Request] = []
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(_models_handler(requests)),
+    )
+    probe = await _probe_with_target(
+        gateway,
+        api_url="https://api.siliconflow.cn/v1",
+        api_key="test-key",
+        target=ProviderProbeTarget(),
+    )
+
+    assert probe.status == "success"
+    assert requests[0].extensions["timeout"]["read"] == pytest.approx(25, abs=0.05)

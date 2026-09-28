@@ -72,8 +72,10 @@ _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS = 90.0
 # 探测只验证「能否返回非空内容」，与业务输出上限无关；推理模型需要足够预算产生可见正文。
 _CHAT_PROBE_MAX_OUTPUT_TOKENS = 512
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
-# 模型发现只是一次 GET，不需要业务请求那么长的预算。
-_MODELS_TOTAL_TIMEOUT_SECONDS = 20.0
+# 模型发现是同步的辅助能力：慢网关的 /models 常要 30 秒以上，20 秒预算会把可用
+# 的服务商误判成失败。provider 级连接测试不受这里影响，它仍由 _provider_probe_timeout
+# 收敛到前端预算内（见该函数文档字符串）。
+_MODELS_TOTAL_TIMEOUT_SECONDS = 60.0
 # provider 级连接测试必须在前端 axios 超时（30 秒）之前返回，否则前端已经断开、
 # 后端还在探测并写 connection_status，界面与数据库会给出相反的结论。留 5 秒余量。
 _PROVIDER_PROBE_TIMEOUT_SECONDS = 25.0
@@ -1300,7 +1302,9 @@ class ModelProviderHttpGateway:
             transport=transport,
             timeout=httpx.Timeout(
                 connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
-                read=min(_HTTP_TIMEOUT.read or timeout_seconds, timeout_seconds),
+                # 调用方传入的是已算好的剩余预算，读取阶段就是这一次调用的硬预算，
+                # 不能被 _HTTP_TIMEOUT 的 20 秒默认值截短。
+                read=timeout_seconds,
                 write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
                 pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
             ),
@@ -1354,10 +1358,8 @@ class ModelProviderHttpGateway:
 
         started_at = time.perf_counter()
         fetched_at = datetime.now(timezone.utc)
-        request_timeout = min(
-            timeout_seconds or _MODELS_TOTAL_TIMEOUT_SECONDS,
-            _MODELS_TOTAL_TIMEOUT_SECONDS,
-        )
+        # 调用方带了预算就照用；只有没给预算时才退回默认值，不再把预算压回默认值。
+        request_timeout = _positive_float(timeout_seconds) or _MODELS_TOTAL_TIMEOUT_SECONDS
         deadline = asyncio.get_running_loop().time() + request_timeout
         target_resolved = False
         failure_reason = "request_failed"
@@ -1915,10 +1917,12 @@ async def _probe_with_target(
             api_style=api_style,
             custom_headers=custom_headers,
         )
+    # provider 级连接测试仍要贴合前端 30 秒预算，不能因为
+    # _MODELS_TOTAL_TIMEOUT_SECONDS 调大而变长。
     return await gateway.probe_models(
         api_url=api_url,
         api_key=api_key,
-        timeout_seconds=target.timeout_seconds,
+        timeout_seconds=_provider_probe_timeout(target.timeout_seconds),
         api_style=api_style,
         custom_headers=custom_headers,
     )
