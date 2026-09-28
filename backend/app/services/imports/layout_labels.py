@@ -167,7 +167,7 @@ def _blocks(rows, blocks: list[dict], questions: list[dict], shared: list[dict],
         }
     if set(labels) != expected:
         return None, "输入块未全部返回标签"
-    if any(starts.get(key, 0) > 1 if partial else starts.get(key, 0) != 1 for key in question_keys):
+    if not partial and any(starts.get(key, 0) != 1 for key in question_keys):
         return None, "每道题必须且只能有一个题面起点"
     if not partial and material_blocks != material_keys:
         return None, "共享材料没有对应内容块"
