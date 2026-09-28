@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import httpcore
 import httpx
+from httpx._transports.default import map_httpcore_exceptions
 
 
 _CLASH_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
@@ -290,8 +291,9 @@ class _ResponseStream(httpx.AsyncByteStream):
         self.stream = stream
 
     async def __aiter__(self):
-        async for chunk in self.stream:
-            yield chunk
+        with map_httpcore_exceptions():
+            async for chunk in self.stream:
+                yield chunk
 
     async def aclose(self):
         await self.stream.aclose()
@@ -323,20 +325,24 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        response = await self.pool.handle_async_request(
-            httpcore.Request(
-                method=request.method,
-                url=httpcore.URL(
-                    scheme=request.url.raw_scheme,
-                    host=request.url.raw_host,
-                    port=request.url.port,
-                    target=request.url.raw_path,
-                ),
-                headers=request.headers.raw,
-                content=request.stream,
-                extensions=request.extensions,
+        # 传输层的 httpcore 异常必须在这里映射成 httpx 异常，否则调用方
+        # （MinerU 下载、组卷网抓取）的 except (httpx.TimeoutException,
+        # httpx.NetworkError) 判定不到，重试与降级会整体失效。
+        with map_httpcore_exceptions():
+            response = await self.pool.handle_async_request(
+                httpcore.Request(
+                    method=request.method,
+                    url=httpcore.URL(
+                        scheme=request.url.raw_scheme,
+                        host=request.url.raw_host,
+                        port=request.url.port,
+                        target=request.url.raw_path,
+                    ),
+                    headers=request.headers.raw,
+                    content=request.stream,
+                    extensions=request.extensions,
+                )
             )
-        )
         return httpx.Response(
             status_code=response.status,
             headers=response.headers,

@@ -1,8 +1,17 @@
 """共享安全 HTTP 目标解析测试。"""
 
+from unittest import mock
+
+import httpcore
+import httpx
 import pytest
 
-from app.services.safe_http import SystemPublicResolver, resolve_public_https_target
+from app.services.safe_http import (
+    PinnedAsyncHTTPTransport,
+    ResolvedHttpsTarget,
+    SystemPublicResolver,
+    resolve_public_https_target,
+)
 
 
 class RecordingResolver:
@@ -178,3 +187,69 @@ async def test_private_address_from_doh_fallback_is_still_rejected(monkeypatch):
     with pytest.raises(ValueError, match="public_addresses"):
         await resolve_public_https_target("https://doh-private.example.com/x", resolver=resolver)
     assert fallback.calls == [("doh-private.example.com", 443)]
+
+_PINNED_TARGET = ResolvedHttpsTarget(
+    url="https://mineru.net/api/v4/file-urls/batch",
+    hostname="mineru.net",
+    port=443,
+    addresses=("8.222.88.164",),
+)
+
+
+def _pinned_transport() -> PinnedAsyncHTTPTransport:
+    return PinnedAsyncHTTPTransport(_PINNED_TARGET)
+
+
+@pytest.mark.asyncio
+async def test_pinned_transport_maps_httpcore_read_timeout_to_httpx():
+    """建连/取响应头阶段的 httpcore 读超时必须映射成 httpx 超时。
+
+    调用方（mineru_client、组卷网 collector）用
+    ``except (httpx.TimeoutException, httpx.NetworkError)`` 判定可重试与降级，
+    未映射的 httpcore 异常会整条绕过该判定。
+    """
+
+    with mock.patch.object(
+        httpcore.AsyncConnectionPool,
+        "handle_async_request",
+        mock.AsyncMock(side_effect=httpcore.ReadTimeout("read timeout")),
+    ):
+        async with httpx.AsyncClient(transport=_pinned_transport()) as client:
+            with pytest.raises(httpx.ReadTimeout) as raised:
+                await client.get(_PINNED_TARGET.url)
+
+    assert isinstance(raised.value, (httpx.TimeoutException, httpx.NetworkError))
+
+
+class _TimingOutBodyStream:
+    """模拟真实 httpcore 连接流：先给首块，再在读超时时中断。"""
+
+    async def __aiter__(self):
+        yield b'{"code": 0}'
+        raise httpcore.ReadTimeout("read timeout")
+
+    async def aclose(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_pinned_transport_maps_httpcore_read_timeout_while_streaming_body():
+    """读取响应体阶段的 httpcore 读超时同样必须映射成 httpx 超时。"""
+
+    async def handle_async_request(pool, request):
+        return httpcore.Response(
+            200,
+            headers=[(b"content-type", b"application/json")],
+            content=_TimingOutBodyStream(),
+        )
+
+    with mock.patch.object(
+        httpcore.AsyncConnectionPool,
+        "handle_async_request",
+        handle_async_request,
+    ):
+        async with httpx.AsyncClient(transport=_pinned_transport()) as client:
+            with pytest.raises(httpx.ReadTimeout) as raised:
+                await client.get(_PINNED_TARGET.url)
+
+    assert isinstance(raised.value, (httpx.TimeoutException, httpx.NetworkError))
