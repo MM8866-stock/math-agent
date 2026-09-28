@@ -16,6 +16,10 @@ import type {
   ReviewPolicyDto,
 } from './types'
 
+// 模型发现是同步请求，后端预算已放宽到 60 秒；前端要留出余量，
+// 否则会在全局 30 秒超时处先断开、界面仍显示失败。
+const MODEL_DISCOVERY_TIMEOUT_MS = 65 * 1000
+
 
 export async function getReviewPolicy() {
   const { data } = await api.get<ReviewPolicyDto>('/settings/review-policy')
@@ -59,6 +63,7 @@ export async function discoverModelProviderModels(
   const { data } = await api.post<ModelProviderModelsDto>(
     '/settings/model-providers/discover-models',
     payload,
+    { timeout: MODEL_DISCOVERY_TIMEOUT_MS },
   )
   return data
 }
@@ -66,6 +71,7 @@ export async function discoverModelProviderModels(
 export async function getModelProviderModels(providerId: string) {
   const { data } = await api.get<ModelProviderModelsDto>(
     `/settings/model-providers/${providerId}/models`,
+    { timeout: MODEL_DISCOVERY_TIMEOUT_MS },
   )
   return data
 }
