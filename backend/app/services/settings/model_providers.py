@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpcore
 import httpx
+from httpx._transports.default import map_httpcore_exceptions
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -483,8 +484,9 @@ class _HttpcoreResponseStream(httpx.AsyncByteStream):
         self._stream = stream
 
     async def __aiter__(self):
-        async for chunk in self._stream:
-            yield chunk
+        with map_httpcore_exceptions():
+            async for chunk in self._stream:
+                yield chunk
 
     async def aclose(self) -> None:
         await self._stream.aclose()
@@ -509,20 +511,23 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        response = await self._pool.handle_async_request(
-            httpcore.Request(
-                method=request.method,
-                url=httpcore.URL(
-                    scheme=request.url.raw_scheme,
-                    host=request.url.raw_host,
-                    port=request.url.port,
-                    target=request.url.raw_path,
-                ),
-                headers=request.headers.raw,
-                content=request.stream,
-                extensions=request.extensions,
+        # 传输层的 httpcore 异常必须在这里映射成 httpx 异常，
+        # 否则调用方（向量客户端）会把读超时误判成不可重试的失败。
+        with map_httpcore_exceptions():
+            response = await self._pool.handle_async_request(
+                httpcore.Request(
+                    method=request.method,
+                    url=httpcore.URL(
+                        scheme=request.url.raw_scheme,
+                        host=request.url.raw_host,
+                        port=request.url.port,
+                        target=request.url.raw_path,
+                    ),
+                    headers=request.headers.raw,
+                    content=request.stream,
+                    extensions=request.extensions,
+                )
             )
-        )
         return httpx.Response(
             status_code=response.status,
             headers=response.headers,
@@ -852,7 +857,9 @@ class ModelProviderHttpGateway:
             transport=transport,
             timeout=httpx.Timeout(
                 connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
-                read=min(_HTTP_TIMEOUT.read or timeout_seconds, timeout_seconds),
+                # 调用方传入的 timeout_seconds 是已经算好的剩余预算，读取阶段就是
+                # 这一次调用的硬预算，不能被 _HTTP_TIMEOUT 的 20 秒默认值截短。
+                read=timeout_seconds,
                 write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
                 pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
             ),

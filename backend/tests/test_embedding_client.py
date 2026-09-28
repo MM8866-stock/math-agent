@@ -1,7 +1,9 @@
 import asyncio
 import json
 import math
+from unittest import mock
 
+import httpcore
 import httpx
 import pytest
 
@@ -408,3 +410,113 @@ async def test_client_still_rejects_vectors_outside_the_canonical_dimension():
 
     with pytest.raises(EmbeddingError, match="invalid embedding response"):
         await _client(handler, model_name="BAAI/bge-m3").embed(["题干"])
+
+
+def _network_client(**config_overrides: object) -> EmbeddingClient:
+    """不注入 MockTransport，让请求真正经过 PinnedAsyncHTTPTransport。"""
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        total_timeout=60.0,
+    )
+    return EmbeddingClient(config=_config(**config_overrides), gateway=gateway)
+
+
+def _json_response(payload: dict) -> httpcore.Response:
+    """构造 httpcore 原始响应；body 用异步生成器，像真实连接流一样带 aclose()。"""
+
+    body = json.dumps(payload).encode("utf-8")
+
+    async def body_stream():
+        yield body
+
+    return httpcore.Response(
+        200,
+        headers=[
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ],
+        content=body_stream(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_httpcore_read_timeout_during_response_headers_is_retryable(monkeypatch):
+    """拿到响应头之前的读超时必须映射成 httpx 超时并按 max_attempts 重试。"""
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    pool_call = mock.AsyncMock(side_effect=httpcore.ReadTimeout("read timeout"))
+
+    with mock.patch.object(
+        httpcore.AsyncConnectionPool,
+        "handle_async_request",
+        pool_call,
+    ):
+        with pytest.raises(EmbeddingError) as raised:
+            await _network_client().embed(["题干"])
+
+    assert pool_call.await_count == 3
+    error = raised.value
+    assert error.retryable is True
+    assert error.code == "EMBEDDING_REQUEST_FAILED"
+    assert str(error) == "embedding network request failed"
+    assert isinstance(error.__cause__, httpx.ReadTimeout)
+
+
+@pytest.mark.asyncio
+async def test_httpcore_read_timeout_during_response_body_is_retryable(monkeypatch):
+    """流式读响应体时 httpcore 超时同样要映射，并能在下一次尝试成功。"""
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    calls = 0
+
+    async def timing_out_body():
+        yield b""
+        raise httpcore.ReadTimeout("read timeout")
+
+    async def handle_async_request(pool, request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpcore.Response(
+                200,
+                headers=[(b"content-type", b"application/json")],
+                content=timing_out_body(),
+            )
+        return _json_response(_payload(["题干"]))
+
+    with mock.patch.object(
+        httpcore.AsyncConnectionPool,
+        "handle_async_request",
+        handle_async_request,
+    ):
+        vectors = await _network_client().embed(["题干"])
+
+    assert calls == 2
+    assert len(vectors) == 1
+    assert len(vectors[0]) == EMBEDDING_DIMENSION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured_timeout", [45, 60])
+async def test_client_read_timeout_follows_binding_timeout_above_http_default(
+    monkeypatch, configured_timeout
+):
+    """绑定配置的 timeout_seconds 是读取阶段的硬预算，不能被 20 秒默认值截短。"""
+
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(503, request=request)
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0,))
+    with pytest.raises(EmbeddingError, match="HTTP 503"):
+        await _client(
+            handler,
+            timeout_seconds=configured_timeout,
+            max_attempts=1,
+        ).embed(["题干"])
+
+    timeout = requests[0].extensions["timeout"]
+    assert timeout["read"] == pytest.approx(configured_timeout, abs=0.01)
+    assert timeout["connect"] == pytest.approx(5, abs=0.01)
