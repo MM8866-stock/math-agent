@@ -115,9 +115,43 @@ def _confirmed_job(job_id):
                 "bundles": {"active": True, "questions": {"q1": {"bundle_hash": HASH}}},
             }
         },
+        stage_states={},
         cancel_requested=False,
         status=None,
     )
+
+
+def test_finalization_syncs_question_review_stage_state():
+    candidate = _candidate()
+    db = PublishedDatabase(candidate)
+    db.job.stage_outputs["question_review"] = {"status": "awaiting"}
+    db.job.stage_states["question_review"] = {
+        "status": "pending",
+        "summary": "识别完成，待题目审核",
+    }
+
+    assert finalize_reviewed_import(db, db.job.id)["status"] == "finalized"
+
+    state = db.job.stage_states["question_review"]
+    assert state["status"] == "succeeded"
+    assert "入库" in state["summary"]
+    assert "待题目审核" not in state["summary"]
+    assert db.job.stage_outputs["question_review"]["status"] == "finalized"
+
+
+def test_all_rejected_finalization_syncs_question_review_stage_state():
+    candidate = _candidate()
+    db = PublishedDatabase(candidate)
+    db.job.stage_outputs["question_review"] = {"status": "awaiting"}
+    candidate.status = CandidateStatus.rejected
+
+    result = finalize_reviewed_import(db, db.job.id)
+
+    assert result["status"] == "rejected"
+    state = db.job.stage_states["question_review"]
+    assert state["status"] == "succeeded"
+    assert "未入库" in state["summary"]
+
 
 
 

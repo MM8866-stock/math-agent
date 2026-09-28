@@ -429,6 +429,8 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         accepted.append((candidate, question))
     if review.get("status") in {"finalized", "rejected"}:
+        _sync_question_review_state(job, review)
+
         return {
             "status": review["status"],
             "partial": bool(review.get("partial")),
@@ -808,10 +810,40 @@ def _reusable_figure_artifact(
     return None
 
 
+def _sync_question_review_state(job, review: dict) -> None:
+    """把定稿结果同步到任务阶段状态，供导入中心的列表和详情展示。"""
+    review_status = review.get("status")
+    if review_status not in {"finalized", "rejected"}:
+        return
+
+    # 列表和详情只读 stage_states；不写这一份就会一直显示「待第二次审核」和「去审核」。
+    states = dict(getattr(job, "stage_states", None) or {})
+    state = dict(states.get("question_review") or {})
+    state["status"] = "succeeded"
+    if review_status == "finalized":
+        published_count = review.get("published_count", 0)
+        rejected_count = review.get("rejected_count", 0)
+        partial = bool(review.get("partial"))
+        summary = f"审核定稿：{published_count} 题入库"
+        if partial:
+            summary += f"（含 {rejected_count} 题被拒绝）"
+        state["summary"] = summary
+        state["published_count"] = published_count
+        state["rejected_count"] = rejected_count
+        state["partial"] = partial
+    else:
+        rejected_count = review.get("rejected_count", 0)
+        state["summary"] = f"审核定稿：{rejected_count} 题全部被拒绝，未入库"
+    state["finished_at"] = datetime.now(timezone.utc).isoformat()
+    states["question_review"] = state
+    job.stage_states = states
+
+
 def _store_question_review(job: ImportJob, review: dict) -> None:
     outputs = dict(job.stage_outputs or {})
     outputs["question_review"] = review
     job.stage_outputs = outputs
+    _sync_question_review_state(job, review)
 
 
 def _bundle_api():

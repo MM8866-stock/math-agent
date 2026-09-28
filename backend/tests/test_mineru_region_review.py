@@ -241,6 +241,7 @@ def test_all_rejections_stay_partial_and_keep_the_official_result():
     again = finalize_reviewed_import(db, job.id)
     assert again["status"] == "rejected"
     assert sum(isinstance(item, AuditEvent) for item in db.added) == 1
+    assert job.stage_states["question_review"]["status"] == "succeeded"
 
 
 def test_reviewable_clause_keeps_pending_and_awaiting_results():
