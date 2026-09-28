@@ -962,10 +962,11 @@ class ModelProviderHttpGateway:
         target_resolved = False
         response_model: str | None = None
         response_dimension: int | None = None
-        request_timeout = min(
-            timeout_seconds or self._total_timeout,
-            self._total_timeout,
-        )
+        # 绑定测试（test_model_binding）必须用绑定自己的预算：上游对慢速向量模型
+        # 常要 25～35 秒才返回，被网关默认的 30 秒截短会变成假失败；网关默认值只
+        # 是调用方没给预算时的兜底。provider 级探测不受影响，那条路径在 _probe_target
+        # 之前已被 _provider_probe_timeout 收敛，前端预算仍受保护。
+        request_timeout = _positive_float(timeout_seconds) or self._total_timeout
         deadline = asyncio.get_running_loop().time() + request_timeout
 
         async def execute_probe() -> object:

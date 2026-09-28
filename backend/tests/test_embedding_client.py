@@ -520,3 +520,60 @@ async def test_client_read_timeout_follows_binding_timeout_above_http_default(
     timeout = requests[0].extensions["timeout"]
     assert timeout["read"] == pytest.approx(configured_timeout, abs=0.01)
     assert timeout["connect"] == pytest.approx(5, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_probe_embedding_honors_binding_timeout_above_gateway_default():
+    """绑定测试要按绑定自己的预算发请求，不能被网关默认的 30 秒截短。"""
+
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(handler),
+    )
+    probe = await gateway.probe_embedding(
+        api_url="https://api.siliconflow.cn/v1",
+        api_key="test-key",
+        model="Qwen/Qwen3-Embedding-8B",
+        input_text="题干",
+        dimensions=1024,
+        encoding_format="float",
+        timeout_seconds=90,
+    )
+
+    assert probe.status == "success"
+    assert probe.failure_reason is None
+    assert requests[0].extensions["timeout"]["read"] == pytest.approx(90, abs=0.05)
+
+
+@pytest.mark.asyncio
+async def test_probe_embedding_falls_back_to_gateway_default():
+    """调用方没给预算时才退回网关默认值。"""
+
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(handler),
+    )
+    probe = await gateway.probe_embedding(
+        api_url="https://api.siliconflow.cn/v1",
+        api_key="test-key",
+        model="Qwen/Qwen3-Embedding-8B",
+        input_text="题干",
+        dimensions=1024,
+        encoding_format="float",
+        timeout_seconds=None,
+    )
+
+    assert probe.status == "success"
+    assert requests[0].extensions["timeout"]["read"] == pytest.approx(30, abs=0.05)
