@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   activateModelBinding,
+  bindingTestTimeoutMs,
   cancelEmbeddingRebuild,
   createEmbeddingDraft,
   deactivateModelBinding,
@@ -363,7 +364,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
             isCurrent={binding.id === active?.id}
             hasRebuild={rebuild?.new_binding_id === binding.id}
             busy={busy}
-            onTest={() => void run(() => testModelBinding(binding.id, binding.config_version))}
+            onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
             onActivate={() => setConfirmation({ kind: 'activate', binding })}
             onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
             onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}

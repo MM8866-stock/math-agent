@@ -5,6 +5,7 @@ import { useState, type ReactNode } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   activateModelBinding,
+  bindingTestTimeoutMs,
   createChatBindingDraft,
   deactivateModelBinding,
   reactivateModelBinding,
@@ -222,7 +223,7 @@ export function ChatBindingPanel({
             imagesOk={requiresImages
               ? modelImagesOk(providers, binding.provider_id, binding.model_name)
               : null}
-            onTest={() => void run(() => testModelBinding(binding.id, binding.config_version))}
+            onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
             onActivate={() => setConfirmation({ kind: 'activate', binding })}
             onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
             onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}

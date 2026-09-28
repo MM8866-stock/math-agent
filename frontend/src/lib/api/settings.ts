@@ -20,6 +20,21 @@ import type {
 // 否则会在全局 30 秒超时处先断开、界面仍显示失败。
 const MODEL_DISCOVERY_TIMEOUT_MS = 65 * 1000
 
+// 绑定测试在后端按绑定自己的预算执行（最长 300 秒）。前端超时必须比后端大，
+// 否则后端仍在探测时界面就先报超时，显示与事实不一致。
+const BINDING_TEST_TIMEOUT_MARGIN_MS = 15 * 1000
+const BINDING_TIMEOUT_MAX_SECONDS = 300
+
+/** 绑定没给有效预算时按 30 秒兜底，给正数时按绑定预算封顶 300 秒，统一加余量。 */
+export function bindingTestTimeoutMs(
+  parameters: { timeout_seconds?: number } | undefined,
+): number {
+  const seconds =
+    typeof parameters?.timeout_seconds === 'number' && parameters.timeout_seconds > 0
+      ? Math.min(parameters.timeout_seconds, BINDING_TIMEOUT_MAX_SECONDS)
+      : 30
+  return seconds * 1000 + BINDING_TEST_TIMEOUT_MARGIN_MS
+}
 
 export async function getReviewPolicy() {
   const { data } = await api.get<ReviewPolicyDto>('/settings/review-policy')
@@ -53,6 +68,8 @@ export async function probeModelProviderDraft(payload: ModelProviderProbeRequest
   const { data } = await api.post<ModelProviderProbeDto>(
     '/settings/model-providers/probe',
     payload,
+    // 后端该探测的预算是网关默认 30 秒，前端留余量避免恰好撞线。
+    { timeout: 40 * 1000 },
   )
   return data
 }
@@ -143,10 +160,15 @@ export async function deleteModelBinding(bindingId: string, version: number) {
   await api.delete(`/settings/model-bindings/${bindingId}`, { params: { version } })
 }
 
-export async function testModelBinding(bindingId: string, version: number) {
+export async function testModelBinding(
+  bindingId: string,
+  version: number,
+  timeoutMs: number = bindingTestTimeoutMs(undefined),
+) {
   const { data } = await api.post<ModelBindingDto>(
     `/settings/model-bindings/${bindingId}/test`,
     { version },
+    { timeout: timeoutMs },
   )
   return data
 }
