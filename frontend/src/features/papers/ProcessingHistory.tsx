@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/papers/ProcessingHistory.tsx）。
+
 import type { ProcessingHistoryDto } from '@/lib/api'
 import { toStatusView } from '@/lib/view-models/status'
 

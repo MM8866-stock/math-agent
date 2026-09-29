@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/setup.ts）。
+
 import '@testing-library/jest-dom'
 import { server } from './msw/server'
 import { beforeAll, afterEach, afterAll } from 'vitest'

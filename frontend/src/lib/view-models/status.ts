@@ -1,3 +1,5 @@
+// 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/view-models/status.ts）。
+
 export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
 export interface StatusView {

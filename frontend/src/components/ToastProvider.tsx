@@ -1,3 +1,5 @@
+// 模块职责：前端可复用界面组件（frontend/src/components/ToastProvider.tsx）。
+
 'use client'
 
 import { Toaster } from 'sonner'

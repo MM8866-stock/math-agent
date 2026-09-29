@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/question-preview.test.ts）。
+
 import { describe, expect, it } from 'vitest'
 
 import { questionPreview } from '../../src/lib/view-models/question-preview'

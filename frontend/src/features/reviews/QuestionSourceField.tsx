@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/reviews/QuestionSourceField.tsx）。
+
 'use client'
 
 import { useEffect, useRef, useState } from 'react'

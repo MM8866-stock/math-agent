@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ProviderTab.tsx）。
+
 'use client'
 
 import { useMemo, useState } from 'react'

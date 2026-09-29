@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/reviews/DuplicateDialog.tsx）。
+
 'use client'
 
 import { useRef, useState } from 'react'

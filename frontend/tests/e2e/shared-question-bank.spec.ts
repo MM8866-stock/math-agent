@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/e2e/shared-question-bank.spec.ts）。
+
 import { expect, test, type Page } from '@playwright/test'
 
 

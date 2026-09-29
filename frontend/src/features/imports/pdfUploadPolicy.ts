@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/pdfUploadPolicy.ts）。
+
 import type { PdfUploadLimitsDto } from '@/lib/api'
 
 /** 后端未提供可验证的容量时，入口不能自造一个更宽松的上限。 */

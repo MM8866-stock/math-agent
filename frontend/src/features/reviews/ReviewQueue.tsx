@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/reviews/ReviewQueue.tsx）。
+
 'use client'
 
 import type { ReviewItemDto, ReviewListParams } from '@/lib/api'

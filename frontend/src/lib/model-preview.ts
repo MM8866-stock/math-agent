@@ -1,3 +1,5 @@
+// 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/model-preview.ts）。
+
 import createDOMPurify from 'dompurify'
 import katex from 'katex'
 import { Marked, type Token, type Tokens } from 'marked'

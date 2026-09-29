@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/region-draft.test.ts）。
+
 import { describe, expect, it } from 'vitest'
 
 import {

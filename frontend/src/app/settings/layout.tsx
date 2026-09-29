@@ -1,3 +1,5 @@
+// 模块职责：前端页面路由与页面布局（frontend/src/app/settings/layout.tsx）。
+
 import type { ReactNode } from 'react'
 
 import { SettingsSectionNav } from '@/features/settings/SettingsSectionNav'

@@ -1,3 +1,5 @@
+// 模块职责：前端可复用界面组件（frontend/src/components/ConfirmDialog.tsx）。
+
 'use client'
 
 import { useEffect, useId } from 'react'

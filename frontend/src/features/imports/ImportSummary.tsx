@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/ImportSummary.tsx）。
+
 import type { ImportJobDto } from '@/lib/api'
 
 

@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/e2e/global-teardown.ts）。
+
 import type { ChildProcess } from 'child_process'
 
 type E2EGlobal = typeof globalThis & {

@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/import-list-review-pending.test.tsx）。
+
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 

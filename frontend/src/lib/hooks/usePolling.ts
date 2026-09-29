@@ -1,3 +1,5 @@
+// 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/hooks/usePolling.ts）。
+
 'use client'
 
 import { useEffect, useRef } from 'react'

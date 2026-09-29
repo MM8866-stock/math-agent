@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/question-content.test.tsx）。
+
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 

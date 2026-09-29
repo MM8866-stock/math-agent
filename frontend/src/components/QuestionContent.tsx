@@ -1,3 +1,5 @@
+// 模块职责：前端可复用界面组件（frontend/src/components/QuestionContent.tsx）。
+
 import { memo, type ReactNode, useMemo } from 'react'
 import { BlockMath, InlineMath } from 'react-katex'
 

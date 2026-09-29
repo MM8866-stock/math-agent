@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/msw/handlers.ts）。
+
 import { http, HttpResponse, type RequestHandler } from 'msw'
 
 export const pdfUploadLimits = {

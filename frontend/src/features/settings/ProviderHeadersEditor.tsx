@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ProviderHeadersEditor.tsx）。
+
 'use client'
 
 import { Plus, Trash2 } from 'lucide-react'

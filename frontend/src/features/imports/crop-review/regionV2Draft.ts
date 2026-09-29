@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/regionV2Draft.ts）。
+
 import type {
   RegionBlockOverrideDto, RegionDetailV2Dto, RegionLinkStatus, RegionManifestV2Dto,
   RegionManualDto, RegionPartV2Dto, RegionQuestionV2Dto, RegionSharedMaterialDto,

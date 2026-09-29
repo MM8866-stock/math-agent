@@ -1,3 +1,5 @@
+// 模块职责：前端构建产物验收脚本（frontend/scripts/assert-client-bundle.mjs）。
+
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 

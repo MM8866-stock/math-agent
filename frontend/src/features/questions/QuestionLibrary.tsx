@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionLibrary.tsx）。
+
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'

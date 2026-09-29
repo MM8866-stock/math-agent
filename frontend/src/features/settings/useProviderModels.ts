@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/useProviderModels.ts）。
+
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'

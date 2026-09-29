@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/fixtures/region-review-v2.ts）。
+
 import type { RegionDetailV2Dto, RegionPartV2Dto, RegionQuestionV2Dto } from '@/lib/api'
 
 export const EVIDENCE_HASH = 'a'.repeat(64)

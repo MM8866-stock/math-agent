@@ -1,3 +1,5 @@
+// 模块职责：前端页面路由与页面布局（frontend/src/app/imports/crop-review/page.tsx）。
+
 'use client'
 
 import { Suspense } from 'react'

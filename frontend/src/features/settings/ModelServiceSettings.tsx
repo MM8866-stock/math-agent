@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ModelServiceSettings.tsx）。
+
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'

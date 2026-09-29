@@ -1,3 +1,5 @@
+// 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/types.ts）。
+
 export type UUID = string
 export type ISODateTime = string
 export type JsonObject = Record<string, unknown>

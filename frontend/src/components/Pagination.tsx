@@ -1,3 +1,5 @@
+// 模块职责：前端可复用界面组件（frontend/src/components/Pagination.tsx）。
+
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
 

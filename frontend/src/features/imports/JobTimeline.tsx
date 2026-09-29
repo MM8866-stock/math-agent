@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/JobTimeline.tsx）。
+
 import type { ImportJobDto } from '@/lib/api'
 import { questionProgressLabel } from '@/lib/view-models/imports'
 import { toStatusView } from '@/lib/view-models/status'

@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/NewImportDialog.test.tsx）。
+
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
@@ -27,8 +29,9 @@ describe('NewImportDialog', () => {
     expect(screen.getByText('列表页 1')).toBeVisible()
     expect(screen.getByText('重复 1')).toBeVisible()
     expect(screen.getByText('无效 1')).toBeVisible()
-    expect(screen.getByRole('checkbox', { name: '在预算内自动翻页' })).toBeChecked()
-    expect(screen.getByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: '自动翻页直到没有下一页' })).toBeChecked()
+    expect(screen.getByText(/不限制列表页数和新试卷数量/)).toBeVisible()
+    expect(screen.queryByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeNull()
   })
 
   it('submits the selected source edition for both PDF and URL imports', async () => {

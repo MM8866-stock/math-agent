@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/regionDraft.ts）。
+
 import type { CropDraft, CropRect, CropRegion, PartSourceValue, RecognitionMode } from './mockData'
 
 const DEFAULT_RECT: CropRect = { x: 8, y: 12, width: 84, height: 18 }

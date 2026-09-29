@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/question-source-field.test.tsx）。
+
 import { useState } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'

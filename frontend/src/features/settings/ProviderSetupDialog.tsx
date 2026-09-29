@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ProviderSetupDialog.tsx）。
+
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'

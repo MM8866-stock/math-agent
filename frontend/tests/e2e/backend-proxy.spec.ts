@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/e2e/backend-proxy.spec.ts）。
+
 import { expect, test } from '@playwright/test'
 
 

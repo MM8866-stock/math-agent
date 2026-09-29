@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/e2e/global-setup.ts）。
+
 import { type ChildProcess, spawn, spawnSync } from 'child_process'
 import path from 'path'
 

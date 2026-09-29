@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/papers/PaperMetadataForm.tsx）。
+
 'use client'
 
 import type { PaperPatchDto } from '@/lib/api'

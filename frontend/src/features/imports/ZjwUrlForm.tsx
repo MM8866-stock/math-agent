@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/ZjwUrlForm.tsx）。
+
 'use client'
 
 import type { UrlClassificationResult } from './classifyUrls'
@@ -64,11 +66,11 @@ export function ZjwUrlForm({
             disabled={disabled}
             onChange={(event) => onAutoPaginateChange(event.target.checked)}
           />
-          在预算内自动翻页
+          自动翻页直到没有下一页
         </label>
       </div>
-      <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-        当前受限采集每批最多扫描 2 个列表页、新建 3 张试卷；达到预算后会正常结束，可在导入中心提前取消。
+      <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800">
+        自动采集不限制列表页数和新试卷数量，遇到无下一页时正常结束；重复试卷会跳过，可在导入中心提前取消。
       </p>
     </div>
   )

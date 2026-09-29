@@ -1,3 +1,5 @@
+// 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/auth/useCurrentUser.ts）。
+
 'use client'
 
 import type { CurrentUser, UserRole } from './types'

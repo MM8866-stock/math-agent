@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/regionReviewModel.ts）。
+
 import type { RegionDetailV2Dto, RegionManifestV2Dto, RegionPartRole, RegionQuestionV2Dto } from '@/lib/api'
 import type { CanvasBox } from './RegionPageCanvas'
 

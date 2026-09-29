@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/e2e/runtime.ts）。
+
 import os from 'node:os'
 import path from 'node:path'
 

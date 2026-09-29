@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/SplitStrategySelector.tsx）。
+
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'

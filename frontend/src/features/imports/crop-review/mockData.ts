@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/mockData.ts）。
+
 export interface CropRect {
   x: number
   y: number

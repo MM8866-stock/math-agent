@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/CropReviewDemo.tsx）。
+
 'use client'
 
 import { useEffect, useState } from 'react'

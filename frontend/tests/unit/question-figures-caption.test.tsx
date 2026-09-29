@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/question-figures-caption.test.tsx）。
+
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 

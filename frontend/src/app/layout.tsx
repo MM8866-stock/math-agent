@@ -1,3 +1,5 @@
+// 模块职责：前端页面路由与页面布局（frontend/src/app/layout.tsx）。
+
 import type { Metadata } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'

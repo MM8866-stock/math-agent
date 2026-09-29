@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ModelAuditTab.tsx）。
+
 import type { ModelBindingPurposeDto, ModelProviderDto } from '@/lib/api'
 import { toStatusView } from '@/lib/view-models/status'
 import { toPurposeLabel } from '@/lib/view-models/settings'

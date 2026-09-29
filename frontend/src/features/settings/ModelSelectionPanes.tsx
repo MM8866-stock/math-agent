@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ModelSelectionPanes.tsx）。
+
 'use client'
 
 import { ChevronDown, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'

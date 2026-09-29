@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/useRegionAsset.ts）。
+
 'use client'
 
 import { useEffect, useState } from 'react'

@@ -1,3 +1,5 @@
+/* 样式职责：定义模型服务配置弹窗及其交互状态。 */
+
 .provider-setup-overlay,
 .provider-advanced-overlay {
   position: fixed;

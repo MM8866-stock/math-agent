@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/classifyUrls.ts）。
+
 export type ClassifiedUrlKind = 'detail' | 'list' | 'duplicate' | 'invalid'
 
 export interface ClassifiedUrl {

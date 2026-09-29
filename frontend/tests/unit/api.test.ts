@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/api.test.ts）。
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {

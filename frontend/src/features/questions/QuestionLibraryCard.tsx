@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionLibraryCard.tsx）。
+
 'use client'
 
 import Link from 'next/link'

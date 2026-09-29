@@ -1,3 +1,5 @@
+// 模块职责：前端页面路由与页面布局（frontend/src/app/questions/[questionId]/page.tsx）。
+
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
 
 

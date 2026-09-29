@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/reviews/sourceReview.ts）。
+
 import { isAxiosError } from 'axios'
 import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
 import { api, getCandidateFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'

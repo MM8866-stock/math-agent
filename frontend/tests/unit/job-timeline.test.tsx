@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/job-timeline.test.tsx）。
+
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { JobTimeline } from '@/features/imports/JobTimeline'

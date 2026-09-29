@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/settings/ChatBindingPanel.tsx）。
+
 'use client'
 
 import { useState, type ReactNode } from 'react'

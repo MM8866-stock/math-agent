@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/ImportCenter.tsx）。
+
 'use client'
 
 import { Crop, Plus, RefreshCw } from 'lucide-react'

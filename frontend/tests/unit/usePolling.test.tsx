@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/usePolling.test.tsx）。
+
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 

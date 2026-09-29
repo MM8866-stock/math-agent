@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/review-source-actions.test.tsx）。
+
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'

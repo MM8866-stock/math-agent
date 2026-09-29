@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/view-models.test.ts）。
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { toErrorView } from '@/lib/view-models/errors'

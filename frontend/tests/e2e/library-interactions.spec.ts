@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/e2e/library-interactions.spec.ts）。
+
 import { expect, test, type BrowserContext } from '@playwright/test'
 
 import type { PaperDto, QuestionDto, QuestionPaperDto } from '../../src/lib/api/types'

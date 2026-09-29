@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/region-v2-api.test.ts）。
+
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it } from 'vitest'
 

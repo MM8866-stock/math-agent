@@ -1,3 +1,5 @@
+// 模块职责：前端业务功能模块（frontend/src/features/imports/PdfUploadForm.tsx）。
+
 'use client'
 
 import type { PdfUploadLimitsDto } from '@/lib/api'

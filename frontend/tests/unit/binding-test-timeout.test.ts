@@ -1,3 +1,5 @@
+// 模块职责：前端自动化测试（frontend/tests/unit/binding-test-timeout.test.ts）。
+
 import { describe, expect, it } from 'vitest'
 
 import { bindingTestTimeoutMs } from '@/lib/api/settings'
