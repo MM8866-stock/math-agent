@@ -219,7 +219,7 @@ async def run_zjw_discovery_worker(
             or str(claimed.input_payload.get("subject") or "math").strip()
             or "math"
         )
-        # 从不可变快照恢复受限策略；旧 batch 缺失策略会抛错并转 failed。
+        # 从不可变快照恢复策略；历史批次保留冻结预算，新批次可无限自然翻页。
         policy = restore_zjw_batch_policy(claimed.input_payload)
         checkpoint = _normalize_checkpoint(claimed.checkpoint, list_urls)
 
@@ -279,7 +279,7 @@ async def run_zjw_discovery_worker(
             snapshot = await _read_batch(batch_id, session_factory, claimed.run_token)
             if snapshot is None or snapshot.discovery_status in TERMINAL_STATUSES:
                 return
-            if snapshot.pages_scanned >= policy.max_pages:
+            if policy.max_pages is not None and snapshot.pages_scanned >= policy.max_pages:
                 await _mark_terminal(
                     batch_id,
                     ImportBatchDiscoveryStatus.paused,
@@ -510,8 +510,8 @@ async def _persist_detail_batch(
             batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
             return False, ()
-        # 预算按“新建试卷”计：重复只计入 skipped，不占用新试卷预算。
-        remaining = max(0, policy.max_new_papers - batch.created_count)
+        # 旧批次仍按冻结的新卷预算计；新批次不传预算。
+        remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
         unrecorded = await _unrecorded_papers(session, batch_id, papers)
         summary = await persist_zjw_discovered_papers(
             session,
@@ -527,7 +527,7 @@ async def _persist_detail_batch(
         batch.duplicate_skipped_count += summary.skipped_count
         batch.error_summary = {"checkpoint": checkpoint}
         batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
-        if batch.created_count >= policy.max_new_papers:
+        if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.error_summary = {"reason": "new_paper_limit_reached", "checkpoint": checkpoint}
             await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
@@ -605,8 +605,8 @@ async def _persist_page(
             next_checkpoint["consecutive_empty_pages"] + 1 if not parsed.details else 0
         )
 
-        # 预算按“新建试卷”计：重复只计入 skipped，不占用新试卷预算。
-        remaining = max(0, policy.max_new_papers - batch.created_count)
+        # 旧批次仍按冻结的新卷预算计；新批次不传预算。
+        remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
         page_papers = [
             DiscoveredPaper(
                 source_url=detail.source_url,
@@ -631,7 +631,7 @@ async def _persist_page(
         batch.created_count += summary.created_count
         batch.duplicate_skipped_count += summary.skipped_count
         page_job_ids = summary.created_job_ids
-        if batch.created_count >= policy.max_new_papers:
+        if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.discovery_run_token = None
             batch.discovery_lease_expires_at = None

@@ -39,8 +39,8 @@ result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
 class ZjwBatchRequest(BaseModel):
     """Mixed detail/list URL discovery request.
 
-    V1 受限验收：页数上限 2、新试卷上限 3、访问等待区间只能落在 10 至 20 秒；
-    未知字段一律拒绝，禁止通过默认值重新获得旧的无界扫描预算。
+    新批次默认不限制列表页数与新试卷数量；可选正整数预算保持旧客户端兼容。
+    访问等待区间仍为 10 至 20 秒，未知字段一律拒绝。
     """
 
     model_config = {"extra": "forbid"}
@@ -48,8 +48,8 @@ class ZjwBatchRequest(BaseModel):
     urls: str | list[str]
     subject: str = Field(default="math", max_length=64)
     auto_paginate: bool = True
-    max_pages: int = Field(default=2, ge=1, le=2)
-    max_new_papers: int = Field(default=3, ge=1, le=3)
+    max_pages: int | None = Field(default=None, ge=1)
+    max_new_papers: int | None = Field(default=None, ge=1)
     request_interval_min_seconds: int = Field(default=10, ge=10, le=20)
     request_interval_max_seconds: int = Field(default=20, ge=10, le=20)
     recognition_mode: str | None = None

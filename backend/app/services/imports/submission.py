@@ -531,27 +531,24 @@ async def submit_local_pdf(
         raise
 
 
-# V1 受限验收上限；扩容必须有单独批准设计后再放宽。
-_V1_MAX_PAGES_CAP = 2
-_V1_MAX_NEW_PAPERS_CAP = 3
+# 页数与新卷数不再默认设预算；历史 batch 的正整数快照仍按原上限执行。
 _V1_INTERVAL_MIN_SECONDS = 10
 _V1_INTERVAL_MAX_SECONDS = 20
 
 
 @dataclass(frozen=True)
 class ZjwBatchPolicy:
-    """冻结到 batch 快照的受限采集策略；worker 只从快照恢复，不读全局常量。"""
+    """冻结到 batch 快照的采集策略；None 表示不限制页数或新卷数。"""
 
-    max_pages: int = 2
-    max_new_papers: int = 3
+    max_pages: int | None = None
+    max_new_papers: int | None = None
     request_interval_min_seconds: int = 10
     request_interval_max_seconds: int = 20
 
     def __post_init__(self) -> None:
-        if not (1 <= self.max_pages <= _V1_MAX_PAGES_CAP):
-            raise ValueError("max_pages is out of the V1 accepted range")
-        if not (1 <= self.max_new_papers <= _V1_MAX_NEW_PAPERS_CAP):
-            raise ValueError("max_new_papers is out of the V1 accepted range")
+        for name, limit in (("max_pages", self.max_pages), ("max_new_papers", self.max_new_papers)):
+            if limit is not None and (type(limit) is not int or limit < 1):
+                raise ValueError(f"{name} must be positive or None")
         for seconds in (
             self.request_interval_min_seconds,
             self.request_interval_max_seconds,
@@ -561,7 +558,7 @@ class ZjwBatchPolicy:
         if self.request_interval_min_seconds > self.request_interval_max_seconds:
             raise ValueError("request interval min must not exceed max")
 
-    def payload_limits(self) -> dict[str, int]:
+    def payload_limits(self) -> dict[str, int | None]:
         return {"max_pages": self.max_pages, "max_new_papers": self.max_new_papers}
 
     def payload_source_request_policy(self) -> dict[str, int]:
@@ -572,9 +569,9 @@ class ZjwBatchPolicy:
 
 
 def restore_zjw_batch_policy(input_payload: Mapping[str, object]) -> ZjwBatchPolicy:
-    """从不可变 batch 快照恢复受限策略并再次校验。
+    """从不可变 batch 快照恢复策略；缺失策略仍拒绝自动恢复。
 
-    旧 batch 缺失 limits/source_request_policy 时拒绝自动恢复，绝不回退到无界全局常量。
+    历史批次的正整数预算继续生效，新批次的 null 表示沿下一页采集直到自然结束。
     """
 
     limits = input_payload.get("limits")
@@ -586,8 +583,8 @@ def restore_zjw_batch_policy(input_payload: Mapping[str, object]) -> ZjwBatchPol
         )
     try:
         return ZjwBatchPolicy(
-            max_pages=int(limits["max_pages"]),
-            max_new_papers=int(limits["max_new_papers"]),
+            max_pages=limits["max_pages"],
+            max_new_papers=limits["max_new_papers"],
             request_interval_min_seconds=int(source_request_policy["min_seconds"]),
             request_interval_max_seconds=int(source_request_policy["max_seconds"]),
         )

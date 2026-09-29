@@ -1,9 +1,11 @@
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 from sqlalchemy import func, select
 
 from app.models import (
@@ -14,6 +16,8 @@ from app.models import (
     ImportJobStatus,
     Paper,
 )
+from app.models.model_purpose_control import ModelPurposeControl
+from app.services.imports import submission
 from app.services.zjw.collector import FetchedHtml
 from app.tasks.discovery_tasks import (
     claim_discovery_batch,
@@ -29,7 +33,6 @@ LIST_1 = "https://zujuan.xkw.com/gzsx/shijuan/?worker=1"
 LIST_2 = "https://zujuan.xkw.com/gzsx/shijuan/?worker=2"
 DETAIL_1 = "https://zujuan.xkw.com/gzsx/shijuan/960001p1.html"
 DETAIL_2 = "https://zujuan.xkw.com/gzsx/shijuan/960002p1.html"
-pytestmark = pytest.mark.usefixtures("active_embedding_binding")
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +48,16 @@ def _capture_dispatch(monkeypatch):
         lambda job_id: dispatched.append(job_id),
     )
     return dispatched
+
+@pytest_asyncio.fixture(autouse=True)
+async def _active_discovery_models(active_embedding_binding, monkeypatch):
+    monkeypatch.setattr(submission, "require_active_split_model", AsyncMock())
+    async with TestSessionLocal() as session:
+        session.add(ModelPurposeControl(
+            purpose="question_embedding", mode="managed",
+            active_binding_id=active_embedding_binding,
+        ))
+        await session.commit()
 
 
 def test_celery_app_includes_discovery_task_module():
@@ -136,8 +149,8 @@ async def _create_batch(
     urls,
     *,
     subject=" math ",
-    max_pages: int = 2,
-    max_new_papers: int = 3,
+    max_pages: int | None = 2,
+    max_new_papers: int | None = 3,
 ) -> uuid.UUID:
     async with TestSessionLocal() as session:
         batch = ImportBatch(
@@ -288,8 +301,8 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
 
 @pytest.mark.asyncio
 async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(setup_database):
-    detail_1 = "https://zujuan.xkw.com/gzsx/shijuan/970001p1.html"
-    detail_2 = "https://zujuan.xkw.com/gzsx/shijuan/970002p1.html"
+    detail_1 = "https://zujuan.xkw.com/gzsx/shijuan/97000p1.html"
+    detail_2 = "https://zujuan.xkw.com/gzsx/shijuan/97000p2.html"
     batch_id = await _create_batch([LIST_1])
     request = httpx.Request("GET", LIST_2)
     blocked = httpx.HTTPStatusError(
@@ -340,14 +353,64 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
 
 
 @pytest.mark.asyncio
+async def test_unlimited_batch_follows_third_page_and_creates_fourth_paper(
+    setup_database, _capture_dispatch,
+):
+    urls = [f"https://zujuan.xkw.com/gzsx/shijuan/?worker={index}" for index in range(1, 5)]
+    details = [f"https://zujuan.xkw.com/gzsx/shijuan/99000p{index}.html" for index in range(1, 5)]
+    batch_id = await _create_batch([urls[0]], max_pages=None, max_new_papers=None)
+    fetcher = FakeFetcher({
+        url: _page(details[index], urls[index + 1] if index + 1 < len(urls) else None)
+        for index, url in enumerate(urls)
+    })
+
+    await run_zjw_discovery_worker(
+        batch_id, fetch=fetcher, session_factory=TestSessionLocal,
+        sleeper=lambda _: None, random_wait=lambda: 0,
+    )
+
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        jobs = (await session.scalars(select(ImportJob).where(ImportJob.batch_id == batch_id))).all()
+    assert batch.discovery_status is ImportBatchDiscoveryStatus.completed
+    assert batch.pages_scanned == 4
+    assert batch.created_count == 4
+    assert fetcher.calls == urls
+    assert len(jobs) == 4
+    assert sorted(_capture_dispatch) == sorted(str(job.id) for job in jobs)
+
+@pytest.mark.asyncio
+async def test_historical_page_budget_stops_before_third_list_page(setup_database):
+    urls = [f"https://zujuan.xkw.com/gzsx/shijuan/?page={index}" for index in range(1, 4)]
+    batch_id = await _create_batch([urls[0]], max_pages=2, max_new_papers=3)
+    fetcher = FakeFetcher({
+        urls[0]: _page("https://zujuan.xkw.com/gzsx/shijuan/91000p1.html", urls[1]),
+        urls[1]: _page("https://zujuan.xkw.com/gzsx/shijuan/91000p2.html", urls[2]),
+        urls[2]: _page(),
+    })
+
+    await run_zjw_discovery_worker(
+        batch_id, fetch=fetcher, session_factory=TestSessionLocal,
+        sleeper=lambda _: None, random_wait=lambda: 0,
+    )
+
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+    assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
+    assert batch.error_summary["reason"] == "page_limit_reached"
+    assert batch.pages_scanned == 2
+    assert fetcher.calls == urls[:2]
+
+
+@pytest.mark.asyncio
 async def test_worker_caps_new_papers_and_dispatches_after_commit(
     setup_database,
     _capture_dispatch,
 ):
-    # 一页三张、上限两张：第二页不再抓取，只派发已提交的两个新 job。
-    detail_a = "https://zujuan.xkw.com/gzsx/shijuan/980001p1.html"
-    detail_b = "https://zujuan.xkw.com/gzsx/shijuan/980002p1.html"
-    detail_c = "https://zujuan.xkw.com/gzsx/shijuan/980003p1.html"
+    # 历史快照一页三张、上限两张：第二页不再抓取，只派发已提交的两个新 job。
+    detail_a = "https://zujuan.xkw.com/gzsx/shijuan/98000p1.html"
+    detail_b = "https://zujuan.xkw.com/gzsx/shijuan/98000p2.html"
+    detail_c = "https://zujuan.xkw.com/gzsx/shijuan/98000p3.html"
     batch_id = await _create_batch([LIST_1], max_new_papers=2)
     page_html = (
         "<html><body>"

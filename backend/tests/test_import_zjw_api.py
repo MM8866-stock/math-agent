@@ -82,8 +82,9 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         "urls": raw_urls,
         "subject": raw_subject,
         "auto_paginate": True,
-        "limits": {"max_pages": 2, "max_new_papers": 3},
+        "limits": {"max_pages": None, "max_new_papers": None},
         "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
+        "pipeline_version": "legacy_markdown",
     }
     assert (
         await db_session.scalar(
@@ -107,7 +108,7 @@ async def test_source_edition_is_frozen_in_zjw_batch(unauthenticated_client, db_
 
 
 @pytest.mark.asyncio
-async def test_explicit_v1_policy_is_persisted_and_audited(
+async def test_explicit_collection_policy_is_persisted_and_audited(
     unauthenticated_client,
     db_session,
 ):
@@ -119,8 +120,8 @@ async def test_explicit_v1_policy_is_persisted_and_audited(
         headers=_headers(USER_ID),
         json={
             "urls": [DETAIL_URL],
-            "max_pages": 2,
-            "max_new_papers": 3,
+            "max_pages": 5,
+            "max_new_papers": 7,
             "request_interval_min_seconds": 12,
             "request_interval_max_seconds": 18,
         },
@@ -129,7 +130,7 @@ async def test_explicit_v1_policy_is_persisted_and_audited(
     assert response.status_code == 202
     payload = response.json()
     batch = await db_session.get(ImportBatch, payload["batch_id"])
-    assert batch.input_payload["limits"] == {"max_pages": 2, "max_new_papers": 3}
+    assert batch.input_payload["limits"] == {"max_pages": 5, "max_new_papers": 7}
     assert batch.input_payload["source_request_policy"] == {
         "min_seconds": 12,
         "max_seconds": 18,
@@ -141,7 +142,7 @@ async def test_explicit_v1_policy_is_persisted_and_audited(
         )
     )
     assert audit is not None
-    assert audit.evidence["limits"] == {"max_pages": 2, "max_new_papers": 3}
+    assert audit.evidence["limits"] == {"max_pages": 5, "max_new_papers": 7}
     assert audit.evidence["source_request_policy"] == {
         "min_seconds": 12,
         "max_seconds": 18,
@@ -152,8 +153,6 @@ async def test_explicit_v1_policy_is_persisted_and_audited(
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"max_pages": 3},
-        {"max_new_papers": 4},
         {"request_interval_min_seconds": 9},
         {"request_interval_max_seconds": 21},
         {"request_interval_min_seconds": 18, "request_interval_max_seconds": 12},
