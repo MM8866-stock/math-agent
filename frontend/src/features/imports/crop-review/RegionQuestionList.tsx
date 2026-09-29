@@ -2,18 +2,19 @@
 
 import { useCallback, useState } from 'react'
 import { getImportRegionPreview, type RegionPartRole, type RegionQuestionV2Dto } from '@/lib/api'
-import { mergeablePageParts, REGION_ROLES } from './regionV2Draft'
+import { REGION_ROLES } from './regionV2Draft'
+import { RegionPartMerge } from './RegionPartMerge'
 import { errorLabel, questionLabel, ROLE_LABELS } from './regionReviewModel'
 import { useRegionAsset } from './useRegionAsset'
 
-export type QuestionAction = 'merge_parts' | 'merge_next' | 'split' | 'delete'
+export type QuestionAction = 'merge_next' | 'split' | 'delete'
 
 const buttonClass = 'rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'
 
 /** 本页题目列表：选中、题号、片段类型与常用结构操作；缩略图固定展示服务端保存版本的材料。 */
 export function RegionQuestionList({
   jobId, revision, page, questions, saved, hashes, invalid, colors, selectedKey, selectedPartId, readOnly, isLast,
-  onSelect, onAction, onRename, onRole, onViewed,
+  onSelect, onAction, onRename, onRole, onMerge, onViewed,
 }: {
   jobId: string
   revision: number
@@ -29,10 +30,11 @@ export function RegionQuestionList({
   selectedPartId: string
   readOnly: boolean
   isLast: (key: string) => boolean
-  onSelect: (key: string) => void
+  onSelect: (key: string, partId?: string) => void
   onAction: (action: QuestionAction, key: string) => void
   onRename: (key: string, value: string) => void
   onRole: (key: string, partId: string, role: RegionPartRole) => void
+  onMerge: (key: string, partIds: string[], role: RegionPartRole) => void
   onViewed: (key: string, hash: string, partId: string) => void
 }) {
   if (!questions.length) return <p className="rounded-lg border border-dashed p-4 text-sm text-slate-500">本页还没有题框。在左侧原页空白处拖出一个框即可新建题目。</p>
@@ -42,7 +44,6 @@ export function RegionQuestionList({
       const errors = invalid.get(q.question_key) ?? []
       const savedQuestion = saved.get(q.question_key)
       const hash = hashes[q.question_key]
-      const mergeable = mergeablePageParts(q, page).length
       const part = q.parts.find((item) => item.part_id === selectedPartId) ?? q.parts.find((item) => item.page_no === page)
       const color = colors.get(q.question_key) ?? '#2563eb'
       return <li key={q.question_key} className={`rounded-lg border bg-white ${active ? 'border-blue-500 ring-1 ring-blue-500' : errors.length ? 'border-red-300' : 'border-slate-200'}`}>
@@ -68,8 +69,10 @@ export function RegionQuestionList({
               </select>
             </label> : null}
           </div>
+          <RegionPartMerge key={JSON.stringify([page, revision, q.parts])} question={q} page={page}
+            selectedPartId={selectedPartId} readOnly={readOnly} onFocus={(partId) => onSelect(q.question_key, partId)}
+            onMerge={(partIds, role) => onMerge(q.question_key, partIds, role)} />
           <div className="flex flex-wrap gap-1.5">
-            {mergeable > 1 ? <button type="button" className={`${buttonClass} border-red-300 text-red-700`} disabled={readOnly} onClick={() => onAction('merge_parts', q.question_key)}>合并本页 {mergeable} 个片段为一个框</button> : null}
             <button type="button" className={buttonClass} disabled={readOnly || isLast(q.question_key)} onClick={() => onAction('merge_next', q.question_key)}>与下一题合并</button>
             <button type="button" className={buttonClass} disabled={readOnly || !part || Boolean(part.material_key)} onClick={() => onAction('split', q.question_key)}>拆成两题</button>
             <button type="button" className={`${buttonClass} text-red-700`} disabled={readOnly} onClick={() => onAction('delete', q.question_key)}>删除此题</button>

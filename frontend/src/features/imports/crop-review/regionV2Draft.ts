@@ -259,34 +259,46 @@ export function deleteQuestion(draft: RegionManifestV2Dto, key: string, reason: 
   return excludeUnused(next, deleted.parts.filter((part) => !part.material_key), operation)
 }
 
-const TEXT_ROLES = new Set(['question', 'continuation'])
-
-/** 同一题本页可合并的文字片段（题干/续段，不含共享材料、图表、答案解析）。 */
+/** 同一题本页的独占片段均可供人工选择；共享材料必须在 canonical 中编辑。 */
 export function mergeablePageParts(question: RegionQuestionV2Dto, page: number): RegionPartV2Dto[] {
-  return question.parts.filter((part) => !part.material_key && part.page_no === page && TEXT_ROLES.has(part.role))
+  return question.parts.filter((part) => !part.material_key && part.source !== 'shared_material' && part.role !== 'material' && part.page_no === page)
 }
 
-/** 合并本页文字框，保留被替代的原块 ID 供服务端验证。 */
-export function mergePageParts(draft: RegionManifestV2Dto, key: string, page: number, reason: string): RegionManifestV2Dto {
-  const operation = operationReason(reason, `人工合并题目 ${key} 在第 ${page} 页的片段`)
+/** 只合并指定片段，保留覆盖范围和原块 ID；混合类型由用户明确指定结果角色。 */
+export function mergeSelectedParts(
+  draft: RegionManifestV2Dto, key: string, partIds: readonly string[], role: RegionPartV2Dto['role'], reason: string,
+): RegionManifestV2Dto {
   const next = structuredClone(draft)
   const question = next.questions.find((q) => q.question_key === key)
-  if (!question) return draft
-  const targets = mergeablePageParts(question, page)
+  if (!question) throw new Error('题目已变化，请重新选择需要合并的片段。')
+  const ids = new Set(partIds)
+  if (ids.size < 2) throw new Error('请至少勾选两个片段。')
+  const targets = question.parts.filter((part) => ids.has(part.part_id))
   const first = targets[0]
-  if (!first || targets.length < 2) return draft
+  if (!first || targets.length !== ids.size) throw new Error('所选片段已变化，请重新选择。')
+  const page = first.page_no
+  const eligible = new Set(mergeablePageParts(question, page).map((part) => part.part_id))
+  if (targets.some((part) => !eligible.has(part.part_id))) throw new Error('只能合并同一题、同一页的非共享片段。')
+  if (!REGION_ROLES.includes(role) || role === 'material') throw new Error('请选择合并后的片段类型。')
+  const operation = operationReason(reason, `人工合并题目 ${key} 在第 ${page} 页的 ${targets.length} 个片段`)
   const replaces = [...new Set(targets.flatMap((part) => [...part.block_ids, ...(part.replaces_block_ids ?? [])]))]
-  if (replaces.length > 40) throw new Error('合并涉及的原块超过 40 个，请分几次合并。')
+  if (replaces.length > 40) throw new Error('合并涉及的原块超过 40 个，请减少本次合并的片段。')
   const union = [
     Math.min(...targets.map((part) => part.rect[0] ?? 1000)), Math.min(...targets.map((part) => part.rect[1] ?? 1000)),
     Math.max(...targets.map((part) => part.rect[2] ?? 0)), Math.max(...targets.map((part) => part.rect[3] ?? 0)),
   ]
+  const coveredUnselected = question.parts.flatMap((part, index) => {
+    if (ids.has(part.part_id) || part.page_no !== page) return []
+    const overlaps = (part.rect[0] ?? 1000) < (union[2] ?? 0) && (part.rect[2] ?? 0) > (union[0] ?? 1000)
+      && (part.rect[1] ?? 1000) < (union[3] ?? 0) && (part.rect[3] ?? 0) > (union[1] ?? 1000)
+    return overlaps ? [index + 1] : []
+  })
+  if (coveredUnselected.length) throw new Error(`合并范围覆盖了未选片段 ${coveredUnselected.join('、')}；请改选相邻片段，或先调整框的范围。`)
   const merged: RegionPartV2Dto = {
     part_id: createManualRegion({ page, x: 0, y: 0, width: 1, height: 1 }, allIds(next)).id,
-    page_no: page, rect: quantizeRegionRect(union), role: targets.some((part) => part.role === 'question') ? 'question' : 'continuation',
+    page_no: page, rect: quantizeRegionRect(union), role,
     source: 'manual_region', block_ids: replaces, column: first.column, reason: operation, replaces_block_ids: replaces,
   }
-  const ids = new Set(targets.map((part) => part.part_id))
   const position = question.parts.indexOf(first)
   const kept = question.parts.filter((part) => !ids.has(part.part_id))
   kept.splice(position, 0, merged)

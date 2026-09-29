@@ -19,7 +19,7 @@ import {
   questionColor, questionLabel, questionsOnPage, ROLE_LABELS,
 } from './regionReviewModel'
 import {
-  addManualPart, addQuestion, deletePart, deleteQuestion, mergePageParts, mergeQuestion,
+  addManualPart, addQuestion, deletePart, deleteQuestion, mergeSelectedParts, mergeQuestion,
   splitQuestion, updateQuestionPart, v2DraftFromDetail, v2LocalIssues,
 } from './regionV2Draft'
 import { regionReviewError, type RegionAssetStatus } from './useRegionAsset'
@@ -167,10 +167,10 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     setSelectedPartId(box?.partId ?? '')
     if (box) setDrawTarget('selected')
   }
-  function selectQuestion(key: string) {
+  function selectQuestion(key: string, partId?: string) {
     const question = draft.questions.find((q) => q.question_key === key)
     setSelectedKey(key)
-    setSelectedPartId(question?.parts.find((part) => part.page_no === page)?.part_id ?? '')
+    setSelectedPartId(question?.parts.find((part) => part.page_no === page && (!partId || part.part_id === partId))?.part_id ?? '')
     setDrawTarget('selected')
   }
   function markPage() {
@@ -216,14 +216,21 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     const question = draft.questions.find((q) => q.question_key === key)
     if (!question) return
     const label = questionLabel(question)
-    if (action === 'merge_parts') apply(() => mergePageParts(draft, key, page, autoReason(`第 ${page} 页把${label}的片段合并为一个框`)))
     if (action === 'merge_next') apply(() => mergeQuestion(draft, key, autoReason(`把${label}与下一题合并`)))
     if (action === 'delete') { apply(() => deleteQuestion(draft, key, autoReason(`删除${label}`))); select(null) }
     if (action === 'split') {
       const part = question.parts.find((item) => item.part_id === selectedPartId) ?? question.parts.find((item) => item.page_no === page)
       if (part) apply(() => splitQuestion(draft, key, part.part_id, autoReason(`第 ${page} 页把${label}拆成两题`)))
     }
-    if (action === 'merge_parts') setSelectedPartId('')
+  }
+  function mergeParts(key: string, partIds: string[], role: RegionPartRole) {
+    apply(() => {
+      const next = mergeSelectedParts(draft, key, partIds, role, autoReason(`第 ${page} 页合并 ${partIds.length} 个片段，类型为${ROLE_LABELS[role]}`))
+      const previousIds = new Set(draft.questions.find((q) => q.question_key === key)?.parts.map((part) => part.part_id))
+      const merged = next.questions.find((q) => q.question_key === key)?.parts.find((part) => !previousIds.has(part.part_id))
+      setSelectedPartId(merged?.part_id ?? '')
+      return next
+    })
   }
   function renameQuestion(key: string, value: string) {
     apply(() => ({ ...draft, questions: draft.questions.map((q) => q.question_key === key ? { ...q, question_no: value || null } : q) }))
@@ -392,7 +399,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         <RegionQuestionList jobId={detail.job_id} revision={detail.revision} page={page} questions={pageQuestions} saved={saved}
           hashes={detail.draft_bundle_hashes} invalid={invalid} colors={colors} selectedKey={selectedKey} selectedPartId={selectedPartId}
           readOnly={readOnly} isLast={(key) => draft.questions.at(-1)?.question_key === key}
-          onSelect={selectQuestion} onAction={questionAction} onRename={renameQuestion} onRole={changeRole} onViewed={markViewed} />
+          onSelect={selectQuestion} onAction={questionAction} onRename={renameQuestion} onRole={changeRole} onMerge={mergeParts} onViewed={markViewed} />
       </aside>
     </div>
 
