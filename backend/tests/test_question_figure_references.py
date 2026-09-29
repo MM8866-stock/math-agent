@@ -178,7 +178,15 @@ async def test_old_formal_question_infers_only_one_aligned_source_without_backfi
     assert [item.get("role") for item in await question_figure_values(ReadSession([candidate], old), question_id)] == ["stem", "solution"]
     assert [item.get("role") for item in await question_figure_values(ReadSession([candidate, candidate], old), question_id)] == [None, None]
     assert [item.get("role") for item in await question_figure_values(ReadSession([candidate], [{**old[0], "role": None}, old[1]]), question_id)] == [None, "solution"]
-    assert [row.role for row in rows] == [None, None]
+    cleared = normalize_question_figures([{**old[0], "role": None}, {**old[1], "role": "solution"}])
+    rows[:] = _reference_rows(question_id, cleared)
+    after_clear = await question_figure_values(ReadSession([candidate], cleared), question_id)
+    assert after_clear == cleared  # explicit null must be present on the API/read DTO
+    # Editing text without figures uses the persisted mirror and reference rows unchanged.
+    after_text_save = await question_figure_values(ReadSession([candidate], cleared), question_id)
+    assert after_text_save == cleared
+    assert after_text_save[0]["role"] is None
+    assert [row.role for row in rows] == [None, "solution"]
 
 @pytest.mark.asyncio
 async def test_patch_question_canonicalizes_orders_and_preserves_figures(

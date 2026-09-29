@@ -483,6 +483,46 @@ def test_republishing_normalized_options_reuses_existing_question():
     assert publication.paper_question is db.relation
 
 
+def test_old_candidate_role_projection_publishes_and_finalizes_without_approval_bypass(monkeypatch):
+    from app.services.questions.figure_references import normalize_question_figures
+    from app.services.questions.source_review import comparable_content_hash
+
+    asset_id = uuid.uuid4()
+    candidate = _candidate()
+    candidate.figures = [{"artifact_id": str(asset_id), "path": "/api/v1/a"}]
+    candidate.split_evidence.update({
+        "part_refs": [{"part_id": "p1", "role": "answer"}],
+        "figure_refs": [{"source_part_id": "p1", "artifact_id": str(asset_id)}],
+        "source_refs": {"answer": ["p1"], "solution": []},
+    })
+    candidate.split_evidence["content_hash"] = content_hash_of(candidate)
+    original_hash = content_hash_of(candidate)
+    db = Database()
+    monkeypatch.setattr("app.services.questions.publishing.validate_question_figures_sync",
+                        lambda _db, value, **_kwargs: normalize_question_figures(value))
+    monkeypatch.setattr("app.services.questions.publishing.replace_question_figure_references_sync",
+                        lambda _db, **_kwargs: None)
+    # This offline DB has no stored image bytes; the existing source-asset gate is
+    # exercised separately, never relaxed in production.
+    monkeypatch.setattr("app.services.questions.publishing._require_mineru_source", lambda *_args: None)
+    publication = publish_candidate(
+        db, candidate=candidate, paper_id=uuid.uuid4(), job_id=candidate.import_job_id,
+        kind="active", embedding_version=None, copy_embedding=False, human_approval=_approval(candidate),
+    )
+    question = next(item for item in db.added if isinstance(item, Question))
+    assert publication.question_id == question.id
+    assert question.figures[0]["role"] == "solution"
+    assert "role" not in candidate.figures[0]  # approval's content hash remains the original one
+    assert content_hash_of(candidate) == original_hash
+    assert comparable_content_hash(question, source=candidate) == comparable_content_hash(candidate)
+    # Exercise finalization after the same no-edit approval, without changing candidate.figures.
+    finalized = PublishedDatabase(candidate)
+    finalized.question.figures = question.figures
+    assert finalize_reviewed_import(finalized, finalized.job.id)["status"] == "finalized"
+    finalized.question.figures = [{**question.figures[0], "role": "stem"}]
+    with pytest.raises(BusinessError, match="content hash conflict"):
+        finalize_reviewed_import(finalized, finalized.job.id)
+
 def test_finalized_job_does_not_hide_revoked_approval():
     candidate = _candidate()
     db = PublishedDatabase(candidate)

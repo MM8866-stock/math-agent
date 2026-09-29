@@ -126,7 +126,7 @@ def publish_candidate(
         question = db.get(Question, existing.question_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise PublishingError("published question is unavailable")
-        if comparable_content_hash(question) != comparable_content_hash(candidate):
+        if comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
             raise PublishingError("published question content hash conflict")
         candidate.status = CandidateStatus.approved
         return Publication(existing.question_id, existing)

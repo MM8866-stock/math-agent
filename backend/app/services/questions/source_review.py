@@ -33,7 +33,7 @@ from app.models import (
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
-from app.services.questions.figure_roles import source_figure_role
+from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.utils.errors import BusinessError, ErrorCode
 
 REVIEW_POLICY = "two-human-gates-v1"
@@ -169,11 +169,15 @@ def content_hash_of(candidate: object) -> str:
     )
 
 
-def comparable_content_hash(subject: object) -> str:
-    """发布时选项会被归一成字符串数组；比对已发布题目与候选必须按归一后的形状，否则这条既定转换会被误判为内容被改过。"""
+def comparable_content_hash(subject: object, *, source: object | None = None) -> str:
+    """Compare published content with candidate provenance, keeping explicit role edits distinct."""
     # publishing imports this module at module scope, so import its normalizer locally to avoid a circular import.
     from app.services.questions.publishing import normalize_options_json
 
+    evidence_owner = source if source is not None else subject
+    figures = figures_with_source_roles(
+        getattr(subject, "figures", None), getattr(evidence_owner, "split_evidence", None)
+    )
     return candidate_content_hash(
         question_type=getattr(subject, "question_type", None),
         stem_text=getattr(subject, "stem_text", None),
@@ -181,7 +185,7 @@ def comparable_content_hash(subject: object) -> str:
         answer_text=getattr(subject, "answer_text", None),
         solution_text=getattr(subject, "solution_text", None),
         formulas=getattr(subject, "formulas", None),
-        figures=getattr(subject, "figures", None),
+        figures=figures,
     )
 
 
@@ -430,7 +434,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         question = db.get(Question, question_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
-        if candidate.status is CandidateStatus.approved and comparable_content_hash(question) != comparable_content_hash(candidate):
+        if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         accepted.append((candidate, question))
     if review.get("status") in {"finalized", "rejected"}:

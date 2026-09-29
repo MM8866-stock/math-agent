@@ -138,27 +138,34 @@ async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, s
         )
     ).all()
     values = [_row_value(row) for row in rows]
-    if values and any("role" not in value for value in values):
-        # A single confirmed source candidate is sufficient evidence; merged questions
-        # with multiple sources remain unknown rather than guessing which source won.
-        candidates = (await db.scalars(
-            select(QuestionCandidate).join(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
-            .where(PaperQuestion.question_id == question_id).limit(2)
-        )).all()
-        if len(candidates) == 1:
-            question = await db.get(Question, question_id)
-            mirror = question.figures if question is not None and isinstance(question.figures, list) else []
-            inferred = figures_with_source_roles(candidates[0].figures, candidates[0].split_evidence)
-            if isinstance(inferred, list) and len(inferred) == len(values) == len(mirror):
-                for value, source, original in zip(values, inferred, mirror):
-                    if not isinstance(source, dict) or not isinstance(original, dict):
-                        continue
-                    identity = (value["artifact_id"], value["path"])
-                    if ("role" not in value and "role" not in original
-                            and (source.get("artifact_id"), source.get("path")) == identity
-                            and (original.get("artifact_id"), original.get("path")) == identity
-                            and source.get("role") in {"stem", "solution"}):
-                        value["role"] = source["role"]
+    if not values or not any("role" not in value for value in values):
+        return values
+    question = await db.get(Question, question_id)
+    mirror = question.figures if question is not None and isinstance(question.figures, list) else []
+    aligned = len(mirror) == len(values) and all(
+        isinstance(item, dict) and (item.get("artifact_id"), item.get("path")) == (value["artifact_id"], value["path"])
+        for item, value in zip(mirror, values)
+    )
+    if aligned:
+        for value, item in zip(values, mirror):
+            if "role" not in value and "role" in item:
+                value["role"] = item["role"]  # explicit null is distinct from missing
+    if not aligned or not any("role" not in value for value in values):
+        return values
+    # A single confirmed source candidate is sufficient evidence; merged questions
+    # with multiple sources remain unknown rather than guessing which source won.
+    candidates = (await db.scalars(
+        select(QuestionCandidate).join(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+        .where(PaperQuestion.question_id == question_id).limit(2)
+    )).all()
+    if len(candidates) == 1:
+        inferred = figures_with_source_roles(candidates[0].figures, candidates[0].split_evidence)
+        if isinstance(inferred, list) and len(inferred) == len(values):
+            for value, source in zip(values, inferred):
+                if ("role" not in value and isinstance(source, dict)
+                        and (source.get("artifact_id"), source.get("path")) == (value["artifact_id"], value["path"])
+                        and source.get("role") in {"stem", "solution"}):
+                    value["role"] = source["role"]
     return values
 
 

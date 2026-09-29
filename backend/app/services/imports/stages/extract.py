@@ -608,6 +608,7 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
         "保留小问层级，数学表达式使用 $...$。不要解题，不要补写原文没有的答案或解析，"
         "也不要引用其他题。看不清的字段写入 problems，不要猜。"
         "答案仅保留简洁结论；证明、步骤、辅助线及图示的完整原文放解析，不删结论。"
+        "仅当这些内容确实来自已确认答案片段时，即使没有独立解析片段，也要在 source_refs.solution 引用该答案片段。"
         "证明题答案可写‘见解析’，但仅当解析有实际内容或解析配图；不要空指向。"
         "figure_refs 只能使用给出的 figure_id 和 source_part_id；role 为 stem 或 solution，"
         "题干原图为 stem，答案/证明/解析图为 solution，不确定可省略 role。"
@@ -640,10 +641,10 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int) -> d
     solution = _strict_text(raw, "solution")
     if absent_source(bundle.get("answer_state")):
         answer = ""
-    if absent_source(bundle.get("solution_state")):
-        solution = ""
     part_ids = [part["part_id"] for part in bundle["parts"]]
     source_refs = _strict_source_refs(raw.get("source_refs"), set(part_ids))
+    if absent_source(bundle.get("solution_state")) and not _solution_from_confirmed_answer(bundle, source_refs):
+        solution = ""
     figure_refs, missing_asset = _strict_figure_refs(raw.get("figure_refs", []), bundle, set(part_ids), source_refs)
     answer, solution = _concise_answer(answer, solution, figure_refs, bundle, stem)
     problems = _strict_problems(raw.get("problems", []))
@@ -1413,6 +1414,14 @@ def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str], source_
         )
     return refs, missing
 
+
+def _solution_from_confirmed_answer(bundle: dict, source_refs: dict[str, list[str]]) -> bool:
+    """No selected solution part: only selected answer fragments may substantiate solution text."""
+    if bundle.get("answer_state") != "selected":
+        return False
+    answer_parts = {part["part_id"] for part in bundle["parts"] if part.get("role") == "answer"}
+    refs = source_refs["solution"]
+    return bool(refs) and bool(answer_parts) and set(refs) <= answer_parts
 
 def _concise_answer(answer: str, solution: str, refs: list[dict], bundle: dict, stem: str = "") -> tuple[str, str]:
     """Keep a full proof in the explanation; do not synthesize missing mathematical conclusions."""

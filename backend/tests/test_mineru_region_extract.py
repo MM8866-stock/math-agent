@@ -128,6 +128,22 @@ def test_answer_image_with_no_text_explanation_has_visible_target_and_original_e
     assert result["solution"] == "如图所示，结论 x=2"
     assert result["figure_refs"][0]["role"] == "solution"
 
+def test_proof_from_selected_answer_part_survives_absent_solution_and_rejects_unbacked_text():
+    bundle = _bundle(parts=[{"part_id": "p1", "role": "question"}, {"part_id": "p2", "role": "answer"}],
+                     answer_state="selected", solution_state="source_absent")
+    raw = _raw(stem_markdown="证明结论", answer="见解析", solution="证明：作辅助线 AC，得到 AB=AC。",
+               source_refs={"stem_markdown": ["p1"], "options": [], "answer": ["p2"],
+                            "solution": ["p2"], "formulas": []})
+    result = validate_visual_result(bundle, raw, source_order=1)
+    assert result["answer"] == "见解析"
+    assert "AB=AC" in result["solution"]
+    unrelated = _raw(**{**raw, "source_refs": {**raw["source_refs"], "solution": ["p1"]}})
+    result = validate_visual_result(bundle, unrelated, source_order=1)
+    assert result["solution"] == "" and result["answer"] == ""
+    no_reference = _raw(**{**raw, "source_refs": {**raw["source_refs"], "solution": []}})
+    result = validate_visual_result(bundle, no_reference, source_order=1)
+    assert result["solution"] == "" and result["answer"] == ""
+
 def test_new_pipeline_never_calls_text_extract_or_wipes_candidates(monkeypatch):
     called = []
     job = SimpleNamespace(stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION})
