@@ -30,6 +30,7 @@ from app.services.questions.normalization import (
     extract_formulas,
     extract_options,
     normalize_question,
+    strip_original_question_no,
 )
 
 
@@ -327,10 +328,11 @@ def reconstruct_questions(
         stem = ranges["stem"].text if ranges["stem"] else ""
         normalized = normalize_question(
             {
-                "stem": stem,
+                "stem": strip_original_question_no(stem, spans.question_numbers.get(question.id)),
                 "options": extract_options(stem),
                 "formulas": extract_formulas(stem),
-            }
+            },
+            strip_leading_number=False,
         )
         if not normalized.stem:
             raise SourceSpanValidationError(

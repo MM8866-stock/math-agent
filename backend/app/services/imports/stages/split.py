@@ -41,6 +41,7 @@ from app.services.questions.normalization import (
     normalize_question,
     normalize_options,
     question_body,
+    strip_original_question_no,
 )
 from app.services.imports.llm_question_split import (
     SplitModelError,
@@ -690,11 +691,12 @@ def _build_candidates(
         ]
         normalized = normalize_question(
             {
-                "stem": body,
+                "stem": strip_original_question_no(body, chunk.question_no),
                 "options": options,
                 "formulas": formulas,
                 "question_type": structured.get("question_type") if structured else None,
-            }
+            },
+            strip_leading_number=False,
         )
         page_range, block_ids = _locate_evidence(chunk, content_list)
         if structured is not None:

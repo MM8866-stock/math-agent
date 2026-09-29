@@ -24,6 +24,20 @@ _ANSWER_SECTION_START_RE = re.compile(
 )
 _ANSWER_LABEL_RE = re.compile(_ANSWER_LABEL_PATTERN)
 
+_ORIGINAL_NUMBER_RE = re.compile(
+    r"^(?P<prefix>[ \t]*)(?P<number>[0-9]{1,3})[ \t]*[.．、)）](?![ \t]*[0-9])[ \t]*"
+)
+
+
+def strip_original_question_no(value: str, question_no: str | None) -> str:
+    """仅在题干开头题号与独立原卷题号一致时移除，不触碰原文证据。"""
+    if not question_no or re.fullmatch(r"[0-9]{1,3}", question_no) is None:
+        return value
+    match = _ORIGINAL_NUMBER_RE.match(value)
+    if match is None or match.group("number") != question_no or not value[match.end() :].strip():
+        return value
+    return match.group("prefix") + value[match.end() :]
+
 
 @dataclass(frozen=True)
 class NormalizedQuestion:
@@ -33,7 +47,7 @@ class NormalizedQuestion:
     formulas: tuple[str, ...]
 
 
-def normalize_question(content: Mapping[str, object]) -> NormalizedQuestion:
+def normalize_question(content: Mapping[str, object], *, strip_leading_number: bool = True) -> NormalizedQuestion:
     stem = _text(content.get("stem") or content.get("stem_text") or "")
     body = question_body(stem)
     options = normalize_options(content.get("options") or content.get("options_json"))
@@ -41,7 +55,7 @@ def normalize_question(content: Mapping[str, object]) -> NormalizedQuestion:
     formulas = normalize_formulas(formula_value, fallback_text=body)
     return NormalizedQuestion(
         question_type=normalize_question_type(content.get("question_type") or content.get("type"), body, options),
-        stem=normalize_stem(body),
+        stem=normalize_stem(body, strip_leading_number=strip_leading_number),
         options=options,
         formulas=formulas,
     )
@@ -76,10 +90,11 @@ def normalize_question_type(value: object, stem: str = "", options: Iterable[str
     return QuestionType.unknown
 
 
-def normalize_stem(value: str) -> str:
+def normalize_stem(value: str, *, strip_leading_number: bool = True) -> str:
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n").replace("\r", "\n")
     text = question_body(text)
-    text = _QUESTION_NO_RE.sub("", text, count=1)
+    if strip_leading_number:
+        text = _QUESTION_NO_RE.sub("", text, count=1)
     option_markers = list(_OPTION_MARKER_RE.finditer(text))
     if option_markers:
         text = text[: option_markers[0].start()]

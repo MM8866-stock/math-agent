@@ -9,13 +9,15 @@ from app.services.questions.normalization import (
     extract_formulas,
     extract_options,
     normalize_question,
+    strip_original_question_no,
 )
 
 
-def normalize_candidate_content(body):
+def normalize_candidate_content(body, question_no=None):
     options, formulas = extract_options(body), extract_formulas(body)
     normalized = normalize_question(
-        {"stem": body, "options": options, "formulas": formulas}
+        {"stem": strip_original_question_no(body, question_no), "options": options, "formulas": formulas},
+        strip_leading_number=False,
     )
     return normalized, options, formulas
 
@@ -45,7 +47,10 @@ def build_split_candidates(
     for order, preview in enumerate(
         reconstruct_questions(manifest, validated_spans), 1
     ):
-        content = "\n\n".join([*preview["shared_context"], preview["stem"]])
+        content = "\n\n".join([
+            *preview["shared_context"],
+            strip_original_question_no(preview["stem"], preview["number"]),
+        ])
         normalized, options, formulas = normalize_candidate_content(content)
         reasons = sorted(
             {"llm_split_requires_review", *preview["source_quality_issues"]}

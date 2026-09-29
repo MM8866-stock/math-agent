@@ -21,6 +21,7 @@ from app.services.questions.embeddings import (
 )
 from app.services.papers.queries import source_citation
 from app.services.questions.figure_references import question_figure_values
+from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -100,9 +101,10 @@ async def list_questions(
             .limit(page_size)
         )
     ).all()
+    display_numbers = await _paper_numbers(db, [question.id for question, _count in rows])
     return {
         "items": [
-            serialize_question(question, paper_count=count, summary=True)
+            serialize_question(question, paper_count=count, summary=True, question_no=display_numbers.get(question.id))
             for question, count in rows
         ],
         "total": total or 0,
@@ -119,10 +121,12 @@ async def question_detail(db, question_id: uuid.UUID):
         )
     )
     figures = await question_figure_values(db, question.id)
+    display_numbers = await _paper_numbers(db, [question.id])
     return serialize_question(
         question,
         paper_count=paper_count or 0,
         figures=figures,
+        question_no=display_numbers.get(question.id),
     )
 
 
@@ -290,6 +294,27 @@ async def question_audit_events(db, question_id: uuid.UUID):
     }
 
 
+async def _paper_numbers(db, question_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """只用同一正式题的全部试卷引用中一致的原卷题号作为展示依据。"""
+    if not question_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(PaperQuestion.question_id, PaperQuestion.question_no).where(
+                PaperQuestion.question_id.in_(question_ids)
+            )
+        )
+    ).all()
+    grouped: dict[uuid.UUID, set[str | None]] = {}
+    for question_id, number in rows:
+        grouped.setdefault(question_id, set()).add(number)
+    return {
+        key: next(iter(numbers))
+        for key, numbers in grouped.items()
+        if len(numbers) == 1 and None not in numbers
+    }
+
+
 _FIGURES_FROM_MODEL = object()
 
 
@@ -299,12 +324,13 @@ def serialize_question(
     paper_count=0,
     summary=False,
     figures=_FIGURES_FROM_MODEL,
+    question_no: str | None = None,
 ):
     result = {
         "id": question.id,
         "question_number": question.question_number,
         "question_type": question.question_type.value,
-        "stem_text": question.stem_text,
+        "stem_text": strip_original_question_no(question.stem_text, question_no),
         "quality_status": question.quality_status.value,
         "subject": question.subject,
         "stage": question.stage,

@@ -35,6 +35,7 @@ from app.services.imports.recognition import (
 from app.services.imports.stages.layout import _json_content, _run_async
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.source_review import (
     absent_source,
     candidate_content_hash,
@@ -255,7 +256,7 @@ def _publish_candidates(db, attempt, results, mode, regions) -> None:
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
     db.execute(delete(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id))
     for result in results:
-        stem = result["stem_markdown"] or "（题干未识别）"
+        stem = strip_original_question_no(result["stem_markdown"], result["question_no"]) or "（题干未识别）"
         problems = result["problems"]
         db.add(QuestionCandidate(
             import_job_id=job.id,
@@ -1205,6 +1206,7 @@ def _insert_mineru_candidate(db, job, result: dict):
     question_type = QuestionType.choice if result["options"] else QuestionType.subjective
     options_json = {"options": result["options"]} if result["options"] else None
     formulas = {"items": result["formulas"]} if result["formulas"] else None
+    stem = strip_original_question_no(result["stem_markdown"], result["question_no"])
     candidate = QuestionCandidate(
         import_job_id=job.id,
         source_order=result["source_order"],
@@ -1212,7 +1214,7 @@ def _insert_mineru_candidate(db, job, result: dict):
         page_range={"pages": [part["page_no"] for part in result["part_refs"]]},
         split_evidence={},
         question_type=question_type,
-        stem_text=result["stem_markdown"],
+        stem_text=stem,
         options_json=options_json,
         answer_text=result["answer"] or None,
         solution_text=result["solution"] or None,
@@ -1221,7 +1223,7 @@ def _insert_mineru_candidate(db, job, result: dict):
         content_fingerprint=question_fingerprint(
             {
                 "question_type": question_type,
-                "stem_text": result["stem_markdown"],
+                "stem_text": stem,
                 "options_json": options_json,
                 "formulas": formulas,
             }

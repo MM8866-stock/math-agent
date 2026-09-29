@@ -12,6 +12,7 @@ from app.models import (
     Question,
     QuestionCandidate,
 )
+from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -117,7 +118,7 @@ async def paper_questions(db, paper_id: uuid.UUID):
                 "source_order": relation.source_order,
                 "question_no": relation.question_no,
                 "question_type": question.question_type.value,
-                "stem_text": question.stem_text,
+                "stem_text": strip_original_question_no(question.stem_text, relation.question_no),
                 "quality_status": question.quality_status.value,
                 "candidate_id": candidate.id if candidate is not None else None,
                 "candidate_status": (

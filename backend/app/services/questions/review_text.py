@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.services.questions.normalization import strip_original_question_no
+
 
 _FENCE_LINE_RE = re.compile(r"^[ \t]*```[A-Za-z0-9]*[ \t]*$")
 _MARKER_TITLE_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]*)?【题目标记】")
@@ -80,6 +82,7 @@ def present_review_content(
     stem_text: str | None = None,
     options_json: Any = None,
     question_type: str | None = None,
+    question_no: str | None = None,
 ) -> dict[str, Any]:
     """由切题原文恢复题干和选项；原文不可用时再整理已存字段。"""
 
@@ -91,6 +94,7 @@ def present_review_content(
         options = stored_options if _options_usable(stored_options) else []
     if not stem:
         stem = stored_stem
+    stem = strip_original_question_no(stem, question_no)
     resolved_type = question_type or "unknown"
     if len(options) >= 2 and resolved_type in {"unknown", "choice"}:
         resolved_type = "choice"

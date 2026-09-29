@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.review_text import clean_review_markdown, present_review_content
 
 
@@ -92,3 +93,29 @@ def test_clean_review_markdown_keeps_multiline_display_math_untouched():
     cleaned = clean_review_markdown("$$\nt=\\_\\_\\_\\_\n$$")
 
     assert cleaned == "$$\nt=\\_\\_\\_\\_\n$$"
+
+
+@pytest.mark.parametrize(
+    ("stem", "number", "expected"),
+    [
+        ("2. 下列说法正确的是________.(填上所有正确命题的序号)。", "2", "下列说法正确的是________.(填上所有正确命题的序号)。"),
+        ("2．已知 $x=2.5$", "2", "已知 $x=2.5$"),
+        ("2. 已知", None, "2. 已知"),
+        ("2. 已知", "3", "2. 已知"),
+        ("2.5 是小数", "2", "2.5 是小数"),
+        ("2. 5 是数字", "2", "2. 5 是数字"),
+        ("(1) 求值", "1", "(1) 求值"),
+        ("$2. x$ 是公式", "2", "$2. x$ 是公式"),
+    ],
+)
+def test_strip_original_question_no_only_on_matching_top_level_number(stem, number, expected):
+    assert strip_original_question_no(stem, number) == expected
+    assert strip_original_question_no(expected, number) == expected
+
+
+def test_review_presentation_removes_number_only_from_stem_not_source():
+    source = "2. 已知 $x=2.5$"
+    presentation = present_review_content(source, stem_text=source, question_no="2")
+    assert presentation["stem_text"] == "已知 $x=2.5$"
+    assert presentation["markdown"] == source
+    assert present_review_content(None, stem_text=source, question_no="2")["stem_text"] == "已知 $x=2.5$"

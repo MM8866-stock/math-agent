@@ -504,6 +504,7 @@ def _presentation(candidate: QuestionCandidate) -> dict:
         stem_text=candidate.stem_text,
         options_json=candidate.options_json,
         question_type=candidate.question_type.value,
+        question_no=candidate.question_no,
     )
 
 
