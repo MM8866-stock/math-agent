@@ -46,8 +46,8 @@ def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict 
     return manifest, extras
 
 
-def validate_block_labels(payload: object, blocks: list[dict], *, partial: bool = False):
-    """返回 (labels, questions, shared_materials, error)；分批时只延后全卷约束。"""
+def validate_block_labels(payload: object, blocks: list[dict]):
+    """返回 (labels, questions, shared_materials, error)，始终校验整卷。"""
 
     if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION:
         return None, None, None, "标签协议版本不受支持"
@@ -56,20 +56,20 @@ def validate_block_labels(payload: object, blocks: list[dict], *, partial: bool 
     forbidden = _forbidden_key(payload)
     if forbidden:
         return None, None, None, "标签包含坐标、路径或其他禁止字段"
-    questions, question_error = _questions(payload.get("questions"), partial=partial)
+    questions, question_error = _questions(payload.get("questions"))
     if question_error:
         return None, None, None, question_error
-    shared, shared_error = _shared(payload.get("shared_materials"), questions, partial=partial)
+    shared, shared_error = _shared(payload.get("shared_materials"), questions)
     if shared_error:
         return None, None, None, shared_error
-    labels, label_error = _blocks(payload.get("blocks"), blocks, questions, shared, partial=partial)
+    labels, label_error = _blocks(payload.get("blocks"), blocks, questions, shared)
     if label_error:
         return None, None, None, label_error
     return labels, questions, shared, None
 
 
-def _questions(rows, *, partial: bool = False) -> tuple[list[dict] | None, str | None]:
-    if not isinstance(rows, list) or (not rows and not partial):
+def _questions(rows) -> tuple[list[dict] | None, str | None]:
+    if not isinstance(rows, list) or not rows:
         return None, "没有可接受的题目"
     questions = []
     seen = set()
@@ -100,7 +100,7 @@ def _questions(rows, *, partial: bool = False) -> tuple[list[dict] | None, str |
     return questions, None
 
 
-def _shared(rows, questions: list[dict], *, partial: bool = False) -> tuple[list[dict] | None, str | None]:
+def _shared(rows, questions: list[dict]) -> tuple[list[dict] | None, str | None]:
     if not isinstance(rows, list):
         return None, "共享材料清单无效"
     shared = []
@@ -114,12 +114,12 @@ def _shared(rows, questions: list[dict], *, partial: bool = False) -> tuple[list
             return None, "共享材料标识无效或重复"
         seen.add(key)
         shared.append({"material_key": key})
-    if not (referenced <= seen if partial else seen == referenced):
+    if seen != referenced:
         return None, "共享材料必须被题目引用，且不能有悬空材料"
     return shared, None
 
 
-def _blocks(rows, blocks: list[dict], questions: list[dict], shared: list[dict], *, partial: bool = False):
+def _blocks(rows, blocks: list[dict], questions: list[dict], shared: list[dict]):
     if not isinstance(rows, list):
         return None, "块标签无效"
     expected = {block["id"] for block in blocks if block.get("label_input", True)}
@@ -167,12 +167,12 @@ def _blocks(rows, blocks: list[dict], questions: list[dict], shared: list[dict],
         }
     if set(labels) != expected:
         return None, "输入块未全部返回标签"
-    if not partial and any(starts.get(key, 0) != 1 for key in question_keys):
+    if any(starts.get(key, 0) != 1 for key in question_keys):
         return None, "每道题必须且只能有一个题面起点"
-    if not partial and material_blocks != material_keys:
+    if material_blocks != material_keys:
         return None, "共享材料没有对应内容块"
     unresolved = [row for row in labels.values() if row["owner_type"] in {"unresolved", "excluded"}]
-    if not partial and len(unresolved) == len(labels):
+    if len(unresolved) == len(labels):
         return None, "全部块都未归入题目"
     return labels, None
 

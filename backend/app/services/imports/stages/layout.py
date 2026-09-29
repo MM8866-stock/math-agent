@@ -23,14 +23,16 @@ from app.services.imports.layout_blocks import (
     is_text,
     reading_order,
 )
-from app.services.imports.layout_config import CROP_PROFILE, mineru_layout_config, new_layout_config
+from app.services.imports.layout_config import (
+    CROP_PROFILE, mineru_layout_config, new_layout_config, supported_mineru_layout_config,
+)
 from app.services.imports.layout_geometry import (
     LABEL_ROLES,
     content_diagnostics,
     finite_rect,
     manifest_from_labels as _manifest_from_labels,
 )
-from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels, validate_block_labels
+from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.question_crops import CropError, QuestionCropper, render_page_preview
 from app.services.imports.question_regions import RegionManifestError, SCHEMA_VERSION, parse_region_manifest
@@ -64,8 +66,9 @@ def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> N
         return
     try:
         version = (attempt["stage_inputs"] or {}).get("pipeline_version")
-        expected = mineru_layout_config() if version == PIPELINE_MINERU_REGION else new_layout_config()
-        if attempt["stage_inputs"].get("layout_config") != expected:
+        config = attempt["stage_inputs"].get("layout_config")
+        supported = supported_mineru_layout_config(config) if version == PIPELINE_MINERU_REGION else config == new_layout_config()
+        if not supported:
             raise ImportStageError("REGION_LAYOUT_VERSION", "当前 worker 不支持任务冻结的定位参数", retryable=False)
         pdf_bytes, source_sha = _read_standard_pdf(db, attempt)
         located = (
@@ -104,15 +107,25 @@ def _claim(db: Session, job_id: uuid.UUID):
     if _live_label_lease(previous, now):
         db.commit()
         return None
-    # 每次尝试单独享有 label_attempts 预算：分批定位一次本身就占多次调用，
-    # 继续沿用任务级累计会让重试永远凑不满一次完整定位。总花费由尝试次数上限约束。
-    attempts = previous.get("label_attempts", 0)
+    # 手工重试获得完整调用预算；总尝试次数仍有上限，避免租约恢复无限调用。
+    attempts = previous.get("label_attempts", 0) if version == PIPELINE_MINERU_REGION else 0
+    budget_error = None
     if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
-        db.rollback()
-        raise ImportStageError("REGION_LAYOUT_BUDGET", "定位尝试记录无效，请显式重新处理", retryable=False)
-    if version == PIPELINE_MINERU_REGION and attempts >= _MAX_LABEL_ATTEMPTS:
-        db.rollback()
-        raise ImportStageError("REGION_LAYOUT_BUDGET", "定位已达尝试次数上限，请显式重新处理", retryable=False)
+        budget_error = "定位尝试记录无效，请显式重新处理"
+    elif version == PIPELINE_MINERU_REGION and attempts >= _MAX_LABEL_ATTEMPTS:
+        budget_error = "定位已达尝试次数上限，请显式重新处理"
+    if budget_error:
+        error = {"code": "REGION_LAYOUT_BUDGET", "message": budget_error, "retryable": False}
+        job.stage_states = {
+            **(job.stage_states or {}),
+            "locating_questions": {**previous, "status": "failed", "error": error, "finished_at": now.isoformat()},
+        }
+        job.status = ImportJobStatus.failed
+        job.error_code = error["code"]
+        job.error_detail = {"message": budget_error, "retryable": False}
+        job.finished_at = now
+        db.commit()
+        return None
     calls = 0
     token = str(uuid.uuid4())
     inputs = dict(job.stage_inputs or {})
@@ -376,6 +389,14 @@ async def _chat(model, instruction: str, content) -> dict:
         response_format=model.response_format, api_path=model.api_path, timeout_seconds=model.timeout_seconds,
         api_style=model.api_style, custom_headers=model.custom_headers,
     )
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if (instruction == V3_INSTRUCTION and isinstance(choices, list) and choices
+        and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length"):
+        raise ImportStageError(
+            "REGION_LAYOUT_OUTPUT_TOO_LARGE",
+            "完整块标签超出定位模型输出预算；请按完整题目或章节拆成多个文件重新上传，未接受截断结果",
+            retryable=False,
+        )
     return _json_content(payload)
 
 
@@ -771,9 +792,8 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     snapshot = attempt["stage_inputs"].get("layout_binding")
     model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
     max_chars = min(int(budgets.get("max_input_chars", 24000)), model_limit)
-    batches = _v3_label_batches(leaves, max_chars=max_chars)
-    if len(batches) > _attempt_budget(attempt) - attempt.get("external_calls", 0):
-        raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "完整块清单需要超过定位调用预算的分批请求，未截断任何块或文本", retryable=False)
+    # 单文件只做完整定位；预算检查先于参考图渲染和任何模型调用，禁止截断或分批。
+    _v3_blocks_payload(leaves, max_chars=max_chars)
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
     pages: list[bytes] = []
     if images_ok:
@@ -783,8 +803,6 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             _route_result(attempt, "mineru_block_labels", "unavailable", f"参考图不可用：{_safe_error(exc)}")
     else:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
-    if len(batches) > 1:
-        return _locate_mineru_batches(db, attempt, leaves, batches, pages, snapshot, adapted, max_chars)
     last_error: Exception | None = None
     while attempt.get("external_calls", 0) < _attempt_budget(attempt):
         use_images = bool(pages)
@@ -814,232 +832,18 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         except Exception as exc:
             last_error = exc
             _route_result(attempt, route, "failed", _safe_error(exc))
-            if use_images:
-                pages = []
-                continue
             if (
                 attempt.get("external_calls", 0) == before
                 or isinstance(exc, BusinessError)
                 or (isinstance(exc, ImportStageError) and not exc.retryable)
             ):
                 raise
+            if use_images:
+                pages = []
     raise ImportStageError(
         "REGION_LAYOUT_BUDGET", "定位调用预算已用完，请显式重新处理", retryable=False
     ) from last_error
 
-
-
-def _v3_label_batches(blocks: list[dict], *, max_chars: int) -> list[list[dict]]:
-    """按整页装箱；跨批重用上一批末页以保留跨页题目的归属锚点。"""
-    _by_page: dict[int, list[dict]] = {}
-    for block in blocks:
-        _by_page.setdefault(block["page_no"], []).append(block)
-    pages = list(_by_page.values())
-    try:
-        _v3_blocks_payload(blocks, max_chars=max_chars)
-        return [blocks]
-    except ImportStageError as exc:
-        if exc.code != "REGION_LAYOUT_TOO_LARGE":
-            raise
-    batches: list[list[dict]] = []
-    index = 0
-    while index < len(pages):
-        batch = list(pages[index - 1]) if index else []
-        first_new = index
-        while index < len(pages):
-            candidate = [*batch, *pages[index]]
-            try:
-                _v3_blocks_payload(candidate, max_chars=max_chars)
-            except ImportStageError as exc:
-                if exc.code != "REGION_LAYOUT_TOO_LARGE":
-                    raise
-                break
-            batch = candidate
-            index += 1
-        if index == first_new:
-            raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "单页块清单或跨页锚点超出定位模型输入上限，未截断任何块或文本", retryable=False)
-        batches.append(batch)
-    return batches
-
-
-def _merge_v3_batch(payload: dict, blocks: list[dict], combined: dict, seen: dict[str, dict]) -> list[dict]:
-    """并入一批标签：重叠页归属以先到的批次为准，只用它把两批的题目身份接起来。
-
-    模型在缺少前一页上下文时会把续题重新判成新题起点，因此重叠页不一致是正常输入，
-    不能据此判整卷失败；冲突只记录诊断，题起点在合并结束后统一收敛。
-    """
-    labels, questions, materials, error = validate_block_labels(payload, blocks, partial=True)
-    if labels is None:
-        raise ImportStageError("REGION_LABELS_INVALID", error or "分批标签无效")
-    notes: list[dict] = []
-    rank = {("question", row["question_key"]): index for index, row in enumerate(combined["questions"])}
-    rank.update({("shared_material", row["material_key"]): index for index, row in enumerate(combined["shared_materials"])})
-    votes: dict[tuple[str, str], dict[str, int]] = {}
-    for block in blocks:
-        block_id = block["id"]
-        if block_id not in seen:
-            continue
-        current, previous = labels[block_id], seen[block_id]
-        if (current["owner_type"], current["owner_key"], current["role"]) != (
-            previous["owner_type"], previous["owner_key"], previous["role"]
-        ):
-            # 重叠页分歧是分批定位的正常现象（模型缺前文时会把续题判成新题起点），
-            # 这里已按先到批次收敛并整卷校验，只记信息级诊断，不因此把自动审核转人工。
-            notes.append({
-                "code": "batch_overlap_mismatch", "severity": "info",
-                "block_id": block_id, "page_no": block["page_no"],
-            })
-        if current["owner_type"] != previous["owner_type"] or current["owner_type"] not in ("question", "shared_material"):
-            continue
-        bucket = votes.setdefault((current["owner_type"], current["owner_key"]), {})
-        bucket[previous["owner_key"]] = bucket.get(previous["owner_key"], 0) + 1
-    key_maps: dict[str, dict[str, str]] = {"question": {}, "shared_material": {}}
-    for (owner_type, source), bucket in votes.items():
-        key_maps[owner_type][source] = min(
-            bucket.items(), key=lambda item: (-item[1], rank.get((owner_type, item[0]), len(rank)))
-        )[0]
-    counts = {"question": len(combined["questions"]), "shared_material": len(combined["shared_materials"])}
-    assigned: dict[tuple[str, str], str] = {}
-
-    def target_key(owner_type: str, source: str) -> str:
-        """重叠页已确认的归属优先；其余按首次出现顺序分配整卷 key。"""
-        if source in key_maps.get(owner_type, {}):
-            return key_maps[owner_type][source]
-        known = assigned.get((owner_type, source))
-        if known is None:
-            counts[owner_type] += 1
-            prefix = "q" if owner_type == "question" else "m"
-            known = f"{prefix}{counts[owner_type]:04d}"
-            assigned[(owner_type, source)] = known
-        return known
-
-    for block in blocks:
-        block_id = block["id"]
-        if block_id in seen:
-            continue
-        row = labels[block_id]
-        owner_type = row["owner_type"]
-        translated = {
-            "block_id": block_id, "owner_type": owner_type, "role": row["role"],
-            "owner_key": target_key(owner_type, row["owner_key"]) if owner_type in key_maps else None,
-        }
-        if row["reason"] is not None:
-            translated["reason"] = row["reason"]
-        combined["blocks"].append(translated)
-        seen[block_id] = translated
-    by_key = {
-        "question": {row["question_key"]: row for row in combined["questions"]},
-        "shared_material": {row["material_key"]: row for row in combined["shared_materials"]},
-    }
-    owned = {
-        "question": {row["owner_key"] for row in combined["blocks"] if row["owner_type"] == "question"},
-        "shared_material": {row["owner_key"] for row in combined["blocks"] if row["owner_type"] == "shared_material"},
-    }
-    for row in questions:
-        key = target_key("question", row["question_key"])
-        refs = list(dict.fromkeys(target_key("shared_material", item) for item in row["shared_material_keys"]))
-        existing = by_key["question"].get(key)
-        if existing is None:
-            if key not in owned["question"]:
-                continue  # 题面全在重叠页：已由先到批次记录，此处只做身份拼接
-            existing = {
-                "question_key": key, "question_no": row["question_no"],
-                "section_key": row["section_key"], "shared_material_keys": refs,
-            }
-            combined["questions"].append(existing)
-            by_key["question"][key] = existing
-            continue
-        existing["question_no"] = existing["question_no"] or row["question_no"]
-        existing["section_key"] = existing["section_key"] or row["section_key"]
-        existing["shared_material_keys"] = list(dict.fromkeys([*existing["shared_material_keys"], *refs]))
-    for row in materials:
-        key = target_key("shared_material", row["material_key"])
-        if key in by_key["shared_material"] or key not in owned["shared_material"]:
-            continue
-        by_key["shared_material"][key] = {"material_key": key}
-        combined["shared_materials"].append(by_key["shared_material"][key])
-    return notes
-
-
-def _converge_batch_labels(combined: dict, leaves: list[dict]) -> list[dict]:
-    """合并后收敛：每道现存题恰好一个起点，空题、空材料和悬空引用一律清掉。"""
-    order = {block["id"]: block.get("reading_order", 0) for block in leaves}
-    owned: dict[str, list[dict]] = {}
-    for row in combined["blocks"]:
-        if row["owner_type"] == "question":
-            owned.setdefault(row["owner_key"], []).append(row)
-    kept: list[dict] = []
-    for question in combined["questions"]:
-        rows = owned.get(question["question_key"])
-        if not rows:
-            continue
-        rows.sort(key=lambda row: (order.get(row["block_id"], 0), row["block_id"]))
-        starts = [row for row in rows if row["role"] == "question_start"]
-        for row in starts[1:]:
-            row["role"] = "question_body"
-        if not starts:
-            rows[0]["role"] = "question_start"
-        kept.append(question)
-    kept.sort(key=lambda question: order.get(owned[question["question_key"]][0]["block_id"], 0))
-    material_blocks = {row["owner_key"] for row in combined["blocks"] if row["owner_type"] == "shared_material"}
-    notes: list[dict] = []
-    referenced: set[str] = set()
-    for question in kept:
-        dropped = [key for key in question["shared_material_keys"] if key not in material_blocks]
-        notes.extend({"code": "batch_material_dropped", "severity": "warning", "block_id": key, "page_no": None} for key in dropped)
-        question["shared_material_keys"] = [key for key in question["shared_material_keys"] if key in material_blocks]
-        referenced.update(question["shared_material_keys"])
-    for row in combined["blocks"]:
-        if row["owner_type"] == "shared_material" and row["owner_key"] not in referenced:
-            # 没有任何题目引用的材料不能留在清单里，块退回未解决而不是被丢弃。
-            row.update(owner_type="unresolved", owner_key=None, role="unknown")
-    combined["questions"] = kept
-    combined["shared_materials"] = [
-        row for row in combined["shared_materials"] if row["material_key"] in referenced and row["material_key"] in material_blocks
-    ]
-    return notes
-
-
-def _locate_mineru_batches(db, attempt, leaves, batches, pages, snapshot, adapted, max_chars):
-    combined = {"schema_version": "question-block-labels-v3", "questions": [], "shared_materials": [], "blocks": []}
-    seen: dict[str, dict] = {}
-    notes: list[dict] = []
-    for batch_index, batch in enumerate(batches):
-        page_numbers = {block["page_no"] for block in batch}
-        batch_pages = [page for number, page in enumerate(pages, 1) if number in page_numbers]
-        while True:
-            use_images = bool(batch_pages)
-            route = "mineru_block_labels" if use_images else "mineru_text_labels"
-            before = attempt.get("external_calls", 0)
-            try:
-                model = load_frozen_model(db, snapshot, images=use_images)
-                payload = _call(attempt, lambda: _request_v3_labels(model, batch, batch_pages, max_chars=max_chars), db=db)
-                notes.extend(_merge_v3_batch(payload, batch, combined, seen))
-                break
-            except ImportStageSuperseded:
-                raise
-            except Exception as exc:
-                _route_result(attempt, route, "failed", _safe_error(exc))
-                remaining_batches = len(batches) - batch_index - 1
-                if (attempt.get("external_calls", 0) == before or isinstance(exc, BusinessError)
-                    or (isinstance(exc, ImportStageError) and not exc.retryable)
-                    or _attempt_budget(attempt) - attempt.get("external_calls", 0) <= remaining_batches):
-                    raise
-                if use_images:
-                    batch_pages = []
-    notes.extend(_converge_batch_labels(combined, leaves))
-    stats: dict = {}
-    manifest, extras = manifest_from_block_labels(combined, leaves, stats)
-    if manifest is None:
-        raise ImportStageError("REGION_LABELS_INVALID", stats.get("invalid_reason") or "分批标签合并无效", retryable=False)
-    attempt["raw_labels"] = combined
-    attempt["verified_labels"] = extras.get("labels")
-    attempt["part_evidence"] = extras.get("part_evidence", [])
-    attempt["layout_stats"] = {**stats, **extras.get("stats", {})}
-    attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *notes, *(extras.get("diagnostics") or [])]
-    attempt["route_note"] = _label_note(attempt["layout_stats"])
-    _route_result(attempt, "mineru_block_labels" if pages else "mineru_text_labels", "succeeded")
-    return manifest
 
 def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
     columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
@@ -1060,7 +864,12 @@ def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded) <= max_chars:
             return encoded
-    raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "完整块清单超出定位模型输入上限，未截断任何块或文本", retryable=False)
+    raise ImportStageError(
+        "REGION_LAYOUT_TOO_LARGE",
+        f"完整块清单压缩后为 {len(encoded)} 字符，超过本任务定位上限 {max_chars} 字符；"
+        "请按完整题目或章节拆成多个文件重新上传，未截断任何块或文本",
+        retryable=False,
+    )
 
 
 async def _request_v3_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int) -> dict:

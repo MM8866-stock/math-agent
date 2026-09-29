@@ -102,9 +102,9 @@ def load_mineru_layout(
     _note_unused_content_lists(adapted, selected)
     leaves = [block for block in adapted["blocks"] if block.get("label_input")]
     if adapted["page_count"] > max_pages:
-        _reject(adapted, "REGION_LAYOUT_TOO_LARGE", f"PDF 超过 {max_pages} 页，未截断任何页面")
+        _reject(adapted, "REGION_LAYOUT_TOO_LARGE", f"PDF 共 {adapted['page_count']} 页，超过 {max_pages} 页；请按完整题目或章节拆成多个文件重新上传，未截断任何页面")
     elif len(leaves) > max_blocks:
-        _reject(adapted, "REGION_LAYOUT_TOO_LARGE", f"内容块超过 {max_blocks} 个，未截断任何块")
+        _reject(adapted, "REGION_LAYOUT_TOO_LARGE", f"内容块共 {len(leaves)} 个，超过 {max_blocks} 个；请按完整题目或章节拆成多个文件重新上传，未截断任何块")
     return adapted
 
 
