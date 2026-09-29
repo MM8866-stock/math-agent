@@ -31,6 +31,40 @@ describe('NewImportDialog', () => {
     expect(screen.getByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeVisible()
   })
 
+  it('submits the selected source edition for both PDF and URL imports', async () => {
+    const submissions: Array<{ path: string; edition: unknown }> = []
+    server.use(
+      http.post(`${BASE}/imports/file`, async ({ request }) => {
+        const body = await request.text()
+        submissions.push({ path: 'file', edition: body.match(/name="source_edition"\r?\n\r?\n([^\r\n]+)/)?.[1] })
+        return HttpResponse.json({ job_id: 'job-1', paper_id: 'paper-1', batch_id: 'batch-1', job_status: 'queued' })
+      }),
+      http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
+        submissions.push({ path: 'urls', edition: (await request.json() as { source_edition?: string }).source_edition })
+        return HttpResponse.json({ batch_id: 'batch-2', status: 'pending' })
+      }),
+    )
+    const user = userEvent.setup()
+    const { unmount } = render(<NewImportDialog open />)
+    await user.click(screen.getByRole('radio', { name: /学生版无答案/ }))
+    await user.type(screen.getByLabelText('组卷网链接'), detailUrl)
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+    await waitFor(() => expect(submissions).toEqual([{ path: 'urls', edition: 'student' }]))
+    unmount()
+
+    render(<NewImportDialog open />)
+    await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
+    await user.click(screen.getByRole('radio', { name: /解析版有答案/ }))
+    await user.upload(
+      screen.getByLabelText('选择 PDF 文件'),
+      new File(['%PDF-1.7'], '讲义.pdf', { type: 'application/pdf' }),
+    )
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+    await waitFor(() => expect(submissions).toEqual([
+      { path: 'urls', edition: 'student' },
+      { path: 'file', edition: 'annotated' },
+    ]))
+  })
   it('lets users cancel an in-flight PDF upload and retry', async () => {
     server.use(
       http.post(`${BASE}/imports/file`, async () => {

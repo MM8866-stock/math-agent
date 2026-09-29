@@ -43,6 +43,7 @@ export type ImportJobStage =
   | 'extracting_questions'
 
 export type ReviewMode = 'manual' | 'automatic'
+export type SourceEdition = 'student' | 'annotated'
 
 export interface ImportJobDto {
   id: UUID
@@ -64,6 +65,8 @@ export interface ImportJobDto {
   pipeline_version?: string
   /** 规则自动审核仅由新版导入显式选择；旧响应允许缺省。 */
   review_mode?: ReviewMode
+  /** 旧任务可能没有此字段。 */
+  source_edition?: SourceEdition | null
 }
 
 export interface ImportListParams {
@@ -95,6 +98,7 @@ export interface LocalPdfMetadata {
   recognition_mode?: 'vision_llm' | 'mineru_llm'
   pipeline_version?: 'mineru-region-v1'
   review_mode?: ReviewMode
+  source_edition?: SourceEdition
 }
 
 export interface FileImportDto {
@@ -114,6 +118,7 @@ export interface ZjwBatchRequest {
   recognition_mode?: 'vision_llm' | 'mineru_llm'
   pipeline_version?: 'mineru-region-v1'
   review_mode?: ReviewMode
+  source_edition?: SourceEdition
 }
 
 export interface ZjwBatchDto {

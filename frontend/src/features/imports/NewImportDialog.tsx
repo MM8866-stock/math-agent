@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, RecognitionOptionsDto, ReviewMode, ZjwBatchDto } from '@/lib/api'
+import type { FileImportDto, RecognitionOptionsDto, ReviewMode, SourceEdition, ZjwBatchDto } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions, uploadPdf } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
@@ -45,6 +45,7 @@ function NewImportDialogContent({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
   const [reviewMode, setReviewMode] = useState<ReviewMode>('manual')
+  const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
   const [useMineruRegion, setUseMineruRegion] = useState(false)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
@@ -124,6 +125,7 @@ function NewImportDialogContent({
     setRecognitionMode('')
     setUseMineruRegion(false)
     setReviewMode('manual')
+    setSourceEdition('annotated')
     setRecognitionOptions(null)
     setRecognitionOptionsFailed(false)
   }
@@ -132,6 +134,7 @@ function NewImportDialogContent({
     setUseMineruRegion(false)
     setReviewMode('manual')
     setRecognitionOptions(null)
+    setSourceEdition('annotated')
     setRecognitionOptionsFailed(false)
     onClose()
   }
@@ -148,6 +151,7 @@ function NewImportDialogContent({
           urls: classification.acceptedUrls,
           subject,
           auto_paginate: autoPaginate,
+          source_edition: sourceEdition,
           ...recognitionSelection,
           ...(useMineruRegion ? { review_mode: reviewMode } : {}),
         })
@@ -161,6 +165,7 @@ function NewImportDialogContent({
           {
             paper_title: paperTitle.trim() || undefined,
             subject,
+            source_edition: sourceEdition,
             ...recognitionSelection,
             ...(useMineruRegion ? { review_mode: reviewMode } : {}),
           },
@@ -245,6 +250,18 @@ function NewImportDialogContent({
               PDF 文件
             </button>
           </div>
+          <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+            <legend className="px-1 text-sm font-semibold text-slate-900">原卷版本</legend>
+            <p className="text-xs leading-5 text-slate-600">按来源选择，和识别路径、审核方式分别设置。</p>
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
+              <input type="radio" name="source-edition" value="student" checked={sourceEdition === 'student'} disabled={submitting} onChange={() => setSourceEdition('student')} className="mt-0.5" />
+              <span><strong className="block text-slate-800">学生版无答案</strong><span className="text-xs text-slate-500">以题干、公式和题图识别为准，不要求答案与解析。</span></span>
+            </label>
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
+              <input type="radio" name="source-edition" value="annotated" checked={sourceEdition === 'annotated'} disabled={submitting} onChange={() => setSourceEdition('annotated')} className="mt-0.5" />
+              <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">来源确认有答案或解析时，识别缺失将转人工核对。</span></span>
+            </label>
+          </fieldset>
           <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
             setUseMineruRegion(selected)
             setReviewMode('manual')
