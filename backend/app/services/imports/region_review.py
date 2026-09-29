@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.services.imports.layout_config import LEGACY_CROP_PROFILE
 from app.services.imports.layout_geometry import content_diagnostics
+from app.services.imports.limits import CROP_DPI
 from app.services.imports.question_crops import CropError, QuestionCropper, changed_question_keys, render_page_preview
 from app.services.imports.question_regions import (
     RegionManifestError,
@@ -127,11 +128,13 @@ def save_regions(db: Session, job_id: uuid.UUID, expected_revision: int, payload
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪清单至少需要一道题")
     diagnostics = content_diagnostics(manifest, regions.get("block_evidence", []), manual=True)
     profile = regions.get("crop_profile") or LEGACY_CROP_PROFILE
-    dpi = (regions.get("layout_config") or {}).get("crop_dpi", 170)
+    dpi = (regions.get("layout_config") or {}).get("crop_dpi", CROP_DPI)
     previous = _manifest(db, regions)
     revision = int(regions["revision"]) + 1
     crops = dict(regions.get("crops") or {})
     changed = changed_question_keys(previous, manifest)
+    # 旧版数量校验可能未生成裁件；无几何改动的显式保存也应重建缺件。
+    changed.update(question["question_key"] for question in manifest["questions"] if question.get("valid") and question["question_key"] not in crops)
     try:
         with QuestionCropper(pdf_bytes, profile=profile, dpi=dpi) as cropper:
             for question in manifest["questions"]:
@@ -293,6 +296,8 @@ def _diagnostics(regions: dict) -> list[dict]:
     """警告接受记录绑定修订与具体块，不能用旧勾选接受新问题。"""
     result = []
     for issue in regions.get("diagnostics") or []:
+        if issue.get("code") == "too_many_parts":
+            continue
         digest = hashlib.sha256(json.dumps(issue, sort_keys=True).encode()).hexdigest()[:12]
         result.append({**issue, "token": f"r{regions['revision']}:{issue['block_id']}:{issue['code']}:{digest}"})
     return result

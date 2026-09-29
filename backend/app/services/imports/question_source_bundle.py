@@ -45,6 +45,7 @@ import uuid
 
 from app.models import ImportJobStatus, ProcessingArtifact
 from app.services.imports.artifacts import get_or_create_artifact
+from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTIONS as MAX_QUESTIONS
 from app.services.imports.question_source_bundle_io import (
     JSON_MIME,
     MAX_ASSET_BYTES,
@@ -68,8 +69,6 @@ from app.utils.errors import BusinessError, ErrorCode
 SCHEMA_VERSION = "question-source-bundle-v1"
 BUNDLE_ARTIFACT_TYPE = "question_source_bundle"
 FIGURE_ARTIFACT_TYPE = "question_figure"
-MAX_PARTS = 6
-MAX_QUESTIONS = 80
 _ROLES = {"shared", "question", "continuation", "figure", "table", "answer", "solution"}
 _SOURCES = {"manual", "block", "generated"}
 _STATES = {"source_absent", "not_selected", "selected", "unknown"}
@@ -247,8 +246,8 @@ def build_figure_assets(
     key = _question_key(question_key)
     normalized = _parts(key, parts)
     public_parts = [_public_part(part) for part in normalized]
-    if not isinstance(requests, list) or len(requests) > MAX_PARTS:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "配图数量超出上限")
+    if not isinstance(requests, list):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "配图请求无效")
     if not isinstance(pdf_bytes, bytes) or sha256_hex(pdf_bytes) != current_source_sha256(db, job):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "标准 PDF 与确认材料不一致")
     _dpi(crop_dpi)
@@ -641,8 +640,8 @@ def _hash_payload(bundle: dict) -> dict:
     if not isinstance(bundle, dict) or bundle.get("schema_version") != SCHEMA_VERSION:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料包版本不受支持")
     parts = [_part_material(part) for part in bundle.get("parts") or []]
-    if not parts or len(parts) > MAX_PARTS:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目片段数量超出上限")
+    if not parts:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目没有可确认片段")
     return {
         "answer_state": _consistent_state(parts, "answer", bundle.get("answer_state")),
         "crop_dpi": _dpi(bundle.get("crop_dpi")),
@@ -664,15 +663,13 @@ def _hash_payload(bundle: dict) -> dict:
 def _parts(question_key: str, raw: object) -> list[dict]:
     if not isinstance(raw, list) or not raw:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目没有可确认片段")
-    if len(raw) > MAX_PARTS:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目片段数量超出上限")
     parts = []
     seen: set[str] = set()
     for ordinal, item in enumerate(raw):
         if not isinstance(item, dict):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目片段无效")
         page_no = item.get("page_no")
-        if not isinstance(page_no, int) or isinstance(page_no, bool) or not 1 <= page_no <= 40:
+        if not isinstance(page_no, int) or isinstance(page_no, bool) or not 1 <= page_no <= MAX_PDF_PAGES:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪页码无效")
         rect = _rect(item.get("rect"))
         role = item.get("role") or "question"
@@ -731,7 +728,7 @@ def _part_material(part: object) -> dict:
 def _shared_refs(raw: object, parts: list[dict], question_key: str) -> list[dict]:
     if raw is None:
         raw = []
-    if not isinstance(raw, list) or len(raw) > MAX_PARTS:
+    if not isinstance(raw, list):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "共享材料无效")
     by_id = {part["part_id"]: part for part in parts}
     refs = []
@@ -792,8 +789,8 @@ def _content_sha(by_id: dict[str, dict], part_ids: list[str]) -> str:
 def _figure_assets(raw: object, parts: list[dict]) -> list[dict]:
     if raw is None:
         raw = []
-    if not isinstance(raw, list) or len(raw) > MAX_PARTS:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "配图数量超出上限")
+    if not isinstance(raw, list):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "配图清单无效")
     by_id = {part["part_id"]: part for part in parts}
     part_shas = {part["image_sha256"] for part in parts}
     figures = []
@@ -857,7 +854,7 @@ def _figure_material(item: object, parts: list[dict]) -> dict:
 def _problems(raw: object, part_ids: set[str]) -> list[dict]:
     if raw is None:
         raw = []
-    if not isinstance(raw, list) or len(raw) > MAX_PARTS:
+    if not isinstance(raw, list):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料问题无效")
     problems = []
     seen: set[tuple] = set()

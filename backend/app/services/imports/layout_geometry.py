@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from app.services.imports.layout_blocks import is_text, reading_order
-from app.services.imports.question_regions import MAX_PARTS, MAX_QUESTIONS, SCHEMA_VERSION
+from app.services.imports.question_regions import MAX_QUESTIONS, SCHEMA_VERSION
 
 LABEL_ROLES = (
     "question_start", "question_body", "option", "subquestion", "figure", "table",
@@ -392,12 +392,6 @@ def build_question_regions(questions: list[dict], shared: list[dict], labels: di
                 "code": "multi_question_atom", "severity": "warning", "block_id": block["id"],
                 "page_no": block["page_no"], "rect": block["rect"],
                 "question_keys": _block_questions(labels[block["id"]], questions),
-            })
-    for question in manifest_questions:
-        if len(question["parts"]) > MAX_PARTS:
-            diagnostics.append({
-                "code": "too_many_parts", "severity": "error", "block_id": question["question_key"],
-                "page_no": question["parts"][0]["page_no"], "question_keys": [question["question_key"]],
             })
     diagnostics.extend(_interleaved_questions(leaves, labels, questions))
     stats = {

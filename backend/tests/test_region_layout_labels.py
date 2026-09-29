@@ -191,8 +191,12 @@ def test_v2_keeps_extra_parts_and_reviewed_does_not_clear_hard_errors():
     }, page_count=1)
     assert len(manifest["questions"][0]["parts"]) == 7
     assert manifest["questions"][0]["reviewed"] is True
-    assert manifest["questions"][0]["valid"] is False
-    assert "too_many_parts" in manifest["questions"][0]["errors"]
+    assert manifest["questions"][0]["valid"] is True
+    assert manifest["questions"][0]["errors"] == []
+    manifest["questions"][0]["parts"][0]["rect"] = [0, 0, 1001, 20]
+    invalid = parse_region_manifest(manifest, page_count=1)
+    assert invalid["questions"][0]["valid"] is False
+    assert "invalid_rect" in invalid["questions"][0]["errors"]
 
 
 def test_recompute_uses_manual_geometry_and_preserves_part_ids():

@@ -12,7 +12,7 @@ const ROLE_SHORT: Partial<Record<RegionPartRole, string>> = {
 }
 const ERROR_LABELS: Record<string, string> = {
   overlap: '片段互相重叠',
-  too_many_parts: '片段超过 6 个',
+  too_many_parts: '旧版片段数量校验，请重新保存',
   exclusive_pollution: '框里混入了其他题的内容',
   manual_reason_required: '缺少修改说明',
   invalid_parts: '没有片段',

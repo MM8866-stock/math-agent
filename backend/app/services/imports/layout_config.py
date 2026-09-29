@@ -2,6 +2,16 @@
 
 from copy import deepcopy
 
+from app.services.imports.limits import (
+    CROP_DPI,
+    MAX_ASSET_BYTES,
+    MAX_LAYOUT_BLOCKS,
+    MAX_LAYOUT_INPUT_CHARS,
+    MAX_PDF_PAGES,
+    MAX_QUESTIONS,
+    MAX_RENDER_PIXELS,
+)
+
 LAYOUT_VERSION = "block-labels-v2"
 GEOMETRY_VERSION = "content-envelope-v2"
 CROP_PROFILE = "crop-v3-exact"
@@ -11,7 +21,7 @@ _DEFAULTS = {
     "geometry_version": GEOMETRY_VERSION,
     "coordinate_transform_version": "display-space-v1",
     "crop_profile": CROP_PROFILE,
-    "crop_dpi": 170,
+    "crop_dpi": CROP_DPI,
     "crop_padding": {"left": 8, "top": 8, "right": 20, "bottom": 24},
     "band_gap": 4,
 }
@@ -35,17 +45,21 @@ def mineru_layout_config() -> dict:
         "extract_schema_version": "question-visual-source-v1",
         "extract_prompt_version": "faithful-visual-v1",
         "budgets": {
-            "max_pages": 40, "max_questions": 80, "max_parts": 6,
-            "max_blocks": 400, "max_input_chars": 200000,
-            "max_pixels": 9000000, "max_asset_bytes": 8 * 1024 * 1024,
-            "max_reference_bytes": 8 * 1024 * 1024,
+            "max_pages": MAX_PDF_PAGES, "max_questions": MAX_QUESTIONS,
+            "max_blocks": MAX_LAYOUT_BLOCKS, "max_input_chars": MAX_LAYOUT_INPUT_CHARS,
+            "max_pixels": MAX_RENDER_PIXELS, "max_asset_bytes": MAX_ASSET_BYTES,
+            "max_reference_bytes": MAX_ASSET_BYTES,
             "label_attempts": 3, "extract_attempts": 3,
         },
     }
 
 
 def supported_mineru_layout_config(config: object) -> bool:
-    """兼容旧任务的 24k 冻结预算；不改写其参数或已发布区域。"""
+    """仅忽略废弃片段预算；24k/200k 旧任务的其他冻结参数必须原样匹配。"""
+    if not isinstance(config, dict) or not isinstance(config.get("budgets"), dict):
+        return False
+    config = deepcopy(config)
+    config["budgets"].pop("max_parts", None)
     current = mineru_layout_config()
     legacy = deepcopy(current)
     legacy["layout_version"] = "mineru-block-labels-v1"

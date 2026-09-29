@@ -604,7 +604,7 @@ export function CropReviewWorkspace({
         ) : null}
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={onReset} disabled={busy} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40"><RotateCcw className="size-4" aria-hidden="true" />{resetLabel}</button>
-          <button type="button" onClick={onSave} disabled={busy || locked || !dirty} className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-40"><Save className="size-4" aria-hidden="true" />保存修订</button>
+          <button type="button" onClick={onSave} disabled={busy || locked} className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-40"><Save className="size-4" aria-hidden="true" />保存修订</button>
           <button type="button" onClick={() => { if (!previewBlocked) onConfirm() }} disabled={busy || locked || dirty || warningCount > 0 || confirmed} className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40">{confirmed ? <CheckCircle2 className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}{confirmed ? '已确认' : '确认裁剪结果'}</button>
         </div>
         {notice ? <p role={notice.kind === 'error' ? 'alert' : 'status'} className={`w-full rounded-lg px-3 py-2 text-xs ${notice.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{notice.text}</p> : null}

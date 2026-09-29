@@ -10,6 +10,7 @@ import hashlib
 import inspect
 import json
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from sqlalchemy import select
 from app.models import AuditEvent, ImportJobStage, ImportJobStatus, Paper, PaperQuestion, QuestionCandidate
 from app.services.imports.layout_config import CROP_PROFILE
 from app.services.imports.layout_evidence import recompute_effective_regions
+from app.services.imports.limits import CROP_DPI
 from app.services.imports.question_crops import CropError, QuestionCropper
 from app.services.imports.question_regions import (
     SCHEMA_VERSION_V2,
@@ -153,7 +155,7 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
     if not rendered:
         return
     profile = regions.get("crop_profile") or CROP_PROFILE
-    dpi = int((regions.get("layout_config") or {}).get("crop_dpi") or 170)
+    dpi = int((regions.get("layout_config") or {}).get("crop_dpi") or CROP_DPI)
     revision = int(regions["revision"])
     prepared = {key: {**crops[key], "image_sha256": _crop_image_shas(db, job, crops[key])} for key in rendered}
     drafts = _build_drafts(
@@ -460,7 +462,7 @@ def bundle_figure(db, job, question_key: str, figure_id: str, *, bundle_hash: st
 
 def _assign(db, job, regions, manifest, diagnostics, recomputed, source_sha, pdf_bytes, previous) -> None:
     profile = regions.get("crop_profile") or CROP_PROFILE
-    dpi = int((regions.get("layout_config") or {}).get("crop_dpi") or 170)
+    dpi = int((regions.get("layout_config") or {}).get("crop_dpi") or CROP_DPI)
     revision = int(regions["revision"]) + 1
     crops = dict(regions.get("crops") or {})
     drafts = dict(regions.get("draft_bundles") or {})
@@ -972,7 +974,39 @@ def _stored_manifest(db, job, regions) -> dict:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪清单无法读取") from exc
     if payload.get("schema_version") != SCHEMA_VERSION_V2:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版裁剪清单版本不受支持")
-    return payload
+    return _without_retired_part_limit(payload, regions.get("page_count"))
+
+
+def _without_retired_part_limit(payload: dict, page_count: int) -> dict:
+    """只读兼容旧诊断：重验结构/几何，保留其他硬错误，不写回或生成材料。
+
+    不能直接删除 errors 再设 valid：旧片段可能仍越界、重叠或共享关系失配。
+    归属/源版面等非解析器错误也不能由这次兼容读取清除，须显式保存重算。
+    """
+    questions = payload.get("questions") or []
+    old_errors = payload.get("errors") or []
+    if not any("too_many_parts" in (q.get("errors") or []) for q in questions) and not any(
+        issue.get("code") == "too_many_parts" for issue in old_errors
+    ):
+        return payload
+    try:
+        checked = parse_region_manifest(payload, page_count=page_count)
+    except RegionManifestError as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪清单无法校验，请显式保存修复") from exc
+    result = deepcopy(payload)
+    for original in result["questions"]:
+        # 解析器会排序，但读取兼容不改变持久化的片段或题目顺序。
+        matches = [q for q in checked["questions"] if q["question_key"] == original["question_key"]]
+        fresh_errors = [code for q in matches for code in q["errors"]] if matches else ["invalid_question_key"]
+        errors = original.get("errors") or []
+        original["errors"] = list(dict.fromkeys([*(code for code in errors if code != "too_many_parts"), *fresh_errors]))
+        original["valid"] = not original["errors"] and (original.get("valid") is not False or "too_many_parts" in errors)
+    result["errors"] = [issue for issue in old_errors if issue.get("code") != "too_many_parts"]
+    for issue in manifest_errors(result):
+        if issue not in result["errors"]:
+            result["errors"].append(issue)
+    result["valid"] = bool(result["questions"]) and not result["errors"] and all(q.get("valid") for q in result["questions"])
+    return result
 
 
 def _evidence_hash(db, job, regions, manifest, diagnostics) -> str:
@@ -1223,7 +1257,7 @@ def _plain(diagnostics: list[dict]) -> list[dict]:
 
 
 def _issue_list(value) -> list[dict]:
-    return [item for item in value or [] if isinstance(item, dict)]
+    return [dict(item) for item in value if isinstance(item, dict) and item.get("code") != "too_many_parts"] if isinstance(value, list) else []
 
 
 def _json(value) -> str:

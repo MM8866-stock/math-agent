@@ -18,14 +18,17 @@ import pymupdf
 from app.config import settings
 from app.models import File, ImportJobStage, ProcessingArtifact
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
+from app.services.imports.limits import (
+    MAX_ASSET_BYTES as MAX_ASSET_BYTES,
+    MAX_BUNDLE_BYTES as MAX_BUNDLE_BYTES,
+    MAX_RENDER_PIXELS as MAX_PIXELS,
+    MIB,
+)
 from app.services.imports.mineru_snapshot import canonical_hash
 from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.file_descriptors import FileDescriptorValidationError, read_fd_bytes
 
-MAX_ASSET_BYTES = 8 * 1024 * 1024
-MAX_BUNDLE_BYTES = 1024 * 1024
-MAX_PIXELS = 9_000_000
 PDF_MIME = "application/pdf"
 PNG_MIME = "image/png"
 JSON_MIME = "application/json"
@@ -86,7 +89,7 @@ def sha256_hex(content: bytes) -> str:
 
 
 def source_byte_limit() -> int:
-    return settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    return settings.MAX_FILE_SIZE_MB * MIB
 
 
 def figure_resource_path(job_id: uuid.UUID, question_key: str, figure_id: str) -> str:

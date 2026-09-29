@@ -8,14 +8,16 @@ from typing import Any
 import pymupdf
 
 from app.services.imports.layout_config import CROP_PROFILE, LEGACY_CROP_PROFILE
+from app.services.imports.limits import (
+    CROP_DPI as PREVIEW_DPI,
+    MAX_ASSET_BYTES as MAX_IMAGE_BYTES,
+    MAX_RENDER_PIXELS as MAX_PIXELS,
+    PAGE_PREVIEW_DPI as PAGE_PREVIEW_DPI,
+)
 from app.services.imports.question_regions import question_geometry
 
 PADDING = 14.0  # 仅历史 crop-v2 使用，不得在新清单上再次扩边。
-PREVIEW_DPI = 170
 CROP_ALGORITHM_VERSION = CROP_PROFILE
-PAGE_PREVIEW_DPI = 130
-MAX_PIXELS = 9_000_000
-MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 
 class CropError(ValueError):

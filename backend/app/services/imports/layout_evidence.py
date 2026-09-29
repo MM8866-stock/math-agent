@@ -52,10 +52,7 @@ def recompute_effective_regions(
     normalized = parse_region_manifest(built, page_count=page_count)
     visible_evidence = _visible_evidence(extras["evidence"], normalized, replaced_ids)
     geometry = content_diagnostics(normalized, visible_evidence, manual=True)
-    # 原始分段的片段数会被手工合并/拆分改变；以最终清单的校验为准。
-    # parse_region_manifest 已按实际片段数生成 too_many_parts，不能再叠加旧诊断。
-    layout_diagnostics = [issue for issue in extras["diagnostics"] if issue.get("code") != "too_many_parts"]
-    all_diagnostics = [*diagnostics, *layout_diagnostics, *geometry]
+    all_diagnostics = [*diagnostics, *extras["diagnostics"], *geometry]
     _finalize(normalized, all_diagnostics)
     return {
         "manifest": normalized,

@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTIONS as MAX_QUESTIONS
+
 SCHEMA_VERSION = "question-regions-v1"
 SCHEMA_VERSION_V2 = "question-regions-v2"
-MAX_QUESTIONS = 80
-MAX_PARTS = 6
 LOW_CONFIDENCE = 0.8
 MIN_AREA = 400.0
 MIN_AREA_V2 = 1.0
@@ -68,7 +68,7 @@ def parse_region_manifest(payload: object, *, page_count: int) -> dict[str, Any]
 def _parse_v1(payload: dict[str, Any], page_count: int) -> dict[str, Any]:
     if set(payload) - {"schema_version", "questions"}:
         raise RegionManifestError("区域清单包含当前版本不认识的字段")
-    if not isinstance(page_count, int) or isinstance(page_count, bool) or page_count < 1 or page_count > 40:
+    if not isinstance(page_count, int) or isinstance(page_count, bool) or not 1 <= page_count <= MAX_PDF_PAGES:
         raise RegionManifestError("PDF 页数超出可校对范围")
     raw_questions = payload.get("questions")
     if not isinstance(raw_questions, list):
@@ -170,7 +170,7 @@ def _normalize_question(
 
 
 def _normalize_parts(raw: object, page_count: int) -> tuple[list[dict[str, Any]], list[str]]:
-    if not isinstance(raw, list) or not raw or len(raw) > MAX_PARTS:
+    if not isinstance(raw, list) or not raw:
         return [], ["invalid_parts"]
     parts: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -276,7 +276,7 @@ def _parse_v2(payload: dict[str, Any], page_count: int) -> dict[str, Any]:
         raise RegionManifestError("区域清单包含当前版本不认识的字段")
     if "errors" in payload and not isinstance(payload["errors"], list):
         raise RegionManifestError("区域清单错误列表无效")
-    if not isinstance(page_count, int) or isinstance(page_count, bool) or page_count < 1 or page_count > 40:
+    if not isinstance(page_count, int) or isinstance(page_count, bool) or not 1 <= page_count <= MAX_PDF_PAGES:
         raise RegionManifestError("PDF 页数超出可校对范围")
     raw_questions = payload.get("questions")
     if not isinstance(raw_questions, list):
@@ -381,8 +381,6 @@ def _normalize_parts_v2(
     if not isinstance(raw, list) or not raw:
         return [], ["invalid_parts"]
     errors: list[str] = []
-    if len(raw) > MAX_PARTS:
-        errors.append("too_many_parts")
     parts: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for index, item in enumerate(raw, 1):

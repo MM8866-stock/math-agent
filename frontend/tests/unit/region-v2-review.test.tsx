@@ -196,7 +196,7 @@ describe('第一次人工裁剪审核', () => {
     expect(confirmButton()).toBeDisabled()
     expect(calls.confirms).toEqual([])
 
-    await user.click(screen.getByRole('button', { name: '保存' }))
+    await user.click(screen.getByRole('button', { name: '重新校验并保存' }))
     await waitFor(() => expect(calls.saves).toHaveLength(1))
     expect(calls.saves[0]).toMatchObject({
       expected_revision: 1,
@@ -207,7 +207,7 @@ describe('第一次人工裁剪审核', () => {
     expect(await screen.findByText(/已保存为修订 v2/)).toBeInTheDocument()
   })
 
-  it('已有题目超过 6 个片段时允许保存中间修订，但不允许确认', async () => {
+  it('旧版片段数量错误不再产生本地限制，仍需显式保存恢复服务端状态', async () => {
     const parts = Array.from({ length: 8 }, (_, index) => v2Part({
       part_id: `q1p${index + 1}`, rect: [100, 100 + index * 80, 800, 150 + index * 80],
       block_ids: [`b${index + 1}`],
@@ -221,9 +221,9 @@ describe('第一次人工裁剪审核', () => {
     render(<CropReviewJob jobId="v2-job" />)
     await screen.findByRole('heading', { name: '第一次裁剪审核' })
 
-    expect(screen.getByText(/题目 q1 需要 1–6 个片段/)).toBeInTheDocument()
+    expect(screen.queryByText(/需要 1–6 个片段/)).not.toBeInTheDocument()
     expect(confirmButton()).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: '保存' }))
+    await user.click(screen.getByRole('button', { name: '重新校验并保存' }))
     await waitFor(() => expect(calls.saves).toHaveLength(1))
     expect(calls.saves[0]).toMatchObject({ expected_revision: 1, manifest: { questions: [expect.objectContaining({ parts: expect.arrayContaining([expect.objectContaining({ part_id: 'q1p8' })]) })] } })
     expect(calls.confirms).toEqual([])
