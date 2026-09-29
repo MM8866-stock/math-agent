@@ -400,6 +400,7 @@ export interface PdfUploadLimitsDto {
   crop_dpi: number
   page_preview_dpi: number
   max_asset_bytes: number
+  max_question_image_bytes: number
   max_questions: number
   max_layout_blocks: number
   max_layout_input_chars: number

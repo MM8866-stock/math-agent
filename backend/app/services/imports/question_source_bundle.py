@@ -45,7 +45,7 @@ import uuid
 
 from app.models import ImportJobStatus, ProcessingArtifact
 from app.services.imports.artifacts import get_or_create_artifact
-from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTIONS as MAX_QUESTIONS
+from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS as MAX_QUESTIONS, MIB
 from app.services.imports.question_source_bundle_io import (
     JSON_MIME,
     MAX_ASSET_BYTES,
@@ -555,6 +555,7 @@ def _load_confirmed_document(db, job, question_key: str, expected_hash: str | No
 
 def _read_material_bytes(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
     pngs: list[bytes] = []
+    total_image_bytes = 0
     for part in bundle["parts"]:
         _artifact, _file_rec, content = read_verified_artifact(
             db,
@@ -567,6 +568,12 @@ def _read_material_bytes(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
             mime_types={PNG_MIME},
             magic=(_PNG_MAGIC,),
         )
+        total_image_bytes += len(content)
+        if total_image_bytes > MAX_QUESTION_IMAGE_BYTES:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                f"题目裁剪图片累计超过 {MAX_QUESTION_IMAGE_BYTES / MIB:g} MiB，请缩小框选范围或压缩源文件",
+            )
         pngs.append(content)
     if bundle.get("image_artifact_ids") != [part["image_artifact_id"] for part in bundle["parts"]]:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料已损坏")

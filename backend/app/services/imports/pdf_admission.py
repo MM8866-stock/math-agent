@@ -13,6 +13,7 @@ from app.services.imports.limits import (
     MAX_LAYOUT_INPUT_CHARS,
     MAX_PDF_BYTES,
     MAX_PDF_PAGES,
+    MAX_QUESTION_IMAGE_BYTES,
     MAX_QUESTIONS,
     MAX_RENDER_PIXELS,
     MIB,
@@ -29,6 +30,7 @@ class PdfUploadLimits:
     crop_dpi: int = CROP_DPI
     page_preview_dpi: int = PAGE_PREVIEW_DPI
     max_asset_bytes: int = MAX_ASSET_BYTES
+    max_question_image_bytes: int = MAX_QUESTION_IMAGE_BYTES
     max_questions: int = MAX_QUESTIONS
     max_layout_blocks: int = MAX_LAYOUT_BLOCKS
     max_layout_input_chars: int = MAX_LAYOUT_INPUT_CHARS
@@ -51,7 +53,8 @@ def validate_pdf_admission(document: pymupdf.Document, limits: PdfUploadLimits) 
 
     块数、题数、定位token和人工裁剪组合只能在后续获得，不能用PDF文本层猜测。
     """
-    if document.needs_pass:
+    # 空用户密码会被 MuPDF 自动解锁；仍需检查文件本身的加密声明。
+    if document.needs_pass or document.xref_get_key(-1, "Encrypt")[0] != "null":
         raise BusinessError(ErrorCode.PDF_ADMISSION_REJECTED, "PDF 已加密，请先解除密码保护后再上传")
     if document.page_count > limits.max_pages:
         raise BusinessError(

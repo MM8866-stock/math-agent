@@ -44,6 +44,7 @@ export function PdfUploadForm({
       {limits ? (
         <div className="space-y-1 text-xs leading-5 text-slate-500">
           <p>上传后先检查 PDF、页数与页面渲染容量，通过后才创建任务；不支持加密或损坏文件。</p>
+          <p>裁剪不设片段数量上限；单张图片最多 {limits.max_asset_bytes / 1024 / 1024} MiB，每题裁图累计最多 {limits.max_question_image_bytes / 1024 / 1024} MiB，实际用量取决于后续框选范围。</p>
           {mineruRegion ? <p>整卷定位容量：最多 {limits.max_questions} 题、{limits.max_layout_blocks} 个内容块、{limits.max_layout_input_chars.toLocaleString()} 字符。块数和题数需解析后确认；本地预检不代表模型识别必然成功。</p> : null}
         </div>
       ) : null}

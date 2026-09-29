@@ -11,7 +11,9 @@ from app.services.imports.layout_config import CROP_PROFILE, LEGACY_CROP_PROFILE
 from app.services.imports.limits import (
     CROP_DPI as PREVIEW_DPI,
     MAX_ASSET_BYTES as MAX_IMAGE_BYTES,
+    MAX_QUESTION_IMAGE_BYTES,
     MAX_RENDER_PIXELS as MAX_PIXELS,
+    MIB,
     PAGE_PREVIEW_DPI as PAGE_PREVIEW_DPI,
 )
 from app.services.imports.question_regions import question_geometry
@@ -84,6 +86,7 @@ class QuestionCropper:
         if not parts:
             raise CropError("题目没有可裁剪片段")
         previews: list[bytes] = []
+        total_image_bytes = 0
         with pymupdf.open() as output:
             for part in parts:
                 page_no = part.get("page_no")
@@ -93,6 +96,9 @@ class QuestionCropper:
                 preview = pixmap.tobytes("png")
                 if len(preview) > MAX_IMAGE_BYTES:
                     raise CropError("裁剪图片大小超出上限")
+                total_image_bytes += len(preview)
+                if total_image_bytes > MAX_QUESTION_IMAGE_BYTES:
+                    raise CropError(f"题目裁剪图片累计超过 {MAX_QUESTION_IMAGE_BYTES / MIB:g} MiB，请缩小框选范围或压缩源文件")
                 previews.append(preview)
                 cropped = output.new_page(width=pixmap.width, height=pixmap.height)
                 cropped.insert_image(cropped.rect, stream=preview)

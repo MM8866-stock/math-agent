@@ -4,7 +4,7 @@ import type { PdfUploadLimitsDto } from '@/lib/api'
 export function validPdfUploadLimits(value: PdfUploadLimitsDto | undefined): value is PdfUploadLimitsDto {
   return Boolean(value && [
     value.max_file_bytes, value.max_pages, value.max_render_pixels,
-    value.crop_dpi, value.page_preview_dpi, value.max_asset_bytes,
+    value.crop_dpi, value.page_preview_dpi, value.max_asset_bytes, value.max_question_image_bytes,
     value.max_questions, value.max_layout_blocks, value.max_layout_input_chars,
   ].every((limit) => Number.isSafeInteger(limit) && limit > 0))
 }

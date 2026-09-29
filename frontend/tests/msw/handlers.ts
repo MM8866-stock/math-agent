@@ -7,6 +7,7 @@ export const pdfUploadLimits = {
   crop_dpi: 170,
   page_preview_dpi: 130,
   max_asset_bytes: 8 * 1024 * 1024,
+  max_question_image_bytes: 48 * 1024 * 1024,
   max_questions: 80,
   max_layout_blocks: 400,
   max_layout_input_chars: 200_000,
