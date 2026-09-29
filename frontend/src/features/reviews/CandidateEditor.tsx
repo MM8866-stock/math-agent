@@ -78,7 +78,7 @@ export function CandidateEditor({
       </div>
 
       <p className="mt-4 rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-700">
-        对照原卷，核对题型、题干、选项、答案和解析。发现错误可直接修改下方字段，再保存或通过；无法确认时填写原因并拒绝。
+        对照原卷核对题型、题干和选项；原卷包含答案或解析时再核对相应字段。发现错误可直接修改下方字段，再保存或通过；无法确认时填写原因并拒绝。
       </p>
 
       {repaired ? <p className="mt-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-900">已按来源原文整理题干和选项，去掉围栏、题目标记和被公式误切出的内容。通过或保存后才会写回。</p> : null}
@@ -333,8 +333,8 @@ function CandidateFigures({ candidateId, value, disabled, onRoleChange }: { cand
 
 function hardGateReasons(value: unknown) {
   if (!value || typeof value !== 'object') return []
-  const reasons = (value as Record<string, unknown>).hard_gate_reasons
-  if (!Array.isArray(reasons)) return []
+  const evidence = value as Record<string, unknown>
+  const reasons = evidence.hard_gate_reasons
   const labels: Record<string, string> = {
     missing_figure_reference: '题目中的图片引用缺失',
     missing_options: '选择题选项不完整',
@@ -344,5 +344,17 @@ function hardGateReasons(value: unknown) {
     broken_options: '选项可能不完整',
     mineru_evidence_incomplete: '解析证据不完整',
   }
-  return reasons.filter((item): item is string => typeof item === 'string').map((item) => labels[item] || '存在需要人工确认的质量问题')
+  const problemLabels: Record<string, string> = {
+    answer_expected_missing: '原卷有答案片段，但答案未识别，请对照来源核对。',
+    solution_expected_missing: '原卷有解析片段，但解析未识别，请对照来源核对。',
+    answer_source_ref_missing: '答案缺少来源片段引用，请对照来源核对。',
+    solution_source_ref_missing: '解析缺少来源片段引用，请对照来源核对。',
+  }
+  const gates = Array.isArray(reasons)
+    ? reasons.filter((item): item is string => typeof item === 'string').map((item) => labels[item] || '存在需要人工确认的质量问题')
+    : []
+  const problems = Array.isArray(evidence.problems)
+    ? evidence.problems.filter((item): item is string => typeof item === 'string' && item in problemLabels).map((item) => problemLabels[item])
+    : []
+  return [...new Set([...gates, ...problems])]
 }

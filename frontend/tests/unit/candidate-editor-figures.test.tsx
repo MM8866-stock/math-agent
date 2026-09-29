@@ -22,7 +22,7 @@ const draft: CandidateDraft = {
   figures: [],
 }
 
-function context(figures: unknown, candidateId = 'candidate-1'): ReviewContextDto {
+function context(figures: unknown, candidateId = 'candidate-1', problems: string[] = []): ReviewContextDto {
   return {
     candidate: {
       id: candidateId,
@@ -43,7 +43,7 @@ function context(figures: unknown, candidateId = 'candidate-1'): ReviewContextDt
       page_range: { start: 1, end: 1 },
       markdown_span: { start: 0, end: 20 },
       block_ids: ['block-1'],
-      split_evidence: { problems: [] },
+      split_evidence: { problems },
       duplicate_evidence: null,
       bundle_hash: BUNDLE,
       content_hash: CONTENT,
@@ -55,10 +55,10 @@ function context(figures: unknown, candidateId = 'candidate-1'): ReviewContextDt
   }
 }
 
-function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}) {
+function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}, problems: string[] = []) {
   return (
     <CandidateEditor
-      context={context(figures, candidateId)}
+      context={context(figures, candidateId, problems)}
       draft={{ ...draft, figures: figures as CandidateDraft['figures'] }}
       repaired={false}
       busy={false}
@@ -110,6 +110,17 @@ describe('候选编辑区题图', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('向人工审核员说明解析版缺失的字段和来源引用', () => {
+    render(editor([], 'candidate-1', () => {}, [
+      'answer_expected_missing', 'solution_expected_missing',
+      'answer_source_ref_missing', 'solution_source_ref_missing',
+    ]))
+    expect(screen.getByText('原卷有答案片段，但答案未识别，请对照来源核对。')).toBeInTheDocument()
+    expect(screen.getByText('原卷有解析片段，但解析未识别，请对照来源核对。')).toBeInTheDocument()
+    expect(screen.getByText('答案缺少来源片段引用，请对照来源核对。')).toBeInTheDocument()
+    expect(screen.getByText('解析缺少来源片段引用，请对照来源核对。')).toBeInTheDocument()
   })
 
   it('有 artifact_id 的题图按认证接口读 blob，不拿候选里的 path 当 img src', async () => {
