@@ -62,6 +62,11 @@ describe('导入中心的第二次审核提示', () => {
     expect(screen.queryByRole('link', { name: '去审核' })).toBeNull()
   })
 
+  it('在任务详情标出用户选择的原卷版本，旧任务不猜测', () => {
+    renderList(job({ source_edition: 'student' }))
+    expect(screen.getByText(/学生版无答案/)).toBeInTheDocument()
+  })
+
   it('旧流程不显示第二次审核提示', () => {
     renderList(job({ pipeline_version: 'legacy_markdown', stage_states: {} }))
     expect(screen.queryByRole('link', { name: '去审核' })).toBeNull()

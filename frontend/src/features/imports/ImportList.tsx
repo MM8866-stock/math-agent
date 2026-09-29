@@ -229,6 +229,7 @@ function ImportRow({
                     <p className="mt-1 text-sm text-slate-500">
                       {importStatusView(detail).label} · {toImportView(detail).progressLabel}
                       {detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
+                      {detail.source_edition === 'student' ? ' · 学生版无答案' : detail.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
                       {detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : ''}
                     </p>
                     {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
