@@ -175,13 +175,13 @@ async def update_candidate(
                     "formulas": candidate.formulas,
                 }
             )
-        revoke_content_approval(candidate)
-        await db.execute(
-            delete(QuestionEmbedding).where(
-                QuestionEmbedding.candidate_id == candidate.id
+        revoke_content_approval(candidate, invalidate_embedding=vector_content_changed)
+        if vector_content_changed:
+            await db.execute(
+                delete(QuestionEmbedding).where(
+                    QuestionEmbedding.candidate_id == candidate.id
+                )
             )
-        )
-        vector_content_changed = True
     elif vector_content_changed:
         candidate.content_fingerprint = question_fingerprint(
             {

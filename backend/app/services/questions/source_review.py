@@ -257,7 +257,7 @@ def remember_human_decision(candidate, approval: dict, *, published_question_id:
     candidate.split_evidence = evidence
 
 
-def revoke_content_approval(candidate) -> bool:
+def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> bool:
     """内容变化后撤销旧批准和依赖内容的去重建议，但保留用户刚写入的正文。"""
 
     if not is_mineru_region_candidate(candidate):
@@ -288,7 +288,8 @@ def revoke_content_approval(candidate) -> bool:
     candidate.duplicate_of_question_id = None
     candidate.duplicate_similarity = None
     candidate.duplicate_evidence = None
-    candidate.embedding_status = "stale"
+    if invalidate_embedding:
+        candidate.embedding_status = "stale"
     return True
 
 
