@@ -66,6 +66,7 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
     if attempt is None:
         return
     job = db.get(ImportJob, job_id)
+    # 新版按已确认的逐题材料包做视觉识别，不走旧的整题裁剪抽取。
     if job is not None and pipeline_version(job.stage_inputs) == PIPELINE_MINERU_REGION:
         _run_mineru_region_extract(db, attempt, job, extractor)
         return
@@ -624,7 +625,7 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
     return [{"role": "user", "content": content}]
 
 
-def validate_visual_result(bundle: dict, raw: object, *, source_order: int) -> dict:
+def validate_visual_result(bundle: dict, raw: object, *, source_order: int, source_edition: str | None = None) -> dict:
     if not isinstance(raw, dict):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True)
     if raw.get("question_key") not in (None, bundle.get("question_key")):
@@ -653,6 +654,23 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int) -> d
     for code in _bundle_problem_codes(bundle):
         if code not in problems:
             problems.append(code)
+    if source_edition == "annotated":
+        for field, state in (("answer", bundle.get("answer_state")), ("solution", bundle.get("solution_state"))):
+            if state not in {"selected", "not_selected"}:
+                continue
+            value = answer if field == "answer" else solution
+            has_content = bool(value.strip()) or (
+                field == "solution" and any(
+                    ref.get("role") == "solution" and ref.get("artifact_id") for ref in figure_refs
+                )
+            )
+            code = None
+            if not has_content:
+                code = f"{field}_expected_missing"
+            elif state == "selected" and not source_refs[field]:
+                code = f"{field}_source_ref_missing"
+            if code and code not in problems:
+                problems.append(code)
     return {
         "question_key": bundle["question_key"],
         "source_order": source_order,
@@ -1073,7 +1091,10 @@ def _invoke_visual(db, job, bundle: dict, extractor, source_order: int) -> dict:
         raw = extractor(bundle, image_bytes, request)
     else:
         raw = _run_async(_vision_region_extract(db, job, request))
-    return validate_visual_result(bundle, raw, source_order=source_order)
+    return validate_visual_result(
+        bundle, raw, source_order=source_order,
+        source_edition=(job.stage_inputs or {}).get("source_edition"),
+    )
 
 
 def _assert_part_images(bundle: dict, images: list[bytes]) -> None:

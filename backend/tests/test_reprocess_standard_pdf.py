@@ -13,9 +13,10 @@ import pytest
 from app.api.dependencies import Identity, UserRole
 from app.models import File, ImportJob, ImportJobStage, ImportJobStatus, Paper, ProcessingArtifact
 from app.services.imports import question_source_bundle_io, reprocessing
-from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
-from app.services.imports.recognition import MODE_VISION, PIPELINE_MINERU_REGION
+from app.services.imports.artifact_versions import MINERU_ARTIFACT_VERSION, STANDARD_PDF_ARTIFACT_VERSION
+from app.services.imports.recognition import MODE_VISION, PIPELINE_LEGACY, PIPELINE_MINERU_REGION, PIPELINE_REGION
 from app.services.imports.stages import layout, mineru
+from app.tasks.import_pipeline.dispatcher import dispatch_decision
 
 
 class ReprocessSession:
@@ -83,6 +84,7 @@ def _source_job(monkeypatch, *, provider, complete_assets=False):
             "pipeline_version": PIPELINE_MINERU_REGION,
             "recognition_mode": MODE_VISION,
             "review_policy": "two-human-gates-v1",
+            "source_edition": "annotated",
             "layout_binding": {"binding_id": "parent-layout"},
             "extract_binding": {"binding_id": "parent-extract"},
             "mineru_config": {"max_polls": 4},
@@ -158,6 +160,7 @@ async def test_reparse_reused_pdf_is_readable_by_layout_and_source_bundle(monkey
     assert child.current_stage is ImportJobStage.mineru
     assert child.status is ImportJobStatus.queued
     assert child.stage_inputs["standard_file_id"] == str(pdf_file.id)
+    assert child.stage_inputs["source_edition"] == "annotated"
     assert "render_upgrade_source_html_artifact_id" not in child.stage_inputs
     copied, = [row for row in db.added if isinstance(row, ProcessingArtifact)]
     assert copied.id != standard.id
@@ -218,3 +221,49 @@ async def test_reparse_incomplete_zjw_assets_still_starts_with_rerender(monkeypa
     assert db.lookup(ProcessingArtifact, standard.id) is standard
     assert db.lookup(ProcessingArtifact, source.id) is source
     assert parent.stage_outputs == parent_outputs
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("parent_version", "requested", "mode", "edition"),
+    [
+        (PIPELINE_REGION, None, "reparse", "annotated"),
+        (PIPELINE_REGION, None, "resplit", "student"),
+        (PIPELINE_MINERU_REGION, PIPELINE_LEGACY, "resplit", None),
+        (PIPELINE_REGION, None, "reparse", None),
+    ],
+)
+async def test_reprocess_legacy_fallback_keeps_only_source_edition(
+    monkeypatch, parent_version, requested, mode, edition,
+):
+    db, parent, standard, _source, pdf_file, _content = _source_job(monkeypatch, provider="local_upload")
+    parent.stage_inputs["pipeline_version"] = parent_version
+    if edition is None:
+        parent.stage_inputs.pop("source_edition")
+    else:
+        parent.stage_inputs["source_edition"] = edition
+    monkeypatch.setattr(reprocessing, "require_active_split_model", AsyncMock())
+    if mode == "resplit":
+        artifacts = [
+            ProcessingArtifact(
+                id=uuid.uuid4(), import_job_id=parent.id, file_id=pdf_file.id,
+                stage=ImportJobStage.mineru, artifact_type=kind,
+                artifact_version=MINERU_ARTIFACT_VERSION if kind != "mineru_raw_json" else f"{MINERU_ARTIFACT_VERSION}:raw",
+                checksum=pdf_file.sha256, artifact_metadata={},
+            )
+            for kind in ("mineru_markdown", "mineru_content_list", "mineru_raw_json")
+        ]
+        db.scalar_results = iter((db.rows[(Paper, parent.paper_id)], standard, *artifacts))
+        db.scalars = AsyncMock(side_effect=[[parent], SimpleNamespace(all=lambda: [])])
+        db.add_all = lambda rows: db.added.extend(rows)
+
+    child = await reprocessing.create_reprocess_job(
+        db, job_id=parent.id, mode=mode,
+        identity=Identity(user_id=uuid.uuid4(), role=UserRole.admin),
+        pipeline_version=requested,
+    )
+
+    assert child.current_stage is (ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting)
+    assert child.stage_inputs.get("pipeline_version", PIPELINE_LEGACY) == PIPELINE_LEGACY
+    assert child.stage_inputs.get("source_edition") == edition
+    assert "recognition_mode" not in child.stage_inputs
+    assert dispatch_decision(child.current_stage.value, child.stage_inputs, child.status.value) == "run"

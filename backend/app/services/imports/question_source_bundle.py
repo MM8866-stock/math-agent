@@ -170,6 +170,9 @@ def bundle_input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
         "request_parameters": _public_parameters(_request_parameters(stage_inputs, layout)),
         "review_policy": _optional_text(stage_inputs.get("review_policy")),
     }
+    # 旧任务无版本字段时保持既有指纹；新任务切换版本必须重做结果校验。
+    if stage_inputs.get("source_edition") in {"student", "annotated"}:
+        payload["source_edition"] = stage_inputs["source_edition"]
     return sha256_hex(canonical_json(payload))
 
 

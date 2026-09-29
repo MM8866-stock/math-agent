@@ -27,6 +27,7 @@ from app.services.imports.recognition import (
     freeze_region_selection,
     pipeline_version,
     recognition_fields,
+    source_edition_fields,
 )
 from app.services.imports.artifact_versions import (
     MINERU_ARTIFACT_VERSION,
@@ -173,14 +174,20 @@ async def create_reprocess_job(
     if plan["copy_parent_snapshot"]:
         selection = recognition_fields(parent.stage_inputs)
     elif plan["freeze_new"] and plan["pipeline_version"] == PIPELINE_MINERU_REGION:
-        selection = await freeze_region_selection(db, MODE_VISION, version=PIPELINE_MINERU_REGION)
+        selection = await freeze_region_selection(
+            db, MODE_VISION, version=PIPELINE_MINERU_REGION,
+            source_edition=(parent.stage_inputs or {}).get("source_edition"),
+        )
     elif plan["freeze_new"]:
         mode_value = (parent.stage_inputs or {}).get("recognition_mode")
         if mode_value not in RECOGNITION_MODES:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "显式区域重新处理缺少识别路径")
-        selection = await freeze_region_selection(db, str(mode_value), version=PIPELINE_REGION)
+        selection = await freeze_region_selection(
+            db, str(mode_value), version=PIPELINE_REGION,
+            source_edition=(parent.stage_inputs or {}).get("source_edition"),
+        )
     else:
-        selection = {}
+        selection = source_edition_fields((parent.stage_inputs or {}).get("source_edition"))
     inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode, **selection}
     states = {}
     if mode == "resplit":

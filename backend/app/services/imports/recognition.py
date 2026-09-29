@@ -41,6 +41,17 @@ RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
 REVIEW_MODE_MANUAL = "manual"
 REVIEW_MODE_AUTOMATIC = "automatic"
 REVIEW_MODES = {REVIEW_MODE_MANUAL, REVIEW_MODE_AUTOMATIC}
+SOURCE_EDITIONS = {"student", "annotated"}
+
+
+def source_edition_fields(value: object) -> dict[str, str]:
+    """旧任务无版本选择；新选择只能是入口允许的两种原卷。"""
+    if value is None:
+        return {}
+    if not isinstance(value, str) or value not in SOURCE_EDITIONS:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "原卷版本不受支持")
+    return {"source_edition": str(value)}
+
 RENDER_LIMITS = {
     "dpi": 110,
     "padding": 8,
@@ -60,6 +71,7 @@ def pipeline_version(stage_inputs: Mapping[str, object] | None) -> str:
 
 
 def stage_after_prepare(stage_inputs: Mapping[str, object] | None) -> ImportJobStage:
+    """region-v1 跳过整卷 MinerU，其余两条都先解析。"""
     if pipeline_version(stage_inputs) == PIPELINE_REGION:
         return ImportJobStage.locating_questions
     return ImportJobStage.mineru
@@ -77,6 +89,7 @@ def uses_legacy_markdown(stage_inputs: Mapping[str, object] | None) -> bool:
 
 
 def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobStage:
+    """mineru-region-v1 接着定位区域；旧流水线接着整卷切题。"""
     return ImportJobStage.locating_questions if pipeline_version(stage_inputs) == PIPELINE_MINERU_REGION else ImportJobStage.splitting
 
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
@@ -84,8 +97,9 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
 
     payload = dict(stage_inputs or {})
     version = pipeline_version(payload)
+    edition = source_edition_fields(payload.get("source_edition"))
     if version == PIPELINE_LEGACY:
-        return {}
+        return edition
     if version == PIPELINE_MINERU_REGION:
         if payload.get("recognition_mode") != MODE_VISION or payload.get("review_policy") != "two-human-gates-v1":
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入必须采用视觉识别与双人工审核")
@@ -98,7 +112,7 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         fields = {key: payload[key] for key in ("pipeline_version", "recognition_mode", "review_policy", *required)}
         # 旧快照没有审核方式：缺省仍是双人工门禁，旧任务不因此改变。
         fields["review_mode"] = review_mode
-        return deepcopy(fields)
+        return deepcopy({**fields, **edition})
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
@@ -109,6 +123,7 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         "extract_binding": payload.get("extract_binding"),
         "render_limits": payload.get("render_limits") or RENDER_LIMITS,
         "layout_config": deepcopy(payload.get("layout_config") or new_layout_config()),
+        **edition,
     }
 
 
@@ -118,6 +133,7 @@ async def freeze_region_selection(
     *,
     version: str | None = None,
     review_mode: str = REVIEW_MODE_MANUAL,
+    source_edition: str | None = None,
 ) -> dict[str, object]:
     """新界面显式选择路径时冻结绑定版本；缺省保持旧流水线。
 
@@ -125,6 +141,7 @@ async def freeze_region_selection(
     缺省与显式 manual 都保持双人工门禁。
     """
 
+    edition = source_edition_fields(source_edition)
     if version is not None:
         pipeline_version({"pipeline_version": version})
     if review_mode not in REVIEW_MODES:
@@ -147,12 +164,13 @@ async def freeze_region_selection(
             "review_policy": "two-human-gates-v1", "review_mode": review_mode,
             "mineru_config": mineru_config_snapshot(),
             "layout_config": mineru_layout_config(), "layout_binding": layout, "extract_binding": extract,
+            **edition,
         }
     if version == PIPELINE_LEGACY and mode:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "历史 Markdown 流程不能携带逐题模式")
 
     if mode is None or mode == "":
-        return {"pipeline_version": PIPELINE_LEGACY}
+        return {"pipeline_version": PIPELINE_LEGACY, **edition}
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "识别路径不受支持")
     layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=True)
@@ -170,6 +188,7 @@ async def freeze_region_selection(
         "extract_binding": extract,
         "render_limits": RENDER_LIMITS,
         "layout_config": new_layout_config(),
+        **edition,
     }
 
 

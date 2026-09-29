@@ -204,6 +204,9 @@ def test_confirm_roundtrip_survives_success_and_does_not_commit(stored):
     changed = dict(_stage_inputs())
     changed["extract_binding"] = {**changed["extract_binding"], "config_version": 3}
     assert bundles.bundle_input_fingerprint(loaded, changed) != fingerprint
+    assert bundles.bundle_input_fingerprint(loaded, {**_stage_inputs(), "source_edition": "student"}) != fingerprint
+    assert bundles.bundle_input_fingerprint(loaded, {**_stage_inputs(), "source_edition": "annotated"}) != fingerprint
+    assert bundles.bundle_input_fingerprint(loaded, {**_stage_inputs(), "source_edition": None}) == fingerprint
 
 
 def test_reopen_preserves_bytes_and_later_confirm_keeps_history(stored):

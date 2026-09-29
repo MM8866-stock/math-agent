@@ -131,6 +131,9 @@ def _duplicate_stage_inputs(
         result["embedding_binding_snapshot"] = dict(snapshot)
     if review_mode in REVIEW_MODES:
         result["review_mode"] = review_mode
+    edition = inputs.get("source_edition") or (selection or {}).get("source_edition")
+    if edition in {"student", "annotated"}:
+        result["source_edition"] = edition
     return result
 
 
@@ -450,11 +453,13 @@ async def submit_local_pdf(
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
     review_mode: str = REVIEW_MODE_MANUAL,
+    source_edition: str | None = None,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
     selection = await freeze_region_selection(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
+        source_edition=source_edition,
     )
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
@@ -615,12 +620,14 @@ async def create_zjw_batch(
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
     review_mode: str = REVIEW_MODE_MANUAL,
+    source_edition: str | None = None,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
     policy = policy or ZjwBatchPolicy()
     selection = await freeze_region_selection(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
+        source_edition=source_edition,
     )
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
@@ -752,7 +759,7 @@ async def _persist_zjw_paper(
     payload = batch.input_payload if batch is not None and isinstance(batch.input_payload, dict) else {}
     resolved = pipeline_version(payload)
     if resolved == PIPELINE_LEGACY:
-        selection = {}
+        selection = recognition_fields(payload)
         await require_active_split_model(db)
     else:
         selection = recognition_fields(payload)

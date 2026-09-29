@@ -94,6 +94,19 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
 
 
 @pytest.mark.asyncio
+async def test_source_edition_is_frozen_in_zjw_batch(unauthenticated_client, db_session):
+    _override_dispatcher(CommitCheckingDispatcher())
+    response = await unauthenticated_client.post(
+        "/api/v1/imports/zjw-batches",
+        headers=_headers(USER_ID),
+        json={"urls": [DETAIL_URL], "source_edition": "student"},
+    )
+    assert response.status_code == 202
+    batch = await db_session.get(ImportBatch, response.json()["batch_id"])
+    assert batch.input_payload["source_edition"] == "student"
+
+
+@pytest.mark.asyncio
 async def test_explicit_v1_policy_is_persisted_and_audited(
     unauthenticated_client,
     db_session,

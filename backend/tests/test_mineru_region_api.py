@@ -79,12 +79,14 @@ async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatc
 async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
     captured = {}
 
-    async def fake_submit(db, *, file, metadata, identity, recognition_mode=None, pipeline_version=None, review_mode="manual"):
+    async def fake_submit(db, *, file, metadata, identity, recognition_mode=None, pipeline_version=None, review_mode="manual", source_edition=None):
         captured["file"] = pipeline_version
+        captured["file_edition"] = source_edition
         return _response()
 
     async def fake_zjw(db, **kwargs):
         captured["zjw"] = kwargs["pipeline_version"]
+        captured["zjw_edition"] = kwargs["source_edition"]
         return type("Batch", (), {
             "id": uuid.uuid4(),
             "discovery_status": type("Status", (), {"value": "pending"})(),
@@ -125,11 +127,12 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
         exam_type=None,
         recognition_mode=None,
         pipeline_version=None,
+        source_edition="student",
         identity=identity,
         db=None,
     )
     await imports_api.import_zjw_batch(
-        ZjwBatchRequest(urls="https://example.test/paper", pipeline_version=PIPELINE_MINERU_REGION),
+        ZjwBatchRequest(urls="https://example.test/paper", pipeline_version=PIPELINE_MINERU_REGION, source_edition="annotated"),
         identity,
         None,
         dispatcher=type("Dispatcher", (), {"dispatch": staticmethod(_noop)})(),
@@ -140,7 +143,7 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
         identity,
         None,
     )
-    assert captured == {"file": None, "zjw": PIPELINE_MINERU_REGION, "reprocess": PIPELINE_MINERU_REGION}
+    assert captured == {"file": None, "file_edition": "student", "zjw": PIPELINE_MINERU_REGION, "zjw_edition": "annotated", "reprocess": PIPELINE_MINERU_REGION}
 
 
 async def _noop(_batch_id):
@@ -232,11 +235,15 @@ async def test_db_upload_without_pipeline_stays_legacy_and_explicit_mineru_is_cl
         "/api/v1/imports/file",
         headers=_headers(),
         files={"file": ("paper.pdf", _pdf(), "application/pdf")},
-        data={"paper_title": "默认关闭"},
+        data={"paper_title": "默认关闭", "source_edition": "student"},
     )
     assert omitted.status_code == 202
     job = await db_session.get(ImportJob, uuid.UUID(omitted.json()["job_id"]))
     assert job.stage_inputs["pipeline_version"] == PIPELINE_LEGACY
+    assert job.stage_inputs["source_edition"] == "student"
+    detail = await unauthenticated_client.get(f"/api/v1/imports/{job.id}", headers=_headers())
+    assert detail.status_code == 200
+    assert detail.json()["source_edition"] == "student"
     closed = await unauthenticated_client.post(
         "/api/v1/imports/file",
         headers=_headers(),

@@ -55,6 +55,7 @@ class ZjwBatchRequest(BaseModel):
     recognition_mode: str | None = None
     pipeline_version: str | None = Field(default=None, max_length=64)
     review_mode: Literal["manual", "automatic"] = "manual"
+    source_edition: Literal["student", "annotated"] | None = None
 
     @field_validator("urls")
     @classmethod
@@ -192,6 +193,7 @@ async def import_local_pdf(
     recognition_mode: str | None = Form(None),
     pipeline_version: str | None = Form(None, max_length=64),
     review_mode: Literal["manual", "automatic"] = Form("manual"),
+    source_edition: Literal["student", "annotated"] | None = Form(None),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ) -> FileImportResponse:
@@ -215,6 +217,7 @@ async def import_local_pdf(
             recognition_mode=recognition_mode,
             pipeline_version=pipeline_version,
             review_mode=review_mode,
+            source_edition=source_edition,
         )
     except BusinessError:
         raise
@@ -262,6 +265,7 @@ async def import_zjw_batch(
             recognition_mode=request.recognition_mode,
             pipeline_version=request.pipeline_version,
             review_mode=request.review_mode,
+            source_edition=request.source_edition,
         )
         dispatch_pending = False
         try:
