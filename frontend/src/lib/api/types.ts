@@ -249,6 +249,8 @@ export type QuestionQuality = 'active' | 'provisional'
 export interface QuestionFigureDto {
   artifact_id: UUID
   path: string
+  /** Absence/null means unclassified; each reference has its own role. */
+  role?: 'stem' | 'solution' | null
 }
 
 export interface QuestionDto {

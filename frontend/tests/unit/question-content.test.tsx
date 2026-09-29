@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
-import { QuestionContent, QuestionOptions } from '../../src/components/QuestionContent'
+import { QuestionContent, QuestionFigures, QuestionOptions } from '../../src/components/QuestionContent'
 
 describe('QuestionContent', () => {
   it('shows imported fill-in-the-blank underscores without Markdown escape characters', () => {
@@ -60,5 +60,25 @@ describe('QuestionOptions', () => {
     expect(markup).toContain('<span class="font-medium">B</span>')
     expect(markup).toContain('second')
     expect(markup).toContain('class="katex"')
+  })
+})
+
+describe('QuestionFigures', () => {
+  it('separates stem, solution and unknown references without using old entries as stem', () => {
+    const values = [
+      { artifact_id: 'shared', path: '/stem', role: 'stem' },
+      { artifact_id: 'shared', path: '/solution', role: 'solution' },
+      { artifact_id: 'legacy', path: '/unknown' },
+    ]
+    const html = (role: 'stem' | 'solution' | 'unclassified') => renderToStaticMarkup(
+      <QuestionFigures value={values} role={role} label={role} resolveUrl={(figure) => `/questions/q/figures/${figure.artifactId}`} />,
+    )
+    expect(html('stem')).toContain('title="/stem"')
+    expect(html('stem')).not.toContain('/solution')
+    expect(html('stem')).not.toContain('/unknown')
+    expect(html('solution')).toContain('title="/solution"')
+    expect(html('solution')).not.toContain('/stem')
+    expect(html('unclassified')).toContain('title="/unknown"')
+    expect(html('unclassified')).not.toContain('title="/stem"')
   })
 })

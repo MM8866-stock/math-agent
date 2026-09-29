@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 
-import type { QuestionDto, QuestionPatchDto } from '@/lib/api'
+import type { QuestionDto, QuestionFigureDto, QuestionPatchDto } from '@/lib/api'
 
 
 interface QuestionEditorProps {
@@ -20,6 +20,7 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
   )
   const [answer, setAnswer] = useState(question.answer_text || '')
   const [solution, setSolution] = useState(question.solution_text || '')
+  const [figures, setFigures] = useState<QuestionFigureDto[]>(question.figures || [])
   const [error, setError] = useState<string | null>(null)
 
   const save = () => {
@@ -39,6 +40,7 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
       options_json: parsedOptions,
       answer_text: answer || null,
       solution_text: solution || null,
+      figures,
     })
   }
 
@@ -70,6 +72,15 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
         解析
         <textarea value={solution} disabled={saving} onChange={(event) => setSolution(event.target.value)} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
       </label>
+      {figures.length ? <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
+        <legend className="text-sm font-medium">配图归属</legend>
+        {figures.map((figure, index) => <label key={`${figure.artifact_id}-${index}`} className="flex items-center gap-3 text-sm">
+          <span className="min-w-0 flex-1 truncate" title={figure.path}>题图 {index + 1}</span>
+          <select aria-label={`题图 ${index + 1} 归属`} disabled={saving} value={figure.role ?? ''} onChange={(event) => setFigures((current) => current.map((item, position) => position === index ? { ...item, role: event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null } : item))} className="rounded border border-slate-300 p-2">
+            <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
+          </select>
+        </label>)}
+      </fieldset> : null}
       {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
       <div className="flex gap-2">
         <button type="button" disabled={saving || !stem.trim()} onClick={save} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">

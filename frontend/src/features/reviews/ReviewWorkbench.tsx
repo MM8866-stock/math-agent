@@ -373,7 +373,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
     setBusy(true)
     setError(null)
     try {
-      const candidate = await updateCandidate(candidateId, toPatch(snapshot, context.candidate.version))
+      const candidate = await updateCandidate(candidateId, toPatch(snapshot, context.candidate))
       if (selectedIdRef.current !== candidateId) return null
       if (before.kind === 'confirmed' || reviewTokens(candidate).kind === 'confirmed') keepSavedDraft(candidateId, candidate, snapshot)
       else applyCandidate(candidate)
@@ -918,6 +918,7 @@ function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto |
     options: presentation?.options?.length ? presentation.options : storedOptions(candidate.options_json),
     answer: candidate.answer_text || '',
     solution: candidate.solution_text || '',
+    figures: candidate.figures ?? [],
   }
 }
 
@@ -949,15 +950,16 @@ function serializeDraft(draft: CandidateDraft) {
   return JSON.stringify(draft)
 }
 
-function toPatch(draft: CandidateDraft, version: number): CandidatePatchDto {
+function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatchDto {
   const options = draft.options.map((item) => item.trim()).filter(Boolean)
   return {
-    version,
+    version: candidate.version,
     question_type: draft.questionType,
     stem_text: draft.stem,
     options_json: options.length ? options : null,
     answer_text: draft.answer || null,
     solution_text: draft.solution || null,
+    ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? { figures: draft.figures } : {}),
   }
 }
 

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { isAxiosError } from 'axios'
 
-import type { ReviewContextDto } from '@/lib/api'
+import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -17,6 +17,7 @@ export interface CandidateDraft {
   options: string[]
   answer: string
   solution: string
+  figures: QuestionFigureDto[]
 }
 
 interface CandidateEditorProps {
@@ -64,6 +65,7 @@ export function CandidateEditor({
     options[index] = value
     change({ options })
   }
+  const changeFigureRole = (index: number, role: QuestionFigureDto['role']) => change({ figures: draft.figures.map((figure, position) => position === index ? { ...figure, role } : figure) })
 
   return (
     <section aria-label="候选题编辑" className="rounded-xl border border-slate-200 bg-white p-4">
@@ -111,8 +113,8 @@ export function CandidateEditor({
               ))}
             </ol>
           ) : null}
-          <CandidateFigures candidateId={context.candidate.id} value={context.candidate.figures} />
         </div>
+        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} disabled={disabled} onRoleChange={changeFigureRole} />
         <QuestionSourceField
           label="题干"
           value={draft.stem}
@@ -178,6 +180,8 @@ interface CandidateFigureEntry {
   key: string
   artifactId: string | null
   path: string
+  role: 'stem' | 'solution' | null
+  index: number
 }
 
 const FIGURE_MISSING_ASSET = '这条题图没有 artifact_id，缺少可核对的资产：请在来源 PDF 中查看题图'
@@ -192,13 +196,13 @@ function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
     const artifactId = typeof record.artifact_id === 'string' && record.artifact_id ? record.artifact_id : null
     const path = typeof record.path === 'string' ? record.path : ''
     if (!artifactId && !path) return []
-    return [{ key: `${artifactId || 'no-artifact'}-${index}`, artifactId, path }]
+    return [{ key: `${artifactId || 'no-artifact'}-${index}`, artifactId, path, role: record.role === 'stem' || record.role === 'solution' ? record.role : null, index }]
   })
 }
 
 /** 本次加载的身份：换候选题、换 figures、重试都会变，旧结果不能顶替新身份。 */
 function candidateFiguresKey(candidateId: string, value: unknown, attempt: number): string {
-  const entries = candidateFigureEntries(value).map((entry) => `${entry.artifactId || ''}:${entry.path}`)
+  const entries = candidateFigureEntries(value).map((entry) => `${entry.artifactId || ''}:${entry.path}:${entry.role ?? ''}`)
   return `${candidateId}|${attempt}|${entries.join('|')}`
 }
 
@@ -227,7 +231,7 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidateId, value }: { candidateId: string; value: unknown }) {
+function CandidateFigures({ candidateId, value, disabled, onRoleChange }: { candidateId: string; value: unknown; disabled: boolean; onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void }) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
 
@@ -280,7 +284,7 @@ function CandidateFigures({ candidateId, value }: { candidateId: string; value: 
   const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
   const ready = withArtifact.flatMap((entry) => {
     const url = current?.urls[entry.artifactId]
-    return url ? [{ artifact_id: entry.artifactId, path: entry.caption }] : []
+    return url ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role }] : []
   })
   const failed = withArtifact.flatMap((entry) => {
     const problem = current?.errors[entry.artifactId]
@@ -290,9 +294,11 @@ function CandidateFigures({ candidateId, value }: { candidateId: string; value: 
   return (
     <div className="mt-4 space-y-3">
       {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
-      {ready.length ? (
-        <QuestionFigures value={ready} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
-      ) : null}
+      {ready.length ? <>
+        <QuestionFigures value={ready} role="stem" label="题干配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} role="solution" label="解析配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} role="unclassified" label="未分类配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+      </> : null}
       {failed.length ? (
         <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
           {failed.map(({ entry, problem }) => (
@@ -302,6 +308,15 @@ function CandidateFigures({ candidateId, value }: { candidateId: string; value: 
           <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
         </div>
       ) : null}
+      <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+        <legend className="font-medium">配图归属（答案图也归解析）</legend>
+        {entries.map((entry) => <label key={entry.key} className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>
+          <select aria-label={`${entry.caption} 归属`} value={entry.role ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onRoleChange(entry.index, event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null)} className="rounded border border-slate-300 p-2">
+            <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
+          </select>
+        </label>)}
+      </fieldset>
       {withoutArtifact.length ? (
         <section aria-label="缺少可核对资产的题图" className="grid gap-3 sm:grid-cols-2">
           {withoutArtifact.map((entry) => (

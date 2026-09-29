@@ -57,21 +57,28 @@ export function figureImageLabel(caption: string, path: string): string {
 export interface QuestionFigure {
   artifactId: string
   path: string
+  role: 'stem' | 'solution' | null
 }
 
 export function QuestionFigures({
   value,
   resolveUrl,
+  role,
+  label = '题图',
 }: {
   value: unknown
   resolveUrl?: (figure: QuestionFigure) => string
+  role?: 'stem' | 'solution' | 'unclassified'
+  label?: string
 }) {
   const figures = questionFigures(value)
+    .map((figure, position) => ({ figure, position }))
+    .filter(({ figure }) => role === undefined || (role === 'unclassified' ? figure.role === null : figure.role === role))
   if (!figures.length) return null
 
   return (
-    <section aria-label="题图" className="mt-4 grid gap-3 sm:grid-cols-2">
-      {figures.map((figure, position) => {
+    <section aria-label={label} className="mt-4 grid gap-3 sm:grid-cols-2">
+      {figures.map(({ figure, position }) => {
         const caption = figureCaption(figure.path, position)
         return (
           <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -95,7 +102,7 @@ export function questionFigures(value: unknown): QuestionFigure[] {
     if (!item || typeof item !== 'object') return []
     const record = item as Record<string, unknown>
     if (typeof record.artifact_id !== 'string' || typeof record.path !== 'string') return []
-    return [{ artifactId: record.artifact_id, path: record.path }]
+    return [{ artifactId: record.artifact_id, path: record.path, role: record.role === 'stem' || record.role === 'solution' ? record.role : null }]
   })
 }
 

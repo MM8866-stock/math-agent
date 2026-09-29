@@ -19,6 +19,7 @@ const draft: CandidateDraft = {
   options: ['1', '2'],
   answer: 'A',
   solution: '解析正文',
+  figures: [],
 }
 
 function context(figures: unknown, candidateId = 'candidate-1'): ReviewContextDto {
@@ -54,16 +55,16 @@ function context(figures: unknown, candidateId = 'candidate-1'): ReviewContextDt
   }
 }
 
-function editor(figures: unknown, candidateId = 'candidate-1') {
+function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}) {
   return (
     <CandidateEditor
       context={context(figures, candidateId)}
-      draft={draft}
+      draft={{ ...draft, figures: figures as CandidateDraft['figures'] }}
       repaired={false}
       busy={false}
       submissionDisabled={false}
       error={null}
-      onDraftChange={() => {}}
+      onDraftChange={onDraftChange}
       onSave={() => {}}
       onApprove={() => {}}
       onDuplicate={() => {}}
@@ -129,7 +130,7 @@ describe('候选编辑区题图', () => {
     expect(await screen.findByRole('img', { name: '题图 1' })).toBeInTheDocument()
     expect(screen.getByText(MISSING_ASSET)).toBeVisible()
     expect(screen.getByLabelText('缺少可核对资产的题图')).toBeVisible()
-    expect(screen.getByText('题图 2')).toBeVisible()
+    expect(screen.getAllByText('题图 2').length).toBeGreaterThan(0)
     expect(screen.queryByText('/api/v1/imports/job-1/question-source-bundles/q0001/figures/f1')).toBeNull()
     // 缺资产的那条不能拿 path 去请求，只能保留占位说明。
     expect(calls.length).toBe(1)
@@ -184,6 +185,25 @@ describe('候选编辑区题图', () => {
     await waitFor(() => expect(revoked).toContain('blob:candidate-figure-1'))
   })
 
+  it('同一资产的不同引用独立分类，未分类不进入题干，归属修改进入保存草稿', async () => {
+    const user = userEvent.setup()
+    const changed = vi.fn()
+    render(editor([
+      { artifact_id: 'artifact-1', path: FIGURE_PATH, role: 'stem' },
+      { artifact_id: 'artifact-1', path: FIGURE_PATH, role: 'solution' },
+      { artifact_id: 'artifact-1', path: FIGURE_PATH },
+    ], 'candidate-1', changed))
+    await screen.findAllByRole('img', { name: /题图/ })
+    expect(screen.getByRole('region', { name: '题干配图' })).toBeVisible()
+    expect(screen.getByRole('region', { name: '解析配图' })).toBeVisible()
+    expect(screen.getByRole('region', { name: '未分类配图' })).toBeVisible()
+    await user.selectOptions(screen.getByRole('combobox', { name: '题图 3 归属' }), 'solution')
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ figures: [
+      expect.objectContaining({ role: 'stem' }),
+      expect.objectContaining({ role: 'solution' }),
+      expect.objectContaining({ role: 'solution' }),
+    ] }))
+  })
   it('候选没有题图时不显示题图区，也不发请求', async () => {
     render(editor([]))
 

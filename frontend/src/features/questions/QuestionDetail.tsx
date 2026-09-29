@@ -172,15 +172,19 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
           <QuestionOptions value={question.options_json} />
           <QuestionFigures
             value={question.figures}
+            role="stem"
+            label="题干配图"
             resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
           />
+          {question.figures?.some((figure) => !figure.role) ? <p className="mt-4 text-sm text-amber-800">以下配图归属未分类，请对照来源确认。</p> : null}
+          <QuestionFigures value={question.figures} role="unclassified" label="未分类配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} />
           <button type="button" onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
             {expanded ? '收起答案与解析' : '展开答案与解析'}
           </button>
           {expanded ? (
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">答案</h2><QuestionContent text={question.answer_text || '暂无答案'} className="mt-2 text-sm" /></div>
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" /></div>
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" /><QuestionFigures value={question.figures} role="solution" label="解析配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} /></div>
             </div>
           ) : null}
         </section>
