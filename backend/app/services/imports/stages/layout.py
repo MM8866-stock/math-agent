@@ -33,6 +33,7 @@ from app.services.imports.layout_geometry import (
     manifest_from_labels as _manifest_from_labels,
 )
 from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels
+from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_PDF_PAGES
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.question_crops import CropError, QuestionCropper, render_page_preview
 from app.services.imports.question_regions import RegionManifestError, SCHEMA_VERSION, parse_region_manifest
@@ -48,9 +49,9 @@ from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 600
 _LAYOUT_ATTEMPTS = 3
-_MAX_ASSET_BYTES = 8 * 1024 * 1024
+_MAX_ASSET_BYTES = MAX_ASSET_BYTES
 _MAX_LABEL_ATTEMPTS = 5
-_MAX_BLOCKS = 400
+_MAX_BLOCKS = MAX_LAYOUT_BLOCKS
 _MAX_BLOCK_CHARS = 120
 _MAX_TEXT_PAYLOAD_CHARS = 20000
 _MAX_PAGE_ELEMENTS = 120
@@ -765,8 +766,8 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             db,
             attempt["job_id"],
             pdf_bytes,
-            max_pages=int(budgets.get("max_pages", 40)),
-            max_blocks=int(budgets.get("max_blocks", 400)),
+            max_pages=int(budgets.get("max_pages", MAX_PDF_PAGES)),
+            max_blocks=int(budgets.get("max_blocks", MAX_LAYOUT_BLOCKS)),
         )
     except MineruLayoutError as exc:
         raise ImportStageError(exc.code, str(exc), retryable=False) from exc

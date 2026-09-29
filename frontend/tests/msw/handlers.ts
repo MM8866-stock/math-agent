@@ -1,7 +1,19 @@
 import { http, HttpResponse, type RequestHandler } from 'msw'
 
+export const pdfUploadLimits = {
+  max_file_bytes: 100 * 1024 * 1024,
+  max_pages: 40,
+  max_render_pixels: 9_000_000,
+  crop_dpi: 170,
+  page_preview_dpi: 130,
+  max_asset_bytes: 8 * 1024 * 1024,
+  max_questions: 80,
+  max_layout_blocks: 400,
+  max_layout_input_chars: 200_000,
+}
 
 const recognitionOptions = {
+  pdf_upload_limits: pdfUploadLimits,
   layout: { available: true, reason: null, model_name: null, shared: false },
   modes: [
     {

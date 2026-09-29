@@ -7,9 +7,11 @@ import { ImportCenter } from '@/features/imports/ImportCenter'
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import { ReprocessDialog } from '@/features/imports/ReprocessDialog'
 import { server } from '../msw/server'
+import { pdfUploadLimits } from '../msw/handlers'
 
 const BASE = 'http://localhost:3000/api/v1'
 const options = {
+  pdf_upload_limits: pdfUploadLimits,
   layout: { available: true, reason: null, model_name: 'layout', shared: false },
   modes: [
     { value: 'mineru_llm', label: 'MinerU + LLM', available: true, reason: null, model_name: 'text', shared: false },

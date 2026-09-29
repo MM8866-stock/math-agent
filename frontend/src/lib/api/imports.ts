@@ -71,7 +71,7 @@ export async function uploadPdf(
       form.append(key, String(value))
     }
   })
-  // 100MB 上限文件允许慢速上传，但仍保留有限兜底，避免请求永久悬挂。
+  // 上传后还需执行容量/页面预检；在后端接纳前不视为创建成功。
   const { data } = await api.post<FileImportDto>('/imports/file', form, {
     timeout: PDF_UPLOAD_TIMEOUT_MS,
     onUploadProgress: options.onUploadProgress,
@@ -393,11 +393,24 @@ export interface MineruRegionOptionDto {
   reason: string | null
 }
 
+export interface PdfUploadLimitsDto {
+  max_file_bytes: number
+  max_pages: number
+  max_render_pixels: number
+  crop_dpi: number
+  page_preview_dpi: number
+  max_asset_bytes: number
+  max_questions: number
+  max_layout_blocks: number
+  max_layout_input_chars: number
+}
+
 export interface RecognitionOptionsDto {
   layout: { available: boolean; reason: string | null; model_name: string | null; shared: boolean }
   modes: RecognitionModeOptionDto[]
   default_mode: 'vision_llm' | 'mineru_llm' | null
   mineru_region?: MineruRegionOptionDto
+  pdf_upload_limits?: PdfUploadLimitsDto
 }
 
 export async function getRecognitionOptions() {

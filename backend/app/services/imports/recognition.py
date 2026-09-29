@@ -27,6 +27,7 @@ from app.clients.split_constants import (
 from app.config import settings
 from app.services.imports.layout_config import mineru_layout_config, new_layout_config
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
+from app.services.imports.pdf_admission import pdf_upload_limits
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -373,7 +374,14 @@ async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
         },
     ]
     available = [item["value"] for item in modes if item["available"]]
+    upload_limits = pdf_upload_limits().public()
+    if label_layout is not None:
+        parameters = label_layout.get("request_parameters") or {}
+        model_limit = parameters.get("max_input_chars") or 24000
+        if type(model_limit) is int and model_limit > 0:
+            upload_limits["max_layout_input_chars"] = min(upload_limits["max_layout_input_chars"], model_limit)
     return {
+        "pdf_upload_limits": upload_limits,
         "layout": {
             "available": layout is not None,
             "reason": layout_reason,

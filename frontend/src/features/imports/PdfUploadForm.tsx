@@ -1,11 +1,15 @@
 'use client'
 
+import type { PdfUploadLimitsDto } from '@/lib/api'
+
 interface PdfUploadFormProps {
   file: File | null
   paperTitle: string
   subject: string
   disabled: boolean
   localError: string | null
+  limits?: PdfUploadLimitsDto | null
+  mineruRegion?: boolean
   onFileChange: (file: File | null) => void
   onPaperTitleChange: (value: string) => void
   onSubjectChange: (value: string) => void
@@ -17,6 +21,8 @@ export function PdfUploadForm({
   subject,
   disabled,
   localError,
+  limits = null,
+  mineruRegion = false,
   onFileChange,
   onPaperTitleChange,
   onSubjectChange,
@@ -25,7 +31,7 @@ export function PdfUploadForm({
     <div className="space-y-4">
       <label className="grid cursor-pointer gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-600 hover:border-slate-400">
         <span className="font-medium text-slate-800">选择 PDF 文件</span>
-        <span>支持点击选择，当前版本仅接收 PDF</span>
+        <span>{limits ? `仅 PDF · 最大 ${limits.max_file_bytes / 1024 / 1024} MiB · 最多 ${limits.max_pages} 页` : '正在读取导入容量，暂不能提交'}</span>
         <input
           type="file"
           aria-label="选择 PDF 文件"
@@ -35,6 +41,12 @@ export function PdfUploadForm({
           onChange={(event) => onFileChange(event.target.files?.[0] || null)}
         />
       </label>
+      {limits ? (
+        <div className="space-y-1 text-xs leading-5 text-slate-500">
+          <p>上传后先检查 PDF、页数与页面渲染容量，通过后才创建任务；不支持加密或损坏文件。</p>
+          {mineruRegion ? <p>整卷定位容量：最多 {limits.max_questions} 题、{limits.max_layout_blocks} 个内容块、{limits.max_layout_input_chars.toLocaleString()} 字符。块数和题数需解析后确认；本地预检不代表模型识别必然成功。</p> : null}
+        </div>
+      ) : null}
       {file ? (
         <dl className="grid grid-cols-[80px_1fr] gap-2 rounded-lg border border-slate-200 p-3 text-sm">
           <dt className="text-slate-500">文件名</dt>

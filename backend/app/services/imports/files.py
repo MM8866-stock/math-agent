@@ -12,6 +12,7 @@ import fitz
 from fastapi import UploadFile
 
 from app.config import settings
+from app.services.imports.pdf_admission import PdfUploadLimits, pdf_upload_limits, validate_pdf_admission
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.file_descriptors import verified_fd_path
 from app.utils.security import sanitize_filename
@@ -120,7 +121,7 @@ def _close_file(file_fd: int) -> None:
     os.close(file_fd)
 
 
-def _validate_pdf_document(file_fd: int) -> None:
+def _validate_pdf_document(file_fd: int, limits: PdfUploadLimits | None = None) -> None:
     try:
         with verified_fd_path(file_fd) as descriptor_path:
             size = os.lseek(file_fd, 0, os.SEEK_END)
@@ -138,10 +139,13 @@ def _validate_pdf_document(file_fd: int) -> None:
                     raise ValueError("invalid PDF structure")
                 if not document.pdf_trailer():
                     raise ValueError("missing PDF trailer dictionary")
+                validate_pdf_admission(document, limits or pdf_upload_limits())
                 for page_number in range(document.page_count):
                     page = document.load_page(page_number)
                     if page.xref < 1 or not document.xref_object(page.xref):
                         raise ValueError("invalid PDF page xref")
+    except BusinessError:
+        raise
     except Exception as exc:
         raise BusinessError(
             ErrorCode.INVALID_FILE,
@@ -225,7 +229,8 @@ async def save_pdf_upload(file: UploadFile) -> StoredUpload:
     staging_name = f".{upload_id}.staging"
     final_name = f"{upload_id}.pdf"
     storage_key = f"uploads/{final_name}"
-    max_bytes = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    limits = pdf_upload_limits()
+    max_bytes = limits.max_file_bytes
     total_size = 0
     header = bytearray()
     digest = hashlib.sha256()
@@ -249,7 +254,8 @@ async def save_pdf_upload(file: UploadFile) -> StoredUpload:
             if total_size > max_bytes:
                 raise BusinessError(
                     ErrorCode.FILE_TOO_LARGE,
-                    f"File exceeds {settings.MAX_FILE_SIZE_MB}MB limit",
+                    f"PDF 为 {total_size / (1024 * 1024):.1f} MiB，超过当前导入上限 "
+                    f"{max_bytes / (1024 * 1024):g} MiB；尚未创建导入任务",
                 )
             if len(header) < 8:
                 header.extend(chunk[: 8 - len(header)])
@@ -264,7 +270,7 @@ async def save_pdf_upload(file: UploadFile) -> StoredUpload:
         file_fd = -1
         read_fd = await anyio.to_thread.run_sync(_open_staging_read, staging_name)
         try:
-            await anyio.to_thread.run_sync(_validate_pdf_document, read_fd)
+            await anyio.to_thread.run_sync(_validate_pdf_document, read_fd, limits)
         finally:
             await anyio.to_thread.run_sync(_close_file, read_fd)
     except Exception:

@@ -472,7 +472,7 @@ async def get_import_page_preview(
 async def get_question_crop_preview(
     job_id: uuid.UUID,
     question_key: str,
-    part: int = Query(0, ge=0, le=5),
+    part: int = Query(0, ge=0),
     revision: int | None = Query(default=None, ge=1),
     bundle_hash: str | None = Query(default=None, min_length=64, max_length=64),
     identity: Identity = Depends(get_current_identity),

@@ -2,23 +2,20 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, RecognitionModeOptionDto, RecognitionOptionsDto, ReviewMode, ZjwBatchDto } from '@/lib/api'
+import type { FileImportDto, RecognitionOptionsDto, ReviewMode, ZjwBatchDto } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions, uploadPdf } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
 import { MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } from './MineruRegionChoice'
+import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
 
 
 export type ImportSubmissionResult =
   | { kind: 'zjw'; result: ZjwBatchDto }
   | { kind: 'pdf'; result: FileImportDto }
 
-const FALLBACK_MODES: RecognitionModeOptionDto[] = [
-  { value: 'mineru_llm', label: 'MinerU + LLM', available: true, reason: null, model_name: null, shared: false },
-  { value: 'vision_llm', label: '视觉 LLM', available: true, reason: null, model_name: null, shared: false },
-]
 
 interface NewImportDialogProps {
   open: boolean
@@ -26,8 +23,11 @@ interface NewImportDialogProps {
   onImported?: (result: ImportSubmissionResult) => void | Promise<void>
 }
 
-export function NewImportDialog({
-  open,
+export function NewImportDialog(props: NewImportDialogProps) {
+  return props.open ? <NewImportDialogContent {...props} /> : null
+}
+
+function NewImportDialogContent({
   onClose = () => undefined,
   onImported = () => undefined,
 }: NewImportDialogProps) {
@@ -48,14 +48,11 @@ export function NewImportDialog({
   const [useMineruRegion, setUseMineruRegion] = useState(false)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
+  const [optionsAttempt, setOptionsAttempt] = useState(0)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const classification = useMemo(() => classifyUrls(urls), [urls])
 
   useEffect(() => {
-    if (!open) {
-      uploadAbortRef.current?.abort()
-      return
-    }
     let cancelled = false
     getRecognitionOptions()
       .then((result) => {
@@ -81,9 +78,7 @@ export function NewImportDialog({
       cancelled = true
       uploadAbortRef.current?.abort()
     }
-  }, [open])
-
-  if (!open) return null
+  }, [optionsAttempt])
 
   const updateSubject = (value: string) => {
     setSubject(value)
@@ -106,15 +101,17 @@ export function NewImportDialog({
   }
 
   const selectedOption = recognitionOptions?.modes.find((item) => item.value === recognitionMode)
-  // 读不到配置时不禁用提交，让后端给出准确原因，避免把界面问题当成用户错误。
-  const modesToRender = recognitionOptions?.modes ?? (recognitionOptionsFailed ? FALLBACK_MODES : [])
+  const candidateLimits = recognitionOptions?.pdf_upload_limits
+  const uploadLimits = validPdfUploadLimits(candidateLimits) ? candidateLimits : null
+  const fileError = localError ?? pdfFileIssue(file, uploadLimits)
+  const modesToRender = recognitionOptions?.modes ?? []
   const modeReady = useMineruRegion
     ? mineruRegionAvailable(recognitionOptions?.mineru_region)
-    : recognitionOptions === null ? Boolean(recognitionMode) : selectedOption?.available === true
+    : selectedOption?.available === true
   const recognitionSelection = useMineruRegion ? MINERU_REGION_SELECTION : { recognition_mode: recognitionMode || undefined }
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
-    : file !== null && localError === null)
+    : uploadLimits !== null && file !== null && fileError === null)
 
   const resetForm = () => {
     setUrls('')
@@ -292,7 +289,7 @@ export function NewImportDialog({
                 </span>
               </label>
             ))}
-            {recognitionOptions === null ? <p className="text-xs text-slate-500">{recognitionOptionsFailed ? '读取模型配置失败，旧流程提交时由后端校验；新版入口保持禁用。' : '正在读取识别模型配置…'}</p> : null}
+            {recognitionOptions === null ? <p className="text-xs text-slate-500">{recognitionOptionsFailed ? '读取识别配置失败，尚未接纳任何任务，请重试。' : '正在读取识别模型和导入容量…'}</p> : null}
             {recognitionOptions !== null && !recognitionOptions.layout.available ? (
               <p className="text-xs text-amber-800">题目定位模型不可用：{recognitionOptions.layout.reason ?? '未配置'}。请先在模型设置中绑定支持图片或文本的定位模型。</p>
             ) : null}
@@ -300,6 +297,16 @@ export function NewImportDialog({
               <p className="text-xs text-amber-800">两条路径当前都不可用，请先在模型设置中完成绑定。</p>
             ) : null}
           </fieldset> : null}
+          {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (
+            <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              <span>无法确认当前导入容量，暂不能提交。</span>
+              <button type="button" disabled={submitting} onClick={() => {
+                setRecognitionOptions(null)
+                setRecognitionOptionsFailed(false)
+                setOptionsAttempt((value) => value + 1)
+              }} className="shrink-0 rounded border border-amber-300 px-3 py-1">重新读取配置</button>
+            </div>
+          ) : null}
 
           {mode === 'zjw' ? (
             <ZjwUrlForm
@@ -321,7 +328,9 @@ export function NewImportDialog({
               paperTitle={paperTitle}
               subject={subject}
               disabled={submitting}
-              localError={localError}
+              localError={fileError}
+              limits={uploadLimits}
+              mineruRegion={useMineruRegion}
               onFileChange={selectFile}
               onPaperTitleChange={setPaperTitle}
               onSubjectChange={updateSubject}
@@ -331,7 +340,7 @@ export function NewImportDialog({
           {uploadProgress !== null ? (
             <div className="mt-4" aria-label="上传进度">
               <div className="mb-1 flex justify-between text-xs text-slate-600">
-                <span>正在上传 PDF</span>
+                <span>{uploadProgress >= 100 ? '文件已传输，正在检查页数与页面容量；通过后才创建任务' : '正在上传 PDF'}</span>
                 <span>{uploadProgress}%</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-slate-200">
@@ -368,7 +377,7 @@ export function NewImportDialog({
           >
             {submitting
               ? uploadProgress !== null
-                ? `上传中 ${uploadProgress}%`
+                ? uploadProgress >= 100 ? '预检中…' : `上传中 ${uploadProgress}%`
                 : '提交中'
               : '开始导入'}
           </button>

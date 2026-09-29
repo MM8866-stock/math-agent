@@ -19,6 +19,7 @@ from typing import Any
 import pymupdf
 
 from app.services.imports.layout_blocks import QUESTION_START, reading_order
+from app.services.imports.limits import MAX_LAYOUT_BLOCKS, MAX_PDF_PAGES
 from app.services.imports.mineru_snapshot import canonical_hash
 
 LAYOUT_FILENAME = "layout.json"
@@ -79,8 +80,8 @@ def load_mineru_layout(
     pdf_bytes: bytes,
     *,
     artifacts: list[dict[str, Any]] | None = None,
-    max_pages: int = 40,
-    max_blocks: int = 400,
+    max_pages: int = MAX_PDF_PAGES,
+    max_blocks: int = MAX_LAYOUT_BLOCKS,
 ) -> dict[str, Any]:
     """读取任务上已保存的 MinerU 产物，或使用调用方给出的同形清单。"""
 

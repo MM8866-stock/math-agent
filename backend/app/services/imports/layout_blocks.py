@@ -6,9 +6,10 @@ import re
 
 import pymupdf
 
+from app.services.imports.limits import MAX_LAYOUT_BLOCKS, MAX_PDF_PAGES
 from app.services.imports.stages.prepare_pdf import ImportStageError
 
-MAX_PAGES = 40
+MAX_PAGES = MAX_PDF_PAGES
 QUESTION_START = re.compile(r"^\s*(?:\d{1,3}\s*[.．、)）]|[【\[]?例\s*\d+|第\s*\d+\s*题|Example\s+\d+)", re.I)
 FOOTER = re.compile(r"第\s*\d+\s*页|共\s*\d+\s*页|^\s*[-–]?\s*\d+\s*[-–]?\s*$|about:blank")
 
@@ -35,13 +36,13 @@ def _too_large(message: str) -> ImportStageError:
 
 
 def extract_blocks(
-    pdf_bytes: bytes, *, max_blocks: int = 400, max_page_elements: int = 120,
+    pdf_bytes: bytes, *, max_blocks: int = MAX_LAYOUT_BLOCKS, max_page_elements: int = 120,
     page_states: list[dict] | None = None,
 ) -> list[dict]:
     blocks: list[dict] = []
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
         if not 1 <= document.page_count <= MAX_PAGES:
-            raise _too_large("PDF 页数超出可校对范围（最多 40 页）")
+            raise _too_large(f"PDF 页数超出可校对范围（最多 {MAX_PAGES} 页）")
         for page_no, page in enumerate(document, 1):
             page_blocks: list[dict] = []
             # 不提取嵌入图片字节；图片边界由 get_image_info 单独取得，避免重复与大内存。

@@ -166,7 +166,7 @@ function describeFields(fields: Record<string, string>): string {
 export function toErrorView(error: unknown): ErrorView {
   const detail = extractApiError(error)
   if (detail) {
-    const validation = detail.code === 'VALIDATION_ERROR'
+    const validation = detail.code === 'VALIDATION_ERROR' || detail.code === 'PDF_ADMISSION_REJECTED'
     // BusinessError 的 details 可能就是 pydantic 错误数组；能解析就给字段级提示。
     const fields = validation ? toFieldMessages(detail.details) : {}
     const described = describeFields(fields)
@@ -176,7 +176,7 @@ export function toErrorView(error: unknown): ErrorView {
       ? serverValidationText(detail.message)
       : null
     return {
-      message: detail.code === 'RECOGNITION_MODEL_UNAVAILABLE' && detail.message
+      message: ['RECOGNITION_MODEL_UNAVAILABLE', 'PDF_ADMISSION_REJECTED'].includes(detail.code) && detail.message
         ? detail.message
         : described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,

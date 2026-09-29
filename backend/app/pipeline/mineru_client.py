@@ -20,6 +20,7 @@ import zipfile
 import httpx
 
 from app.config import settings
+from app.services.imports.limits import MAX_PDF_BYTES, MIB
 from app.services.safe_http import (
     PinnedAsyncHTTPTransport,
     PublicResolver,
@@ -153,6 +154,12 @@ class MinerUClient:
             raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
         if not file_path.is_file():
             raise MinerUError("MINERU_INPUT_INVALID", "标准 PDF 不可读取", retryable=False)
+        if file_path.stat().st_size > MAX_PDF_BYTES:
+            raise MinerUError(
+                "MINERU_INPUT_TOO_LARGE",
+                f"PDF 超过导入链路统一上限 {MAX_PDF_BYTES / MIB:g} MiB，未提交 MinerU",
+                retryable=False,
+            )
         response = await self._request_with_retry(
             None,
             "POST",
