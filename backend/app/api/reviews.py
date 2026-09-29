@@ -28,6 +28,7 @@ from app.schemas.candidates import (
     ReviewAction,
     ReviewBatch,
 )
+from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.review import (
     append_review_audit,
     approve_candidate,
@@ -518,7 +519,7 @@ def _candidate(candidate, *, detail=False):
         "answer_text": candidate.answer_text,
         "solution_text": candidate.solution_text,
         "formulas": candidate.formulas,
-        "figures": candidate.figures,
+        "figures": figures_with_source_roles(candidate.figures, candidate.split_evidence),
         "content_fingerprint": candidate.content_fingerprint,
         "embedding_status": candidate.embedding_status,
         "version": candidate.version,

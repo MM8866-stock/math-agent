@@ -14,6 +14,7 @@ from app.models import CandidateStatus, ImportJob, ImportJobStage, ImportJobStat
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_REGION
 from app.services.imports.stages.extract import (
     _split_evidence,
+    _figure_values,
     _state_result,
     build_visual_request,
     confirmed_bundle_index,
@@ -71,6 +72,61 @@ def _raw(**overrides):
     raw.update(overrides)
     return raw
 
+
+def test_figure_roles_answer_images_and_proof_survive_cache_and_candidate():
+    from app.services.questions.figure_roles import figures_with_source_roles
+
+    assets = [
+        {"figure_id": key, "source_part_id": part, "artifact_id": str(uuid.uuid4()),
+         "sha256": HASH, "path": f"/api/v1/imports/job/figures/{key}"}
+        for key, part in [("stem", "p1"), ("answer", "p2"), ("unknown", "p3")]
+    ]
+    bundle = _bundle(
+        parts=[{"part_id": "p1", "role": "question"}, {"part_id": "p2", "role": "answer"},
+               {"part_id": "p3", "role": "figure"}], figure_assets=assets,
+    )
+    raw = _raw(answer="证明：作辅助线 AB，得到结论 C。", solution="由条件推导 D。",
+               figure_refs=[{"figure_id": item["figure_id"], "source_part_id": item["source_part_id"], "role": "stem"} for item in assets],
+               source_refs={"stem_markdown": ["p1"], "options": [], "answer": ["p2"], "solution": [], "formulas": []})
+    result = validate_visual_result(bundle, raw, source_order=1)
+    assert [ref["role"] for ref in result["figure_refs"]] == ["stem", "solution", "stem"]
+    assert result["answer"] == "见解析"
+    assert "作辅助线 AB，得到结论 C" in result["solution"]
+    assert "由条件推导 D" in result["solution"]
+    cached = _state_result(result)
+    assert [ref["role"] for ref in cached["figure_refs"]] == ["stem", "solution", "stem"]
+    assert [figure["role"] for figure in _figure_values(cached, uuid.uuid4())] == ["stem", "solution", "stem"]
+
+    evidence = {"pipeline_version": PIPELINE_MINERU_REGION, "figure_refs": result["figure_refs"],
+                "part_refs": result["part_refs"], "source_refs": result["source_refs"]}
+    old = [{"artifact_id": assets[1]["artifact_id"], "path": assets[1]["path"]}]
+    assert figures_with_source_roles(old, evidence)[0]["role"] == "solution"
+    assert figures_with_source_roles([{**old[0], "role": None}], evidence)[0]["role"] is None
+
+
+def test_unclassified_figure_and_empty_explanation_do_not_create_false_answer():
+    bundle = _bundle(parts=[{"part_id": "p1", "role": "figure"}], figure_assets=[
+        {"figure_id": "f", "source_part_id": "p1", "artifact_id": str(uuid.uuid4()),
+         "sha256": HASH, "path": "/api/v1/imports/job/figures/f"}
+    ])
+    raw = _raw(answer="见解析", solution="", figure_refs=[{"figure_id": "f", "source_part_id": "p1"}],
+               source_refs={"stem_markdown": [], "options": [], "answer": [], "solution": [], "formulas": []})
+    result = validate_visual_result(bundle, raw, source_order=1)
+    assert result["answer"] == ""
+    assert result["figure_refs"][0]["role"] is None
+    assert "role" not in _figure_values(result, uuid.uuid4())[0]
+
+def test_answer_image_with_no_text_explanation_has_visible_target_and_original_evidence():
+    bundle = _bundle(parts=[{"part_id": "p1", "role": "answer"}], figure_assets=[
+        {"figure_id": "f", "source_part_id": "p1", "artifact_id": str(uuid.uuid4()),
+         "sha256": HASH, "path": "/api/v1/imports/job/figures/f"}
+    ])
+    raw = _raw(answer="如图所示，结论 x=2", solution="", figure_refs=[{"figure_id": "f", "source_part_id": "p1"}],
+               source_refs={"stem_markdown": [], "options": [], "answer": ["p1"], "solution": [], "formulas": []})
+    result = validate_visual_result(bundle, raw, source_order=1)
+    assert result["answer"] == "见解析"
+    assert result["solution"] == "如图所示，结论 x=2"
+    assert result["figure_refs"][0]["role"] == "solution"
 
 def test_new_pipeline_never_calls_text_extract_or_wipes_candidates(monkeypatch):
     called = []

@@ -35,6 +35,7 @@ from app.services.imports.recognition import (
 from app.services.imports.stages.layout import _json_content, _run_async
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.figure_roles import source_figure_role
 from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.source_review import (
     absent_source,
@@ -53,7 +54,7 @@ _EXTRACT_SCHEMA = (
 )
 _MINERU_EXTRACT_SCHEMA = (
     '{"question_key":"q0001","question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
-    '"answer":"","solution":"","formulas":[],"figure_refs":[{"figure_id":"f0001","source_part_id":"part01"}],'
+    '"answer":"","solution":"","formulas":[],"figure_refs":[{"figure_id":"f0001","source_part_id":"part01","role":"stem"}],'
     '"source_refs":{"stem_markdown":["part01"],"answer":[],"solution":[]},"problems":[]}'
 )
 
@@ -600,12 +601,16 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
         if isinstance(figure, dict):
             lines.append(
                 f"figure_id: {figure.get('figure_id')} source_part_id: {figure.get('source_part_id')}"
+                f" source_role: {next((part.get('role') for part in parts if part.get('part_id') == figure.get('source_part_id')), 'unknown')}"
             )
     text = (
         "下面按顺序给出同一道题已经确认的高清图片。只根据这些图片忠实转写，"
         "保留小问层级，数学表达式使用 $...$。不要解题，不要补写原文没有的答案或解析，"
         "也不要引用其他题。看不清的字段写入 problems，不要猜。"
-        "figure_refs 只能使用上面给出的 figure_id 和 source_part_id。"
+        "答案仅保留简洁结论；证明、步骤、辅助线及图示的完整原文放解析，不删结论。"
+        "证明题答案可写‘见解析’，但仅当解析有实际内容或解析配图；不要空指向。"
+        "figure_refs 只能使用给出的 figure_id 和 source_part_id；role 为 stem 或 solution，"
+        "题干原图为 stem，答案/证明/解析图为 solution，不确定可省略 role。"
         "source_refs 的每个值只能是上面给出的 part_id。返回 JSON："
         + _MINERU_EXTRACT_SCHEMA
         + "\n"
@@ -639,7 +644,8 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int) -> d
         solution = ""
     part_ids = [part["part_id"] for part in bundle["parts"]]
     source_refs = _strict_source_refs(raw.get("source_refs"), set(part_ids))
-    figure_refs, missing_asset = _strict_figure_refs(raw.get("figure_refs", []), bundle, set(part_ids))
+    figure_refs, missing_asset = _strict_figure_refs(raw.get("figure_refs", []), bundle, set(part_ids), source_refs)
+    answer, solution = _concise_answer(answer, solution, figure_refs, bundle, stem)
     problems = _strict_problems(raw.get("problems", []))
     if missing_asset and "figure_asset_missing" not in problems:
         problems.append("figure_asset_missing")
@@ -1261,7 +1267,10 @@ def _figure_values(result: dict, candidate_id) -> list[dict[str, str]]:
         if not path and candidate_id is not None:
             path = f"/api/v1/question-candidates/{candidate_id}/figures/{artifact_id}"
         if path and _controlled_material_path(path):
-            figures.append({"artifact_id": str(artifact_id), "path": path})
+            figure = {"artifact_id": str(artifact_id), "path": path}
+            if isinstance(ref.get("role"), str) and ref["role"] in {"stem", "solution"}:
+                figure["role"] = ref["role"]
+            figures.append(figure)
     return figures
 
 
@@ -1370,10 +1379,11 @@ def _strict_source_refs(value: object, part_ids: set[str]) -> dict[str, list[str
     return cleaned
 
 
-def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str]) -> tuple[list[dict], bool]:
+def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str], source_refs: dict | None = None) -> tuple[list[dict], bool]:
     if not isinstance(value, list):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
     assets = {figure["figure_id"]: figure for figure in bundle.get("figure_assets") or []}
+    parts = bundle.get("parts") or []
     refs = []
     missing = False
     for item in value:
@@ -1382,6 +1392,10 @@ def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str]) -> tupl
         asset = assets[item["figure_id"]]
         if item.get("source_part_id") != asset.get("source_part_id") or item.get("source_part_id") not in part_ids:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
+        declared = item.get("role")
+        if declared is not None and (not isinstance(declared, str) or declared not in {"stem", "solution"}):
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图归属无效", retryable=True)
+        role = source_figure_role(item["source_part_id"], parts, source_refs) or declared
         path = asset.get("path") if _controlled_material_path(asset.get("path")) else None
         artifact_id = asset.get("artifact_id")
         if not artifact_id or not asset.get("sha256") or path is None:
@@ -1393,11 +1407,25 @@ def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str]) -> tupl
                 "figure_id": item["figure_id"],
                 "source_part_id": item["source_part_id"],
                 "artifact_id": None if artifact_id is None else str(artifact_id),
+                "role": role,
                 "path": path,
             }
         )
     return refs, missing
 
+
+def _concise_answer(answer: str, solution: str, refs: list[dict], bundle: dict, stem: str = "") -> tuple[str, str]:
+    """Keep a full proof in the explanation; do not synthesize missing mathematical conclusions."""
+    proof_question = str(bundle.get("question_type") or "") == "proof" or bool(re.search(r"(?:证明|求证|试证)", stem))
+    proof_text = bool(re.match(r"^\s*(?:证明|证[:：]|解[:：]|如图|见图|作图|画图|图示)", answer)) or (proof_question and len(answer.strip()) > 80)
+    if proof_text and answer.strip() and answer.strip() not in {"见解析", "详见解析"}:
+        if not solution.strip() or answer.strip() not in solution:
+            solution = "\n\n".join(part for part in (answer, solution) if part.strip())
+        answer = "见解析"
+    has_solution = bool(solution.strip()) or any(ref.get("role") == "solution" and ref.get("artifact_id") for ref in refs)
+    if answer.strip() in {"见解析", "详见解析"} and not has_solution:
+        answer = ""
+    return answer, solution
 
 def _strict_problems(value: object) -> list[str]:
     if value in (None, []):

@@ -17,6 +17,7 @@ from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
 )
+from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.review_text import clean_option_list
 from app.services.questions.source_review import (
     approval_blockers,
@@ -131,7 +132,7 @@ def publish_candidate(
         return Publication(existing.question_id, existing)
     figures = validate_question_figures_sync(
         db,
-        candidate.figures,
+        figures_with_source_roles(candidate.figures, candidate.split_evidence),
         import_job_id=candidate.import_job_id,
     )
     question = Question(

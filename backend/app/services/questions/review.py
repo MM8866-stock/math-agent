@@ -25,6 +25,7 @@ from app.services.questions.figure_references import (
     replace_question_figure_references,
     validate_question_figures,
 )
+from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.publishing import PublishingError, normalize_options_json, publish_candidate
 from app.services.questions.automatic_review import valid_system_decision
 from app.services.questions.source_review import (
@@ -245,7 +246,7 @@ async def approve_candidate(
             )
         figures = await validate_question_figures(
             db,
-            candidate.figures,
+            figures_with_source_roles(candidate.figures, candidate.split_evidence),
             import_job_id=candidate.import_job_id,
         )
         _copy_candidate_content(candidate, existing, figures=figures)

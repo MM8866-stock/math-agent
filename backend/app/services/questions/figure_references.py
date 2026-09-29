@@ -8,7 +8,8 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.models import File, ProcessingArtifact, QuestionFigureReference
+from app.models import File, PaperQuestion, ProcessingArtifact, Question, QuestionCandidate, QuestionFigureReference
+from app.services.questions.figure_roles import figures_with_source_roles
 from app.schemas.figures import QuestionFigure
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -27,12 +28,10 @@ def normalize_question_figures(value: object) -> list[dict[str, str]] | None:
                 if isinstance(item, QuestionFigure)
                 else QuestionFigure.model_validate(item)
             )
-            normalized.append(
-                {
-                    "artifact_id": str(figure.artifact_id),
-                    "path": figure.path,
-                }
-            )
+            entry = {"artifact_id": str(figure.artifact_id), "path": figure.path}
+            if figure.role is not None or (isinstance(item, dict) and "role" in item):
+                entry["role"] = figure.role
+            normalized.append(entry)
     except ValidationError as exc:
         raise _invalid_figures() from exc
     return normalized or None
@@ -138,10 +137,29 @@ async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, s
             .order_by(QuestionFigureReference.position)
         )
     ).all()
-    return [
-        {"artifact_id": str(row.artifact_id), "path": row.path}
-        for row in rows
-    ]
+    values = [_row_value(row) for row in rows]
+    if values and any("role" not in value for value in values):
+        # A single confirmed source candidate is sufficient evidence; merged questions
+        # with multiple sources remain unknown rather than guessing which source won.
+        candidates = (await db.scalars(
+            select(QuestionCandidate).join(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+            .where(PaperQuestion.question_id == question_id).limit(2)
+        )).all()
+        if len(candidates) == 1:
+            question = await db.get(Question, question_id)
+            mirror = question.figures if question is not None and isinstance(question.figures, list) else []
+            inferred = figures_with_source_roles(candidates[0].figures, candidates[0].split_evidence)
+            if isinstance(inferred, list) and len(inferred) == len(values) == len(mirror):
+                for value, source, original in zip(values, inferred, mirror):
+                    if not isinstance(source, dict) or not isinstance(original, dict):
+                        continue
+                    identity = (value["artifact_id"], value["path"])
+                    if ("role" not in value and "role" not in original
+                            and (source.get("artifact_id"), source.get("path")) == identity
+                            and (original.get("artifact_id"), original.get("path")) == identity
+                            and source.get("role") in {"stem", "solution"}):
+                        value["role"] = source["role"]
+    return values
 
 
 def _reference_rows(
@@ -154,10 +172,17 @@ def _reference_rows(
             position=position,
             artifact_id=uuid.UUID(figure["artifact_id"]),
             path=figure["path"],
+            role=figure.get("role"),
         )
         for position, figure in enumerate(figures or [])
     ]
 
+
+def _row_value(row: QuestionFigureReference) -> dict[str, str]:
+    value = {"artifact_id": str(row.artifact_id), "path": row.path}
+    if row.role is not None:
+        value["role"] = row.role
+    return value
 
 def _validate_artifact_rows(artifact_ids, rows, *, import_job_id=None) -> None:
     valid_ids = {

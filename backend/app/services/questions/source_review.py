@@ -33,6 +33,7 @@ from app.models import (
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
+from app.services.questions.figure_roles import source_figure_role
 from app.utils.errors import BusinessError, ErrorCode
 
 REVIEW_POLICY = "two-human-gates-v1"
@@ -696,7 +697,11 @@ def supplement_candidate_figure(
     path = f"/api/v1/question-candidates/{candidate.id}/figures/{existing.id}"
     figures = [dict(item) for item in candidate.figures or [] if isinstance(item, dict)]
     if not any(item.get("artifact_id") == str(existing.id) for item in figures):
-        figures.append({"artifact_id": str(existing.id), "path": path})
+        role = source_figure_role(source_part_id, evidence.get("part_refs"), evidence.get("source_refs"))
+        figure = {"artifact_id": str(existing.id), "path": path}
+        if role:
+            figure["role"] = role
+        figures.append(figure)
         candidate.figures = figures
         refs = [dict(item) for item in evidence.get("figure_refs") or [] if isinstance(item, dict)]
         for ref in refs:

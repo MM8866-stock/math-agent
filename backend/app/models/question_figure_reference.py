@@ -16,6 +16,10 @@ class QuestionFigureReference(Base):
             "position >= 0",
             name="ck_question_figure_references_position_nonnegative",
         ),
+        CheckConstraint(
+            "role IS NULL OR role IN ('stem', 'solution')",
+            name="ck_question_figure_references_role",
+        ),
         Index(
             "idx_question_figure_references_artifact",
             "artifact_id",
@@ -42,3 +46,4 @@ class QuestionFigureReference(Base):
         nullable=False,
     )
     path: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str | None] = mapped_column(Text, nullable=True)

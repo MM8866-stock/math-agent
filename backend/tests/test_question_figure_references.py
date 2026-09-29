@@ -27,6 +27,9 @@ from app.models import (
     QuestionType,
 )
 from tests.conftest import TestSessionLocal, USER_ID
+from app.services.questions.figure_references import question_figure_values
+from app.services.questions.figure_references import _reference_rows, _row_value, normalize_question_figures
+from app.utils.errors import BusinessError
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +135,50 @@ async def _reference_values(db_session, question_id):
         for row in rows
     ]
 
+
+def test_reference_role_is_per_position_and_old_payload_stays_unclassified():
+    asset_id = uuid.uuid4()
+    figures = normalize_question_figures([
+        {"artifact_id": str(asset_id), "path": " stem.png ", "role": "stem"},
+        {"artifact_id": str(asset_id), "path": "solution.png", "role": "solution"},
+        {"artifact_id": str(asset_id), "path": "legacy.png"},
+    ])
+    assert [figure.get("role") for figure in figures] == ["stem", "solution", None]
+    rows = _reference_rows(uuid.uuid4(), figures)
+    assert [row.role for row in rows] == ["stem", "solution", None]
+    assert [_row_value(row) for row in rows] == figures
+    assert normalize_question_figures([{"artifact_id": str(asset_id), "path": "x", "role": None}])[0]["role"] is None
+    with pytest.raises(BusinessError):
+        normalize_question_figures([{"artifact_id": str(asset_id), "path": "x", "role": "answer"}])
+
+@pytest.mark.asyncio
+async def test_old_formal_question_infers_only_one_aligned_source_without_backfill():
+    from types import SimpleNamespace
+
+    question_id = uuid.uuid4()
+    asset_id = uuid.uuid4()
+    old = [{"artifact_id": str(asset_id), "path": "same.png"} for _ in range(2)]
+    rows = _reference_rows(question_id, old)
+    candidate = SimpleNamespace(figures=[{**old[0], "role": "stem"}, {**old[1], "role": "solution"}],
+                                split_evidence={"pipeline_version": "mineru-region-v1", "figure_refs": []})
+
+    class ReadSession:
+        def __init__(self, sources, mirror):
+            self.sources = sources
+            self.mirror = mirror
+            self.calls = 0
+
+        async def scalars(self, _statement):
+            self.calls += 1
+            return SimpleNamespace(all=lambda: rows if self.calls == 1 else self.sources)
+
+        async def get(self, _model, _id):
+            return SimpleNamespace(figures=self.mirror)
+
+    assert [item.get("role") for item in await question_figure_values(ReadSession([candidate], old), question_id)] == ["stem", "solution"]
+    assert [item.get("role") for item in await question_figure_values(ReadSession([candidate, candidate], old), question_id)] == [None, None]
+    assert [item.get("role") for item in await question_figure_values(ReadSession([candidate], [{**old[0], "role": None}, old[1]]), question_id)] == [None, "solution"]
+    assert [row.role for row in rows] == [None, None]
 
 @pytest.mark.asyncio
 async def test_patch_question_canonicalizes_orders_and_preserves_figures(
