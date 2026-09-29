@@ -70,6 +70,7 @@ describe('新版整卷 MinerU 入口', () => {
     await waitFor(() => expect(payloads).toEqual([{
       urls: ['https://zujuan.xkw.com/gzsx/shijuan/123p1.html'], subject: 'math', auto_paginate: true,
       recognition_mode: 'mineru_llm',
+      source_edition: 'annotated',
     }]))
   })
 
@@ -90,7 +91,7 @@ describe('新版整卷 MinerU 入口', () => {
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toEqual([{
       urls: ['https://zujuan.xkw.com/gzsx/shijuan/123p1.html'], subject: 'math', auto_paginate: true,
-      recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1', review_mode: 'manual',
+      recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1', review_mode: 'manual', source_edition: 'annotated',
     }]))
   })
 
@@ -140,6 +141,7 @@ describe('新版整卷 MinerU 入口', () => {
     await waitFor(() => expect(payloads).toHaveLength(1))
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
     expect(payloads[0]).toContain('name="review_mode"\r\n\r\nautomatic')
+    expect(payloads[0]).toContain('name="source_edition"\r\n\r\nannotated')
   })
 
   it('新版本地 multipart 发送固定视觉识别模式与流水线版本', async () => {
@@ -163,6 +165,7 @@ describe('新版整卷 MinerU 入口', () => {
     expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nvision_llm')
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
     expect(payloads[0]).toContain('name="review_mode"\r\n\r\nmanual')
+    expect(payloads[0]).toContain('name="source_edition"\r\n\r\nannotated')
     expect(payloads[0]).toContain('name="paper_title"\r\n\r\n新版试卷')
     expect(payloads[0]).toContain('name="file"; filename=')
   })

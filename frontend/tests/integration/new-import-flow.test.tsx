@@ -71,6 +71,7 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
       subject: 'math',
       auto_paginate: true,
       recognition_mode: 'mineru_llm',
+      source_edition: 'annotated',
     }),
   )
   expect(await screen.findByText('已提交组卷网采集任务。')).toBeVisible()
