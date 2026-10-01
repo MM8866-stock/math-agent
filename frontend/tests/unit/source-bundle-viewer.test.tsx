@@ -137,6 +137,46 @@ describe('确认材料对照', () => {
     expect(screen.queryByRole('img', { name: /模拟试卷/ })).not.toBeInTheDocument()
   })
 
+  it('组卷网逐题原图不依赖PDF和原页，合并图可供答案解析共同引用', async () => {
+    const data = comparison({
+      source_type: 'zjw_question', crop_pdf_path: null, crop_pdf_sha256: null,
+      region_revision: null, bound_region_revision: null,
+      parts: comparison().parts.map((part, index) => ({
+        ...part, page_no: null, rect: null, page_preview_path: undefined,
+        role: index === 1 ? 'answer_solution' : 'question',
+      })),
+      field_refs: { stem_markdown: ['stem-1'], answer: ['ans-1'], solution: ['ans-1'] },
+      answer_state: 'linked', solution_state: 'linked',
+    })
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(data)))
+    const readiness: SourceReadiness[] = []
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
+      onReadiness={(value) => readiness.push(value)} onReopenCrop={vi.fn()} />)
+    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /答案解析合并原图/ })).toBeVisible()
+    expect(screen.getByText('答案：ans-1')).toBeVisible()
+    expect(screen.getByText('解析：ans-1')).toBeVisible()
+    expect(screen.queryByTitle('逐题材料 PDF')).not.toBeInTheDocument()
+    expect(screen.queryByText(/对应原页/)).not.toBeInTheDocument()
+    expect(screen.queryByText('材料修订 v未知')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+    expect(calls.filter((url) => /\/pdf$|\/preview$/.test(url))).toEqual([])
+    expect(calls.filter((url) => url.endsWith('/parts/ans-1'))).toHaveLength(1)
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it('未标记为组卷网来源时仍要求PDF，不能因空路径绕过旧材料加载', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({ crop_pdf_path: null }))),
+      http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, () => HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND' } }, { status: 404 })),
+    )
+    const readiness: SourceReadiness[] = []
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
+      onReadiness={(value) => readiness.push(value)} />)
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+    expect(screen.getByText('确认材料没有加载完成，不能据此通过。')).toBeVisible()
+  })
+
   it('片段图像失败时给出重试，并且不能通过', async () => {
     const user = userEvent.setup()
     const readiness: SourceReadiness[] = []

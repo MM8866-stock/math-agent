@@ -140,6 +140,7 @@ export function SourceBundleViewer({
 
 
   const comparison = loaded?.comparison
+  const isZjwQuestion = comparison?.source_type === 'zjw_question'
   const selected = comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
   const fieldGroups = comparison ? fieldGroupsFor(comparison) : []
   // 候选 DTO 不带裁剪任务 id，只能从确认材料的受控预览路径读回来；读不到就不给退回入口。
@@ -148,8 +149,8 @@ export function SourceBundleViewer({
   return (
     <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4">
       <div>
-        <h2 className="font-semibold text-slate-950">确认材料对照</h2>
-        <p className="mt-1 text-xs text-slate-500">对照的是已确认的逐题材料，不是整卷 Markdown，也不是示意图。</p>
+        <h2 className="font-semibold text-slate-950">{isZjwQuestion ? '逐题来源对照' : '确认材料对照'}</h2>
+        <p className="mt-1 text-xs text-slate-500">{isZjwQuestion ? '对照本次下载并保存的题目与答案原图，识别结果仍需人工审核。' : '对照的是已确认的逐题材料，不是整卷 Markdown，也不是示意图。'}</p>
       </div>
       {failure ? (
         <div role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
@@ -163,7 +164,7 @@ export function SourceBundleViewer({
       ) : (
         <div className="mt-4 space-y-4">
           <div className="flex flex-wrap gap-2 text-xs text-slate-600">
-            <span className="rounded-full bg-slate-100 px-2 py-1">材料修订 v{comparison.region_revision ?? '未知'}</span>
+            {!isZjwQuestion ? <span className="rounded-full bg-slate-100 px-2 py-1">材料修订 v{comparison.region_revision ?? '未知'}</span> : null}
             <span className="rounded-full bg-slate-100 px-2 py-1" title={comparison.bundle_hash}>材料 {shortHash(comparison.bundle_hash)}</span>
             <span className="rounded-full bg-slate-100 px-2 py-1" title={comparison.content_hash}>内容 {shortHash(comparison.content_hash)}</span>
             <span className="rounded-full bg-slate-100 px-2 py-1">答案：{sourceStateLabel(comparison.answer_state)}</span>
@@ -185,11 +186,11 @@ export function SourceBundleViewer({
                 onClick={() => setPickedPartId(part.part_id)}
                 className={`rounded-lg border px-3 py-2 text-left text-xs ${part.part_id === selected.part_id ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-600'}`}
               >
-                片段 {index + 1} · {roleLabel(part.role)} · 第 {part.page_no ?? '未知'} 页 · {part.part_id}
+                片段 {index + 1} · {roleLabel(part.role)}{!isZjwQuestion ? ` · 第 ${part.page_no ?? '未知'} 页` : ''} · {part.part_id}
               </button>
             ))}
           </div>
-          <div className="grid gap-3 lg:grid-cols-2">
+          <div className={`grid gap-3 ${isZjwQuestion ? '' : 'lg:grid-cols-2'}`}>
             <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
               <figcaption className="mb-2 text-xs font-medium text-slate-700">片段图像 · {roleLabel(selected.role)} · {selected.part_id}</figcaption>
               {loaded.partUrls[selected.part_id] ? (
@@ -197,15 +198,15 @@ export function SourceBundleViewer({
                 <img src={loaded.partUrls[selected.part_id]} alt={`片段 ${selected.part_id}`} className="max-h-80 w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
               ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
             </figure>
-            <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            {!isZjwQuestion ? <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
               <figcaption className="mb-2 text-xs font-medium text-slate-700">对应原页 · 第 {selected.page_no ?? '未知'} 页</figcaption>
               {selected.page_no !== null && loaded.pageUrls[selected.page_no] ? (
                 // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
                 <img src={loaded.pageUrls[selected.page_no]} alt={`第 ${selected.page_no} 页原页`} className="max-h-80 w-full object-contain" onError={() => noteImageProblem(PAGE_IMAGE_PROBLEM)} />
               ) : <p className="text-sm text-red-700">对应原页没有加载，不能用示意图代替。</p>}
-            </figure>
+            </figure> : null}
           </div>
-          {onSupplement ? (
+          {onSupplement && !isZjwQuestion ? (
             <PartSupplement
               key={selected.part_id}
               part={selected}
@@ -215,17 +216,17 @@ export function SourceBundleViewer({
               onSubmit={onSupplement}
             />
           ) : null}
-          {onReopenCrop && jobId ? (
+          {onReopenCrop && jobId && !isZjwQuestion ? (
             <section aria-label="退回裁剪" className="rounded-lg border border-amber-200 bg-amber-50 p-3">
               <h3 className="text-sm font-medium text-amber-950">发现裁漏内容</h3>
               <p className="mt-1 text-xs text-amber-900">退回裁剪会作废当前确认材料，已识别的候选必须重新生成：先回第一次裁剪审核重新确认材料，再显式重新识别。这里不会自动重跑 MinerU。</p>
               <button type="button" disabled={reopenDisabled} onClick={() => onReopenCrop(jobId)} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">退回裁剪修改</button>
             </section>
           ) : null}
-          <div className="rounded-lg border border-slate-200 p-3">
+          {loaded.pdfUrl ? <div className="rounded-lg border border-slate-200 p-3">
             <h3 className="text-sm font-medium text-slate-800">逐题材料 PDF</h3>
             <iframe title="逐题材料 PDF" src={loaded.pdfUrl} className="mt-2 h-72 w-full rounded-md bg-white" />
-          </div>
+          </div> : null}
           <div className="space-y-2">
             <h3 className="text-sm font-medium text-slate-800">字段对应片段</h3>
             {fieldGroups.length ? fieldGroups.map((group) => (

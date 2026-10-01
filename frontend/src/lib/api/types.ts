@@ -495,6 +495,7 @@ export interface SourceFigureAssetDto {
 }
 
 export interface SourceComparisonDto {
+  source_type?: 'zjw_question'
   candidate_id: UUID
   version: number
   question_key: string | null
@@ -503,7 +504,7 @@ export interface SourceComparisonDto {
   input_fingerprint: string | null
   region_revision: number | null
   bound_region_revision: number | null
-  crop_pdf_path: string
+  crop_pdf_path: string | null
   crop_pdf_sha256: string | null
   parts: SourceComparisonPartDto[]
   field_refs: Record<string, string[]>

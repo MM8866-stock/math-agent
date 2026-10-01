@@ -51,8 +51,9 @@ export function roleLabel(role: string | null): string {
   if (role === 'continuation') return '续页'
   if (role === 'answer') return '答案'
   if (role === 'solution') return '解析'
+  if (role === 'answer_solution') return '答案解析合并原图'
   if (role === 'figure') return '配图'
-  if (role === 'material') return '共享材料'
+  if (role === 'material' || role === 'shared') return '共享材料'
   if (!role) return '角色未知'
   return `角色未知（${role}）`
 }
@@ -69,6 +70,9 @@ export function fieldLabel(field: string): string {
 export function sourceStateLabel(state: string | null | undefined): string {
   if (state === 'source_absent') return '原卷没有'
   if (state === 'not_selected') return '未纳入'
+  if (state === 'linked' || state === 'obtained') return '已取得来源'
+  if (state === 'not_obtained') return '尚未取得'
+  if (state === 'unknown' || state === 'unresolved') return '待核对'
   if (!state) return '未知'
   return `未知（${state}）`
 }
@@ -236,7 +240,7 @@ export interface LoadedFigureAsset {
 
 export interface LoadedSourceMaterials {
   comparison: SourceComparisonDto
-  pdfUrl: string
+  pdfUrl: string | null
   partUrls: Record<string, string>
   pageUrls: Record<number, string>
   figureUrls: Record<string, string>
@@ -420,9 +424,13 @@ export async function loadSourceMaterials(
   const partIds = new Set(comparison.parts.map((part) => part.part_id))
   const issues = materialIssues(comparison, problems, partIds)
   try {
-    const pdf = await getCandidateSourcePdf(expected.candidateId, signal)
-    const pdfUrl = URL.createObjectURL(pdf)
-    urls.push(pdfUrl)
+    let pdfUrl: string | null = null
+    if (comparison.source_type !== 'zjw_question') {
+      const pdf = await getCandidateSourcePdf(expected.candidateId, signal)
+      pdfUrl = URL.createObjectURL(pdf)
+      urls.push(pdfUrl)
+    }
+    if (comparison.parts.length === 0) return { kind: 'failed', message: '没有可供核对的来源图片。' }
     const partUrls: Record<string, string> = {}
     for (const part of comparison.parts) {
       const blob = await getCandidateSourcePart(expected.candidateId, part.part_id, signal)
