@@ -39,7 +39,16 @@ const mineruRegionStages = [
   ['question_review', '题目审核（人工）'],
 ] as const
 
+const zjwQuestionStages = [
+  ['extracting_questions', '逐题获取与识别'],
+  ['embedding', '向量化'],
+  ['deduplicating', '重复判断'],
+  ['routing', '审核分流'],
+  ['question_review', '内容审核（人工）'],
+] as const
+
 function stagesFor(job: ImportJobDto) {
+  if (job.pipeline_version === 'zjw-question-llm-v1') return zjwQuestionStages
   if (job.pipeline_version === 'mineru-region-v1') return mineruRegionStages
   if (job.pipeline_version === 'region-v1') return regionStages
   return stages

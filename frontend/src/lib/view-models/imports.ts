@@ -67,7 +67,8 @@ export function questionProgressLabel(job: ImportJobDto): string {
  * 因此这套试卷此时还不会出现在试卷库，界面要说清楚去哪儿接着做。
  */
 export function questionReviewPending(job: ImportJobDto): boolean {
-  return job.pipeline_version === 'mineru-region-v1' && job.stage_states?.question_review?.status === 'pending'
+  return ['mineru-region-v1', 'zjw-question-llm-v1'].includes(job.pipeline_version ?? '')
+    && job.stage_states?.question_review?.status === 'pending'
 }
 
 /** 待审核或规则异常转人工时优先展示后端阶段摘要。 */
@@ -80,7 +81,9 @@ export function questionReviewLabel(job: ImportJobDto): string | null {
 
 /** 列表与详情共用：新版等人审时不能显示成「已完成」，否则用户以为已入库。 */
 export function importStatusView(job: ImportJobDto): StatusView {
-  if (questionReviewPending(job)) return { label: '待第二次审核', tone: 'warning' }
+  if (questionReviewPending(job)) return {
+    label: job.pipeline_version === 'zjw-question-llm-v1' ? '待内容审核' : '待第二次审核', tone: 'warning',
+  }
   return toStatusView(job.status)
 }
 /**

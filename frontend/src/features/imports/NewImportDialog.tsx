@@ -108,9 +108,13 @@ function NewImportDialogContent({
   const uploadLimits = validPdfUploadLimits(candidateLimits) ? candidateLimits : null
   const fileError = localError ?? pdfFileIssue(file, uploadLimits)
   const modesToRender = recognitionOptions?.modes ?? []
-  const modeReady = useMineruRegion
-    ? mineruRegionAvailable(recognitionOptions?.mineru_region)
-    : selectedOption?.available === true
+  const zjwOption = recognitionOptions?.zjw_question
+  const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
+  const modeReady = useZjwQuestion
+    ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
+    : useMineruRegion
+      ? mineruRegionAvailable(recognitionOptions?.mineru_region)
+      : selectedOption?.available === true
   const recognitionSelection = useMineruRegion ? MINERU_REGION_SELECTION : { recognition_mode: recognitionMode || undefined }
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
@@ -154,8 +158,11 @@ function NewImportDialogContent({
           subject,
           auto_paginate: autoPaginate,
           source_edition: sourceEdition,
-          ...recognitionSelection,
-          ...(useMineruRegion ? { review_mode: reviewMode } : {}),
+          ...(useZjwQuestion ? {
+            pipeline_version: 'zjw-question-llm-v1' as const,
+            recognition_mode: 'vision_llm' as const,
+            review_mode: 'manual' as const,
+          } : { ...recognitionSelection, ...(useMineruRegion ? { review_mode: reviewMode } : {}) }),
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -264,11 +271,24 @@ function NewImportDialogContent({
               <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">来源确认有答案或解析时，识别缺失将转人工核对。</span></span>
             </label>
           </fieldset>
-          <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
+          {useZjwQuestion ? (
+            <section aria-label="组卷网逐题识别" className="mb-5 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
+              <h3 className="text-sm font-semibold text-slate-900">来源逐题 · 视觉 LLM</h3>
+              <p className="text-xs leading-5 text-slate-600">按题获取来源图片并识别，随后进入人工内容审核。不生成整卷 PDF，不需要裁剪校对。</p>
+              {zjwOption.model_name ? <p className="text-xs text-slate-600">识别模型：{zjwOption.model_name}</p> : null}
+              {!zjwOption.available ? <p role="alert" className="text-xs text-amber-800">{zjwOption.reason || '视觉识别模型尚未就绪，请先完成模型配置。'}</p> : null}
+              <p className="text-xs text-slate-600">{sourceEdition === 'student'
+                ? '学生版只识别题面，不主动获取答案解析。'
+                : zjwOption.cookie_available
+                  ? '已配置登录态；实际访问权限以采集结果为准。'
+                  : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>
+            </section>
+          ) : null}
+          {!useZjwQuestion ? <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
             setUseMineruRegion(selected)
             setReviewMode('manual')
-          }} disabled={submitting} />
-          {useMineruRegion ? (
+          }} disabled={submitting} /> : null}
+          {!useZjwQuestion && useMineruRegion ? (
             <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
               <legend className="px-1 text-sm font-semibold text-slate-900">审核方式</legend>
               <p className="text-xs leading-5 text-slate-600">仅新版整卷 MinerU 支持规则自动审核；默认由人工审核。自动模式按规则处理，异常转人工。</p>
@@ -282,7 +302,7 @@ function NewImportDialogContent({
               </label>
             </fieldset>
           ) : null}
-          {!useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+          {!useZjwQuestion && !useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
             <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。不可用的路径不能选择。</p>
             {modesToRender.map((option) => (

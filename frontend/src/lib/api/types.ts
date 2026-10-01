@@ -118,7 +118,7 @@ export interface ZjwBatchRequest {
   subject?: string
   auto_paginate?: boolean
   recognition_mode?: 'vision_llm' | 'mineru_llm'
-  pipeline_version?: 'mineru-region-v1'
+  pipeline_version?: 'mineru-region-v1' | 'zjw-question-llm-v1'
   review_mode?: ReviewMode
   source_edition?: SourceEdition
 }

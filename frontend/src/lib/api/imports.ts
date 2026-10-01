@@ -413,6 +413,14 @@ export interface RecognitionOptionsDto {
   modes: RecognitionModeOptionDto[]
   default_mode: 'vision_llm' | 'mineru_llm' | null
   mineru_region?: MineruRegionOptionDto
+  zjw_question?: {
+    pipeline_version: 'zjw-question-llm-v1'
+    recognition_mode: 'vision_llm'
+    available: boolean
+    reason: string | null
+    model_name: string | null
+    cookie_available: boolean
+  }
   pdf_upload_limits?: PdfUploadLimitsDto
 }
 
