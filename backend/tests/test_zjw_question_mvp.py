@@ -356,3 +356,15 @@ def test_invalid_model_shape_gets_one_correction_attempt(recovers):
     assert len(corrections) == 2
     assert corrections[0] is None
     assert corrections[1] == "题目来源引用无效"
+
+
+def test_xkw_editor_image_host_is_asset_only():
+    from app.services.zjw.url_rules import classify_source_url, is_supported_asset_host
+    from app.services.zjw.html_sanitizer import sanitize_html_fragment
+    url = "https://img.xkw.com/dksih/QBM/editorImg/2026/6/9/figure.png?x-oss-process=image/resize,w_500"
+    material = sanitize_html_fragment(f'<img src="{url}">', base_url=URL)
+    assert material.asset_urls == [url]
+    assert "data-zjw-missing-asset" not in material.html
+    assert is_supported_asset_host("img.xkw.com")
+    assert not is_supported_asset_host("img.xkw.com.evil.example")
+    assert not classify_source_url("https://img.xkw.com/11p123.html").accepted

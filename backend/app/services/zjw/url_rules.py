@@ -33,9 +33,9 @@ SOURCE_PAGE_HOSTS = frozenset({"zujuan.xkw.com"})
 SOURCE_PAGE_HOST_RE = re.compile(r"^zujuan\.xkw\.com$", re.IGNORECASE)
 # 静态资源域：组卷网把公式与配图放在独立静态站点，渲染前需要按此表取回。
 # 与来源页域分开，避免为了取图而放宽可提交页面的范围。
-STATIC_ASSET_HOSTS = frozenset({"staticzujuan.xkw.com", "static.zxxk.com"})
+STATIC_ASSET_HOSTS = frozenset({"staticzujuan.xkw.com", "static.zxxk.com", "img.xkw.com"})
 STATIC_ASSET_HOST_RE = re.compile(
-    r"^(?:staticzujuan\.xkw\.com|static\.zxxk\.com)$",
+    r"^(?:staticzujuan\.xkw\.com|static\.zxxk\.com|img\.xkw\.com)$",
     re.IGNORECASE,
 )
 APPROVED_ASSET_HOSTS = SOURCE_PAGE_HOSTS | STATIC_ASSET_HOSTS
