@@ -147,7 +147,8 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         db.commit()
         try:
             raw = extractor(prepared["bundle"], prepared["images"]) if extractor is not None else _run_async(_vision(db, job_id, prepared))
-            result = validate_visual_result(prepared["bundle"], _normalize_model_options(raw), source_order=question["source_order"], source_edition=edition)
+            raw = _normalize_model_figures(_normalize_model_options(raw), prepared["bundle"])
+            result = validate_visual_result(prepared["bundle"], raw, source_order=question["source_order"], source_edition=edition)
         except ImportStageError:
             raise
         except Exception as exc:
@@ -307,6 +308,20 @@ def _normalize_model_options(raw):
     return {**raw, "options": options}
 
 
+def _normalize_model_figures(raw, bundle):
+    """已知配图的来源由本题材料决定；不覆盖模型显式给出的错误来源。"""
+    if not isinstance(raw, dict) or not isinstance(raw.get("figure_refs"), list):
+        return raw
+    assets = {item["figure_id"]: item for item in bundle.get("figure_assets") or []}
+    refs = []
+    for item in raw["figure_refs"]:
+        ref = {"figure_id": item} if isinstance(item, str) and item in assets else item
+        if isinstance(ref, dict) and ref.get("figure_id") in assets and "source_part_id" not in ref:
+            ref = {**ref, "source_part_id": assets[ref["figure_id"]]["source_part_id"]}
+        refs.append(ref)
+    return {**raw, "figure_refs": refs}
+
+
 def _vision_prompt(bundle: dict) -> str:
     lines = [f"question_key: {bundle['question_key']}", f"question_no: {bundle.get('question_no') or ''}"]
     lines.extend(f"part_id: {part['part_id']} role: {part['role']}" for part in bundle["parts"])
@@ -317,6 +332,10 @@ def _vision_prompt(bundle: dict) -> str:
         "答案图若同时包含答案和解析，source_refs.answer 与 source_refs.solution 都要引用该 part_id。"
         "figure_refs 只能使用给出的 figure_id，不能把整题渲染图当作配图，也不能引用其他题。"
         'options 每项必须是 {"label":"A","text":"选项原文"}；没有选项返回 []。'
+        'figure_refs 每项格式为 {"figure_id":"f0001","source_part_id":"stem","role":"stem"}，必须使用本题列出的 ID。'
+        "role 只能是 stem 或 solution，不能使用 question；公式图片已转为公式文本时不必再列为配图。"
+        "formulas 是公式字符串数组，problems 是问题标记字符串数组；source_refs 各字段是 part_id 字符串数组。"
+        "question_key 和 question_no 使用下方本题身份，不复制 JSON 示例的题号。"
         "返回 JSON："
         '{"question_key":"q0001","question_no":"1","stem_markdown":"...","options":[],"answer":"","solution":"","formulas":[],'
         '"figure_refs":[],"source_refs":{"stem_markdown":["stem"],"options":[],"answer":[],"solution":[],"formulas":[]},"problems":[]}'

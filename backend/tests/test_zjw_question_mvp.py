@@ -322,3 +322,17 @@ def test_labeled_string_options_are_converted_without_guessing():
 def test_visual_prompt_declares_option_element_fields():
     prompt = pipeline._vision_prompt({"question_key": "q0013", "question_no": "13", "parts": [], "figure_assets": []})
     assert '{"label":"A","text":"选项原文"}' in prompt
+
+
+def test_model_figure_ids_use_server_owned_source_mapping():
+    bundle = {"figure_assets": [{"figure_id": "f0001", "source_part_id": "stem"}]}
+    raw = {"figure_refs": ["f0001", {"figure_id": "f0001"}, {"figure_id": "f0001", "source_part_id": "wrong"}, "unknown"]}
+    fixed = pipeline._normalize_model_figures(raw, bundle)
+    assert fixed["figure_refs"][:2] == [{"figure_id": "f0001", "source_part_id": "stem"}] * 2
+    assert fixed["figure_refs"][2:] == raw["figure_refs"][2:]
+
+
+def test_visual_prompt_declares_figure_element_fields():
+    prompt = pipeline._vision_prompt({"question_key": "q0014", "question_no": "14", "parts": [], "figure_assets": []})
+    assert '{"figure_id":"f0001","source_part_id":"stem","role":"stem"}' in prompt
+    assert "role 只能是 stem 或 solution" in prompt
