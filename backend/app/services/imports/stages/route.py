@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
-from app.services.imports.recognition import PIPELINE_MINERU_REGION, pipeline_version
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError
@@ -105,7 +105,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     job = db.get(ImportJob, attempt.job_id, with_for_update=True, populate_existing=True)
     _assert_current(job, attempt)
     candidates = _candidates(db, attempt.job_id)
-    mineru_gate = pipeline_version(job.stage_inputs) == PIPELINE_MINERU_REGION
+    mineru_gate = pipeline_version(job.stage_inputs) in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
     automatic = automatic_review_enabled(job)
     if mineru_gate:
         from app.services.questions.source_review import is_active_candidate
@@ -211,7 +211,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         routing_output["release"] = "pending_question_review"
         review_status = pending_question_review_status(outputs.get("question_review"))
         if review_status == "pending":
-            outputs["question_review"] = {"status": "pending", "policy": "two-human-gates-v1"}
+            outputs["question_review"] = {"status": "pending", "policy": "manual-content-v1" if pipeline_version(job.stage_inputs) == PIPELINE_ZJW_QUESTION else "two-human-gates-v1"}
         job.status = ImportJobStatus.succeeded
     outputs["routing"] = routing_output
     job.stage_outputs = outputs

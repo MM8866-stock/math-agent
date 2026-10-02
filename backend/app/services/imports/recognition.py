@@ -34,6 +34,7 @@ from app.utils.errors import BusinessError, ErrorCode
 PIPELINE_REGION = "region-v1"
 PIPELINE_LEGACY = "legacy_markdown"
 PIPELINE_MINERU_REGION = "mineru-region-v1"
+PIPELINE_ZJW_QUESTION = "zjw-question-llm-v1"
 REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"
@@ -65,7 +66,7 @@ def pipeline_version(stage_inputs: Mapping[str, object] | None) -> str:
     """没有新字段的历史任务继续走整卷 Markdown 流水线。"""
 
     version = (stage_inputs or {}).get("pipeline_version") or PIPELINE_LEGACY
-    if version not in {PIPELINE_LEGACY, *REGION_PIPELINES}:
+    if version not in {PIPELINE_LEGACY, PIPELINE_ZJW_QUESTION, *REGION_PIPELINES}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入流水线版本不受支持，未回退到历史流程")
     return str(version)
 
@@ -113,6 +114,21 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         # 旧快照没有审核方式：缺省仍是双人工门禁，旧任务不因此改变。
         fields["review_mode"] = review_mode
         return deepcopy({**fields, **edition})
+    if version == PIPELINE_ZJW_QUESTION:
+        if payload.get("recognition_mode") != MODE_VISION or (payload.get("review_mode") or REVIEW_MODE_MANUAL) != REVIEW_MODE_MANUAL:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入只支持视觉识别与人工审核")
+        if not isinstance(payload.get("extract_binding"), dict):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入缺少冻结的视觉模型")
+        if "source_edition" not in edition:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
+        return deepcopy({
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "recognition_mode": MODE_VISION,
+            "review_mode": REVIEW_MODE_MANUAL,
+            "extract_binding": payload["extract_binding"],
+            "extract_prompt_version": payload.get("extract_prompt_version") or "zjw-question-vision-v1",
+            **edition,
+        })
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
@@ -164,6 +180,22 @@ async def freeze_region_selection(
             "review_policy": "two-human-gates-v1", "review_mode": review_mode,
             "mineru_config": mineru_config_snapshot(),
             "layout_config": mineru_layout_config(), "layout_binding": layout, "extract_binding": extract,
+            **edition,
+        }
+    if version == PIPELINE_ZJW_QUESTION:
+        if mode not in {None, "", MODE_VISION}:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入只支持视觉识别")
+        if "source_edition" not in edition:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
+        extract = await _freeze_binding(db, VISION_PURPOSE, images=True)
+        if extract.get("supports_images") is not True:
+            raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
+        return {
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "recognition_mode": MODE_VISION,
+            "review_mode": REVIEW_MODE_MANUAL,
+            "extract_binding": extract,
+            "extract_prompt_version": "zjw-question-vision-v1",
             **edition,
         }
     if version == PIPELINE_LEGACY and mode:
@@ -363,7 +395,7 @@ async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None
     return binding
 
 
-async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
+async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:
     """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。"""
 
     layout, layout_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=True)
@@ -399,6 +431,17 @@ async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
         model_limit = parameters.get("max_input_chars") or 24000
         if type(model_limit) is int and model_limit > 0:
             upload_limits["max_layout_input_chars"] = min(upload_limits["max_layout_input_chars"], model_limit)
+    from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+    from app.services.zjw.question_cookie import cookie_availability
+
+    zjw_reason = extract_reason
+    if vision is None or vision.get("supports_images") is not True:
+        zjw_reason = zjw_reason or "视觉识别需要支持图片的模型"
+    try:
+        await freeze_embedding_binding_snapshot(db)
+    except BusinessError:
+        zjw_reason = zjw_reason or "题目向量模型尚未配置或不可用"
+    cookie = cookie_availability(user_id)
     return {
         "pdf_upload_limits": upload_limits,
         "layout": {
@@ -409,6 +452,14 @@ async def describe_recognition_options(db: AsyncSession) -> dict[str, object]:
         },
         "modes": modes,
         "default_mode": available[0] if available else None,
+        "zjw_question": {
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "recognition_mode": MODE_VISION,
+            "available": zjw_reason is None,
+            "reason": zjw_reason,
+            "model_name": (vision or {}).get("model_name"),
+            "cookie_available": cookie.available,
+        },
         "mineru_region": {
             "pipeline_version": PIPELINE_MINERU_REGION,
             "recognition_mode": MODE_VISION,
@@ -469,7 +520,7 @@ async def refresh_region_selection(db: AsyncSession, job) -> bool:
 
     inputs = dict(job.stage_inputs or {})
     mode = inputs.get("recognition_mode")
-    if pipeline_version(inputs) == PIPELINE_MINERU_REGION:
+    if pipeline_version(inputs) in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}:
         # 新版重试保留解析、材料和模型配置；变更模型必须显式重新处理。
         recognition_fields(inputs)
         return False

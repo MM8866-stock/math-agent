@@ -262,6 +262,26 @@ def _mineru_evidence_present(candidate) -> bool:
 
 def _require_mineru_source(db, job, candidate) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if (job.stage_inputs or {}).get("pipeline_version") == "zjw-question-llm-v1":
+        from app.services.questions.source_review import load_current_bundle
+        from app.services.zjw.question_llm import read_zjw_part_bytes
+
+        try:
+            if evidence.get("content_hash") != content_hash_of(candidate):
+                raise ValueError
+            bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+            for part in bundle["parts"]:
+                read_zjw_part_bytes(db, job, bundle, part["part_id"])
+            figures = validate_question_figures_sync(db, candidate.figures, import_job_id=job.id)
+            owned = {item["artifact_id"] for item in figures or []}
+            assets = {str(item.get("artifact_id")) for item in bundle.get("figure_assets") or []}
+            for ref in evidence.get("figure_refs") or []:
+                if str(ref.get("artifact_id")) not in owned & assets:
+                    raise ValueError
+                _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
+        except Exception:
+            raise PublishingError("human approval does not match source materials") from None
+        return
     regions = job.stage_outputs.get("regions") if isinstance(getattr(job, "stage_outputs", None), dict) else None
     if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
         raise PublishingError("human approval does not match confirmed source")
@@ -317,7 +337,7 @@ def _assert_source_asset(db, candidate, ref, bundle_hash) -> None:
     metadata = artifact.artifact_metadata if isinstance(getattr(artifact, "artifact_metadata", None), dict) else {}
     size = getattr(file_rec, "size_bytes", None)
     if (
-        metadata.get("derived_from") != "confirmed_part_png"
+        metadata.get("derived_from") not in {"confirmed_part_png", "zjw_content_asset"}
         or metadata.get("bundle_hash") != bundle_hash
         or not metadata.get("source_part_id")
         or metadata.get("source_part_id") != ref.get("source_part_id")

@@ -1,0 +1,276 @@
+"""逐题简版的离线取材与真实测试库闭环；不调用外站或模型。"""
+import uuid
+from urllib.parse import parse_qs
+
+import fitz
+import httpx
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, QuestionCandidate
+from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, _merge_cookies
+from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
+from app.services.zjw import question_llm as pipeline
+from app.services.questions.source_review import build_source_comparison, load_current_bundle, read_source_material, assert_mineru_actor
+from app.api.dependencies import Identity, UserRole
+from app.utils.errors import BusinessError
+from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+
+URL = "https://zujuan.xkw.com/11p123.html"
+DETAIL = "https://zujuan.xkw.com/11q456.html"
+
+
+def png():
+    doc = fitz.open()
+    page = doc.new_page(width=40, height=40)
+    data = page.get_pixmap().tobytes("png")
+    doc.close()
+    return data
+
+
+class Resolver:
+    async def resolve(self, host, port=443):
+        return ["93.184.216.34"]
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_dynamic_answer_normal_permission_flow(allowed):
+    requests = []
+    def handler(request):
+        requests.append(request)
+        if request.url.path.endswith("check_ques_parse"):
+            assert request.method == "POST"
+            assert parse_qs(request.content.decode()) == {"quesId": ["456"], "bankId": ["11"]}
+            assert "user_token=fake-token" in request.headers["cookie"]
+            assert "challenge=ok" in request.headers["cookie"]
+            return httpx.Response(200, json={"key": "fake-key" if allowed else ""})
+        if request.url.path == "/zujuan-api/base":
+            return httpx.Response(200, text='window.answerAndParse="https://imzujuan.xkw.com/answer";', headers={"content-type": "text/javascript"})
+        assert request.url.host == "imzujuan.xkw.com"
+        assert request.url.path == "/answer/456/11/fake-key"
+        assert "cookie" not in request.headers
+        return httpx.Response(200, content=png(), headers={"content-type": "image/png"})
+    fetcher = QuestionFetcher(transport=httpx.MockTransport(handler), resolver=Resolver())
+    fetcher.page_cookie = "challenge=ok"
+    if allowed:
+        assert fetcher.fetch_answer(DETAIL, "", "user_token=fake-token; bankId=11").startswith(b"\x89PNG")
+        assert len(requests) == 3
+    else:
+        with pytest.raises(ZjwQuestionFetchError, match="source_restricted"):
+            fetcher.fetch_answer(DETAIL, "", "user_token=fake-token; bankId=11")
+        assert len(requests) == 1
+    assert "user_token=original" in _merge_cookies("user_token=original", "user_token=other; challenge=ok")
+
+
+def test_cookie_owner_and_private_mode(monkeypatch, tmp_path):
+    path = tmp_path / "cookie.txt"
+    path.write_text("user_token=fake-token; bankId=11")
+    path.chmod(0o600)
+    monkeypatch.setattr(settings, "ZJW_COOKIE_FILE", str(path))
+    monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", str(USER_ID))
+    assert load_cookie_jar(USER_ID).header_for("zujuan.xkw.com")
+    with pytest.raises(ZjwCookieError):
+        load_cookie_jar(uuid.uuid4())
+    path.chmod(0o644)
+    with pytest.raises(ZjwCookieError):
+        load_cookie_jar(USER_ID)
+
+
+@pytest.fixture
+def db(clean_business_tables, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    with Session(engine, expire_on_commit=False) as session:
+        yield session
+    engine.dispose()
+
+
+def make_job(db):
+    batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    paper = Paper(paper_title="mock paper", subject="math", source_provider="zjw", source_url=URL)
+    db.add_all([batch, paper]); db.flush()
+    job = ImportJob(batch_id=batch.id, paper_id=paper.id, job_type=ImportJobType.initial_import,
+                    current_stage=ImportJobStage.extracting_questions, status=ImportJobStatus.queued,
+                    stage_inputs={"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
+                                  "review_mode": "manual", "extract_binding": {"id": "frozen"},
+                                  "source_edition": "student", "source_url": URL}, stage_states={}, stage_outputs={})
+    db.add(job); db.commit()
+    return job, paper
+
+
+def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
+    job, paper = make_job(db)
+    questions = [{"question_key": f"q{i:04}", "question_no": str(i), "source_order": i,
+                  "content_html": f"<p>{i}. test stem</p>", "content_hash": str(i), "detail_url": DETAIL}
+                 for i in (1, 2)]
+    monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
+    class Fetcher:
+        def fetch_html(self, url, header):
+            assert url == URL and header is None
+            return "<html>mock</html>"
+        def fetch_answer(self, *_):
+            pytest.fail("student must never request answers")
+    calls = []
+    fail = True
+    def extractor(bundle, images):
+        nonlocal fail
+        calls.append(bundle["question_key"])
+        assert all(image.startswith(b"\x89PNG") for image in images)
+        assert len(images) == 1
+        if bundle["question_key"] == "q0002" and fail:
+            fail = False
+            raise ValueError("mock transient")
+        return {"question_key": bundle["question_key"], "stem_markdown": "test stem", "answer": "",
+                "solution": "", "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []}}
+    kwargs = dict(extractor=extractor, fetcher=Fetcher(), renderer=lambda *_args, **_kw: png(), sleeper=lambda _: None)
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+    db.refresh(job)
+    assert job.status == ImportJobStatus.failed, job.error_detail
+    assert list(job.stage_outputs["zjw_questions"]["questions"]) == ["q0001"]
+    assert not list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)))
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert calls == ["q0001", "q0002", "q0002"]
+    rows = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)))
+    assert len(rows) == 2 and paper.current_result_job_id is None
+    candidate = rows[0]
+    bundle = load_current_bundle(db, job, candidate, expected_hash=candidate.split_evidence["bundle_hash"])
+    comparison = build_source_comparison(candidate, job.id, bundle)
+    assert comparison["source_type"] == "zjw_question"
+    assert all(comparison[key] is None for key in ("crop_pdf_path", "crop_pdf_sha256", "region_revision", "bound_region_revision"))
+    assert comparison["parts"][0]["page_no"] is None and comparison["parts"][0]["rect"] is None
+    assert read_source_material(db, job, candidate, kind="part", part_id="stem")[0] == png()
+    with pytest.raises(BusinessError):
+        read_source_material(db, job, candidate, kind="pdf")
+    assert_mineru_actor(db, job, Identity(user_id=USER_ID, role=UserRole.user))
+    assert_mineru_actor(db, job, Identity(user_id=uuid.uuid4(), role=UserRole.admin))
+    with pytest.raises(BusinessError):
+        assert_mineru_actor(db, job, Identity(user_id=uuid.uuid4(), role=UserRole.user))
+    # Route actual persisted candidate vectors, but never call an embedding provider.
+    from app.models import QuestionEmbedding, Question, PaperQuestion
+    from app.services.imports.stages import route
+    from app.tasks.import_pipeline.dispatcher import run_import_job
+    from app.services.questions.publishing import _require_mineru_source
+    _require_mineru_source(db, job, candidate)
+    for row in rows:
+        db.add(QuestionEmbedding(candidate_id=row.id, embedding_model="mock", embedding_dimension=1024,
+            output_dtype="float32", embedding_version="mock-v1", content_hash="a" * 64, embedding=[1.0] + [0.0] * 1023))
+    job.stage_inputs = {**job.stage_inputs, "embedding_binding_snapshot": {"embedding_version": "mock-v1"},
+        "review_policy_snapshot": {"version": 1, "auto_approve_enabled": True,
+            "auto_approve_min_confidence": "0.1", "provisional_min_confidence": "0.1", "random_sample_rate": "0"}}
+    job.stage_states = {**job.stage_states, "embedding": {"status": "succeeded"}}
+    job.current_stage = ImportJobStage.routing
+    db.commit()
+    monkeypatch.setattr(route, "assert_embedding_namespace_readable", lambda *_args: None)
+    monkeypatch.setattr(route, "_matches", lambda *_args, **_kwargs: [])
+    assert run_import_job(db, job.id) is False
+    db.refresh(job); db.refresh(paper)
+    assert job.stage_states["question_review"]["status"] == "pending"
+    assert paper.current_result_job_id is None
+    assert not list(db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)))
+    assert not list(db.scalars(select(Question).where(Question.created_by_job_id == job.id)))
+    candidate.stem_text = "human corrected"
+    candidate.split_evidence = {**candidate.split_evidence, "human_content_edited": True}
+    job.current_stage = ImportJobStage.extracting_questions
+    db.commit()
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+    db.refresh(candidate)
+    assert candidate.stem_text == "human corrected"
+    assert calls == ["q0001", "q0002", "q0002"]
+    job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]["parts"][0]["image_sha256"] = "0" * 64
+    with pytest.raises(BusinessError):
+        load_current_bundle(db, job, candidate, expected_hash=candidate.split_evidence["bundle_hash"])
+
+
+@pytest.mark.asyncio
+async def test_submission_freezes_new_version_and_dispatch_skips_pdf(clean_business_tables, db_session, monkeypatch):
+    from app.services.imports import submission, recognition
+    from app.services.imports.zjw_discovery import DiscoveredPaper
+    from app.tasks.import_pipeline.dispatcher import next_stage, dispatch_decision
+    frozen = {"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
+              "review_mode": "manual", "source_edition": "student", "extract_binding": {"id": "frozen"}}
+    async def freeze(*_args, **_kwargs):
+        return dict(frozen)
+    async def embedding(*_args, **_kwargs):
+        return {"binding_id": "frozen-embedding"}
+    monkeypatch.setattr(submission, "freeze_region_selection", freeze)
+    monkeypatch.setattr(submission, "freeze_embedding_binding_snapshot", embedding)
+    batch = await submission.create_zjw_batch(db_session, urls=[URL], raw_subject="math", normalized_subject="math",
+                                              auto_paginate=False, identity=Identity(user_id=USER_ID, role=UserRole.user),
+                                              pipeline_version=frozen["pipeline_version"], source_edition="student")
+    outcome, job_id = await submission._persist_zjw_paper(db_session, batch_id=batch.id,
+        paper=DiscoveredPaper(URL, URL, "123", "mock", URL), subject="math", identity=None)
+    assert outcome == "created"
+    job = await db_session.get(ImportJob, job_id)
+    assert job.current_stage == ImportJobStage.extracting_questions
+    assert job.stage_inputs["extract_binding"] == frozen["extract_binding"]
+    assert job.stage_inputs["embedding_binding_snapshot"] == {"binding_id": "frozen-embedding"}
+    assert next_stage(None, pipeline=frozen["pipeline_version"]) == "extracting_questions"
+    assert dispatch_decision("extracting_questions", job.stage_inputs, "queued") == "run"
+    assert dispatch_decision("preparing_pdf", job.stage_inputs, "queued") == "fail"
+    assert recognition.pipeline_version({}) == "legacy_markdown"
+    assert next_stage(None) == "preparing_pdf"
+
+
+@pytest.mark.asyncio
+async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypatch):
+    from app.services.imports import recognition, embedding_snapshot
+    from app.services.zjw import question_cookie
+    async def resolve(_db, purpose, **_kwargs):
+        if purpose == recognition.VISION_PURPOSE:
+            return {"supports_images": True, "model_name": "mock-vision"}, None
+        return None, "not configured"
+    async def embedding(_db):
+        return {"binding_id": "frozen"}
+    monkeypatch.setattr(recognition, "_resolve_binding", resolve)
+    monkeypatch.setattr(embedding_snapshot, "freeze_embedding_binding_snapshot", embedding)
+    monkeypatch.setattr(question_cookie, "cookie_availability", lambda _: question_cookie.CookieAvailability(False, "absent"))
+    options = (await recognition.describe_recognition_options(None, USER_ID))["zjw_question"]
+    assert options == {"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
+                       "available": True, "reason": None, "model_name": "mock-vision", "cookie_available": False}
+
+
+def test_annotated_materials_are_local_images(monkeypatch):
+    from app.services.zjw.question_cookie import ZjwCookieJar
+    class Fetcher:
+        def fetch_html(self, url, header):
+            assert url == DETAIL
+            return "<html>authorized</html>"
+        def fetch_answer(self, url, page, header):
+            assert url == DETAIL and header == "user_token=fake"
+            return png()
+    question = {"question_key": "q0001", "question_no": "1", "source_order": 1,
+                "content_html": "<p>stem</p>", "content_hash": "mock", "detail_url": DETAIL}
+    prepared = pipeline._prepare_question(question, edition="annotated", jar=ZjwCookieJar({"zujuan.xkw.com": "user_token=fake"}),
+        fetcher=Fetcher(), renderer=lambda *_args, **_kwargs: png(), cancel_requested=lambda: False)
+    assert len(prepared["images"]) == 2
+    assert [part["role"] for part in prepared["bundle"]["parts"]] == ["question", "answer_solution"]
+    assert prepared["bundle"]["answer_state"] == "selected"
+    assert "user_token" not in str(prepared["bundle"]) and "https://" not in str(prepared["bundle"])
+
+
+def test_real_question_renderer_keeps_javascript_disabled():
+    from app.services.zjw.question_render import render_question_png
+    # Previously hung in addStyleTag when the context disabled JavaScript.
+    image = render_question_png(pipeline._document("<p>1. 求 2 + 2</p>"))
+    pixmap = fitz.Pixmap(image)
+    assert pixmap.width == 1832
+    assert pixmap.height > 0
+
+
+def test_svg_formula_is_normalized_without_losing_transparency():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><path d="M0 0 L80 30" stroke="black"/></svg>'
+    image = pipeline.normalize_png(svg)
+    pixmap = fitz.Pixmap(image)
+    assert image.startswith(b"\x89PNG")
+    assert (pixmap.width, pixmap.height, pixmap.alpha) == (80, 30, 1)
+
+
+def test_oversized_svg_is_rejected_before_rasterizing():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="10000"></svg>'
+    with pytest.raises(pipeline.ImportStageError, match="题目图片无效或过大"):
+        pipeline.normalize_png(svg)

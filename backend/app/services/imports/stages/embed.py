@@ -22,7 +22,7 @@ from app.models import (
     QuestionEmbedding,
 )
 from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
-from app.services.imports.recognition import REGION_PIPELINES, pipeline_version
+from app.services.imports.recognition import REGION_PIPELINES, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
@@ -123,7 +123,7 @@ def candidates_ready(job) -> bool:
     """候选题是否已就绪：旧流水线写在 splitting，先裁题流水线写在 extracting_questions。"""
 
     states = dict(job.stage_states or {})
-    if pipeline_version(job.stage_inputs) in REGION_PIPELINES:
+    if pipeline_version(job.stage_inputs) in {*REGION_PIPELINES, PIPELINE_ZJW_QUESTION}:
         return dict(states.get("extracting_questions") or {}).get("status") == "succeeded"
     return dict(states.get("splitting") or {}).get("status") == "succeeded"
 

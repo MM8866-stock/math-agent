@@ -21,6 +21,7 @@ from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
+    PIPELINE_ZJW_QUESTION,
     REGION_PIPELINES,
     pipeline_version,
     refresh_region_selection,
@@ -58,9 +59,9 @@ async def retry_job(db, *, job_id, identity):
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
     if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
         version = pipeline_version(job.stage_inputs)
-        if version in REGION_PIPELINES:
+        if version in {*REGION_PIPELINES, PIPELINE_ZJW_QUESTION}:
             await refresh_region_selection(db, job)
-        if version != PIPELINE_MINERU_REGION:
+        if version not in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}:
             snapshot = await freeze_embedding_binding_snapshot(db)
             replace_embedding_binding_snapshot(job, snapshot)
         if uses_legacy_markdown(job.stage_inputs) and (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":

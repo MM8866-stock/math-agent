@@ -37,6 +37,7 @@ from app.services.imports.embedding_snapshot import freeze_embedding_binding_sna
 from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.recognition import (
     PIPELINE_LEGACY,
+    PIPELINE_ZJW_QUESTION,
     REVIEW_MODE_MANUAL,
     REVIEW_MODES,
     freeze_region_selection,
@@ -457,6 +458,8 @@ async def submit_local_pdf(
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
+    if pipeline_version == PIPELINE_ZJW_QUESTION:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题组卷网流程只接受组卷网链接")
     selection = await freeze_region_selection(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
         source_edition=source_edition,
@@ -626,6 +629,15 @@ async def create_zjw_batch(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
         source_edition=source_edition,
     )
+    if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        await freeze_embedding_binding_snapshot(db)
+        if source_edition == "annotated":
+            from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
+
+            try:
+                load_cookie_jar(identity.user_id)
+            except ZjwCookieError as exc:
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, exc.reason) from None
     payload_urls = urls if isinstance(urls, str) else list(urls)
     limits = policy.payload_limits()
     source_request_policy = policy.payload_source_request_policy()
@@ -804,7 +816,7 @@ async def _persist_zjw_paper(
         source_url=paper.source_url,
         discovered_from_url=paper.discovered_from_url,
         status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.preparing_pdf,
+        current_stage=ImportJobStage.extracting_questions if resolved == PIPELINE_ZJW_QUESTION else ImportJobStage.preparing_pdf,
         stage_states={},
         stage_inputs=stage_inputs,
         stage_outputs={},

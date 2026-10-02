@@ -149,5 +149,5 @@ def _figure_artifact_visible(artifact, _candidate) -> bool:
         metadata.get("source_part_id")
         and metadata.get("bundle_hash")
         and metadata.get("question_key")
-        and metadata.get("derived_from") == "confirmed_part_png"
+        and metadata.get("derived_from") in {"confirmed_part_png", "zjw_content_asset"}
     )

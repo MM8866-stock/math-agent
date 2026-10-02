@@ -9,7 +9,7 @@ import uuid
 from sqlalchemy import delete
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
-from app.services.imports.recognition import PIPELINE_LEGACY, PIPELINE_MINERU_REGION, PIPELINE_REGION, pipeline_version
+from app.services.imports.recognition import PIPELINE_LEGACY, PIPELINE_MINERU_REGION, PIPELINE_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
@@ -39,6 +39,7 @@ _MINERU_REGION_ORDER = (
     "deduplicating",
     "routing",
 )
+_ZJW_QUESTION_ORDER = ("extracting_questions", "embedding", "deduplicating", "routing")
 _RUNNERS = {
     "preparing_pdf": prepare_standard_pdf,
     "mineru": run_mineru,
@@ -65,6 +66,8 @@ def next_stage(stage: str | None, *, status: str | None = None, pipeline: str | 
         order = _MINERU_REGION_ORDER
     elif version == PIPELINE_REGION:
         order = _REGION_ORDER
+    elif version == PIPELINE_ZJW_QUESTION:
+        order = _ZJW_QUESTION_ORDER
     else:
         order = STAGE_ORDER
     if stage is None:
@@ -89,6 +92,8 @@ def dispatch_decision(stage: str | None, stage_inputs, status: str | None) -> st
         allowed = _MINERU_REGION_ORDER
     elif version == PIPELINE_REGION:
         allowed = _REGION_ORDER
+    elif version == PIPELINE_ZJW_QUESTION:
+        allowed = _ZJW_QUESTION_ORDER
     else:
         allowed = STAGE_ORDER
     if current not in allowed or (current not in _RUNNERS and current != "deduplicating"):
@@ -143,7 +148,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         db.commit()
         return False
     if (
-        version == PIPELINE_MINERU_REGION
+        version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
         and job.current_stage == ImportJobStage.routing
         and routing_status == "awaiting_human_review"
     ):
@@ -151,7 +156,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         db.commit()
         return False
     if (
-        version == PIPELINE_MINERU_REGION
+        version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
         and job.current_stage is not None
         and job.current_stage.value == previous_stage
         and job.status == previous_status
@@ -177,7 +182,7 @@ def _finalize(db, job):
     except BusinessError:
         _fail_route(db, job)
         return
-    if version == PIPELINE_MINERU_REGION:
+    if version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}:
         _record_question_review(db, job)
         return
     paper = db.get(Paper, job.paper_id, with_for_update=True)

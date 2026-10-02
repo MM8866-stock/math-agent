@@ -1,0 +1,690 @@
+"""组卷网逐题视觉识别。材料进任务阶段缓存，不走整卷 PDF。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import json
+import os
+import random
+import uuid
+from urllib.parse import urljoin, urlsplit
+
+import fitz
+from bs4 import BeautifulSoup
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import (
+    AuditEvent,
+    CandidateStatus,
+    File,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    QuestionCandidate,
+    QuestionType,
+)
+from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
+from app.services.imports.limits import MAX_ASSET_BYTES
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
+from app.services.imports.stages.extract import (
+    ATTEMPT_LEASE_SECONDS,
+    validate_visual_result,
+)
+from app.services.imports.stages.layout import _json_content, _run_async
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
+from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.normalization import strip_original_question_no
+from app.services.questions.source_review import candidate_content_hash, plan_candidate_release
+from app.services.settings.model_providers import get_model_http_gateway
+from app.services.zjw.html_sanitizer import sanitize_html_fragment
+from app.services.zjw.parser import parse_zjw_html
+from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar, load_cookie_jar
+from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
+from app.services.zjw.question_render import render_question_png
+from app.services.zjw.restrictions import restriction_reason_from_html
+from app.services.imports.stages.extract import safe_extract_error
+
+
+_PNG = b"\x89PNG\r\n\x1a\n"
+_PROMPT = "zjw-question-vision-v1"
+_PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
+
+
+def run_zjw_question_extract(db: Session, job_id: uuid.UUID, *, extractor=None, fetcher=None, renderer=None, sleeper=None) -> None:
+    """按题取材并识别。成功题写入阶段缓存，失败不发布半份候选。"""
+
+    claimed = _claim(db, job_id)
+    if claimed is None:
+        return
+    token = claimed["token"]
+    try:
+        _run(db, job_id, token, extractor=extractor, fetcher=fetcher, renderer=renderer, sleeper=sleeper or time_sleep)
+    except ImportStageSuperseded:
+        db.rollback()
+        return
+    except ImportStageError as exc:
+        _fail(db, job_id, token, exc.code, safe_extract_error(exc), exc.retryable)
+    except Exception as exc:
+        _fail(db, job_id, token, "ZJW_QUESTION_FAILED", safe_extract_error(exc), True)
+
+
+def answer_image_urls(html: str, page_url: str) -> list[str]:
+    soup = BeautifulSoup(html or "", "html.parser")
+    nodes = []
+    for selector in (".item.answer img", ".item.analysis img", ".item.analyze img", ".exam-item__opt .answer img", ".exam-item__opt .analysis img"):
+        nodes.extend(soup.select(selector))
+    urls = []
+    for node in nodes:
+        src = node.get("src")
+        if not isinstance(src, str) or not src.strip():
+            continue
+        absolute = urljoin(page_url, src.strip())
+        if absolute not in urls:
+            urls.append(absolute)
+    return urls
+
+
+def merge_pngs(images: list[bytes]) -> bytes:
+    if not images or any(not item.startswith(_PNG) or len(item) > MAX_ASSET_BYTES for item in images):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "答案图片无效", retryable=True)
+    if len(images) == 1:
+        return images[0]
+    pixmaps = [fitz.Pixmap(item) for item in images]
+    width = max(item.width for item in pixmaps)
+    height = sum(item.height for item in pixmaps)
+    document = fitz.open()
+    try:
+        page = document.new_page(width=width, height=height)
+        top = 0
+        for image, pixmap in zip(images, pixmaps):
+            page.insert_image(fitz.Rect(0, top, pixmap.width, top + pixmap.height), stream=image)
+            top += pixmap.height
+        rendered = page.get_pixmap(alpha=False).tobytes("png")
+    finally:
+        document.close()
+    if len(rendered) > MAX_ASSET_BYTES or not rendered.startswith(_PNG):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "答案图片无效", retryable=True)
+    return rendered
+
+
+def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
+    job = _locked(db, job_id, token)
+    edition = (job.stage_inputs or {}).get("source_edition")
+    source_url = (job.stage_inputs or {}).get("source_url")
+    if edition not in {"student", "annotated"} or not isinstance(source_url, str):
+        raise ImportStageError("ZJW_SOURCE_INVALID", "逐题导入缺少原卷版本或地址", retryable=False)
+    fetcher = fetcher or QuestionFetcher()
+    policy = _policy(job)
+    jar = _cookie_for(db, job) if edition == "annotated" else None
+    _set_substage(db, job, token, "collecting")
+    db.commit()
+    _pause(policy, sleeper, first=True)
+    paper_html = _fetch_page(fetcher, source_url, jar)
+    _ensure_not_restricted(paper_html)
+    questions = _questions(paper_html, source_url)
+    results = []
+    calls = 0
+    for index, question in enumerate(questions, start=1):
+        job = _locked(db, job_id, token)
+        cached = _cached(job, question)
+        if cached is not None:
+            results.append(cached)
+            db.rollback()
+            continue
+        protected = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)).all())
+        if any(_protected(row) and (row.split_evidence or {}).get("question_key") == question["question_key"] for row in protected):
+            raise ImportStageError("ZJW_SOURCE_CHANGED", "来源发生变化；已有人工内容保持不变，请新建导入", retryable=False)
+        db.rollback()
+        if index > 1 or edition == "annotated":
+            _pause(policy, sleeper, first=False)
+        prepared = _prepare_question(question, edition=edition, jar=jar, fetcher=fetcher, renderer=renderer or render_question_png, cancel_requested=lambda: _cancel_requested(db, job_id))
+        job = _locked(db, job_id, token)
+        _set_substage(db, job, token, "recognizing")
+        db.commit()
+        try:
+            raw = extractor(prepared["bundle"], prepared["images"]) if extractor is not None else _run_async(_vision(db, job_id, prepared))
+            result = validate_visual_result(prepared["bundle"], raw, source_order=question["source_order"], source_edition=edition)
+        except ImportStageError:
+            raise
+        except Exception as exc:
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
+        result = _with_fingerprint(result, prepared, job.stage_inputs or {})
+        calls += 1
+        _save_question(db, job_id, token, question["question_key"], prepared, result)
+        results.append(result)
+    _publish(db, job_id, token, results, calls)
+
+
+def _questions(html: str, source_url: str) -> list[dict]:
+    parsed = parse_zjw_html(html, source_url=source_url)
+    soup = BeautifulSoup(html, "html.parser")
+    nodes = [node for node in soup.select("section.exam-list .tk-quest-item.quesroot")]
+    if not parsed.questions or "no_question_dom" in parsed.quality_flags:
+        raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定题目边界", retryable=False)
+    if nodes and len(nodes) != len(parsed.questions):
+        raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定题目边界", retryable=False)
+    questions = []
+    for index, question in enumerate(parsed.questions):
+        if len(parsed.questions) > 80:
+            raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "题目数量超出逐题导入上限", retryable=False)
+        if not (question.content_html or "").strip():
+            raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定题目边界", retryable=False)
+        node = nodes[index] if nodes else None
+        detail = _detail_url(node, source_url) if node is not None else None
+        questions.append({
+            "question_key": f"q{question.source_order:04d}",
+            "source_order": question.source_order,
+            "question_no": question.question_no,
+            "content_html": question.content_html,
+            "content_hash": question.dom_hash,
+            "detail_url": detail,
+        })
+    return questions
+
+
+def _detail_url(node, source_url: str) -> str | None:
+    link = node.select_one("a[data-btn-type='quesDetail'][href]")
+    href = link.get("href") if link is not None else None
+    if not isinstance(href, str) or not href.strip():
+        bank = node.get("bankid")
+        question_id = node.get("questionid")
+        if not bank or not question_id:
+            return None
+        href = f"/{bank}q{question_id}.html"
+    absolute = urljoin(source_url, href.strip())
+    host = (urlsplit(absolute).hostname or "").lower()
+    if host != "zujuan.xkw.com":
+        return None
+    return absolute
+
+
+def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_requested) -> dict:
+    sanitized = sanitize_html_fragment(question["content_html"], base_url="https://zujuan.xkw.com/")
+    if "data-zjw-missing-asset" in sanitized.html:
+        raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目包含无法安全获取的图片", retryable=False)
+    assets = []
+    localized = BeautifulSoup(sanitized.html, "html.parser")
+    for index, node in enumerate(localized.select("img[src]"), start=1):
+        if cancel_requested():
+            raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+        image = _fetch_image(fetcher, urljoin("https://zujuan.xkw.com/", node["src"]), jar)
+        digest = hashlib.sha256(image).hexdigest()
+        node["src"] = "data:image/png;base64," + _b64(image)
+        assets.append({"figure_id": f"f{index:04d}", "source_part_id": "stem", "sha256": digest, "image": image, "kind": "content_asset"})
+    html = str(localized)
+    if cancel_requested():
+        raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+    stem_png = renderer(_document(html), cancel_requested=cancel_requested)
+    if not stem_png.startswith(_PNG):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目渲染结果不是 PNG", retryable=True)
+    parts = [_part("stem", "question", stem_png)]
+    answer_state = "not_selected"
+    solution_state = "not_selected"
+    if edition == "annotated":
+        if not question["detail_url"]:
+            raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定对应单题答案页", retryable=False)
+        if cancel_requested():
+            raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+        page = _fetch_page(fetcher, question["detail_url"], jar)
+        _ensure_not_restricted(page)
+        try:
+            header = jar.header_for("zujuan.xkw.com") if jar else None
+            answer = fetcher.fetch_answer(question["detail_url"], page, header)
+            merged = normalize_png(answer)
+        except ZjwQuestionFetchError as exc:
+            restricted = exc.code == "source_restricted"
+            raise ImportStageError("ZJW_SOURCE_RESTRICTED" if restricted else "ZJW_ASSET_UNAVAILABLE",
+                                   "答案权限不足，未继续采集" if restricted else "答案图片无法安全下载",
+                                   retryable=not restricted) from None
+        parts.append(_part("answer", "answer_solution", merged))
+        answer_state = "selected"
+        solution_state = "selected"
+    bundle = _bundle(question, parts, assets, answer_state, solution_state)
+    return {"bundle": bundle, "images": [part.pop("_bytes") for part in parts], "assets": assets, "content_hash": question["content_hash"]}
+
+
+def _bundle(question, parts, assets, answer_state, solution_state) -> dict:
+    public_parts = [{key: value for key, value in part.items() if key != "_bytes"} for part in parts]
+    public_assets = [{"figure_id": item["figure_id"], "source_part_id": item["source_part_id"], "sha256": item["sha256"], "kind": item["kind"]} for item in assets]
+    bundle = {
+        "source_type": "zjw_question",
+        "question_key": question["question_key"],
+        "question_no": question["question_no"],
+        "parts": public_parts,
+        "figure_assets": public_assets,
+        "answer_state": answer_state,
+        "solution_state": solution_state,
+        "crop_pdf_sha256": None,
+        "region_revision": None,
+    }
+    bundle["bundle_hash"] = zjw_bundle_hash(bundle)
+    return bundle
+
+
+def zjw_bundle_hash(bundle: dict) -> str:
+    return hashlib.sha256(_canonical({
+        "source_type": "zjw_question", "question_key": bundle["question_key"],
+        "question_no": bundle.get("question_no"),
+        "answer_state": bundle["answer_state"], "solution_state": bundle["solution_state"],
+        "figure_assets": [{k: item[k] for k in ("figure_id", "source_part_id", "sha256", "kind")} for item in bundle["figure_assets"]],
+        "parts": [{k: item[k] for k in ("image_sha256", "part_id", "role")} for item in bundle["parts"]],
+    }).encode()).hexdigest()
+
+
+def _part(part_id: str, role: str, content: bytes) -> dict:
+    return {"part_id": part_id, "role": role, "page_no": None, "rect": None, "image_sha256": hashlib.sha256(content).hexdigest(), "kind": "question_render" if role == "question" else "answer_render", "_bytes": content}
+
+
+def _input_fingerprint(bundle, content_hash, inputs):
+    return hashlib.sha256(_canonical({
+        "bundle_hash": bundle["bundle_hash"], "content_hash": content_hash,
+        "prompt": inputs.get("extract_prompt_version") or _PROMPT,
+        "binding": inputs.get("extract_binding"), "edition": inputs.get("source_edition"),
+    }).encode()).hexdigest()
+
+
+def _with_fingerprint(result: dict, prepared: dict, inputs) -> dict:
+    result = dict(result)
+    result["input_fingerprint"] = _input_fingerprint(prepared["bundle"], prepared["content_hash"], inputs)
+    result["content_source_hash"] = prepared["content_hash"]
+    return result
+
+
+def _vision_prompt(bundle: dict) -> str:
+    lines = [f"question_key: {bundle['question_key']}", f"question_no: {bundle.get('question_no') or ''}"]
+    lines.extend(f"part_id: {part['part_id']} role: {part['role']}" for part in bundle["parts"])
+    lines.extend(f"figure_id: {item['figure_id']} source_part_id: {item['source_part_id']}" for item in bundle["figure_assets"])
+    return (
+        "下面按顺序是同一道题的题干渲染图和答案原图。只转写图片中可见内容。"
+        "没有文字的图片仍然是有效题目，不要当成缺失。公式用 $...$。"
+        "答案图若同时包含答案和解析，source_refs.answer 与 source_refs.solution 都要引用该 part_id。"
+        "figure_refs 只能使用给出的 figure_id，不能把整题渲染图当作配图，也不能引用其他题。"
+        "返回 JSON："
+        '{"question_key":"q0001","question_no":"1","stem_markdown":"...","options":[],"answer":"","solution":"","formulas":[],'
+        '"figure_refs":[],"source_refs":{"stem_markdown":["stem"],"options":[],"answer":[],"solution":[],"formulas":[]},"problems":[]}'
+        "\n" + "\n".join(lines)
+    )
+
+
+async def _vision(db, job_id, prepared) -> dict:
+    job = db.get(ImportJob, job_id)
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
+    content: list[dict] = [{"type": "text", "text": _vision_prompt(prepared["bundle"])}]
+    for image in prepared["images"]:
+        content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + _b64(image)}})
+    payload = await get_model_http_gateway().chat(
+        api_url=model.api_url, api_key=model.api_key, model=model.model_name,
+        messages=[{"role": "user", "content": content}], temperature=0, top_p=1,
+        max_output_tokens=model.max_output_tokens, response_format="json_object",
+        api_path=model.api_path, timeout_seconds=model.timeout_seconds,
+        api_style=model.api_style, custom_headers=model.custom_headers,
+    )
+    return _json_content(payload)
+
+
+def _publish(db, job_id, token, results, calls) -> None:
+    job = _locked(db, job_id, token)
+    existing = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)).all())
+    actions = plan_candidate_release(existing, results)
+    if any(action["op"] == "supersede" and _protected(action["candidate"]) for action in actions):
+        raise ImportStageError("ZJW_SOURCE_CHANGED", "已有人工内容保持不变，请新建导入", retryable=False)
+    temporary = max([1_000_000_000, *(row.source_order for row in existing)], default=1_000_000_000)
+    for action in actions:
+        if action["op"] == "supersede":
+            from app.services.imports.stages.extract import _supersede_candidate
+
+            _supersede_candidate(action["candidate"], action["source_order"])
+        elif action["op"] == "keep" and action["candidate"].source_order != action["result"]["source_order"]:
+            temporary += 1
+            action["candidate"].source_order = temporary
+    db.flush()
+    for action in actions:
+        if action["op"] == "insert":
+            _insert_candidate(db, job, action["result"])
+        elif action["op"] == "keep":
+            action["candidate"].source_order = action["result"]["source_order"]
+    changed = any(action["op"] != "keep" for action in actions)
+    state = dict((job.stage_states or {}).get("extracting_questions") or {})
+    states = dict(job.stage_states or {})
+    states["extracting_questions"] = {**state, "status": "succeeded", "substage": "recognized", "progress": 1, "question_count": len(results), "error": None}
+    for stale in ("embedding", "deduplicating", "routing"):
+        if changed:
+            states.pop(stale, None)
+    job.stage_states = states
+    job.current_stage = ImportJobStage.embedding
+    job.status = ImportJobStatus.running
+    job.progress = max(job.progress or Decimal("0"), Decimal("0.5500"))
+    job.error_code = None
+    job.error_detail = None
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.questions_extracted", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"question_count": len(results), "pipeline_version": PIPELINE_ZJW_QUESTION, "model_calls": calls}))
+    db.commit()
+
+
+def _insert_candidate(db, job, result: dict) -> None:
+    question_type = QuestionType.choice if result["options"] else QuestionType.subjective
+    options_json = {"options": result["options"]} if result["options"] else None
+    formulas = {"items": result["formulas"]} if result["formulas"] else None
+    stem = strip_original_question_no(result["stem_markdown"], result["question_no"])
+    candidate = QuestionCandidate(
+        import_job_id=job.id, source_order=result["source_order"], question_no=result["question_no"],
+        page_range=None, split_evidence={}, question_type=question_type, stem_text=stem,
+        options_json=options_json, answer_text=result["answer"] or None, solution_text=result["solution"] or None,
+        formulas=formulas, figures=None,
+        content_fingerprint=question_fingerprint({"question_type": question_type, "stem_text": stem, "options_json": options_json, "formulas": formulas}),
+        confidence=Decimal("0.4000") if result["problems"] else Decimal("0.8000"),
+        hard_gate_failed=bool(result["problems"]), status=CandidateStatus.review_required,
+        splitting_metrics={"recognition_mode": "vision_llm", "problems": result["problems"]},
+    )
+    db.add(candidate)
+    db.flush()
+    figures = []
+    for ref in result["figure_refs"]:
+        if ref.get("artifact_id") and ref.get("kind") != "question_render":
+            figures.append({"artifact_id": str(ref["artifact_id"]), "path": f"/api/v1/question-candidates/{candidate.id}/figures/{ref['artifact_id']}", "role": ref.get("role") or "stem"})
+    candidate.figures = figures or None
+    evidence = {
+        "pipeline_version": PIPELINE_ZJW_QUESTION,
+        "source_type": "zjw_question",
+        "question_key": result["question_key"],
+        "bundle_hash": result["bundle_hash"],
+        "content_hash": candidate_content_hash(question_type=question_type, stem_text=stem, options_json=options_json, answer_text=candidate.answer_text, solution_text=candidate.solution_text, formulas=formulas, figures=figures),
+        "input_fingerprint": result["input_fingerprint"],
+        "question_key_scope": result["question_key"],
+        "source_refs": result["source_refs"],
+        "part_refs": result["part_refs"],
+        "materials": result["materials"],
+        "figure_refs": result["figure_refs"],
+        "answer_state": result["answer_state"],
+        "solution_state": result["solution_state"],
+        "problems": result["problems"],
+        "region_revision": None,
+        "bound_region_revision": None,
+    }
+    candidate.split_evidence = evidence
+
+
+
+
+def _save_question(db, job_id, token, key, prepared, result) -> None:
+    job = _locked(db, job_id, token)
+    bundle = json.loads(json.dumps(prepared["bundle"]))
+    image_ids = []
+    for part, content in zip(bundle["parts"], prepared["images"]):
+        artifact = _persist_png(db, job, content, version=f"zjw-{key}-{part['part_id']}-{part['image_sha256'][:16]}", metadata={"question_key": key, "part_id": part["part_id"], "kind": part.get("kind"), "bundle_hash": bundle["bundle_hash"]})
+        part["image_artifact_id"] = str(artifact.id)
+        image_ids.append(str(artifact.id))
+    for asset in bundle["figure_assets"]:
+        raw = next(item["image"] for item in prepared["assets"] if item["figure_id"] == asset["figure_id"])
+        artifact = _persist_png(db, job, raw, version=f"zjw-{key}-{asset['figure_id']}-{asset['sha256'][:16]}", metadata={"question_key": key, "figure_id": asset["figure_id"], "source_part_id": asset["source_part_id"], "kind": "content_asset", "derived_from": "zjw_content_asset", "bundle_hash": bundle["bundle_hash"]}, artifact_type="question_figure")
+        asset["artifact_id"] = str(artifact.id)
+        for ref in result["figure_refs"]:
+            if ref.get("figure_id") == asset["figure_id"]:
+                ref["artifact_id"] = str(artifact.id)
+    if all(ref.get("artifact_id") for ref in result["figure_refs"]):
+        result["problems"] = [p for p in result["problems"] if p != "figure_asset_missing"]
+    result["materials"] = {"crop_pdf_sha256": None, "image_artifact_ids": image_ids, "image_sha256": [part["image_sha256"] for part in bundle["parts"]]}
+    outputs = dict(job.stage_outputs or {})
+    store = dict(outputs.get("zjw_questions") or {})
+    questions = dict(store.get("questions") or {})
+    questions[key] = {"bundle": bundle, "result": _public_result(result)}
+    outputs["zjw_questions"] = {"schema": PIPELINE_ZJW_QUESTION, "questions": questions}
+    job.stage_outputs = outputs
+    states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    progress = dict(state.get("questions") or {})
+    progress[key] = {"status": "succeeded", "substage": "recognized", "bundle_hash": bundle["bundle_hash"], "input_fingerprint": result["input_fingerprint"], "content_hash": prepared["content_hash"]}
+    state.update({"status": "running", "substage": "recognizing", "questions": progress, "model_calls": int(state.get("model_calls") or 0) + 1, "attempt_token": token, "attempt_expires_at": _expiry()})
+    states["extracting_questions"] = state
+    job.stage_states = states
+    db.commit()
+
+
+def _persist_png(db, job, content: bytes, *, version: str, metadata: dict, artifact_type="zjw_question_image"):
+    stored = store_binary_asset(content, suffix=".png", filename=f"{version}.png", mime_type="image/png", max_bytes=MAX_ASSET_BYTES)
+    file_rec = File(storage_key=stored.storage_key, original_filename=stored.original_filename, mime_type="image/png", size_bytes=stored.size_bytes, sha256=stored.sha256, file_type="zjw_question_image")
+    db.add(file_rec)
+    db.flush()
+    return get_or_create_artifact(db, job.id, artifact_type, version, file_id=file_rec.id, stage=ImportJobStage.extracting_questions, checksum=stored.sha256, artifact_metadata=metadata)
+
+
+def read_zjw_part_bytes(db: Session, job: ImportJob, bundle: dict, part_id: str) -> bytes:
+    parts = [part for part in bundle.get("parts") or [] if isinstance(part, dict)]
+    selected = next((part for part in parts if part.get("part_id") == part_id), None)
+    if selected is None:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段不存在", retryable=False)
+    artifact_id = selected.get("image_artifact_id")
+    from app.models import ProcessingArtifact
+
+    artifact = db.get(ProcessingArtifact, uuid.UUID(str(artifact_id)))
+    if artifact is None or artifact.import_job_id != job.id or artifact.artifact_type != "zjw_question_image":
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段不存在", retryable=False)
+    file_rec = db.get(File, artifact.file_id)
+    metadata = artifact.artifact_metadata or {}
+    if metadata.get("question_key") != bundle.get("question_key") or metadata.get("part_id") != part_id or metadata.get("bundle_hash") != bundle.get("bundle_hash"):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段归属不一致", retryable=False)
+    fd = _open_file_record(file_rec)
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        content = os.read(fd, MAX_ASSET_BYTES + 1)
+    finally:
+        os.close(fd)
+    if not content.startswith(_PNG) or len(content) > MAX_ASSET_BYTES or hashlib.sha256(content).hexdigest() != selected.get("image_sha256") or artifact.checksum != file_rec.sha256:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段摘要不一致", retryable=False)
+    return content
+
+
+def _cached(job, question) -> dict | None:
+    progress = ((job.stage_states or {}).get("extracting_questions") or {}).get("questions") or {}
+    saved = progress.get(question["question_key"]) or {}
+    entry = (((job.stage_outputs or {}).get("zjw_questions") or {}).get("questions") or {}).get(question["question_key"]) or {}
+    if saved.get("status") != "succeeded" or saved.get("content_hash") != question["content_hash"]:
+        return None
+    result = entry.get("result")
+    bundle = entry.get("bundle")
+    if not isinstance(result, dict) or not isinstance(bundle, dict):
+        return None
+    if result.get("input_fingerprint") != _input_fingerprint(bundle, question["content_hash"], job.stage_inputs or {}):
+        return None
+    return dict(result)
+
+
+def _protected(candidate) -> bool:
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    return bool(evidence.get("human_content_edited") or evidence.get("human_approval") or evidence.get("system_approval") or candidate.reviewed_by or candidate.reviewed_at)
+
+
+
+def _claim(db, job_id):
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if job is None or (job.stage_inputs or {}).get("pipeline_version") != PIPELINE_ZJW_QUESTION:
+        db.commit()
+        return None
+    if job.cancel_requested:
+        job.status = ImportJobStatus.cancelled
+        job.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        return None
+    if job.current_stage != ImportJobStage.extracting_questions:
+        db.commit()
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已不再适用", retryable=False)
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    current = dict(states.get("extracting_questions") or {})
+    if current.get("status") == "running" and current.get("attempt_token") and not _lease_expired(current, now):
+        db.commit()
+        return None
+    token = str(uuid.uuid4())
+    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_token": token, "attempt_expires_at": _expiry(now), "error": None}
+    job.stage_states = states
+    job.status = ImportJobStatus.running
+    db.commit()
+    return {"job_id": job_id, "token": token}
+
+
+def _locked(db, job_id, token):
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    state = dict((job.stage_states or {}).get("extracting_questions") or {}) if job is not None else {}
+    if job is None or state.get("attempt_token") != token:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    if job.cancel_requested or job.status == ImportJobStatus.cancelled:
+        job.status = ImportJobStatus.cancelled
+        job.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+    return job
+
+
+def _cancel_requested(db, job_id) -> bool:
+    job = db.get(ImportJob, job_id)
+    return bool(job is not None and (job.cancel_requested or job.status == ImportJobStatus.cancelled))
+
+
+def _set_substage(db, job, token, substage: str) -> None:
+    states = dict(job.stage_states or {})
+    state = dict(states.get("extracting_questions") or {})
+    if state.get("attempt_token") != token:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
+    state["substage"] = substage
+    state["attempt_expires_at"] = _expiry()
+    states["extracting_questions"] = state
+    job.stage_states = states
+
+
+def _fail(db, job_id, token, code, message, retryable) -> None:
+    db.rollback()
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    state = dict((job.stage_states or {}).get("extracting_questions") or {}) if job is not None else {}
+    if job is None or state.get("attempt_token") != token:
+        db.rollback()
+        return
+    states = dict(job.stage_states or {})
+    states["extracting_questions"] = {**state, "status": "failed", "error": {"code": code, "message": message, "retryable": retryable}}
+    job.stage_states = states
+    job.status = ImportJobStatus.failed
+    job.current_stage = ImportJobStage.extracting_questions
+    job.error_code = str(code)[:64]
+    job.error_detail = {"message": message, "retryable": retryable}
+    job.finished_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def _cookie_for(db, job) -> ZjwCookieJar:
+    batch = db.get(ImportBatch, job.batch_id)
+    owner = getattr(batch, "created_by", None)
+    try:
+        return load_cookie_jar(owner)
+    except ZjwCookieError as exc:
+        raise ImportStageError("ZJW_COOKIE_UNAVAILABLE", exc.reason, retryable=False) from exc
+
+
+def _fetch_page(fetcher, url: str, jar: ZjwCookieJar | None) -> str:
+    header = jar.header_for(urlsplit(url).hostname or "") if jar is not None else None
+    try:
+        return fetcher.fetch_html(url, header)
+    except ZjwQuestionFetchError as exc:
+        restricted = exc.code == "source_restricted"
+        raise ImportStageError("ZJW_SOURCE_RESTRICTED" if restricted else "ZJW_FETCH_FAILED", "来源需要授权" if restricted else "来源获取失败", retryable=not restricted) from None
+
+
+def _fetch_image(fetcher, url: str, jar: ZjwCookieJar | None) -> bytes:
+    header = jar.header_for(urlsplit(url).hostname or "") if jar is not None else None
+    try:
+        content = fetcher.fetch_image(url, header)
+    except ImportStageError:
+        raise
+    except Exception as exc:
+        raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目图片无法安全下载", retryable=True) from exc
+    return normalize_png(content)
+
+
+def normalize_png(content: bytes) -> bytes:
+    try:
+        if not isinstance(content, bytes) or len(content) > MAX_ASSET_BYTES:
+            raise ValueError
+        if b"<svg" in content[:1024].lower():
+            with fitz.open(stream=content, filetype="svg") as document:
+                page = document[0]
+                if page.rect.width * page.rect.height > 8_000_000:
+                    raise ValueError
+                pixmap = page.get_pixmap(alpha=True)
+        else:
+            pixmap = fitz.Pixmap(content)
+        if pixmap.width * pixmap.height > 8_000_000:
+            raise ValueError
+        rendered = pixmap.tobytes("png")
+        if len(rendered) > MAX_ASSET_BYTES:
+            raise ValueError
+        return rendered
+    except Exception:
+        raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目图片无效或过大", retryable=True) from None
+
+
+def _ensure_not_restricted(html: str) -> None:
+    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+    reason = restriction_reason_from_html(text, html)
+    if reason or (not BeautifulSoup(html, "html.parser").select(".exam-item__cnt, .zjw-question") and any(marker in text for marker in _PAYWALL)):
+        raise ImportStageError("ZJW_SOURCE_RESTRICTED", "组卷网页面需要登录、验证码或付费权限，未继续采集", retryable=False)
+
+
+def _policy(job) -> dict:
+    policy = (job.stage_inputs or {}).get("source_request_policy")
+    if not isinstance(policy, dict):
+        return {"min_seconds": 10, "max_seconds": 20}
+    return {"min_seconds": int(policy["min_seconds"]), "max_seconds": int(policy["max_seconds"])}
+
+
+def _pause(policy, sleeper, *, first: bool) -> None:
+    if first:
+        return
+    low = int(policy["min_seconds"])
+    high = int(policy["max_seconds"])
+    sleeper(random.randint(min(low, high), max(low, high)))
+
+
+def time_sleep(seconds: int) -> None:
+    import time
+
+    time.sleep(seconds)
+
+
+def _document(fragment: str) -> str:
+    return (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>"
+        f"<div class=\"question-preview\">{fragment}</div></body></html>"
+    )
+
+
+def _b64(content: bytes) -> str:
+    import base64
+
+    return base64.b64encode(content).decode("ascii")
+
+
+def _canonical(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _public_result(result: dict) -> dict:
+    return {key: value for key, value in result.items() if key != "images"}
+
+
+def _expiry(now: datetime | None = None) -> str:
+    current = now or datetime.now(timezone.utc)
+    return (current + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat()
+
+
+def _lease_expired(state: dict, now: datetime) -> bool:
+    raw = state.get("attempt_expires_at")
+    if not isinstance(raw, str):
+        return True
+    try:
+        expires = datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires <= now

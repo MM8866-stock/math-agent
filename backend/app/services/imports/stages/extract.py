@@ -62,6 +62,14 @@ _MINERU_EXTRACT_SCHEMA = (
 def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) -> None:
     """逐题识别。任一题失败只保留该题错误，不发布半份候选题。"""
 
+    from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+
+    current = db.get(ImportJob, job_id, populate_existing=True)
+    if current is not None and pipeline_version(current.stage_inputs) == PIPELINE_ZJW_QUESTION:
+        from app.services.zjw.question_llm import run_zjw_question_extract
+
+        run_zjw_question_extract(db, job_id, extractor=extractor)
+        return
     attempt = _claim(db, job_id)
     if attempt is None:
         return

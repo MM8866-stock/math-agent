@@ -130,7 +130,7 @@ async def get_recognition_options(
 
     from app.services.imports.recognition import describe_recognition_options
 
-    return await describe_recognition_options(db)
+    return await describe_recognition_options(db, user_id=identity.user_id)
 
 
 @router.get("/{job_id}")

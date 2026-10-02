@@ -220,7 +220,7 @@ def _figure_artifact_allowed(artifact_type, mime_type, metadata, *, row_job_id, 
         metadata.get("source_part_id")
         and metadata.get("bundle_hash")
         and metadata.get("question_key")
-        and metadata.get("derived_from") == "confirmed_part_png"
+        and metadata.get("derived_from") in {"confirmed_part_png", "zjw_content_asset"}
     )
 
 

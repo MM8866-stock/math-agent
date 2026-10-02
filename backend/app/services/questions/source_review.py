@@ -32,7 +32,7 @@ from app.models import (
 )
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
-from app.services.imports.recognition import PIPELINE_MINERU_REGION
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -55,14 +55,16 @@ _STRUCTURAL_FIELDS = frozenset(
 
 
 def is_mineru_region_job(stage_inputs: object) -> bool:
-    return isinstance(stage_inputs, dict) and stage_inputs.get("pipeline_version") == PIPELINE_MINERU_REGION
+    # Compatibility name: both paths reuse the existing private content review,
+    # but only mineru-region-v1 has the separate region-confirmation gate.
+    return isinstance(stage_inputs, dict) and stage_inputs.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
 
 
 def is_mineru_region_candidate(candidate: object) -> bool:
     evidence = getattr(candidate, "split_evidence", None)
     if not isinstance(evidence, dict):
         return False
-    return evidence.get("pipeline_version") == PIPELINE_MINERU_REGION or evidence.get("review_policy") == REVIEW_POLICY
+    return evidence.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION} or evidence.get("review_policy") == REVIEW_POLICY
 
 
 def private_review_candidate(candidate: object, job: object) -> bool:
@@ -90,7 +92,7 @@ def mineru_review_visibility(identity):
 
     legacy = or_(
         ImportJob.stage_inputs["pipeline_version"].astext.is_(None),
-        ImportJob.stage_inputs["pipeline_version"].astext != PIPELINE_MINERU_REGION,
+        ImportJob.stage_inputs["pipeline_version"].astext.notin_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION)),
     )
     role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
     if role == "admin":
@@ -264,6 +266,8 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
         return False
     evidence = dict(candidate.split_evidence or {})
     evidence["content_hash"] = content_hash_of(candidate)
+    if evidence.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        evidence["human_content_edited"] = True
     evidence.pop("human_approval", None)
     evidence.pop("system_approval", None)
     evidence.pop("published_question_id", None)
@@ -331,13 +335,14 @@ def reviewable_job_clause():
     """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
 
     pending = and_(
-        ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_MINERU_REGION,
+        ImportJob.stage_inputs["pipeline_version"].astext.in_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION)),
         ImportJob.status.in_((ImportJobStatus.running, ImportJobStatus.succeeded)),
         or_(
             ImportJob.stage_states["routing"]["status"].astext.in_(("awaiting_human_review", "succeeded")),
             ImportJob.stage_states["extracting_questions"]["status"].astext == "succeeded",
         ),
         or_(
+            ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION,
             ImportJob.stage_outputs["question_review"]["status"].astext.is_(None),
             ImportJob.stage_outputs["question_review"]["status"].astext.in_((
                 "awaiting",
@@ -370,6 +375,21 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
     question_key = evidence.get("question_key")
     if not isinstance(question_key, str) or not question_key:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
+    if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        from app.services.zjw.question_llm import zjw_bundle_hash
+
+        try:
+            entry = job.stage_outputs["zjw_questions"]["questions"][question_key]
+            bundle = entry["bundle"]
+            if bundle.get("source_type") != "zjw_question" or bundle.get("question_key") != question_key or bundle.get("bundle_hash") != expected_hash or zjw_bundle_hash(bundle) != expected_hash:
+                raise ValueError
+            if not bundle.get("parts") or any(part.get("role") not in {"question", "shared", "answer", "solution", "answer_solution"} or part.get("page_no") is not None or part.get("rect") is not None for part in bundle["parts"]):
+                raise ValueError
+            if (evidence.get("materials") or {}).get("image_sha256") != [part["image_sha256"] for part in bundle["parts"]]:
+                raise ValueError
+            return bundle
+        except (KeyError, TypeError, ValueError):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict") from None
     bundle_api = _bundle_api()
     try:
         bundle = bundle_api.load_confirmed_bundle(db, job, question_key, expected_hash=expected_hash)
@@ -447,6 +467,15 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
             "published_count": review.get("published_count", 0),
             "rejected_count": review.get("rejected_count", 0),
         }
+    if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        # MVP publishes individual human-approved questions only. It must not
+        # replace an existing paper result or its relations, even on final review.
+        summary = {"status": "finalized" if accepted else "rejected", "partial": rejected > 0,
+                   "published_count": len(accepted), "rejected_count": rejected,
+                   "current_result_replaced": False, "publication_only": True}
+        _store_question_review(job, summary)
+        db.flush()
+        return summary
     if not accepted:
         _store_question_review(
             job,
@@ -559,16 +588,18 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
                 "path": path,
             }
         )
+    zjw = bundle.get("source_type") == "zjw_question"
     return {
         "candidate_id": candidate.id,
         "version": candidate.version,
+        "source_type": "zjw_question" if zjw else "pdf_region",
         "question_key": evidence.get("question_key"),
         "bundle_hash": evidence.get("bundle_hash"),
         "content_hash": evidence.get("content_hash"),
         "input_fingerprint": evidence.get("input_fingerprint"),
-        "region_revision": evidence.get("region_revision"),
-        "bound_region_revision": evidence.get("bound_region_revision"),
-        "crop_pdf_path": f"/api/v1/question-candidates/{candidate.id}/source-materials/pdf",
+        "region_revision": None if zjw else evidence.get("region_revision"),
+        "bound_region_revision": None if zjw else evidence.get("bound_region_revision"),
+        "crop_pdf_path": None if zjw else f"/api/v1/question-candidates/{candidate.id}/source-materials/pdf",
         "crop_pdf_sha256": bundle.get("crop_pdf_sha256"),
         "parts": parts,
         "field_refs": evidence.get("source_refs") if isinstance(evidence.get("source_refs"), dict) else {},
@@ -581,6 +612,17 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
 def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, part_id: str | None = None) -> tuple[bytes, str]:
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    if bundle.get("source_type") == "zjw_question":
+        if kind != "part":
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "This source has no PDF")
+        if not _PART_ID_RE.fullmatch(part_id or ""):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "Source part is invalid")
+        from app.services.zjw.question_llm import read_zjw_part_bytes
+
+        try:
+            return read_zjw_part_bytes(db, job, bundle, part_id), "image/png"
+        except Exception:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed") from None
     pdf, images = _read_materials(db, job, bundle)
     if kind == "pdf":
         _verify_bytes(pdf, bundle.get("crop_pdf_sha256"))
@@ -622,6 +664,8 @@ def supplement_candidate_figure(
     if getattr(job, "cancel_requested", False) or getattr(job, "status", None) == ImportJobStatus.cancelled:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
     bundle = load_current_bundle(db, job, candidate, expected_hash=bundle_hash)
+    if bundle.get("source_type") == "zjw_question":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题来源没有 PDF 坐标，请使用已有来源配图")
     parts = [part for part in bundle.get("parts") or [] if isinstance(part, dict)]
     selected = next((part for part in parts if part.get("part_id") == source_part_id), None)
     if selected is None:
