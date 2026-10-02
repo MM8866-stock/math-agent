@@ -13,7 +13,7 @@ import {
   type ModelProviderModelInputDto,
   type ProviderApiStyle,
 } from '@/lib/api'
-import { toErrorView } from '@/lib/view-models/errors'
+import { toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors'
 
 import { ModelSelectionPanes, publicModels } from './ModelSelectionPanes'
 import {
@@ -112,9 +112,15 @@ export function ProviderSetupDialog({
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [testResult, setTestResult] = useState('')
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
+  // 测试（成功或失败）都会让后端写入新的配置版本；之后的测试与保存都必须用这个版本。
+  const [version, setVersion] = useState<number | null>(provider?.version ?? null)
+  // 保存与测试互斥：状态还没重新渲染前，先用 ref 挡住快速连点造成的并发写入。
+  const savingRef = useRef(false)
+  const testingRef = useRef(false)
 
   const headers = useMemo(() => pairsToHeaders(headerPairs), [headerPairs])
   const normalizedUrl = normalizeBaseUrl(apiUrl, apiStyle)
@@ -184,14 +190,18 @@ export function ProviderSetupDialog({
   }
 
   const performSave = async () => {
+    if (savingRef.current || testingRef.current) return
+    savingRef.current = true
     const providerName = name.trim()
     const providerUrl = normalizeBaseUrl(apiUrl, apiStyle)
     setSaving(true)
     setError('')
+    setNotice('')
     try {
       if (provider) {
         await updateModelProvider(provider.id, {
-          version: provider.version,
+          // 连接测试（无论成功还是失败）都会推进后端版本，这里始终用采用到的最新版本保存。
+          version: version ?? provider.version,
           name: providerName,
           api_url: providerUrl,
           api_style: apiStyle,
@@ -220,31 +230,62 @@ export function ProviderSetupDialog({
     } catch (cause) {
       const view = toErrorView(cause)
       if (view.conflict) {
+        // 冲突说明别的管理员已经改过；不拿服务端版本自动重写，保留输入让管理员确认后重试。
         setError('配置已被其他管理员更新。请关闭对话框刷新后重试，当前输入尚未丢失。')
       } else {
+        // 保存失败也可能是连接测试未通过：详情里带着已写入的版本，采用它再重试。
+        const writtenVersion = versionFromFailureDetails(view.details)
+        if (writtenVersion !== null) setVersion(writtenVersion)
         setError(view.message)
       }
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
 
-  const test = async () => {
-    if (!provider) return
-    setTesting(true)
-    setTestResult('')
+  /** 测试会改变服务商状态与版本；通知父级刷新列表，但不关闭对话框、不清空输入。 */
+  const refreshParentList = async () => {
     try {
-      const result = await testModelProvider(provider.id, provider.version)
+      await onSaved()
+    } catch {
+      setNotice('配置列表刷新失败，请刷新页面确认最新版本。')
+    }
+  }
+
+  /** 执行测试并采用后端写入的版本；失败原因只用共享的白名单文案。 */
+  const runProviderTest = async (target: ModelProviderDto) => {
+    try {
+      const result = await testModelProvider(target.id, version ?? target.version)
+      setVersion(result.version)
       setTestResult(`连接成功 · ${result.probe_kind} · ${Math.round(result.latency_ms)} ms${result.model_name ? ` · ${result.model_name}` : ''}`)
     } catch (cause) {
-      setTestResult(toErrorView(cause).message)
+      const view = toErrorView(cause)
+      // 测试失败同样会让后端写入新版本；采用它，下一次测试或保存才不会再用过期版本。
+      const writtenVersion = versionFromFailureDetails(view.details)
+      if (writtenVersion !== null) setVersion(writtenVersion)
+      setTestResult(view.message)
+    }
+  }
+
+  const test = async () => {
+    if (!provider || testingRef.current || savingRef.current) return
+    testingRef.current = true
+    setTesting(true)
+    setTestResult('')
+    setNotice('')
+    try {
+      await runProviderTest(provider)
+      await refreshParentList()
     } finally {
+      testingRef.current = false
       setTesting(false)
     }
   }
 
   const canSave = Boolean(
     !saving
+    && !testing
     && name.trim()
     && normalizedUrl
     && !currentUrlIssue
@@ -275,6 +316,7 @@ export function ProviderSetupDialog({
 
         <div className="provider-setup-body">
           {error ? <p role="alert" className="provider-setup-error">{error}</p> : null}
+          {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
           <div className="provider-credentials">
             <label className="provider-service-field">
               <span>服务</span>

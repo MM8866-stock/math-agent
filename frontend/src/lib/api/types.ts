@@ -667,6 +667,9 @@ export interface ModelProviderTestDto {
 /** 连接测试失败时 error.details 的结构；不含任何密钥。 */
 export interface ModelProviderTestFailureDetails {
   status?: string
+  /** 这次测试在后端写入的配置版本；成功与失败都会推进版本。 */
+  version?: number
+  tested_at?: ISODateTime
   probe_kind?: 'embedding' | 'chat' | 'models'
   purpose?: string | null
   model_name?: string | null

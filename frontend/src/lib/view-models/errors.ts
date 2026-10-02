@@ -36,6 +36,76 @@ const messages: Record<string, string> = {
   EMBEDDING_NAMESPACE_QUARANTINED: '当前题目向量正在修复，检索和新导入暂不可用，请稍后重试。',
 }
 
+// 连接测试失败只回后端给出的稳定分类字符串（或 http_NNN 状态码），界面据此给出可行动提示。
+// 绝不回显原始 message 或 details，避免把上游正文、密钥或内部字段写到界面上。
+const CONNECTION_FAILURE_TEXT: Record<string, string> = {
+  timeout: '请求超时，请确认服务可达或稍后重试。',
+  connection_error: '无法连接到服务，请检查网络、域名和端口。',
+  tls_error: 'TLS 握手失败，请检查 HTTPS 证书和接口地址。',
+  request_failed: '请求失败，请确认接口地址、格式、请求头与密钥。',
+  unauthorized: 'API Key 被拒绝，请编辑服务并替换密钥。',
+  upstream_http_error: '服务返回 HTTP 错误，请确认接口格式、请求头与密钥。',
+  upstream_http_4xx: '服务请求未被接受（HTTP 4xx），请确认接口地址、格式、请求头与密钥。',
+  upstream_http_5xx: '服务返回服务器错误（HTTP 5xx），请稍后重试或联系服务提供方。',
+  invalid_embedding_response: '向量响应不可用，请确认模型能力与维度。',
+  invalid_chat_response: '没有返回可用文本，请确认模型支持当前接口格式。',
+  invalid_model_list_response: '该服务返回的模型列表无法识别。',
+  empty_model_list: '该服务返回的模型列表为空。',
+  models_endpoint_not_found: '该服务没有可用的模型列表接口。',
+  redirect_not_allowed: '服务返回重定向，安全网关不会跟随。',
+  response_too_large: '响应超过安全上限。',
+  provider_validation_failed: '接口地址格式无效或域名无法解析，请检查地址和端口。',
+  provider_changed: '服务商配置已变化，请重新测试后再保存。',
+  api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
+  api_key_unreadable: '已保存密钥无法解密，请编辑服务并替换密钥。',
+  cancelled: '测试已取消，请重新发起测试。',
+  unexpected_error: '测试未完成，请稍后重试。',
+}
+
+// 常见状态码给具体提示；其余状态码只说明类别与码值，仍不带任何上游正文。
+const HTTP_STATUS_TEXT: Record<number, string> = {
+  400: '服务返回 HTTP 400，请求格式或参数不被接受，请确认接口格式与请求头。',
+  401: 'API Key 被拒绝（HTTP 401），请编辑服务并替换密钥。',
+  403: '服务拒绝访问（HTTP 403），请确认密钥权限、可用区域或接口白名单。',
+  404: '接口地址不存在（HTTP 404），请确认地址、路径与模型名。',
+  408: '服务响应超时（HTTP 408），请稍后重试。',
+  429: '请求过于频繁（HTTP 429），请稍后重试或降低调用频率。',
+}
+
+function httpStatusText(status: number): string {
+  const known = HTTP_STATUS_TEXT[status]
+  if (known) return known
+  if (status >= 500) return `服务返回服务器错误（HTTP ${status}），请稍后重试或联系服务提供方。`
+  return `服务请求未被接受（HTTP ${status}），请确认接口地址、格式、请求头与密钥。`
+}
+
+/** 只认白名单分类与 http_NNN 状态码；其他字符串一律不展示，交给调用方的兜底文案。 */
+export function connectionFailureText(reason: unknown): string | null {
+  if (typeof reason !== 'string') return null
+  const normalized = reason.trim()
+  if (!normalized) return null
+  if (normalized === 'http_5xx') return '服务返回服务器错误（HTTP 5xx），请稍后重试或联系服务提供方。'
+  const status = /^http_([1-5]\d{2})$/.exec(normalized)
+  if (status) return httpStatusText(Number(status[1]))
+  return CONNECTION_FAILURE_TEXT[normalized] || null
+}
+
+/** 取 BINDING_FAILED 详情里的失败原因；只读这一个稳定字段，不碰其它 details。 */
+function bindingFailureReason(details: unknown): unknown {
+  if (!details || typeof details !== 'object') return null
+  return (details as { failure_reason?: unknown }).failure_reason
+}
+
+/**
+ * 取后端在 BINDING_FAILED 详情里写入的服务商版本（连接测试失败也会推进版本）。
+ * 只接受正整数；冲突详情里的 current_version 等字段一律忽略，不做自动覆盖。
+ */
+export function versionFromFailureDetails(details: unknown): number | null {
+  if (!details || typeof details !== 'object') return null
+  const version = (details as { version?: unknown }).version
+  return typeof version === 'number' && Number.isInteger(version) && version > 0 ? version : null
+}
+
 // 字段名统一用界面上的中文标签，管理员才知道该改哪一个输入框。
 const FIELD_LABELS: Record<string, string> = {
   name: '显示名称',
@@ -177,10 +247,14 @@ export function toErrorView(error: unknown): ErrorView {
     const serverText = validation && !described
       ? serverValidationText(detail.message)
       : null
+    // 连接测试失败只按白名单翻译原因，不显示后端 message 里的上游正文。
+    const connectionText = detail.code === 'BINDING_FAILED'
+      ? connectionFailureText(bindingFailureReason(detail.details))
+      : null
     return {
       message: ['RECOGNITION_MODEL_UNAVAILABLE', 'PDF_ADMISSION_REJECTED'].includes(detail.code) && detail.message
         ? detail.message
-        : described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
+        : connectionText || described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,
       conflict: detail.code === 'VERSION_CONFLICT',
       forbidden: detail.code === 'PERMISSION_DENIED' || detail.code === 'ACCESS_DENIED',

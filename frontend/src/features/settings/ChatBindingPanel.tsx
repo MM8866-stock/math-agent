@@ -97,12 +97,14 @@ export function ChatBindingPanel({
     ? modelImagesOk(providers, providerId, modelName)
     : false
 
-  const refreshAfterMutation = async () => {
+  const refreshAfterMutation = async (completed = true) => {
     try {
       await onRefresh()
       return true
     } catch {
-      setNotice('操作已完成，但配置列表刷新失败，请刷新页面确认最新状态。')
+      setNotice(completed
+        ? '操作已完成，但配置列表刷新失败，请刷新页面确认最新状态。'
+        : '配置列表刷新失败，请刷新页面确认最新状态。')
       return false
     }
   }
@@ -117,14 +119,12 @@ export function ChatBindingPanel({
       return true
     } catch (actionError) {
       const view = toErrorView(actionError)
-      if (view.conflict) {
-        // 页面里还留着旧的 config_version；不刷新就会一直用过期版本重试。
-        // 刷新列表但保留当前输入，让管理员确认后重试。
-        await onRefresh().catch(() => undefined)
-        setError('配置已被其他管理员更新，已刷新配置列表并保留当前输入，请确认后重试。')
-      } else {
-        setError(view.message)
-      }
+      setError(view.conflict
+        ? '配置已被其他管理员更新，已刷新配置列表并保留当前输入，请确认后重试。'
+        : view.message)
+      // 失败的测试同样已经写入后端状态（草稿会转为失败并推进 config_version）；
+      // 不刷新就会一直显示旧状态，管理员会误以为配置还没被测试过。
+      await refreshAfterMutation(false)
       return false
     } finally {
       setBusy(false)

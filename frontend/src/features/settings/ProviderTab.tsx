@@ -2,7 +2,7 @@
 
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
@@ -11,7 +11,6 @@ import {
   testModelProvider,
   type ModelBindingDto,
   type ModelProviderDto,
-  type ModelProviderTestFailureDetails,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { PURPOSE_ORDER, toProviderView, toPurposeLabel } from '@/lib/view-models/settings'
@@ -26,35 +25,8 @@ interface ProviderTabProps {
   onRefresh: () => Promise<void>
 }
 
-const TEST_FAILURE_TEXT: Record<string, string> = {
-  timeout: '请求超时，请确认服务可达或稍后重试。',
-  connection_error: '无法连接到服务，请检查网络、域名和端口。',
-  tls_error: 'TLS 握手失败，请检查 HTTPS 证书和接口地址。',
-  upstream_http_error: '服务返回 HTTP 错误，请确认接口格式、请求头与密钥。',
-  request_failed: '请求失败，请确认接口地址、格式、请求头与密钥。',
-  unauthorized: 'API Key 被拒绝，请编辑服务并替换密钥。',
-  invalid_embedding_response: '向量响应不可用，请确认模型能力与维度。',
-  invalid_chat_response: '没有返回可用文本，请确认模型支持当前接口格式。',
-  models_endpoint_not_found: '该服务没有可用的模型列表接口。',
-  empty_model_list: '该服务返回的模型列表为空。',
-  invalid_model_list_response: '该服务返回的模型列表无法识别。',
-  redirect_not_allowed: '服务返回重定向，安全网关不会跟随。',
-  response_too_large: '响应超过安全上限。',
-  provider_validation_failed: '接口地址格式无效或域名无法解析，请检查地址和端口。',
-  api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
-  api_key_unreadable: '已保存密钥无法解密，请编辑服务并替换密钥。',
-}
-
-function testMessage(details: ModelProviderTestFailureDetails | null) {
-  if (!details) return '连接测试失败，请检查服务配置。'
-  return TEST_FAILURE_TEXT[details.failure_reason || ''] || '连接测试失败，请检查服务配置。'
-}
-
-function asTestDetails(value: unknown): ModelProviderTestFailureDetails | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const details = value as ModelProviderTestFailureDetails
-  return typeof details.failure_reason === 'string' || typeof details.probe_kind === 'string' ? details : null
-}
+// 冲突说明统一一处文案：列表已刷新，管理员需要重新操作。
+const CONFLICT_REFRESH_TEXT = '配置已被其他管理员更新，列表已刷新，请重新操作。'
 
 export function ProviderTab({
   providers,
@@ -70,7 +42,25 @@ export function ProviderTab({
   } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  // 快速连点会在 busyId 生效前再次触发；这里用 ref 挡住同一服务商的并发操作。
+  const runningRef = useRef(new Set<string>())
+
+  const beginRun = (providerId: string) => {
+    if (runningRef.current.has(providerId)) return false
+    runningRef.current.add(providerId)
+    setBusyId(providerId)
+    setError(null)
+    setNotice(null)
+    setMessage(null)
+    return true
+  }
+
+  const finishRun = (providerId: string) => {
+    runningRef.current.delete(providerId)
+    setBusyId(null)
+  }
 
   const latestByProvider = useMemo(() => {
     // 服务商卡片要说明它的配置被哪些用途使用；每个用途只展示最新的配置版本。
@@ -87,42 +77,53 @@ export function ProviderTab({
     return result
   }, [bindings])
 
+  // 刷新失败只补一条提示，不改写操作结果：列表仍是旧版本，界面不能假装没发生过。
+  const refreshList = async () => {
+    try {
+      await onRefresh()
+    } catch {
+      // 刷新失败不改写操作结果，只提示列表可能已过期。
+      setNotice('操作结果已返回，但配置列表刷新失败，请刷新页面确认最新状态。')
+    }
+  }
+
   const run = async (provider: ModelProviderDto, action: () => Promise<unknown>, success: string) => {
-    setBusyId(provider.id)
-    setError(null)
-    setMessage(null)
+    if (!beginRun(provider.id)) return false
     try {
       await action()
       setMessage(success)
-      await onRefresh()
+      await refreshList()
       return true
     } catch (cause) {
       const view = toErrorView(cause)
-      if (view.conflict) {
-        await onRefresh().catch(() => undefined)
-        setError('配置已被其他管理员更新，列表已刷新，请重新操作。')
-      } else {
-        setError(asTestDetails(view.details) ? testMessage(asTestDetails(view.details)) : view.message)
-      }
+      setError(view.conflict ? CONFLICT_REFRESH_TEXT : view.message)
+      await refreshList()
       return false
     } finally {
-      setBusyId(null)
+      finishRun(provider.id)
+    }
+  }
+
+  /** 执行测试并保留真实结果；失败原因与冲突说明都照实显示。 */
+  const runTest = async (provider: ModelProviderDto) => {
+    try {
+      const result = await testModelProvider(provider.id, provider.version)
+      setMessage(`连接成功 · ${result.probe_kind}${result.model_name ? ` · ${result.model_name}` : ''} · ${Math.round(result.latency_ms)} ms`)
+    } catch (cause) {
+      const view = toErrorView(cause)
+      setError(view.conflict ? CONFLICT_REFRESH_TEXT : view.message)
     }
   }
 
   const test = async (provider: ModelProviderDto) => {
-    setBusyId(provider.id)
-    setError(null)
-    setMessage(null)
+    if (!beginRun(provider.id)) return
     try {
-      const result = await testModelProvider(provider.id, provider.version)
-      setMessage(`连接成功 · ${result.probe_kind}${result.model_name ? ` · ${result.model_name}` : ''} · ${Math.round(result.latency_ms)} ms`)
-      await onRefresh()
-    } catch (cause) {
-      const view = toErrorView(cause)
-      setError(asTestDetails(view.details) ? testMessage(asTestDetails(view.details)) : view.message)
+      await runTest(provider)
+      // 已发出的测试都会推进后端版本（成功、业务失败、冲突都一样），必须刷新列表；
+      // 否则列表里的版本还是旧的，下一次测试或保存会继续拿过期版本重试。
+      await refreshList()
     } finally {
-      setBusyId(null)
+      finishRun(provider.id)
     }
   }
 
@@ -150,6 +151,7 @@ export function ProviderTab({
       </div>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {message ? <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p> : null}
+      {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
       {!providers.length ? <div className="rounded-lg border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">还没有 AI 服务</div> : null}
       <div className="space-y-3">
         {providers.map((provider) => {
