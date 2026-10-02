@@ -336,3 +336,23 @@ def test_visual_prompt_declares_figure_element_fields():
     prompt = pipeline._vision_prompt({"question_key": "q0014", "question_no": "14", "parts": [], "figure_assets": []})
     assert '{"figure_id":"f0001","source_part_id":"stem","role":"stem"}' in prompt
     assert "role 只能是 stem 或 solution" in prompt
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_invalid_model_shape_gets_one_correction_attempt(recovers):
+    bundle = {"question_key": "q0001", "question_no": "1", "parts": [{"part_id": "stem", "role": "question"}],
+              "figure_assets": [], "answer_state": "not_selected", "solution_state": "not_selected", "bundle_hash": "test"}
+    corrections = []
+    def invoke(correction):
+        corrections.append(correction)
+        refs = ["stem"] if recovers and len(corrections) == 2 else ["unknown"]
+        return {"stem_markdown": "stem", "source_refs": {"stem_markdown": refs}}
+    if recovers:
+        result = pipeline._recognize_prepared(bundle, invoke, source_order=1, edition="student")
+        assert result["source_refs"]["stem_markdown"] == ["stem"]
+    else:
+        with pytest.raises(pipeline.ImportStageError):
+            pipeline._recognize_prepared(bundle, invoke, source_order=1, edition="student")
+    assert len(corrections) == 2
+    assert corrections[0] is None
+    assert corrections[1] == "题目来源引用无效"

@@ -146,9 +146,11 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         _set_substage(db, job, token, "recognizing")
         db.commit()
         try:
-            raw = extractor(prepared["bundle"], prepared["images"]) if extractor is not None else _run_async(_vision(db, job_id, prepared))
-            raw = _normalize_model_figures(_normalize_model_options(raw), prepared["bundle"])
-            result = validate_visual_result(prepared["bundle"], raw, source_order=question["source_order"], source_edition=edition)
+            result = _recognize_prepared(
+                prepared["bundle"],
+                lambda correction: extractor(prepared["bundle"], prepared["images"]) if extractor is not None else _run_async(_vision(db, job_id, prepared, correction=correction)),
+                source_order=question["source_order"], edition=edition,
+            )
         except ImportStageError:
             raise
         except Exception as exc:
@@ -343,10 +345,26 @@ def _vision_prompt(bundle: dict) -> str:
     )
 
 
-async def _vision(db, job_id, prepared) -> dict:
+def _recognize_prepared(bundle, invoke, *, source_order, edition):
+    """同一份材料最多纠正一次输出格式，成功缓存仍在调用方统一保存。"""
+    correction = None
+    for attempt in range(2):
+        raw = _normalize_model_figures(_normalize_model_options(invoke(correction)), bundle)
+        try:
+            return validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
+        except ImportStageError as exc:
+            if attempt or not exc.retryable:
+                raise
+            correction = safe_extract_error(exc)
+
+
+async def _vision(db, job_id, prepared, *, correction=None) -> dict:
     job = db.get(ImportJob, job_id)
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
-    content: list[dict] = [{"type": "text", "text": _vision_prompt(prepared["bundle"])}]
+    prompt = _vision_prompt(prepared["bundle"])
+    if correction:
+        prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
+    content: list[dict] = [{"type": "text", "text": prompt}]
     for image in prepared["images"]:
         content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + _b64(image)}})
     payload = await _chat_with_retry(
