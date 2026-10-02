@@ -31,6 +31,14 @@ export async function getCandidateSourcePart(candidateId: string, partId: string
   return data
 }
 
+export async function getCandidateSourceFigure(candidateId: string, figureId: string, signal?: AbortSignal) {
+  const { data } = await api.get<Blob>(
+    `/question-candidates/${encodeURIComponent(candidateId)}/source-materials/figures/${encodeURIComponent(figureId)}`,
+    { responseType: 'blob', signal },
+  )
+  return data
+}
+
 export async function getCandidateFigure(candidateId: string, artifactId: string, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(
     `/question-candidates/${candidateId}/figures/${encodeURIComponent(artifactId)}`,

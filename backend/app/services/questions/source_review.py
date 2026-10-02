@@ -579,6 +579,8 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
         if not isinstance(figure, dict):
             continue
         path = figure.get("path") if _controlled_path(figure.get("path")) else None
+        if bundle.get("source_type") == "zjw_question":
+            path = f"/api/v1/question-candidates/{candidate.id}/source-materials/figures/{figure['figure_id']}"
         figures.append(
             {
                 "figure_id": figure.get("figure_id"),
@@ -613,16 +615,18 @@ def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, p
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
     if bundle.get("source_type") == "zjw_question":
-        if kind != "part":
+        if kind not in {"part", "figure"}:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "This source has no PDF")
         if not _PART_ID_RE.fullmatch(part_id or ""):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "Source part is invalid")
         from app.services.zjw.question_llm import read_zjw_part_bytes
 
         try:
-            return read_zjw_part_bytes(db, job, bundle, part_id), "image/png"
+            return read_zjw_part_bytes(db, job, bundle, part_id, figure=kind == "figure"), "image/png"
         except Exception:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed") from None
+    if kind == "figure":
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source figure not found")
     pdf, images = _read_materials(db, job, bundle)
     if kind == "pdf":
         _verify_bytes(pdf, bundle.get("crop_pdf_sha256"))

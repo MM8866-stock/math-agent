@@ -526,28 +526,31 @@ def _persist_png(db, job, content: bytes, *, version: str, metadata: dict, artif
     return get_or_create_artifact(db, job.id, artifact_type, version, file_id=file_rec.id, stage=ImportJobStage.extracting_questions, checksum=stored.sha256, artifact_metadata=metadata)
 
 
-def read_zjw_part_bytes(db: Session, job: ImportJob, bundle: dict, part_id: str) -> bytes:
-    parts = [part for part in bundle.get("parts") or [] if isinstance(part, dict)]
-    selected = next((part for part in parts if part.get("part_id") == part_id), None)
+def read_zjw_part_bytes(db: Session, job: ImportJob, bundle: dict, part_id: str, *, figure: bool = False) -> bytes:
+    id_field = "figure_id" if figure else "part_id"
+    parts = [part for part in bundle.get("figure_assets" if figure else "parts") or [] if isinstance(part, dict)]
+    selected = next((part for part in parts if part.get(id_field) == part_id), None)
     if selected is None:
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段不存在", retryable=False)
-    artifact_id = selected.get("image_artifact_id")
+    artifact_id = selected.get("artifact_id" if figure else "image_artifact_id")
     from app.models import ProcessingArtifact
 
     artifact = db.get(ProcessingArtifact, uuid.UUID(str(artifact_id)))
-    if artifact is None or artifact.import_job_id != job.id or artifact.artifact_type != "zjw_question_image":
+    if artifact is None or artifact.import_job_id != job.id or artifact.artifact_type != ("question_figure" if figure else "zjw_question_image"):
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段不存在", retryable=False)
     file_rec = db.get(File, artifact.file_id)
     metadata = artifact.artifact_metadata or {}
-    if metadata.get("question_key") != bundle.get("question_key") or metadata.get("part_id") != part_id or metadata.get("bundle_hash") != bundle.get("bundle_hash"):
+    if metadata.get("question_key") != bundle.get("question_key") or metadata.get(id_field) != part_id or metadata.get("bundle_hash") != bundle.get("bundle_hash"):
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段归属不一致", retryable=False)
+    if figure and (metadata.get("derived_from") != "zjw_content_asset" or metadata.get("source_part_id") != selected.get("source_part_id")):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源配图归属不一致", retryable=False)
     fd = _open_file_record(file_rec)
     try:
         os.lseek(fd, 0, os.SEEK_SET)
         content = os.read(fd, MAX_ASSET_BYTES + 1)
     finally:
         os.close(fd)
-    if not content.startswith(_PNG) or len(content) > MAX_ASSET_BYTES or hashlib.sha256(content).hexdigest() != selected.get("image_sha256") or artifact.checksum != file_rec.sha256:
+    if not content.startswith(_PNG) or len(content) > MAX_ASSET_BYTES or not (hashlib.sha256(content).hexdigest() == selected.get("sha256" if figure else "image_sha256") == artifact.checksum == file_rec.sha256):
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段摘要不一致", retryable=False)
     return content
 

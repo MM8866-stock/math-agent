@@ -101,6 +101,10 @@ describe('确认材料对照', () => {
         calls.push(request.url)
         return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
       }),
+      http.get(`${BASE}/question-candidates/:id/source-materials/figures/:figureId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['source-figure'], { type: 'image/png' }))
+      }),
     )
   })
 
@@ -147,6 +151,8 @@ describe('确认材料对照', () => {
       })),
       field_refs: { stem_markdown: ['stem-1'], answer: ['ans-1'], solution: ['ans-1'] },
       answer_state: 'linked', solution_state: 'linked',
+      figure_assets: [{ figure_id: 'f0001', source_part_id: 'stem-1', artifact_id: 'artifact-1',
+        sha256: '7'.repeat(64), path: '/api/v1/question-candidates/candidate-1/source-materials/figures/f0001' }],
     })
     server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(data)))
     const readiness: SourceReadiness[] = []
@@ -162,7 +168,27 @@ describe('确认材料对照', () => {
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
     expect(calls.filter((url) => /\/pdf$|\/preview$/.test(url))).toEqual([])
     expect(calls.filter((url) => url.endsWith('/parts/ans-1'))).toHaveLength(1)
+    expect(screen.getByRole('img', { name: 'f0001' })).toBeVisible()
+    expect(calls.filter((url) => url.endsWith('/source-materials/figures/f0001'))).toHaveLength(1)
+    expect(calls.some((url) => url.endsWith('/figures/artifact-1'))).toBe(false)
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it.each([
+    '/api/v1/question-candidates/other-candidate/source-materials/figures/f0001',
+    '/api/v1/question-candidates/candidate-1/source-materials/figures/other-figure',
+  ])('来源配图路径与候选或配图不符时拒绝加载：%s', async (path) => {
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({
+      source_type: 'zjw_question', crop_pdf_path: null, crop_pdf_sha256: null,
+      parts: comparison().parts.map((part) => ({ ...part, page_no: null, rect: null, page_preview_path: undefined })),
+      figure_assets: [{ figure_id: 'f0001', source_part_id: 'stem-1', artifact_id: 'artifact-1', sha256: '7'.repeat(64), path }],
+    }))))
+    const readiness: SourceReadiness[] = []
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
+      onReadiness={(value) => readiness.push(value)} />)
+    expect(await screen.findByText('配图 f0001 的路径无法核对，不能据此通过。')).toBeVisible()
+    expect(calls.some((url) => url.includes('/figures/'))).toBe(false)
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
   })
 
   it('未标记为组卷网来源时仍要求PDF，不能因空路径绕过旧材料加载', async () => {

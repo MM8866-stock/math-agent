@@ -377,6 +377,16 @@ async def source_part(
     return await _source_material_response(db, candidate_id, identity, kind="part", part_id=part_id)
 
 
+@router.get("/question-candidates/{candidate_id}/source-materials/figures/{figure_id}")
+async def source_figure(
+    candidate_id: uuid.UUID,
+    figure_id: str,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    return await _source_material_response(db, candidate_id, identity, kind="figure", part_id=figure_id)
+
+
 
 @router.get("/question-candidates/{candidate_id}/figures/{artifact_id}")
 async def candidate_figure(

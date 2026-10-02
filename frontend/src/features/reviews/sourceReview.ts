@@ -2,7 +2,7 @@
 
 import { isAxiosError } from 'axios'
 import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
-import { api, getCandidateFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
+import { api, getCandidateFigure, getCandidateSourceFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 
 const HASH_RE = /^[0-9a-f]{64}$/
@@ -17,6 +17,7 @@ const PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/pages\/([1-9]\d*)\/p
 const STRICT_PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/pages\/([1-9]\d*)\/preview$/
 const CANDIDATE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 const CONFIRMED_FIGURE_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/question-source-bundles\/([^/]{1,80})\/figures\/([^/]{1,80})$/
+const SOURCE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([a-zA-Z0-9_-]{1,80})\/source-materials\/figures\/([a-zA-Z0-9_-]{1,80})$/
 
 export type SourceReviewMode = 'legacy' | 'confirmed' | 'incomplete'
 
@@ -254,6 +255,7 @@ export type SourceMaterialsResult =
 
 export type FigureLoadTarget =
   | { kind: 'candidate'; candidateId: string; artifactId: string }
+  | { kind: 'source'; candidateId: string; figureId: string }
   | { kind: 'confirmed'; jobId: string; questionKey: string; figureId: string }
 
 export function figureAssetKey(figure: Pick<SourceFigureAssetDto, 'artifact_id' | 'figure_id'>): string {
@@ -372,11 +374,18 @@ async function imagesDecode(urls: readonly string[]): Promise<boolean> {
  * figure: 确认材料里的一条配图资产。
  *
  * 返回:
- * 候选补图路径 → 候选配图接口；原确认包配图路径 → 导入包接口；
- * 两种受控路径都不是时返回 null，表示这张配图无法核对。
+ * 候选补图路径 → 候选配图接口；逐题来源配图 → 来源材料接口；原确认包配图 → 导入包接口；
+ * 不属于受控路径时返回 null，表示这张配图无法核对。
  */
 export function figureLoadTarget(candidateId: string, figure: SourceFigureAssetDto): FigureLoadTarget | null {
   if (figure.path) {
+    const sourcePath = SOURCE_FIGURE_RE.exec(figure.path)
+    if (sourcePath) {
+      const ownerId = sourcePath[1] ?? ''
+      const figureId = sourcePath[2] ?? ''
+      if (ownerId !== candidateId || !figureId || figureId !== figure.figure_id) return null
+      return { kind: 'source', candidateId: ownerId, figureId }
+    }
     const candidatePath = CANDIDATE_FIGURE_RE.exec(figure.path)
     if (candidatePath) {
       const ownerId = candidatePath[1] ?? ''
@@ -469,9 +478,14 @@ export async function loadSourceMaterials(
         continue
       }
       try {
-        const blob = target.kind === 'candidate'
-          ? await getCandidateFigure(target.candidateId, target.artifactId, signal)
-          : await loadConfirmedFigure(target.jobId, target.questionKey, target.figureId, signal)
+        let blob: Blob
+        if (target.kind === 'source') {
+          blob = await getCandidateSourceFigure(target.candidateId, target.figureId, signal)
+        } else if (target.kind === 'candidate') {
+          blob = await getCandidateFigure(target.candidateId, target.artifactId, signal)
+        } else {
+          blob = await loadConfirmedFigure(target.jobId, target.questionKey, target.figureId, signal)
+        }
         const url = URL.createObjectURL(blob)
         urls.push(url)
         figureUrls[figureAssetKey(figure)] = url

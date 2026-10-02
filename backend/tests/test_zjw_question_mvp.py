@@ -104,13 +104,15 @@ def make_job(db):
 def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     job, paper = make_job(db)
     questions = [{"question_key": f"q{i:04}", "question_no": str(i), "source_order": i,
-                  "content_html": f"<p>{i}. test stem</p>", "content_hash": str(i), "detail_url": DETAIL}
+                  "content_html": f'<p>{i}. test stem</p><img src="https://staticzujuan.xkw.com/formula.png">', "content_hash": str(i), "detail_url": DETAIL}
                  for i in (1, 2)]
     monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
     class Fetcher:
         def fetch_html(self, url, header):
             assert url == URL and header is None
             return "<html>mock</html>"
+        def fetch_image(self, url, header):
+            return png()
         def fetch_answer(self, *_):
             pytest.fail("student must never request answers")
     calls = []
@@ -144,6 +146,34 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     assert all(comparison[key] is None for key in ("crop_pdf_path", "crop_pdf_sha256", "region_revision", "bound_region_revision"))
     assert comparison["parts"][0]["page_no"] is None and comparison["parts"][0]["rect"] is None
     assert read_source_material(db, job, candidate, kind="part", part_id="stem")[0] == png()
+    figure = comparison["figure_assets"][0]
+    assert figure["path"] == f"/api/v1/question-candidates/{candidate.id}/source-materials/figures/f0001"
+    assert read_source_material(db, job, candidate, kind="figure", part_id="f0001")[0] == png()
+    with pytest.raises(BusinessError):
+        read_source_material(db, job, candidate, kind="figure", part_id="unknown")
+    from app.api.question_figures import referenced_figure_bytes
+    from app.models import ProcessingArtifact, File
+    artifact = db.get(ProcessingArtifact, uuid.UUID(figure["artifact_id"]))
+    file_record = db.get(File, artifact.file_id)
+    assert referenced_figure_bytes(artifact, file_record, png()) == png()
+    original_metadata = artifact.artifact_metadata
+    for changes in ({"question_key": "q0002"}, {"source_part_id": "other"}, {"derived_from": "other"}):
+        artifact.artifact_metadata = {**original_metadata, **changes}
+        with pytest.raises(BusinessError):
+            read_source_material(db, job, candidate, kind="figure", part_id="f0001")
+    artifact.artifact_metadata = original_metadata
+    original_job_id = artifact.import_job_id
+    artifact.import_job_id = uuid.uuid4()
+    with pytest.raises(BusinessError):
+        read_source_material(db, job, candidate, kind="figure", part_id="f0001")
+    artifact.import_job_id = original_job_id
+    original_checksum = artifact.checksum
+    artifact.checksum = "0" * 64
+    with pytest.raises(BusinessError):
+        read_source_material(db, job, candidate, kind="figure", part_id="f0001")
+    artifact.checksum = original_checksum
+    with pytest.raises(BusinessError):
+        referenced_figure_bytes(artifact, file_record, png() + b"tampered")
     with pytest.raises(BusinessError):
         read_source_material(db, job, candidate, kind="pdf")
     assert_mineru_actor(db, job, Identity(user_id=USER_ID, role=UserRole.user))

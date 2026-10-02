@@ -29,7 +29,7 @@ def referenced_figure_bytes(artifact, file_record, raw: bytes) -> bytes:
     checksum = getattr(artifact, "checksum", None)
     size = getattr(file_record, "size_bytes", None)
     if (
-        metadata.get("derived_from") != "confirmed_part_png"
+        metadata.get("derived_from") not in {"confirmed_part_png", "zjw_content_asset"}
         or not isinstance(metadata.get("source_part_id"), str)
         or not metadata.get("source_part_id")
         or not isinstance(metadata.get("bundle_hash"), str)
