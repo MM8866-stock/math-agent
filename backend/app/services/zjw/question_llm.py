@@ -316,7 +316,8 @@ async def _vision(db, job_id, prepared) -> dict:
     content: list[dict] = [{"type": "text", "text": _vision_prompt(prepared["bundle"])}]
     for image in prepared["images"]:
         content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + _b64(image)}})
-    payload = await get_model_http_gateway().chat(
+    payload = await _chat_with_retry(
+        get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id),
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
         messages=[{"role": "user", "content": content}], temperature=0, top_p=1,
         max_output_tokens=model.max_output_tokens, response_format="json_object",
@@ -324,6 +325,29 @@ async def _vision(db, job_id, prepared) -> dict:
         api_style=model.api_style, custom_headers=model.custom_headers,
     )
     return _json_content(payload)
+
+
+async def _chat_with_retry(gateway, *, cancelled, **kwargs):
+    """仅瞬时网络或上游 5xx 补试一次，不重试权限错误或内容校验。"""
+    import asyncio
+    import httpx
+
+    for attempt in range(2):
+        if cancelled():
+            raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+        try:
+            return await gateway.chat(**kwargs)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if attempt == 0 and 500 <= status < 600:
+                await asyncio.sleep(2)
+                continue
+            raise ImportStageError("QUESTION_EXTRACT_FAILED", f"视觉模型请求失败（HTTP {status}）", retryable=True) from None
+        except (httpx.TransportError, TimeoutError):
+            if attempt == 0:
+                await asyncio.sleep(2)
+                continue
+            raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉模型网络请求失败或超时", retryable=True) from None
 
 
 def _publish(db, job_id, token, results, calls) -> None:

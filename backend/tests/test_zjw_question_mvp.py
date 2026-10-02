@@ -274,3 +274,33 @@ def test_oversized_svg_is_rejected_before_rasterizing():
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="10000"></svg>'
     with pytest.raises(pipeline.ImportStageError, match="题目图片无效或过大"):
         pipeline.normalize_png(svg)
+
+
+@pytest.mark.asyncio
+async def test_model_transient_http_failure_retries_once(monkeypatch):
+    from unittest.mock import AsyncMock
+    import asyncio
+    import httpx
+    request = httpx.Request("POST", "https://model.example/chat?token=private")
+    response = httpx.Response(503, request=request)
+    gateway = type("Gateway", (), {})()
+    gateway.chat = AsyncMock(side_effect=[httpx.HTTPStatusError("private", request=request, response=response), {"ok": True}])
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    assert await pipeline._chat_with_retry(gateway, cancelled=lambda: False) == {"ok": True}
+    assert gateway.chat.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_model_auth_failure_is_safe_and_not_retried():
+    from unittest.mock import AsyncMock
+    import httpx
+    request = httpx.Request("POST", "https://model.example/chat?token=private")
+    response = httpx.Response(401, request=request)
+    gateway = type("Gateway", (), {})()
+    gateway.chat = AsyncMock(side_effect=httpx.HTTPStatusError("private", request=request, response=response))
+    with pytest.raises(pipeline.ImportStageError) as caught:
+        await pipeline._chat_with_retry(gateway, cancelled=lambda: False)
+    assert caught.value.code == "QUESTION_EXTRACT_FAILED"
+    assert "401" in caught.value.safe_message
+    assert "private" not in caught.value.safe_message
+    assert gateway.chat.await_count == 1
