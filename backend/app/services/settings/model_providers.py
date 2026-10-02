@@ -1251,11 +1251,13 @@ class ModelProviderHttpGateway:
                     "Model provider DNS resolution exceeded the total deadline",
                 ) from exc
             failure_reason = "timeout"
-        except ValueError as exc:
-            if str(exc) in {"redirect_not_allowed", "response_too_large"}:
-                failure_reason = str(exc)
-        except Exception:
-            failure_reason = "request_failed"
+        except Exception as exc:
+            # 只公开稳定类别和 HTTP 状态码，不回传请求、凭据或上游正文。
+            failure_reason, http_status = _model_list_failure(exc)
+            if http_status is not None:
+                failure_reason = f"http_{http_status}"
+            elif failure_reason == "invalid_model_list_response":
+                failure_reason = "invalid_chat_response"
         return ProviderConnectionProbe(
             status="failed",
             latency_ms=max(0, round((time.perf_counter() - started_at) * 1000)),

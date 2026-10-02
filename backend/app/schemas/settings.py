@@ -599,6 +599,11 @@ class ModelBindingResponse(_StrictSettingsModel):
     updated_at: datetime
 
 
+class ModelBindingTestResponse(ModelBindingResponse):
+    # 仅本次测试的安全诊断信息；不写入绑定配置或改变列表响应契约。
+    failure_reason: str | None = None
+
+
 class EmbeddingRebuildResponse(_StrictSettingsModel):
     id: uuid.UUID
     old_binding_id: uuid.UUID

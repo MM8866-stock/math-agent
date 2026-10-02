@@ -417,3 +417,91 @@ async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provi
         "embedding",
         QUESTION_EMBEDDING_PURPOSE,
     )
+
+
+async def test_chat_binding_failure_returns_safe_reason(http_client, provider):
+    import httpx
+    from app.main import app
+    from app.services.settings.model_providers import ModelProviderHttpGateway, get_model_http_gateway
+
+    class Resolver:
+        async def resolve(self, hostname, port):
+            return ("93.184.216.34",)
+
+    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+        resolver=Resolver(),
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(404, json={"error": "sk-private-upstream-body"})
+        ),
+    )
+    draft = await http_client.post(
+        DRAFT_URL.format(purpose="question-split"), headers=_headers(),
+        json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
+    )
+    assert draft.status_code == 201
+    binding = draft.json()
+    response = await http_client.post(
+        f"/api/v1/settings/model-bindings/{binding['id']}/test", headers=_headers(),
+        json={"version": binding["config_version"]},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"] == {
+        "status": "failed", "config_version": binding["config_version"],
+        "failure_reason": "http_404",
+    }
+    assert "sk-private-upstream-body" not in response.text
+    assert (await _binding_statuses([uuid.UUID(binding["id"])]))[uuid.UUID(binding["id"])] is ModelBindingStatus.failed
+
+
+def _install_unavailable_provider_gateway():
+    import httpx
+    from app.main import app
+    from app.services.settings.model_providers import ModelProviderHttpGateway, get_model_http_gateway
+
+    class Resolver:
+        async def resolve(self, hostname, port):
+            return ("93.184.216.34",)
+
+    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+        resolver=Resolver(), transport=httpx.MockTransport(lambda request: httpx.Response(503))
+    )
+
+
+async def test_failed_provider_test_returns_version_for_retry_and_save(http_client, provider):
+    _install_unavailable_provider_gateway()
+    endpoint = f"/api/v1/settings/model-providers/{provider.id}"
+    response = await http_client.post(
+        f"{endpoint}/test", headers=_headers(), json={"version": provider.version},
+    )
+    assert response.status_code == 422
+    details = response.json()["error"]["details"]
+    assert details["version"] == provider.version + 1
+    assert details["tested_at"]
+    repeated = await http_client.post(
+        f"{endpoint}/test", headers=_headers(), json={"version": details["version"]},
+    )
+    assert repeated.status_code == 422  # 原连接问题，不是自身操作引起的 409。
+    version = repeated.json()["error"]["details"]["version"]
+    saved = await http_client.patch(
+        endpoint, headers=_headers(), json={"version": version, "name": "失败后仍可编辑"},
+    )
+    assert saved.status_code == 200
+    stale = await http_client.patch(
+        endpoint, headers=_headers(), json={"version": version, "name": "不能覆盖后续修改"},
+    )
+    assert stale.status_code == 409
+
+
+async def test_failed_key_replacement_returns_persisted_version(http_client, provider):
+    _install_unavailable_provider_gateway()
+    response = await http_client.patch(
+        f"/api/v1/settings/model-providers/{provider.id}", headers=_headers(),
+        json={"version": provider.version, "replace_api_key": True,
+              "confirm_replace_api_key": True, "api_key": "sk-new-secret-123"},
+    )
+    assert response.status_code == 422
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, provider.id)
+    assert response.json()["error"]["details"]["version"] == stored.version
+    assert stored.version > provider.version
+    assert "sk-new-secret-123" not in response.text

@@ -33,6 +33,7 @@ from app.schemas.settings import (
     EmbeddingRebuildResponse,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
+    ModelBindingTestResponse,
     QuestionEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
     QuestionSplitParameters,
@@ -851,7 +852,7 @@ async def _finish_binding_test(
     snapshot: BindingTestSnapshot,
     probe: ProviderConnectionProbe,
     actor: Identity,
-) -> ModelBindingResponse:
+) -> ModelBindingTestResponse:
     binding = await db.scalar(
         select(ModelBinding)
         .where(ModelBinding.id == snapshot.binding_id)
@@ -938,7 +939,9 @@ async def _finish_binding_test(
     )
     await db.refresh(binding)
     await db.commit()
-    return to_binding_response(binding)
+    return ModelBindingTestResponse(
+        **to_binding_response(binding).model_dump(), failure_reason=probe.failure_reason
+    )
 
 
 async def _fail_owned_binding_test(
@@ -1043,7 +1046,7 @@ async def test_model_binding(
     expected_version: int,
     actor: Identity,
     gateway: ModelProviderHttpGateway,
-) -> ModelBindingResponse:
+) -> ModelBindingTestResponse:
     snapshot = await _begin_binding_test(
         db,
         binding_id=binding_id,

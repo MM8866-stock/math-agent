@@ -256,7 +256,11 @@ async def post_model_binding_test(
             request,
             ErrorCode.BINDING_FAILED,
             "Model binding test failed",
-            details={"status": "failed"},
+            details={
+                "status": "failed",
+                "config_version": result.config_version,
+                "failure_reason": result.failure_reason,
+            },
         )
     return result
 
@@ -478,6 +482,8 @@ def _connection_failure_details(result: ModelProviderTestResponse) -> dict[str, 
 
     return {
         "status": result.status,
+        "version": result.version,
+        "tested_at": result.tested_at.isoformat(),
         "probe_kind": result.probe_kind,
         "purpose": result.purpose,
         "model_name": result.model_name,
