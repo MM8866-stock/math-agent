@@ -304,3 +304,21 @@ async def test_model_auth_failure_is_safe_and_not_retried():
     assert "401" in caught.value.safe_message
     assert "private" not in caught.value.safe_message
     assert gateway.chat.await_count == 1
+
+
+def test_labeled_string_options_are_converted_without_guessing():
+    raw = {"options": ["A. $a^{\\frac{3}{2}}$", "B． $a$", {"label": "C", "text": "$b$"}]}
+    normalized = pipeline._normalize_model_options(raw)
+    assert normalized["options"] == [
+        {"label": "A", "text": "$a^{\\frac{3}{2}}$"},
+        {"label": "B", "text": "$a$"},
+        {"label": "C", "text": "$b$"},
+    ]
+    assert isinstance(raw["options"][0], str)
+    ambiguous = {"options": ["an unlabeled choice"]}
+    assert pipeline._normalize_model_options(ambiguous) == ambiguous
+
+
+def test_visual_prompt_declares_option_element_fields():
+    prompt = pipeline._vision_prompt({"question_key": "q0013", "question_no": "13", "parts": [], "figure_assets": []})
+    assert '{"label":"A","text":"选项原文"}' in prompt

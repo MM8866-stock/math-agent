@@ -147,7 +147,7 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
         db.commit()
         try:
             raw = extractor(prepared["bundle"], prepared["images"]) if extractor is not None else _run_async(_vision(db, job_id, prepared))
-            result = validate_visual_result(prepared["bundle"], raw, source_order=question["source_order"], source_edition=edition)
+            result = validate_visual_result(prepared["bundle"], _normalize_model_options(raw), source_order=question["source_order"], source_edition=edition)
         except ImportStageError:
             raise
         except Exception as exc:
@@ -294,6 +294,19 @@ def _with_fingerprint(result: dict, prepared: dict, inputs) -> dict:
     return result
 
 
+def _normalize_model_options(raw):
+    """兼容模型返回的带标签字符串选项，不为缺失标签猜测身份。"""
+    import re
+
+    if not isinstance(raw, dict) or not isinstance(raw.get("options"), list):
+        return raw
+    options = []
+    for item in raw["options"]:
+        match = re.fullmatch(r"\s*([A-H])\s*[.．、:：)）]\s*(\S[\s\S]*)", item) if isinstance(item, str) else None
+        options.append({"label": match[1], "text": match[2].strip()} if match else item)
+    return {**raw, "options": options}
+
+
 def _vision_prompt(bundle: dict) -> str:
     lines = [f"question_key: {bundle['question_key']}", f"question_no: {bundle.get('question_no') or ''}"]
     lines.extend(f"part_id: {part['part_id']} role: {part['role']}" for part in bundle["parts"])
@@ -303,6 +316,7 @@ def _vision_prompt(bundle: dict) -> str:
         "没有文字的图片仍然是有效题目，不要当成缺失。公式用 $...$。"
         "答案图若同时包含答案和解析，source_refs.answer 与 source_refs.solution 都要引用该 part_id。"
         "figure_refs 只能使用给出的 figure_id，不能把整题渲染图当作配图，也不能引用其他题。"
+        'options 每项必须是 {"label":"A","text":"选项原文"}；没有选项返回 []。'
         "返回 JSON："
         '{"question_key":"q0001","question_no":"1","stem_markdown":"...","options":[],"answer":"","solution":"","formulas":[],'
         '"figure_refs":[],"source_refs":{"stem_markdown":["stem"],"options":[],"answer":[],"solution":[],"formulas":[]},"problems":[]}'
