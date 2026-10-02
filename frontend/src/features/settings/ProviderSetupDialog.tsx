@@ -197,9 +197,10 @@ export function ProviderSetupDialog({
     setSaving(true)
     setError('')
     setNotice('')
+    let mutationCompleted = false
     try {
       if (provider) {
-        await updateModelProvider(provider.id, {
+        const saved = await updateModelProvider(provider.id, {
           // 连接测试（无论成功还是失败）都会推进后端版本，这里始终用采用到的最新版本保存。
           version: version ?? provider.version,
           name: providerName,
@@ -213,6 +214,7 @@ export function ProviderSetupDialog({
             confirm_replace_api_key: true,
           } : {}),
         })
+        setVersion(saved.version)
       } else {
         await createModelProvider({
           name: providerName,
@@ -225,9 +227,14 @@ export function ProviderSetupDialog({
           enabled: true,
         })
       }
+      mutationCompleted = true
       await onSaved()
       onClose()
     } catch (cause) {
+      if (mutationCompleted) {
+        setNotice('服务已保存，但配置列表刷新失败，请刷新页面确认最新状态。')
+        return
+      }
       const view = toErrorView(cause)
       if (view.conflict) {
         // 冲突说明别的管理员已经改过；不拿服务端版本自动重写，保留输入让管理员确认后重试。
@@ -238,13 +245,14 @@ export function ProviderSetupDialog({
         if (writtenVersion !== null) setVersion(writtenVersion)
         setError(view.message)
       }
+      await refreshParentList()
     } finally {
       savingRef.current = false
       setSaving(false)
     }
   }
 
-  /** 测试会改变服务商状态与版本；通知父级刷新列表，但不关闭对话框、不清空输入。 */
+  /** 写入或测试可能改变服务商状态与版本；刷新父列表，不关闭对话框、不清空输入。 */
   const refreshParentList = async () => {
     try {
       await onSaved()

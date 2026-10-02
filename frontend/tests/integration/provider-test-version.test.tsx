@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/provider-test-version.test.tsx）。
 //
-// 覆盖模型配置的版本一致性：测试（成功/失败/冲突）都会让后端写入新版本，
+// 覆盖模型配置的版本一致性：成功/失败测试可能写入新版本，冲突意味着本地版本已过期，
 // 对话框必须用最新的版本继续测试与保存，列表页必须刷新，且不能被过期版本拖进假成功或假失败。
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -318,7 +318,7 @@ describe('provider setup dialog version adoption', () => {
     await user.click(screen.getByRole('button', { name: '保存服务' }))
 
     expect(await screen.findByText('请求超时，请确认服务可达或稍后重试。')).toBeVisible()
-    expect(onSaved).not.toHaveBeenCalled()
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
 
     await user.click(screen.getByRole('button', { name: '保存服务' }))
 
@@ -438,4 +438,25 @@ describe('provider setup dialog mutual exclusion', () => {
     expect(patchCount).toBe(1)
     gate.resolve()
   })
+})
+
+it('keeps the saved version when refreshing the parent list fails', async () => {
+  const testBodies: unknown[] = []
+  server.use(
+    http.patch(`${BASE}/settings/model-providers/provider-1`, () =>
+      HttpResponse.json(provider({ version: 8 })),
+    ),
+    http.post(`${BASE}/settings/model-providers/provider-1/test`, async ({ request }) => {
+      testBodies.push(await request.json())
+      return HttpResponse.json({ ...successTest, version: 9 })
+    }),
+  )
+  const user = userEvent.setup()
+  const onSaved = vi.fn().mockRejectedValue(new Error('refresh failed'))
+  render(<ProviderSetupDialog provider={provider()} onClose={vi.fn()} onSaved={onSaved} />)
+  await user.click(screen.getByRole('button', { name: '保存服务' }))
+  await waitFor(() => expect(onSaved).toHaveBeenCalled())
+  await waitFor(() => expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: '测试连接' }))
+  await waitFor(() => expect(testBodies).toEqual([{ version: 8 }]))
 })

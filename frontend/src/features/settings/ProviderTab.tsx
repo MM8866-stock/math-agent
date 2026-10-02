@@ -119,7 +119,7 @@ export function ProviderTab({
     if (!beginRun(provider.id)) return
     try {
       await runTest(provider)
-      // 已发出的测试都会推进后端版本（成功、业务失败、冲突都一样），必须刷新列表；
+      // 成功和业务失败都会推进后端版本，冲突则说明列表已过期；这些结果都必须刷新。
       // 否则列表里的版本还是旧的，下一次测试或保存会继续拿过期版本重试。
       await refreshList()
     } finally {

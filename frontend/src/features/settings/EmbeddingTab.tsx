@@ -221,7 +221,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       setError(view.conflict
         ? '配置已被其他管理员更新，已刷新配置列表并保留当前输入，请确认后重试。'
         : view.message)
-      // 失败的测试同样已经写入后端状态（草稿会转为失败并推进 config_version）；
+      // 失败的测试同样已经写入后端状态（草稿会转为失败，但 config_version 不变）；
       // 不刷新就会一直显示旧状态，管理员会误以为配置还没被测试过。
       await refreshAfterMutation(false)
       return false

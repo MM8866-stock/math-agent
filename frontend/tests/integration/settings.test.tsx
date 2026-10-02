@@ -485,7 +485,7 @@ describe('administrator settings', () => {
     await user.type(name, '新名称')
     await user.click(screen.getByRole('button', { name: '保存服务' }))
 
-    expect(await screen.findByText('操作失败，请稍后重试。')).toBeVisible()
+    expect(await screen.findByText('服务已保存，但配置列表刷新失败，请刷新页面确认最新状态。')).toBeVisible()
     expect(patched).toBe(true)
     expect(onRefresh).toHaveBeenCalled()
     expect(screen.getByRole('heading', { name: '编辑 AI 服务' })).toBeVisible()
