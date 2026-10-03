@@ -128,6 +128,22 @@ def _artifact_bytes(_db, artifact_id) -> bytes:
     raise ImportStageError("CROP_ARTIFACT_MISSING", "裁剪产物不存在", retryable=False)
 
 
+def _jpeg() -> bytes:
+    """用 PyMuPDF 造一张真实 JPEG：MinerU 的图片不一定是 PNG。"""
+
+    import fitz
+
+    document = fitz.open()
+    try:
+        page = document.new_page(width=40, height=30)
+        page.insert_text((4, 18), "JPEG", fontsize=10)
+        content = page.get_pixmap().tobytes("jpg")
+    finally:
+        document.close()
+    assert content.startswith(b"\xff\xd8\xff")
+    return content
+
+
 def _raw(question_key: str) -> dict:
     return {
         "question_key": question_key,
@@ -502,6 +518,130 @@ def test_cancelled_job_stops_without_marking_success(monkeypatch):
     assert job.finished_at is not None
     assert job.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]["a"]["status"] == "succeeded"
     assert "q2" not in job.stage_outputs[EVALUATION_FLAG]["questions"]
+
+
+def test_mineru_jpeg_image_is_converted_and_saved(monkeypatch):
+    """MinerU 返回 JPEG 时 B 路照常保存并显示：转成 PNG 落库，不是整题失败。"""
+
+    _patch_region_materials(monkeypatch)
+    job = _job()
+    db = _EvaluationDatabase(job)
+    saved: list[bytes] = []
+    monkeypatch.setattr(
+        recognition_eval,
+        "_persist_mineru_image",
+        lambda _db, _job, png, *_args: saved.append(png) or SimpleNamespace(id=uuid.uuid4()),
+    )
+
+    def b_call(_db, _job, _key, _pdf):
+        return ("![图](images/f0.jpg) 题干", [("images/f0.jpg", _jpeg())])
+
+    recognition_eval.run_recognition_evaluation(
+        db,
+        job.id,
+        a_call=lambda _d, _j, question, _i: _raw(question["question_key"]),
+        b_call=b_call,
+    )
+    b_side = job.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]["b"]
+    assert b_side["status"] == "succeeded"
+    assert b_side["skipped_images"] == []
+    assert [item["asset_key"] for item in b_side["markdown_images"]] == ["mineru-0"]
+    assert b_side["markdown"] == (
+        f"![图](/api/v1/imports/{job.id}/recognition-evaluation/q1/assets/mineru-0) 题干"
+    )
+    assert saved and saved[0].startswith(b"\x89PNG\r\n\x1a\n")
+    import fitz
+
+    with fitz.open(stream=saved[0], filetype="png") as image:
+        assert image[0].rect.width > 0
+
+
+def test_undecodable_mineru_image_is_skipped_and_recorded(monkeypatch):
+    """坏图只跳过并记录：不能因为它让整题 B 路失败，更不能让整卷失败。"""
+
+    _patch_region_materials(monkeypatch)
+
+    def persist(_db, _job, content, *_args):
+        # 模拟落库前的 PNG 校验：非 PNG 或坏图会在这里抛错（生产 normalize_png 的行为）。
+        if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目图片无效或过大", retryable=True)
+        return SimpleNamespace(id=uuid.uuid4())
+
+    monkeypatch.setattr(recognition_eval, "_persist_mineru_image", persist)
+    job = _job()
+    db = _EvaluationDatabase(job)
+
+    def b_call(_db, _job, _key, _pdf):
+        return ("题干", [("images/bad.jpg", b"not an image"), ("images/f0.png", PNG)])
+
+    recognition_eval.run_recognition_evaluation(
+        db,
+        job.id,
+        a_call=lambda _d, _j, question, _i: _raw(question["question_key"]),
+        b_call=b_call,
+    )
+    questions = job.stage_outputs[EVALUATION_FLAG]["questions"]
+    assert sorted(questions) == ["q1", "q2"]
+    b_side = questions["q1"]["b"]
+    assert b_side["status"] == "succeeded"
+    assert b_side["skipped_images"] == ["images/bad.jpg"]
+    assert [item["asset_key"] for item in b_side["markdown_images"]] == ["mineru-1"]
+    assert questions["q2"]["b"]["status"] == "succeeded"
+    assert job.status is ImportJobStatus.succeeded
+
+
+@pytest.mark.parametrize("failure", ["store", "text"])
+def test_b_side_failure_is_isolated_to_that_question(monkeypatch, failure):
+    """B 路保存或整理抛错只让该题 B 失败：A 结果保留，后续题照常跑完。"""
+
+    _patch_region_materials(monkeypatch)
+    job = _job()
+    db = _EvaluationDatabase(job)
+    calls: list[str] = []
+
+    if failure == "store":
+        monkeypatch.setattr(
+            recognition_eval,
+            "_persist_mineru_image",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目图片无效或过大", retryable=True)
+            ),
+        )
+    else:
+        monkeypatch.setattr(
+            recognition_eval,
+            "_text_structure",
+            lambda _db, _job, markdown: (
+                (_ for _ in ()).throw(ImportStageError("QUESTION_EXTRACT_INVALID", "文本整理失败", retryable=True))
+                if markdown == "整理失败"
+                else {"stem_markdown": "题干", "options": [], "answer": "", "solution": "", "formulas": []}
+            ),
+        )
+
+    def a_call(_db, _job, question, _images):
+        calls.append(f"a-{question['question_key']}")
+        return _raw(question["question_key"])
+
+    def b_call(_db, _job, key, _pdf):
+        calls.append(f"b-{key}")
+        if failure == "store":
+            return ("题干", [("images/f0.jpg", PNG)] if key == "q1" else [])
+        return ("整理失败" if key == "q1" else "题干", [])
+
+    recognition_eval.run_recognition_evaluation(db, job.id, a_call=a_call, b_call=b_call)
+
+    questions = job.stage_outputs[EVALUATION_FLAG]["questions"]
+    assert calls == ["a-q1", "b-q1", "a-q2", "b-q2"]
+    assert questions["q1"]["b"]["status"] == "failed"
+    assert questions["q1"]["b"]["error"]["code"] == {
+        "store": "ZJW_ASSET_UNAVAILABLE",
+        "text": "QUESTION_EXTRACT_INVALID",
+    }[failure]
+    assert questions["q1"]["a"]["status"] == "succeeded"
+    assert questions["q1"]["a"]["result"]["stem_markdown"] == "题干 q1"
+    assert questions["q2"]["a"]["status"] == "succeeded"
+    assert questions["q2"]["b"]["status"] == "succeeded"
+    assert job.status is ImportJobStatus.succeeded
 
 
 def test_non_evaluation_job_is_ignored():

@@ -73,6 +73,8 @@ MAX_NOTE_CHARS = 500
 _ASSET_TYPE = "recognition_eval_mineru_image"
 _IMAGE_REF = re.compile(r"(!\[[^\]]*\]\()([^)\s]+)(\))")
 _MESSAGE_CHARS = 300
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_MAX_MINERU_PIXELS = 8_000_000
 
 
 def summarize(rows: list[dict], prep_seconds: float | None, wait_seconds: float | None) -> dict:
@@ -300,7 +302,11 @@ def _zjw_a(db, job, bundle, prepared, edition, source_order, a_call) -> dict:
 
 
 def _run_b(db: Session, job: ImportJob, question_key: str, pdf: bytes, *, b_call) -> dict:
-    """B 路只把本题 PDF 交给 MinerU，再用文本模型整理 MinerU 输出。"""
+    """B 路只把本题 PDF 交给 MinerU，再用文本模型整理 MinerU 输出。
+
+    本题内从 MinerU 调用到产物保存、文本整理的任何失败都只记为该路错误：不中断
+    另一路，也不中断后续题目。
+    """
 
     started = time.perf_counter()
     try:
@@ -308,6 +314,8 @@ def _run_b(db: Session, job: ImportJob, question_key: str, pdf: bytes, *, b_call
             markdown, images = b_call(db, job, question_key, pdf)
         else:
             markdown, images = _mineru_markdown(question_key, pdf)
+        mineru_seconds = _elapsed(started)
+        stored = _store_mineru_markdown(db, job, question_key, markdown, images)
     except ImportStageSuperseded:
         raise
     except Exception as exc:
@@ -320,10 +328,9 @@ def _run_b(db: Session, job: ImportJob, question_key: str, pdf: bytes, *, b_call
             "result": None,
             "markdown": None,
             "markdown_images": [],
+            "skipped_images": [],
             "error": _side_error(exc),
         }
-    mineru_seconds = _elapsed(started)
-    stored = _store_mineru_markdown(db, job, question_key, markdown, images)
     started = time.perf_counter()
     try:
         result = _text_structure(db, job, stored["markdown"])
@@ -339,6 +346,7 @@ def _run_b(db: Session, job: ImportJob, question_key: str, pdf: bytes, *, b_call
             "result": None,
             "markdown": stored["markdown"],
             "markdown_images": stored["images"],
+            "skipped_images": stored["skipped"],
             "error": _side_error(exc),
         }
     llm_seconds = _elapsed(started)
@@ -350,6 +358,7 @@ def _run_b(db: Session, job: ImportJob, question_key: str, pdf: bytes, *, b_call
         "result": normalized,
         "markdown": stored["markdown"],
         "markdown_images": stored["images"],
+        "skipped_images": stored["skipped"],
         "error": None,
     }
 
@@ -399,18 +408,47 @@ def _asset_files(result) -> list[tuple[str, bytes]]:
 
 
 def _store_mineru_markdown(db, job, question_key: str, markdown: str, images) -> dict:
-    """把 MinerU 图片存成产物，并把 Markdown 里的图片引用换成接口地址。"""
+    """把 MinerU 图片存成产物，并把 Markdown 里的图片引用换成接口地址。
+
+    单张图片转不出 PNG 只跳过并记录文件名：MinerU 会给出各种位图，一张坏图不该
+    让整题的 B 路失败，Markdown 正文照常整理。
+    """
 
     urls: dict[str, str] = {}
     stored: list[dict] = []
+    skipped: list[str] = []
     for index, (relative, content) in enumerate(images):
+        try:
+            png = _mineru_image_png(content)
+        except Exception:
+            skipped.append(relative)
+            continue
         asset_key = f"mineru-{index}"
-        artifact = _persist_mineru_image(db, job, content, question_key, asset_key, relative)
+        artifact = _persist_mineru_image(db, job, png, question_key, asset_key, relative)
         url = asset_url(job.id, question_key, asset_key)
         urls[relative] = url
         urls[PurePosixPath(relative).name] = url
         stored.append({"asset_key": asset_key, "name": relative, "artifact_id": str(artifact.id)})
-    return {"markdown": _rewrite_images(markdown, urls), "images": stored}
+    return {"markdown": _rewrite_images(markdown, urls), "images": stored, "skipped": skipped}
+
+
+def _mineru_image_png(content: bytes) -> bytes:
+    """MinerU 的图片不一定是 PNG：PNG 直接复用，其他位图用 PyMuPDF 转成 PNG。"""
+
+    if content.startswith(_PNG_MAGIC):
+        return content
+    import fitz
+
+    try:
+        pixmap = fitz.Pixmap(content)
+        if pixmap.width * pixmap.height > _MAX_MINERU_PIXELS:
+            raise ValueError("图片像素超出上限")
+        rendered = pixmap.tobytes("png")
+    except Exception as exc:
+        raise ImportStageError("MINERU_IMAGE_INVALID", "MinerU 图片无法转成 PNG", retryable=False) from exc
+    if len(rendered) > MAX_ASSET_BYTES:
+        raise ImportStageError("MINERU_IMAGE_INVALID", "MinerU 图片无法转成 PNG", retryable=False)
+    return rendered
 
 
 def _rewrite_images(markdown: str, urls: dict[str, str]) -> str:
@@ -422,10 +460,7 @@ def _rewrite_images(markdown: str, urls: dict[str, str]) -> str:
     return _IMAGE_REF.sub(replace, markdown)
 
 
-def _persist_mineru_image(db, job, content: bytes, question_key: str, asset_key: str, relative: str):
-    from app.services.zjw.question_llm import normalize_png
-
-    png = normalize_png(content)
+def _persist_mineru_image(db, job, png: bytes, question_key: str, asset_key: str, relative: str):
     version = f"eval-{question_key}-{hashlib.sha256(relative.encode()).hexdigest()[:16]}"[:64]
     stored = store_binary_asset(
         png, suffix=".png", filename=f"{asset_key}.png", mime_type="image/png", max_bytes=MAX_ASSET_BYTES
