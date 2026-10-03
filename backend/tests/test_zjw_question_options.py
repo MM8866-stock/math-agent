@@ -99,3 +99,12 @@ def test_real_chromium_fd_renderer_preserves_full_question():
     image = fitz.Pixmap(png)
     assert image.width == 1832  # 884px content + 32px padding, at deviceScaleFactor 2
     assert image.height > 100
+
+
+def test_real_site_options_table_marker_survives_sanitization():
+    from bs4 import BeautifulSoup
+    source = '<table name="optionsTable" style="width:100%;table-layout:fixed;"><tr><td>A．<table><tr><td>1</td></tr></table></td><td>B．2</td></tr></table><table name="other"><tr><td>data</td></tr></table>'
+    tables = BeautifulSoup(sanitize_html_fragment(source).html, 'html.parser').select('table')
+    assert 'ques-option' in tables[0].get('class', [])
+    assert all('ques-option' not in table.get('class', []) for table in tables[1:])
+    assert all('name' not in table.attrs for table in tables)

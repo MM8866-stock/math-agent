@@ -156,6 +156,12 @@ def sanitize_html_fragment(html: str, *, base_url: str | None = None) -> Sanitiz
             reason = image_src_rejection or existing_missing_reason or "missing_src"
             cleaned_attrs[MISSING_ASSET_ATTR] = "true"
             cleaned_attrs[MISSING_ASSET_REASON_ATTR] = reason
+        if name == "table" and tag.get("name") == "optionsTable":
+            # 网站用 name 标记选项布局；转换为固定样式类，不保留任意 name 属性。
+            classes = list(tag.get("class") or [])
+            if "ques-option" not in classes:
+                classes.append("ques-option")
+            cleaned_attrs["class"] = classes
         tag.attrs = cleaned_attrs
 
     return SanitizedHtml(html=str(soup), asset_urls=asset_urls, warnings=warnings)
