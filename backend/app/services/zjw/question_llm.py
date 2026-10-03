@@ -45,12 +45,13 @@ from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
 from app.services.zjw.question_render import render_question_png
+from app.services.zjw.question_options import has_duplicate_option_table
 from app.services.zjw.restrictions import restriction_reason_from_html
 from app.services.imports.stages.extract import safe_extract_error
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
-_PROMPT = "zjw-question-vision-v1"
+_PROMPT = "zjw-question-vision-v2"
 _PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 
 
@@ -334,6 +335,9 @@ def _vision_prompt(bundle: dict) -> str:
         "答案图若同时包含答案和解析，source_refs.answer 与 source_refs.solution 都要引用该 part_id。"
         "figure_refs 只能使用给出的 figure_id，不能把整题渲染图当作配图，也不能引用其他题。"
         'options 每项必须是 {"label":"A","text":"选项原文"}；没有选项返回 []。'
+        "A、B、C、D 等选择项只写入 options，不要在 stem_markdown 中重复。"
+        "选项即使横排、分栏或带单元格边框，也不是题干数据表格。"
+        "题干中真正的数据表格必须保留；选项内部的数据表格保留在对应选项 text 中。"
         'figure_refs 每项格式为 {"figure_id":"f0001","source_part_id":"stem","role":"stem"}，必须使用本题列出的 ID。'
         "role 只能是 stem 或 solution，不能使用 question；公式图片已转为公式文本时不必再列为配图。"
         "formulas 是公式字符串数组，problems 是问题标记字符串数组；source_refs 各字段是 part_id 字符串数组。"
@@ -351,6 +355,8 @@ def _recognize_prepared(bundle, invoke, *, source_order, edition):
     for attempt in range(2):
         raw = _normalize_model_figures(_normalize_model_options(invoke(correction)), bundle)
         try:
+            if has_duplicate_option_table(raw):
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
             return validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
         except ImportStageError as exc:
             if attempt or not exc.retryable:
@@ -730,6 +736,7 @@ def time_sleep(seconds: int) -> None:
 
 
 def _document(fragment: str) -> str:
+    """Wrap sanitized source unchanged; option layout styling belongs to the renderer."""
     return (
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>"
         f"<div class=\"question-preview\">{fragment}</div></body></html>"
