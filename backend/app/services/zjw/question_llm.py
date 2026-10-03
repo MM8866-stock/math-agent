@@ -46,12 +46,13 @@ from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar, load_
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
 from app.services.zjw.question_render import render_question_png
 from app.services.zjw.question_options import has_duplicate_option_table
+from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
 from app.services.zjw.restrictions import restriction_reason_from_html
 from app.services.imports.stages.extract import safe_extract_error
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
-_PROMPT = "zjw-question-vision-v2"
+_PROMPT = "zjw-question-vision-v3"
 _PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 
 
@@ -215,10 +216,16 @@ def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_reque
     for index, node in enumerate(localized.select("img[src]"), start=1):
         if cancel_requested():
             raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
-        image = _fetch_image(fetcher, urljoin("https://zujuan.xkw.com/", node["src"]), jar)
+        source = urljoin("https://zujuan.xkw.com/", node["src"])
+        image = _fetch_image(fetcher, source, jar)
         digest = hashlib.sha256(image).hexdigest()
         node["src"] = "data:image/png;base64," + _b64(image)
-        assets.append({"figure_id": f"f{index:04d}", "source_part_id": "stem", "sha256": digest, "image": image, "kind": "content_asset"})
+        kind = source_image_kind(source)
+        duplicate = next((item for item in assets if item["sha256"] == digest), None)
+        if duplicate is None:
+            assets.append({"figure_id": f"{question['question_key']}-f{index:04d}", "source_part_id": "stem", "sha256": digest, "image": image, "kind": kind})
+        elif kind != "formula_asset":
+            duplicate["kind"] = kind  # 相同字节若来源语义冲突，保守交给视觉判别。
     html = str(localized)
     if cancel_requested():
         raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
@@ -256,6 +263,7 @@ def _bundle(question, parts, assets, answer_state, solution_state) -> dict:
     public_assets = [{"figure_id": item["figure_id"], "source_part_id": item["source_part_id"], "sha256": item["sha256"], "kind": item["kind"]} for item in assets]
     bundle = {
         "source_type": "zjw_question",
+        "figure_contract": FIGURE_CONTRACT,
         "question_key": question["question_key"],
         "question_no": question["question_no"],
         "parts": public_parts,
@@ -276,6 +284,7 @@ def zjw_bundle_hash(bundle: dict) -> str:
         "answer_state": bundle["answer_state"], "solution_state": bundle["solution_state"],
         "figure_assets": [{k: item[k] for k in ("figure_id", "source_part_id", "sha256", "kind")} for item in bundle["figure_assets"]],
         "parts": [{k: item[k] for k in ("image_sha256", "part_id", "role")} for item in bundle["parts"]],
+        **({"figure_contract": bundle["figure_contract"]} if bundle.get("figure_contract") else {}),
     }).encode()).hexdigest()
 
 
@@ -287,6 +296,7 @@ def _input_fingerprint(bundle, content_hash, inputs):
     return hashlib.sha256(_canonical({
         "bundle_hash": bundle["bundle_hash"], "content_hash": content_hash,
         "prompt": inputs.get("extract_prompt_version") or _PROMPT,
+        "runtime_prompt": _PROMPT, "figure_contract": FIGURE_CONTRACT,
         "binding": inputs.get("extract_binding"), "edition": inputs.get("source_edition"),
     }).encode()).hexdigest()
 
@@ -328,7 +338,7 @@ def _normalize_model_figures(raw, bundle):
 def _vision_prompt(bundle: dict) -> str:
     lines = [f"question_key: {bundle['question_key']}", f"question_no: {bundle.get('question_no') or ''}"]
     lines.extend(f"part_id: {part['part_id']} role: {part['role']}" for part in bundle["parts"])
-    lines.extend(f"figure_id: {item['figure_id']} source_part_id: {item['source_part_id']}" for item in bundle["figure_assets"])
+    lines.extend(f"figure_id: {item['figure_id']} source_part_id: {item['source_part_id']} kind: {item['kind']}" for item in bundle["figure_assets"])
     return (
         "下面按顺序是同一道题的题干渲染图和答案原图。只转写图片中可见内容。"
         "没有文字的图片仍然是有效题目，不要当成缺失。公式用 $...$。"
@@ -340,6 +350,13 @@ def _vision_prompt(bundle: dict) -> str:
         "题干中真正的数据表格必须保留；选项内部的数据表格保留在对应选项 text 中。"
         'figure_refs 每项格式为 {"figure_id":"f0001","source_part_id":"stem","role":"stem"}，必须使用本题列出的 ID。'
         "role 只能是 stem 或 solution，不能使用 question；公式图片已转为公式文本时不必再列为配图。"
+        "明确标为 formula_asset 的来源是公式资源，转写为文字公式，禁止放进 figure_refs。"
+        "每张 content_asset 在整题图之后均有紧邻编号的单独原图，不要按整题中的出现顺序猜 ID。"
+        "asset_decisions 必须覆盖每张 content_asset 且不重复（不要包含 formula_asset）："
+        '{"figure_id":"本题ID","kind":"figure|formula|uncertain","transcription":"仅纯公式图填完整原文"}。'
+        "几何图、函数图、示意图选 figure，figure_refs 必须完整引用所有 figure；不得遗漏。"
+        "只有纯文字公式图可选 formula，其完整 transcription 必须同时转写进题干或选项；"
+        "不能将图中的字母标签当成整张图的公式。拿不准则选 uncertain，不可丢弃图片。"
         "formulas 是公式字符串数组，problems 是问题标记字符串数组；source_refs 各字段是 part_id 字符串数组。"
         "question_key 和 question_no 使用下方本题身份，不复制 JSON 示例的题号。"
         "返回 JSON："
@@ -357,7 +374,9 @@ def _recognize_prepared(bundle, invoke, *, source_order, edition):
         try:
             if has_duplicate_option_table(raw):
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
-            return validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
+            result = validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
+            result["asset_decisions"] = validate_asset_decisions(bundle, raw)
+            return result
         except ImportStageError as exc:
             if attempt or not exc.retryable:
                 raise
@@ -370,9 +389,7 @@ async def _vision(db, job_id, prepared, *, correction=None) -> dict:
     prompt = _vision_prompt(prepared["bundle"])
     if correction:
         prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
-    content: list[dict] = [{"type": "text", "text": prompt}]
-    for image in prepared["images"]:
-        content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + _b64(image)}})
+    content = vision_content(prepared, prompt)
     payload = await _chat_with_retry(
         get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id),
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
@@ -482,6 +499,7 @@ def _insert_candidate(db, job, result: dict) -> None:
         "answer_state": result["answer_state"],
         "solution_state": result["solution_state"],
         "problems": result["problems"],
+        "asset_decisions": result.get("asset_decisions", []),
         "region_revision": None,
         "bound_region_revision": None,
     }

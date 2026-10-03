@@ -126,6 +126,8 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
             fail = False
             raise ValueError("mock transient")
         return {"question_key": bundle["question_key"], "stem_markdown": "test stem", "answer": "",
+                "figure_refs": [{"figure_id": bundle["figure_assets"][0]["figure_id"], "source_part_id": "stem", "role": "stem"}],
+                "asset_decisions": [{"figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure"}],
                 "solution": "", "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []}}
     kwargs = dict(extractor=extractor, fetcher=Fetcher(), renderer=lambda *_args, **_kw: png(), sleeper=lambda _: None)
     pipeline.run_zjw_question_extract(db, job.id, **kwargs)
@@ -147,8 +149,8 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     assert comparison["parts"][0]["page_no"] is None and comparison["parts"][0]["rect"] is None
     assert read_source_material(db, job, candidate, kind="part", part_id="stem")[0] == png()
     figure = comparison["figure_assets"][0]
-    assert figure["path"] == f"/api/v1/question-candidates/{candidate.id}/source-materials/figures/f0001"
-    assert read_source_material(db, job, candidate, kind="figure", part_id="f0001")[0] == png()
+    assert figure["path"] == f"/api/v1/question-candidates/{candidate.id}/source-materials/figures/q0001-f0001"
+    assert read_source_material(db, job, candidate, kind="figure", part_id="q0001-f0001")[0] == png()
     with pytest.raises(BusinessError):
         read_source_material(db, job, candidate, kind="figure", part_id="unknown")
     from app.api.question_figures import referenced_figure_bytes
@@ -160,17 +162,17 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     for changes in ({"question_key": "q0002"}, {"source_part_id": "other"}, {"derived_from": "other"}):
         artifact.artifact_metadata = {**original_metadata, **changes}
         with pytest.raises(BusinessError):
-            read_source_material(db, job, candidate, kind="figure", part_id="f0001")
+            read_source_material(db, job, candidate, kind="figure", part_id="q0001-f0001")
     artifact.artifact_metadata = original_metadata
     original_job_id = artifact.import_job_id
     artifact.import_job_id = uuid.uuid4()
     with pytest.raises(BusinessError):
-        read_source_material(db, job, candidate, kind="figure", part_id="f0001")
+        read_source_material(db, job, candidate, kind="figure", part_id="q0001-f0001")
     artifact.import_job_id = original_job_id
     original_checksum = artifact.checksum
     artifact.checksum = "0" * 64
     with pytest.raises(BusinessError):
-        read_source_material(db, job, candidate, kind="figure", part_id="f0001")
+        read_source_material(db, job, candidate, kind="figure", part_id="q0001-f0001")
     artifact.checksum = original_checksum
     with pytest.raises(BusinessError):
         referenced_figure_bytes(artifact, file_record, png() + b"tampered")

@@ -195,7 +195,7 @@ async def freeze_region_selection(
             "recognition_mode": MODE_VISION,
             "review_mode": REVIEW_MODE_MANUAL,
             "extract_binding": extract,
-            "extract_prompt_version": "zjw-question-vision-v1",
+            "extract_prompt_version": "zjw-question-vision-v3",
             **edition,
         }
     if version == PIPELINE_LEGACY and mode:

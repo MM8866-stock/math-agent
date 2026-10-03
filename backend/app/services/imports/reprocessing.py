@@ -23,6 +23,7 @@ from app.services.imports.recognition import (
     PIPELINE_LEGACY,
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
+    PIPELINE_ZJW_QUESTION,
     RECOGNITION_MODES,
     freeze_region_selection,
     pipeline_version,
@@ -44,6 +45,10 @@ def reprocess_plan(
     """决定重新处理沿用的流水线。不读取当前模型，也不改历史任务。"""
 
     parent_version = pipeline_version(parent_inputs)
+    if parent_version == PIPELINE_ZJW_QUESTION or requested == PIPELINE_ZJW_QUESTION:
+        if parent_version != PIPELINE_ZJW_QUESTION or requested not in {None, PIPELINE_ZJW_QUESTION} or mode != "reparse":
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题任务只支持原流水线重新取材识别")
+        return {"pipeline_version": PIPELINE_ZJW_QUESTION, "copy_parent_snapshot": False, "freeze_new": True}
     if requested is None:
         if parent_version == PIPELINE_MINERU_REGION:
             effective = PIPELINE_MINERU_REGION
@@ -122,6 +127,10 @@ async def create_reprocess_job(
             ErrorCode.VALIDATION_ERROR,
             "Selected artifacts must belong to this paper",
         )
+    if plan["pipeline_version"] == PIPELINE_ZJW_QUESTION:
+        if source_job_id is not None or markdown_artifact_id is not None:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重识别不复用历史识别材料")
+        return await _create_zjw_reprocess(db, parent=parent, paper=paper, identity=identity)
     standard = await _artifact(db, parent.id, "standard_pdf")
     if mode == "reparse" and standard is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated standard PDF is required")
@@ -323,6 +332,41 @@ async def create_reprocess_job(
             evidence=audit_evidence,
         )
     )
+    await db.commit()
+    return child
+
+
+async def _create_zjw_reprocess(db, *, parent, paper, identity):
+    """新子任务完整重新取材，不动父候选、人工内容或正式 current。"""
+    from app.services.zjw.url_rules import require_detail_url, UnsupportedSourceUrl
+
+    source = (parent.stage_inputs or {}).get("source_url")
+    if paper.source_provider != "zjw" or not isinstance(source, str):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重新识别缺少有效来源地址")
+    try:
+        source = require_detail_url(source).normalized_url
+    except UnsupportedSourceUrl:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重新识别来源地址无效") from None
+    selection = await freeze_region_selection(
+        db, MODE_VISION, version=PIPELINE_ZJW_QUESTION,
+        source_edition=(parent.stage_inputs or {}).get("source_edition"),
+    )
+    inputs = {**selection, "source_url": source, "reprocess_mode": "reparse",
+              "embedding_binding_snapshot": await freeze_embedding_binding_snapshot(db)}
+    policy = (parent.stage_inputs or {}).get("source_request_policy")
+    if isinstance(policy, dict):
+        inputs["source_request_policy"] = dict(policy)
+    child = ImportJob(batch_id=parent.batch_id, paper_id=parent.paper_id,
+                      job_type=ImportJobType.reparse, parent_job_id=parent.id,
+                      status=ImportJobStatus.queued, current_stage=ImportJobStage.extracting_questions,
+                      stage_inputs=inputs, stage_states={}, stage_outputs={})
+    db.add(child)
+    await db.flush()
+    db.add(AuditEvent(entity_type="import_job", entity_id=child.id, action="import.reprocess_created",
+                      actor_user_id=identity.user_id, actor_role=identity.role.value,
+                      import_job_id=child.id, paper_id=paper.id,
+                      evidence={"mode": "reparse", "parent_job_id": str(parent.id),
+                                "pipeline_version": PIPELINE_ZJW_QUESTION, "fresh_materials": True}))
     await db.commit()
     return child
 
