@@ -69,6 +69,8 @@ export interface ImportJobDto {
   review_mode?: ReviewMode
   /** 旧任务可能没有此字段。 */
   source_edition?: SourceEdition | null
+  /** 临时双路识别对照实验任务；缺省表示普通导入。 */
+  recognition_evaluation?: boolean
 }
 
 export interface ImportListParams {

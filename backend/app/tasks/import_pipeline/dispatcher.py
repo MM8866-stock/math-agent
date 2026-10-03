@@ -132,7 +132,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         return True
     db.commit()
     try:
-        _RUNNERS[stage](db, job_id)
+        _run_stage(db, job_id, stage)
     except ImportStageSuperseded:
         # 本次派发读到的阶段已被另一个执行推进或定稿。放弃这次执行即可：
         # 阶段自身没有改动任务，重新排队只会再抢一次同样过期的阶段。
@@ -323,3 +323,17 @@ def _cancel(db, job):
     job.status = ImportJobStatus.cancelled
     job.finished_at = datetime.now(timezone.utc)
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))
+
+
+def _run_stage(db, job_id: uuid.UUID, stage: str) -> None:
+    """实验任务在逐题识别阶段走双路评估：只复用底层识别，不生成候选题。"""
+
+    if stage == "extracting_questions":
+        from app.services.imports.recognition import evaluation_enabled
+        from app.services.imports.recognition_eval import run_recognition_evaluation
+
+        job = db.get(ImportJob, job_id)
+        if job is not None and evaluation_enabled(job.stage_inputs):
+            run_recognition_evaluation(db, job_id)
+            return
+    _RUNNERS[stage](db, job_id)

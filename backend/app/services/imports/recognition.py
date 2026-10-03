@@ -43,6 +43,15 @@ REVIEW_MODE_MANUAL = "manual"
 REVIEW_MODE_AUTOMATIC = "automatic"
 REVIEW_MODES = {REVIEW_MODE_MANUAL, REVIEW_MODE_AUTOMATIC}
 SOURCE_EDITIONS = {"student", "annotated"}
+# 实验开关与冻结字段：缺字段的历史任务保持普通流水线。
+EVALUATION_FLAG = "recognition_evaluation"
+EVALUATION_TEXT_BINDING = "eval_text_binding"
+
+
+def evaluation_enabled(stage_inputs: Mapping[str, object] | None) -> bool:
+    """创建时冻结的实验标志；旧任务没有该字段。"""
+
+    return isinstance(stage_inputs, Mapping) and (stage_inputs or {}).get(EVALUATION_FLAG) is True
 
 
 def source_edition_fields(value: object) -> dict[str, str]:
@@ -121,18 +130,18 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入缺少冻结的视觉模型")
         if "source_edition" not in edition:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
-        return deepcopy({
+        return deepcopy(_evaluation_fields(payload, {
             "pipeline_version": PIPELINE_ZJW_QUESTION,
             "recognition_mode": MODE_VISION,
             "review_mode": REVIEW_MODE_MANUAL,
             "extract_binding": payload["extract_binding"],
             "extract_prompt_version": payload.get("extract_prompt_version") or "zjw-question-vision-v1",
             **edition,
-        })
+        }))
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
-    return {
+    return _evaluation_fields(payload, {
         "pipeline_version": PIPELINE_REGION,
         "recognition_mode": mode,
         "layout_binding": payload.get("layout_binding"),
@@ -140,6 +149,23 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         "render_limits": payload.get("render_limits") or RENDER_LIMITS,
         "layout_config": deepcopy(payload.get("layout_config") or new_layout_config()),
         **edition,
+    })
+
+
+def _evaluation_fields(payload: Mapping[str, object], fields: dict[str, object]) -> dict[str, object]:
+    """实验任务把开关、文本绑定和 MinerU 快照一起复制到子任务；普通任务原样返回。"""
+
+    if payload.get(EVALUATION_FLAG) is not True:
+        return fields
+    binding = payload.get(EVALUATION_TEXT_BINDING)
+    if not isinstance(binding, dict):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "识别对照任务缺少冻结的文本识别模型")
+    snapshot = payload.get("mineru_config")
+    return {
+        **fields,
+        EVALUATION_FLAG: True,
+        EVALUATION_TEXT_BINDING: binding,
+        **({"mineru_config": snapshot} if isinstance(snapshot, dict) else {}),
     }
 
 
@@ -164,6 +190,8 @@ async def freeze_region_selection(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "审核方式不受支持")
     if review_mode == REVIEW_MODE_AUTOMATIC and version != PIPELINE_MINERU_REGION:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "自动审核只支持新版整卷 MinerU 流程")
+    if settings.RECOGNITION_EVAL_ENABLED:
+        return await _freeze_evaluation_selection(db, version=version, source_edition=source_edition)
     if version == PIPELINE_MINERU_REGION:
         if not settings.MINERU_REGION_ENABLED:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版整卷 MinerU 双审核入口尚未开放")
@@ -221,6 +249,68 @@ async def freeze_region_selection(
         "render_limits": RENDER_LIMITS,
         "layout_config": new_layout_config(),
         **edition,
+    }
+
+async def _freeze_evaluation_selection(db: AsyncSession, *, version: str | None, source_edition: str | None) -> dict[str, object]:
+    """实验开关开启时冻结两路模型：A 用视觉绑定，B 用逐题文本绑定。"""
+
+    edition = source_edition_fields(source_edition)
+    vision = await _freeze_binding(db, VISION_PURPOSE, images=True)
+    if vision.get("supports_images") is not True:
+        raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
+    text = await _freeze_binding(db, TEXT_PURPOSE, images=False)
+    if not settings.MINERU_TOKEN:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "识别对照需要已配置的 MinerU 服务")
+    snapshot = mineru_config_snapshot()
+    if version == PIPELINE_ZJW_QUESTION:
+        if "source_edition" not in edition:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
+        return {
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "recognition_mode": MODE_VISION,
+            "review_mode": REVIEW_MODE_MANUAL,
+            "extract_binding": vision,
+            "extract_prompt_version": "zjw-question-vision-v3",
+            EVALUATION_TEXT_BINDING: text,
+            "mineru_config": snapshot,
+            EVALUATION_FLAG: True,
+            **edition,
+        }
+    # PDF 评估只做一次题块确认：定位 + 裁剪后逐题跑两路识别。
+    layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=True)
+    return {
+        "pipeline_version": PIPELINE_REGION,
+        "recognition_mode": MODE_VISION,
+        "layout_binding": layout,
+        "extract_binding": vision,
+        "render_limits": RENDER_LIMITS,
+        "layout_config": new_layout_config(),
+        EVALUATION_TEXT_BINDING: text,
+        "mineru_config": snapshot,
+        EVALUATION_FLAG: True,
+        **edition,
+    }
+
+
+def _evaluation_option(vision: dict | None, text: dict | None, vision_reason: str | None, text_reason: str | None) -> dict[str, object]:
+    """实验开关状态与两路模型是否就绪；关闭时明确说明未开启。"""
+
+    enabled = bool(settings.RECOGNITION_EVAL_ENABLED)
+    reason = None
+    if not enabled:
+        reason = "识别对照实验未开启"
+    elif vision is None or vision.get("supports_images") is not True:
+        reason = vision_reason or "识别对照需要支持图片的视觉模型"
+    elif text is None:
+        reason = text_reason or "识别对照需要可用的逐题文本识别模型"
+    elif not settings.MINERU_TOKEN:
+        reason = "识别对照需要已配置的 MinerU 服务"
+    return {
+        "enabled": enabled,
+        "available": reason is None,
+        "reason": reason,
+        "a_model_name": (vision or {}).get("model_name"),
+        "b_model_name": (text or {}).get("model_name"),
     }
 
 
@@ -482,6 +572,7 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
                 extract_reason=extract_reason,
             ),
         },
+        "recognition_evaluation": _evaluation_option(vision, text, vision_reason, text_reason),
     }
 
 

@@ -630,3 +630,60 @@ async def _figure_response(db, job_id, question_key, figure_id, identity, bundle
     else:
         media = "application/octet-stream"
     return Response(content=content, media_type=media)
+
+
+class RecognitionEvaluationVerdict(BaseModel):
+    """识别对照的当前评价：只保留最新值，不做修订历史。"""
+
+    model_config = {"extra": "forbid"}
+
+    verdict: Literal["pending", "a_better", "b_better", "equal", "both_wrong"]
+    note: str = Field(default="", max_length=500)
+
+
+@router.get("/{job_id}/recognition-evaluation")
+async def get_recognition_evaluation(
+    job_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """识别对照实验：逐题原图、A/B 结果、耗时和当前评价。"""
+
+    from app.services.imports.recognition_eval import evaluation_detail
+
+    return await db.run_sync(lambda sync: evaluation_detail(sync, job_id, identity))
+
+
+@router.get("/{job_id}/recognition-evaluation/{question_key}/assets/{asset_key}")
+async def get_recognition_evaluation_asset(
+    job_id: uuid.UUID,
+    question_key: str,
+    asset_key: str,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """对比页原图与 B 的原始 MinerU 配图；只读本题记录过的产物。"""
+
+    from app.services.imports.recognition_eval import evaluation_asset
+
+    content = await db.run_sync(
+        lambda sync: evaluation_asset(sync, job_id, question_key, asset_key, identity)
+    )
+    return Response(content=content, media_type="image/png")
+
+
+@router.put("/{job_id}/recognition-evaluation/{question_key}/evaluation")
+async def save_recognition_evaluation(
+    job_id: uuid.UUID,
+    question_key: str,
+    body: RecognitionEvaluationVerdict,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.recognition_eval import save_evaluation
+
+    return await db.run_sync(
+        lambda sync: save_evaluation(
+            sync, job_id, question_key, body.verdict, body.note, identity
+        )
+    )

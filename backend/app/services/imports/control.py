@@ -23,6 +23,7 @@ from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
     REGION_PIPELINES,
+    evaluation_enabled,
     pipeline_version,
     refresh_region_selection,
     uses_legacy_markdown,
@@ -57,7 +58,8 @@ async def retry_job(db, *, job_id, identity):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
-    if (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
+    # 实验任务创建时已冻结两路绑定：重试不刷新快照，也不改当前阶段。
+    if not evaluation_enabled(job.stage_inputs) and (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
         version = pipeline_version(job.stage_inputs)
         if version in {*REGION_PIPELINES, PIPELINE_ZJW_QUESTION}:
             await refresh_region_selection(db, job)

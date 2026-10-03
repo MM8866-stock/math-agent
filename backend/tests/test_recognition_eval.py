@@ -1,0 +1,639 @@
+"""临时双路识别对照：开关冻结、逐题两路执行、结果与评价保存。"""
+
+from __future__ import annotations
+
+
+import uuid
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.models import (
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+    QuestionCandidate,
+)
+from app.services.imports import recognition_eval
+from app.services.imports.recognition import (
+    EVALUATION_FLAG,
+    EVALUATION_TEXT_BINDING,
+    PIPELINE_LEGACY,
+    PIPELINE_REGION,
+    PIPELINE_ZJW_QUESTION,
+    evaluation_enabled,
+    freeze_region_selection,
+    recognition_fields,
+)
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.utils.errors import BusinessError
+
+HASH = "ab" * 32
+PNG = b"\x89PNG\r\n\x1a\nquestion"
+
+
+def _binding(name: str) -> dict:
+    return {
+        "binding_id": str(uuid.uuid4()),
+        "config_version": 1,
+        "purpose": "question_extract_vision",
+        "model_name": name,
+        "supports_images": True,
+        "request_parameters": {},
+    }
+
+
+def _regions() -> dict:
+    return {
+        "revision": 1,
+        "confirmed_revision": 1,
+        "source_sha256": HASH,
+        "questions": [
+            {"question_key": "q1", "source_order": 1},
+            {"question_key": "q2", "source_order": 2},
+        ],
+        "bundles": {
+            "active": True,
+            "questions": {"q1": {"bundle_hash": HASH}, "q2": {"bundle_hash": HASH}},
+        },
+    }
+
+
+def _bundle(question_key: str) -> dict:
+    return {
+        "schema_version": "question-source-bundle-v1",
+        "question_key": question_key,
+        "question_no": question_key[-1],
+        "bundle_hash": HASH,
+        "region_revision": 1,
+        "answer_state": "not_selected",
+        "solution_state": "not_selected",
+        "parts": [{"part_id": "stem", "role": "question", "page_no": 1, "image_artifact_id": str(uuid.uuid4())}],
+        "figure_assets": [],
+        "crop_pdf_artifact_id": str(uuid.uuid4()),
+        "crop_pdf_sha256": HASH,
+        "image_artifact_ids": [str(uuid.uuid4())],
+    }
+
+
+def _raw(question_key: str) -> dict:
+    return {
+        "question_key": question_key,
+        "question_no": question_key[-1],
+        "stem_markdown": f"题干 {question_key}",
+        "options": [],
+        "answer": "",
+        "solution": "",
+        "formulas": [],
+        "figure_refs": [],
+        "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+        "problems": [],
+    }
+
+
+class _EvaluationDatabase:
+    """纯测试替身：按提交可见状态模拟 ImportJob 的行锁读取。"""
+
+    def __init__(self, job, paper=None):
+        self.job = job
+        self.paper = paper or SimpleNamespace(paper_title="评估样卷")
+        self.stored = deepcopy(vars(job))
+        self.added = []
+
+    def get(self, model, _ident, *, with_for_update=False, populate_existing=False):
+        del with_for_update
+        if model is Paper:
+            return self.paper
+        assert model is ImportJob
+        if populate_existing:
+            self.job.__dict__.update(deepcopy(self.stored))
+        return self.job
+
+    def commit(self):
+        self.stored = deepcopy(vars(self.job))
+
+    def rollback(self):
+        self.job.__dict__.update(deepcopy(self.stored))
+
+    def add(self, row):
+        self.added.append(row)
+
+    def flush(self):
+        return None
+
+
+def _job(**overrides) -> SimpleNamespace:
+    job = SimpleNamespace(
+        id=uuid.uuid4(),
+        batch_id=uuid.uuid4(),
+        paper_id=uuid.uuid4(),
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.extracting_questions,
+        cancel_requested=False,
+        progress=Decimal("0.4000"),
+        error_code=None,
+        error_detail=None,
+        created_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+        started_at=None,
+        finished_at=None,
+        stage_inputs={
+            "pipeline_version": PIPELINE_REGION,
+            "recognition_mode": "vision_llm",
+            "extract_binding": _binding("vision"),
+            EVALUATION_TEXT_BINDING: _binding("text"),
+            EVALUATION_FLAG: True,
+        },
+        stage_outputs={"regions": _regions()},
+        stage_states={
+            "preparing_pdf": {
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "finished_at": "2026-01-01T00:00:04+00:00",
+            },
+            "locating_questions": {
+                "started_at": "2026-01-01T00:00:04+00:00",
+                "finished_at": "2026-01-01T00:00:10+00:00",
+            },
+        },
+    )
+    job.__dict__.update(overrides)
+    return job
+
+
+def _patch_bundles(monkeypatch):
+    monkeypatch.setattr(
+        recognition_eval.question_source_bundle,
+        "load_confirmed_bundle",
+        lambda _db, _job, key, expected_hash=None: _bundle(key),
+    )
+    monkeypatch.setattr(
+        recognition_eval.question_source_bundle,
+        "read_bundle_materials",
+        lambda _db, _job, _bundle: (b"%PDF-1.4 question", [PNG]),
+    )
+    monkeypatch.setattr(
+        recognition_eval,
+        "_persist_mineru_image",
+        lambda *_args, **_kwargs: SimpleNamespace(id=uuid.uuid4()),
+    )
+    # B 路的文本整理只看 MinerU 输出；测试替身不触网。
+    monkeypatch.setattr(
+        recognition_eval,
+        "_text_structure",
+        lambda _db, _job, _markdown: {
+            "stem_markdown": "题干",
+            "options": [{"label": "A", "text": "选项"}],
+            "answer": "",
+            "solution": "",
+            "formulas": [],
+        },
+    )
+
+
+def test_import_list_marks_evaluation_jobs():
+    """导入列表据此显示「识别对比」入口。"""
+
+    from app.services.imports.queries import _serialize
+
+    def serialized(**overrides):
+        job = SimpleNamespace(**{**vars(_job()), "retry_count": 0, "cancel_requested": False, "error_code": None, **overrides})
+        paper = SimpleNamespace(id=job.paper_id, paper_title="样卷", source_provider="local_upload")
+        return _serialize(job, paper)
+
+    assert serialized()["recognition_evaluation"] is True
+    assert serialized(stage_inputs={"pipeline_version": PIPELINE_REGION})["recognition_evaluation"] is False
+
+
+def test_switch_is_frozen_only_when_present():
+    assert evaluation_enabled({EVALUATION_FLAG: True}) is True
+    assert evaluation_enabled({"pipeline_version": PIPELINE_REGION}) is False
+    assert evaluation_enabled(None) is False
+    assert evaluation_enabled({EVALUATION_FLAG: "true"}) is False
+
+
+def test_recognition_fields_carry_both_bindings_for_evaluation_tasks():
+    payload = {
+        "pipeline_version": PIPELINE_ZJW_QUESTION,
+        "recognition_mode": "vision_llm",
+        "review_mode": "manual",
+        "source_edition": "student",
+        "extract_binding": _binding("vision"),
+        EVALUATION_TEXT_BINDING: _binding("text"),
+        EVALUATION_FLAG: True,
+    }
+    fields = recognition_fields(payload)
+    assert fields[EVALUATION_FLAG] is True
+    assert fields[EVALUATION_TEXT_BINDING]["model_name"] == "text"
+
+    plain = recognition_fields({**payload, EVALUATION_FLAG: False})
+    assert EVALUATION_FLAG not in plain
+    assert EVALUATION_TEXT_BINDING not in plain
+
+
+def test_evaluation_task_without_text_binding_is_rejected():
+    payload = {
+        "pipeline_version": PIPELINE_ZJW_QUESTION,
+        "recognition_mode": "vision_llm",
+        "review_mode": "manual",
+        "source_edition": "student",
+        "extract_binding": _binding("vision"),
+        EVALUATION_FLAG: True,
+    }
+    with pytest.raises(BusinessError):
+        recognition_fields(payload)
+
+
+@pytest.mark.asyncio
+async def test_freeze_keeps_normal_selection_when_switch_is_off(monkeypatch):
+    monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", False)
+    selection = await freeze_region_selection(None, None)
+    assert selection == {"pipeline_version": PIPELINE_LEGACY}
+    assert EVALUATION_FLAG not in selection
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [None, PIPELINE_REGION, "mineru-region-v1"])
+async def test_freeze_evaluation_pdf_freezes_region_vision_and_text(monkeypatch, version):
+    monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
+
+    async def _binding_for(_db, purpose, *, images):
+        return _binding(purpose)
+
+    monkeypatch.setattr("app.services.imports.recognition._freeze_binding", _binding_for)
+
+    selection = await freeze_region_selection(None, None, version=version, source_edition="student")
+    assert selection["pipeline_version"] == PIPELINE_REGION
+    assert selection["recognition_mode"] == "vision_llm"
+    assert selection[EVALUATION_FLAG] is True
+    assert selection[EVALUATION_TEXT_BINDING]["model_name"] == "question_extract_text"
+    assert selection["extract_binding"]["model_name"] == "question_extract_vision"
+    assert selection["layout_binding"]["model_name"] == "question_layout"
+    assert selection["mineru_config"]["config_ref"] == "application_mineru"
+    assert selection["source_edition"] == "student"
+
+
+@pytest.mark.asyncio
+async def test_freeze_evaluation_zjw_keeps_question_pipeline(monkeypatch):
+    monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
+
+    async def _binding_for(_db, purpose, *, images):
+        return _binding(purpose)
+
+    monkeypatch.setattr("app.services.imports.recognition._freeze_binding", _binding_for)
+
+    selection = await freeze_region_selection(
+        None, None, version=PIPELINE_ZJW_QUESTION, source_edition="annotated"
+    )
+    assert selection["pipeline_version"] == PIPELINE_ZJW_QUESTION
+    assert selection[EVALUATION_FLAG] is True
+    assert selection[EVALUATION_TEXT_BINDING]["model_name"] == "question_extract_text"
+
+
+@pytest.mark.asyncio
+async def test_freeze_evaluation_requires_mineru_service(monkeypatch):
+    monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "")
+
+    async def _binding_for(_db, purpose, *, images):
+        return _binding(purpose)
+
+    monkeypatch.setattr("app.services.imports.recognition._freeze_binding", _binding_for)
+    with pytest.raises(BusinessError):
+        await freeze_region_selection(None, None)
+
+
+def test_dispatcher_routes_evaluation_jobs_to_the_comparison_runner(monkeypatch):
+    from app.tasks.import_pipeline import dispatcher
+
+    called: list[str] = []
+    job = _job()
+    monkeypatch.setattr(
+        "app.services.imports.recognition_eval.run_recognition_evaluation",
+        lambda *_args, **_kwargs: called.append("evaluation"),
+    )
+    monkeypatch.setattr(dispatcher, "_RUNNERS", {"extracting_questions": lambda *_a: called.append("production")})
+
+    class Database:
+        def get(self, _model, _ident):
+            return job
+
+    dispatcher._run_stage(Database(), job.id, "extracting_questions")
+    assert called == ["evaluation"]
+
+
+def test_dispatcher_keeps_production_extraction_for_normal_jobs(monkeypatch):
+    from app.tasks.import_pipeline import dispatcher
+
+    called: list[str] = []
+    job = _job(stage_inputs={"pipeline_version": PIPELINE_REGION, "recognition_mode": "vision_llm"})
+    monkeypatch.setattr(
+        "app.services.imports.recognition_eval.run_recognition_evaluation",
+        lambda *_args, **_kwargs: called.append("evaluation"),
+    )
+    monkeypatch.setattr(dispatcher, "_RUNNERS", {"extracting_questions": lambda *_a: called.append("production")})
+
+    class Database:
+        def get(self, _model, _ident):
+            return job
+
+    dispatcher._run_stage(Database(), job.id, "extracting_questions")
+    assert called == ["production"]
+
+
+def test_one_failed_side_does_not_stop_the_other_side_or_later_questions(monkeypatch):
+    _patch_bundles(monkeypatch)
+    job = _job()
+    db = _EvaluationDatabase(job)
+    calls: list[str] = []
+
+    def a_call(_db, _job, bundle, _images):
+        calls.append(f"a-{bundle['question_key']}")
+        if bundle["question_key"] == "q1":
+            raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉请求失败 https://x.test/?token=secret")
+        return _raw(bundle["question_key"])
+
+    def b_call(_db, _job, key, _pdf):
+        calls.append(f"b-{key}")
+        return ("![图](images/f0.jpg) 题干", [("images/f0.jpg", PNG)])
+
+    recognition_eval.run_recognition_evaluation(db, job.id, a_call=a_call, b_call=b_call)
+
+    stored = job.stage_outputs[EVALUATION_FLAG]
+    assert calls == ["a-q1", "b-q1", "a-q2", "b-q2"]
+    q1 = stored["questions"]["q1"]
+    assert q1["a"]["status"] == "failed"
+    assert q1["a"]["error"]["code"] == "QUESTION_EXTRACT_FAILED"
+    assert "secret" not in q1["a"]["error"]["message"]
+    assert q1["b"]["status"] == "succeeded"
+    assert q1["b"]["result"]["stem_markdown"] == "题干"
+    assert q1["b"]["markdown"] == (
+        f"![图](/api/v1/imports/{job.id}/recognition-evaluation/q1/assets/mineru-0) 题干"
+    )
+    assert stored["questions"]["q2"]["a"]["status"] == "succeeded"
+    assert stored["shared_prep_seconds"] == 10.0
+    assert stored["document_wait_seconds"] >= 600
+    assert isinstance(q1["b"]["mineru_seconds"], float) and isinstance(q1["b"]["llm_seconds"], float)
+    assert job.status is ImportJobStatus.succeeded
+    assert job.progress == 1
+    assert job.current_stage is ImportJobStage.extracting_questions
+    assert [row for row in db.added if isinstance(row, QuestionCandidate)] == []
+
+
+def test_saved_results_and_verdict_survive_a_rerun_without_new_calls(monkeypatch):
+    _patch_bundles(monkeypatch)
+    job = _job()
+    db = _EvaluationDatabase(job)
+    calls: list[str] = []
+
+    def a_call(_db, _job, bundle, _images):
+        calls.append(f"a-{bundle['question_key']}")
+        return _raw(bundle["question_key"])
+
+    def b_call(_db, _job, key, _pdf):
+        calls.append(f"b-{key}")
+        return ("题干", [])
+
+    recognition_eval.run_recognition_evaluation(db, job.id, a_call=a_call, b_call=b_call)
+    job.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]["evaluation"] = {"verdict": "b_better", "note": "下标错"}
+    db.commit()
+
+    recognition_eval.run_recognition_evaluation(db, job.id, a_call=a_call, b_call=b_call)
+    assert calls == ["a-q1", "b-q1", "a-q2", "b-q2"]
+    assert job.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]["evaluation"] == {
+        "verdict": "b_better",
+        "note": "下标错",
+    }
+
+
+def test_missing_bundle_is_recorded_per_question_and_run_continues(monkeypatch):
+    _patch_bundles(monkeypatch)
+    job = _job()
+    db = _EvaluationDatabase(job)
+    original = recognition_eval.question_source_bundle.load_confirmed_bundle
+    monkeypatch.setattr(
+        recognition_eval.question_source_bundle,
+        "load_confirmed_bundle",
+        lambda _db, _job, key, expected_hash=None: (
+            (_ for _ in ()).throw(ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料包无效", retryable=False))
+            if key == "q1"
+            else original(_db, _job, key, expected_hash)
+        ),
+    )
+
+    recognition_eval.run_recognition_evaluation(
+        db, job.id, a_call=lambda *_a: _raw("q2"), b_call=lambda _d, _j, key, _p: ("题干", [])
+    )
+    questions = job.stage_outputs[EVALUATION_FLAG]["questions"]
+    assert questions["q1"]["a"]["error"]["code"] == "QUESTION_BUNDLE_INVALID"
+    assert questions["q1"]["b"]["status"] == "failed"
+    assert questions["q2"]["a"]["status"] == "succeeded"
+    assert job.status is ImportJobStatus.succeeded
+
+
+def test_cancelled_job_stops_without_marking_success(monkeypatch):
+    _patch_bundles(monkeypatch)
+    job = _job()
+    db = _EvaluationDatabase(job)
+
+    def a_call(_db, _job, bundle, _images):
+        # 取消请求由另一个会话提交：本题结果要保留，后续题不再开始。
+        job.cancel_requested = True
+        db.commit()
+        return _raw(bundle["question_key"])
+
+    recognition_eval.run_recognition_evaluation(
+        db, job.id, a_call=a_call, b_call=lambda _d, _j, key, _p: ("题干", [])
+    )
+    assert job.status is ImportJobStatus.cancelled
+    assert job.finished_at is not None
+    assert job.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]["a"]["status"] == "succeeded"
+    assert "q2" not in job.stage_outputs[EVALUATION_FLAG]["questions"]
+
+
+def test_non_evaluation_job_is_ignored():
+    job = _job(stage_inputs={"pipeline_version": PIPELINE_REGION})
+    db = _EvaluationDatabase(job)
+    recognition_eval.run_recognition_evaluation(db, job.id)
+    assert job.status is ImportJobStatus.queued
+    assert EVALUATION_FLAG not in (job.stage_outputs or {})
+
+
+def test_markdown_image_rewrite_only_replaces_known_assets():
+    urls = {"images/f0.jpg": "/api/v1/x", "f1.jpg": "/api/v1/y"}
+    markdown = "![](images/f0.jpg)\n![](f1.jpg)\n![](other.jpg)"
+    assert recognition_eval._rewrite_images(markdown, urls) == (
+        "![](/api/v1/x)\n![](/api/v1/y)\n![](other.jpg)"
+    )
+
+
+def test_summary_counts_sides_and_keeps_unknown_durations_empty():
+    rows = [
+        {"a": {"status": "succeeded", "seconds": 2.0}, "b": {"status": "failed", "seconds": 1.0}, "evaluation": {"verdict": "a_better"}},
+        {"a": {"status": "failed", "seconds": None}, "b": {"status": "succeeded", "seconds": 3.5, "mineru_seconds": 2.5, "llm_seconds": 1.0}, "evaluation": {"verdict": "pending"}},
+    ]
+    summary = recognition_eval.summarize(rows, None, 120.0)
+    assert summary["question_count"] == 2
+    assert (summary["a_succeeded"], summary["a_failed"], summary["b_succeeded"], summary["b_failed"]) == (1, 1, 1, 1)
+    assert summary["a_seconds_total"] == 2.0
+    assert summary["b_seconds_total"] == 4.5
+    assert summary["b_mineru_seconds_total"] == 2.5
+    assert summary["shared_prep_seconds"] is None
+    assert (summary["evaluated"], summary["pending_evaluation"]) == (1, 1)
+
+
+@pytest.fixture
+def evaluation_sessions(setup_database):
+    from tests.conftest import TEST_DB_SYNC_URL
+
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    try:
+        yield sessionmaker(bind=engine, expire_on_commit=False)
+    finally:
+        engine.dispose()
+
+
+def _database_job(db, *, evaluation=True) -> ImportJob:
+    from tests.conftest import USER_ID
+
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(paper_title="识别对照数据库用例", source_provider="local_upload", content_hash=uuid.uuid4().hex)
+    db.add_all([batch, paper])
+    db.flush()
+    inputs = {
+        "pipeline_version": PIPELINE_REGION,
+        "recognition_mode": "vision_llm",
+        "extract_binding": _binding("vision"),
+        EVALUATION_TEXT_BINDING: _binding("text"),
+        "layout_config": {},
+    }
+    if evaluation:
+        inputs[EVALUATION_FLAG] = True
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.extracting_questions,
+        stage_inputs=inputs,
+        stage_outputs={"regions": _regions()},
+        stage_states={},
+    )
+    db.add(job)
+    db.commit()
+    return job
+
+
+def test_database_run_writes_results_without_candidates_or_paper_switch(
+    evaluation_sessions, monkeypatch
+):
+    _patch_bundles(monkeypatch)
+    with evaluation_sessions() as worker:
+        job = _database_job(worker)
+        paper_id = job.paper_id
+        recognition_eval.run_recognition_evaluation(
+            worker,
+            job.id,
+            a_call=lambda _d, _j, bundle, _i: _raw(bundle["question_key"]),
+            b_call=lambda _d, _j, key, _p: ("题干", []),
+        )
+    with evaluation_sessions() as reader:
+        stored = reader.get(ImportJob, job.id)
+        assert stored.status is ImportJobStatus.succeeded
+        assert stored.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]["a"]["status"] == "succeeded"
+        assert reader.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)).all() == []
+        paper = reader.get(Paper, paper_id)
+        assert paper.current_result_job_id is None
+        detail = recognition_eval.evaluation_detail(
+            reader, job.id, SimpleNamespace(user_id=None, role="admin")
+        )
+    assert detail["summary"]["question_count"] == 2
+    assert detail["summary"]["a_succeeded"] == 2
+    assert detail["questions"][0]["images"][0]["url"] == (
+        f"/api/v1/imports/{job.id}/recognition-evaluation/q1/assets/part-stem"
+    )
+    assert detail["source"] == "pdf"
+
+
+def test_database_verdict_keeps_only_the_current_value_and_assets_are_scoped(
+    evaluation_sessions, monkeypatch
+):
+    _patch_bundles(monkeypatch)
+    admin = SimpleNamespace(user_id=None, role="admin")
+    with evaluation_sessions() as worker:
+        job = _database_job(worker)
+        recognition_eval.run_recognition_evaluation(
+            worker,
+            job.id,
+            a_call=lambda _d, _j, bundle, _i: _raw(bundle["question_key"]),
+            b_call=lambda _d, _j, key, _p: ("题干", []),
+        )
+    with evaluation_sessions() as db:
+        first = recognition_eval.save_evaluation(db, job.id, "q1", "a_better", "A 更完整", admin)
+        assert first["evaluation"] == {"verdict": "a_better", "note": "A 更完整"}
+        second = recognition_eval.save_evaluation(db, job.id, "q1", "both_wrong", "", admin)
+        assert second["evaluation"] == {"verdict": "both_wrong", "note": ""}
+    with evaluation_sessions() as db:
+        detail = recognition_eval.evaluation_detail(db, job.id, admin)
+        assert [row["evaluation"]["verdict"] for row in detail["questions"]] == ["both_wrong", "pending"]
+        with pytest.raises(BusinessError):
+            recognition_eval.save_evaluation(db, job.id, "q1", "unknown", "", admin)
+        with pytest.raises(BusinessError):
+            recognition_eval.evaluation_asset(db, job.id, "q1", "mineru-9", admin)
+        with pytest.raises(BusinessError):
+            recognition_eval.evaluation_asset(db, job.id, "q9", "part-stem", admin)
+        with pytest.raises(BusinessError):
+            recognition_eval.evaluation_detail(db, uuid.uuid4(), admin)
+
+
+def test_database_non_evaluation_job_has_no_comparison(evaluation_sessions):
+    with evaluation_sessions() as db:
+        job = _database_job(db, evaluation=False)
+        with pytest.raises(BusinessError):
+            recognition_eval.evaluation_detail(db, job.id, SimpleNamespace(user_id=None, role="admin"))
+
+
+@pytest.mark.asyncio
+async def test_reprocess_api_rejects_evaluation_job(client, db_session, clean_business_tables):
+    """重新处理会把结果推进正式流水线，实验任务必须被拒绝。"""
+
+    from app.api.dependencies import Identity, UserRole, get_current_identity
+    from app.main import app
+
+    batch = ImportBatch(created_by=uuid.uuid4(), source="local_upload", input_payload={})
+    paper = Paper(paper_title="识别对照重处理", source_provider="local_upload")
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.extracting_questions,
+        stage_inputs={
+            "pipeline_version": PIPELINE_REGION,
+            EVALUATION_TEXT_BINDING: _binding("text"),
+            EVALUATION_FLAG: True,
+        },
+        stage_outputs={},
+        stage_states={},
+    )
+    db_session.add(job)
+    await db_session.commit()
+    app.dependency_overrides[get_current_identity] = lambda: Identity(user_id=uuid.uuid4(), role=UserRole.admin)
+
+    response = await client.post(f"/api/v1/imports/{job.id}/reprocess", json={"mode": "reparse"})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "识别对照" in response.json()["error"]["message"]

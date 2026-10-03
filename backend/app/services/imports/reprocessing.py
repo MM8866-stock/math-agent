@@ -25,6 +25,7 @@ from app.services.imports.recognition import (
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
     RECOGNITION_MODES,
+    evaluation_enabled,
     freeze_region_selection,
     pipeline_version,
     recognition_fields,
@@ -113,6 +114,12 @@ async def create_reprocess_job(
     paper = await db.scalar(select(Paper).where(Paper.id == parent.paper_id).with_for_update())
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    # 识别对照任务只做评估：重新处理会把结果推进正式流水线，这里直接拒绝。
+    if evaluation_enabled(parent.stage_inputs):
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "识别对照任务只做评估，不进入正式流水线；请新建导入",
+        )
     if parent.status not in {
         ImportJobStatus.succeeded,
         ImportJobStatus.failed,

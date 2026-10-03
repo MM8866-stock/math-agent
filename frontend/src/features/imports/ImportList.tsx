@@ -208,6 +208,16 @@ function ImportRow({
           >
             {title}
           </button>
+          {job.recognition_evaluation ? (
+            <Link
+              href={`/imports/recognition-comparison?job=${job.id}`}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+              className="mt-1 inline-flex text-xs font-medium text-blue-700 underline"
+            >
+              识别对比
+            </Link>
+          ) : null}
         </td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{sourceLabel}</td>
         <td className="whitespace-nowrap px-4 py-4">
@@ -233,7 +243,13 @@ function ImportRow({
                       {detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
                       {detail.source_edition === 'student' ? ' · 学生版无答案' : detail.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
                       {detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : ''}
+                      {detail.recognition_evaluation ? ' · 识别对照（仅评估，不进入题库）' : ''}
                     </p>
+                    {detail.recognition_evaluation ? (
+                      <Link href={`/imports/recognition-comparison?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
+                        打开识别对比
+                      </Link>
+                    ) : null}
                     {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
                       <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
                         {detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}

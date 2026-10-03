@@ -422,9 +422,117 @@ export interface RecognitionOptionsDto {
     cookie_available: boolean
   }
   pdf_upload_limits?: PdfUploadLimitsDto
+  /** 临时双路识别对照开关状态；缺省表示后端未提供该字段。 */
+  recognition_evaluation?: {
+    enabled: boolean
+    available: boolean
+    reason: string | null
+    a_model_name: string | null
+    b_model_name: string | null
+  }
 }
 
 export async function getRecognitionOptions() {
   const { data } = await api.get<RecognitionOptionsDto>('/imports/recognition-options')
   return data
 }
+
+
+export type RecognitionEvaluationVerdict = 'pending' | 'a_better' | 'b_better' | 'equal' | 'both_wrong'
+
+export interface RecognitionEvaluationAssetDto {
+  part_id?: string
+  role?: string | null
+  asset_key: string
+  artifact_id?: string | null
+  name?: string
+  url: string | null
+}
+
+export interface RecognitionEvaluationResultDto {
+  stem_markdown: string
+  options: Array<{ label: string; text: string }>
+  answer: string
+  solution: string
+  formulas: string[]
+}
+
+export interface RecognitionEvaluationSideDto {
+  status: 'succeeded' | 'failed'
+  /** 本地可观测耗时；进程中断没测到的留空。 */
+  seconds: number | null
+  mineru_seconds?: number | null
+  llm_seconds?: number | null
+  result: RecognitionEvaluationResultDto | null
+  markdown?: string | null
+  markdown_images?: RecognitionEvaluationAssetDto[]
+  error: { code: string; message: string } | null
+}
+
+export interface RecognitionEvaluationQuestionDto {
+  question_key: string
+  source_order: number | null
+  question_no: string | null
+  parts: Array<{ part_id: string; role?: string | null; page_no?: number | null }>
+  images: RecognitionEvaluationAssetDto[]
+  a: RecognitionEvaluationSideDto | null
+  b: RecognitionEvaluationSideDto | null
+  evaluation: { verdict: RecognitionEvaluationVerdict; note: string }
+}
+
+export interface RecognitionEvaluationSummaryDto {
+  question_count: number
+  a_succeeded: number
+  a_failed: number
+  b_succeeded: number
+  b_failed: number
+  a_seconds_total: number | null
+  b_seconds_total: number | null
+  b_mineru_seconds_total: number | null
+  b_llm_seconds_total: number | null
+  shared_prep_seconds: number | null
+  document_wait_seconds: number | null
+  evaluated: number
+  pending_evaluation: number
+}
+
+export interface RecognitionEvaluationDto {
+  job_id: string
+  paper_id: string
+  paper_title: string | null
+  status: string
+  source: 'pdf' | 'zjw' | null
+  source_edition: string | null
+  shared_prep_seconds: number | null
+  document_wait_seconds: number | null
+  summary: RecognitionEvaluationSummaryDto
+  questions: RecognitionEvaluationQuestionDto[]
+}
+
+export async function getRecognitionEvaluation(jobId: string, signal?: AbortSignal) {
+  const { data } = await api.get<RecognitionEvaluationDto>(
+    `/imports/${encodeURIComponent(jobId)}/recognition-evaluation`,
+    { signal },
+  )
+  return data
+}
+
+export async function saveRecognitionEvaluation(
+  jobId: string,
+  questionKey: string,
+  payload: { verdict: RecognitionEvaluationVerdict; note: string },
+) {
+  const { data } = await api.put<RecognitionEvaluationQuestionDto>(
+    `/imports/${encodeURIComponent(jobId)}/recognition-evaluation/${encodeURIComponent(questionKey)}/evaluation`,
+    payload,
+  )
+  return data
+}
+
+export const RECOGNITION_EVALUATION_VERDICTS: Array<{ value: RecognitionEvaluationVerdict; label: string }> = [
+  { value: 'pending', label: '未核对' },
+  { value: 'a_better', label: 'A 更好' },
+  { value: 'b_better', label: 'B 更好' },
+  { value: 'equal', label: '相当' },
+  { value: 'both_wrong', label: '两者都错' },
+]

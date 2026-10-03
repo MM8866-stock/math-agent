@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     MINERU_POLL_TIMEOUT: int = 300  # 单文件轮询超时，默认 5 分钟。
     # 新版整卷 MinerU 双审核入口默认关闭；只影响显式 mineru-region-v1，不改变旧任务。
     MINERU_REGION_ENABLED: bool = False
+    # 临时双路识别对照：开启后新建的 PDF/组卷网导入只做 A/B 识别评估，不进入题库。
+    RECOGNITION_EVAL_ENABLED: bool = False
     # 组卷网逐题解析版使用的服务器私有 Cookie。不提供配置 API，文件必须是 0600。
     ZJW_COOKIE_FILE: str = Field(default="", repr=False)
     ZJW_COOKIE_OWNER_ID: str = ""
