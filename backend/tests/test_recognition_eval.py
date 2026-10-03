@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+import json
 import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,7 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
     Paper,
+    ProcessingArtifact,
     QuestionCandidate,
 )
 from app.services.imports import recognition_eval
@@ -35,6 +37,7 @@ from app.services.imports.recognition import (
     freeze_region_selection,
     recognition_fields,
 )
+from app.services.imports.stages import extract as extract_stage
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError
 
@@ -53,37 +56,76 @@ def _binding(name: str) -> dict:
     }
 
 
+def _artifact_id(kind: str, question_key: str = "") -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"recognition-eval/{kind}/{question_key}"))
+
+
+MANIFEST_ID = _artifact_id("manifest")
+CROP_PDF = b"%PDF-1.4 question"
+
+
+def _manifest() -> dict:
+    """region-v1 裁剪清单：题目的 part 只有页号、矩形和角色。"""
+
+    return {
+        "schema_version": "question-regions-v1",
+        "questions": [
+            {
+                "question_key": "q1",
+                "source_order": 1,
+                "question_no": "1",
+                "confidence": 0.95,
+                "valid": True,
+                "parts": [{"page_no": 1, "rect": [0, 0, 1000, 400], "role": "question"}],
+            },
+            {
+                "question_key": "q2",
+                "source_order": 2,
+                "question_no": "2",
+                "confidence": 0.5,
+                "valid": True,
+                "parts": [{"page_no": 1, "rect": [0, 600, 1000, 1000], "role": "question"}],
+            },
+        ],
+    }
+
+
 def _regions() -> dict:
+    """确认后的 region-v1 裁剪：只有清单和逐题裁剪产物，没有材料包索引。"""
+
     return {
         "revision": 1,
         "confirmed_revision": 1,
         "source_sha256": HASH,
+        "manifest_artifact_id": MANIFEST_ID,
         "questions": [
             {"question_key": "q1", "source_order": 1},
             {"question_key": "q2", "source_order": 2},
         ],
-        "bundles": {
-            "active": True,
-            "questions": {"q1": {"bundle_hash": HASH}, "q2": {"bundle_hash": HASH}},
+        "crops": {
+            question_key: {
+                "pdf_artifact_id": _artifact_id("crop-pdf", question_key),
+                "preview_artifact_ids": [_artifact_id("crop-preview", question_key)],
+                "checksum": HASH,
+                "crop_profile": "region-v1",
+            }
+            for question_key in ("q1", "q2")
         },
     }
 
 
-def _bundle(question_key: str) -> dict:
-    return {
-        "schema_version": "question-source-bundle-v1",
-        "question_key": question_key,
-        "question_no": question_key[-1],
-        "bundle_hash": HASH,
-        "region_revision": 1,
-        "answer_state": "not_selected",
-        "solution_state": "not_selected",
-        "parts": [{"part_id": "stem", "role": "question", "page_no": 1, "image_artifact_id": str(uuid.uuid4())}],
-        "figure_assets": [],
-        "crop_pdf_artifact_id": str(uuid.uuid4()),
-        "crop_pdf_sha256": HASH,
-        "image_artifact_ids": [str(uuid.uuid4())],
-    }
+def _artifact_bytes(_db, artifact_id) -> bytes:
+    """字节读取替身：只认已确认裁剪的产物编号，未知编号按生产错误处理。"""
+
+    key = str(artifact_id)
+    if key == MANIFEST_ID:
+        return json.dumps(_manifest(), ensure_ascii=False).encode()
+    for question_key in ("q1", "q2"):
+        if key == _artifact_id("crop-pdf", question_key):
+            return CROP_PDF
+        if key == _artifact_id("crop-preview", question_key):
+            return PNG
+    raise ImportStageError("CROP_ARTIFACT_MISSING", "裁剪产物不存在", retryable=False)
 
 
 def _raw(question_key: str) -> dict:
@@ -96,7 +138,7 @@ def _raw(question_key: str) -> dict:
         "solution": "",
         "formulas": [],
         "figure_refs": [],
-        "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+        "source_refs": {"stem_markdown": ["p01"], "options": [], "answer": [], "solution": [], "formulas": []},
         "problems": [],
     }
 
@@ -114,6 +156,9 @@ class _EvaluationDatabase:
         del with_for_update
         if model is Paper:
             return self.paper
+        if model is ProcessingArtifact:
+            # 裁剪清单的读取只需要产物编号，字节仍由 _artifact_bytes 提供。
+            return SimpleNamespace(id=_ident)
         assert model is ImportJob
         if populate_existing:
             self.job.__dict__.update(deepcopy(self.stored))
@@ -169,17 +214,11 @@ def _job(**overrides) -> SimpleNamespace:
     return job
 
 
-def _patch_bundles(monkeypatch):
-    monkeypatch.setattr(
-        recognition_eval.question_source_bundle,
-        "load_confirmed_bundle",
-        lambda _db, _job, key, expected_hash=None: _bundle(key),
-    )
-    monkeypatch.setattr(
-        recognition_eval.question_source_bundle,
-        "read_bundle_materials",
-        lambda _db, _job, _bundle: (b"%PDF-1.4 question", [PNG]),
-    )
+def _patch_region_materials(monkeypatch):
+    """只替代文件读取：材料选择仍走生产 region-v1 路径（清单 + 逐题裁剪产物）。"""
+
+    monkeypatch.setattr(recognition_eval, "_artifact_bytes", _artifact_bytes)
+    monkeypatch.setattr(extract_stage, "_artifact_bytes", _artifact_bytes)
     monkeypatch.setattr(
         recognition_eval,
         "_persist_mineru_image",
@@ -352,16 +391,17 @@ def test_dispatcher_keeps_production_extraction_for_normal_jobs(monkeypatch):
 
 
 def test_one_failed_side_does_not_stop_the_other_side_or_later_questions(monkeypatch):
-    _patch_bundles(monkeypatch)
+    _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
     calls: list[str] = []
 
-    def a_call(_db, _job, bundle, _images):
-        calls.append(f"a-{bundle['question_key']}")
-        if bundle["question_key"] == "q1":
+    def a_call(_db, _job, question, images):
+        calls.append(f"a-{question['question_key']}")
+        assert images == [PNG]
+        if question["question_key"] == "q1":
             raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉请求失败 https://x.test/?token=secret")
-        return _raw(bundle["question_key"])
+        return _raw(question["question_key"])
 
     def b_call(_db, _job, key, _pdf):
         calls.append(f"b-{key}")
@@ -391,14 +431,14 @@ def test_one_failed_side_does_not_stop_the_other_side_or_later_questions(monkeyp
 
 
 def test_saved_results_and_verdict_survive_a_rerun_without_new_calls(monkeypatch):
-    _patch_bundles(monkeypatch)
+    _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
     calls: list[str] = []
 
-    def a_call(_db, _job, bundle, _images):
-        calls.append(f"a-{bundle['question_key']}")
-        return _raw(bundle["question_key"])
+    def a_call(_db, _job, question, _images):
+        calls.append(f"a-{question['question_key']}")
+        return _raw(question["question_key"])
 
     def b_call(_db, _job, key, _pdf):
         calls.append(f"b-{key}")
@@ -416,41 +456,44 @@ def test_saved_results_and_verdict_survive_a_rerun_without_new_calls(monkeypatch
     }
 
 
-def test_missing_bundle_is_recorded_per_question_and_run_continues(monkeypatch):
-    _patch_bundles(monkeypatch)
+def test_missing_crop_is_recorded_per_question_and_run_continues(monkeypatch):
+    _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
-    original = recognition_eval.question_source_bundle.load_confirmed_bundle
+    original = recognition_eval._artifact_bytes
     monkeypatch.setattr(
-        recognition_eval.question_source_bundle,
-        "load_confirmed_bundle",
-        lambda _db, _job, key, expected_hash=None: (
-            (_ for _ in ()).throw(ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料包无效", retryable=False))
-            if key == "q1"
-            else original(_db, _job, key, expected_hash)
+        recognition_eval,
+        "_artifact_bytes",
+        lambda _db, artifact_id: (
+            (_ for _ in ()).throw(ImportStageError("CROP_ARTIFACT_MISSING", "裁剪产物不存在", retryable=False))
+            if str(artifact_id) == _artifact_id("crop-pdf", "q1")
+            else original(_db, artifact_id)
         ),
     )
 
     recognition_eval.run_recognition_evaluation(
-        db, job.id, a_call=lambda *_a: _raw("q2"), b_call=lambda _d, _j, key, _p: ("题干", [])
+        db,
+        job.id,
+        a_call=lambda _d, _j, question, _i: _raw(question["question_key"]),
+        b_call=lambda _d, _j, key, _p: ("题干", []),
     )
     questions = job.stage_outputs[EVALUATION_FLAG]["questions"]
-    assert questions["q1"]["a"]["error"]["code"] == "QUESTION_BUNDLE_INVALID"
+    assert questions["q1"]["a"]["error"]["code"] == "CROP_ARTIFACT_MISSING"
     assert questions["q1"]["b"]["status"] == "failed"
     assert questions["q2"]["a"]["status"] == "succeeded"
     assert job.status is ImportJobStatus.succeeded
 
 
 def test_cancelled_job_stops_without_marking_success(monkeypatch):
-    _patch_bundles(monkeypatch)
+    _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
 
-    def a_call(_db, _job, bundle, _images):
+    def a_call(_db, _job, question, _images):
         # 取消请求由另一个会话提交：本题结果要保留，后续题不再开始。
         job.cancel_requested = True
         db.commit()
-        return _raw(bundle["question_key"])
+        return _raw(question["question_key"])
 
     recognition_eval.run_recognition_evaluation(
         db, job.id, a_call=a_call, b_call=lambda _d, _j, key, _p: ("题干", [])
@@ -526,7 +569,7 @@ def _database_job(db, *, evaluation=True) -> ImportJob:
         status=ImportJobStatus.queued,
         current_stage=ImportJobStage.extracting_questions,
         stage_inputs=inputs,
-        stage_outputs={"regions": _regions()},
+        stage_outputs={},
         stage_states={},
     )
     db.add(job)
@@ -534,17 +577,42 @@ def _database_job(db, *, evaluation=True) -> ImportJob:
     return job
 
 
+def _seed_confirmed_regions(db, job) -> dict:
+    """用生产写入路径生成 region-v1 确认裁剪：清单产物加逐题裁剪产物，不含材料包索引。"""
+
+    from app.services.imports.stages.layout import _store_json, _store_question
+
+    manifest = _manifest()
+    artifact = _store_json(db, job, manifest, 1, HASH)
+    crops = {
+        question["question_key"]: _store_question(db, job, question, CROP_PDF, [PNG], HASH, 1)
+        for question in manifest["questions"]
+    }
+    regions = {
+        "revision": 1,
+        "confirmed_revision": 1,
+        "source_sha256": HASH,
+        "manifest_artifact_id": str(artifact.id),
+        "questions": manifest["questions"],
+        "crops": crops,
+    }
+    job.stage_outputs = {"regions": regions}
+    db.commit()
+    return regions
+
+
 def test_database_run_writes_results_without_candidates_or_paper_switch(
-    evaluation_sessions, monkeypatch
+    evaluation_sessions, monkeypatch, tmp_path
 ):
-    _patch_bundles(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     with evaluation_sessions() as worker:
         job = _database_job(worker)
+        _seed_confirmed_regions(worker, job)
         paper_id = job.paper_id
         recognition_eval.run_recognition_evaluation(
             worker,
             job.id,
-            a_call=lambda _d, _j, bundle, _i: _raw(bundle["question_key"]),
+            a_call=lambda _d, _j, question, _i: _raw(question["question_key"]),
             b_call=lambda _d, _j, key, _p: ("题干", []),
         )
     with evaluation_sessions() as reader:
@@ -560,22 +628,23 @@ def test_database_run_writes_results_without_candidates_or_paper_switch(
     assert detail["summary"]["question_count"] == 2
     assert detail["summary"]["a_succeeded"] == 2
     assert detail["questions"][0]["images"][0]["url"] == (
-        f"/api/v1/imports/{job.id}/recognition-evaluation/q1/assets/part-stem"
+        f"/api/v1/imports/{job.id}/recognition-evaluation/q1/assets/p01"
     )
     assert detail["source"] == "pdf"
 
 
 def test_database_verdict_keeps_only_the_current_value_and_assets_are_scoped(
-    evaluation_sessions, monkeypatch
+    evaluation_sessions, monkeypatch, tmp_path
 ):
-    _patch_bundles(monkeypatch)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     admin = SimpleNamespace(user_id=None, role="admin")
     with evaluation_sessions() as worker:
         job = _database_job(worker)
+        _seed_confirmed_regions(worker, job)
         recognition_eval.run_recognition_evaluation(
             worker,
             job.id,
-            a_call=lambda _d, _j, bundle, _i: _raw(bundle["question_key"]),
+            a_call=lambda _d, _j, question, _i: _raw(question["question_key"]),
             b_call=lambda _d, _j, key, _p: ("题干", []),
         )
     with evaluation_sessions() as db:
@@ -586,14 +655,56 @@ def test_database_verdict_keeps_only_the_current_value_and_assets_are_scoped(
     with evaluation_sessions() as db:
         detail = recognition_eval.evaluation_detail(db, job.id, admin)
         assert [row["evaluation"]["verdict"] for row in detail["questions"]] == ["both_wrong", "pending"]
+        assert recognition_eval.evaluation_asset(db, job.id, "q1", "p01", admin) == PNG
         with pytest.raises(BusinessError):
             recognition_eval.save_evaluation(db, job.id, "q1", "unknown", "", admin)
         with pytest.raises(BusinessError):
             recognition_eval.evaluation_asset(db, job.id, "q1", "mineru-9", admin)
         with pytest.raises(BusinessError):
-            recognition_eval.evaluation_asset(db, job.id, "q9", "part-stem", admin)
+            recognition_eval.evaluation_asset(db, job.id, "q9", "p01", admin)
         with pytest.raises(BusinessError):
             recognition_eval.evaluation_detail(db, uuid.uuid4(), admin)
+
+
+def test_database_region_job_without_bundle_index_reads_confirmed_crops(
+    evaluation_sessions, monkeypatch, tmp_path
+):
+    """回归：region-v1 确认只写 confirmed_revision 与 crops，没有 regions["bundles"]。"""
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with evaluation_sessions() as worker:
+        job = _database_job(worker)
+        regions = _seed_confirmed_regions(worker, job)
+        assert "bundles" not in regions
+
+        def a_call(_db, _job, question, images):
+            assert images == [PNG]
+            return _raw(question["question_key"])
+
+        recognition_eval.run_recognition_evaluation(
+            worker,
+            job.id,
+            a_call=a_call,
+            b_call=lambda _d, _j, key, _p: ("题干", []),
+        )
+    with evaluation_sessions() as reader:
+        stored = reader.get(ImportJob, job.id)
+        assert stored.status is ImportJobStatus.succeeded
+        assert stored.error_code is None
+        assert "bundles" not in stored.stage_outputs["regions"]
+        questions = stored.stage_outputs[EVALUATION_FLAG]["questions"]
+        assert sorted(questions) == ["q1", "q2"]
+        assert [entry["a"]["status"] for entry in questions.values()] == ["succeeded", "succeeded"]
+        assert questions["q1"]["parts"] == [{"part_id": "p01", "role": "question", "page_no": 1}]
+        assert questions["q1"]["images"] == [
+            {
+                "part_id": "p01",
+                "role": "question",
+                "asset_key": "p01",
+                "artifact_id": regions["crops"]["q1"]["preview_artifact_ids"][0],
+            }
+        ]
+        assert stored.stage_states["extracting_questions"]["status"] == "succeeded"
 
 
 def test_database_non_evaluation_job_has_no_comparison(evaluation_sessions):

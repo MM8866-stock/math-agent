@@ -28,7 +28,6 @@ from app.models import (
     Paper,
     ProcessingArtifact,
 )
-from app.services.imports import question_source_bundle
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.imports.recognition import (
@@ -40,12 +39,12 @@ from app.services.imports.recognition import (
     pipeline_version,
 )
 from app.services.imports.stages.extract import (
-    _bundle_index,
+    _artifact_bytes,
+    _manifest,
     _structure_text,
-    _vision_region_extract,
-    build_visual_request,
+    _validated_result,
+    _vision_extract,
     safe_extract_error,
-    validate_visual_result,
 )
 from app.services.imports.stages.layout import _run_async
 from app.services.imports.stages.prepare_pdf import (
@@ -143,25 +142,36 @@ class _Context:
 
 
 def _run_pdf(db: Session, job: ImportJob, *, a_call, b_call) -> None:
+    """按生产 region-v1 路径读取已确认裁剪：题目清单加逐题裁剪产物，不用材料包索引。"""
+
     regions = (job.stage_outputs or {}).get("regions") if isinstance(job.stage_outputs, dict) else None
     if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
         raise ImportStageError("REGION_NOT_CONFIRMED", "裁剪清单尚未确认", retryable=False)
-    index = _bundle_index(db, regions)
-    context = _Context(SOURCE_PDF, _prep_seconds(job), len(index))
+    manifest = _manifest(db, regions)
+    questions = manifest.get("questions") if isinstance(manifest, dict) else None
+    if not isinstance(questions, list) or not questions:
+        raise ImportStageError("REGION_MANIFEST_INVALID", "裁剪清单没有题目", retryable=False)
+    crops = regions.get("crops") if isinstance(regions.get("crops"), dict) else {}
+    context = _Context(SOURCE_PDF, _prep_seconds(job), len(questions))
     saved = _saved_questions(job)
-    for question_key, bundle_hash, source_order in index:
+    for question in questions:
+        question_key = question["question_key"]
         entry = dict(saved.get(question_key) or {})
         if _succeeded(entry, "a") and _succeeded(entry, "b"):
             continue
         if _cancel_requested(db, job.id):
             _cancel(db, job)
             return
-        entry.update({"question_key": question_key, "source_order": source_order})
+        entry.update({"question_key": question_key, "source_order": question.get("source_order")})
         try:
-            bundle = question_source_bundle.load_confirmed_bundle(
-                db, job, question_key, expected_hash=bundle_hash
-            )
-            pdf, images = question_source_bundle.read_bundle_materials(db, job, bundle)
+            crop = crops.get(question_key)
+            if not isinstance(crop, dict):
+                raise ImportStageError("CROP_ARTIFACT_MISSING", "裁剪产物不存在", retryable=False)
+            pdf = _artifact_bytes(db, crop.get("pdf_artifact_id"))
+            images = [
+                _artifact_bytes(db, artifact_id)
+                for artifact_id in crop.get("preview_artifact_ids") or []
+            ]
         except Exception as exc:
             error = _side_error(exc)
             entry.update({
@@ -172,23 +182,24 @@ def _run_pdf(db: Session, job: ImportJob, *, a_call, b_call) -> None:
             })
             _save_question(db, job, question_key, entry, context)
             continue
-        entry["question_no"] = bundle.get("question_no")
+        entry["question_no"] = question.get("question_no")
+        # region-v1 的 part 只有页号、矩形和角色，没有 part_id：按顺序合成稳定编号。
         entry["parts"] = [
-            {"part_id": part["part_id"], "role": part.get("role"), "page_no": part.get("page_no")}
-            for part in bundle["parts"]
+            {"part_id": f"p{index:02d}", "role": part.get("role"), "page_no": part.get("page_no")}
+            for index, part in enumerate(question.get("parts") or [], start=1)
         ]
         entry["images"] = [
             {
                 "part_id": part["part_id"],
-                "role": part.get("role"),
-                "asset_key": f"part-{part['part_id']}",
-                "artifact_id": part.get("image_artifact_id"),
+                "role": part["role"],
+                "asset_key": part["part_id"],
+                "artifact_id": artifact_id,
             }
-            for part in bundle["parts"]
+            for part, artifact_id in zip(entry["parts"], crop.get("preview_artifact_ids") or [])
         ]
         if not _succeeded(entry, "a"):
             entry["a"] = _run_side(
-                lambda: _vision_a(db, job, bundle, images, source_order, a_call)
+                lambda: _vision_a(db, job, question, crop, images, a_call)
             )
             _save_question(db, job, question_key, entry, context)
         if not _succeeded(entry, "b"):
@@ -265,19 +276,16 @@ def _run_zjw(db: Session, job: ImportJob, *, a_call, b_call, fetcher, renderer) 
     _finish(db, job, context)
 
 
-def _vision_a(db: Session, job: ImportJob, bundle: dict, images: list[bytes], source_order: int, a_call) -> dict:
-    """A 路只看本题原图，不看 MinerU 文本或原卷隐藏文本层。"""
+def _vision_a(
+    db: Session, job: ImportJob, question: dict, crop: dict, images: list[bytes], a_call
+) -> dict:
+    """A 路按生产 region-v1 路径只看本题原图，不看 MinerU 文本或原卷隐藏文本层。"""
 
     if a_call is not None:
-        raw = a_call(db, job, bundle, images)
+        raw = a_call(db, job, question, images)
     else:
-        raw = _run_async(_vision_region_extract(db, job, build_visual_request(bundle, images)))
-    return validate_visual_result(
-        bundle,
-        raw,
-        source_order=source_order,
-        source_edition=(job.stage_inputs or {}).get("source_edition"),
-    )
+        raw = _run_async(_vision_extract(db, job, question, images))
+    return _validated_result(question, raw, crop)
 
 
 def _zjw_a(db, job, bundle, prepared, edition, source_order, a_call) -> dict:
