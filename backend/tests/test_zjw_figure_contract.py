@@ -45,9 +45,16 @@ def test_uncertain_blocks_publication_without_retry_loop():
     assert exc.value.code == "ZJW_FIGURE_UNCERTAIN" and not exc.value.retryable
 
 
-def test_unknown_formula_requires_visible_transcription():
+def test_content_asset_claimed_as_formula_is_not_silently_dropped():
+    """站点没标成公式资源的图片，即使模型给出正文里可见的标签，也不能当作公式丢弃。"""
     raw = result(); raw["figure_refs"] = []
     raw["asset_decisions"][0].update(kind="formula", transcription="P-ABCD")
+    with pytest.raises(ImportStageError) as exc: validate_asset_decisions(bundle(), raw)
+    assert exc.value.retryable
+
+
+def test_formula_decision_on_content_asset_still_requires_reference():
+    raw = result(); raw["asset_decisions"][0].update(kind="formula", transcription="P-ABCD")
     validate_asset_decisions(bundle(), raw)
 
 

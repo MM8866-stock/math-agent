@@ -1,7 +1,6 @@
 """逐题图片身份、来源语义及完整性校验；不以尺寸猜测图片用途。"""
 from __future__ import annotations
 
-import re
 from urllib.parse import urlsplit
 
 from app.services.imports.stages.prepare_pdf import ImportStageError
@@ -56,8 +55,6 @@ def validate_asset_decisions(bundle: dict, raw: dict) -> list[dict]:
             invalid("配图来源或用途不匹配：" + key)
         referenced.append(key)
     expected_refs = set()
-    text = " ".join([str(raw.get("stem_markdown") or ""), *(str(o.get("text") or "") for o in raw.get("options", []) if isinstance(o, dict))])
-    normalize = lambda value: re.sub(r"[\s$]", "", value)
     for key, item in by_id.items():
         kind = item.get("kind")
         if kind == "uncertain":
@@ -65,13 +62,13 @@ def validate_asset_decisions(bundle: dict, raw: dict) -> list[dict]:
         if kind == "figure":
             expected_refs.add(key)
         elif kind == "formula":
-            transcription = item.get("transcription")
-            if not isinstance(transcription, str) or not normalize(transcription) or normalize(transcription) not in normalize(text):
-                invalid("非公式来源图片判为公式时，必须给出已出现在题干/选项中的完整 transcription：" + key)
+            # 站点没有把它标成公式资源，就无法独立验证“整张图只是一个公式”；
+            # 模型凭题干里的字母标签自称公式不能作为丢弃依据，一律按配图保留并要求引用。
+            expected_refs.add(key)
         else:
             invalid("asset_decisions.kind 只能为 figure、formula 或 uncertain：" + key)
     if set(referenced) != expected_refs:
-        invalid("figure_refs 必须且只能包含所有判为 figure 的来源图：" + ", ".join(sorted(expected_refs)))
+        invalid("figure_refs 必须完整引用所有非公式来源图片，不能把来源图判为公式后丢弃：" + ", ".join(sorted(expected_refs)))
     return decisions
 
 

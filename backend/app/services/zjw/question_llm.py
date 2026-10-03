@@ -353,10 +353,10 @@ def _vision_prompt(bundle: dict) -> str:
         "明确标为 formula_asset 的来源是公式资源，转写为文字公式，禁止放进 figure_refs。"
         "每张 content_asset 在整题图之后均有紧邻编号的单独原图，不要按整题中的出现顺序猜 ID。"
         "asset_decisions 必须覆盖每张 content_asset 且不重复（不要包含 formula_asset）："
-        '{"figure_id":"本题ID","kind":"figure|formula|uncertain","transcription":"仅纯公式图填完整原文"}。'
+        '{"figure_id":"本题ID","kind":"figure|uncertain"}。'
         "几何图、函数图、示意图选 figure，figure_refs 必须完整引用所有 figure；不得遗漏。"
-        "只有纯文字公式图可选 formula，其完整 transcription 必须同时转写进题干或选项；"
-        "不能将图中的字母标签当成整张图的公式。拿不准则选 uncertain，不可丢弃图片。"
+        "content_asset 不是站点标记的公式资源，一律不得判为 formula，也不要把它转写进 formulas；"
+        "拿不准选 uncertain，不可丢弃图片。"
         "formulas 是公式字符串数组，problems 是问题标记字符串数组；source_refs 各字段是 part_id 字符串数组。"
         "question_key 和 question_no 使用下方本题身份，不复制 JSON 示例的题号。"
         "返回 JSON："

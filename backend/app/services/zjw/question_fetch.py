@@ -175,7 +175,7 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
             return bytes(body), response.headers.get("content-type", "").split(";", 1)[0].lower().strip()
     except ZjwQuestionFetchError:
         raise
-    except (ValueError, OSError, httpx.HTTPError) as exc:
+    except (ValueError, OSError, httpx.HTTPError):
         # Never include exceptions' request URLs (answer URLs contain tokens).
         raise ZjwQuestionFetchError("fetch_failed") from None
     finally:
