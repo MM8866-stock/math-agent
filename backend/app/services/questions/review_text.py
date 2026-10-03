@@ -20,8 +20,7 @@ _MARKER_LINE_RE = re.compile(
     r"(?:MAQBEGIN|MAQEND|MA(?:\\)?[_\t ]+(?:Q|0)(?:\\)?[_\t ]+(?:BEGIN|END))\b"
 )
 _MINERU_DIV_RE = re.compile(r"</?div\b[^>]*>", re.IGNORECASE)
-_TABLE_BOUNDARY_RE = re.compile(r"</t[dh]>\s*<t[dh]\b[^>]*>|</tr>\s*<tr\b[^>]*>", re.IGNORECASE)
-_TABLE_TAG_RE = re.compile(r"</?t(?:able|body|head|r|d|h)\b[^>]*>", re.IGNORECASE)
+_TABLE_BLOCK_RE = re.compile(r"<table\b[^>]*>[\s\S]*?</table\s*>", re.IGNORECASE)
 _QUESTION_LINE_RE = re.compile(r"(?m)^[ \t]*\d{1,3}[ \t]*[.．、)）]")
 _MATH_RE = re.compile(
     r"\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$",
@@ -54,8 +53,6 @@ def clean_review_markdown(value: str | None) -> str:
     if not value:
         return ""
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
-    normalized = _TABLE_BOUNDARY_RE.sub("\n", normalized)
-    normalized = _TABLE_TAG_RE.sub("", normalized)
     # 逐行做反转义会漏掉跨行 $$...$$，所以整段先按数学段切分。
     normalized = _unescape_plain_underscores(normalized)
     kept: list[str] = []
@@ -110,6 +107,8 @@ def present_review_content(
 
 def _split_stem_and_options(text: str) -> tuple[str, list[str]]:
     masked = _MATH_RE.sub(lambda match: " " * len(match.group(0)), text)
+    # 非空白占位避免选项标记末尾的空白匹配吞掉紧随其后的表格标签。
+    masked = _TABLE_BLOCK_RE.sub(lambda match: re.sub(r"[^\n]", "#", match.group(0)), masked)
     matches = [
         match
         for match in _OPTION_RE.finditer(masked)
@@ -144,7 +143,8 @@ def _line_start(text: str, index: int) -> bool:
 
 
 def _cut_following_question(fragment: str) -> str:
-    match = _QUESTION_LINE_RE.search(fragment)
+    masked = _TABLE_BLOCK_RE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), fragment)
+    match = _QUESTION_LINE_RE.search(masked)
     if match and match.start() > 0:
         fragment = fragment[: match.start()]
     return fragment.strip()

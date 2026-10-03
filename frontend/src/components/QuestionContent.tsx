@@ -1,7 +1,15 @@
 // 模块职责：前端可复用界面组件（frontend/src/components/QuestionContent.tsx）。
 
-import { memo, type ReactNode, useMemo } from 'react'
+'use client'
+
+import { Fragment, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
 import { BlockMath, InlineMath } from 'react-katex'
+
+import { mayContainQuestionTable, parseQuestionTables } from '@/lib/question-tables'
+
+const subscribeToClient = () => () => {}
+const clientSnapshot = () => true
+const serverSnapshot = () => false
 
 
 export const QuestionContent = memo(function QuestionContent({
@@ -11,7 +19,34 @@ export const QuestionContent = memo(function QuestionContent({
   text: string
   className?: string
 }) {
-  const nodes = useMemo(() => renderMath(text), [text])
+  const clientReady = useSyncExternalStore(subscribeToClient, clientSnapshot, serverSnapshot)
+  const nodes = useMemo(() => {
+    const blocks = clientReady && mayContainQuestionTable(text) ? parseQuestionTables(text) : null
+    if (!blocks) return renderMath(text)
+    return blocks.map((block, index) => block.kind === 'text' ? (
+      <Fragment key={index}>{renderMath(block.text)}</Fragment>
+    ) : (
+      <div key={index} role="region" aria-label="题目数据表格" tabIndex={0} className="my-4 max-w-full overflow-x-auto rounded-md border border-slate-200">
+        <table className="w-max min-w-full border-collapse text-sm">
+          {block.caption ? <caption className="p-2 text-left">{renderMath(block.caption)}</caption> : null}
+          <tbody>
+            {block.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {row.map((cell, cellIndex) => {
+                  const Cell = cell.header ? 'th' : 'td'
+                  return (
+                    <Cell key={cellIndex} colSpan={cell.colSpan} rowSpan={cell.rowSpan} className={`border border-slate-200 px-3 py-2 align-middle whitespace-nowrap ${cell.header ? 'bg-slate-50 font-semibold' : 'font-normal'} ${cellIndex === 0 ? 'text-left' : 'text-center'}`}>
+                      {renderMath(cell.text)}
+                    </Cell>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ))
+  }, [text, clientReady])
   return <div className={`whitespace-pre-wrap ${className}`}>{nodes}</div>
 })
 
