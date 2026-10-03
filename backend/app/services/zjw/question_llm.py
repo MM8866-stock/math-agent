@@ -31,7 +31,6 @@ from app.services.imports.artifacts import get_or_create_artifact, store_binary_
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
 from app.services.imports.stages.extract import (
-    ATTEMPT_LEASE_SECONDS,
     validate_visual_result,
 )
 from app.services.imports.stages.layout import _json_content, _run_async
@@ -53,6 +52,7 @@ from app.services.imports.stages.extract import safe_extract_error
 
 _PNG = b"\x89PNG\r\n\x1a\n"
 _PROMPT = "zjw-question-vision-v3"
+_VISION_TIMEOUT_SECONDS = 600
 _PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 
 
@@ -395,7 +395,7 @@ async def _vision(db, job_id, prepared, *, correction=None) -> dict:
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
         messages=[{"role": "user", "content": content}], temperature=0, top_p=1,
         max_output_tokens=model.max_output_tokens, response_format="json_object",
-        api_path=model.api_path, timeout_seconds=model.timeout_seconds,
+        api_path=model.api_path, timeout_seconds=max(_VISION_TIMEOUT_SECONDS, model.timeout_seconds),
         api_style=model.api_style, custom_headers=model.custom_headers,
     )
     return _json_content(payload)
@@ -536,7 +536,7 @@ def _save_question(db, job_id, token, key, prepared, result) -> None:
     state = dict(states.get("extracting_questions") or {})
     progress = dict(state.get("questions") or {})
     progress[key] = {"status": "succeeded", "substage": "recognized", "bundle_hash": bundle["bundle_hash"], "input_fingerprint": result["input_fingerprint"], "content_hash": prepared["content_hash"]}
-    state.update({"status": "running", "substage": "recognizing", "questions": progress, "model_calls": int(state.get("model_calls") or 0) + 1, "attempt_token": token, "attempt_expires_at": _expiry()})
+    state.update({"status": "running", "substage": "recognizing", "questions": progress, "model_calls": int(state.get("model_calls") or 0) + 1, "attempt_token": token, "attempt_expires_at": _expiry(inputs=job.stage_inputs)})
     states["extracting_questions"] = state
     job.stage_states = states
     db.commit()
@@ -620,7 +620,7 @@ def _claim(db, job_id):
         db.commit()
         return None
     token = str(uuid.uuid4())
-    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_token": token, "attempt_expires_at": _expiry(now), "error": None}
+    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs), "error": None}
     job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()
@@ -651,7 +651,7 @@ def _set_substage(db, job, token, substage: str) -> None:
     if state.get("attempt_token") != token:
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
     state["substage"] = substage
-    state["attempt_expires_at"] = _expiry()
+    state["attempt_expires_at"] = _expiry(inputs=job.stage_inputs)
     states["extracting_questions"] = state
     job.stage_states = states
 
@@ -775,9 +775,12 @@ def _public_result(result: dict) -> dict:
     return {key: value for key, value in result.items() if key != "images"}
 
 
-def _expiry(now: datetime | None = None) -> str:
+def _expiry(now: datetime | None = None, *, inputs: dict | None = None) -> str:
     current = now or datetime.now(timezone.utc)
-    return (current + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat()
+    binding = (inputs or {}).get("extract_binding") or {}
+    parameters = binding.get("request_parameters") or {}
+    timeout = max(_VISION_TIMEOUT_SECONDS, float(parameters.get("timeout_seconds") or 120))
+    return (current + timedelta(seconds=4 * timeout + 60)).isoformat()
 
 
 def _lease_expired(state: dict, now: datetime) -> bool:
