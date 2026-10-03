@@ -47,7 +47,7 @@ export const QuestionContent = memo(function QuestionContent({
       </div>
     ))
   }, [text, clientReady])
-  return <div className={`whitespace-pre-wrap ${className}`}>{nodes}</div>
+  return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>{nodes}</div>
 })
 
 export function QuestionOptions({ value }: { value: unknown }) {

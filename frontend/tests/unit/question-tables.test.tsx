@@ -12,7 +12,8 @@ const table = `<table>${[particulate, sulphur].map(row => `<tr>${row.map(value =
 
 describe('question data tables', () => {
   it('renders original question 17 as two rows of ten cells in a scrollable region', async () => {
-    render(<QuestionContent text={`数据如下：\n\n${table}\n\n(1)求概率。`} />)
+    const { container } = render(<QuestionContent text={`数据如下：\n\n${table}\n\n(1)求概率。`} />)
+    expect(container.firstElementChild).toHaveClass('min-w-0')
     const result = await screen.findByRole('table')
     const rows = within(result).getAllByRole('row')
     expect(rows).toHaveLength(2)

@@ -71,7 +71,7 @@ export function CandidateEditor({
   const changeFigureRole = (index: number, role: QuestionFigureDto['role']) => change({ figures: draft.figures.map((figure, position) => position === index ? { ...figure, role } : figure) })
 
   return (
-    <section aria-label="候选题编辑" className="rounded-xl border border-slate-200 bg-white p-4">
+    <section aria-label="候选题编辑" className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="font-semibold text-slate-950">题目预览</h2>
