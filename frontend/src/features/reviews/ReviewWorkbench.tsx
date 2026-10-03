@@ -761,9 +761,6 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
             <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">选择题目 · 批量处理</button>
             <span className="text-xs text-slate-500">本页第 {items.findIndex((item) => item.id === selectedId) + 1} / {items.length} 题</span>
           </div>
-          {reviewDecision && reviewDecision.kind !== 'legacy' ? (
-            <p role="note" className="rounded-lg bg-sky-50 p-3 text-sm text-sky-950">自动处理完成只表示这道题进入人工题目审核，还没有正式入库。在这批活动候选都有明确结论之前，已有正式结果仍然有效。模型没有自动校对完成。</p>
-          ) : null}
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start">
             {context && draft ? (
               <CandidateEditor

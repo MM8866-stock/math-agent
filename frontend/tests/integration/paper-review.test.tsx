@@ -100,6 +100,7 @@ describe('本卷全部通过', () => {
     const calls = serve(2)
     const user = userEvent.setup()
     render(<ReviewWorkbench initialPaperId="paper-1" />)
+    await user.click(await screen.findByRole('button', { name: '编辑题目' }))
     await user.click(await screen.findByRole('button', { name: '编辑题干源码' }))
     await user.type(screen.getByLabelText('题干'), '修改')
     await user.click(screen.getByRole('button', { name: '本卷全部通过' }))

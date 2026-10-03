@@ -123,17 +123,17 @@ describe('确认材料对照', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: '第 2 页原页' })).toBeInTheDocument()
     expect(screen.getByTitle('逐题材料 PDF')).toHaveAttribute('src', 'blob:source-0')
-    expect(screen.getByRole('button', { name: /题面/ })).toHaveTextContent('stem-1')
+    expect(screen.getByRole('button', { name: /题面/ })).not.toHaveTextContent('stem-1')
     expect(screen.getByRole('button', { name: /答案/ })).toHaveTextContent('第 6 页')
     expect(screen.getByText('题干：stem-1')).toBeInTheDocument()
     expect(screen.getByText('答案：ans-1')).toBeInTheDocument()
     expect(screen.getByText('答案：原卷没有')).toBeInTheDocument()
     expect(screen.getByText('解析：未纳入')).toBeInTheDocument()
     expect(screen.getByText('材料修订 v4')).toBeInTheDocument()
-    expect(screen.getByText(`材料 ${BUNDLE.slice(0, 12)}`)).toBeInTheDocument()
+    expect(screen.getByText(`材料：${BUNDLE}`, { exact: false })).not.toBeVisible()
     expect(calls.some((url) => url.includes('/api/v1/api/v1'))).toBe(false)
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/source-comparison'))).toBe(true)
     expect(calls.some((url) => url.endsWith('/imports/job-1/pages/2/preview'))).toBe(true)
@@ -158,7 +158,10 @@ describe('确认材料对照', () => {
     const readiness: SourceReadiness[] = []
     render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
       onReadiness={(value) => readiness.push(value)} onReopenCrop={vi.fn()} />)
-    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeVisible()
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeVisible()
+    expect(screen.getByText('答案：ans-1')).not.toBeVisible()
+    expect(screen.getByRole('img', { name: 'f0001' })).not.toBeVisible()
+    await userEvent.setup().click(screen.getByText('材料详情'))
     expect(screen.getByRole('button', { name: /答案解析合并原图/ })).toBeVisible()
     expect(screen.getByText('答案：ans-1')).toBeVisible()
     expect(screen.getByText('解析：ans-1')).toBeVisible()
@@ -171,6 +174,8 @@ describe('确认材料对照', () => {
     expect(screen.getByRole('img', { name: 'f0001' })).toBeVisible()
     expect(calls.filter((url) => url.endsWith('/source-materials/figures/f0001'))).toHaveLength(1)
     expect(calls.some((url) => url.endsWith('/figures/artifact-1'))).toBe(false)
+    await userEvent.setup().click(screen.getByRole('button', { name: /答案解析合并原图/ }))
+    expect(screen.getByRole('img', { name: '原题 · 答案解析合并原图' })).toBeVisible()
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
   })
 
@@ -228,7 +233,7 @@ describe('确认材料对照', () => {
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
 
     await user.click(screen.getByRole('button', { name: '重试加载确认材料' }))
-    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
   })
 
@@ -277,7 +282,7 @@ describe('确认材料对照', () => {
 
   it('切换题目时取消旧地址并释放对象 URL', async () => {
     const view = render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} />)
-    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
     const created = revoked.length
     view.rerender(<SourceBundleViewer candidateId="candidate-2" bundleHash={OTHER} contentHash={CONTENT} />)
     await waitFor(() => expect(revoked.length).toBeGreaterThan(created))
@@ -355,7 +360,7 @@ describe('确认材料对照', () => {
     )
 
     expect(await screen.findByText('配图 f1 的图像没有加载，不能据此通过。')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: '片段 stem-1' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
   })
 
@@ -370,7 +375,7 @@ describe('确认材料对照', () => {
         onReadiness={(value) => readiness.push(value)}
       />,
     )
-    const part = await screen.findByRole('img', { name: '片段 stem-1' })
+    const part = await screen.findByRole('img', { name: '原题 · 题面' })
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
 
     fireEvent.error(part)
@@ -455,4 +460,26 @@ describe('确认材料对照', () => {
       restoreImageDecode()
     }
   })
+})
+
+it('学生版单片段只显示原题，未采集不等于原卷没有答案', async () => {
+  if (typeof URL.createObjectURL !== 'function') URL.createObjectURL = () => ''
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:student')
+  const data = comparison({ source_type: 'zjw_question', crop_pdf_path: null, crop_pdf_sha256: null,
+    parts: [{ ...comparison().parts[0], page_no: null, rect: null, page_preview_path: undefined }],
+    field_refs: { stem_markdown: ['stem-1'], answer: [], solution: [] },
+    answer_state: 'not_selected', solution_state: 'not_selected' })
+  server.use(
+    http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(data)),
+    http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, () => new HttpResponse(new Blob(['png']))),
+  )
+  try {
+    const ready = vi.fn()
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={ready} />)
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeVisible()
+    expect(screen.getByText('答案：本次未采集')).toBeVisible()
+    expect(screen.queryByRole('group', { name: '已确认片段' })).not.toBeInTheDocument()
+    expect(screen.getByText('材料详情').closest('details')).not.toHaveAttribute('open')
+    await waitFor(() => expect(ready).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true })))
+  } finally { create.mockRestore() }
 })

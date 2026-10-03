@@ -149,8 +149,7 @@ export function SourceBundleViewer({
   return (
     <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4">
       <div>
-        <h2 className="font-semibold text-slate-950">{isZjwQuestion ? '逐题来源对照' : '确认材料对照'}</h2>
-        <p className="mt-1 text-xs text-slate-500">{isZjwQuestion ? '对照本次下载并保存的题目与答案原图，识别结果仍需人工审核。' : '对照的是已确认的逐题材料，不是整卷 Markdown，也不是示意图。'}</p>
+        <h2 className="font-semibold text-slate-950">原题对照</h2>
       </div>
       {failure ? (
         <div role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
@@ -164,11 +163,8 @@ export function SourceBundleViewer({
       ) : (
         <div className="mt-4 space-y-4">
           <div className="flex flex-wrap gap-2 text-xs text-slate-600">
-            {!isZjwQuestion ? <span className="rounded-full bg-slate-100 px-2 py-1">材料修订 v{comparison.region_revision ?? '未知'}</span> : null}
-            <span className="rounded-full bg-slate-100 px-2 py-1" title={comparison.bundle_hash}>材料 {shortHash(comparison.bundle_hash)}</span>
-            <span className="rounded-full bg-slate-100 px-2 py-1" title={comparison.content_hash}>内容 {shortHash(comparison.content_hash)}</span>
-            <span className="rounded-full bg-slate-100 px-2 py-1">答案：{sourceStateLabel(comparison.answer_state)}</span>
-            <span className="rounded-full bg-slate-100 px-2 py-1">解析：{sourceStateLabel(comparison.solution_state)}</span>
+            <span>答案：{isZjwQuestion && comparison.answer_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.answer_state)}</span>
+            <span>解析：{isZjwQuestion && comparison.solution_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.solution_state)}</span>
           </div>
           {loaded.issues.map((issue) => <p key={issue} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{issue}</p>)}
           {imageProblem ? (
@@ -177,7 +173,7 @@ export function SourceBundleViewer({
               <button type="button" onClick={() => setAttempt((value) => value + 1)} className="ml-3 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium">重新加载确认材料</button>
             </p>
           ) : null}
-          <div className="flex flex-wrap gap-2" role="group" aria-label="已确认片段">
+          {comparison.parts.length > 1 ? <div className="flex flex-wrap gap-2" role="group" aria-label="已确认片段">
             {comparison.parts.map((part, index) => (
               <button
                 key={part.part_id}
@@ -186,16 +182,15 @@ export function SourceBundleViewer({
                 onClick={() => setPickedPartId(part.part_id)}
                 className={`rounded-lg border px-3 py-2 text-left text-xs ${part.part_id === selected.part_id ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-600'}`}
               >
-                片段 {index + 1} · {roleLabel(part.role)}{!isZjwQuestion ? ` · 第 ${part.page_no ?? '未知'} 页` : ''} · {part.part_id}
+                {roleLabel(part.role)}{!isZjwQuestion ? ` · 第 ${part.page_no ?? '未知'} 页` : ''}{comparison.parts.filter((item) => item.role === part.role).length > 1 ? ` · ${index + 1}` : ''}
               </button>
             ))}
-          </div>
+          </div> : null}
           <div className={`grid gap-3 ${isZjwQuestion ? '' : 'lg:grid-cols-2'}`}>
-            <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <figcaption className="mb-2 text-xs font-medium text-slate-700">片段图像 · {roleLabel(selected.role)} · {selected.part_id}</figcaption>
+            <figure className="bg-white">
               {loaded.partUrls[selected.part_id] ? (
                 // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                <img src={loaded.partUrls[selected.part_id]} alt={`片段 ${selected.part_id}`} className="max-h-80 w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
+                <img src={loaded.partUrls[selected.part_id]} alt={`原题 · ${roleLabel(selected.role)}`} className="w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
               ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
             </figure>
             {!isZjwQuestion ? <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -223,6 +218,12 @@ export function SourceBundleViewer({
               <button type="button" disabled={reopenDisabled} onClick={() => onReopenCrop(jobId)} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">退回裁剪修改</button>
             </section>
           ) : null}
+          <details className="rounded-lg border border-slate-200 p-3">
+            <summary className="cursor-pointer text-sm text-slate-600">材料详情</summary>
+            <div className="mt-3 space-y-4">
+              <p className="break-all text-xs text-slate-500">材料：{comparison.bundle_hash}<br />内容：{comparison.content_hash}</p>
+              {!isZjwQuestion ? <p className="text-xs text-slate-500">材料修订 v{comparison.region_revision ?? '未知'}</p> : null}
+              {comparison.parts.map((part) => <p key={part.part_id} className="text-xs text-slate-500">片段 · {roleLabel(part.role)}：{part.part_id}</p>)}
           {loaded.pdfUrl ? <div className="rounded-lg border border-slate-200 p-3">
             <h3 className="text-sm font-medium text-slate-800">逐题材料 PDF</h3>
             <iframe title="逐题材料 PDF" src={loaded.pdfUrl} className="mt-2 h-72 w-full rounded-md bg-white" />
@@ -255,6 +256,8 @@ export function SourceBundleViewer({
               })}
             </div>
           ) : null}
+            </div>
+          </details>
         </div>
       )}
     </section>

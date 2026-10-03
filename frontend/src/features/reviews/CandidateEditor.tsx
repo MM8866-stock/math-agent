@@ -55,6 +55,7 @@ export function CandidateEditor({
   onNext,
   approveBlockedReason = null,
 }: CandidateEditorProps) {
+  const [editing, setEditing] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
@@ -73,17 +74,13 @@ export function CandidateEditor({
     <section aria-label="候选题编辑" className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-slate-950">审核并编辑题目</h2>
+          <h2 className="font-semibold text-slate-950">题目预览</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
         </div>
         <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{context.candidate.hard_gate_failed ? '必须审核' : '建议复核'}</span>
       </div>
 
-      <p className="mt-4 rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-700">
-        对照原卷核对题型、题干和选项；原卷包含答案或解析时再核对相应字段。发现错误可直接修改下方字段，再保存或通过；无法确认时填写原因并拒绝。
-      </p>
-
-      {repaired ? <p className="mt-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-900">已按来源原文整理题干和选项，去掉围栏、题目标记和被公式误切出的内容。通过或保存后才会写回。</p> : null}
+      {repaired ? <p className="mt-3 text-xs text-slate-500">已整理格式，保存后生效。</p> : null}
       {reasons.length ? (
         <div className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p className="font-medium">质量提示</p>
@@ -93,16 +90,6 @@ export function CandidateEditor({
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
 
       <div className="mt-4 space-y-4">
-        <label className="grid gap-1.5 text-sm font-medium text-slate-700">
-          题型
-          <select value={draft.questionType} disabled={disabled} onChange={(event) => change({ questionType: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 font-normal">
-            <option value="choice">选择题</option>
-            <option value="fill_blank">填空题</option>
-            <option value="subjective">解答题</option>
-            <option value="proof">证明题</option>
-            <option value="unknown">题型待确认</option>
-          </select>
-        </label>
         <div aria-label="题干预览" className="rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
           <QuestionContent text={draft.stem || '暂无题干'} />
           {draft.options.length ? (
@@ -116,7 +103,19 @@ export function CandidateEditor({
             </ol>
           ) : null}
         </div>
-        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} disabled={disabled} onRoleChange={changeFigureRole} />
+        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} />
+        <details>
+          <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
+          <div className="mt-3 space-y-3 text-sm"><QuestionContent text={draft.answer || '暂无答案'} /><QuestionContent text={draft.solution || '暂无解析'} /></div>
+        </details>
+        <button type="button" aria-expanded={editing} aria-controls="question-editor-fields" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{editing ? '收起编辑' : '编辑题目'}</button>
+        <div id="question-editor-fields" hidden={!editing} className="space-y-4">
+        <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+          题型
+          <select value={draft.questionType} disabled={disabled} onChange={(event) => change({ questionType: event.target.value })} className="rounded-lg border border-slate-300 px-3 py-2 font-normal">
+            <option value="choice">选择题</option><option value="fill_blank">填空题</option><option value="subjective">解答题</option><option value="proof">证明题</option><option value="unknown">题型待确认</option>
+          </select>
+        </label>
         <QuestionSourceField
           label="题干"
           value={draft.stem}
@@ -153,6 +152,7 @@ export function CandidateEditor({
             <QuestionSourceField label="解析" value={draft.solution} onChange={(next) => change({ solution: next })} disabled={disabled} rows={5} placeholder="暂无解析" />
           </div>
         ) : null}
+        </div>
       </div>
 
       {rejecting ? (
@@ -233,7 +233,7 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidateId, value, disabled, onRoleChange }: { candidateId: string; value: unknown; disabled: boolean; onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void }) {
+function CandidateFigures({ candidateId, value, disabled, editing, onRoleChange }: { candidateId: string; value: unknown; disabled: boolean; editing: boolean; onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void }) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
 
@@ -310,7 +310,7 @@ function CandidateFigures({ candidateId, value, disabled, onRoleChange }: { cand
           <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
         </div>
       ) : null}
-      <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+      <fieldset hidden={!editing} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
         <legend className="font-medium">配图归属（答案图也归解析）</legend>
         {entries.map((entry) => <label key={entry.key} className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>

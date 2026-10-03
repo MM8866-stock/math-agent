@@ -210,6 +210,7 @@ describe('候选编辑区题图', () => {
     expect(screen.getByRole('region', { name: '题干配图' })).toBeVisible()
     expect(screen.getByRole('region', { name: '解析配图' })).toBeVisible()
     expect(screen.getByRole('region', { name: '未分类配图' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.selectOptions(screen.getByRole('combobox', { name: '题图 3 归属' }), 'solution')
     expect(changed).toHaveBeenCalledWith(expect.objectContaining({ figures: [
       expect.objectContaining({ role: 'stem' }),

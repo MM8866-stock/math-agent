@@ -204,14 +204,13 @@ describe('第二次审核动作', () => {
     expect(reviewTokens({ bundle_hash: BUNDLE, content_hash: null })).toEqual({ kind: 'incomplete' })
   })
 
-  it('新版批准提交当前展示的版本和两份摘要，并标明尚未正式入库', async () => {
+  it('新版批准提交当前展示的版本和两份摘要，不显示冗余说明', async () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
 
     expect(await screen.findByText('答案：原卷没有')).toBeVisible()
     expect(screen.getByText('解析：未纳入')).toBeVisible()
-    expect(screen.getByRole('note')).toHaveTextContent('还没有正式入库')
-    expect(screen.getByRole('note')).toHaveTextContent('模型没有自动校对完成')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
     const approve = await screen.findByRole('button', { name: '通过并保存' })
     await waitFor(() => expect(approve).toBeEnabled())
     await user.click(approve)
@@ -228,6 +227,7 @@ describe('第二次审核动作', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
     // 默认只读：这个字段此刻只有渲染结果，没有输入框；点按钮才进入源码编辑态。
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
     const stem = screen.getByLabelText('题干')
     await user.type(stem, '已改')
@@ -327,7 +327,7 @@ describe('第二次审核动作', () => {
     render(<ReviewWorkbench />)
 
     // 先等这一块渲染出来：片段图像在，说明正是原来放补图入口的那块区域，接着才能断言入口不在。
-    expect(await screen.findByRole('img', { name: '片段 stem-1' })).toBeVisible()
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeVisible()
     expect(screen.queryByRole('button', { name: '提交补图' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('补图左边界')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('补图理由')).not.toBeInTheDocument()
@@ -367,6 +367,7 @@ describe('第二次审核动作', () => {
     expect(await screen.findByLabelText('来源对照')).toBeVisible()
     expect(screen.queryByLabelText('确认材料对照')).not.toBeInTheDocument()
     expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
     await user.type(screen.getByLabelText('题干'), '旧题修改')
     await user.click(screen.getByRole('button', { name: '通过并保存' }))
@@ -430,6 +431,7 @@ describe('第二次审核动作', () => {
     expect(within(editor).getByLabelText('题干')).toHaveTextContent('候选题干')
     expect(within(editor).queryAllByRole('textbox')).toHaveLength(0)
     // 进入源码编辑态后才看得到四行选项的原始值（含 $）。
+    await user.click(within(editor).getByRole('button', { name: '编辑题目' }))
     for (const label of ['选项 A', '选项 B', '选项 C', '选项 D']) {
       await user.click(within(editor).getByRole('button', { name: `编辑${label}源码` }))
     }
@@ -455,7 +457,7 @@ describe('第二次审核动作', () => {
     )
     render(<ReviewWorkbench />)
 
-    expect(await screen.findByText(/已按来源原文整理题干和选项/)).toBeVisible()
+    expect(await screen.findByText('已整理格式，保存后生效。')).toBeVisible()
     expect(screen.getByLabelText('题干')).toHaveTextContent('已按来源原文整理的题干')
     const approve = screen.getByRole('button', { name: '通过并保存' })
     await waitFor(() => expect(approve).toBeEnabled())
@@ -518,7 +520,7 @@ describe('第二次审核动作', () => {
   it('图片解码失败后不能批准，重新加载确认材料后恢复', async () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
-    const part = await screen.findByRole('img', { name: '片段 stem-1' })
+    const part = await screen.findByRole('img', { name: '原题 · 题面' })
     const approve = screen.getByRole('button', { name: '通过并保存' })
     await waitFor(() => expect(approve).toBeEnabled())
 
@@ -638,7 +640,7 @@ describe('第二次审核动作', () => {
     )
     render(<ReviewWorkbench />)
 
-    await screen.findByRole('img', { name: '片段 stem-1' })
+    await screen.findByRole('img', { name: '原题 · 题面' })
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
     expect(imports).toEqual([])
@@ -665,7 +667,7 @@ describe('第二次审核动作', () => {
     )
     render(<ReviewWorkbench />)
 
-    await screen.findByRole('img', { name: '片段 stem-1' })
+    await screen.findByRole('img', { name: '原题 · 题面' })
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
     expect(imports).toEqual([])

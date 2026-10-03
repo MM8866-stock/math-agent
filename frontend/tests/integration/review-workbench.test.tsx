@@ -101,7 +101,9 @@ describe('review workbench', () => {
     expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
     expect(screen.getByLabelText('来源对照')).toBeVisible()
     expect(screen.queryByLabelText('审核队列')).not.toBeInTheDocument()
-    expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
+    expect(screen.queryByText('解析正文')).not.toBeVisible()
+    expect(screen.getByRole('button', { name: '编辑题目' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: '编辑题干源码' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
 
@@ -114,8 +116,11 @@ describe('review workbench', () => {
     render(<ReviewWorkbench />)
 
     // 默认只读：先点「编辑题干源码」才拿得到这个字段的输入框。
+    await user.click(await screen.findByRole('button', { name: '编辑题目' }))
     await user.click(await screen.findByRole('button', { name: '编辑题干源码' }))
     await user.type(screen.getByLabelText('题干'), '修改')
+    await user.click(screen.getByRole('button', { name: '收起编辑' }))
+    expect(screen.getByLabelText('题干预览')).toHaveTextContent('修改')
     await user.click(screen.getByRole('button', { name: '下一题' }))
 
     expect(screen.getByText('当前修改尚未保存')).toBeVisible()
@@ -161,12 +166,14 @@ describe('review workbench', () => {
     render(<ReviewWorkbench />)
 
     await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.type(screen.getByLabelText('拒绝原因'), '只属于第一题')
     await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
     await user.click(await screen.findByRole('button', { name: /第二道候选题/ }))
 
     await waitFor(() => expect(screen.getByLabelText('题干')).toHaveTextContent('第二道候选题'))
     expect(screen.queryByLabelText('拒绝原因')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '编辑题目' })).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('requires looking up a different formal question before linking a duplicate', async () => {
