@@ -48,6 +48,14 @@ public class ReviewPolicyService {
 
   private static final Values DEFAULT = new Values(true, DEFAULT_RATIOS);
 
+  /** 临时红灯探针：置真时只回一个固定响应、不写任何策略行，用于证明 ReviewPolicyIT 依赖真实写行为。 */
+  static boolean RED_PROBE = false;
+
+  /** 探针用的固定响应（默认策略值、version=1）。 */
+  private static ReviewPolicyDto probeResponse() {
+    return ReviewPolicyDto.of(1, DEFAULT.autoApproveEnabled(), DEFAULT.ratios());
+  }
+
   private final ReviewPolicyQueries policies;
   private final QuestionEditQueries edits;
 

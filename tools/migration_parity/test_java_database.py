@@ -14,7 +14,7 @@ READ_ONLY = 'test_java_read'
 LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
                'processing_artifacts')
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
-INSERT_TABLES = ('audit_events', 'question_figure_references')
+INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references')
 

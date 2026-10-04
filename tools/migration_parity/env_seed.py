@@ -20,8 +20,11 @@ DATABASE = "questionbank_parity"
 QUESTIONS_PROFILES = ("questions-v1", "stage2-edit-v1")
 REVIEW_PROFILES = ("stage2-review-read-v1", "stage2-review-quarantine-v1",
                    "stage2-review-unbound-v1")
+# S2-06 的审核策略前态：空策略库，单独一个 seed 模块。
+POLICY_PROFILES = ("stage2-policy-v1",)
 FIXTURE_FILES = {"questions-v1": "questions.json",
                  "stage2-edit-v1": "stage2-edit.json",
+                 "stage2-policy-v1": "stage2-policy.json",
                  "stage2-review-read-v1": "stage2-review-read.json",
                  "stage2-review-quarantine-v1": "stage2-review-quarantine.json",
                  "stage2-review-unbound-v1": "stage2-review-unbound.json"}
@@ -137,6 +140,9 @@ def seed(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') in REVIEW_PROFILES:
         from .review_seed import seed as seed_review
         return seed_review(connection, storage, fixture)
+    if type(fixture) is dict and fixture.get('fixture_set') in POLICY_PROFILES:
+        from .policy_seed import seed as seed_policy
+        return seed_policy(connection, storage, fixture)
     file, papers, created = _fixture(fixture)
     created_file = None
     try:
@@ -216,6 +222,9 @@ def readback(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') in REVIEW_PROFILES:
         from .review_seed import readback as readback_review
         return readback_review(connection, storage, fixture)
+    if type(fixture) is dict and fixture.get('fixture_set') in POLICY_PROFILES:
+        from .policy_seed import readback as readback_policy
+        return readback_policy(connection, storage, fixture)
     file_fixture, paper_fixtures, created = _fixture(fixture)
     pdf = build_pdf()
     expected_hash = hashlib.sha256(pdf).hexdigest()
@@ -393,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     """按 seed/readback 与 profile 参数载入夹具并执行，失败只输出固定错误码并返回 2。"""
     args = sys.argv[1:] if argv is None else argv
     profiles = ("papers-read-v2", "stage1-rpc-v1", *QUESTIONS_PROFILES,
+                *POLICY_PROFILES,
                 "stage2-review-read-v1", "stage2-review-quarantine-v1",
                 "stage2-review-unbound-v1")
     allowed = [["seed"], ["readback"]] + [[command, profile] for profile in profiles

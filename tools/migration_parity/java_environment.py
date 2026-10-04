@@ -35,8 +35,12 @@ REVIEW_UNBOUND_CASES = {'A-question-similar-unbound-001'}
 # S2-03 版本化编辑：试卷与正式题各自的写读链，写场景互不共用同一行。
 EDIT_CASES = {'B-question-edit-001', 'B-question-edit-null-001', 'B-question-edit-figures-001',
               'B-paper-edit-001'}
+# S2-06 审核策略：空策略前态，case 内自行推进版本。
+POLICY_CASES = {'A-policy-get-001', 'A-policy-get-002', 'B-policy-update-001',
+                'B-policy-stale-001', 'B-policy-restore-001'}
 # java_seed readback 需要显式 profile 参数的集合；papers 集仍走默认投影。
 READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1', 'stage2-edit-v1',
+                     'stage2-policy-v1',
                      'stage2-review-read-v1',
                      'stage2-review-quarantine-v1', 'stage2-review-unbound-v1')
 ROLES = dict(api='java', worker=None, beat=None)
@@ -362,6 +366,7 @@ def prepare(runtime, state, cases, case_id):
     allowed = {'papers-v1': CASES, 'papers-read-v2': READ_CASES,
                'stage1-rpc-v1': RPC_CASES, 'questions-v1': QUESTION_CASES,
                'stage2-edit-v1': EDIT_CASES,
+               'stage2-policy-v1': POLICY_CASES,
                'stage2-review-read-v1': REVIEW_CASES,
                'stage2-review-quarantine-v1': REVIEW_QUARANTINE_CASES,
                'stage2-review-unbound-v1': REVIEW_UNBOUND_CASES}.get(profile)

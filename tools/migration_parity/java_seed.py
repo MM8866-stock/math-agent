@@ -24,6 +24,7 @@ FIXTURE_ROOT = Path('/workspace/tools/migration_parity/fixtures')
 FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',
             'stage1-rpc-v1': 'stage1-rpc-v1.json', 'questions-v1': 'questions.json',
             'stage2-edit-v1': 'stage2-edit.json',
+            'stage2-policy-v1': 'stage2-policy.json',
             'stage2-review-read-v1': 'stage2-review-read.json',
             'stage2-review-quarantine-v1': 'stage2-review-quarantine.json',
             'stage2-review-unbound-v1': 'stage2-review-unbound.json'}
@@ -110,6 +111,15 @@ def readback(profile='papers-v1'):
         document['schema_head'] = heads[0]
         document.update(physical())
         return document
+    if profile == 'stage2-policy-v1':
+        from . import policy_seed
+        with connect() as connection:
+            document = policy_seed.readback(connection, STORAGE, policy_seed.fixture())
+        heads = document.pop('schema_heads')
+        require(type(heads) is list and len(heads) == 1)
+        document['schema_head'] = heads[0]
+        document.update(physical())
+        return document
     if profile in review_seed.PROFILES:
         # 与 runner 的 IT 路径同一份夹具、同一读回函数；库头按单数投影。
         with connect() as connection:
@@ -181,7 +191,8 @@ def main():
                                  ["seed", "questions-v1"], ["seed", "stage2-edit-v1"],
                                  ["artifact"], ["readback"],
                                  ["readback", "stage1-rpc-v1"], ["readback", "questions-v1"],
-                                 ["readback", "stage2-edit-v1"])
+                                 ["readback", "stage2-edit-v1"],
+                                 ["seed", "stage2-policy-v1"], ["readback", "stage2-policy-v1"])
                 or (len(sys.argv) == 3 and sys.argv[1] in ("seed", "readback")
                     and sys.argv[2] in review_seed.PROFILES))
         result = (provision(sys.argv[2] if len(sys.argv) == 3 else 'papers-v1') if command == 'seed'

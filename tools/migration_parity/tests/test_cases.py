@@ -52,7 +52,7 @@ class CaseCatalogTests(unittest.TestCase):
         scopes = json.loads((ROOT / "requests/scopes.json").read_bytes())
         self.assertEqual(set(scopes),
                          {"python-smoke-v1", "stage1-read-v1", "stage1-rpc-v1", "stage1-rpc-v2",
-                          "stage2-query-v1", "stage2-edit-v1",
+                          "stage2-query-v1", "stage2-edit-v1", "stage2-policy-v1",
                           "stage2-review-read-v1",
                           "stage2-review-quarantine-v1", "stage2-review-unbound-v1"})
         scope = scopes["python-smoke-v1"]
@@ -649,6 +649,77 @@ class Stage2EditContractTests(unittest.TestCase):
                               "034e4eee667025cb58181c28fa3499a2893a38f17b1c96ed199e4b3e257053a2"),
                              ("requests/stage2-edit.json",
                               "2f5546d17ca3d97a7a48dac3eb971faef10060c5d6fa8329b3fc069ad4add10f")):
+            with self.subTest(name=name):
+                self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest)
+        self.assertEqual(expected_pairs(self.scope), {("python", case_id)
+                                                      for case_id in self.scope["case_ids"]})
+
+
+class Stage2PolicyContractTests(unittest.TestCase):
+    """S2-06：stage2-policy-v1 空策略前态、scope 注册与逐 case 同一前态。"""
+
+    PROFILE = "stage2-policy-v1"
+
+    def setUp(self) -> None:
+        """加载 stage2-policy 的 scope、套件与夹具。"""
+        from tools.migration_parity import policy_seed
+        self.policy_seed = policy_seed
+        requests = ROOT / "requests"
+        self.scopes = json.loads((requests / "scopes.json").read_bytes())
+        self.suite = load_suite((requests / "stage2-policy.json").read_bytes())
+        self.scope = self.scopes[self.PROFILE]
+        self.fixture = json.loads((ROOT / "fixtures" / "stage2-policy.json").read_bytes())
+
+    def test_scope_registers_the_three_full_capability_ids(self) -> None:
+        """stage2-policy scope 登记 settings-23/24/25 三个完整能力 id。"""
+        self.assertEqual(self.scope["scope_id"], self.PROFILE)
+        self.assertEqual(self.scope["suite"], "stage2-policy.json")
+        self.assertEqual(self.scope["targets"], ["python"])
+        self.assertIs(self.scope["claims_full_dual"], False)
+        self.assertEqual(self.scope["case_ids"], [case["case_id"] for case in self.suite["cases"]])
+        self.assertEqual(sorted(self.scope["required_capabilities"]),
+                         ["settings-23", "settings-24", "settings-25"])
+        self.assertEqual(self.suite["contract_revision"], self.PROFILE)
+        self.assertEqual(self.suite["fixture_set"], self.PROFILE)
+        self.assertEqual(self.suite["dependency_profile"], "none-v1")
+
+    def test_every_case_restores_the_same_registered_fixture_state(self) -> None:
+        """一个 fixture_set 只对应一个登记 suite，且每 case 独立准备。"""
+        requests = ROOT / "requests"
+        declaring = [path.name for path in sorted(requests.glob("*.json"))
+                     if path.name != "scopes.json"
+                     and load_suite(path.read_bytes()).get("fixture_set") == self.PROFILE]
+        self.assertEqual(declaring, ["stage2-policy.json"])
+        self.assertIn(self.PROFILE, environment.SEED_PROFILES)
+        self.assertEqual(environment.REGISTERED_SUITES[self.PROFILE], ("stage2-policy.json",))
+        command = environment._seed_command(self.PROFILE)
+        self.assertEqual(command[-2:], ("seed", self.PROFILE))
+        for case in self.suite["cases"]:
+            with self.subTest(case_id=case["case_id"]):
+                self.assertEqual(case["isolation"], "fresh_fixture")
+                self.assertIn(case["unit"], ("A", "B"))
+                self.assertEqual(case["coverage_class"], "dual")
+                suite, registered = environment._prepared_case(
+                    requests / "stage2-policy.json", case["case_id"])
+                self.assertEqual(suite, self.suite)
+                self.assertEqual(registered, case)
+
+    def test_fixture_is_an_empty_policy_state(self) -> None:
+        """前态只有 fixture_set 与 created_at：策略与审计都从零行开始。"""
+        self.assertEqual(set(self.fixture), {"fixture_set", "created_at"})
+        self.assertEqual(self.policy_seed.checked(self.fixture), self.fixture)
+        self.assertEqual(self.policy_seed.PROFILE, self.PROFILE)
+        self.assertIn("review_policies", self.policy_seed.EMPTY_TABLES)
+        self.assertIn("audit_events", self.policy_seed.EMPTY_TABLES)
+        self.assertEqual(set(self.policy_seed.PURPOSES),
+                         {"question_embedding", "llm_analyzer", "llm_auditor", "mineru_ocr"})
+
+    def test_versioned_fixture_and_suite_bytes_are_pinned(self) -> None:
+        """样本或请求文件被改写时必须同步更新本测试，避免静默改变共同基线。"""
+        for name, digest in (("fixtures/stage2-policy.json",
+                              '3b6209f0833590f4f87876450182b30f3ad2fcc9056f1e7c9e0eb98d0100022e'),
+                             ("requests/stage2-policy.json",
+                              '49bb68c64f1665ee3a307bfc17b295d1e7855b2dde1cc93ca85c1dd770572664')):
             with self.subTest(name=name):
                 self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest)
         self.assertEqual(expected_pairs(self.scope), {("python", case_id)

@@ -85,7 +85,7 @@ class FixtureSelectionTests(unittest.TestCase):
         self.assertEqual(CLASSES['QuestionEditIT'],
                          ('com.mathagent.backend.application.QuestionEditIT', 12))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 19 + 10)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 19 + 10)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):

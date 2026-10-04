@@ -215,7 +215,7 @@ APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_
                            'processing_artifacts')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
-APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references')
+APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references')
 
@@ -300,6 +300,21 @@ def _question_seeder(profile):
     return seed
 
 
+def _policy_seeder(docker, state, credentials):
+    """S2-06 审核策略前态：不写业务行，owner 只确认库为空且用途控制行齐备。"""
+    code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
+            "import psycopg2;from tools.migration_parity import policy_seed;"
+            "password=json.load(sys.stdin)['password'];"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "policy_seed.seed(c,Path('/test-storage'),policy_seed.fixture());c.close();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "print(json.dumps(policy_seed.readback(c,Path('/test-storage'),policy_seed.fixture())));"
+            "c.close()")
+    return json.loads(docker.call(
+        ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+        json.dumps({'password': credentials['java']['password']}).encode()))
+
+
 def _review_seeder(profile):
     """按绑定前态选择夹具集；同一个 review_seed 实现，只换 profile。"""
     def seed(docker, state, credentials):
@@ -321,6 +336,7 @@ def _review_seeder(profile):
 # 夹具集合到 owner 种子的精确映射；没有映射的集合不会被任何 IT 选择带到。
 SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questions-v1'),
          'stage2-edit-v1': _question_seeder('stage2-edit-v1'),
+         'stage2-policy-v1': _policy_seeder,
          'stage1-rpc-v1': _seed_rpc,
          'stage2-review-read-v1': _review_seeder('stage2-review-read-v1'),
          'stage2-review-quarantine-v1': _review_seeder('stage2-review-quarantine-v1'),
@@ -329,6 +345,7 @@ SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questio
 
 FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_seed',
                    'stage2-edit-v1': 'questions_seed',
+                   'stage2-policy-v1': 'policy_seed',
                    'stage1-rpc-v1': 'rpc_seed',
                    'stage2-review-read-v1': 'review_seed',
                    'stage2-review-quarantine-v1': 'review_seed',

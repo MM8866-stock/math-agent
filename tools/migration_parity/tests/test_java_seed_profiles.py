@@ -210,7 +210,7 @@ class ProvisionProfileTests(unittest.TestCase):
         explicit = {'tools/migration_parity/fixtures/papers.json'}
         self.assertEqual(set(java_seed.PROFILES),
                          {'papers-v1', 'papers-read-v2', 'stage1-rpc-v1', 'questions-v1',
-                          'stage2-edit-v1',
+                          'stage2-edit-v1', 'stage2-policy-v1',
                           'stage2-review-read-v1', 'stage2-review-quarantine-v1',
                           'stage2-review-unbound-v1'})
         for profile, name in sorted(java_seed.FIXTURES.items()):
