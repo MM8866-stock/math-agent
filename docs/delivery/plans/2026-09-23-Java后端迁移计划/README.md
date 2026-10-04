@@ -57,7 +57,7 @@
 | S1-06 | S1-05 | 前五任务证据完整 | 三A/两R覆盖、反例与未验类型交接 | V0～V3 | 验收完成（2026-10-04，放行阶段2） |
 | S2-01 | S1-06 | 共享实体/投影冻结 | 七A、seed/readback helper、共同Python基线选择 | V1/V2/V3 | 验收完成（2026-10-04） |
 | S2-02 | S2-01 | 可见性/active namespace样本 | 五A、私有材料拒绝/向量排序 | V1/V2/V3 | 验收完成（2026-10-05）：.1～.4、.6 完成（红灯转绿：IT 20/20、参考组 66/66）；.5 解除 parity 镜像阻塞后 19 个用例完成 record/selfcheck/人工批准/compare，Python 17+1+1 PASS、Java 逐 case 17+1+1 PASS（issue_count=0）；S2-03 落定后按当前字节复跑 Java 侧 17+1+1 仍全 PASS（`source_sha256=7f08193cc748…`） |
-| S2-03 | S2-02 | 三态patch/锁序确认 | 两B同步事务、旧向量失效、S3依赖卡 | V1/V2/V3 | 实施中（2026-10-05）：试卷切片 `4216a0b` 与题目切片均取得隔离红/绿证据（QuestionEditIT 12/12，红 7/8 业务失败）；经独立评审修复 6 处契约差异；S2-03.5 parity 未运行 |
+| S2-03 | S2-02 | 三态patch/锁序确认 | 两B同步事务、旧向量失效、S3依赖卡 | V1/V2/V3 | 实施中（2026-10-05）：试卷切片 `4216a0b` 与题目切片均取得隔离红/绿证据（QuestionEditIT 12/12，红 7/8 业务失败）；经独立评审修复 6 处契约差异；**S2-03.5 parity 受阻**（见下） |
 | S2-04 | S2-03 | 单项批准/材料证据冻结 | 四B原子服务、权限/回滚、缺向量事实 | V1/V2/V3 | 待评审／未执行 |
 | S2-05 | S2-04 | 单项服务不自行commit | 全批审核原子证据、成功待刷新ID | V1/V2/V3 | 待评审／未执行 |
 | S2-06 | S2-01、S2-03 | 默认值/共同advisory锁核实 | 三策略入口、单current/跨语言读回 | V1/V2/V3 | 待评审／未执行 |
@@ -157,4 +157,24 @@ export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
 
 阶段0原清单继续原位滚动维护；本次没有复刻另一套归属清单或改写历史审批。阶段 1 已于 2026-10-04 完成并放行阶段 2；阶段 2 现由 S2-01、S2-02 验收完成（S2-02.5 于 2026-10-05 解除 parity 镜像阻塞并完成），S2-03 两个切片已取得隔离红/绿证据但 **S2-03.5 parity 未运行**，下一步按阶段 2 S2-04 继续；阶段 3 共享控制结构/锁顺序/outbox 兼容方案仍待评审。新功能/权限/预算计费等超出既有契约的选择不由实施者擅自决定。阶段3对当前未接入诊断预算的HTTP入口默认保持原行为，不把“内部服务已存在”误写成“所有路由已计费”。
 
-文档完成不等于42个任务完成：当前 S1-01～S1-06、S2-01、S2-02 已验收，S2-03 两个切片已取得隔离红/绿证据（S2-03.5 parity 未运行），其余 checkbox 保持未执行，只有取得对应证据后才能更新。
+文档完成不等于42个任务完成：当前 S1-01～S1-06、S2-01、S2-02 已验收，S2-03 两个切片已取得隔离红/绿证据（S2-03.5 parity 受阻），其余 checkbox 保持未执行，只有取得对应证据后才能更新。
+
+### 6.1 S2-03.5 的受阻原因与恢复入口（2026-10-05）
+
+- **受阻**：parity 工具把宿主端口 **18000** 写死在 `compose.parity.yml`，同一时刻只能有一套 parity runtime。
+  当前另有一套 parity runtime（`mathagent-parity-817a688a7fc9`，非本会话创建）在运行并占用 18000，
+  因此本会话的 parity runtime 无法启动 api 容器（`up -d --wait --no-deps api` 报
+  `Bind for 127.0.0.1:18000 failed: port is already allocated`，工具层表现为 `DOCKER_FAILED` / `PREPARE_FAILED`）。
+  本会话创建的 parity 资源已销毁，残留为 0。
+- **已修并提交**（`3208042`）：`questions_seed.checked` 的 `loads_strict` Decimal 陷阱（会让 `stage2-edit-v1`
+  在容器内直接 `INVALID_FIXTURE`）、`requests/stage2-edit.json` 的 `Content-Type` 触发 `CONTROL_HEADER`、
+  `test_seed` 的旧身份断言。工具 507 项全绿。
+- **已定位的契约差异**：`B-question-edit-001` 曾读到 `$.version=3`（期望 2）。根因是 Python
+  `update_question` 里 `await db.execute(delete(QuestionEmbedding))` 的 autoflush 会把当时的脏列冲成
+  UPDATE #1，而 `updated_by` 在其后才赋值、由 `flush()` 冲成 UPDATE #2，于是**内容编辑一次递增两个版本**；
+  试卷编辑与非内容字段编辑仍只递增一次。修法是把 `updated_by` 赋值移到 DELETE 之前，使一次编辑只递增一次
+  （`backend/app/services/questions/editing.py`，另补 `test_patch_content_edit_bumps_version_exactly_once`）。
+  该修复当前在工作区未提交。
+- **恢复入口**：等 18000 端口释放后，重建 python target 的 parity runtime →
+  `run_suite.sh record --runtime "$RUN" --scope stage2-edit-v1` 应得 0 DIFF/ERROR →
+  selfcheck → 人工批准 → compare → 发布 `recordings/approved/stage2-edit-v1/`。
