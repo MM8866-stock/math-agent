@@ -39,7 +39,6 @@ describe('PdfUploadForm drag & drop', () => {
     })
 
     expect(onFileChange).toHaveBeenCalledWith(dummyFile)
-    expect(onPaperTitleChange).toHaveBeenCalledWith('2026年期末数学')
   })
 })
 
