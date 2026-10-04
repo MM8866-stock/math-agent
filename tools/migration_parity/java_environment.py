@@ -33,10 +33,12 @@ REVIEW_CASES = {'A-review-list-001', 'A-review-list-002', 'A-review-list-003', '
 REVIEW_QUARANTINE_CASES = {'A-question-similar-quarantine-001'}
 REVIEW_UNBOUND_CASES = {'A-question-similar-unbound-001'}
 # S2-04 候选写路径：编辑、批准、重复关联与驳回。
-CANDIDATE_REVIEW_CASES = {'B-candidate-update-001', 'B-candidate-update-denied-001',
-                          'B-candidate-approve-001', 'B-candidate-approve-002',
-                          'B-candidate-approve-003', 'B-candidate-approve-004',
-                          'B-candidate-link-duplicate-001', 'B-candidate-reject-001'}
+CANDIDATE_REVIEW_CASES = {'B-candidate-update-001', 'B-candidate-update-002',
+                          'B-candidate-update-003', 'B-candidate-approve-001',
+                          'B-candidate-approve-002', 'B-candidate-approve-003',
+                          'B-candidate-approve-004', 'B-candidate-approve-005',
+                          'B-candidate-approve-006', 'B-candidate-link-duplicate-001',
+                          'B-candidate-reject-001'}
 # S2-03 版本化编辑：试卷与正式题各自的写读链，写场景互不共用同一行。
 EDIT_CASES = {'B-question-edit-001', 'B-question-edit-null-001', 'B-question-edit-figures-001',
               'B-paper-edit-001'}
