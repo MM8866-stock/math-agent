@@ -18,6 +18,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """新建 diagnostic_budget_counters 与 diagnostic_budget_attempts 表及查询索引，持久化诊断预算与尝试记录。"""
     op.create_table(
         "diagnostic_budget_counters",
         sa.Column("budget_date", sa.Date(), nullable=False),
@@ -132,6 +133,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除两个诊断预算索引与两张诊断预算表。"""
     op.drop_index(
         "ix_diagnostic_budget_attempts_state_created",
         table_name="diagnostic_budget_attempts",

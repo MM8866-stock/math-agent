@@ -26,6 +26,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 @dataclass
 class DeletionSummary:
+    """删除操作的结果统计：按试卷、任务、产物、候选、题目与文件分类计数。"""
     deleted_papers: int = 0
     deleted_jobs: int = 0
     deleted_artifacts: int = 0
@@ -35,6 +36,7 @@ class DeletionSummary:
     deleted_files: int = 0
 
     def to_dict(self):
+        """以字典形式返回统计结果，便于接口序列化。"""
         return asdict(self)
 
 
@@ -43,6 +45,7 @@ _PAPER_DELETED_ACTION = "paper.deleted"
 
 
 async def delete_job_result(db, job_id: uuid.UUID, *, actor: Identity):
+    """管理员删除单个导入任务的产物与结果，提交事务后返回该任务的删除统计。"""
     _require_admin(actor)
     job, paper, _jobs = await _lock_job_and_paper(db, job_id)
     summaries = await _delete_job_results_locked(
@@ -56,6 +59,7 @@ async def delete_job_result(db, job_id: uuid.UUID, *, actor: Identity):
 
 
 async def delete_import(db, job_id: uuid.UUID, *, actor: Identity):
+    """管理员删除整条导入记录及其重跑子任务与关联文件，运行中的任务会被拒绝。"""
     _require_admin(actor)
     root, paper, jobs = await _lock_job_and_paper(db, job_id)
     if root.status in {ImportJobStatus.queued, ImportJobStatus.running}:
@@ -168,6 +172,7 @@ async def delete_papers(db, paper_ids: list[uuid.UUID], *, actor: Identity):
 
 
 async def delete_historical_results(db, paper_id: uuid.UUID, *, actor: Identity):
+    """管理员清理某试卷中除当前结果外的历史导入结果，返回各项删除数量合计。"""
     _require_admin(actor)
     all_jobs, paper = await _lock_jobs_and_paper(db, paper_id)
     jobs = [

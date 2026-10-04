@@ -46,6 +46,8 @@ jobs:
           python-version: '3.14'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      - name: Test HTTP contract harness (stdlib only)
+        run: python -S -m unittest discover -s tools/migration_parity/tests -t . -v
       - name: Run repository preflight
         run: python scripts/repository_preflight.py
       - name: Install dependencies

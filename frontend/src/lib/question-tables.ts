@@ -1,6 +1,10 @@
+/**
+ * 模块职责：题目富文本中的表格解析与净化，把 HTML/Markdown 表格转成结构化数据。
+ */
 import createDOMPurify from 'dompurify'
 import { Marked, type Tokens } from 'marked'
 
+/** 表格单元格：文本、是否表头与合并跨度。 */
 export interface QuestionTableCell {
   text: string
   header: boolean
@@ -8,13 +12,16 @@ export interface QuestionTableCell {
   rowSpan: number
 }
 
+/** 解析结果块：普通文本，或一张带可选标题的表格。 */
 export type QuestionContentBlock =
   | { kind: 'text'; text: string }
   | { kind: 'table'; rows: QuestionTableCell[][]; caption?: string }
 
 const TABLE_PATTERN = /<table\b[^>]*>[\s\S]*?<\/table\s*>/gi
+// 解析上限：节点或单元格过多时放弃表格解析，避免异常文档拖垮渲染。
 const MAX_NODES = 5000
 
+/** 快速判断文本是否可能含表格（HTML table 或 Markdown 竖线），用于跳过昂贵的解析。 */
 export function mayContainQuestionTable(text: string): boolean {
   return /<table\b|\|/i.test(text)
 }

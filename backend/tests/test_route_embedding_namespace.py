@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_route_embedding_namespace.py）。"""
+
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,7 @@ from app.services.questions.embeddings import (
 
 
 def test_route_preserves_quarantined_namespace_error(monkeypatch):
+    """校验路由保留隔离命名空间错误并标记为不可重试。"""
     attempt = SimpleNamespace(job_id="job-id")
     failed = []
     monkeypatch.setattr(route_module, "_claim", lambda _db, _job_id: attempt)

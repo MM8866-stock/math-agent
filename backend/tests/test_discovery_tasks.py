@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_discovery_tasks.py）。"""
+
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -61,6 +63,7 @@ async def _active_discovery_models(active_embedding_binding, monkeypatch):
 
 
 def test_celery_app_includes_discovery_task_module():
+    """校验 Celery 配置注册了发现任务模块、重投策略与两个定时任务。"""
     assert "app.tasks.discovery_tasks" in celery_app.conf.include
     assert celery_app.conf.task_reject_on_worker_lost is True
     assert celery_app.conf.task_acks_on_failure_or_timeout is False
@@ -69,16 +72,19 @@ def test_celery_app_includes_discovery_task_module():
 
 
 class RecordingDispatcher:
+    """记录被派发的批次 ID 并固定返回 recovered 的假派发器。"""
     def __init__(self):
         self.calls = []
 
     async def dispatch(self, batch_id):
+        """记录批次 ID 并返回 recovered，模拟派发成功。"""
         self.calls.append(batch_id)
         return "recovered"
 
 
 @pytest.mark.asyncio
 async def test_only_one_duplicate_worker_claims_pending_batch(setup_database):
+    """校验并发认领同一批次时只有一个 worker 成功。"""
     batch_id = await _create_batch([LIST_1])
     first, second = await asyncio.gather(
         claim_discovery_batch(batch_id, TestSessionLocal),
@@ -89,6 +95,7 @@ async def test_only_one_duplicate_worker_claims_pending_batch(setup_database):
 
 @pytest.mark.asyncio
 async def test_reconciler_recovers_expired_running_and_stale_token_cannot_finish(setup_database):
+    """校验对账器恢复超时的 running 批次，且过期令牌无法结束批次。"""
     batch_id = await _create_batch([LIST_1])
     first = await claim_discovery_batch(batch_id, TestSessionLocal)
     assert first is not None
@@ -133,6 +140,7 @@ def _page(detail: str | None = None, next_url: str | None = None) -> str:
 
 
 class FakeFetcher:
+    """按 URL 返回预置 HTML 或抛出预置异常的假抓取器。"""
     def __init__(self, pages):
         self.pages = pages
         self.calls: list[str] = []
@@ -177,6 +185,7 @@ async def _create_batch(
 async def test_worker_persists_page_progress_then_observes_cancel_before_next_fetch(
     setup_database,
 ):
+    """校验 worker 逐页持久化进度，并在下次抓取前响应取消。"""
     batch_id = await _create_batch([LIST_1])
     fetcher = FakeFetcher(
         {LIST_1: _page(DETAIL_1, LIST_2), LIST_2: _page(DETAIL_2)}
@@ -233,6 +242,7 @@ async def test_worker_maps_http_status_to_paused_restriction(
     status_code,
     reason,
 ):
+    """校验 HTTP 状态码被映射为批次暂停与限流原因。"""
     batch_id = await _create_batch([LIST_1])
     request = httpx.Request("GET", LIST_1)
     response = httpx.Response(status_code, request=request)
@@ -255,6 +265,7 @@ async def test_worker_maps_http_status_to_paused_restriction(
 
 @pytest.mark.asyncio
 async def test_worker_sleeps_before_second_independent_list_entry(setup_database):
+    """校验两次独立列表抓取之间按策略休眠。"""
     batch_id = await _create_batch([LIST_1, LIST_2])
     fetcher = FakeFetcher({LIST_1: _page(DETAIL_1), LIST_2: _page(DETAIL_2)})
     sleeps: list[float] = []
@@ -276,6 +287,7 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
     setup_database,
     monkeypatch,
 ):
+    """校验默认等待时长取自批次上冻结的策略区间。"""
     from app.tasks import discovery_tasks as task_module
 
     batch_id = await _create_batch([LIST_1, LIST_2])
@@ -301,6 +313,7 @@ async def test_worker_default_wait_uses_frozen_batch_policy(
 
 @pytest.mark.asyncio
 async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(setup_database):
+    """校验暂停后恢复可重复执行，并按归一化学科创建任务。"""
     detail_1 = "https://zujuan.xkw.com/gzsx/shijuan/97000p1.html"
     detail_2 = "https://zujuan.xkw.com/gzsx/shijuan/97000p2.html"
     batch_id = await _create_batch([LIST_1])
@@ -356,6 +369,7 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
 async def test_unlimited_batch_follows_third_page_and_creates_fourth_paper(
     setup_database, _capture_dispatch,
 ):
+    """校验不限页数时跟随第三页并创建第四个论文任务。"""
     urls = [f"https://zujuan.xkw.com/gzsx/shijuan/?worker={index}" for index in range(1, 5)]
     details = [f"https://zujuan.xkw.com/gzsx/shijuan/99000p{index}.html" for index in range(1, 5)]
     batch_id = await _create_batch([urls[0]], max_pages=None, max_new_papers=None)
@@ -381,6 +395,7 @@ async def test_unlimited_batch_follows_third_page_and_creates_fourth_paper(
 
 @pytest.mark.asyncio
 async def test_historical_page_budget_stops_before_third_list_page(setup_database):
+    """校验历史页数预算耗尽时在第三页前暂停。"""
     urls = [f"https://zujuan.xkw.com/gzsx/shijuan/?page={index}" for index in range(1, 4)]
     batch_id = await _create_batch([urls[0]], max_pages=2, max_new_papers=3)
     fetcher = FakeFetcher({
@@ -408,6 +423,7 @@ async def test_worker_caps_new_papers_and_dispatches_after_commit(
     _capture_dispatch,
 ):
     # 历史快照一页三张、上限两张：第二页不再抓取，只派发已提交的两个新 job。
+    """校验新论文数量达到上限后停止，并在提交后再派发任务。"""
     detail_a = "https://zujuan.xkw.com/gzsx/shijuan/98000p1.html"
     detail_b = "https://zujuan.xkw.com/gzsx/shijuan/98000p2.html"
     detail_c = "https://zujuan.xkw.com/gzsx/shijuan/98000p3.html"
@@ -462,6 +478,7 @@ async def test_worker_does_not_dispatch_when_batch_fails(
     setup_database,
     _capture_dispatch,
 ):
+    """校验批次失败时不派发任何任务。"""
     batch_id = await _create_batch([LIST_1])
 
     await run_zjw_discovery_worker(
@@ -476,6 +493,7 @@ async def test_worker_does_not_dispatch_when_batch_fails(
 
 @pytest.mark.asyncio
 async def test_unexpected_worker_exception_marks_failed_and_audits(setup_database):
+    """校验 worker 抛异常时把批次标记失败并写一条审计。"""
     batch_id = await _create_batch([LIST_1])
 
     await run_zjw_discovery_worker(

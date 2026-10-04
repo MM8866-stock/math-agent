@@ -57,10 +57,12 @@ _STRUCTURAL_FIELDS = frozenset(
 def is_mineru_region_job(stage_inputs: object) -> bool:
     # Compatibility name: both paths reuse the existing private content review,
     # but only mineru-region-v1 has the separate region-confirmation gate.
+    """判断任务是否走 MinerU 区域或组卷网逐题流水线。"""
     return isinstance(stage_inputs, dict) and stage_inputs.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
 
 
 def is_mineru_region_candidate(candidate: object) -> bool:
+    """判断候选是否来自 MinerU 区域或组卷网逐题流水线。"""
     evidence = getattr(candidate, "split_evidence", None)
     if not isinstance(evidence, dict):
         return False
@@ -68,6 +70,7 @@ def is_mineru_region_candidate(candidate: object) -> bool:
 
 
 def private_review_candidate(candidate: object, job: object) -> bool:
+    """判断候选题是否属于需授权才能查看的未发布材料。"""
     stage_inputs = getattr(job, "stage_inputs", None)
     return is_mineru_region_job(stage_inputs) or is_mineru_region_candidate(candidate)
 
@@ -121,6 +124,7 @@ def locked_review_job(db: Session, job_id: uuid.UUID) -> ImportJob:
 
 
 def is_active_candidate(candidate: object) -> bool:
+    """判断候选是否仍有效（未被取代且在有效来源序号内）。"""
     status = getattr(candidate, "status", None)
     if status is CandidateStatus.superseded or status == CandidateStatus.superseded:
         return False
@@ -160,6 +164,7 @@ def candidate_content_hash(
 
 
 def content_hash_of(candidate: object) -> str:
+    """按候选内容字段计算内容摘要。"""
     return candidate_content_hash(
         question_type=getattr(candidate, "question_type", None),
         stem_text=getattr(candidate, "stem_text", None),
@@ -213,6 +218,7 @@ def assert_review_tokens(candidate: object, bundle_hash: str | None, content_has
 
 
 def approval_blockers(candidate: object) -> list[str]:
+    """列出阻止批准的硬性问题（缺题干、配图缺失等）。"""
     evidence = getattr(candidate, "split_evidence", None) or {}
     problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
     blockers = []
@@ -232,6 +238,7 @@ def human_approval_payload(
     bundle_hash: str,
     content_hash: str,
 ) -> dict[str, object]:
+    """构造人工批准的决策载荷，缺少决策或操作人时抛校验错误。"""
     if decision not in {"approve", "duplicate"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Human review decision is required")
     if not actor_user_id:
@@ -246,6 +253,7 @@ def human_approval_payload(
 
 
 def remember_human_decision(candidate, approval: dict, *, published_question_id: uuid.UUID | None = None) -> None:
+    """把人工批准决策写入候选的切题证据中。"""
     evidence = dict(candidate.split_evidence or {})
     evidence["human_approval"] = {
         "actor_user_id": approval["actor_user_id"],
@@ -298,6 +306,7 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
 
 
 def structural_fields() -> frozenset[str]:
+    """返回候选的结构化字段名列表。"""
     return _STRUCTURAL_FIELDS
 
 
@@ -361,6 +370,7 @@ def reviewable_job_clause():
 
 
 def assert_job_reviewable(job: ImportJob, paper: Paper, latest_pending_id: uuid.UUID | None) -> None:
+    """确认任务仍是可审核的当前结果，否则抛不可发布错误。"""
     if paper.current_result_job_id == job.id:
         return
     if latest_pending_id == job.id and is_mineru_region_job(job.stage_inputs):
@@ -371,6 +381,7 @@ def assert_job_reviewable(job: ImportJob, paper: Paper, latest_pending_id: uuid.
 
 
 def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash: str):
+    """读取候选当前材料包并校验摘要，不一致时抛版本冲突。"""
     evidence = candidate.split_evidence or {}
     question_key = evidence.get("question_key")
     if not isinstance(question_key, str) or not question_key:
@@ -556,6 +567,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
 
 
 def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
+    """构建来源对照：片段、字段引用与配图信息。"""
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     parts = []
     for part in bundle.get("parts") or []:
@@ -612,6 +624,7 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
 
 
 def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, part_id: str | None = None) -> tuple[bytes, str]:
+    """读取候选来源材料（片段图片或原 PDF），校验归属与摘要。"""
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
     if bundle.get("source_type") == "zjw_question":
@@ -653,6 +666,7 @@ def supplement_candidate_figure(
     bundle_hash: str,
     identity=None,
 ) -> dict:
+    """为已确认候选补充来源配图，校验权限、材料包与坐标范围。"""
     if not is_mineru_region_candidate(candidate):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Only a confirmed visual candidate can add a figure")
     if not _PART_ID_RE.fullmatch(source_part_id):
@@ -778,6 +792,7 @@ def supplement_candidate_figure(
 
 
 def rect_within(outer: object, inner: object) -> bool:
+    """判断内矩形是否完全落在外矩形内。"""
     parsed_outer = _rect(outer)
     parsed_inner = _rect(inner)
     if parsed_outer is None or parsed_inner is None:
@@ -791,6 +806,7 @@ def rect_within(outer: object, inner: object) -> bool:
 
 
 def crop_confirmed_part_png(png: bytes, part_rect: list[float], requested: list[float]) -> bytes:
+    """在已确认片段图片内裁剪指定矩形，越界或超限时抛错。"""
     if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_IMAGE_BYTES:
         raise ValueError("confirmed part image is invalid")
     if not rect_within(part_rect, requested):
@@ -812,6 +828,7 @@ def crop_confirmed_part_png(png: bytes, part_rect: list[float], requested: list[
 
 
 def absent_source(state: object) -> bool:
+    """判断答案或解答状态是否属于「无来源」集合。"""
     return state in _ABSENT_SOURCE
 
 

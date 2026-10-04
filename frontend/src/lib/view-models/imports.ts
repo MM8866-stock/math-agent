@@ -1,4 +1,7 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/view-models/imports.ts）。
+/**
+ * 模块职责：把导入任务 DTO 转成界面视图，集中处理阶段、状态与失败文案。
+ */
 
 import type { ImportJobDto } from '@/lib/api/types'
 import { toStatusView, type StatusView } from './status'
@@ -22,6 +25,7 @@ const sourceLabels: Record<string, string> = {
   local_upload: '本地文件',
 }
 
+/** 导入列表与详情共用的展示字段：来源、阶段、进度与可执行动作。 */
 export interface ImportView {
   id: string
   title: string
@@ -35,6 +39,7 @@ export interface ImportView {
   canRetry: boolean
 }
 
+/** 把导入任务 DTO 转成视图模型，并按状态推导可取消/可重试。 */
 export function toImportView(dto: ImportJobDto): ImportView {
   return {
     id: dto.id,

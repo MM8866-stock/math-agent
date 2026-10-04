@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionEvidencePanel.tsx）。
+/**
+ * 模块职责：区域证据面板，展示原页与解析块、诊断，并支持块级覆盖编辑与逐页确认。
+ */
 
 'use client'
 
@@ -11,6 +14,7 @@ import { useRegionAsset, type RegionAssetStatus } from './useRegionAsset'
 
 const BLOCK_ROLES = ['question_start', 'question_body', 'option', 'subquestion', 'figure', 'table', 'answer', 'solution', 'material', 'structure', 'page_furniture', 'unknown']
 
+/** 渲染块列表与诊断/覆盖编辑区；embedded 模式下不再重复显示原页。 */
 export function RegionEvidencePanel({ detail, draft, page, readOnly, reviewDisabled, reviewed, onReviewed, onAssetStatus, onChange, focusBlockId, onLocate, embedded = false }: {
   /** 嵌在高级区时原页已由主画布展示，这里只保留块列表与块覆盖编辑。 */
   embedded?: boolean

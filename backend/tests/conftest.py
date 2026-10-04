@@ -35,6 +35,7 @@ from app.models import (
     ModelProvider,
     ModelProviderRevision,
 )
+from app.models.model_purpose_control import KNOWN_MODEL_PURPOSES
 import app.models  # noqa: F401 - register ORM models on Base.metadata
 
 # Use a separate test database to avoid polluting dev data.
@@ -85,6 +86,20 @@ def _upgrade_test_database() -> None:
 
 
 def _ensure_test_database_exists() -> None:
+    from app._isolated_settings import current
+
+    if current() is not None:
+        # Adapter pre-creates this slot. A test account must never get CREATEDB
+        # merely to tolerate CREATE DATABASE on an already existing database.
+        probe = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+        try:
+            with probe.connect() as connection:
+                actual = connection.execute(text("SELECT current_database(),current_user")).one()
+                if tuple(actual) != ("questionbank_test", settings.POSTGRES_USER):
+                    raise RuntimeError("TEST_BOOTSTRAP_DATABASE_IDENTITY")
+        finally:
+            probe.dispose()
+        return
     admin_engine = create_engine(
         ADMIN_DB_SYNC_URL,
         isolation_level="AUTOCOMMIT",
@@ -99,6 +114,29 @@ def _ensure_test_database_exists() -> None:
                     raise
     finally:
         admin_engine.dispose()
+
+
+def _seed_model_purpose_controls(connection) -> None:
+    """按迁移基线补种用途控制行。
+
+    `model_purpose_controls` 是纯配置表：0025_model_purpose_controls 在空库上为
+    每个已知用途回填一行 `mode='legacy'`、`generation=0`、`active_binding_id=NULL`，
+    0027 再加 `corpus_revision=0`。它被 `model_bindings.active_binding_id` 外键引用，
+    截断 `model_bindings` 会级联清掉它，而清掉后没有任何补种入口，业务代码随即以
+    `CONFIG_UNAVAILABLE`（"Model purpose control is missing"）拒绝请求——例如
+    `PATCH /api/v1/questions/{id}`。这里按同一内容确定性补种，使截断后的库等价于
+    "刚跑完迁移、业务数据为空"，与迁移一致且幂等（重复调用不改变结果）。
+    """
+
+    connection.execute(
+        text(
+            "INSERT INTO model_purpose_controls "
+            "(purpose, mode, generation, corpus_revision, active_binding_id) "
+            "VALUES (:purpose, 'legacy', 0, 0, NULL) "
+            "ON CONFLICT (purpose) DO NOTHING"
+        ),
+        [{"purpose": purpose} for purpose in KNOWN_MODEL_PURPOSES],
+    )
 
 
 def _truncate_business_tables() -> None:
@@ -116,6 +154,7 @@ def _truncate_business_tables() -> None:
                 connection.execute(
                     text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
                 )
+            _seed_model_purpose_controls(connection)
     finally:
         cleanup_engine.dispose()
 

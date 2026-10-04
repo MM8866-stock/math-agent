@@ -36,6 +36,7 @@ from tests.mineru_region_fixtures import (
 
 
 def test_locked_get_without_populate_existing_keeps_the_stale_value():
+    """校验加锁读取且未 populate_existing 时会保留会话中的过期值。"""
     name = f"file:mineru-region-lock-{uuid.uuid4().hex}?mode=memory&cache=shared"
     anchor = sqlite3.connect(name, uri=True, check_same_thread=False)
     engine = create_engine(

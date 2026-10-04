@@ -1,4 +1,7 @@
 // 模块职责：临时双路识别对照的对比页（frontend/src/features/imports/recognition-eval/RecognitionComparison.tsx）。
+/**
+ * 模块职责：临时双路识别对照页，并排展示两种识别结果并记录人工评价。
+ */
 
 'use client'
 
@@ -20,6 +23,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 
 const IMAGE_RE = /!\[[^\]]*\]\(([^)\s]+)\)/g
 
+/** 把秒数格式化成「x.x 秒」；无效值显示「未测到」。 */
 export function formatSeconds(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '未测到'
   return `${value.toFixed(1)} 秒`
@@ -39,6 +43,7 @@ export function splitMarkdownImages(markdown: string): Array<{ kind: 'text' | 'i
   return blocks
 }
 
+/** 渲染 MinerU 原始 Markdown：图片引用单独渲染为图片，其余按题干内容渲染。 */
 export function MineruMarkdown({ markdown }: { markdown: string }) {
   const blocks = useMemo(() => splitMarkdownImages(markdown), [markdown])
   return (
@@ -245,6 +250,7 @@ function QuestionRow({
   )
 }
 
+/** 渲染识别对照页：加载评价数据、并排展示两路结果并保存人工判定。 */
 export function RecognitionComparison({ jobId }: { jobId: string }) {
   const [data, setData] = useState<RecognitionEvaluationDto | null>(null)
   const [loading, setLoading] = useState(true)

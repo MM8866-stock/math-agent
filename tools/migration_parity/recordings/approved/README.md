@@ -1,0 +1,34 @@
+# 人工批准基线
+
+顶层 10 份 JSON 是在 `0035_region_pipeline` 上录制并获人工批准的 Python HTTP 历史基线，覆盖 `python-smoke-v1`。用户在 PI-Desktop 会话 `73950a4f-e669-458d-96b9-ac50a070532c` 批准了候选及 `B-paper-edit-001` 的 `$.updated_at` 规则；审批记录时间 `2026-09-29T11:03:56.051111+00:00`。`0036_question_figure_role` 的另一次批准和基线保存在[版本目录](0036_question_figure_role/README.md)，不覆盖顶层文件。
+
+- `record` 只能写入一个尚不存在的候选目录，不能向 `approved` 目录（含路径祖先）写入，不能覆盖既有候选。
+- `compare` 只接受 `state="approved"`、具有非空 `approval.reference` 和合法带时区 `approval.reviewed_at` 的 bundle。它只校验结构，不能证明审批真实性。
+- `selfcheck` 可读取 candidate，但只允许同侧 target，并核对用例、规则与环境指纹。
+- CLI 不提供自动接受差异或自动批准命令。本批依据上述明确人工批准发布，仅改变 `state` 与 `approval`；已逐份验证响应、规则、指纹及其他字段与原候选一致。后续变更仍须另行审阅。
+- bundle 文件名固定为 `<case_id>.json`；更多格式、命令与限制见[工具说明](../../README.md)。
+
+顶层 `0035` 基线于 2026-09-29 隔离 compare：9 PASS、1 PASS_WITH_EXCEPTION，0 DIFF／ERROR／SKIP／INCONCLUSIVE，退出码 0；`0036` 的独立 compare 证据见[版本目录](0036_question_figure_role/README.md)。两者都仅代表 Python 范围，`claims_full_dual=false`。
+## stage1-read-v1（2026-10-03 人工批准）
+
+`stage1-read-v1/` 是 `0036_question_figure_role` 与 `papers-read-v2` fixture 上录制的三份 Python HTTP 候选，覆盖健康、试卷列表与试卷详情三个只读入口，scope 仅 `targets=["python"]`、`claims_full_dual=false`。用户在 PI-Desktop 会话 `73950a4f-e669-458d-96b9-ac50a070532c` 通过 asktool 明确批准，审批时间 `2026-10-03T04:07:44.584109+00:00`。
+
+- 发布时逐份核对：与原候选相比只改变 `state` 与 `approval`，响应、规则与指纹未变；顶层 0035 十份与 `0036_question_figure_role/` 未被覆盖。
+- 批准范围仅三份正常 200 响应，无忽略字段或时间宽松规则。分页、字面过滤与错误分支只有真 HTTP IT 证据，不据此推断另有批准基线。
+- `compare` 证据：Python scope compare 3 PASS；Java 逐 case compare 3 PASS、0 DIFF/ERROR/INCONCLUSIVE/SKIP。详见[验收报告](../../../docs/delivery/reports/2026-10-03-S1-03只读试卷查询与stage1-read-v1批准对比验证.md)。
+
+## stage1-rpc-v1（2026-10-04 人工批准）
+
+`stage1-rpc-v1/` 是 `0036_question_figure_role` 与 `stage1-rpc-v1` fixture 上录制的两份 Python HTTP 候选，覆盖 `GET /api/v1/imports` 与 `GET /api/v1/imports/{job_id}` 两个只读入口，scope 仅 `targets=["python"]`、`claims_full_dual=false`。用户在 PI-Desktop 会话 `73950a4f-e669-458d-96b9-ac50a070532c` 经 asktool 明确批准（原文：“批准这两份候选，继续 Java compare 和后续任务”），审批时间 `2026-10-03T18:12:12.903787+00:00`。
+
+- 发布时逐份核对：与原候选相比只改变 `state` 与 `approval`；响应、规则与指纹未变。`stage1-read-v1`、`0036_question_figure_role/` 与顶层 0035 十份均未被覆盖。
+- 批准范围仅两份正常 200 响应，无忽略字段、无数值容差、无时间宽松路径（仅比较 `content-type`）。404/401、故障映射与零业务写只有真 IT 证据，不据此推断另有批准基线。
+- `compare` 证据：Python scope compare `PASS:2`（0 DIFF/ERROR/INCONCLUSIVE/SKIP）；Java 逐 case compare `R-import-list-001`、`R-import-detail-001` 均 `status=PASS`、`issue_count=0`。详见[验收报告](../../../docs/delivery/reports/2026-10-04-S1-05只读R真实链路与失败映射验证.md)。
+
+## stage1-rpc-v2（2026-10-04 人工批准，取代 v1 作为当前修订）
+
+用户提交 `f1f6d467` 给导入任务响应新增 `recognition_evaluation`，与冻结契约冲突；用户选择把它纳入契约（proto `optional bool recognition_evaluation = 20`，含 presence），因此需要新修订。`stage1-rpc-v2/` 是同一 fixture（`stage1-rpc-v1`）与同两个 case 上重新录制的 Python HTTP 候选，仅比 v1 多三处期望字段（`$.items[*].recognition_evaluation`、`$.recognition_evaluation`，实测均为 `false`），其余逐字节相同；用户在 PI-Desktop 会话 `73950a4f-e669-458d-96b9-ac50a070532c` 经 asktool 明确批准，审批时间 `2026-10-03T23:40:23.746360+00:00`。
+
+- `stage1-rpc-v1/` 两份**原样保留为历史**（未删未改），仅对 v2 做当前 compare；scope 仍 `targets=["python"]`、`claims_full_dual=false`。
+- 批准范围仅两份正常 200 响应，无忽略字段、无数值容差、无时间宽松路径；`recognition_evaluation=true` 的 presence 语义由黄金字节与 `rpc-tests` 的 29 项 IT 覆盖，不在基线响应内。
+- `compare` 证据：Python scope compare `PASS:2`（0 DIFF/ERROR/INCONCLUSIVE/SKIP）；Java 逐 case compare 两份 `status=PASS`、`issue_count=0`。详见[验收报告](../../../docs/delivery/reports/2026-10-04-S1-05b-导入RPC契约新增字段与stage1-rpc-v2验证.md)。

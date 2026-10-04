@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/ReviewWorkbench.tsx）。
+/**
+ * 模块职责：审核工作台，串起队列、来源对照、候选编辑与批量审核流程。
+ */
 
 'use client'
 
@@ -40,6 +43,7 @@ type PaperCheck =
 /** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
 const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
 
+/** 渲染审核工作台：左侧队列加右侧详情（来源材料、候选编辑与批量审核确认）。 */
 export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: string | null } = {}) {
   const user = useCurrentUser()
   const [items, setItems] = useState<ReviewItemDto[]>([])

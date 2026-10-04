@@ -30,6 +30,7 @@ INVALIDATION_CHANNEL = "math-agent:model-purpose-invalidation"
 
 
 class SelectionExecutor(Protocol):
+    """用途选择的执行器接口：提交任务并返回选择结果。"""
     def submit(self, fn: Callable[..., PurposeSelection], /, *args: object) -> Any: ...
 
 

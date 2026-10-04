@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ZjwUrlForm.tsx）。
+/**
+ * 模块职责：组卷网链接导入表单，展示链接分类统计与学科、自动翻页选项。
+ */
 
 'use client'
 
@@ -16,6 +19,7 @@ interface ZjwUrlFormProps {
   onAutoPaginateChange: (value: boolean) => void
 }
 
+/** 渲染组卷网链接表单与分类计数；链接是否合法由外部归类结果决定。 */
 export function ZjwUrlForm({
   urls,
   subject,

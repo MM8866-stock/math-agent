@@ -21,6 +21,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """新建 model_provider_revisions 表，并把现有 provider 运行时凭据固化为不可变版本记录。"""
     _require_pgvector_0_8(op.get_bind())
     op.create_table(
         "model_provider_revisions",
@@ -91,6 +92,7 @@ def _require_pgvector_0_8(connection) -> None:
 
 
 def downgrade() -> None:
+    """若 import_jobs 快照仍引用 provider_revision_id 则报错拒绝，否则删除 model_provider_revisions 表。"""
     connection = op.get_bind()
     has_snapshot_reference = connection.execute(
         sa.text(

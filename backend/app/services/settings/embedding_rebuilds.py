@@ -39,6 +39,7 @@ def create_embedding_rebuild(
     expected_version: int,
     actor: Identity,
 ):
+    """管理员创建向量重建任务：校验绑定版本与状态并登记 outbox 事件。"""
     _require_admin(actor)
     new_binding = db.scalar(
         select(ModelBinding).where(ModelBinding.id == binding_id).with_for_update()
@@ -125,6 +126,7 @@ def create_embedding_rebuild(
 
 
 def run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed=None, embed_many=None):
+    """在咨询锁保护下执行向量重建，已有实例运行时直接返回当前状态。"""
     if embed is None and embed_many is None:
         raise ValueError("an embedding callback is required")
     lock_key = _rebuild_lock_key(rebuild_id)
@@ -366,6 +368,7 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
 
 
 def cancel_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
+    """管理员请求取消向量重建，已结束的任务直接返回。"""
     _require_admin(actor)
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
@@ -394,6 +397,7 @@ def cancel_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
 
 
 def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
+    """管理员重试失败的向量重建，重置状态并累加重试次数。"""
     _require_admin(actor)
     rebuild = db.scalar(
         select(EmbeddingRebuildJob)
@@ -449,6 +453,7 @@ def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
 
 
 def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
+    """管理员删除已退役绑定的向量，返回删除条数。"""
     _require_admin(actor)
     binding = db.scalar(
         select(ModelBinding).where(ModelBinding.id == binding_id).with_for_update()
@@ -489,6 +494,7 @@ def cleanup_binding_vectors(db, binding_id: uuid.UUID, *, actor: Identity):
 
 
 def rebuild_status(db, rebuild_id: uuid.UUID):
+    """读取向量重建任务的当前状态。"""
     rebuild = db.get(EmbeddingRebuildJob, rebuild_id)
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
@@ -496,6 +502,7 @@ def rebuild_status(db, rebuild_id: uuid.UUID):
 
 
 def recoverable_embedding_rebuild_ids(db, *, limit: int = 100) -> list[uuid.UUID]:
+    """列出可恢复执行的重建任务 ID（排队、运行中或取消失败）。"""
     return list(
         db.scalars(
             select(EmbeddingRebuildJob.id)
@@ -520,6 +527,7 @@ def recoverable_embedding_rebuild_ids(db, *, limit: int = 100) -> list[uuid.UUID
 
 
 def serialize_rebuild(rebuild):
+    """把重建任务序列化为接口返回结构。"""
     return {
         "id": rebuild.id,
         "old_binding_id": rebuild.old_binding_id,
@@ -613,6 +621,7 @@ def _cancel(db, rebuild, new_binding):
 
 
 def embedding_text(question):
+    """返回正式题用于向量化的文本。"""
     return build_embedding_text(_question_embedding_content(question))
 
 

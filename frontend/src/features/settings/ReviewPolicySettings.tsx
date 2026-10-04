@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ReviewPolicySettings.tsx）。
+/**
+ * 模块职责：审核策略设置页，负责读取、保存与恢复默认审核策略。
+ */
 
 'use client'
 
@@ -11,6 +14,7 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 
 
+/** 渲染审核策略表单；非管理员显示无权访问，保存与恢复默认都走确认流程。 */
 export function ReviewPolicySettings({ user }: { user?: CurrentUser }) {
   const detectedUser = useCurrentUser()
   const currentUser = user ?? detectedUser
@@ -109,6 +113,7 @@ function RatioField({ label, value, disabled, onChange }: { label: string; value
   return <label className="grid gap-1.5 text-sm font-medium text-slate-700">{label}<input aria-label={label} type="number" min="0" max="1" step="0.0001" value={value} disabled={disabled} onChange={(event) => onChange(Number(event.target.value))} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" /></label>
 }
 
+/** 渲染「无权访问」提示，供非管理员打开设置页时使用。 */
 export function AccessDenied() {
   return <section className="rounded-xl border border-slate-200 bg-white p-10 text-center"><h2 className="text-2xl font-semibold text-slate-950">无权访问</h2><p className="mt-3 text-sm text-slate-600">系统设置仅管理员可见。</p></section>
 }

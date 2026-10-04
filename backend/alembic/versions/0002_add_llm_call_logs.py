@@ -19,6 +19,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """新建 llm_call_logs 表，并建立按文件阶段、按任务的查询索引。"""
     op.create_table(
         "llm_call_logs",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
@@ -59,6 +60,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 llm_call_logs 的两个索引与表本身。"""
     op.drop_index("idx_llm_call_logs_task", table_name="llm_call_logs")
     op.drop_index("idx_llm_call_logs_file_stage", table_name="llm_call_logs")
     op.drop_table("llm_call_logs")

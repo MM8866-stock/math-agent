@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/regionReviewModel.ts）。
+/**
+ * 模块职责：裁剪校对的展示模型：角色/错误文案、配色、待修统计与画布框构造。
+ */
 
 import type { RegionDetailV2Dto, RegionManifestV2Dto, RegionPartRole, RegionQuestionV2Dto } from '@/lib/api'
 import type { CanvasBox } from './RegionPageCanvas'
@@ -6,6 +9,7 @@ import type { CanvasBox } from './RegionPageCanvas'
 /** 题框配色循环使用；红色保留给待修题。 */
 const PALETTE = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#65a30d', '#ea580c']
 
+/** 片段角色到中文标签的映射。 */
 export const ROLE_LABELS: Record<RegionPartRole, string> = {
   question: '题干', continuation: '续段', figure: '配图', table: '表格', answer: '答案', solution: '解析', material: '共享材料',
 }
@@ -23,12 +27,15 @@ const ERROR_LABELS: Record<string, string> = {
   manual_region_unassigned: '手工框没有归属题目',
 }
 
+/** 把后端错误码翻成中文；未登记的错误码原样返回。 */
 export function errorLabel(code: string): string {
   return ERROR_LABELS[code] ?? code
 }
+/** 按题目序号循环取题框颜色。 */
 export function questionColor(index: number): string {
   return PALETTE[index % PALETTE.length] ?? '#2563eb'
 }
+/** 题目标签：有题号时用「第 N 题」，否则退回内部 key。 */
 export function questionLabel(question: Pick<RegionQuestionV2Dto, 'question_no' | 'question_key'>): string {
   return question.question_no?.trim() ? `第 ${question.question_no} 题` : `题 ${question.question_key}`
 }
@@ -61,6 +68,7 @@ export function errorCountByPage(detail: RegionDetailV2Dto, invalid: Map<string,
   return counts
 }
 
+/** 把某页的片段转成画布框，并标注是否待修、是否可编辑与是否属于当前选中题。 */
 export function pageBoxes(draft: RegionManifestV2Dto, page: number, invalid: Map<string, string[]>, selectedKey: string): CanvasBox[] {
   return draft.questions.flatMap((q, index) => q.parts.filter((part) => part.page_no === page).map((part) => ({
     id: `${q.question_key}:${part.part_id}`,

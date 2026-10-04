@@ -1,15 +1,20 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/MineruRegionChoice.tsx）。
+/**
+ * 模块职责：新版「整卷 MinerU + 双人工审核」导入流程的选择控件与可用性判断。
+ */
 
 'use client'
 
 import { useId } from 'react'
 import type { MineruRegionOptionDto } from '@/lib/api'
 
+/** 新版流程固定使用的识别模式与流水线版本，作为重新处理请求的参数。 */
 export const MINERU_REGION_SELECTION = {
   recognition_mode: 'vision_llm',
   pipeline_version: 'mineru-region-v1',
 } as const
 
+/** 判断新版流程是否可用：需同时满足后端开关、可用配置与双人工审核策略。 */
 export function mineruRegionAvailable(option: MineruRegionOptionDto | null | undefined): boolean {
   return option?.enabled === true && option.available === true && option.configured === true
     && option.pipeline_version === MINERU_REGION_SELECTION.pipeline_version
@@ -17,6 +22,7 @@ export function mineruRegionAvailable(option: MineruRegionOptionDto | null | und
     && option.review_policy === 'two-human-gates-v1'
 }
 
+/** 渲染导入流程单选：旧流程与新版整卷 MinerU 双审核；不可用时给出原因。 */
 export function MineruRegionChoice({ option, selected, onChange, disabled = false, reprocess = false }: {
   option?: MineruRegionOptionDto | null
   selected: boolean

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "skills": {
+    "codebase-exploration": {
+      "source": "giancarloerra/SocratiCode",
+      "sourceType": "github",
+      "skillPath": "skills/codebase-exploration/SKILL.md",
+      "computedHash": "0db08e7a4615c6c087025d6e0f50c75c1e659c5e263dd27a8addb429d36b8a7d"
+    },
+    "codebase-management": {
+      "source": "giancarloerra/SocratiCode",
+      "sourceType": "github",
+      "skillPath": "skills/codebase-management/SKILL.md",
+      "computedHash": "5594a6d3c4534ba1c20b8869edac99e74fa275084c2b664f9f425e09bcae1509"
+    }
+  }
+}

@@ -16,6 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 model_bindings 增加 embedding 命名空间/版本列与校验约束、回填历史绑定，并新建 embedding_refresh_failures 表。"""
     op.add_column(
         "model_bindings",
         sa.Column("embedding_version", sa.String(256), nullable=True),
@@ -404,6 +405,7 @@ def _create_embedding_refresh_failures() -> None:
 
 
 def downgrade() -> None:
+    """删除引用该版本的嵌入、重建任务与绑定行，撤销新增约束/列，并删除 embedding_refresh_failures 表。"""
     connection = op.get_bind()
     unresolved_current_failure = connection.execute(
         sa.text(

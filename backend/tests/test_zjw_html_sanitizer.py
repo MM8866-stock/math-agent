@@ -4,6 +4,7 @@ from app.services.zjw.html_sanitizer import sanitize_html_fragment
 
 
 def test_sanitizer_removes_scripts_events_and_keeps_mathml():
+    """校验清洗移除脚本与事件属性，同时保留 MathML。"""
     result = sanitize_html_fragment(
         """
         <div onclick="evil()">
@@ -30,6 +31,7 @@ def test_sanitizer_removes_scripts_events_and_keeps_mathml():
 
 
 def test_sanitizer_records_relative_same_site_assets_without_downloading():
+    """校验同站相对资源只记录链接而不下载。"""
     result = sanitize_html_fragment(
         '<p><img src="/assets/q2.png" alt="图"></p>',
         base_url="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html",
@@ -40,6 +42,7 @@ def test_sanitizer_records_relative_same_site_assets_without_downloading():
 
 
 def test_sanitizer_blocks_unsafe_image_schemes_and_path_traversal():
+    """校验不安全的图片协议与路径穿越被阻断。"""
     result = sanitize_html_fragment(
         '<img src="javascript:alert(1)"><img src="../secret.png"><img src="data:image/png;base64,AA==">'
     )

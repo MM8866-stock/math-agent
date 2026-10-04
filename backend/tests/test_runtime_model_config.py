@@ -27,6 +27,7 @@ _API_URL = "https://api.siliconflow.cn/v1"
 
 @pytest.fixture(autouse=True)
 def model_secret_key(monkeypatch):
+    """自动生效的夹具：为模型密钥加密生成一次性的 Fernet 密钥。"""
     monkeypatch.setattr(
         settings,
         "MODEL_SECRET_ENCRYPTION_KEY",
@@ -36,6 +37,7 @@ def model_secret_key(monkeypatch):
 
 class _FakeResolver:
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """返回固定的公网地址，替代真实 DNS 解析。"""
         return ("93.184.216.34",)
 
 
@@ -61,12 +63,15 @@ class _ExplodingGateway:
     """任何网络调用都视为违规；用于验证零网络路径。"""
 
     async def resolve_target(self, *args, **kwargs):
+        """任何目标解析调用都抛断言错误，用于证明该路径不应触网。"""
         raise AssertionError("gateway must not be called")
 
     async def probe(self, *args, **kwargs):
+        """任何探测调用都抛断言错误，用于证明该路径不应触网。"""
         raise AssertionError("gateway must not be called")
 
     async def probe_embedding(self, *args, **kwargs):
+        """任何嵌入探测调用都抛断言错误，用于证明该路径不应触网。"""
         raise AssertionError("gateway must not be called")
 
 
@@ -82,6 +87,7 @@ async def _fetch_active_binding(session) -> ModelBinding | None:
 
 
 async def test_bootstraps_active_binding_in_empty_database(clean_business_tables):
+    """验证空库中初始化会创建临时提供方与已激活的嵌入绑定。"""
     async with TestSessionLocal() as session:
         result = await configure_runtime_embedding(
             session,
@@ -112,6 +118,7 @@ async def test_bootstraps_active_binding_in_empty_database(clean_business_tables
 async def test_keeps_existing_active_binding_without_writes_or_network(
     active_embedding_binding,
 ):
+    """验证已有激活绑定时直接复用，不写库也不发起网络请求。"""
     async with TestSessionLocal() as session:
         result = await configure_runtime_embedding(
             session,
@@ -130,6 +137,7 @@ async def test_keeps_existing_active_binding_without_writes_or_network(
 async def test_quarantined_active_binding_reports_rebuild_required(
     active_embedding_binding,
 ):
+    """验证激活绑定被隔离时，状态与初始化结果都报告需重建。"""
     async with TestSessionLocal() as session:
         binding = await session.get(ModelBinding, active_embedding_binding)
         binding.embedding_namespace_state = "quarantined"
@@ -151,6 +159,7 @@ async def test_quarantined_active_binding_reports_rebuild_required(
 
 
 async def test_rejects_production_environment(clean_business_tables, monkeypatch):
+    """验证生产环境禁止用临时绑定做初始化。"""
     from app.services.settings import runtime_model
 
     monkeypatch.setattr(runtime_model.settings, "ENV", "production", raising=False)
@@ -167,6 +176,7 @@ async def test_rejects_production_environment(clean_business_tables, monkeypatch
 
 
 async def test_rejects_empty_api_key(clean_business_tables):
+    """验证空白 API 密钥被拒绝为校验错误。"""
     async with TestSessionLocal() as session:
         with pytest.raises(BusinessError) as excinfo:
             await configure_runtime_embedding(
@@ -182,6 +192,7 @@ async def test_rejects_empty_api_key(clean_business_tables):
 async def test_reports_rebuild_required_when_questions_exist_without_binding(
     clean_business_tables,
 ):
+    """验证已有题目却没有嵌入绑定时报告需重建，且不写入新绑定。"""
     async with TestSessionLocal() as session:
         session.add(
             Question(
@@ -211,6 +222,7 @@ async def test_reports_rebuild_required_when_questions_exist_without_binding(
 
 
 async def test_status_reflects_bootstrap_required_and_active(clean_business_tables):
+    """验证状态在初始化前后分别报告待初始化与已激活。"""
     async with TestSessionLocal() as session:
         assert await runtime_model_status(session) == "bootstrap-required"
 
@@ -230,6 +242,7 @@ async def test_status_reflects_bootstrap_required_and_active(clean_business_tabl
 async def test_replace_temporary_key_updates_only_temporary_provider(
     clean_business_tables,
 ):
+    """验证替换密钥只更新临时提供方，并刷新密钥掩码。"""
     async with TestSessionLocal() as session:
         await configure_runtime_embedding(
             session,
@@ -263,6 +276,7 @@ async def test_replace_temporary_key_updates_only_temporary_provider(
 
 
 async def test_replace_temporary_key_errors_without_provider(clean_business_tables):
+    """验证临时提供方不存在时替换密钥报资源不存在。"""
     async with TestSessionLocal() as session:
         with pytest.raises(BusinessError) as excinfo:
             await replace_temporary_provider_key(

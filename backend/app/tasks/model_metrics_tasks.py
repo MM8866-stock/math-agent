@@ -274,6 +274,7 @@ def maintenance_database_url() -> str:
     ignore_result=True,
 )
 def maintain_model_metrics():
+    """分批聚合模型调用记录并清理过期明细，达到批次数上限即停。"""
     engine = None
     try:
         engine = create_engine(

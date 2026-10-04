@@ -5,6 +5,7 @@ from app.services.zjw.payload_adapter import BrowserPayloadError, adapt_browser_
 
 
 def test_payload_adapter_sanitizes_and_reuses_parser_contract():
+    """校验载荷适配先清洗 HTML 并复用解析器契约。"""
     adapted = adapt_browser_payload(
         {
             "source_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html#current",
@@ -39,6 +40,7 @@ def test_payload_adapter_sanitizes_and_reuses_parser_contract():
 
 
 def test_payload_adapter_uses_questions_array_as_authoritative_source():
+    """校验以 questions 数组为权威来源，忽略重复题块。"""
     adapted = adapt_browser_payload(
         {
             "source_url": "https://zujuan.xkw.com/gzsx/shijuan/123p1.html",
@@ -60,6 +62,7 @@ def test_payload_adapter_uses_questions_array_as_authoritative_source():
 
 
 def test_payload_adapter_rejects_cross_site_question_url():
+    """校验跨站的题目来源链接被拒绝。"""
     try:
         adapt_browser_payload(
             {

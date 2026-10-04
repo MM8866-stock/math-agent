@@ -17,10 +17,12 @@ from app.utils.file_descriptors import validate_regular_fd, verified_fd_path
 
 
 class ZjwQuestionRenderError(RuntimeError):
+    """题目渲染失败异常。"""
     pass
 
 
 def render_question_png(html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:
+    """把题目 HTML 渲染为 PNG 字节，空 HTML 或结果非 PNG 时抛错。"""
     if not isinstance(html, str) or not html.strip():
         raise ZjwQuestionRenderError("题目 HTML 为空")
     with tempfile.TemporaryFile() as html_file, tempfile.TemporaryFile() as png_file:

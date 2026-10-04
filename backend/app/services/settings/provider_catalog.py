@@ -24,6 +24,7 @@ _PRESET_MODEL_IDS: dict[str, tuple[str, ...]] = {
 
 
 def list_provider_presets() -> list[ModelProviderPresetDto]:
+    """返回公开预设与部署目标合并后的提供方预设列表。"""
     public = [ModelProviderPresetDto(
         id=key, display_name=name, provider_type=key, api_url=url, allowed_operations=operations,
     ) for key, name, url, operations in _PUBLIC_PRESETS]

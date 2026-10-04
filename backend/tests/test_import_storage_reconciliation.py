@@ -29,6 +29,7 @@ _RECLAIM_NOW = _RECONCILE_NOW + timedelta(seconds=_GRACE_SECONDS + 1)
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -66,6 +67,7 @@ def test_reconciliation_removes_old_unreferenced_final_and_staging_only(
     tmp_path,
     monkeypatch,
 ):
+    """校验对账只清理无引用的旧结果与暂存文件，保留最近与已引用文件。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     uploads = settings.STORAGE_ROOT / "uploads"
     uploads.mkdir(parents=True, mode=0o700)
@@ -142,6 +144,7 @@ def test_reconciliation_unlinks_matching_symlink_without_touching_target(
     tmp_path,
     monkeypatch,
 ):
+    """校验对账删除指向目标的软链但不影响目标文件与 inode。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     uploads = settings.STORAGE_ROOT / "uploads"
     uploads.mkdir(parents=True, mode=0o700)
@@ -184,6 +187,7 @@ def test_reconciliation_unlinks_matching_symlink_without_touching_target(
 
 
 def test_storage_reconciliation_task_is_registered_in_beat():
+    """校验存储对账任务已注册并挂到 beat 定时任务上。"""
     assert "app.tasks.storage_tasks" in celery_app.conf.include
     schedule = celery_app.conf.beat_schedule["reconcile-import-storage"]
     assert schedule["task"] == "app.tasks.reconcile_import_storage"

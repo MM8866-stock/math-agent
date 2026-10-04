@@ -117,6 +117,7 @@ class EmbeddingPlaygroundService:
         diagnostic_limiter: DiagnosticLimiter | None,
         client_ip: str | None,
     ) -> EmbeddingSimilarityDto:
+        """执行向量试算：带总超时调用网关，超时或配置缺失时抛业务错误。"""
         started_at = time.monotonic()
         deadline = _playground_deadline()
         try:
@@ -544,6 +545,7 @@ _embedding_playground_service = EmbeddingPlaygroundService()
 
 
 def get_embedding_playground_service() -> EmbeddingPlaygroundService:
+    """返回向量试算服务单例。"""
     return _embedding_playground_service
 
 
@@ -556,6 +558,7 @@ class _LlmPlaygroundAdmission(DatabaseLlmExecutionAdmission):
     async def load_target(
         self, snapshot: LlmBindingSnapshot, *, use_fallback: bool,
     ) -> LlmExecutionTarget:
+        """加载试算用的模型目标，禁止使用备用模型。"""
         if use_fallback:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "Playground fallback is not allowed")
         async with self._session_factory() as session:
@@ -581,6 +584,7 @@ class LlmPlaygroundService:
         diagnostic_limiter: DiagnosticLimiter | None,
         client_ip: str | None,
     ) -> LlmPlaygroundResult:
+        """管理员试算 LLM 切题：校验权限与准入后调用模型并返回试算结果。"""
         if actor.role is not UserRole.admin:
             raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
         if diagnostic_limiter is None:
@@ -754,4 +758,5 @@ _llm_playground_service = LlmPlaygroundService()
 
 
 def get_llm_playground_service() -> LlmPlaygroundService:
+    """返回 LLM 试算服务单例。"""
     return _llm_playground_service

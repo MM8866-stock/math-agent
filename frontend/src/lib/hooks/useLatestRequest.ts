@@ -1,9 +1,13 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/hooks/useLatestRequest.ts）。
+/**
+ * 模块职责：竞态保护 Hook，保证只有最新一次请求的结果会被采用。
+ */
 
 'use client'
 
 import { useCallback, useMemo, useRef } from 'react'
 
+/** 一次请求的世代句柄：isCurrent() 为 false 说明结果已被更新的请求取代。 */
 export interface LatestRequestHandle {
   generation: number
   isCurrent: () => boolean

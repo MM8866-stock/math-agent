@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_import_retry_configuration.py）。"""
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -68,6 +70,7 @@ async def _failed_job(db, snapshot):
 async def test_retry_adopts_current_configuration_and_rewinds_only_vector_stages(
     active_embedding_binding, db_session, client, monkeypatch, change
 ):
+    """校验重试采用当前配置，只回退向量相关阶段。"""
     original_snapshot = await freeze_embedding_binding_snapshot(db_session)
     job = await _failed_job(db_session, original_snapshot)
     original_inputs = dict(job.stage_inputs)
@@ -131,6 +134,7 @@ async def test_retry_adopts_current_configuration_and_rewinds_only_vector_stages
 async def test_retry_unchanged_configuration_keeps_vectors_but_rechecks_before_routing(
     active_embedding_binding, db_session, client, monkeypatch
 ):
+    """校验配置未变时重试保留向量但在路由前复核。"""
     snapshot = await freeze_embedding_binding_snapshot(db_session)
     job = await _failed_job(db_session, snapshot)
     original_states = dict(job.stage_states)
@@ -151,6 +155,7 @@ async def test_retry_unchanged_configuration_keeps_vectors_but_rechecks_before_r
 async def test_retry_does_not_fall_back_when_current_configuration_is_unavailable(
     active_embedding_binding, db_session, client, monkeypatch, unavailable
 ):
+    """校验当前配置不可用时重试不回退到旧配置。"""
     snapshot = await freeze_embedding_binding_snapshot(db_session)
     job = await _failed_job(db_session, snapshot)
     binding = await db_session.get(ModelBinding, active_embedding_binding)
@@ -178,6 +183,7 @@ async def test_retry_does_not_fall_back_when_current_configuration_is_unavailabl
 async def test_retry_after_routing_committed_only_finishes_publication(
     active_embedding_binding, db_session, client, monkeypatch
 ):
+    """校验路由已提交后的重试只完成发布。"""
     snapshot = await freeze_embedding_binding_snapshot(db_session)
     job = await _failed_job(db_session, snapshot)
     job.stage_states = {**job.stage_states, "routing": {"status": "succeeded"}}

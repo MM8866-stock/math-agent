@@ -207,6 +207,7 @@ class _EvaluationDatabase:
         self.added = []
 
     def get(self, model, _ident, *, with_for_update=False, populate_existing=False):
+        """按主键返回替身行；论文与产物返回占位对象，导入任务可按需刷新为已提交状态。"""
         del with_for_update
         if model is Paper:
             return self.paper
@@ -219,15 +220,19 @@ class _EvaluationDatabase:
         return self.job
 
     def commit(self):
+        """把当前任务状态快照为已提交，供后续刷新读取。"""
         self.stored = deepcopy(vars(self.job))
 
     def rollback(self):
+        """把任务状态回滚到最近一次提交的快照。"""
         self.job.__dict__.update(deepcopy(self.stored))
 
     def add(self, row):
+        """记录新增行，不做持久化。"""
         self.added.append(row)
 
     def flush(self):
+        """空实现的 flush，用于对齐会话协议。"""
         return None
 
 
@@ -307,6 +312,7 @@ def test_import_list_marks_evaluation_jobs():
 
 
 def test_switch_is_frozen_only_when_present():
+    """验证只有开关字段为真值时才认为识别对比已启用。"""
     assert evaluation_enabled({EVALUATION_FLAG: True}) is True
     assert evaluation_enabled({"pipeline_version": PIPELINE_REGION}) is False
     assert evaluation_enabled(None) is False
@@ -314,6 +320,7 @@ def test_switch_is_frozen_only_when_present():
 
 
 def test_recognition_fields_carry_both_bindings_for_evaluation_tasks():
+    """验证对比任务的识别字段同时保留视觉与文本绑定，关闭时两者都被剔除。"""
     payload = {
         "pipeline_version": PIPELINE_ZJW_QUESTION,
         "recognition_mode": "vision_llm",
@@ -333,6 +340,7 @@ def test_recognition_fields_carry_both_bindings_for_evaluation_tasks():
 
 
 def test_evaluation_task_without_text_binding_is_rejected():
+    """验证开启对比却缺少文本绑定时直接报错。"""
     payload = {
         "pipeline_version": PIPELINE_ZJW_QUESTION,
         "recognition_mode": "vision_llm",
@@ -347,6 +355,7 @@ def test_evaluation_task_without_text_binding_is_rejected():
 
 @pytest.mark.asyncio
 async def test_freeze_keeps_normal_selection_when_switch_is_off(monkeypatch):
+    """验证开关关闭时冻结结果退回旧版流水线且不带对比字段。"""
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", False)
     selection = await freeze_region_selection(None, None)
     assert selection == {"pipeline_version": PIPELINE_LEGACY}
@@ -356,6 +365,7 @@ async def test_freeze_keeps_normal_selection_when_switch_is_off(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", [None, PIPELINE_REGION, "mineru-region-v1"])
 async def test_freeze_evaluation_pdf_freezes_region_vision_and_text(monkeypatch, version):
+    """验证开启对比后 PDF 任务冻结区域视觉、文本与版面绑定及 MinerU 配置。"""
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
 
@@ -377,6 +387,7 @@ async def test_freeze_evaluation_pdf_freezes_region_vision_and_text(monkeypatch,
 
 @pytest.mark.asyncio
 async def test_freeze_evaluation_zjw_keeps_question_pipeline(monkeypatch):
+    """验证逐题流水线开启对比时保持原流水线并追加文本绑定。"""
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
 
@@ -395,6 +406,7 @@ async def test_freeze_evaluation_zjw_keeps_question_pipeline(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_freeze_evaluation_requires_mineru_service(monkeypatch):
+    """验证缺少 MinerU 令牌时无法开启对比任务。"""
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "")
 
@@ -407,6 +419,7 @@ async def test_freeze_evaluation_requires_mineru_service(monkeypatch):
 
 
 def test_dispatcher_routes_evaluation_jobs_to_the_comparison_runner(monkeypatch):
+    """验证派发器把对比任务交给对比执行器而不是生产抽取。"""
     from app.tasks.import_pipeline import dispatcher
 
     called: list[str] = []
@@ -426,6 +439,7 @@ def test_dispatcher_routes_evaluation_jobs_to_the_comparison_runner(monkeypatch)
 
 
 def test_dispatcher_keeps_production_extraction_for_normal_jobs(monkeypatch):
+    """验证普通任务仍走生产抽取流程。"""
     from app.tasks.import_pipeline import dispatcher
 
     called: list[str] = []
@@ -445,6 +459,7 @@ def test_dispatcher_keeps_production_extraction_for_normal_jobs(monkeypatch):
 
 
 def test_one_failed_side_does_not_stop_the_other_side_or_later_questions(monkeypatch):
+    """验证一路失败不影响另一路与后续题目，且错误不泄露敏感信息。"""
     _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
@@ -485,6 +500,7 @@ def test_one_failed_side_does_not_stop_the_other_side_or_later_questions(monkeyp
 
 
 def test_saved_results_and_verdict_survive_a_rerun_without_new_calls(monkeypatch):
+    """验证重跑复用已保存结果与人工结论，不产生新的外部调用。"""
     _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
@@ -511,6 +527,7 @@ def test_saved_results_and_verdict_survive_a_rerun_without_new_calls(monkeypatch
 
 
 def test_missing_crop_is_recorded_per_question_and_run_continues(monkeypatch):
+    """验证裁剪产物缺失按题记录错误，其余题目继续执行。"""
     _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
@@ -539,6 +556,7 @@ def test_missing_crop_is_recorded_per_question_and_run_continues(monkeypatch):
 
 
 def test_cancelled_job_stops_without_marking_success(monkeypatch):
+    """验证取消后保留本题结果并停止后续题目，不标记成功。"""
     _patch_region_materials(monkeypatch)
     job = _job()
     db = _EvaluationDatabase(job)
@@ -683,6 +701,7 @@ def test_b_side_failure_is_isolated_to_that_question(monkeypatch, failure):
 
 
 def test_non_evaluation_job_is_ignored():
+    """验证非对比任务被忽略，状态与输出都不变。"""
     job = _job(stage_inputs={"pipeline_version": PIPELINE_REGION})
     db = _EvaluationDatabase(job)
     recognition_eval.run_recognition_evaluation(db, job.id)
@@ -691,6 +710,7 @@ def test_non_evaluation_job_is_ignored():
 
 
 def test_markdown_image_rewrite_only_replaces_known_assets():
+    """验证 Markdown 图片改写只替换已知资产链接，未知链接保持原样。"""
     urls = {"images/f0.jpg": "/api/v1/x", "f1.jpg": "/api/v1/y"}
     markdown = "![](images/f0.jpg)\n![](f1.jpg)\n![](other.jpg)"
     assert recognition_eval._rewrite_images(markdown, urls) == (
@@ -699,6 +719,7 @@ def test_markdown_image_rewrite_only_replaces_known_assets():
 
 
 def test_summary_counts_sides_and_keeps_unknown_durations_empty():
+    """验证汇总按路统计成功失败与耗时，未知耗时保持为空。"""
     rows = [
         {"a": {"status": "succeeded", "seconds": 2.0}, "b": {"status": "failed", "seconds": 1.0}, "evaluation": {"verdict": "a_better"}},
         {"a": {"status": "failed", "seconds": None}, "b": {"status": "succeeded", "seconds": 3.5, "mineru_seconds": 2.5, "llm_seconds": 1.0}, "evaluation": {"verdict": "pending"}},
@@ -715,6 +736,7 @@ def test_summary_counts_sides_and_keeps_unknown_durations_empty():
 
 @pytest.fixture
 def evaluation_sessions(setup_database):
+    """提供绑定测试库的会话工厂，用例结束后释放引擎。"""
     from tests.conftest import TEST_DB_SYNC_URL
 
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
@@ -819,6 +841,7 @@ def _seed_confirmed_regions(db, job) -> dict:
 def test_database_run_writes_results_without_candidates_or_paper_switch(
     evaluation_sessions, monkeypatch, tmp_path
 ):
+    """验证真实库运行时写出对比结果，但不生成候选也不切换试卷结果。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     with evaluation_sessions() as worker:
         job = _database_job(worker)
@@ -851,6 +874,7 @@ def test_database_run_writes_results_without_candidates_or_paper_switch(
 def test_database_verdict_keeps_only_the_current_value_and_assets_are_scoped(
     evaluation_sessions, monkeypatch, tmp_path
 ):
+    """验证人工结论只保留最新取值，且资产按题目范围提供。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     admin = SimpleNamespace(user_id=None, role="admin")
     with evaluation_sessions() as worker:
@@ -1070,6 +1094,7 @@ def test_database_zjw_run_fetches_the_paper_page_with_the_real_fetch_page(
 
 
 def test_database_non_evaluation_job_has_no_comparison(evaluation_sessions):
+    """验证非对比任务查询对比详情时报错。"""
     with evaluation_sessions() as db:
         job = _database_job(db, evaluation=False)
         with pytest.raises(BusinessError):

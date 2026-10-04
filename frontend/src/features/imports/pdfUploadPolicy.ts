@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/pdfUploadPolicy.ts）。
+/**
+ * 模块职责：PDF 上传的前置校验规则，只依据后端给出的容量上限判断。
+ */
 
 import type { PdfUploadLimitsDto } from '@/lib/api'
 
@@ -11,6 +14,7 @@ export function validPdfUploadLimits(value: PdfUploadLimitsDto | undefined): val
   ].every((limit) => Number.isSafeInteger(limit) && limit > 0))
 }
 
+/** 校验待上传的 PDF：返回中文错误说明，通过校验时返回 null。 */
 export function pdfFileIssue(file: Pick<File, 'name' | 'type' | 'size'> | null, limits: PdfUploadLimitsDto | null): string | null {
   if (!file) return null
   if (!file.name.toLowerCase().endsWith('.pdf') || (file.type !== '' && file.type !== 'application/pdf')) {

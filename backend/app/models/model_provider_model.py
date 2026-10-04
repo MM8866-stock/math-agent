@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class ModelProviderModel(Base):
+    """自定义提供方下的模型条目：按 provider_id+model_id 唯一，记录能力开关与上下文/输出上限。"""
     __tablename__ = "model_provider_models"
     __table_args__ = (
         UniqueConstraint(

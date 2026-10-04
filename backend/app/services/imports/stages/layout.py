@@ -62,6 +62,7 @@ _ANSWER_HEADER = re.compile(r"参考答案|答案与解析|答案详解|^\s*答�
 
 
 def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> None:
+    """按冻结版本定位题目：新版用 MinerU 版面，区域版用文本块标签。发布后进入裁剪确认。"""
     attempt = _claim(db, job_id)
     if attempt is None:
         return

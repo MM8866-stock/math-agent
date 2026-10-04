@@ -61,10 +61,12 @@ _ISSUE_KEYS = ("code", "severity", "block_id", "page_no", "rect", "question_keys
 
 
 def is_mineru_region(job) -> bool:
+    """判断任务是否使用 MinerU 区域流水线。"""
     return (getattr(job, "stage_inputs", None) or {}).get("pipeline_version") == PIPELINE_MINERU_REGION
 
 
 def region_detail(db, job, identity) -> dict:
+    """返回新版裁剪审核详情：题目、材料摘要、诊断与低置信提示。"""
     regions = _regions(job)
     manifest = _stored_manifest(db, job, regions)
     pages = _pages(regions, manifest)
@@ -173,6 +175,7 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
 
 
 def save_regions(db, job, expected_revision: int, payload: dict, identity) -> dict:
+    """保存 v2 裁剪清单并重建裁剪与诊断，要求显式使用 question-regions-v2。"""
     _refresh(db, job)
     regions = _require_revision(job, expected_revision)
     if job.status is not ImportJobStatus.awaiting_region_review:
@@ -226,6 +229,7 @@ def confirm_regions(
     confirmation_mode: str = "individual",
     commit: bool = True,
 ) -> dict:
+    """确认裁剪：校验证据摘要、原页覆盖与警告处置后推进逐题识别。"""
     if confirmation_mode not in {"individual", "bulk", "system"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪确认方式无效")
     if confirmation_mode == "system" and (identity is not None or not automatic_review_enabled(job)):
@@ -352,6 +356,7 @@ def auto_confirm_regions(db, job) -> bool:
 
 
 def reopen_regions(db, job, expected_revision: int, identity) -> dict:
+    """重开已确认的裁剪审核，废弃逐题识别结果并回到裁剪阶段。"""
     _refresh(db, job)
     _require_revision(job, expected_revision)
     if job.status is ImportJobStatus.cancelled:
@@ -410,6 +415,7 @@ def _reopen_question_review(job) -> None:
 
 
 def question_preview(db, job, question_key: str, part: int, *, revision: int | None, bundle_hash: str | None) -> bytes:
+    """按题号与片段序号返回裁剪预览图。"""
     regions = _regions(job)
     draft = (regions.get("draft_bundles") or {}).get(question_key)
     if bundle_hash is not None and (not isinstance(draft, dict) or draft.get("bundle_hash") != bundle_hash):
@@ -426,6 +432,7 @@ def question_preview(db, job, question_key: str, part: int, *, revision: int | N
 
 
 def bundle_pdf(db, job, question_key: str, *, bundle_hash: str, revision: int | None) -> bytes:
+    """下载指定题目的裁剪 PDF 材料。"""
     bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision)
     return crop_pdf_bytes(
         db, job, bundle["crop_pdf_artifact_id"], revision=revision,
@@ -434,12 +441,14 @@ def bundle_pdf(db, job, question_key: str, *, bundle_hash: str, revision: int | 
 
 
 def bundle_image(db, job, question_key: str, part_id: str, *, bundle_hash: str, revision: int | None) -> bytes:
+    """下载指定题目某片段的裁剪图片材料。"""
     bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision)
     part = bundle_part(bundle, part_id)
     return preview_bytes(db, job, part["image_artifact_id"], revision=revision, current_revision=bundle.get("region_revision"))
 
 
 def bundle_figure(db, job, question_key: str, figure_id: str, *, bundle_hash: str | None, revision: int | None) -> bytes:
+    """下载指定题目的配图，并校验其在当前材料包中唯一。"""
     if bundle_hash is None:
         bundle = _current_confirmed(db, job, question_key)
         if revision is not None and bundle.get("region_revision") != revision:

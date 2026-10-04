@@ -175,6 +175,7 @@ class DatabaseLlmExecutionAdmission:
         *,
         use_fallback: bool,
     ) -> LlmExecutionTarget:
+        """用独立短会话读取执行目标；该会话在返回前回滚隐式读事务，HTTP 之前关闭。"""
         # The loader rolls back its implicit SELECT transaction before return;
         # the context manager then closes the dedicated session before HTTP.
         async with self._session_factory() as session:
@@ -185,6 +186,7 @@ class DatabaseLlmExecutionAdmission:
             )
 
     async def persist_telemetry(self, telemetry: CallTelemetryContext) -> None:
+        """用独立会话追加写入调用尝试记录并提交，与准入读取和 HTTP 调用分开事务。"""
         # A6 append-only attempt records are committed separately from both the
         # preflight admission read and the outbound HTTP call.
         async with self._session_factory() as session:
@@ -228,6 +230,7 @@ class DatabaseLlmDiagnosticAdmission:
         self._session_factory = session_factory
 
     async def acquire(self, *, call_context: LlmCallContext) -> LlmDiagnosticDispatch:
+        """在诊断截止时间内取一个逻辑调用许可，超时按依赖不可用返回。"""
         remaining = (self._deadline - datetime.now(timezone.utc)).total_seconds()
         if remaining <= 0:
             raise BusinessError(ErrorCode.UPSTREAM_TIMEOUT, "LLM diagnostic deadline has elapsed")
@@ -284,6 +287,7 @@ class _PermitBoundDiagnosticLimiter:
         deadline: datetime,
         owner_token: uuid.UUID | None = None,
     ) -> DiagnosticPermit:
+        """校验调用方作用域后返回绑定的许可；所有权丢失即按依赖不可用拒绝。"""
         if (
             actor_id != self._actor_id
             or client_ip != self._client_ip
@@ -299,6 +303,7 @@ class _PermitBoundDiagnosticLimiter:
         return self._permit
 
     def refresh(self, permit: DiagnosticPermit) -> bool:
+        """续租绑定的许可；许可不匹配或已丢失时返回 False。"""
         if permit != self._permit or self._lost:
             return False
         try:
@@ -310,6 +315,7 @@ class _PermitBoundDiagnosticLimiter:
         return owned
 
     def release(self, permit: DiagnosticPermit) -> bool:
+        """这里始终不释放许可：逻辑调用的许可由外层 dispatch 在重试结束后释放一次。"""
         # ``execute_diagnostic_attempt`` invokes release after every attempt.
         # The outer dispatch object owns the actual logical-call lease and
         # releases it exactly once after retries/backoff have stopped.
@@ -362,6 +368,7 @@ class _DatabaseLlmDiagnosticDispatch:
         receipt_outcome: Callable[[BoundedResponse], str],
         usage_units: Callable[[BoundedResponse], int | None],
     ) -> BoundedResponse:
+        """用独立短会话执行一次诊断尝试的预留与结算，不跨 invoke 持有事务。"""
         if self._closed or call_context.logical_call_id != self._logical_call_id:
             raise BusinessError(
                 ErrorCode.DIAGNOSTIC_DEPENDENCY_UNAVAILABLE,
@@ -402,6 +409,7 @@ class _DatabaseLlmDiagnosticDispatch:
             )
 
     async def close(self) -> None:
+        """幂等地释放逻辑调用许可；释放失败只保留原租约，不改变已完成的结果。"""
         if self._closed:
             return
         self._closed = True
@@ -445,6 +453,7 @@ class _Failure:
 
     @property
     def retry_limit(self) -> int:
+        """按失败类型给出允许的重试次数：限流 2 次，临时与超时 1 次，其余 0 次。"""
         if self.kind is _FailureKind.RATE_LIMITED:
             return 2
         if self.kind in {
@@ -456,6 +465,7 @@ class _Failure:
 
     @property
     def allows_fallback(self) -> bool:
+        """判断该失败是否允许落到备用绑定：限流、临时与超时才允许。"""
         return self.kind in {
             _FailureKind.RATE_LIMITED,
             _FailureKind.TEMPORARY,

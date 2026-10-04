@@ -37,6 +37,7 @@ LATER_AT = "2026-09-25T09:00:00+00:00"
 
 
 class FakeDB:
+    """内存假会话：登记文件与产物行，并在提交时断言模块不应提交事务。"""
     def __init__(self):
         self.files = {}
         self.artifacts = []
@@ -44,9 +45,11 @@ class FakeDB:
         self.commits = 0
 
     def add(self, obj):
+        """把对象放入待刷新列表。"""
         self.pending.append(obj)
 
     def flush(self):
+        """为待新增对象补 id，并把文件行登记进内存表。"""
         for obj in self.pending:
             if getattr(obj, "id", None) is None:
                 obj.id = uuid.uuid4()
@@ -55,6 +58,7 @@ class FakeDB:
         self.pending.clear()
 
     def get(self, model, ident):
+        """按模型与主键返回文件或产物行。"""
         if model is File:
             return self.files.get(ident)
         if model is ProcessingArtifact:
@@ -62,12 +66,14 @@ class FakeDB:
         return None
 
     def commit(self):
+        """累加提交次数后断言材料包模块不能提交调用方事务。"""
         self.commits += 1
         raise AssertionError("材料包模块不能提交调用方事务")
 
 
 @pytest.fixture
 def stored(monkeypatch):
+    """构造隔离的存储目录与假会话，产出（会话、根目录）二元组。"""
     root = Path(os.environ["PI_SCRATCH_DIR"]) / "question-source-bundle" / uuid.uuid4().hex
     root.mkdir(parents=True)
     monkeypatch.setattr(settings, "STORAGE_ROOT", root)
@@ -104,6 +110,7 @@ def stored(monkeypatch):
 
 
 def test_hash_ignores_revision_ids_confirmation_and_path():
+    """确认材料包哈希忽略修订 id、确认信息与路径，但跟踪配图载荷。"""
     original = _draft()
     moved = _draft(
         region_revision=9,
@@ -146,6 +153,7 @@ def test_hash_ignores_revision_ids_confirmation_and_path():
 
 
 def test_hash_changes_for_image_shared_role_order_and_dpi():
+    """确认哈希随图片、共享角色、顺序与 dpi 变化，并正确推导答案状态。"""
     base = _draft(parts=[_part(), _part(rect=[10, 520, 400, 900], image_sha256=_digest("png-b"), block_ids=["b2"])])
     changed_image = _draft(parts=[_part(image_sha256=_digest("png-changed")), _part(rect=[10, 520, 400, 900], image_sha256=_digest("png-b"), block_ids=["b2"])])
     changed_role = _draft(parts=[_part(role="continuation"), _part(rect=[10, 520, 400, 900], image_sha256=_digest("png-b"), block_ids=["b2"])])
@@ -165,6 +173,7 @@ def test_hash_changes_for_image_shared_role_order_and_dpi():
     assert _draft(answer_in_source=True)["answer_state"] == "not_selected"
 
 def test_confirm_roundtrip_survives_success_and_does_not_commit(stored):
+    """确认确认流程可往返读取且不提交调用方事务，输入指纹随来源版本变化。"""
     db, _root = stored
     job = _job(ImportJobStatus.succeeded)
     pdf = _page_pdf()
@@ -210,6 +219,7 @@ def test_confirm_roundtrip_survives_success_and_does_not_commit(stored):
 
 
 def test_reopen_preserves_bytes_and_later_confirm_keeps_history(stored):
+    """确认重开保留字节，后续确认保留历史且不提交事务。"""
     db, root = stored
     job = _job()
     pngs = [_solid_png(90)]
@@ -239,6 +249,7 @@ def test_reopen_preserves_bytes_and_later_confirm_keeps_history(stored):
 
 
 def test_cancelled_stale_missing_and_wrong_hash_are_rejected(stored):
+    """确认已取消、过期、缺失与哈希不符的材料包都被拒绝。"""
     db, _root = stored
     job = _job()
     pngs = [_solid_png(70)]
@@ -266,6 +277,7 @@ def test_cancelled_stale_missing_and_wrong_hash_are_rejected(stored):
 
 
 def test_cross_job_and_corrupt_bytes_are_rejected(stored, monkeypatch):
+    """确认跨任务访问与字节损坏都被拒绝。"""
     db, root = stored
     monkeypatch.setattr(bundle_io, "crop_exact_png", _forbidden_crop)
     job = _job()
@@ -304,6 +316,7 @@ def test_cross_job_and_corrupt_bytes_are_rejected(stored, monkeypatch):
 
 
 def test_figure_assets_crop_mineru_or_record_missing(stored, monkeypatch):
+    """确认配图资产按 MinerU 来源裁剪，无法裁剪时记录缺失。"""
     db, _root = stored
     job = _job()
     pdf = _marked_pdf()
@@ -375,6 +388,7 @@ def test_figure_assets_crop_mineru_or_record_missing(stored, monkeypatch):
 @pytest.mark.parametrize("prebuilt", [False, True])
 @pytest.mark.parametrize("reuse_mineru", [False, True])
 def test_confirmed_auto_figure_passes_candidate_and_publication_checks(stored, monkeypatch, prebuilt, reuse_mineru):
+    """确认已确认的自动配图能通过候选与发布校验。"""
     db, root = stored
     job = _job()
     pdf = _marked_pdf()
@@ -445,6 +459,7 @@ def test_confirmed_auto_figure_passes_candidate_and_publication_checks(stored, m
 
 
 def test_limits_and_module_boundary(stored):
+    """确认片段数量等上限生效，且材料包模块不依赖阶段模块。"""
     with pytest.raises(BusinessError, match="片段数量超出上限"):
         _draft(parts=[_part(rect=[10, 20 + index * 100, 200, 90 + index * 100]) for index in range(7)])
     job = _job()
@@ -780,6 +795,7 @@ def _read_named(db, job, artifact_id, artifact_type):
 
 
 def test_layout_change_invalidates_confirmation_but_same_bytes_do_not(stored, monkeypatch):
+    """确认解析布局变化会使确认失效，而字节不变则不受影响。"""
     db, _root = stored
     job = _job()
     pngs = [_solid_png(12)]
@@ -840,6 +856,7 @@ def test_layout_change_invalidates_confirmation_but_same_bytes_do_not(stored, mo
 
 
 def test_mineru_hash_rejects_bad_sha_cross_job_and_missing_layout(stored):
+    """确认 MinerU 产物哈希校验拒绝错误 sha、跨任务与缺失布局。"""
     db, root = stored
     job = _job()
     _prepare(db, job, _page_pdf(), [_solid_png(9)])
@@ -897,6 +914,7 @@ def test_mineru_hash_rejects_bad_sha_cross_job_and_missing_layout(stored):
 
 
 def test_crop_pdf_rejects_hidden_content():
+    """确认裁剪 PDF 拒绝隐藏文本、页外内容、绘图与附件。"""
     png = _solid_png(33)
     bundle_io.assert_pdf_matches_pngs(_pdf_of([png]), [png])
     bundle_io.assert_pdf_matches_pngs(_pdf_with(png, deflate=True), [png])
@@ -907,6 +925,7 @@ def test_crop_pdf_rejects_hidden_content():
 
 
 def test_pixel_budget_precedes_decode(stored, monkeypatch):
+    """确认像素预算校验先于图片解码执行。"""
     png = _solid_png(8)
     jpeg = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 6), 0).tobytes("jpeg")
     assert bundle_io._declared_image_size(png) == (16, 10)

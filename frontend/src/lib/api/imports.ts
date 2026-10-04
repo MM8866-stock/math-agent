@@ -1,4 +1,7 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/imports.ts）。
+/**
+ * 模块职责：导入任务、区域清单与识别对照的接口封装。
+ */
 
 import { api, definedParams } from './client'
 import type {
@@ -17,6 +20,7 @@ import type {
 const PDF_UPLOAD_TIMEOUT_MS = 15 * 60 * 1000
 
 
+/** 分页查询导入任务列表，默认第 1 页 20 条。 */
 export async function listImports(params: ImportListParams = {}) {
   const { data } = await api.get<PaginatedResponse<ImportJobDto>>('/imports', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
@@ -24,36 +28,43 @@ export async function listImports(params: ImportListParams = {}) {
   return data
 }
 
+/** 获取单个导入任务详情。 */
 export async function getImport(jobId: string) {
   const { data } = await api.get<ImportJobDto>(`/imports/${jobId}`)
   return data
 }
 
+/** 取消导入任务，返回最新任务状态。 */
 export async function cancelImport(jobId: string) {
   const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/cancel`)
   return data
 }
 
+/** 重试失败的导入任务，返回新任务。 */
 export async function retryImport(jobId: string) {
   const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/retry`)
   return data
 }
 
+/** 按模式重新解析或重新切题，返回新任务。 */
 export async function reprocessImport(jobId: string, payload: ReprocessImportRequest) {
   const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/reprocess`, payload)
   return data
 }
 
+/** 删除导入任务，返回删除统计。 */
 export async function deleteImport(jobId: string) {
   const { data } = await api.delete<DeletionSummaryDto>(`/imports/${jobId}`)
   return data
 }
 
+/** 只删除导入任务已产出的结果，保留任务记录。 */
 export async function deleteImportResult(jobId: string) {
   const { data } = await api.delete<DeletionSummaryDto>(`/import-jobs/${jobId}/result`)
   return data
 }
 
+/** 上传 PDF 并发起导入；上传与预检都完成才算创建成功，超时放宽到 15 分钟。 */
 export async function uploadPdf(
   file: File,
   metadata: LocalPdfMetadata = {},
@@ -82,6 +93,7 @@ export async function uploadPdf(
   return data
 }
 
+/** 创建组卷网采集批次；默认数学学科并开启自动翻页。 */
 export async function createZjwBatch(payload: ZjwBatchRequest) {
   const { data } = await api.post<ZjwBatchDto>('/imports/zjw-batches', {
     subject: 'math',
@@ -91,11 +103,13 @@ export async function createZjwBatch(payload: ZjwBatchRequest) {
   return data
 }
 
+/** 查询组卷网采集批次进度。 */
 export async function getZjwBatch(batchId: string) {
   const { data } = await api.get<ZjwBatchDto>(`/imports/batches/${batchId}`)
   return data
 }
 
+/** 取消组卷网自动采集，返回最新批次状态。 */
 export async function cancelZjwDiscovery(batchId: string) {
   const { data } = await api.post<ZjwBatchDto>(
     `/imports/batches/${batchId}/cancel-discovery`,
@@ -103,6 +117,7 @@ export async function cancelZjwDiscovery(batchId: string) {
   return data
 }
 
+/** 切题策略配置：可用策略、分析器版本与计量上限。 */
 export interface SplitOptionsDto {
   analyzer: {
     provider_name: string
@@ -116,17 +131,20 @@ export interface SplitOptionsDto {
   strategies: Array<{ value: string; available: boolean }>
 }
 
+/** 提交切题策略选择的请求体（规则切题或 LLM 切题）。 */
 export interface SplitSelectionRequest {
   split_strategy: 'rule' | 'llm'
   llm_cost_acknowledged?: boolean
   expected_analyzer_generation?: number
 }
 
+/** 读取切题策略配置：可用策略、分析器版本与计量上限。 */
 export async function getSplitOptions() {
   const { data } = await api.get<SplitOptionsDto>('/imports/split-options')
   return data
 }
 
+/** 区域清单 v1 中的一道题：裁剪范围、置信度与校验信息。 */
 export interface RegionQuestionDto {
   question_key: string
   source_order: number
@@ -141,6 +159,7 @@ export interface RegionQuestionDto {
   preview_urls: string[]
 }
 
+/** 区域清单的一条诊断信息，用于裁剪审核界面定位问题。 */
 export interface RegionDiagnosticDto {
   code: string
   severity: 'info' | 'warning' | 'error'
@@ -151,6 +170,7 @@ export interface RegionDiagnosticDto {
   token?: string
 }
 
+/** 导入任务的区域详情（v1 与 v2 的公共部分），含清单、诊断与修订号。 */
 export interface RegionDetailDto {
   job_id: string
   /** 旧响应缺省为 v1；不得将显式 v2 降级提交。 */
@@ -174,10 +194,14 @@ export interface RegionDetailDto {
   low_confidence: string[]
 }
 
+/** 裁剪片段的角色：题干、续页、答案、解答、配图、表格或共用材料。 */
 export type RegionPartRole = 'question' | 'continuation' | 'answer' | 'solution' | 'figure' | 'table' | 'material'
+/** 片段与题目答案或解答的关联状态。 */
 export type RegionLinkStatus = 'linked' | 'source_absent' | 'not_selected' | 'unresolved'
+/** 片段归属：具体题目、共用材料、被排除或未确定。 */
 export type RegionOwnerType = 'question' | 'shared_material' | 'excluded' | 'unresolved'
 
+/** 区域清单 v2 的裁剪片段，含来源方式与手工覆盖信息。 */
 export interface RegionPartV2Dto {
   part_id: string
   page_no: number
@@ -192,6 +216,7 @@ export interface RegionPartV2Dto {
   replaces_block_ids?: string[]
 }
 
+/** 区域清单 v2 中的一道题，在 v1 基础上补充小节与共用材料关联。 */
 export interface RegionQuestionV2Dto extends RegionQuestionDto {
   section_key: string | null
   shared_material_keys: string[]
@@ -202,12 +227,14 @@ export interface RegionQuestionV2Dto extends RegionQuestionDto {
   pdf_url?: string | null
 }
 
+/** 区域清单 v2 中被多道题共用的材料片段。 */
 export interface RegionSharedMaterialDto {
   material_key: string
   question_keys: string[]
   parts: RegionPartV2Dto[]
 }
 
+/** 人工新增或覆盖的区域，用于 v2 清单的手工标注。 */
 export interface RegionManualDto {
   manual_id: string
   page_no: number
@@ -220,6 +247,7 @@ export interface RegionManualDto {
   replaces_block_ids?: string[]
 }
 
+/** 对版式块归属与处置的覆盖，用于 v2 清单的证据面板。 */
 export interface RegionBlockOverrideDto {
   block_id: string
   rect?: number[]
@@ -231,6 +259,7 @@ export interface RegionBlockOverrideDto {
   suppressed?: boolean
 }
 
+/** 版式块：页码、矩形、类型与阅读顺序，用于裁剪审核的页面画布。 */
 export interface RegionBlockDto {
   id: string
   page_no: number
@@ -243,6 +272,7 @@ export interface RegionBlockDto {
   reason_code?: string
 }
 
+/** 片段裁剪的实际证据：原始、内容与收缩后的矩形。 */
 export interface RegionPartEvidenceDto {
   part_id: string
   question_key: string
@@ -255,6 +285,7 @@ export interface RegionPartEvidenceDto {
   shrink_reason?: string | null
 }
 
+/** 可提交的区域清单 v2 草稿主体。 */
 export interface RegionManifestV2Dto {
   schema_version: 'question-regions-v2'
   questions: RegionQuestionV2Dto[]
@@ -263,6 +294,7 @@ export interface RegionManifestV2Dto {
   block_overrides: RegionBlockOverrideDto[]
 }
 
+/** 区域详情 v2：在清单之外附上页面、块、诊断与确认状态。 */
 export interface RegionDetailV2Dto extends RegionDetailDto, RegionManifestV2Dto {
   schema_version: 'question-regions-v2'
   pipeline_version: 'mineru-region-v1'
@@ -284,10 +316,12 @@ export interface RegionDetailV2Dto extends RegionDetailDto, RegionManifestV2Dto 
   }
 }
 
+/** 判断区域详情是否为 v2 清单（按 schema_version）。 */
 export function isRegionDetailV2(detail: RegionDetailDto): detail is RegionDetailV2Dto {
   return detail.schema_version === 'question-regions-v2'
 }
 
+/** 确认区域清单时提交的证据摘要与逐题确认哈希。 */
 export interface RegionConfirmationEvidence {
   evidence_hash: string
   page_reviewed: true | number[]
@@ -295,11 +329,13 @@ export interface RegionConfirmationEvidence {
   bundle_hashes: Record<string, string>
 }
 
+/** 确认区域清单的可选参数（逐题确认或批量确认）。 */
 export interface RegionConfirmationOptions {
   confirmation_mode?: 'individual' | 'bulk'
 }
 
 
+/** 保存区域清单草稿（带修订号做并发校验），返回最新详情。 */
 export async function saveImportRegions(
   jobId: string,
   expectedRevision: number,
@@ -311,11 +347,13 @@ export async function saveImportRegions(
   })
   return data
 }
+/** 读取区域详情（清单、诊断与修订号）。 */
 export async function getImportRegions(jobId: string, signal?: AbortSignal) {
   const { data } = await api.get<RegionDetailDto>(`/imports/${jobId}/regions`, { signal })
   return data
 }
 
+/** 确认区域清单：提交接受的警告与证据，触发后续处理。 */
 export async function confirmImportRegions(
   jobId: string,
   expectedRevision: number,
@@ -335,6 +373,7 @@ export async function confirmImportRegions(
   return data
 }
 
+/** 取原页预览图（Blob）。 */
 export async function getImportPagePreview(jobId: string, pageNo: number, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(`/imports/${jobId}/pages/${pageNo}/preview`, {
     responseType: 'blob',
@@ -351,19 +390,23 @@ export async function getImportRegionPreview(jobId: string, questionKey: string,
   return data
 }
 
+/** 退回裁剪审核：清空确认状态，返回最新详情。 */
 export async function reopenImportRegions(jobId: string, expectedRevision: number) {
   const { data } = await api.post<RegionDetailDto>(`/imports/${jobId}/regions/reopen`, { expected_revision: expectedRevision })
   return data
 }
 
+/** 取保存版本的逐题材料 PDF（Blob）。 */
 export async function getImportBundlePdf(jobId: string, questionKey: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
   return getBundleAsset(jobId, questionKey, 'pdf', bundleHash, revision, signal)
 }
 
+/** 取保存版本的逐题片段图像（Blob）。 */
 export async function getImportBundleImage(jobId: string, questionKey: string, partId: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
   return getBundleAsset(jobId, questionKey, `images/${encodeURIComponent(partId)}`, bundleHash, revision, signal)
 }
 
+/** 取保存版本的逐题配图（Blob）。 */
 export async function getImportBundleFigure(jobId: string, questionKey: string, figureId: string, bundleHash: string, revision?: number, signal?: AbortSignal) {
   return getBundleAsset(jobId, questionKey, `figures/${encodeURIComponent(figureId)}`, bundleHash, revision, signal)
 }
@@ -376,6 +419,7 @@ async function getBundleAsset(jobId: string, questionKey: string, resource: stri
 }
 
 
+/** 一种识别模式的可用性说明，用于导入表单的识别模式选择。 */
 export interface RecognitionModeOptionDto {
   value: 'vision_llm' | 'mineru_llm'
   label: string
@@ -385,6 +429,7 @@ export interface RecognitionModeOptionDto {
   shared: boolean
 }
 
+/** 先裁题流水线（mineru-region-v1）的开关与可用性状态。 */
 export interface MineruRegionOptionDto {
   pipeline_version: 'mineru-region-v1'
   recognition_mode: 'vision_llm'
@@ -395,6 +440,7 @@ export interface MineruRegionOptionDto {
   reason: string | null
 }
 
+/** PDF 上传与渲染的容量上限配置。 */
 export interface PdfUploadLimitsDto {
   max_file_bytes: number
   max_pages: number
@@ -408,6 +454,7 @@ export interface PdfUploadLimitsDto {
   max_layout_input_chars: number
 }
 
+/** 识别配置选项集合，用于导入表单的识别设置。 */
 export interface RecognitionOptionsDto {
   layout: { available: boolean; reason: string | null; model_name: string | null; shared: boolean }
   modes: RecognitionModeOptionDto[]
@@ -432,14 +479,17 @@ export interface RecognitionOptionsDto {
   }
 }
 
+/** 读取可用的识别模式与容量上限配置。 */
 export async function getRecognitionOptions() {
   const { data } = await api.get<RecognitionOptionsDto>('/imports/recognition-options')
   return data
 }
 
 
+/** 双路识别对照的人工评价结论。 */
 export type RecognitionEvaluationVerdict = 'pending' | 'a_better' | 'b_better' | 'equal' | 'both_wrong'
 
+/** 对照结果中的一张图片资源（页面截图或配图）。 */
 export interface RecognitionEvaluationAssetDto {
   part_id?: string
   role?: string | null
@@ -449,6 +499,7 @@ export interface RecognitionEvaluationAssetDto {
   url: string | null
 }
 
+/** 单路识别的结构化结果：题面、选项、答案与公式。 */
 export interface RecognitionEvaluationResultDto {
   stem_markdown: string
   options: Array<{ label: string; text: string }>
@@ -457,6 +508,7 @@ export interface RecognitionEvaluationResultDto {
   formulas: string[]
 }
 
+/** 对照中单路（A 或 B）的执行状态、耗时与识别结果。 */
 export interface RecognitionEvaluationSideDto {
   status: 'succeeded' | 'failed'
   /** 本地可观测耗时；进程中断没测到的留空。 */
@@ -469,6 +521,7 @@ export interface RecognitionEvaluationSideDto {
   error: { code: string; message: string } | null
 }
 
+/** 对照中的一道题：A/B 两路结果与人工评价。 */
 export interface RecognitionEvaluationQuestionDto {
   question_key: string
   source_order: number | null
@@ -480,6 +533,7 @@ export interface RecognitionEvaluationQuestionDto {
   evaluation: { verdict: RecognitionEvaluationVerdict; note: string }
 }
 
+/** 对照任务的统计汇总：成功/失败数与耗时合计。 */
 export interface RecognitionEvaluationSummaryDto {
   question_count: number
   a_succeeded: number
@@ -496,6 +550,7 @@ export interface RecognitionEvaluationSummaryDto {
   pending_evaluation: number
 }
 
+/** 双路识别对照数据，用于对照查看页。 */
 export interface RecognitionEvaluationDto {
   job_id: string
   paper_id: string
@@ -509,6 +564,7 @@ export interface RecognitionEvaluationDto {
   questions: RecognitionEvaluationQuestionDto[]
 }
 
+/** 读取双路识别对照数据（逐题结果与统计）。 */
 export async function getRecognitionEvaluation(jobId: string, signal?: AbortSignal) {
   const { data } = await api.get<RecognitionEvaluationDto>(
     `/imports/${encodeURIComponent(jobId)}/recognition-evaluation`,
@@ -517,6 +573,7 @@ export async function getRecognitionEvaluation(jobId: string, signal?: AbortSign
   return data
 }
 
+/** 保存某道题的识别评价，返回更新后的题目数据。 */
 export async function saveRecognitionEvaluation(
   jobId: string,
   questionKey: string,
@@ -529,6 +586,7 @@ export async function saveRecognitionEvaluation(
   return data
 }
 
+/** 识别评价的可选结论与中文标签。 */
 export const RECOGNITION_EVALUATION_VERDICTS: Array<{ value: RecognitionEvaluationVerdict; label: string }> = [
   { value: 'pending', label: '未核对' },
   { value: 'a_better', label: 'A 更好' },

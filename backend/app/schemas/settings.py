@@ -53,6 +53,7 @@ class _StrictSettingsModel(BaseModel):
 
 
 class ReviewPolicyValues(_StrictSettingsModel):
+    """审核策略阈值集合：各比例都在 0-1，自动通过阈值须高于暂定阈值、自动判重阈值须高于候选阈值。"""
     auto_approve_enabled: bool
     auto_approve_min_confidence: PolicyRatio
     provisional_min_confidence: PolicyRatio
@@ -62,6 +63,7 @@ class ReviewPolicyValues(_StrictSettingsModel):
 
     @model_validator(mode="after")
     def validate_threshold_order(self):
+        """校验自动通过阈值高于暂定阈值、自动判重阈值高于候选阈值。"""
         if self.auto_approve_min_confidence <= self.provisional_min_confidence:
             raise ValueError(
                 "auto_approve_min_confidence must exceed provisional_min_confidence"
@@ -74,14 +76,17 @@ class ReviewPolicyValues(_StrictSettingsModel):
 
 
 class ReviewPolicyUpdate(ReviewPolicyValues):
+    """更新审核策略的请求，带乐观锁 version。"""
     version: int = Field(ge=1, strict=True)
 
 
 class ReviewPolicyRestore(_StrictSettingsModel):
+    """把审核策略恢复为默认值的请求，带乐观锁 version。"""
     version: int = Field(ge=1, strict=True)
 
 
 class ReviewPolicyResponse(ReviewPolicyValues):
+    """审核策略响应，额外带当前 version。"""
     model_config = ConfigDict(
         extra="forbid",
         allow_inf_nan=False,
@@ -182,12 +187,14 @@ class ModelProviderModelInput(_StrictSettingsModel):
     @field_validator("id", "display_name", "alias")
     @classmethod
     def validate_model_strings(cls, value: str | None, info):
+        """id/显示名/别名可为空值；非空时去空白且不得只剩空白。"""
         if value is None:
             return None
         return _strip_non_empty(value, field_name=info.field_name)
 
     @model_validator(mode="after")
     def validate_model_capabilities(self):
+        """校验能力自洽：至少支持对话或向量；不支持推理时思考级别固定为 off。"""
         if not self.supports_chat and not self.supports_embeddings:
             raise ValueError("a model must support chat or embeddings")
         self.thinking_levels = list(dict.fromkeys(self.thinking_levels))
@@ -203,6 +210,7 @@ class ModelProviderModelInput(_StrictSettingsModel):
 
 
 class ModelProviderModelResponse(ModelProviderModelInput):
+    """服务商模型的响应形态，source 额外允许 cache。"""
     source: Literal["remote", "cache", "custom", "legacy"] = "custom"
 
 
@@ -228,11 +236,13 @@ class ModelProviderCreate(_StrictSettingsModel):
     @field_validator("name", "provider_type")
     @classmethod
     def validate_non_empty_strings(cls, value: str, info):
+        """name 与 provider_type 去空白且不得为空。"""
         return _strip_non_empty(value, field_name=info.field_name)
 
     @field_validator("model_name")
     @classmethod
     def validate_model_name(cls, value: str | None) -> str | None:
+        """model_name 可为空；非空时去空白且不得只剩空白。"""
         if value is None:
             return None
         return _strip_non_empty(value, field_name="model_name")
@@ -240,20 +250,24 @@ class ModelProviderCreate(_StrictSettingsModel):
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, value: str) -> str:
+        """规范化密钥：去空白并校验最小长度。"""
         return _normalize_api_key(value)
 
     @field_validator("api_url")
     @classmethod
     def validate_api_url(cls, value: str) -> str:
+        """规范化 api_url：绝对 HTTP(S) 地址，不带凭据、查询串或锚点。"""
         return _normalize_api_url(value)
 
     @field_validator("headers")
     @classmethod
     def validate_headers(cls, value):
+        """校验并规范化自定义请求头。"""
         return _validate_headers(value)
 
     @model_validator(mode="after")
     def validate_provider_models(self):
+        """至少要有模型或 model_name；模型 id 不得重复，且 responses/anthropic 风格不接受向量模型。"""
         if not self.models and self.model_name is None:
             raise ValueError("at least one configured model is required")
         ids = [model.id.casefold() for model in self.models]
@@ -266,6 +280,7 @@ class ModelProviderCreate(_StrictSettingsModel):
         return self
 
 class ModelProviderUpdate(_StrictSettingsModel):
+    """更新服务商的请求：字段全部可选，用 version 做乐观锁。"""
     version: int = Field(ge=1, strict=True)
     name: str | None = Field(default=None, max_length=128, strict=True)
     api_url: str | None = Field(default=None, max_length=2048, strict=True)
@@ -285,6 +300,7 @@ class ModelProviderUpdate(_StrictSettingsModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
+        """name 可为空；非空时去空白且不得只剩空白。"""
         if value is None:
             return None
         return _strip_non_empty(value, field_name="name")
@@ -292,6 +308,7 @@ class ModelProviderUpdate(_StrictSettingsModel):
     @field_validator("api_url")
     @classmethod
     def validate_api_url(cls, value: str | None) -> str | None:
+        """api_url 可为空；非空时按公共规则规范化。"""
         if value is None:
             return None
         return _normalize_api_url(value)
@@ -299,6 +316,7 @@ class ModelProviderUpdate(_StrictSettingsModel):
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, value: str | None) -> str | None:
+        """api_key 可为空；非空时按公共规则规范化。"""
         if value is None:
             return None
         return _normalize_api_key(value)
@@ -306,10 +324,12 @@ class ModelProviderUpdate(_StrictSettingsModel):
     @field_validator("headers")
     @classmethod
     def validate_headers(cls, value):
+        """校验并规范化自定义请求头。"""
         return _validate_headers(value)
 
     @model_validator(mode="after")
     def validate_key_replacement(self):
+        """校验密钥替换必须显式确认，且本次至少改动一个服务商字段。"""
         if self.replace_api_key:
             if self.api_key is None:
                 raise ValueError("api_key must be non-empty when replacing the key")
@@ -333,6 +353,7 @@ class ModelProviderUpdate(_StrictSettingsModel):
 
     @model_validator(mode="after")
     def validate_model_ids(self):
+        """models 非空时校验：不能是空列表、id 不重复，且 responses/anthropic 风格不接受向量模型。"""
         if self.models is not None:
             if not self.models:
                 raise ValueError("at least one configured model is required")
@@ -347,10 +368,12 @@ class ModelProviderUpdate(_StrictSettingsModel):
 
 
 class ModelProviderVersionRequest(_StrictSettingsModel):
+    """只带乐观锁 version 的请求体。"""
     version: int = Field(ge=1, strict=True)
 
 
 class ModelProviderResponse(_StrictSettingsModel):
+    """服务商详情响应：不含明文密钥，只给掩码与请求头名称。"""
     id: uuid.UUID
     name: str
     provider_type: str
@@ -397,20 +420,24 @@ class ModelProviderProbeRequest(_StrictSettingsModel):
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, value: str) -> str:
+        """规范化密钥：去空白并校验最小长度。"""
         return _normalize_api_key(value)
 
     @field_validator("api_url")
     @classmethod
     def validate_api_url(cls, value: str) -> str:
+        """规范化 api_url：绝对 HTTP(S) 地址，不带凭据、查询串或锚点。"""
         return _normalize_api_url(value)
 
     @field_validator("model_name")
     @classmethod
     def validate_model_name(cls, value: str) -> str:
+        """model_name 去空白且不得为空。"""
         return _strip_non_empty(value, field_name="model_name")
 
 
 class ModelProviderProbeResponse(_StrictSettingsModel):
+    """保存前试探测的结果：状态、耗时、期望与实际维度以及失败原因。"""
     status: str
     latency_ms: int = Field(ge=0)
     tested_at: datetime
@@ -432,16 +459,19 @@ class ModelProviderModelDiscoveryRequest(_StrictSettingsModel):
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, value: str | None) -> str | None:
+        """密钥可为空；非空时按公共规则规范化。"""
         return _normalize_api_key(value) if value is not None and value.strip() else None
 
     @field_validator("headers")
     @classmethod
     def validate_headers(cls, value):
+        """校验并规范化自定义请求头。"""
         return _validate_headers(value)
 
     @field_validator("api_url")
     @classmethod
     def validate_api_url(cls, value: str) -> str:
+        """规范化 api_url：绝对 HTTP(S) 地址，不带凭据、查询串或锚点。"""
         return _normalize_api_url(value)
 
 
@@ -469,6 +499,7 @@ class ModelProviderModelItem(_StrictSettingsModel):
     source: Literal["remote", "cache", "custom", "legacy"] = "remote"
 
 class ModelProviderModelsResponse(_StrictSettingsModel):
+    """模型发现响应：状态、耗时、模型列表、是否被截断与失败原因。"""
     status: Literal["success", "failed"]
     latency_ms: int = Field(ge=0)
     fetched_at: datetime
@@ -478,6 +509,7 @@ class ModelProviderModelsResponse(_StrictSettingsModel):
 
 
 class QuestionEmbeddingParameters(_StrictSettingsModel):
+    """题目向量用途参数：维度固定、批次与并发受限，api_path 必须是相对路径。"""
     dimension: int = Field(
         default=EMBEDDING_DIMENSION,
         ge=EMBEDDING_DIMENSION,
@@ -496,6 +528,7 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
 
     @model_validator(mode="after")
     def validate_token_budget(self) -> "QuestionEmbeddingParameters":
+        """批量 token 预算不得小于单条输入上限。"""
         if self.batch_token_budget < self.max_input_tokens:
             raise ValueError("batch_token_budget must be at least max_input_tokens")
         return self
@@ -503,6 +536,7 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
     @field_validator("api_path")
     @classmethod
     def validate_api_path(cls, value: str) -> str:
+        """api_path 必须是以 / 开头的相对路径，不含 scheme、host、查询串或锚点。"""
         parsed = urlsplit(value)
         if (
             not value.startswith("/")
@@ -519,6 +553,7 @@ class QuestionEmbeddingParameters(_StrictSettingsModel):
 
 
 class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
+    """题目向量草稿绑定创建请求：提供方、模型名与向量参数。"""
     provider_id: uuid.UUID
     model_name: str = Field(
         default=EMBEDDING_MODEL,
@@ -532,6 +567,7 @@ class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
     @field_validator("model_name")
     @classmethod
     def validate_model_name(cls, value: str) -> str:
+        """model_name 去空白且不得为空。"""
         # 模型名不再锁定为单一常量；维度一致性由 binding 测试与向量长度校验兜底。
         return _strip_non_empty(value, field_name="model_name")
 
@@ -553,6 +589,7 @@ class QuestionSplitParameters(_StrictSettingsModel):
     @field_validator("api_path")
     @classmethod
     def validate_split_api_path(cls, value: str) -> str:
+        """api_path 必须是以 / 开头的相对路径，不含 scheme、host、查询串或锚点。"""
         parsed = urlsplit(value)
         if (
             not value.startswith("/")
@@ -569,6 +606,7 @@ class QuestionSplitParameters(_StrictSettingsModel):
 
 
 class QuestionSplitDraftCreate(_StrictSettingsModel):
+    """切题草稿绑定创建请求：提供方、模型名与切题参数。"""
     provider_id: uuid.UUID
     model_name: str = Field(max_length=256, strict=True)
     parameters: QuestionSplitParameters = Field(
@@ -578,14 +616,17 @@ class QuestionSplitDraftCreate(_StrictSettingsModel):
     @field_validator("model_name")
     @classmethod
     def validate_split_model_name(cls, value: str) -> str:
+        """model_name 去空白且不得为空。"""
         return _strip_non_empty(value, field_name="model_name")
 
 
 class ModelBindingTestRequest(_StrictSettingsModel):
+    """绑定测试请求，只带乐观锁 version。"""
     version: int = Field(ge=1, strict=True)
 
 
 class ModelBindingResponse(_StrictSettingsModel):
+    """绑定详情响应：用途、提供方、模型、参数、状态与时间戳。"""
     id: uuid.UUID
     purpose: str
     provider_id: uuid.UUID
@@ -600,11 +641,13 @@ class ModelBindingResponse(_StrictSettingsModel):
 
 
 class ModelBindingTestResponse(ModelBindingResponse):
+    """绑定测试响应，额外带本次测试的失败原因。"""
     # 仅本次测试的安全诊断信息；不写入绑定配置或改变列表响应契约。
     failure_reason: str | None = None
 
 
 class EmbeddingRebuildResponse(_StrictSettingsModel):
+    """向量重建任务的状态响应：进度计数、错误信息与时间戳。"""
     id: uuid.UUID
     old_binding_id: uuid.UUID
     new_binding_id: uuid.UUID
@@ -621,6 +664,7 @@ class EmbeddingRebuildResponse(_StrictSettingsModel):
 
 
 class ModelBindingPurposeResponse(_StrictSettingsModel):
+    """按用途返回的绑定视图：生效/就绪/草稿、历史版本与最近一次重建。"""
     purpose: str
     active: ModelBindingResponse | None
     ready: ModelBindingResponse | None

@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/ReviewQueue.tsx）。
+/**
+ * 模块职责：审核队列列表，含筛选、分页、勾选与批量操作。
+ */
 
 'use client'
 
@@ -27,6 +30,7 @@ interface ReviewQueueProps {
   onBatchAction: (action: 'approve' | 'reject' | 'delete') => void
 }
 
+/** 渲染审核队列：筛选条、候选项列表、批量操作与分页。 */
 export function ReviewQueue({
   items,
   selectedId,

@@ -74,6 +74,7 @@ def run_embedding(
     *,
     client_factory=None,
 ) -> list[QuestionCandidate]:
+    """领取后按冻结绑定生成候选题向量。已经完成的尝试直接返回，不重复调用模型。"""
     try:
         claimed = _claim(db, job_id)
     except ImportStageError as error:
@@ -409,6 +410,7 @@ def _throttled_lease_heartbeat(db: Session, attempt: _Attempt):
 
 
 def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
+    """续期向量阶段租约；任务已取消或尝试令牌不符时回滚并返回 False。"""
     job = _locked_job(db, attempt.job_id)
     state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
     if (

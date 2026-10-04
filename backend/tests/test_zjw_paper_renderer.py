@@ -28,6 +28,7 @@ from app.services.zjw.paper_renderer import (
 
 
 class FakePaperRenderRunner:
+    """渲染脚本替身：记录调用次数，并按需写入可读 PDF 与声明的页数。"""
     def __init__(self, *, reported_page_count: int | None = 1):
         self.calls = 0
         self.reported_page_count = reported_page_count
@@ -40,6 +41,7 @@ class FakePaperRenderRunner:
         viewport: dict,
         cancel_requested=None,
     ):
+        """断言拿到继承的文件描述符与视口，写入真实 PDF 并返回页数报告。"""
         self.calls += 1
         assert os.pread(html_fd, 1024, 0).decode() == "<html>完整页面</html>"
         assert viewport["width"] == 960
@@ -51,6 +53,7 @@ class FakePaperRenderRunner:
 
 
 def test_render_html_to_pdf_uses_inherited_fds_and_returns_verified_summary(tmp_path):
+    """验证渲染通过继承的文件描述符完成，并返回校验后的页数、大小与哈希摘要。"""
     html_fd = _open_secure_file(
         tmp_path / "source.html",
         "<html>完整页面</html>".encode(),
@@ -74,6 +77,7 @@ def test_render_html_to_pdf_uses_inherited_fds_and_returns_verified_summary(tmp_
 
 
 def test_validate_pdf_readable_fd_rejects_fake_pdf(tmp_path):
+    """验证伪装成 PDF 的字节流被可读性校验拒绝。"""
     pdf_fd = _open_secure_file(
         tmp_path / "paper.pdf",
         b"%PDF-1.4\nnot a real pdf\n%%EOF\n",
@@ -86,6 +90,7 @@ def test_validate_pdf_readable_fd_rejects_fake_pdf(tmp_path):
 
 
 def test_render_html_to_pdf_rejects_reported_page_mismatch(tmp_path):
+    """验证脚本声明的页数与实际 PDF 不符时报错。"""
     html_fd = _open_secure_file(
         tmp_path / "source.html",
         "<html>完整页面</html>".encode(),
@@ -104,6 +109,7 @@ def test_render_html_to_pdf_rejects_reported_page_mismatch(tmp_path):
 
 
 def test_render_html_to_pdf_rejects_pdf_changed_after_validation(tmp_path, monkeypatch):
+    """验证校验通过后 PDF 被改动仍会被检出并报错。"""
     html_fd = _open_secure_file(
         tmp_path / "source.html",
         "<html>完整页面</html>".encode(),
@@ -137,6 +143,7 @@ def test_render_html_to_pdf_rejects_pdf_changed_after_validation(tmp_path, monke
 
 
 def test_render_script_disables_javascript_and_blocks_all_network_protocols(tmp_path):
+    """验证渲染脚本关闭 JavaScript 并拦截所有网络协议，只放行内联数据。"""
     script_dir = tmp_path / "runtime"
     script_dir.mkdir()
     source_script = Path(__file__).parents[2] / "scripts" / "zjw" / "render-paper.mjs"
@@ -179,6 +186,7 @@ def test_render_script_disables_javascript_and_blocks_all_network_protocols(tmp_
 
 
 def test_process_group_timeout_terminates_child_tree(tmp_path):
+    """验证超时后整个进程组连同子进程树都被清理。"""
     child_pid_path = tmp_path / "child.pid"
     command = [
         sys.executable,
@@ -202,6 +210,7 @@ def test_process_group_timeout_terminates_child_tree(tmp_path):
 
 
 def test_process_group_cancel_cleans_descendant_after_leader_already_exited(tmp_path):
+    """验证组长进程已退出时，取消仍会清理残留的后代进程。"""
     child_pid_path = tmp_path / "orphan-child.pid"
     command = [
         sys.executable,
@@ -236,6 +245,7 @@ def test_process_group_cancel_cleans_descendant_after_leader_already_exited(tmp_
 
 
 def test_process_group_cleans_detached_stdio_child_after_leader_success(tmp_path):
+    """验证组长正常退出后，分离 stdio 的子进程也会被清理。"""
     child_pid_path = tmp_path / "normal-exit-child.pid"
     command = [
         sys.executable,
@@ -266,6 +276,7 @@ def test_process_group_cleans_detached_stdio_child_after_leader_success(tmp_path
 
 
 def test_process_group_never_signals_after_reaping_leader(monkeypatch):
+    """验证组长进程被回收后不再向进程组发送信号。"""
     original_killpg = os.killpg
 
     def guarded_killpg(process_group_id: int, requested_signal: int) -> None:
@@ -291,6 +302,7 @@ def test_process_group_never_signals_after_reaping_leader(monkeypatch):
 
 
 def test_procfs_fallback_finds_live_descendants_and_ignores_zombies(tmp_path):
+    """验证 /proc 回退扫描能找到存活后代，并忽略僵尸与其他进程组。"""
     fixtures = {
         "123": "123 (leader process) Z 1 123 123 0 0\n",
         "456": "456 (live child) S 123 123 123 0 0\n",
@@ -312,6 +324,7 @@ def test_procfs_fallback_finds_live_descendants_and_ignores_zombies(tmp_path):
 
 
 def test_process_group_exists_treats_eperm_as_existing(monkeypatch):
+    """验证探测进程组时权限不足视为进程组仍存在。"""
     def permission_denied(_process_group_id, _signal_number):
         raise PermissionError(errno.EPERM, "fixture permission denied")
 
@@ -321,6 +334,7 @@ def test_process_group_exists_treats_eperm_as_existing(monkeypatch):
 
 
 def test_process_group_exists_treats_esrch_as_missing(monkeypatch):
+    """验证探测进程组时进程不存在视为已消失。"""
     def process_missing(_process_group_id, _signal_number):
         raise ProcessLookupError(errno.ESRCH, "fixture process missing")
 
@@ -330,6 +344,7 @@ def test_process_group_exists_treats_esrch_as_missing(monkeypatch):
 
 
 def test_terminate_process_group_does_not_mask_permission_errors(monkeypatch):
+    """验证终止进程组不会把权限错误吞掉。"""
     class FakeProcess:
         pid = 12345
         returncode = 0
@@ -352,6 +367,7 @@ def test_terminate_process_group_does_not_mask_permission_errors(monkeypatch):
 
 
 def test_process_group_exists_propagates_unexpected_errors(monkeypatch):
+    """验证探测进程组遇到意外错误时向上抛出，不被吞掉。"""
     def invalid_probe(_process_group_id, _signal_number):
         raise OSError(errno.EINVAL, "fixture invalid probe")
 

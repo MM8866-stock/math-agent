@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class QuestionFigure(BaseModel):
+    """题目图片引用：指向已存储的 artifact 路径，并标注它是题干还是解答图。"""
     model_config = ConfigDict(extra="forbid")
 
     artifact_id: uuid.UUID
@@ -17,6 +18,7 @@ class QuestionFigure(BaseModel):
     @field_validator("path")
     @classmethod
     def normalize_path(cls, value: str) -> str:
+        """去掉 path 两端空白；空串直接报错。"""
         normalized = value.strip()
         if not normalized:
             raise ValueError("path must not be blank")

@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_embedding_repository.py）。"""
+
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +63,7 @@ TEST_SECRET_KEY = Fernet.generate_key().decode("ascii")
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供绑定测试库的同步 session 工厂，并清理嵌入相关测试数据。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -73,10 +76,12 @@ def sync_session_factory(setup_database):
 
 @pytest.fixture(autouse=True)
 def model_secret_key(monkeypatch):
+    """为测试提供固定的模型密钥加密密钥。"""
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", TEST_SECRET_KEY)
 
 
 def test_embedding_text_keeps_only_normalized_question_content():
+    """校验嵌入文本只保留归一化题目内容，不含试卷名等元数据。"""
     text = build_embedding_text(
         {
             "question_type": "choice",
@@ -106,6 +111,7 @@ def test_embedding_text_keeps_only_normalized_question_content():
 
 
 def test_legacy_binding_parameters_use_public_schema_defaults(sync_session_factory):
+    """校验旧绑定的参数按公开 schema 补齐默认值。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         binding = session.get(ModelBinding, snapshot.binding_id)
@@ -131,6 +137,7 @@ def test_legacy_binding_parameters_use_public_schema_defaults(sync_session_facto
 
 
 def test_snapshot_accepts_binding_with_custom_model_name(sync_session_factory):
+    """校验快照接受自定义模型名的绑定。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         binding = session.get(ModelBinding, snapshot.binding_id)
@@ -150,6 +157,7 @@ def test_snapshot_accepts_binding_with_custom_model_name(sync_session_factory):
 
 
 def test_stage_state_round_trip_preserves_custom_model_name(sync_session_factory):
+    """校验阶段状态往返后仍保留自定义模型名。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         binding = session.get(ModelBinding, snapshot.binding_id)
@@ -170,6 +178,7 @@ def test_stage_state_round_trip_preserves_custom_model_name(sync_session_factory
 
 
 def test_resolve_rejects_revision_owned_by_another_provider(sync_session_factory):
+    """校验解析时拒绝属于其他 provider 的 revision。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         other_provider = ModelProvider(
@@ -208,6 +217,7 @@ def test_resolve_rejects_revision_owned_by_another_provider(sync_session_factory
 
 
 def test_resolve_locks_provider_before_revision(sync_session_factory):
+    """校验解析先锁 provider 再锁 revision，避免竞态。"""
     with sync_session_factory() as setup_session:
         _job, _candidates, snapshot = _seed_job(setup_session, candidate_count=1)
         binding = setup_session.get(ModelBinding, snapshot.binding_id)
@@ -245,6 +255,7 @@ def test_resolve_locks_provider_before_revision(sync_session_factory):
 
 
 def test_candidate_embeddings_are_idempotent_per_candidate_and_version(sync_session_factory):
+    """校验候选嵌入按候选与版本幂等，且不绑定题目。"""
     with sync_session_factory() as session:
         _job, candidates, snapshot = _seed_job(session, candidate_count=1)
 
@@ -260,6 +271,7 @@ def test_candidate_embeddings_are_idempotent_per_candidate_and_version(sync_sess
 
 
 def test_top_twenty_uses_formal_owner_active_version_and_stable_limit(sync_session_factory):
+    """校验取前 20 条使用正式题目的激活版本并保持稳定顺序。"""
     with sync_session_factory() as session:
         _job, candidates, snapshot = _seed_job(session, candidate_count=1)
         upsert_candidate_embeddings(session, candidates, [VECTOR], snapshot)
@@ -292,6 +304,7 @@ def test_top_twenty_uses_formal_owner_active_version_and_stable_limit(sync_sessi
 def test_top_twenty_falls_back_to_exact_search_after_ann_filtering(
     sync_session_factory,
 ):
+    """校验 ANN 过滤不足时回退精确检索。"""
     query_vector = [1.0, *([0.0] * 1023)]
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
@@ -331,6 +344,7 @@ def test_top_twenty_falls_back_to_exact_search_after_ann_filtering(
 
 
 def test_top_twenty_reruns_exact_search_when_strict_ann_is_short():
+    """校验严格 ANN 结果不足时重跑精确检索并回滚设置。"""
     expected_id = uuid.uuid4()
     exact_id = uuid.uuid4()
 
@@ -402,6 +416,7 @@ def test_exact_fallback_restores_planner_settings_in_same_transaction(
     sync_session_factory,
     monkeypatch,
 ):
+    """校验精确回退在同一事务内恢复 planner 设置。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         expected = _add_question_embedding(session, embedding_version=snapshot.embedding_version)
@@ -444,6 +459,7 @@ def test_exact_fallback_restores_planner_settings_after_query_error(
     sync_session_factory,
     monkeypatch,
 ):
+    """校验查询报错后仍恢复 planner 设置。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         session.commit()
@@ -482,6 +498,7 @@ def test_exact_fallback_restores_planner_settings_after_query_error(
 
 
 def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_factory):
+    """校验候选相似度使用任务上冻结的嵌入版本。"""
     with sync_session_factory() as session:
         job, candidates, snapshot = _seed_job(session, candidate_count=1)
         _add_question_embedding(session, embedding_version=snapshot.embedding_version)
@@ -513,6 +530,7 @@ def test_candidate_similarity_uses_frozen_job_embedding_version(sync_session_fac
 
 
 def test_similarity_rejects_quarantined_namespace(sync_session_factory):
+    """校验隔离命名空间下相似度检索被拒绝且不可重试。"""
     with sync_session_factory() as session:
         _job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         binding = session.get(ModelBinding, snapshot.binding_id)
@@ -531,6 +549,7 @@ def test_similarity_rejects_quarantined_namespace(sync_session_factory):
 
 
 def test_embedding_stage_reuses_unchanged_configuration_across_retry(sync_session_factory):
+    """校验重试时复用未变化的嵌入配置。"""
     calls: list[SimpleNamespace] = []
 
     class FlakyClient:
@@ -585,6 +604,7 @@ def _replace_provider_revision(session, snapshot):
 def test_embedding_retry_reads_current_provider_and_rebuilds_vectors(
     sync_session_factory, first_attempt_succeeded
 ):
+    """校验重试读取当前 provider 并重建向量。"""
     configs = []
 
     class Client:
@@ -632,6 +652,7 @@ def test_embedding_retry_reads_current_provider_and_rebuilds_vectors(
 
 
 def test_embedding_recheck_reuses_unchanged_vectors_and_advances_stage(sync_session_factory):
+    """校验复核复用未变化向量并推进阶段。"""
     configs = []
 
     class Client:
@@ -659,6 +680,7 @@ def test_embedding_recheck_reuses_unchanged_vectors_and_advances_stage(sync_sess
 def test_embedding_attempt_never_falls_back_to_a_saved_configuration(
     sync_session_factory, unavailable
 ):
+    """校验嵌入尝试不会回退到已保存的旧配置。"""
     with sync_session_factory() as session:
         job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         binding = session.get(ModelBinding, snapshot.binding_id)
@@ -690,6 +712,7 @@ def test_embedding_attempt_never_falls_back_to_a_saved_configuration(
 def test_expired_embedding_attempt_uses_new_configuration_and_fences_old_attempt(
     sync_session_factory,
 ):
+    """校验过期嵌入尝试改用新配置并隔离旧尝试。"""
     with sync_session_factory() as session:
         job, _candidates, snapshot = _seed_job(session, candidate_count=1)
         first = _claim(session, job.id)
@@ -721,6 +744,7 @@ def test_expired_embedding_attempt_uses_new_configuration_and_fences_old_attempt
 def test_embedding_stage_rechecks_namespace_before_publishing(
     sync_session_factory,
 ):
+    """校验发布前重新检查命名空间。"""
     binding_id = None
 
     class QuarantiningClient:
@@ -752,6 +776,7 @@ def test_embedding_stage_rechecks_namespace_before_publishing(
 def test_embedding_stage_uses_current_configuration_after_binding_switch(
     sync_session_factory,
 ):
+    """校验绑定切换后嵌入阶段使用当前配置。"""
     configs = []
 
     class CapturingClient:
@@ -825,6 +850,7 @@ def test_embedding_stage_uses_current_configuration_after_binding_switch(
 
 
 def test_embedding_stage_cancellation_fails_before_remote_call(sync_session_factory):
+    """校验取消在发起远端调用前即失败。"""
     called = False
 
     class ForbiddenClient:
@@ -850,6 +876,7 @@ def test_embedding_stage_cancellation_fails_before_remote_call(sync_session_fact
 
 
 def test_old_embedding_attempt_cannot_publish_over_new_attempt(sync_session_factory):
+    """校验旧嵌入尝试不能覆盖新尝试的发布。"""
     with sync_session_factory() as session:
         job, candidates, _snapshot = _seed_job(session, candidate_count=1)
         attempt = _claim(session, job.id)
@@ -870,6 +897,7 @@ def test_old_embedding_attempt_cannot_publish_over_new_attempt(sync_session_fact
 
 
 def test_renew_embedding_lease_rejects_superseded_attempt(sync_session_factory):
+    """校验续租拒绝被取代的尝试。"""
     with sync_session_factory() as session:
         job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
         attempt = _claim(session, job.id)
@@ -885,6 +913,7 @@ def test_renew_embedding_lease_rejects_superseded_attempt(sync_session_factory):
 
 
 def test_renew_embedding_lease_keeps_active_attempt_claimed(sync_session_factory):
+    """校验续租保持激活尝试的认领。"""
     with sync_session_factory() as session:
         job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
         attempt = _claim(session, job.id)
@@ -901,6 +930,7 @@ def test_renew_embedding_lease_keeps_active_attempt_claimed(sync_session_factory
 def test_throttled_heartbeat_only_renews_after_half_lease(
     sync_session_factory, monkeypatch
 ):
+    """校验节流心跳只在半个租期后续租。"""
     with sync_session_factory() as session:
         job, _candidates, _snapshot = _seed_job(session, candidate_count=1)
         attempt = _claim(session, job.id)
@@ -942,6 +972,7 @@ def test_throttled_heartbeat_only_renews_after_half_lease(
 
 
 def test_partial_embedding_failure_publishes_no_vectors_and_audits(sync_session_factory):
+    """校验部分批次失败时不发布任何向量并写审计。"""
     class PartialFailureClient:
         def __init__(self, config):
             pass
@@ -964,6 +995,7 @@ def test_partial_embedding_failure_publishes_no_vectors_and_audits(sync_session_
 
 
 def test_embedding_stage_cancellation_during_client_publishes_no_vectors(sync_session_factory):
+    """校验客户端调用期间取消不会发布任何向量。"""
     class CancellingClient:
         def __init__(self, config):
             pass
@@ -995,6 +1027,7 @@ def test_embedding_stage_cancellation_during_client_publishes_no_vectors(sync_se
 def test_embedding_stage_observes_cross_session_cancellation_during_remote_call(
     sync_session_factory,
 ):
+    """校验远端调用期间能观察到跨会话取消。"""
     started = threading.Event()
     request_cancelled = threading.Event()
 
@@ -1046,6 +1079,7 @@ def test_embedding_stage_observes_cross_session_cancellation_during_remote_call(
 
 
 def test_cancel_check_ignores_stale_identity_map_state(sync_session_factory):
+    """校验取消检查忽略过期的身份映射状态。"""
     with sync_session_factory() as first_session:
         job, _candidates, _snapshot = _seed_job(first_session, candidate_count=1)
         attempt = _claim(first_session, job.id)
@@ -1063,6 +1097,7 @@ def test_heartbeat_renews_slow_remote_call_before_second_worker_claims(
     sync_session_factory,
     monkeypatch,
 ):
+    """校验慢速远端调用期间心跳续租，使第二个 worker 无法认领。"""
     started = threading.Event()
     monkeypatch.setattr(embedding_stage, "ATTEMPT_LEASE_SECONDS", 1)
 

@@ -22,6 +22,7 @@ from app.database import Base
 
 
 class ImportSplitWindow(Base):
+    """题目拆分窗口的检查点：只存源信息与哈希，按 job_id+window_hash 唯一，同一任务至多一个 running。"""
     __tablename__ = "import_split_windows"
     __table_args__ = (
         UniqueConstraint("job_id", "window_hash", name="uq_import_split_job_window"),

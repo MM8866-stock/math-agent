@@ -18,6 +18,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 model_purpose_controls 增加语料版本列与约束，并新建 model_hub_outbox 表承载发布/重建事件。"""
     op.add_column(
         "model_purpose_controls",
         sa.Column(
@@ -84,6 +85,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 model_hub_outbox 表、语料版本约束与列。"""
     op.drop_table("model_hub_outbox")
     op.drop_constraint(
         "ck_model_purpose_controls_corpus_revision",

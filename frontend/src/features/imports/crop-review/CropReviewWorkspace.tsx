@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/CropReviewWorkspace.tsx）。
+/**
+ * 模块职责：旧版裁剪工作区，负责题框拖拽/缩放、题目与区域编辑和保存确认。
+ */
 
 'use client'
 
@@ -16,11 +19,13 @@ import { createManualRegion, manualRegionIds } from './regionDraft'
 
 const MIN_SIZE = 5
 
+/** 工作区顶部的提示条内容：错误或成功。 */
 export interface CropNotice {
   kind: 'error' | 'success'
   text: string
 }
 
+/** 工作区入参：草稿、页数、原图与页脚回调；真实任务用 previewMode='source' 关闭模拟底图。 */
 export interface CropReviewWorkspaceProps {
   draft: CropDraft
   pageCount: number
@@ -54,6 +59,7 @@ export interface CropReviewWorkspaceProps {
   extraFooter?: ReactNode
 }
 
+/** 渲染裁剪工作区：左侧原页画布加右侧题目/区域编辑与页脚操作。 */
 export function CropReviewWorkspace({
   draft,
   pageCount,

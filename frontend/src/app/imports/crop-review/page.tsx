@@ -1,4 +1,7 @@
 // 模块职责：前端页面路由与页面布局（frontend/src/app/imports/crop-review/page.tsx）。
+/**
+ * 模块职责：裁剪审核路由页，按 `job` 查询参数在真实任务工作区与演示数据之间切换。
+ */
 
 'use client'
 
@@ -15,6 +18,7 @@ function CropReviewRoute() {
   return <CropReviewDemo />
 }
 
+/** 渲染裁剪审核页面，等待查询参数就绪期间显示加载文案。 */
 export default function CropReviewPage() {
   return (
     <Suspense fallback={<p className="p-4 text-sm text-slate-600">正在读取裁剪审核任务…</p>}>

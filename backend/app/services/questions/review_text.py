@@ -151,6 +151,7 @@ def _cut_following_question(fragment: str) -> str:
 
 
 def clean_option_list(value: Any) -> list[str]:
+    """清洗选项列表文本，任一项非法时返回空列表。"""
     if isinstance(value, dict):
         value = value.get("options")
     if not isinstance(value, list):

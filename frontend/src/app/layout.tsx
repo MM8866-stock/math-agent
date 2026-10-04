@@ -1,4 +1,7 @@
 // 模块职责：前端页面路由与页面布局（frontend/src/app/layout.tsx）。
+/**
+ * 模块职责：应用根布局，加载全局样式与字体，并包住导航骨架和全局消息提示容器。
+ */
 
 import type { Metadata } from 'next'
 import 'katex/dist/katex.min.css'
@@ -7,6 +10,7 @@ import '../features/settings/provider-setup.css'
 import { AppShell } from '@/components/AppShell'
 import { ToastProvider } from '@/components/ToastProvider'
 
+/** 全站默认页面标题与描述，具体页面可自行覆盖。 */
 export const metadata: Metadata = {
   title: '共享题库控制台',
   description: '试卷导入、题目管理与审核控制台',

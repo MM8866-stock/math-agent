@@ -9,12 +9,15 @@ from app.services.settings.model_providers import ModelProviderHttpGateway
 
 
 class LocalResolver:
+    """把任意域名固定解析到本机的假解析器。"""
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """返回本机回环地址。"""
         return ("127.0.0.1",)
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
 async def test_chat_probe_preserves_http_status_without_upstream_body(status):
+    """校验 chat 探针保留 HTTP 状态且不回显上游响应体。"""
     gateway = ModelProviderHttpGateway(
         resolver=LocalResolver(),
         transport=httpx.MockTransport(
@@ -38,6 +41,7 @@ async def test_chat_probe_preserves_http_status_without_upstream_body(status):
     [("timeout", "timeout"), ("connection", "connection_error"), ("tls", "tls_error")],
 )
 async def test_chat_probe_classifies_transport_failure(error_kind, expected):
+    """校验 chat 探针把传输层异常归类为预期失败原因。"""
     def fail(request):
         if error_kind == "timeout":
             raise httpx.ReadTimeout("private upstream details", request=request)

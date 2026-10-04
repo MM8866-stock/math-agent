@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionDetail.tsx）。
+/**
+ * 模块职责：题目详情页，展示题干/选项/题图、来源试卷与重复候选，并支持编辑删除。
+ */
 
 'use client'
 
@@ -23,11 +26,13 @@ import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions } from './SimilarQuestions'
 
 
+/** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
 interface QuestionDetailProps {
   questionId: string
   fromPaperId?: string
 }
 
+/** 渲染题目详情：按需加载题目、来源试卷与重复候选，并处理编辑与删除流程。 */
 export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps) {
   const user = useCurrentUser()
   const [question, setQuestion] = useState<QuestionDto | null>(null)

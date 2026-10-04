@@ -57,6 +57,7 @@ def _create_audit_guard() -> None:
 
 
 def upgrade() -> None:
+    """新建 model_call_attempts 表及索引，并给 model_call_attempts、audit_events 加只允许追加的触发器。"""
     op.create_table(
         "model_call_attempts",
         sa.Column("attempt_id", postgresql.UUID(as_uuid=True), primary_key=True),
@@ -131,6 +132,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除两张表的追加保护触发器与守卫函数、索引及 model_call_attempts 表。"""
     op.execute("DROP TRIGGER trg_model_call_attempts_append_only ON model_call_attempts")
     op.execute("DROP TRIGGER trg_audit_events_append_only ON audit_events")
     op.execute(f"DROP FUNCTION {_AUDIT_GUARD_FUNCTION}()")

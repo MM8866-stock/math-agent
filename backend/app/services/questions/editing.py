@@ -14,6 +14,7 @@ from app.utils.errors import BusinessError, ErrorCode, coerce_enum
 
 
 def assert_version(question: Question, version: int) -> None:
+    """校验正式题版本号，不一致时抛版本冲突。"""
     if question.version != version:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question version conflict")
 
@@ -25,6 +26,7 @@ async def update_question(
     values: dict,
     identity: Identity,
 ) -> tuple[Question, bool]:
+    """更新正式题字段（含配图校验）并记录审计，同时返回向量是否需要刷新。"""
     figures_provided = "figures" in values
     if figures_provided:
         values["figures"] = await validate_question_figures(db, values["figures"])

@@ -101,6 +101,7 @@ async def create_reprocess_job(
     markdown_artifact_id=None,
     pipeline_version: str | None = None,
 ):
+    """管理员按指定模式创建重跑任务，校验父任务状态与来源产物后返回子任务。"""
     if identity.role.value != "admin":
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Only administrators may reprocess imports")
     artifact_job_id = source_job_id or job_id

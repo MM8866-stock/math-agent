@@ -62,6 +62,7 @@ async def get_question_figure(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按题目+artifact 取图片：mineru_image 直接回原图，question_figure 需校验来源与摘要后再返回。"""
     del identity
     reference = await db.scalar(
         select(QuestionFigureReference).where(

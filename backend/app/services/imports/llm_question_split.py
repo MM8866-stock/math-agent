@@ -76,6 +76,7 @@ class SplitModelError(RuntimeError):
 
 @dataclass(frozen=True, repr=False)
 class SplitModelCall:
+    """一次切题模型调用所需的绑定、接口地址、模型与参数配置。"""
     binding_id: uuid.UUID
     config_version: int
     api_url: str
@@ -111,6 +112,7 @@ class _ParsedQuestion:
 
 
 class SplitSourcePage(BaseModel):
+    """题目片段引用的来源页码与坐标。"""
     model_config = ConfigDict(extra="forbid", strict=True)
 
     page_no: int = Field(gt=0)
@@ -118,6 +120,7 @@ class SplitSourcePage(BaseModel):
 
 
 class SplitQuestionOutput(BaseModel):
+    """模型输出的单道题结构：题号、题面、选项、答案与来源块。"""
     model_config = ConfigDict(extra="forbid", strict=True)
 
     question_no: str | None
@@ -136,6 +139,7 @@ class SplitQuestionOutput(BaseModel):
 
 
 class SplitWindowOutput(BaseModel):
+    """模型对单个切题窗口的输出：题目列表与窗口级问题说明。"""
     model_config = ConfigDict(extra="forbid", strict=True)
 
     questions: list[SplitQuestionOutput]

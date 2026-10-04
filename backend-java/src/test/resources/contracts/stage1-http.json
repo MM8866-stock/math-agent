@@ -1,0 +1,46 @@
+{
+  "format": "stage1-http-contract-v1",
+  "scope_note": "本文件是 MockMvc 与 S1-02 RequestContractIT 共享的源码契约样本，不是新增或批准的 HTTP baseline。真实隔离 HTTP 复核覆盖分页、UUID、认证错误；不宣称完整 parity、PostgreSQL 全查询覆盖或全部时间序列化验收。批准范围仅限 approved 中列出的历史三项。",
+  "approved": {
+    "baseline": "tools/migration_parity/recordings/approved/0036_question_figure_role/",
+    "also_identical_error_bodies_in": "tools/migration_parity/recordings/approved/ （0035_region_pipeline 的同名三份错误体）",
+    "approval_reference": "PI-Desktop session 73950a4f-e669-458d-96b9-ac50a070532c: user 批准 reviewed 0036 candidates, then 授权 versioned publication and isolated compare; B-paper-edit-001 $.updated_at time rule retained",
+    "reviewed_at": "2026-09-29T12:56:22.878695+00:00",
+    "cases": ["A-auth-missing-001", "A-auth-expired-001", "A-paper-not-found-001"],
+    "excluded": "不收录已批准的 200/403/409/PDF，也不把它们写成 Java HTTP 通过。"
+  },
+  "pagination_422_source": {
+    "kind": "source-static",
+    "approved_http": false,
+    "libraries": "fastapi==0.139.2, starlette==1.3.1, pydantic==2.13.4",
+    "entrypoint": "backend/app/api/papers.py paper_list: page Query(1, ge=1)，page_size Query(20, ge=1, le=100)",
+    "probe": "2026-09-29 用上述锁定版本的最小 FastAPI TestClient 复现同一 Query 约束；未导入应用、未读 .env、未连接数据库。响应 detail 项没有 url。约束失败时 input 仍是原始查询字符串。",
+    "pending_s1_02": [],
+    "verification_s1_02": "page=2147483648 已按真实 Python 无上界整数行为修正 Java；UUID 源码简写已按 Pydantic 2.13.4 的 msg/ctx 纠正。RequestContractIT 独立参数化用例以真实双端 HTTP 逐字段复核，不更改 recordings/approved。"
+  },
+  "duplicate_query": {
+    "rule": "标量 Query 取最后一个值，不因重复键拒绝",
+    "source": "Starlette 1.3.1 ImmutableMultiDict 用字典推导保留最后一项；FastAPI 0.139.2 _get_multidict_value 对非序列 Query 调用 Mapping.get。探针同时覆盖 page=1&page=0（422）与 page=0&page=1（200 page=1）。"
+  },
+  "business_envelope": {
+    "status_401": {
+      "case": "A-auth-missing-001",
+      "body": {"error": {"code": "INVALID_TOKEN", "message": "Missing or malformed Authorization header", "request_id": null}}
+    },
+    "status_401_expired": {
+      "case": "A-auth-expired-001",
+      "body": {"error": {"code": "INVALID_TOKEN", "message": "Token has expired", "request_id": null}}
+    },
+    "status_404": {
+      "case": "A-paper-not-found-001",
+      "body": {"error": {"code": "RESOURCE_NOT_FOUND", "message": "Paper not found", "request_id": null}}
+    },
+    "details_key_absent": true
+  },
+  "framework_422": {
+    "page_zero": {"detail": [{"type": "greater_than_equal", "loc": ["query", "page"], "msg": "Input should be greater than or equal to 1", "input": "0", "ctx": {"ge": 1}}]},
+    "page_abc": {"detail": [{"type": "int_parsing", "loc": ["query", "page"], "msg": "Input should be a valid integer, unable to parse string as an integer", "input": "abc"}]},
+    "page_size_101": {"detail": [{"type": "less_than_equal", "loc": ["query", "page_size"], "msg": "Input should be less than or equal to 100", "input": "101", "ctx": {"le": 100}}]},
+    "uuid": {"detail": [{"type": "uuid_parsing", "loc": ["path", "paper_id"], "msg": "Input should be a valid UUID, invalid character: found `n` at 1", "input": "not-a-uuid", "ctx": {"error": "invalid character: found `n` at 1"}}]}
+  }
+}

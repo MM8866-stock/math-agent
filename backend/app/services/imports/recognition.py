@@ -89,6 +89,7 @@ def stage_after_prepare(stage_inputs: Mapping[str, object] | None) -> ImportJobS
 
 
 def is_region_pipeline(stage_inputs: Mapping[str, object] | None) -> bool:
+    """判断任务是否走区域识别（MinerU）流水线。"""
     return pipeline_version(stage_inputs) in REGION_PIPELINES
 
 

@@ -1,3 +1,5 @@
+# 项目职责：覆盖集成环境的开发模式命令与热更新设置。
+
 services:
   backend:
     command:

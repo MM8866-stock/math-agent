@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class EmbeddingRefreshFailure(Base):
+    """单个题目/候选题的终态向量刷新失败记录：同一作用域+指纹未解决时唯一。"""
     __tablename__ = "embedding_refresh_failures"
     __table_args__ = (
         CheckConstraint(

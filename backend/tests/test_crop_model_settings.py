@@ -55,6 +55,7 @@ def _headers() -> dict[str, str]:
 
 @pytest_asyncio.fixture
 async def http_client(monkeypatch):
+    """构造走真实 JWT 鉴权的异步 HTTP 客户端（显式关闭鉴权旁路）。"""
     from app.main import app
 
     # 鉴权旁路会绕过角色判定，测试必须显式关掉它再走真实 JWT。
@@ -185,10 +186,12 @@ async def _seed_binding(
 
 @pytest_asyncio.fixture
 async def provider(db_session) -> ModelProvider:
+    """在库中写入一个测试用模型供应商并返回。"""
     return await _seed_provider(db_session)
 
 
 async def test_list_model_bindings_reports_region_purposes(http_client):
+    """校验绑定列表按顺序返回裁剪相关用途且初始无版本。"""
     response = await http_client.get(
         "/api/v1/settings/model-bindings",
         headers=_headers(),
@@ -207,6 +210,7 @@ async def test_list_model_bindings_reports_region_purposes(http_client):
 
 @pytest.mark.parametrize("purpose", [LAYOUT_PURPOSE, VISION_PURPOSE, TEXT_PURPOSE])
 async def test_region_draft_uses_the_crop_purpose(http_client, provider, purpose):
+    """校验按裁剪用途创建草稿会返回默认配置版本与模型名。"""
     response = await http_client.post(
         DRAFT_URL.format(purpose=purpose),
         headers=_headers(),
@@ -222,6 +226,7 @@ async def test_region_draft_uses_the_crop_purpose(http_client, provider, purpose
 
 
 async def test_region_draft_numbers_versions_per_purpose(http_client, provider):
+    """校验草稿配置版本按用途各自递增。"""
     first = await http_client.post(
         DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
         headers=_headers(),
@@ -246,6 +251,7 @@ async def test_region_draft_numbers_versions_per_purpose(http_client, provider):
 async def test_region_draft_response_hides_capability_snapshot(
     http_client, provider, db_session
 ):
+    """校验草稿响应不暴露能力快照，但库中仍保存上下文与输出上限。"""
     response = await http_client.post(
         DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
         headers=_headers(),
@@ -262,6 +268,7 @@ async def test_region_draft_response_hides_capability_snapshot(
 
 
 async def test_region_draft_requires_configured_chat_model(http_client, provider):
+    """校验用非对话模型创建草稿返回 400 校验错误。"""
     response = await http_client.post(
         DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
         headers=_headers(),
@@ -273,6 +280,7 @@ async def test_region_draft_requires_configured_chat_model(http_client, provider
 
 
 async def test_region_draft_rejects_unknown_purpose(http_client, provider):
+    """校验未知用途返回 404 资源不存在。"""
     response = await http_client.post(
         DRAFT_URL.format(purpose="question_unknown"),
         headers=_headers(),
@@ -301,6 +309,7 @@ async def test_embedding_draft_route_still_wins_for_embedding_purpose(
 async def test_activate_region_binding_retires_only_its_own_purpose(
     http_client, provider, db_session
 ):
+    """校验启用裁剪绑定只退役同用途的旧绑定，不影响其他用途。"""
     layout_active = await _seed_binding(
         db_session,
         provider,
@@ -352,6 +361,7 @@ class _RecordingGateway:
         self.calls: list[str] = []
 
     async def probe_chat(self, **kwargs) -> ProviderConnectionProbe:
+        """记录 chat 探针调用并返回成功结果。"""
         self.calls.append("chat")
         return ProviderConnectionProbe(
             status="success",
@@ -360,6 +370,7 @@ class _RecordingGateway:
         )
 
     async def probe_embedding(self, **kwargs) -> ProviderConnectionProbe:
+        """记录 embedding 探针调用并返回成功结果。"""
         self.calls.append("embedding")
         return ProviderConnectionProbe(
             status="success",
@@ -369,6 +380,7 @@ class _RecordingGateway:
 
 
 async def test_region_binding_test_uses_chat_probe(db_session, provider):
+    """校验裁剪绑定的连通性测试走 chat 探针。"""
     binding = await _seed_binding(
         db_session,
         provider,
@@ -392,6 +404,7 @@ async def test_region_binding_test_uses_chat_probe(db_session, provider):
 
 
 async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provider):
+    """校验供应商探针在裁剪绑定下优先选择 chat 目标。"""
     await _seed_binding(
         db_session,
         provider,
@@ -420,6 +433,7 @@ async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provi
 
 
 async def test_chat_binding_failure_returns_safe_reason(http_client, provider):
+    """校验 chat 绑定失败返回安全原因且不回显上游响应体。"""
     import httpx
     from app.main import app
     from app.services.settings.model_providers import ModelProviderHttpGateway, get_model_http_gateway
@@ -468,6 +482,7 @@ def _install_unavailable_provider_gateway():
 
 
 async def test_failed_provider_test_returns_version_for_retry_and_save(http_client, provider):
+    """校验供应商测试失败后仍返回可重试保存的版本号。"""
     _install_unavailable_provider_gateway()
     endpoint = f"/api/v1/settings/model-providers/{provider.id}"
     response = await http_client.post(
@@ -493,6 +508,7 @@ async def test_failed_provider_test_returns_version_for_retry_and_save(http_clie
 
 
 async def test_failed_key_replacement_returns_persisted_version(http_client, provider):
+    """校验换 Key 失败后返回已持久化的新版本且不泄露密钥。"""
     _install_unavailable_provider_gateway()
     response = await http_client.patch(
         f"/api/v1/settings/model-providers/{provider.id}", headers=_headers(),

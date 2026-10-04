@@ -36,6 +36,7 @@ MetricsCallKind = Literal["diagnostic", "production", "production_split", "unkno
 
 
 class ModelMetricGroup(BaseModel):
+    """按用途与调用类型聚合的指标：各类调用计数、成功率、耗时分位与 token 用量。"""
     purpose: MetricsPurpose
     call_kind: MetricsCallKind
     logical_calls: int = 0
@@ -58,6 +59,7 @@ class ModelMetricGroup(BaseModel):
 
 
 class ModelCallAttemptDto(BaseModel):
+    """单次上游尝试的记录：逻辑调用 id、绑定/版本、状态、耗时与 token 用量。"""
     attempt_id: uuid.UUID
     logical_call_id: uuid.UUID
     purpose: MetricsPurpose
@@ -77,6 +79,7 @@ class ModelCallAttemptDto(BaseModel):
 
 
 class ModelCallPage(BaseModel):
+    """调用记录分页结果：窗口、条目与下一页游标。"""
     window: MetricsWindow
     purpose: MetricsPurpose | None
     window_start: datetime
@@ -86,6 +89,7 @@ class ModelCallPage(BaseModel):
 
 
 class ModelTaskMetric(BaseModel):
+    """按任务聚合的调用指标：逻辑调用数、尝试数、token 与最后调用时间。"""
     task_id: uuid.UUID
     logical_calls: int
     attempts: int
@@ -96,6 +100,7 @@ class ModelTaskMetric(BaseModel):
 
 
 class ModelMetricsDto(BaseModel):
+    """模型指标总览：窗口、分组指标、最近调用与按任务指标。"""
     window: MetricsWindow
     purpose: MetricsPurpose | None
     generated_at: datetime
@@ -112,6 +117,7 @@ class _StrictModelHubModel(BaseModel):
 
 
 class PurposeSelection(BaseModel):
+    """某个用途当前的模式、代次与生效绑定指针。"""
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     purpose: str
@@ -122,6 +128,7 @@ class PurposeSelection(BaseModel):
 
 
 class ModelBindingActivateRequest(_StrictModelHubModel):
+    """启用绑定的请求：version 之外可带 CAS 所需代次、当前绑定与幂等键。"""
     version: int = Field(ge=1, strict=True)
     expected_generation: int | None = Field(default=None, ge=0, strict=True)
     expected_active_binding_id: uuid.UUID | None = None
@@ -129,6 +136,7 @@ class ModelBindingActivateRequest(_StrictModelHubModel):
 
     @model_validator(mode="after")
     def validate_cas_contract(self):
+        """CAS 三个字段要么全给要么全不给，给了就必须带非空幂等键。"""
         cas_fields = {"expected_generation", "expected_active_binding_id", "idempotency_key"}
         if cas_fields & self.model_fields_set:
             if (not cas_fields <= self.model_fields_set
@@ -184,6 +192,7 @@ class LlmAnalyzerFallbackDraft(_StrictModelHubModel):
 
 
 class LlmAnalyzerDraftCreate(_StrictModelHubModel):
+    """切题（analyzer）用途的草稿创建请求，可带需要显式授权的备用配置。"""
     provider_id: uuid.UUID
     model_name: StrictStr = Field(min_length=1, max_length=256)
     parameters: LlmAnalyzerParameters = Field(default_factory=LlmAnalyzerParameters)
@@ -196,6 +205,7 @@ class LlmAnalyzerDraftCreate(_StrictModelHubModel):
 
     @model_validator(mode="after")
     def validate_fallback_authorization(self):
+        """备用配置与数据外传授权必须成对出现。"""
         if self.fallback is None and self.fallback_data_transfer_authorized:
             raise ValueError("fallback authorization requires a fallback configuration")
         if self.fallback is not None and not self.fallback_data_transfer_authorized:
@@ -204,6 +214,7 @@ class LlmAnalyzerDraftCreate(_StrictModelHubModel):
 
 
 class LlmAuditorDraftCreate(_StrictModelHubModel):
+    """审核（auditor）用途的草稿创建请求，不接受备用配置。"""
     provider_id: uuid.UUID
     model_name: StrictStr = Field(min_length=1, max_length=256)
     parameters: LlmAuditorParameters = Field(default_factory=LlmAuditorParameters)
@@ -216,6 +227,7 @@ class LlmAuditorDraftCreate(_StrictModelHubModel):
 
 
 class LlmBindingFallbackResponse(_StrictModelHubModel):
+    """已批准的备用绑定信息：提供方版本、模型、参数与审批记录。"""
     id: uuid.UUID
     provider_revision_id: uuid.UUID
     model_name: str
@@ -227,6 +239,7 @@ class LlmBindingFallbackResponse(_StrictModelHubModel):
 
 
 class BindingProbeSummary(_StrictModelHubModel):
+    """绑定测试的最近一次探测摘要：状态、提供方版本与耗时。"""
     operation: Literal["binding_test"] = "binding_test"
     status: Literal["succeeded", "failed"]
     provider_revision_id: uuid.UUID
@@ -235,6 +248,7 @@ class BindingProbeSummary(_StrictModelHubModel):
 
 
 class LlmBindingResponse(_StrictModelHubModel):
+    """LLM 绑定详情：用途、提供方版本、模型参数、备用配置与最近探测。"""
     id: uuid.UUID
     purpose: Literal["llm_analyzer", "llm_auditor"]
     provider_id: uuid.UUID
@@ -254,6 +268,7 @@ class LlmBindingResponse(_StrictModelHubModel):
 
 
 class LlmBindingPurposeResponse(_StrictModelHubModel):
+    """按用途返回的绑定视图：模式、代次，以及生效/就绪/草稿与历史版本。"""
     purpose: Literal["llm_analyzer", "llm_auditor"]
     mode: Literal["legacy", "managed", "disabled"]
     generation: int = Field(ge=0, strict=True)
@@ -274,6 +289,7 @@ class MineruStatusResponse(_StrictModelHubModel):
 
 
 class ActivateBindingResult(_StrictModelHubModel):
+    """启用绑定的结果：绑定 id、代次、当前生效绑定与业务结果。"""
     binding_id: uuid.UUID
     generation: int = Field(ge=0)
     active_binding_id: uuid.UUID
@@ -300,6 +316,7 @@ class ModelDiscoveryModelDto(_StrictModelHubModel):
 
     @model_validator(mode="after")
     def validate_model_id(self):
+        """校验模型 id 非空白且只含可打印字符。"""
         if not self.id.strip() or any(not char.isprintable() for char in self.id):
             raise ValueError("model ID is invalid")
         return self
@@ -336,17 +353,20 @@ class EmbeddingSimilarityRequest(_StrictModelHubModel):
     @field_validator("text_a", "text_b")
     @classmethod
     def validate_non_blank_text(cls, value: str) -> str:
+        """相似度试算的文本不允许纯空白。"""
         if not value.strip():
             raise ValueError("playground text must not be blank")
         return value
 
 
 class EmbeddingSimilarityThresholdsDto(_StrictModelHubModel):
+    """相似度阈值：候选阈值必须严格小于自动判重阈值。"""
     similar_candidate: float = Field(ge=0, le=1)
     auto_duplicate: float = Field(ge=0, le=1)
 
     @model_validator(mode="after")
     def validate_threshold_order(self):
+        """校验自动判重阈值严格大于候选阈值。"""
         if self.auto_duplicate <= self.similar_candidate:
             raise ValueError("embedding similarity thresholds are invalid")
         return self
@@ -389,6 +409,7 @@ class LlmPlaygroundRequest(_StrictModelHubModel):
     @field_validator("content")
     @classmethod
     def validate_playground_content(cls, value: str) -> str:
+        """试运行内容不允许纯空白。"""
         if not value.strip():
             raise ValueError("playground content must not be blank")
         return value
@@ -427,6 +448,7 @@ class LlmPlaygroundResult(_StrictModelHubModel):
 
     @model_validator(mode="after")
     def validate_result_state(self):
+        """校验结果状态自洽：schema 通过就不能带错误码，截断必须显式标记。"""
         if self.schema_valid and (not self.json_valid or self.error_code is not None):
             raise ValueError("valid playground schema result has an invalid state")
         if self.output_truncated:

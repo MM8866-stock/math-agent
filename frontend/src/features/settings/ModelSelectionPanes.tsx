@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ModelSelectionPanes.tsx）。
+/**
+ * 模块职责：模型选择面板，负责展示发现到的模型、编辑自定义模型与能力标记。
+ */
 
 'use client'
 
@@ -49,6 +52,7 @@ function discoveredModel(model: ModelProviderModelItemDto): ModelProviderModelIn
   }
 }
 
+/** 构造一条自定义模型的最小默认配置（仅聊天、未声明图片能力）。 */
 export function customModel(id: string): ModelProviderModelInputDto {
   return {
     id,
@@ -89,6 +93,7 @@ function ImageCapabilityChip({ value }: { value: boolean | null | undefined }) {
   return <span className={`provider-model-capability ${tone}`} title={`图片能力：${text}`}>{text}</span>
 }
 
+/** 渲染模型选择面板：已发现的模型列表与自定义模型入口。 */
 export function ModelSelectionPanes({
   discovery,
   models,
@@ -375,6 +380,7 @@ export function ModelSelectionPanes({
   )
 }
 
+/** 把模型 DTO 转成可提交的模型配置：缓存来源统一记为 legacy。 */
 export function publicModels(models: ModelProviderModelDto[]) {
   return models.map((model) => ({ ...model, source: model.source === 'cache' ? 'legacy' : model.source })) as ModelProviderModelInputDto[]
 }

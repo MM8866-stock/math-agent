@@ -56,6 +56,7 @@ class SourceSpanValidationError(ValueError):
 
 @dataclass(frozen=True)
 class SourceUnit:
+    """切题输入的最小来源单元：原文片段、绝对偏移与已核验的页/块/图引用。"""
     unit_id: str
     absolute_start: int
     raw_text: str
@@ -67,6 +68,7 @@ class SourceUnit:
 
 @dataclass(frozen=True)
 class SourceManifest:
+    """一次导入的源单元清单：源文件摘要、单元版本与配图产物映射。"""
     artifact_id: str | None
     source_sha256: str
     unit_version: str
@@ -91,6 +93,7 @@ class SourceManifest:
 
 @dataclass(frozen=True)
 class ResolvedRange:
+    """解析到源单元的文本区间：绝对起止、所属单元与产物引用。"""
     source_range: SourceRange
     start: int
     end: int
@@ -101,6 +104,7 @@ class ResolvedRange:
 
 @dataclass(frozen=True)
 class ValidatedSplitSpans:
+    """校验通过的切题区间集合：逐题范围、共享上下文与未匹配区间。"""
     document: ProductionSplitDocument
     question_ranges: Mapping[str, Mapping[str, ResolvedRange | None]]
     shared_contexts: Mapping[str, ResolvedRange]

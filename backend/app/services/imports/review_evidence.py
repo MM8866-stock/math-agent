@@ -50,6 +50,7 @@ async def _read_verified(db, artifact, *, maximum):
 
 
 async def read_split_evidence(db, candidate_id, *, kind, page, page_size):
+    """分页读取候选的切题证据片段，并校验来源产物与摘要一致。"""
     candidate = await _current_candidate(db, candidate_id)
     evidence = dict(candidate.split_evidence or {})
     try:
@@ -105,6 +106,7 @@ async def read_split_evidence(db, candidate_id, *, kind, page, page_size):
 
 
 async def read_candidate_figure(db, candidate_id, artifact_id, *, identity):
+    """读取候选配图字节与 MIME，校验访问权限、归属与产物类型。"""
     candidate = await _current_candidate(db, candidate_id)
     job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
     if job is None:

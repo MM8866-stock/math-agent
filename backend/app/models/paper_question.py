@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class PaperQuestion(Base):
+    """试卷内题目的有序出现记录：source_order 从 1 起且卷内唯一，并保留来源证据与关联候选。"""
     __tablename__ = "paper_questions"
     __table_args__ = (
         UniqueConstraint(

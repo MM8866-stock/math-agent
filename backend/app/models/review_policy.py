@@ -12,6 +12,7 @@ from app.database import Base
 
 
 class ReviewPolicy(Base):
+    """审核路由策略的版本化快照：version 唯一，is_current 至多一行为真，各阈值约束比例区间与大小关系。"""
     __tablename__ = "review_policies"
     __table_args__ = (
         CheckConstraint(

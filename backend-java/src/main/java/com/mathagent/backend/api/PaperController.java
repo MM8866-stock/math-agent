@@ -1,0 +1,78 @@
+/** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/PaperController.java）。 */
+package com.mathagent.backend.api;
+
+import com.mathagent.backend.application.PaperService;
+import com.mathagent.backend.persistence.PaperFilters;
+import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigInteger;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 试卷只读入口：健康检查、列表、详情、题目、处理历史与审计事件六个 GET。 */
+@RestController
+@RequestMapping("/api/v1")
+public class PaperController {
+  private final PaperService papers;
+
+  /** 注入试卷读服务。 */
+  public PaperController(PaperService papers) {
+    this.papers = papers;
+  }
+
+  /** 健康检查：匿名可访问，固定返回 status=ok。 */
+  @GetMapping("/health")
+  public Map<String, String> health() {
+    return Map.of("status", "ok");
+  }
+
+  /** 试卷列表：解析分页与筛选查询参数后交给服务层；页码无上界。 */
+  @GetMapping("/papers")
+  public PaperService.PageDto list(HttpServletRequest request) {
+    BigInteger number = QueryParameters.page(QueryParameters.last(request, "page"));
+    int size =
+        QueryParameters.size("page_size", QueryParameters.last(request, "page_size"), 20, 100);
+    String examYear = QueryParameters.last(request, "exam_year");
+    Integer year = examYear == null ? null : QueryParameters.integer("exam_year", examYear);
+    return papers.list(
+        new PaperFilters(
+            QueryParameters.last(request, "q"),
+            QueryParameters.last(request, "subject"),
+            QueryParameters.last(request, "grade"),
+            year,
+            QueryParameters.last(request, "region"),
+            QueryParameters.last(request, "exam_type"),
+            QueryParameters.last(request, "source"),
+            number,
+            size));
+  }
+
+  /** 试卷详情：不存在时抛 PaperNotFound，由 ApiErrors 映射为 404。 */
+  @GetMapping("/papers/{paper_id}")
+  public PaperDto detail(@PathVariable("paper_id") String paperId) {
+    UUID id = UuidParameter.parse(paperId);
+    // 查询层的 IllegalArgumentException 是内部错误，不是 UUID 输入错误。
+    return papers.detail(id);
+  }
+
+  /** 试卷题目：按原卷顺序返回题目，题干已按原卷题号规范化。 */
+  @GetMapping("/papers/{paper_id}/questions")
+  public PaperDto.Questions questions(@PathVariable("paper_id") String paperId) {
+    return papers.questions(UuidParameter.parse(paperId));
+  }
+
+  /** 处理历史：返回该试卷的导入任务列表，并标记当前结果指针。 */
+  @GetMapping("/papers/{paper_id}/processing-history")
+  public PaperDto.History processingHistory(@PathVariable("paper_id") String paperId) {
+    return papers.processingHistory(UuidParameter.parse(paperId));
+  }
+
+  @GetMapping("/papers/{paper_id}/audit-events")
+  /** 试卷审计事件：按时间倒序返回与该试卷关联的事件。 */
+  public PaperDto.AuditEvents auditEvents(@PathVariable("paper_id") String paperId) {
+    return papers.auditEvents(UuidParameter.parse(paperId));
+  }
+}

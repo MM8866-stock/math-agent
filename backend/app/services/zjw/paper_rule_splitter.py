@@ -59,6 +59,7 @@ _FENCED_MARKER_RE = re.compile(
 
 
 class ZjwSourceQuestionLike(Protocol):
+    """规则切题所需的来源题字段视图。"""
     id: uuid.UUID
     source_order: int
     question_no: str | None
@@ -73,6 +74,7 @@ class ZjwSourceQuestionLike(Protocol):
 
 
 class OcrBlockLike(Protocol):
+    """规则切题所需的 OCR 块字段视图。"""
     id: uuid.UUID
     page_no: int
     markdown_text: str | None
@@ -104,6 +106,7 @@ class ZjwRuleSplitMatch:
 
     @property
     def markdown_hash(self) -> str:
+        """返回题干 Markdown 的 SHA-256，用于比对切题结果。"""
         return hashlib.sha256(self.stem_markdown.encode("utf-8")).hexdigest()
 
 
@@ -117,6 +120,7 @@ class ZjwRuleSplitResult:
 
     @property
     def status(self) -> str:
+        """按匹配与未匹配数量得出结果状态：失败、部分成功或成功。"""
         if not self.matches:
             return "failed"
         if self.unmatched_source_question_ids:

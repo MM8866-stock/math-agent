@@ -22,6 +22,7 @@ _BUDGET_FIELDS = ("max_submits", "max_polls")
 
 
 def canonical_hash(value: object) -> str:
+    """对值做规范化 JSON 序列化后计算 SHA-256，用于稳定比较快照。"""
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
@@ -98,4 +99,5 @@ def frozen_mineru_limits(value: object) -> tuple[int, int]:
 
 
 def mineru_fingerprint(source_sha256: str, snapshot: dict) -> str:
+    """由源文件哈希与 MinerU 配置快照计算指纹，用于判断产物能否复用。"""
     return canonical_hash({"source_sha256": source_sha256, "mineru_config": snapshot})

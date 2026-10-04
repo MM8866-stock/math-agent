@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/regionV2Draft.ts）。
+/**
+ * 模块职责：裁剪清单 v2 草稿的纯函数编辑操作，所有函数都返回新草稿。
+ */
 
 import type {
   RegionBlockOverrideDto, RegionDetailV2Dto, RegionLinkStatus, RegionManifestV2Dto,
@@ -6,8 +9,11 @@ import type {
 } from '@/lib/api'
 import { createManualRegion, manualRegionIds } from './regionDraft'
 
+/** 片段上允许人工修改的字段集合。 */
 export type PartPatch = Partial<Pick<RegionPartV2Dto, 'page_no' | 'rect' | 'role' | 'reason' | 'replaces_block_ids'>>
+/** 片段角色的可选项，与后端枚举一致。 */
 export const REGION_ROLES = ['question', 'continuation', 'figure', 'table', 'answer', 'solution', 'material'] as const
+/** 答案/解析与来源的关联状态选项。 */
 export const LINK_STATUSES = ['linked', 'source_absent', 'not_selected', 'unresolved'] as const
 
 /** 服务端校验信息保留供对照；任何本地编辑都不伪造 valid 或清除 errors。 */
@@ -19,6 +25,7 @@ export function v2DraftFromDetail(detail: RegionDetailV2Dto): RegionManifestV2Dt
   })
 }
 
+/** 把矩形坐标夹到 0..1000 并保留两位小数，与清单精度保持一致。 */
 export function quantizeRegionRect(rect: readonly number[]): number[] {
   return rect.map((value) => Math.round(Math.min(1000, Math.max(0, value)) * 100) / 100)
 }
@@ -31,6 +38,7 @@ function revisedPart(part: RegionPartV2Dto, patch: PartPatch): RegionPartV2Dto {
   }
 }
 
+/** 更新题目内某个片段：共享副本转发到 canonical，并同步手工框记录。 */
 export function updateQuestionPart(draft: RegionManifestV2Dto, key: string, partId: string, patch: PartPatch): RegionManifestV2Dto {
   const existing = draft.questions.find((q) => q.question_key === key)?.parts.find((p) => p.part_id === partId)
   if (!existing) return draft
@@ -48,6 +56,7 @@ export function updateQuestionPart(draft: RegionManifestV2Dto, key: string, part
   return next
 }
 
+/** 更新共享材料的 canonical 片段，并同步各题的引用副本。 */
 export function updateSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, patch: PartPatch): RegionManifestV2Dto {
   const next = structuredClone(draft)
   const material = next.shared_materials.find((item) => item.material_key === key)
@@ -61,6 +70,7 @@ export function updateSharedPart(draft: RegionManifestV2Dto, key: string, partId
   return next
 }
 
+/** 在共享材料内部重排片段顺序，并重建各题引用副本的顺序。 */
 export function moveSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, direction: -1 | 1, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工重排共享材料 ${key} 的片段`)
   const next = structuredClone(draft)
@@ -80,6 +90,7 @@ export function moveSharedPart(draft: RegionManifestV2Dto, key: string, partId: 
   return next
 }
 
+/** 删除共享材料片段；删空则移除该材料并解除各题引用。 */
 export function deleteSharedPart(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工删除共享材料 ${key} 的片段`)
   const next = structuredClone(draft)
@@ -96,6 +107,7 @@ export function deleteSharedPart(draft: RegionManifestV2Dto, key: string, partId
   return excludeUnused(next, [removed], operation)
 }
 
+/** 重设某共享材料被哪些题目引用，并同步各题副本。 */
 export function setSharedReferences(draft: RegionManifestV2Dto, key: string, questionKeys: readonly string[]): RegionManifestV2Dto {
   const next = structuredClone(draft)
   next.questions.forEach((question) => {
@@ -106,6 +118,7 @@ export function setSharedReferences(draft: RegionManifestV2Dto, key: string, que
   return next
 }
 
+/** 为指定题目新建一份共享材料，并立即补一个默认片段。 */
 export function addSharedMaterial(draft: RegionManifestV2Dto, questionKey: string, page: number): RegionManifestV2Dto {
   const next = structuredClone(draft)
   const key = freshKey('material', allIds(next))
@@ -116,6 +129,7 @@ export function addSharedMaterial(draft: RegionManifestV2Dto, questionKey: strin
   return addManualPart(next, 'shared_material', key, page)
 }
 
+/** 在指定页为题目或共享材料补一个手工框片段。 */
 export function addManualPart(draft: RegionManifestV2Dto, owner: 'question' | 'shared_material', key: string, page: number): RegionManifestV2Dto {
   const next = structuredClone(draft)
   const region = createManualRegion({ page, x: 8, y: 12, width: 84, height: 18 }, allIds(next))
@@ -140,12 +154,14 @@ export function addManualPart(draft: RegionManifestV2Dto, owner: 'question' | 's
   return next
 }
 
+/** 追加一道空白题目，返回新草稿。 */
 export function addQuestion(draft: RegionManifestV2Dto): RegionManifestV2Dto {
   const next = structuredClone(draft)
   next.questions.push(emptyQuestion(freshKey('manualq', allIds(next)), next.questions.length + 1))
   return next
 }
 
+/** 设置答案/解析的关联状态；与现有片段角色冲突时抛错。 */
 export function setQuestionStatus(draft: RegionManifestV2Dto, key: string, field: 'answer_status' | 'solution_status', status: RegionLinkStatus): RegionManifestV2Dto {
   const question = draft.questions.find((q) => q.question_key === key)
   if (!question) return draft
@@ -157,6 +173,7 @@ export function setQuestionStatus(draft: RegionManifestV2Dto, key: string, field
   return { ...draft, questions: draft.questions.map((q) => q.question_key === key ? { ...q, [field]: status } : q) }
 }
 
+/** 在题目内上下移动独占片段；共享副本只能改 canonical，因此拒绝。 */
 export function movePart(draft: RegionManifestV2Dto, key: string, partId: string, direction: -1 | 1, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工重排题目 ${key} 的片段`)
   const next = structuredClone(draft)
@@ -173,6 +190,7 @@ export function movePart(draft: RegionManifestV2Dto, key: string, partId: string
   return next
 }
 
+/** 拆分题目：有多个独占片段时直接拆出，只有一个时沿中线拆成上下两段。 */
 export function splitQuestion(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工拆分题目 ${key}`)
   let next = structuredClone(draft)
@@ -214,6 +232,7 @@ export function splitQuestion(draft: RegionManifestV2Dto, key: string, partId: s
   return next
 }
 
+/** 把当前题目与下一题合并，转移片段、手工框与块覆盖记录。 */
 export function mergeQuestion(draft: RegionManifestV2Dto, key: string, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工合并题目 ${key} 与下一题`)
   let next = structuredClone(draft)
@@ -236,6 +255,7 @@ export function mergeQuestion(draft: RegionManifestV2Dto, key: string, reason: s
   return next
 }
 
+/** 删除题目内的独占片段，并清理只被它覆盖的块。 */
 export function deletePart(draft: RegionManifestV2Dto, key: string, partId: string, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工删除题目 ${key} 的片段`)
   const next = structuredClone(draft)
@@ -249,6 +269,7 @@ export function deletePart(draft: RegionManifestV2Dto, key: string, partId: stri
   return excludeUnused(next, [part], operation)
 }
 
+/** 删除整道题及其手工框，并重新编号剩余题目。 */
 export function deleteQuestion(draft: RegionManifestV2Dto, key: string, reason: string): RegionManifestV2Dto {
   const operation = operationReason(reason, `人工删除题目 ${key}`)
   const next = structuredClone(draft)
@@ -312,6 +333,7 @@ export function mergeSelectedParts(
   return next
 }
 
+/** 新增或更新一条块级覆盖记录。 */
 export function upsertBlockOverride(draft: RegionManifestV2Dto, override: RegionBlockOverrideDto): RegionManifestV2Dto {
   const found = draft.block_overrides.some((item) => item.block_id === override.block_id)
   return {

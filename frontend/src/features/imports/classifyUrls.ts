@@ -1,13 +1,19 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/classifyUrls.ts）。
+/**
+ * 模块职责：组卷网链接的批量清洗与归类，过滤不安全或不可导入的地址。
+ */
 
+/** URL 归类：试卷详情页、试卷列表页、重复项或非法链接。 */
 export type ClassifiedUrlKind = 'detail' | 'list' | 'duplicate' | 'invalid'
 
+/** 单条输入的归类结果：原文、规范化地址（非法时为 null）与类型。 */
 export interface ClassifiedUrl {
   input: string
   normalized: string | null
   kind: ClassifiedUrlKind
 }
 
+/** 一次归类的汇总：逐条结果、可提交地址与各类型计数。 */
 export interface UrlClassificationResult {
   items: ClassifiedUrl[]
   acceptedUrls: string[]
@@ -37,6 +43,7 @@ const sensitiveKeys = new Set([
 const blockedPathTokens = ['login', 'captcha', 'verify', 'vip', 'pay', 'order', 'user', 'account']
 const detailPattern = /\/\d+p\d+\.html$/i
 
+/** 逐行清洗组卷网链接并按类型归类，同时完成去重与计数。 */
 export function classifyUrls(input: string): UrlClassificationResult {
   const seen = new Set<string>()
   const acceptedUrls: string[] = []
@@ -65,6 +72,7 @@ export function classifyUrls(input: string): UrlClassificationResult {
   }
 }
 
+// 只接受 https 的 zujuan.xkw.com 地址：拒绝凭据、非 443 端口、敏感查询参数与登录/支付类路径。
 function normalizeZjwUrl(input: string): string | null {
   try {
     const url = new URL(input)

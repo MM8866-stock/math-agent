@@ -1,3 +1,5 @@
+# 项目职责：定义本地 PostgreSQL 与 Redis 基础设施服务。
+
 name: math-agent
 
 services:

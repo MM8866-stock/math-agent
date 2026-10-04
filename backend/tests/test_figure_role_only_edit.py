@@ -12,17 +12,21 @@ from app.services.questions.source_review import content_hash_of
 
 
 class FakeDB:
+    """记录执行过的语句，模拟异步数据库会话。"""
     def __init__(self):
         self.statements = []
 
     async def execute(self, statement):
+        """记录传入的语句。"""
         self.statements.append(statement)
 
     async def flush(self):
+        """flush 为空实现，仅满足会话接口。"""
         pass
 
 
 def candidate():
+    """构造一个带图片引用与内容哈希的候选行。"""
     figure = {"artifact_id": str(uuid.uuid4()), "path": "/figure", "role": None}
     row = SimpleNamespace(
         id=uuid.uuid4(), import_job_id=uuid.uuid4(), status=CandidateStatus.approved,
@@ -40,6 +44,7 @@ def candidate():
 
 
 def test_role_only_edit_preserves_vector_but_revokes_approval(monkeypatch):
+    """校验只改图片角色时保留向量但撤销人工审批。"""
     row = candidate()
     db = FakeDB()
 
@@ -69,6 +74,7 @@ def test_role_only_edit_preserves_vector_but_revokes_approval(monkeypatch):
 
 
 def test_stem_edit_still_invalidates_vector(monkeypatch):
+    """校验题干被修改时向量失效。"""
     row = candidate()
     db = FakeDB()
 

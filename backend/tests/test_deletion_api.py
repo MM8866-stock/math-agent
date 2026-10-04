@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_deletion_api.py）。"""
+
 import uuid
 
 import pytest
@@ -58,6 +60,7 @@ async def _jobs(db_session):
 
 @pytest.mark.asyncio
 async def test_delete_historical_result_and_reject_current_result(client, db_session):
+    """校验可删除历史结果，但删除当前结果返回 409 RESULT_IS_CURRENT。"""
     _, current, historical = await _jobs(db_session)
 
     deleted = await client.delete(
@@ -75,6 +78,7 @@ async def test_delete_historical_result_and_reject_current_result(client, db_ses
 
 @pytest.mark.asyncio
 async def test_delete_all_historical_results_for_paper(client, db_session):
+    """校验按论文批量删除历史结果会把任务标记为已删除。"""
     paper, _, historical = await _jobs(db_session)
 
     response = await client.delete(
@@ -87,6 +91,7 @@ async def test_delete_all_historical_results_for_paper(client, db_session):
 
 @pytest.mark.asyncio
 async def test_delete_import_keeps_paper(client, db_session):
+    """校验删除导入记录保留论文，并清空当前结果指针。"""
     paper, current, historical = await _jobs(db_session)
     historical.status = ImportJobStatus.result_deleted
     await db_session.flush()
@@ -138,6 +143,7 @@ async def test_delete_failed_import_drops_its_empty_paper(client, db_session):
 
 @pytest.mark.asyncio
 async def test_delete_question_api_blocks_referenced_question(client, db_session):
+    """校验被引用的题目无法通过接口删除，返回 409 RESOURCE_IN_USE。"""
     paper, current, _ = await _jobs(db_session)
     question = Question(
         question_type=QuestionType.subjective,
@@ -165,6 +171,7 @@ async def test_delete_question_api_blocks_referenced_question(client, db_session
 
 @pytest.mark.asyncio
 async def test_non_admin_cannot_use_deletion_endpoints(client, db_session):
+    """校验非管理员调用各删除接口一律返回 403。"""
     paper, current, historical = await _jobs(db_session)
     question = Question(
         question_type=QuestionType.subjective,

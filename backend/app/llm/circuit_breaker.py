@@ -23,6 +23,7 @@ class CircuitFailure(StrEnum):
 
 
 class CircuitStatus(StrEnum):
+    """熔断状态枚举：关闭/打开/半开/阻断。"""
     CLOSED = "closed"
     OPEN = "open"
     HALF_OPEN = "half_open"

@@ -1,4 +1,7 @@
+"""模块职责：后端自动化测试（backend/tests/test_import_control_api.py）。"""
+
 def test_import_job_routes_are_registered():
+    """校验导入路由已注册列表与详情两个路径。"""
     from app.api.imports import router
 
     paths = {route.path for route in router.routes}
@@ -8,6 +11,7 @@ def test_import_job_routes_are_registered():
 
 
 async def test_import_list_and_detail_project_safe_job_fields(client, db_session):
+    """校验导入列表与详情只返回安全字段，不泄露密钥。"""
     import uuid
     from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportJob, ImportJobStatus, ImportJobType, Paper
 
@@ -32,6 +36,7 @@ async def test_import_list_and_detail_project_safe_job_fields(client, db_session
 
 
 async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(active_embedding_binding, client, db_session, monkeypatch):
+    """校验取消与重试接口校验归属、写审计并按 job_id 派发。"""
     import uuid
     from sqlalchemy import select
     from app.api.dependencies import Identity, UserRole, get_current_identity
@@ -71,6 +76,7 @@ async def test_cancel_and_retry_enforce_ownership_audit_and_job_id_dispatch(acti
 
 
 async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_commit(client, db_session, monkeypatch):
+    """校验管理员重处理会校验真实产物并在提交后派发。"""
     import hashlib
     import uuid
     from sqlalchemy import select, update
@@ -143,6 +149,7 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
 
 
 async def test_non_admin_cannot_control_admin_reprocess_job(client, db_session):
+    """校验非管理员不能操作管理员重处理任务。"""
     import uuid
 
     from app.api.dependencies import Identity, UserRole, get_current_identity

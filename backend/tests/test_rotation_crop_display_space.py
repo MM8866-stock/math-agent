@@ -142,6 +142,7 @@ def _pixel_window(pixmap, left, top, right, bottom):
 @pytest.mark.parametrize("cropbox", [None, CROPBOX], ids=["mediabox", "cropbox"])
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_adapted_rects_crop_to_the_rendered_block(rotation, cropbox):
+    """校验适配后的区域框按渲染块裁剪，覆盖各旋转角与 cropbox。"""
     pdf = _pdf(rotation=rotation, cropbox=cropbox)
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         page = document[0]
@@ -190,6 +191,7 @@ def test_adapted_rects_crop_to_the_rendered_block(rotation, cropbox):
 
 
 def test_mixed_page_sizes_map_per_page_and_reject_a_neighbour_size():
+    """校验混排页面逐页映射坐标，并拒绝相邻页尺寸。"""
     pdf = _document([
         (MARKERS, {"rotation": 90, "cropbox": CROPBOX}),
         (SMALL_MARKERS, {"width": 200.0, "height": 140.0, "rotation": 270}),
@@ -235,6 +237,7 @@ def test_mixed_page_sizes_map_per_page_and_reject_a_neighbour_size():
 
 @pytest.mark.parametrize("rotation", [90, 270])
 def test_unrotated_cropbox_size_on_a_rotated_page_fails_closed(rotation):
+    """校验旋转页上用未旋转 cropbox 尺寸时按失败关闭处理。"""
     pdf = _pdf(rotation=rotation, cropbox=CROPBOX)
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         page = document[0]

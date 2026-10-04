@@ -124,3 +124,67 @@ describe('Chinese view model mappings', () => {
     )
   })
 })
+
+const rpcErrors = [
+  ['RPC_UNAVAILABLE', 503, '处理服务暂时不可用，尚未确认操作结果。'],
+  ['RPC_TIMEOUT', 504, '等待处理服务响应超时，尚未确认操作结果。'],
+  ['RPC_CANCELLED', 503, '与处理服务的请求连接已取消，尚未确认操作结果。'],
+  ['RPC_PROTOCOL_ERROR', 502, '处理服务响应异常，尚未确认操作结果。'],
+] as const
+
+describe.each(rpcErrors)('%s display (%i)', (code, status, message) => {
+  it.each(['request-1', null, undefined])('safe display with request_id=%s', (request_id) => {
+    const raw = 'http://127.0.0.1:18002 upstream-raw-body fake-secret'
+    const view = toErrorView({ response: { status, data: { error: {
+      code, message: raw, details: { upstream: raw },
+      ...(request_id === undefined ? {} : { request_id }),
+    } } } })
+    expect(view.message).toBe(message)
+    expect(view.requestId).toBe(request_id || undefined)
+    expect(view.details).toBeUndefined()
+    expect(JSON.stringify(view)).not.toMatch(/127\.0\.0\.1|upstream-raw-body|fake-secret|操作失败，请稍后重试/)
+    expect(view).toMatchObject({ conflict: false, forbidden: false, validation: false, fields: {} })
+  })
+})
+
+// 真实故障 envelope 回验：正文原样取自 S1-05 隔离 IT 写出的 rpc-faults/it-evidence.json
+// （java-test -Ppostgres-it,rpc-it -Dit.test=PythonCapabilitiesIT,RpcAuthIT verify）。
+const observedFaultEnvelopes = [
+  ['RPC_UNAVAILABLE', 503, '处理服务暂时不可用，尚未确认操作结果。', 'req-unavailable'],
+  ['RPC_TIMEOUT', 504, '等待处理服务响应超时，尚未确认操作结果。', 'req-pause'],
+  ['RPC_CANCELLED', 503, '与处理服务的请求连接已取消，尚未确认操作结果。', 'req-cancel'],
+  ['RPC_PROTOCOL_ERROR', 502, '处理服务响应异常，尚未确认操作结果。', 'req-detail'],
+] as const
+
+describe.each(observedFaultEnvelopes)('observed %s envelope (%i)', (code, status, message, request_id) => {
+  it('shows the fixed Chinese text and keeps the ingress request id', () => {
+    const data = JSON.parse(JSON.stringify({ error: { code, message, request_id } }))
+    const view = toErrorView({ response: { status, data } })
+    expect(view.message).toBe(message)
+    expect(view.requestId).toBe(request_id)
+    expect(view).toMatchObject({ conflict: false, forbidden: false, validation: false, fields: {} })
+    expect(view.message).not.toBe('操作失败，请稍后重试。')
+    expect(JSON.stringify(view)).not.toMatch(/127\.0\.0\.1|18004|Traceback|grpc|upstream/)
+  })
+})
+
+describe('observed business envelopes', () => {
+  it('keeps the real 403 and 404 semantics instead of a gateway message', () => {
+    const forbidden = toErrorView({
+      response: { status: 403, data: { error: {
+        code: 'PERMISSION_DENIED', message: '无权访问该导入任务的未发布材料', request_id: 'req-forbidden',
+      } } },
+    })
+    expect(forbidden).toMatchObject({
+      message: '当前账号没有执行此操作的权限。', requestId: 'req-forbidden', forbidden: true,
+    })
+    const missing = toErrorView({
+      response: { status: 404, data: { error: {
+        code: 'RESOURCE_NOT_FOUND', message: 'Import job not found', request_id: 'req-missing',
+      } } },
+    })
+    expect(missing.message).toBe('请求的数据不存在或已被删除。')
+    expect(missing.requestId).toBe('req-missing')
+    expect(missing.message).not.toBe('操作失败，请稍后重试。')
+  })
+})

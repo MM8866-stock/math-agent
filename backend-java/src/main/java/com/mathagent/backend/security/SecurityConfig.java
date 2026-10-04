@@ -1,0 +1,92 @@
+/**
+ * 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/security/SecurityConfig.java）。
+ */
+package com.mathagent.backend.security;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mathagent.backend.api.ErrorResponses;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.MappedJwtClaimSetConverter;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+/** Spring Security 装配：定义 JWT 解码器与唯一的安全过滤链。 */
+@Configuration
+public class SecurityConfig {
+  /** 构建 JWT 身份解析器：先校验 JWT_SECRET 强度，再按 HS256 建解码器。 */
+  @Bean
+  JwtIdentity jwtIdentity(Environment environment) {
+    String secret = environment.getProperty("JWT_SECRET");
+    if (secret == null
+        || secret.getBytes(StandardCharsets.UTF_8).length < 32
+        || secret.isBlank()
+        || secret.codePoints().distinct().count() == 1) {
+      throw new IllegalStateException("JWT_SECRET must contain at least 32 UTF-8 bytes");
+    }
+    var key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+    var decoder = NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
+    var claimConverter = MappedJwtClaimSetConverter.withDefaults(Map.of());
+    decoder.setClaimSetConverter(
+        claims -> {
+          var converted = claimConverter.convert(claims);
+          // Python 签发的令牌不含 iat；不可拿转换器补出的 iat 做未来时间校验。
+          if (!claims.containsKey("iat")) converted.remove("iat");
+          return converted;
+        });
+    // 明确要求 exp 且零时钟宽限，nbf/iat 如有则核对；均在 JwtIdentity 完成。
+    decoder.setJwtValidator(jwt -> OAuth2TokenValidatorResult.success());
+    return new JwtIdentity(decoder);
+  }
+
+  /** 无状态安全链：仅 GET /api/v1/health 匿名，其余业务读要求已认证，写方法一律拒绝。 */
+  @Bean
+  SecurityFilterChain securityFilterChain(
+      HttpSecurity http, JwtIdentity identity, ObjectMapper mapper) throws Exception {
+    http.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .requestCache(c -> c.disable())
+        .formLogin(f -> f.disable())
+        .httpBasic(b -> b.disable())
+        .logout(l -> l.disable())
+        .authorizeHttpRequests(
+            a ->
+                a.requestMatchers(HttpMethod.GET, "/api/v1/health")
+                    .permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/v1/papers", "/api/v1/papers/**")
+                    .authenticated()
+                    // 共享题库只读入口：普通 user 与 admin 都放行，可见性由查询层统一决定。
+                    .requestMatchers(HttpMethod.GET, "/api/v1/questions", "/api/v1/questions/**")
+                    .authenticated()
+                    .requestMatchers(HttpMethod.GET, "/api/v1/imports", "/api/v1/imports/*")
+                    .authenticated()
+                    .anyRequest()
+                    .denyAll())
+        .exceptionHandling(
+            e ->
+                e.authenticationEntryPoint(
+                        (req, res, ex) ->
+                            ErrorResponses.write(
+                                res,
+                                mapper,
+                                401,
+                                "INVALID_TOKEN",
+                                "Missing or malformed Authorization header"))
+                    .accessDeniedHandler(
+                        (req, res, ex) ->
+                            ErrorResponses.write(
+                                res, mapper, 403, "ACCESS_DENIED", "Access denied")))
+        .addFilterBefore(
+            new BearerFilter(identity, mapper), UsernamePasswordAuthenticationFilter.class);
+    return http.build();
+  }
+}

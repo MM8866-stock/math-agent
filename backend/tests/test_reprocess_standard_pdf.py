@@ -20,6 +20,7 @@ from app.tasks.import_pipeline.dispatcher import dispatch_decision
 
 
 class ReprocessSession:
+    """内存版异步会话替身：按模型类与主键存放行，用预置序列返回标量查询结果。"""
     def __init__(self, parent, paper, standard, pdf_file, source, html_file):
         self.parent = parent
         self.rows = {
@@ -31,27 +32,34 @@ class ReprocessSession:
         self.committed = False
 
     async def scalars(self, _statement):
+        """返回父任务列表，模拟按语句查询多行结果。"""
         return [self.parent]
 
     async def scalar(self, _statement):
+        """按预置顺序依次返回标量查询结果，模拟一次解析查询多行。"""
         return next(self.scalar_results)
 
     def lookup(self, model, ident):
+        """按模型类与主键从内存行表取记录，未命中返回空。"""
         return self.rows.get((model, ident))
 
     async def get(self, model, ident):
+        """异步主键查询，直接复用同步 lookup 的实现。"""
         return self.lookup(model, ident)
 
     def add(self, row):
+        """记录新增行，暂不写入内存行表。"""
         self.added.append(row)
 
     async def flush(self):
+        """为新增行补上主键并写入内存行表，模拟 flush 后主键可用。"""
         for row in self.added:
             if row.id is None:
                 row.id = uuid.uuid4()
             self.rows[type(row), row.id] = row
 
     async def commit(self):
+        """先执行 flush 再标记已提交，供测试断言事务提交确实发生。"""
         await self.flush()
         self.committed = True
 
@@ -142,6 +150,7 @@ def _source_job(monkeypatch, *, provider, complete_assets=False):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["local_upload", "zjw"])
 async def test_reparse_reused_pdf_is_readable_by_layout_and_source_bundle(monkeypatch, tmp_path, provider):
+    """验证重解析复用标准 PDF 时复制工件、父任务不变，且布局与来源包仍能读取该 PDF。"""
     db, parent, standard, _source, pdf_file, content = _source_job(
         monkeypatch, provider=provider, complete_assets=provider == "zjw"
     )
@@ -199,6 +208,7 @@ async def test_reparse_reused_pdf_is_readable_by_layout_and_source_bundle(monkey
 
 @pytest.mark.asyncio
 async def test_reparse_incomplete_zjw_assets_still_starts_with_rerender(monkeypatch):
+    """验证 ZJW 资产不完整时重解析从重渲染开始，并复制来源 HTML 工件。"""
     db, parent, standard, source, _pdf_file, _content = _source_job(monkeypatch, provider="zjw")
     parent_outputs = deepcopy(parent.stage_outputs)
 
@@ -235,6 +245,7 @@ async def test_reparse_incomplete_zjw_assets_still_starts_with_rerender(monkeypa
 async def test_reprocess_legacy_fallback_keeps_only_source_edition(
     monkeypatch, parent_version, requested, mode, edition,
 ):
+    """验证旧流水线回退只保留来源版本，不写入识别模式且派发决策为运行。"""
     db, parent, standard, _source, pdf_file, _content = _source_job(monkeypatch, provider="local_upload")
     parent.stage_inputs["pipeline_version"] = parent_version
     if edition is None:

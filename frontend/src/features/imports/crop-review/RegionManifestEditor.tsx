@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionManifestEditor.tsx）。
+/**
+ * 模块职责：区域清单编辑器，支持题目与片段的增删改、顺序调整与角色设置。
+ */
 
 'use client'
 
@@ -16,6 +19,7 @@ const roleLabels = { question: '题干', continuation: '续段', figure: '配图
 const statusLabels = { linked: '已关联', source_absent: '原件无此内容', not_selected: '本轮不选择', unresolved: '未解决' }
 const buttonClass = 'rounded border border-slate-300 px-2 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40'
 
+/** 渲染题目与片段编辑表单，所有修改都通过 onChange 回传新草稿。 */
 export function RegionManifestEditor({ draft, blocks, page, pageCount, readOnly, selectedKey, onSelect, onChange, onError }: {
   draft: RegionManifestV2Dto; blocks: RegionBlockDto[]; page: number; pageCount: number; readOnly: boolean
   selectedKey: string; onSelect: (key: string) => void; onChange: (draft: RegionManifestV2Dto) => void; onError: (message: string) => void
@@ -26,6 +30,7 @@ export function RegionManifestEditor({ draft, blocks, page, pageCount, readOnly,
   const index = question ? draft.questions.indexOf(question) : -1
   const part = question?.parts.find((p) => p.part_id === partId) ?? question?.parts[0]
   const partIndex = part && question ? question.parts.indexOf(part) : -1
+  // 草稿操作可能因校验失败抛错，这里统一转成错误提示，避免中断整个编辑流程。
   const act = (operation: () => RegionManifestV2Dto) => {
     if (readOnly) return
     try { onChange(operation()) } catch (error) { onError(error instanceof Error ? error.message : '无法应用此修改。') }

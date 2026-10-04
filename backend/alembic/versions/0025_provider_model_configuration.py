@@ -16,6 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 model_providers/model_provider_revisions 增加自定义传输配置列，并新建 model_provider_models 表记录可用模型。"""
     op.add_column(
         "model_providers",
         sa.Column(
@@ -166,6 +167,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 model_provider_models 表、索引与两表新增的配置列。"""
     op.drop_index(
         "idx_model_provider_models_provider_configured",
         table_name="model_provider_models",

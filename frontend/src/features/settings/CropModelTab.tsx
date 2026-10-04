@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/CropModelTab.tsx）。
+/**
+ * 模块职责：三个裁剪用途（题目定位、视觉识别、逐题文本识别）的模型绑定页签。
+ */
 
 'use client'
 
@@ -66,6 +69,7 @@ function modelImagesOk(
     ?.supports_images === true
 }
 
+/** 渲染裁剪用途的绑定面板，按固定顺序展示并标记需要图片能力的用途。 */
 export function CropModelTab({
   purposes,
   providers,

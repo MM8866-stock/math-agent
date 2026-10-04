@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/JobTimeline.tsx）。
+/**
+ * 模块职责：导入任务的处理阶段时间线，按流水线版本选择阶段清单。
+ */
 
 import type { ImportJobDto } from '@/lib/api'
 import { questionProgressLabel } from '@/lib/view-models/imports'
@@ -47,6 +50,7 @@ const zjwQuestionStages = [
   ['question_review', '内容审核（人工）'],
 ] as const
 
+// 不同流水线的阶段清单不同，按任务上的 pipeline_version 选择。
 function stagesFor(job: ImportJobDto) {
   if (job.pipeline_version === 'zjw-question-llm-v1') return zjwQuestionStages
   if (job.pipeline_version === 'mineru-region-v1') return mineruRegionStages
@@ -67,6 +71,7 @@ function reviewGateStatus(job: ImportJobDto, key: string, rawStatus: string | nu
   return null
 }
 
+/** 渲染处理阶段时间线，含各阶段状态、进度与裁剪人工门禁的补位状态。 */
 export function JobTimeline({ job }: { job: ImportJobDto }) {
   const visible = stagesFor(job)
   const questionProgress = questionProgressLabel(job)

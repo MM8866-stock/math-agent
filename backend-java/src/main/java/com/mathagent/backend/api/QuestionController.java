@@ -1,0 +1,100 @@
+/**
+ * 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/QuestionController.java）。
+ */
+package com.mathagent.backend.api;
+
+import com.mathagent.backend.application.QuestionQueryService;
+import com.mathagent.backend.persistence.QuestionQueries;
+import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 共享题库的只读入口，对照 Python {@code app/api/questions.py} 的列表/详情/试卷关联/审计四个 GET。
+ *
+ * <p>这些是共享只读入口：任何已认证身份（普通 user 或 admin）看到同一份投影，不做本人过滤。
+ */
+@RestController
+@RequestMapping("/api/v1")
+public class QuestionController {
+  /** PG enum question_type_enum 的取值清单；非法值按 FastAPI 的 422 语义拒绝。 */
+  private static final List<String> QUESTION_TYPES =
+      List.of("choice", "fill_blank", "subjective", "proof", "unknown");
+
+  /** PG enum question_quality_status_enum 的取值清单。 */
+  private static final List<String> QUALITY_STATUSES = List.of("active", "provisional");
+
+  private final QuestionQueryService questions;
+
+  /** 注入题目查询服务。 */
+  public QuestionController(QuestionQueryService questions) {
+    this.questions = questions;
+  }
+
+  /** 题目列表：解析分页、关键词与枚举筛选参数后交给服务层。 */
+  @GetMapping("/questions")
+  public QuestionDto.Page list(HttpServletRequest request) {
+    BigInteger page = QueryParameters.page(QueryParameters.last(request, "page"));
+    int size =
+        QueryParameters.size("page_size", QueryParameters.last(request, "page_size"), 20, 100);
+    String examYear = QueryParameters.last(request, "exam_year");
+    Integer year = examYear == null ? null : QueryParameters.integer("exam_year", examYear);
+    return questions.list(
+        new QuestionQueries.Filters(
+            QueryParameters.last(request, "q"),
+            QueryParameters.last(request, "subject"),
+            enumValue(
+                "question_type", QueryParameters.last(request, "question_type"), QUESTION_TYPES),
+            QueryParameters.last(request, "grade"),
+            year,
+            QueryParameters.last(request, "region"),
+            QueryParameters.last(request, "exam_type"),
+            enumValue(
+                "quality_status",
+                QueryParameters.last(request, "quality_status"),
+                QUALITY_STATUSES),
+            page,
+            size));
+  }
+
+  /** 题目详情：不存在时抛 QuestionNotFound，由 ApiErrors 映射为 404。 */
+  @GetMapping("/questions/{question_id}")
+  public QuestionDto.Detail detail(@PathVariable("question_id") String questionId) {
+    return questions.detail(UuidParameter.parse(questionId, "question_id"));
+  }
+
+  /** 题目所在试卷：exam_year 倒序且 NULL 最后。 */
+  @GetMapping("/questions/{question_id}/papers")
+  public QuestionDto.Papers papers(@PathVariable("question_id") String questionId) {
+    return questions.papers(UuidParameter.parse(questionId, "question_id"));
+  }
+
+  /** 题目审计事件：按时间倒序返回，同一时间按 id 倒序。 */
+  @GetMapping("/questions/{question_id}/audit-events")
+  public QuestionDto.AuditEvents auditEvents(@PathVariable("question_id") String questionId) {
+    return questions.auditEvents(UuidParameter.parse(questionId, "question_id"));
+  }
+
+  /** 与 Pydantic 枚举校验一致的 422：允许值清单同时进入 msg 与 ctx.expected。 */
+  private static String enumValue(String name, String value, List<String> allowed) {
+    if (value == null) return null;
+    if (allowed.contains(value)) return value;
+    String expected = expectedText(allowed);
+    throw new RequestValidation(
+        "enum", "query", name, "Input should be " + expected, value, Map.of("expected", expected));
+  }
+
+  /** 按 Pydantic 的措辞把允许值列表拼成 "'a', 'b' or 'c'" 形式。 */
+  private static String expectedText(List<String> allowed) {
+    List<String> quoted = allowed.stream().map(value -> "'" + value + "'").toList();
+    if (quoted.size() == 1) return quoted.get(0);
+    return String.join(", ", quoted.subList(0, quoted.size() - 1))
+        + " or "
+        + quoted.get(quoted.size() - 1);
+  }
+}

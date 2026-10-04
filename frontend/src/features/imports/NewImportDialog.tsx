@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/NewImportDialog.tsx）。
+/**
+ * 模块职责：新建导入弹窗，支持组卷网链接与 PDF 两条入口并处理提交。
+ */
 
 'use client'
 
@@ -14,6 +17,7 @@ import { MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } fr
 import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
 
 
+/** 新建导入的提交结果：区分组卷网采集批次与 PDF 文件导入。 */
 export type ImportSubmissionResult =
   | { kind: 'zjw'; result: ZjwBatchDto }
   | { kind: 'pdf'; result: FileImportDto }
@@ -25,6 +29,7 @@ interface NewImportDialogProps {
   onImported?: (result: ImportSubmissionResult) => void | Promise<void>
 }
 
+/** 新建导入弹窗入口：未打开时返回 null，打开时挂载带状态的表单内容。 */
 export function NewImportDialog(props: NewImportDialogProps) {
   return props.open ? <NewImportDialogContent {...props} /> : null
 }

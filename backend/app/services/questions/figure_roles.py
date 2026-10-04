@@ -12,6 +12,7 @@ def source_figure_role(
     part_refs: object,
     source_refs: object = None,
 ) -> str | None:
+    """按已确认的来源归属判断配图属于题干还是解答，无法确定时返回 None。"""
     if not isinstance(source_part_id, str) or not isinstance(part_refs, list):
         return None
     parts = [part for part in part_refs if isinstance(part, dict) and part.get("part_id") == source_part_id]

@@ -1,9 +1,13 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionRectFields.tsx）。
+/**
+ * 模块职责：区域矩形四边（左/上/右/下）的数值输入控件。
+ */
 
 'use client'
 
 import { quantizeRegionRect } from './regionV2Draft'
 
+/** 渲染四个归一化坐标输入框，改动后按统一精度量化并回传。 */
 export function RegionRectFields({ rect, label, onChange }: {
   rect: readonly number[]
   label: string

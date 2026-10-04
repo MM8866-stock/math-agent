@@ -24,6 +24,7 @@ DETAIL = "https://zujuan.xkw.com/11q456.html"
 
 
 def png():
+    """生成一张 40×40 的 PNG 字节，作为图片素材替身。"""
     doc = fitz.open()
     page = doc.new_page(width=40, height=40)
     data = page.get_pixmap().tobytes("png")
@@ -32,12 +33,15 @@ def png():
 
 
 class Resolver:
+    """网络解析器替身：把任意主机解析为固定公网地址。"""
     async def resolve(self, host, port=443):
+        """返回固定的公网地址，替代真实 DNS 解析。"""
         return ["93.184.216.34"]
 
 
 @pytest.mark.parametrize("allowed", [True, False])
 def test_dynamic_answer_normal_permission_flow(allowed):
+    """验证取答案流程按权限走通，受限时以 source_restricted 失败，并保留原 cookie。"""
     requests = []
     def handler(request):
         requests.append(request)
@@ -66,6 +70,7 @@ def test_dynamic_answer_normal_permission_flow(allowed):
 
 
 def test_cookie_owner_and_private_mode(monkeypatch, tmp_path):
+    """验证 cookie 只对归属用户开放，权限位过宽时拒绝加载。"""
     path = tmp_path / "cookie.txt"
     path.write_text("user_token=fake-token; bankId=11")
     path.chmod(0o600)
@@ -81,6 +86,7 @@ def test_cookie_owner_and_private_mode(monkeypatch, tmp_path):
 
 @pytest.fixture
 def db(clean_business_tables, monkeypatch, tmp_path):
+    """提供绑定测试库的同步会话，并把存储根目录指向临时路径。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     with Session(engine, expire_on_commit=False) as session:
@@ -89,6 +95,7 @@ def db(clean_business_tables, monkeypatch, tmp_path):
 
 
 def make_job(db):
+    """创建一个 ZJW 逐题抽取任务与配套试卷，返回两者。"""
     batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
     paper = Paper(paper_title="mock paper", subject="math", source_provider="zjw", source_url=URL)
     db.add_all([batch, paper]); db.flush()
@@ -102,6 +109,7 @@ def make_job(db):
 
 
 def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
+    """验证学生版抽取的缓存重试、候选落库、图片来源校验与人工修改保留的完整闭环。"""
     job, paper = make_job(db)
     questions = [{"question_key": f"q{i:04}", "question_no": str(i), "source_order": i,
                   "content_html": f'<p>{i}. test stem</p><img src="https://staticzujuan.xkw.com/formula.png">', "content_hash": str(i), "detail_url": DETAIL}
@@ -220,6 +228,7 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_submission_freezes_new_version_and_dispatch_skips_pdf(clean_business_tables, db_session, monkeypatch):
+    """验证提交冻结新版本配置，逐题流水线跳过 PDF 阶段直接进入抽题。"""
     from app.services.imports import submission, recognition
     from app.services.imports.zjw_discovery import DiscoveredPaper
     from app.tasks.import_pipeline.dispatcher import next_stage, dispatch_decision
@@ -250,6 +259,7 @@ async def test_submission_freezes_new_version_and_dispatch_skips_pdf(clean_busin
 
 @pytest.mark.asyncio
 async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypatch):
+    """验证逐题模式只依赖视觉模型与嵌入绑定，不要求版面或 cookie 可用。"""
     from app.services.imports import recognition, embedding_snapshot
     from app.services.zjw import question_cookie
     async def resolve(_db, purpose, **_kwargs):
@@ -267,6 +277,7 @@ async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypat
 
 
 def test_annotated_materials_are_local_images(monkeypatch):
+    """验证标注版把授权获取的答案与解析渲染成本地图片，且不落库链接与 cookie。"""
     from app.services.zjw.question_cookie import ZjwCookieJar
     class Fetcher:
         def fetch_html(self, url, header):
@@ -286,6 +297,7 @@ def test_annotated_materials_are_local_images(monkeypatch):
 
 
 def test_real_question_renderer_keeps_javascript_disabled():
+    """验证真实渲染器在关闭 JavaScript 时仍能输出完整宽度的题目图片。"""
     from app.services.zjw.question_render import render_question_png
     # Previously hung in addStyleTag when the context disabled JavaScript.
     image = render_question_png(pipeline._document("<p>1. 求 2 + 2</p>"))
@@ -295,6 +307,7 @@ def test_real_question_renderer_keeps_javascript_disabled():
 
 
 def test_svg_formula_is_normalized_without_losing_transparency():
+    """验证 SVG 公式被栅格化为保留透明通道的 PNG。"""
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><path d="M0 0 L80 30" stroke="black"/></svg>'
     image = pipeline.normalize_png(svg)
     pixmap = fitz.Pixmap(image)
@@ -303,6 +316,7 @@ def test_svg_formula_is_normalized_without_losing_transparency():
 
 
 def test_oversized_svg_is_rejected_before_rasterizing():
+    """验证超大 SVG 在栅格化之前就被拒绝。"""
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="10000"></svg>'
     with pytest.raises(pipeline.ImportStageError, match="题目图片无效或过大"):
         pipeline.normalize_png(svg)
@@ -310,6 +324,7 @@ def test_oversized_svg_is_rejected_before_rasterizing():
 
 @pytest.mark.asyncio
 async def test_model_transient_http_failure_retries_once(monkeypatch):
+    """验证模型瞬时 HTTP 失败只重试一次并返回结果。"""
     from unittest.mock import AsyncMock
     import asyncio
     import httpx
@@ -324,6 +339,7 @@ async def test_model_transient_http_failure_retries_once(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_model_auth_failure_is_safe_and_not_retried():
+    """验证模型鉴权失败不重试，且安全信息不泄露请求细节。"""
     from unittest.mock import AsyncMock
     import httpx
     request = httpx.Request("POST", "https://model.example/chat?token=private")
@@ -339,6 +355,7 @@ async def test_model_auth_failure_is_safe_and_not_retried():
 
 
 def test_labeled_string_options_are_converted_without_guessing():
+    """验证带标签的字符串选项被转成对象且不改动原输入，无标签时保持原样。"""
     raw = {"options": ["A. $a^{\\frac{3}{2}}$", "B． $a$", {"label": "C", "text": "$b$"}]}
     normalized = pipeline._normalize_model_options(raw)
     assert normalized["options"] == [
@@ -352,11 +369,13 @@ def test_labeled_string_options_are_converted_without_guessing():
 
 
 def test_visual_prompt_declares_option_element_fields():
+    """验证视觉提示词声明选项元素的字段结构。"""
     prompt = pipeline._vision_prompt({"question_key": "q0013", "question_no": "13", "parts": [], "figure_assets": []})
     assert '{"label":"A","text":"选项原文"}' in prompt
 
 
 def test_model_figure_ids_use_server_owned_source_mapping():
+    """验证模型给出的图形编号一律换成服务端来源映射，非法项保持原样。"""
     bundle = {"figure_assets": [{"figure_id": "f0001", "source_part_id": "stem"}]}
     raw = {"figure_refs": ["f0001", {"figure_id": "f0001"}, {"figure_id": "f0001", "source_part_id": "wrong"}, "unknown"]}
     fixed = pipeline._normalize_model_figures(raw, bundle)
@@ -365,6 +384,7 @@ def test_model_figure_ids_use_server_owned_source_mapping():
 
 
 def test_visual_prompt_declares_figure_element_fields():
+    """验证视觉提示词声明图形元素的字段结构与角色取值。"""
     prompt = pipeline._vision_prompt({"question_key": "q0014", "question_no": "14", "parts": [], "figure_assets": []})
     assert '{"figure_id":"f0001","source_part_id":"stem","role":"stem"}' in prompt
     assert "role 只能是 stem 或 solution" in prompt
@@ -372,6 +392,7 @@ def test_visual_prompt_declares_figure_element_fields():
 
 @pytest.mark.parametrize("recovers", [True, False])
 def test_invalid_model_shape_gets_one_correction_attempt(recovers):
+    """验证模型结构非法时只给一次纠正机会，纠正失败即报错。"""
     bundle = {"question_key": "q0001", "question_no": "1", "parts": [{"part_id": "stem", "role": "question"}],
               "figure_assets": [], "answer_state": "not_selected", "solution_state": "not_selected", "bundle_hash": "test"}
     corrections = []
@@ -391,6 +412,7 @@ def test_invalid_model_shape_gets_one_correction_attempt(recovers):
 
 
 def test_xkw_editor_image_host_is_asset_only():
+    """验证编辑器图片域名只作为素材来源，相似域名与文档链接都不被误判。"""
     from app.services.zjw.url_rules import classify_source_url, is_supported_asset_host
     from app.services.zjw.html_sanitizer import sanitize_html_fragment
     url = "https://img.xkw.com/dksih/QBM/editorImg/2026/6/9/figure.png?x-oss-process=image/resize,w_500"

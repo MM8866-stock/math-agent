@@ -1,4 +1,7 @@
 // 模块职责：前端页面路由与页面布局（frontend/src/app/imports/recognition-comparison/page.tsx）。
+/**
+ * 模块职责：识别对比路由页，按 `job` 查询参数渲染双路识别对照。
+ */
 
 'use client'
 
@@ -20,6 +23,7 @@ function RecognitionComparisonRoute() {
   )
 }
 
+/** 渲染识别对比页面，等待查询参数就绪期间显示加载文案。 */
 export default function RecognitionComparisonPage() {
   return (
     <Suspense fallback={<p className="p-4 text-sm text-slate-600">正在读取识别对比任务…</p>}>

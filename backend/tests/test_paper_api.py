@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_paper_api.py）。"""
+
 import uuid
 
 import pytest
@@ -110,6 +112,7 @@ async def test_paper_standard_pdf_streams_only_the_associated_file(
     tmp_path,
     monkeypatch,
 ):
+    """确认试卷标准 PDF 只流式返回关联文件并带内联下载头。"""
     storage_root = tmp_path / "storage"
     pdf_path = storage_root / "uploads" / "standard.pdf"
     pdf_path.parent.mkdir(parents=True)
@@ -144,6 +147,7 @@ async def test_paper_standard_pdf_rejects_storage_path_escape(
     tmp_path,
     monkeypatch,
 ):
+    """确认存储路径越界时返回 404 且不泄露文件内容。"""
     storage_root = tmp_path / "storage"
     storage_root.mkdir()
     secret_path = tmp_path / "secret.pdf"
@@ -171,6 +175,7 @@ async def test_paper_standard_pdf_rejects_storage_path_escape(
 
 @pytest.mark.asyncio
 async def test_list_papers_searches_source_title_and_filename(client, db_session):
+    """确认试卷列表支持按来源标题与原始文件名搜索。"""
     paper, _ = await _make_paper(
         db_session,
         source_title="上海市徐汇区统考",
@@ -187,6 +192,7 @@ async def test_list_papers_searches_source_title_and_filename(client, db_session
 
 @pytest.mark.asyncio
 async def test_list_papers_applies_structured_filters(client, db_session):
+    """确认试卷列表应用结构化筛选条件。"""
     paper, _ = await _make_paper(db_session, title="筛选目标试卷")
 
     response = await client.get(
@@ -211,6 +217,7 @@ async def test_list_papers_applies_structured_filters(client, db_session):
 async def test_paper_detail_returns_source_information_and_citation_preview(
     client, db_session
 ):
+    """确认试卷详情返回来源信息与引用预览。"""
     paper, _ = await _make_paper(db_session, title="详情试卷")
 
     response = await client.get(f"/api/v1/papers/{paper.id}")
@@ -227,6 +234,7 @@ async def test_paper_detail_returns_source_information_and_citation_preview(
 async def test_paper_detail_omits_citation_when_all_source_parts_missing(
     client, db_session
 ):
+    """确认来源信息全部缺失时详情不生成引用串。"""
     paper, _ = await _make_paper(
         db_session,
         exam_year=None,
@@ -244,6 +252,7 @@ async def test_paper_detail_omits_citation_when_all_source_parts_missing(
 async def test_patch_paper_updates_metadata_with_optimistic_version(
     client, db_session
 ):
+    """确认修改试卷元数据按乐观版本号递增保存。"""
     paper, _ = await _make_paper(db_session)
     current_version = paper.version
 
@@ -266,6 +275,7 @@ async def test_patch_paper_updates_metadata_with_optimistic_version(
 
 @pytest.mark.asyncio
 async def test_patch_paper_rejects_stale_version(client, db_session):
+    """确认版本过期时返回 409 VERSION_CONFLICT。"""
     paper, _ = await _make_paper(db_session)
 
     response = await client.patch(
@@ -281,6 +291,7 @@ async def test_patch_paper_rejects_stale_version(client, db_session):
 async def test_paper_questions_preserve_original_number_and_candidate_state(
     client, db_session
 ):
+    """确认试卷题目列表保留原始题号与候选状态。"""
     paper, job = await _make_paper(db_session)
     question, candidate = await _add_question(db_session, paper, job)
 
@@ -305,6 +316,7 @@ async def test_paper_questions_preserve_original_number_and_candidate_state(
 
 @pytest.mark.asyncio
 async def test_processing_history_marks_current_result(client, db_session):
+    """确认处理历史标记当前结果并区分任务类型。"""
     paper, current = await _make_paper(db_session)
     historical = ImportJob(
         batch_id=current.batch_id,
@@ -329,6 +341,7 @@ async def test_processing_history_marks_current_result(client, db_session):
 
 @pytest.mark.asyncio
 async def test_paper_audit_events_include_metadata_edit_actor(client, db_session):
+    """确认试卷审计事件包含编辑者身份与字段变更。"""
     paper, _ = await _make_paper(db_session)
     update = await client.patch(
         f"/api/v1/papers/{paper.id}",

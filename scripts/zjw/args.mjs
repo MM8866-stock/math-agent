@@ -1,3 +1,5 @@
+// 模块职责：项目开发、运行与验收脚本（scripts/zjw/args.mjs）。
+
 export function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index += 1) {

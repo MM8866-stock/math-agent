@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 原生（非容器）开发环境入口：doctor 体检、init-env 初始化、bootstrap 装依赖。
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

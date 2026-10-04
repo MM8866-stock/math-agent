@@ -62,6 +62,7 @@ def _is_intranet(address) -> bool:
 
 
 def normalize_hostname(value: str) -> str:
+    """校验并规范化主机名：去尾点转小写，IP 返回压缩形式，DNS 名逐标签校验。"""
     if not value or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
         raise ValueError("invalid hostname")
     hostname = value.rstrip(".").lower()
@@ -75,6 +76,7 @@ def normalize_hostname(value: str) -> str:
 
 
 def normalize_base_path(value: str) -> str:
+    """校验并规范化基础路径：须以 / 开头、不含转义字符与 . / .. 段，末尾斜杠去掉。"""
     if value and (
         not value.startswith("/") or any(c in value for c in "%\\?#")
         or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
@@ -110,6 +112,7 @@ def normalize_public_url(value: str) -> str:
 
 
 def validate_operation_path(operation: str, api_path: str | None = None) -> str:
+    """按操作类型取固定的 API 路径，显式传入不一致的 api_path 时报错。"""
     expected = OPERATION_PATHS.get(operation)
     if expected is None or (api_path is not None and api_path != expected):
         raise ValueError("api_path must match the adapter operation")
@@ -117,6 +120,7 @@ def validate_operation_path(operation: str, api_path: str | None = None) -> str:
 
 
 class DeploymentTarget(BaseModel):
+    """内网部署目标白名单条目：地址端口、基础路径、允许操作、解析方式与允许的出站地址。"""
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     target_id: str = Field(min_length=1, max_length=64)
@@ -133,6 +137,7 @@ class DeploymentTarget(BaseModel):
     @field_validator("target_id")
     @classmethod
     def valid_id(cls, value: str) -> str:
+        """校验 target_id 只含小写字母、数字与 _-，且长度不超过 64。"""
         if not _TARGET_ID.fullmatch(value):
             raise ValueError("invalid deployment target ID")
         return value
@@ -140,16 +145,19 @@ class DeploymentTarget(BaseModel):
     @field_validator("hostname")
     @classmethod
     def valid_hostname(cls, value: str) -> str:
+        """把 hostname 字段规范化后返回。"""
         return normalize_hostname(value)
 
     @field_validator("base_path")
     @classmethod
     def valid_path(cls, value: str) -> str:
+        """把 base_path 字段规范化后返回。"""
         return normalize_base_path(value)
 
     @field_validator("allowed_addresses")
     @classmethod
     def valid_addresses(cls, values: list[str]) -> list[str]:
+        """校验 allowed_addresses：单个地址须是内网或精确回环，网段须是私有网段子网且前缀足够细。"""
         normalized = []
         for value in values:
             if "/" not in value:
@@ -175,11 +183,13 @@ class DeploymentTarget(BaseModel):
 
     @property
     def api_url(self) -> str:
+        """按 scheme/hostname/port/base_path 拼出该目标的 API 基地址，IPv6 主机加方括号。"""
         authority = f"[{self.hostname}]" if ":" in self.hostname else self.hostname
         return f"{self.scheme}://{authority}:{self.port}{self.base_path}"
 
 
 def validate_deployment_targets(values: list[dict]) -> dict[str, DeploymentTarget]:
+    """把配置列表解析成 DeploymentTarget 映射，并保证 target_id、主机名与服务源三者唯一。"""
     targets = {}
     origins = set()
     hostnames = set()
@@ -195,6 +205,7 @@ def validate_deployment_targets(values: list[dict]) -> dict[str, DeploymentTarge
 
 
 def deployment_targets() -> dict[str, DeploymentTarget]:
+    """每次调用都重新读取并校验配置、不缓存，便于收紧配置后下一次请求立即重新准入。"""
     # 不缓存启动时清单或解析结果；移除/收紧配置后下一次请求立即重新准入。
     from app.config import settings
 
@@ -205,6 +216,7 @@ def deployment_targets() -> dict[str, DeploymentTarget]:
 
 
 def get_deployment_target(target_id: str) -> DeploymentTarget:
+    """按 target_id 取部署目标，不存在时按统一错误拒绝。"""
     target = deployment_targets().get(target_id)
     if target is None:
         raise _reject_target()
@@ -212,12 +224,14 @@ def get_deployment_target(target_id: str) -> DeploymentTarget:
 
 
 def target_reference(target_id: str) -> str:
+    """把 target_id 转成 target:// 形式的引用，id 非法时报错。"""
     if not _TARGET_ID.fullmatch(target_id):
         raise ValueError("invalid deployment target ID")
     return f"target://{target_id}"
 
 
 def reference_target_id(reference: str) -> str | None:
+    """从 target:// 引用中解出 target_id；不是该形式时返回 None。"""
     if reference.startswith("target://"):
         target_id = reference.removeprefix("target://")
         if not _TARGET_ID.fullmatch(target_id):
@@ -227,11 +241,13 @@ def reference_target_id(reference: str) -> str | None:
 
 
 def credential_required(reference: str) -> bool:
+    """判断该引用是否需要密钥：非部署目标引用，或目标 auth_mode 不是 none 时需要。"""
     target_id = reference_target_id(reference)
     return target_id is None or get_deployment_target(target_id).auth_mode != "none"
 
 
 def validate_credential(reference: str, credential: str) -> None:
+    """校验密钥与鉴权模式匹配且不含控制字符，不匹配时按校验错误拒绝。"""
     required = credential_required(reference)
     if (required and not credential.strip()) or (not required and credential != ""):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Model provider credential does not match its authentication mode")
@@ -241,6 +257,7 @@ def validate_credential(reference: str, credential: str) -> None:
 
 @dataclass(frozen=True)
 class ValidatedTarget:
+    """一次解析完成的目标：API 地址、主机端口、已校验的地址集合与部署配置。"""
     api_url: str
     hostname: str
     port: int
@@ -252,6 +269,7 @@ class ValidatedTarget:
 
     @property
     def reference(self) -> str:
+        """返回该目标的稳定引用：部署目标用 target://，公网地址用 api_url。"""
         return target_reference(self.target_id) if self.target_id is not None else self.api_url
 
 
@@ -263,6 +281,7 @@ async def resolve_target(
     resolver: PublicResolver | None = None,
     intranet_resolver: PublicResolver | None = None,
 ) -> ValidatedTarget:
+    """按引用、target_id、公网地址三者之一解析目标：选对应解析器并对每个答案地址做准入校验。"""
     if sum(value is not None for value in (reference, target_id, public_url)) != 1:
         raise _reject_target()
     if reference is not None:

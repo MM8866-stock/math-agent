@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/MockPaperArtwork.tsx）。
+/**
+ * 模块职责：裁剪演示用的模拟试卷 SVG 底图（内置 4 页样例）。
+ */
 
 interface MockPaperArtworkProps {
   page: number
@@ -8,6 +11,7 @@ interface MockPaperArtworkProps {
 
 const textStyle = { fontFamily: 'Songti SC, SimSun, serif', fill: '#263446' }
 
+/** 渲染指定页的模拟试卷底图，用于没有真实原页时的演示。 */
 export function MockPaperArtwork({ page, viewBox = '0 0 600 800', className }: MockPaperArtworkProps) {
   return (
     <svg viewBox={viewBox} className={className} role="img" aria-label={`模拟试卷第 ${page} 页`} preserveAspectRatio="xMidYMin meet">

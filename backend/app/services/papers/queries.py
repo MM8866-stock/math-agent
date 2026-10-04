@@ -17,6 +17,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 async def paper_or_404(db, paper_id: uuid.UUID, *, for_update: bool = False) -> Paper:
+    """按 ID 取试卷，不存在抛 404；可选加行锁。"""
     statement = select(Paper).where(Paper.id == paper_id)
     if for_update:
         statement = statement.with_for_update()
@@ -39,6 +40,7 @@ async def list_papers(
     page=1,
     page_size=20,
 ):
+    """分页查询已有结果的试卷列表，并附带题目数量。"""
     counts = (
         select(
             PaperQuestion.paper_id.label("paper_id"),
@@ -89,6 +91,7 @@ async def list_papers(
 
 
 async def paper_detail(db, paper_id: uuid.UUID):
+    """返回试卷详情（含题目数量）。"""
     paper = await paper_or_404(db, paper_id)
     question_count = await db.scalar(
         select(func.count(PaperQuestion.id)).where(PaperQuestion.paper_id == paper.id)
@@ -97,6 +100,7 @@ async def paper_detail(db, paper_id: uuid.UUID):
 
 
 async def paper_questions(db, paper_id: uuid.UUID):
+    """返回试卷的题目列表及其与候选题的关联。"""
     await paper_or_404(db, paper_id)
     rows = (
         await db.execute(
@@ -136,6 +140,7 @@ async def paper_questions(db, paper_id: uuid.UUID):
 
 
 async def processing_history(db, paper_id: uuid.UUID):
+    """返回试卷的导入任务处理历史。"""
     paper = await paper_or_404(db, paper_id)
     jobs = (
         await db.scalars(
@@ -165,6 +170,7 @@ async def processing_history(db, paper_id: uuid.UUID):
 
 
 async def paper_audit_events(db, paper_id: uuid.UUID):
+    """返回与试卷相关的审计事件列表。"""
     await paper_or_404(db, paper_id)
     events = (
         await db.scalars(
@@ -197,6 +203,7 @@ async def paper_audit_events(db, paper_id: uuid.UUID):
 
 
 def serialize_paper(paper: Paper, *, detail=False, question_count=0):
+    """把试卷序列化为接口返回结构，可选附带详情字段。"""
     result = {
         "id": paper.id,
         "paper_title": paper.paper_title,
@@ -229,6 +236,7 @@ def serialize_paper(paper: Paper, *, detail=False, question_count=0):
 
 
 def source_citation(paper: Paper) -> str | None:
+    """由年份、地区与考试类型拼出试卷来源说明，无内容时返回 None。"""
     parts = []
     if paper.exam_year is not None:
         parts.append(f"{paper.exam_year}年")

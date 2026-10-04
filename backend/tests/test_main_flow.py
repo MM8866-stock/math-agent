@@ -51,6 +51,7 @@ async def _paper(db_session, *, title, succeeded):
 
 @pytest.mark.asyncio
 async def test_paper_library_lists_only_successful_imports(client, db_session):
+    """校验试卷库只列出导入成功的试卷。"""
     ready = await _paper(db_session, title=f"已成功-{uuid.uuid4().hex[:8]}", succeeded=True)
     pending = await _paper(db_session, title=f"未完成-{uuid.uuid4().hex[:8]}", succeeded=False)
 
@@ -64,6 +65,7 @@ async def test_paper_library_lists_only_successful_imports(client, db_session):
 
 @pytest.mark.asyncio
 async def test_batch_delete_removes_selected_papers_and_reports_missing(client, db_session):
+    """校验批量删除试卷并逐条报告不存在的 ID。"""
     first = await _paper(db_session, title=f"批量甲-{uuid.uuid4().hex[:8]}", succeeded=True)
     second = await _paper(db_session, title=f"批量乙-{uuid.uuid4().hex[:8]}", succeeded=True)
     missing = uuid.uuid4()
@@ -86,6 +88,7 @@ async def test_batch_delete_removes_selected_papers_and_reports_missing(client, 
 
 @pytest.mark.asyncio
 async def test_new_import_requires_enabled_split_model(db_session):
+    """校验新建导入要求切题模型已启用，否则报 SPLIT_MODEL_UNAVAILABLE。"""
     with pytest.raises(BusinessError) as missing:
         await require_active_split_model(db_session)
     assert missing.value.code is ErrorCode.SPLIT_MODEL_UNAVAILABLE
@@ -139,6 +142,7 @@ async def test_new_import_requires_enabled_split_model(db_session):
 
 
 def test_split_text_keeps_labeled_answer_and_solution():
+    """校验带标签的答案与解析被正确提取，无标签时为 None。"""
     answer, solution = extract_answer_solution(
         "1. 求解 2x+3=7。\n【答案】x=2\n【解析】移项后得到 2x=4。"
     )

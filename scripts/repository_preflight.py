@@ -232,6 +232,7 @@ _SKIP_DIR_PARTS = frozenset(
 
 @dataclass(frozen=True)
 class Finding:
+    """一条预检发现：命中的规则名与被跟踪文件路径。"""
     rule: str
     path: str
 
@@ -449,6 +450,7 @@ def collect_findings(
 
 
 def format_report(findings: list[Finding]) -> str:
+    """把发现列表格式化成 PASS/FAIL 摘要文本，只含规则名与路径。"""
     if not findings:
         return "repository_preflight: PASS (0 findings)\n"
     lines = [f"repository_preflight: FAIL ({len(findings)} findings)"]
@@ -458,6 +460,7 @@ def format_report(findings: list[Finding]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """解析 --root 参数，扫描仓库并输出报告；有发现返回 1，否则返回 0。"""
     parser = argparse.ArgumentParser(
         description="Scan tracked files for secrets without printing match values."
     )

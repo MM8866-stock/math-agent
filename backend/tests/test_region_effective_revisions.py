@@ -8,6 +8,7 @@ from app.services.imports.question_regions import parse_region_manifest
 
 
 def leaf(block_id, rect, text="1.", kind="text", page=1, order=0):
+    """构造带页码、坐标与阅读顺序的块输入。"""
     return {
         "id": block_id, "page_no": page, "rect": rect, "text": text, "kind": kind,
         "image": kind != "text", "column": 0, "zone": 0, "reading_order": order, "label_input": True,
@@ -15,6 +16,7 @@ def leaf(block_id, rect, text="1.", kind="text", page=1, order=0):
 
 
 def labelled(blocks, questions, rows, shared=None):
+    """把块、题目与共享材料声明拼成 v3 标签输入，并返回生成的区域清单。"""
     payload = {
         "schema_version": "question-block-labels-v3",
         "questions": questions,
@@ -25,6 +27,7 @@ def labelled(blocks, questions, rows, shared=None):
 
 
 def question(key, number="1", section="s1", shared_keys=None):
+    """构造题目条目，可指定题号、小节与引用的共享材料键。"""
     row = {"question_key": key, "question_no": number, "section_key": section}
     if shared_keys:
         row["shared_material_keys"] = shared_keys
@@ -32,6 +35,7 @@ def question(key, number="1", section="s1", shared_keys=None):
 
 
 def block(block_id, owner, key, role):
+    """构造块归属条目。"""
     return {"block_id": block_id, "owner_type": owner, "owner_key": key, "role": role}
 
 
@@ -59,6 +63,7 @@ SHARED_MANUAL_REGION = {
 
 
 def test_manual_rect_is_kept_across_recompute():
+    """验证人工改过的裁剪框与来源在重算后保留，且再次重算仍有效。"""
     blocks = [leaf("a", [60, 100, 400, 160], "1.")]
     manifest, extras = labelled(
         blocks, [question("q0001")], [block("a", "question", "q0001", "question_start")],
@@ -82,6 +87,7 @@ def test_manual_rect_is_kept_across_recompute():
 
 
 def test_part_order_is_kept():
+    """验证人工调整的片段顺序与片段编号在重算后保留。"""
     blocks = [
         leaf("a", [60, 100, 800, 160], "1.", order=1),
         leaf("g", [700, 400, 900, 520], "", kind="figure", order=3),
@@ -108,6 +114,7 @@ def test_part_order_is_kept():
 
 
 def test_shared_manual_box_syncs_every_question_copy():
+    """验证共享材料的人工框同步到每个引用题目的副本，且清单有效。"""
     blocks = [
         leaf("m", [60, 40, 800, 90], "stem", order=1),
         leaf("a", [60, 140, 400, 200], "1.", order=2),
@@ -147,6 +154,7 @@ def test_shared_manual_box_syncs_every_question_copy():
 
 
 def test_shared_copy_mismatch_is_rejected():
+    """验证共享材料副本与主记录不一致时判为无效并给出硬错误。"""
     canonical = [10, 10, 200, 80]
     copy_rect = [10, 10, 200, 120]
     parsed = parse_region_manifest({
@@ -199,6 +207,7 @@ def test_shared_copy_mismatch_is_rejected():
 
 
 def test_manual_split_of_multi_question_atom_keeps_the_source_block():
+    """验证把一个块拆成两题时保留来源块引用，并各自生成片段。"""
     blocks = [leaf("atom", [60, 100, 700, 300], "1. 上题 2. 下题")]
     blocks[0]["reason_code"] = "multi_question_atom"
     manifest, extras = labelled(
@@ -237,6 +246,7 @@ def test_manual_split_of_multi_question_atom_keeps_the_source_block():
 
 
 def test_deleted_question_leaves_an_undisposed_block_unconfirmed():
+    """验证删掉题目后遗留的块判为未处置，清单不能确认。"""
     blocks = [
         leaf("a", [60, 100, 400, 160], "1.", order=1),
         leaf("b", [60, 400, 400, 460], "2.", order=2),
@@ -256,6 +266,7 @@ def test_deleted_question_leaves_an_undisposed_block_unconfirmed():
 
 
 def test_answer_and_solution_choices_are_preserved_separately():
+    """验证答案与解析的选择状态各自保留，状态与片段不一致时报错。"""
     blocks = [
         leaf("a", [60, 100, 400, 160], "1.", order=1),
         leaf("ans", [60, 400, 400, 460], "A", order=2),
@@ -295,6 +306,7 @@ def test_answer_and_solution_choices_are_preserved_separately():
 
 
 def test_reviewed_or_material_role_cannot_hide_exclusive_content():
+    """验证已复核标记或改成材料角色都无法隐藏独占内容，仍报硬错误。"""
     blocks = [
         leaf("a", [60, 100, 400, 160], "1.", order=1),
         leaf("b", [60, 220, 400, 280], "2.", order=2),
@@ -336,6 +348,7 @@ def test_reviewed_or_material_role_cannot_hide_exclusive_content():
 
 
 def test_hard_diagnostics_and_empty_manifest_cannot_be_confirmed():
+    """验证缺失标签、未知覆盖项与空清单都产生硬错误且不能确认。"""
     blocks = [leaf("a", [60, 100, 400, 160], "1."), leaf("b", [60, 180, 400, 240], "body")]
     manifest, extras = labelled(
         blocks,
@@ -364,6 +377,7 @@ def test_hard_diagnostics_and_empty_manifest_cannot_be_confirmed():
 
 
 def test_manual_question_for_a_missed_region_needs_no_replaced_block():
+    """验证为漏检区域人工补题无需替换原块，覆盖后未归属警告随之消失。"""
     blocks = [
         leaf("a", [60, 100, 400, 160], "1.", order=1),
         leaf("missed", [60, 320, 700, 480], "3. 漏检整题", order=2),
@@ -439,6 +453,7 @@ def _stray_start_case():
 
 
 def test_start_crossing_another_question_is_flagged():
+    """验证题目起点跨到另一题上方时给出题目交错的警告。"""
     (manifest, extras), _blocks = _stray_start_case()
     flagged = [item for item in extras["diagnostics"] if item["code"] == "question_interleaved"]
     assert [item["question_keys"] for item in flagged] == [["q0002"]]
@@ -446,6 +461,7 @@ def test_start_crossing_another_question_is_flagged():
 
 
 def test_deleting_leading_parts_with_suppressed_blocks_recomputes_cleanly():
+    """验证删掉前导片段并抑制对应块后重算干净，编号仍唯一。"""
     (manifest, extras), blocks = _stray_start_case()
     previous = copy.deepcopy(manifest)
     row = manifest["questions"][1]
@@ -466,6 +482,7 @@ def test_deleting_leading_parts_with_suppressed_blocks_recomputes_cleanly():
 
 
 def test_recompute_keeps_uncovered_option_when_old_parts_merge():
+    """验证旧片段合并后，未被覆盖的选项仍被保留且不报未归属。"""
     blocks = [
         leaf("a", [60, 100, 200, 130], "A", order=1),
         leaf("b", [60, 220, 200, 250], "B", order=2),
@@ -494,6 +511,7 @@ def test_recompute_keeps_uncovered_option_when_old_parts_merge():
 
 
 def test_recompute_assigns_unique_part_ids_when_a_block_is_inserted_between_parts():
+    """验证片段之间插入新块后重算仍分配唯一且连续的片段编号。"""
     blocks = [
         leaf("a", [60, 100, 200, 130], "1.", order=1),
         leaf("x", [60, 260, 200, 290], "inserted", order=2),

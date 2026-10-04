@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_import_file_api.py）。"""
+
 import asyncio
 import hashlib
 import io
@@ -81,6 +83,7 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
     tmp_path,
     monkeypatch,
 ):
+    """确认上传 PDF 后文件、试卷、批次、任务与落盘文件关系完整，且存储键为相对路径。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     content = _pdf("complete-relationships")
 
@@ -146,6 +149,7 @@ async def test_new_pdf_upload_dispatches_the_import_pipeline_once(
     tmp_path,
     monkeypatch,
 ):
+    """确认新 PDF 上传只派发一次导入流水线任务。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     dispatched: list[str] = []
     monkeypatch.setattr(
@@ -169,6 +173,7 @@ async def test_duplicate_pdf_upload_does_not_dispatch_a_second_pipeline(
     tmp_path,
     monkeypatch,
 ):
+    """确认重复 PDF 上传返回 200 标记 duplicate 且不再派发流水线。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     dispatched: list[str] = []
     monkeypatch.setattr(
@@ -195,6 +200,7 @@ async def test_pdf_upload_accepts_custom_title_and_structured_fields(
     tmp_path,
     monkeypatch,
 ):
+    """确认上传可写入自定义标题与学段、年级、学期、年份、地区、考试类型等结构化字段。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
 
     response = await _upload(
@@ -230,6 +236,7 @@ async def test_same_local_hash_creates_skip_job_without_second_file_or_paper(
     tmp_path,
     monkeypatch,
 ):
+    """确认同哈希的本地重复上传只新增跳过任务与批次，不重复落文件或试卷。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     content = _pdf("duplicate")
     baseline = await _counts(db_session)
@@ -273,6 +280,7 @@ async def test_duplicate_cleanup_failure_creates_no_batch_job_or_audit(
     tmp_path,
     monkeypatch,
 ):
+    """确认重复清理失败时返回 STORAGE_CLEANUP_FAILED 且不新增批次、任务与审计。"""
     from app.services.imports import submission
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
@@ -302,6 +310,7 @@ async def test_concurrent_duplicate_cleanup_failure_commits_only_new_import(
     tmp_path,
     monkeypatch,
 ):
+    """确认并发场景下重复清理失败只提交新导入的一条批次、任务与审计记录。"""
     from app.database import get_async_session
     from app.main import app
     from app.services.imports import submission
@@ -376,6 +385,7 @@ async def test_concurrent_same_hash_is_protected_by_database_unique_constraint(
     tmp_path,
     monkeypatch,
 ):
+    """确认并发同哈希上传由数据库唯一约束兜底，只保留一份试卷与一个文件。"""
     from app.database import get_async_session
     from app.main import app
 
@@ -457,6 +467,7 @@ async def test_invalid_pdf_creates_no_business_rows(
     content,
     expected_code,
 ):
+    """确认文件名、MIME 或内容非法的上传返回 415 对应错误码且不落库不落盘。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     baseline = await _counts(db_session)
 
@@ -480,6 +491,7 @@ async def test_path_traversal_is_sanitized_and_never_used_as_storage_path(
     tmp_path,
     monkeypatch,
 ):
+    """确认带路径穿越的文件名被清洗，存储键不含原始文件名且始终位于存储根目录内。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
 
     response = await _upload(
@@ -508,6 +520,7 @@ async def test_symlinked_storage_directories_are_rejected_without_writing_outsid
     monkeypatch,
     symlink_target,
 ):
+    """确认存储根或 uploads 目录是符号链接时上传失败且不写入链接目标。"""
     outside = tmp_path / "outside"
     outside.mkdir()
     sentinel = outside / "sentinel.txt"
@@ -538,6 +551,7 @@ async def test_preexisting_staging_symlink_is_not_followed_or_overwritten(
     tmp_path,
     monkeypatch,
 ):
+    """确认已存在的暂存符号链接不会被跟随或覆盖，保存上传时直接报错。"""
     from app.services.imports import files as import_files
 
     fixed_id = "11111111-1111-1111-1111-111111111111"
@@ -564,6 +578,7 @@ async def test_preexisting_staging_symlink_is_not_followed_or_overwritten(
 
 @pytest.mark.asyncio
 async def test_slow_disk_write_does_not_block_event_loop(tmp_path, monkeypatch):
+    """确认分块写盘在线程中执行，慢磁盘写入不阻塞事件循环。"""
     from app.services.imports import files as import_files
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
@@ -601,6 +616,7 @@ async def test_oversized_stream_stops_reading_and_removes_partial_file(
     tmp_path,
     monkeypatch,
 ):
+    """确认超限流提前停止读取、报 FILE_TOO_LARGE 并清理已写入的部分文件。"""
     from app.services.imports.files import save_pdf_upload
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
@@ -623,6 +639,7 @@ async def test_database_failure_removes_unreferenced_physical_file(
     tmp_path,
     monkeypatch,
 ):
+    """确认落库失败时返回 500、回滚业务行并删除未被引用的物理文件。"""
     from app.services.imports import submission
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
@@ -647,6 +664,7 @@ async def test_commit_failure_removes_unreferenced_physical_file(
     tmp_path,
     monkeypatch,
 ):
+    """确认提交失败时返回 500、回滚业务行并删除未被引用的物理文件。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     baseline = await _counts(db_session)
     session_type = type(db_session)
@@ -679,6 +697,7 @@ async def test_anonymous_upload_is_rejected_without_side_effects(
     tmp_path,
     monkeypatch,
 ):
+    """确认未认证上传返回 401 且不落库、不创建存储目录。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     baseline = await _counts(db_session)
 
@@ -699,6 +718,7 @@ async def test_upload_and_duplicate_skip_are_audited_without_pdf_body(
     tmp_path,
     monkeypatch,
 ):
+    """确认上传与重复跳过都写审计，且审计与响应中不含 PDF 正文、存储路径和存储键。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     content = _pdf("audit")
     first = await _upload(unauthenticated_client, content=content)

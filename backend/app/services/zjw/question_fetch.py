@@ -21,6 +21,7 @@ IMAGE_HOSTS = frozenset({PAGE_HOST, ANSWER_IMAGE_HOST, *STATIC_ASSET_HOSTS})
 
 
 class ZjwQuestionFetchError(RuntimeError):
+    """组卷网题目抓取失败异常，携带错误码。"""
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
@@ -64,6 +65,7 @@ class QuestionFetcher:
         self.answer_base = None
 
     def fetch_html(self, url, header):
+        """抓取题目页 HTML。"""
         return run_fetch(self._html(url, header))
 
     async def _html(self, url, header):
@@ -81,10 +83,12 @@ class QuestionFetcher:
 
     def fetch_image(self, url, header):
         # Never forward page authorization to a CDN, including signed answers.
+        """抓取题目图片字节，仅对同站地址附带 Cookie。"""
         return run_fetch(fetch_image(url, cookie_header=header if urlsplit(url).hostname == PAGE_HOST else None,
                                      transport=self.transport, resolver=self.resolver))
 
     def fetch_answer(self, detail_url, html, header):
+        """抓取并解析题目答案页。"""
         return run_fetch(self._answer(detail_url, html, header))
 
     async def _answer(self, detail_url, html, header):
@@ -132,10 +136,12 @@ class QuestionFetcher:
 
 
 async def fetch_html(url, *, cookie_header=None, transport=None, resolver=None):
+    """新建抓取器并抓取题目页 HTML。"""
     return await QuestionFetcher(transport=transport, resolver=resolver)._html(url, cookie_header)
 
 
 async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None):
+    """抓取图片字节并校验响应类型确实是图片。"""
     body, content_type = await _request(url, cookie_header=cookie_header, kind="image", transport=transport, resolver=resolver)
     if not content_type.startswith("image/"):
         raise ZjwQuestionFetchError("unexpected_content")
@@ -184,4 +190,5 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
 
 
 def run_fetch(awaitable):
+    """在同步上下文中执行异步抓取任务。"""
     return asyncio.run(awaitable)

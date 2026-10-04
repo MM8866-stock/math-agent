@@ -61,6 +61,7 @@ WINDOW_LEASE_SECONDS = 120
 
 @dataclass(frozen=True)
 class LlmSplitAttempt:
+    """一次 LLM 切题尝试：来源、配置、配置摘要与引用令牌。"""
     source: rule._Attempt
     config: object
     config_hash: str
@@ -298,6 +299,7 @@ class _WindowAdmission(DatabaseLlmExecutionAdmission):
         self.attempt, self.window = attempt, window
 
     async def load_target(self, snapshot, *, use_fallback):
+        """加载模型目标前校验窗口围栏仍有效，失效则拒绝。"""
         async with self._session_factory() as db:
             await db.run_sync(
                 lambda session: _guard(
@@ -609,6 +611,7 @@ def _verify_source_files(attempt):
 
 
 def run_llm_split(db, job_id, *, version=None):
+    """按窗口依次执行 LLM 切题并在全部完成后原子落库，失败时记录任务错误。"""
     attempt = None
     try:
         attempt = _claim(db, job_id, version)

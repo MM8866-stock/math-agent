@@ -1,0 +1,70 @@
+syntax = "proto3";
+package mathagent.python_capabilities.v1;
+option java_package = "com.mathagent.contracts.pythoncapabilities.v1";
+option java_multiple_files = true;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// S1 only: no write/control methods, credentials or caller-supplied roles.
+service PythonCapabilitiesV1 {
+  rpc ListImportJobs(ListImportJobsRequest) returns (ListImportJobsResponse);
+  rpc GetImportJob(JobKey) returns (ImportJobView);
+}
+message JobKey { string job_id = 1; }
+message ListImportJobsRequest {
+  optional string status = 1;
+  optional string source = 2;
+  optional string title = 3;
+  optional int32 page = 4;
+  optional int32 page_size = 5;
+}
+message NullableString {
+  oneof state { string value = 1; google.protobuf.NullValue null_value = 2; }
+}
+message NullableTimestamp {
+  oneof state { google.protobuf.Timestamp value = 1; google.protobuf.NullValue null_value = 2; }
+}
+// Bounded JSON transition. Value is used only when no integer would lose precision.
+// Otherwise the entire value uses canonical UTF-8 JSON (never converted to double).
+// Max depth 32, 10000 nodes, 256 KiB; no NaN/Infinity or duplicate object keys.
+message JsonValue {
+  oneof encoding { google.protobuf.Value value = 1; bytes canonical_json = 2; }
+}
+message ImportJobView {
+  optional string id = 1;
+  NullableString batch_id = 2;
+  optional string paper_id = 3;
+  optional string paper_title = 4;
+  NullableString source = 5;
+  optional string status = 6;
+  NullableString stage = 7;
+  optional double progress = 8;
+  NullableString error_code = 9;
+  NullableTimestamp created_at = 10;
+  NullableTimestamp started_at = 11;
+  NullableTimestamp finished_at = 12;
+  optional int64 retry_count = 13;
+  optional bool cancel_requested = 14;
+  JsonValue stage_states = 15;
+  NullableString recognition_mode = 16;
+  optional string pipeline_version = 17;
+  optional string review_mode = 18;
+  NullableString source_edition = 19;
+  optional bool recognition_evaluation = 20;
+}
+message ImportJobs { repeated ImportJobView values = 1; }
+message ListImportJobsResponse {
+  ImportJobs items = 1;
+  optional int64 total = 2;
+  optional int32 page = 3;
+  optional int32 page_size = 4;
+}
+// Trailer mathagent-error-bin; no http_status. Transport must match code matrix.
+message BusinessErrorDetail {
+  uint32 version = 1;
+  string code = 2;
+  string message = 3;
+  JsonValue details = 4;
+  NullableString request_id = 5;
+}

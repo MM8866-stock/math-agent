@@ -16,6 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 files、question_drafts、questions 增加去重哈希列并建立索引。"""
     op.add_column("files", sa.Column("content_hash", sa.String(length=64), nullable=True))
     op.add_column("question_drafts", sa.Column("stem_hash", sa.String(length=64), nullable=True))
     op.add_column("question_drafts", sa.Column("content_hash", sa.String(length=64), nullable=True))
@@ -27,6 +28,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除上述三个哈希索引与对应的哈希列。"""
     op.drop_index("idx_questions_hashes", table_name="questions")
     op.drop_index("idx_drafts_hashes", table_name="question_drafts")
     op.drop_index("idx_files_content_hash", table_name="files")

@@ -75,6 +75,7 @@ def run_zjw_question_extract(db: Session, job_id: uuid.UUID, *, extractor=None, 
 
 
 def answer_image_urls(html: str, page_url: str) -> list[str]:
+    """从答案页 HTML 中提取答案与解析配图的绝对地址。"""
     soup = BeautifulSoup(html or "", "html.parser")
     nodes = []
     for selector in (".item.answer img", ".item.analysis img", ".item.analyze img", ".exam-item__opt .answer img", ".exam-item__opt .analysis img"):
@@ -91,6 +92,7 @@ def answer_image_urls(html: str, page_url: str) -> list[str]:
 
 
 def merge_pngs(images: list[bytes]) -> bytes:
+    """把多张答案 PNG 纵向拼接为一张，输入或结果非法时抛可重试错误。"""
     if not images or any(not item.startswith(_PNG) or len(item) > MAX_ASSET_BYTES for item in images):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "答案图片无效", retryable=True)
     if len(images) == 1:
@@ -278,6 +280,7 @@ def _bundle(question, parts, assets, answer_state, solution_state) -> dict:
 
 
 def zjw_bundle_hash(bundle: dict) -> str:
+    """按材料关键字段计算组卷网题包摘要，用于判断材料是否变化。"""
     return hashlib.sha256(_canonical({
         "source_type": "zjw_question", "question_key": bundle["question_key"],
         "question_no": bundle.get("question_no"),
@@ -551,6 +554,7 @@ def _persist_png(db, job, content: bytes, *, version: str, metadata: dict, artif
 
 
 def read_zjw_part_bytes(db: Session, job: ImportJob, bundle: dict, part_id: str, *, figure: bool = False) -> bytes:
+    """读取并校验题包片段或配图的图片字节、归属与摘要。"""
     id_field = "figure_id" if figure else "part_id"
     parts = [part for part in bundle.get("figure_assets" if figure else "parts") or [] if isinstance(part, dict)]
     selected = next((part for part in parts if part.get(id_field) == part_id), None)
@@ -704,6 +708,7 @@ def _fetch_image(fetcher, url: str, jar: ZjwCookieJar | None) -> bytes:
 
 
 def normalize_png(content: bytes) -> bytes:
+    """把图片（含 SVG）规范化为受限尺寸的 PNG，失败时抛素材不可用。"""
     try:
         if not isinstance(content, bytes) or len(content) > MAX_ASSET_BYTES:
             raise ValueError
@@ -748,6 +753,7 @@ def _pause(policy, sleeper, *, first: bool) -> None:
 
 
 def time_sleep(seconds: int) -> None:
+    """同步睡眠指定秒数。"""
     import time
 
     time.sleep(seconds)

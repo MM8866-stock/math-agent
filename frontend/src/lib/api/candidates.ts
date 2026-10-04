@@ -1,4 +1,7 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/candidates.ts）。
+/**
+ * 模块职责：审核候选项的接口封装（列表、批量操作、审核上下文与通过/关联/驳回）。
+ */
 
 import { api, definedParams } from './client'
 import type {
@@ -14,6 +17,7 @@ import type {
 } from './types'
 
 
+/** 分页查询待审核候选项，默认第 1 页 20 条。 */
 export async function listReviews(params: ReviewListParams = {}) {
   const { data } = await api.get<PaginatedResponse<ReviewItemDto>>('/reviews', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
@@ -21,6 +25,7 @@ export async function listReviews(params: ReviewListParams = {}) {
   return data
 }
 
+/** 批量执行审核动作，返回动作类型与实际处理条数。 */
 export async function batchReviews(payload: ReviewBatchDto) {
   const { data } = await api.post<{ action: ReviewBatchDto['action']; processed: number }>(
     '/reviews/batch',
@@ -29,6 +34,7 @@ export async function batchReviews(payload: ReviewBatchDto) {
   return data
 }
 
+/** 获取候选项的审核上下文（原始题面、证据与来源材料）。 */
 export async function getReviewContext(candidateId: string) {
   const { data } = await api.get<ReviewContextDto>(
     `/question-candidates/${candidateId}/review-context`,
@@ -36,6 +42,7 @@ export async function getReviewContext(candidateId: string) {
   return data
 }
 
+/** 局部更新候选项字段，返回更新后的候选项。 */
 export async function updateCandidate(candidateId: string, payload: CandidatePatchDto) {
   const { data } = await api.patch<CandidateDto>(
     `/question-candidates/${candidateId}`,
@@ -44,6 +51,7 @@ export async function updateCandidate(candidateId: string, payload: CandidatePat
   return data
 }
 
+/** 通过候选项并落库为正式题目，返回生成的题目。 */
 export async function approveCandidate(candidateId: string, payload: ReviewActionDto) {
   const { data } = await api.post<ReviewQuestionDto>(
     `/question-candidates/${candidateId}/approve`,
@@ -52,6 +60,7 @@ export async function approveCandidate(candidateId: string, payload: ReviewActio
   return data
 }
 
+/** 把候选项关联到已有题目（判定为重复题），返回更新后的候选项。 */
 export async function linkDuplicateCandidate(
   candidateId: string,
   payload: ReviewActionDto & { question_id: string },
@@ -63,6 +72,7 @@ export async function linkDuplicateCandidate(
   return data
 }
 
+/** 驳回候选项并记录原因，返回更新后的候选项。 */
 export async function rejectCandidate(
   candidateId: string,
   payload: ReviewActionDto & { reason: string },

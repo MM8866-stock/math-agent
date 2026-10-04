@@ -93,6 +93,7 @@ class ZjwPlaywrightPaperRunner:
         viewport: dict,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> PaperRenderScriptReport:
+        """调用 Node/Playwright 脚本把 HTML 渲染为 PDF，取消或超时抛渲染错误。"""
         command = [
             "node",
             str(self.script_path),

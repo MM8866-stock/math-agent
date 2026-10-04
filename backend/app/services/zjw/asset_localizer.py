@@ -76,6 +76,7 @@ class _BatchBudget:
         self._received = 0
 
     def reserve(self, wanted: int) -> int:
+        """预留内联资源预算，预算耗尽时抛错并返回实际获批字节数。"""
         available = self._limit - self._received - self._reserved
         if available <= 0:
             raise _InlineBudgetExceeded("inline asset total budget exceeded")
@@ -84,11 +85,13 @@ class _BatchBudget:
         return granted
 
     def settle(self, granted: int, received: int) -> None:
+        """结算预留：把预留量转为实际接收字节数。"""
         self._reserved -= granted
         self._received += received
 
     @property
     def received_bytes(self) -> int:
+        """返回已接收的内联资源字节数。"""
         return self._received
 
 

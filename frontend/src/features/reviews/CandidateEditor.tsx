@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/CandidateEditor.tsx）。
+/**
+ * 模块职责：候选题的编辑与审核操作面板（保存、通过、判重、驳回与下一题）。
+ */
 
 'use client'
 
@@ -13,6 +16,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { probeImageDecodes } from './sourceReview'
 import { QuestionSourceField } from './QuestionSourceField'
 
+/** 候选题编辑草稿：题型、题干、选项、答案、解析与配图。 */
 export interface CandidateDraft {
   questionType: string
   stem: string
@@ -40,6 +44,7 @@ interface CandidateEditorProps {
 
 const OPTION_LABELS = 'ABCDEFGH'
 
+/** 渲染候选题编辑器与审核按钮；不满足提交条件时给出阻塞原因。 */
 export function CandidateEditor({
   context,
   draft,

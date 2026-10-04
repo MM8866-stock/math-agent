@@ -50,6 +50,7 @@ class CallAttemptRecord:
 
 @dataclass(frozen=True)
 class CallOutcomeRecord:
+    """一次逻辑调用的最终结果记录：状态、耗时与错误信息。"""
     logical_call_id: uuid.UUID
     purpose: str
     model: str
@@ -104,6 +105,7 @@ class CallTelemetryContext:
         token_usage: int | None,
         usage_estimated: bool,
     ) -> CallAttemptRecord:
+        """记录一次调用尝试并返回记录，字段校验失败时抛错。"""
         record = CallAttemptRecord(
             logical_call_id=self.logical_call_id,
             attempt_id=attempt_id,
@@ -125,6 +127,7 @@ class CallTelemetryContext:
         return record
 
     def finish(self, *, status: str, duration_ms: int, error_code: str | None = None) -> None:
+        """记录逻辑调用的最终结果，重复设置不同结果时抛错。"""
         record = CallOutcomeRecord(
             logical_call_id=self.logical_call_id, purpose=self.purpose, model=self.model,
             operation=self.operation, status=status, duration_ms=duration_ms,
@@ -294,6 +297,7 @@ def _validate_outcome(record: CallOutcomeRecord) -> None:
 
 
 async def record_outcome(db: AsyncSession, record: CallOutcomeRecord) -> ModelCallOutcome:
+    """把逻辑调用结果写入数据库，同 ID 内容不同时抛幂等冲突。"""
     _validate_outcome(record)
     values = asdict(record)
     try:

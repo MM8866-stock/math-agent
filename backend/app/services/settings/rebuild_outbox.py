@@ -17,12 +17,14 @@ DEFAULT_LEASE_SECONDS = 60
 
 @dataclass(frozen=True)
 class OutboxClaim:
+    """一次 outbox 认领：记录 ID、重建 ID 与认领令牌。"""
     id: uuid.UUID
     rebuild_id: uuid.UUID
     claim_token: uuid.UUID
 
 
 def utcnow() -> datetime:
+    """返回当前 UTC 时间。"""
     return datetime.now(timezone.utc)
 
 
@@ -32,6 +34,7 @@ def enqueue_rebuild_outbox(
     rebuild_id: uuid.UUID,
     event_type: str = DISPATCH_EVENT,
 ) -> ModelHubOutbox:
+    """写入重建 outbox 事件，同类型事件已存在时直接复用。"""
     existing = db.scalar(
         select(ModelHubOutbox).where(
             ModelHubOutbox.rebuild_id == rebuild_id,
@@ -100,6 +103,7 @@ def claim_rebuild_outbox(
     now: datetime | None = None,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
 ) -> OutboxClaim | None:
+    """认领一条待发送 outbox 记录并设置租约，无可认领记录时返回 None。"""
     current = now or utcnow()
     row = db.scalar(
         select(ModelHubOutbox)
@@ -146,6 +150,7 @@ def mark_rebuild_outbox_sent(
     claim_token: uuid.UUID,
     now: datetime | None = None,
 ) -> bool:
+    """把 outbox 记录标记为已发送，令牌或状态不符时回滚并返回 False。"""
     current = now or utcnow()
     row = db.scalar(
         select(ModelHubOutbox)
@@ -171,6 +176,7 @@ def drain_rebuild_outbox(
     limit: int = 100,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
 ) -> int:
+    """批量认领并派发 outbox 事件，返回成功发送的条数。"""
     current = now or utcnow()
     sent = 0
     for _ in range(limit):

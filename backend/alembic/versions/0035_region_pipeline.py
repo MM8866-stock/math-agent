@@ -21,6 +21,7 @@ _STAGE_VALUES = (
 
 
 def upgrade() -> None:
+    """给 import_job_status_enum 增加 awaiting_region_review、给 import_job_stage_enum 增加裁剪流水线四个阶段取值，并把 import_jobs 运行中唯一索引扩展到该状态。"""
     with op.get_context().autocommit_block():
         op.execute(
             "ALTER TYPE import_job_status_enum "
@@ -47,6 +48,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """恢复 import_jobs 运行中唯一索引只覆盖 queued/running。"""
     op.drop_index(
         "uq_import_jobs_one_running_per_paper",
         table_name="import_jobs",

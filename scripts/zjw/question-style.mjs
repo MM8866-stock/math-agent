@@ -1,3 +1,4 @@
+// 组卷网题目预览的样式表：只有选项布局的单元格去掉边框，嵌套的数学数据表保留边框。
 // Only option-layout cells lose their borders; nested mathematical data tables keep theirs.
 export const questionStylesheet = `<style>
   body { margin: 0; background: white; color: black; }

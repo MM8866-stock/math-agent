@@ -61,6 +61,7 @@ from tests.mineru_region_fixtures import (
 
 @pytest.fixture
 def sessions(clean_business_tables):
+    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -72,6 +73,7 @@ def sessions(clean_business_tables):
 def test_visual_pipeline_keeps_old_relations_until_every_review(
     sessions, tmp_path, monkeypatch
 ):
+    """校验视觉流水线在两次审核全部完成前保留旧的题目关联。"""
     gateway = RecordingGateway()
     install_gateway(monkeypatch, gateway)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
@@ -179,6 +181,7 @@ def test_visual_pipeline_keeps_old_relations_until_every_review(
 def test_reopen_reuses_same_material_and_rejects_stale_confirmation(
     sessions, tmp_path, monkeypatch
 ):
+    """校验重新打开复用同一素材，且过期确认被拒绝。"""
     gateway = RecordingGateway()
     install_gateway(monkeypatch, gateway)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
@@ -308,6 +311,7 @@ def test_reopen_reuses_same_material_and_rejects_stale_confirmation(
 def test_tampered_confirmed_png_is_rejected_instead_of_recropped(
     sessions, tmp_path, monkeypatch
 ):
+    """校验被篡改的已确认 PNG 会被拒绝而不是重新裁剪。"""
     gateway = RecordingGateway()
     install_gateway(monkeypatch, gateway)
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")

@@ -54,29 +54,35 @@ FIVE_DECIMAL_VALUES = {
 
 
 class FakeProviderResolver:
+    """解析器替身：始终返回构造时给定的地址列表。"""
     def __init__(self, addresses: list[str]):
         self.addresses = addresses
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """返回构造时给定的地址列表。"""
         return tuple(self.addresses)
 
 
 class SequencedProviderResolver:
+    """按调用次序分批返回地址的解析器替身，用于模拟 DNS 结果变化。"""
     def __init__(self, address_batches: list[list[str]]):
         self.address_batches = address_batches
         self.calls = 0
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """返回下一批地址并累计调用次数。"""
         addresses = self.address_batches[self.calls]
         self.calls += 1
         return tuple(addresses)
 
 
 class HangingProviderResolver:
+    """永不返回的解析器替身，用于制造挂起并观测超时。"""
     def __init__(self):
         self.started = asyncio.Event()
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """标记已开始解析后永久等待，不返回结果。"""
         self.started.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
@@ -93,6 +99,7 @@ def _policy_update(version: int, **overrides) -> dict:
 
 @pytest_asyncio.fixture(autouse=True)
 async def clean_settings_tables(setup_database):
+    """自动生效的夹具：用例前后清空审核策略、模型供应商与审计等表。"""
     async with TestSessionLocal() as session:
         await session.execute(delete(AuditEvent))
         await session.execute(delete(EmbeddingRebuildJob))
@@ -112,6 +119,7 @@ async def clean_settings_tables(setup_database):
 
 @pytest_asyncio.fixture
 async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
+    """提供关闭认证旁路并注入假网关的测试 HTTP 客户端，结束后清理依赖覆盖。"""
     from app.main import app
     from app.services.settings.model_providers import (
         ModelProviderHttpGateway,
@@ -154,6 +162,7 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
 
 @pytest.mark.asyncio
 async def test_admin_first_get_persists_default_review_policy(http_client):
+    """验证管理员首次读取会落库默认审核策略。"""
     response = await http_client.get(
         "/api/v1/settings/review-policy",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -171,6 +180,7 @@ async def test_admin_first_get_persists_default_review_policy(http_client):
 
 @pytest.mark.asyncio
 async def test_admin_put_creates_version_two_and_preserves_history(http_client):
+    """验证管理员更新策略生成第二版并保留历史版本。"""
     headers = _authorization(ADMIN_ID, "admin")
 
     response = await http_client.put(
@@ -193,6 +203,7 @@ async def test_admin_put_creates_version_two_and_preserves_history(http_client):
 
 @pytest.mark.asyncio
 async def test_put_with_stale_version_returns_409_without_sql_details(http_client):
+    """验证版本过期时返回冲突，且响应不含 SQL 细节。"""
     headers = _authorization(ADMIN_ID, "admin")
     await http_client.get("/api/v1/settings/review-policy", headers=headers)
     await http_client.put(
@@ -227,6 +238,7 @@ async def test_put_with_stale_version_returns_409_without_sql_details(http_clien
 async def test_review_policy_rejects_invalid_thresholds_and_extra_fields(
     http_client, payload
 ):
+    """验证越界阈值与额外字段的请求被拒绝。"""
     response = await http_client.put(
         "/api/v1/settings/review-policy",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -239,6 +251,7 @@ async def test_review_policy_rejects_invalid_thresholds_and_extra_fields(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", RATIO_FIELDS)
 async def test_review_policy_rejects_boolean_ratio_values(http_client, field):
+    """验证比例字段不接受布尔值。"""
     response = await http_client.put(
         "/api/v1/settings/review-policy",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -253,6 +266,7 @@ async def test_review_policy_rejects_boolean_ratio_values(http_client, field):
 async def test_review_policy_rejects_more_than_four_decimal_places(
     http_client, field
 ):
+    """验证比例字段不接受超过四位的小数。"""
     response = await http_client.put(
         "/api/v1/settings/review-policy",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -268,6 +282,7 @@ async def test_review_policy_rejects_more_than_four_decimal_places(
 async def test_review_policy_rejects_out_of_range_ratio_values(
     http_client, field, invalid_value
 ):
+    """验证比例字段超出 0 到 1 范围时被拒绝。"""
     response = await http_client.put(
         "/api/v1/settings/review-policy",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -283,6 +298,7 @@ async def test_review_policy_rejects_out_of_range_ratio_values(
 async def test_review_policy_rejects_non_finite_numbers(
     http_client, field, invalid_number
 ):
+    """验证比例字段收到非有限数值时被拒绝。"""
     payload = _policy_update(1, **{field: invalid_number})
     raw_body = json.dumps(payload, separators=(",", ":")).replace(
         f'"{invalid_number}"', invalid_number
@@ -304,6 +320,7 @@ async def test_review_policy_rejects_non_finite_numbers(
 async def test_review_policy_keeps_response_audit_and_database_precision_aligned(
     http_client,
 ):
+    """验证响应、审计事件与数据库中的比例精度保持一致。"""
     exact_values = {
         "auto_approve_min_confidence": 0.9754,
         "provisional_min_confidence": 0.8123,
@@ -340,6 +357,7 @@ async def test_review_policy_keeps_response_audit_and_database_precision_aligned
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["get", "put", "post"])
 async def test_regular_user_cannot_access_review_policy(http_client, method):
+    """验证普通用户访问审核策略接口一律被拒绝。"""
     headers = _authorization(USER_ID, "user")
     path = "/api/v1/settings/review-policy"
     kwargs = {}
@@ -358,6 +376,7 @@ async def test_regular_user_cannot_access_review_policy(http_client, method):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["get", "put", "post"])
 async def test_anonymous_cannot_access_review_policy(http_client, method):
+    """验证匿名访问审核策略接口返回未认证。"""
     path = "/api/v1/settings/review-policy"
     kwargs = {}
     if method == "put":
@@ -374,6 +393,7 @@ async def test_anonymous_cannot_access_review_policy(http_client, method):
 
 @pytest.mark.asyncio
 async def test_restore_defaults_creates_new_version(http_client):
+    """验证恢复默认会新建版本而不是覆盖当前版本。"""
     headers = _authorization(ADMIN_ID, "admin")
     await http_client.get("/api/v1/settings/review-policy", headers=headers)
     await http_client.put(
@@ -401,6 +421,7 @@ async def test_restore_defaults_creates_new_version(http_client):
 
 @pytest.mark.asyncio
 async def test_concurrent_updates_leave_at_most_one_current_policy(http_client):
+    """验证并发更新最多只留下一个当前版本。"""
     headers = _authorization(ADMIN_ID, "admin")
     await http_client.get("/api/v1/settings/review-policy", headers=headers)
 
@@ -427,6 +448,7 @@ async def test_concurrent_updates_leave_at_most_one_current_policy(http_client):
 
 @pytest.mark.asyncio
 async def test_review_policy_changes_append_audit_events_with_only_diffs(http_client):
+    """验证策略变更按顺序追加审计事件，且只记录差异字段。"""
     headers = _authorization(ADMIN_ID, "admin")
     await http_client.get("/api/v1/settings/review-policy", headers=headers)
     await http_client.put(
@@ -469,6 +491,7 @@ def _provider_create(**overrides) -> dict:
 
 @pytest.mark.asyncio
 async def test_admin_creates_lists_and_edits_provider_without_secret_leak(http_client):
+    """验证管理员可创建、列出与编辑供应商，响应始终不回传密钥明文。"""
     headers = _authorization(ADMIN_ID, "admin")
 
     created = await http_client.post(
@@ -518,6 +541,7 @@ async def test_admin_creates_lists_and_edits_provider_without_secret_leak(http_c
 
 @pytest.mark.asyncio
 async def test_provider_name_must_be_unique(http_client):
+    """验证供应商名称重复时返回冲突，且不泄露密钥与 SQL 细节。"""
     headers = _authorization(ADMIN_ID, "admin")
     first = await http_client.post(
         "/api/v1/settings/model-providers",
@@ -543,6 +567,7 @@ async def test_provider_create_rejects_api_keys_shorter_than_eight(
     http_client,
     key_length,
 ):
+    """验证创建供应商时过短的 API 密钥被拒绝，且不出现在响应里。"""
     api_key = "k" * key_length
 
     response = await http_client.post(
@@ -557,6 +582,7 @@ async def test_provider_create_rejects_api_keys_shorter_than_eight(
 
 @pytest.mark.asyncio
 async def test_provider_create_accepts_eight_character_api_key(http_client):
+    """验证八位 API 密钥可创建供应商并返回末四位掩码。"""
     response = await http_client.post(
         "/api/v1/settings/model-providers",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -585,6 +611,7 @@ async def test_provider_create_accepts_eight_character_api_key(http_client):
     ],
 )
 async def test_provider_rejects_invalid_key_replacement_semantics(http_client, payload):
+    """验证替换密钥缺少确认或空值等组合被拒绝。"""
     headers = _authorization(ADMIN_ID, "admin")
     created = await http_client.post(
         "/api/v1/settings/model-providers",
@@ -608,6 +635,7 @@ async def test_provider_replacement_rejects_api_keys_shorter_than_eight(
     http_client,
     key_length,
 ):
+    """验证替换密钥过短时被拒绝，且不发出任何外部请求。"""
     outbound_requests = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -637,6 +665,7 @@ async def test_provider_replacement_rejects_api_keys_shorter_than_eight(
 
 @pytest.mark.asyncio
 async def test_provider_replacement_accepts_eight_character_api_key(http_client):
+    """验证八位新密钥可完成替换并刷新掩码。"""
     _install_model_http_mock(lambda request: _embedding_response())
     provider = await _create_provider(http_client)
 
@@ -662,6 +691,7 @@ async def test_non_admin_cannot_access_model_provider_endpoints(
     role,
     expected_status,
 ):
+    """验证匿名与普通用户访问供应商接口分别返回未认证与无权限。"""
     headers = {} if role is None else _authorization(USER_ID, role)
 
     response = await http_client.get(
@@ -757,6 +787,7 @@ def _binding_draft(provider_id: str, **overrides) -> dict:
 
 @pytest.mark.asyncio
 async def test_admin_lists_empty_model_binding_purposes(http_client):
+    """验证管理员列出绑定用途时返回空状态骨架。"""
     response = await http_client.get(
         "/api/v1/settings/model-bindings",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -782,6 +813,7 @@ async def test_non_admin_cannot_access_model_binding_endpoints(
     role,
     expected_status,
 ):
+    """验证匿名与普通用户访问绑定接口分别返回未认证与无权限。"""
     headers = {} if role is None else _authorization(USER_ID, role)
 
     response = await http_client.get(
@@ -794,6 +826,7 @@ async def test_non_admin_cannot_access_model_binding_endpoints(
 
 @pytest.mark.asyncio
 async def test_admin_creates_immutable_embedding_binding_versions(http_client):
+    """验证每次创建的嵌入绑定都是独立不可变版本，并递增配置版本。"""
     provider = await _create_provider(http_client)
     headers = _authorization(ADMIN_ID, "admin")
 
@@ -845,6 +878,7 @@ async def test_admin_creates_immutable_embedding_binding_versions(http_client):
 
 @pytest.mark.asyncio
 async def test_embedding_binding_uses_recommended_default_model(http_client):
+    """验证未指定模型名时使用推荐的默认嵌入模型。"""
     provider = await _create_provider(http_client)
     payload = _binding_draft(provider["id"])
     payload.pop("model_name")
@@ -890,6 +924,7 @@ async def test_embedding_binding_rejects_invalid_strict_parameters(
     http_client,
     parameters,
 ):
+    """验证绑定参数中越界、类型错误或多余字段都被拒绝。"""
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
@@ -904,6 +939,7 @@ async def test_embedding_binding_rejects_invalid_strict_parameters(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model_name", ["", "   "])
 async def test_embedding_binding_rejects_empty_model_name(http_client, model_name):
+    """验证空白模型名被拒绝。"""
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
@@ -921,6 +957,7 @@ async def test_embedding_binding_rejects_non_finite_parameter_numbers(
     http_client,
     invalid_number,
 ):
+    """验证绑定参数中的非有限数值被拒绝。"""
     provider = await _create_provider(http_client)
     payload = _binding_draft(provider["id"])
     payload["parameters"]["timeout_seconds"] = invalid_number
@@ -942,6 +979,7 @@ async def test_embedding_binding_rejects_non_finite_parameter_numbers(
 
 @pytest.mark.asyncio
 async def test_embedding_binding_requires_existing_enabled_provider(http_client):
+    """验证绑定必须指向存在且已启用的供应商。"""
     headers = _authorization(ADMIN_ID, "admin")
     missing = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
@@ -961,6 +999,7 @@ async def test_embedding_binding_requires_existing_enabled_provider(http_client)
 
 @pytest.mark.asyncio
 async def test_concurrent_embedding_drafts_receive_monotonic_versions(http_client):
+    """验证并发创建草稿时配置版本单调递增且互不冲突。"""
     provider = await _create_provider(http_client)
     headers = _authorization(ADMIN_ID, "admin")
 
@@ -986,6 +1025,7 @@ async def test_concurrent_embedding_drafts_receive_monotonic_versions(http_clien
 
 @pytest.mark.asyncio
 async def test_embedding_binding_test_uses_binding_request_shape(http_client):
+    """验证绑定测试按绑定的模型、维度与编码格式发送请求，且审计证据不含密钥与向量。"""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1063,6 +1103,7 @@ async def test_embedding_binding_test_rejects_invalid_vectors(
     http_client,
     embedding,
 ):
+    """验证绑定测试遇到维度不符、布尔或非有限向量时判为失败。"""
     _install_model_http_mock(
         lambda request: httpx.Response(200, json={"data": [{"embedding": embedding}]})
     )
@@ -1089,6 +1130,7 @@ async def test_embedding_binding_test_rejects_invalid_vectors(
 
 @pytest.mark.asyncio
 async def test_embedding_binding_failure_is_sanitized_and_audited(http_client):
+    """验证上游失败响应被脱敏，失败证据只保留允许的字段。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             500,
@@ -1152,6 +1194,7 @@ async def test_embedding_binding_failure_is_sanitized_and_audited(http_client):
 
 @pytest.mark.asyncio
 async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
+    """验证 DNS 解析超时会把绑定标记为失败。"""
     provider = await _create_provider(http_client)
     draft = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
@@ -1177,6 +1220,7 @@ async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
 
 @pytest.mark.asyncio
 async def test_embedding_retry_revalidates_dns_and_blocks_rebinding(http_client):
+    """验证重试前重新校验 DNS，检测到重绑定即停止重试。"""
     from app.services.settings.model_providers import ModelProviderHttpGateway
 
     resolver = SequencedProviderResolver(
@@ -1223,6 +1267,7 @@ async def test_embedding_binding_drops_malicious_response_evidence(
     http_client,
     malicious_id,
 ):
+    """验证上游返回的恶意请求号与模型名不会写入审计证据。"""
     malicious_model = f"sk-model-secret {'m' * 129} vector=[0.3,0.4]"
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1278,6 +1323,7 @@ async def test_embedding_binding_drops_malicious_response_evidence(
 
 @pytest.mark.asyncio
 async def test_embedding_binding_testing_state_rejects_concurrent_test(http_client):
+    """验证绑定处于测试中时并发测试请求返回版本冲突。"""
     provider = await _create_provider(http_client)
     binding_id = await _insert_binding(
         uuid.UUID(provider["id"]),
@@ -1296,6 +1342,7 @@ async def test_embedding_binding_testing_state_rejects_concurrent_test(http_clie
 
 @pytest.mark.asyncio
 async def test_embedding_binding_test_rejects_stale_version(http_client):
+    """验证测试请求版本过期时返回冲突并给出当前版本。"""
     provider = await _create_provider(http_client)
     draft = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
@@ -1318,6 +1365,7 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
     db_session,
     monkeypatch,
 ):
+    """验证绑定测试的外部请求在无数据库事务的状态下执行。"""
     from app.api.dependencies import Identity, UserRole
     from app.services.settings.model_bindings import test_model_binding
     from app.services.settings.model_providers import ModelProviderHttpGateway
@@ -1375,6 +1423,7 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
 
 @pytest.mark.asyncio
 async def test_binding_test_locks_binding_before_provider(db_session, monkeypatch):
+    """验证绑定测试先锁绑定再锁供应商，避免锁顺序颠倒。"""
     from app.api.dependencies import Identity, UserRole
     from app.services.settings.model_bindings import _begin_binding_test
 
@@ -1458,6 +1507,7 @@ async def _seed_direct_binding(db_session, *, ciphertext: bytes):
 
 @pytest.mark.asyncio
 async def test_binding_decryption_failure_never_enters_testing(db_session, monkeypatch):
+    """验证密钥解密失败时绑定不会进入测试中状态。"""
     from app.api.dependencies import Identity, UserRole
     from app.services.secrets import ModelSecretDecryptionError
     from app.services.settings.model_bindings import test_model_binding
@@ -1485,6 +1535,7 @@ async def test_binding_unexpected_or_cancelled_test_marks_failed(
     monkeypatch,
     raised,
 ):
+    """验证测试过程抛出意外异常或被取消时绑定被标记为失败并留下审计。"""
     from app.api.dependencies import Identity, UserRole
     from app.services.settings.model_bindings import test_model_binding
 
@@ -1523,6 +1574,7 @@ async def test_binding_unexpected_or_cancelled_test_marks_failed(
 
 @pytest.mark.asyncio
 async def test_embedding_binding_test_leaves_active_binding_unchanged(http_client):
+    """验证草稿绑定测试失败不会改变已激活绑定的状态。"""
     _install_model_http_mock(lambda request: _embedding_response(1023))
     provider = await _create_provider(http_client)
     active_id = await _insert_binding(
@@ -1550,6 +1602,7 @@ async def test_embedding_binding_test_leaves_active_binding_unchanged(http_clien
 
 @pytest.mark.asyncio
 async def test_model_binding_activate_missing_binding_returns_not_found(http_client):
+    """验证激活不存在的绑定时返回未找到。"""
     response = await http_client.post(
         f"/api/v1/settings/model-bindings/{uuid.uuid4()}/activate",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -1563,6 +1616,7 @@ async def test_model_binding_activate_missing_binding_returns_not_found(http_cli
 async def test_provider_connection_test_uses_backend_key_and_validates_1024_vector(
     http_client,
 ):
+    """验证供应商连通性测试用后端保存的密钥发出请求，并校验 1024 维向量。"""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1612,6 +1666,7 @@ async def test_provider_connection_failure_is_sanitized_and_persisted(
     http_client,
     handler,
 ):
+    """验证连通性测试失败被脱敏，并落库失败状态与测试时间。"""
     _install_model_http_mock(handler)
     provider = await _create_provider(http_client)
 
@@ -1633,6 +1688,7 @@ async def test_provider_connection_failure_is_sanitized_and_persisted(
 
 @pytest.mark.asyncio
 async def test_failed_key_replacement_keeps_old_key_and_url(http_client):
+    """验证替换密钥时探测失败则保留原密钥与地址，并留下历史修订。"""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1730,6 +1786,7 @@ async def test_provider_disable_reports_protected_binding_purposes(
     http_client,
     binding_status,
 ):
+    """验证停用供应商时报出受保护的绑定用途。"""
     provider = await _create_provider(http_client)
     await _insert_binding(uuid.UUID(provider["id"]), status=binding_status)
 
@@ -1747,6 +1804,7 @@ async def test_provider_disable_reports_protected_binding_purposes(
 
 @pytest.mark.asyncio
 async def test_provider_delete_requires_disabled_and_unbound(http_client):
+    """验证删除供应商要求先停用且无绑定，成功后留下审计。"""
     provider = await _create_provider(http_client)
     headers = _authorization(ADMIN_ID, "admin")
 
@@ -1800,6 +1858,7 @@ async def test_provider_delete_requires_disabled_and_unbound(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_audit_events_never_store_plaintext_keys(http_client):
+    """验证供应商审计事件只存掩码，不出现任何密钥明文。"""
     _install_model_http_mock(lambda request: _embedding_response())
     provider = await _create_provider(http_client)
     replacement = await http_client.patch(
@@ -1840,6 +1899,7 @@ async def test_provider_audit_events_never_store_plaintext_keys(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_key_replacement_creates_immutable_runtime_revision(http_client):
+    """验证替换密钥生成不可变的历史修订，旧修订保持原值。"""
     _install_model_http_mock(lambda request: _embedding_response())
     provider = await _create_provider(http_client)
 
@@ -1875,6 +1935,7 @@ async def test_provider_key_replacement_creates_immutable_runtime_revision(http_
 
 @pytest.mark.asyncio
 async def test_provider_patch_requires_version(http_client):
+    """验证修改供应商必须携带版本号。"""
     provider = await _create_provider(http_client)
 
     response = await http_client.patch(
@@ -1888,6 +1949,7 @@ async def test_provider_patch_requires_version(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_patch_rejects_stale_version(http_client):
+    """验证版本过期的供应商修改返回冲突并给出当前版本。"""
     provider = await _create_provider(http_client)
 
     response = await http_client.patch(
@@ -1902,6 +1964,7 @@ async def test_provider_patch_rejects_stale_version(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_test_disable_and_delete_reject_stale_versions(http_client):
+    """验证测试、停用与删除在版本过期时都返回冲突。"""
     _install_model_http_mock(lambda request: _embedding_response())
     provider = await _create_provider(http_client)
     headers = _authorization(ADMIN_ID, "admin")
@@ -1933,6 +1996,7 @@ async def test_provider_http_probe_runs_without_open_database_transaction(
     db_session,
     monkeypatch,
 ):
+    """验证供应商探测的外部请求在无数据库事务的状态下执行。"""
     from app.api.dependencies import Identity, UserRole
     from app.services.settings.model_providers import (
         ModelProviderHttpGateway,
@@ -1980,6 +2044,7 @@ async def test_provider_http_probe_runs_without_open_database_transaction(
 
 @pytest.mark.asyncio
 async def test_provider_key_replacement_detects_version_change_during_http(http_client):
+    """验证替换密钥期间供应商被并发修改时返回冲突，且不覆盖对方改动。"""
     provider = await _create_provider(http_client)
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -2015,6 +2080,7 @@ async def test_provider_write_rotates_ciphertext_decrypted_by_previous_key(
     http_client,
     monkeypatch,
 ):
+    """验证供应商写入会用当前密钥重新加密历史密文。"""
     current_key = Fernet.generate_key().decode()
     previous_key = settings.MODEL_SECRET_ENCRYPTION_KEY
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
@@ -2061,6 +2127,7 @@ async def test_provider_write_rotates_ciphertext_decrypted_by_previous_key(
 
 @pytest.mark.asyncio
 async def test_provider_create_dns_timeout_returns_without_database_write(http_client):
+    """验证创建供应商时 DNS 超时直接返回错误，不写入任何记录。"""
     resolver = HangingProviderResolver()
     _install_model_gateway(resolver=resolver, total_timeout=0.01)
 
@@ -2089,6 +2156,7 @@ async def test_provider_test_dns_timeout_has_no_write_or_database_transaction(
     db_session,
     monkeypatch,
 ):
+    """验证探测 DNS 超时无写入、无事务，且不改变供应商状态。"""
     from app.api.dependencies import Identity, UserRole
     from app.services.settings.model_providers import (
         ModelProviderHttpGateway,
@@ -2142,6 +2210,7 @@ async def test_provider_test_dns_timeout_has_no_write_or_database_transaction(
 
 @pytest.mark.asyncio
 async def test_provider_url_only_patch_dns_timeout_keeps_provider_unchanged(http_client):
+    """验证仅改地址时 DNS 超时不会改动供应商。"""
     provider = await _create_provider(http_client)
     resolver = HangingProviderResolver()
     _install_model_gateway(resolver=resolver, total_timeout=0.01)
@@ -2167,6 +2236,7 @@ async def test_provider_url_only_patch_dns_timeout_keeps_provider_unchanged(http
 
 @pytest.mark.asyncio
 async def test_embedding_draft_accepts_custom_model_name(http_client):
+    """验证嵌入草稿接受自定义模型名并原样返回。"""
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
@@ -2181,6 +2251,7 @@ async def test_embedding_draft_accepts_custom_model_name(http_client):
 
 @pytest.mark.asyncio
 async def test_embedding_draft_rejects_blank_model_name(http_client):
+    """验证嵌入草稿拒绝空白模型名。"""
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
@@ -2194,6 +2265,7 @@ async def test_embedding_draft_rejects_blank_model_name(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_probe_reports_success_without_persisting(http_client):
+    """验证供应商探测返回维度与耗时等信息，但不落库任何供应商。"""
     _install_model_http_mock(lambda request: _embedding_response(1024))
 
     response = await http_client.post(
@@ -2222,6 +2294,7 @@ async def test_provider_probe_reports_success_without_persisting(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_probe_reports_dimension_mismatch(http_client):
+    """验证探测维度与预期不符时状态为失败，并给出两侧维度。"""
     _install_model_http_mock(lambda request: _embedding_response(768))
 
     response = await http_client.post(
@@ -2243,6 +2316,7 @@ async def test_provider_probe_reports_dimension_mismatch(http_client):
 
 @pytest.mark.asyncio
 async def test_provider_creation_with_model_name_creates_draft_binding(http_client):
+    """验证创建供应商时带模型名会同时生成草稿绑定。"""
     response = await http_client.post(
         "/api/v1/settings/model-providers",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -2262,6 +2336,7 @@ async def test_provider_creation_with_model_name_creates_draft_binding(http_clie
 
 @pytest.mark.asyncio
 async def test_provider_creation_without_model_name_creates_no_binding(http_client):
+    """验证创建供应商不带模型名时不生成绑定。"""
     response = await http_client.post(
         "/api/v1/settings/model-providers",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -2278,6 +2353,7 @@ async def test_provider_creation_without_model_name_creates_no_binding(http_clie
 
 @pytest.mark.asyncio
 async def test_provider_creation_defaults_provider_type_to_custom(http_client):
+    """验证创建供应商未指定类型时默认为自定义类型。"""
     payload = _provider_create()
     payload.pop("provider_type")
 

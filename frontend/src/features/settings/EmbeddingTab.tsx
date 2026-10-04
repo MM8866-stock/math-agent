@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/EmbeddingTab.tsx）。
+/**
+ * 模块职责：题目向量绑定页签，管理向量模型绑定、测试与向量重建流程。
+ */
 
 'use client'
 
@@ -53,6 +56,7 @@ interface EmbeddingTabProps {
   onRefresh: () => Promise<void>
 }
 
+/** 渲染向量绑定面板：草稿创建、测试、启停与向量重建进度（含轮询、取消与重试）。 */
 export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProps) {
   const [editing, setEditing] = useState(false)
   const [providerId, setProviderId] = useState('')

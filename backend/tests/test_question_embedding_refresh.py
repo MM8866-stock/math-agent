@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_question_embedding_refresh.py）。"""
+
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -50,6 +52,7 @@ pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供连接测试库的同步 sessionmaker，供刷新用例独立开会话。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -61,6 +64,7 @@ def sync_session_factory(setup_database):
 def test_question_refresh_uses_latest_provider_revision_and_is_idempotent(
     sync_session_factory,
 ):
+    """确认题目刷新使用最新 provider 修订且重复执行幂等。"""
     with sync_session_factory() as session:
         provider, first_revision, binding = _runtime(session)
         question = _question(session, "等待重新向量化的正式题")
@@ -91,6 +95,7 @@ def test_question_refresh_uses_latest_provider_revision_and_is_idempotent(
 
 
 def test_candidate_refresh_keeps_frozen_provider_revision(sync_session_factory):
+    """确认候选刷新沿用冻结的 provider 修订与嵌入版本。"""
     with sync_session_factory() as session:
         provider, first_revision, binding = _runtime(session)
         snapshot = EmbeddingBindingSnapshot.from_models(binding, first_revision)
@@ -121,6 +126,7 @@ def test_dispatch_reloads_question_and_provider_after_scope_preflight(
     sync_session_factory,
     monkeypatch,
 ):
+    """确认派发在范围预检后重新加载题目与 provider 配置。"""
     with sync_session_factory() as session:
         provider, _revision_row, _binding = _runtime(session)
         question = _question(session, "预读时的旧题干")
@@ -177,6 +183,7 @@ def test_dispatch_persists_terminal_failure_for_the_locked_refresh_scope(
     sync_session_factory,
     monkeypatch,
 ):
+    """确认锁定范围内的失败会持久化终态失败记录。"""
     with sync_session_factory() as session:
         provider, _revision_row, _binding = _runtime(session)
         question = _question(session, "确定性失败前的旧题干")
@@ -240,6 +247,7 @@ def test_dispatch_persists_terminal_failure_for_the_locked_refresh_scope(
 def test_failure_persistence_waits_for_concurrent_success_and_stays_resolved(
     sync_session_factory,
 ):
+    """确认失败记录等待并发成功并保持已解决状态。"""
     with sync_session_factory() as session:
         _provider, _revision_row, _binding = _runtime(session)
         question = _question(session, "成功与失败并发竞态题")
@@ -298,6 +306,7 @@ def test_binding_rows_are_not_locked_during_remote_embed(
     sync_session_factory,
     monkeypatch,
 ):
+    """确认远程嵌入期间不锁绑定行，避免阻塞其他请求。"""
     monkeypatch.setattr(
         settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode()
     )
@@ -375,6 +384,7 @@ def test_binding_rows_are_not_locked_during_remote_embed(
 def test_question_refresh_rechecks_namespace_after_remote_embed(
     sync_session_factory,
 ):
+    """确认远程嵌入完成后再次校验命名空间，隔离时不写入向量。"""
     with sync_session_factory() as session:
         _provider, _revision_row, binding = _runtime(session)
         question = _question(session, "远程调用期间被隔离的正式题")
@@ -415,6 +425,7 @@ def test_question_refresh_rechecks_namespace_after_remote_embed(
 def test_reconciliation_finds_missing_formal_and_stale_candidate(
     sync_session_factory,
 ):
+    """确认对账能发现缺失的正式向量与过期候选。"""
     with sync_session_factory() as session:
         _provider, revision, binding = _runtime(session)
         question = _question(session, "缺失向量的正式题")
@@ -433,6 +444,7 @@ def test_reconciliation_finds_missing_formal_and_stale_candidate(
 def test_terminal_failures_suppress_only_the_matching_refresh_scope(
     sync_session_factory,
 ):
+    """确认终态失败只抑制匹配范围的刷新。"""
     with sync_session_factory() as session:
         provider, revision, binding = _runtime(session)
         question = _question(session, "确定性失败的正式题")
@@ -481,6 +493,7 @@ def test_terminal_failures_suppress_only_the_matching_refresh_scope(
 def test_success_resolves_terminal_failure_and_repeated_failure_upserts(
     sync_session_factory,
 ):
+    """确认成功会解决终态失败，重复失败按范围 upsert。"""
     with sync_session_factory() as session:
         _provider, _revision_row, _binding = _runtime(session)
         question = _question(session, "可手动恢复的正式题")
@@ -525,6 +538,7 @@ def test_success_resolves_terminal_failure_and_repeated_failure_upserts(
 def test_quarantined_namespace_blocks_refresh_and_reconciliation(
     sync_session_factory,
 ):
+    """确认隔离命名空间同时阻断刷新与对账写入。"""
     with sync_session_factory() as session:
         _provider, revision, binding = _runtime(session)
         question = _question(session, "隔离中的正式题")
@@ -557,6 +571,7 @@ def test_quarantined_namespace_blocks_refresh_and_reconciliation(
 def test_quarantined_active_keeps_trusted_frozen_candidate_reconciliation(
     sync_session_factory,
 ):
+    """确认活跃绑定被隔离时仍保留可信的冻结候选参与对账。"""
     with sync_session_factory() as session:
         provider, revision, old_binding = _runtime(session)
         old_snapshot = EmbeddingBindingSnapshot.from_models(old_binding, revision)

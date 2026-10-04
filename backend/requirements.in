@@ -17,3 +17,7 @@ cryptography>=42.0.0
 PyMuPDF>=1.24.0
 beautifulsoup4>=4.12.3
 python-magic>=0.4.27
+
+# Shared RPC v1 matrix (Python 3.14 / Java protobuf 4.31.1).
+grpcio==1.80.0
+protobuf==6.31.1

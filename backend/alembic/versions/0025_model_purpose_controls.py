@@ -29,6 +29,7 @@ KNOWN_PURPOSES = (
 
 
 def upgrade() -> None:
+    """给 model_provider_revisions/model_bindings 增加用途与版本外键列并回填，新建 model_purpose_controls、model_purpose_operations 表与指针一致性触发器。"""
     op.add_column(
         "model_provider_revisions",
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
@@ -134,6 +135,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除用途指针触发器与函数、两张用途表、外键及新增列。"""
     connection = op.get_bind()
     has_non_legacy = connection.execute(
         text(

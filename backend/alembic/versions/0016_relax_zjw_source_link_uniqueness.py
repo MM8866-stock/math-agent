@@ -16,6 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """把 zjw_source_questions 的外部 ID/无题号唯一索引与 zjw_question_draft_links 的草稿唯一索引放宽为普通索引。"""
     op.drop_index("uq_zjw_links_question", table_name="zjw_question_draft_links")
     op.create_index(
         "idx_zjw_links_question",
@@ -43,6 +44,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """恢复上述 zjw 源题与草稿关联的唯一索引。"""
     op.execute("DROP INDEX IF EXISTS idx_zjw_source_questions_no_dom")
     op.execute(
         "CREATE UNIQUE INDEX uq_zjw_source_questions_no_dom "

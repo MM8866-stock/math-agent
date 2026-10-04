@@ -59,6 +59,7 @@ class MinerUError(BusinessError):
 
 @dataclass
 class MinerUResult:
+    """一次 MinerU 解析的产物：批次与请求 id、Markdown/content_list 路径、配图目录与总页数。"""
     batch_id: str
     request_id: str | None = None
     markdown_path: Path | None = None
@@ -149,6 +150,7 @@ class MinerUClient:
         content_factory: Callable[[], AsyncIterator[bytes]] | None = None,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> str:
+        """申请上传地址并把标准 PDF 上传到 MinerU，返回 batch_id。"""
         self._require_configured()
         if cancel_requested and cancel_requested():
             raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
@@ -199,6 +201,7 @@ class MinerUClient:
         *,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> MinerUResult:
+        """轮询批次结果直到完成：下载归档并解包，返回解析产物。"""
         self._require_configured()
         deadline = time.monotonic() + float(self.poll_timeout)
         url = f"{self.base_url}/api/v4/extract-results/batch/{batch_id}"
@@ -392,6 +395,7 @@ class MinerUClient:
         batch_id: str,
         request_id: str | None = None,
     ) -> MinerUResult:
+        """把内存中的归档字节落成临时 zip 后复用文件解包流程。"""
         archive_path = output_dir.parent / f".{output_dir.name}.zip"
         archive_path.write_bytes(archive)
         return self.extract_archive_file(
@@ -409,6 +413,7 @@ class MinerUClient:
         batch_id: str,
         request_id: str | None = None,
     ) -> MinerUResult:
+        """安全解包归档到 output_dir：限制文件数与解压总大小，拒绝绝对路径与 .. 成员。"""
         output_dir.mkdir(parents=True, exist_ok=False)
         try:
             with zipfile.ZipFile(archive_path) as zipped:

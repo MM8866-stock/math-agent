@@ -1,3 +1,5 @@
+// 模块职责：项目开发、运行与验收脚本（scripts/zjw/render-paper.mjs）。
+
 import { chromium } from "playwright";
 import { ftruncateSync, fsyncSync, readFileSync, writeSync } from "node:fs";
 import { intArg, parseArgs } from "./args.mjs";

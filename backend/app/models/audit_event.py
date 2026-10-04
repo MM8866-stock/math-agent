@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class AuditEvent(Base):
+    """只追加的审计事件表：按实体/操作者/动作建索引，实体外键以普通列保存以便留痕。"""
     __tablename__ = "audit_events"
     __table_args__ = (
         Index("ix_audit_events_created", "created_at", "id"),

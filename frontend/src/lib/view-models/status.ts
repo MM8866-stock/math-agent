@@ -1,7 +1,12 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/view-models/status.ts）。
+/**
+ * 模块职责：把后端状态字符串统一映射为中文文案与语义色调。
+ */
 
+/** 状态色调，决定状态徽标的配色语义。 */
 export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
+/** 状态的展示形式：中文文案加色调。 */
 export interface StatusView {
   label: string
   tone: StatusTone
@@ -37,6 +42,7 @@ const statuses: Record<string, StatusView> = {
   retired: { label: '已停用', tone: 'neutral' },
 }
 
+/** 把后端状态字符串翻成展示视图；未知状态在开发环境会打印警告。 */
 export function toStatusView(status: string | null | undefined): StatusView {
   if (status && statuses[status]) {
     return statuses[status]

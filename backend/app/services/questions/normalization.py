@@ -41,6 +41,7 @@ def strip_original_question_no(value: str, question_no: str | None) -> str:
 
 @dataclass(frozen=True)
 class NormalizedQuestion:
+    """规范化后的题目内容：题型、题干、选项与公式。"""
     question_type: QuestionType
     stem: str
     options: tuple[str, ...]
@@ -48,6 +49,7 @@ class NormalizedQuestion:
 
 
 def normalize_question(content: Mapping[str, object], *, strip_leading_number: bool = True) -> NormalizedQuestion:
+    """把原始题目内容规范化为题型、题干、选项与公式。"""
     stem = _text(content.get("stem") or content.get("stem_text") or "")
     body = question_body(stem)
     options = normalize_options(content.get("options") or content.get("options_json"))
@@ -62,6 +64,7 @@ def normalize_question(content: Mapping[str, object], *, strip_leading_number: b
 
 
 def normalize_question_type(value: object, stem: str = "", options: Iterable[str] = ()) -> QuestionType:
+    """按别名或题干特征推断题型，无法判断时返回 unknown。"""
     stem = question_body(stem)
     raw = _text(value).lower().replace("-", "_").replace(" ", "_")
     aliases = {
@@ -91,6 +94,7 @@ def normalize_question_type(value: object, stem: str = "", options: Iterable[str
 
 
 def normalize_stem(value: str, *, strip_leading_number: bool = True) -> str:
+    """规范化题干：统一字符、去题号、截断选项并压缩空白。"""
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n").replace("\r", "\n")
     text = question_body(text)
     if strip_leading_number:
@@ -104,6 +108,7 @@ def normalize_stem(value: str, *, strip_leading_number: bool = True) -> str:
 
 
 def normalize_options(value: object) -> tuple[str, ...]:
+    """把字典、文本或序列形式的选项规范化为非空元组。"""
     if value is None:
         return ()
     if isinstance(value, Mapping):
@@ -122,6 +127,7 @@ def normalize_options(value: object) -> tuple[str, ...]:
 
 
 def normalize_formulas(value: object, *, fallback_text: str = "") -> tuple[str, ...]:
+    """把各种形式的公式输入规范化为非空元组，缺省时从题干提取。"""
     if value is None:
         items = [next(group for group in match if group) for match in _FORMULA_RE.findall(question_body(fallback_text))]
     elif isinstance(value, Mapping):
@@ -134,19 +140,23 @@ def normalize_formulas(value: object, *, fallback_text: str = "") -> tuple[str, 
 
 
 def extract_options(markdown: str) -> tuple[str, ...]:
+    """从 Markdown 题干中提取并规范化选项。"""
     return normalize_options(markdown)
 
 
 def extract_formulas(markdown: str) -> tuple[str, ...]:
+    """从 Markdown 文本中提取并规范化公式。"""
     return normalize_formulas(None, fallback_text=markdown)
 
 
 def answer_section_start(value: str) -> int | None:
+    """返回答案区在文本中的起始位置，未找到时返回 None。"""
     match = _ANSWER_SECTION_START_RE.search(value)
     return match.start() if match else None
 
 
 def question_body(value: str) -> str:
+    """截取答案区之前的题面部分。"""
     start = answer_section_start(value)
     return value[:start] if start is not None else value
 

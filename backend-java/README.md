@@ -1,0 +1,34 @@
+# Java 只读试卷首批源码
+
+ 本目录是阶段 1 的首批代码，不是完整 Java 后端或双实现验收。基线：**JDK 21、Maven 3.9.9、Spring Boot parent 3.5.6**；Spring MVC、Spring Data JPA/Hibernate、Spring Security/OAuth2 JOSE、Jackson、JUnit/Mockito 的版本由 Boot BOM 管理。构建入口是 only-script Maven Wrapper（`mvnw`、`mvnw.cmd`、`.mvn/wrapper/maven-wrapper.properties`），不提交 wrapper jar；`distributionUrl` 指向官方 Maven 3.9.9 的 HTTPS zip，`distributionSha256Sum` 是对照官方 SHA-512 后独立计算的 SHA-256。本地尚未作为日常服务启动。S1-04/S1-05 之后，本目录还包含两个只读导入入口（`GET /api/v1/imports`、`GET /api/v1/imports/{job_id}`）的 gRPC 网关接线；R 两入口的状态是**“Python 专属已接入”**，不是 A/B/C 双实现，也不代表阶段 1 整体完成。
+
+## 阅读顺序与 Python 对照
+
+1. `pom.xml` → `src/main/resources/application.yml` → `src/main/java/com/mathagent/backend/BackendApplication.java`：独立入口、依赖、只读配置。
+2. `src/main/java/com/mathagent/backend/security/SecurityConfig.java` → `JwtIdentity.java` → `BearerFilter.java` → `InvalidTokenException.java`：对照 `backend/app/api/dependencies.py`、`backend/app/utils/security.py` 的 Bearer 和 JWT。
+3. `src/main/java/com/mathagent/backend/api/PaperController.java` → `RequestValidation.java` → `ApiErrors.java` → `ErrorResponses.java`：对照 `backend/app/main.py`、`backend/app/api/papers.py`、`backend/app/utils/errors.py`。
+4. `src/main/java/com/mathagent/backend/application/PaperService.java` → `src/main/java/com/mathagent/backend/persistence/PaperFilters.java` → `PaperQueries.java` → `PaperEntity.java` → `src/main/java/com/mathagent/backend/api/PaperDto.java`：对照 `backend/app/services/papers/queries.py` 的 `list_papers`、`paper_detail`、`serialize_paper`、`source_citation`，以及 `backend/app/models/paper.py`、`paper_question.py`；schema 来源为 `backend/alembic/versions/0018_shared_question_bank_foundation.py`。
+ 5. `src/test/java/com/mathagent/backend/security/JwtIdentityTest.java` → `security/SecurityChainTest.java` → `api/PaperHttpTest.java` → `api/PaperDtoTest.java` → `persistence/PaperQueriesTest.java` → `api/RequestContractTest.java` → `architecture/LayerBoundaryTest.java`：无数据库测试。`RequestContractTest` 是 MockMvc，不是真实 HTTP，也不能代替后续 PostgreSQL / JPA / 时间序列化验收。
+6. `src/main/java/com/mathagent/backend/integration/python/PythonCapabilitiesClient.java` → `PythonCapabilitiesConfig.java` → `RpcCallContext.java` → `RpcErrorMapper.java` → `RpcFailure.java` → `RpcProjection.java` → `src/main/java/com/mathagent/backend/api/ImportReadController.java`：两个只读 R 的 gRPC 客户端、调用上下文与错误适配；契约见 `contracts/python_capabilities/v1/python_capabilities.proto`，对照 `backend/app/rpc/{imports,server,codec,errors}.py` 与 `backend/tests/test_rpc_import_queries.py`。测试为 `src/test/java/com/mathagent/backend/integration/python/{PythonCapabilitiesTest,PythonCapabilitiesIT,RpcAuthIT,RpcPresenceTest,RpcTestServer,RpcTestSupport}.java`；`PythonCapabilitiesTest`、`RpcPresenceTest` 是无外部资源测试，两个 `*IT` 只在隔离 runner 内运行。
+
+本批提供匿名 `GET /api/v1/health`、登录的 `GET /api/v1/papers`、`GET /api/v1/papers/{paper_id}`，以及两个只读导入入口 `GET /api/v1/imports`、`GET /api/v1/imports/{job_id}`。试卷列表仅返回已有 current_result_job_id 的行；详情按 ID 查询。列表 count + page + 本页题数聚合查询避免逐行题数查询，过滤输入绑定，题数 0 补齐，实体不作为 JSON 返回。两个导入入口只注册这两个 GET，经 gRPC（`contracts/python_capabilities/v1` 的 `ListImportJobs`/`GetImportJob`）转给 Python 侧，由 Python 独立鉴权后再查原库，结果与业务错误详情以 Python 为准，Java 侧只做请求映射与错误适配；这条链路的状态是“Python 专属已接入”。其它路径及方法（包括写入、文件、取消、上传、后台任务）**未实现且默认拒绝**；没有 Python HTTP 代理，没有模式切换。数据库结构仅由 Alembic 维护。
+
+## 显式运行配置（未连接真实数据库）
+
+- `JAVA_DATABASE_URL`：PostgreSQL JDBC URL，必须显式提供（不要指向日常库）。
+- `JAVA_DATABASE_USER` / `JAVA_DATABASE_PASSWORD`：显式数据库账号及密码；不设置默认值。隔离 IT 用生产等价的应用账号（`test_java_app`：全部业务表 `SELECT`，行锁表 `questions` 另有 `UPDATE`，无 `INSERT`/`DELETE`/DDL）；IT 自身的验证连接仍用只读账号 `test_java_read`，两者不可互换（`RuntimeIdentityController` 只接受该组合）。
+- `JWT_SECRET`：与 Python 隔离环境一致的 HS256 HMAC 密钥，UTF-8 长度至少 32 字节，缺失或过弱时拒绝启动；没有固定运行密钥、测试鉴权旁路或从日常 `.env` 读配置。隔离环境凭据留在环境注入系统，不提交源码。
+- 固定监听 `127.0.0.1:18001`；`ddl-auto: none`、`sql.init.mode: never`、`open-in-view: false`。写权限由数据库账号权限保证（应用账号只在行锁表上有 `UPDATE`），Hibernate `@Immutable` 与 `readOnly` 事务不替代数据库授权。
+
+## 已验证范围与待验收项
+
+2026-09-29 使用会话 scratch 内 JDK 21.0.7 与 Maven 3.9.9，运行 `mvn -B -ntp -Dmaven.repo.local=<会话 scratch>/java-toolchain/m2 clean verify`：**14 项测试通过，0 失败/错误/跳过，BUILD SUCCESS**，生成 `target/backend-java-0.1.0-SNAPSHOT.jar`。当时的测试为 JWT/MockMvc/Mockito 与查询构造测试，未连接 PostgreSQL、未启动 Java HTTP 服务、未运行 Java/Python 共同 HTTP 契约。此后截至 2026-10-04，隔离 PostgreSQL 上的映射/分页/排序/聚合、三 A 的 Java/Python 固定样本逐 case compare、两 R 的真实 gRPC 身份与错误映射均已完成并有独立读回（见下）；仍未冻结的是 422/UUID/超出 Java `int` 的分页等错误分支的人工批准基线、双目标 suite 与 Java 日常模式。不能把单测通过当作真实数据与 HTTP 等价验收。
+- 2026-10-03/04 隔离验收读回（证据见 `docs/delivery/reports/2026-10-03-S1-03只读试卷查询与stage1-read-v1批准对比验证.md`、`docs/delivery/reports/2026-10-04-S1-05只读R真实链路与失败映射验证.md`）：`-Ppostgres-it` 的 `PaperMappingIT`/`RequestContractIT`/`PaperQueriesIT` 共 39 项；`-Ppostgres-it,rpc-it` 的 `PythonCapabilitiesIT` 19 + `RpcAuthIT` 10 共 29 项，0 失败/0 错误/0 跳过，走真实 TCP + JWT + 只读库账号读回。两个 IT 组只能经 `tools/migration_parity/test_environment.py` 的隔离 runner 调用（`-Dit.test` 精确白名单），不在宿主直连数据库或 Docker。
+- 共同 HTTP 契约：`stage1-read-v1` 三 A（`A-health-001`/`A-paper-list-001`/`A-paper-detail-001`）与 `stage1-rpc-v1` 两 R（`R-import-list-001`/`R-import-detail-001`）在人工批准基线上逐 case compare，两侧均 `status=PASS`、`issue_count=0`；两个 scope 仍是 `targets=["python"]`、`claims_full_dual=false`，Java 是单用例 compare，不是双实现验收，双目标 suite 属 S2-01。
+- 隔离编排现状：`tools/migration_parity/compose.parity-java.yml` 新增只读 `python-rpc` 服务并以 `PYTHON_RPC_TARGET` 指向它；宿主 `backend/.venv` 未安装 gRPC 依赖，日常进程不导入 `app.rpc`。
+- 阶段门槛的覆盖/证据汇总由标准库单测固定：`tools/migration_parity/tests/test_cases.py` 绑定三 A/两 R 的注册、批准指纹与用例哈希（移掉一个 A/R 或篡改批准字段即失败），`tools/migration_parity/tests/test_environment.py` 固定 Test/IT 实际计数与失败/skip/缺报告、错误目标先于业务被拒、例外规则零命中即差异。2026-10-04 最新读回：工具 unittest **439 项**通过、Ruff 通过、默认 Java `verify` **69 项 / 0 失败**（含新增字段后的 `RpcPresenceTest` 19 项）；`rpc-tests` 真实 IT **29 项 / 0 失败/0 跳过**。导入任务 RPC 契约现为 `stage1-rpc-v2`（新增 `recognition_evaluation`，旧 `stage1-rpc-v1` 作为历史保留）。
+
+- FastAPI 参数错误原生 `{"detail":[...]}`（不是业务 `error`）。分页 `page=0`、`page=abc`、`page_size=101` 的 `type/loc/msg/input/ctx` 按 FastAPI 0.139.2 / Pydantic 2.13.4 源码探针冻结，`input` 保持原始查询字符串；这些 422 样本尚未经真实 HTTP 批准，S1-02 再复核。重复 Query 取最后一个值且不拒绝。`page` 只有下界，`page=101` 在 MockMvc 中仍是 200。超出 Java `int` 的 `page`（例如 `2147483648`，Python 为 200）以及 UUID 的完整 pydantic `msg/ctx` 仍未冻结。
+- Python `decode_jwt_token` 目前已用 `options={"require":["exp"]}`，与 Java 同样拒绝缺失 exp；旧 PyJWT 默认不要求 exp 的说法不适用于当前源码。Java 不暴露 PyJWT 库错误字符串，而返回固定安全消息；时间声明无宽限，签名限 HS256。`user_id` 不从 `sub` 补读；Java 对 user_id 只接受规范带连字符 UUID（Python `uuid.UUID` 接受的其它合法文本形态待对比）；`role` 缺失默认 user、显式 null 非法。
+- Python `error_response` 从 `request.state.request_id` 读取字符串，当前无统一 request_id 中间件；Java 错误统一返回 `request_id: null`，不信任请求头或任意自由文本。Python 未预期异常为默认 ASGI 错误，Java 在 MVC 边界固定 `500 INTERNAL_ERROR`，两者不同；不支持路径及方法默认拒绝，其状态与 Python 的 404/405 不保证一致。
+- PostgreSQL 的 `timestamptz` / Jackson 时间表现、Native SQL `ILIKE ... ESCAPE`、JPA 映射与 Python JSON 时间逐项对比尚待真实库及 HTTP 样本检验。不能把无数据库的 SQL 构造测试当作 PostgreSQL 集成测试。

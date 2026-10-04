@@ -14,6 +14,7 @@ def _read(name: str) -> str:
 
 
 def test_parser_reads_at_least_50_fixture_questions():
+    """验证纯试卷样例整体解析出不少于 50 道题，且判定为规则切分。"""
     papers = [parse_zjw_html(path.read_text(encoding="utf-8")) for path in sorted(FIXTURE_DIR.glob("paper_pure_*.html"))]
 
     assert sum(len(paper.questions) for paper in papers) >= 50
@@ -22,6 +23,7 @@ def test_parser_reads_at_least_50_fixture_questions():
 
 
 def test_parser_extracts_detail_table_answers_solutions_and_hashes():
+    """验证细目表样例卷的标题、题号、题型、难度、答案解析与哈希均被正确解析。"""
     paper = parse_zjw_html(
         _read("paper_pure_001.html"),
         source_url="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html",
@@ -47,6 +49,7 @@ def test_parser_extracts_detail_table_answers_solutions_and_hashes():
 
 
 def test_parser_preserves_inline_answer_solution_and_missing_warning():
+    """验证行内答案与解析被保留，缺失答案或解析的题目标注质量标记。"""
     paper = parse_zjw_html(_read("paper_pure_002_inline_answers.html"))
     first = paper.questions[0]
     missing = paper.questions[-1]
@@ -58,6 +61,7 @@ def test_parser_preserves_inline_answer_solution_and_missing_warning():
 
 
 def test_parser_keeps_handout_question_types_without_detail_table():
+    """验证无细目表的讲义保留原始题型，并标记为 LLM 切分策略。"""
     paper = parse_zjw_html(_read("handout_mixed_001.html"))
 
     assert paper.document_type == "handout"
@@ -75,6 +79,7 @@ def test_parser_keeps_handout_question_types_without_detail_table():
 
 
 def test_difficulty_mapping_direction_matches_source_semantics():
+    """验证难度系数按源站语义映射为基础、中等、拔高，缺值返回空。"""
     assert map_difficulty_hint("0.85") == "基础"
     assert map_difficulty_hint("0.65") == "中等"
     assert map_difficulty_hint("0.40") == "拔高"
@@ -82,6 +87,7 @@ def test_difficulty_mapping_direction_matches_source_semantics():
 
 
 def test_parser_uses_source_url_host_and_detail_table_difficulty_fallback():
+    """验证站点标识取自来源 URL 主机，难度缺失时用细目表回填。"""
     paper = parse_zjw_html(
         """
         <main class="zjw-paper">
@@ -105,6 +111,7 @@ def test_parser_uses_source_url_host_and_detail_table_difficulty_fallback():
 
 
 def test_parser_reads_current_zjw_exam_detail_dom():
+    """验证解析器可读取现行站点的试卷详情 DOM，提取题号、题型、难度与知识点。"""
     paper = parse_zjw_html(
         """
         <main class="page exam-detail">

@@ -6,6 +6,8 @@ from cryptography.fernet import Fernet
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
+from app._isolated_settings import current as _isolated_settings
+
 # 开发用弱密钥占位；生产环境必须覆盖，否则令牌可被任何人伪造。
 WEAK_JWT_SECRET = "dev-secret-change-in-production"
 MIN_PRODUCTION_JWT_SECRET_BYTES = 32
@@ -23,6 +25,28 @@ class Settings(BaseSettings):
     JWT_*: 当前简化鉴权使用的令牌签名配置。
     CORS_ORIGINS: 允许访问后端接口的前端来源。
     """
+    def __init__(self, **values):
+        isolated = _isolated_settings()
+        if isolated is not None:
+            # Before BaseSettings constructs its dotenv source, not after the
+            # module-level settings singleton has already read daily config.
+            if values:
+                raise RuntimeError("TEST_BOOTSTRAP_CONFIG_OVERRIDE")
+            super().__init__(_env_file=None, **dict(isolated))
+        else:
+            super().__init__(**values)
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+    ):
+        """隔离引导已启用时只保留 init_settings，忽略环境变量与 dotenv，避免回退到宿主配置。"""
+        if _isolated_settings() is not None:
+            return (init_settings,)
+        return super().settings_customise_sources(
+            settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+        )
+
 
     # 数据库连接：FastAPI 使用异步连接，Celery 任务使用同步连接。
     POSTGRES_USER: str = "postgres"

@@ -848,6 +848,7 @@ def _fail(db: Session, job: ImportJob, exc: Exception) -> None:
 
 
 def asset_url(job_id: uuid.UUID, question_key: str, asset_key: str) -> str:
+    """返回对照识别素材的下载地址。"""
     return f"/api/v1/imports/{job_id}/recognition-evaluation/{question_key}/assets/{asset_key}"
 
 

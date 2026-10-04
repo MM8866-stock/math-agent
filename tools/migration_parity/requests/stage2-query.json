@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-query-v1",
+  "fixture_set": "questions-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "A-question-list-001", "unit": "A", "capability_ids": ["questions-01"], "coverage_class": "dual",
+      "description": "questions-01: 试卷来源年份过滤用 EXISTS 去重，Q1 同时关联 P1/P2 仍只出现一次",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/questions", "query": {"exam_year": 2025}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 1, "$.page": 1, "$.page_size": 20,
+          "$.items[0].id": "30000000-0000-0000-0000-000000000101",
+          "$.items[0].question_number": 1,
+          "$.items[0].question_type": "subjective",
+          "$.items[0].stem_text": "已知 a、b 为实数，求 a+b 的值。",
+          "$.items[0].quality_status": "active",
+          "$.items[0].paper_count": 3,
+          "$.items[0].version": 1,
+          "$.items[0].created_at": "2026-03-01T00:00:00+00:00"
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 1}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-question-list-002", "unit": "A", "capability_ids": ["questions-01"], "coverage_class": "dual",
+      "description": "questions-01: 数字关键词兼查 question_number（Identity 编号），题干/答案不含该数字以免歧义命中",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/questions", "query": {"q": "1"}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 1,
+          "$.items[0].id": "30000000-0000-0000-0000-000000000101",
+          "$.items[0].question_number": 1,
+          "$.items[0].paper_count": 3
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 1}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-question-list-003", "unit": "A", "capability_ids": ["questions-01"], "coverage_class": "dual",
+      "description": "questions-01: 字面通配符 % 转义后不匹配任何题干（空结果）",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/questions", "query": {"q": "%"}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {"$.total": 0, "$.page": 1, "$.page_size": 20},
+        "assertions": [{"op": "length", "path": "$.items", "value": 0}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-question-detail-001", "unit": "A", "capability_ids": ["questions-02"], "coverage_class": "dual",
+      "description": "questions-02: 展示层去除原卷题号而数据库原文不变；JSONB 空值/空对象与 NULL role 不回显",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/questions/30000000-0000-0000-0000-000000000101", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.id": "30000000-0000-0000-0000-000000000101",
+          "$.question_number": 1,
+          "$.question_type": "subjective",
+          "$.stem_text": "已知 a、b 为实数，求 a+b 的值。",
+          "$.quality_status": "active",
+          "$.subject": "math",
+          "$.stage": null,
+          "$.grade": null,
+          "$.difficulty_score": null,
+          "$.difficulty_label": null,
+          "$.paper_count": 3,
+          "$.version": 1,
+          "$.created_at": "2026-03-01T00:00:00+00:00",
+          "$.updated_at": "2026-03-01T00:00:00+00:00",
+          "$.options_json": null,
+          "$.answer_text": "答案不唯一。",
+          "$.solution_text": "取 a=2、b=3 可得 a+b=5。",
+          "$.formulas": null,
+          "$.content_fingerprint": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+          "$.knowledge_points": {},
+          "$.figures[0]": {"artifact_id": "70000000-0000-0000-0000-000000000101", "path": "parity/figures/q1-stem.png", "role": "stem"},
+          "$.figures[1]": {"artifact_id": "70000000-0000-0000-0000-000000000102", "path": "parity/figures/q1-solution.png", "role": "solution"},
+          "$.figures[2]": {"artifact_id": "70000000-0000-0000-0000-000000000103", "path": "parity/figures/q1-extra.png"}
+        },
+        "assertions": [
+          {"op": "length", "path": "$.figures", "value": 3},
+          {"op": "absent", "path": "$.figures[2].role"},
+          {"op": "absent", "path": "$.error"}
+        ]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-question-papers-001", "unit": "A", "capability_ids": ["questions-04"], "coverage_class": "dual",
+      "description": "questions-04: 关联试卷按 exam_year DESC NULLS LAST 排序，P3 年份 NULL 在最后",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/questions/30000000-0000-0000-0000-000000000101/papers", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].paper_id": "20000000-0000-0000-0000-000000000101",
+          "$.items[0].paper_title": "S2-01 契约试卷甲",
+          "$.items[0].source_order": 1,
+          "$.items[0].question_no": "3",
+          "$.items[0].source_citation": "2025年北京高考",
+          "$.items[0].exam_year": 2025,
+          "$.items[0].region": "北京",
+          "$.items[0].exam_type": "高考",
+          "$.items[1].paper_id": "20000000-0000-0000-0000-000000000102",
+          "$.items[1].source_citation": "2025年上海模拟",
+          "$.items[1].exam_year": 2025,
+          "$.items[2].paper_id": "20000000-0000-0000-0000-000000000103",
+          "$.items[2].exam_year": null,
+          "$.items[2].region": null,
+          "$.items[2].exam_type": null,
+          "$.items[2].source_citation": null
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 3}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-question-audit-001", "unit": "A", "capability_ids": ["questions-08"], "coverage_class": "dual",
+      "description": "questions-08: 同时间戳审计按 id DESC 倒序；JSONB 空值与原文原样返回",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/questions/30000000-0000-0000-0000-000000000101/audit-events", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].id": "80000000-0000-0000-0000-000000000102",
+          "$.items[0].action": "reviewed",
+          "$.items[0].actor_user_id": null,
+          "$.items[0].actor_role": null,
+          "$.items[0].changes": null,
+          "$.items[0].reason": "S2-01 契约样本复核",
+          "$.items[0].evidence": {"source": "manual"},
+          "$.items[0].created_at": "2026-03-05T12:00:00+00:00",
+          "$.items[1].id": "80000000-0000-0000-0000-000000000101",
+          "$.items[1].action": "updated",
+          "$.items[1].actor_role": "user",
+          "$.items[1].changes": {"paper_count": {"from": 2, "to": 3}},
+          "$.items[1].evidence": null,
+          "$.items[1].reason": null,
+          "$.items[1].created_at": "2026-03-05T12:00:00+00:00"
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 2}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-paper-questions-001", "unit": "A", "capability_ids": ["papers-05"], "coverage_class": "dual",
+      "description": "papers-05: 试卷题目列表按 source_order 排序，题号展示规范化且候选字段为 NULL",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101/questions", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].question_id": "30000000-0000-0000-0000-000000000101",
+          "$.items[0].question_number": 1,
+          "$.items[0].source_order": 1,
+          "$.items[0].question_no": "3",
+          "$.items[0].question_type": "subjective",
+          "$.items[0].stem_text": "已知 a、b 为实数，求 a+b 的值。",
+          "$.items[0].quality_status": "active",
+          "$.items[0].candidate_id": null,
+          "$.items[0].candidate_status": null,
+          "$.items[0].duplicate_of_question_id": null
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 1}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-paper-history-001", "unit": "A", "capability_ids": ["papers-06"], "coverage_class": "dual",
+      "description": "papers-06: 处理历史列出当前结果任务并标记 is_current_result",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101/processing-history", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].id": "50000000-0000-0000-0000-000000000101",
+          "$.items[0].job_type": "initial_import",
+          "$.items[0].status": "succeeded",
+          "$.items[0].stage": "embedding",
+          "$.items[0].progress": 1.0,
+          "$.items[0].error_code": null,
+          "$.items[0].parent_job_id": null,
+          "$.items[0].is_current_result": true,
+          "$.items[0].started_at": "2026-03-01T00:01:00+00:00",
+          "$.items[0].finished_at": "2026-03-01T00:02:00+00:00",
+          "$.items[0].created_at": "2026-03-01T00:00:00+00:00"
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 1}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-paper-audit-001", "unit": "A", "capability_ids": ["papers-07"], "coverage_class": "dual",
+      "description": "papers-07: 试卷审计按 paper_id 关联到题目事件，同样按 id DESC 倒序",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101/audit-events", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].id": "80000000-0000-0000-0000-000000000102",
+          "$.items[0].action": "reviewed",
+          "$.items[0].created_at": "2026-03-05T12:00:00+00:00",
+          "$.items[1].id": "80000000-0000-0000-0000-000000000101",
+          "$.items[1].action": "updated",
+          "$.items[1].changes": {"paper_count": {"from": 2, "to": 3}},
+          "$.items[1].created_at": "2026-03-05T12:00:00+00:00"
+        },
+        "assertions": [{"op": "length", "path": "$.items", "value": 2}, {"op": "absent", "path": "$.error"}]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    }
+  ]
+}

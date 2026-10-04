@@ -26,6 +26,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """启用 pg_trgm 并为 questions 的题干、答案文本建立 GIN 三元组索引，支撑中文 ILIKE 检索。"""
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_questions_stem_trgm "
@@ -38,5 +39,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 questions 题干与答案的三元组索引。"""
     op.execute("DROP INDEX IF EXISTS idx_questions_answer_trgm")
     op.execute("DROP INDEX IF EXISTS idx_questions_stem_trgm")

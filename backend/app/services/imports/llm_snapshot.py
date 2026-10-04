@@ -132,6 +132,7 @@ class LegacyLlmSelection:
 
 @dataclass(frozen=True)
 class LlmFallbackSnapshot:
+    """LLM 备用模型的冻结快照，用于阶段状态持久化。"""
     provider_revision_id: uuid.UUID
     provider_revision_version: int
     model: str
@@ -140,6 +141,7 @@ class LlmFallbackSnapshot:
     output_schema_version: str
 
     def to_stage_state(self) -> dict[str, object]:
+        """把备用模型快照序列化为可写入阶段状态的字典。"""
         return {
             "provider_revision_id": str(self.provider_revision_id),
             "provider_revision_version": self.provider_revision_version,
@@ -151,6 +153,7 @@ class LlmFallbackSnapshot:
 
     @classmethod
     def from_stage_state(cls, state: Mapping[str, object]) -> "LlmFallbackSnapshot":
+        """从阶段状态字典还原备用模型快照并做字段校验。"""
         return cls(
             provider_revision_id=_uuid(state.get("provider_revision_id"), "fallback.provider_revision_id"),
             provider_revision_version=_integer(state.get("provider_revision_version"), "fallback.provider_revision_version"),
@@ -184,6 +187,7 @@ class LlmBindingSnapshot:
         fallback: ModelBindingFallback | None = None,
         fallback_revision: ModelProviderRevision | None = None,
     ) -> "LlmBindingSnapshot":
+        """由绑定与提供方版本记录构建 LLM 快照，校验用途、启用状态与备用配置。"""
         if binding.purpose not in LLM_PURPOSES:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "Binding is not an LLM binding")
         if binding.status is not ModelBindingStatus.active or not binding.is_enabled:
@@ -247,6 +251,7 @@ class LlmBindingSnapshot:
         )
 
     def to_stage_state(self) -> dict[str, object]:
+        """把 LLM 快照（含备用模型）序列化为阶段状态字典。"""
         state: dict[str, object] = {
             "purpose": self.purpose,
             "binding_id": str(self.binding_id),
@@ -264,6 +269,7 @@ class LlmBindingSnapshot:
 
     @classmethod
     def from_stage_state(cls, state: Mapping[str, object]) -> "LlmBindingSnapshot":
+        """从阶段状态字典还原 LLM 快照，并校验用途与备用模型配置。"""
         purpose = state.get("purpose")
         if purpose not in LLM_PURPOSES:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid LLM snapshot purpose")

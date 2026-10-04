@@ -1,10 +1,14 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/SplitStrategySelector.tsx）。
+/**
+ * 模块职责：切题策略选择（规则切题 / 大模型切题）及大模型切题的费用确认。
+ */
 
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { getSplitOptions, type SplitOptionsDto, type SplitSelectionRequest } from '@/lib/api'
 
+/** 管理切题策略状态：拉取切题配置、判断大模型切题可用性并生成提交参数。 */
 export function useSplitSelection(admin: boolean) {
   const [strategy, setStrategy] = useState<'rule' | 'llm'>('rule')
   const [acknowledged, setAcknowledged] = useState(false)
@@ -15,6 +19,7 @@ export function useSplitSelection(admin: boolean) {
 
   const refresh = useCallback(async () => {
     if (!admin) return
+    // 用自增序号丢弃过期响应，避免刷新或卸载后旧结果覆盖新状态。
     const current = ++request.current
     setAcknowledged(false)
     setLoading(true)
@@ -39,6 +44,7 @@ export function useSplitSelection(admin: boolean) {
 
   const available = Boolean(admin && options?.analyzer && options?.limits &&
     options.strategies.some((item) => item.value === 'llm' && item.available))
+  // 大模型切题必须显式确认费用与原文传输后，才算「就绪」可提交。
   const ready = strategy === 'rule' || (available && acknowledged && !loading)
   const payload: SplitSelectionRequest = strategy === 'llm'
     ? { split_strategy: 'llm', llm_cost_acknowledged: acknowledged,
@@ -49,6 +55,7 @@ export function useSplitSelection(admin: boolean) {
     choose: (value: 'rule' | 'llm') => { setStrategy(value); setAcknowledged(false) }, setAcknowledged }
 }
 
+/** 渲染切题策略单选与费用确认区；配置不可用时给出说明与刷新入口。 */
 export function SplitStrategySelector({ selection, disabled = false }: {
   selection: ReturnType<typeof useSplitSelection>; disabled?: boolean
 }) {

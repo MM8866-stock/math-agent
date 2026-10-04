@@ -1,3 +1,5 @@
+"""模块职责：项目开发、运行与验收脚本（scripts/runtime_env.py）。"""
+
 from __future__ import annotations
 
 import argparse
@@ -44,6 +46,7 @@ _NATIVE_KEYS = (
 
 @dataclass(frozen=True)
 class RuntimeEnvResult:
+    """运行时环境初始化的结果：文件路径、是否新建与被补齐的键名。"""
     runtime_path: Path
     created: bool
     initialized_keys: tuple[str, ...]
@@ -272,6 +275,7 @@ def initialize_runtime_env(
     runtime_path: Path,
     source_path: Path | None,
 ) -> RuntimeEnvResult:
+    """确保 runtime.env 存在且关键键有值：缺失时原子补写并收紧到 0600，返回初始化结果。"""
     runtime_path = Path(runtime_path)
     source_path = None if source_path is None else Path(source_path)
     created = not runtime_path.exists()
@@ -441,6 +445,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """解析参数初始化运行时环境文件，失败只打印提示并返回 1。"""
     arguments = _build_parser().parse_args(argv)
     try:
         result = initialize_runtime_env(arguments.runtime, arguments.source)

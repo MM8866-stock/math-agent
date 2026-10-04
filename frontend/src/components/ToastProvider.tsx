@@ -1,4 +1,7 @@
 // 模块职责：前端可复用界面组件（frontend/src/components/ToastProvider.tsx）。
+/**
+ * 模块职责：全局消息提示容器，统一 sonner 提示的位置与毛玻璃样式。
+ */
 
 'use client'
 

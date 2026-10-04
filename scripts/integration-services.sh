@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 用 Docker Compose 运行完整应用栈，支持 doctor/start/dev/stop/status/logs 子命令。
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

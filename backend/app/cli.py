@@ -121,6 +121,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """解析参数并分发子命令；业务错误输出稳定错误码返回 2，未知命令返回 2。"""
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:

@@ -91,6 +91,7 @@ def layout_document() -> dict:
 
 
 def mineru_result(tmp_path: Path) -> MinerUResult:
+    """在 tmp_path 下写出 full.md、layout/model JSON 与 PDF，返回对应的 MinerUResult。"""
     root = tmp_path / "mineru-result"
     root.mkdir(parents=True)
     markdown = root / "full.md"
@@ -115,6 +116,7 @@ def mineru_result(tmp_path: Path) -> MinerUResult:
 
 
 class FakeMinerUClient:
+    """记录调用次数、并在提交与轮询时校验入参的假 MinerU 客户端。"""
     def __init__(self, result: MinerUResult):
         self.result = result
         self.submit_calls = 0
@@ -122,6 +124,7 @@ class FakeMinerUClient:
         self.submitted_names: list[str] = []
 
     async def submit_file(self, file_path, *, content_factory=None, cancel_requested=None):
+        """记录提交调用与文件名，校验 PDF 内容后返回固定 batch_id。"""
         self.submit_calls += 1
         self.submitted_names.append(Path(file_path).name)
         if content_factory is None:
@@ -133,6 +136,7 @@ class FakeMinerUClient:
         return self.result.batch_id
 
     async def poll_result(self, batch_id, output_dir, *, cancel_requested=None):
+        """记录轮询调用，校验 batch_id 与取消状态后返回预置结果。"""
         del output_dir
         self.poll_calls += 1
         assert batch_id == self.result.batch_id
@@ -152,6 +156,7 @@ class RecordingGateway:
         self.embed_inputs: list[list[str]] = []
 
     async def chat(self, **kwargs):
+        """按系统指令区分标签/精识别请求返回预置响应，拒绝携带全卷正文的调用。"""
         messages = kwargs.get("messages") or []
         instruction = _message_text(messages, "system")
         user = _message_text(messages, "user")
@@ -171,6 +176,7 @@ class RecordingGateway:
         raise AssertionError(f"意外的模型对话: {instruction[:120] or user[:120]}")
 
     async def embed(self, **kwargs):
+        """记录向量调用，校验维度与输入不含全卷正文后返回固定向量。"""
         self.embed_calls += 1
         inputs = list(kwargs.get("input_texts") or [])
         if kwargs.get("dimensions") != EMBEDDING_DIMENSION:
@@ -187,6 +193,7 @@ class RecordingGateway:
         return {"data": data}
 
     def unexpected(self, *_args, **_kwargs):
+        """未预期的外部调用一律直接断言失败。"""
         raise AssertionError("网关出现未允许的外部调用")
 
     def __getattr__(self, name: str):
@@ -196,6 +203,7 @@ class RecordingGateway:
 
 
 def install_gateway(monkeypatch, gateway: RecordingGateway) -> None:
+    """把 layout/extract/embed 三个阶段的模型网关替换为 RecordingGateway。"""
     monkeypatch.setattr(
         "app.services.imports.stages.layout.get_model_http_gateway", lambda: gateway
     )
@@ -208,6 +216,7 @@ def install_gateway(monkeypatch, gateway: RecordingGateway) -> None:
 
 
 def seed_region_job(session: Session, storage_root: Path) -> dict:
+    """写入标准 PDF、文件与裁剪任务等数据，返回后续断言所需的关键 ID。"""
     content = standard_pdf()
     file_id = uuid.uuid4()
     storage_key = f"uploads/{file_id}.pdf"
@@ -355,6 +364,7 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
 
 
 def manifest_payload(detail: dict, *, manual_regions: list[dict] | None = None) -> dict:
+    """由任务详情组装裁剪清单请求体（逐题条目加人工区域）。"""
     questions = []
     for question in detail["questions"]:
         item = {
@@ -390,6 +400,7 @@ def manifest_payload(detail: dict, *, manual_regions: list[dict] | None = None) 
 
 
 def confirm_kwargs(detail: dict) -> dict:
+    """由任务详情派生确认接口所需的证据哈希、复核页与告警确认参数。"""
     tokens = list(detail.get("warning_tokens") or [])
     return {
         "evidence_hash": detail["evidence_hash"],

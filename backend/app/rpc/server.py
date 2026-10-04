@@ -1,0 +1,135 @@
+"""显式启动的回环 gRPC 服务；不接入日常四进程、不派发后台任务。"""
+import asyncio
+from contextlib import asynccontextmanager
+import os
+import re
+import signal
+
+import grpc
+from python_capabilities.v1 import python_capabilities_pb2_grpc as rpc
+from sqlalchemy import text
+
+from app.rpc import faults
+from app.rpc.auth import identity_from_metadata
+from app.rpc.codec import MAX_RESPONSE_BYTES
+from app.rpc.errors import TRAILER, encode_error, safe_request_id
+from app.rpc.imports import get_job, list_jobs
+from app.utils.errors import BusinessError, ErrorCode
+
+MAX_DEADLINE_SECONDS = 5.0
+
+
+@asynccontextmanager
+async def read_session():
+    """只读事务会话：显式设为 READ ONLY，退出即回滚，不提交、不写库、不派发任务。"""
+    from app.database import AsyncSessionLocal
+    async with AsyncSessionLocal() as session:
+        await session.execute(text("SET TRANSACTION READ ONLY"))
+        # Closing always rolls back; no commit, flush, DML or task dispatch.
+        yield session
+
+
+class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
+    """两条只读导入查询的 gRPC 实现，统一套用鉴权、超时预算、故障注入与错误编码。"""
+    def __init__(self, session_factory=read_session):
+        self.session_factory = session_factory
+
+    async def _call(self, handler, request, context):
+        request_id = None
+        # grpc.aio 的 abort() 必然抛异常；已 abort 过就绝不再 abort 一次，
+        # 否则第二次 abort 会覆盖业务 status 并丢掉 trailing metadata。
+        aborted = False
+        try:
+            metadata = list(context.invocation_metadata())
+            identity = identity_from_metadata(metadata)
+            ids = [value for name, value in metadata if name == "x-request-id"]
+            if len(ids) > 1:
+                raise ValueError("RPC_REQUEST_ID")
+            request_id = safe_request_id(ids[0] if ids else None)
+            remaining = context.time_remaining()
+            budget = MAX_DEADLINE_SECONDS if remaining is None else min(remaining, MAX_DEADLINE_SECONDS)
+            if budget <= 0:
+                raise TimeoutError
+            if context.cancelled():
+                raise asyncio.CancelledError
+            faults.note("call")
+            await faults.gate("after_auth")
+            if faults.pending_abort():
+                aborted = True
+                await faults.abort_fault(context)
+            async with asyncio.timeout(budget):
+                async with self.session_factory() as db:
+                    faults.note("session_open")
+                    try:
+                        await faults.gate("before_query")
+                        result = await handler(db, identity=identity, request=request)
+                    finally:
+                        faults.note("session_closed")
+                    await faults.gate("before_encode")
+                    return result
+        except asyncio.CancelledError:
+            # gRPC cancels the coroutine; context-manager cleanup runs before propagation.
+            # This is not a CancelImportJob request and never cancels a pipeline task.
+            raise
+        except TimeoutError:
+            aborted = True
+            await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "RPC deadline exceeded")
+        except BusinessError as error:
+            try:
+                status, detail = encode_error(error, request_id)
+            except (ValueError, TypeError):
+                status, detail = encode_error(BusinessError(ErrorCode.INTERNAL_ERROR, "Request could not be completed"), request_id)
+            aborted = True
+            await context.abort(status, "Business request rejected", trailing_metadata=((TRAILER, detail),))
+        except Exception:
+            # No original exception/SQL/address/JWT is logged or sent over the wire.
+            if not aborted:
+                aborted = True
+                await context.abort(grpc.StatusCode.INTERNAL, "Request could not be completed")
+
+    async def ListImportJobs(self, request, context):
+        """只读分页列出导入任务的 RPC 入口。"""
+        faults.note("method:ListImportJobs")
+        return await self._call(list_jobs, request, context)
+
+    async def GetImportJob(self, request, context):
+        """只读查询单个导入任务的 RPC 入口。"""
+        faults.note("method:GetImportJob")
+        return await self._call(get_job, request, context)
+
+
+def validate_bind(bind):
+    """只接受 127.0.0.1 或 [::1] 加 1-65535 端口的回环绑定地址，否则报错。"""
+    if not isinstance(bind, str) or not re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}", bind):
+        raise ValueError("RPC_LOOPBACK_BIND_REQUIRED")
+    if not 1 <= int(bind.rsplit(":", 1)[1]) <= 65535:
+        raise ValueError("RPC_BIND_PORT")
+    return bind
+
+
+async def serve(bind=None, *, stop_event=None):
+    """按校验过的回环地址启动 gRPC 服务，收到 SIGTERM/SIGINT 或 stop_event 后优雅停机。"""
+    bind = validate_bind(bind or os.environ.get("PYTHON_RPC_BIND", "127.0.0.1:18002"))
+    stop_event = stop_event or asyncio.Event()
+    server = grpc.aio.server(options=[("grpc.max_receive_message_length", 16384),
+                                      ("grpc.max_send_message_length", MAX_RESPONSE_BYTES),
+                                      ("grpc.max_metadata_size", 16384)], maximum_concurrent_rpcs=64)
+    rpc.add_PythonCapabilitiesV1Servicer_to_server(PythonCapabilitiesService(), server)
+    if server.add_insecure_port(bind) == 0:
+        raise RuntimeError("RPC_BIND_FAILED")
+    loop = asyncio.get_running_loop()
+    installed = []
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(signum, stop_event.set)
+            installed.append(signum)
+        await server.start()
+        await stop_event.wait()
+    finally:
+        await server.stop(grace=5.0)
+        for signum in installed:
+            loop.remove_signal_handler(signum)
+
+
+if __name__ == "__main__":
+    asyncio.run(serve())

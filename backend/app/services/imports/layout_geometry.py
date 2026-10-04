@@ -17,19 +17,23 @@ BAND_GAP = 4.0
 
 
 def union_rect(blocks: list[dict]) -> list[float]:
+    """返回一组内容块矩形的外接并集矩形。"""
     rects = [b["rect"] for b in blocks]
     return [min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)]
 
 
 def intersects(a: list[float], b: list[float]) -> bool:
+    """判断两个矩形是否真正相交（仅边或点接触不算）。"""
     return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
 
 def contains(outer: list[float], inner: list[float], tolerance: float = 0.02) -> bool:
+    """判断外框是否在容差范围内完整包含内框。"""
     return outer[0] <= inner[0] + tolerance and outer[1] <= inner[1] + tolerance and outer[2] >= inner[2] - tolerance and outer[3] >= inner[3] - tolerance
 
 
 def validate_labels(payload: object, blocks: list[dict]) -> tuple[dict[str, dict] | None, str | None]:
+    """校验模型返回的块标签字段、角色与题目归属，返回标签映射或错误说明。"""
     if not isinstance(payload, dict) or set(payload) - {"schema_version", "blocks"}:
         return None, "标签只能包含 blocks，不允许模型坐标或其他字段"
     if payload.get("schema_version") not in (None, "question-block-labels-v2"):
@@ -162,6 +166,7 @@ def close_margins(parts: list[dict]) -> None:
 
 
 def manifest_from_labels(payload: object, blocks: list[dict], stats: dict | None = None) -> dict | None:
+    """由已校验的块标签构建逐题清单（题号、片段与来源块），标签非法时返回 None。"""
     stats = stats if stats is not None else {}
     labels, error = validate_labels(payload, blocks)
     if labels is None:
@@ -283,6 +288,7 @@ def _refresh_region_validity(manifest: dict) -> None:
 
 
 def finite_rect(value: object) -> list[float] | None:
+    """校验并返回 0-1000 范围内的有限坐标矩形，非法时返回 None。"""
     if not isinstance(value, list) or len(value) != 4 or any(isinstance(x, bool) for x in value):
         return None
     try:

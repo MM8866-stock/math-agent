@@ -15,6 +15,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 def normalize_question_figures(value: object) -> list[dict[str, str]] | None:
+    """把配图值规范化为产物 ID 与路径的列表，非法时抛错。"""
     if value is None:
         return None
     if not isinstance(value, list):
@@ -43,6 +44,7 @@ async def validate_question_figures(
     *,
     import_job_id: uuid.UUID | None = None,
 ) -> list[dict[str, str]] | None:
+    """校验配图产物存在且类型允许，返回规范化后的配图列表。"""
     normalized = normalize_question_figures(value)
     if not normalized:
         return None
@@ -74,6 +76,7 @@ def validate_question_figures_sync(
     *,
     import_job_id: uuid.UUID | None = None,
 ) -> list[dict[str, str]] | None:
+    """同步校验配图产物并返回规范化后的配图列表。"""
     normalized = normalize_question_figures(value)
     if not normalized:
         return None
@@ -105,6 +108,7 @@ async def replace_question_figure_references(
     question_id: uuid.UUID,
     figures: list[dict[str, str]] | None,
 ) -> None:
+    """先删除正式题的旧配图引用，再写入新引用。"""
     await db.execute(
         delete(QuestionFigureReference).where(
             QuestionFigureReference.question_id == question_id
@@ -120,6 +124,7 @@ def replace_question_figure_references_sync(
     question_id: uuid.UUID,
     figures: list[dict[str, str]] | None,
 ) -> None:
+    """同步版本：替换正式题的配图引用行。"""
     db.execute(
         delete(QuestionFigureReference).where(
             QuestionFigureReference.question_id == question_id
@@ -130,6 +135,7 @@ def replace_question_figure_references_sync(
 
 
 async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, str]]:
+    """返回正式题配图引用值，必要时用题目镜像补齐角色信息。"""
     rows = (
         await db.scalars(
             select(QuestionFigureReference)

@@ -19,6 +19,7 @@ _MAX_COOKIE_BYTES = 64 * 1024
 
 @dataclass(frozen=True)
 class CookieAvailability:
+    """Cookie 可用性检查结果：是否可用与不可用原因。"""
     available: bool
     reason: str | None
 
@@ -30,17 +31,20 @@ class ZjwCookieJar:
     headers: dict[str, str]
 
     def header_for(self, host: str) -> str | None:
+        """返回指定主机的 Cookie 头，缺失时返回 None。"""
         value = self.headers.get(host.lower().rstrip("."))
         return value or None
 
 
 class ZjwCookieError(RuntimeError):
+    """组卷网 Cookie 加载失败异常，携带原因码。"""
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
 
 
 def cookie_availability(user_id: uuid.UUID | None) -> CookieAvailability:
+    """尝试加载用户 Cookie，返回可用性与失败原因。"""
     try:
         load_cookie_jar(user_id)
     except ZjwCookieError as exc:

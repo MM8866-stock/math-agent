@@ -1,0 +1,617 @@
+package com.mathagent.backend.integration.python;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+
+/**
+ * 两个只读 R 的真实端到端链路：真实 HTTP → 真实 TCP gRPC → 真实 Python 服务 → 原 queries → 专属 PG。
+ *
+ * <p>覆盖字段/排序/可见性、分页与过滤、真实业务错误（404/403）、JWT 401、四种网关故障码、三种坏详情、 三个暂停点上的取消与会话释放、零业务写读回。证据写入 {@code
+ * rpc-faults/it-evidence.json} 供 runner 校验。
+ */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class PythonCapabilitiesIT {
+  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final Set<String> FIELDS =
+      Set.of(
+          "id",
+          "batch_id",
+          "paper_id",
+          "paper_title",
+          "source",
+          "status",
+          "stage",
+          "progress",
+          "error_code",
+          "created_at",
+          "started_at",
+          "finished_at",
+          "retry_count",
+          "cancel_requested",
+          "stage_states",
+          "recognition_mode",
+          "pipeline_version",
+          "review_mode",
+          "source_edition",
+          "recognition_evaluation");
+  private static final String BATCH = "60000000-0000-0000-0000-000000000001";
+  private static final String CREATED = "2026-02-01T00:00:00+00:00";
+  private static RpcTestServer server;
+  private static final List<Map<String, Object>> HTTP = new ArrayList<>();
+  private static final Set<String> METHODS = new TreeSet<>();
+  private static int calls;
+  private static int opened;
+  private static int closed;
+  private static int cancels;
+  private static String snapshotBefore;
+  private static String snapshotAfter;
+  private static Map<String, Long> tableCounts = Map.of();
+  private static String alembic;
+  private static String redisBefore;
+  private static String redisAfter;
+
+  /** 记录一次故障注入观察到的调用、会话开启/关闭与取消次数。 */
+  private record Counters(int calls, int opened, int closed, int cancels) {}
+
+  @AfterAll
+  /** 汇总本次 IT 的证据并写入 rpc-faults/it-evidence.json，供 runner 校验。 */
+  static void writeEvidence() throws Exception {
+    try {
+      if (server != null) {
+        server.close();
+      }
+    } finally {
+      Map<String, Object> rpc = new LinkedHashMap<>();
+      rpc.put("calls", calls);
+      rpc.put("sessions_opened", opened);
+      rpc.put("sessions_closed", closed);
+      rpc.put("cancels", cancels);
+      rpc.put("methods", new ArrayList<>(METHODS));
+      Map<String, Object> readback = new LinkedHashMap<>();
+      readback.put("before_sha256", snapshotBefore);
+      readback.put("after_sha256", snapshotAfter);
+      readback.put("tables", tableCounts);
+      readback.put("alembic", alembic);
+      readback.put("redis_keys", redisBefore);
+      readback.put("redis_keys_after", redisAfter);
+      Map<String, Object> document = new LinkedHashMap<>();
+      document.put("kind", "python-capabilities");
+      document.put("http", HTTP);
+      document.put("rpc", rpc);
+      document.put("readback", readback);
+      RpcTestSupport.writeEvidence("it-evidence.json", document);
+    }
+  }
+
+  // --- 故障一：Python 未启动 -> 503 RPC_UNAVAILABLE -------------------------------------
+
+  @Test
+  @Order(1)
+  void unavailablePythonIs503RpcUnavailable() throws Exception {
+    RpcTestSupport.Response response =
+        request("/api/v1/imports", RpcTestSupport.userToken(), "req-unavailable");
+    assertEquals(503, response.status());
+    assertGateway(response, "RPC_UNAVAILABLE", "处理服务暂时不可用，尚未确认操作结果。", "req-unavailable");
+  }
+
+  // --- 真实链路：字段、排序、可见性 -------------------------------------------------------
+
+  @Test
+  @Order(2)
+  void listMatchesRealQueryFieldsOrderingAndVisibility() throws Exception {
+    server = start("");
+    awaitChannelReady();
+    RpcTestSupport.Response response =
+        request("/api/v1/imports", RpcTestSupport.userToken(), "req-list");
+    assertEquals(200, response.status());
+    JsonNode body = response.json();
+    assertEquals(2, body.path("total").asInt());
+    assertEquals(1, body.path("page").asInt());
+    assertEquals(20, body.path("page_size").asInt());
+    assertEquals(2, body.path("items").size());
+    JsonNode first = body.path("items").get(0);
+    JsonNode second = body.path("items").get(1);
+    assertEquals(RpcTestSupport.JOB_SUCCEEDED, first.path("id").asText());
+    assertEquals(RpcTestSupport.JOB_FAILED, second.path("id").asText());
+    assertEquals(FIELDS, fieldNames(first));
+    assertEquals(FIELDS, fieldNames(second));
+    assertSucceededJob(first);
+    assertFailedJob(second);
+    // 另一用户私有任务既不在 items 里，也不出现在任何字段中。
+    assertFalse(body.toString().contains(RpcTestSupport.JOB_PRIVATE));
+  }
+
+  @Test
+  @Order(3)
+  void listShowsUnpublishedJobOnlyToAdminAndOwner() throws Exception {
+    JsonNode admin = request("/api/v1/imports", RpcTestSupport.adminToken(), "req-admin").json();
+    assertEquals(3, admin.path("total").asInt());
+    // 三条 created_at 相同：顺序完全由 ASC(id) 决定。
+    assertEquals(
+        List.of(
+            RpcTestSupport.JOB_SUCCEEDED, RpcTestSupport.JOB_FAILED, RpcTestSupport.JOB_PRIVATE),
+        ids(admin));
+    JsonNode owner = request("/api/v1/imports", RpcTestSupport.otherToken(), "req-owner").json();
+    assertEquals(3, owner.path("total").asInt());
+    assertEquals(
+        List.of(
+            RpcTestSupport.JOB_SUCCEEDED, RpcTestSupport.JOB_FAILED, RpcTestSupport.JOB_PRIVATE),
+        ids(owner));
+  }
+
+  @Test
+  @Order(4)
+  void paginationEchoAndTitleStatusSourceFilters() throws Exception {
+    JsonNode page2 =
+        request("/api/v1/imports?page=2&page_size=1", RpcTestSupport.userToken(), "req-page2")
+            .json();
+    assertEquals(2, page2.path("total").asInt());
+    assertEquals(2, page2.path("page").asInt());
+    assertEquals(1, page2.path("page_size").asInt());
+    assertEquals(List.of(RpcTestSupport.JOB_FAILED), ids(page2));
+    String title = URLEncoder.encode("只读甲", StandardCharsets.UTF_8);
+    JsonNode byTitle =
+        request("/api/v1/imports?title=" + title, RpcTestSupport.userToken(), "req-title").json();
+    assertEquals(1, byTitle.path("total").asInt());
+    assertEquals(List.of(RpcTestSupport.JOB_SUCCEEDED), ids(byTitle));
+    JsonNode byFailed =
+        request("/api/v1/imports?status=failed", RpcTestSupport.userToken(), "req-status").json();
+    assertEquals(1, byFailed.path("total").asInt());
+    assertEquals(List.of(RpcTestSupport.JOB_FAILED), ids(byFailed));
+    JsonNode bySource =
+        request("/api/v1/imports?source=local_upload", RpcTestSupport.userToken(), "req-source")
+            .json();
+    assertEquals(2, bySource.path("total").asInt());
+  }
+
+  @Test
+  @Order(5)
+  void invalidPaginationIs422WithoutAnyRpcCall() throws Exception {
+    Counters before = counters();
+    for (String query :
+        List.of("page=0", "page=abc", "page_size=0", "page_size=101", "page=2147483648")) {
+      RpcTestSupport.Response response =
+          request("/api/v1/imports?" + query, RpcTestSupport.userToken(), "req-422");
+      assertEquals(422, response.status(), query);
+      assertTrue(response.json().path("detail").isArray(), query);
+    }
+    // 入口参数校验必须在任何 RPC 之前完成。
+    assertEquals(before, counters());
+  }
+
+  // --- 详情：终态业务错误与 nullable -----------------------------------------------------
+
+  @Test
+  @Order(6)
+  void detailKeepsFinalBusinessErrorAndNullables() throws Exception {
+    RpcTestSupport.Response response =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.JOB_FAILED,
+            RpcTestSupport.adminToken(),
+            "req-detail");
+    assertEquals(200, response.status());
+    JsonNode body = response.json();
+    assertEquals(FIELDS, fieldNames(body));
+    assertFailedJob(body);
+  }
+
+  @Test
+  @Order(7)
+  void detailHidesAnotherUsersUnpublishedJob() throws Exception {
+    RpcTestSupport.Response denied =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.JOB_PRIVATE,
+            RpcTestSupport.userToken(),
+            "req-forbidden");
+    assertEquals(403, denied.status());
+    assertEquals("PERMISSION_DENIED", denied.json().path("error").path("code").asText());
+    assertEquals("无权访问该导入任务的未发布材料", denied.json().path("error").path("message").asText());
+    record(denied, "PERMISSION_DENIED");
+    RpcTestSupport.Response owner =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.JOB_PRIVATE,
+            RpcTestSupport.otherToken(),
+            "req-private");
+    assertEquals(200, owner.status());
+    assertEquals(RpcTestSupport.JOB_PRIVATE, owner.json().path("id").asText());
+    assertEquals("mineru-region-v1", owner.json().path("pipeline_version").asText());
+    assertTrue(owner.json().path("error_code").isNull());
+    assertTrue(owner.json().path("source_edition").isNull());
+  }
+
+  @Test
+  @Order(8)
+  void missingJobIs404AndMalformedIdIs422() throws Exception {
+    RpcTestSupport.Response missing =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.MISSING_JOB,
+            RpcTestSupport.userToken(),
+            "req-missing");
+    assertEquals(404, missing.status());
+    assertEquals("RESOURCE_NOT_FOUND", missing.json().path("error").path("code").asText());
+    assertEquals("Import job not found", missing.json().path("error").path("message").asText());
+    record(missing, "RESOURCE_NOT_FOUND");
+    RpcTestSupport.Response malformed =
+        request("/api/v1/imports/not-a-uuid", RpcTestSupport.userToken(), "req-malformed");
+    assertEquals(422, malformed.status());
+    assertTrue(malformed.json().path("detail").isArray());
+  }
+
+  @Test
+  @Order(9)
+  void invalidTokenIsRejectedBeforeAnyRpcCall() throws Exception {
+    Counters before = counters();
+    for (String header :
+        List.of(
+            "none",
+            "Basic abc",
+            RpcTestSupport.bearer(RpcTestSupport.forgedToken()),
+            RpcTestSupport.bearer(
+                RpcTestSupport.token(
+                    RpcTestSupport.USER, "user", Instant.now().minusSeconds(60))))) {
+      RpcTestSupport.Response response =
+          header.equals("none")
+              ? RpcTestSupport.get("/api/v1/imports", null, "req-401")
+              : RpcTestSupport.get("/api/v1/imports", header, "req-401");
+      assertEquals(401, response.status(), header);
+      assertEquals("INVALID_TOKEN", response.json().path("error").path("code").asText(), header);
+    }
+    assertEquals(before, counters());
+  }
+
+  @Test
+  @Order(10)
+  void entryOwnsTheCorrelationId() throws Exception {
+    RpcTestSupport.Response owned =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.MISSING_JOB,
+            RpcTestSupport.userToken(),
+            "req-owned-1");
+    assertEquals(404, owned.status());
+    assertEquals("req-owned-1", owned.json().path("error").path("request_id").asText());
+    RpcTestSupport.Response replaced =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.MISSING_JOB,
+            RpcTestSupport.userToken(),
+            "not a valid id");
+    String generated = replaced.json().path("error").path("request_id").asText();
+    assertNotEquals("not a valid id", generated);
+    assertTrue(
+        generated.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+        generated);
+  }
+
+  // --- 故障二/三/四：暂停点上的绝对 deadline 与 Python 侧取消/会话释放 --------------------
+
+  @Test
+  @Order(11)
+  void deadlineAfterAuthIs504AndReleasesNothing() throws Exception {
+    assertDeadline("pause_after_auth", "after_auth", false);
+  }
+
+  @Test
+  @Order(12)
+  void deadlineBeforeQueryIs504AndReleasesSession() throws Exception {
+    assertDeadline("pause_before_query", "before_query", true);
+  }
+
+  @Test
+  @Order(13)
+  void deadlineBeforeEncodeIs504AndReleasesSession() throws Exception {
+    assertDeadline("pause_before_encode", "before_encode", true);
+  }
+
+  @Test
+  @Order(14)
+  void explicitCancelIs503RpcCancelled() throws Exception {
+    server.fault("cancel");
+    try {
+      RpcTestSupport.Response response =
+          request("/api/v1/imports", RpcTestSupport.userToken(), "req-cancel");
+      assertEquals(503, response.status());
+      assertGateway(response, "RPC_CANCELLED", "与处理服务的请求连接已取消，尚未确认操作结果。", "req-cancel");
+    } finally {
+      server.clearFault();
+    }
+  }
+
+  @Test
+  @Order(15)
+  void corruptDetailIs502() throws Exception {
+    assertProtocolError("corrupt_detail");
+  }
+
+  @Test
+  @Order(16)
+  void oversizeDetailIs502() throws Exception {
+    assertProtocolError("oversize_detail");
+  }
+
+  @Test
+  @Order(17)
+  void unknownDetailIs502() throws Exception {
+    assertProtocolError("unknown_detail");
+  }
+
+  // --- 零业务写读回 ----------------------------------------------------------------------
+
+  @Test
+  @Order(18)
+  void readPathsWriteNothing() throws Exception {
+    // 先预热一次，把首请求的惰性初始化排除在测量窗口之外。
+    assertEquals(200, request("/api/v1/imports", RpcTestSupport.userToken(), null).status());
+    Map<String, String> before = RpcTestSupport.snapshot();
+    Map<String, Long> countsBefore = RpcTestSupport.tableCounts();
+    assertEquals(
+        200, request("/api/v1/imports", RpcTestSupport.userToken(), "req-zero-1").status());
+    assertEquals(
+        200,
+        request(
+                "/api/v1/imports/" + RpcTestSupport.JOB_FAILED,
+                RpcTestSupport.adminToken(),
+                "req-zero-2")
+            .status());
+    assertEquals(
+        403,
+        request(
+                "/api/v1/imports/" + RpcTestSupport.JOB_PRIVATE,
+                RpcTestSupport.userToken(),
+                "req-zero-3")
+            .status());
+    assertEquals(
+        404,
+        request(
+                "/api/v1/imports/" + RpcTestSupport.MISSING_JOB,
+                RpcTestSupport.userToken(),
+                "req-zero-4")
+            .status());
+    Map<String, String> after = RpcTestSupport.snapshot();
+    assertEquals(countsBefore, RpcTestSupport.tableCounts());
+    assertEquals(before, after);
+    assertEquals(3L, countsBefore.get("import_jobs"));
+    assertEquals(2L, countsBefore.get("import_batches"));
+    assertEquals(1L, countsBefore.get("audit_events"));
+    assertTrue(redisStateOf(before).contains("dbsize"));
+    snapshotBefore = digest(before);
+    snapshotAfter = digest(after);
+    tableCounts = countsBefore;
+    alembic = before.get("alembic");
+    redisBefore = before.get("redis");
+    redisAfter = after.get("redis");
+  }
+
+  // --- 两 R 的真实调用计数与会话释放汇总 --------------------------------------------------
+
+  @Test
+  @Order(19)
+  void bothReadMethodsAreServedAndEverySessionIsReleased() throws Exception {
+    calls = server.count("call");
+    opened = server.count("session_open");
+    closed = server.count("session_closed");
+    cancels = server.countPrefix("\"event\":\"gate_cancelled:");
+    METHODS.addAll(observedMethods());
+    assertTrue(calls > 0, "calls=" + calls);
+    assertTrue(opened > 0, "opened=" + opened);
+    assertEquals(opened, closed);
+    // 暂停/取消/坏详情用例在开事务之前就结束了，因此调用数严格多于会话数。
+    assertTrue(calls > opened, "calls=" + calls + " opened=" + opened);
+    assertEquals(3, cancels);
+    assertEquals(Set.of("ListImportJobs", "GetImportJob"), METHODS);
+  }
+
+  // --- helpers ---------------------------------------------------------------------------
+
+  /** 断言暂停点上的 deadline 表现：504 网关信封，且按期望释放会话。 */
+  private static void assertDeadline(String mode, String gate, boolean expectSession)
+      throws Exception {
+    server.fault(mode);
+    try {
+      Counters before = counters();
+      RpcTestSupport.Response response =
+          request("/api/v1/imports", RpcTestSupport.userToken(), "req-pause");
+      assertEquals(504, response.status(), mode);
+      assertGateway(response, "RPC_TIMEOUT", "等待处理服务响应超时，尚未确认操作结果。", "req-pause");
+      assertTrue(server.await("gate_reached:" + gate, 8000), mode);
+      assertTrue(server.await("gate_cancelled:" + gate, 8000), mode);
+      Counters after = counters();
+      assertEquals(expectSession ? 1 : 0, after.opened() - before.opened(), mode);
+      assertEquals(expectSession ? 1 : 0, after.closed() - before.closed(), mode);
+      assertEquals(1, after.cancels() - before.cancels(), mode);
+    } finally {
+      server.clearFault();
+    }
+  }
+
+  /** 断言坏详情一律 fail closed 到 502 RPC_PROTOCOL_ERROR。 */
+  private static void assertProtocolError(String mode) throws Exception {
+    server.fault(mode);
+    try {
+      RpcTestSupport.Response response =
+          request("/api/v1/imports", RpcTestSupport.userToken(), "req-detail");
+      assertEquals(502, response.status(), mode);
+      assertGateway(response, "RPC_PROTOCOL_ERROR", "处理服务响应异常，尚未确认操作结果。", "req-detail");
+    } finally {
+      server.clearFault();
+    }
+  }
+
+  /** 断言网关信封的状态码、错误码与关联 ID 形状。 */
+  private static void assertGateway(
+      RpcTestSupport.Response response, String code, String message, String requestId)
+      throws Exception {
+    JsonNode error = response.json().path("error");
+    assertEquals(code, error.path("code").asText());
+    assertEquals(message, error.path("message").asText());
+    assertEquals(requestId, error.path("request_id").asText());
+    assertEquals(Set.of("code", "message", "request_id"), fieldNames(error));
+    String raw = response.body();
+    for (String leak : List.of("127.0.0.1", "Traceback", "Bearer ", "/tmp/java-it", "grpc")) {
+      assertFalse(raw.contains(leak), leak + " in " + raw);
+    }
+    record(response, code);
+  }
+
+  /** 断言成功任务的关键字段与顺序。 */
+  private static void assertSucceededJob(JsonNode job) {
+    assertEquals(BATCH, job.path("batch_id").asText());
+    assertEquals("70000000-0000-0000-0000-000000000001", job.path("paper_id").asText());
+    assertEquals("S1-05 RPC 只读甲", job.path("paper_title").asText());
+    assertEquals("local_upload", job.path("source").asText());
+    assertEquals("succeeded", job.path("status").asText());
+    assertEquals("embedding", job.path("stage").asText());
+    assertEquals(1.0, job.path("progress").asDouble());
+    assertTrue(job.path("error_code").isNull());
+    assertEquals(CREATED, job.path("created_at").asText());
+    assertEquals("2026-02-01T00:01:00+00:00", job.path("started_at").asText());
+    assertEquals("2026-02-01T00:02:00+00:00", job.path("finished_at").asText());
+    assertEquals(0, job.path("retry_count").asInt());
+    assertFalse(job.path("cancel_requested").asBoolean());
+    assertEquals(0, job.path("stage_states").size());
+    assertTrue(job.path("recognition_mode").isNull());
+    assertEquals("legacy_markdown", job.path("pipeline_version").asText());
+    assertEquals("manual", job.path("review_mode").asText());
+    assertTrue(job.path("source_edition").isNull());
+    assertFalse(job.path("recognition_evaluation").asBoolean());
+  }
+
+  /** 断言失败任务保留最终业务错误码。 */
+  private static void assertFailedJob(JsonNode job) {
+    assertEquals(BATCH, job.path("batch_id").asText());
+    assertEquals("70000000-0000-0000-0000-000000000002", job.path("paper_id").asText());
+    assertEquals("S1-05 RPC 只读乙", job.path("paper_title").asText());
+    assertEquals("local_upload", job.path("source").asText());
+    assertEquals("failed", job.path("status").asText());
+    assertTrue(job.path("stage").isNull());
+    assertEquals(0.5, job.path("progress").asDouble());
+    assertEquals("ZJW_PARSE_FAILED", job.path("error_code").asText());
+    assertEquals(CREATED, job.path("created_at").asText());
+    assertEquals("2026-02-01T00:00:30+00:00", job.path("started_at").asText());
+    assertTrue(job.path("finished_at").isNull());
+    assertEquals(2, job.path("retry_count").asInt());
+    assertFalse(job.path("cancel_requested").asBoolean());
+    assertEquals("failed", job.path("stage_states").path("ocr").path("status").asText());
+    assertEquals("mineru_ocr", job.path("recognition_mode").asText());
+    assertEquals("legacy_markdown", job.path("pipeline_version").asText());
+    assertEquals("manual", job.path("review_mode").asText());
+    assertEquals("2026-01", job.path("source_edition").asText());
+    assertFalse(job.path("recognition_evaluation").asBoolean());
+  }
+
+  private static List<String> ids(JsonNode body) {
+    List<String> values = new ArrayList<>();
+    body.path("items").forEach(item -> values.add(item.path("id").asText()));
+    return values;
+  }
+
+  private static Set<String> fieldNames(JsonNode node) {
+    Set<String> names = new TreeSet<>();
+    node.fieldNames().forEachRemaining(names::add);
+    return names;
+  }
+
+  private static String digest(Map<String, String> snapshot) throws Exception {
+    return HexFormat.of()
+        .formatHex(
+            MessageDigest.getInstance("SHA-256")
+                .digest(JSON.writeValueAsBytes(new TreeMap<>(snapshot))));
+  }
+
+  private static RpcTestSupport.Response request(String path, String token, String requestId)
+      throws Exception {
+    return RpcTestSupport.get(path, token == null ? null : RpcTestSupport.bearer(token), requestId);
+  }
+
+  /** 记录一次响应观察结果，供后续证据汇总。 */
+  private static void record(RpcTestSupport.Response response, String code) throws Exception {
+    JsonNode error = response.json().path("error");
+    Map<String, Object> item = new LinkedHashMap<>();
+    item.put("name", code);
+    item.put("status", response.status());
+    item.put("code", code);
+    item.put("message", error.path("message").asText());
+    item.put(
+        "request_id", error.path("request_id").isNull() ? null : error.path("request_id").asText());
+    HTTP.add(item);
+  }
+
+  private static Counters counters() {
+    if (server == null) {
+      return new Counters(0, 0, 0, 0);
+    }
+    return new Counters(
+        server.count("call"),
+        server.count("session_open"),
+        server.count("session_closed"),
+        server.countPrefix("\"event\":\"gate_cancelled:"));
+  }
+
+  private static Set<String> observedMethods() {
+    Set<String> names = new TreeSet<>();
+    for (String line : server.events()) {
+      for (String name : List.of("ListImportJobs", "GetImportJob")) {
+        if (line.contains("\"event\":\"method:" + name + "\"")) {
+          names.add(name);
+        }
+      }
+    }
+    return names;
+  }
+
+  private static String redisStateOf(Map<String, String> snapshot) {
+    return snapshot.getOrDefault("redis", "");
+  }
+
+  /** 固定端口上的真实服务：进程退出到端口释放之间可能有短暂残留，故有限重试。 */
+  private static RpcTestServer start(String fault) throws Exception {
+    Exception last = null;
+    for (int attempt = 0; attempt < 6; attempt++) {
+      try {
+        return new RpcTestServer(fault);
+      } catch (Exception error) {
+        last = error;
+        Thread.sleep(500);
+      }
+    }
+    throw new IllegalStateException("RPC_IT_SERVER_START_FAILED " + last, last);
+  }
+
+  /** 等到真实调用返回 200：通道从 TRANSIENT_FAILURE 恢复需要一次真实 RPC。 */
+  private static void awaitChannelReady() throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(45).toNanos();
+    while (System.nanoTime() < deadline) {
+      try {
+        if (request("/api/v1/imports?page_size=1", RpcTestSupport.userToken(), "req-ready").status()
+            == 200) {
+          return;
+        }
+      } catch (Exception ignored) {
+        // 连接未就绪：继续等。
+      }
+      Thread.sleep(250);
+    }
+    throw new IllegalStateException("RPC_IT_CHANNEL_NOT_READY");
+  }
+}

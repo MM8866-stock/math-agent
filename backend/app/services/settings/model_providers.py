@@ -92,6 +92,7 @@ _PROTECTED_BINDING_STATUSES = (
 
 @dataclass(frozen=True)
 class ProviderUpdateResult:
+    """提供方更新结果：更新后的提供方与可选的连通性测试结果。"""
     provider: ModelProviderResponse
     connection_test: ModelProviderTestResponse | None = None
 
@@ -127,6 +128,7 @@ _DEFAULT_PROBE_TARGET = ProviderProbeTarget()
 
 @dataclass(frozen=True)
 class ModelProviderSnapshot:
+    """提供方快照：地址、密钥密文、自定义请求头与版本。"""
     id: uuid.UUID
     api_base_url: str
     api_key_ciphertext: bytes
@@ -160,6 +162,7 @@ async def _record_provider_revision(
 
 @dataclass(frozen=True)
 class ResolvedProviderTarget:
+    """已解析的提供方地址：URL、主机、端口与允许的 IP。"""
     api_url: str
     hostname: str
     port: int
@@ -168,6 +171,7 @@ class ResolvedProviderTarget:
 
 @dataclass(frozen=True)
 class ProviderConnectionProbe:
+    """一次提供方连通性探测结果：状态、耗时、时间与失败原因。"""
     status: Literal["success", "failed"]
     latency_ms: int
     tested_at: datetime
@@ -346,6 +350,7 @@ def _log_model_list_failure(
 
 
 class ProviderResolver(Protocol):
+    """提供方域名解析器接口：把主机名解析为地址元组。"""
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]: ...
 
 
@@ -378,6 +383,7 @@ async def validate_provider_target(
     *,
     resolver: ProviderResolver,
 ) -> ResolvedProviderTarget:
+    """校验并解析提供方地址，协议或主机非法时抛校验错误。"""
     try:
         parsed = urlsplit(api_url)
         scheme = parsed.scheme.lower()
@@ -456,6 +462,7 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options=None,
     ):
+        """只连接已校验的提供方主机与地址，逐个尝试直到成功。"""
         if host.rstrip(".").lower() != self._hostname:
             raise OSError("Unexpected model provider connection target")
         last_error: Exception | None = None
@@ -475,9 +482,11 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         raise OSError("Model provider target has no validated addresses")
 
     async def connect_unix_socket(self, path: str, **kwargs):
+        """拒绝 Unix 域套接字连接。"""
         raise OSError("Unix sockets are not allowed for model providers")
 
     async def sleep(self, seconds: float) -> None:
+        """委托底层后端执行异步等待。"""
         await self._delegate.sleep(seconds)
 
 
@@ -491,6 +500,7 @@ class _HttpcoreResponseStream(httpx.AsyncByteStream):
                 yield chunk
 
     async def aclose(self) -> None:
+        """关闭底层响应流。"""
         await self._stream.aclose()
 
 
@@ -515,6 +525,7 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         # 传输层的 httpcore 异常必须在这里映射成 httpx 异常，
         # 否则调用方（向量客户端）会把读超时误判成不可重试的失败。
+        """把请求交给固定地址连接池处理并包装为 httpx 响应。"""
         with map_httpcore_exceptions():
             response = await self._pool.handle_async_request(
                 httpcore.Request(
@@ -538,6 +549,7 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         )
 
     async def aclose(self) -> None:
+        """关闭底层连接池。"""
         await self._pool.aclose()
 
 
@@ -790,6 +802,7 @@ def _normalize_chat_payload(payload: object, api_style: str, model: str) -> obje
 
 
 class ModelProviderHttpGateway:
+    """提供方出站网关：固定地址、限时限长并统一错误语义。"""
     def __init__(
         self,
         *,
@@ -804,6 +817,7 @@ class ModelProviderHttpGateway:
         self._max_response_bytes = max_response_bytes
 
     async def resolve_target(self, api_url: str) -> ResolvedProviderTarget:
+        """解析提供方地址，DNS 超时抛校验错误。"""
         try:
             return await asyncio.wait_for(
                 validate_provider_target(api_url, resolver=self.resolver),
@@ -916,6 +930,7 @@ class ModelProviderHttpGateway:
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
     ) -> object:
+        """在剩余时限内调用向量接口并返回向量结果。"""
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
@@ -958,6 +973,7 @@ class ModelProviderHttpGateway:
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
     ) -> ProviderConnectionProbe:
+        """探测向量接口连通性与维度，失败时返回失败探测结果。"""
         started_at = time.perf_counter()
         tested_at = datetime.now(timezone.utc)
         failure_reason = "request_failed"
@@ -1126,6 +1142,7 @@ class ModelProviderHttpGateway:
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
     ) -> object:
+        """调用对话补全接口并规范化返回内容。"""
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
@@ -1275,6 +1292,7 @@ class ModelProviderHttpGateway:
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
     ) -> ProviderConnectionProbe:
+        """探测模型列表接口，返回连通性探测结果。"""
         result = await self.list_models(
             api_url=api_url,
             api_key=api_key,
@@ -1437,6 +1455,7 @@ def get_model_http_gateway() -> ModelProviderHttpGateway:
 
 
 def decrypt_provider_headers(ciphertext: bytes | None) -> dict[str, str]:
+    """解密提供方自定义请求头，解密失败时返回空字典。"""
     if not ciphertext:
         return {}
     try:
@@ -1524,6 +1543,7 @@ def to_provider_response(
     provider: ModelProvider,
     models: list[ModelProviderModelResponse] | None = None,
 ) -> ModelProviderResponse:
+    """把提供方记录转换为接口响应（含密钥掩码与自定义请求头）。"""
     headers = decrypt_provider_headers(provider.headers_ciphertext)
     return ModelProviderResponse(
         id=provider.id,
@@ -1562,6 +1582,7 @@ async def _ensure_unique_name(
 
 
 async def list_model_providers(db: AsyncSession) -> list[ModelProviderResponse]:
+    """列出全部模型提供方。"""
     providers = (
         await db.scalars(
             select(ModelProvider).order_by(ModelProvider.created_at, ModelProvider.id)
@@ -1648,6 +1669,7 @@ async def create_model_provider(
     actor: Identity,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderResponse:
+    """创建模型提供方：校验地址与名称唯一后写入并记录审计。"""
     await gateway.resolve_target(body.api_url)
     await _ensure_unique_name(db, name=body.name)
     provider = ModelProvider(
@@ -2123,6 +2145,7 @@ async def test_model_provider(
     actor: Identity,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderTestResponse:
+    """测试提供方连通性并记录结果。"""
     snapshot = await _get_provider_snapshot(
         db,
         provider_id,
@@ -2219,6 +2242,7 @@ async def discover_provider_models(
     body: ModelProviderModelDiscoveryRequest,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderModelsResponse:
+    """探测提供方可用模型列表，可复用已保存的提供方配置。"""
     api_key = body.api_key or ""
     headers = dict(body.headers or {})
     if body.provider_id is not None:
@@ -2318,6 +2342,7 @@ async def update_model_provider(
     actor: Identity,
     gateway: ModelProviderHttpGateway,
 ) -> ProviderUpdateResult:
+    """更新提供方配置，并按需重新做连通性测试。"""
     snapshot = await _get_provider_snapshot(
         db,
         provider_id,
@@ -2493,6 +2518,7 @@ async def disable_model_provider(
     expected_version: int,
     actor: Identity,
 ) -> ModelProviderResponse:
+    """停用提供方：受保护绑定在用则拒绝，可用时顺便轮换密钥并写审计。"""
     provider = await _get_provider_for_update(
         db,
         provider_id,
@@ -2556,6 +2582,7 @@ async def delete_model_provider(
     expected_version: int,
     actor: Identity,
 ) -> None:
+    """删除提供方；启用中或仍被绑定引用时拒绝。"""
     provider = await _get_provider_for_update(
         db,
         provider_id,

@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class Paper(Base):
+    """共享试卷资产：按来源外部 id/规范 URL/本地内容哈希去重，标题带三元组检索索引，version 做乐观锁。"""
     __tablename__ = "papers"
     __table_args__ = (
         Index(

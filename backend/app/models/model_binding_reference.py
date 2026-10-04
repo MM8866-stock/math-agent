@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class ModelBindingReference(Base):
+    """绑定引用/租约：记录某用途当前引用的绑定与提供方版本，search 类型带过期时间。"""
     __tablename__ = "model_binding_references"
     __table_args__ = (
         UniqueConstraint(

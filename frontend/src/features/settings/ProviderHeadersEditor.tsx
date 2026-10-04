@@ -1,14 +1,19 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ProviderHeadersEditor.tsx）。
+/**
+ * 模块职责：服务商自定义请求头的键值编辑控件。
+ */
 
 'use client'
 
 import { Plus, Trash2 } from 'lucide-react'
 
+/** 一条自定义请求头。 */
 export interface HeaderPair {
   key: string
   value: string
 }
 
+/** 把键值对数组转成请求头对象：忽略键为空的行，并去掉键的首尾空格。 */
 export function pairsToHeaders(pairs: HeaderPair[]) {
   return Object.fromEntries(
     pairs
@@ -17,6 +22,7 @@ export function pairsToHeaders(pairs: HeaderPair[]) {
   )
 }
 
+/** 渲染自定义请求头列表，支持增行、改值与删行。 */
 export function ProviderHeadersEditor({
   pairs,
   disabled = false,

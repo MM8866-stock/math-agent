@@ -1,3 +1,5 @@
+// 模块职责：项目开发、运行与验收脚本（scripts/zjw/render-preview.mjs）。
+
 import { chromium } from "playwright";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";

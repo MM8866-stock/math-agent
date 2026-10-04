@@ -105,6 +105,7 @@ embedding_rebuild_status_enum = postgresql.ENUM(
 
 
 def upgrade() -> None:
+    """启用 pgvector，删除旧 zjw 表并重建共享题库基础结构（files、import_batches、papers、import_jobs、questions、question_candidates、question_embeddings、audit_events、model_bindings 等）。"""
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     _drop_obsolete_schema()
     _create_enums()
@@ -125,6 +126,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """不可逆：直接抛出 NotImplementedError，共享题库切换无法回退。"""
     raise NotImplementedError("Shared question-bank cutover is irreversible")
 
 

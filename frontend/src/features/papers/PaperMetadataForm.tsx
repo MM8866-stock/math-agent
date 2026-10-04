@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/papers/PaperMetadataForm.tsx）。
+/**
+ * 模块职责：试卷元数据编辑表单（标题、地区、年份、考试类型与年级）。
+ */
 
 'use client'
 
@@ -18,6 +21,7 @@ const grades = [
   '小学一年级', '小学二年级', '小学三年级', '小学四年级', '小学五年级', '小学六年级',
 ] as const
 
+// 历史数据可能不在候选列表里，此时补一个「当前值」选项，避免静默改写。
 function currentValueOption(value: string | null | undefined, options: readonly string[]) {
   return value && !options.includes(value) ? <option value={value}>{value}（当前值）</option> : null
 }
@@ -30,6 +34,7 @@ interface PaperMetadataFormProps {
   onSave: () => void
 }
 
+/** 渲染试卷元数据表单；下拉里会保留不在候选列表中的当前值。 */
 export function PaperMetadataForm({ value, saving, onChange, onSave }: PaperMetadataFormProps) {
   const currentYear = new Date().getFullYear()
   const years = Array.from({ length: currentYear - 1990 + 2 }, (_, index) => currentYear + 1 - index)

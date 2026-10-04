@@ -1,0 +1,85 @@
+{
+  "fixture_set": "stage1-rpc-v1",
+  "created_at": "2026-02-01T00:00:00+00:00",
+  "identities": {
+    "admin": "00000000-0000-0000-0000-000000000001",
+    "user": "00000000-0000-0000-0000-000000000002",
+    "other": "00000000-0000-0000-0000-000000000003"
+  },
+  "batches": [
+    {
+      "id": "60000000-0000-0000-0000-000000000001",
+      "created_by": "00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "id": "60000000-0000-0000-0000-000000000002",
+      "created_by": "00000000-0000-0000-0000-000000000003"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "50000000-0000-0000-0000-000000000001",
+      "paper_id": "70000000-0000-0000-0000-000000000001",
+      "paper_title": "S1-05 RPC 只读甲",
+      "batch_id": "60000000-0000-0000-0000-000000000001",
+      "job_type": "initial_import",
+      "status": "succeeded",
+      "stage": "embedding",
+      "progress": "1.0000",
+      "error_code": null,
+      "started_at": "2026-02-01T00:01:00+00:00",
+      "finished_at": "2026-02-01T00:02:00+00:00",
+      "retry_count": 0,
+      "cancel_requested": false,
+      "stage_states": {},
+      "stage_inputs": {"pipeline_version": "legacy_markdown", "review_mode": "manual"},
+      "current_result": true
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000002",
+      "paper_id": "70000000-0000-0000-0000-000000000002",
+      "paper_title": "S1-05 RPC 只读乙",
+      "batch_id": "60000000-0000-0000-0000-000000000001",
+      "job_type": "initial_import",
+      "status": "failed",
+      "stage": null,
+      "progress": "0.5000",
+      "error_code": "ZJW_PARSE_FAILED",
+      "started_at": "2026-02-01T00:00:30+00:00",
+      "finished_at": null,
+      "retry_count": 2,
+      "cancel_requested": false,
+      "stage_states": {"ocr": {"status": "failed"}},
+      "stage_inputs": {"source_edition": "2026-01", "recognition_mode": "mineru_ocr"},
+      "current_result": true
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000003",
+      "paper_id": "70000000-0000-0000-0000-000000000003",
+      "paper_title": "S1-05 RPC 只读丙",
+      "batch_id": "60000000-0000-0000-0000-000000000002",
+      "job_type": "initial_import",
+      "status": "running",
+      "stage": "mineru",
+      "progress": "0.2500",
+      "error_code": null,
+      "started_at": "2026-02-01T00:00:15+00:00",
+      "finished_at": null,
+      "retry_count": 0,
+      "cancel_requested": false,
+      "stage_states": {"ocr": {"status": "running", "manual": true}},
+      "stage_inputs": {"pipeline_version": "mineru-region-v1"},
+      "current_result": false
+    }
+  ],
+  "audit": [
+    {
+      "id": "80000000-0000-0000-0000-000000000001",
+      "entity_type": "import_job",
+      "entity_id": "50000000-0000-0000-0000-000000000002",
+      "action": "import_job.failed",
+      "actor_user_id": "00000000-0000-0000-0000-000000000002",
+      "actor_role": "user"
+    }
+  ]
+}

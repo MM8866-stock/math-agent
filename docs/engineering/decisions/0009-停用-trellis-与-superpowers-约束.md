@@ -134,7 +134,7 @@
 - `docs/planning/` 原有 14 篇按类型归位：8 篇计划迁入 `docs/superpowers/plans/`，4 篇专题设计与验收标准迁入 `docs/superpowers/specs/`，1 篇实施记录迁入 `docs/reports/`，项目整体路线图留在 `docs/planning/`。该目录现只保留路线图。
 - 三个归档目录（`specs/`、`plans/`、`reports/`）的文件命名统一为 `主题-YYYY-MM-DD.md`，取代此前的 `YYYY-MM-DD-<topic>[-design].md`。
 - 引用同步：分轮脚本改写共 183 处路径（相对链接、反引号裸路径、链接文字），另手工修正 1 处深度错误；同步本 ADR 之外的活跃事实源（`AGENTS.md`、根 `README.md`、三个目录 README、报告索引）。
-- 有意不改写：ADR-0008、本 ADR 上方 2026-09-21 实施记录表，以及 `docs/delivery/reports/planning/2026-06-17-文档规划整理摘要.md` 中的旧路径，它们记录的是当时的动作，改动会使历史失真。
+- 有意不改写：ADR-0008、本 ADR 上方 2026-09-21 实施记录表里的旧路径，它们记录的是当时的动作。`docs/delivery/reports/planning/2026-06-17-文档规划整理摘要.md` 已于 2026-09-29 删除，不再作为保留旧路径的载体。
 - 完整映射与验证证据见[文档目录归位与命名统一](../../delivery/reports/2026-09-28-文档目录归位与命名统一.md)。
 
 同日按用户确认执行第二次归位，同样属“迁移另行确认”的例外：

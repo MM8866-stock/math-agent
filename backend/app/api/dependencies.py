@@ -1,15 +1,13 @@
 """API 层鉴权依赖：从请求解析登录态并暴露给路由。"""
 
-import enum
 import os
 import uuid
-from dataclasses import dataclass
 
 from fastapi import Depends, Request
+from app.auth.identity import Identity as Identity, UserRole as UserRole, decode_identity
 
 from app.config import settings
 from app.utils.errors import BusinessError, ErrorCode
-from app.utils.security import decode_jwt_token
 
 _BEARER_PREFIX = "Bearer "
 
@@ -36,63 +34,6 @@ def _auth_bypass_enabled() -> bool:
         and settings.ENV.strip().lower() != "production"
     )
 
-
-class UserRole(str, enum.Enum):
-    """认证令牌声明的用户角色。"""
-
-    admin = "admin"
-    user = "user"
-
-
-@dataclass(frozen=True)
-class Identity:
-    """当前请求的轻量登录态。
-
-    字段说明:
-        user_id: 当前用户 id。
-        role: 当前用户角色。
-    """
-
-    user_id: uuid.UUID
-    role: UserRole
-
-
-def _coerce_uuid(value: object, field_name: str) -> uuid.UUID:
-    """把令牌载荷中的标识字段转换为 UUID。
-
-    参数:
-        value: 令牌载荷里的原始值。
-        field_name: 字段名，用于错误提示。
-
-    返回:
-        转换后的 UUID。
-
-    异常:
-        BusinessError: 字段缺失或不是合法 UUID。
-    """
-
-    # 令牌被篡改或旧版本签发时可能缺字段/格式错误，统一按无效令牌处理。
-    if not isinstance(value, str):
-        raise BusinessError(ErrorCode.INVALID_TOKEN, f"Token missing {field_name}")
-    try:
-        return uuid.UUID(value)
-    except ValueError as exc:
-        raise BusinessError(
-            ErrorCode.INVALID_TOKEN,
-            f"Invalid {field_name} in token",
-        ) from exc
-
-
-def _coerce_role(value: object) -> UserRole:
-    """把令牌角色转换为受支持的用户角色。"""
-
-    try:
-        return UserRole(value)
-    except (TypeError, ValueError) as exc:
-        raise BusinessError(
-            ErrorCode.INVALID_TOKEN,
-            "Invalid role in token",
-        ) from exc
 
 
 async def get_current_identity(request: Request) -> Identity:
@@ -125,12 +66,7 @@ async def get_current_identity(request: Request) -> Identity:
     if not token:
         raise BusinessError(ErrorCode.INVALID_TOKEN, "Missing bearer token")
 
-    # decode_jwt_token 对过期/非法令牌抛 INVALID_TOKEN，交给 main.py 的处理器映射为 401。
-    payload = decode_jwt_token(token)
-    return Identity(
-        user_id=_coerce_uuid(payload.get("user_id"), "user_id"),
-        role=_coerce_role(payload.get("role", UserRole.user.value)),
-    )
+    return decode_identity(token)
 
 
 def require_admin(

@@ -1,0 +1,21 @@
+{
+  "fixture_set": "papers-v1",
+  "created_at": "2026-01-01T00:00:00+00:00",
+  "file": {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "storage_key": "parity/fixed.pdf",
+    "filename": "parity-fixed.pdf"
+  },
+  "papers": [
+    {
+      "id": "20000000-0000-0000-0000-000000000001",
+      "paper_title": "契约样本甲",
+      "with_pdf": true
+    },
+    {
+      "id": "20000000-0000-0000-0000-000000000002",
+      "paper_title": "契约样本乙",
+      "with_pdf": false
+    }
+  ]
+}

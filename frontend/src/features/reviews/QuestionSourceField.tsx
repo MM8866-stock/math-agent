@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/QuestionSourceField.tsx）。
+/**
+ * 模块职责：审核编辑区的单个字段控件，默认只读渲染，按需切换为源码编辑。
+ */
 
 'use client'
 

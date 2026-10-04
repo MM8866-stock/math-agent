@@ -79,6 +79,7 @@ def _chat_version_lock(purpose: str) -> int:
 
 @dataclass(frozen=True)
 class BindingTestSnapshot:
+    """一次绑定测试的快照：绑定、提供方、模型参数与测试令牌。"""
     binding_id: uuid.UUID
     purpose: str
     config_version: int
@@ -113,6 +114,7 @@ def _response_parameters(binding: ModelBinding) -> dict:
 
 
 def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
+    """把绑定转换为接口响应结构。"""
     return ModelBindingResponse(
         id=binding.id,
         purpose=binding.purpose,
@@ -312,6 +314,7 @@ async def create_question_embedding_draft(
     body: QuestionEmbeddingDraftCreate,
     actor: Identity,
 ) -> ModelBindingResponse:
+    """创建题目向量绑定草稿：校验提供方与模型后写入绑定。"""
     await db.execute(select(func.pg_advisory_xact_lock(_QUESTION_EMBEDDING_VERSION_LOCK)))
     provider = await db.scalar(
         select(ModelProvider)
@@ -1047,6 +1050,7 @@ async def test_model_binding(
     actor: Identity,
     gateway: ModelProviderHttpGateway,
 ) -> ModelBindingTestResponse:
+    """执行绑定连通性测试并记录结果，异常时返回失败探测。"""
     snapshot = await _begin_binding_test(
         db,
         binding_id=binding_id,

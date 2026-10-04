@@ -23,6 +23,7 @@ def automatic_candidate_problem(candidate, duplicate, quality) -> str | None:
 
 
 def system_approval_payload(candidate, *, policy_version: int) -> dict:
+    """构造规则自动批准的决策载荷：策略版本、材料摘要与候选版本。"""
     evidence = candidate.split_evidence or {}
     return {
         "actor_role": "system",

@@ -8,6 +8,7 @@ from app.services.zjw.asset_localizer import ZjwAssetLocalizationError, localize
 
 
 def test_localize_html_assets_downloads_and_rewrites_same_site_images(tmp_path):
+    """校验同站图片被下载并重写链接，站外图片记入告警。"""
     asset_dir = tmp_path / "zjw" / "assets"
 
     result = localize_html_assets(
@@ -29,6 +30,7 @@ def test_localize_html_assets_downloads_and_rewrites_same_site_images(tmp_path):
 
 
 def test_localize_html_assets_rejects_asset_dir_outside_storage_root(tmp_path):
+    """校验资源目录越出 storage_root 时直接报错。"""
     with pytest.raises(ZjwAssetLocalizationError):
         localize_html_assets(
             '<img src="/assets/q1.png">',
@@ -40,6 +42,7 @@ def test_localize_html_assets_rejects_asset_dir_outside_storage_root(tmp_path):
 
 
 def test_localize_html_assets_can_degrade_missing_same_site_images(tmp_path):
+    """校验同站图片下载失败时可降级为占位资源。"""
     asset_dir = tmp_path / "zjw" / "assets"
 
     def failing_downloader(_url: str) -> bytes:

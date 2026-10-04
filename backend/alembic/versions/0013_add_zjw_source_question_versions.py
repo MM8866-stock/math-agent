@@ -16,6 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 zjw_source_questions 增加 source_version 列，并把外部 ID、题号顺序与无题号唯一约束改为按版本维度。"""
     op.drop_index("uq_zjw_source_questions_external_id", table_name="zjw_source_questions")
     op.drop_constraint(
         "uq_zjw_source_questions_order",
@@ -71,6 +72,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 source_version 列并恢复原先的唯一索引与约束。"""
     op.drop_index("idx_zjw_source_questions_current", table_name="zjw_source_questions")
     op.drop_index("idx_zjw_source_questions_no_norm", table_name="zjw_source_questions")
     op.execute("DROP INDEX IF EXISTS uq_zjw_source_questions_no_dom")

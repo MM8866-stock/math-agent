@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/CropReviewJob.tsx）。
+/**
+ * 模块职责：真实导入任务的裁剪审核容器，负责加载区域详情、原页预览与保存/确认。
+ */
 
 'use client'
 
@@ -28,6 +31,7 @@ const routeLabels: Record<string, string> = {
   injected_locator: '测试注入定位',
 }
 
+// 原页预览按任务分桶缓存：换任务或释放时统一中止请求并回收 objectURL。
 interface PreviewBucket {
   urls: Map<number, string>
   inflight: Map<number, AbortController>
@@ -75,6 +79,7 @@ function releaseBucket(bucket: PreviewBucket) {
   bucket.urls.clear()
 }
 
+/** 渲染任务级裁剪审核：加载区域清单与原页，按流水线版本切换旧工作区或新版校对界面。 */
 export function CropReviewJob({ jobId }: { jobId: string }) {
   const [detail, setDetail] = useState<RegionDetailDto | null>(null)
   const [draft, setDraft] = useState<CropDraft | null>(null)

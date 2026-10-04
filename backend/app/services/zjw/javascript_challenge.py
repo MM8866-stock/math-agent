@@ -85,6 +85,7 @@ class ZjwOfflineJavaScriptChallengeRunner:
         user_agent: str,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> JavaScriptChallengeResult | None:
+        """离线执行 JS 挑战解析，出现任何异常时返回 None。"""
         try:
             return self._resolve(
                 url=url,

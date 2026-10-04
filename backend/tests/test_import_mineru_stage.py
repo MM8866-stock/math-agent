@@ -58,6 +58,7 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供连接测试库的同步 sessionmaker，供 MinerU 阶段用例独立开会话。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -99,6 +100,7 @@ def _result(tmp_path: Path, *, markdown: str = "# 试卷\n\n第 1 题：$x+1=2$\
 
 
 def test_complete_mineru_output_passes_quality_gate(tmp_path):
+    """确认完整 MinerU 输出通过质量门禁并汇总页覆盖、图片与正文字数。"""
     summary = validate_mineru_result(_result(tmp_path), pdf_page_count=1)
 
     assert summary["markdown_chars"] > 10
@@ -107,6 +109,7 @@ def test_complete_mineru_output_passes_quality_gate(tmp_path):
 
 
 def test_rich_content_list_v2_passes_quality_gate(tmp_path):
+    """确认内容更丰富的 content_list_v2 输出可通过质量门禁并统计覆盖页与内容块数。"""
     result = _result(
         tmp_path,
         markdown="# 试卷\n\n第 1 页完整内容。\n\n第 2 页最后一道题完整结束。\n",
@@ -193,6 +196,7 @@ def test_rich_content_list_v2_passes_quality_gate(tmp_path):
     ],
 )
 def test_invalid_mineru_outputs_fail_quality_gate(tmp_path, mutate, code):
+    """确认产物缺失或非法时质量门禁抛出对应的不可重试错误码。"""
     result = _result(tmp_path)
     mutate(result)
 
@@ -204,6 +208,7 @@ def test_invalid_mineru_outputs_fail_quality_gate(tmp_path, mutate, code):
 
 
 def test_content_list_with_only_page_metadata_fails(tmp_path):
+    """确认 content_list 只有页元数据没有正文时判定质量失败。"""
     result = _result(tmp_path)
     result.content_list_path.write_text(
         json.dumps(
@@ -226,6 +231,7 @@ def test_content_list_with_only_page_metadata_fails(tmp_path):
 
 
 def test_last_page_text_missing_from_markdown_is_silent_truncation(tmp_path):
+    """确认末页正文未进入 Markdown 时按静默截断判失败。"""
     result = _result(tmp_path, markdown="# 试卷\n\n第 1 页完整内容。\n")
     result.content_list_path.write_text(
         json.dumps(
@@ -251,6 +257,7 @@ def test_last_page_text_missing_from_markdown_is_silent_truncation(tmp_path):
 
 
 def test_middle_page_metadata_only_does_not_count_as_page_coverage(tmp_path):
+    """确认中间页只有页元数据不算页覆盖，质量门禁判失败且不可重试。"""
     result = _result(
         tmp_path,
         markdown="# 试卷\n\n第 1 页完整内容。\n\n第 3 页完整内容。\n",
@@ -278,6 +285,7 @@ def test_middle_page_metadata_only_does_not_count_as_page_coverage(tmp_path):
 def test_content_list_image_reference_must_be_safe_existing_file(
     tmp_path, reference
 ):
+    """确认 content_list 图片引用必须是指向解包目录内的已存在文件，否则判失败。"""
     result = _result(tmp_path, markdown="# 试卷\n\n第 1 页图片题。\n")
     result.content_list_path.write_text(
         json.dumps(
@@ -296,6 +304,7 @@ def test_content_list_image_reference_must_be_safe_existing_file(
 
 @pytest.mark.parametrize("reference", ["images/missing.png", "../outside.png"])
 def test_markdown_image_reference_must_be_safe_existing_file(tmp_path, reference):
+    """确认 Markdown 图片引用缺失或越界时质量门禁判失败且不可重试。"""
     result = _result(
         tmp_path,
         markdown=f"# 试卷\n\n第 1 题：$x+1=2$\n\n![]({reference})\n",
@@ -309,6 +318,7 @@ def test_markdown_image_reference_must_be_safe_existing_file(tmp_path, reference
 
 
 def test_markdown_image_symlink_outside_unpack_root_fails(tmp_path):
+    """确认 Markdown 图片指向解包目录外的符号链接时判失败。"""
     result = _result(
         tmp_path,
         markdown="# 试卷\n\n第 1 题：$x+1=2$\n\n![](images/link.png)\n",
@@ -325,6 +335,7 @@ def test_markdown_image_symlink_outside_unpack_root_fails(tmp_path):
 
 
 def test_image_block_caption_does_not_bypass_invalid_reference(tmp_path):
+    """确认图片块说明文字不能绕过非法图片引用校验。"""
     result = _result(tmp_path, markdown="# 试卷\n\n第 1 页图片题说明。\n")
     result.content_list_path.write_text(
         json.dumps(
@@ -350,6 +361,7 @@ def test_image_block_caption_does_not_bypass_invalid_reference(tmp_path):
 
 @pytest.mark.parametrize("flag", ["is_truncated", "truncated"])
 def test_content_list_explicit_truncation_marker_fails(tmp_path, flag):
+    """确认 content_list 显式截断标记会让质量门禁判失败。"""
     result = _result(tmp_path)
     result.content_list_path.write_text(
         json.dumps(
@@ -376,6 +388,7 @@ def test_content_list_explicit_truncation_marker_fails(tmp_path, flag):
     ],
 )
 def test_all_markdown_formula_delimiters_must_be_balanced(tmp_path, markdown):
+    """确认 Markdown 各类公式定界符必须成对闭合，未闭合即判失败。"""
     result = _result(tmp_path, markdown=markdown)
 
     with pytest.raises(ImportStageError) as raised:
@@ -385,10 +398,12 @@ def test_all_markdown_formula_delimiters_must_be_balanced(tmp_path, markdown):
 
 
 def test_naive_lease_timestamp_is_recoverable():
+    """确认无时区的租约过期时间按可解析时间处理并判定已过期。"""
     assert _lease_expired({"attempt_expires_at": "2026-01-01T00:00:00"}) is True
 
 
 def test_crossed_formula_delimiters_are_rejected():
+    """确认交叉嵌套的公式定界符被判为不平衡。"""
     assert _formula_delimiters_balanced("$x \\(y$ z\\)") is False
 
 
@@ -403,6 +418,7 @@ def test_crossed_formula_delimiters_are_rejected():
     ],
 )
 def test_local_mineru_stage_errors_are_not_retryable(code):
+    """确认本地 MinerU 阶段错误码一律标记为不可重试。"""
     assert _local_error(code, "本地错误").retryable is False
 
 
@@ -411,6 +427,7 @@ def test_local_mineru_stage_errors_are_not_retryable(code):
     ["INVALID_PDF", "INVALID_FILE_CHECKSUM", "FILE_NOT_READABLE"],
 )
 def test_local_file_validation_errors_are_not_retryable(code):
+    """确认本地文件校验错误经本地化处理后统一置为不可重试并保留安全文案。"""
     source = ImportStageError(code, "本地文件校验失败", retryable=True)
 
     normalized = _localize_error(source)
@@ -421,6 +438,7 @@ def test_local_file_validation_errors_are_not_retryable(code):
 
 
 class FakeClient:
+    """模拟 MinerU 客户端：记录提交与轮询次数，并按需抛出轮询错误。"""
     def __init__(self, result: MinerUResult, *, poll_error: Exception | None = None):
         self.result = result
         self.poll_error = poll_error
@@ -434,6 +452,7 @@ class FakeClient:
         content_factory=None,
         cancel_requested=None,
     ):
+        """校验待上传 PDF 内容并支持内容工厂重放，返回固定 batch_id。"""
         self.submit_calls += 1
         if content_factory is None:
             content = file_path.read_bytes()
@@ -446,6 +465,7 @@ class FakeClient:
         return self.result.batch_id
 
     async def poll_result(self, batch_id, output_dir, *, cancel_requested=None):
+        """累加轮询次数并校验 batch_id，按配置抛出轮询错误或返回结果。"""
         self.poll_calls += 1
         assert batch_id == self.result.batch_id
         if self.poll_error:
@@ -456,6 +476,7 @@ class FakeClient:
 def test_run_mineru_persists_complete_result_and_is_idempotent(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认 MinerU 成功结果落库并写入质量摘要，重复执行保持幂等。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _result(tmp_path)
     client = FakeClient(result)
@@ -494,6 +515,7 @@ def test_run_mineru_persists_complete_result_and_is_idempotent(
 def test_mineru_commit_failure_cleans_raw_json_rows_and_files(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认 MinerU 提交失败时回滚产物行并清理已写出的 json 与 md 文件。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     with sync_session_factory() as session:
         job_id = _create_ready_job(session, settings.STORAGE_ROOT)
@@ -528,6 +550,7 @@ def test_mineru_commit_failure_cleans_raw_json_rows_and_files(
 def test_submit_success_then_poll_failure_keeps_external_call_marker(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认提交成功但轮询失败时保留外部调用标记与 batch_id，且错误详情不含敏感路径。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _result(tmp_path)
     client = FakeClient(result, poll_error=RuntimeError("token=/secret absolute=/tmp/private"))
@@ -548,6 +571,7 @@ def test_submit_success_then_poll_failure_keeps_external_call_marker(
 def test_active_mineru_lease_cannot_be_reclaimed(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认活跃 MinerU 租约不可被抢占，抛 MINERU_IN_PROGRESS 且不发起提交。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     client = FakeClient(_result(tmp_path))
     token = str(uuid.uuid4())
@@ -576,6 +600,7 @@ def test_active_mineru_lease_cannot_be_reclaimed(
 def test_expired_mineru_lease_can_be_reclaimed(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认过期 MinerU 租约可被重新领取并成功完成阶段。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     client = FakeClient(_result(tmp_path))
     old_token = str(uuid.uuid4())
@@ -602,6 +627,7 @@ def test_expired_mineru_lease_can_be_reclaimed(
 def test_submit_then_cancel_still_persists_external_call_evidence(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认提交后被取消仍持久化外部调用证据与 batch_id。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _result(tmp_path)
     with sync_session_factory() as session:
@@ -638,6 +664,7 @@ def test_submit_then_cancel_still_persists_external_call_evidence(
 def test_pdf_validation_failure_marks_job_failed_and_audited(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认 PDF 校验失败时任务置失败并写 import.mineru_failed 审计。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     with sync_session_factory() as session:
         job_id = _create_ready_job(session, settings.STORAGE_ROOT)
@@ -754,6 +781,7 @@ def _use_region_pipeline(session, job_id: uuid.UUID) -> None:
 def test_region_mineru_keeps_formula_errors_and_routes_to_locating(
     sync_session_factory, tmp_path, monkeypatch, backend
 ):
+    """确认新流水线保留公式错误不阻断，并记录解析版本与指纹后进入定位阶段。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _region_result(tmp_path, markdown="# 试卷\n\n公式 $x+1=2", backend=backend)
     with pytest.raises(ImportStageError) as legacy:
@@ -779,6 +807,7 @@ def test_region_mineru_keeps_formula_errors_and_routes_to_locating(
 def test_submitted_batch_is_polled_again_instead_of_reuploaded(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认已提交批次重试时只再次轮询，不重复上传 PDF。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _result(tmp_path)
 
@@ -808,6 +837,7 @@ def test_submitted_batch_is_polled_again_instead_of_reuploaded(
 def test_region_poll_budget_does_not_upload_the_pdf_again(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认轮询预算耗尽时报 MINERU_POLL_BUDGET 且不再上传 PDF。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 1)
     result = _region_result(tmp_path, markdown="# 试卷\n\n第 1 题：$x+1=2$\n")
@@ -827,6 +857,7 @@ def test_region_poll_budget_does_not_upload_the_pdf_again(
 def test_region_fingerprint_mismatch_does_not_reuse_or_resubmit(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认指纹不匹配时既不复用既有批次也不重新提交。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _region_result(tmp_path, markdown="# 试卷\n\n第 1 题：$x+1=2$\n")
     client = FakeClient(result)
@@ -848,6 +879,7 @@ def test_region_fingerprint_mismatch_does_not_reuse_or_resubmit(
 def test_late_external_start_does_not_overwrite_a_new_attempt(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认迟到的外部调用开始标记不会覆盖新尝试的 token 与 batch_id。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     with sync_session_factory() as session:
         job_id = _create_ready_job(session, settings.STORAGE_ROOT)
@@ -883,6 +915,7 @@ def test_late_external_start_does_not_overwrite_a_new_attempt(
 
 
 def test_explicit_same_version_reprocess_plan_freezes_new_config():
+    """确认显式同版本重跑冻结新配置，未指定则复制父快照且不改动父任务。"""
     parent = {
         "pipeline_version": PIPELINE_MINERU_REGION,
         "mineru_config": {"max_submits": 2, "max_polls": 4},
@@ -899,6 +932,7 @@ def test_explicit_same_version_reprocess_plan_freezes_new_config():
 
 
 def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
+    """确认同优先级出现多个 content_list 时判 MINERU_OUTPUT_AMBIGUOUS。"""
     root = tmp_path / "out"
     (root / "a").mkdir(parents=True)
     (root / "b").mkdir()
@@ -910,6 +944,7 @@ def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
 
 
 def test_historical_mineru_budget_is_not_replaced_by_live_settings(monkeypatch):
+    """确认历史任务预算不被在线设置覆盖，缺失预算时拒绝改写。"""
     snapshot = mineru_config_snapshot()
     historical = {**snapshot, "max_submits": 2, "max_polls": 4}
     monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 9)
@@ -926,6 +961,7 @@ def test_historical_mineru_budget_is_not_replaced_by_live_settings(monkeypatch):
 def test_region_content_list_metadata_names_the_selected_file(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认选用 content_list_v2 时元数据与落盘内容都指向该文件。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     result = _region_result(tmp_path, markdown="# 试卷\n\n第 1 题：$x+1=2$\n")
     (result.asset_dir / "content_list.json").unlink()
@@ -961,6 +997,7 @@ def test_region_content_list_metadata_names_the_selected_file(
 def test_region_config_or_cancel_does_not_count_as_submit(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认配置校验失败或任务已取消都不计入提交次数。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     client = FakeClient(_region_result(tmp_path))
     with sync_session_factory() as session:
@@ -1002,6 +1039,7 @@ def test_region_config_or_cancel_does_not_count_as_submit(
 def test_failed_submit_reserves_attempt_but_not_successful_batch(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认提交失败占用尝试额度但不计成功提交，超限报 MINERU_SUBMIT_BUDGET。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 1)
 
@@ -1030,6 +1068,7 @@ def test_failed_submit_reserves_attempt_but_not_successful_batch(
 def test_region_poll_budget_stays_frozen_when_settings_change(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """确认在线设置变化不影响已冻结的历史轮询预算。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     client = FakeClient(
         _region_result(tmp_path),
@@ -1126,6 +1165,7 @@ async def _region_parent(session, stage_inputs: dict) -> uuid.UUID:
 async def test_reprocess_without_request_copies_parent_snapshot(
     active_embedding_binding, monkeypatch
 ):
+    """确认未指定版本的重新处理复制父任务 MinerU 配置且不改动父任务。"""
     del active_embedding_binding
     parent_inputs = _parent_region_inputs()
     async with TestSessionLocal() as session:
@@ -1151,6 +1191,7 @@ async def test_reprocess_without_request_copies_parent_snapshot(
 async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
     active_embedding_binding, monkeypatch
 ):
+    """确认显式重跑冻结新的 MinerU 配置与提取绑定，且不改动父任务快照。"""
     parent_inputs = _parent_region_inputs()
     async with TestSessionLocal() as session:
         embedding = await session.get(ModelBinding, active_embedding_binding)

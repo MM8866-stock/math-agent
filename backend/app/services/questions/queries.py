@@ -26,6 +26,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 async def question_or_404(db, question_id: uuid.UUID, *, for_update=False) -> Question:
+    """按 ID 取正式题，不存在抛 404；可选加行锁。"""
     statement = select(Question).where(Question.id == question_id)
     if for_update:
         statement = statement.with_for_update()
@@ -49,6 +50,7 @@ async def list_questions(
     page=1,
     page_size=20,
 ):
+    """分页查询正式题列表（支持关键词过滤），附带试卷数与展示题号。"""
     paper_count = (
         select(func.count(PaperQuestion.id))
         .where(PaperQuestion.question_id == Question.id)
@@ -114,6 +116,7 @@ async def list_questions(
 async def question_detail(db, question_id: uuid.UUID):
     # Keep the question row stable while the projection reads its related
     # paper count and normalized figure references.
+    """返回正式题详情：配图、试卷数与展示题号。"""
     question = await question_or_404(db, question_id, for_update=True)
     paper_count = await db.scalar(
         select(func.count(PaperQuestion.id)).where(
@@ -131,6 +134,7 @@ async def question_detail(db, question_id: uuid.UUID):
 
 
 async def question_papers(db, question_id: uuid.UUID):
+    """返回引用该题的试卷列表。"""
     await question_or_404(db, question_id)
     rows = (
         await db.execute(
@@ -158,6 +162,7 @@ async def question_papers(db, question_id: uuid.UUID):
 
 
 async def duplicate_candidates(db, question_id: uuid.UUID):
+    """返回被判为重复于该题的候选题列表。"""
     await question_or_404(db, question_id)
     rows = (
         await db.execute(
@@ -192,6 +197,7 @@ async def duplicate_candidates(db, question_id: uuid.UUID):
 
 
 async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
+    """按向量检索与正式题相似的其它题目，绑定不可用时返回空列表。"""
     source_question = await question_or_404(db, question_id)
     namespace_owner = await db.scalar(
         select(ModelBinding).where(
@@ -263,6 +269,7 @@ async def similar_questions(db, question_id: uuid.UUID, *, limit=10):
 
 
 async def question_audit_events(db, question_id: uuid.UUID):
+    """返回与正式题相关的审计事件列表。"""
     await question_or_404(db, question_id)
     events = (
         await db.scalars(
@@ -326,6 +333,7 @@ def serialize_question(
     figures=_FIGURES_FROM_MODEL,
     question_no: str | None = None,
 ):
+    """把正式题序列化为接口返回结构，可选摘要或详情字段。"""
     result = {
         "id": question.id,
         "question_number": question.question_number,

@@ -15,6 +15,7 @@ from app.models.question import QuestionType
 
 
 class CandidateStatus(str, enum.Enum):
+    """候选题状态枚举：处理中/待审核/重复/已通过/已拒绝/被取代。"""
     processing = "processing"
     review_required = "review_required"
     duplicate = "duplicate"
@@ -24,6 +25,7 @@ class CandidateStatus(str, enum.Enum):
 
 
 class QuestionCandidate(Base):
+    """导入任务拆出的候选题：按任务+source_order 唯一，保留拆分证据与置信度，version 做乐观锁。"""
     __tablename__ = "question_candidates"
     __table_args__ = (
         UniqueConstraint(

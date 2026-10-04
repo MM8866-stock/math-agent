@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_migration_0018_contract.py）。"""
+
 from contextlib import contextmanager
 import importlib.util
 import json
@@ -105,6 +107,7 @@ def _execute_database_ddl(engine, statement, database_name):
 
 @pytest.fixture(scope="module")
 def migrated_database():
+    """创建临时数据库并迁移到最新版本，供本模块用例复用同一连接。"""
     admin_url = _admin_database_url()
     admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     database_name = f"questionbank_migration_contract_{uuid.uuid4().hex}"
@@ -147,6 +150,7 @@ def migrated_database():
 
 
 def test_0018_declares_one_way_shared_bank_cutover():
+    """确认 0018 迁移声明共享题库单向切换的版本链与 pgvector 扩展。"""
     migration = Path(
         BACKEND_ROOT / "alembic/versions/0018_shared_question_bank_foundation.py"
     ).read_text()
@@ -157,6 +161,7 @@ def test_0018_declares_one_way_shared_bank_cutover():
 
 
 def test_0019_declares_provider_revision_cutover():
+    """确认 0019 迁移声明 provider 修订表的版本链。"""
     migration = Path(
         BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
     ).read_text()
@@ -167,6 +172,7 @@ def test_0019_declares_provider_revision_cutover():
 
 
 def test_0020_declares_unique_binding_embedding_namespaces():
+    """确认 0020 迁移声明绑定级嵌入命名空间唯一约束与版本链。"""
     migration = Path(
         BACKEND_ROOT / "alembic/versions/0020_binding_embedding_versions.py"
     ).read_text()
@@ -177,6 +183,7 @@ def test_0020_declares_unique_binding_embedding_namespaces():
 
 
 def test_0019_requires_pgvector_0_8_or_newer():
+    """确认 0019 迁移源码要求 pgvector 0.8 及以上。"""
     migration = Path(
         BACKEND_ROOT / "alembic/versions/0019_embedding_provider_revisions.py"
     ).read_text()
@@ -187,6 +194,7 @@ def test_0019_requires_pgvector_0_8_or_newer():
 
 
 def test_0019_rejects_pgvector_older_than_0_8():
+    """确认 0019 在 pgvector 版本过低时抛错提示升级。"""
     migration = _load_0019_migration_module()
 
     class Result:
@@ -213,6 +221,7 @@ def _load_0019_migration_module():
 
 
 def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
+    """确认迁移后旧表被替换、版本升到最新，且业务表不再带 tenant_id。"""
     revision = migrated_database.execute(
         text("SELECT version_num FROM alembic_version")
     ).scalar_one()
@@ -241,6 +250,7 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
 
 
 def test_0018_import_batches_have_discovery_lease_columns_and_index(migrated_database):
+    """确认 import_batches 具备发现租约列与对应索引。"""
     columns = set(
         migrated_database.execute(
             text(
@@ -262,6 +272,7 @@ def test_0018_import_batches_have_discovery_lease_columns_and_index(migrated_dat
 
 
 def test_0018_questions_use_identity_without_legacy_difficulty(migrated_database):
+    """确认 questions 使用自增 identity 主键并移除遗留 difficulty 字段，只保留新的难度字段。"""
     question_columns = {
         row.column_name: row
         for row in migrated_database.execute(
@@ -290,6 +301,7 @@ def test_0018_questions_use_identity_without_legacy_difficulty(migrated_database
 
 
 def test_0018_embeddings_use_vector_and_exactly_one_owner(migrated_database):
+    """确认 question_embeddings 使用 vector(1024) 且约束保证只有一个归属。"""
     embedding_type = migrated_database.execute(
         text(
             """
@@ -321,6 +333,7 @@ def test_0018_embeddings_use_vector_and_exactly_one_owner(migrated_database):
 
 
 def test_0019_backfills_revision_for_existing_provider():
+    """确认 0019 为既有 provider 回填修订记录。"""
     admin_url = _admin_database_url()
     admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     database_name = f"questionbank_provider_revision_{uuid.uuid4().hex}"
@@ -402,6 +415,7 @@ def test_0019_backfills_revision_for_existing_provider():
 
 
 def test_0019_downgrade_rejects_import_job_snapshot_references():
+    """确认 0019 降级时遇到导入任务快照引用 provider 修订会被拒绝。"""
     with _temporary_migration_database("provider_revision_downgrade_blocked") as (
         alembic_config,
         database_engine,
@@ -458,6 +472,7 @@ def test_0019_downgrade_rejects_import_job_snapshot_references():
 
 
 def test_0019_downgrade_succeeds_without_snapshot_references():
+    """确认没有快照引用时 0019 可正常降级并移除修订表。"""
     with _temporary_migration_database("provider_revision_downgrade_allowed") as (
         alembic_config,
         database_engine,
@@ -474,6 +489,7 @@ def test_0019_downgrade_succeeds_without_snapshot_references():
 
 
 def test_0020_preserves_active_namespace_and_isolates_other_bindings():
+    """确认 0020 保留活跃命名空间、隔离其他绑定，并写隔离审计与修复重建。"""
     with _temporary_migration_database(
         "binding_embedding_versions",
         target_revision="0019_provider_revisions",
@@ -728,6 +744,7 @@ def test_0020_preserves_active_namespace_and_isolates_other_bindings():
 
 
 def test_0020_keeps_stable_active_without_paid_rebuild_and_allows_rollback():
+    """确认 0020 对稳定的活跃绑定不做付费重建，且降级可回滚相关列与表。"""
     with _temporary_migration_database(
         "binding_namespace_repair",
         target_revision="0019_provider_revisions",
@@ -930,6 +947,7 @@ def test_0020_keeps_stable_active_without_paid_rebuild_and_allows_rollback():
 
 
 def test_0020_quarantines_failed_legacy_rebuild_and_creates_repair_clone():
+    """确认 0020 把重建失败的旧绑定隔离并创建修复克隆。"""
     with _temporary_migration_database(
         "binding_namespace_quarantine",
         target_revision="0019_provider_revisions",
@@ -1097,6 +1115,7 @@ def test_0020_quarantines_failed_legacy_rebuild_and_creates_repair_clone():
 
 
 def test_0020_downgrade_rejects_binding_specific_pending_work():
+    """确认 0020 降级遇到绑定相关未完成工作时被拒绝，处理完后可降级。"""
     with _temporary_migration_database(
         "binding_namespace_pending_work",
         target_revision="0019_provider_revisions",
@@ -1301,6 +1320,7 @@ def _temporary_migration_database(prefix, *, target_revision="head"):
 
 
 def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
+    """确认外键删除动作符合既定删除矩阵。"""
     expected_delete_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
         ("embedding_rebuild_jobs", "old_binding_id"): "RESTRICT",
@@ -1358,6 +1378,7 @@ def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
 
 
 def test_0018_creates_partial_uniqueness_and_hnsw_cosine_index(migrated_database):
+    """确认迁移创建了部分唯一索引与 HNSW 余弦索引。"""
     index_definitions = {
         row.indexname: " ".join(row.indexdef.lower().split())
         for row in migrated_database.execute(

@@ -34,6 +34,7 @@ from app.utils.errors import BusinessError
 
 @pytest.fixture(autouse=True)
 def clean_question_figure_tables(clean_business_tables):
+    """每个用例前清空题目配图表，保证引用断言相互独立。"""
     del clean_business_tables
     yield
 
@@ -137,6 +138,7 @@ async def _reference_values(db_session, question_id):
 
 
 def test_reference_role_is_per_position_and_old_payload_stays_unclassified():
+    """确认配图角色按位置独立保存，旧载荷保持未分类且非法角色被拒绝。"""
     asset_id = uuid.uuid4()
     figures = normalize_question_figures([
         {"artifact_id": str(asset_id), "path": " stem.png ", "role": "stem"},
@@ -153,6 +155,7 @@ def test_reference_role_is_per_position_and_old_payload_stays_unclassified():
 
 @pytest.mark.asyncio
 async def test_old_formal_question_infers_only_one_aligned_source_without_backfill():
+    """确认旧正式题只推断一个对齐来源，且不做回填。"""
     from types import SimpleNamespace
 
     question_id = uuid.uuid4()
@@ -193,6 +196,7 @@ async def test_patch_question_canonicalizes_orders_and_preserves_figures(
     client,
     db_session,
 ):
+    """确认修改题目时题序被规范化且已有配图被保留。"""
     _, job = await _make_job(db_session)
     artifact = await _make_artifact(db_session, job)
     question = _question()
@@ -249,6 +253,7 @@ async def test_patch_question_canonicalizes_orders_and_preserves_figures(
 async def test_concurrent_question_patches_return_one_committed_figure_version(
     monkeypatch,
 ):
+    """确认并发修改题目最终只提交一份配图版本。"""
     async with TestSessionLocal() as setup_session:
         _, job = await _make_job(setup_session)
         first_artifact = await _make_artifact(setup_session, job)
@@ -359,6 +364,7 @@ async def test_patch_question_null_or_empty_figures_clears_references(
     db_session,
     clear_value,
 ):
+    """确认 figures 传 null 或空列表都会清空配图引用。"""
     _, job = await _make_job(db_session)
     artifact = await _make_artifact(db_session, job)
     question = _question(
@@ -392,6 +398,7 @@ async def test_patch_question_rejects_invalid_or_non_image_artifacts(
     client,
     db_session,
 ):
+    """确认修改题目拒绝非法或非图片产物。"""
     _, job = await _make_job(db_session)
     wrong_type = await _make_artifact(
         db_session,
@@ -435,6 +442,7 @@ async def test_patch_question_rejects_invalid_or_non_image_artifacts(
 
 @pytest.mark.asyncio
 async def test_candidate_patch_canonicalizes_figure_values(client, db_session):
+    """确认候选修改会把配图取值规范化。"""
     _, job = await _make_job(db_session)
     artifact = await _make_artifact(db_session, job)
     candidate = _candidate(job)
@@ -469,6 +477,7 @@ async def test_candidate_patch_rejects_artifact_owned_by_another_job(
     client,
     db_session,
 ):
+    """确认候选修改拒绝属于其他任务的产物。"""
     _, source_job = await _make_job(db_session)
     _, candidate_job = await _make_job(db_session)
     artifact = await _make_artifact(db_session, source_job)
@@ -499,6 +508,7 @@ async def test_required_approval_creates_ordered_figure_references(
     client,
     db_session,
 ):
+    """确认必需批准会按顺序创建配图引用并建立试卷关联。"""
     paper, job = await _make_job(db_session)
     artifact = await _make_artifact(db_session, job)
     candidate = _candidate(
@@ -537,6 +547,7 @@ async def test_provisional_approval_replaces_existing_figure_references(
     client,
     db_session,
 ):
+    """确认临时批准会替换既有配图引用。"""
     paper, job = await _make_job(db_session)
     old_artifact = await _make_artifact(db_session, job)
     new_artifact = await _make_artifact(db_session, job)
@@ -594,6 +605,7 @@ async def test_question_detail_uses_reference_table_instead_of_json_mirror(
     client,
     db_session,
 ):
+    """确认题目详情以引用表为准，不使用 JSON 镜像。"""
     _, job = await _make_job(db_session)
     artifact = await _make_artifact(db_session, job)
     question = _question(

@@ -14,12 +14,14 @@ from app.database import Base
 
 
 class ImportJobType(str, enum.Enum):
+    """导入任务类型枚举：首次导入/重新解析/重新拆分。"""
     initial_import = "initial_import"
     reparse = "reparse"
     resplit = "resplit"
 
 
 class ImportJobStatus(str, enum.Enum):
+    """导入任务状态枚举：排队/进行中/成功/失败/取消/跳过重复/结果已删/待区域审核。"""
     queued = "queued"
     running = "running"
     succeeded = "succeeded"
@@ -31,6 +33,7 @@ class ImportJobStatus(str, enum.Enum):
 
 
 class ImportJobStage(str, enum.Enum):
+    """导入阶段枚举：从准备 PDF、MinerU 解析到拆题、向量、去重、路由与裁图。"""
     preparing_pdf = "preparing_pdf"
     mineru = "mineru"
     splitting = "splitting"
@@ -44,6 +47,7 @@ class ImportJobStage(str, enum.Enum):
 
 
 class ImportJob(Base):
+    """单篇试卷的导入或重处理任务：同一试卷只允许一个未结束任务，按阶段保存输入输出与进度。"""
     __tablename__ = "import_jobs"
     __table_args__ = (
         CheckConstraint(

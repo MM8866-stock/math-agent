@@ -44,13 +44,16 @@ HASH = "ab" * 32
 
 
 class Database:
+    """内存假会话：收集新增对象，并返回预置的已确认任务或占位行。"""
     def __init__(self):
         self.added = []
 
     def scalar(self, *_args, **_kwargs):
+        """始终返回 None，模拟查无结果。"""
         return None
 
     def add(self, obj):
+        """为缺少 id 的对象补 uuid 并收集新增对象。"""
         if getattr(obj, "id", None) is None:
             try:
                 obj.id = uuid.uuid4()
@@ -59,15 +62,19 @@ class Database:
         self.added.append(obj)
 
     def add_all(self, objects):
+        """批量收集新增对象。"""
         self.added.extend(objects)
 
     def execute(self, *_args, **_kwargs):
+        """空实现，忽略语句并返回 None。"""
         return None
 
     def flush(self):
+        """空实现，模拟 flush 无副作用。"""
         return None
 
     def get(self, model, ident, **_kwargs):
+        """按模型返回已确认任务或占位行。"""
         if getattr(model, "__name__", "") == "ImportJob":
             return _confirmed_job(ident)
         return SimpleNamespace(id=ident)
@@ -122,6 +129,7 @@ def _confirmed_job(job_id):
 
 
 def test_finalization_syncs_question_review_stage_state():
+    """确认定稿后题目审核阶段的状态与摘要同步为已入库。"""
     candidate = _candidate()
     db = PublishedDatabase(candidate)
     db.job.stage_outputs["question_review"] = {"status": "awaiting"}
@@ -140,6 +148,7 @@ def test_finalization_syncs_question_review_stage_state():
 
 
 def test_all_rejected_finalization_syncs_question_review_stage_state():
+    """确认全部拒绝的定稿同样同步阶段状态并标注未入库。"""
     candidate = _candidate()
     db = PublishedDatabase(candidate)
     db.job.stage_outputs["question_review"] = {"status": "awaiting"}
@@ -158,6 +167,7 @@ def test_all_rejected_finalization_syncs_question_review_stage_state():
 
 
 def test_copy_candidate_content_normalizes_new_option_objects_in_order():
+    """确认复制候选内容时把新版选项对象按顺序归一为文本列表。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -173,6 +183,7 @@ def test_copy_candidate_content_normalizes_new_option_objects_in_order():
 
 
 def test_copy_candidate_content_preserves_legacy_string_options():
+    """确认旧格式字符串选项被原样保留。"""
     candidate = _candidate()
     candidate.options_json = ["旧格式 A", "旧格式 B"]
     question = SimpleNamespace()
@@ -183,6 +194,7 @@ def test_copy_candidate_content_preserves_legacy_string_options():
 
 
 def test_copy_candidate_content_preserves_unparseable_nonempty_options():
+    """确认无法解析的非空选项结构原样保留。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -198,6 +210,7 @@ def test_copy_candidate_content_preserves_unparseable_nonempty_options():
 
 
 def test_publish_candidate_normalizes_new_option_objects_in_order():
+    """确认发布候选时写入的题目选项按顺序归一。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -232,6 +245,7 @@ def test_publish_candidate_normalizes_new_option_objects_in_order():
 
 
 def test_route_suggestions_never_publish_by_themselves():
+    """确认路由建议本身不触发发布，只影响最终审核状态与证据。"""
     duplicate = SimpleNamespace(
         kind="duplicate",
         reason="dup",
@@ -252,6 +266,7 @@ def test_route_suggestions_never_publish_by_themselves():
 
 
 def test_publish_requires_matching_human_approval_and_does_not_link():
+    """确认发布需要匹配的人工批准，且只创建题目不建立试卷关联。"""
     candidate = _candidate()
     db = Database()
     with pytest.raises(PublishingError, match="human approval is required"):
@@ -317,6 +332,7 @@ def test_publish_requires_matching_human_approval_and_does_not_link():
 
 
 class PublishedDatabase(Database):
+    """已发布态假会话：返回预置的候选、题目与关系行，并记录增删与提交回滚。"""
     def __init__(self, candidate):
         super().__init__()
         self.candidate = candidate
@@ -342,16 +358,20 @@ class PublishedDatabase(Database):
         remember_human_decision(candidate, _approval(candidate), published_question_id=self.question.id)
 
     def scalar(self, statement):
+        """按语句主体返回试卷关联或 None。"""
         return self.relation if statement.column_descriptions[0]["entity"] is PaperQuestion else None
 
     def scalars(self, statement):
+        """按语句主体返回候选或试卷关联行。"""
         rows = [self.candidate] if statement.column_descriptions[0]["entity"] is QuestionCandidate else [self.relation]
         return SimpleNamespace(all=lambda: rows)
 
     def get(self, model, ident, **_kwargs):
+        """按模型返回预置的任务、试卷或题目对象。"""
         return {ImportJob: self.job, Paper: self.paper, Question: self.question}.get(model)
 
     def delete(self, obj):
+        """记录待删除对象。"""
         self.deleted.append(obj)
 
     async def __aenter__(self):
@@ -361,9 +381,11 @@ class PublishedDatabase(Database):
         return False
 
     async def commit(self):
+        """累加提交次数。"""
         self.commits += 1
 
     async def rollback(self):
+        """累加回滚次数。"""
         self.rollbacks += 1
 
 
@@ -375,6 +397,7 @@ def _approval(candidate):
 
 
 async def test_edited_repeat_approval_raises_and_reaches_transaction_rollback(monkeypatch):
+    """确认编辑后重复批准会报错并触发事务回滚，撤销批准状态。"""
     from app import database
 
     candidate = _candidate()
@@ -407,6 +430,7 @@ async def test_edited_repeat_approval_raises_and_reaches_transaction_rollback(mo
 
 @pytest.mark.parametrize("revoked", [False, True])
 def test_identical_repeat_approval_is_idempotent(revoked):
+    """确认内容未变的重复批准幂等，复用既有题目与关联。"""
     candidate = _candidate()
     db = PublishedDatabase(candidate)
     if revoked:
@@ -428,6 +452,7 @@ def test_identical_repeat_approval_is_idempotent(revoked):
 
 @pytest.mark.parametrize("review_status", ["awaiting", "finalized"])
 def test_finalization_rejects_published_content_conflict(review_status):
+    """确认已发布内容与候选哈希冲突时定稿被拒且不改动数据。"""
     candidate = _candidate()
     db = PublishedDatabase(candidate)
     candidate.stem_text = "edited stem"
@@ -442,6 +467,7 @@ def test_finalization_rejects_published_content_conflict(review_status):
 
 
 def test_finalization_accepts_published_option_shape_normalization():
+    """确认选项形态归一化不算内容冲突，定稿可通过。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -457,6 +483,7 @@ def test_finalization_accepts_published_option_shape_normalization():
 
 
 def test_republishing_normalized_options_reuses_existing_question():
+    """确认重复发布归一化选项时复用既有题目。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -484,6 +511,7 @@ def test_republishing_normalized_options_reuses_existing_question():
 
 
 def test_old_candidate_role_projection_publishes_and_finalizes_without_approval_bypass(monkeypatch):
+    """确认旧候选的角色投影可发布并定稿，角色不一致仍按哈希冲突拒绝。"""
     from app.services.questions.figure_references import normalize_question_figures
     from app.services.questions.source_review import comparable_content_hash
 
@@ -524,6 +552,7 @@ def test_old_candidate_role_projection_publishes_and_finalizes_without_approval_
         finalize_reviewed_import(finalized, finalized.job.id)
 
 def test_finalized_job_does_not_hide_revoked_approval():
+    """确认定稿后撤销批准会让任务回到等待审核状态。"""
     candidate = _candidate()
     db = PublishedDatabase(candidate)
     candidate.stem_text = "edited stem"
@@ -535,6 +564,7 @@ def test_finalized_job_does_not_hide_revoked_approval():
 
 
 def test_crop_uses_only_pixels_inside_the_confirmed_rectangle():
+    """确认裁剪只取确认矩形内的像素，越界请求被拒绝。"""
     document = pymupdf.open()
     page = document.new_page(width=40, height=30)
     page.draw_rect(pymupdf.Rect(0, 0, 40, 30), color=(0, 1, 0), fill=(0, 1, 0), width=0)
@@ -552,6 +582,7 @@ def test_crop_uses_only_pixels_inside_the_confirmed_rectangle():
 
 
 def test_out_of_range_supplement_reopens_crop_without_mutating_bundle(monkeypatch):
+    """确认超范围的补图请求提示重开裁剪且不改动来源包。"""
     bundle = {
         "bundle_hash": HASH,
         "parts": [
@@ -588,6 +619,7 @@ def test_out_of_range_supplement_reopens_crop_without_mutating_bundle(monkeypatc
 
 
 def test_in_range_supplement_stores_question_figure_without_rewriting_bundle(monkeypatch):
+    """确认范围内的补图写入题目配图并清除缺失问题，不改写来源包。"""
     png = b"\x89PNG\r\n\x1a\npart"
     digest = hashlib.sha256(png).hexdigest()
     bundle = {
@@ -659,6 +691,7 @@ def test_in_range_supplement_stores_question_figure_without_rewriting_bundle(mon
     assert "figure_asset_missing" not in candidate.split_evidence["problems"]
 
 def test_new_job_without_evidence_rejects_direct_publish():
+    """确认缺少证据的新任务拒绝直接发布。"""
     candidate = _candidate()
     candidate.split_evidence = {}
     db = Database()
@@ -677,6 +710,7 @@ def test_new_job_without_evidence_rejects_direct_publish():
 
 
 def test_publish_rejects_confirmation_that_does_not_match_the_job():
+    """确认确认信息与任务不匹配时发布被拒绝。"""
     candidate = _candidate()
     candidate.split_evidence["bundle_hash"] = "cd" * 32
     approval = human_approval_payload(
@@ -700,6 +734,7 @@ def test_publish_rejects_confirmation_that_does_not_match_the_job():
 
 
 def test_formal_question_figure_checks_source_checksum_without_a_candidate():
+    """确认正式题目配图在没有候选时仍校验来源校验和。"""
     from app.api.question_figures import referenced_figure_bytes
     from app.utils.errors import ErrorCode
 
@@ -728,6 +763,7 @@ def test_formal_question_figure_checks_source_checksum_without_a_candidate():
 
 
 def test_other_actor_cannot_supplement_a_private_candidate(monkeypatch):
+    """确认其他用户不能为私有候选补图，越权返回 PERMISSION_DENIED。"""
     from app.api.dependencies import Identity, UserRole
     from app.models import ImportJobType
     from app.utils.errors import ErrorCode
@@ -796,6 +832,7 @@ class FigureDatabase(Database):
         self.files = []
 
     def add(self, obj):
+        """收集产物与文件行。"""
         super().add(obj)
         if isinstance(obj, ProcessingArtifact):
             self.artifacts.append(obj)
@@ -803,9 +840,11 @@ class FigureDatabase(Database):
             self.files.append(obj)
 
     def begin_nested(self):
+        """返回空上下文，模拟嵌套事务。"""
         return nullcontext()
 
     def get(self, model, ident, **_kwargs):
+        """按模型返回预置的任务、产物或文件行。"""
         if model is ImportJob:
             return self.job
         if model is ProcessingArtifact:
@@ -815,6 +854,7 @@ class FigureDatabase(Database):
         return super().get(model, ident, **_kwargs)
 
     def scalar(self, statement):
+        """按语句中的版本查询返回对应产物。"""
         version = next(
             (
                 value
@@ -835,6 +875,7 @@ class FigureDatabase(Database):
         )
 
     def execute(self, statement):
+        """按语句绑定的 id 返回产物行元组。"""
         wanted = {value for value in _bound_values(statement) if isinstance(value, uuid.UUID)}
         rows = [
             (item.id, item.artifact_type, self._mime_type(item.file_id), item.artifact_metadata, item.import_job_id)

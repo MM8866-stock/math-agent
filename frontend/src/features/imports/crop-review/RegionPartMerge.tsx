@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionPartMerge.tsx）。
+/**
+ * 模块职责：把本页多个独占片段合并为一个片段，并选择合并后的角色。
+ */
 
 'use client'
 

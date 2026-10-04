@@ -13,6 +13,7 @@ from app.models.import_job import ImportJobStage
 
 
 class ProcessingArtifact(Base):
+    """导入阶段产出的不可变处理产物：按任务+类型+版本唯一，并挂到具体文件与阶段。"""
     __tablename__ = "processing_artifacts"
     __table_args__ = (
         UniqueConstraint(

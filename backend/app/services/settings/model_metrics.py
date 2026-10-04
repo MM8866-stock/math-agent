@@ -36,6 +36,7 @@ WINDOWS = {"24h": timedelta(hours=24), "7d": timedelta(days=7)}
 
 
 def call_kind(operation: str) -> str:
+    """按操作名归类调用类型：诊断、生产切题、生产对话或未知。"""
     if operation in DIAGNOSTIC_OPERATIONS:
         return "diagnostic"
     if operation == "production_split":
@@ -137,6 +138,7 @@ async def list_model_call_attempts(
     limit: int = 50,
     now: datetime | None = None,
 ) -> ModelCallPage:
+    """分页查询模型调用尝试记录，返回条目与下一页游标。"""
     if (
         window not in WINDOWS
         or (purpose is not None and purpose not in PURPOSES)
@@ -218,6 +220,7 @@ async def get_model_metrics(
     purpose: MetricsPurpose | None = None,
     now: datetime | None = None,
 ) -> ModelMetricsDto:
+    """汇总时间窗内的模型调用指标、最近调用与任务统计。"""
     if window not in WINDOWS or (purpose is not None and purpose not in PURPOSES):
         raise ValueError("Invalid model metrics query")
     end = _utc(now or datetime.now(timezone.utc))

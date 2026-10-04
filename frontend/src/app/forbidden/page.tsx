@@ -1,9 +1,13 @@
 // 模块职责：前端页面路由与页面布局（frontend/src/app/forbidden/page.tsx）。
+/**
+ * 模块职责：无权限提示页，说明当前账号无法访问并给出返回入口。
+ */
 
 import { ShieldAlert } from 'lucide-react'
 import Link from 'next/link'
 
 
+/** 渲染「权限不足」提示页，返回一个带返回导入中心链接的静态页面。 */
 export default function ForbiddenPage() {
   return (
     <main className="flex min-h-[70vh] items-center justify-center px-6 py-16">

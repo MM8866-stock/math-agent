@@ -29,17 +29,20 @@ from app.services.questions.source_review import (
 
 
 class PublishingError(RuntimeError):
+    """候选发布失败异常。"""
     pass
 
 
 @dataclass(frozen=True)
 class Publication:
+    """发布结果：正式题 ID 与其在试卷中的关联记录。"""
     question_id: uuid.UUID | None
     paper_question: PaperQuestion | None
 
 
 
 def normalize_options_json(value):
+    """把选项值规范化为字符串列表，无法规范化时原样返回。"""
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return value
     if isinstance(value, dict):
@@ -74,7 +77,9 @@ def publish_candidate(
     human_approval: dict | None = None,
     system_approval: dict | None = None,
 ) -> Publication:
+    """把候选题发布为正式题：按路由校验批准方式、处理重复并写审计。"""
     job = _publish_job(db, job_id)
+    # 新版不能用 provisional 绕过批准，题目终审前也不挂试卷关联。
     if job is not None and is_mineru_region_job(getattr(job, "stage_inputs", None)):
         if kind != "review_required":
             if kind == "provisional":

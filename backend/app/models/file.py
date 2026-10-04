@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class File(Base):
+    """已落库的存储文件资产：唯一 storage_key 加 sha256/类型索引，记录原始文件名与大小。"""
     __tablename__ = "files"
     __table_args__ = (
         CheckConstraint("size_bytes >= 0", name="ck_files_size_bytes_nonnegative"),

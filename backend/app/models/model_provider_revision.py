@@ -20,6 +20,7 @@ from app.database import Base
 
 
 class ModelProviderRevision(Base):
+    """提供方的不可变运行时快照：按 provider_version 留档，含加密密钥与模型清单，可被吊销。"""
     __tablename__ = "model_provider_revisions"
     __table_args__ = (
         UniqueConstraint("provider_id", "provider_version", name="uq_provider_revision_version"),

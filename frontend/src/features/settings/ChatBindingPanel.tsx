@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ChatBindingPanel.tsx）。
+/**
+ * 模块职责：对话类模型用途的绑定面板（切题、题目定位、视觉识别与逐题文本识别共用）。
+ */
 
 'use client'
 
@@ -70,6 +73,7 @@ function modelLabel(model: { alias?: string | null; display_name?: string | null
   return model.alias || model.display_name || model.id
 }
 
+/** 渲染某个用途的绑定列表与操作：新建草稿、测试、启用/停用与删除。 */
 export function ChatBindingPanel({
   purpose,
   purposeDto,

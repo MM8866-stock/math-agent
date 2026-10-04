@@ -12,6 +12,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 async def list_import_jobs(db, *, identity, status=None, source=None, title=None, page=1, page_size=20):
+    """分页查询导入任务列表（可按状态、来源、标题过滤），返回条目与总数。"""
     statement = (
         select(ImportJob, Paper)
         .join(Paper, Paper.id == ImportJob.paper_id)
@@ -30,6 +31,7 @@ async def list_import_jobs(db, *, identity, status=None, source=None, title=None
 
 
 async def get_import_job(db, job_id, *, identity):
+    """按 ID 取导入任务，不存在抛 404；MinerU 区域任务额外校验访问权限。"""
     row = (await db.execute(select(ImportJob, Paper).join(Paper, Paper.id == ImportJob.paper_id).where(ImportJob.id == job_id))).one_or_none()
     if row is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")

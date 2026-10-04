@@ -256,6 +256,7 @@ def _insert_embedding(connection, question_id, embedding_version):
 
 
 def test_0022_declares_legacy_0020_compatibility_revision():
+    """校验 0022 声明了兼容旧版 0020 的 revision 链与关键分支。"""
     migration = (
         BACKEND_ROOT / "alembic/versions/0022_embedding_namespace_compat.py"
     ).read_text()
@@ -267,6 +268,7 @@ def test_0022_declares_legacy_0020_compatibility_revision():
 
 
 def test_0022_is_idempotent_after_enhanced_0020():
+    """校验在增强版 0020 之后执行 0022 保持幂等。"""
     with _temporary_migration_database("embedding_compat_current") as (
         alembic_config,
         database_engine,
@@ -323,6 +325,7 @@ def test_0022_is_idempotent_after_enhanced_0020():
 
 
 def test_0022_keeps_fully_restored_legacy_active_without_shadow_rebuild():
+    """校验已完整恢复的旧库保持激活且不产生影子重建。"""
     with _temporary_migration_database("embedding_compat_stable") as (
         alembic_config,
         database_engine,
@@ -455,6 +458,7 @@ def test_0022_keeps_fully_restored_legacy_active_without_shadow_rebuild():
 
 
 def test_0022_creates_repair_when_legacy_active_coverage_is_incomplete():
+    """校验旧库激活覆盖不完整时会创建修复任务。"""
     with _temporary_migration_database("embedding_compat_missing") as (
         alembic_config,
         database_engine,
@@ -556,6 +560,7 @@ def test_0022_creates_repair_when_legacy_active_coverage_is_incomplete():
 
 
 def test_0022_does_not_quarantine_restored_active_for_rebuild_history_alone():
+    """校验仅凭重建历史不会把已恢复的激活绑定标记隔离。"""
     with _temporary_migration_database("embedding_compat_history") as (
         alembic_config,
         database_engine,
@@ -678,6 +683,7 @@ def test_0022_does_not_quarantine_restored_active_for_rebuild_history_alone():
 
 
 def test_0022_reuses_live_target_when_legacy_active_coverage_is_incomplete():
+    """校验旧库激活覆盖不完整时复用现成目标而不新建绑定。"""
     with _temporary_migration_database("embedding_compat_rebuild") as (
         alembic_config,
         database_engine,

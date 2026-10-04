@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class ModelCallOutcome(Base):
+    """一次逻辑模型调用的终态记录（成功/失败/取消/拒绝），与上游每次重试分开统计。"""
     __tablename__ = "model_call_outcomes"
     __table_args__ = (
         CheckConstraint(

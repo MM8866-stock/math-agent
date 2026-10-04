@@ -44,6 +44,7 @@ def _page(index, size, blocks, discarded=None):
 
 
 def test_layout_points_map_to_display_space_without_guessing_units():
+    """确认 layout.json 的 point 坐标直接映射到页面显示坐标，不猜测单位换算。"""
     pdf, size = _pdf()
     layout = _layout([_page(0, size, [_block("text", [30, 40, 150, 80], "Q1")])])
     result = adapt_mineru_layout(layout, pdf, artifact_id="artifact-1", artifact_sha256="abc")
@@ -59,6 +60,7 @@ def test_layout_points_map_to_display_space_without_guessing_units():
 
 
 def test_vlm_backend_is_accepted_but_not_marked_locally_verified():
+    """确认 vlm 后端可被接受但不标记为本地已校验。"""
     pdf, size = _pdf(text="")
     layout = _layout([_page(0, size, [_block("text", [30, 40, 90, 80], "Q1")])], backend="vlm")
     result = adapt_mineru_layout(layout, pdf)
@@ -67,6 +69,7 @@ def test_vlm_backend_is_accepted_but_not_marked_locally_verified():
 
 
 def test_empty_figure_formula_and_table_stay_in_the_label_input():
+    """确认无文本的图、公式与表格块仍进入定位输入并保留资源引用。"""
     pdf, size = _pdf(text="")
     image = _block("image", [40, 100, 120, 180], spans=[{"bbox": [40, 100, 120, 180], "type": "image", "image_path": "images/a.jpg"}])
     formula = _block("interline_equation", [40, 190, 120, 220], spans=[{"bbox": [40, 190, 120, 220], "type": "equation"}])
@@ -79,6 +82,7 @@ def test_empty_figure_formula_and_table_stay_in_the_label_input():
 
 
 def test_real_vertical_spans_split_and_a_single_atom_does_not():
+    """确认纵向多行 span 拆分为多题，单一文本块不拆分并给出 multi_question_atom 提示。"""
     pdf, size = _pdf(text="")
     split = _block("text", [30, 40, 200, 120], spans=[
         {"bbox": [30, 40, 200, 70], "content": "1. One"},
@@ -108,6 +112,7 @@ def _mixed_bottom_block():
 
 
 def test_stray_span_moves_back_to_the_empty_block_on_the_next_page():
+    """确认越界 span 回落到下一页的空块，且原产物不被改写。"""
     pdf, size = _two_page_pdf()
     empty_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
     layout = _layout([_page(0, size, [_mixed_bottom_block()]), _page(1, size, [empty_host])])
@@ -125,6 +130,7 @@ def test_stray_span_moves_back_to_the_empty_block_on_the_next_page():
 
 
 def test_stray_span_is_not_relocated_into_an_oversized_host():
+    """确认越界 span 不会被移入超尺寸宿主块，只留警告。"""
     pdf, size = _two_page_pdf()
     oversized_host = {"type": "text", "bbox": [20, 10, 250, 70], "lines": []}
     layout = _layout([_page(0, size, [_mixed_bottom_block()]), _page(1, size, [oversized_host])])
@@ -142,6 +148,7 @@ def test_stray_span_is_not_relocated_into_an_oversized_host():
 
 
 def test_stray_span_moves_to_a_unique_empty_text_leaf_on_the_same_page():
+    """确认越界 span 可移入同页唯一的空文本叶。"""
     pdf, size = _two_page_pdf()
     same_page_host = {"type": "text", "bbox": [25, 15, 220, 50], "lines": []}
     layout = _layout([_page(0, size, [_mixed_bottom_block(), same_page_host]), _page(1, size, [])])
@@ -156,6 +163,7 @@ def test_stray_span_moves_to_a_unique_empty_text_leaf_on_the_same_page():
 
 
 def test_stray_span_bbox_numeric_strings_are_normalized_before_comparison():
+    """确认越界 span 的 bbox 数字字符串在比较前被归一化。"""
     pdf, size = _two_page_pdf()
     source = _block("text", [30, 280, 200, 300], spans=[
         {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
@@ -174,6 +182,7 @@ def test_stray_span_bbox_numeric_strings_are_normalized_before_comparison():
 
 
 def test_multiple_same_page_hosts_prevent_fallback_to_the_next_page():
+    """确认同页存在多个候选宿主时不回退到下一页，只记越界警告。"""
     pdf, size = _two_page_pdf()
     first_host = {"type": "text", "bbox": [30, 20, 210, 40], "lines": []}
     second_host = {"type": "title", "bbox": [30, 20, 210, 40], "lines": []}
@@ -192,6 +201,7 @@ def test_multiple_same_page_hosts_prevent_fallback_to_the_next_page():
 
 
 def test_strays_from_multiple_sources_can_share_one_empty_host():
+    """确认多个来源的越界 span 可共用一个空宿主并各记一次重定位。"""
     pdf, size = _two_page_pdf()
     first = _block("text", [30, 280, 200, 300], spans=[
         {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
@@ -213,6 +223,7 @@ def test_strays_from_multiple_sources_can_share_one_empty_host():
 
 
 def test_strays_from_one_source_can_move_to_same_and_following_page_hosts():
+    """确认同一来源的越界 span 可分别落到同页与下一页宿主。"""
     pdf, size = _two_page_pdf()
     source = _block("text", [30, 280, 200, 300], spans=[
         {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
@@ -233,6 +244,7 @@ def test_strays_from_one_source_can_move_to_same_and_following_page_hosts():
 
 
 def test_nontext_stray_span_is_not_moved_into_an_empty_text_host():
+    """确认非文本越界 span 不会被移入空文本宿主。"""
     pdf, size = _two_page_pdf()
     source = _block("text", [30, 280, 200, 300], spans=[
         {"bbox": [30, 280, 200, 300], "content": "A. 选项"},
@@ -253,6 +265,7 @@ def test_nontext_stray_span_is_not_moved_into_an_empty_text_host():
 
 
 def test_stray_span_without_a_unique_host_is_dropped_with_a_warning():
+    """确认没有唯一宿主时越界 span 被丢弃并记录警告。"""
     pdf, size = _two_page_pdf()
     layout = _layout([_page(0, size, [_mixed_bottom_block()]), _page(1, size, [])])
     result = adapt_mineru_layout(layout, pdf)
@@ -265,6 +278,7 @@ def test_stray_span_without_a_unique_host_is_dropped_with_a_warning():
 
 
 def test_missing_page_unknown_version_and_unmappable_size_fail_closed():
+    """确认缺页、未知版本与无法映射的页面尺寸都失败关闭且不产出块。"""
     pdf, size = _pdf()
     missing = adapt_mineru_layout(_layout([_page(0, size, []), _page(3, size, [])]), pdf)
     assert missing["ok"] is False
@@ -277,6 +291,7 @@ def test_missing_page_unknown_version_and_unmappable_size_fail_closed():
 
 
 def test_missing_bbox_and_normalized_units_are_not_invented():
+    """确认缺失 bbox 与归一化单位坐标不会被臆造，统一报 MINERU_BBOX_MISSING。"""
     pdf, size = _pdf(text="")
     missing = adapt_mineru_layout(_layout([_page(0, size, [{"type": "text", "lines": []}])]), pdf)
     assert missing["error_code"] == "MINERU_BBOX_MISSING"
@@ -286,6 +301,7 @@ def test_missing_bbox_and_normalized_units_are_not_invented():
 
 
 def test_rotated_page_uses_display_size_and_rejects_unrotated_mismatch():
+    """确认旋转页面按显示尺寸映射，未旋转尺寸不匹配时被拒绝。"""
     pdf, _media = _pdf(rotation=90, text="")
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         display = (document[0].rect.width, document[0].rect.height)
@@ -297,6 +313,7 @@ def test_rotated_page_uses_display_size_and_rejects_unrotated_mismatch():
 
 
 def test_content_list_is_not_a_coordinate_source_and_duplicate_layouts_conflict():
+    """确认 content_list 不能作为坐标来源，多个 layout.json 冲突时报歧义。"""
     pdf, size = _pdf(text="")
     layout = _layout([_page(0, size, [_block("text", [30, 40, 90, 80], "Q1")])])
     body = b'{"pdf_info":[]}'
@@ -319,6 +336,7 @@ def test_content_list_is_not_a_coordinate_source_and_duplicate_layouts_conflict(
 
 
 def test_block_limit_fails_instead_of_returning_a_prefix():
+    """确认块数超限时整体失败、不返回前缀结果，并保留产物摘要。"""
     pdf, size = _pdf(text="")
     blocks = [_block("text", [30, 40 + index, 80, 41 + index], "Q1") for index in range(5)]
     layout = _layout([_page(0, size, blocks)])
@@ -331,6 +349,7 @@ def test_block_limit_fails_instead_of_returning_a_prefix():
 
 
 def test_page_limit_fails_instead_of_truncating_pages():
+    """确认页数超限时整体失败且不截断任何页面。"""
     with pymupdf.open() as document:
         for _ in range(2):
             page = document.new_page(width=300, height=400)

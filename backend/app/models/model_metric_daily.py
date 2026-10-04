@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class ModelMetricDaily(Base):
+    """按天+用途+版本+模型+操作唯一的调用计数汇总，只由独立权限的维护任务写入。"""
     __tablename__ = "model_metric_daily"
     __table_args__ = (
         Index(

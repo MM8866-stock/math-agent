@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/DiscoveryProgress.tsx）。
+/**
+ * 模块职责：组卷网自动翻页采集的进度面板，含取消入口与暂停原因说明。
+ */
 
 'use client'
 
@@ -12,6 +15,7 @@ interface DiscoveryProgressProps {
   onCancel: () => void
 }
 
+/** 渲染采集进度与计数；暂停或失败时显示原因说明。 */
 export function DiscoveryProgress({
   batch,
   cancelling,
@@ -71,6 +75,7 @@ const reasonLabels: Record<string, string> = {
   cancel_requested: '自动采集已取消。',
 }
 
+// 后端 reason 是枚举码，这里翻成带下一步操作的中文说明。
 function reasonLabel(reason: string) {
   return reasonLabels[reason] || `采集已暂停（${reason}）。`
 }

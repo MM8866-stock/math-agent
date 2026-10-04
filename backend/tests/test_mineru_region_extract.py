@@ -74,6 +74,7 @@ def _raw(**overrides):
 
 
 def test_figure_roles_answer_images_and_proof_survive_cache_and_candidate():
+    """确认图、答案图与证明图的角色标注在缓存与候选投影中保持一致，未标注角色不被臆测。"""
     from app.services.questions.figure_roles import figures_with_source_roles
 
     assets = [
@@ -105,6 +106,7 @@ def test_figure_roles_answer_images_and_proof_survive_cache_and_candidate():
 
 
 def test_unclassified_figure_and_empty_explanation_do_not_create_false_answer():
+    """确认未分类配图与空解析不会生成虚假答案，也不给配图编造角色。"""
     bundle = _bundle(parts=[{"part_id": "p1", "role": "figure"}], figure_assets=[
         {"figure_id": "f", "source_part_id": "p1", "artifact_id": str(uuid.uuid4()),
          "sha256": HASH, "path": "/api/v1/imports/job/figures/f"}
@@ -117,6 +119,7 @@ def test_unclassified_figure_and_empty_explanation_do_not_create_false_answer():
     assert "role" not in _figure_values(result, uuid.uuid4())[0]
 
 def test_answer_image_with_no_text_explanation_has_visible_target_and_original_evidence():
+    """确认答案图无文字解析时给出可见目标与原始证据，并把配图归为解析。"""
     bundle = _bundle(parts=[{"part_id": "p1", "role": "answer"}], figure_assets=[
         {"figure_id": "f", "source_part_id": "p1", "artifact_id": str(uuid.uuid4()),
          "sha256": HASH, "path": "/api/v1/imports/job/figures/f"}
@@ -129,6 +132,7 @@ def test_answer_image_with_no_text_explanation_has_visible_target_and_original_e
     assert result["figure_refs"][0]["role"] == "solution"
 
 def test_proof_from_selected_answer_part_survives_absent_solution_and_rejects_unbacked_text():
+    """确认已选答案部分的证明在解析缺失时仍保留，缺少来源引用的文本被丢弃。"""
     bundle = _bundle(parts=[{"part_id": "p1", "role": "question"}, {"part_id": "p2", "role": "answer"}],
                      answer_state="selected", solution_state="source_absent")
     raw = _raw(stem_markdown="证明结论", answer="见解析", solution="证明：作辅助线 AC，得到 AB=AC。",
@@ -145,6 +149,7 @@ def test_proof_from_selected_answer_part_survives_absent_solution_and_rejects_un
     assert result["solution"] == "" and result["answer"] == ""
 
 def test_new_pipeline_never_calls_text_extract_or_wipes_candidates(monkeypatch):
+    """确认新流水线只走视觉识别，不调用文本抽取也不清空既有候选。"""
     called = []
     job = SimpleNamespace(stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION})
 
@@ -175,6 +180,7 @@ def test_new_pipeline_never_calls_text_extract_or_wipes_candidates(monkeypatch):
 
 
 def test_visual_request_contains_only_confirmed_part_identity_and_images():
+    """确认视觉请求只带已确认的部件标识与内联图片，不含 URL 或本地路径。"""
     png = b"\x89PNG\r\n\x1a\nconfirmed-part"
     request = build_visual_request(_bundle(), [png])
     text = request[0]["content"][0]["text"]
@@ -189,12 +195,14 @@ def test_visual_request_contains_only_confirmed_part_identity_and_images():
 
 
 def test_empty_stem_is_not_a_successful_question():
+    """确认题干为空时按 QUESTION_EXTRACT_EMPTY_STEM 判失败。"""
     with pytest.raises(ImportStageError) as caught:
         validate_visual_result(_bundle(), _raw(stem_markdown="  "), source_order=1)
     assert caught.value.code == "QUESTION_EXTRACT_EMPTY_STEM"
 
 
 def test_absent_answer_and_solution_are_not_invented():
+    """确认来源缺失的答案与解析不会被模型补写内容填充。"""
     bundle = _bundle(answer_state="source_absent", solution_state="not_selected")
     result = validate_visual_result(
         bundle,
@@ -206,6 +214,7 @@ def test_absent_answer_and_solution_are_not_invented():
 
 
 def test_missing_figure_asset_blocks_full_approval():
+    """确认配图资源缺失时记入问题清单并阻断完整批准。"""
     bundle = _bundle(
         figure_assets=[
             {
@@ -229,6 +238,7 @@ def test_missing_figure_asset_blocks_full_approval():
 
 
 def test_valid_figure_keeps_controlled_asset():
+    """确认合法配图保留受控资源路径且不产生问题。"""
     bundle = _bundle(
         figure_assets=[
             {
@@ -250,6 +260,7 @@ def test_valid_figure_keeps_controlled_asset():
 
 
 def test_attempt_budget_counts_real_calls_and_does_not_expand():
+    """确认尝试预算按真实调用计数，预算耗尽后不再调用并报 QUESTION_EXTRACT_BUDGET。"""
     calls = {"count": 0}
 
     def invoke():
@@ -270,6 +281,7 @@ def test_attempt_budget_counts_real_calls_and_does_not_expand():
 
 
 def test_reused_fingerprint_does_not_call_the_model(monkeypatch):
+    """确认指纹未变化时复用缓存结果、不调用模型。"""
     calls = []
     published = {}
     job = SimpleNamespace(
@@ -328,6 +340,7 @@ def test_reused_fingerprint_does_not_call_the_model(monkeypatch):
 
 
 def test_changed_fingerprint_counts_one_new_call(monkeypatch):
+    """确认指纹变化时新增一次模型调用，且进度里不保存路径或 URL。"""
     calls = []
     published = {}
     job = SimpleNamespace(
@@ -378,6 +391,7 @@ def test_changed_fingerprint_counts_one_new_call(monkeypatch):
 
 
 def test_confirmed_index_reads_hash_map_and_region_order_without_paths():
+    """确认已确认索引按哈希映射与区域顺序读取，不暴露路径。"""
     regions = {
         "questions": [
             {"question_key": "q2", "source_order": 2},
@@ -429,6 +443,7 @@ def test_confirmed_index_reads_hash_map_and_region_order_without_paths():
 
 
 def test_release_keeps_unchanged_questions_and_tombstones_changes():
+    """确认发布候选时未变化的题保留，变化的题被墓碑替换并调整顺序。"""
     kept = SimpleNamespace(
         source_order=1,
         status=CandidateStatus.review_required,
@@ -453,6 +468,7 @@ def test_release_keeps_unchanged_questions_and_tombstones_changes():
 
 
 def test_comparison_paths_use_the_real_candidate_and_stage_cache_drops_urls():
+    """确认对比路径使用真实候选标识，阶段缓存去掉 URL 只留受控引用。"""
     candidate_id = uuid.uuid4()
     result = validate_visual_result(_bundle(), _raw(), source_order=1)
     result["input_fingerprint"] = "fp"
@@ -471,6 +487,7 @@ def test_comparison_paths_use_the_real_candidate_and_stage_cache_drops_urls():
 
 
 def test_extract_errors_do_not_keep_urls_or_tokens():
+    """确认抽取错误信息中的 URL 与密钥被脱敏。"""
     error = ImportStageError(
         "QUESTION_EXTRACT_FAILED",
         "failed https://example.test/path?token=secret bearer sk-live api_key=abc",
@@ -486,6 +503,7 @@ def test_extract_errors_do_not_keep_urls_or_tokens():
 
 @pytest.mark.asyncio
 async def test_gateway_chat_is_one_call_per_counted_attempt(monkeypatch):
+    """确认网关调用每次计数尝试只发一次请求且不重试。"""
     calls = []
 
     class Gateway:
@@ -515,6 +533,7 @@ async def test_gateway_chat_is_one_call_per_counted_attempt(monkeypatch):
     assert calls[0].get("max_attempts", 1) == 1
 
 def test_manifest_artifact_order_overrides_region_questions(monkeypatch):
+    """确认清单产物的顺序覆盖区域题序。"""
     from app.services.imports.stages.extract import _bundle_index
 
     regions = {
@@ -544,6 +563,7 @@ def test_manifest_artifact_order_overrides_region_questions(monkeypatch):
 
 
 def test_late_failure_does_not_cover_cancel_visible_only_after_refresh():
+    """确认迟到的失败不会覆盖仅在刷新后才可见的取消状态。"""
     from app.models import ImportJobStage, ImportJobStatus
     from app.services.imports.stages.extract import _fail_mineru, _mineru_attempt_current
 
@@ -630,6 +650,7 @@ class _ExtractDatabase:
         self.orders = {row.id: row.source_order for row in candidates}
 
     def get(self, model, ident, *, with_for_update=False, populate_existing=False):
+        """按需加载任务，在 populate_existing 时刷新快照并记录加锁状态。"""
         assert model is ImportJob and ident == self.job.id
         if populate_existing:
             self.job.__dict__.update(deepcopy(self.stored))
@@ -637,23 +658,28 @@ class _ExtractDatabase:
         return self.job
 
     def commit(self):
+        """提交并保存当前任务快照，释放锁。"""
         self.flush()
         self.stored = deepcopy(vars(self.job))
         self.locked = False
 
     def rollback(self):
+        """回滚任务字段到上次提交的快照并释放锁。"""
         self.job.__dict__.update(deepcopy(self.stored))
         self.locked = False
 
     def scalars(self, _statement):
+        """返回预置的候选行集合。"""
         return SimpleNamespace(all=lambda: list(self.candidates))
 
     def add(self, row):
+        """为候选行补 id 并加入内存候选集合。"""
         if isinstance(row, QuestionCandidate):
             row.id = row.id or uuid.uuid4()
             self.candidates.append(row)
 
     def flush(self):
+        """校验候选 source_order 唯一且为正，并登记已占用的顺序。"""
         for row in self.candidates:
             assert row.source_order > 0
             assert all(
@@ -699,6 +725,7 @@ def _expire_extract_lease(db):
 
 @pytest.mark.parametrize("version", [PIPELINE_MINERU_REGION, PIPELINE_REGION])
 def test_live_extract_lease_refuses_duplicate_claim(monkeypatch, version):
+    """确认活跃抽取租约只能领取一次，重复领取不覆盖 token 也不加锁。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch, version=version)
@@ -715,6 +742,7 @@ def test_live_extract_lease_refuses_duplicate_claim(monkeypatch, version):
 @pytest.mark.parametrize("version", [PIPELINE_MINERU_REGION, PIPELINE_REGION])
 @pytest.mark.parametrize("status", ["failed", "expired"])
 def test_extract_reclaim_preserves_question_progress(monkeypatch, version, status):
+    """确认失败或过期后可重新领取租约，并保留逐题进度与调用计数。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch, version=version)
@@ -735,6 +763,7 @@ def test_extract_reclaim_preserves_question_progress(monkeypatch, version, statu
 
 
 def test_legacy_text_extract_still_allows_retry_after_three_failures(monkeypatch):
+    """确认旧流水线在三次失败后仍可重试并发布最后一次结果。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch, version=PIPELINE_REGION)
@@ -757,6 +786,7 @@ def test_legacy_text_extract_still_allows_retry_after_three_failures(monkeypatch
 
 
 def test_visual_budget_is_committed_and_lease_renewed_before_each_call(monkeypatch):
+    """确认每次视觉调用前先提交预算与续租，重复执行不超额。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch)
@@ -785,6 +815,7 @@ def test_visual_budget_is_committed_and_lease_renewed_before_each_call(monkeypat
 
 
 def test_expired_visual_workers_cannot_reset_the_persisted_budget(monkeypatch):
+    """确认过期 worker 不能重置已持久化的预算计数。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch)
@@ -813,6 +844,7 @@ def test_expired_visual_workers_cannot_reset_the_persisted_budget(monkeypatch):
 @pytest.mark.parametrize("change", ["cancel", "stage", "token", "missing_token", "state", "hash", "fingerprint"])
 @pytest.mark.parametrize("provider_error", [None, False, True], ids=["success", "fatal-error", "retryable-error"])
 def test_visual_response_rechecks_current_attempt(monkeypatch, change, provider_error):
+    """确认视觉响应返回后重新校验当前尝试，状态变化时既不写结果也不记错误。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch)
@@ -852,6 +884,7 @@ def test_visual_response_rechecks_current_attempt(monkeypatch, change, provider_
 
 
 def test_reused_candidate_updates_order_even_when_evidence_is_already_bound():
+    """确认复用候选即使证据已绑定也会更新题序。"""
     from app.services.imports.stages.extract import _bind_reused_candidate
 
     evidence = {"bound_region_revision": 4, "reused_from_fingerprint": "same"}
@@ -863,6 +896,7 @@ def test_reused_candidate_updates_order_even_when_evidence_is_already_bound():
 
 @pytest.mark.parametrize("mode", ["swap", "replace", "delete", "insert"])
 def test_cached_candidate_reorder_vacates_unique_slots_before_release(monkeypatch, mode):
+    """确认缓存候选重排前先腾出唯一顺序槽位再释放旧行。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch)
@@ -910,6 +944,7 @@ def test_cached_candidate_reorder_vacates_unique_slots_before_release(monkeypatc
 
 
 def test_live_duplicate_during_visual_calls_preserves_per_question_budget(monkeypatch):
+    """确认视觉调用期间出现并发重复时逐题预算不被重置。"""
     from app.services.imports.stages import extract
 
     db, job = _extract_case(monkeypatch)
@@ -980,6 +1015,7 @@ def _database_extract_job(db, monkeypatch):
 
 
 def test_database_visual_reservations_are_visible_without_holding_row_lock(database_extract_sessions, monkeypatch):
+    """确认数据库中的视觉预算预留不持有行锁即可被其他会话观察到。"""
     from sqlalchemy import select
     from app.services.imports.stages import extract
 
@@ -1011,6 +1047,7 @@ def test_database_visual_reservations_are_visible_without_holding_row_lock(datab
 
 
 def test_database_cached_swap_flows_to_paper_question_order(database_extract_sessions, monkeypatch):
+    """确认缓存换序最终反映到试卷题目顺序上。"""
     from sqlalchemy import select
     from app.models import PaperQuestion, Question
     from app.services.imports.stages import extract

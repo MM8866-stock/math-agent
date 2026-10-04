@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/DuplicateDialog.tsx）。
+/**
+ * 模块职责：判定重复题弹窗，按题目 ID 查回目标题目后确认关联。
+ */
 
 'use client'
 
@@ -18,6 +21,7 @@ interface DuplicateDialogProps {
   onConfirm: (questionId: string) => void
 }
 
+/** 渲染判重弹窗：先按 ID 预览目标题目，确认后把候选题关联过去。 */
 export function DuplicateDialog({ open, context, stem, busy, onCancel, onConfirm }: DuplicateDialogProps) {
   const [questionId, setQuestionId] = useState('')
   const [target, setTarget] = useState<QuestionDto | null>(null)

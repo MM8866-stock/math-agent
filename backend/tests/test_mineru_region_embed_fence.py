@@ -68,24 +68,29 @@ class _MemorySession:
         self.on_lock_released = on_lock_released
 
     def lock_job(self) -> ImportJob:
+        """加锁并返回任务，记录加锁次数。"""
         self.lock_held = True
         self.lock_calls += 1
         return self.job
 
     def rollback(self) -> None:
+        """释放锁、累加回滚次数并触发锁释放回调。"""
         self.lock_held = False
         self.rollbacks += 1
         if self.on_lock_released is not None:
             self.on_lock_released(self.rollbacks)
 
     def commit(self) -> None:
+        """释放锁并累加提交次数。"""
         self.lock_held = False
         self.commits += 1
 
     def flush(self) -> None:
+        """累加 flush 次数。"""
         self.flushes += 1
 
     def add(self, row) -> None:
+        """收集写入的审计行。"""
         self.audits.append(row)
 
 
@@ -96,6 +101,7 @@ class _RowsSession:
         self.rows = list(rows)
 
     def scalars(self, statement) -> list[QuestionCandidate]:
+        """返回预置的候选行列表。"""
         return list(self.rows)
 
 
@@ -172,6 +178,7 @@ def _install_memory_db(
 
 
 def test_attempt_records_content_summary_of_the_requested_text():
+    """确认尝试记录的内容摘要与请求文本一致，正文变化会改变摘要哈希。"""
     candidate = _candidate(OLD_STEM)
     snapshot = embedding_stage._candidate_snapshot(candidate)
 
@@ -184,6 +191,7 @@ def test_attempt_records_content_summary_of_the_requested_text():
 
 
 def test_edited_stem_during_embedding_never_binds_old_vector(monkeypatch):
+    """确认向量请求期间题干被改写时不绑定旧向量，任务置失败并写审计。"""
     candidate = _candidate(OLD_STEM)
     job = _job()
     session = _MemorySession(job=job, candidates=[candidate])
@@ -226,6 +234,7 @@ def test_edited_stem_during_embedding_never_binds_old_vector(monkeypatch):
 
 
 def test_superseded_candidate_during_embedding_never_publishes(monkeypatch):
+    """确认候选在请求期间被替换时不发布任何向量，报 EMBEDDING_CANDIDATES_CHANGED。"""
     candidate = _candidate(OLD_STEM)
     job = _job()
     session = _MemorySession(job=job, candidates=[candidate])
@@ -256,6 +265,7 @@ def test_superseded_candidate_during_embedding_never_publishes(monkeypatch):
 
 
 def test_unchanged_candidate_still_publishes_the_recorded_vector(monkeypatch):
+    """确认候选未变化时按记录的向量正常发布并推进到去重阶段。"""
     candidate = _candidate(OLD_STEM)
     job = _job()
     session = _MemorySession(job=job, candidates=[candidate])
@@ -293,6 +303,7 @@ def test_unchanged_candidate_still_publishes_the_recorded_vector(monkeypatch):
 
 
 def test_cancel_during_embedding_never_writes_the_returned_vectors(monkeypatch):
+    """确认请求期间取消时不写入返回的向量，任务置取消并写审计。"""
     candidate = _candidate(OLD_STEM)
     job = _job()
     session = _MemorySession(job=job, candidates=[candidate])

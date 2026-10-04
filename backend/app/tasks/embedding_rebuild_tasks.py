@@ -33,6 +33,7 @@ from app.tasks.celery_app import celery_app
 
 @celery_app.task(name="app.tasks.dispatch_embedding_rebuild")
 def dispatch_embedding_rebuild(rebuild_id: str):
+    """推进一次向量重建。已完成或已取消的任务直接跳过；已请求取消则只做收尾。"""
     parsed_id = uuid.UUID(rebuild_id)
     with SyncSessionLocal() as session:
         rebuild = session.get(EmbeddingRebuildJob, parsed_id)
@@ -143,13 +144,13 @@ def _rebuild_embedding_client(rebuild_id: uuid.UUID) -> EmbeddingClient:
 
 @celery_app.task(name="app.tasks.reconcile_embedding_rebuilds")
 def reconcile_embedding_rebuilds(limit: int = 100):
+    """先提交可恢复的 outbox，再派发。派发必须发生在提交之后，避免工人看到被回滚的消息。"""
     now = utcnow()
     with SyncSessionLocal() as session:
         rebuild_ids = recoverable_embedding_rebuild_ids(session, limit=limit)
         for rebuild_id in rebuild_ids:
             requeue_rebuild_outbox(session, rebuild_id=rebuild_id, now=now)
-        # The recovery decision must commit before dispatching.  Otherwise a
-        # worker can observe a message for an outbox state that rolls back.
+        # 恢复决定必须先提交再派发，否则工人可能看到随后回滚的 outbox 状态。
         session.commit()
         dispatched_count = drain_rebuild_outbox(
             session,

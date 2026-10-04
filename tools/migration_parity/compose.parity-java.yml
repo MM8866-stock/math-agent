@@ -1,0 +1,105 @@
+# Separate versioned Java single-target RUN; never a TEST_RUN or daily configuration.
+name: ${PARITY_PROJECT:?}
+x-labels: &labels
+  io.mathagent.parity.environment: ${PARITY_ENV_ID:?}
+x-owner: &owner
+  PGHOST: db
+  PGPORT: "5432"
+  PGDATABASE: questionbank_parity
+  PGUSER: postgres
+  PGPASSWORD: ${PARITY_DB_PASSWORD:?}
+  DATABASE_URL_SYNC: postgresql+psycopg2://postgres:${PARITY_DB_PASSWORD:?}@db:5432/questionbank_parity
+  DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:${PARITY_DB_PASSWORD:?}@db:5432/questionbank_parity
+  STORAGE_ROOT: /workspace/backend/storage
+  JWT_SECRET: ${PARITY_JWT_SECRET:?}
+  MODEL_SECRET_ENCRYPTION_KEY: ${PARITY_FERNET_KEY:?}
+  AUTH_BYPASS_FOR_TEST: "0"
+  PYTHONPATH: /workspace:/workspace/backend
+services:
+  db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    labels: *labels
+    environment:
+      POSTGRES_PASSWORD: ${PARITY_DB_PASSWORD:?}
+      POSTGRES_DB: questionbank_parity
+    volumes: ["db_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d questionbank_parity"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  redis:
+    image: redis:7@sha256:c6eabf748fc7a61dbb5a705c78bcf3d6377b1127a97d0ce965c11c44ba46896f
+    labels: *labels
+    volumes: ["redis_data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  migrate:
+    image: ${PARITY_IMAGE:?}
+    labels: *labels
+    environment: *owner
+    command: ["alembic", "upgrade", "head"]
+  seed:
+    image: ${PARITY_IMAGE:?}
+    labels: *labels
+    environment:
+      <<: *owner
+      PARITY_READ_PASSWORD: ${PARITY_READ_PASSWORD:?}
+      PARITY_APP_PASSWORD: ${PARITY_APP_PASSWORD:?}
+    volumes: ["storage_data:/workspace/backend/storage"]
+    command: ["python", "-m", "tools.migration_parity.java_seed", "seed"]
+  # 只读 Python capabilities：同 runtime 只读角色、仅 internal 网络、无宿主端口；真实入口仍只绑回环。
+  python-rpc:
+    image: ${PARITY_IMAGE:?}
+    labels: *labels
+    environment:
+      ENV: development
+      AUTH_BYPASS_FOR_TEST: "0"
+      JWT_ALGORITHM: HS256
+      JWT_SECRET: ${PARITY_JWT_SECRET:?}
+      DATABASE_URL_ASYNC: postgresql+asyncpg://parity_java_read:${PARITY_READ_PASSWORD:?}@db:5432/questionbank_parity
+      DATABASE_URL_SYNC: postgresql+psycopg2://parity_java_read:${PARITY_READ_PASSWORD:?}@db:5432/questionbank_parity
+      PYTHONPATH: /workspace:/workspace/backend
+    command: ["python", "-m", "tools.migration_parity.rpc_service"]
+    networks: [default]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; [socket.create_connection(('127.0.0.1', p), 2).close() for p in (18002, 18004)]"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    image: ${PARITY_IMAGE:?}
+    labels: *labels
+    environment:
+      JAVA_DATABASE_URL: jdbc:postgresql://db:5432/questionbank_parity
+      JAVA_DATABASE_USER: parity_java_app
+      JAVA_DATABASE_PASSWORD: ${PARITY_APP_PASSWORD:?}
+      PARITY_READ_PASSWORD: ${PARITY_READ_PASSWORD:?}
+      JWT_SECRET: ${PARITY_JWT_SECRET:?}
+      PYTHONPATH: /workspace:/workspace/backend
+      PYTHON_RPC_TARGET: python-rpc:18002
+    command: ["java", "-jar", "/workspace/backend-java/target/backend-java-0.1.0-SNAPSHOT.jar", "--server.address=0.0.0.0", "--server.port=18001", "--isolated.identity.enabled=true"]
+    ports: ["127.0.0.1:18001:18001"]
+    volumes: ["storage_data:/workspace/backend/storage:ro"]
+    networks: [default, edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18002/runtime-identity',timeout=2).close(); urllib.request.urlopen('http://127.0.0.1:18001/api/v1/health',timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+volumes:
+  db_data:
+    labels: *labels
+  redis_data:
+    labels: *labels
+  storage_data:
+    labels: *labels
+networks:
+  default:
+    internal: true
+    labels: *labels
+  edge:
+    labels: *labels

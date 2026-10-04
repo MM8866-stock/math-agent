@@ -29,6 +29,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """重建 0018 重建 questions 表时丢失的 pg_trgm 题干/答案三元组索引。"""
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_questions_stem_trgm "
@@ -41,5 +42,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除这两个重建的三元组索引。"""
     op.execute("DROP INDEX IF EXISTS idx_questions_answer_trgm")
     op.execute("DROP INDEX IF EXISTS idx_questions_stem_trgm")
