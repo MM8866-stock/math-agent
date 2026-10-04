@@ -74,6 +74,16 @@ public class SecurityConfig {
                     // S2-03 版本化编辑：登录用户可 PATCH 单条试卷/题目，对象权限与乐观锁由服务层判定。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/papers/*", "/api/v1/questions/*")
                     .authenticated()
+                    // S2-04 候选写路径：编辑用 PATCH，批准/重复关联/驳回用 POST；
+                    // 对象权限、可见性与乐观锁由服务层按 review.py 的 candidate_for_mutation 判定。
+                    .requestMatchers(HttpMethod.PATCH, "/api/v1/question-candidates/*")
+                    .authenticated()
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/question-candidates/*/approve",
+                        "/api/v1/question-candidates/*/link-duplicate",
+                        "/api/v1/question-candidates/*/reject")
+                    .authenticated()
                     // 审核读取：可见性由查询层按身份收窄，入口只要求已认证。
                     .requestMatchers(HttpMethod.GET, "/api/v1/reviews")
                     .authenticated()
