@@ -648,7 +648,7 @@ class Stage2EditContractTests(unittest.TestCase):
         for name, digest in (("fixtures/stage2-edit.json",
                               "034e4eee667025cb58181c28fa3499a2893a38f17b1c96ed199e4b3e257053a2"),
                              ("requests/stage2-edit.json",
-                              "45e0755b726c5d898c9a07e0757271ca9482e897b762be873c7be32cd60a6569")):
+                              "2f5546d17ca3d97a7a48dac3eb971faef10060c5d6fa8329b3fc069ad4add10f")):
             with self.subTest(name=name):
                 self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest)
         self.assertEqual(expected_pairs(self.scope), {("python", case_id)

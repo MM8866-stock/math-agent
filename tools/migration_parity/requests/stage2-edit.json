@@ -56,8 +56,7 @@
             "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
             "query": {},
             "headers": {
-              "Accept": "application/json",
-              "Content-Type": "application/json"
+              "Accept": "application/json"
             },
             "identity": "user",
             "body": {
@@ -141,8 +140,7 @@
             "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
             "query": {},
             "headers": {
-              "Accept": "application/json",
-              "Content-Type": "application/json"
+              "Accept": "application/json"
             },
             "identity": "user",
             "body": {
@@ -257,8 +255,7 @@
             "path": "/api/v1/questions/30000000-0000-0000-0000-000000000103",
             "query": {},
             "headers": {
-              "Accept": "application/json",
-              "Content-Type": "application/json"
+              "Accept": "application/json"
             },
             "identity": "user",
             "body": {
@@ -354,8 +351,7 @@
             "path": "/api/v1/questions/30000000-0000-0000-0000-000000000105",
             "query": {},
             "headers": {
-              "Accept": "application/json",
-              "Content-Type": "application/json"
+              "Accept": "application/json"
             },
             "identity": "user",
             "body": {
@@ -500,8 +496,7 @@
             "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101",
             "query": {},
             "headers": {
-              "Accept": "application/json",
-              "Content-Type": "application/json"
+              "Accept": "application/json"
             },
             "identity": "user",
             "body": {
@@ -550,8 +545,7 @@
             "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101",
             "query": {},
             "headers": {
-              "Accept": "application/json",
-              "Content-Type": "application/json"
+              "Accept": "application/json"
             },
             "identity": "user",
             "body": {

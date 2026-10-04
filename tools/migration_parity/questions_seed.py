@@ -147,16 +147,27 @@ def fixture(profile: str = PROFILE) -> dict:
 
 
 def checked(value, profile: str = PROFILE):
-    """只接受与指定 profile 版本化文件逐字节一致的样本；结构错误同样拒绝。"""
-    if type(value) is not dict or profile not in FIXTURE_FILES or value.get("fixture_set") != profile:
+    """只接受与指定 profile 版本化文件一致的样本；结构错误同样拒绝。
+
+    <p>调用方可能用 `loads_strict` 解析同一文件（数字是 `Decimal`），而本模块按 `json.loads` 读取（`float`／`int`），
+    两者的数值类型不同。因此按规范字节比较内容，并统一返回**文件自身**的解析结果，避免 `Decimal` 进入向量字面量与
+    坐标类型判定。
+    """
+    if (type(value) is not dict or profile not in FIXTURE_FILES
+            or value.get("fixture_set") != profile):
         raise ToolError("INVALID_FIXTURE")
-    if value != fixture(profile):
+    expected = fixture(profile)
+    try:
+        same = canonical_bytes(value) == canonical_bytes(expected)
+    except ToolError:
+        raise ToolError("INVALID_FIXTURE") from None
+    if not same:
         raise ToolError("INVALID_FIXTURE")
     try:
-        _validate(value, profile)
+        _validate(expected, profile)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         raise ToolError("INVALID_FIXTURE") from None
-    return value
+    return expected
 
 
 def _stamp(value):

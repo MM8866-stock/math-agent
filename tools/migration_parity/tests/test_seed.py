@@ -622,7 +622,8 @@ class QuestionsFixtureSeedTests(unittest.TestCase):
         """夹具保留已评审的样本取值。"""
         fixture = self.fixture
         self.assertEqual(fixture["fixture_set"], qseed.PROFILE)
-        self.assertIs(qseed.checked(fixture), fixture)
+        # checked 返回文件自身的解析结果（调用方可能用 loads_strict 得到 Decimal），因此比较内容而非对象身份。
+        self.assertEqual(qseed.checked(fixture), fixture)
         mutations = (
             lambda value: value["papers"][2].__setitem__("exam_year", 2025),
             lambda value: value["figure_references"][2].__setitem__("role", "stem"),
