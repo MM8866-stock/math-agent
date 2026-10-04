@@ -4,12 +4,29 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Computed, DateTime, ForeignKey, Identity, Index, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Computed,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.models.question_metadata import (
+    APPLICABILITY_VALUES,
+    REVIEW_STATUSES,
+    in_values_clause,
+)
 
 
 class QuestionType(str, enum.Enum):
@@ -45,6 +62,26 @@ class Question(Base):
             postgresql_using="gin",
             postgresql_ops={"answer_text": "gin_trgm_ops"},
         ),
+        CheckConstraint(
+            "knowledge_review_status IS NULL OR "
+            + in_values_clause("knowledge_review_status", REVIEW_STATUSES),
+            name="ck_questions_knowledge_review_status",
+        ),
+        CheckConstraint(
+            "knowledge_applicability IS NULL OR "
+            + in_values_clause("knowledge_applicability", APPLICABILITY_VALUES),
+            name="ck_questions_knowledge_applicability",
+        ),
+        CheckConstraint(
+            "difficulty_review_status IS NULL OR "
+            + in_values_clause("difficulty_review_status", REVIEW_STATUSES),
+            name="ck_questions_difficulty_review_status",
+        ),
+        CheckConstraint(
+            "difficulty_applicability IS NULL OR "
+            + in_values_clause("difficulty_applicability", APPLICABILITY_VALUES),
+            name="ck_questions_difficulty_applicability",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -76,9 +113,28 @@ class Question(Base):
         PG_UUID(as_uuid=True),
         ForeignKey("difficulty_rubrics.id", ondelete="RESTRICT"),
     )
-    current_difficulty_assessment_id: Mapped[uuid.UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True)
+    current_knowledge_assessment_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "question_metadata_assessments.id",
+            ondelete="SET NULL",
+            name="fk_questions_current_knowledge_assessment",
+            use_alter=True,
+        ),
     )
+    current_difficulty_assessment_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "question_metadata_assessments.id",
+            ondelete="SET NULL",
+            name="fk_questions_current_difficulty_assessment",
+            use_alter=True,
+        ),
+    )
+    knowledge_review_status: Mapped[str | None] = mapped_column(String(16))
+    knowledge_applicability: Mapped[str | None] = mapped_column(String(16))
+    difficulty_review_status: Mapped[str | None] = mapped_column(String(16))
+    difficulty_applicability: Mapped[str | None] = mapped_column(String(16))
     quality_status: Mapped[QuestionQuality] = mapped_column(
         PGEnum(
             QuestionQuality,

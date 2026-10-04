@@ -2,12 +2,28 @@
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.models.question_metadata import CALIBRATION_STATUSES, in_values_clause
 
 
 class DifficultyRubric(Base):
@@ -16,12 +32,31 @@ class DifficultyRubric(Base):
     字段说明:
         subject/version/is_active: 选择当前可用规则。
         total_score: 后端按维度 level 汇总后的满分。
+        version_key/calibration_status: 种子规则版本 key 与校准状态；旧数据为
+            NULL，不能默认当作新版已校准规则。
+        content_hash/source_manifest: 规则正文摘要与来源登记。
+        is_published/published_at: 规则是否已发布；未发布规则不产生正式难度标签。
     """
 
     # 一套 rubric 定义某学科难度总分和维度，active 版本供分类服务默认使用。
     __tablename__ = "difficulty_rubrics"
     __table_args__ = (
         UniqueConstraint("subject", "version", name="uq_difficulty_rubrics_subject_version"),
+        UniqueConstraint("version_key", name="uq_difficulty_rubrics_version_key"),
+        CheckConstraint(
+            "calibration_status IS NULL OR "
+            + in_values_clause("calibration_status", CALIBRATION_STATUSES),
+            name="ck_difficulty_rubrics_calibration_status",
+        ),
+        CheckConstraint(
+            "grade_mapping_status IS NULL OR "
+            + in_values_clause("grade_mapping_status", CALIBRATION_STATUSES),
+            name="ck_difficulty_rubrics_grade_mapping_status",
+        ),
+        CheckConstraint(
+            "(NOT is_published) OR (published_at IS NOT NULL)",
+            name="ck_difficulty_rubrics_published_at",
+        ),
         Index("idx_difficulty_rubrics_active", "subject", "is_active"),
     )
 
@@ -34,6 +69,15 @@ class DifficultyRubric(Base):
     description: Mapped[str | None] = mapped_column(Text)
     total_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    version_key: Mapped[str | None] = mapped_column(String(64))
+    source_manifest: Mapped[dict | None] = mapped_column(JSONB)
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+    calibration_status: Mapped[str | None] = mapped_column(String(24))
+    grade_mapping_status: Mapped[str | None] = mapped_column(String(24))
+    is_published: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -95,7 +139,7 @@ class DifficultyLevel(Base):
     value: Mapped[str] = mapped_column(String(64), nullable=False)
     label: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
-    score: Mapped[int] = mapped_column(Integer, nullable=False)
+    score: Mapped[Decimal] = mapped_column(Numeric(8, 4), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
