@@ -37,7 +37,8 @@ public final class BearerFilter extends OncePerRequestFilter {
             "/api/v1/imports",
             "/api/v1/questions",
             "/api/v1/reviews",
-            "/api/v1/question-candidates")) {
+            "/api/v1/question-candidates",
+            "/api/v1/settings")) {
       if (path.equals(prefix) || path.startsWith(prefix + "/")) return false;
     }
     return true;

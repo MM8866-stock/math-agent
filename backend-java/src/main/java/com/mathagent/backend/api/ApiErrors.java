@@ -5,10 +5,12 @@ import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
+import com.mathagent.backend.application.ReviewPolicyService;
 import com.mathagent.backend.application.ReviewQueryService;
 import com.mathagent.backend.domain.QuestionFigures;
 import com.mathagent.backend.integration.python.RpcFailure;
 import com.mathagent.backend.security.InvalidTokenException;
+import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -87,6 +89,37 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> configUnavailable() {
     return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
         .body(ErrorResponses.body("CONFIG_UNAVAILABLE", "Model purpose control is missing", null));
+  }
+
+  /** 审核策略请求体校验失败：沿用 FastAPI/Pydantic 的 422 detail 形状。 */
+  @ExceptionHandler(ReviewPolicyService.ReviewPolicyValidation.class)
+  ResponseEntity<Map<String, Object>> reviewPolicyValidation(
+      ReviewPolicyService.ReviewPolicyValidation ex) {
+    var validation =
+        ex.field() == null
+            ? new RequestValidation(ex.type(), List.of("body"), ex.message(), ex.input(), null)
+            : new RequestValidation(ex.type(), "body", ex.field(), ex.message(), ex.input(), null);
+    return ResponseEntity.unprocessableEntity()
+        .body(Map.<String, Object>of("detail", validation.detail()));
+  }
+
+  /** 审核策略版本冲突：与 Python 同码同消息，并带上 details.current_version。 */
+  @ExceptionHandler(ReviewPolicyService.ReviewPolicyVersionConflict.class)
+  ResponseEntity<Map<String, Object>> reviewPolicyVersionConflict(
+      ReviewPolicyService.ReviewPolicyVersionConflict ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Review policy version conflict",
+                Map.of("current_version", ex.currentVersion())));
+  }
+
+  /** 非管理员访问管理员入口：与 Python require_admin 同码同消息。 */
+  @ExceptionHandler(ReviewPolicyService.AdminRequired.class)
+  ResponseEntity<Map<String, Object>> adminRequired() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
   }
 
   /** 候选不存在：与 Python candidate_or_404 的码与消息一致。 */
