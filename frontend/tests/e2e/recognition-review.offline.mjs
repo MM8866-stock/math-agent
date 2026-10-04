@@ -25,7 +25,7 @@ const figure = { artifact_id: 'fig-1', path: '/api/v1/question-candidates/c1/fig
 const stem = '离线 demo 第 1/2 题 $x_1^2$\n\n| 项目 | 值 |\n| --- | --- |\n| 第 17 题 | 3 |' + `\n![第17题配图](${figure.path})`
 const candidate = { id: 'c1', version: 1, status: 'review_required', question_type: 'subjective', stem_text: stem, options_json: null, answer_text: null, solution_text: null, formulas: ['$x_1^2$'], figures: [figure], content_fingerprint: hash, embedding_status: null, hard_gate_failed: true, duplicate_of_question_id: null, bundle_hash: hash, content_hash: content, split_evidence: { bundle_hash: hash, content_hash: content }, recognition_review: review }
 const source = { source_type: 'zjw_question', candidate_id: 'c1', version: 1, question_key: 'q1', bundle_hash: hash, content_hash: content, input_fingerprint: hash, region_revision: null, bound_region_revision: null, crop_pdf_path: null, crop_pdf_sha256: null, parts: [{ part_id: 'stem', role: 'question', page_no: null, rect: null, image_sha256: hash, image_path: '/api/v1/question-candidates/c1/source-materials/parts/stem' }], field_refs: { stem_markdown: ['stem'] }, figure_assets: [], answer_state: 'source_absent', solution_state: 'source_absent' }
-const detail = { candidate_version: 1, question_key: 'q1', source, a: { status: 'succeeded', seconds: 1, original: { raw: { stem_markdown: '$x_1$' } } }, b: { status: 'succeeded', seconds: 2, original: { raw: { stem_markdown: '$x_2$' }, markdown: 'MinerU 离线 demo 原文' } }, comparison: { status: 'conflicted', conflicts: [{ id: 'long'.repeat(32), field: 'stem_markdown', a: { text: '$x_1$', start: 0, end: 5 }, b: { text: '$x_2$', start: 0, end: 5 } }] }, recheck: { status: 'uncertain', seconds: 3, call_count: 1, explanations: { unresolved: '无法确认下标，请人工核对' }, unresolved: ['unresolved'] } }
+const detail = { candidate_version: 1, question_key: 'q1', source, a: { status: 'succeeded', seconds: 1, original: { raw: { stem_markdown: '$x_1$' } } }, b: { status: 'succeeded', seconds: 2, assets: [{ artifact_id: 'ocr-fig', sha256: hash, path: 'https://untrusted.example/do-not-fetch.png' }], original: { raw: { stem_markdown: '$x_2$' }, markdown: 'MinerU 离线 demo 原文' } }, comparison: { status: 'conflicted', conflicts: [{ id: 'long'.repeat(32), field: 'stem_markdown', a: { text: '$x_1$', start: 0, end: 5 }, b: { text: '$x_2$', start: 0, end: 5 } }] }, recheck: { status: 'uncertain', seconds: 3, call_count: 1, explanations: { unresolved: '无法确认下标，请人工核对' }, unresolved: ['unresolved'] } }
 let evidenceFail = true
 let imageFail = false
 let calls = 0
@@ -50,7 +50,7 @@ await page.route('**/*', async (route) => {
     return evidenceFail ? json({ detail: 'offline failure demo' }, 503) : json(detail)
   }
   if (p.endsWith('/source-comparison')) return json(source)
-  if (p.includes('/source-materials/') || p.includes('/figures/')) return imageFail ? json({ detail: 'missing image demo' }, 404) : route.fulfill({ contentType: 'image/png', body: png })
+  if (p.includes('/source-materials/') || p.includes('/figures/') || p.includes('/recognition-review/assets/')) return imageFail ? json({ detail: 'missing image demo' }, 404) : route.fulfill({ contentType: 'image/png', body: png })
   if (p === '/api/v1/settings/model-providers') return json([{ id: 'p', name: '离线 demo provider', enabled: true, models: [{ id: 'vision', supports_chat: true, supports_images: true }, { id: 'text', supports_chat: true, supports_images: false }] }])
   if (p === '/api/v1/settings/model-bindings') return json([purpose('question_extract_vision', { ...binding, purpose: 'question_extract_vision', id: 'vision' }), purpose('question_recognition_recheck', inherited ? null : binding)])
   if (p.endsWith('/question_recognition_recheck/inherit')) {
@@ -79,6 +79,8 @@ try {
   await page.getByRole('button', { name: '重新读取证据' }).click()
   await expect(page.getByText('A · 独立视觉识别原文')).toBeVisible()
   await expect(page.getByText('MinerU 离线 demo 原文')).not.toBeVisible()
+  await page.getByText('MinerU 证据配图（1）').click()
+  await expect(page.getByRole('img', { name: 'MinerU 证据图 1' })).toBeVisible()
   await page.getByText('冲突清单与比较依据').click()
   await page.getByRole('button', { name: '编辑题目', exact: true }).click()
   await page.getByRole('button', { name: '编辑题干源码' }).click()

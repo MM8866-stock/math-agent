@@ -429,7 +429,13 @@ export interface RecognitionConflictDto {
   a: { text: string; start: number; end: number }
   b: { text: string; start: number; end: number }
 }
+export interface RecognitionAssetDto {
+  artifact_id: UUID
+  sha256: string
+  path: string
+}
 export interface RecognitionEvidenceDto {
+  assets?: RecognitionAssetDto[]
   status?: string | null
   seconds?: number | null
   error?: string | null

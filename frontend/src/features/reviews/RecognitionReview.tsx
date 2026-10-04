@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { getRecognitionReview, type RecognitionReviewDetailDto, type RecognitionReviewSummaryDto, type RecognitionEvidenceDto } from '@/lib/api'
+import { getRecognitionReviewAsset, type RecognitionAssetDto, getRecognitionReview, type RecognitionReviewDetailDto, type RecognitionReviewSummaryDto, type RecognitionEvidenceDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import { probeImageDecodes } from './sourceReview'
 
 const RECHECK_LABELS = {
   not_needed: '未触发视觉复核', claimed: '一次视觉复核处理中', succeeded: '一次视觉复核已返回建议',
@@ -66,6 +67,7 @@ export function RecognitionReview({ candidateId, version, review }: { candidateI
           <Original value={detail[side].original?.raw ?? detail[side].result} />
         </details>)}
         <details><summary className={summaryClass}>MinerU 原文</summary><Original value={detail.b.original?.markdown} /></details>
+        {detail.b.assets?.length ? <RecognitionAssets candidateId={candidateId} assets={detail.b.assets} /> : null}
         <details><summary className={summaryClass}>冲突清单与比较依据</summary>
           <Timing value={detail.comparison} />
           {detail.comparison?.conflicts?.length ? detail.comparison.conflicts.map((conflict) => <article key={conflict.id} className="mt-2 min-w-0 rounded-lg border border-amber-200 p-3">
@@ -83,4 +85,45 @@ export function RecognitionReview({ candidateId, version, review }: { candidateI
       </div> : null}
     </details>
   </section>
+}
+
+/** MinerU 证据图单独读取；不猜测其与题干的对应关系，不把它们自动加入候选。 */
+function RecognitionAssets({ candidateId, assets }: { candidateId: string; assets: RecognitionAssetDto[] }) {
+  const [open, setOpen] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [loaded, setLoaded] = useState<{ key: string; images: { id: string; url?: string; error?: string }[] } | null>(null)
+  const ids = JSON.stringify(assets.map((asset) => asset.artifact_id))
+  const key = `${candidateId}:${ids}:${attempt}`
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    const urls: string[] = []
+    void Promise.all((JSON.parse(ids) as string[]).map(async (id) => {
+      try {
+        const blob = await getRecognitionReviewAsset(candidateId, id, controller.signal)
+        if (controller.signal.aborted) return { id }
+        if (!blob.size) return { id, error: '资产为空' }
+        const url = URL.createObjectURL(blob)
+        urls.push(url)
+        if (await probeImageDecodes(url) === 'failed') return { id, error: '资产没有解码为图像' }
+        return { id, url }
+      } catch { return { id, error: '证据图加载失败' } }
+    })).then((images) => {
+      if (!controller.signal.aborted) setLoaded({ key, images })
+    })
+    return () => { controller.abort(); urls.forEach((url) => URL.revokeObjectURL(url)) }
+  }, [candidateId, ids, key, open])
+  const images = loaded?.key === key ? loaded.images : null
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className={summaryClass}>MinerU 证据配图（{assets.length}）</summary>
+    {open && !images ? <p role="status">正在加载证据图…</p> : null}
+    {images?.map((image, index) => <figure key={`${image.id}:${index}`} className="my-3 min-w-0">
+      {image.url ? (
+        // eslint-disable-next-line @next/next/no-img-element -- authenticated, decoded blob only.
+        <img src={image.url} alt={`MinerU 证据图 ${index + 1}`} className="max-h-96 w-full object-contain" />
+      ) : <p role="alert" className="text-sm text-red-700">{image.error}</p>}
+      <figcaption className="break-all text-xs text-slate-600">证据图 {index + 1} · {image.id}</figcaption>
+    </figure>)}
+    {images?.some((image) => image.error) ? <button type="button" className={summaryClass} onClick={() => setAttempt((value) => value + 1)}>重新读取证据图</button> : null}
+  </details>
 }
