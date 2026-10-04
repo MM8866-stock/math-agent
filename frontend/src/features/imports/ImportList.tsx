@@ -52,11 +52,11 @@ export function ImportList({
   }, [partiallySelected])
 
   return (
-    <section aria-label="导入任务列表" className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+    <section aria-label="导入任务列表" className="card-elevated overflow-x-auto rounded-xl border border-slate-200/80 bg-white">
       <table className="min-w-[760px] w-full border-collapse text-left text-sm">
-        <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+        <thead className="border-b border-slate-200/80 bg-slate-50/70 text-xs font-semibold text-slate-500">
           <tr>
-            <th scope="col" className="w-12 px-4 py-3">
+            <th scope="col" className="w-12 px-4 py-3.5">
               <input
                 ref={selectAllRef}
                 type="checkbox"
@@ -64,15 +64,15 @@ export function ImportList({
                 checked={allSelected}
                 disabled={disabled || jobs.length === 0}
                 onChange={onToggleAll}
-                className="size-4 rounded border-slate-300 text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed"
+                className="size-4 rounded border-slate-300 text-indigo-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed"
               />
             </th>
-            <th scope="col" className="min-w-64 px-4 py-3">试卷标题</th>
-            <th scope="col" className="whitespace-nowrap px-4 py-3">来源</th>
-            <th scope="col" className="whitespace-nowrap px-4 py-3">状态</th>
-            <th scope="col" className="whitespace-nowrap px-4 py-3">当前阶段</th>
-            <th scope="col" className="whitespace-nowrap px-4 py-3">进度</th>
-            <th scope="col" className="hidden whitespace-nowrap px-4 py-3 md:table-cell">创建时间</th>
+            <th scope="col" className="min-w-64 px-4 py-3.5">试卷标题</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3.5">来源</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3.5">状态</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3.5">当前阶段</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3.5">进度</th>
+            <th scope="col" className="hidden whitespace-nowrap px-4 py-3.5 md:table-cell">创建时间</th>
           </tr>
         </thead>
         <tbody>
@@ -176,8 +176,8 @@ function ImportRow({
     <>
       <tr
         onClick={toggleExpanded}
-        className={`border-b border-slate-100 align-top transition-[background-color,box-shadow] duration-150 ease-out motion-reduce:transition-none ${
-          expanded ? 'bg-slate-50 shadow-[inset_3px_0_0_0_rgb(15_23_42)]' : 'hover:bg-slate-50'
+        className={`border-b border-slate-100 align-top transition-colors duration-150 ease-out motion-reduce:transition-none ${
+          expanded ? 'bg-indigo-50/30 shadow-[inset_3px_0_0_0_rgb(99_102_241)]' : 'hover:bg-slate-50/80'
         } ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
       >
         <td className="px-4 py-4">
@@ -301,11 +301,11 @@ function ImportRow({
 
 function statusToneClass(tone: StatusTone) {
   const classes: Record<StatusTone, string> = {
-    neutral: 'bg-slate-100 text-slate-700',
-    info: 'bg-blue-50 text-blue-700',
-    success: 'bg-emerald-50 text-emerald-700',
-    warning: 'bg-amber-50 text-amber-800',
-    danger: 'bg-red-50 text-red-700',
+    neutral: 'bg-slate-100 text-slate-700 border border-slate-200/80',
+    info: 'bg-blue-50 text-blue-700 border border-blue-200/60',
+    success: 'bg-emerald-50 text-emerald-700 border border-emerald-200/60',
+    warning: 'bg-amber-50 text-amber-800 border border-amber-200/60',
+    danger: 'bg-rose-50 text-rose-700 border border-rose-200/60',
   }
   return classes[tone]
 }
