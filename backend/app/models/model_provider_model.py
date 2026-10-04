@@ -3,7 +3,18 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -21,6 +32,20 @@ class ModelProviderModel(Base):
             "idx_model_provider_models_provider_configured",
             "provider_id",
             "is_configured",
+        ),
+        CheckConstraint(
+            "(input_price_per_mtok_micros IS NULL)"
+            " = (output_price_per_mtok_micros IS NULL)",
+            name="ck_model_provider_models_price_pair",
+        ),
+        CheckConstraint(
+            "(input_price_per_mtok_micros IS NULL"
+            " OR (input_price_per_mtok_micros >= 0"
+            " AND input_price_per_mtok_micros <= 1000000000))"
+            " AND (output_price_per_mtok_micros IS NULL"
+            " OR (output_price_per_mtok_micros >= 0"
+            " AND output_price_per_mtok_micros <= 1000000000))",
+            name="ck_model_provider_models_price_range",
         ),
     )
 
@@ -67,6 +92,9 @@ class ModelProviderModel(Base):
     is_configured: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="true"
     )
+    input_price_per_mtok_micros: Mapped[int | None] = mapped_column(BigInteger)
+    output_price_per_mtok_micros: Mapped[int | None] = mapped_column(BigInteger)
+    price_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

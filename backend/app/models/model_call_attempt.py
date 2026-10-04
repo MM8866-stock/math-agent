@@ -49,6 +49,18 @@ class ModelCallAttempt(Base):
             "token_usage IS NOT NULL OR usage_estimated",
             name="ck_model_call_attempts_usage_estimated",
         ),
+        CheckConstraint(
+            "input_tokens IS NULL OR input_tokens >= 0",
+            name="ck_model_call_attempts_input_tokens",
+        ),
+        CheckConstraint(
+            "output_tokens IS NULL OR output_tokens >= 0",
+            name="ck_model_call_attempts_output_tokens",
+        ),
+        CheckConstraint(
+            "cost_micros IS NULL OR cost_micros >= 0",
+            name="ck_model_call_attempts_cost_micros",
+        ),
         Index(
             "ix_model_call_attempts_logical_created",
             "logical_call_id",
@@ -65,6 +77,11 @@ class ModelCallAttempt(Base):
             "binding_id",
             "created_at",
         ),
+        Index(
+            "ix_model_call_attempts_operation_created",
+            "operation",
+            "created_at",
+        ),
     )
 
     attempt_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
@@ -76,11 +93,15 @@ class ModelCallAttempt(Base):
     operation: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(64), nullable=False)
     duration_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger)
     token_usage: Mapped[int | None] = mapped_column(BigInteger)
+    cost_micros: Mapped[int | None] = mapped_column(BigInteger)
     usage_estimated: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
     fallback_reason: Mapped[str | None] = mapped_column(String(64))
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     task_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
