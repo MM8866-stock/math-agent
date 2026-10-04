@@ -1,6 +1,7 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ReviewController.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.ReviewQueryService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,10 +34,22 @@ public class ReviewController {
   /** 注入审核查询服务。 */
   private final CandidateReviewService candidateReview;
 
-  /** 注入审核读服务与候选写服务。 */
-  public ReviewController(ReviewQueryService reviews, CandidateReviewService candidateReview) {
+  private final BatchReviewService batchReview;
+
+  /** 注入审核读服务、候选写服务与批量审核服务。 */
+  public ReviewController(
+      ReviewQueryService reviews,
+      CandidateReviewService candidateReview,
+      BatchReviewService batchReview) {
     this.reviews = reviews;
     this.candidateReview = candidateReview;
+    this.batchReview = batchReview;
+  }
+
+  /** 批量审核：全批原子地通过、拒绝或删除，任一条失败整批回滚。 */
+  @PostMapping("/reviews/batch")
+  public Map<String, Object> batchReviews(@RequestBody Map<String, Object> body) {
+    return batchReview.batch(body);
   }
 
   /** 审核列表：route/paper_id/question_type 过滤与分页。 */

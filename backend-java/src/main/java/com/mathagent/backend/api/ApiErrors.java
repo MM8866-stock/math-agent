@@ -1,6 +1,7 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ApiErrors.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
@@ -97,6 +98,14 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> candidateVersionConflict() {
     return ResponseEntity.status(HttpStatus.CONFLICT)
         .body(ErrorResponses.body("VERSION_CONFLICT", "Question candidate version conflict", null));
+  }
+
+  /** 非管理员执行批量删除：与 Python require_admin 同码同消息。 */
+  @ExceptionHandler(BatchReviewService.QuestionValidation403.class)
+  ResponseEntity<Map<String, Object>> batchAdminRequired(
+      BatchReviewService.QuestionValidation403 ex) {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", ex.getMessage(), null));
   }
 
   /** 同一试卷来源序号已被别的候选占用。 */

@@ -78,6 +78,8 @@ public class SecurityConfig {
                     // 对象权限、可见性与乐观锁由服务层按 review.py 的 candidate_for_mutation 判定。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/question-candidates/*")
                     .authenticated()
+                    .requestMatchers(HttpMethod.POST, "/api/v1/reviews/batch")
+                    .authenticated()
                     .requestMatchers(
                         HttpMethod.POST,
                         "/api/v1/question-candidates/*/approve",

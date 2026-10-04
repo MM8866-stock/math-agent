@@ -134,11 +134,19 @@ public class CandidateReviewService {
     if (candidate.getVersion() == null || candidate.getVersion() != version) {
       throw new CandidateVersionConflict();
     }
+    String reason = body.get("reason") instanceof String text ? text : "";
+    rejectLocked(candidate, identity, reason);
+    return reviews.candidateDetail(candidateId);
+  }
+
+  /** 已锁候选的驳回执行体，单条与批量共用。 */
+  public void rejectLocked(
+      QuestionCandidateEntity candidate, JwtIdentity.Identity identity, String reason) {
+    UUID candidateId = candidate.getId();
     if (ReviewVisibility.isMineruCandidate(candidate.getSplitEvidence())) {
       throw new ReviewQueryService.DraftNotPublishable(
           "MinerU candidate rejection is not implemented in this slice");
     }
-    String reason = body.get("reason") instanceof String text ? text : "";
     edits.markReviewed(candidateId, "rejected", identity.userId(), null);
     edits.appendAudit(
         candidateId,
@@ -151,8 +159,6 @@ public class CandidateReviewService {
         reason,
         null,
         null);
-    edits.clear();
-    return reviews.candidateDetail(candidateId);
   }
 
   /** POST link-duplicate：把候选判为与指定正式题重复。 */
@@ -208,6 +214,17 @@ public class CandidateReviewService {
     if (candidate.getVersion() == null || candidate.getVersion() != version) {
       throw new CandidateVersionConflict();
     }
+    return publishLocked(candidate, identity);
+  }
+
+  /**
+   * 已锁候选的发布执行体，单条批准与批量批准共用。
+   *
+   * <p>调用方必须先完成 {@code candidate_for_mutation} 与 version 校验。
+   */
+  public ReviewDto.FormalQuestion publishLocked(
+      QuestionCandidateEntity candidate, JwtIdentity.Identity identity) {
+    UUID candidateId = candidate.getId();
     if (ReviewVisibility.isMineruCandidate(candidate.getSplitEvidence())) {
       throw new ReviewQueryService.DraftNotPublishable(
           "MinerU candidate approval is not implemented in this slice");
@@ -292,6 +309,15 @@ public class CandidateReviewService {
    * <p>{@link ReviewQueryService#authorizeCandidate} 已经覆盖锁任务、未发布材料的 MinerU 权限、取消任务、
    * 锁试卷、历史结果与结果可见性；这里补上候选行本身的锁。
    */
+  /** 供批量审核复用：完成 candidate_for_mutation 与 version 校验后返回加锁候选。 */
+  public QuestionCandidateEntity lockedCandidate(UUID candidateId, int version) {
+    QuestionCandidateEntity candidate = mutation(candidateId, identity());
+    if (candidate.getVersion() == null || candidate.getVersion() != version) {
+      throw new CandidateVersionConflict();
+    }
+    return candidate;
+  }
+
   private QuestionCandidateEntity mutation(UUID candidateId, JwtIdentity.Identity identity) {
     reviews.authorizeCandidate(candidateId, identity);
     if (edits.lockCandidate(candidateId) == null) throw new ReviewQueryService.CandidateNotFound();

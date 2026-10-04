@@ -165,6 +165,32 @@ public class CandidateReviewQueries {
     query.executeUpdate();
   }
 
+  /** 锁住候选已关联的正式题并返回其 id；没有关联时返回 null。 */
+  public UUID lockLinkedQuestion(UUID candidateId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT pq.question_id FROM paper_questions pq WHERE pq.candidate_id = :id"
+                + " FOR UPDATE OF pq");
+    query.setParameter("id", candidateId);
+    List<?> rows = query.getResultList();
+    return rows.isEmpty() ? null : (UUID) rows.get(0);
+  }
+
+  /** 正式题的质量状态。 */
+  public String questionQualityStatus(UUID questionId) {
+    Query query = em.createNativeQuery("SELECT quality_status::text FROM questions WHERE id = :id");
+    query.setParameter("id", questionId);
+    List<?> rows = query.getResultList();
+    return rows.isEmpty() ? null : (String) rows.get(0);
+  }
+
+  /** 删除候选行（批量 delete 用）。 */
+  public void deleteCandidate(UUID candidateId) {
+    Query query = em.createNativeQuery("DELETE FROM question_candidates WHERE id = :id");
+    query.setParameter("id", candidateId);
+    query.executeUpdate();
+  }
+
   /** 该试卷与来源序号上已有的关联行：返回 [relation_id, candidate_id]。 */
   public List<Object[]> relationAt(UUID paperId, int sourceOrder) {
     Query query =
