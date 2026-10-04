@@ -354,7 +354,7 @@ async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled(monkeypatc
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(object(), None, version=PIPELINE_MINERU_REGION)
-    legacy = await freeze_region_selection(object(), None)
+    legacy = await freeze_region_selection(object(), None, version=PIPELINE_LEGACY)
     assert legacy == {"pipeline_version": PIPELINE_LEGACY}
 
 

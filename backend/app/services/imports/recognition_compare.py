@@ -92,13 +92,19 @@ def validate_comparison(raw: object, a: object, b: object) -> dict:
     expected = {item["field"] for item in baseline["conflicts"]}
     if covered != expected:
         raise ComparisonInvalid("comparison omitted or invented a changed field")
-    return {"status": "conflicted" if conflicts else "agreed", "conflicts": conflicts, "error": None}
+    # 模型可能只定位同一字段中的部分差异。始终保留确定性的整字段双方原文，
+    # 不能用一个已定位片段掩盖同字段其他数字、公式或符号变化。
+    for conflict in baseline["conflicts"]:
+        conflict["locations"] = [deepcopy(item) for item in conflicts if item["field"] == conflict["field"]]
+    return baseline
 
 
 def validate_recheck(raw: object, comparison: dict, *, student: bool) -> dict:
     """复核建议与逐冲突说明分离；未解决项显式保留，不意味着批准。"""
     if not isinstance(raw, dict) or set(raw) != {"suggestion", "explanations", "unresolved"}:
         raise ComparisonInvalid("unexpected recheck schema")
+    if not isinstance(raw['suggestion'], dict) or set(raw['suggestion']) != set(FIELDS):
+        raise ComparisonInvalid('unexpected suggestion fields')
     suggestion = normalized_fields(raw["suggestion"])
     ids = {item["id"] for item in comparison["conflicts"]}
     explanations, unresolved = raw["explanations"], raw["unresolved"]

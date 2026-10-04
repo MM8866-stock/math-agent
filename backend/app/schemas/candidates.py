@@ -49,3 +49,12 @@ class FigureSupplement(BaseModel):
     rect: list[float] = Field(min_length=4, max_length=4)
     reason: str = Field(default="", max_length=4000)
     bundle_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class RecognitionReviewSummary(BaseModel):
+    """只读识别建议摘要；一致或复核成功均不是批准。"""
+    comparison_status: Literal['agreed', 'conflicted', 'incomplete']
+    recheck_status: Literal['not_needed', 'claimed', 'succeeded', 'uncertain', 'failed', 'outcome_unknown']
+    unresolved_count: int = Field(ge=0)
+    suggestion_source: Literal['a', 'b', 'recheck'] | None = None
+    evidence_path: str

@@ -182,7 +182,7 @@ def _finalize(db, job):
     except BusinessError:
         _fail_route(db, job)
         return
-    if version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}:
+    if "recognition_review" in (job.stage_inputs or {}) or version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}:
         _record_question_review(db, job)
         return
     paper = db.get(Paper, job.paper_id, with_for_update=True)

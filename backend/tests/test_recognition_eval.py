@@ -348,14 +348,16 @@ def test_evaluation_task_without_text_binding_is_rejected():
 @pytest.mark.asyncio
 async def test_freeze_keeps_normal_selection_when_switch_is_off(monkeypatch):
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", False)
-    selection = await freeze_region_selection(None, None)
+    selection = await freeze_region_selection(None, None, version=PIPELINE_LEGACY)
     assert selection == {"pipeline_version": PIPELINE_LEGACY}
     assert EVALUATION_FLAG not in selection
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", [None, PIPELINE_REGION, "mineru-region-v1"])
-async def test_freeze_evaluation_pdf_freezes_region_vision_and_text(monkeypatch, version):
+async def test_new_pdf_freezes_formal_dual_route_even_with_historical_eval_switch(monkeypatch, version):
+    """旧实验开关不再创建实验；新 PDF 冻结正式双路用途。"""
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
 
@@ -365,18 +367,21 @@ async def test_freeze_evaluation_pdf_freezes_region_vision_and_text(monkeypatch,
     monkeypatch.setattr("app.services.imports.recognition._freeze_binding", _binding_for)
 
     selection = await freeze_region_selection(None, None, version=version, source_edition="student")
-    assert selection["pipeline_version"] == PIPELINE_REGION
+    assert selection["pipeline_version"] == (version or PIPELINE_REGION)
     assert selection["recognition_mode"] == "vision_llm"
-    assert selection[EVALUATION_FLAG] is True
-    assert selection[EVALUATION_TEXT_BINDING]["model_name"] == "question_extract_text"
-    assert selection["extract_binding"]["model_name"] == "question_extract_vision"
+    assert EVALUATION_FLAG not in selection
+    frozen = selection["recognition_review"]
+    assert frozen["schema"] == "recognition-review-v1"
+    assert frozen["bindings"]["question_extract_text"]["model_name"] == "question_extract_text"
+    assert frozen["bindings"]["question_recognize_independent"]["model_name"] == "question_recognize_independent"
     assert selection["layout_binding"]["model_name"] == "question_layout"
-    assert selection["mineru_config"]["config_ref"] == "application_mineru"
+    assert frozen["mineru_config"]["config_ref"] == "application_mineru"
     assert selection["source_edition"] == "student"
 
 
 @pytest.mark.asyncio
-async def test_freeze_evaluation_zjw_keeps_question_pipeline(monkeypatch):
+async def test_new_zjw_freezes_formal_dual_route(monkeypatch):
+    """组卷网新任务不再创建历史实验，冻结正式双路配置。"""
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
 
@@ -389,8 +394,8 @@ async def test_freeze_evaluation_zjw_keeps_question_pipeline(monkeypatch):
         None, None, version=PIPELINE_ZJW_QUESTION, source_edition="annotated"
     )
     assert selection["pipeline_version"] == PIPELINE_ZJW_QUESTION
-    assert selection[EVALUATION_FLAG] is True
-    assert selection[EVALUATION_TEXT_BINDING]["model_name"] == "question_extract_text"
+    assert EVALUATION_FLAG not in selection
+    assert selection["recognition_review"]["bindings"]["question_extract_text"]["model_name"] == "question_extract_text"
 
 
 @pytest.mark.asyncio

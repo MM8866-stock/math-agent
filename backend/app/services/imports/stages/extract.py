@@ -66,6 +66,11 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
     from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 
     current = db.get(ImportJob, job_id, populate_existing=True)
+    from app.services.imports.recognition_review import review_required
+    if current is not None and review_required(current.stage_inputs):
+        from app.services.imports.recognition_execution import run_recognition_review
+        run_recognition_review(db, job_id)
+        return
     if current is not None and pipeline_version(current.stage_inputs) == PIPELINE_ZJW_QUESTION:
         from app.services.zjw.question_llm import run_zjw_question_extract
 

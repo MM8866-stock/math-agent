@@ -270,6 +270,19 @@ def _mineru_evidence_present(candidate) -> bool:
 
 def _require_mineru_source(db, job, candidate) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if recognition_requires_human(job.stage_inputs):
+        from app.services.imports.recognition_execution import current_material, read_asset
+        try:
+            material = current_material(db, job, evidence.get('question_key'))
+            if material['bundle_hash'] != evidence.get('bundle_hash') or evidence.get('content_hash') != content_hash_of(candidate):
+                raise ValueError('source or content changed')
+            for part in material['parts']:
+                read_asset(db, job, part['asset'])
+            if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
+                raise ValueError('incomplete candidate')
+        except Exception:
+            raise PublishingError('human approval does not match recognition source') from None
+        return
     if (job.stage_inputs or {}).get("pipeline_version") == "zjw-question-llm-v1":
         from app.services.questions.source_review import load_current_bundle
         from app.services.zjw.question_llm import read_zjw_part_bytes
