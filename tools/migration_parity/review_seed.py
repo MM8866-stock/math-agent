@@ -22,11 +22,14 @@ from .format import canonical_bytes
 from .model import ToolError
 
 PROFILE = "stage2-review-read-v1"
-PROFILES = ("stage2-review-read-v1", "stage2-review-quarantine-v1", "stage2-review-unbound-v1")
+PROFILES = ("stage2-review-read-v1", "stage2-review-quarantine-v1", "stage2-review-unbound-v1",
+            "stage2-review-write-v1")
 FIXTURE_FILES = {
     "stage2-review-read-v1": "stage2-review-read.json",
     "stage2-review-quarantine-v1": "stage2-review-quarantine.json",
     "stage2-review-unbound-v1": "stage2-review-unbound.json",
+    # S2-04 写路径：同一批审核前态，供候选编辑/批准/关联/驳回使用。
+    "stage2-review-write-v1": "stage2-review-write.json",
 }
 EMBEDDING_DIMENSION = 1024
 IDENTITIES = (
