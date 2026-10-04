@@ -7,6 +7,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { Pagination } from '@/components/Pagination'
 import { CardGridSkeleton } from '@/components/Skeleton'
 import type { PaperDeletionResultDto, PaperDto } from '@/lib/api'
@@ -346,6 +347,24 @@ export function PaperLibrary() {
         onCancel={() => setConfirming(false)}
         onConfirm={removeSelected}
       />
+
+      <FloatingBatchBar
+        selectedCount={selectedIds.length}
+        itemLabel="张试卷"
+        onClearSelection={() => setSelectedIds([])}
+        disabled={deleting}
+      >
+        <button
+          type="button"
+          aria-label="悬浮删除所选"
+          disabled={!selectedIds.length || deleting}
+          onClick={() => setConfirming(true)}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-rose-500 active:scale-95 disabled:opacity-50"
+        >
+          <Trash2 className="size-3.5" />
+          <span>{deleting ? '删除中...' : '删除试卷'}</span>
+        </button>
+      </FloatingBatchBar>
     </main>
   )
 }
