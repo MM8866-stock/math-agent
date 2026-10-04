@@ -44,6 +44,31 @@ from app.utils.errors import BusinessError
 HASH = "ab" * 32
 PNG = b"\x89PNG\r\n\x1a\nquestion"
 
+ZJW_URL = "https://zujuan.xkw.com/11p123.html"
+# 组卷网原卷页的最小真实结构：parse_zjw_html 能从 section.exam-list 里读出一题。
+ZJW_PAPER_HTML = """
+<main class="page exam-detail">
+  <h2><span class="txt">识别对照组卷网样卷</span></h2>
+  <section class="exam-list">
+    <div class="sec-item">
+      <h4 class="sec-title"><span>一、解答题</span></h4>
+      <div class="sec-list">
+        <div class="tk-quest-item quesroot" questionid="30151948">
+          <div class="msg-box">
+            <div class="left-msg">
+              <span class="addi-info"><span class="info-cnt">解答题-证明题</span></span>
+            </div>
+          </div>
+          <div class="wrapper quesdiv">
+            <div class="exam-item__cnt">1. 如图，求证：AB 平面 C。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+"""
+
 
 def _binding(name: str) -> dict:
     return {
@@ -142,6 +167,19 @@ def _jpeg() -> bytes:
         document.close()
     assert content.startswith(b"\xff\xd8\xff")
     return content
+
+
+def _rendered_png() -> bytes:
+    """渲染一张真实 PNG：组卷网渲染器与逐题 PDF 封装都要求真 PNG。"""
+
+    import fitz
+
+    document = fitz.open()
+    try:
+        page = document.new_page(width=40, height=40)
+        return page.get_pixmap().tobytes("png")
+    finally:
+        document.close()
 
 
 def _raw(question_key: str) -> dict:
@@ -717,6 +755,43 @@ def _database_job(db, *, evaluation=True) -> ImportJob:
     return job
 
 
+def _zjw_job(db) -> ImportJob:
+    """组卷网逐题实验任务：来源版本与地址都冻结在 stage_inputs 里。"""
+
+    from tests.conftest import USER_ID
+
+    batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    paper = Paper(
+        paper_title="识别对照组卷网用例",
+        source_provider="zjw",
+        source_url=ZJW_URL,
+        content_hash=uuid.uuid4().hex,
+    )
+    db.add_all([batch, paper])
+    db.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.extracting_questions,
+        stage_inputs={
+            "pipeline_version": PIPELINE_ZJW_QUESTION,
+            "recognition_mode": "vision_llm",
+            "extract_binding": _binding("vision"),
+            EVALUATION_TEXT_BINDING: _binding("text"),
+            EVALUATION_FLAG: True,
+            "source_edition": "student",
+            "source_url": ZJW_URL,
+        },
+        stage_outputs={},
+        stage_states={},
+    )
+    db.add(job)
+    db.commit()
+    return job
+
+
 def _seed_confirmed_regions(db, job) -> dict:
     """用生产写入路径生成 region-v1 确认裁剪：清单产物加逐题裁剪产物，不含材料包索引。"""
 
@@ -845,6 +920,96 @@ def test_database_region_job_without_bundle_index_reads_confirmed_crops(
             }
         ]
         assert stored.stage_states["extracting_questions"]["status"] == "succeeded"
+
+
+def test_database_zjw_run_fetches_the_paper_page_with_the_real_fetch_page(
+    evaluation_sessions, monkeypatch, tmp_path
+):
+    """回归：_run_zjw 必须能用真实的 _fetch_page 抓到原卷页并跑出逐题结果。
+
+    只在测试里替身 fetcher 与渲染器，不替身 _fetch_page：缺少该名字时整卷会以
+    RECOGNITION_EVALUATION_FAILED 结束（真实任务 6 毫秒即失败）。
+    """
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr(
+        recognition_eval,
+        "_text_structure",
+        lambda _db, _job, _markdown: {
+            "stem_markdown": "文本整理题干",
+            "options": [],
+            "answer": "",
+            "solution": "",
+            "formulas": [],
+        },
+    )
+    rendered = _rendered_png()
+    fetched: list[tuple[str, object]] = []
+
+    class Fetcher:
+        def fetch_html(self, url, header):
+            fetched.append((url, header))
+            return ZJW_PAPER_HTML
+
+        def fetch_image(self, url, header):
+            return rendered
+
+        def fetch_answer(self, *_args):
+            pytest.fail("student 版本不应请求答案页")
+
+    def a_call(_db, _job, bundle, _images):
+        return {
+            "question_key": bundle["question_key"],
+            "stem_markdown": "1. 如图，求证：AB 平面 C。",
+            "options": [],
+            "answer": "",
+            "solution": "",
+            "formulas": [],
+            "figure_refs": [],
+            "asset_decisions": [],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }
+
+    with evaluation_sessions() as worker:
+        job = _zjw_job(worker)
+        recognition_eval.run_recognition_evaluation(
+            worker,
+            job.id,
+            a_call=a_call,
+            b_call=lambda _d, _j, _key, _pdf: ("MinerU 正文", []),
+            fetcher=Fetcher(),
+            renderer=lambda *_args, **_kwargs: rendered,
+        )
+    with evaluation_sessions() as reader:
+        stored = reader.get(ImportJob, job.id)
+        assert stored.status is ImportJobStatus.succeeded
+        assert stored.error_code is None
+        state = stored.stage_states["extracting_questions"]
+        assert state["status"] == "succeeded"
+        assert state["question_count"] == 1
+        evaluation = stored.stage_outputs[EVALUATION_FLAG]
+        assert evaluation["source"] == "zjw"
+        questions = evaluation["questions"]
+        assert sorted(questions) == ["q0001"]
+        entry = questions["q0001"]
+        assert entry["source_order"] == 1
+        assert entry["question_no"] == "1"
+        assert entry["a"]["status"] == "succeeded"
+        assert entry["a"]["result"]["stem_markdown"] == "1. 如图，求证：AB 平面 C。"
+        assert entry["b"]["status"] == "succeeded"
+        assert entry["b"]["result"]["stem_markdown"] == "文本整理题干"
+        assert entry["parts"] == [{"part_id": "stem", "role": "question", "page_no": None}]
+        assert entry["images"][0]["asset_key"] == "part-stem"
+        detail = recognition_eval.evaluation_detail(
+            reader, job.id, SimpleNamespace(user_id=None, role="admin")
+        )
+    assert detail["source"] == "zjw"
+    assert detail["summary"]["question_count"] == 1
+    assert detail["summary"]["a_succeeded"] == 1
+    assert detail["summary"]["b_succeeded"] == 1
+    assert detail["summary"]["shared_prep_seconds"] is not None
+    # 原卷页必须经真实 _fetch_page 取到（替身只到 fetcher 为止）。
+    assert fetched == [(ZJW_URL, None)]
 
 
 def test_database_non_evaluation_job_has_no_comparison(evaluation_sessions):

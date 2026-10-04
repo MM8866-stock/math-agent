@@ -56,6 +56,7 @@ from app.services.questions.source_review import assert_mineru_actor, is_mineru_
 from app.services.zjw.question_llm import (
     _cookie_for,
     _ensure_not_restricted,
+    _fetch_page,
     _persist_png,
     _prepare_question,
     _questions,
