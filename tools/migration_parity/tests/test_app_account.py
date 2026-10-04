@@ -42,6 +42,8 @@ class ProvisionPolicyTests(unittest.TestCase):
         self.assertIn('NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT', sql)
         self.assertIn('GRANT CONNECT ON DATABASE questionbank_java_test TO test_java_app;', sql)
         self.assertIn('GRANT USAGE ON SCHEMA public,extensions TO test_java_app;', sql)
+        self.assertIn('ALTER ROLE test_java_app IN DATABASE questionbank_java_test '
+                      'SET search_path=public,extensions;', sql)
         self.assertIn('ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TABLES '
                       'TO test_java_app;', sql)
         # 预置阶段不得给出任何写权限或 DDL；UPDATE 只由迁移后的显式授权补。
@@ -50,14 +52,15 @@ class ProvisionPolicyTests(unittest.TestCase):
             self.assertNotIn(forbidden, sql)
         self.assertIn(f"CREATE ROLE test_java_app LOGIN PASSWORD '{self.credentials['java_app']['password']}'", sql)
 
-    def test_lock_grant_targets_exactly_the_questions_table(self):
-        """行锁授权只针对 questions 表这一条 GRANT。"""
+    def test_lock_grant_targets_exactly_the_lock_tables(self):
+        """行锁授权只针对审核与题目读路径真实加锁的那几张表。"""
         adapter._grant_application_lock(self.docker, self.state)
         sql = _sql_calls(self.docker)[0]
-        self.assertEqual(sql.count('GRANT'), 1)
-        self.assertIn(f'GRANT UPDATE ON TABLE public.{adapter.APPLICATION_LOCK_TABLE} TO test_java_app;', sql)
+        self.assertEqual(sql.count('GRANT'), len(adapter.APPLICATION_LOCK_TABLES))
+        for table in adapter.APPLICATION_LOCK_TABLES:
+            self.assertIn(f'GRANT UPDATE ON TABLE public.{table} TO test_java_app;', sql)
         self.assertIn('\\connect questionbank_java_test', sql)
-        self.assertEqual(adapter.APPLICATION_LOCK_TABLE, database.LOCK_TABLE)
+        self.assertEqual(adapter.APPLICATION_LOCK_TABLES, database.LOCK_TABLES)
 
     def test_read_only_role_grants_stay_select_only(self):
         """只读角色的授权语句只含 SELECT 与连接类权限。"""
@@ -68,7 +71,8 @@ class ProvisionPolicyTests(unittest.TestCase):
         for line in sql.splitlines():
             if 'test_java_read' in line:
                 self.assertTrue(line.startswith(('CREATE ROLE test_java_read', 'GRANT CONNECT ON DATABASE',
-                                                 'GRANT USAGE ON SCHEMA', 'ALTER DEFAULT PRIVILEGES')), line)
+                                                 'GRANT USAGE ON SCHEMA', 'ALTER DEFAULT PRIVILEGES',
+                                                 'ALTER ROLE test_java_read')), line)
                 self.assertNotIn('UPDATE', line)
 
 

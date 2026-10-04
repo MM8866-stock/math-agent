@@ -12,10 +12,10 @@ from .test_java_contract import artifact
 
 DATABASE = 'questionbank_parity'
 USER = 'parity_java_read'
-# 生产等价的应用角色：与 IT 的 test_java_app 同口径（全部 public 表 SELECT，仅行锁表 UPDATE）。
-# 口令独立于只读角色；只读角色继续供验证/零写读回与 python-rpc 服务使用。
+# 生产等价的应用角色：与 IT 的 test_java_app 同口径（全部 public 表 SELECT，审核与题目读路径
+# 真实加锁的三张表才有 UPDATE）；只读角色继续供验证/零写读回与 python-rpc 服务使用。
 APPLICATION_USER = 'parity_java_app'
-LOCK_TABLE = 'questions'
+LOCK_TABLES = ('import_jobs', 'papers', 'questions')
 # 容器内夹具目录、各 profile 的固定文件名与唯一 storage 根；默认集仍是 papers.json。
 FIXTURE_ROOT = Path('/workspace/tools/migration_parity/fixtures')
 FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',
@@ -62,10 +62,11 @@ def provision(profile='papers-v1'):
             cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE questionbank_parity TO {}').format(sql.Identifier(role)))
             cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(sql.Identifier(role)))
             cursor.execute(sql.SQL('GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}').format(sql.Identifier(role)))
-        # 行锁所需唯一写权限：对齐 Python `question_detail` 的 `SELECT … FOR UPDATE`；
-        # 不给 INSERT/DELETE/TRUNCATE/DDL，其余写权限继续由服务器 ACL 拒绝。
-        cursor.execute(sql.SQL('GRANT UPDATE ON TABLE public.{} TO {}').format(
-            sql.Identifier(LOCK_TABLE), sql.Identifier(APPLICATION_USER)))
+        # 行锁所需写权限：对齐 Python `candidate_for_mutation` 与 `question_detail` 的
+        # `SELECT … FOR UPDATE`；不给 INSERT/DELETE/TRUNCATE/DDL，其余写权限继续由服务器 ACL 拒绝。
+        for table in LOCK_TABLES:
+            cursor.execute(sql.SQL('GRANT UPDATE ON TABLE public.{} TO {}').format(
+                sql.Identifier(table), sql.Identifier(APPLICATION_USER)))
     # 夹具字节与 runner 的 IT 路径同源：同一目录、同一文件、同一 seed 实现。
     fixture = json.loads((FIXTURE_ROOT / FIXTURES[profile]).read_text())
     with psycopg2.connect(host='db', dbname=DATABASE, user='postgres',

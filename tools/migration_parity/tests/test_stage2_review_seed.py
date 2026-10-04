@@ -180,6 +180,37 @@ class ReviewScopeWiringTests(unittest.TestCase):
                 self.assertEqual(adapter.FIXTURE_MODULES[profile], "review_seed")
 
 
+class FixtureProbeTests(unittest.TestCase):
+    """三份夹具共用 review_seed：探针必须按所选 profile 读回，否则会把默认集误判为已就位。"""
+
+    def test_probe_code_pins_the_selected_profile(self):
+        """每个审核夹具的探针脚本都显式传入自己的 profile。"""
+        from tools.migration_parity import test_docker_environment as adapter
+        docker = Mock()
+        state = {"bindings": {"java": {"id": "a" * 64}}}
+        credentials = {"java": {"password": "b" * 48}}
+        for profile in review_seed.PROFILES:
+            with self.subTest(profile=profile):
+                docker.call.return_value = json.dumps({"fixture_set": profile, "match": True})
+                self.assertTrue(adapter._probe_fixture(docker, state, credentials, profile))
+                code = docker.call.call_args.args[0][-1]
+                self.assertIn("module.fixture(%r)" % profile, code)
+                self.assertNotIn("module.fixture()", code)
+
+    def test_each_review_fixture_has_its_own_seed_profile(self):
+        """seeder 闭包按 profile 取夹具，不共享默认集。"""
+        from tools.migration_parity import test_docker_environment as adapter
+        docker = Mock()
+        state = {"bindings": {"java": {"id": "a" * 64}}}
+        credentials = {"java": {"password": "b" * 48}}
+        for profile in review_seed.PROFILES:
+            with self.subTest(profile=profile):
+                docker.call.return_value = json.dumps({"status": "ok"})
+                adapter.SEEDS[profile](docker, state, credentials)
+                code = docker.call.call_args.args[0][-1]
+                self.assertIn("review_seed.fixture(%r)" % profile, code)
+
+
 class ReviewSeedTests(unittest.TestCase):
     """seed 只按外键顺序写入，失败不留半套行。"""
 

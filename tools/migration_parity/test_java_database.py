@@ -9,9 +9,9 @@ from .test_env_policy import require
 
 APPLICATION = 'test_java_app'
 READ_ONLY = 'test_java_read'
-# 行锁表由 test_docker_environment.APPLICATION_LOCK_TABLE 定义；这里独立重复一次，
+# 行锁表由 test_docker_environment.APPLICATION_LOCK_TABLES 定义；这里独立重复一次，
 # 使两侧不一致时读回检查失败，而不是静默放宽。
-LOCK_TABLE = 'questions'
+LOCK_TABLES = ('import_jobs', 'papers', 'questions')
 
 
 def _connect(name, user, password):
@@ -78,7 +78,7 @@ def _application(manifest, credentials):
                            "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
                            "AND c.relkind IN ('r','p','v','m','f') AND has_table_privilege(current_user,c.oid,'UPDATE') "
                            "ORDER BY c.relname")
-            require(cursor.fetchall() == [(LOCK_TABLE,)])
+            require(cursor.fetchall() == [(name,) for name in sorted(LOCK_TABLES)])
             # 其余写权限与列级写权限在任何表上都不存在。
             cursor.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                            "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
@@ -87,20 +87,21 @@ def _application(manifest, credentials):
             require(cursor.fetchone() == (0,))
             cursor.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                            "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
-                           "AND c.relkind IN ('r','p','v','m','f') AND c.relname <> %s "
+                           "AND c.relkind IN ('r','p','v','m','f') AND c.relname <> ALL(%s) "
                            "AND has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES')",
-                           (LOCK_TABLE,))
+                           (list(LOCK_TABLES),))
             require(cursor.fetchone() == (0,))
-            # 行锁必须真实生效：与 Python `question_detail` 的 SELECT ... FOR UPDATE 等价。
-            cursor.execute(f'SELECT id FROM public.{LOCK_TABLE} ORDER BY id LIMIT 1 FOR UPDATE')
-            cursor.fetchall()
+            # 行锁必须真实生效：与 Python 题目详情与审核候选变更的 SELECT ... FOR UPDATE 等价。
+            for table in LOCK_TABLES:
+                cursor.execute(f'SELECT id FROM public.{table} ORDER BY id LIMIT 1 FOR UPDATE')
+                cursor.fetchall()
         # 被拒绝的写操作必须由服务器 ACL 以 42501 拒绝，而不是客户端 DSN 白名单。
         denials = (
             "INSERT INTO public.questions (question_type, stem_text, content_fingerprint, subject,"
             " quality_status, version, created_at, updated_at) VALUES ('subjective','x','"
             + 'f' * 64 + "','math','active',1,now(),now())",
             "DELETE FROM public.questions WHERE id = '00000000-0000-0000-0000-000000000000'::uuid",
-            "UPDATE public.papers SET version = version WHERE false",
+            "UPDATE public.question_candidates SET version = version WHERE false",
             "DELETE FROM public.paper_questions WHERE false",
             "TRUNCATE public.audit_events",
         )

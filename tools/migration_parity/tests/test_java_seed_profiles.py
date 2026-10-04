@@ -152,6 +152,8 @@ class ProvisionProfileTests(unittest.TestCase):
                 'GRANT CONNECT ON DATABASE questionbank_parity TO parity_java_app',
                 'GRANT USAGE ON SCHEMA public TO parity_java_app',
                 'GRANT SELECT ON ALL TABLES IN SCHEMA public TO parity_java_app',
+                'GRANT UPDATE ON TABLE public.import_jobs TO parity_java_app',
+                'GRANT UPDATE ON TABLE public.papers TO parity_java_app',
                 'GRANT UPDATE ON TABLE public.questions TO parity_java_app']
 
     def test_read_only_role_stays_select_only_and_unchanged(self):
@@ -165,13 +167,14 @@ class ProvisionProfileTests(unittest.TestCase):
                              for statement in read_only))
 
     def test_application_role_gets_the_row_lock_and_no_other_write(self):
-        """应用角色只多出 questions 表的一条 UPDATE：无 INSERT/DELETE/TRUNCATE/DDL。"""
+        """应用角色只多出审核与题目读路径真实加锁的三张表 UPDATE：无 INSERT/DELETE/TRUNCATE/DDL。"""
         _result, statements, _seed, _connection, _connect = provision('questions-v1')
         grants = [statement for statement in statements if 'GRANT' in statement]
         self.assertEqual(grants, self.EXPECTED[7:])
         writes = [statement for statement in grants if 'SELECT' not in statement and 'CONNECT' not in statement
                   and 'USAGE' not in statement]
-        self.assertEqual(writes, ['GRANT UPDATE ON TABLE public.questions TO parity_java_app'])
+        self.assertEqual(writes, ['GRANT UPDATE ON TABLE public.%s TO parity_java_app' % table
+                                  for table in java_seed.LOCK_TABLES])
         for forbidden in ('INSERT', 'DELETE', 'TRUNCATE', 'GRANT ALL', 'GRANT CREATE', 'OWNER'):
             self.assertFalse(any(forbidden in statement for statement in statements), forbidden)
 

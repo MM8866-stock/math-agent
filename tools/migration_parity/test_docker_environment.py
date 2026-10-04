@@ -197,6 +197,8 @@ GRANT CONNECT ON DATABASE questionbank_java_test TO test_java_app;
 REVOKE TEMP ON DATABASE questionbank_java_test FROM PUBLIC;
 GRANT USAGE ON SCHEMA public,extensions TO test_java_read;
 GRANT USAGE ON SCHEMA public,extensions TO test_java_app;
+ALTER ROLE test_java_read IN DATABASE questionbank_java_test SET search_path=public,extensions;
+ALTER ROLE test_java_app IN DATABASE questionbank_java_test SET search_path=public,extensions;
 ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TABLES TO test_java_read;
 ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TABLES TO test_java_app;
 '''
@@ -205,15 +207,17 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
                  'SET', state['run_id'] + ':owner', state['run_id']])
 
 
-# 行锁所需的唯一写权限：与 Python `question_detail` 的 `SELECT ... FOR UPDATE` 对齐，
-# 迁移后只对题目表补 UPDATE；其余写权限继续由服务器 ACL 拒绝。
-APPLICATION_LOCK_TABLE = 'questions'
+# 行锁所需的写权限：与 Python 审核/题目读路径的 `SELECT … FOR UPDATE` 对齐。
+# `candidate_for_mutation` 锁 `import_jobs` 与 `papers`，`question_detail` 锁 `questions`；
+# 应用账号对这三张表持有 UPDATE 才与生产 owner 连接的实际加锁能力等价。
+APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions')
 
 
 def _grant_application_lock(docker, state):
     """只给应用账号补行锁表 UPDATE；不授予 INSERT/DELETE/DDL。"""
-    _sql(docker, state, '\\connect questionbank_java_test\n'
-                        f'GRANT UPDATE ON TABLE public.{APPLICATION_LOCK_TABLE} TO test_java_app;\n')
+    statements = ''.join(f'GRANT UPDATE ON TABLE public.{table} TO test_java_app;\n'
+                         for table in APPLICATION_LOCK_TABLES)
+    _sql(docker, state, '\\connect questionbank_java_test\n' + statements)
 
 
 def _worker(docker, state, credentials, runner, args, slot='python'):
@@ -311,6 +315,9 @@ FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_see
                    'stage2-review-read-v1': 'review_seed',
                    'stage2-review-quarantine-v1': 'review_seed',
                    'stage2-review-unbound-v1': 'review_seed'}
+# 同一实现承载多个绑定前态：探针必须显式传 profile，否则会用默认集误判为“已就位”。
+REVIEW_FIXTURES = ('stage2-review-read-v1', 'stage2-review-quarantine-v1',
+                   'stage2-review-unbound-v1')
 # 只读探针：readback 通过就是该夹具已经就位；任何异常都按“未就位”处理，随后按 owner 重建。
 FIXTURE_PROBE = """
 import json, sys
@@ -364,8 +371,12 @@ print(json.dumps({'reset': True}))
 def _probe_fixture(docker, state, credentials, fixture):
     """当前库内容是否就是该夹具；用夹具自己的独立读回判断，不看任何簿记字段。"""
     module = FIXTURE_MODULES[fixture]
-    arguments = (", module.fixture()" if fixture == 'stage1-rpc-v1'
-                 else ", Path('/test-storage'), module.fixture()")
+    if fixture == 'stage1-rpc-v1':
+        arguments = ", module.fixture()"
+    elif fixture in REVIEW_FIXTURES:
+        arguments = ", Path('/test-storage'), module.fixture(%r)" % fixture
+    else:
+        arguments = ", Path('/test-storage'), module.fixture()"
     code = FIXTURE_PROBE.format(module=module, arguments=arguments, fixture=fixture)
     answer = json.loads(docker.call(['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
                                    json.dumps({'password': credentials['java']['password']}).encode()))
