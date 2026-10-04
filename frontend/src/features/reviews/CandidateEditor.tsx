@@ -78,7 +78,7 @@ export function CandidateEditor({
           <h2 className="font-semibold text-slate-950">题目预览</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
         </div>
-        <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{context.candidate.hard_gate_failed ? '必须审核' : '建议复核'}</span>
+        <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{context.candidate.recognition_review ? '必须人工审核' : context.candidate.hard_gate_failed ? '必须审核' : '建议复核'}</span>
       </div>
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
