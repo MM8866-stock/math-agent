@@ -32,6 +32,11 @@ REVIEW_CASES = {'A-review-list-001', 'A-review-list-002', 'A-review-list-003', '
                 'A-question-similar-004'}
 REVIEW_QUARANTINE_CASES = {'A-question-similar-quarantine-001'}
 REVIEW_UNBOUND_CASES = {'A-question-similar-unbound-001'}
+# S2-04 候选写路径：编辑、批准、重复关联与驳回。
+CANDIDATE_REVIEW_CASES = {'B-candidate-update-001', 'B-candidate-update-denied-001',
+                          'B-candidate-approve-001', 'B-candidate-approve-002',
+                          'B-candidate-approve-003', 'B-candidate-approve-004',
+                          'B-candidate-link-duplicate-001', 'B-candidate-reject-001'}
 # S2-03 版本化编辑：试卷与正式题各自的写读链，写场景互不共用同一行。
 EDIT_CASES = {'B-question-edit-001', 'B-question-edit-null-001', 'B-question-edit-figures-001',
               'B-paper-edit-001'}
@@ -42,7 +47,8 @@ POLICY_CASES = {'A-policy-get-001', 'A-policy-get-002', 'B-policy-update-001',
 READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1', 'stage2-edit-v1',
                      'stage2-policy-v1',
                      'stage2-review-read-v1',
-                     'stage2-review-quarantine-v1', 'stage2-review-unbound-v1')
+                     'stage2-review-quarantine-v1', 'stage2-review-unbound-v1',
+                     'stage2-review-write-v1')
 ROLES = dict(api='java', worker=None, beat=None)
 RPC_SERVICE = 'python-rpc'
 RPC_TARGET = 'python-rpc:18002'
@@ -369,7 +375,8 @@ def prepare(runtime, state, cases, case_id):
                'stage2-policy-v1': POLICY_CASES,
                'stage2-review-read-v1': REVIEW_CASES,
                'stage2-review-quarantine-v1': REVIEW_QUARANTINE_CASES,
-               'stage2-review-unbound-v1': REVIEW_UNBOUND_CASES}.get(profile)
+               'stage2-review-unbound-v1': REVIEW_UNBOUND_CASES,
+               'stage2-review-write-v1': CANDIDATE_REVIEW_CASES}.get(profile)
     require(allowed is not None and case_id in allowed and suite['dependency_profile'] == 'none-v1',
             'PREPARATION_PROFILE_UNAVAILABLE')
     names = env.REGISTERED_SUITES.get(profile, ('python-smoke.json',))

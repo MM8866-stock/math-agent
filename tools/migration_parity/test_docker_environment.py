@@ -340,7 +340,8 @@ SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questio
          'stage1-rpc-v1': _seed_rpc,
          'stage2-review-read-v1': _review_seeder('stage2-review-read-v1'),
          'stage2-review-quarantine-v1': _review_seeder('stage2-review-quarantine-v1'),
-         'stage2-review-unbound-v1': _review_seeder('stage2-review-unbound-v1')}
+         'stage2-review-unbound-v1': _review_seeder('stage2-review-unbound-v1'),
+         'stage2-review-write-v1': _review_seeder('stage2-review-write-v1')}
 
 
 FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_seed',
@@ -349,12 +350,13 @@ FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_see
                    'stage1-rpc-v1': 'rpc_seed',
                    'stage2-review-read-v1': 'review_seed',
                    'stage2-review-quarantine-v1': 'review_seed',
-                   'stage2-review-unbound-v1': 'review_seed'}
+                   'stage2-review-unbound-v1': 'review_seed',
+                   'stage2-review-write-v1': 'review_seed'}
 # 同一实现承载多个绑定前态：探针必须显式传 profile，否则会用默认集误判为“已就位”。
 REVIEW_FIXTURES = ('stage2-review-read-v1', 'stage2-review-quarantine-v1',
                    'stage2-review-unbound-v1')
 # questions_seed 默认是 questions-v1，编辑集必须显式指定，否则探针会拿只读前态比对。
-PROFILE_FIXTURES = ('stage2-edit-v1',) + REVIEW_FIXTURES
+PROFILE_FIXTURES = ('stage2-edit-v1', 'stage2-review-write-v1') + REVIEW_FIXTURES
 # 只读探针：readback 通过就是该夹具已经就位；任何异常都按“未就位”处理，随后按 owner 重建。
 FIXTURE_PROBE = """
 import json, sys

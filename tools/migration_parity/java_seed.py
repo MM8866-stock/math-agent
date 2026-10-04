@@ -27,7 +27,8 @@ FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',
             'stage2-policy-v1': 'stage2-policy.json',
             'stage2-review-read-v1': 'stage2-review-read.json',
             'stage2-review-quarantine-v1': 'stage2-review-quarantine.json',
-            'stage2-review-unbound-v1': 'stage2-review-unbound.json'}
+            'stage2-review-unbound-v1': 'stage2-review-unbound.json',
+            'stage2-review-write-v1': 'stage2-review-write.json'}
 PROFILES = tuple(FIXTURES)
 STORAGE = Path('/workspace/backend/storage')
 

@@ -1,0 +1,404 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-review-write-v1",
+  "fixture_set": "stage2-review-write-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "B-candidate-update-001",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-04"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-04: 候选题按乐观锁更新内容并递增版本",
+      "steps": [
+        {
+          "step_id": "update",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000102",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "stem_text": "5. 更新后的候选题干。"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.id": "4c000000-0000-0000-0000-000000000102",
+              "$.version": 2,
+              "$.stem_text": "5. 更新后的候选题干。"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "conflict",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000102",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "stem_text": "不应写入"
+              }
+            }
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-update-denied-001",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-04"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-04: 他人创建的候选不可编辑",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000107",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "stem_text": "越权写入"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "json_paths": {
+              "$.error.code": "PERMISSION_DENIED"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-approve-001",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-05"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-05: 批准 MinerU 初始候选生成正式题",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000102/approve",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 1,
+              "$.quality_status": "active"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-approve-002",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-05"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-05: 陈旧 version 批准返回 409",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000102/approve",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 99
+              }
+            }
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-approve-003",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-05"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-05: 取消任务的候选不可发布",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000104/approve",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin",
+            "body": {
+              "json": {
+                "version": 1
+              }
+            }
+          },
+          "expect": {
+            "status": 422,
+            "json_paths": {
+              "$.error.code": "DRAFT_NOT_PUBLISHABLE"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-approve-004",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-05"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-05: 已关联暂定正式题的候选按 question_version 转 active",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000110/approve",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "question_version": 1
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.quality_status": "active"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-link-duplicate-001",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-07"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-07: 把候选题标为与指定正式题重复",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000101/link-duplicate",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "question_id": "3c000000-0000-0000-0000-000000000101"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.id": "4c000000-0000-0000-0000-000000000101",
+              "$.status": "duplicate",
+              "$.duplicate_of_question_id": "3c000000-0000-0000-0000-000000000101"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-candidate-reject-001",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-08"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-08: 拒绝候选题并记录理由",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000101/reject",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "reason": "S2-04 契约样本：题干与来源不符"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.id": "4c000000-0000-0000-0000-000000000101",
+              "$.status": "rejected"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    }
+  ]
+}

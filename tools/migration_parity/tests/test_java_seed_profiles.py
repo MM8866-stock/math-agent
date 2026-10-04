@@ -213,7 +213,8 @@ class ProvisionProfileTests(unittest.TestCase):
                          {'papers-v1', 'papers-read-v2', 'stage1-rpc-v1', 'questions-v1',
                           'stage2-edit-v1', 'stage2-policy-v1',
                           'stage2-review-read-v1', 'stage2-review-quarantine-v1',
-                          'stage2-review-unbound-v1'})
+                          'stage2-review-unbound-v1',
+                          'stage2-review-write-v1'})
         for profile, name in sorted(java_seed.FIXTURES.items()):
             with self.subTest(profile=profile):
                 path = 'tools/migration_parity/fixtures/' + name

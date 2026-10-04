@@ -54,7 +54,8 @@ class CaseCatalogTests(unittest.TestCase):
                          {"python-smoke-v1", "stage1-read-v1", "stage1-rpc-v1", "stage1-rpc-v2",
                           "stage2-query-v1", "stage2-edit-v1", "stage2-policy-v1",
                           "stage2-review-read-v1",
-                          "stage2-review-quarantine-v1", "stage2-review-unbound-v1"})
+                          "stage2-review-quarantine-v1", "stage2-review-unbound-v1",
+                          "stage2-review-write-v1"})
         scope = scopes["python-smoke-v1"]
         self.assertEqual(scope["scope_id"], "python-smoke-v1")
         self.assertEqual(scope["targets"], ["python"])

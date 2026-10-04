@@ -19,7 +19,7 @@ DATABASE = "questionbank_parity"
 # S2-03 的编辑夹具与 questions-v1 共用 questions_seed，后者的前态上追加正式题旧向量行。
 QUESTIONS_PROFILES = ("questions-v1", "stage2-edit-v1")
 REVIEW_PROFILES = ("stage2-review-read-v1", "stage2-review-quarantine-v1",
-                   "stage2-review-unbound-v1")
+                   "stage2-review-unbound-v1", "stage2-review-write-v1")
 # S2-06 的审核策略前态：空策略库，单独一个 seed 模块。
 POLICY_PROFILES = ("stage2-policy-v1",)
 FIXTURE_FILES = {"questions-v1": "questions.json",
@@ -27,7 +27,8 @@ FIXTURE_FILES = {"questions-v1": "questions.json",
                  "stage2-policy-v1": "stage2-policy.json",
                  "stage2-review-read-v1": "stage2-review-read.json",
                  "stage2-review-quarantine-v1": "stage2-review-quarantine.json",
-                 "stage2-review-unbound-v1": "stage2-review-unbound.json"}
+                 "stage2-review-unbound-v1": "stage2-review-unbound.json",
+                 "stage2-review-write-v1": "stage2-review-write.json"}
 STORAGE_KEY = "parity/fixed.pdf"
 FILE_INSERT = """INSERT INTO files (id, storage_key, original_filename, mime_type,
                    size_bytes, sha256, file_type, created_at)
@@ -402,9 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     """按 seed/readback 与 profile 参数载入夹具并执行，失败只输出固定错误码并返回 2。"""
     args = sys.argv[1:] if argv is None else argv
     profiles = ("papers-read-v2", "stage1-rpc-v1", *QUESTIONS_PROFILES,
-                *POLICY_PROFILES,
-                "stage2-review-read-v1", "stage2-review-quarantine-v1",
-                "stage2-review-unbound-v1")
+                *POLICY_PROFILES, *REVIEW_PROFILES)
     allowed = [["seed"], ["readback"]] + [[command, profile] for profile in profiles
                                           for command in ("seed", "readback")]
     if args not in allowed:
