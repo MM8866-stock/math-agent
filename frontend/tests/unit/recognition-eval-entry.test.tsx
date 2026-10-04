@@ -55,14 +55,11 @@ function renderList(target: ImportJobDto) {
 
 
 describe('导入列表的识别对比入口', () => {
-  it('实验任务显示入口并标明仅评估', () => {
+  it('历史实验不再提供入口或实验提示，深链接另行保留', () => {
     renderList(job({ recognition_evaluation: true }))
-    expect(screen.getByRole('link', { name: '识别对比' })).toHaveAttribute(
-      'href',
-      '/imports/recognition-comparison?job=job-eval',
-    )
-    expect(screen.getByRole('link', { name: '打开识别对比' })).toBeInTheDocument()
-    expect(screen.getAllByText(/仅评估，不进入题库/).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('link', { name: '识别对比' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '打开识别对比' })).toBeNull()
+    expect(screen.queryByText(/仅评估，不进入题库/)).toBeNull()
   })
 
   it('普通任务不显示识别对比入口', () => {
@@ -74,7 +71,7 @@ describe('导入列表的识别对比入口', () => {
 
 
 describe('新建导入对话框的评估开关', () => {
-  it('开关开启时提示仅评估并隐藏普通识别路径选择', async () => {
+  it('旧开关开启也不显示实验入口或更改普通路径', async () => {
     server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({
       pdf_upload_limits: {
         max_file_bytes: 1024,
@@ -101,10 +98,9 @@ describe('新建导入对话框的评估开关', () => {
     })))
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText(/识别对照评估模式（仅评估，不进入题库）/)).toBeVisible()
-    expect(screen.getByText(/A 模型：vision · B 模型：text/)).toBeVisible()
-    expect(screen.queryByText('逐题识别路径')).toBeNull()
-    expect(screen.queryByText('审核方式')).toBeNull()
+    expect(await screen.findByText('逐题识别路径')).toBeVisible()
+    expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
+    expect(screen.queryByText(/A 模型：/)).toBeNull()
   })
 
   it('开关关闭时不出现评估提示', async () => {
