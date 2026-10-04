@@ -2,6 +2,7 @@
 
 'use client'
 
+import { CheckSquare, HelpCircle, Search, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -11,6 +12,7 @@ import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { QuestionLibraryCard } from './QuestionLibraryCard'
+
 
 interface DeleteOutcome {
   deleted: number
@@ -126,19 +128,31 @@ export function QuestionLibrary() {
   }
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-semibold text-slate-950">题目库</h1>
-          <p className="mt-2 text-sm text-slate-600">共享正式题库包含已入库和建议复核题目，点击卡片查看详情。</p>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-700/10">
+              题库索引
+            </span>
+          </div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">题目库</h1>
+          <p className="mt-1.5 text-sm text-slate-500">
+            支持公式与题干检索、多维度题型状态筛选、引用关系与批量管理。
+          </p>
         </div>
         <button
           type="button"
           aria-pressed={selecting}
           disabled={busy}
           onClick={toggleSelectionMode}
-          className={`rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50 ${selecting ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-300 text-slate-700 hover:border-slate-400'}`}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium transition-all disabled:opacity-50 ${
+            selecting
+              ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+              : 'border-slate-300 bg-white text-slate-700 shadow-2xs hover:bg-slate-50'
+          }`}
         >
+          <CheckSquare className="size-4" />
           {selecting ? '退出多选' : '多选'}
         </button>
       </header>
@@ -148,25 +162,28 @@ export function QuestionLibrary() {
           event.preventDefault()
           void search()
         }}
-        className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-[1fr_160px_160px_auto]"
+        className="card-elevated grid gap-3 rounded-xl border border-slate-200/80 bg-white p-4 md:grid-cols-[1fr_160px_160px_auto]"
       >
-        <label className="grid gap-1 text-sm text-slate-600">
+        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
           题干或题目编号
-          <input
-            value={filters.q || ''}
-            disabled={busy}
-            onChange={(event) => setFilters({ ...filters, q: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
-            placeholder="输入题干关键词或编号"
-          />
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+            <input
+              value={filters.q || ''}
+              disabled={busy}
+              onChange={(event) => setFilters({ ...filters, q: event.target.value })}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+              placeholder="输入题干关键词或编号"
+            />
+          </div>
         </label>
-        <label className="grid gap-1 text-sm text-slate-600">
+        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
           题型
           <select
             value={filters.question_type || ''}
             disabled={busy}
             onChange={(event) => setFilters({ ...filters, question_type: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+            className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
           >
             <option value="">全部题型</option>
             <option value="choice">选择题</option>
@@ -175,32 +192,36 @@ export function QuestionLibrary() {
             <option value="proof">证明题</option>
           </select>
         </label>
-        <label className="grid gap-1 text-sm text-slate-600">
+        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
           状态
           <select
             value={filters.quality_status || ''}
             disabled={busy}
             onChange={(event) => setFilters({ ...filters, quality_status: event.target.value })}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+            className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
           >
             <option value="">全部状态</option>
             <option value="active">已入库</option>
             <option value="provisional">建议复核</option>
           </select>
         </label>
-        <button type="submit" disabled={busy} className="self-end rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+        <button
+          type="submit"
+          disabled={busy}
+          className="inline-flex items-center gap-1.5 self-end rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-slate-800 active:scale-95 disabled:opacity-50"
+        >
           {searching ? '搜索中' : '搜索'}
         </button>
       </form>
 
       {selecting ? (
-        <section aria-label="题目多选操作" className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+        <section aria-label="题目多选操作" className="card-elevated flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/80 p-4">
           <p role="status" className="text-sm font-medium text-slate-900">已选 {selectedQuestions.length} / 本页 {questions.length} 道</p>
           <button
             type="button"
             disabled={busy || !questions.length}
             onClick={() => setSelectedIds(allOnPageSelected ? [] : questions.map((question) => question.id))}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 disabled:opacity-50"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
           >
             {allOnPageSelected ? '取消全选' : '全选本页'}
           </button>
@@ -208,7 +229,7 @@ export function QuestionLibrary() {
             type="button"
             disabled={busy || !selectedQuestions.length}
             onClick={() => setSelectedIds([])}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 disabled:opacity-50"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
           >
             清空选择
           </button>
@@ -217,8 +238,9 @@ export function QuestionLibrary() {
               type="button"
               disabled={busy || !selectedQuestions.length}
               onClick={() => setPendingDelete(selectedQuestions)}
-              className="ml-auto rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-rose-700 active:scale-95 disabled:opacity-50"
             >
+              <Trash2 className="size-3.5" />
               {deleting ? '删除中' : `删除所选（${selectedQuestions.length}）`}
             </button>
           ) : null}
@@ -226,7 +248,7 @@ export function QuestionLibrary() {
       ) : null}
 
       {outcome ? (
-        <section role="status" aria-label="删除结果" className={`rounded-lg px-4 py-3 text-sm ${outcome.failures.length ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}>
+        <section role="status" aria-label="删除结果" className={`rounded-xl border px-4 py-3 text-sm shadow-2xs ${outcome.failures.length ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'}`}>
           <p className="font-medium">已删除 {outcome.deleted} 道题目。</p>
           {outcome.paperCount > 0 ? <p className="mt-1">已从 {outcome.paperCount} 张试卷中移除，试卷本身仍保留。</p> : null}
           {outcome.failures.length ? (
@@ -239,14 +261,18 @@ export function QuestionLibrary() {
           ) : null}
         </section>
       ) : null}
-      {error ? <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
+      {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 shadow-2xs">{error}</p> : null}
       {loading ? (
         <div aria-label="正在加载题目" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2].map((item) => <div key={item} className="h-48 animate-pulse rounded-xl bg-slate-200" />)}
+          {[0, 1, 2].map((item) => <div key={item} className="h-48 animate-pulse rounded-2xl bg-slate-200/70" />)}
         </div>
       ) : questions.length === 0 ? (
-        <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-          <h2 className="text-lg font-semibold text-slate-950">没有符合条件的题目</h2>
+        <section className="card-elevated rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+            <HelpCircle className="size-6" />
+          </div>
+          <h2 className="mt-3 text-lg font-semibold text-slate-900">没有符合条件的题目</h2>
+          <p className="mt-1 text-sm text-slate-500">可调整搜索词或筛选条件重试。</p>
         </section>
       ) : (
         <section aria-label="题目列表" aria-busy={searching || deleting} className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
