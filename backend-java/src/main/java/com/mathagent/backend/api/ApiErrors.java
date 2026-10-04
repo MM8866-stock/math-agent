@@ -3,8 +3,10 @@ package com.mathagent.backend.api;
 
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
+import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
 import com.mathagent.backend.application.ReviewQueryService;
+import com.mathagent.backend.domain.QuestionFigures;
 import com.mathagent.backend.integration.python.RpcFailure;
 import com.mathagent.backend.security.InvalidTokenException;
 import java.util.Map;
@@ -44,6 +46,47 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> questionNotFound() {
     return ResponseEntity.status(HttpStatus.NOT_FOUND)
         .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Question not found", null));
+  }
+
+  /** 题目版本冲突：与 Python assert_version 的码与消息一致。 */
+  @ExceptionHandler(QuestionEditService.QuestionVersionConflict.class)
+  ResponseEntity<Map<String, Object>> questionVersionConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "Question version conflict", null));
+  }
+
+  /** 题目编辑请求体校验失败：沿用 FastAPI/Pydantic 的 422 detail 形状。 */
+  @ExceptionHandler(QuestionEditService.QuestionValidation.class)
+  ResponseEntity<Map<String, Object>> questionValidation(
+      QuestionEditService.QuestionValidation ex) {
+    var validation =
+        new RequestValidation(ex.type(), "body", ex.field(), ex.message(), ex.input(), null);
+    return ResponseEntity.unprocessableEntity()
+        .body(Map.<String, Object>of("detail", validation.detail()));
+  }
+
+  /** 请求体里的配图项校验失败：loc 带数组下标，与 Pydantic 的嵌套定位一致。 */
+  @ExceptionHandler(QuestionFigures.Invalid.class)
+  ResponseEntity<Map<String, Object>> figureValidation(QuestionFigures.Invalid ex) {
+    var validation =
+        new RequestValidation(ex.type(), ex.location(), ex.message(), ex.input(), null);
+    return ResponseEntity.unprocessableEntity()
+        .body(Map.<String, Object>of("detail", validation.detail()));
+  }
+
+  /** 业务校验失败：与 Python BusinessError(VALIDATION_ERROR) 一致，状态码 400。 */
+  @ExceptionHandler(QuestionEditService.BusinessValidation.class)
+  ResponseEntity<Map<String, Object>> businessValidation(
+      QuestionEditService.BusinessValidation ex) {
+    return ResponseEntity.badRequest()
+        .body(ErrorResponses.body("VALIDATION_ERROR", ex.getMessage(), null));
+  }
+
+  /** 题目向量用途控制行缺失：与 Python CONFIG_UNAVAILABLE 同码同消息。 */
+  @ExceptionHandler(QuestionEditService.ConfigUnavailable.class)
+  ResponseEntity<Map<String, Object>> configUnavailable() {
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .body(ErrorResponses.body("CONFIG_UNAVAILABLE", "Model purpose control is missing", null));
   }
 
   /** 候选不存在：与 Python candidate_or_404 的码与消息一致。 */

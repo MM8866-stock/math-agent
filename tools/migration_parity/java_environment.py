@@ -32,8 +32,12 @@ REVIEW_CASES = {'A-review-list-001', 'A-review-list-002', 'A-review-list-003', '
                 'A-question-similar-004'}
 REVIEW_QUARANTINE_CASES = {'A-question-similar-quarantine-001'}
 REVIEW_UNBOUND_CASES = {'A-question-similar-unbound-001'}
+# S2-03 版本化编辑：试卷与正式题各自的写读链，写场景互不共用同一行。
+EDIT_CASES = {'B-question-edit-001', 'B-question-edit-null-001', 'B-question-edit-figures-001',
+              'B-paper-edit-001'}
 # java_seed readback 需要显式 profile 参数的集合；papers 集仍走默认投影。
-READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1', 'stage2-review-read-v1',
+READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1', 'stage2-edit-v1',
+                     'stage2-review-read-v1',
                      'stage2-review-quarantine-v1', 'stage2-review-unbound-v1')
 ROLES = dict(api='java', worker=None, beat=None)
 RPC_SERVICE = 'python-rpc'
@@ -357,6 +361,7 @@ def prepare(runtime, state, cases, case_id):
     profile = suite['fixture_set']
     allowed = {'papers-v1': CASES, 'papers-read-v2': READ_CASES,
                'stage1-rpc-v1': RPC_CASES, 'questions-v1': QUESTION_CASES,
+               'stage2-edit-v1': EDIT_CASES,
                'stage2-review-read-v1': REVIEW_CASES,
                'stage2-review-quarantine-v1': REVIEW_QUARANTINE_CASES,
                'stage2-review-unbound-v1': REVIEW_UNBOUND_CASES}.get(profile)

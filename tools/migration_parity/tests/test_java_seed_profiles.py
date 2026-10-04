@@ -154,7 +154,9 @@ class ProvisionProfileTests(unittest.TestCase):
                 'GRANT SELECT ON ALL TABLES IN SCHEMA public TO parity_java_app',
                 'GRANT UPDATE ON TABLE public.import_jobs TO parity_java_app',
                 'GRANT UPDATE ON TABLE public.papers TO parity_java_app',
-                'GRANT UPDATE ON TABLE public.questions TO parity_java_app']
+                'GRANT UPDATE ON TABLE public.questions TO parity_java_app',
+                'GRANT UPDATE ON TABLE public.model_purpose_controls TO parity_java_app',
+                'GRANT UPDATE ON TABLE public.processing_artifacts TO parity_java_app']
 
     def test_read_only_role_stays_select_only_and_unchanged(self):
         """只读角色走与 papers 集逐字相同的加固，且只拿到 SELECT。"""
@@ -208,6 +210,7 @@ class ProvisionProfileTests(unittest.TestCase):
         explicit = {'tools/migration_parity/fixtures/papers.json'}
         self.assertEqual(set(java_seed.PROFILES),
                          {'papers-v1', 'papers-read-v2', 'stage1-rpc-v1', 'questions-v1',
+                          'stage2-edit-v1',
                           'stage2-review-read-v1', 'stage2-review-quarantine-v1',
                           'stage2-review-unbound-v1'})
         for profile, name in sorted(java_seed.FIXTURES.items()):

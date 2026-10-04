@@ -12,14 +12,18 @@ from .test_java_contract import artifact
 
 DATABASE = 'questionbank_parity'
 USER = 'parity_java_read'
-# 生产等价的应用角色：与 IT 的 test_java_app 同口径（全部 public 表 SELECT，审核与题目读路径
-# 真实加锁的三张表才有 UPDATE）；只读角色继续供验证/零写读回与 python-rpc 服务使用。
+# 生产等价的应用角色：与 IT 的 test_java_app 同口径（全部 public 表 SELECT，被测写路径上
+# 真实加锁的表才有 UPDATE）；只读角色继续供验证/零写读回与 python-rpc 服务使用。
 APPLICATION_USER = 'parity_java_app'
-LOCK_TABLES = ('import_jobs', 'papers', 'questions')
+# `question_detail`/`candidate_for_mutation`/`lock_question_embedding_purpose`/
+# `validate_question_figures` 的 `SELECT … FOR UPDATE` 目标；PostgreSQL 的行锁需要 UPDATE 权限。
+LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
+               'processing_artifacts')
 # 容器内夹具目录、各 profile 的固定文件名与唯一 storage 根；默认集仍是 papers.json。
 FIXTURE_ROOT = Path('/workspace/tools/migration_parity/fixtures')
 FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',
             'stage1-rpc-v1': 'stage1-rpc-v1.json', 'questions-v1': 'questions.json',
+            'stage2-edit-v1': 'stage2-edit.json',
             'stage2-review-read-v1': 'stage2-review-read.json',
             'stage2-review-quarantine-v1': 'stage2-review-quarantine.json',
             'stage2-review-unbound-v1': 'stage2-review-unbound.json'}
@@ -95,11 +99,12 @@ def readback(profile='papers-v1'):
             document = rpc_seed.readback(connection, rpc_seed.fixture())
         document.update(physical())
         return document
-    if profile == 'questions-v1':
+    if profile in ('questions-v1', 'stage2-edit-v1'):
         # 与 runner 的 IT 路径同一份夹具、同一读回函数；库头按单数投影。
         from . import questions_seed
         with connect() as connection:
-            document = questions_seed.readback(connection, STORAGE, questions_seed.fixture())
+            document = questions_seed.readback(connection, STORAGE,
+                                               questions_seed.fixture(profile))
         heads = document.pop('schema_heads')
         require(type(heads) is list and len(heads) == 1)
         document['schema_head'] = heads[0]
@@ -173,8 +178,10 @@ def main():
     try:
         command = sys.argv[1]
         require(sys.argv[1:] in (["seed"], ["seed", "papers-read-v2"], ["seed", "stage1-rpc-v1"],
-                                 ["seed", "questions-v1"], ["artifact"], ["readback"],
-                                 ["readback", "stage1-rpc-v1"], ["readback", "questions-v1"])
+                                 ["seed", "questions-v1"], ["seed", "stage2-edit-v1"],
+                                 ["artifact"], ["readback"],
+                                 ["readback", "stage1-rpc-v1"], ["readback", "questions-v1"],
+                                 ["readback", "stage2-edit-v1"])
                 or (len(sys.argv) == 3 and sys.argv[1] in ("seed", "readback")
                     and sys.argv[2] in review_seed.PROFILES))
         result = (provision(sys.argv[2] if len(sys.argv) == 3 else 'papers-v1') if command == 'seed'

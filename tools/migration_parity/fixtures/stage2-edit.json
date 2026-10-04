@@ -1,0 +1,359 @@
+{
+  "fixture_set": "stage2-edit-v1",
+  "created_at": "2026-03-01T00:00:00+00:00",
+  "audit_created_at": "2026-03-05T12:00:00+00:00",
+  "file": {
+    "id": "10000000-0000-0000-0000-000000000101",
+    "storage_key": "parity/fixed.pdf",
+    "filename": "parity-fixed.pdf"
+  },
+  "image_file": {
+    "id": "10000000-0000-0000-0000-000000000102",
+    "storage_key": "parity/figures/fixture.png",
+    "filename": "fixture.png"
+  },
+  "import_batch": {
+    "id": "60000000-0000-0000-0000-000000000101",
+    "created_by": "00000000-0000-0000-0000-0000000000ff",
+    "source": "local_upload"
+  },
+  "job": {
+    "id": "50000000-0000-0000-0000-000000000101",
+    "job_type": "initial_import",
+    "status": "succeeded",
+    "stage": "embedding",
+    "started_at": "2026-03-01T00:01:00+00:00",
+    "finished_at": "2026-03-01T00:02:00+00:00"
+  },
+  "papers": [
+    {
+      "id": "20000000-0000-0000-0000-000000000101",
+      "paper_title": "S2-01 契约试卷甲",
+      "exam_year": 2025,
+      "region": "北京",
+      "exam_type": "高考",
+      "with_pdf": true,
+      "created_at": "2026-03-01T00:00:00+00:00",
+      "updated_at": "2026-03-01T00:00:00+00:00",
+      "job_id": "50000000-0000-0000-0000-000000000101",
+      "relation": {
+        "id": "40000000-0000-0000-0000-000000000101",
+        "question_id": "30000000-0000-0000-0000-000000000101",
+        "source_order": 1,
+        "question_no": "3",
+        "linked_by_job_id": "50000000-0000-0000-0000-000000000101"
+      }
+    },
+    {
+      "id": "20000000-0000-0000-0000-000000000102",
+      "paper_title": "S2-01 契约试卷乙",
+      "exam_year": 2025,
+      "region": "上海",
+      "exam_type": "模拟",
+      "with_pdf": false,
+      "created_at": "2026-02-01T00:00:00+00:00",
+      "updated_at": "2026-02-01T00:00:00+00:00",
+      "job_id": null,
+      "relation": {
+        "id": "40000000-0000-0000-0000-000000000102",
+        "question_id": "30000000-0000-0000-0000-000000000101",
+        "source_order": 1,
+        "question_no": "3",
+        "linked_by_job_id": null
+      }
+    },
+    {
+      "id": "20000000-0000-0000-0000-000000000103",
+      "paper_title": "S2-01 契约试卷丙",
+      "exam_year": null,
+      "region": null,
+      "exam_type": null,
+      "with_pdf": false,
+      "created_at": "2026-04-01T00:00:00+00:00",
+      "updated_at": "2026-04-01T00:00:00+00:00",
+      "job_id": null,
+      "relation": {
+        "id": "40000000-0000-0000-0000-000000000103",
+        "question_id": "30000000-0000-0000-0000-000000000101",
+        "source_order": 1,
+        "question_no": "3",
+        "linked_by_job_id": null
+      }
+    }
+  ],
+  "questions": [
+    {
+      "id": "30000000-0000-0000-0000-000000000101",
+      "question_type": "subjective",
+      "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+      "options_json": null,
+      "answer_text": "答案不唯一。",
+      "solution_text": "取 a=2、b=3 可得 a+b=5。",
+      "formulas": null,
+      "figures": null,
+      "content_fingerprint": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "subject": "math",
+      "stage": null,
+      "grade": null,
+      "knowledge_points": {},
+      "difficulty_score": null,
+      "difficulty_label": null,
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-03-01T00:00:00+00:00",
+      "updated_at": "2026-03-01T00:00:00+00:00",
+      "created_by_job_id": "50000000-0000-0000-0000-000000000101"
+    },
+    {
+      "id": "30000000-0000-0000-0000-000000000102",
+      "question_type": "proof",
+      "stem_text": "7、证明：任意正整数 n 与 n+2 中至少有一个能被 3 整除。",
+      "options_json": [],
+      "answer_text": "证明略。",
+      "solution_text": null,
+      "formulas": null,
+      "figures": [],
+      "content_fingerprint": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+      "subject": "math",
+      "stage": null,
+      "grade": null,
+      "knowledge_points": null,
+      "difficulty_score": null,
+      "difficulty_label": null,
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-02-01T00:00:00+00:00",
+      "updated_at": "2026-02-01T00:00:00+00:00",
+      "created_by_job_id": null
+    },
+    {
+      "id": "30000000-0000-0000-0000-000000000103",
+      "question_type": "subjective",
+      "stem_text": "11、已知函数 f(x)=x^2，求 f(2) 的值。",
+      "options_json": null,
+      "answer_text": "4。",
+      "solution_text": "代入 x=2 得 4。",
+      "formulas": null,
+      "figures": null,
+      "content_fingerprint": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+      "subject": "math",
+      "stage": null,
+      "grade": null,
+      "knowledge_points": {},
+      "difficulty_score": null,
+      "difficulty_label": null,
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-01-15T00:00:00+00:00",
+      "updated_at": "2026-01-15T00:00:00+00:00",
+      "created_by_job_id": null
+    },
+    {
+      "id": "30000000-0000-0000-0000-000000000104",
+      "question_type": "subjective",
+      "stem_text": "13、求 1+1 的值。",
+      "options_json": null,
+      "answer_text": "2。",
+      "solution_text": null,
+      "formulas": null,
+      "figures": null,
+      "content_fingerprint": "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4",
+      "subject": "math",
+      "stage": null,
+      "grade": null,
+      "knowledge_points": null,
+      "difficulty_score": null,
+      "difficulty_label": null,
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-01-10T00:00:00+00:00",
+      "updated_at": "2026-01-10T00:00:00+00:00",
+      "created_by_job_id": null
+    },
+    {
+      "id": "30000000-0000-0000-0000-000000000105",
+      "question_type": "subjective",
+      "stem_text": "15、已知 a、b 为实数，求 a-b 的值。",
+      "options_json": null,
+      "answer_text": "答案不唯一。",
+      "solution_text": null,
+      "formulas": null,
+      "figures": null,
+      "content_fingerprint": "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5",
+      "subject": "math",
+      "stage": null,
+      "grade": null,
+      "knowledge_points": null,
+      "difficulty_score": null,
+      "difficulty_label": null,
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-01-05T00:00:00+00:00",
+      "updated_at": "2026-01-05T00:00:00+00:00",
+      "created_by_job_id": null
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "70000000-0000-0000-0000-000000000101",
+      "artifact_type": "mineru_image",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "checksum": null,
+      "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000102",
+      "artifact_type": "mineru_image",
+      "artifact_version": "2",
+      "stage": "cropping_questions",
+      "checksum": null,
+      "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000103",
+      "artifact_type": "mineru_image",
+      "artifact_version": "3",
+      "stage": "cropping_questions",
+      "checksum": null,
+      "metadata": null
+    }
+  ],
+  "figure_references": [
+    {
+      "question_id": "30000000-0000-0000-0000-000000000101",
+      "position": 0,
+      "artifact_id": "70000000-0000-0000-0000-000000000101",
+      "path": "parity/figures/q1-stem.png",
+      "role": "stem"
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000101",
+      "position": 1,
+      "artifact_id": "70000000-0000-0000-0000-000000000102",
+      "path": "parity/figures/q1-solution.png",
+      "role": "solution"
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000101",
+      "position": 2,
+      "artifact_id": "70000000-0000-0000-0000-000000000103",
+      "path": "parity/figures/q1-extra.png",
+      "role": null
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000105",
+      "position": 0,
+      "artifact_id": "70000000-0000-0000-0000-000000000101",
+      "path": "parity/figures/q5-stem.png",
+      "role": "stem"
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000105",
+      "position": 1,
+      "artifact_id": "70000000-0000-0000-0000-000000000102",
+      "path": "parity/figures/q5-solution.png",
+      "role": "solution"
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000105",
+      "position": 2,
+      "artifact_id": "70000000-0000-0000-0000-000000000103",
+      "path": "parity/figures/q5-extra.png",
+      "role": null
+    }
+  ],
+  "embeddings": [
+    {
+      "id": "90000000-0000-0000-0000-000000000101",
+      "question_id": "30000000-0000-0000-0000-000000000101",
+      "candidate_id": null,
+      "embedding_model": "parity-fixed-embedding",
+      "embedding_dimension": 1024,
+      "output_dtype": "float",
+      "embedding_version": "question-v1:binding:stage2-edit",
+      "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "coordinates": [
+        [
+          0,
+          1.0
+        ]
+      ],
+      "created_at": "2026-03-02T00:00:00+00:00"
+    },
+    {
+      "id": "90000000-0000-0000-0000-000000000102",
+      "question_id": "30000000-0000-0000-0000-000000000105",
+      "candidate_id": null,
+      "embedding_model": "parity-fixed-embedding",
+      "embedding_dimension": 1024,
+      "output_dtype": "float",
+      "embedding_version": "question-v1:binding:stage2-edit",
+      "content_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "coordinates": [
+        [
+          0,
+          0.5
+        ],
+        [
+          1,
+          0.5
+        ]
+      ],
+      "created_at": "2026-03-02T00:00:00+00:00"
+    }
+  ],
+  "audit_events": [
+    {
+      "id": "80000000-0000-0000-0000-000000000101",
+      "entity_type": "question",
+      "entity_id": "30000000-0000-0000-0000-000000000101",
+      "question_id": "30000000-0000-0000-0000-000000000101",
+      "paper_id": "20000000-0000-0000-0000-000000000101",
+      "action": "updated",
+      "actor_user_id": null,
+      "actor_role": "user",
+      "request_id": null,
+      "trace_id": null,
+      "changes": {
+        "paper_count": {
+          "from": 2,
+          "to": 3
+        }
+      },
+      "identity_summary": null,
+      "reason": null,
+      "evidence": null,
+      "import_job_id": null,
+      "candidate_id": null,
+      "rule_version": null,
+      "embedding_model": null,
+      "embedding_version": null,
+      "review_policy_version": null
+    },
+    {
+      "id": "80000000-0000-0000-0000-000000000102",
+      "entity_type": "question",
+      "entity_id": "30000000-0000-0000-0000-000000000101",
+      "question_id": "30000000-0000-0000-0000-000000000101",
+      "paper_id": "20000000-0000-0000-0000-000000000101",
+      "action": "reviewed",
+      "actor_user_id": null,
+      "actor_role": null,
+      "request_id": null,
+      "trace_id": null,
+      "changes": null,
+      "identity_summary": null,
+      "reason": "S2-01 契约样本复核",
+      "evidence": {
+        "source": "manual"
+      },
+      "import_job_id": null,
+      "candidate_id": null,
+      "rule_version": null,
+      "embedding_model": null,
+      "embedding_version": null,
+      "review_policy_version": null
+    }
+  ]
+}

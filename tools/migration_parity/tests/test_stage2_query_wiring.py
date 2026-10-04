@@ -82,8 +82,10 @@ class FixtureSelectionTests(unittest.TestCase):
                          ('com.mathagent.backend.persistence.SimilarityQueriesUnboundIT', 1))
         self.assertEqual(CLASSES['PaperEditIT'],
                          ('com.mathagent.backend.application.PaperEditIT', 5))
+        self.assertEqual(CLASSES['QuestionEditIT'],
+                         ('com.mathagent.backend.application.QuestionEditIT', 12))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 19 + 10)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 19 + 10)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):
@@ -252,3 +254,54 @@ class RunWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Stage2EditWiringTests(unittest.TestCase):
+    """S2-03：stage2-edit-v1 与 questions_seed 同实现，但必须在每个分派表里独立登记。"""
+
+    PROFILE = "stage2-edit-v1"
+    SUITE = "stage2-edit.json"
+
+    def test_profile_is_wired_into_every_dispatch_table(self):
+        """env_seed、environment、java_seed、java_environment 与策略表都登记了编辑集。"""
+        from tools.migration_parity import (env_seed, environment, java_environment, java_seed,
+                                            questions_seed, test_env_policy)
+        self.assertEqual(env_seed.FIXTURE_FILES[self.PROFILE], self.SUITE)
+        self.assertIn(self.PROFILE, env_seed.QUESTIONS_PROFILES)
+        self.assertNotIn(self.PROFILE, env_seed.REVIEW_PROFILES)
+        self.assertIn(self.PROFILE, environment.SEED_PROFILES)
+        self.assertEqual(environment.REGISTERED_SUITES[self.PROFILE], (self.SUITE,))
+        self.assertEqual(java_seed.FIXTURES[self.PROFILE], self.SUITE)
+        self.assertIn(self.PROFILE, java_seed.PROFILES)
+        self.assertIn(self.PROFILE, java_environment.READBACK_PROFILES)
+        self.assertEqual(test_env_policy.PROFILE_OF_FIXTURE[self.PROFILE], "backend-tests")
+        self.assertIn(self.PROFILE, questions_seed.FIXTURE_FILES)
+        # questions_seed 承载两个 profile：默认仍是 questions-v1，编辑集必须显式指定。
+        self.assertEqual(questions_seed.fixture()["fixture_set"], "questions-v1")
+        self.assertEqual(questions_seed.fixture(self.PROFILE)["fixture_set"], self.PROFILE)
+
+    def test_edit_fixture_is_reachable_from_exactly_its_it_class(self):
+        """编辑集只由 QuestionEditIT 触达，且 SEEDS/FIXTURE_MODULES 与之一一对应。"""
+        from tools.migration_parity import test_env_policy
+        from tools.migration_parity.test_env_policy import QUESTION_EDIT_IT
+        self.assertEqual(QUESTION_EDIT_IT, frozenset({'QuestionEditIT'}))
+        self.assertEqual({test_env_policy.FIXTURES[name] for name in QUESTION_EDIT_IT},
+                         {self.PROFILE})
+        self.assertIn(self.PROFILE, adapter.SEEDS)
+        self.assertEqual(adapter.FIXTURE_MODULES[self.PROFILE], "questions_seed")
+        # 多 profile 模块的探针必须显式传 profile，否则会拿默认集误判为“已就位”。
+        self.assertIn(self.PROFILE, adapter.PROFILE_FIXTURES)
+
+    def test_edit_fixture_declares_the_write_path_grants(self):
+        """编辑写路径需要的行锁/追加/删除权限逐表登记，且不含 TRUNCATE 或 DDL。"""
+        from tools.migration_parity import test_java_database as database
+        self.assertEqual(adapter.APPLICATION_LOCK_TABLES, database.LOCK_TABLES)
+        self.assertEqual(adapter.APPLICATION_INSERT_TABLES, database.INSERT_TABLES)
+        self.assertEqual(adapter.APPLICATION_DELETE_TABLES, database.DELETE_TABLES)
+        # 行锁表：用途控制与配图产物校验；PostgreSQL 的 FOR UPDATE 需要 UPDATE 权限。
+        self.assertIn('model_purpose_controls', adapter.APPLICATION_LOCK_TABLES)
+        self.assertIn('processing_artifacts', adapter.APPLICATION_LOCK_TABLES)
+        # 内容变化删旧向量、配图替换删旧引用。
+        self.assertEqual(set(adapter.APPLICATION_DELETE_TABLES),
+                         {'question_embeddings', 'question_figure_references'})
+        self.assertIn('question_figure_references', adapter.APPLICATION_INSERT_TABLES)

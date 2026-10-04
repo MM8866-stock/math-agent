@@ -209,19 +209,25 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 
 # 行锁所需的写权限：与 Python 审核/题目读路径的 `SELECT … FOR UPDATE` 对齐。
 # `candidate_for_mutation` 锁 `import_jobs` 与 `papers`，`question_detail` 锁 `questions`；
-# 应用账号对这三张表持有 UPDATE 才与生产 owner 连接的实际加锁能力等价。
-APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions')
+# S2-03 编辑再锁 `model_purpose_controls`（用途控制）与 `processing_artifacts`（配图校验）。
+# PostgreSQL 的 `SELECT … FOR UPDATE` 需要目标表的 UPDATE 权限，因此这些表都必须有 UPDATE。
+APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
+                           'processing_artifacts')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
-# S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行，因此只放开这一张表的 INSERT。
-APPLICATION_INSERT_TABLES = ('audit_events',)
+# S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
+APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references')
+# 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
+APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references')
 
 
 def _grant_application_lock(docker, state):
-    """只给应用账号补行锁表 UPDATE；不授予 INSERT/DELETE/DDL。"""
+    """只给应用账号补被测写路径需要的行锁/追加/删除权限；不授予 TRUNCATE 与 DDL。"""
     statements = ''.join(f'GRANT UPDATE ON TABLE public.{table} TO test_java_app;\n'
                          for table in APPLICATION_LOCK_TABLES)
     statements += ''.join(f'GRANT INSERT ON TABLE public.{table} TO test_java_app;\n'
                           for table in APPLICATION_INSERT_TABLES)
+    statements += ''.join(f'GRANT DELETE ON TABLE public.{table} TO test_java_app;\n'
+                          for table in APPLICATION_DELETE_TABLES)
     _sql(docker, state, '\\connect questionbank_java_test\n' + statements)
 
 
@@ -276,18 +282,22 @@ def _seed_rpc(docker, state, credentials):
                                   json.dumps({'password': credentials['java']['password']}).encode()))
 
 
-def _seed_questions(docker, state, credentials):
-    """S2-01 题目/关联样本：owner 写入固定 UUID、关系、审计与题图后立即独立读回。"""
-    code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
-            "import psycopg2;from tools.migration_parity import questions_seed;"
-            "password=json.load(sys.stdin)['password'];"
-            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
-            "questions_seed.seed(c,Path('/test-storage'),questions_seed.fixture());c.close();"
-            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
-            "print(json.dumps(questions_seed.readback(c,Path('/test-storage'),questions_seed.fixture())));"
-            "c.close()")
-    return json.loads(docker.call(['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
-                                  json.dumps({'password': credentials['java']['password']}).encode()))
+def _question_seeder(profile):
+    """S2-01/S2-03 题目样本：owner 写入固定 UUID、关系、审计、题图与（编辑集）向量后独立读回。"""
+    def seed(docker, state, credentials):
+        code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
+                "import psycopg2;from tools.migration_parity import questions_seed;"
+                "password=json.load(sys.stdin)['password'];"
+                "fixture=questions_seed.fixture(%r);" % profile
+                + "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+                "questions_seed.seed(c,Path('/test-storage'),fixture);c.close();"
+                "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+                "print(json.dumps(questions_seed.readback(c,Path('/test-storage'),fixture)));"
+                "c.close()")
+        return json.loads(docker.call(
+            ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+            json.dumps({'password': credentials['java']['password']}).encode()))
+    return seed
 
 
 def _review_seeder(profile):
@@ -309,13 +319,16 @@ def _review_seeder(profile):
 
 
 # 夹具集合到 owner 种子的精确映射；没有映射的集合不会被任何 IT 选择带到。
-SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _seed_questions, 'stage1-rpc-v1': _seed_rpc,
+SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questions-v1'),
+         'stage2-edit-v1': _question_seeder('stage2-edit-v1'),
+         'stage1-rpc-v1': _seed_rpc,
          'stage2-review-read-v1': _review_seeder('stage2-review-read-v1'),
          'stage2-review-quarantine-v1': _review_seeder('stage2-review-quarantine-v1'),
          'stage2-review-unbound-v1': _review_seeder('stage2-review-unbound-v1')}
 
 
 FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_seed',
+                   'stage2-edit-v1': 'questions_seed',
                    'stage1-rpc-v1': 'rpc_seed',
                    'stage2-review-read-v1': 'review_seed',
                    'stage2-review-quarantine-v1': 'review_seed',
@@ -323,6 +336,8 @@ FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_see
 # 同一实现承载多个绑定前态：探针必须显式传 profile，否则会用默认集误判为“已就位”。
 REVIEW_FIXTURES = ('stage2-review-read-v1', 'stage2-review-quarantine-v1',
                    'stage2-review-unbound-v1')
+# questions_seed 默认是 questions-v1，编辑集必须显式指定，否则探针会拿只读前态比对。
+PROFILE_FIXTURES = ('stage2-edit-v1',) + REVIEW_FIXTURES
 # 只读探针：readback 通过就是该夹具已经就位；任何异常都按“未就位”处理，随后按 owner 重建。
 FIXTURE_PROBE = """
 import json, sys
@@ -378,7 +393,7 @@ def _probe_fixture(docker, state, credentials, fixture):
     module = FIXTURE_MODULES[fixture]
     if fixture == 'stage1-rpc-v1':
         arguments = ", module.fixture()"
-    elif fixture in REVIEW_FIXTURES:
+    elif fixture in PROFILE_FIXTURES:
         arguments = ", Path('/test-storage'), module.fixture(%r)" % fixture
     else:
         arguments = ", Path('/test-storage'), module.fixture()"

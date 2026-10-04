@@ -16,9 +16,12 @@ from tools.migration_parity.model import ToolError
 DATABASE = "questionbank_parity"
 # 版本化样本集合及其固定文件名；默认集仍是 papers.json。
 # S2-02 的三份审核读取夹具共用 review_seed，只在容器内按 profile 选择。
+# S2-03 的编辑夹具与 questions-v1 共用 questions_seed，后者的前态上追加正式题旧向量行。
+QUESTIONS_PROFILES = ("questions-v1", "stage2-edit-v1")
 REVIEW_PROFILES = ("stage2-review-read-v1", "stage2-review-quarantine-v1",
                    "stage2-review-unbound-v1")
 FIXTURE_FILES = {"questions-v1": "questions.json",
+                 "stage2-edit-v1": "stage2-edit.json",
                  "stage2-review-read-v1": "stage2-review-read.json",
                  "stage2-review-quarantine-v1": "stage2-review-quarantine.json",
                  "stage2-review-unbound-v1": "stage2-review-unbound.json"}
@@ -128,7 +131,7 @@ def seed(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') == 'stage1-rpc-v1':
         from .rpc_seed import seed as seed_rpc
         return seed_rpc(connection, fixture)
-    if type(fixture) is dict and fixture.get('fixture_set') == 'questions-v1':
+    if type(fixture) is dict and fixture.get('fixture_set') in QUESTIONS_PROFILES:
         from .questions_seed import seed as seed_questions
         return seed_questions(connection, storage, fixture)
     if type(fixture) is dict and fixture.get('fixture_set') in REVIEW_PROFILES:
@@ -207,7 +210,7 @@ def readback(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') == 'stage1-rpc-v1':
         from .rpc_seed import readback as readback_rpc
         return readback_rpc(connection, fixture)
-    if type(fixture) is dict and fixture.get('fixture_set') == 'questions-v1':
+    if type(fixture) is dict and fixture.get('fixture_set') in QUESTIONS_PROFILES:
         from .questions_seed import readback as readback_questions
         return readback_questions(connection, storage, fixture)
     if type(fixture) is dict and fixture.get('fixture_set') in REVIEW_PROFILES:
@@ -389,7 +392,7 @@ def readback(connection, storage: Path, fixture: dict) -> dict:
 def main(argv: list[str] | None = None) -> int:
     """按 seed/readback 与 profile 参数载入夹具并执行，失败只输出固定错误码并返回 2。"""
     args = sys.argv[1:] if argv is None else argv
-    profiles = ("papers-read-v2", "stage1-rpc-v1", "questions-v1",
+    profiles = ("papers-read-v2", "stage1-rpc-v1", *QUESTIONS_PROFILES,
                 "stage2-review-read-v1", "stage2-review-quarantine-v1",
                 "stage2-review-unbound-v1")
     allowed = [["seed"], ["readback"]] + [[command, profile] for profile in profiles

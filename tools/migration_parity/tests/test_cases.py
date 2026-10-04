@@ -52,7 +52,8 @@ class CaseCatalogTests(unittest.TestCase):
         scopes = json.loads((ROOT / "requests/scopes.json").read_bytes())
         self.assertEqual(set(scopes),
                          {"python-smoke-v1", "stage1-read-v1", "stage1-rpc-v1", "stage1-rpc-v2",
-                          "stage2-query-v1", "stage2-review-read-v1",
+                          "stage2-query-v1", "stage2-edit-v1",
+                          "stage2-review-read-v1",
                           "stage2-review-quarantine-v1", "stage2-review-unbound-v1"})
         scope = scopes["python-smoke-v1"]
         self.assertEqual(scope["scope_id"], "python-smoke-v1")
@@ -557,6 +558,97 @@ class Stage2QueryContractTests(unittest.TestCase):
                               "56a4e693717b01c44ba5b85ef4ab73cc386815b3e98b9d878b6927cb26a39759"),
                              ("requests/stage2-query.json",
                               "5f83f9d61336a78430091447257c4dc7342d8361088b378c06f371fc0fb510d2")):
+            with self.subTest(name=name):
+                self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest)
+        self.assertEqual(expected_pairs(self.scope), {("python", case_id)
+                                                      for case_id in self.scope["case_ids"]})
+
+
+class Stage2EditContractTests(unittest.TestCase):
+    """S2-03：stage2-edit-v1 样本、scope 注册与逐 case 同一前态。"""
+
+    PROFILE = "stage2-edit-v1"
+
+    def setUp(self) -> None:
+        """加载 stage2-edit 的 scope、套件与夹具。"""
+        requests = ROOT / "requests"
+        self.scopes = json.loads((requests / "scopes.json").read_bytes())
+        self.suite = load_suite((requests / "stage2-edit.json").read_bytes())
+        self.scope = self.scopes[self.PROFILE]
+        self.fixture = json.loads((ROOT / "fixtures" / "stage2-edit.json").read_bytes())
+
+    def test_scope_registers_the_two_full_capability_ids(self) -> None:
+        """stage2-edit scope 登记 papers-04 与 questions-03 两个完整能力 id。"""
+        self.assertEqual(self.scope["scope_id"], self.PROFILE)
+        self.assertEqual(self.scope["suite"], "stage2-edit.json")
+        self.assertEqual(self.scope["targets"], ["python"])
+        self.assertIs(self.scope["claims_full_dual"], False)
+        self.assertEqual(self.scope["case_ids"], [case["case_id"] for case in self.suite["cases"]])
+        self.assertEqual(sorted(self.scope["required_capabilities"]),
+                         ["papers-04", "questions-03"])
+        self.assertEqual(set(self.scope["required_capabilities"]),
+                         {capability for case in self.suite["cases"]
+                          for capability in case["capability_ids"]})
+        self.assertEqual(self.suite["contract_revision"], self.PROFILE)
+        self.assertEqual(self.suite["fixture_set"], self.PROFILE)
+        self.assertEqual(self.suite["dependency_profile"], "none-v1")
+
+    def test_every_case_restores_the_same_registered_fixture_state(self) -> None:
+        """一个 fixture_set 只对应一个登记 suite，且每 case 独立准备、不依赖上一 case 的写入。"""
+        requests = ROOT / "requests"
+        declaring = [path.name for path in sorted(requests.glob("*.json"))
+                     if path.name != "scopes.json"
+                     and load_suite(path.read_bytes()).get("fixture_set") == self.PROFILE]
+        self.assertEqual(declaring, ["stage2-edit.json"])
+        self.assertIn(self.PROFILE, environment.SEED_PROFILES)
+        self.assertEqual(environment.REGISTERED_SUITES[self.PROFILE], ("stage2-edit.json",))
+        command = environment._seed_command(self.PROFILE)
+        self.assertEqual(command[-2:], ("seed", self.PROFILE))
+        self.assertIn("tools.migration_parity.env_seed", command)
+        for case in self.suite["cases"]:
+            with self.subTest(case_id=case["case_id"]):
+                self.assertEqual(case["isolation"], "fresh_fixture")
+                self.assertEqual(case["unit"], "B")
+                self.assertEqual(case["coverage_class"], "dual")
+                suite, registered = environment._prepared_case(
+                    requests / "stage2-edit.json", case["case_id"])
+                self.assertEqual(suite, self.suite)
+                self.assertEqual(registered, case)
+
+    def test_fixture_pins_editable_rows_embeddings_and_figure_roles(self) -> None:
+        """夹具固定可编辑行、旧向量行与题图角色，写场景彼此不共用同一行。"""
+        fixture = self.fixture
+        self.assertEqual(fixture["fixture_set"], self.PROFILE)
+        questions = fixture["questions"]
+        self.assertEqual(len(questions), 5)
+        self.assertTrue(all(question["version"] == 1 for question in questions))
+        self.assertTrue(all(question["quality_status"] == "active" for question in questions))
+        self.assertTrue(questions[0]["stem_text"].startswith("3."))
+        embeddings = fixture["embeddings"]
+        self.assertEqual(len(embeddings), 2)
+        self.assertEqual({row["embedding_dimension"] for row in embeddings}, {1024})
+        self.assertEqual({row["candidate_id"] for row in embeddings}, {None})
+        self.assertEqual(len({row["question_id"] for row in embeddings}), 2)
+        self.assertLessEqual({row["question_id"] for row in embeddings},
+                             {question["id"] for question in questions})
+        references = fixture["figure_references"]
+        self.assertEqual([row["role"] for row in references],
+                         ["stem", "solution", None] * 2)
+        self.assertEqual(len({row["question_id"] for row in references}), 2)
+        expected = questions_seed._expected(fixture)
+        self.assertEqual(len(expected["question_embeddings"]), 2)
+        # 题图产物必须挂在 image/* 的文件行上，否则配图校验会拒绝所有引用。
+        self.assertEqual([row["mime_type"] for row in expected["files"]],
+                         ["application/pdf", "image/png"])
+        self.assertEqual({row["file_id"] for row in expected["processing_artifacts"]},
+                         {fixture["image_file"]["id"]})
+
+    def test_versioned_fixture_and_suite_bytes_are_pinned(self) -> None:
+        """样本或请求文件被改写时必须同步更新本测试，避免静默改变共同基线。"""
+        for name, digest in (("fixtures/stage2-edit.json",
+                              "034e4eee667025cb58181c28fa3499a2893a38f17b1c96ed199e4b3e257053a2"),
+                             ("requests/stage2-edit.json",
+                              "45e0755b726c5d898c9a07e0757271ca9482e897b762be873c7be32cd60a6569")):
             with self.subTest(name=name):
                 self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest)
         self.assertEqual(expected_pairs(self.scope), {("python", case_id)

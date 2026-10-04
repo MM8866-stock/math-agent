@@ -53,18 +53,27 @@ class ProvisionPolicyTests(unittest.TestCase):
         self.assertIn(f"CREATE ROLE test_java_app LOGIN PASSWORD '{self.credentials['java_app']['password']}'", sql)
 
     def test_lock_grant_targets_exactly_the_lock_tables(self):
-        """行锁授权只针对审核与题目读路径真实加锁的那几张表。"""
+        """行锁授权只针对审核、题目读与编辑写路径真实加锁的那几张表。"""
         adapter._grant_application_lock(self.docker, self.state)
         sql = _sql_calls(self.docker)[0]
         self.assertEqual(
             sql.count('GRANT'),
-            len(adapter.APPLICATION_LOCK_TABLES) + len(adapter.APPLICATION_INSERT_TABLES))
+            len(adapter.APPLICATION_LOCK_TABLES) + len(adapter.APPLICATION_INSERT_TABLES)
+            + len(adapter.APPLICATION_DELETE_TABLES))
         for table in adapter.APPLICATION_LOCK_TABLES:
             self.assertIn(f'GRANT UPDATE ON TABLE public.{table} TO test_java_app;', sql)
         for table in adapter.APPLICATION_INSERT_TABLES:
             self.assertIn(f'GRANT INSERT ON TABLE public.{table} TO test_java_app;', sql)
+        for table in adapter.APPLICATION_DELETE_TABLES:
+            self.assertIn(f'GRANT DELETE ON TABLE public.{table} TO test_java_app;', sql)
+        # TRUNCATE 与 DDL 一律不出现在增量授权里。
+        self.assertNotIn('TRUNCATE', sql)
+        self.assertNotIn('GRANT ALL', sql)
         self.assertIn('\\connect questionbank_java_test', sql)
+        # 授权集合必须与独立读回侧的期望逐表一致，不一致时读回会失败而不是静默放宽。
         self.assertEqual(adapter.APPLICATION_LOCK_TABLES, database.LOCK_TABLES)
+        self.assertEqual(adapter.APPLICATION_INSERT_TABLES, database.INSERT_TABLES)
+        self.assertEqual(adapter.APPLICATION_DELETE_TABLES, database.DELETE_TABLES)
 
     def test_read_only_role_grants_stay_select_only(self):
         """只读角色的授权语句只含 SELECT 与连接类权限。"""

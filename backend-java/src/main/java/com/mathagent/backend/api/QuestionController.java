@@ -3,13 +3,17 @@
  */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
 import com.mathagent.backend.persistence.QuestionQueries;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -29,10 +33,23 @@ public class QuestionController {
   private static final List<String> QUALITY_STATUSES = List.of("active", "provisional");
 
   private final QuestionQueryService questions;
+  private final QuestionEditService questionEdits;
 
-  /** 注入题目查询服务。 */
-  public QuestionController(QuestionQueryService questions) {
+  /** 注入题目查询服务与编辑服务。 */
+  public QuestionController(QuestionQueryService questions, QuestionEditService questionEdits) {
     this.questions = questions;
+    this.questionEdits = questionEdits;
+  }
+
+  /**
+   * 按乐观锁更新正式题：先锁向量用途控制，再锁题目行并校验 version。
+   *
+   * <p>响应是更新后的题目详情；内容字段变化时旧向量行已在同一事务内删除，重算任务属阶段 3。
+   */
+  @PatchMapping("/questions/{question_id}")
+  public QuestionDto.Detail patch(
+      @PathVariable("question_id") String questionId, @RequestBody Map<String, Object> body) {
+    return questionEdits.update(UuidParameter.parse(questionId, "question_id"), body).value();
   }
 
   /** 题目列表：解析分页、关键词与枚举筛选参数后交给服务层。 */

@@ -5,20 +5,27 @@
 两条同一时间不同 id 的审计记录。readback 在新连接上核对 UUID、原文、行数与版本。
 """
 
+import base64
+import contextlib
 import hashlib
 import json
 import os
 import re
+import struct
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import env_seed
 from .format import canonical_bytes
 from .model import ToolError
 
 PROFILE = "questions-v1"
-FIXTURE = "questions.json"
+# 一个实现承载两个 profile：questions-v1 是只读查询前态；stage2-edit-v1 在同一前态上
+# 追加正式题的旧向量行，供版本化编辑切片复用。默认集仍是 questions-v1。
+FIXTURE_FILES = {"questions-v1": "questions.json", "stage2-edit-v1": "stage2-edit.json"}
+PROFILES = tuple(FIXTURE_FILES)
+FIXTURE = FIXTURE_FILES[PROFILE]
 IDENTITIES = (
     ("questionbank_parity", "postgres"),
     ("questionbank_parity", "parity_java_read"),
@@ -43,12 +50,24 @@ AUDIT_KEYS = {"id", "entity_type", "entity_id", "question_id", "paper_id", "acti
               "actor_role", "request_id", "trace_id", "changes", "identity_summary", "reason",
               "evidence", "import_job_id", "candidate_id", "rule_version", "embedding_model",
               "embedding_version", "review_policy_version"}
+EMBEDDING_KEYS = {"id", "question_id", "candidate_id", "embedding_model", "embedding_dimension",
+                  "output_dtype", "embedding_version", "content_hash", "coordinates", "created_at"}
+EMBEDDING_DIMENSION = 1024
 ROLES = ["stem", "solution", None]
 EMPTY_TABLES = ("files", "import_batches", "import_jobs", "papers", "questions", "paper_questions",
                 "question_figure_references", "processing_artifacts", "audit_events")
 SIDE_EFFECT_TABLES = ("question_embeddings", "question_candidates")
+# questions-v1 不写向量行，question_embeddings 是必须为空的副作用表；stage2-edit-v1 的
+# question_embeddings 是样本行（2 行），只有 question_candidates 仍需断言为空。
+EMPTY_SIDE_EFFECT_TABLES = {"questions-v1": SIDE_EFFECT_TABLES,
+                            "stage2-edit-v1": ("question_candidates",)}
+# reset/truncate 的并集：两个 profile 拥有的全部表，避免新增 profile 时漏表。
+RESET_TABLES = tuple(dict.fromkeys(EMPTY_TABLES + SIDE_EFFECT_TABLES))
 
 FILE_INSERT = env_seed.FILE_INSERT
+IMAGE_FILE_INSERT = ("INSERT INTO files (id, storage_key, original_filename, mime_type,"
+                     " size_bytes, sha256, file_type, created_at)"
+                     " VALUES (%s,%s,%s,'image/png',%s,%s,'question_figure',%s)")
 BATCH_INSERT = ("INSERT INTO import_batches(id,created_by,source,input_payload,created_at,updated_at) "
                 "VALUES (%s,%s,%s,'{}',%s,%s)")
 PAPER_INSERT = ("INSERT INTO papers(id,paper_title,source_provider,subject,standard_file_id,content_hash,"
@@ -73,19 +92,68 @@ AUDIT_INSERT = ("INSERT INTO audit_events(id,entity_type,entity_id,question_id,p
                 "import_job_id,candidate_id,rule_version,embedding_model,embedding_version,"
                 "review_policy_version,created_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)")
+EMBEDDING_INSERT = ("INSERT INTO question_embeddings(id,question_id,candidate_id,embedding_model,"
+                    "embedding_dimension,output_dtype,embedding_version,content_hash,embedding,"
+                    "created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::vector,%s)")
+
+# 1×1 PNG：题图产物的文件行必须是 image/*，且字节要可复现。
+_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
 
-def fixture() -> dict:
-    """读取 questions-v1 固定夹具的 JSON。"""
-    return json.loads((Path(__file__).parent / "fixtures" / FIXTURE).read_text(encoding="utf-8"))
+def build_png() -> bytes:
+    """返回固定的 1×1 PNG 字节，供题图产物的文件行使用。"""
+    return _PNG
 
 
-def checked(value):
-    """只接受与版本化文件逐字节一致的样本；结构错误同样拒绝。"""
-    if value != fixture():
+def write_aux_file(storage, key: str, data: bytes):
+    """在专属 storage 内写附加文件。
+
+    {@code env_seed._location} 只接受那一个标准 PDF key，因此这里按同样的规则（禁止越界、符号链接与覆写）单独实现。
+    """
+    storage = Path(storage).absolute()
+    parts = PurePosixPath(key).parts
+    if not parts or ".." in parts or not storage.is_dir() or storage.resolve() != storage:
+        raise ToolError("UNSAFE_STORAGE_PATH")
+    root = storage.resolve()
+    parent = root / parts[0]
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.is_symlink() or parent.resolve() != root / parts[0] or not parent.is_dir():
+        raise ToolError("UNSAFE_STORAGE_PATH")
+    target = root.joinpath(*parts)
+    if len(parts) > 1:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target.is_symlink() or target.exists():
+        raise ToolError("UNSAFE_STORAGE_PATH")
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600),
+                   "wb") as output:
+        output.write(data)
+    return target
+
+
+def _profile(value):
+    """从样本自身的 fixture_set 取 profile；未知或非样本一律 fail-closed。"""
+    if type(value) is not dict or value.get("fixture_set") not in FIXTURE_FILES:
+        raise ToolError("INVALID_FIXTURE")
+    return value["fixture_set"]
+
+
+def fixture(profile: str = PROFILE) -> dict:
+    """读取指定 profile 的固定夹具 JSON。"""
+    if profile not in FIXTURE_FILES:
+        raise ToolError("INVALID_FIXTURE")
+    path = Path(__file__).parent / "fixtures" / FIXTURE_FILES[profile]
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def checked(value, profile: str = PROFILE):
+    """只接受与指定 profile 版本化文件逐字节一致的样本；结构错误同样拒绝。"""
+    if type(value) is not dict or profile not in FIXTURE_FILES or value.get("fixture_set") != profile:
+        raise ToolError("INVALID_FIXTURE")
+    if value != fixture(profile):
         raise ToolError("INVALID_FIXTURE")
     try:
-        _validate(value)
+        _validate(value, profile)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         raise ToolError("INVALID_FIXTURE") from None
     return value
@@ -101,8 +169,13 @@ def _stamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def _validate(value) -> None:
-    if type(value) is not dict or set(value) != KEYS or value["fixture_set"] != PROFILE:
+def _validate(value, profile: str = PROFILE) -> None:
+    if type(value) is not dict or value["fixture_set"] != profile:
+        raise ToolError("INVALID_FIXTURE")
+    # 公共键集合；stage2-edit-v1 追加向量行与题图产物的图片文件行。
+    extra = {"embeddings", "image_file"} if profile == "stage2-edit-v1" else set()
+    keys = KEYS | extra
+    if set(value) != keys:
         raise ToolError("INVALID_FIXTURE")
     created, audit_created = _stamp(value["created_at"]), _stamp(value["audit_created_at"])
     if audit_created <= created:
@@ -113,13 +186,21 @@ def _validate(value) -> None:
         raise ToolError("INVALID_FIXTURE")
     if type(batch) is not dict or set(batch) != BATCH_KEYS or batch["source"] != "local_upload":
         raise ToolError("INVALID_FIXTURE")
+    if profile == "stage2-edit-v1":
+        # 题图产物必须指向 image/* 的文件行；questions-v1 的单文件是标准 PDF，不能用于配图写入。
+        image_file = value["image_file"]
+        if (type(image_file) is not dict or set(image_file) != FILE_KEYS
+                or image_file["storage_key"] == file["storage_key"]
+                or image_file["filename"] == file["filename"]):
+            raise ToolError("INVALID_FIXTURE")
     if (type(job) is not dict or set(job) != JOB_KEYS or job["job_type"] != "initial_import"
             or job["status"] != "succeeded" or job["stage"] != "embedding"):
         raise ToolError("INVALID_FIXTURE")
     _stamp(job["started_at"]), _stamp(job["finished_at"])
     papers, questions = value["papers"], value["questions"]
+    expected_questions = 5 if profile == "stage2-edit-v1" else 2
     if (type(papers) is not list or len(papers) != 3
-            or type(questions) is not list or len(questions) != 2):
+            or type(questions) is not list or len(questions) != expected_questions):
         raise ToolError("INVALID_FIXTURE")
     if [paper["exam_year"] for paper in papers] != [2025, 2025, None]:
         raise ToolError("INVALID_FIXTURE")
@@ -152,7 +233,16 @@ def _validate(value) -> None:
             type(item) is not dict or set(item) != ARTIFACT_KEYS for item in artifacts):
         raise ToolError("INVALID_FIXTURE")
     references = value["figure_references"]
-    if (type(references) is not list or len(references) != 3
+    if profile == "stage2-edit-v1":
+        # 6 条引用分两组覆盖 Q1 与 Q5，各按 stem/solution/NULL 的 position 0/1/2 排列。
+        if (type(references) is not list or len(references) != 6
+                or [item["role"] for item in references] != ROLES * 2
+                or [item["position"] for item in references] != [0, 1, 2, 0, 1, 2]
+                or any(type(item) is not dict or set(item) != REFERENCE_KEYS for item in references)
+                or [item["question_id"] for item in references[:3]] != [questions[0]["id"]] * 3
+                or [item["question_id"] for item in references[3:]] != [questions[4]["id"]] * 3):
+            raise ToolError("INVALID_FIXTURE")
+    elif (type(references) is not list or len(references) != 3
             or [item["role"] for item in references] != ROLES
             or [item["position"] for item in references] != [0, 1, 2]
             or any(type(item) is not dict or set(item) != REFERENCE_KEYS for item in references)
@@ -170,12 +260,69 @@ def _validate(value) -> None:
     if len({(item["artifact_type"], item["artifact_version"]) for item in artifacts}) != len(artifacts):
         raise ToolError("INVALID_FIXTURE")
     ids = [file["id"], batch["id"], job["id"]]
+    if profile == "stage2-edit-v1":
+        ids.append(value["image_file"]["id"])
     ids += [paper["id"] for paper in papers] + [paper["relation"]["id"] for paper in papers]
     ids += [question["id"] for question in questions]
     ids += [item["id"] for item in artifacts] + [item["id"] for item in events]
+    if profile == "stage2-edit-v1":
+        ids += [embedding["id"] for embedding in value["embeddings"]]
     parsed = [str(uuid.UUID(item)) for item in ids]
     if len(set(parsed)) != len(parsed):
         raise ToolError("INVALID_FIXTURE")
+    if profile == "stage2-edit-v1":
+        _validate_embeddings(value, {question["id"] for question in questions})
+
+
+def _validate_embeddings(value, question_ids) -> None:
+    """校验 stage2-edit-v1 的旧向量行：维度、稀疏坐标、指向存在的题目且无候选。"""
+    embeddings = value["embeddings"]
+    if type(embeddings) is not list or len(embeddings) != 2:
+        raise ToolError("INVALID_FIXTURE")
+    for embedding in embeddings:
+        if type(embedding) is not dict or set(embedding) != EMBEDDING_KEYS:
+            raise ToolError("INVALID_FIXTURE")
+        if (embedding["question_id"] not in question_ids or embedding["candidate_id"] is not None
+                or embedding["embedding_dimension"] != EMBEDDING_DIMENSION
+                or embedding["output_dtype"] != "float"
+                or not embedding["embedding_model"] or not embedding["embedding_version"]
+                or re.fullmatch(r"[0-9a-f]{64}", embedding["content_hash"]) is None):
+            raise ToolError("INVALID_FIXTURE")
+        _vector(embedding["coordinates"])
+        _stamp(embedding["created_at"])
+
+
+def _vector(coordinates) -> list:
+    """把 [[index, value], ...] 展开成 1024 维向量；索引必须唯一且在维度内。"""
+    values = [0.0] * EMBEDDING_DIMENSION
+    seen = set()
+    if type(coordinates) is not list:
+        raise ToolError("INVALID_FIXTURE")
+    for pair in coordinates:
+        if type(pair) is not list or len(pair) != 2:
+            raise ToolError("INVALID_FIXTURE")
+        index, value = pair
+        if (type(index) is not int or not 0 <= index < EMBEDDING_DIMENSION or index in seen
+                or type(value) not in (int, float) or isinstance(value, bool)):
+            raise ToolError("INVALID_FIXTURE")
+        seen.add(index)
+        values[index] = float(value)
+    return values
+
+
+def _number(value) -> str:
+    """按 pgvector 的最短十进制（float4）输出单个分量，如 0.0→0、1.0→1、0.5→0.5。"""
+    rounded = struct.unpack("<f", struct.pack("<f", float(value)))[0]
+    for precision in range(1, 10):
+        text = f"{rounded:.{precision}g}"
+        if struct.unpack("<f", struct.pack("<f", float(text)))[0] == rounded:
+            return text
+    return repr(rounded)
+
+
+def vector_literal(coordinates) -> str:
+    """pgvector 文本字面量；调用方负责 ::vector 转换，与 embedding::text 逐字符一致。"""
+    return "[" + ",".join(_number(item) for item in _vector(coordinates)) + "]"
 
 
 def identity(cursor) -> None:
@@ -192,13 +339,15 @@ def _json(value):
 
 def seed(connection, storage, value) -> dict:
     """校验夹具后在空库按外键顺序写入文件、批次、论文、题目与审计行。"""
-    value = checked(value)
+    profile = _profile(value)
+    value = checked(value, profile)
     file, batch, job = value["file"], value["import_batch"], value["job"]
     papers, questions = value["papers"], value["questions"]
+    # 题图产物挂在图片文件行上；questions-v1 没有该行，沿用标准 PDF。
+    artifact_file_id = (value["image_file"]["id"] if "image_file" in value else file["id"])
     pdf = env_seed.build_pdf()
     digest = hashlib.sha256(pdf).hexdigest()
-    created_file = False
-    path = None
+    created_files = []
     try:
         with connection.cursor() as cursor:
             identity(cursor)
@@ -211,10 +360,19 @@ def seed(connection, storage, value) -> dict:
             path = env_seed._location(storage, file["storage_key"], create_parent=True)
             with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600),
                            "wb") as output:
-                created_file = True
+                created_files.append(path)
                 output.write(pdf)
             cursor.execute(FILE_INSERT, (file["id"], file["storage_key"], file["filename"],
                                          len(pdf), digest, value["created_at"]))
+            image_file = value.get("image_file")
+            if image_file is not None:
+                # 题图产物的文件行：mime 必须是 image/*，否则配图校验会拒绝所有引用。
+                png = build_png()
+                image_path = write_aux_file(storage, image_file["storage_key"], png)
+                created_files.append(image_path)
+                cursor.execute(IMAGE_FILE_INSERT, (
+                    image_file["id"], image_file["storage_key"], image_file["filename"], len(png),
+                    hashlib.sha256(png).hexdigest(), value["created_at"]))
             cursor.execute(BATCH_INSERT, (batch["id"], batch["created_by"], batch["source"],
                                           value["created_at"], value["created_at"]))
             for paper in papers:
@@ -247,7 +405,7 @@ def seed(connection, storage, value) -> dict:
                     relation["question_no"], relation["linked_by_job_id"], paper["created_at"]))
             for artifact in value["artifacts"]:
                 cursor.execute(ARTIFACT_INSERT, (
-                    artifact["id"], job["id"], file["id"], artifact["stage"],
+                    artifact["id"], job["id"], artifact_file_id, artifact["stage"],
                     artifact["artifact_type"], artifact["artifact_version"], artifact["checksum"],
                     _json(artifact["metadata"]), value["created_at"]))
             for reference in value["figure_references"]:
@@ -263,11 +421,21 @@ def seed(connection, storage, value) -> dict:
                     event["import_job_id"], event["candidate_id"], event["rule_version"],
                     event["embedding_model"], event["embedding_version"],
                     event["review_policy_version"], value["audit_created_at"]))
+            if profile == "stage2-edit-v1":
+                # 正式题的旧向量行：题目已写入，按 ::vector 文本字面量入库。
+                for embedding in value["embeddings"]:
+                    cursor.execute(EMBEDDING_INSERT, (
+                        embedding["id"], embedding["question_id"], embedding["candidate_id"],
+                        embedding["embedding_model"], embedding["embedding_dimension"],
+                        embedding["output_dtype"], embedding["embedding_version"],
+                        embedding["content_hash"], vector_literal(embedding["coordinates"]),
+                        embedding["created_at"]))
         connection.commit()
     except Exception:
         connection.rollback()
-        if created_file:
-            path.unlink()
+        for created in created_files:
+            with contextlib.suppress(OSError):
+                created.unlink()
         raise
     return {"status": "ok"}
 
@@ -282,11 +450,21 @@ def _expected(value):
     papers, questions = value["papers"], value["questions"]
     pdf = env_seed.build_pdf()
     digest = hashlib.sha256(pdf).hexdigest()
+    png = build_png()
+    files = [{"id": file["id"], "storage_key": file["storage_key"],
+              "original_filename": file["filename"], "mime_type": "application/pdf",
+              "size_bytes": len(pdf), "sha256": digest, "file_type": "standard_pdf",
+              "created_at": value["created_at"]}]
+    artifact_file_id = file["id"]
+    if "image_file" in value:
+        image_file = value["image_file"]
+        files.append({"id": image_file["id"], "storage_key": image_file["storage_key"],
+                      "original_filename": image_file["filename"], "mime_type": "image/png",
+                      "size_bytes": len(png), "sha256": hashlib.sha256(png).hexdigest(),
+                      "file_type": "question_figure", "created_at": value["created_at"]})
+        artifact_file_id = image_file["id"]
     return {
-        "files": [{"id": file["id"], "storage_key": file["storage_key"],
-                   "original_filename": file["filename"], "mime_type": "application/pdf",
-                   "size_bytes": len(pdf), "sha256": digest, "file_type": "standard_pdf",
-                   "created_at": value["created_at"]}],
+        "files": files,
         "import_batches": [{"id": batch["id"], "created_by": batch["created_by"],
                             "source": batch["source"], "input_payload": {},
                             "created_at": value["created_at"],
@@ -317,12 +495,17 @@ def _expected(value):
                              "markdown_span": None, "block_ids": None, "source_evidence": None,
                              "linked_by_job_id": paper["relation"]["linked_by_job_id"],
                              "created_at": paper["created_at"]} for paper in papers],
-        "processing_artifacts": [{**artifact, "import_job_id": job["id"], "file_id": file["id"],
+        "processing_artifacts": [{**artifact, "import_job_id": job["id"],
+                                  "file_id": artifact_file_id,
                                   "created_at": value["created_at"]}
                                  for artifact in value["artifacts"]],
         "question_figure_references": list(value["figure_references"]),
         "audit_events": [{**event, "created_at": value["audit_created_at"]}
                          for event in value["audit_events"]],
+        "question_embeddings": [
+            {**{key: embedding[key] for key in embedding if key != "coordinates"},
+             "embedding": vector_literal(embedding["coordinates"])}
+            for embedding in value.get("embeddings", [])],
     }
 
 
@@ -392,11 +575,26 @@ _SELECTS = {
                       "review_policy_version", "created_at"), ("created_at",)),
 }
 
+# stage2-edit-v1 的旧向量行投影。刻意不并入 _SELECTS：questions-v1 不写向量，把它并进去会改变
+# 该 profile 的 readback 事实集，进而改动已批准的 stage2-query-v1 夹具指纹。
+EMBEDDING_SELECT = (
+    "SELECT id::text, question_id::text, candidate_id::text, embedding_model, "
+    "embedding_dimension, output_dtype, embedding_version, content_hash, embedding::text, "
+    "created_at FROM question_embeddings ORDER BY id::text",
+    ("id", "question_id", "candidate_id", "embedding_model", "embedding_dimension",
+     "output_dtype", "embedding_version", "content_hash", "embedding", "created_at"),
+    ("created_at",))
+
 
 def readback(connection, storage, value) -> dict:
     """新连接上的独立 SELECT 与读盘；只有实际值进入指纹。"""
-    value = checked(value)
+    profile = _profile(value)
+    value = checked(value, profile)
     expected = _expected(value)
+    empty_side_effects = EMPTY_SIDE_EFFECT_TABLES[profile]
+    selects = dict(_SELECTS)
+    if "embeddings" in value:
+        selects["question_embeddings"] = EMBEDDING_SELECT
     with connection.cursor() as cursor:
         identity(cursor)
         cursor.execute("SELECT version_num FROM alembic_version ORDER BY version_num")
@@ -405,7 +603,7 @@ def readback(connection, storage, value) -> dict:
                 or len(set(heads)) != len(heads)):
             raise ToolError("INVALID_SCHEMA_HEADS")
         tables = {}
-        for name, (sql, keys, times) in _SELECTS.items():
+        for name, (sql, keys, times) in selects.items():
             cursor.execute(sql)
             rows = [dict(zip(keys, row)) for row in cursor.fetchall()]
             for row in rows:
@@ -415,12 +613,16 @@ def readback(connection, storage, value) -> dict:
                 raise ToolError("SAMPLE_MISMATCH")
             tables[name] = rows
         counts = {}
-        for name in EMPTY_TABLES + SIDE_EFFECT_TABLES:
+        for name in RESET_TABLES:
             cursor.execute(f"SELECT count(*) FROM {name}")
             counts[name] = cursor.fetchone()[0]
         if any(counts[name] != len(expected[name]) for name in EMPTY_TABLES):
             raise ToolError("SAMPLE_MISMATCH")
-        if any(counts[name] != 0 for name in SIDE_EFFECT_TABLES):
+        # 该 profile 必须为空的副作用表；stage2-edit-v1 的向量行是样本行，改按行数核对。
+        if any(counts[name] != 0 for name in empty_side_effects):
+            raise ToolError("SAMPLE_MISMATCH")
+        if any(counts[name] != len(expected[name]) for name in SIDE_EFFECT_TABLES
+               if name not in empty_side_effects):
             raise ToolError("SAMPLE_MISMATCH")
         cursor.execute("SELECT count(*) FROM questions WHERE stem_tsv IS NULL")
         generated = cursor.fetchone()[0]

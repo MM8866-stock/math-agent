@@ -1,0 +1,618 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-edit-v1",
+  "fixture_set": "stage2-edit-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "B-question-edit-001",
+      "unit": "B",
+      "capability_ids": [
+        "questions-03"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "questions-03: 正文变更递增版本并重算指纹；旧版本再次提交得 409 且无副作用",
+      "steps": [
+        {
+          "step_id": "before",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 1,
+              "$.stem_text": "13、求 1+1 的值。",
+              "$.content_fingerprint": "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+            }
+          },
+          "capture": {
+            "initial_version": {
+              "path": "$.version",
+              "type": "integer"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "patch",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": {
+                  "$var": "initial_version"
+                },
+                "stem_text": "求 1+1 与 1+2 的值。"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.id": "30000000-0000-0000-0000-000000000104",
+              "$.version": 2,
+              "$.stem_text": "求 1+1 与 1+2 的值。",
+              "$.content_fingerprint": "44ae7307a8c63947ff07622da5267528765fb27c04f4da82570219bae016fd44",
+              "$.answer_text": "2。",
+              "$.paper_count": 0
+            },
+            "assertions": [
+              {
+                "op": "iso8601",
+                "path": "$.updated_at"
+              }
+            ]
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "read",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.stem_text": "求 1+1 与 1+2 的值。"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "conflict",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": {
+                  "$var": "initial_version"
+                },
+                "stem_text": "不应写入"
+              }
+            }
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT",
+              "$.error.message": "Question version conflict"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "unchanged",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000104",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.stem_text": "求 1+1 与 1+2 的值。"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-question-edit-null-001",
+      "unit": "B",
+      "capability_ids": [
+        "questions-03"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "questions-03: 显式 null 清空字段，缺失字段保持原值（三态语义）",
+      "steps": [
+        {
+          "step_id": "before",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000103",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 1,
+              "$.answer_text": "4。",
+              "$.solution_text": "代入 x=2 得 4。"
+            }
+          },
+          "capture": {
+            "initial_version": {
+              "path": "$.version",
+              "type": "integer"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "patch",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000103",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": {
+                  "$var": "initial_version"
+                },
+                "answer_text": null
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.answer_text": null,
+              "$.solution_text": "代入 x=2 得 4。"
+            },
+            "assertions": [
+              {
+                "op": "type",
+                "path": "$.answer_text",
+                "value": "null"
+              }
+            ]
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "read",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000103",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.answer_text": null,
+              "$.solution_text": "代入 x=2 得 4。"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-question-edit-figures-001",
+      "unit": "B",
+      "capability_ids": [
+        "questions-03"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "questions-03: 只改题图角色不失效向量，内容指纹保持原值",
+      "steps": [
+        {
+          "step_id": "patch",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000105",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": 1,
+                "figures": [
+                  {
+                    "artifact_id": "70000000-0000-0000-0000-000000000101",
+                    "path": "parity/figures/q5-stem.png",
+                    "role": "solution"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.content_fingerprint": "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5",
+              "$.figures[0].artifact_id": "70000000-0000-0000-0000-000000000101",
+              "$.figures[0].path": "parity/figures/q5-stem.png",
+              "$.figures[0].role": "solution"
+            },
+            "assertions": [
+              {
+                "op": "length",
+                "path": "$.figures",
+                "value": 1
+              },
+              {
+                "op": "iso8601",
+                "path": "$.updated_at"
+              }
+            ]
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "read",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000105",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.figures[0].role": "solution"
+            },
+            "assertions": [
+              {
+                "op": "length",
+                "path": "$.figures",
+                "value": 1
+              }
+            ]
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-paper-edit-001",
+      "unit": "B",
+      "capability_ids": [
+        "papers-04"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "papers-04: 试卷改名递增版本；旧版本再次提交得 409",
+      "steps": [
+        {
+          "step_id": "before",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 1,
+              "$.paper_title": "S2-01 契约试卷甲"
+            }
+          },
+          "capture": {
+            "initial_version": {
+              "path": "$.version",
+              "type": "integer"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "patch",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": {
+                  "$var": "initial_version"
+                },
+                "paper_title": "S2-03 契约试卷甲-改"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.id": "20000000-0000-0000-0000-000000000101",
+              "$.version": 2,
+              "$.paper_title": "S2-03 契约试卷甲-改",
+              "$.exam_year": 2025
+            },
+            "assertions": [
+              {
+                "op": "iso8601",
+                "path": "$.updated_at"
+              }
+            ]
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "conflict",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "version": {
+                  "$var": "initial_version"
+                },
+                "paper_title": "不应写入"
+              }
+            }
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT",
+              "$.error.message": "Paper version conflict"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "unchanged",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/papers/20000000-0000-0000-0000-000000000101",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "user"
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.version": 2,
+              "$.paper_title": "S2-03 契约试卷甲-改"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [
+              {
+                "path": "$.updated_at",
+                "reason": "由数据库产生的本次更新时间",
+                "approval": "stage2-edit-v1 动态时间规则：随基线一同审阅"
+              }
+            ],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    }
+  ]
+}

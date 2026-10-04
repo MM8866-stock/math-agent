@@ -21,6 +21,7 @@ FIXED = ('backend/requirements-dev.txt', 'backend/alembic.ini', 'backend/pytest.
          'tools/migration_parity/fixtures/papers-read-v2.json',
          'tools/migration_parity/fixtures/stage1-rpc-v1.json',
          'tools/migration_parity/fixtures/questions.json',
+         'tools/migration_parity/fixtures/stage2-edit.json',
          'tools/migration_parity/fixtures/stage2-review-read.json',
          'tools/migration_parity/fixtures/stage2-review-quarantine.json',
          'tools/migration_parity/fixtures/stage2-review-unbound.json')
