@@ -276,3 +276,28 @@ describe('review workbench', () => {
     expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
   })
 })
+
+it('retains manually edited content when recognition evidence arrives late and save conflicts', async () => {
+  const recognition_review = { comparison_status: 'conflicted', recheck_status: 'uncertain', unresolved_count: 1, suggestion_source: 'recheck', evidence_path: '/question-candidates/candidate-1/recognition-review' }
+  server.use(
+    http.get(`${BASE}/question-candidates/:candidateId/review-context`, () => HttpResponse.json({ ...reviewContext, candidate: { ...reviewContext.candidate, recognition_review } })),
+    http.get(`${BASE}/question-candidates/:candidateId/recognition-review`, async () => {
+      await delay(150)
+      return HttpResponse.json({ candidate_version: 1, question_key: 'q1', a: {}, b: {}, comparison: null, recheck: { suggestion: { stem_markdown: '迟到模型建议' } } })
+    }),
+    http.patch(`${BASE}/question-candidates/:candidateId`, () => HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: 'conflict' } }, { status: 409 })),
+  )
+  const user = userEvent.setup()
+  render(<ReviewWorkbench />)
+  await user.click(await screen.findByText('识别证据：A/B 原文、MinerU、冲突与耗时'))
+  await user.click(screen.getByRole('button', { name: '编辑题目' }))
+  await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+  const field = screen.getByRole('textbox', { name: '题干' })
+  await user.clear(field)
+  await user.type(field, '人工修订应保留')
+  await screen.findByText('A · 独立视觉识别原文')
+  expect(field).toHaveValue('人工修订应保留')
+  await user.click(screen.getByRole('button', { name: '保存修改' }))
+  expect(await screen.findByText('候选题已被其他操作更新')).toBeVisible()
+  expect(field).toHaveValue('人工修订应保留')
+})
