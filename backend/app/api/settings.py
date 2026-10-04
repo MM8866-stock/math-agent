@@ -37,6 +37,7 @@ from app.schemas.settings import (
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
 )
+from app.schemas.model_hub import ModelPriceResponse, ModelPriceUpdate
 from app.services.settings.model_bindings import (
     activate_chat_binding,
     create_chat_binding_draft,
@@ -58,6 +59,7 @@ from app.services.settings.model_providers import (
     test_model_provider,
     update_model_provider,
 )
+from app.services.settings.model_usage import update_model_price
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
     restore_default_review_policy,
@@ -145,6 +147,11 @@ def parse_model_provider_model_discovery(
 ) -> ModelProviderModelDiscoveryRequest:
     """依赖项：把请求体按 ModelProviderModelDiscoveryRequest 严格校验。"""
     return _validate_sensitive_body(ModelProviderModelDiscoveryRequest, payload)
+
+def parse_model_price_update(payload: Any = Body(...)) -> ModelPriceUpdate:
+    """依赖项：把请求体按 ModelPriceUpdate 严格校验，失败按 422 返回字段级错误。"""
+
+    return _validate_sensitive_body(ModelPriceUpdate, payload)
 
 
 @router.get(
@@ -640,5 +647,25 @@ async def restore_review_policy_defaults(
     return await restore_default_review_policy(
         db,
         expected_version=body.version,
+        actor=actor,
+    )
+
+
+@router.put(
+    "/model-prices/{provider_model_id}",
+    response_model=ModelPriceResponse,
+)
+async def put_model_price(
+    provider_model_id: uuid.UUID,
+    body: ModelPriceUpdate = Depends(parse_model_price_update),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """更新模型单价，并按需为未定价的历史调用补算费用。"""
+
+    return await update_model_price(
+        db,
+        provider_model_id=provider_model_id,
+        body=body,
         actor=actor,
     )

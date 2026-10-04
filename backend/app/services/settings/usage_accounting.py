@@ -273,3 +273,14 @@ async def record_chat_attempt_async(
         )
     except Exception as exc:
         logger.warning("model usage record failed: %s", type(exc).__name__)
+
+
+def format_price(micros: int | None) -> str | None:
+    """把微元金额转成十进制人民币字符串：至少 4 位小数，最多 6 位。"""
+
+    if micros is None:
+        return None
+    whole, _, fraction = format(Decimal(micros) / MICROS_PER_YUAN, "f").partition(".")
+    if len(fraction) < 4:
+        return f"{whole}.{(fraction + '0000')[:4]}"
+    return f"{whole}.{fraction}"

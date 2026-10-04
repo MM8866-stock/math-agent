@@ -22,7 +22,7 @@ from app.llm.prompts import (
     MODEL_HUB_SPLIT_PROMPT_VERSION,
     SPLIT_OUTPUT_SCHEMA_VERSION,
 )
-
+from app.services.settings.usage_accounting import parse_price
 
 LLM_ANALYZER_PURPOSE = "llm_analyzer"
 LLM_AUDITOR_PURPOSE = "llm_auditor"
@@ -457,3 +457,39 @@ class LlmPlaygroundResult(_StrictModelHubModel):
         elif self.error_code == "OUTPUT_TRUNCATED":
             raise ValueError("output truncation must be explicit")
         return self
+
+
+class ModelPriceUpdate(_StrictModelHubModel):
+    """单价更新请求：金额是十进制字符串（元 / 百万 token），两价必须同空同非空。"""
+
+    input_price: str | None = Field(default=None, max_length=32)
+    output_price: str | None = Field(default=None, max_length=32)
+    backfill_unpriced: StrictBool = True
+
+    @field_validator("input_price", "output_price")
+    @classmethod
+    def validate_price(cls, value: str | None) -> str | None:
+        """价格必须是 0–1000 元、最多 6 位小数的十进制字符串；空值表示未定价。"""
+
+        parse_price(value)
+        return value
+
+    @model_validator(mode="after")
+    def validate_price_pair(self):
+        """输入与输出单价要么都为空，要么都填。"""
+
+        if (self.input_price is None) != (self.output_price is None):
+            raise ValueError("input_price and output_price must be set together")
+        return self
+
+
+class ModelPriceResponse(_StrictModelHubModel):
+    """单价写入结果：目标模型条目、当前单价、改价时间与本次补算条数。"""
+
+    provider_model_id: uuid.UUID
+    provider_id: uuid.UUID
+    model: str
+    input_price: str | None
+    output_price: str | None
+    price_updated_at: datetime
+    backfilled: int = Field(ge=0)
