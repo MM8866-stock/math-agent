@@ -67,7 +67,7 @@ describe('双路识别人工审核', () => {
 it('keeps formula lists out of the editable suggestion and renders tables once in the main preview', () => {
   const stem = '第 1/2 题 $x_1^2$\n\n| 项目 | 数值 |\n| --- | --- |\n| 样本 | 17 |'
   const context: ReviewContextDto = {
-    candidate: { id: 'c1', status: 'review_required', question_type: 'subjective', stem_text: stem, options_json: null, answer_text: null, solution_text: null, formulas: ['$x_1^2$'], figures: [], content_fingerprint: '', embedding_status: null, version: 1, hard_gate_failed: true, duplicate_of_question_id: null, recognition_review: summary },
+    candidate: { id: 'c1', status: 'review_required', question_type: 'subjective', stem_text: stem, options_json: null, answer_text: null, solution_text: null, formulas: ['$x_1^2$'], figures: [], content_fingerprint: '', embedding_status: null, version: 1, hard_gate_failed: false, duplicate_of_question_id: null, recognition_review: summary },
     paper: { id: 'p1', paper_title: '离线 demo', standard_file_id: null, source_url: null }, formal_question: null, source: { page_range: null, markdown_span: null, block_ids: null }, relation_id: null,
   }
   const draft: CandidateDraft = { questionType: 'subjective', stem, options: [], answer: '', solution: '', figures: [] }
@@ -76,4 +76,5 @@ it('keeps formula lists out of the editable suggestion and renders tables once i
   expect(preview.querySelectorAll('.katex')).toHaveLength(1)
   expect(within(preview).getAllByRole('table')).toHaveLength(1)
   expect(screen.queryByText('公式列表')).toBeNull()
+  expect(screen.getByText('必须人工审核')).toBeVisible()
 })
