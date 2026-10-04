@@ -11,7 +11,21 @@ import {
 import { ChatBindingPanel, type ChatBindingCopy } from './ChatBindingPanel'
 
 /** 三个裁剪用途各自的文案：结构复用，措辞与影响面按用途写清楚。 */
+function recognitionCopy(noun: string, images: boolean): ChatBindingCopy {
+  return {
+    noun, heading: `${noun}配置`, modelField: noun,
+    description: '默认继承当前视觉配置，可独立配置；只影响以后创建的任务，不改变在途任务快照。',
+    empty: '没有独立配置，继承当前视觉配置。',
+    activateImpact: '启用独立配置，仅影响以后创建的任务。',
+    deactivateImpact: '停用独立配置不会恢复继承；请使用「恢复继承」。',
+    deleteImpact: '删除当前覆盖后恢复继承，历史记录将删除；建议使用「恢复继承」保留历史版本。',
+    ...(images ? { imageWarning: '此用途必须使用声明图片能力的模型，请在服务商连接中确认图像输入能力。' } : {}),
+  }
+}
 const COPIES: Record<RegionPurpose, ChatBindingCopy> = {
+  question_recognize_independent: recognitionCopy('独立视觉识别模型', true),
+  question_recognition_compare: recognitionCopy('冲突比较模型', false),
+  question_recognition_recheck: recognitionCopy('一次视觉复核模型', true),
   question_layout: {
     noun: '题目定位模型',
     heading: '题目定位模型配置',
@@ -47,12 +61,15 @@ const COPIES: Record<RegionPurpose, ChatBindingCopy> = {
 }
 
 /** 需要能接收图片的裁剪用途；其余用途只要文本模型。 */
-const IMAGE_PURPOSES: RegionPurpose[] = ['question_layout', 'question_extract_vision']
+const IMAGE_PURPOSES: RegionPurpose[] = ['question_layout', 'question_extract_vision', 'question_recognize_independent', 'question_recognition_recheck']
 
 const PANEL_ORDER: RegionPurpose[] = [
   'question_layout',
   'question_extract_vision',
   'question_extract_text',
+  'question_recognize_independent',
+  'question_recognition_compare',
+  'question_recognition_recheck',
 ]
 
 function modelImagesOk(
@@ -87,7 +104,7 @@ export function CropModelTab({
       <div>
         <h2 className="text-lg font-semibold">裁剪模型配置</h2>
         <p className="mt-1 text-sm text-slate-600">
-          先裁题流水线按「题目定位 → 逐题识别」两步调用大模型，三个用途可分别配置、分别启停。
+          原有裁剪用途保持可配置；正式双路识别新增独立视觉识别、冲突比较、一次视觉复核三个用途。比较允许纯文本模型；复核职责不表示默认模型能力更强。
           {splitActive
             ? `未配置的用途会沿用当前生效的切题模型（${splitActive.model_name}）；题目定位与视觉识别还要求该模型能接收图片，否则对应路径不可用。`
             : '未配置的用途会沿用当前生效的切题模型；当前还没有生效的切题模型，导入会因缺少模型被拒绝。'}
@@ -99,6 +116,8 @@ export function CropModelTab({
 
       {PANEL_ORDER.map((purpose) => {
         const dto = purposeDto(purpose)
+        const recognition = purpose === 'question_recognize_independent' || purpose === 'question_recognition_compare' || purpose === 'question_recognition_recheck'
+        const inherited = purposeDto('question_extract_vision')?.active || splitActive
         const requiresImages = IMAGE_PURPOSES.includes(purpose)
         const splitImagesOk = splitActive
           ? modelImagesOk(providers, splitActive.provider_id, splitActive.model_name)
@@ -111,7 +130,12 @@ export function CropModelTab({
             providers={providers}
             copy={COPIES[purpose]}
             onRefresh={onRefresh}
-            note={!dto?.active && splitActive ? (
+            note={recognition ? (
+              <p className="text-sm text-slate-600">
+                {dto?.active ? `独立配置${dto.active.enabled ? '' : '（已停用，不自动继承）'}` : `继承当前视觉配置：${inherited?.enabled ? inherited.model_name : '尚无启用的视觉模型'}`}
+                {!dto?.active && requiresImages && inherited && !modelImagesOk(providers, inherited.provider_id, inherited.model_name) ? '；模型未声明图片能力，此用途不可用。' : ''}
+              </p>
+            ) : !dto?.active && splitActive ? (
               <p className="text-sm text-slate-600">
                 当前未配置专用绑定，运行时沿用切题模型 <span className="font-medium text-slate-900">{splitActive.model_name}</span>
                 {requiresImages && !splitImagesOk ? '；该模型未声明图片能力，这条识别路径会不可用。' : '。'}

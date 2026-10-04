@@ -722,7 +722,12 @@ export interface ModelBindingDto {
 }
 
 /** 先裁题流水线的三个裁剪用途：题目定位、视觉识别、逐题文本识别。 */
-export type RegionPurpose =
+export type RecognitionPurpose =
+  | 'question_recognize_independent'
+  | 'question_recognition_compare'
+  | 'question_recognition_recheck'
+
+export type RegionPurpose = RecognitionPurpose
   | 'question_layout'
   | 'question_extract_vision'
   | 'question_extract_text'

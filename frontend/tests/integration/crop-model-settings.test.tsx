@@ -223,3 +223,52 @@ describe('crop model settings', () => {
     await waitFor(() => expect(draftUrl).toBe('/settings/model-bindings/question-split/drafts'))
   })
 })
+
+it('shows three inherited purposes and permits text comparison only', async () => {
+  const user = await openCropTab()
+  for (const name of ['独立视觉识别模型配置', '冲突比较模型配置', '一次视觉复核模型配置']) {
+    expect(within(panel(name)).getByText(/继承当前视觉配置：/)).toBeVisible()
+  }
+  const vision = panel('独立视觉识别模型配置')
+  await user.click(within(vision).getByRole('button', { name: '添加配置' }))
+  await user.selectOptions(within(vision).getByLabelText('独立视觉识别模型'), 'text-chat')
+  await user.click(within(vision).getByRole('button', { name: '添加' }))
+  expect(within(vision).getByRole('alert')).toHaveTextContent('必须使用声明图片能力')
+  let payload: unknown
+  server.use(http.post(`${BASE}/settings/model-bindings/question_recognition_compare/drafts`, async ({ request }) => {
+    payload = await request.json()
+    return HttpResponse.json(binding('compare', 'question_recognition_compare', 'text-chat'))
+  }))
+  const compare = panel('冲突比较模型配置')
+  await user.click(within(compare).getByRole('button', { name: '添加配置' }))
+  await user.selectOptions(within(compare).getByLabelText('冲突比较模型'), 'text-chat')
+  await user.click(within(compare).getByRole('button', { name: '添加' }))
+  await waitFor(() => expect(payload).toEqual({ provider_id: 'provider-1', model_name: 'text-chat' }))
+})
+
+it.each([false, true])('restores inheritance with a version and handles conflict=%s', async (conflict) => {
+  let restored = false
+  let payload: unknown
+  const purpose = 'question_recognition_recheck'
+  const independent = binding('recheck', purpose, 'vision-chat', 7)
+  server.use(
+    http.get(`${BASE}/settings/model-bindings`, () => HttpResponse.json([
+      purposeDto('question_extract_vision', [binding('vision', 'question_extract_vision', 'vision-chat')]),
+      purposeDto(purpose, restored ? [] : [independent]),
+    ])),
+    http.post(`${BASE}/settings/model-bindings/${purpose}/inherit`, async ({ request }) => {
+      payload = await request.json()
+      if (conflict) return HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: 'version conflict' } }, { status: 409 })
+      restored = true
+      return HttpResponse.json({ purpose, inherited_from: 'question_extract_vision' })
+    }),
+  )
+  const user = await openCropTab()
+  const recheck = panel('一次视觉复核模型配置')
+  expect(within(recheck).getByText('独立配置')).toBeVisible()
+  await user.click(within(recheck).getByRole('button', { name: '恢复继承' }))
+  await user.click(screen.getByRole('button', { name: '确认恢复继承' }))
+  await waitFor(() => expect(payload).toEqual({ version: 7 }))
+  if (conflict) expect(await within(recheck).findByRole('alert')).toHaveTextContent('配置已被其他管理员更新')
+  else await waitFor(() => expect(within(recheck).getByText('继承当前视觉配置：vision-chat')).toBeVisible())
+})

@@ -4,6 +4,7 @@ import { api, definedParams } from './client'
 import type {
   ActivateBindingDto,
   ChatBindingPurpose,
+  RecognitionPurpose,
   EmbeddingRebuildDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
@@ -165,6 +166,15 @@ export async function createChatBindingDraft(
   return data
 }
 
+/** 退休独立覆盖并恢复动态继承；保留历史版本，冲突由调用方展示。 */
+export async function restoreRecognitionInheritance(purpose: RecognitionPurpose, version: number) {
+  const { data } = await api.post<{ purpose: RecognitionPurpose; inherited_from: 'question_extract_vision' }>(
+    `/settings/model-bindings/${purpose}/inherit`, { version },
+  )
+  return data
+}
+
+/** 删除指定绑定（按版本号做并发校验），无返回体。 */
 export async function deleteModelBinding(bindingId: string, version: number) {
   await api.delete(`/settings/model-bindings/${bindingId}`, { params: { version } })
 }
