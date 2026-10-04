@@ -1,6 +1,7 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ApiErrors.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.application.QuestionEditService;
@@ -89,6 +90,36 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> configUnavailable() {
     return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
         .body(ErrorResponses.body("CONFIG_UNAVAILABLE", "Model purpose control is missing", null));
+  }
+
+  /** 候选版本冲突：与 Python assert_version 的码与消息一致。 */
+  @ExceptionHandler(CandidateReviewService.CandidateVersionConflict.class)
+  ResponseEntity<Map<String, Object>> candidateVersionConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "Question candidate version conflict", null));
+  }
+
+  /** 同一试卷来源序号已被别的候选占用。 */
+  @ExceptionHandler(CandidateReviewService.DuplicatePublish.class)
+  ResponseEntity<Map<String, Object>> duplicatePublish() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "DUPLICATE_PUBLISH", "Paper question source order is already linked", null));
+  }
+
+  /** 已关联正式题的版本与请求不一致：与 Python 同码同消息。 */
+  @ExceptionHandler(CandidateReviewService.FormalQuestionVersionConflict.class)
+  ResponseEntity<Map<String, Object>> formalQuestionVersionConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "Formal question version conflict", null));
+  }
+
+  /** 重复关联的目标正式题不存在。 */
+  @ExceptionHandler(CandidateReviewService.QuestionNotFound.class)
+  ResponseEntity<Map<String, Object>> linkedQuestionNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Question not found", null));
   }
 
   /** 审核策略请求体校验失败：沿用 FastAPI/Pydantic 的 422 detail 形状。 */

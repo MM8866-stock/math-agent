@@ -49,25 +49,26 @@ class CandidateReviewIT {
   @Test
   void patchCandidateStemTextBumpsVersion() throws Exception {
     var db = new IsolatedPostgres();
-    int auditsBefore = candidateAudits(db, MINERU);
+    int current = currentCandidateVersion(LEGACY);
+    int auditsBefore = candidateAudits(db, LEGACY);
     JsonNode body =
         send(
             "PATCH",
-            "/api/v1/question-candidates/" + MINERU,
-            "{\"version\":1,\"stem_text\":\"5. 更新后的候选题干。\"}",
+            "/api/v1/question-candidates/" + LEGACY,
+            "{\"version\":" + currentCandidateVersion(LEGACY) + ",\"stem_text\":\"1. 更新后的候选题干。\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
-    assertEquals(MINERU, body.path("id").asText());
-    assertEquals(2, body.path("version").asInt());
-    assertEquals("5. 更新后的候选题干。", body.path("stem_text").asText());
-    assertEquals(2, candidateVersion(db, MINERU));
-    assertEquals(auditsBefore + 1, candidateAudits(db, MINERU));
+    assertEquals(LEGACY, body.path("id").asText());
+    assertEquals(current + 1, body.path("version").asInt());
+    assertEquals("1. 更新后的候选题干。", body.path("stem_text").asText());
+    assertEquals(current + 1, candidateVersion(db, LEGACY));
+    assertEquals(auditsBefore + 1, candidateAudits(db, LEGACY));
     // 写后状态两端投影一致。
     assertEquals(
-        "5. 更新后的候选题干。",
+        "1. 更新后的候选题干。",
         http.both(
-                "/api/v1/question-candidates/" + MINERU + "/review-context",
+                "/api/v1/question-candidates/" + LEGACY + "/review-context",
                 IsolatedHttp.CREATOR,
                 "user",
                 200)
@@ -80,18 +81,19 @@ class CandidateReviewIT {
   void patchCandidateWithStaleVersionIsRejected() throws Exception {
     var db = new IsolatedPostgres();
     int before = candidateVersion(db, MINERU);
-    int auditsBefore = candidateAudits(db, MINERU);
+    int current = currentCandidateVersion(LEGACY);
+    int auditsBefore = candidateAudits(db, LEGACY);
     JsonNode body =
         send(
             "PATCH",
-            "/api/v1/question-candidates/" + MINERU,
-            "{\"version\":99,\"stem_text\":\"不应写入\"}",
+            "/api/v1/question-candidates/" + LEGACY,
+            "{\"version\":" + (currentCandidateVersion(LEGACY) + 98) + ",\"stem_text\":\"不应写入\"}",
             IsolatedHttp.CREATOR,
             "user",
             409);
     assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
-    assertEquals(before, candidateVersion(db, MINERU));
-    assertEquals(auditsBefore, candidateAudits(db, MINERU));
+    assertEquals(current, candidateVersion(db, LEGACY));
+    assertEquals(auditsBefore, candidateAudits(db, LEGACY));
   }
 
   @Test
@@ -119,7 +121,7 @@ class CandidateReviewIT {
         send(
             "POST",
             "/api/v1/question-candidates/" + LEGACY + "/approve",
-            "{\"version\":1}",
+            "{\"version\":" + currentCandidateVersion(LEGACY) + "}",
             IsolatedHttp.CREATOR,
             "user",
             200);
@@ -128,7 +130,7 @@ class CandidateReviewIT {
     // 批准新增一道正式题与一条试卷关联，并留下审核审计。
     assertEquals(questionsBefore + 1, rows(db, "questions"));
     assertEquals(relationsBefore + 1, rows(db, "paper_questions"));
-    assertEquals(1, policyAuditsFor(db, "question_candidate", "question_candidate.approved"));
+    assertEquals(1, policyAuditsFor(db, "question_candidate", "review.approved"));
     // 候选本身转为已批准。
     assertEquals(
         "approved",
@@ -150,7 +152,7 @@ class CandidateReviewIT {
         send(
             "POST",
             "/api/v1/question-candidates/" + LEGACY + "/approve",
-            "{\"version\":99}",
+            "{\"version\":" + (currentCandidateVersion(LEGACY) + 98) + "}",
             IsolatedHttp.CREATOR,
             "user",
             409);
@@ -181,7 +183,7 @@ class CandidateReviewIT {
         send(
             "POST",
             "/api/v1/question-candidates/" + LEGACY + "/link-duplicate",
-            "{\"version\":1,\"question_id\":\"" + Q1 + "\"}",
+            "{\"version\":" + currentCandidateVersion(LEGACY) + ",\"question_id\":\"" + Q1 + "\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
@@ -198,14 +200,16 @@ class CandidateReviewIT {
         send(
             "POST",
             "/api/v1/question-candidates/" + LEGACY + "/reject",
-            "{\"version\":1,\"reason\":\"S2-04 契约样本：题干与来源不符\"}",
+            "{\"version\":"
+                + currentCandidateVersion(LEGACY)
+                + ",\"reason\":\"S2-04 契约样本：题干与来源不符\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
     assertEquals(LEGACY, body.path("id").asText());
     assertEquals("rejected", body.path("status").asText());
     assertEquals("rejected", candidateStatus(db, LEGACY));
-    assertEquals(1, policyAuditsFor(db, "question_candidate", "question_candidate.rejected"));
+    assertEquals(1, policyAuditsFor(db, "question_candidate", "review.rejected"));
   }
 
   /** 发一次真实 HTTP 请求（读与写都用它），返回响应体。 */
@@ -226,6 +230,22 @@ class CandidateReviewIT {
     var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     assertEquals(status, response.statusCode(), response.body());
     return mapper.readTree(response.body());
+  }
+
+  /**
+   * 读候选当前版本。
+   *
+   * <p>候选是夹具里的固定行，同一 IT 类里前面的用例会推进版本，因此每个写用例都先读一次再拼请求， 不假定 version 固定为 1。
+   */
+  private int currentCandidateVersion(String candidateId) throws Exception {
+    var response =
+        http.request(
+            IsolatedHttp.JAVA,
+            "/api/v1/question-candidates/" + candidateId + "/review-context",
+            IsolatedHttp.CREATOR,
+            "user");
+    assertEquals(200, response.statusCode(), response.body());
+    return mapper.readTree(response.body()).path("candidate").path("version").asInt();
   }
 
   private int candidateVersion(IsolatedPostgres db, String candidateId) throws Exception {

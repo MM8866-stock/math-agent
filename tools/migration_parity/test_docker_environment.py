@@ -212,10 +212,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 # S2-03 编辑再锁 `model_purpose_controls`（用途控制）与 `processing_artifacts`（配图校验）。
 # PostgreSQL 的 `SELECT … FOR UPDATE` 需要目标表的 UPDATE 权限，因此这些表都必须有 UPDATE。
 APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
-                           'processing_artifacts', 'review_policies')
+                           'processing_artifacts', 'review_policies', 'question_candidates')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
-APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies')
+APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
+                             'questions', 'paper_questions', 'question_embeddings')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references')
 

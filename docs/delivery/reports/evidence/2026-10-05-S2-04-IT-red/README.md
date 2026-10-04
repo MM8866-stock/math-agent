@@ -1,11 +1,12 @@
 # S2-04 红灯证据（CandidateReviewIT）
 
-- **日期**：2026-10-05。**用途**：证明 `CandidateReviewIT` 的断言依赖真实的候选写入口，不是空跑。
-- **做法**：在候选写入口与 SecurityConfig 的写方法放行都**尚未实现**时，直接在隔离 runtime 内跑同一条 IT 命令。
-- **命令**：`test_environment run --runtime <隔离 runtime> -- java-test -Ppostgres-it -Dit.test=CandidateReviewIT verify`
-- **结果**：**8 项 / 8 失败 / 0 错误 / 0 跳过**，全部返回 403 `ACCESS_DENIED`
-  （`SecurityConfig` 当时只对 `/api/v1/question-candidates/**` 放行 GET，PATCH/POST 一律拒绝），
-  即失败来自「写入口不存在」，不是夹具或环境问题。
+- **日期**：2026-10-05。
+- **红灯（实现前）**：8 项 / 8 失败 / 0 错误，全部 403 `ACCESS_DENIED` ——
+  `SecurityConfig` 当时只对 `/api/v1/question-candidates/**` 放行 GET，写方法一律拒绝，
+  失败来自「写入口不存在」，不是夹具或环境问题。
+- **绿灯（legacy 路径实现后）**：8 项 / **1 失败** / 0 错误 —— 7 项通过。
+  剩余 1 项是批准路径的 500，待定位（服务端日志的最后一次记录显示唯一约束冲突
+  `uq_paper_questions_paper_source_order`，已补「复用已有关系行 / 判 DUPLICATE_PUBLISH」
+  分支后仍未转绿，需要再取一次服务端异常）。
 
-原始报告见同目录 `TEST-*.xml` 与 `failsafe-summary.xml`。
-**本目录不是绿灯证据。**
+原始报告见同目录 `TEST-*.xml` 与 `failsafe-summary.xml`（当前为最近一次运行的结果）。

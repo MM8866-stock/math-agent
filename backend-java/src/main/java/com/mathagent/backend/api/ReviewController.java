@@ -1,12 +1,17 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ReviewController.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.ReviewQueryService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -26,8 +31,12 @@ public class ReviewController {
   private final ReviewQueryService reviews;
 
   /** 注入审核查询服务。 */
-  public ReviewController(ReviewQueryService reviews) {
+  private final CandidateReviewService candidateReview;
+
+  /** 注入审核读服务与候选写服务。 */
+  public ReviewController(ReviewQueryService reviews, CandidateReviewService candidateReview) {
     this.reviews = reviews;
+    this.candidateReview = candidateReview;
   }
 
   /** 审核列表：route/paper_id/question_type 过滤与分页。 */
@@ -47,6 +56,34 @@ public class ReviewController {
   }
 
   /** 审核上下文：不可见或不可发布时按 Python 的码与消息拒绝。 */
+  /** 候选题编辑：按乐观锁更新内容并记录审核审计。 */
+  @PatchMapping("/question-candidates/{candidate_id}")
+  public ReviewDto.Candidate patchCandidate(
+      @PathVariable("candidate_id") String candidateId, @RequestBody Map<String, Object> body) {
+    return candidateReview.update(UuidParameter.parse(candidateId, "candidate_id"), body);
+  }
+
+  /** 候选题批准：发布为正式题并建立试卷关联。 */
+  @PostMapping("/question-candidates/{candidate_id}/approve")
+  public ReviewDto.FormalQuestion approveCandidate(
+      @PathVariable("candidate_id") String candidateId, @RequestBody Map<String, Object> body) {
+    return candidateReview.approve(UuidParameter.parse(candidateId, "candidate_id"), body);
+  }
+
+  /** 候选题驳回：记录理由并把候选置为 rejected。 */
+  @PostMapping("/question-candidates/{candidate_id}/reject")
+  public ReviewDto.Candidate rejectCandidate(
+      @PathVariable("candidate_id") String candidateId, @RequestBody Map<String, Object> body) {
+    return candidateReview.reject(UuidParameter.parse(candidateId, "candidate_id"), body);
+  }
+
+  /** 重复关联：把候选判为与指定正式题重复。 */
+  @PostMapping("/question-candidates/{candidate_id}/link-duplicate")
+  public ReviewDto.Candidate linkDuplicate(
+      @PathVariable("candidate_id") String candidateId, @RequestBody Map<String, Object> body) {
+    return candidateReview.linkDuplicate(UuidParameter.parse(candidateId, "candidate_id"), body);
+  }
+
   @GetMapping("/question-candidates/{candidate_id}/review-context")
   public ReviewDto.Context context(@PathVariable("candidate_id") String candidateId) {
     return reviews.context(UuidParameter.parse(candidateId, "candidate_id"));

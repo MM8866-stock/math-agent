@@ -134,6 +134,34 @@ public class ReviewQueryService {
     }
   }
 
+  /** 正式题投影；批准成功后用它构造响应，对照 Python {@code _question}。 */
+  public ReviewDto.FormalQuestion formalQuestion(UUID questionId) {
+    QuestionEntity question = questions.find(questionId);
+    if (question == null) throw new CandidateReviewService.QuestionNotFound();
+    return new ReviewDto.FormalQuestion(
+        question.getId(),
+        question.getQuestionNumber() == null ? 0L : question.getQuestionNumber(),
+        question.getQuestionType(),
+        question.getStemText(),
+        question.getOptionsJson(),
+        question.getAnswerText(),
+        question.getSolutionText(),
+        question.getQualityStatus(),
+        question.getVersion());
+  }
+
+  /** 取候选实体行；写路径在锁行之后用它做差量与状态判定。 */
+  public QuestionCandidateEntity candidateRow(UUID candidateId) {
+    return reviews.candidate(candidateId);
+  }
+
+  /** 候选详情投影；写路径在提交前用它构造响应。 */
+  public ReviewDto.Candidate candidateDetail(UUID candidateId) {
+    QuestionCandidateEntity row = reviews.candidate(candidateId);
+    if (row == null) throw new CandidateNotFound();
+    return candidate(row);
+  }
+
   /** 当前请求身份；SecurityConfig 已保证受保护入口必然存在身份。 */
   private static JwtIdentity.Identity currentIdentity() {
     Authentication authentication = SecurityContextHolder.getContext().getAuthentication();

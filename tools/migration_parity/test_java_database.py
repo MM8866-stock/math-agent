@@ -12,9 +12,10 @@ READ_ONLY = 'test_java_read'
 # 行锁表由 test_docker_environment.APPLICATION_LOCK_TABLES 定义；这里独立重复一次，
 # 使两侧不一致时读回检查失败，而不是静默放宽。
 LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
-               'processing_artifacts', 'review_policies')
+               'processing_artifacts', 'review_policies', 'question_candidates')
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
-INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies')
+INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
+                'questions', 'paper_questions', 'question_embeddings')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references')
 
@@ -117,11 +118,14 @@ def _application(manifest, credentials):
             # 上面的权限矩阵已逐表断言 INSERT 恰好只出现在 APPL INSERT 表上。
         # 被拒绝的写操作必须由服务器 ACL 以 42501 拒绝，而不是客户端 DSN 白名单。
         denials = (
-            "INSERT INTO public.questions (question_type, stem_text, content_fingerprint, subject,"
-            " quality_status, version, created_at, updated_at) VALUES ('subjective','x','"
-            + 'f' * 64 + "','math','active',1,now(),now())",
+            # questions 现在有批准路径所需的 INSERT；仍必须拒绝未授权表的写入。
+            "INSERT INTO public.model_providers (id, display_name, provider_type, api_base_url,"
+            " api_style, is_enabled, version, created_at, updated_at) VALUES"
+            " (gen_random_uuid(),'x','openai','https://example.invalid','chat_completions',true,1,"
+            "now(),now())",
             "DELETE FROM public.questions WHERE id = '00000000-0000-0000-0000-000000000000'::uuid",
-            "UPDATE public.question_candidates SET version = version WHERE false",
+            # question_candidates 现在有行锁/差量更新所需的 UPDATE；仍必须拒绝 DELETE。
+            "DELETE FROM public.question_candidates WHERE false",
             "DELETE FROM public.paper_questions WHERE false",
             "TRUNCATE public.audit_events",
         )

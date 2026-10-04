@@ -1,107 +1,16 @@
 -------------------------------------------------------------------------------
 Test set: com.mathagent.backend.application.CandidateReviewIT
 -------------------------------------------------------------------------------
-Tests run: 8, Failures: 8, Errors: 0, Skipped: 0, Time elapsed: 2.567 s <<< FAILURE! -- in com.mathagent.backend.application.CandidateReviewIT
-com.mathagent.backend.application.CandidateReviewIT.patchOtherUsersCandidateIsDenied -- Time elapsed: 1.828 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: expected: <PERMISSION_DENIED> but was: <ACCESS_DENIED>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)
-	at com.mathagent.backend.application.CandidateReviewIT.patchOtherUsersCandidateIsDenied(CandidateReviewIT.java:109)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.approveWithStaleVersionIsRejected -- Time elapsed: 0.054 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <409> but was: <403>
+Tests run: 8, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 4.040 s <<< FAILURE! -- in com.mathagent.backend.application.CandidateReviewIT
+com.mathagent.backend.application.CandidateReviewIT.approveLegacyCandidateCreatesFormalQuestionAndRelation -- Time elapsed: 0.176 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"INTERNAL_ERROR","message":"Internal server error","request_id":null}} ==> expected: <200> but was: <500>
 	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
 	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
 	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
 	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
 	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.approveWithStaleVersionIsRejected(CandidateReviewIT.java:150)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.approveLegacyCandidateCreatesFormalQuestionAndRelation -- Time elapsed: 0.062 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <200> but was: <403>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.approveLegacyCandidateCreatesFormalQuestionAndRelation(CandidateReviewIT.java:119)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.patchCandidateWithStaleVersionIsRejected -- Time elapsed: 0.063 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <409> but was: <403>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.patchCandidateWithStaleVersionIsRejected(CandidateReviewIT.java:85)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.patchCandidateStemTextBumpsVersion -- Time elapsed: 0.022 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <200> but was: <403>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.patchCandidateStemTextBumpsVersion(CandidateReviewIT.java:54)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.linkDuplicateMarksCandidate -- Time elapsed: 0.009 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <200> but was: <403>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.linkDuplicateMarksCandidate(CandidateReviewIT.java:181)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.approveCancelledJobCandidateIsRejected -- Time elapsed: 0.024 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <422> but was: <403>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.approveCancelledJobCandidateIsRejected(CandidateReviewIT.java:166)
-	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
-
-com.mathagent.backend.application.CandidateReviewIT.rejectRecordsReason -- Time elapsed: 0.010 s <<< FAILURE!
-org.opentest4j.AssertionFailedError: {"error":{"code":"ACCESS_DENIED","message":"Access denied","request_id":null}} ==> expected: <200> but was: <403>
-	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
-	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
-	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
-	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
-	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
-	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:227)
-	at com.mathagent.backend.application.CandidateReviewIT.rejectRecordsReason(CandidateReviewIT.java:198)
+	at com.mathagent.backend.application.CandidateReviewIT.send(CandidateReviewIT.java:231)
+	at com.mathagent.backend.application.CandidateReviewIT.approveLegacyCandidateCreatesFormalQuestionAndRelation(CandidateReviewIT.java:121)
 	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
 	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
 	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
