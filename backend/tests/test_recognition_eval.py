@@ -922,6 +922,55 @@ def test_database_region_job_without_bundle_index_reads_confirmed_crops(
         assert stored.stage_states["extracting_questions"]["status"] == "succeeded"
 
 
+def test_database_question_image_materials_are_committed_and_served(
+    evaluation_sessions, monkeypatch, tmp_path
+):
+    """回归：本题新创建的图片产物必须先落盘，否则保存的 artifact_id 指向不存在的行。
+
+    PDF 分支带一张 MinerU 图片：题图（裁剪产物）与 B 路图片都要能在库里查到，
+    并且对比页按 asset_key 能读回真实字节。
+    """
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr(
+        recognition_eval,
+        "_text_structure",
+        lambda _db, _job, _markdown: {
+            "stem_markdown": "文本整理题干",
+            "options": [],
+            "answer": "",
+            "solution": "",
+            "formulas": [],
+        },
+    )
+    admin = SimpleNamespace(user_id=None, role="admin")
+    with evaluation_sessions() as worker:
+        job = _database_job(worker)
+        _seed_confirmed_regions(worker, job)
+        recognition_eval.run_recognition_evaluation(
+            worker,
+            job.id,
+            a_call=lambda _d, _j, question, _i: _raw(question["question_key"]),
+            b_call=lambda _d, _j, _key, _pdf: (
+                "![图](images/f0.png) 题干",
+                [("images/f0.png", PNG)],
+            ),
+        )
+    with evaluation_sessions() as reader:
+        stored = reader.get(ImportJob, job.id)
+        assert stored.status is ImportJobStatus.succeeded
+        entry = stored.stage_outputs[EVALUATION_FLAG]["questions"]["q1"]
+        crop_artifact_id = entry["images"][0]["artifact_id"]
+        mineru_artifact_id = entry["b"]["markdown_images"][0]["artifact_id"]
+        crop_artifact = reader.get(ProcessingArtifact, uuid.UUID(crop_artifact_id))
+        mineru_artifact = reader.get(ProcessingArtifact, uuid.UUID(mineru_artifact_id))
+        assert crop_artifact is not None and crop_artifact.import_job_id == job.id
+        assert mineru_artifact is not None and mineru_artifact.import_job_id == job.id
+        assert mineru_artifact.artifact_type == "recognition_eval_mineru_image"
+        assert recognition_eval.evaluation_asset(reader, job.id, "q1", "p01", admin) == PNG
+        assert recognition_eval.evaluation_asset(reader, job.id, "q1", "mineru-0", admin) == PNG
+
+
 def test_database_zjw_run_fetches_the_paper_page_with_the_real_fetch_page(
     evaluation_sessions, monkeypatch, tmp_path
 ):
@@ -1000,6 +1049,14 @@ def test_database_zjw_run_fetches_the_paper_page_with_the_real_fetch_page(
         assert entry["b"]["result"]["stem_markdown"] == "文本整理题干"
         assert entry["parts"] == [{"part_id": "stem", "role": "question", "page_no": None}]
         assert entry["images"][0]["asset_key"] == "part-stem"
+        # A 路片段图是本题新创建的产物：必须已落盘，且对比页能按 asset_key 读回字节。
+        part_artifact = reader.get(
+            ProcessingArtifact, uuid.UUID(entry["images"][0]["artifact_id"])
+        )
+        assert part_artifact is not None and part_artifact.import_job_id == job.id
+        assert recognition_eval.evaluation_asset(
+            reader, job.id, "q0001", "part-stem", SimpleNamespace(user_id=None, role="admin")
+        ) == rendered
         detail = recognition_eval.evaluation_detail(
             reader, job.id, SimpleNamespace(user_id=None, role="admin")
         )

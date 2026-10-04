@@ -719,7 +719,13 @@ def _cancel_requested(db: Session, job_id: uuid.UUID) -> bool:
 def _save_question(db: Session, job: ImportJob, question_key: str, entry: dict, context: _Context) -> None:
     """每题保存一次；已保存的评价只保留当前值。"""
 
-    db.rollback()
+    # 本题新创建的图片产物还挂在当前事务里：先提交它们，否则下面重新加锁读取前的
+    # 回滚会把产物行丢掉，保存下来的 artifact_id 就成了指向空行的引用。提交失败才
+    # 回滚，避免脏事务连本题的结果一起毁掉。
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
     current = db.get(ImportJob, job.id, with_for_update=True, populate_existing=True)
     if current is None or current.status in {ImportJobStatus.cancelled, ImportJobStatus.succeeded}:
         db.commit()
