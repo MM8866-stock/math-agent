@@ -364,6 +364,8 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         max_input_chars=int(parameters.get("max_input_chars") or 24000),
         response_format="json_object",
         api_path=str(parameters.get("api_path") or "/chat/completions"),
+        provider_id=provider.id,
+        revision_id=revision.id,
     )
 
 

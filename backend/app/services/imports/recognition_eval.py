@@ -557,7 +557,7 @@ def _question_pdf(images: list[bytes]) -> bytes:
 
 def _text_structure(db, job, markdown: str) -> dict:
     model = load_frozen_model(db, (job.stage_inputs or {}).get(EVALUATION_TEXT_BINDING), images=False)
-    return _run_async(_structure_text(model, markdown))
+    return _run_async(_structure_text(model, markdown, job_id=job.id))
 
 
 def _normalize_text_result(raw: object) -> dict:

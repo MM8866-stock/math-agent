@@ -35,6 +35,7 @@ from app.services.settings.model_providers import (
     ModelProviderHttpGateway,
     get_model_http_gateway,
 )
+from app.services.settings.usage_accounting import ChatUsageContext
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -92,6 +93,9 @@ class SplitModelCall:
     max_input_chars: int
     response_format: str
     api_path: str
+    # 用量统计用：写入时把这次调用的服务商与版本记在明细里。
+    provider_id: uuid.UUID | None = None
+    revision_id: uuid.UUID | None = None
 
     def __repr__(self) -> str:
         return (
@@ -200,6 +204,8 @@ def load_active_split_model(db: Session) -> SplitModelCall:
         ),
         response_format=_response_format(parameters.get("response_format")),
         api_path=_api_path(parameters.get("api_path")),
+        provider_id=provider.id,
+        revision_id=revision.id,
     )
 
 
@@ -210,8 +216,12 @@ def split_markdown_with_model(
     content_list: list[dict] | None = None,
     before_call: Callable[[], None] | None = None,
     gateway: ModelProviderHttpGateway | None = None,
+    task_id: uuid.UUID | None = None,
 ) -> list[StableSplitChunk]:
-    """按行号窗口调用切题模型，并把返回的行区间切回原文。"""
+    """按行号窗口调用切题模型，并把返回的行区间切回原文。
+
+    `task_id` 给出时把每次 HTTP 尝试的用量记到该导入任务上。
+    """
 
     if not markdown.strip():
         return []
@@ -237,6 +247,7 @@ def split_markdown_with_model(
                 content_list=content_list or [],
                 before_call=before_call,
                 gateway=client,
+                task_id=task_id,
             )
         )
 
@@ -293,6 +304,7 @@ async def _request_questions(
     content_list: list[dict],
     before_call: Callable[[], None] | None,
     gateway: ModelProviderHttpGateway,
+    task_id: uuid.UUID | None = None,
 ) -> list[_ParsedQuestion]:
     numbered = "\n".join(
         _prompt_line(markdown, index, lines[index]) for index in range(window_start, window_end)
@@ -321,6 +333,18 @@ async def _request_questions(
     last_invalid = False
     last_status: int | None = None
     invalid_count = 0
+    # 同一窗口的多次尝试共享一个 logical_call_id，尝试序号由查询时按时间算。
+    usage = (
+        None
+        if task_id is None
+        else ChatUsageContext(
+            purpose="question_split",
+            provider_id=model.provider_id,
+            binding_id=model.binding_id,
+            revision_id=model.revision_id,
+            task_id=task_id,
+        )
+    )
     for _attempt in range(model.max_attempts):
         if before_call is not None:
             before_call()
@@ -341,6 +365,7 @@ async def _request_questions(
                 timeout_seconds=model.timeout_seconds,
                 api_style=model.api_style,
                 custom_headers=model.custom_headers,
+                usage=usage,
             )
             questions = _questions_from_payload(
                 payload, markdown, lines, window_start, window_end, allowed_ids, allowed_pages

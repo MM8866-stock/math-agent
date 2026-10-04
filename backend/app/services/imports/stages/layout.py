@@ -11,6 +11,7 @@ import json
 import os
 import re
 import uuid
+from contextvars import ContextVar
 
 from sqlalchemy.orm import Session
 
@@ -45,6 +46,7 @@ from app.services.imports.recognition import (
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.settings.model_providers import get_model_http_gateway
+from app.services.settings.usage_accounting import ChatUsageContext
 from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 600
@@ -59,6 +61,13 @@ _MAX_REFERENCE_BYTES = 24 * 1024 * 1024
 _PART_ROLES = {"question", "continuation", "answer", "solution", "figure"}
 _QUESTION_ANCHOR = re.compile(r"^\s*(\d{1,3})\s*[.．、)）]")
 _ANSWER_HEADER = re.compile(r"参考答案|答案与解析|答案详解|^\s*答案\s*$")
+
+# 定位阶段每次模型调用的任务上下文。`_chat` 被四处请求函数调用，而这些函数在既有
+# 测试里被按位置参数替换成替身；把任务 id 放在 ContextVar 里，既不改变它们的签名，
+# 也让 `_chat` 在任何调用路径上都能把用量记到正确的导入任务。
+_LAYOUT_TASK_ID: ContextVar[uuid.UUID | None] = ContextVar(
+    "layout_task_id", default=None
+)
 
 
 def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> None:
@@ -200,7 +209,12 @@ def _call(attempt: dict, factory, *, db: Session | None = None):
         if attempt.get("external_calls", 0) >= _attempt_budget(attempt):
             raise ImportStageError("REGION_LAYOUT_BUDGET", "定位调用预算已用完", retryable=True)
         attempt["external_calls"] = attempt.get("external_calls", 0) + 1
-    result = _run_async(factory())
+    job_id = attempt.get("job_id")
+    token = _LAYOUT_TASK_ID.set(job_id if isinstance(job_id, uuid.UUID) else None)
+    try:
+        result = _run_async(factory())
+    finally:
+        _LAYOUT_TASK_ID.reset(token)
     if db is not None:
         _current_label_attempt(db, attempt)
         db.commit()
@@ -383,6 +397,24 @@ _LAYOUT_INSTRUCTION = (
 )
 
 
+def _layout_usage_context(model) -> ChatUsageContext | None:
+    """按当前定位调用所属的任务与冻结模型构造用量上下文。
+
+    不在定位路径上（没有任务 id）时返回空，此时网关不写用量记录。
+    """
+
+    task_id = _LAYOUT_TASK_ID.get()
+    if task_id is None:
+        return None
+    return ChatUsageContext(
+        purpose="question_layout",
+        provider_id=getattr(model, "provider_id", None),
+        binding_id=getattr(model, "binding_id", None),
+        revision_id=getattr(model, "revision_id", None),
+        task_id=task_id,
+    )
+
+
 async def _chat(model, instruction: str, content) -> dict:
     payload = await get_model_http_gateway().chat(
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
@@ -390,6 +422,7 @@ async def _chat(model, instruction: str, content) -> dict:
         temperature=model.temperature, top_p=model.top_p, max_output_tokens=model.max_output_tokens,
         response_format=model.response_format, api_path=model.api_path, timeout_seconds=model.timeout_seconds,
         api_style=model.api_style, custom_headers=model.custom_headers,
+        usage=_layout_usage_context(model),
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
     if (instruction == V3_INSTRUCTION and isinstance(choices, list) and choices

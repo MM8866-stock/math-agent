@@ -26,6 +26,7 @@ from app.clients.embedding_constants import (
     QUESTION_EMBEDDING_PURPOSE,
 )
 from app.clients.embedding_validation import is_valid_embedding_vector
+from app.clients.provider_gateway import _telemetry_status_for_error
 from app.clients.split_constants import CHAT_PURPOSES
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
@@ -54,6 +55,12 @@ from app.services.secrets import (
     decrypt_secret_with_rotation,
     encrypt_secret,
     mask_secret,
+)
+from app.services.settings.usage_accounting import (
+    ChatUsageContext,
+    UsageCounts,
+    parse_usage,
+    record_chat_attempt_async,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -1141,36 +1148,61 @@ class ModelProviderHttpGateway:
         timeout_seconds: float = 120.0,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
+        usage: ChatUsageContext | None = None,
     ) -> object:
-        """调用对话补全接口并规范化返回内容。"""
-        deadline = asyncio.get_running_loop().time() + timeout_seconds
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            raise TimeoutError
-        target = await asyncio.wait_for(
-            validate_provider_target(api_url, resolver=self.resolver),
-            timeout=remaining,
-        )
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            raise TimeoutError
-        return await asyncio.wait_for(
-            self._request_chat(
-                target=target,
-                api_key=api_key,
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                top_p=top_p,
-                max_output_tokens=max_output_tokens,
-                response_format=response_format,
-                api_path=api_path,
-                timeout_seconds=remaining,
-                api_style=api_style,
-                custom_headers=custom_headers,
-            ),
-            timeout=remaining,
-        )
+        """调用对话补全接口并规范化返回内容。
+
+        `usage` 给出时每次 HTTP 尝试记一行用量：成功记输入/输出与费用，失败只记
+        状态；记录失败只写日志，不影响本次调用结果。不传 `usage` 时代码路径与
+        以前完全一致。
+        """
+        started_at = time.perf_counter()
+        counts = UsageCounts()
+        status = "succeeded"
+        try:
+            deadline = asyncio.get_running_loop().time() + timeout_seconds
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            target = await asyncio.wait_for(
+                validate_provider_target(api_url, resolver=self.resolver),
+                timeout=remaining,
+            )
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            payload = await asyncio.wait_for(
+                self._request_chat(
+                    target=target,
+                    api_key=api_key,
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    top_p=top_p,
+                    max_output_tokens=max_output_tokens,
+                    response_format=response_format,
+                    api_path=api_path,
+                    timeout_seconds=remaining,
+                    api_style=api_style,
+                    custom_headers=custom_headers,
+                ),
+                timeout=remaining,
+            )
+            counts = parse_usage(payload, api_style)
+            return payload
+        except BaseException as exc:
+            # 429 归入 upstream_http_4xx，展示层与 5xx 合并为「限流/服务端错误」。
+            status = _telemetry_status_for_error(exc)
+            raise
+        finally:
+            if usage is not None:
+                await record_chat_attempt_async(
+                    usage,
+                    model=model,
+                    status=status,
+                    duration_ms=round((time.perf_counter() - started_at) * 1000),
+                    counts=counts,
+                )
 
 
     async def probe_chat(

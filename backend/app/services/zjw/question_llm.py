@@ -40,6 +40,7 @@ from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.source_review import candidate_content_hash, plan_candidate_release
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
+from app.services.settings.usage_accounting import ChatUsageContext
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
@@ -393,6 +394,18 @@ async def _vision(db, job_id, prepared, *, correction=None) -> dict:
     if correction:
         prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
     content = vision_content(prepared, prompt)
+    # 两次重试共享同一个 logical_call_id，尝试序号由查询时按时间算。
+    usage = (
+        ChatUsageContext(
+            purpose="question_extract_vision",
+            provider_id=getattr(model, "provider_id", None),
+            binding_id=getattr(model, "binding_id", None),
+            revision_id=getattr(model, "revision_id", None),
+            task_id=job_id,
+        )
+        if isinstance(job_id, uuid.UUID)
+        else None
+    )
     payload = await _chat_with_retry(
         get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id),
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
@@ -400,6 +413,7 @@ async def _vision(db, job_id, prepared, *, correction=None) -> dict:
         max_output_tokens=model.max_output_tokens, response_format="json_object",
         api_path=model.api_path, timeout_seconds=max(_VISION_TIMEOUT_SECONDS, model.timeout_seconds),
         api_style=model.api_style, custom_headers=model.custom_headers,
+        usage=usage,
     )
     return _json_content(payload)
 
