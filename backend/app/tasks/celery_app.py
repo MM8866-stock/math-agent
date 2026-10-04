@@ -24,6 +24,7 @@ celery_app = Celery(
         "app.tasks.embedding_rebuild_tasks",
         "app.tasks.question_embedding_tasks",
         "app.tasks.model_metrics_tasks",
+        "app.tasks.question_metadata_tasks",
     ],
 )
 
@@ -59,6 +60,10 @@ celery_app.conf.update(
         },
         "reconcile-embedding-rebuilds": {
             "task": "app.tasks.reconcile_embedding_rebuilds",
+            "schedule": 60.0,
+        },
+        "reconcile-metadata-runs": {
+            "task": "app.tasks.reconcile_metadata_runs",
             "schedule": 60.0,
         },
     },

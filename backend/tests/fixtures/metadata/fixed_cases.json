@@ -1,0 +1,100 @@
+{
+  "note": "合成固定案例：只用于管道与校验测试，不含真实凭证、题目版权内容或私有数据。",
+  "catalog_version_key": "hs_math_v1",
+  "dimension_keys": [
+    "knowledge_span",
+    "reasoning_depth",
+    "method_entry",
+    "condition_transform",
+    "computation_load",
+    "case_analysis",
+    "representation_switch",
+    "pitfall_density"
+  ],
+  "cases": {
+    "plain_with_source_tag": {
+      "facts": {"goal": "求集合交集", "conditions": ["给定两个集合"], "missing": [], "contradictions": []},
+      "steps": [
+        {"id": "s1", "action": "写出两个集合的元素", "depends_on": [], "evidence_type": "source", "evidence_refs": ["stem"]}
+      ],
+      "knowledge": [
+        {"stable_id": "hs.set_logic.set.membership", "category": "knowledge", "role": "core", "sub_question": null, "evidence_type": "source", "evidence_refs": ["stem"], "confidence": 0.9}
+      ],
+      "methods": [
+        {"stable_id": "hs.methods.classification", "category": "method", "sub_question": null, "evidence_type": "derived", "evidence_refs": ["s1"]}
+      ],
+      "pitfalls": [],
+      "unmapped_concepts": [],
+      "source_tag_check": {"present": true, "value": "集合与常用逻辑", "verdict": "accepted", "reason": "与题干一致"},
+      "issues": [],
+      "difficulty": {
+        "knowledge_span": {"level": "L1", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "reasoning_depth": {"level": "L1", "evidence_type": "source", "evidence_refs": ["s1"], "note": null},
+        "method_entry": {"level": "L1", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "condition_transform": {"level": "L1", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "computation_load": {"level": "L1", "evidence_type": "source", "evidence_refs": ["s1"], "note": null},
+        "case_analysis": {"level": "L1", "evidence_type": "source", "evidence_refs": ["s1"], "note": null},
+        "representation_switch": {"level": "L1", "evidence_type": "source", "evidence_refs": ["s1"], "note": null},
+        "pitfall_density": {"level": "L1", "evidence_type": "source", "evidence_refs": ["stem"], "note": null}
+      }
+    },
+    "no_source_tag_no_solution": {
+      "facts": {"goal": "判断函数单调性", "conditions": [], "missing": ["解析"], "contradictions": []},
+      "steps": [
+        {"id": "derived-1", "action": "按定义作差比较", "depends_on": [], "evidence_type": "derived", "evidence_refs": ["stem"]}
+      ],
+      "knowledge": [
+        {"stable_id": "hs.set_logic.set.relation", "category": "knowledge", "role": "tool", "sub_question": null, "evidence_type": "derived", "evidence_refs": ["derived-1"], "confidence": null}
+      ],
+      "methods": [],
+      "pitfalls": [
+        {"stable_id": "hs.pitfalls.domain", "category": "pitfall", "sub_question": null, "evidence_type": "derived", "evidence_refs": ["derived-1"]}
+      ],
+      "unmapped_concepts": [
+        {"name": "自定义单调性判定法", "evidence_refs": ["derived-1"], "candidates": []}
+      ],
+      "source_tag_check": {"present": false, "value": null, "verdict": "unmatched", "reason": "题目没有来源标签"},
+      "issues": [
+        {"type": "missing_solution", "severity": "medium", "fields": ["solution_text"], "reason": "缺少解析", "action": "标为 derived 并请人工复核"}
+      ],
+      "difficulty": {
+        "knowledge_span": {"level": "L2", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null},
+        "reasoning_depth": {"level": "L2", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null},
+        "method_entry": {"level": "L1", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null},
+        "condition_transform": {"uncertain": true, "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": "条件缺失"},
+        "computation_load": {"level": "L1", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null},
+        "case_analysis": {"level": "L0", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null},
+        "representation_switch": {"level": "L0", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null},
+        "pitfall_density": {"level": "L2", "evidence_type": "derived", "evidence_refs": ["derived-1"], "note": null}
+      }
+    },
+    "invalid_catalog_id": {
+      "facts": {"goal": "综合题", "conditions": [], "missing": [], "contradictions": []},
+      "steps": [],
+      "knowledge": [
+        {"stable_id": "hs.not_a_real_entry", "category": "knowledge", "role": "core", "sub_question": null, "evidence_type": "source", "evidence_refs": ["stem"], "confidence": null}
+      ],
+      "methods": [],
+      "pitfalls": [],
+      "unmapped_concepts": [],
+      "source_tag_check": {"present": false, "value": null, "verdict": "unmatched", "reason": "无标签"},
+      "issues": [],
+      "difficulty": {
+        "knowledge_span": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "reasoning_depth": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "method_entry": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "condition_transform": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "computation_load": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "case_analysis": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "representation_switch": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null},
+        "pitfall_density": {"level": "L2", "evidence_type": "source", "evidence_refs": ["stem"], "note": null}
+      }
+    },
+    "review_accepted": {
+      "scope": ["knowledge", "difficulty"],
+      "accepted": true,
+      "corrected": null,
+      "remaining_conflicts": []
+    }
+  }
+}

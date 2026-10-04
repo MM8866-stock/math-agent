@@ -54,6 +54,29 @@ def metadata_error(code: ErrorCode, message: str, **details: object) -> Business
     return BusinessError(code, message, details or None)
 
 
+class MetadataRunFailure(Exception):
+    """一次 run 的失败原因：``error_code`` 写入 run.error_code 供对账与界面展示。"""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        details: dict | None = None,
+        repairable: bool = False,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.details = details or {}
+        self.repairable = repairable
+        self.retryable = retryable
+
+    def __str__(self) -> str:
+        return self.message
+
+
 @dataclass(frozen=True)
 class QuestionSnapshot:
     """一次分析的不可变输入。"""

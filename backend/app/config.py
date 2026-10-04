@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     METADATA_RUN_DEADLINE_SECONDS: int = Field(default=180, ge=10, le=3600)
     METADATA_GLOBAL_CONCURRENCY: int = Field(default=2, ge=1, le=20)
     METADATA_BATCH_LIMIT: int = Field(default=20, ge=1, le=100)
+    # 目录注入上限：超过时明确失败，不静默截断（实际生效值还受绑定 max_input_chars 约束）。
+    METADATA_CATALOG_CONTEXT_LIMIT_CHARS: int = Field(default=64000, ge=1000, le=200000)
+    # 元数据分析接受的单张附图上限；只接受 png/jpeg/webp。
+    METADATA_IMAGE_MAX_BYTES: int = Field(default=8 * 1024 * 1024, ge=1024, le=33554432)
 
     # 模型服务 API Key 的 Fernet 主密钥；开发环境可暂不配置。
     MODEL_SECRET_ENCRYPTION_KEY: str = ""

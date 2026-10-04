@@ -5,6 +5,7 @@
 
     python scripts/initialize_question_metadata.py --check-only
     python scripts/initialize_question_metadata.py --status
+    python scripts/initialize_question_metadata.py --publish --version hs_math_v1
     python scripts/initialize_question_metadata.py \\
         --publish-taxonomy hs_math_v1 --publish-rubric hs_math_rubric_v1
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import uuid
 from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +34,10 @@ from app.services.metadata.catalog import (  # noqa: E402
     load_catalog_seed,
     load_rubric_seed,
 )
-from app.utils.errors import BusinessError  # noqa: E402
+from app.utils.errors import BusinessError, ErrorCode  # noqa: E402
+
+CATALOG_SEED_VERSION_KEY = load_catalog_seed().version_key
+RUBRIC_SEED_VERSION_KEY = load_rubric_seed().version_key
 
 
 def _print(payload: dict) -> None:
@@ -82,56 +87,97 @@ def _check_only() -> int:
     return 0
 
 
+def _session_factory(database_url: str | None):
+    """显式指定目标库时自建引擎，避免改环境变量对已导入的 settings 无效。"""
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.config import settings
+
+    url = database_url or settings.DATABASE_URL_SYNC
+    engine = create_engine(url, pool_pre_ping=True)
+    return engine, sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def _target_versions(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """把 --publish --version 的显式写法解析成 (目录版本, 规则版本)。"""
+
+    taxonomy = args.publish_taxonomy
+    rubric = args.publish_rubric
+    for value in args.version or []:
+        for key in value.split(","):
+            key = key.strip()
+            if not key:
+                continue
+            if key == CATALOG_SEED_VERSION_KEY:
+                taxonomy = taxonomy or key
+            elif key == RUBRIC_SEED_VERSION_KEY:
+                rubric = rubric or key
+            else:
+                raise BusinessError(
+                    ErrorCode.METADATA_CATALOG_INVALID,
+                    "版本 key 既不是目录种子也不是规则种子",
+                    details={"version_key": key},
+                )
+    return taxonomy, rubric
+
+
 def _run_publish(args: argparse.Namespace) -> int:
     from app.services.metadata.publishing import publish_rubric_seed, publish_taxonomy_seed
 
-    if args.database_url:
-        import os
-
-        os.environ["DATABASE_URL_SYNC"] = args.database_url
-
-    from app.database import SyncSessionLocal
-
+    taxonomy_key, rubric_key = _target_versions(args)
+    if taxonomy_key is None and rubric_key is None:
+        raise BusinessError(
+            ErrorCode.METADATA_CATALOG_INVALID,
+            "--publish 需要 --version 或 --publish-taxonomy/--publish-rubric",
+        )
+    engine, factory = _session_factory(args.database_url)
     result: dict[str, object] = {"action": "publish", "status": "ok"}
-    with SyncSessionLocal() as session:
-        if args.publish_taxonomy:
-            version = publish_taxonomy_seed(
-                session,
-                version_key=args.publish_taxonomy,
-                actor_id=args.actor_id,
-            )
-            result["taxonomy"] = {
-                "version_id": str(version.id),
-                "version_key": version.version_key,
-                "content_hash": version.content_hash,
-                "entry_count": version.entry_count,
-                "status": version.status.value,
-            }
-        if args.publish_rubric:
-            rubric = publish_rubric_seed(session, version_key=args.publish_rubric)
-            result["rubric"] = {
-                "rubric_id": str(rubric.id),
-                "version": rubric.version,
-                "content_hash": rubric.content_hash,
-                "calibration_status": rubric.calibration_status,
-            }
-        session.commit()
+    try:
+        with factory() as session:
+            if taxonomy_key is not None:
+                version = publish_taxonomy_seed(
+                    session,
+                    version_key=taxonomy_key,
+                    actor_id=uuid.UUID(str(args.actor_id)),
+                )
+                result["taxonomy"] = {
+                    "version_id": str(version.id),
+                    "version_key": version.version_key,
+                    "content_hash": version.content_hash,
+                    "entry_count": version.entry_count,
+                    "status": version.status,
+                    "created": version.created,
+                }
+            if rubric_key is not None:
+                rubric = publish_rubric_seed(
+                    session,
+                    version_key=rubric_key,
+                    actor_id=uuid.UUID(str(args.actor_id)),
+                )
+                result["rubric"] = {
+                    "rubric_id": str(rubric.id),
+                    "version": rubric.version,
+                    "content_hash": rubric.content_hash,
+                    "calibration_status": rubric.calibration_status,
+                    "dimension_count": rubric.dimension_count,
+                    "created": rubric.created,
+                }
+            session.commit()
+    finally:
+        engine.dispose()
     _print(result)
     return 0
 
 
 def _run_status(args: argparse.Namespace) -> int:
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
-    from app.database import SyncSessionLocal
-    from app.models import MetadataTaxonomyVersion
+    from app.models import MetadataTaxonomyEntry, MetadataTaxonomyVersion
 
-    if args.database_url:
-        import os
-
-        os.environ["DATABASE_URL_SYNC"] = args.database_url
-
-    with SyncSessionLocal() as session:
+    engine, factory = _session_factory(args.database_url)
+    with factory() as session:
         versions = (
             session.execute(
                 select(MetadataTaxonomyVersion).order_by(
@@ -141,6 +187,15 @@ def _run_status(args: argparse.Namespace) -> int:
             .scalars()
             .all()
         )
+        counts = dict(
+            session.execute(
+                select(
+                    MetadataTaxonomyEntry.taxonomy_version_id,
+                    func.count(MetadataTaxonomyEntry.id),
+                ).group_by(MetadataTaxonomyEntry.taxonomy_version_id)
+            ).all()
+        )
+    engine.dispose()
     _print(
         {
             "action": "status",
@@ -149,9 +204,9 @@ def _run_status(args: argparse.Namespace) -> int:
                 {
                     "version_id": str(version.id),
                     "version_key": version.version_key,
-                    "status": version.status.value,
+                    "status": version.status,
                     "content_hash": version.content_hash,
-                    "entry_count": version.entry_count,
+                    "entry_count": int(counts.get(version.id, 0)),
                     "published_at": (
                         version.published_at.isoformat()
                         if version.published_at is not None
@@ -177,6 +232,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="列出已登记的目录版本及其发布状态",
     )
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="显式发布目录与规则（需配合 --version）",
+    )
+    parser.add_argument(
+        "--version",
+        action="append",
+        default=None,
+        help="要发布的版本 key，可重复或用逗号分隔",
+    )
     parser.add_argument("--publish-taxonomy", metavar="VERSION_KEY", default=None)
     parser.add_argument("--publish-rubric", metavar="VERSION_KEY", default=None)
     parser.add_argument("--database-url", default=None)
@@ -187,8 +253,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not args.check_only and not args.status and not args.publish_taxonomy and not args.publish_rubric:
+    if (
+        not args.check_only
+        and not args.status
+        and not args.publish
+        and not args.publish_taxonomy
+        and not args.publish_rubric
+    ):
         parser.error("至少指定 --check-only、--status 或一个 --publish-* 参数")
+    if args.publish and not (args.version or args.publish_taxonomy or args.publish_rubric):
+        parser.error("--publish 需要 --version 指定版本 key")
 
     if args.check_only:
         try:
@@ -202,9 +276,37 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
             return 1
-    if args.publish_taxonomy or args.publish_rubric:
-        return _run_publish(args)
-    return _run_status(args)
+    if args.publish or args.publish_taxonomy or args.publish_rubric:
+        try:
+            return _run_publish(args)
+        except BusinessError as exc:
+            _print(
+                {
+                    "action": "publish",
+                    "status": "failed",
+                    "error": {
+                        "code": exc.code.value,
+                        "message": exc.message,
+                        "details": exc.details,
+                    },
+                }
+            )
+            return 1
+    try:
+        return _run_status(args)
+    except BusinessError as exc:
+        _print(
+            {
+                "action": "status",
+                "status": "failed",
+                "error": {
+                    "code": exc.code.value,
+                    "message": exc.message,
+                    "details": exc.details,
+                },
+            }
+        )
+        return 1
 
 
 if __name__ == "__main__":
