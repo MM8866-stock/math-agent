@@ -46,8 +46,10 @@ from app.services.metadata.scoring import (
     serialize_dimension_scores,
     summarize_scores,
 )
+from app.services.metadata.schemas import EVIDENCE_TYPES, allowed_evidence_refs
 from app.services.metadata.snapshot import (
     current_snapshot_hash,
+    figure_snapshot_entries,
     metadata_error,
     resolve_course_scope,
 )
@@ -99,6 +101,7 @@ class SavedAssessment:
     review_status: str
     adopted: bool
     stale: bool
+    scope_superseded: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,6 +171,84 @@ def _require_dimension_content(assessment: QuestionMetadataAssessment, dimension
         and assessment.difficulty_total_score is None
     ):
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "该评估没有可确认的难度结果")
+
+
+def _normalize_evidence_item(raw: object, allowed_refs: set[str], *, stable_id: str) -> dict:
+    """人工替换的知识证据必须是可解析的 {type, ref}；不合法直接拒绝。"""
+
+    if not isinstance(raw, dict):
+        raise metadata_error(
+            ErrorCode.METADATA_CATALOG_INVALID, "证据必须是对象", stable_id=stable_id
+        )
+    unknown = sorted(set(raw) - {"type", "ref"})
+    if unknown:
+        raise metadata_error(
+            ErrorCode.METADATA_CATALOG_INVALID,
+            "证据结构不合法",
+            stable_id=stable_id,
+            unknown=unknown,
+        )
+    evidence_type = raw.get("type") or "source"
+    if evidence_type not in EVIDENCE_TYPES:
+        raise metadata_error(
+            ErrorCode.METADATA_CATALOG_INVALID,
+            "证据类型不合法",
+            stable_id=stable_id,
+            allowed=list(EVIDENCE_TYPES),
+        )
+    ref = raw.get("ref")
+    if not isinstance(ref, str) or ref not in allowed_refs:
+        raise metadata_error(
+            ErrorCode.METADATA_CATALOG_INVALID,
+            "证据引用无法解析",
+            stable_id=stable_id,
+            ref=ref,
+            allowed=sorted(allowed_refs),
+        )
+    return {"type": evidence_type, "ref": ref}
+
+
+def _check_difficulty_evidence(difficulty_levels: object, allowed_refs: set[str]) -> None:
+    """人工替换难度的证据类型与引用同样必须可解析（结构错误由计分器给出）。"""
+
+    if not isinstance(difficulty_levels, dict):
+        return
+    for key, entry in difficulty_levels.items():
+        if not isinstance(entry, dict):
+            continue
+        evidence_type = entry.get("evidence_type")
+        if evidence_type is not None and evidence_type not in EVIDENCE_TYPES:
+            raise metadata_error(
+                ErrorCode.METADATA_CATALOG_INVALID,
+                "evidence_type 不合法",
+                dimension=key,
+                allowed=list(EVIDENCE_TYPES),
+            )
+        evidence_ref = entry.get("evidence_ref")
+        if evidence_ref is None:
+            continue
+        if not isinstance(evidence_ref, str) or evidence_ref not in allowed_refs:
+            raise metadata_error(
+                ErrorCode.METADATA_CATALOG_INVALID,
+                "难度证据引用无法解析",
+                dimension=key,
+                ref=evidence_ref,
+            )
+
+
+async def _allowed_manual_evidence_refs(db, *, question: Question, parent_assessment) -> set[str]:
+    """人工替换可引用的证据集合：当前题目快照的附图位置 + 合法父评估的步骤 ID。"""
+
+    figures = await figure_snapshot_entries(db, question.id)
+    step_ids: list[str] = []
+    if parent_assessment is not None and isinstance(parent_assessment.evidence, dict):
+        steps = parent_assessment.evidence.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                step_id = step.get("id") if isinstance(step, dict) else None
+                if isinstance(step_id, str) and step_id.strip():
+                    step_ids.append(step_id.strip())
+    return allowed_evidence_refs(step_ids, [entry["position"] for entry in figures])
 
 
 async def _knowledge_projection(db, assessment: QuestionMetadataAssessment) -> dict | None:
@@ -293,8 +374,12 @@ async def save_model_assessment(
     stale = await current_snapshot_hash(
         db, question, course_scope=scope
     ) != run.input_hash
+    # 课程范围已被更新的 run 取代：旧范围的在途结果只记历史，不得改写当前指针与适用性。
+    effective_scope = await resolve_course_scope(db, question.id)
+    scope_superseded = effective_scope is not None and effective_scope != scope
     computed: dict = {
         "course_scope": scope, "stale_at_save": stale,
+        "scope_superseded": scope_superseded,
         "execution_generation": execution_generation, "execution_stale": execution_stale,
     }
     if summary is not None:
@@ -344,8 +429,8 @@ async def save_model_assessment(
         ("knowledge", knowledge_result is not None),
         ("difficulty", difficulty_levels is not None),
     ):
-        if not present or execution_stale:
-            # 旧代次／已终止的迟到结果只记历史，连 applicability 也不得改写。
+        if not present or execution_stale or scope_superseded:
+            # 旧代次／已终止／课程范围已被取代的迟到结果只记历史，连 applicability 也不得改写。
             continue
         adopted = (
             await _apply_model_result(
@@ -364,11 +449,14 @@ async def save_model_assessment(
         review_status=review_status,
         adopted=adopted,
         stale=stale,
+        scope_superseded=scope_superseded,
     )
 
 
-async def _validate_knowledge_entries(db, entries: object) -> tuple[dict, uuid.UUID]:
-    """替换知识点：标准 ID 必须存在于已发布目录且类别合法。"""
+async def _validate_knowledge_entries(
+    db, entries: object, *, allowed_refs: set[str]
+) -> tuple[dict, uuid.UUID]:
+    """替换知识点：标准 ID 必须存在于已发布目录、类别合法且证据可解析。"""
 
     if not isinstance(entries, list) or not entries:
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "替换知识点需要条目列表")
@@ -421,14 +509,20 @@ async def _validate_knowledge_entries(db, entries: object) -> tuple[dict, uuid.U
             )
         evidence = raw.get("evidence") or []
         if not isinstance(evidence, list):
-            raise metadata_error(ErrorCode.METADATA_CATALOG_INVALID, "证据必须是列表", stable_id=stable_id)
+            raise metadata_error(
+                ErrorCode.METADATA_CATALOG_INVALID, "证据必须是列表", stable_id=stable_id
+            )
+        normalized_evidence = [
+            _normalize_evidence_item(item, allowed_refs, stable_id=str(stable_id))
+            for item in evidence
+        ]
         normalized.append(
             {
                 "stable_id": stable_id,
                 "category": row.category,
                 "role": role,
                 "sub_question": raw.get("sub_question"),
-                "evidence": evidence,
+                "evidence": normalized_evidence,
                 "confidence": raw.get("confidence"),
             }
         )
@@ -523,6 +617,15 @@ async def _build_manual_assessment(
 ) -> QuestionMetadataAssessment:
     """人工替换：由后端重算，不接受任意总分。"""
 
+    # 证据必须在写任何记录之前校验：引用只能指向当前题目快照与合法父评估的步骤。
+    parent = (
+        await db.get(QuestionMetadataAssessment, parent_assessment_id)
+        if parent_assessment_id is not None
+        else None
+    )
+    allowed_refs = await _allowed_manual_evidence_refs(
+        db, question=question, parent_assessment=parent
+    )
     computed: dict = {"course_scope": course_scope, "manual": True}
     values: dict = {
         "question_id": question.id,
@@ -536,7 +639,9 @@ async def _build_manual_assessment(
     if dimension == "knowledge":
         if knowledge_entries is None:
             raise metadata_error(ErrorCode.VALIDATION_ERROR, "替换知识点需要条目列表")
-        normalized, taxonomy_version_id = await _validate_knowledge_entries(db, knowledge_entries)
+        normalized, taxonomy_version_id = await _validate_knowledge_entries(
+            db, knowledge_entries, allowed_refs=allowed_refs
+        )
         values.update(
             {
                 "knowledge_result": normalized,
@@ -546,11 +651,7 @@ async def _build_manual_assessment(
     else:
         if difficulty_levels is None:
             raise metadata_error(ErrorCode.VALIDATION_ERROR, "替换难度需要各维度等级")
-        parent = (
-            await db.get(QuestionMetadataAssessment, parent_assessment_id)
-            if parent_assessment_id is not None
-            else None
-        )
+        _check_difficulty_evidence(difficulty_levels, allowed_refs)
         rubric, view, grade_mapping = await _resolve_rubric(
             db, question=question, parent_assessment=parent
         )

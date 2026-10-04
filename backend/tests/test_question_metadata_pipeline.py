@@ -12,6 +12,10 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import func, select
 
+from app.clients.split_constants import (
+    METADATA_ANALYZE_PURPOSE,
+    METADATA_REVIEW_PURPOSE,
+)
 from app.config import settings
 from app.models.model_binding import ModelBindingStatus
 from app.models import (
@@ -67,7 +71,7 @@ def fake_call_loader(max_attempts: int = 1):
             api_key="test-key",
             api_style="chat_completions",
             custom_headers={},
-            model_name="test-model",
+            model_name=str(snapshot.get("model_name") or "test-model"),
             temperature=0.0,
             top_p=1.0,
             max_output_tokens=2048,
@@ -109,21 +113,27 @@ async def _prepare(db, monkeypatch, *, purpose="metadata_analyze"):
     )
     db.add(revision)
     await db.flush()
-    binding = ModelBinding(
-        purpose=purpose,
-        status=ModelBindingStatus.active,
-        provider_id=provider.id,
-        provider_revision_id=revision.id,
-        model_name="test-model",
-        parameters={},
-        config_version=1,
-        is_enabled=True,
-        created_by=OPERATOR.user_id,
-        updated_by=OPERATOR.user_id,
-    )
-    db.add(binding)
+    # 首轮与复核用途各自独立绑定：复核配置必须真正生效，不能沿用首轮绑定。
+    bindings = {}
+    for binding_purpose, model_name in (
+        (METADATA_ANALYZE_PURPOSE, "test-model"),
+        (METADATA_REVIEW_PURPOSE, "review-model"),
+    ):
+        bindings[binding_purpose] = ModelBinding(
+            purpose=binding_purpose,
+            status=ModelBindingStatus.active,
+            provider_id=provider.id,
+            provider_revision_id=revision.id,
+            model_name=model_name,
+            parameters={},
+            config_version=1,
+            is_enabled=True,
+            created_by=OPERATOR.user_id,
+            updated_by=OPERATOR.user_id,
+        )
+        db.add(bindings[binding_purpose])
     await db.flush()
-    return binding
+    return bindings[purpose]
 
 
 async def _queued_run(db, question):
@@ -205,9 +215,44 @@ async def test_review_runs_at_most_one_round(monkeypatch, db_session):
     ]
     reservations = await _reservations(db_session, run.id)
     assert [item.kind for item in reservations] == ["analyze", "review"]
+    # 复核必须真正使用 metadata_review 绑定：模型与服务商参数都来自该绑定。
+    assert [call["model"] for call in gateway.calls] == ["test-model", "review-model"]
+    review_snapshot = run.config_snapshot["review_model"]
+    assert review_snapshot["purpose"] == METADATA_REVIEW_PURPOSE
+    assert review_snapshot["binding_id"] == str(
+        await db_session.scalar(
+            select(ModelBinding.id).where(
+                ModelBinding.purpose == METADATA_REVIEW_PURPOSE
+            )
+        )
+    )
     # needs_review 结果仍只进入 suggested/needs_review，不写投影。
     assert question.knowledge_review_status == "needs_review"
     assert result.assessment_id is not None
+
+
+async def test_review_without_enabled_binding_fails_without_falling_back(
+    monkeypatch, db_session
+):
+    """复核绑定停用时明确失败：不沿用首轮绑定，也不改用未批准的模型。"""
+
+    await _prepare(db_session, monkeypatch)
+    review_binding = await db_session.scalar(
+        select(ModelBinding).where(ModelBinding.purpose == METADATA_REVIEW_PURPOSE)
+    )
+    review_binding.is_enabled = False
+    await db_session.flush()
+    question = await make_question(db_session)
+    run = await _queued_run(db_session, question)
+    gateway = FakeGateway(CASES["no_source_tag_no_solution"], CASES["review_accepted"])
+
+    result = await _run_pipeline(db_session, run, gateway)
+
+    assert result.status == "failed"
+    assert result.error_code == "metadata_model_unavailable"
+    assert len(gateway.calls) == 1  # 只有首轮分析，未用首轮绑定冒充复核
+    assert gateway.calls[0]["model"] == "test-model"
+    assert [item.kind for item in await _reservations(db_session, run.id)] == ["analyze"]
 
 
 async def test_invalid_catalog_id_is_repaired_once_then_fails(monkeypatch, db_session):

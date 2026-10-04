@@ -17,6 +17,10 @@ from pathlib import Path
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.clients.split_constants import (
+    METADATA_ANALYZE_PURPOSE,
+    METADATA_REVIEW_PURPOSE,
+)
 from app.models import ModelBinding, ModelProvider, ModelProviderRevision, Question
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.question_metadata import (
@@ -46,6 +50,10 @@ from app.utils.errors import BusinessError, ErrorCode
 DEFAULT_WORKER_ID = "metadata-worker"
 USAGE_RECORDING_FAILED = "usage_recording_failed"
 _KEY_FIGURE_ROLES = ("stem", "solution", None)
+_PURPOSE_LABELS = {
+    METADATA_ANALYZE_PURPOSE: "元数据分析",
+    METADATA_REVIEW_PURPOSE: "元数据复核",
+}
 
 
 @dataclass(frozen=True)
@@ -81,25 +89,36 @@ def _requires_images(figures: list[dict]) -> bool:
     return any(entry.get("role") in _KEY_FIGURE_ROLES for entry in figures)
 
 
-async def _freeze_binding(db, *, images_required: bool) -> dict:
-    """冻结元数据分析用途的绑定；没有生效绑定或图片能力不满足时明确失败，不回退。"""
+async def _freeze_binding(
+    db, *, images_required: bool, purpose: str = METADATA_ANALYZE_PURPOSE
+) -> dict:
+    """冻结指定用途的绑定；没有生效绑定或图片能力不满足时明确失败，不回退。
 
+    首轮分析与定向复核各自独立解析与冻结（计划 §4.2）：复核绑定未启用时按
+    ``metadata_model_unavailable`` 明确失败，不回退到首轮绑定，也不改用未批准的模型。
+    """
+
+    label = _PURPOSE_LABELS.get(purpose)
+    if label is None:
+        raise metadata_error(
+            ErrorCode.VALIDATION_ERROR, "模型用途不合法", purpose=purpose
+        )
     binding = await db.scalar(
         select(ModelBinding).where(
-            ModelBinding.purpose == "metadata_analyze",
+            ModelBinding.purpose == purpose,
             ModelBinding.status == ModelBindingStatus_active(),
         )
     )
     if binding is None or not binding.is_enabled:
         raise MetadataRunFailure(
             "metadata_model_unavailable",
-            "尚未启用元数据分析用途的模型绑定",
+            f"尚未启用{label}用途的模型绑定",
             retryable=True,
         )
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
         raise MetadataRunFailure(
-            "metadata_model_unavailable", "元数据分析绑定的服务商已停用", retryable=True
+            "metadata_model_unavailable", f"{label}绑定的服务商已停用", retryable=True
         )
     supports_images = await binding_images_ok(db, binding)
     if images_required and not supports_images:
@@ -288,7 +307,7 @@ async def _call_once(
             )
             await db.commit()
             raise MetadataRunFailure("metadata_deadline_exceeded", "任务超过总执行时限")
-    purpose = "metadata_review" if kind == "review" else "metadata_analyze"
+    purpose = METADATA_REVIEW_PURPOSE if kind == "review" else METADATA_ANALYZE_PURPOSE
     usage = ChatUsageContext(
         purpose=purpose,
         provider_id=call.provider_id,
@@ -602,7 +621,16 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         )
 
     review_payload = None
+    review_frozen = None
     if validated.needs_review:
+        # 复核用途独立解析与冻结：不复用首轮绑定，未启用即明确失败（计划 §4.2）。
+        # 复核请求不携带图片字节，因此不要求复核绑定具备图片能力。
+        review_frozen = await _freeze_binding(
+            db, purpose=METADATA_REVIEW_PURPOSE, images_required=False
+        )
+        review_call = await call_loader(db, review_frozen)
+        run.config_snapshot = {**(run.config_snapshot or {}), "review_model": review_frozen}
+        await db.flush()
         review_messages = [
             {"role": "system", "content": system_prompt},
             {
@@ -616,7 +644,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
             },
         ]
         review_raw = await _call_with_transport_retries(
-            db, state, call=call, messages=review_messages, kind="review", gateway=gateway
+            db, state, call=review_call, messages=review_messages, kind="review", gateway=gateway
         )
         review_payload, corrected = validate_review_payload(
             review_raw,
@@ -668,6 +696,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         review_result=review_payload,
         model_snapshot={
             **frozen,
+            "review_model": review_frozen,
             "prompt_version": prompts_version(),
             "catalog_version_key": catalog.version_key,
             "catalog_content_hash": catalog.content_hash,

@@ -7,7 +7,7 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.models.question_metadata import (
     QuestionMetadataAssessment,
@@ -36,7 +36,7 @@ SECOND_ENTRY = {
     "stable_id": "hs.method.substitution",
     "category": "method",
     "role": "auxiliary",
-    "evidence": [{"type": "derived", "ref": "step-1"}],
+    "evidence": [{"type": "derived", "ref": "solution"}],
 }
 
 
@@ -218,7 +218,7 @@ async def test_replace_difficulty_recomputes_without_label_when_uncalibrated(
 
     # uncertain 维度不产生总分，也不写整数投影。
     levels = dimension_levels("L2")
-    levels["reasoning_depth"] = {"uncertain": True, "evidence_ref": "step-2"}
+    levels["reasoning_depth"] = {"uncertain": True, "evidence_ref": "solution"}
     second = await apply_decision(
         db_session,
         question=question,
@@ -507,3 +507,205 @@ async def test_feature_switch_blocks_new_runs(db_session):
         )
     assert caught.value.code is ErrorCode.METADATA_CONFIG_DISABLED
     assert await budget.expire_stale_reservations(db_session) == 0
+
+
+async def test_scope_change_invalidates_confirmed_result_and_late_old_scope_run(
+    monkeypatch, db_session
+):
+    """课程范围变化即失效：旧范围确认结果不再有效，旧范围在途结果不得改写指针。"""
+
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+    run, claim = await claimed_run(db_session, question)
+    saved = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+        evidence={"steps": [{"id": "step-1", "action": "代入"}]},
+    )
+    await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="knowledge",
+        action="confirm",
+        question_version=question.version,
+        assessment_id=saved.assessment.id,
+    )
+    assert question.knowledge_applicability == "current"
+    assert question.knowledge_points["entries"][0]["stable_id"] == "hs.function.definition"
+
+    # 换课程范围：旧范围的确认结果在同一事务里失效，投影清空，历史确认记录保留。
+    await start_run(db_session, question, scope=OTHER_SCOPE)
+    assert question.knowledge_applicability == "stale"
+    assert question.knowledge_points is None
+    assert question.knowledge_review_status == "confirmed"
+    view = await queries.question_metadata_view(db_session, question.id)
+    assert view["dimensions"]["knowledge"]["stale"] is True
+    assert "knowledge_points" not in view["projection"]
+    assert len(await queries.decision_history(db_session, question.id)) == 1
+    assert len(await queries.assessment_history(db_session, question.id)) == 1
+
+    # 旧范围的在途任务迟到返回：只记历史，不得把结果重新写成 current。
+    late = await save_model_assessment(
+        db_session,
+        run=run,
+        generation=claim.generation,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+    )
+    assert late.scope_superseded is True
+    assert late.adopted is False
+    assert question.knowledge_applicability == "stale"
+    assert question.knowledge_points is None
+    assert question.current_knowledge_assessment_id == saved.assessment.id
+
+
+async def test_replace_knowledge_rejects_unresolvable_evidence(monkeypatch, db_session):
+    """人工替换的证据必须可解析：无效引用一律拒绝，且不写任何部分结果。"""
+
+    enable_metadata(monkeypatch)
+    await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+    await start_run(db_session, question)
+
+    def entries(evidence):
+        return [
+            {
+                "stable_id": "hs.function.definition",
+                "category": "knowledge",
+                "role": "core",
+                "evidence": evidence,
+            }
+        ]
+
+    invalid = (
+        [{"type": "source", "ref": "figure:9999"}],
+        [{"type": "source", "ref": "step-1"}],
+        [{"type": "source", "ref": "stem", "extra": 1}],
+        [{"type": "guess", "ref": "stem"}],
+        ["stem"],
+    )
+    for evidence in invalid:
+        with pytest.raises(BusinessError) as caught:
+            await apply_decision(
+                db_session,
+                question=question,
+                identity=OPERATOR,
+                dimension="knowledge",
+                action="replace",
+                question_version=question.version,
+                reason="按目录修正",
+                knowledge_entries=entries(evidence),
+            )
+        assert caught.value.code is ErrorCode.METADATA_CATALOG_INVALID
+    assert question.knowledge_points is None
+    assert question.knowledge_review_status is None
+    assert (
+        await db_session.scalar(
+            select(func.count(QuestionMetadataAssessment.id)).where(
+                QuestionMetadataAssessment.question_id == question.id
+            )
+        )
+        == 0
+    )
+    assert await db_session.scalar(select(func.count(QuestionMetadataDecision.id))) == 0
+
+    result = await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="knowledge",
+        action="replace",
+        question_version=question.version,
+        reason="按目录修正",
+        knowledge_entries=entries([{"ref": "stem"}, {"type": "derived", "ref": "solution"}]),
+    )
+    assert result.assessment.knowledge_result["entries"][0]["evidence"] == [
+        {"type": "source", "ref": "stem"},
+        {"type": "derived", "ref": "solution"},
+    ]
+
+
+async def test_replace_difficulty_validates_evidence_against_parent_steps(
+    monkeypatch, db_session
+):
+    """难度替换的证据引用只能指向当前快照或合法父评估的步骤。"""
+
+    enable_metadata(monkeypatch)
+    await seed_rubric(db_session)
+    question = await make_question(db_session)
+    run, claim = await claimed_run(db_session, question)
+    parent = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        evidence={
+            "steps": [
+                {"id": "step-1", "action": "代入"},
+                {"id": "step-2", "action": "化简"},
+            ]
+        },
+    )
+
+    async def replace(levels):
+        return await apply_decision(
+            db_session,
+            question=question,
+            identity=OPERATOR,
+            dimension="difficulty",
+            action="replace",
+            question_version=question.version,
+            reason="按八维细则修正",
+            assessment_id=parent.assessment.id,
+            difficulty_levels=levels,
+        )
+
+    unknown_ref = dimension_levels("L2")
+    unknown_ref["reasoning_depth"] = {"level": "L2", "evidence_ref": "figure:9"}
+    with pytest.raises(BusinessError) as caught:
+        await replace(unknown_ref)
+    assert caught.value.code is ErrorCode.METADATA_CATALOG_INVALID
+
+    unknown_step = dimension_levels("L2")
+    unknown_step["reasoning_depth"] = {"level": "L2", "evidence_ref": "step-9"}
+    with pytest.raises(BusinessError) as caught:
+        await replace(unknown_step)
+    assert caught.value.code is ErrorCode.METADATA_CATALOG_INVALID
+
+    bad_type = dimension_levels("L2")
+    bad_type["reasoning_depth"] = {
+        "level": "L2",
+        "evidence_type": "guess",
+        "evidence_ref": "step-1",
+    }
+    with pytest.raises(BusinessError) as caught:
+        await replace(bad_type)
+    assert caught.value.code is ErrorCode.METADATA_CATALOG_INVALID
+    assert question.difficulty_score is None
+
+    good = dimension_levels("L2")
+    good["reasoning_depth"] = {
+        "level": "L2",
+        "evidence_type": "derived",
+        "evidence_ref": "step-2",
+    }
+    result = await replace(good)
+    assert result.assessment.difficulty_final_score == 50
+    assert question.difficulty_score == 50
+
+
+async def test_first_run_keeps_unscoped_legacy_projection(monkeypatch, db_session):
+    """没有可比课程范围的存量投影，不在发起首次分析时被清空（计划 §3.3）。"""
+
+    enable_metadata(monkeypatch)
+    question = await make_question(
+        db_session, knowledge_points=[{"tag": "历史标签"}], difficulty_score=7
+    )
+    await start_run(db_session, question)
+
+    assert question.knowledge_points == [{"tag": "历史标签"}]
+    assert question.difficulty_score == 7
+    assert question.knowledge_applicability is None

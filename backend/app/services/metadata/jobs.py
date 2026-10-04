@@ -26,6 +26,7 @@ from app.services.metadata.snapshot import (
     build_question_snapshot,
     metadata_error,
     normalize_course_scope,
+    resolve_course_scope,
 )
 from app.utils.errors import ErrorCode
 
@@ -154,6 +155,16 @@ async def create_run(
     )
     if active is not None:
         return active, True
+    # 新建 run 之前，最近一次 run 的范围就是先前的有效范围；没有可比的先前范围时
+    # （存量题目首次分析）不动存量投影，沿用 §3.3 的存量兼容行为。失效复用既有
+    # legacy 保存 + stale 写法，历史评估与决策记录保留。
+    previous_scope = await resolve_course_scope(db, question.id)
+    if previous_scope is not None and previous_scope != scope:
+        from app.services.metadata.application import mark_metadata_stale
+
+        await mark_metadata_stale(
+            db, question=question, reason="course_scope_changed", course_scope=scope
+        )
 
     run = QuestionMetadataRun(
         question_id=question.id,
