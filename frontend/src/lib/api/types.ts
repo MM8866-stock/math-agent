@@ -756,3 +756,133 @@ export interface ActivateBindingDto {
   activated: boolean
   rebuild: EmbeddingRebuildDto | null
 }
+
+// 模型用量与费用统计：金额一律用微元（百万分之一元）整数传输，前端只做展示换算。
+
+/** 用量统计的时间窗；`all` 表示全部历史。 */
+export type ModelUsageWindow = 'today' | '7d' | '30d' | 'all'
+
+/** 导入任务列表的排序方式。 */
+export type ModelUsageSort = 'recent' | 'tokens' | 'cost'
+
+/** 趋势分桶粒度：跨度超过 60 天的“全部”按月，其余按天。 */
+export type ModelUsageGranularity = 'day' | 'month'
+
+/** 用量总计：调用次数、输入/输出 token 与费用。 */
+export interface ModelUsageTotalsDto {
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost_micros: number | null
+}
+
+/** 总览汇总：在总计之外补充失败、未返回用量与未定价的调用次数。 */
+export interface ModelUsageSummaryTotalsDto extends ModelUsageTotalsDto {
+  failed_calls: number
+  unknown_usage_calls: number
+  unpriced_calls: number
+}
+
+/** 趋势图上的一个时间桶。 */
+export interface ModelUsageSeriesPointDto {
+  bucket: string
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  cost_micros: number | null
+}
+
+/** 按用途分组的用量；用途为 `tests` 时代表连接测试。 */
+export interface ModelUsagePurposeDto extends ModelUsageTotalsDto {
+  purpose: string
+}
+
+/** 按模型分组的用量与当前单价；单价为空表示未定价。 */
+export interface ModelUsageModelDto {
+  provider_model_id: UUID | null
+  provider_name: string
+  model: string
+  calls: number
+  total_tokens: number
+  cost_micros: number | null
+  input_price: string | null
+  output_price: string | null
+}
+
+/** 用量总览响应。 */
+export interface ModelUsageSummaryDto {
+  window: ModelUsageWindow
+  window_start: ISODateTime
+  window_end: ISODateTime
+  summary: ModelUsageSummaryTotalsDto
+  series_granularity: ModelUsageGranularity
+  series: ModelUsageSeriesPointDto[]
+  by_purpose: ModelUsagePurposeDto[]
+  by_model: ModelUsageModelDto[]
+}
+
+/** 导入任务维度的用量汇总；任务已删除时只保留用量，`task_exists` 为 false。 */
+export interface ModelUsageTaskDto {
+  task_id: UUID
+  title: string
+  task_exists: boolean
+  status: string
+  calls: number
+  failed_calls: number
+  unknown_usage_calls: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost_micros: number | null
+  first_call_at: ISODateTime
+  last_call_at: ISODateTime
+}
+
+/** 导入任务用量列表的分页结果。 */
+export interface ModelUsageTaskPageDto {
+  total: number
+  page: number
+  page_size: number
+  sort: ModelUsageSort
+  items: ModelUsageTaskDto[]
+}
+
+/** 单次模型调用明细；`attempt` 是同一逻辑调用内的第几次尝试。 */
+export interface ModelUsageCallDto {
+  attempt_id: UUID
+  logical_call_id: UUID
+  created_at: ISODateTime
+  purpose: string
+  model: string
+  status: string
+  attempt: number
+  duration_ms: number
+  input_tokens: number | null
+  output_tokens: number | null
+  cost_micros: number | null
+}
+
+/** 单个导入任务的用量明细；调用数超过上限时 `truncated` 为 true。 */
+export interface ModelUsageTaskDetailDto {
+  task: ModelUsageTaskDto
+  by_purpose: ModelUsagePurposeDto[]
+  calls: ModelUsageCallDto[]
+  truncated: boolean
+}
+
+/** 设置模型单价；两个价格必须同时给出或同时留空，补算默认执行。 */
+export interface ModelPriceUpdateDto {
+  input_price: string | null
+  output_price: string | null
+  backfill_unpriced: boolean
+}
+
+/** 单价保存结果，`backfilled` 是本次补算的历史调用条数。 */
+export interface ModelPriceResultDto {
+  provider_model_id: UUID
+  input_price: string | null
+  output_price: string | null
+  price_updated_at: ISODateTime | null
+  backfilled: number
+}

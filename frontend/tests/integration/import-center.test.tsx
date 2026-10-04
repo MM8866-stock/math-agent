@@ -206,4 +206,34 @@ describe('ImportCenter', () => {
     expect(await screen.findByRole('button', { name: /2026年黄浦期末/ })).toBeVisible()
     expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
   })
+
+  it('opens the task passed by ?job= even when it is not on the current page', async () => {
+    server.use(
+      http.get(`${BASE}/imports/:jobId`, ({ params }) =>
+        HttpResponse.json(
+          params.jobId === 'import-9'
+            ? {
+                ...runningJob,
+                id: 'import-9',
+                paper_id: 'paper-9',
+                paper_title: '历史任务',
+                status: 'succeeded',
+                stage: null,
+                progress: 1,
+                finished_at: '2026-07-12T00:05:00Z',
+              }
+            : runningJob,
+        ),
+      ),
+    )
+    render(<ImportCenter initialJobId="import-9" />)
+
+    // 当前页的列表照常渲染，跳转进来的任务额外占一行并且已经展开。
+    expect((await screen.findAllByText('2026年徐汇期末')).length).toBeGreaterThan(0)
+    const expandedRow = await screen.findByRole('button', {
+      name: '收起试卷 历史任务 的任务详情',
+    })
+    expect(expandedRow).toHaveAttribute('aria-expanded', 'true')
+    expect(expandedRow).toHaveTextContent('历史任务')
+  })
 })

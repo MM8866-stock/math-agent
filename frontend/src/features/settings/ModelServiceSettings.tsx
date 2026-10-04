@@ -15,9 +15,10 @@ import { EmbeddingTab } from './EmbeddingTab'
 import { ModelAuditTab } from './ModelAuditTab'
 import { ProviderTab } from './ProviderTab'
 import { AccessDenied } from './ReviewPolicySettings'
+import { UsageTab } from './UsageTab'
 
 
-type SettingsTab = 'purpose' | 'split' | 'crop' | 'provider' | 'audit'
+type SettingsTab = 'purpose' | 'split' | 'crop' | 'provider' | 'usage' | 'audit'
 
 /** 切题模型的文案只有一处用途，直接写在这里，不跟随裁剪用途复用。 */
 const SPLIT_COPY: ChatBindingCopy = {
@@ -87,12 +88,13 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
         {providers.map((provider) => <div key={provider.id} className="rounded-xl border border-slate-200 bg-white p-4"><p className="font-medium">{provider.name}</p><p className="mt-1 text-sm text-slate-600">{toProviderView(provider).keyLabel}</p></div>)}
       </div>
       <div className="rounded-xl border border-slate-200 bg-white">
-        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['crop', '裁剪模型'], ['provider', '服务商连接'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
+        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['crop', '裁剪模型'], ['provider', '服务商连接'], ['usage', '用量统计'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
         <div className="p-5">
           {tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : null}
           {tab === 'split' ? <ChatBindingPanel purpose="question_split" purposeDto={splitPurpose} providers={providers} copy={SPLIT_COPY} onRefresh={refresh} /> : null}
           {tab === 'crop' ? <CropModelTab purposes={purposes} providers={providers} splitPurpose={splitPurpose} onRefresh={refresh} /> : null}
           {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} bindings={allBindings} onRefresh={refresh} /> : null}
+          {tab === 'usage' ? <UsageTab /> : null}
           {tab === 'audit' ? <ModelAuditTab providers={providers} purposes={purposes} /> : null}
         </div>
       </div>

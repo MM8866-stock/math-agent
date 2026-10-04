@@ -1,12 +1,14 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/settings.ts）。
 
-import { api } from './client'
+import { api, definedParams } from './client'
 import type {
   ActivateBindingDto,
   ChatBindingPurpose,
   EmbeddingRebuildDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
+  ModelPriceResultDto,
+  ModelPriceUpdateDto,
   ModelProviderCreateDto,
   ModelProviderDto,
   ModelProviderModelDiscoveryRequestDto,
@@ -15,6 +17,11 @@ import type {
   ModelProviderProbeRequestDto,
   ModelProviderTestDto,
   ModelProviderUpdateDto,
+  ModelUsageSort,
+  ModelUsageSummaryDto,
+  ModelUsageTaskDetailDto,
+  ModelUsageTaskPageDto,
+  ModelUsageWindow,
   ReviewPolicyDto,
 } from './types'
 
@@ -223,6 +230,61 @@ export async function retryEmbeddingFailures(rebuildId: string) {
 export async function deleteEmbeddingVectors(bindingId: string) {
   const { data } = await api.delete<{ binding_id: string; deleted_vectors: number }>(
     `/settings/embedding-versions/${bindingId}/vectors`,
+  )
+  return data
+}
+
+// ---------------------------------------------------------------------------
+// 模型用量与费用统计
+// ---------------------------------------------------------------------------
+
+/** 读取用量总览：汇总、趋势、按用途与按模型分组。 */
+export async function getModelUsageSummary(params: {
+  window: ModelUsageWindow
+  include_tests?: boolean
+}) {
+  const { data } = await api.get<ModelUsageSummaryDto>('/settings/model-usage/summary', {
+    params: definedParams({ window: params.window, include_tests: params.include_tests || undefined }),
+  })
+  return data
+}
+
+/** 分页读取时间窗内有模型调用的全部导入任务。 */
+export async function getModelUsageTasks(params: {
+  window: ModelUsageWindow
+  sort: ModelUsageSort
+  page: number
+  page_size: number
+  include_tests?: boolean
+}) {
+  const { data } = await api.get<ModelUsageTaskPageDto>('/settings/model-usage/tasks', {
+    params: definedParams({
+      window: params.window,
+      sort: params.sort,
+      page: params.page,
+      page_size: params.page_size,
+      include_tests: params.include_tests || undefined,
+    }),
+  })
+  return data
+}
+
+/** 读取单个导入任务的用量明细与逐次调用记录。 */
+export async function getModelUsageTask(taskId: string) {
+  const { data } = await api.get<ModelUsageTaskDetailDto>(
+    `/settings/model-usage/tasks/${taskId}`,
+  )
+  return data
+}
+
+/** 保存模型单价，可选为此前未定价的调用补算费用。 */
+export async function updateModelPrice(
+  providerModelId: string,
+  payload: ModelPriceUpdateDto,
+) {
+  const { data } = await api.put<ModelPriceResultDto>(
+    `/settings/model-prices/${providerModelId}`,
+    payload,
   )
   return data
 }
