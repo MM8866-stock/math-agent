@@ -58,7 +58,7 @@
 | S2-01 | S1-06 | 共享实体/投影冻结 | 七A、seed/readback helper、共同Python基线选择 | V1/V2/V3 | 验收完成（2026-10-04） |
 | S2-02 | S2-01 | 可见性/active namespace样本 | 五A、私有材料拒绝/向量排序 | V1/V2/V3 | 验收完成（2026-10-05）：.1～.4、.6 完成（红灯转绿：IT 20/20、参考组 66/66）；.5 解除 parity 镜像阻塞后 19 个用例完成 record/selfcheck/人工批准/compare，Python 17+1+1 PASS、Java 逐 case 17+1+1 PASS（issue_count=0）；S2-03 落定后按当前字节复跑 Java 侧 17+1+1 仍全 PASS（`source_sha256=7f08193cc748…`） |
 | S2-03 | S2-02 | 三态patch/锁序确认 | 两B同步事务、旧向量失效、S3依赖卡 | V1/V2/V3 | 验收完成（2026-10-05）：试卷切片 `4216a0b` 与题目切片均取得隔离红/绿证据（QuestionEditIT 12/12，红 7/8 业务失败）；经独立评审修复 6 处契约差异；S2-03.5 的 `stage2-edit-v1` record/selfcheck/人工批准/compare 全 0 DIFF/ERROR 并发布基线 |
-| S2-04 | S2-03 | 单项批准/材料证据冻结 | 四B原子服务、权限/回滚、缺向量事实 | V1/V2/V3 | 实施中（2026-10-05）：legacy 路径（编辑/批准/重复关联/驳回）实现并取得隔离红/绿证据（CandidateReviewIT 8/8）；MinerU 路径按 DRAFT_NOT_PUBLISHABLE 显式拒绝未实现；S2-04.5 parity 未运行 |
+| S2-04 | S2-03 | 单项批准/材料证据冻结 | 四B原子服务、权限/回滚、缺向量事实 | V1/V2/V3 | 实施中（2026-10-05）：legacy 路径（编辑/批准/重复关联/驳回）实现并取得隔离红/绿证据（CandidateReviewIT 8/8，报告在 `docs/delivery/reports/evidence/2026-10-05-S2-04-IT-failsafe/`）；**MinerU 路径未实现**（按 DRAFT_NOT_PUBLISHABLE 显式拒绝，不静默降级）；S2-04.5 parity 未运行 |
 | S2-05 | S2-04 | 单项服务不自行commit | 全批审核原子证据、成功待刷新ID | V1/V2/V3 | 待评审／未执行 |
 | S2-06 | S2-01、S2-03 | 默认值/共同advisory锁核实 | 三策略入口、单current/跨语言读回 | V1/V2/V3 | 实施中（2026-10-05）：Java 实现、夹具与 ReviewPolicyIT 已交付，隔离红/绿证据齐（6/6）；S2-06.5 parity 未运行 |
 | S2-07 | S2-03、S2-04 | 删除引用与逐项提交语义核实 | 三B删除、部分提交/保留文件读回 | V1/V2/V3 | 待评审／未执行 |
@@ -158,6 +158,36 @@ export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
 阶段0原清单继续原位滚动维护；本次没有复刻另一套归属清单或改写历史审批。阶段 1 已于 2026-10-04 完成并放行阶段 2；阶段 2 现由 S2-01、S2-02 验收完成（S2-02.5 于 2026-10-05 解除 parity 镜像阻塞并完成），S2-03 两个切片已取得隔离红/绿证据但 **S2-03.5 parity 未运行**，下一步按阶段 2 S2-04 继续；阶段 3 共享控制结构/锁顺序/outbox 兼容方案仍待评审。新功能/权限/预算计费等超出既有契约的选择不由实施者擅自决定。阶段3对当前未接入诊断预算的HTTP入口默认保持原行为，不把“内部服务已存在”误写成“所有路由已计费”。
 
 文档完成不等于42个任务完成：当前 S1-01～S1-06、S2-01、S2-02 已验收，S2-03 两个切片已取得隔离红/绿证据（S2-03.5 parity 受阻），其余 checkbox 保持未执行，只有取得对应证据后才能更新。
+
+### 6.0 S2-05 的续跑入口（2026-10-05）
+
+S2-04 的 legacy 路径已绿灯，S2-05（批量审核全批原子性）未开工。
+
+**Python 契约（已核实）**
+```
+POST /api/v1/reviews/batch
+body: {action: "approve"|"reject"|"delete", items: [{id, version, question_version?, bundle_hash?, content_hash?}] (1..100), reason?: str<=4000}
+resp: {"action": <action>, "processed": <n>}
+```
+`backend/app/api/reviews.py:94` 的 `batch_reviews`：
+1. 重复 id → 400 `VALIDATION_ERROR`「Duplicate candidate IDs」
+2. `action == "delete"` 且非管理员 → 403 `PERMISSION_DENIED`「Administrator permission required」
+3. `reason = (body.reason or "").strip()`
+4. **先按 `str(id)` 排序，对每一条做 `candidate_for_mutation` + `assert_version` + `linked_question(for_update=True)`**，
+   再判定 `required`（status=review_required 且无关联正式题）或 `provisional`（status=approved 且关联题是 provisional）；
+   两者都不是 → 409「Candidate is no longer awaiting review」；provisional 且 `item.question_version != question.version`
+   → 409「Formal question version conflict」；`delete` 且非 required → 400「Only unpublished candidates can be deleted」。
+   **任何一条失败整批回滚**，不出现部分成功。
+5. 再逐条执行：approve →（legacy 候选先按 `_presentation` 修补未校验内容，空题干 → 400「Candidate stem is empty」）→
+   `approve_candidate`；reject → `reject_candidate`；delete → 写 `review.deleted` 审计后删行。
+6. 返回 `{action, processed: len(candidates)}`。
+
+**下一步**
+1. 在 `CandidateReviewService` 里把单条 approve/reject 的「已锁候选」执行体抽成私有方法，批量与单条共用。
+2. 新建 `BatchReviewService`：先做第 4 步的全部校验（按 id 排序），再执行第 5 步；`delete` 需新增候选行 DELETE 授权。
+3. 夹具与请求套件：`stage2-review-write-v1` 复用（scope 已注册），补 `B-review-batch-*` 用例；
+   覆盖「第二项版本陈旧 → 409 且前项零变更」「重复 id → 400」「普通用户 delete → 403」。
+4. `BatchReviewIT` 取红/绿；`test_java_contract.CLASSES` 登记新 IT 类。
 
 ### 6.1 S2-04 的续跑入口（2026-10-05）
 
