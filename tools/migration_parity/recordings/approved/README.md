@@ -39,4 +39,4 @@
 
 - 发布时逐份程序化核对：相对原候选**只改变** `state` 与 `approval`，响应、规则与指纹未变；既有 `0035`、`0036_question_figure_role`、`stage1-read-v1`／`stage1-rpc-v1`／`stage1-rpc-v2`、`stage2-query-v1` 均未被覆盖。
 - 批准范围 19 份全部使用默认比较规则（仅比较 `content-type`），无忽略字段、无数值容差、无时间宽松路径。
-- `compare` 证据：Python scope compare 17＋1＋1 全 PASS（0 DIFF/ERROR/INCONCLUSIVE/SKIP）；Java 逐 case compare 17＋1＋1 全 `status=PASS`、`issue_count=0`，报告绑定 `jar_sha256=0c5449cefb99…`／`source_sha256=692254168043…` 与 schema head `0037_model_usage_cost`。详见[验收报告](../../../docs/delivery/reports/2026-10-05-S2-02-05审核读取流程对照与批准基线验证.md)。
+- `compare` 证据：Python scope compare 17＋1＋1 全 PASS（0 DIFF/ERROR/INCONCLUSIVE/SKIP）；Java 逐 case compare 17＋1＋1 全 `status=PASS`、`issue_count=0`，报告绑定 `jar_sha256=0c5449cefb99…`／`source_sha256=692254168043…` 与 schema head `0037_model_usage_cost`。S2-03 落定后又在当前字节上复跑 Java 侧：三份 scope 17＋1＋1 仍全 `status=PASS`／`issue_count=0`，`source_sha256=7f08193cc748…`；`jar_sha256` 逐次构建不同（JAR 条目时间戳不可复现，已核实两次构建的条目名摘要一致）。详见[验收报告](../../../docs/delivery/reports/2026-10-05-S2-02-05审核读取流程对照与批准基线验证.md)。
