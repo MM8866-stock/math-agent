@@ -212,6 +212,37 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
 
 
 @pytest.mark.asyncio
+async def test_patch_content_edit_bumps_version_exactly_once(client, db_session):
+    """内容编辑一次只递增一个版本，不因内部 flush 顺序多算一次。"""
+    question, _, _ = await _make_question_with_source(db_session)
+    old_fingerprint = question.content_fingerprint
+    db_session.add(
+        QuestionEmbedding(
+            question_id=question.id,
+            embedding_model="BAAI/bge-m3",
+            embedding_dimension=1024,
+            output_dtype="float32",
+            embedding_version="siliconflow:bge-m3:v1",
+            content_hash=question.content_fingerprint,
+            embedding=[1.0] + [0.0] * 1023,
+        )
+    )
+    await db_session.flush()
+    version_before = question.version
+    assert question.updated_by is None
+
+    response = await client.patch(
+        f"/api/v1/questions/{question.id}",
+        json={"version": version_before, "stem_text": "版本号只应加一"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["version"] == version_before + 1
+    assert response.json()["stem_text"] == "版本号只应加一"
+    assert response.json()["content_fingerprint"] != old_fingerprint
+
+
+@pytest.mark.asyncio
 async def test_patch_choice_question_requires_options(client, db_session):
     """确认选择题缺少选项时返回 400 VALIDATION_ERROR。"""
     question, _, _ = await _make_question_with_source(db_session)

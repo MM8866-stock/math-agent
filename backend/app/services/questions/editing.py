@@ -50,6 +50,10 @@ async def update_question(
             ErrorCode.VALIDATION_ERROR,
             "Choice questions require options",
         )
+    # 先写 updated_by，再触发失效旧向量的 DELETE：SQLAlchemy 的 autoflush 会把当时的
+    # 全部脏列放进同一条 UPDATE，一次编辑只让 version_id_col 递增一次；若把
+    # updated_by 留到 DELETE 之后，第二次 flush 会再递增一个版本。
+    question.updated_by = identity.user_id
     vector_content_changed = bool(
         changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}
     )
@@ -67,7 +71,6 @@ async def update_question(
                 QuestionEmbedding.question_id == question.id
             )
         )
-    question.updated_by = identity.user_id
     if figures_provided:
         await replace_question_figure_references(
             db,
