@@ -417,6 +417,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     """全部活动候选都有有效审核结论后才替换试卷关联；拒绝不会假装整卷入库。"""
 
     from app.services.questions.automatic_review import valid_system_decision
+    from app.services.imports.review_mode import recognition_requires_human
 
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None or not is_mineru_region_job(job.stage_inputs):
@@ -450,6 +451,20 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     for candidate in candidates:
         evidence = candidate.split_evidence or {}
         approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
+        if recognition_requires_human(job.stage_inputs) and candidate.status is not CandidateStatus.rejected:
+            actor = str(approval.get("actor_user_id") or "")
+            if (not actor or actor in {"system", "None"}
+                    or actor != str(candidate.reviewed_by)
+                    or type(approval.get("candidate_version")) is not int
+                    or approval["candidate_version"] != candidate.version
+                    or approval.get("content_hash") != content_hash_of(candidate)):
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Current human recognition review is required")
+            # 最终关系切换再次读取当前材料，不能只相信历史批准 JSON。
+            from app.services.questions.publishing import PublishingError, _require_mineru_source
+            try:
+                _require_mineru_source(db, job, candidate)
+            except PublishingError as exc:
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
         if candidate.status is CandidateStatus.rejected:
             rejected += 1
             continue

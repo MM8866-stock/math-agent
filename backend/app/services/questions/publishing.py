@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
-from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
+from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled, recognition_requires_human
 from app.services.questions.quality_router import route_quality
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
@@ -79,6 +79,13 @@ def publish_candidate(
 ) -> Publication:
     """把候选题发布为正式题：按路由校验批准方式、处理重复并写审计。"""
     job = _publish_job(db, job_id)
+    if recognition_requires_human(getattr(job, "stage_inputs", None)) and kind != "review_required":
+        if system_approval is not None or kind == "provisional":
+            raise PublishingError("recognition review always requires human approval")
+        _require_mineru_approval(candidate, kind, human_approval)
+        # 未完成来源适配的新格式不得跌入旧发布分支。
+        if not is_mineru_region_job(getattr(job, "stage_inputs", None)):
+            raise PublishingError("recognition source adapter is unavailable")
     # 新版不能用 provisional 绕过批准，题目终审前也不挂试卷关联。
     if job is not None and is_mineru_region_job(getattr(job, "stage_inputs", None)):
         if kind != "review_required":
