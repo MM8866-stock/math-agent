@@ -71,3 +71,30 @@ def test_new_purposes_have_unique_locks_and_chat_contract():
     locks = [_chat_version_lock(purpose) for purpose in CHAT_PURPOSES]
     assert len(set(locks)) == len(locks)
     assert set(RECOGNITION_REVIEW_PURPOSES) <= set(CHAT_PURPOSES)
+
+
+@pytest.mark.asyncio
+async def test_restore_inheritance_retires_without_deleting(monkeypatch):
+    from app.models import ModelBindingStatus
+    from app.services.settings import model_bindings
+    binding = SimpleNamespace(id="binding", config_version=4, status=ModelBindingStatus.active, updated_by=None)
+    db = SimpleNamespace(execute=AsyncMock(), scalar=AsyncMock(return_value=binding), commit=AsyncMock())
+    audit = AsyncMock()
+    monkeypatch.setattr(model_bindings, "append_audit_event", audit)
+    actor = SimpleNamespace(user_id="actor")
+    await model_bindings.restore_recognition_inheritance(db, purpose=RECOGNITION_REVIEW_PURPOSES[0], expected_version=4, actor=actor)
+    assert binding.status == ModelBindingStatus.retired
+    assert binding.updated_by == "actor"
+    db.commit.assert_awaited_once()
+    assert audit.call_args.kwargs["evidence"]["inherited_from"] == VISION_PURPOSE
+
+
+@pytest.mark.asyncio
+async def test_restore_inheritance_rejects_stale_version_and_other_purpose():
+    from app.services.settings import model_bindings
+    db = SimpleNamespace(execute=AsyncMock(), scalar=AsyncMock(return_value=SimpleNamespace(config_version=5)), commit=AsyncMock())
+    with pytest.raises(BusinessError):
+        await model_bindings.restore_recognition_inheritance(db, purpose=RECOGNITION_REVIEW_PURPOSES[0], expected_version=4, actor=None)
+    with pytest.raises(BusinessError):
+        await model_bindings.restore_recognition_inheritance(db, purpose=VISION_PURPOSE, expected_version=5, actor=None)
+    db.commit.assert_not_called()

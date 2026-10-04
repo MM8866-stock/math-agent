@@ -468,6 +468,29 @@ async def create_chat_binding_draft(
     return to_binding_response(binding)
 
 
+async def restore_recognition_inheritance(
+    db: AsyncSession, *, purpose: str, expected_version: int, actor: Identity,
+) -> None:
+    """退休当前覆盖而非删除版本；运行中的冻结引用仍然可以读取。"""
+    if purpose not in RECOGNITION_REVIEW_PURPOSES:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "用途不支持视觉配置继承")
+    await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
+    binding = await db.scalar(select(ModelBinding).where(
+        ModelBinding.purpose == purpose, ModelBinding.status == ModelBindingStatus.active,
+    ).with_for_update().execution_options(populate_existing=True))
+    if binding is None or binding.config_version != expected_version:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding version conflict")
+    binding.status = ModelBindingStatus.retired
+    binding.updated_by = actor.user_id
+    await append_audit_event(
+        db, entity_type="model_binding", entity_id=binding.id,
+        action="model_binding.inheritance_restored", actor=actor,
+        evidence={"purpose": purpose, "config_version": binding.config_version,
+                  "inherited_from": VISION_PURPOSE},
+    )
+    await db.commit()
+
+
 async def activate_chat_binding(
     db: AsyncSession,
     *,
