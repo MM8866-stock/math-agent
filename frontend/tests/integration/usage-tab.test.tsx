@@ -104,6 +104,19 @@ beforeEach(() => {
             output_tokens: 200,
             cost_micros: 1700,
           },
+          {
+            attempt_id: 'attempt-2',
+            logical_call_id: 'logical-2',
+            created_at: '2026-10-04T12:05:00+08:00',
+            purpose: 'question_split',
+            model: 'global:deepseek-v4.1-flash',
+            status: 'cancelled',
+            attempt: 1,
+            duration_ms: 800,
+            input_tokens: null,
+            output_tokens: null,
+            cost_micros: null,
+          },
         ],
         truncated: false,
       }),
@@ -164,8 +177,11 @@ describe('UsageTab', () => {
 
     await user.click(await screen.findByRole('button', { name: '高三一模数学.pdf' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('调用明细（1 次）')).toBeVisible()
+    expect(within(dialog).getByText('调用明细（2 次）')).toBeVisible()
     expect(within(dialog).getAllByText('切题模型').length).toBeGreaterThan(0)
+    // 已取消的调用没有费用可言，显示占位符；未定价只用于「成功但没定价」的调用。
+    expect(within(dialog).getByText('已取消')).toBeVisible()
+    expect(within(dialog).queryByText('未定价')).toBeNull()
 
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
