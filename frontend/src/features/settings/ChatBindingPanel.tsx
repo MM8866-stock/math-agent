@@ -10,6 +10,7 @@ import { useState, type ReactNode } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   activateModelBinding,
+  restoreRecognitionInheritance,
   bindingTestTimeoutMs,
   createChatBindingDraft,
   deactivateModelBinding,
@@ -25,6 +26,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
 
 type ConfirmAction =
+  | { kind: 'inherit'; binding: ModelBindingDto }
   | { kind: 'activate'; binding: ModelBindingDto }
   | { kind: 'deactivate'; binding: ModelBindingDto }
   | { kind: 'reactivate'; binding: ModelBindingDto }
@@ -89,6 +91,7 @@ export function ChatBindingPanel({
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const canInherit = purpose === 'question_recognize_independent' || purpose === 'question_recognition_compare' || purpose === 'question_recognition_recheck'
   const active = purposeDto?.active || null
   const versions = purposeDto?.versions || []
   const requiresImages = Boolean(copy.imageWarning)
@@ -157,6 +160,10 @@ export function ChatBindingPanel({
       setError('请填写模型名。')
       return
     }
+    if (requiresImages && !chosenModelImagesOk) {
+      setError(copy.imageWarning || '模型必须支持图片。')
+      return
+    }
     const succeeded = await run(() =>
       createChatBindingDraft(purpose, { provider_id: providerId, model_name: modelName.trim() }),
     )
@@ -185,6 +192,9 @@ export function ChatBindingPanel({
 
   const confirm = async () => {
     if (!confirmation) return
+    if (confirmation.kind === 'inherit' && canInherit) {
+      if (await run(() => restoreRecognitionInheritance(purpose, confirmation.binding.config_version))) setConfirmation(null)
+    }
     if (confirmation.kind === 'activate') await activate(confirmation.binding)
     if (confirmation.kind === 'deactivate') await deactivate(confirmation.binding)
     if (confirmation.kind === 'reactivate') await reactivate(confirmation.binding)
@@ -218,6 +228,8 @@ export function ChatBindingPanel({
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
       {note ? <div className="rounded-lg bg-slate-50 p-3">{note}</div> : null}
+      {canInherit && active ? <button type="button" disabled={busy} onClick={() => setConfirmation({ kind: 'inherit', binding: active })}
+        className="rounded-lg border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">恢复继承</button> : null}
 
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
         {versions.length > 0 ? versions.map((binding) => (
@@ -360,10 +372,10 @@ function BindingRow({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {isCurrent && binding.enabled ? <button type="button" disabled={busy} onClick={onDeactivate} className="rounded-lg border border-amber-200 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-40">停用</button> : null}
-        {isCurrent && !binding.enabled ? <button type="button" disabled={busy} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        {isCurrent && !binding.enabled ? <button type="button" disabled={busy || imagesOk === false} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {binding.status === 'draft' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
         {binding.status === 'failed' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
-        {binding.status === 'ready' ? <button type="button" disabled={busy} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        {binding.status === 'ready' ? <button type="button" disabled={busy || imagesOk === false} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className="rounded-lg px-2 py-2 text-sm text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40">删除</button> : null}
       </div>
     </article>
@@ -371,6 +383,10 @@ function BindingRow({
 }
 
 function getConfirmationContent(confirmation: ConfirmAction, copy: ChatBindingCopy) {
+  if (confirmation?.kind === 'inherit') return {
+    title: '恢复继承当前视觉配置？', description: '退休当前独立覆盖并保留历史版本。仅后续新任务继承当前视觉配置，不改变在途任务。',
+    confirmLabel: '确认恢复继承', busyLabel: '恢复中', danger: false,
+  }
   if (confirmation?.kind === 'activate') {
     return {
       title: `启用此${copy.noun}？`,
