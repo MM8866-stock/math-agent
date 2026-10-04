@@ -358,8 +358,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
   const handleConflict = async () => {
     setSubmissionDisabled(true)
     setConflictOpen(true)
-    if (selectedId) await loadContext(selectedId)
-    setSubmissionDisabled(true)
+    // 保留本地草稿及其版本；冲突响应不能用新模型建议覆盖人工输入。
   }
 
   const keepSavedDraft = (candidateId: string, candidate: CandidateDto, snapshot: CandidateDraft) => {
@@ -901,7 +900,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
           <section role="dialog" aria-modal="true" aria-labelledby="conflict-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
             <h2 id="conflict-title" className="text-lg font-semibold text-slate-950">候选题已被其他操作更新</h2>
-            <p className="mt-3 text-sm text-slate-600">已刷新最新数据。确认后再移动到下一题，避免覆盖他人修改。</p>
+            <p className="mt-3 text-sm text-slate-600">已保留当前编辑内容，未用新结果覆盖。请先复制需要保留的内容；确认移动到下一题将放弃当前草稿，重新打开此题后再核对最新版本。</p>
             <button type="button" onClick={() => { setConflictOpen(false); setSubmissionDisabled(false); moveTo(nextId) }} className="mt-6 w-full rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">知道了，下一题</button>
           </section>
         </div>

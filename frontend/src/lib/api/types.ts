@@ -408,7 +408,45 @@ export interface ReviewListParams {
 }
 
 /** 审核队列中的一条候选项摘要。 */
+/** 双路识别只读证据；任何状态均不代表人工批准。 */
+export interface RecognitionReviewSummaryDto {
+  comparison_status: 'agreed' | 'conflicted' | 'incomplete'
+  recheck_status: 'not_needed' | 'claimed' | 'succeeded' | 'uncertain' | 'failed' | 'outcome_unknown'
+  unresolved_count: number
+  suggestion_source: 'a' | 'b' | 'recheck' | null
+  evidence_path: string
+}
+
+export interface RecognitionFieldsDto {
+  stem_markdown: string
+  options: { label: string; text: string }[]
+  answer: string
+  solution: string
+}
+export interface RecognitionConflictDto {
+  id: string
+  field: string
+  a: { text: string; start: number; end: number }
+  b: { text: string; start: number; end: number }
+}
+export interface RecognitionEvidenceDto {
+  status?: string | null
+  seconds?: number | null
+  error?: string | null
+  original?: unknown
+}
+export interface RecognitionReviewDetailDto {
+  question_key: string
+  candidate_version: number
+  source: SourceComparisonDto
+  a: RecognitionEvidenceDto & { result?: RecognitionFieldsDto | null; original?: { raw?: unknown; result?: RecognitionFieldsDto | null; markdown?: string } }
+  b: RecognitionEvidenceDto & { result?: RecognitionFieldsDto | null; original?: { raw?: unknown; result?: RecognitionFieldsDto | null; markdown?: string } }
+  comparison: (RecognitionEvidenceDto & { conflicts?: RecognitionConflictDto[] }) | null
+  recheck: (RecognitionEvidenceDto & { call_count?: number; suggestion?: RecognitionFieldsDto; explanations?: Record<string, string>; unresolved?: string[] }) | null
+}
+
 export interface ReviewItemDto {
+  recognition_review?: RecognitionReviewSummaryDto | null
   id: UUID
   review_route: 'required' | 'provisional'
   status: string
@@ -442,6 +480,7 @@ export interface ReviewBatchDto {
 
 /** 候选项详情，用于审核工作台的编辑与判定。 */
 export interface CandidateDto {
+  recognition_review?: RecognitionReviewSummaryDto | null
   id: UUID
   status: string
   question_type: string
