@@ -546,6 +546,25 @@ describe('administrator settings', () => {
     expect(await screen.findByText('向量响应不可用，请确认模型能力与维度。')).toBeVisible()
     expect(screen.queryByText(/期望 1024，实际 768/)).not.toBeInTheDocument()
   })
+
+  it('does not repeat per-purpose bindings or the binding notice on the provider card', async () => {
+    // 用途绑定已在各自页签展示，服务商卡片不再重复；绑定提示也不再出现，
+    // 停用/删除按钮的禁用原因由按钮自己的 title 说明。
+    render(
+      <ProviderTab
+        providers={[provider]}
+        boundProviderIds={new Set(['provider-1'])}
+        protectedProviderIds={new Set(['provider-1'])}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    expect(await screen.findByRole('heading', { name: '硅基流动' })).toBeVisible()
+    expect(screen.queryByText('未绑定')).toBeNull()
+    expect(screen.queryByText(/^题目向量：$/)).toBeNull()
+    expect(screen.queryByText('正在进行的配置仍使用此服务，不能停用或删除。')).toBeNull()
+    expect(screen.queryByText('此服务仍有历史用途配置，删除前需先清理绑定。')).toBeNull()
+  })
 })
 
 function renderProviderTab(onRefresh: () => Promise<void> = vi.fn().mockResolvedValue(undefined)) {
@@ -554,7 +573,6 @@ function renderProviderTab(onRefresh: () => Promise<void> = vi.fn().mockResolved
       providers={[provider]}
       boundProviderIds={new Set()}
       protectedProviderIds={new Set()}
-      bindings={[]}
       onRefresh={onRefresh}
     />,
   )

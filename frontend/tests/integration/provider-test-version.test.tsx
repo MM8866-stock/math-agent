@@ -79,7 +79,6 @@ function providerTab(providerDto: ModelProviderDto, onRefresh: () => Promise<voi
       providers={[providerDto]}
       boundProviderIds={new Set()}
       protectedProviderIds={new Set()}
-      bindings={[]}
       onRefresh={onRefresh}
     />
   )
