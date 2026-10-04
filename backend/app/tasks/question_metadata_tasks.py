@@ -29,6 +29,10 @@ def _session_factory() -> tuple[object, async_sessionmaker]:
 
 
 async def _run_in_session(handler):
+    """会话生命周期保护；pipeline 自行提交领取／预约／结算等短事务。
+
+    此处最终提交用于对账，不把整次模型分析作为可整体回滚的大事务。
+    """
     engine, factory = _session_factory()
     try:
         async with factory() as session:

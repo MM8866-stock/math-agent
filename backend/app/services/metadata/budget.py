@@ -205,6 +205,13 @@ async def settle_call(
             "结算状态不合法",
             allowed=list(TERMINAL_RESERVATION_STATUSES),
         )
+    # 网络期间本会话不持有行锁；重新读取，避免覆写对账已经结算的 unknown。
+    locked = await db.get(
+        MetadataCallReservation, reservation.id, with_for_update=True, populate_existing=True
+    )
+    if locked is None:
+        raise metadata_error(ErrorCode.RESOURCE_NOT_FOUND, "调用预约不存在")
+    reservation = locked
     if reservation.status != "reserved":
         return reservation
     if reservation.generation != generation:

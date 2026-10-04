@@ -113,7 +113,7 @@ async def _create_run(client, question, *, scope=SCOPE, key="run-key-1", version
 
 
 async def _suggested_assessment(db, question, *, difficulty=False):
-    """建一条 queued run 与一份模型建议评估（不经过真实模型）。"""
+    """建一条已领取的 run 与一份模型建议评估（不经过真实模型）。"""
 
     run, _ = await jobs.create_run(
         db,
@@ -123,6 +123,8 @@ async def _suggested_assessment(db, question, *, difficulty=False):
         idempotency_key=f"suggest-{uuid.uuid4().hex}",
         requested_by=OPERATOR.user_id,
     )
+    claim = await jobs.claim_run(db, worker_id="api-test-worker", run_id=run.id)
+    assert claim is not None
     version = await db.scalar(
         select(MetadataTaxonomyVersion).where(
             MetadataTaxonomyVersion.version_key == CATALOG_KEY
@@ -137,6 +139,7 @@ async def _suggested_assessment(db, question, *, difficulty=False):
     saved = await save_model_assessment(
         db,
         run=run,
+        generation=claim.generation,
         knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
         difficulty_levels=difficulty_levels,
         rubric=rubric_seed,
@@ -495,7 +498,7 @@ async def test_metadata_view_reports_status_and_hides_stale_projection(
     assert knowledge["applicability"] == "current"
     assert knowledge["calibration_status"] is None
     assert knowledge["current_assessment"]["id"] == str(saved.assessment.id)
-    assert body["latest_run"]["status"] == "queued"
+    assert body["latest_run"]["status"] == "running"
     # 未确认前不写兼容投影。
     assert body["projection"]["knowledge_points"] is None
 

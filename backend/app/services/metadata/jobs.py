@@ -7,6 +7,7 @@ run 本身就是持久待办：创建与 queued 状态在同一事务落库，�
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, or_, select
 
 from app.config import settings
+from app.models import Question
 from app.models.question_metadata import (
     MetadataCallReservation,
     QuestionMetadataRun,
@@ -99,6 +101,13 @@ async def create_run(
 
     assert_metadata_enabled()
     scope = normalize_course_scope(course_scope)
+    # 空结果的 run 行锁不提供互斥；先锁题目，再重新读取并校验版本和输入。
+    question = await db.scalar(
+        select(Question).where(Question.id == question.id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if question is None:
+        raise metadata_error(ErrorCode.RESOURCE_NOT_FOUND, "题目不存在")
     assert_question_supported(question)
     if question.version != question_version:
         raise metadata_error(
@@ -108,6 +117,13 @@ async def create_run(
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "缺少请求幂等键")
     if len(idempotency_key) > MAX_IDEMPOTENCY_KEY_LENGTH:
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "请求幂等键过长")
+    idempotency_key = idempotency_key.strip()
+    # 唯一幂等键跨题目共享：参数化事务锁覆盖“尚无记录”的竞争窗口。
+    key_lock = int.from_bytes(
+        hashlib.sha256(f"metadata-idempotency:{idempotency_key}".encode()).digest()[:8],
+        "big", signed=True,
+    )
+    await db.execute(select(func.pg_advisory_xact_lock(key_lock)))
 
     snapshot = await build_question_snapshot(db, question, course_scope=scope)
     existing = await db.scalar(
@@ -292,10 +308,10 @@ async def finish_run(
     )
     if run is None:
         return False
-    if run.status == status:
-        return True
     if run.generation != generation:
         return False
+    if run.status == status:
+        return True
     if run.status == "cancelled":
         return False
     if run.status in ("succeeded", "failed"):

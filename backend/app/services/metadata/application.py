@@ -33,6 +33,7 @@ from app.models.question_metadata import (
     MetadataTaxonomyVersion,
     QuestionMetadataAssessment,
     QuestionMetadataDecision,
+    QuestionMetadataRun,
 )
 from app.services.audit import append_audit_event
 from app.services.metadata.catalog import (
@@ -245,6 +246,7 @@ async def save_model_assessment(
     db,
     *,
     run,
+    generation: int | None = None,
     knowledge_result: dict | None = None,
     difficulty_levels: dict | None = None,
     rubric: RubricSeed | None = None,
@@ -262,11 +264,21 @@ async def save_model_assessment(
 ) -> SavedAssessment:
     """保存一次模型分析结果（只可能是 suggested／needs_review）。"""
 
-    question = await db.get(
-        Question, run.question_id, with_for_update=True, populate_existing=True
+    execution_generation = run.generation if generation is None else generation
+    question = await db.scalar(
+        select(Question).where(Question.id == run.question_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     if question is None:
         raise metadata_error(ErrorCode.RESOURCE_NOT_FOUND, "题目已删除，任务终止")
+    locked_run = await db.get(
+        QuestionMetadataRun, run.id, with_for_update=True, populate_existing=True
+    )
+    if locked_run is None:
+        raise metadata_error(ErrorCode.RESOURCE_NOT_FOUND, "元数据任务不存在")
+    execution_stale = (
+        locked_run.generation != execution_generation or locked_run.status != "running"
+    )
     scope = run.course_scope
     summary: ScoreSummary | None = None
     if difficulty_levels is not None:
@@ -281,7 +293,10 @@ async def save_model_assessment(
     stale = await current_snapshot_hash(
         db, question, course_scope=scope
     ) != run.input_hash
-    computed: dict = {"course_scope": scope, "stale_at_save": stale}
+    computed: dict = {
+        "course_scope": scope, "stale_at_save": stale,
+        "execution_generation": execution_generation, "execution_stale": execution_stale,
+    }
     if summary is not None:
         computed["difficulty"] = {
             "dimensions": serialize_dimension_scores(summary),
@@ -329,7 +344,8 @@ async def save_model_assessment(
         ("knowledge", knowledge_result is not None),
         ("difficulty", difficulty_levels is not None),
     ):
-        if not present:
+        if not present or execution_stale:
+            # 旧代次／已终止的迟到结果只记历史，连 applicability 也不得改写。
             continue
         adopted = (
             await _apply_model_result(

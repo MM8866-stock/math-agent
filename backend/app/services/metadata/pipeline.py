@@ -119,7 +119,10 @@ async def _freeze_binding(db, *, images_required: bool) -> dict:
         "request_parameters": {
             key: value
             for key, value in (binding.parameters or {}).items()
-            if key in {"max_output_tokens", "timeout_seconds", "max_attempts", "api_path"}
+            if key in {
+                "max_output_tokens", "timeout_seconds", "max_attempts", "api_path",
+                "max_input_chars", "temperature", "top_p",
+            }
         },
     }
 
@@ -157,9 +160,11 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
         raise MetadataRunFailure(
             "metadata_model_unavailable", "冻结的模型凭证不可用", retryable=True
         )
-    parameters = snapshot.get("request_parameters")
-    if not isinstance(parameters, dict):
-        parameters = binding.parameters or {}
+    # 兼容旧快照：缺少的字段从同版本绑定补齐，不把管理员配置静默改成默认值。
+    parameters = {**(binding.parameters or {})}
+    frozen_parameters = snapshot.get("request_parameters")
+    if isinstance(frozen_parameters, dict):
+        parameters.update(frozen_parameters)
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -260,6 +265,8 @@ async def _call_once(
     reservation = await budget.reserve_call(
         db, run=state.run, kind=kind, generation=state.generation
     )
+    # 预约必须在出站前持久化，同时释放 run 行锁与全局事务级 advisory lock。
+    await db.commit()
     if reservation is None:
         snapshot = await budget.budget_state(db, state.run.id)
         if snapshot.exhausted:
@@ -279,6 +286,7 @@ async def _call_once(
             await budget.settle_call(
                 db, reservation, status="released", generation=state.generation
             )
+            await db.commit()
             raise MetadataRunFailure("metadata_deadline_exceeded", "任务超过总执行时限")
     purpose = "metadata_review" if kind == "review" else "metadata_analyze"
     usage = ChatUsageContext(
@@ -318,6 +326,9 @@ async def _call_once(
         )
         if not await _note_usage(db, run_id=state.run.id, logical_call_id=logical_call_id):
             state.usage_recording_failed = True
+        await db.commit()
+        if not isinstance(exc, Exception):
+            raise  # worker 中止不能伪装为正常失败；已提交的预约仍保守计费。
         if isinstance(exc, MetadataRunFailure):
             raise
         raise MetadataRunFailure(
@@ -330,6 +341,7 @@ async def _call_once(
     )
     if not await _note_usage(db, run_id=state.run.id, logical_call_id=logical_call_id):
         state.usage_recording_failed = True
+    await db.commit()
     if isinstance(payload, dict):
         return payload
     if isinstance(payload, str):
@@ -400,11 +412,10 @@ async def run_metadata_pipeline(
     """领取并执行一次元数据分析；未领取到时返回 ``not_claimed``。"""
 
     claim = await jobs.claim_run(db, worker_id=worker_id, run_id=run_id)
+    await db.commit()  # 首次 deadline、领取代次与 running 状态不能随网络失败回滚。
     if claim is None:
         return PipelineResult(status="not_claimed", run_id=run_id)
-    run = await db.get(
-        QuestionMetadataRun, run_id, with_for_update=True, populate_existing=True
-    )
+    run = await db.get(QuestionMetadataRun, run_id, populate_existing=True)
     if run is None:
         return PipelineResult(status="not_claimed", run_id=run_id)
     state = _RunState(run=run, generation=claim.generation, deadline_at=claim.deadline_at)
@@ -424,13 +435,14 @@ async def run_metadata_pipeline(
             ),
             stop_reason=stop_reason,
         )
+        await db.commit()
         return finished
 
     try:
         await _execute_pipeline(db, state=state, call_loader=call_loader, gateway=gateway)
-        await finish(status="succeeded")
+        finished = await finish(status="succeeded")
         return PipelineResult(
-            status="succeeded",
+            status="succeeded" if finished else "superseded",
             run_id=run.id,
             generation=claim.generation,
             calls=state.calls,
@@ -439,14 +451,14 @@ async def run_metadata_pipeline(
             stop_reason=state.extras.get("stop_reason"),
         )
     except MetadataRunFailure as exc:
-        await finish(
+        finished = await finish(
             status="failed",
             error_code=exc.error_code,
             error_message=exc.message,
             stop_reason="pipeline_failed",
         )
         return PipelineResult(
-            status="failed",
+            status="failed" if finished else "superseded",
             run_id=run.id,
             generation=claim.generation,
             error_code=exc.error_code,
@@ -454,14 +466,14 @@ async def run_metadata_pipeline(
             usage_recording_failed=state.usage_recording_failed,
         )
     except BusinessError as exc:  # 未预期业务错误：记为失败但不吞掉原因
-        await finish(
+        finished = await finish(
             status="failed",
             error_code=exc.code.value if hasattr(exc.code, "value") else str(exc.code),
             error_message=exc.message,
             stop_reason="pipeline_failed",
         )
         return PipelineResult(
-            status="failed",
+            status="failed" if finished else "superseded",
             run_id=run.id,
             generation=claim.generation,
             error_code=str(getattr(exc.code, "value", exc.code)),
@@ -472,11 +484,16 @@ async def run_metadata_pipeline(
 
 async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> None:
     run = state.run
-    question = await db.get(
-        Question, run.question_id, with_for_update=True, populate_existing=True
+    question = await db.scalar(
+        select(Question).where(Question.id == run.question_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     if question is None:
         raise MetadataRunFailure("metadata_question_deleted", "题目已删除，任务终止")
+    # 与创建／人工应用统一 question → run 的锁顺序；固定领取代次不读可变 ORM 值。
+    await db.refresh(run, with_for_update=True)
+    if run.generation != state.generation or run.status != "running":
+        raise metadata_error(ErrorCode.METADATA_RESULT_STALE, "执行代次已过期或任务已终止")
 
     snapshot = await build_question_snapshot(db, question, course_scope=run.course_scope)
     figures = await figure_snapshot_entries(db, question.id)
@@ -533,6 +550,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     await db.flush()
 
     images = await _build_images(db, figures)
+    await db.commit()  # 配置与输入准备使用短事务，预约另起一笔事务。
     dimension_keys = [dimension.key for dimension in rubric_view.dimensions]
     source_tag = _source_tag(snapshot.payload)
     system_prompt = prompts.analysis_system_prompt(dimension_keys=dimension_keys)
@@ -616,6 +634,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     saved = await save_model_assessment(
         db,
         run=run,
+        generation=state.generation,
         knowledge_result={"entries": validated.knowledge_entries},
         difficulty_levels=validated.difficulty_levels,
         rubric=rubric_view,

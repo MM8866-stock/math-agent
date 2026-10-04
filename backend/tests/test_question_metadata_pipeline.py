@@ -3,6 +3,7 @@
 模型出站全部用假网关与假取凭证函数，不发起真实 HTTP 请求。
 """
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -29,12 +30,15 @@ from tests.test_question_metadata_concurrency import (
     enable_metadata,
     make_question,
     start_run,
+    in_past,
 )
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "metadata" / "fixed_cases.json"
 CASES = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))["cases"]
 CATALOG_KEY = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))["catalog_version_key"]
 RUBRIC_KEY = "hs_math_rubric_v1"
+
+pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 
 class FakeGateway:
@@ -351,3 +355,220 @@ async def test_late_generation_write_is_rejected(monkeypatch, db_session):
         )
     assert json.loads(json.dumps(CASES["plain_with_source_tag"]))["facts"]["goal"]
     assert SimpleNamespace(status=None) is not None
+
+
+async def test_binding_input_limit_and_sampling_parameters_are_actually_used(
+    monkeypatch, db_session
+):
+    from app.services.metadata import pipeline
+
+    binding = await _prepare(db_session, monkeypatch)
+    monkeypatch.setattr(pipeline, "_decrypt_text", lambda value: "test-key")
+    monkeypatch.setattr(settings, "METADATA_CATALOG_CONTEXT_LIMIT_CHARS", 64000)
+    question = await make_question(db_session)
+    binding.parameters = {"max_input_chars": 24000, "temperature": 0.3, "top_p": 0.8}
+    await db_session.flush()
+    first = await _queued_run(db_session, question)
+    gateway = FakeGateway(CASES["plain_with_source_tag"])
+    low = await execute_metadata_run(db_session, run_id=first.id, gateway=gateway)
+    assert low.error_code == "metadata_catalog_context_too_large"
+    assert not gateway.calls
+
+    binding.parameters = {**binding.parameters, "max_input_chars": 64000}
+    await db_session.flush()
+    second = await _queued_run(db_session, question)
+    high = await execute_metadata_run(db_session, run_id=second.id, gateway=gateway)
+    assert high.status == "succeeded"
+    assert 24000 < second.config_snapshot["catalog"]["char_count"] <= 64000
+    assert second.config_snapshot["catalog"]["limit_chars"] == 64000
+    assert gateway.calls[0]["temperature"] == 0.3
+    assert gateway.calls[0]["top_p"] == 0.8
+    frozen = await pipeline._freeze_binding(db_session, images_required=False)
+    loaded = await pipeline._load_call(db_session, frozen)
+    assert loaded.max_input_chars == 64000
+    # 历史白名单快照缺字段时，必须从同版本绑定补齐。
+    frozen["request_parameters"] = {}
+    loaded = await pipeline._load_call(db_session, frozen)
+    assert (loaded.max_input_chars, loaded.temperature, loaded.top_p) == (64000, 0.3, 0.8)
+
+
+async def test_two_pipelines_have_committed_reservations_at_the_same_time(
+    monkeypatch, db_session
+):
+    from app.models import Question
+    from app.services.metadata import budget
+    from tests.conftest import TestSessionLocal
+
+    await _prepare(db_session, monkeypatch)
+    questions = [await make_question(db_session) for _ in range(3)]
+    runs = [await _queued_run(db_session, question) for question in questions]
+    await db_session.commit()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = asyncio.Event()
+
+    async def worker(index):
+        async with TestSessionLocal() as session:
+            class BlockingGateway(FakeGateway):
+                async def chat(self, **kwargs):
+                    assert not session.in_transaction()
+                    entered[index].set()
+                    await release.wait()
+                    return await super().chat(**kwargs)
+
+            return await _run_pipeline(
+                session, runs[index], BlockingGateway(CASES["plain_with_source_tag"])
+            )
+
+    workers = [asyncio.create_task(worker(index)) for index in range(2)]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), 5)
+        async with TestSessionLocal() as observer:
+            assert await budget.active_reservation_runs(observer) == 2
+            assert await jobs.claim_run(observer, worker_id="third", run_id=runs[2].id) is None
+            stored = await observer.get(QuestionMetadataRun, runs[0].id)
+            assert stored.status == "running" and stored.generation == 1
+            # 取消不再被网络期间的 run 行锁堵住。
+            await asyncio.wait_for(jobs.cancel_run(observer, run_id=runs[0].id), 2)
+            await observer.commit()
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*workers), 5)
+        assert [result.status for result in results] == ["superseded", "succeeded"]
+        async with TestSessionLocal() as observer:
+            cancelled_question = await observer.get(Question, questions[0].id)
+            assert cancelled_question.current_knowledge_assessment_id is None
+    finally:
+        release.set()
+        await asyncio.gather(*workers, return_exceptions=True)
+
+
+async def test_hard_stop_after_reservation_commit_preserves_budget_and_deadline(
+    monkeypatch, db_session
+):
+    from app.services.metadata import budget
+    from tests.conftest import TestSessionLocal
+
+    class WorkerStopped(BaseException):
+        pass
+
+    await _prepare(db_session, monkeypatch)
+    run = await _queued_run(db_session, await make_question(db_session))
+    run_id = run.id
+    await db_session.commit()
+
+    async def hard_stop(*args, **kwargs):
+        raise WorkerStopped()
+
+    class CrashGateway:
+        async def chat(self, **kwargs):
+            async with TestSessionLocal() as observer:
+                stored = await observer.get(QuestionMetadataRun, run_id)
+                assert stored.status == "running"
+                assert (await budget.budget_state(observer, run_id)).used_calls == 1
+            raise WorkerStopped()
+
+    # 模拟进程直接死亡，没有机会执行结算清理。
+    with monkeypatch.context() as patch:
+        patch.setattr(budget, "settle_call", hard_stop)
+        with pytest.raises(WorkerStopped):
+            await _run_pipeline(db_session, run, CrashGateway())
+    await db_session.rollback()
+    async with TestSessionLocal() as resumed:
+        stored = await resumed.get(QuestionMetadataRun, run_id)
+        first_deadline, first_claimed = stored.deadline_at, stored.first_claimed_at
+        assert stored.status == "running" and stored.generation == 1
+        stored.lease_expires_at = in_past()
+        reservations = await _reservations(resumed, run_id)
+        assert len(reservations) == 1 and reservations[0].status == "reserved"
+        reservations[0].lease_expires_at = in_past()
+        await budget.expire_stale_reservations(resumed, run_id=run_id)
+        await resumed.commit()
+        result = await _run_pipeline(resumed, stored, FakeGateway(CASES["plain_with_source_tag"]))
+        assert result.status == "succeeded"
+        assert stored.generation == 2
+        assert (stored.deadline_at, stored.first_claimed_at) == (first_deadline, first_claimed)
+        assert (await budget.budget_state(resumed, run_id)).used_calls == 2
+        assert [item.status for item in await _reservations(resumed, run_id)] == [
+            "unknown", "consumed",
+        ]
+
+
+@pytest.mark.parametrize("new_status", ["running", "succeeded", "failed"])
+async def test_late_gateway_return_cannot_apply_or_finish_a_new_generation(
+    monkeypatch, db_session, new_status
+):
+    from app.models import Question, QuestionMetadataAssessment
+    from app.services.metadata.application import save_model_assessment
+    from tests.conftest import TestSessionLocal
+    from tests.test_question_metadata_concurrency import KNOWLEDGE_ENTRY
+
+    await _prepare(db_session, monkeypatch)
+    question = await make_question(db_session)
+    run = await _queued_run(db_session, question)
+    new_pointer = None
+
+    class TakeoverGateway(FakeGateway):
+        async def chat(self, **kwargs):
+            nonlocal new_pointer
+            assert not db_session.in_transaction()
+            async with TestSessionLocal() as replacement:
+                stored = await replacement.get(QuestionMetadataRun, run.id)
+                stored.lease_expires_at = in_past()
+                await replacement.flush()
+                claim = await jobs.claim_run(replacement, worker_id="replacement", run_id=run.id)
+                assert claim.generation == 2
+                saved = await save_model_assessment(
+                    replacement, run=stored, generation=claim.generation,
+                    knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+                )
+                new_pointer = saved.assessment.id
+                if new_status != "running":
+                    assert await jobs.finish_run(
+                        replacement, run_id=run.id, generation=claim.generation, status=new_status
+                    )
+                await replacement.commit()
+            return await super().chat(**kwargs)
+
+    result = await _run_pipeline(db_session, run, TakeoverGateway(CASES["plain_with_source_tag"]))
+    assert result.status == "superseded" and result.generation == 1
+    async with TestSessionLocal() as observer:
+        stored = await observer.get(QuestionMetadataRun, run.id)
+        current = await observer.get(Question, question.id)
+        history = await observer.get(QuestionMetadataAssessment, result.assessment_id)
+        assert stored.generation == 2 and stored.status == new_status
+        assert current.current_knowledge_assessment_id == new_pointer
+        assert current.current_difficulty_assessment_id is None
+        assert history.computed_result["execution_generation"] == 1
+        assert history.computed_result["execution_stale"] is True
+        assert (await _reservations(observer, run.id))[0].status == "consumed"
+
+
+async def test_final_commit_failure_cannot_erase_claim_or_consumed_reservation(
+    monkeypatch, db_session
+):
+    from app.models import Question
+    from app.services.metadata import budget
+    from tests.conftest import TestSessionLocal
+
+    await _prepare(db_session, monkeypatch)
+    question = await make_question(db_session)
+    run = await _queued_run(db_session, question)
+    run_id, question_id = run.id, question.id
+    commit = db_session.commit
+
+    async def fail_final_commit():
+        if run.status == "succeeded":
+            raise RuntimeError("simulated final commit failure")
+        await commit()
+
+    monkeypatch.setattr(db_session, "commit", fail_final_commit)
+    with pytest.raises(RuntimeError, match="final commit failure"):
+        await _run_pipeline(db_session, run, FakeGateway(CASES["plain_with_source_tag"]))
+    await db_session.rollback()
+    async with TestSessionLocal() as observer:
+        stored = await observer.get(QuestionMetadataRun, run_id)
+        current = await observer.get(Question, question_id)
+        assert stored.status == "running" and stored.generation == 1
+        assert stored.deadline_at is not None and stored.first_claimed_at is not None
+        assert current.current_knowledge_assessment_id is None
+        assert (await budget.budget_state(observer, run_id)).used_calls == 1
+        assert (await _reservations(observer, run_id))[0].status == "consumed"

@@ -3,6 +3,7 @@
 全部使用 conftest 的 questionbank_test 专用库；PostgreSQL 不可达时的 skip 不算通过。
 """
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -730,3 +731,56 @@ async def test_deleted_question_terminates_run_without_orphans(
         is False
     )
     assert assessment.assessment.id is not None
+
+
+@pytest.mark.parametrize("same_key", [False, True])
+@pytest.mark.usefixtures("clean_business_tables")
+async def test_concurrent_creation_reuses_one_active_run(monkeypatch, db_session, same_key):
+    from tests.conftest import TestSessionLocal
+
+    enable_metadata(monkeypatch)
+    question = await make_question(db_session)
+    question_id, version = question.id, question.version
+    await db_session.commit()
+    key = uuid.uuid4().hex
+    first_created = asyncio.Event()
+    second_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def create(index):
+        async with TestSessionLocal() as session:
+            loaded = await session.get(Question, question_id)
+            if index == 1:
+                await first_created.wait()
+                second_started.set()
+            run, reused = await jobs.create_run(
+                session, question=loaded, question_version=version, course_scope=SCOPE,
+                idempotency_key=key if same_key or index == 0 else uuid.uuid4().hex,
+            )
+            if index == 0:
+                first_created.set()
+                await release.wait()
+            await session.commit()
+            return run.id, reused
+
+    first = asyncio.create_task(create(0))
+    second = asyncio.create_task(create(1))
+    try:
+        await asyncio.wait_for(second_started.wait(), 3)
+        # 首个事务仍未提交，让另一个连接实际竞争同一题目的行锁。
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(first, second), 5)
+        assert results[0][0] == results[1][0]
+        assert [item[1] for item in results] == [False, True]
+        async with TestSessionLocal() as observer:
+            assert await observer.scalar(
+                select(func.count(QuestionMetadataRun.id)).where(
+                    QuestionMetadataRun.question_id == question_id,
+                    QuestionMetadataRun.status.in_(jobs.ACTIVE_RUN_STATUSES),
+                )
+            ) == 1
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
