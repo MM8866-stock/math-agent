@@ -40,7 +40,7 @@ from app.services.imports.stages.embed import (
     renew_embedding_lease,
     run_embedding,
 )
-from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.questions.embedding_text import build_embedding_text
 from app.clients.embedding import EmbeddingClient, EmbeddingError
 from app.services.questions.embeddings import (
@@ -621,6 +621,10 @@ def test_embedding_retry_reads_current_provider_and_rebuilds_vectors(
         job, candidates, snapshot = _seed_job(session, candidate_count=2)
         if first_attempt_succeeded:
             run_embedding(session, job.id, client_factory=Client)
+            # 阶段已完成并推进 current_stage：迟到的重试必须被拒绝，不得覆盖已发布向量。
+            with pytest.raises(ImportStageSuperseded):
+                run_embedding(session, job.id, client_factory=Client)
+            return
         else:
             with pytest.raises(ImportStageError):
                 run_embedding(session, job.id, client_factory=Client)
@@ -819,6 +823,8 @@ def test_embedding_stage_uses_current_configuration_after_binding_switch(
             created_by=USER_ID,
         )
         session.add(replacement_revision)
+        # revision 的 UUID 在 flush 时才生成，绑定必须等它落库后再引用。
+        session.flush()
         session.add(
             ModelBinding(
                 purpose="question_embedding",
