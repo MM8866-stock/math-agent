@@ -213,6 +213,11 @@ class ModelProviderModelResponse(ModelProviderModelInput):
     """服务商模型的响应形态，source 额外允许 cache。"""
     source: Literal["remote", "cache", "custom", "legacy"] = "custom"
 
+    # 单价只出现在响应里：改价走专用接口，服务商更新不接受这两个字段。
+    input_price: str | None = None
+    output_price: str | None = None
+    price_updated_at: datetime | None = None
+
 
 class ModelProviderCreate(_StrictSettingsModel):
     """新建服务商；model_name 专指「题目向量」用途的模型。

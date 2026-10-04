@@ -179,7 +179,8 @@ def _aggregates():
         func.coalesce(func.sum(a.input_tokens), 0).label("input_tokens"),
         func.coalesce(func.sum(a.output_tokens), 0).label("output_tokens"),
         func.coalesce(func.sum(a.token_usage), 0).label("total_tokens"),
-        func.coalesce(func.sum(a.cost_micros), 0).label("cost_micros"),
+        # 费用不补 0：全部未定价时留空，界面才能如实显示「未定价」而不是 0 元。
+        func.sum(a.cost_micros).label("cost_micros"),
     )
 
 
@@ -370,7 +371,7 @@ async def get_usage_summary(
                     func.count().label("calls"),
                     func.coalesce(func.sum(a.input_tokens), 0).label("input_tokens"),
                     func.coalesce(func.sum(a.output_tokens), 0).label("output_tokens"),
-                    func.coalesce(func.sum(a.cost_micros), 0).label("cost_micros"),
+                    func.sum(a.cost_micros).label("cost_micros"),
                 )
                 .where(*scoped)
                 .group_by(bucket)
@@ -595,7 +596,7 @@ async def get_usage_task_detail(
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0,
-            "cost_micros": 0,
+            "cost_micros": None,
             "unknown_usage_calls": 0,
             "first_call_at": None,
             "last_call_at": None,
