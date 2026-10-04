@@ -32,3 +32,11 @@
 - `stage1-rpc-v1/` 两份**原样保留为历史**（未删未改），仅对 v2 做当前 compare；scope 仍 `targets=["python"]`、`claims_full_dual=false`。
 - 批准范围仅两份正常 200 响应，无忽略字段、无数值容差、无时间宽松路径；`recognition_evaluation=true` 的 presence 语义由黄金字节与 `rpc-tests` 的 29 项 IT 覆盖，不在基线响应内。
 - `compare` 证据：Python scope compare `PASS:2`（0 DIFF/ERROR/INCONCLUSIVE/SKIP）；Java 逐 case compare 两份 `status=PASS`、`issue_count=0`。详见[验收报告](../../../docs/delivery/reports/2026-10-04-S1-05b-导入RPC契约新增字段与stage1-rpc-v2验证.md)。
+
+## stage2-review-read-v1 / stage2-review-quarantine-v1 / stage2-review-unbound-v1（2026-10-05 人工批准）
+
+三份目录分别是 `stage2-review-read-v1`（17 case）、`stage2-review-quarantine-v1`（1 case）、`stage2-review-unbound-v1`（1 case）在三个绑定前态夹具集上录制的 Python HTTP 候选，覆盖 `GET /reviews`、`GET /question-candidates/{id}/review-context`、`GET /questions/{id}/duplicate-candidates`、`GET /questions/{id}/similar` 四个只读能力（`reviews-01`、`reviews-03`、`questions-06`、`questions-07`）；scope 仍 `targets=["python"]`、`claims_full_dual=false`。用户在 PI-Desktop 会话 `1a044eed-2f4a-40b1-8296-7f86dc31dd45` 经 asktool 明确批准（原文：“批准全部 19 份，并继续 compare”），审批时间 `2026-10-04T17:15:58.195143+00:00`。
+
+- 发布时逐份程序化核对：相对原候选**只改变** `state` 与 `approval`，响应、规则与指纹未变；既有 `0035`、`0036_question_figure_role`、`stage1-read-v1`／`stage1-rpc-v1`／`stage1-rpc-v2`、`stage2-query-v1` 均未被覆盖。
+- 批准范围 19 份全部使用默认比较规则（仅比较 `content-type`），无忽略字段、无数值容差、无时间宽松路径。
+- `compare` 证据：Python scope compare 17＋1＋1 全 PASS（0 DIFF/ERROR/INCONCLUSIVE/SKIP）；Java 逐 case compare 17＋1＋1 全 `status=PASS`、`issue_count=0`，报告绑定 `jar_sha256=0c5449cefb99…`／`source_sha256=692254168043…` 与 schema head `0037_model_usage_cost`。详见[验收报告](../../../docs/delivery/reports/2026-10-05-S2-02-05审核读取流程对照与批准基线验证.md)。

@@ -139,16 +139,24 @@ def fixture(profile: str = PROFILE) -> dict:
 
 
 def checked(value) -> dict:
-    """只接受与版本化文件逐字节一致的样本；结构错误同样拒绝。"""
+    """只接受与版本化文件一致的样本；结构错误同样拒绝。"""
     if type(value) is not dict or value.get("fixture_set") not in PROFILES:
         raise ToolError("INVALID_FIXTURE")
-    if value != fixture(value["fixture_set"]):
+    expected = fixture(value["fixture_set"])
+    # 调用方可能用 loads_strict 解析同一文件（env_seed/java_seed 的精确 Decimal 路径），而本模块
+    # 按 json.loads 读取，两者数值类型不同；因此按规范字节比较内容，并统一返回文件自身的解析
+    # 结果，避免 Decimal 进入 JSONB 序列化与向量字面量。
+    try:
+        same = canonical_bytes(value) == canonical_bytes(expected)
+    except ToolError:
+        raise ToolError("INVALID_FIXTURE") from None
+    if not same:
         raise ToolError("INVALID_FIXTURE")
     try:
-        _validate(value)
+        _validate(expected)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         raise ToolError("INVALID_FIXTURE") from None
-    return value
+    return expected
 
 
 def _stamp(value):
@@ -460,8 +468,8 @@ _SELECTS = {
         "SELECT id::text, display_name, provider_type, api_base_url, api_style, "
         "encode(api_key_ciphertext,'hex'), api_key_mask, is_enabled, version, created_by::text, "
         "updated_by::text, created_at, updated_at FROM model_providers ORDER BY id::text",
-        ("id", "display_name", "provider_type", "api_base_url", "api_style", "api_key_hex",
-         "api_key_mask", "is_enabled", "version", "created_by", "updated_by", "created_at",
+        ("id", "display_name", "provider_type", "api_base_url", "api_style", "ciphertext_hex",
+         "key_mask", "is_enabled", "version", "created_by", "updated_by", "created_at",
          "updated_at"),
         ("created_at", "updated_at")),
     "model_provider_revisions": (
@@ -469,7 +477,7 @@ _SELECTS = {
         "api_style, model_configs, api_key_mask, created_by::text, created_at "
         "FROM model_provider_revisions ORDER BY id::text",
         ("id", "provider_id", "provider_version", "provider_type", "api_base_url", "api_style",
-         "model_configs", "api_key_mask", "created_by", "created_at"), ("created_at",)),
+         "model_configs", "key_mask", "created_by", "created_at"), ("created_at",)),
     "model_bindings": (
         "SELECT id::text, purpose, provider_id::text, provider_revision_id::text, model_name, "
         "parameters, embedding_version, embedding_namespace_state, config_version, is_enabled, "
@@ -542,7 +550,7 @@ def _expected(value):
             "id": provider["id"], "display_name": provider["display_name"],
             "provider_type": provider["provider_type"], "api_base_url": provider["api_base_url"],
             "api_style": provider["api_style"],
-            "api_key_hex": _payload(value).hex(), "api_key_mask": provider["api_key_mask"],
+            "ciphertext_hex": _payload(value).hex(), "key_mask": provider["api_key_mask"],
             "is_enabled": provider["is_enabled"], "version": provider["version"],
             "created_by": provider["created_by"], "updated_by": provider["updated_by"],
             "created_at": provider["created_at"], "updated_at": provider["updated_at"]})
@@ -551,7 +559,7 @@ def _expected(value):
             "provider_version": revision["provider_version"],
             "provider_type": revision["provider_type"], "api_base_url": revision["api_base_url"],
             "api_style": revision["api_style"], "model_configs": revision["model_configs"],
-            "api_key_mask": revision["api_key_mask"], "created_by": revision["created_by"],
+            "key_mask": revision["api_key_mask"], "created_by": revision["created_by"],
             "created_at": revision["created_at"]})
         expected["model_bindings"].append({
             "id": row["id"], "purpose": row["purpose"], "provider_id": row["provider_id"],

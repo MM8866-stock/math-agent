@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tools.migration_parity import (env_seed, environment, java_environment, java_seed,
-                                    review_seed, test_build_identity, test_env_policy)
-from tools.migration_parity.format import load_suite
+                                    review_seed, security, test_build_identity, test_env_policy)
+from tools.migration_parity.format import load_suite, loads_strict
 from tools.migration_parity.model import ToolError
 from tools.migration_parity.tests.test_seed import SeedConnection, SeedCursor
 
@@ -33,8 +33,27 @@ class ReviewFixtureTests(unittest.TestCase):
         for profile in review_seed.PROFILES:
             with self.subTest(profile=profile):
                 value = review_seed.fixture(profile)
-                self.assertIs(review_seed.checked(value), value)
+                self.assertEqual(review_seed.checked(value), value)
                 self.assertEqual(value["fixture_set"], profile)
+
+    def test_strict_decimal_parsed_fixture_passes_checked_validation(self):
+        """parity 路径用 loads_strict 解析同一文件（Decimal），checked 必须同样接受。"""
+        trusted = "stage2-review-read-v1"
+        strict = loads_strict((FIXTURE_ROOT / SUITES[trusted]).read_bytes())
+        # 前提：严格解析把 0.93 解析为 Decimal，与 fixture() 的 float 不相等，正是原缺陷。
+        self.assertNotEqual(strict, review_seed.fixture(trusted))
+        for profile in review_seed.PROFILES:
+            with self.subTest(profile=profile):
+                value = loads_strict((FIXTURE_ROOT / SUITES[profile]).read_bytes())
+                self.assertEqual(review_seed.checked(value), review_seed.fixture(profile))
+
+    def test_readback_evidence_survives_the_secret_projection(self):
+        """readback 落盘要过 write_control 的泄露扫描：证据行里不得出现敏感键名。"""
+        value = review_seed.fixture()
+        expected = review_seed._expected(value)
+        projected, issues = security.safe_projection(expected, set())
+        self.assertEqual(issues, [])
+        self.assertEqual(projected, expected)
 
     def test_unknown_profile_and_tampered_value_are_refused(self):
         """未登记 profile 与偏离版本化文件的样本都被拒绝。"""

@@ -1,0 +1,103 @@
+{
+  "applied_rules": [
+    {
+      "compare": {
+        "allow_extra_paths": [],
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "mode": "json"
+      },
+      "step_id": "request"
+    }
+  ],
+  "approval": {
+    "reference": "PI-Desktop session 1a044eed-2f4a-40b1-8296-7f86dc31dd45: user explicitly approved these 19 review-read Python candidates via asktool: 批准全部 19 份，并继续 compare",
+    "reviewed_at": "2026-10-04T17:15:58.195143+00:00"
+  },
+  "case_id": "A-review-list-002",
+  "fingerprints": {
+    "case_sha256": "2350c997ef8d8e5d9a98fb7b0be462eb33256e252963f75939a9b83551ded21b",
+    "contract_revision": "stage2-review-read-v1",
+    "dependency_profile": "none-v1",
+    "fixture_set": "stage2-review-read-v1",
+    "fixture_sha256": "94676b13ef1762d654fa5bce5ef525d4b87f5a483f010b332154d658374ec366",
+    "schema_heads": [
+      "0037_model_usage_cost"
+    ]
+  },
+  "format_version": 1,
+  "limitations": [],
+  "responses": [
+    {
+      "snapshot": {
+        "body": {
+          "kind": "json",
+          "value": {
+            "items": [
+              {
+                "id": "4c000000-0000-0000-0000-000000000101",
+                "paper_id": "2c000000-0000-0000-0000-000000000101",
+                "paper_title": "S2-02 契约试卷甲（legacy）",
+                "quality_status": null,
+                "question_id": null,
+                "question_no": "3",
+                "question_type": "subjective",
+                "question_version": null,
+                "review_route": "required",
+                "status": "review_required",
+                "stem_text": "已知 a、b 为实数，求 a+b 的值。",
+                "version": 1
+              },
+              {
+                "id": "4c000000-0000-0000-0000-000000000102",
+                "paper_id": "2c000000-0000-0000-0000-000000000102",
+                "paper_title": "S2-02 契约试卷乙（MinerU 初始）",
+                "quality_status": null,
+                "question_id": null,
+                "question_no": "5",
+                "question_type": "subjective",
+                "question_version": null,
+                "review_route": "required",
+                "status": "review_required",
+                "stem_text": "MinerU 初始候选。",
+                "version": 1
+              },
+              {
+                "id": "4c000000-0000-0000-0000-000000000108",
+                "paper_id": "2c000000-0000-0000-0000-000000000105",
+                "paper_title": "S2-02 契约试卷戊（历史+最新）",
+                "quality_status": null,
+                "question_id": null,
+                "question_no": "10",
+                "question_type": "subjective",
+                "question_version": null,
+                "review_route": "required",
+                "status": "review_required",
+                "stem_text": "最新待审候选。",
+                "version": 1
+              }
+            ],
+            "page": 1,
+            "page_size": 20,
+            "total": 3
+          }
+        },
+        "headers": {
+          "content-type": "application/json"
+        },
+        "rule_hits": {
+          "allow_extra_paths": [],
+          "ignore_paths": [],
+          "numeric_tolerances": [],
+          "time_paths": []
+        },
+        "status": 200
+      },
+      "step_id": "request"
+    }
+  ],
+  "source_target": "python",
+  "state": "approved"
+}
