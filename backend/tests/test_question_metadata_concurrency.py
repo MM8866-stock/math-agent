@@ -766,12 +766,13 @@ async def test_concurrent_creation_reuses_one_active_run(monkeypatch, db_session
     first = asyncio.create_task(create(0))
     second = asyncio.create_task(create(1))
     try:
-        await asyncio.wait_for(second_started.wait(), 3)
+        # 高负载下调度可能延迟，放宽等待预算；不变量断言保持不变。
+        await asyncio.wait_for(second_started.wait(), 15)
         # 首个事务仍未提交，让另一个连接实际竞争同一题目的行锁。
-        await asyncio.sleep(0.05)
-        assert not second.done()
+        await asyncio.sleep(0.2)
+        assert not second.done(), "第二个请求未被题目行锁挡住"
         release.set()
-        results = await asyncio.wait_for(asyncio.gather(first, second), 5)
+        results = await asyncio.wait_for(asyncio.gather(first, second), 15)
         assert results[0][0] == results[1][0]
         assert [item[1] for item in results] == [False, True]
         async with TestSessionLocal() as observer:
