@@ -460,6 +460,11 @@ async def test_replace_knowledge_accepts_catalog_entries_then_skip(
         METHOD_ENTRY["stable_id"],
     ]
     assert entries[1]["category"] == "method"
+    current = body["dimensions"]["knowledge"]
+    assert current["current_source"] == "manual"
+    assert current["current_assessment"]["id"] == body["projection"]["knowledge_points"]["assessment_id"]
+    refreshed = (await client.get(f"/api/v1/questions/{question.id}/metadata")).json()
+    assert refreshed["dimensions"]["knowledge"]["current_assessment"] == current["current_assessment"]
 
     skipped = await client.post(
         f"/api/v1/questions/{question.id}/metadata-decisions",
@@ -573,3 +578,142 @@ async def test_taxonomy_endpoints_publish_state_and_entry_filters(
     )
     assert missing.status_code == 404
     assert body["status"] == "published"
+
+
+async def test_dual_decision_and_detail_contract(client, db_session, monkeypatch):
+    from app.models import DifficultyRubric
+
+    enable_metadata(monkeypatch)
+    taxonomy = await _publish(db_session)
+    question = await make_question(db_session)
+    run, saved = await _suggested_assessment(db_session, question, difficulty=True)
+    rubric = await db_session.scalar(select(DifficultyRubric))
+    saved.assessment.rubric_version_id = rubric.id
+    await db_session.commit()
+    initial = question.version
+    url = f"/api/v1/questions/{question.id}/metadata"
+    detail = await client.get(f"{_run_url(question.id)}/{run.id}")
+    assert detail.status_code == 200
+    assert detail.json()["assessment"]["taxonomy_version_id"] == str(taxonomy.id)
+    assert detail.json()["assessment"]["rubric_id"] == str(rubric.id)
+    payload = {
+        "question_version": initial,
+        "decisions": [
+            {"dimension": dimension, "action": "confirm",
+             "assessment_id": str(saved.assessment.id)}
+            for dimension in ("knowledge", "difficulty")
+        ],
+    }
+    response = await client.post(f"{url}-decisions", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["version"] == initial + 1
+    for dimension in ("knowledge", "difficulty"):
+        assert response.json()["dimensions"][dimension]["review_status"] == "confirmed"
+    history = (await client.get(url)).json()
+    assert history["assessment_history"][0]["id"] == str(saved.assessment.id)
+    assert len(history["decision_history"]) == 2
+    assert {item["question_version"] for item in history["decision_history"]} == {initial}
+    assert (await client.post(f"{url}-decisions", json=payload)).status_code == 409
+
+
+async def test_dual_decision_second_failure_rolls_back(client, db_session, monkeypatch):
+    from app.models import AuditEvent
+    from sqlalchemy import func
+
+    enable_metadata(monkeypatch)
+    await _publish(db_session)
+    question = await make_question(db_session)
+    _, saved = await _suggested_assessment(db_session, question, difficulty=True)
+    await db_session.commit()
+    url = f"/api/v1/questions/{question.id}/metadata"
+    before = (await client.get(url)).json()
+    audit_count = await db_session.scalar(select(func.count()).select_from(AuditEvent))
+    response = await client.post(f"{url}-decisions", json={
+        "question_version": before["version"],
+        "decisions": [
+            {"dimension": "knowledge", "action": "replace", "reason": "修正",
+             "knowledge_entries": [KNOWLEDGE_ENTRY]},
+            {"dimension": "difficulty", "action": "confirm",
+             "assessment_id": str(uuid.uuid4())},
+        ],
+    })
+    assert response.status_code == 404, response.text
+    after = (await client.get(url)).json()
+    assert after == before
+    assert await db_session.scalar(select(func.count()).select_from(AuditEvent)) == audit_count
+
+
+async def test_taxonomy_alias_search_preserves_filters_and_paging(client, db_session):
+    from app.models.question_metadata import MetadataTaxonomyEntry
+
+    taxonomy = await _publish(db_session)
+    rows = (await db_session.scalars(select(MetadataTaxonomyEntry).where(
+        MetadataTaxonomyEntry.taxonomy_version_id == taxonomy.id,
+        MetadataTaxonomyEntry.parent_stable_id.is_not(None),
+    ))).all()
+    target = rows[0]
+    siblings = [row for row in rows if row.parent_stable_id == target.parent_stable_id
+                and row.category == target.category]
+    assert len(siblings) >= 2
+    for row in siblings[:2]:
+        row.aliases = ["OnlyAliasNeedle", "OnlyAliasNeedleTwo"]
+    await db_session.commit()
+    url = f"/api/v1/metadata/taxonomies/{taxonomy.id}/entries"
+    params = {"keyword": "aliasneedle", "parent": target.parent_stable_id,
+              "category": target.category, "page_size": 1}
+    first = await client.get(url, params=params)
+    second = await client.get(url, params={**params, "page": 2})
+    assert first.status_code == second.status_code == 200
+    assert first.json()["total"] == second.json()["total"] == 2
+    assert first.json()["items"][0]["stable_id"] != second.json()["items"][0]["stable_id"]
+    empty = await client.get(url, params={**params, "parent": "not-a-parent"})
+    assert empty.json()["total"] == 0
+    injection = await client.get(url, params={"keyword": "' OR 1=1 --"})
+    assert injection.status_code == 200 and injection.json()["total"] == 0
+
+
+async def test_concurrent_dual_requests_one_wins(client, db_session, monkeypatch):
+    import asyncio
+
+    from app.database import get_async_session
+    from app.main import app
+    from tests.conftest import TestSessionLocal
+
+    enable_metadata(monkeypatch)
+    await _publish(db_session)
+    question = await make_question(db_session)
+    _, saved = await _suggested_assessment(db_session, question, difficulty=True)
+    await db_session.commit()
+    initial = question.version
+    arrived = 0
+    ready = asyncio.Event()
+
+    async def independent_session():
+        nonlocal arrived
+        async with TestSessionLocal() as session:
+            arrived += 1
+            if arrived == 2:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    monkeypatch.setitem(app.dependency_overrides, get_async_session, independent_session)
+    payload = {"question_version": initial, "decisions": [
+        {"dimension": dimension, "action": "confirm",
+         "assessment_id": str(saved.assessment.id)}
+        for dimension in ("knowledge", "difficulty")
+    ]}
+    url = f"/api/v1/questions/{question.id}/metadata-decisions"
+    responses = await asyncio.wait_for(asyncio.gather(
+        client.post(url, json=payload), client.post(url, json=payload),
+    ), timeout=10)
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    winner = next(response for response in responses if response.status_code == 200)
+    assert winner.json()["version"] == initial + 1
+    loser = next(response for response in responses if response.status_code == 409)
+    assert _error_code(loser) == ErrorCode.VERSION_CONFLICT.value

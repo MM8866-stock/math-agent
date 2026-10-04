@@ -566,32 +566,28 @@ async def _build_manual_assessment(
     return assessment
 
 
-async def apply_decision(
+async def _prepare_decision(
     db,
     *,
     question: Question,
     identity,
     dimension: str,
     action: str,
-    question_version: int,
     assessment_id: uuid.UUID | None = None,
     reason: str | None = None,
     knowledge_entries: list[dict] | None = None,
     difficulty_levels: dict | None = None,
     course_scope: str | None = None,
-) -> DecisionResult:
-    """知识／难度各自的人工确认、替换或跳过。"""
+) -> tuple[DecisionResult, dict]:
+    """先保存评估与审计，返回待统一应用的题目字段，不提前递增版本。"""
 
     _dimension_field(_CURRENT_FIELD, dimension)
     if action not in DECISION_ACTIONS:
         raise metadata_error(
             ErrorCode.VALIDATION_ERROR, "决策动作不合法", allowed=list(DECISION_ACTIONS)
         )
-    locked = await _lock_question(db, question.id)
-    if locked.version != question_version:
-        raise metadata_error(
-            ErrorCode.VERSION_CONFLICT, "题目版本冲突", version=locked.version
-        )
+    locked = question
+    changes = {}
     scope = course_scope or await resolve_course_scope(db, locked.id)
     # 课程范围校验放在读取评估之后：legacy 记录优先给出「不能直接确认」的明确错误。
     assessment = None
@@ -619,7 +615,6 @@ async def apply_decision(
         current_hash = await current_snapshot_hash(db, locked, course_scope=scope)
         if assessment.input_hash != current_hash:
             raise metadata_error(ErrorCode.METADATA_RESULT_STALE, "评估输入与当前题目不一致")
-        await _apply_confirmed_projection(db, locked, assessment, dimension)
         review_status = "confirmed"
         decision_assessment = assessment
     elif action == "replace":
@@ -640,7 +635,6 @@ async def apply_decision(
             difficulty_levels=difficulty_levels,
             parent_assessment_id=parent_id,
         )
-        await _apply_confirmed_projection(db, locked, decision_assessment, dimension)
         review_status = "confirmed"
     else:
         review_status = "skipped"
@@ -658,9 +652,16 @@ async def apply_decision(
         question_version=locked.version,
     )
     db.add(decision)
-    setattr(locked, _STATUS_FIELD[dimension], review_status)
+    changes[_STATUS_FIELD[dimension]] = review_status
     if action in ("confirm", "replace"):
-        setattr(locked, _APPLICABILITY_FIELD[dimension], "current")
+        changes[_APPLICABILITY_FIELD[dimension]] = "current"
+        changes[_CURRENT_FIELD[dimension]] = decision_assessment.id
+        if dimension == "knowledge":
+            changes["knowledge_points"] = await _knowledge_projection(db, decision_assessment)
+        else:
+            changes["difficulty_score"] = decision_assessment.difficulty_final_score
+            changes["difficulty_label"] = decision_assessment.difficulty_label
+            changes["difficulty_rubric_id"] = decision_assessment.rubric_version_id
     await append_audit_event(
         db,
         entity_type="question",
@@ -677,16 +678,51 @@ async def apply_decision(
             ),
         },
     )
-    try:
-        await db.flush()
-    except StaleDataError as exc:  # 并发确认：另一个请求已经递增版本
-        raise metadata_error(ErrorCode.VERSION_CONFLICT, "题目版本冲突") from exc
     return DecisionResult(
         question=locked,
         decision=decision,
         assessment=decision_assessment,
         review_status=review_status,
-    )
+    ), changes
+
+
+async def apply_decisions(
+    db, *, question: Question, identity, question_version: int, decisions: list[dict]
+) -> list[DecisionResult]:
+    """同一请求只校验一次起始版本、最后统一更新题目；调用方负责提交事务。"""
+    try:
+        locked = await _lock_question(db, question.id)
+    except StaleDataError as exc:
+        raise metadata_error(ErrorCode.VERSION_CONFLICT, "题目版本冲突") from exc
+    if locked.version != question_version:
+        raise metadata_error(
+            ErrorCode.VERSION_CONFLICT, "题目版本冲突", version=locked.version
+        )
+    results = []
+    changes = {}
+    for item in decisions:
+        result, fields = await _prepare_decision(
+            db, question=locked, identity=identity, **item
+        )
+        results.append(result)
+        changes.update(fields)
+    for field, value in changes.items():
+        setattr(locked, field, value)
+    try:
+        await db.flush()
+    except StaleDataError as exc:
+        raise metadata_error(ErrorCode.VERSION_CONFLICT, "题目版本冲突") from exc
+    return results
+
+
+async def apply_decision(
+    db, *, question: Question, identity, question_version: int, **decision
+) -> DecisionResult:
+    """保留单维调用接口，与请求级批量决策共享锁和版本检查。"""
+    return (await apply_decisions(
+        db, question=question, identity=identity,
+        question_version=question_version, decisions=[decision],
+    ))[0]
 
 
 async def _save_projection_as_legacy(db, question: Question, dimensions: tuple[str, ...]):

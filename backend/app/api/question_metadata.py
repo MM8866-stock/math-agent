@@ -28,7 +28,7 @@ from app.schemas.question_metadata import (
     MetadataRunCreate,
 )
 from app.services.metadata import budget, jobs, queries
-from app.services.metadata.application import apply_decision
+from app.services.metadata.application import apply_decisions
 from app.services.questions.queries import question_or_404
 from app.tasks.question_metadata_tasks import dispatch_metadata_run
 from app.utils.errors import BusinessError, ErrorCode
@@ -110,10 +110,14 @@ async def list_taxonomy_entries(
     conditions = [MetadataTaxonomyEntry.taxonomy_version_id == version.id]
     if keyword:
         pattern = f"%{keyword.strip()}%"
+        alias = func.jsonb_array_elements_text(MetadataTaxonomyEntry.aliases).table_valued(
+            "value"
+        )
         conditions.append(
             or_(
                 MetadataTaxonomyEntry.name.ilike(pattern),
                 MetadataTaxonomyEntry.stable_id.ilike(pattern),
+                select(1).select_from(alias).where(alias.c.value.ilike(pattern)).exists(),
             )
         )
     if parent:
@@ -272,6 +276,8 @@ async def get_question_metadata(
     view = await queries.question_metadata_view(db, question_id)
     if view is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
+    view["assessment_history"] = await queries.assessment_history(db, question_id)
+    view["decision_history"] = await queries.decision_history(db, question_id)
     return view
 
 
@@ -316,6 +322,8 @@ async def get_metadata_run(
         "assessment": (
             {
                 "assessment_id": assessment.id,
+                "taxonomy_version_id": assessment.taxonomy_version_id,
+                "rubric_id": assessment.rubric_version_id,
                 "source": assessment.source,
                 "calibration_status": assessment.calibration_status,
                 "difficulty_total_score": assessment.difficulty_total_score,
@@ -344,6 +352,7 @@ async def post_metadata_decisions(
     db: AsyncSession = Depends(get_async_session),
 ):
     question = await question_or_404(db, question_id)
+    decisions = []
     for item in body.decisions:
         assessment_id = None
         if item.assessment_id is not None:
@@ -353,18 +362,18 @@ async def post_metadata_decisions(
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR, "评估 ID 不合法"
                 ) from exc
-        await apply_decision(
-            db,
-            question=question,
-            identity=identity,
-            dimension=item.dimension,
-            action=item.action,
-            question_version=body.question_version,
-            assessment_id=assessment_id,
-            reason=item.reason,
-            knowledge_entries=item.knowledge_entries,
-            difficulty_levels=item.difficulty_levels,
-        )
+        decisions.append({
+            "dimension": item.dimension,
+            "action": item.action,
+            "assessment_id": assessment_id,
+            "reason": item.reason,
+            "knowledge_entries": item.knowledge_entries,
+            "difficulty_levels": item.difficulty_levels,
+        })
+    await apply_decisions(
+        db, question=question, identity=identity,
+        question_version=body.question_version, decisions=decisions,
+    )
     await db.commit()
     view = await queries.question_metadata_view(db, question_id)
     assert view is not None
