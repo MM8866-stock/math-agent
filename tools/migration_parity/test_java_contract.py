@@ -22,6 +22,7 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
            'QuestionEditIT': ('com.mathagent.backend.application.QuestionEditIT', 12),
            'ReviewPolicyIT': ('com.mathagent.backend.application.ReviewPolicyIT', 6),
            'CandidateReviewIT': ('com.mathagent.backend.application.CandidateReviewIT', 8),
+           'BatchReviewIT': ('com.mathagent.backend.application.BatchReviewIT', 5),
            'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
            'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
            'SimilarityQueriesQuarantinedIT': (

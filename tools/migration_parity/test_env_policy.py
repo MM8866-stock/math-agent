@@ -32,7 +32,7 @@ QUESTION_EDIT_IT = frozenset({'QuestionEditIT'})
 # S2-06 审核策略：空策略前态，三个管理员入口。
 POLICY_IT = frozenset({'ReviewPolicyIT'})
 # S2-04 候选写路径：编辑、批准、重复关联与驳回。
-CANDIDATE_REVIEW_IT = frozenset({'CandidateReviewIT'})
+CANDIDATE_REVIEW_IT = frozenset({'CandidateReviewIT', 'BatchReviewIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
                 | CANDIDATE_REVIEW_IT)
