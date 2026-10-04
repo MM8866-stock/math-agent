@@ -3,6 +3,7 @@ package com.mathagent.backend.api;
 
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.application.QuestionQueryService;
+import com.mathagent.backend.application.ReviewQueryService;
 import com.mathagent.backend.integration.python.RpcFailure;
 import com.mathagent.backend.security.InvalidTokenException;
 import java.util.Map;
@@ -26,6 +27,63 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> questionNotFound() {
     return ResponseEntity.status(HttpStatus.NOT_FOUND)
         .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Question not found", null));
+  }
+
+  /** 候选不存在：与 Python candidate_or_404 的码与消息一致。 */
+  @ExceptionHandler(ReviewQueryService.CandidateNotFound.class)
+  ResponseEntity<Map<String, Object>> candidateNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Question candidate not found", null));
+  }
+
+  /** 候选引用的任务缺失。 */
+  @ExceptionHandler(ReviewQueryService.ImportJobNotFound.class)
+  ResponseEntity<Map<String, Object>> importJobNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Import job not found", null));
+  }
+
+  /** 可见性通过但上下文行缺失的兜底 404。 */
+  @ExceptionHandler(ReviewQueryService.ReviewContextNotFound.class)
+  ResponseEntity<Map<String, Object>> reviewContextNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(
+            ErrorResponses.body("RESOURCE_NOT_FOUND", "Candidate review context not found", null));
+  }
+
+  /** 未发布材料的授权失败：与 Python assert_mineru_actor 同码同消息。 */
+  @ExceptionHandler(ReviewQueryService.ReviewPermissionDenied.class)
+  ResponseEntity<Map<String, Object>> reviewPermissionDenied() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "无权访问该导入任务的未发布材料", null));
+  }
+
+  /** 候选不属于可发布结果；消息逐字来自 Python 的抛出点。 */
+  @ExceptionHandler(ReviewQueryService.DraftNotPublishable.class)
+  ResponseEntity<Map<String, Object>> draftNotPublishable(
+      ReviewQueryService.DraftNotPublishable ex) {
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .body(ErrorResponses.body("DRAFT_NOT_PUBLISHABLE", ex.message(), null));
+  }
+
+  /** 没有生效嵌入绑定。 */
+  @ExceptionHandler(QuestionQueryService.ModelNotConfigured.class)
+  ResponseEntity<Map<String, Object>> modelNotConfigured() {
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .body(
+            ErrorResponses.body(
+                "MODEL_NOT_CONFIGURED", "Active embedding binding is unavailable", null));
+  }
+
+  /** 生效绑定处于隔离命名空间：503 并带 Python 同样的 details。 */
+  @ExceptionHandler(QuestionQueryService.NamespaceQuarantined.class)
+  ResponseEntity<Map<String, Object>> namespaceQuarantined() {
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .body(
+            ErrorResponses.body(
+                "EMBEDDING_NAMESPACE_QUARANTINED",
+                "Embedding namespace is quarantined; retry after repair completes",
+                Map.of("retryable", false, "reprocess_required", true)));
   }
 
   /** RPC 已映射好的 HTTP 失败：状态/正文/关联 ID 原样写出，不再二次包装。 */

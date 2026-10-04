@@ -69,6 +69,11 @@ public class SecurityConfig {
                     .authenticated()
                     .requestMatchers(HttpMethod.GET, "/api/v1/imports", "/api/v1/imports/*")
                     .authenticated()
+                    // 审核读取：可见性由查询层按身份收窄，入口只要求已认证。
+                    .requestMatchers(HttpMethod.GET, "/api/v1/reviews")
+                    .authenticated()
+                    .requestMatchers(HttpMethod.GET, "/api/v1/question-candidates/**")
+                    .authenticated()
                     .anyRequest()
                     .denyAll())
         .exceptionHandling(

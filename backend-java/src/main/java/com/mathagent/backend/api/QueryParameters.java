@@ -3,6 +3,7 @@ package com.mathagent.backend.api;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
+import java.util.List;
 import java.util.Map;
 
 /** FastAPI/Pydantic 查询参数语义的共用实现；422 detail 形状与既有 papers 入口完全一致。 */
@@ -81,5 +82,23 @@ final class QueryParameters {
           value,
           null);
     }
+  }
+
+  /** 与 Pydantic 枚举校验一致的 422：允许值清单同时进入 msg 与 ctx.expected。 */
+  static String enumValue(String name, String value, List<String> allowed) {
+    if (value == null) return null;
+    if (allowed.contains(value)) return value;
+    String expected = expectedText(allowed);
+    throw new RequestValidation(
+        "enum", "query", name, "Input should be " + expected, value, Map.of("expected", expected));
+  }
+
+  /** 按 Pydantic 的措辞把允许值列表拼成 "'a', 'b' or 'c'" 形式。 */
+  static String expectedText(List<String> allowed) {
+    List<String> quoted = allowed.stream().map(value -> "'" + value + "'").toList();
+    if (quoted.size() == 1) return quoted.get(0);
+    return String.join(", ", quoted.subList(0, quoted.size() - 1))
+        + " or "
+        + quoted.get(quoted.size() - 1);
   }
 }

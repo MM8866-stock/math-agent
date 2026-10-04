@@ -13,7 +13,10 @@ PYTHON_TESTS = frozenset({'tests/test_paper_api.py', 'tests/test_api_auth.py',
                           'tests/test_rpc_contract.py', 'tests/test_rpc_auth.py',
                           'tests/test_rpc_import_queries.py',
                           'tests/test_question_api.py', 'tests/test_review_text.py',
-                          'tests/test_question_figure_references.py'})
+                          'tests/test_question_figure_references.py',
+                          # S2-02.4 审核读取与相似查询的 Python 参考组。
+                          'tests/test_review_api.py', 'tests/test_mineru_region_review_gate.py',
+                          'tests/test_embedding_repository.py'})
 PROFILES = ('backend-tests', 'rpc-tests')
 PAPER_IT = frozenset({'PaperMappingIT', 'RequestContractIT', 'PaperQueriesIT'})
 # S2-01 的题目/关联读组与 S1 读组共用 -Ppostgres-it，但各自要求不同的固定夹具。

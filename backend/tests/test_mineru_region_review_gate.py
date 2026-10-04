@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -101,7 +102,8 @@ class FakeDB:
 @pytest.fixture
 def world(monkeypatch):
     """构造隔离的存储目录与假会话，产出（会话、根目录、调用记录）三元组。"""
-    root = Path(os.environ["PI_SCRATCH_DIR"]) / "region-review-gate" / uuid.uuid4().hex
+    # 隔离 runner 会清空环境变量，因此这里回退到临时目录（本机仍优先使用 PI_SCRATCH_DIR）。
+    root = Path(os.environ.get("PI_SCRATCH_DIR") or tempfile.gettempdir()) / "region-review-gate" / uuid.uuid4().hex
     root.mkdir(parents=True)
     monkeypatch.setattr(settings, "STORAGE_ROOT", root)
     db = FakeDB()

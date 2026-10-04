@@ -131,4 +131,22 @@ public final class QuestionDto {
       String reason,
       JsonNode evidence,
       @JsonSerialize(using = PaperDto.PythonTimestamp.class) OffsetDateTime createdAt) {}
+
+  /** 重复候选响应：候选摘要加所属试卷。 */
+  @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+  public record Duplicates(List<DuplicateItem> items) {}
+
+  /** 单条重复候选，对照 Python {@code duplicate_candidates} 的字段与顺序。 */
+  @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+  public record DuplicateItem(
+      UUID id,
+      UUID paperId,
+      String paperTitle,
+      String questionNo,
+      String questionType,
+      String stemText,
+      String status,
+      Double duplicateSimilarity,
+      JsonNode duplicateEvidence,
+      @JsonSerialize(using = PaperDto.PythonTimestamp.class) OffsetDateTime createdAt) {}
 }

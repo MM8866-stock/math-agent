@@ -9,9 +9,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.mathagent.backend.api.QuestionDto;
+import com.mathagent.backend.api.ReviewDto;
 import com.mathagent.backend.persistence.FigureReferenceEntity;
 import com.mathagent.backend.persistence.QuestionEntity;
 import com.mathagent.backend.persistence.QuestionQueries;
+import com.mathagent.backend.persistence.SimilarityQueries;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -34,10 +36,12 @@ public class QuestionQueryService {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   private final QuestionQueries queries;
+  private final SimilarityQueries similarity;
 
-  /** 注入题目查询仓库。 */
-  public QuestionQueryService(QuestionQueries queries) {
+  /** 注入题目查询仓库与相似题向量查询。 */
+  public QuestionQueryService(QuestionQueries queries, SimilarityQueries similarity) {
     this.queries = queries;
+    this.similarity = similarity;
   }
 
   @Transactional(readOnly = true)
@@ -283,6 +287,103 @@ public class QuestionQueryService {
     }
     return false;
   }
+
+  /**
+   * 相似题：先校验题目存在，再要求存在生效且可信的嵌入绑定；源题没有该版本向量时返回空项与空版本。
+   *
+   * <p>对照 Python {@code similar_questions}：不触发任何刷新，不把 A 查询挪到 C。
+   */
+  @Transactional(readOnly = true)
+  public ReviewDto.Similar similar(UUID questionId, int limit) {
+    QuestionEntity source = queries.find(questionId);
+    if (source == null) throw new QuestionNotFound();
+    SimilarityQueries.Binding binding = similarity.activeBinding();
+    if (binding == null) throw new ModelNotConfigured();
+    if (!"trusted".equals(binding.namespaceState())) throw new NamespaceQuarantined();
+    if (!similarity.hasEmbedding(questionId, binding.embeddingVersion())) {
+      return new ReviewDto.Similar(List.of(), null);
+    }
+    List<ReviewDto.SimilarItem> items = new ArrayList<>();
+    for (SimilarityQueries.Row row :
+        similarity.similar(questionId, binding.embeddingVersion(), limit)) {
+      boolean sameType = Objects.equals(row.questionType(), source.getQuestionType());
+      Map<String, Object> differences = new LinkedHashMap<>();
+      differences.put(
+          "question_type",
+          sameType
+              ? null
+              : Map.of("source", source.getQuestionType(), "target", row.questionType()));
+      differences.put(
+          "has_options", truthy(row.optionsJson()) != truthy(jsonText(source.getOptionsJson())));
+      double value = Math.max(0.0, Math.min(1.0, 1.0 - row.distance()));
+      items.add(
+          new ReviewDto.SimilarItem(
+              row.id(),
+              row.questionNumber() == null ? 0L : row.questionNumber(),
+              row.questionType(),
+              QuestionDto.displayStem(row.stemText(), null),
+              row.qualityStatus(),
+              row.subject(),
+              row.stage(),
+              row.grade(),
+              row.difficultyScore(),
+              row.difficultyLabel(),
+              0L,
+              row.version(),
+              row.createdAt(),
+              row.updatedAt(),
+              value,
+              sameType,
+              differences));
+    }
+    return new ReviewDto.Similar(items, binding.embeddingVersion());
+  }
+
+  /** 重复候选：被判为重复于该题的候选题列表，不做审核队列可见性过滤。 */
+  @Transactional(readOnly = true)
+  public QuestionDto.Duplicates duplicateCandidates(UUID questionId) {
+    if (!queries.exists(questionId)) throw new QuestionNotFound();
+    List<QuestionDto.DuplicateItem> items = new ArrayList<>();
+    for (QuestionQueries.DuplicateRow row : queries.duplicateCandidates(questionId)) {
+      items.add(
+          new QuestionDto.DuplicateItem(
+              row.id(),
+              row.paperId(),
+              row.paperTitle(),
+              row.questionNo(),
+              row.questionType(),
+              row.stemText(),
+              row.status(),
+              row.duplicateSimilarity(),
+              parse(row.duplicateEvidence()),
+              row.createdAt()));
+    }
+    return new QuestionDto.Duplicates(items);
+  }
+
+  /** JSONB 值序列化为文本，供 JSONB 真实性判定使用。 */
+  private static String jsonText(JsonNode value) {
+    return value == null || value.isNull() ? null : value.toString();
+  }
+
+  /** 对照 Python 对 JSONB 值的真假判定：null、空容器、空串、0 与 false 都是假。 */
+  private static boolean truthy(String json) {
+    if (json == null) return false;
+    String value = json.trim();
+    return !(value.isEmpty()
+        || "null".equals(value)
+        || "[]".equals(value)
+        || "{}".equals(value)
+        || "false".equals(value)
+        || "0".equals(value)
+        || "\"\"".equals(value));
+  }
+
+  /** 没有生效嵌入绑定：与 Python {@code MODEL_NOT_CONFIGURED} 同码同消息。 */
+  public static final class ModelNotConfigured extends RuntimeException {}
+
+  /** 生效绑定处于隔离命名空间：与 Python 的 503 及 details 一致。 */
+  public static final class NamespaceQuarantined extends RuntimeException {}
 
   /** 题目不存在：与 Python question_or_404 的 RESOURCE_NOT_FOUND 对齐。 */
   public static final class QuestionNotFound extends RuntimeException {}

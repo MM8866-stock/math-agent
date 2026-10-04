@@ -31,7 +31,13 @@ public final class BearerFilter extends OncePerRequestFilter {
   protected boolean shouldNotFilter(HttpServletRequest request) {
     // MockMvc 的 servletPath 可为空；使用去掉 context path 的实际请求路径。
     String path = request.getRequestURI().substring(request.getContextPath().length());
-    for (String prefix : List.of("/api/v1/papers", "/api/v1/imports", "/api/v1/questions")) {
+    for (String prefix :
+        List.of(
+            "/api/v1/papers",
+            "/api/v1/imports",
+            "/api/v1/questions",
+            "/api/v1/reviews",
+            "/api/v1/question-candidates")) {
       if (path.equals(prefix) || path.startsWith(prefix + "/")) return false;
     }
     return true;

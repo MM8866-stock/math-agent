@@ -7,6 +7,7 @@ package com.mathagent.backend.persistence;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.math.BigInteger;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -115,6 +116,55 @@ public class QuestionQueries {
     Query query = em.createNativeQuery("SELECT id FROM questions WHERE id = :questionId");
     query.setParameter("questionId", questionId);
     return !query.getResultList().isEmpty();
+  }
+
+  /** 按 id 读取题目（不加锁），不存在时返回 null。 */
+  public QuestionEntity find(UUID questionId) {
+    return em.find(QuestionEntity.class, questionId);
+  }
+
+  /** 重复候选行：候选摘要字段加所属试卷。 */
+  public record DuplicateRow(
+      UUID id,
+      UUID paperId,
+      String paperTitle,
+      String questionNo,
+      String questionType,
+      String stemText,
+      String status,
+      Double duplicateSimilarity,
+      String duplicateEvidence,
+      OffsetDateTime createdAt) {}
+
+  /** 判为重复于该题的候选，按 created_at,id 倒序；不做审核队列可见性过滤。 */
+  public List<DuplicateRow> duplicateCandidates(UUID questionId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT c.id, p.id, p.paper_title, c.question_no, c.question_type::text,"
+                + " c.stem_text, c.status::text, c.duplicate_similarity::float8,"
+                + " c.duplicate_evidence::text, c.created_at"
+                + " FROM question_candidates c JOIN import_jobs j ON j.id = c.import_job_id"
+                + " JOIN papers p ON p.id = j.paper_id"
+                + " WHERE c.duplicate_of_question_id = :questionId"
+                + " ORDER BY c.created_at DESC, c.id DESC");
+    query.setParameter("questionId", questionId);
+    List<DuplicateRow> rows = new ArrayList<>();
+    for (Object raw : query.getResultList()) {
+      Object[] row = (Object[]) raw;
+      rows.add(
+          new DuplicateRow(
+              (UUID) row[0],
+              (UUID) row[1],
+              (String) row[2],
+              (String) row[3],
+              (String) row[4],
+              (String) row[5],
+              (String) row[6],
+              row[7] == null ? null : ((Number) row[7]).doubleValue(),
+              (String) row[8],
+              JdbcValues.timestamp(row[9])));
+    }
+    return rows;
   }
 
   /** 题目关联的试卷数量。 */

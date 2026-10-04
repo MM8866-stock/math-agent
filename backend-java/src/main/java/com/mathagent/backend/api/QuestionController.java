@@ -8,7 +8,6 @@ import com.mathagent.backend.persistence.QuestionQueries;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
 import java.util.List;
-import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -62,6 +61,21 @@ public class QuestionController {
             size));
   }
 
+  /** 题目重复候选：被判为重复于该题的候选题列表。 */
+  @GetMapping("/questions/{question_id}/duplicate-candidates")
+  public QuestionDto.Duplicates duplicateCandidates(
+      @PathVariable("question_id") String questionId) {
+    return questions.duplicateCandidates(UuidParameter.parse(questionId, "question_id"));
+  }
+
+  /** 相似题：限定生效向量版本，按距离与 id 排序。 */
+  @GetMapping("/questions/{question_id}/similar")
+  public ReviewDto.Similar similar(
+      HttpServletRequest request, @PathVariable("question_id") String questionId) {
+    int limit = QueryParameters.size("limit", QueryParameters.last(request, "limit"), 10, 50);
+    return questions.similar(UuidParameter.parse(questionId, "question_id"), limit);
+  }
+
   /** 题目详情：不存在时抛 QuestionNotFound，由 ApiErrors 映射为 404。 */
   @GetMapping("/questions/{question_id}")
   public QuestionDto.Detail detail(@PathVariable("question_id") String questionId) {
@@ -82,19 +96,6 @@ public class QuestionController {
 
   /** 与 Pydantic 枚举校验一致的 422：允许值清单同时进入 msg 与 ctx.expected。 */
   private static String enumValue(String name, String value, List<String> allowed) {
-    if (value == null) return null;
-    if (allowed.contains(value)) return value;
-    String expected = expectedText(allowed);
-    throw new RequestValidation(
-        "enum", "query", name, "Input should be " + expected, value, Map.of("expected", expected));
-  }
-
-  /** 按 Pydantic 的措辞把允许值列表拼成 "'a', 'b' or 'c'" 形式。 */
-  private static String expectedText(List<String> allowed) {
-    List<String> quoted = allowed.stream().map(value -> "'" + value + "'").toList();
-    if (quoted.size() == 1) return quoted.get(0);
-    return String.join(", ", quoted.subList(0, quoted.size() - 1))
-        + " or "
-        + quoted.get(quoted.size() - 1);
+    return QueryParameters.enumValue(name, value, allowed);
   }
 }

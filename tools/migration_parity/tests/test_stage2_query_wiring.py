@@ -95,10 +95,12 @@ class PythonReferenceAllowlistTests(unittest.TestCase):
     """S2-01.4 Python 参考组：白名单是精确文件清单，仍然 fail-closed。"""
 
     # 字母序固定，便于逐项核对；新增/删除文件必须同时改这里与 test_env_policy.PYTHON_TESTS。
-    EXPECTED = ('tests/test_api_auth.py', 'tests/test_paper_api.py',
+    EXPECTED = ('tests/test_api_auth.py', 'tests/test_embedding_repository.py',
+                'tests/test_mineru_region_review_gate.py', 'tests/test_paper_api.py',
                 'tests/test_question_api.py', 'tests/test_question_figure_references.py',
-                'tests/test_review_text.py', 'tests/test_rpc_auth.py',
-                'tests/test_rpc_contract.py', 'tests/test_rpc_import_queries.py')
+                'tests/test_review_api.py', 'tests/test_review_text.py',
+                'tests/test_rpc_auth.py', 'tests/test_rpc_contract.py',
+                'tests/test_rpc_import_queries.py')
     S2_01_4 = ['tests/test_question_api.py', 'tests/test_paper_api.py',
                'tests/test_review_text.py', 'tests/test_question_figure_references.py', '-q']
 

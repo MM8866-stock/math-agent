@@ -34,6 +34,7 @@ class ReviewVisibilityIT {
   private static final String Q6 = "3c000000-0000-0000-0000-000000000106";
   private static final String P1 = "2c000000-0000-0000-0000-000000000101";
   private static final String P2 = "2c000000-0000-0000-0000-000000000102";
+  private static final String P3 = "2c000000-0000-0000-0000-000000000103";
   private static final String P5 = "2c000000-0000-0000-0000-000000000105";
   private static final String R2 = "7c000000-0000-0000-0000-000000000102";
   private static final List<String> OBSERVED =
@@ -220,8 +221,8 @@ class ReviewVisibilityIT {
     assertEquals(1, body.path("items").size());
     JsonNode item = body.path("items").get(0);
     assertEquals(C9, item.path("id").asText());
-    assertEquals(P2, item.path("paper_id").asText());
-    assertEquals("S2-02 契约试卷乙（MinerU 初始）", item.path("paper_title").asText());
+    assertEquals(P3, item.path("paper_id").asText());
+    assertEquals("S2-02 契约试卷丙（重处理）", item.path("paper_title").asText());
     assertEquals("11", item.path("question_no").asText());
     assertEquals("subjective", item.path("question_type").asText());
     assertEquals("11. 判为重复的候选。", item.path("stem_text").asText());
