@@ -1,0 +1,611 @@
+"""模型用量查询接口：时间窗、排序分页、未知用量与未定价、明细截断与权限。"""
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.api.dependencies import Identity, UserRole, get_current_identity
+from app.models.import_batch import ImportBatch
+from app.models.import_job import (
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+)
+from app.models.model_call_attempt import ModelCallAttempt
+from app.models.model_provider import ModelProvider
+from app.models.model_provider_model import ModelProviderModel
+from app.models.paper import Paper
+from app.services.settings import model_usage
+from tests.conftest import USER_ID
+
+MODEL = "global:usage-api-model"
+INPUT_PRICE = 1_000_000
+OUTPUT_PRICE = 4_000_000
+SHANGHAI = timezone(timedelta(hours=8))
+NOW = datetime.now(timezone.utc)
+TODAY_START = NOW.astimezone(SHANGHAI).replace(hour=0, minute=0, second=0, microsecond=0)
+SUMMARY_KEYS = {
+    "calls",
+    "failed_calls",
+    "unknown_usage_calls",
+    "unpriced_calls",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "cost_micros",
+}
+SERIES_KEYS = {"bucket", "calls", "input_tokens", "output_tokens", "cost_micros"}
+PURPOSE_KEYS = {"purpose", "calls", "input_tokens", "output_tokens", "total_tokens", "cost_micros"}
+MODEL_KEYS = {
+    "provider_model_id",
+    "provider_name",
+    "model",
+    "calls",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "cost_micros",
+    "unknown_usage_calls",
+    "unpriced_calls",
+    "input_price",
+    "output_price",
+}
+TASK_KEYS = {
+    "task_id",
+    "title",
+    "task_exists",
+    "status",
+    "calls",
+    "failed_calls",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "cost_micros",
+    "unknown_usage_calls",
+    "first_call_at",
+    "last_call_at",
+}
+CALL_KEYS = {
+    "created_at",
+    "purpose",
+    "model",
+    "status",
+    "attempt_no",
+    "duration_ms",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "cost_micros",
+    "fallback_reason",
+}
+
+
+@pytest.fixture(autouse=True)
+def _clean_tables(clean_business_tables):
+    """每个用例前后清空业务表，避免用量数据互相干扰。"""
+
+    yield
+
+
+async def _seed_provider_model(db_session, *, priced: bool = True):
+    """建一个服务商与模型条目，返回 (provider_id, model_row_id)。"""
+
+    provider = ModelProvider(
+        display_name=f"usage-api-{uuid.uuid4()}",
+        provider_type="custom",
+        api_base_url="http://127.0.0.1:3123/v1",
+        api_key_ciphertext=b"ciphertext",
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    db_session.add(provider)
+    await db_session.flush()
+    row = ModelProviderModel(
+        provider_id=provider.id,
+        model_id=MODEL,
+        display_name=MODEL,
+        input_price_per_mtok_micros=INPUT_PRICE if priced else None,
+        output_price_per_mtok_micros=OUTPUT_PRICE if priced else None,
+    )
+    db_session.add(row)
+    await db_session.commit()
+    return provider.id, row.id
+
+
+async def _seed_job(db_session, *, title: str, source_title: str | None = None):
+    """建一个导入任务，返回任务 id。"""
+
+    batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    paper = Paper(
+        paper_title=title,
+        source_title=source_title,
+        source_provider="local_upload",
+        source_external_id=uuid.uuid4().hex,
+    )
+    db_session.add_all([batch, paper])
+    await db_session.flush()
+    job = ImportJob(
+        batch_id=batch.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        status=ImportJobStatus.succeeded,
+        current_stage=ImportJobStage.routing,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add(job)
+    await db_session.commit()
+    return job.id
+
+
+def _attempt(
+    *,
+    provider_id,
+    task_id=None,
+    created_at: datetime,
+    input_tokens: int | None = 1000,
+    output_tokens: int | None = 500,
+    cost_micros: int | None = 3000,
+    status: str = "succeeded",
+    operation: str = "production_chat",
+    purpose: str = "question_split",
+    logical_call_id=None,
+    model: str = MODEL,
+):
+    return ModelCallAttempt(
+        attempt_id=uuid.uuid4(),
+        logical_call_id=logical_call_id or uuid.uuid4(),
+        purpose=purpose,
+        model=model,
+        operation=operation,
+        status=status,
+        duration_ms=7,
+        usage_estimated=input_tokens is None,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        token_usage=None if input_tokens is None else input_tokens + output_tokens,
+        cost_micros=cost_micros,
+        provider_id=provider_id,
+        task_id=task_id,
+        created_at=created_at,
+    )
+
+
+async def _add(db_session, attempts):
+    db_session.add_all(attempts)
+    await db_session.commit()
+    return attempts
+
+
+async def _summary(client, **params):
+    response = await client.get("/api/v1/settings/model-usage/summary", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _tasks(client, **params):
+    response = await client.get("/api/v1/settings/model-usage/tasks", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_summary_uses_shanghai_days_and_fills_empty_buckets(client, db_session):
+    """时间窗按北京自然日切分：北京凌晨属于今天，昨天深夜不属于今天。"""
+
+    provider_id, _ = await _seed_provider_model(db_session)
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                created_at=(TODAY_START + timedelta(hours=1)).astimezone(timezone.utc),
+                input_tokens=1000,
+                output_tokens=500,
+                cost_micros=3000,
+            ),
+            _attempt(
+                provider_id=provider_id,
+                created_at=(TODAY_START - timedelta(minutes=30)).astimezone(timezone.utc),
+            ),
+            _attempt(
+                provider_id=provider_id,
+                created_at=(TODAY_START - timedelta(days=2)).astimezone(timezone.utc),
+            ),
+            _attempt(
+                provider_id=provider_id,
+                created_at=(TODAY_START - timedelta(days=40)).astimezone(timezone.utc),
+            ),
+            _attempt(
+                provider_id=provider_id,
+                created_at=(TODAY_START - timedelta(days=70)).astimezone(timezone.utc),
+            ),
+        ],
+    )
+
+    today = await _summary(client, window="today")
+    assert today["summary"]["calls"] == 1
+    assert today["summary"]["input_tokens"] == 1000
+    assert today["summary"]["total_tokens"] == 1500
+    assert today["summary"]["cost_micros"] == 3000
+    assert [item["bucket"] for item in today["series"]] == [
+        TODAY_START.strftime("%Y-%m-%d")
+    ]
+    assert today["window_start"] == TODAY_START.isoformat()
+    assert today["series_granularity"] == "day"
+
+    week = await _summary(client, window="7d")
+    assert week["summary"]["calls"] == 3
+    assert len(week["series"]) == 7
+    assert week["series"][0]["bucket"] == (TODAY_START - timedelta(days=6)).strftime(
+        "%Y-%m-%d"
+    )
+    assert week["window_start"] == (TODAY_START - timedelta(days=6)).isoformat()
+
+    everything = await _summary(client, window="all")
+    assert everything["summary"]["calls"] == 5
+    assert everything["series_granularity"] == "month"
+    assert len(everything["series"]) >= 3
+    assert everything["window_start"] == (TODAY_START - timedelta(days=70)).isoformat()
+    assert set(everything["summary"]) == SUMMARY_KEYS | {"task_count"}
+    assert set(everything["series"][0]) == SERIES_KEYS
+
+
+async def test_summary_groups_by_purpose_and_model_with_counts(client, db_session):
+    """按用途与按模型分组；未知用量与未定价调用分别计数。"""
+
+    provider_id, model_row_id = await _seed_provider_model(db_session)
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                created_at=NOW - timedelta(hours=1),
+                purpose="question_split",
+            ),
+            _attempt(
+                provider_id=provider_id,
+                created_at=NOW - timedelta(hours=2),
+                input_tokens=None,
+                output_tokens=None,
+                cost_micros=None,
+                purpose="question_layout",
+            ),
+            _attempt(
+                provider_id=provider_id,
+                created_at=NOW - timedelta(hours=3),
+                cost_micros=None,
+                status="upstream_http_5xx",
+                purpose="question_extract_vision",
+            ),
+        ],
+    )
+    body = await _summary(client, window="today")
+    assert body["summary"]["calls"] == 3
+    assert body["summary"]["failed_calls"] == 1
+    assert body["summary"]["unknown_usage_calls"] == 1
+    assert body["summary"]["unpriced_calls"] == 1
+    assert body["summary"]["cost_micros"] == 3000
+
+    purposes = {item["purpose"]: item for item in body["by_purpose"]}
+    assert set(purposes) == {
+        "question_split",
+        "question_layout",
+        "question_extract_vision",
+    }
+    assert set(purposes["question_split"]) == PURPOSE_KEYS
+
+    assert len(body["by_model"]) == 1
+    model_item = body["by_model"][0]
+    assert set(model_item) == MODEL_KEYS
+    assert model_item["provider_model_id"] == str(model_row_id)
+    assert model_item["model"] == MODEL
+    assert model_item["calls"] == 3
+    assert model_item["unpriced_calls"] == 1
+    assert model_item["unknown_usage_calls"] == 1
+    assert (model_item["input_price"], model_item["output_price"]) == (
+        "1.0000",
+        "4.0000",
+    )
+
+
+async def test_unpriced_model_reports_no_prices(client, db_session):
+    """模型未定价时单价为空、未定价调用计数正确。"""
+
+    provider_id, _ = await _seed_provider_model(db_session, priced=False)
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                created_at=NOW - timedelta(hours=1),
+                cost_micros=None,
+            )
+        ],
+    )
+    body = await _summary(client, window="today")
+    assert body["summary"]["unpriced_calls"] == 1
+    assert body["summary"]["cost_micros"] == 0
+    assert body["by_model"][0]["input_price"] is None
+    assert body["by_model"][0]["output_price"] is None
+
+
+async def test_tasks_sorting_and_pagination_cover_every_task_once(client, db_session):
+    """三种排序都能稳定排序；分页不重不漏，page_size 上限 100。"""
+
+    provider_id, _ = await _seed_provider_model(db_session)
+    cheap = await _seed_job(db_session, title="低用量任务")
+    rich = await _seed_job(db_session, title="高用量任务")
+    middle = await _seed_job(db_session, title="中等任务")
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                task_id=cheap,
+                created_at=NOW - timedelta(hours=1),
+                input_tokens=10,
+                output_tokens=0,
+                cost_micros=10,
+            ),
+            _attempt(
+                provider_id=provider_id,
+                task_id=rich,
+                created_at=NOW - timedelta(hours=2),
+                input_tokens=1000,
+                output_tokens=0,
+                cost_micros=1000,
+            ),
+            _attempt(
+                provider_id=provider_id,
+                task_id=middle,
+                created_at=NOW - timedelta(hours=3),
+                input_tokens=100,
+                output_tokens=0,
+                cost_micros=100,
+            ),
+        ],
+    )
+
+    recent = await _tasks(client, window="7d", sort="recent")
+    assert recent["total"] == 3
+    assert [item["task_id"] for item in recent["items"]] == [str(cheap), str(rich), str(middle)]
+    assert set(recent["items"][0]) == TASK_KEYS
+    assert recent["items"][0]["title"] == "低用量任务"
+    assert recent["items"][0]["task_exists"] is True
+    assert recent["items"][0]["status"] == "succeeded"
+
+    tokens = await _tasks(client, window="7d", sort="tokens")
+    assert [item["total_tokens"] for item in tokens["items"]] == [1000, 100, 10]
+
+    cost = await _tasks(client, window="7d", sort="cost")
+    assert [item["cost_micros"] for item in cost["items"]] == [1000, 100, 10]
+
+    first = await _tasks(client, window="7d", sort="recent", page=1, page_size=2)
+    second = await _tasks(client, window="7d", sort="recent", page=2, page_size=2)
+    assert first["total"] == second["total"] == 3
+    assert len(first["items"]) == 2 and len(second["items"]) == 1
+    assert {item["task_id"] for item in first["items"]} & {
+        item["task_id"] for item in second["items"]
+    } == set()
+
+    oversized = await client.get(
+        "/api/v1/settings/model-usage/tasks",
+        params={"window": "7d", "page_size": 101},
+    )
+    assert oversized.status_code == 422
+    invalid_window = await client.get(
+        "/api/v1/settings/model-usage/summary", params={"window": "1y"}
+    )
+    assert invalid_window.status_code == 422
+
+
+async def test_all_window_sees_old_tasks_and_deleted_tasks_keep_usage(client, db_session):
+    """「全部」能看到 40 天前的任务；任务被删后用量仍在、task_exists 为假。"""
+
+    provider_id, _ = await _seed_provider_model(db_session)
+    old_job = await _seed_job(db_session, title="四十天前的任务")
+    deleted_task_id = uuid.uuid4()
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                task_id=old_job,
+                created_at=(TODAY_START - timedelta(days=40)).astimezone(timezone.utc),
+            ),
+            _attempt(
+                provider_id=provider_id,
+                task_id=deleted_task_id,
+                created_at=NOW - timedelta(hours=1),
+            ),
+        ],
+    )
+    recent = await _tasks(client, window="7d")
+    assert [item["task_id"] for item in recent["items"]] == [str(deleted_task_id)]
+    everything = await _tasks(client, window="all", sort="recent")
+    assert {item["task_id"] for item in everything["items"]} == {
+        str(old_job),
+        str(deleted_task_id),
+    }
+    deleted = next(
+        item for item in everything["items"] if item["task_id"] == str(deleted_task_id)
+    )
+    assert deleted["task_exists"] is False
+    assert deleted["title"] is None
+    assert deleted["calls"] == 1
+    assert deleted["total_tokens"] == 1500
+
+    detail = await client.get(f"/api/v1/settings/model-usage/tasks/{deleted_task_id}")
+    assert detail.status_code == 200
+    assert detail.json()["task_exists"] is False
+    assert detail.json()["summary"]["calls"] == 1
+
+
+async def test_empty_database_returns_empty_structure(client, db_session):
+    """空库返回零值与空列表，不报错。"""
+
+    summary = await _summary(client, window="7d")
+    assert summary["summary"] == {**{key: 0 for key in SUMMARY_KEYS}, "task_count": 0}
+    assert len(summary["series"]) == 7
+    assert all(item["calls"] == 0 for item in summary["series"])
+    assert summary["by_purpose"] == []
+    assert summary["by_model"] == []
+    tasks = await _tasks(client, window="all")
+    assert tasks == {
+        "window": "all",
+        "include_tests": False,
+        "sort": "recent",
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "items": [],
+    }
+    detail = await client.get(f"/api/v1/settings/model-usage/tasks/{uuid.uuid4()}")
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["summary"] is None
+    assert body["calls"] == []
+    assert body["by_purpose"] == []
+    assert body["truncated"] is False
+
+
+async def test_include_tests_adds_a_connection_test_group(client, db_session):
+    """默认不含连接测试；勾选后单独成组，状态仍用稳定枚举。"""
+
+    provider_id, _ = await _seed_provider_model(db_session)
+    await _add(
+        db_session,
+        [
+            _attempt(provider_id=provider_id, created_at=NOW - timedelta(hours=1)),
+            _attempt(
+                provider_id=provider_id,
+                created_at=NOW - timedelta(hours=2),
+                operation="provider_test",
+                purpose="llm_analyzer",
+                status="upstream_http_5xx",
+                cost_micros=None,
+            ),
+        ],
+    )
+    default = await _summary(client, window="today")
+    assert default["summary"]["calls"] == 1
+    with_tests = await _summary(client, window="today", include_tests=True)
+    assert with_tests["summary"]["calls"] == 2
+    purposes = {item["purpose"] for item in with_tests["by_purpose"]}
+    assert purposes == {"question_split", "connection_test"}
+
+
+async def test_task_detail_orders_calls_and_numbers_retries(client, db_session):
+    """明细按时间正序，同一逻辑调用的重试给出第几次尝试，状态是稳定枚举。"""
+
+    provider_id, _ = await _seed_provider_model(db_session)
+    job_id = await _seed_job(db_session, title="重试任务")
+    logical_call_id = uuid.uuid4()
+    base = NOW - timedelta(hours=2)
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                task_id=job_id,
+                created_at=base,
+                logical_call_id=logical_call_id,
+                status="upstream_http_5xx",
+                input_tokens=None,
+                output_tokens=None,
+                cost_micros=None,
+            ),
+            _attempt(
+                provider_id=provider_id,
+                task_id=job_id,
+                created_at=base + timedelta(seconds=5),
+                logical_call_id=logical_call_id,
+                status="succeeded",
+            ),
+            _attempt(
+                provider_id=provider_id,
+                task_id=job_id,
+                created_at=base + timedelta(seconds=10),
+                purpose="question_layout",
+                status="upstream_timeout",
+                input_tokens=None,
+                output_tokens=None,
+                cost_micros=None,
+            ),
+        ],
+    )
+    body = (
+        await client.get(f"/api/v1/settings/model-usage/tasks/{job_id}")
+    ).json()
+    assert body["task_exists"] is True
+    assert body["title"] == "重试任务"
+    assert body["truncated"] is False
+    assert body["summary"]["calls"] == 3
+    assert body["summary"]["failed_calls"] == 2
+    assert set(body["summary"]) == SUMMARY_KEYS
+    assert [call["attempt_no"] for call in body["calls"]] == [1, 2, 1]
+    assert [call["status"] for call in body["calls"]] == [
+        "upstream_error",
+        "succeeded",
+        "timeout",
+    ]
+    assert set(body["calls"][0]) == CALL_KEYS
+    assert body["calls"][0]["input_tokens"] is None
+    purposes = {item["purpose"]: item["calls"] for item in body["by_purpose"]}
+    assert purposes == {"question_split": 2, "question_layout": 1}
+    serialized = json.dumps(body)
+    assert "prompt" not in serialized
+    assert "operation" not in serialized
+    assert "binding_id" not in serialized
+
+
+async def test_task_detail_truncates_beyond_the_row_limit(
+    client, db_session, monkeypatch
+):
+    """明细超过上限时截断并显式标记，不静默丢数据。"""
+
+    monkeypatch.setattr(model_usage, "DETAIL_ROW_LIMIT", 2)
+    provider_id, _ = await _seed_provider_model(db_session)
+    job_id = await _seed_job(db_session, title="超长任务")
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                task_id=job_id,
+                created_at=NOW - timedelta(minutes=offset),
+            )
+            for offset in (1, 2, 3)
+        ],
+    )
+    body = (
+        await client.get(f"/api/v1/settings/model-usage/tasks/{job_id}")
+    ).json()
+    assert body["truncated"] is True
+    assert len(body["calls"]) == 2
+    assert body["summary"]["calls"] == 3
+
+
+async def test_usage_endpoints_require_admin(client, db_session):
+    """三个用量接口都只对管理员开放。"""
+
+    from app.main import app
+
+    job_id = await _seed_job(db_session, title="权限任务")
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=uuid.uuid4(), role=UserRole.user
+    )
+    for path in (
+        "/api/v1/settings/model-usage/summary",
+        "/api/v1/settings/model-usage/tasks",
+        f"/api/v1/settings/model-usage/tasks/{job_id}",
+    ):
+        response = await client.get(path)
+        assert response.status_code == 403
