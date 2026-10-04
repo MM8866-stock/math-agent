@@ -2,6 +2,9 @@
 
 'use client'
 
+import { Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+
 import type { UrlClassificationResult } from './classifyUrls'
 
 
@@ -26,19 +29,46 @@ export function ZjwUrlForm({
   onSubjectChange,
   onAutoPaginateChange,
 }: ZjwUrlFormProps) {
+  const handleExtractUrls = () => {
+    if (!urls.trim()) return
+    const matches = urls.match(/https?:\/\/[^\s"'<>\u4e00-\u9fa5]+/gi)
+    if (matches && matches.length > 0) {
+      const unique = Array.from(new Set(matches.map((u) => u.trim())))
+      onUrlsChange(unique.join('\n'))
+      toast.success(`已提取出 ${unique.length} 条链接`)
+    } else {
+      toast.info('未在文本中识别到有效网址')
+    }
+  }
+
   return (
     <div className="space-y-4">
-      <label className="grid gap-1.5 text-sm font-medium text-slate-700">
-        组卷网链接
+      <div>
+        <div className="flex items-center justify-between pb-1.5">
+          <label htmlFor="zjw-urls-textarea" className="text-sm font-medium text-slate-700">
+            组卷网链接
+          </label>
+          <button
+            type="button"
+            disabled={disabled || !urls.trim()}
+            onClick={handleExtractUrls}
+            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 transition-colors hover:text-indigo-800 disabled:opacity-40"
+          >
+            <Sparkles className="size-3.5" />
+            <span>提纯提取链接</span>
+          </button>
+        </div>
         <textarea
+          id="zjw-urls-textarea"
+          aria-label="组卷网链接"
           value={urls}
           disabled={disabled}
           onChange={(event) => onUrlsChange(event.target.value)}
           rows={7}
-          placeholder="每行一个详情页或试卷列表页链接"
-          className="resize-y rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm font-normal text-slate-900 outline-none focus:border-slate-500"
+          placeholder="每行一个详情页或试卷列表页链接；支持混杂说明文本后一键提纯"
+          className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm font-normal text-slate-900 outline-none focus:border-slate-500"
         />
-      </label>
+      </div>
       <div className="flex flex-wrap gap-2 text-xs">
         <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">详情页 {classification.detailCount}</span>
         <span className="rounded-full bg-blue-50 px-2.5 py-1 text-blue-700">列表页 {classification.listCount}</span>
