@@ -12,6 +12,7 @@ import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { QuestionLibraryCard } from './QuestionLibraryCard'
+import { MetadataBatchActions } from './MetadataBatchActions'
 
 
 interface DeleteOutcome {
@@ -246,6 +247,7 @@ export function QuestionLibrary() {
           ) : null}
         </section>
       ) : null}
+      {selecting ? <MetadataBatchActions questions={selectedQuestions} disabled={busy} /> : null}
 
       {outcome ? (
         <section role="status" aria-label="删除结果" className={`rounded-xl border px-4 py-3 text-sm shadow-2xs ${outcome.failures.length ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'}`}>
