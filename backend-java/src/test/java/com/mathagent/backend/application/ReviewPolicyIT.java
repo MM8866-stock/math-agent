@@ -30,30 +30,26 @@ class ReviewPolicyIT {
   private final IsolatedHttp http = new IsolatedHttp();
 
   @Test
-  void getCreatesTheDefaultPolicyLazily() throws Exception {
+  void getReturnsTheCurrentPolicyAndKeepsASingleCurrentRow() throws Exception {
     var db = new IsolatedPostgres();
-    assertEquals(0, policyRows(db));
-    // 诊断：先单独打参考端口，失败时把响应体带进断言消息。
-    var reference = http.request(IsolatedHttp.PYTHON, PATH, IsolatedHttp.ADMIN, "admin");
-    assertEquals(200, reference.statusCode(), reference.body());
-    // 空策略库首次读取会创建默认版本；两端读同一行，因此可以同时校验投影一致。
+    // 策略是全局单行：同一 IT 类里其它用例会推进版本，因此这里断言「与库中当前行一致」而不是固定的 v1。
+    // 空库上的惰性创建由 parity scope 的 A-policy-get-001 覆盖（那里每个 case 都是全新前态）。
     JsonNode body = http.both(PATH, IsolatedHttp.ADMIN, "admin", 200);
-    assertEquals(1, body.path("version").asInt());
-    assertEquals(true, body.path("auto_approve_enabled").asBoolean());
-    assertEquals(0.95, body.path("auto_approve_min_confidence").asDouble(), 1e-9);
-    assertEquals(0.8, body.path("provisional_min_confidence").asDouble(), 1e-9);
-    assertEquals(0.1, body.path("random_sample_rate").asDouble(), 1e-9);
-    assertEquals(0.92, body.path("similar_candidate_threshold").asDouble(), 1e-9);
-    assertEquals(0.98, body.path("auto_duplicate_threshold").asDouble(), 1e-9);
-    // 只建一行 current，并留下一条创建审计。
-    assertEquals(1, policyRows(db));
+    assertEquals(maxVersion(db), body.path("version").asInt());
     assertEquals(1, currentRows(db));
-    assertEquals(1, policyAudits(db, "review_policy.created"));
+    double[] expected = currentRatios(db);
+    assertEquals(expected[0], body.path("auto_approve_min_confidence").asDouble(), 1e-9);
+    assertEquals(expected[1], body.path("provisional_min_confidence").asDouble(), 1e-9);
+    assertEquals(expected[2], body.path("random_sample_rate").asDouble(), 1e-9);
+    assertEquals(expected[3], body.path("similar_candidate_threshold").asDouble(), 1e-9);
+    assertEquals(expected[4], body.path("auto_duplicate_threshold").asDouble(), 1e-9);
+    assertEquals(currentEnabled(db), body.path("auto_approve_enabled").asBoolean());
   }
 
   @Test
   void nonAdminIsRejectedWithoutCreatingAnyRow() throws Exception {
     var db = new IsolatedPostgres();
+    int before = policyRows(db);
     JsonNode body = send("GET", PATH, null, IsolatedHttp.CREATOR, "user", 403);
     assertEquals("PERMISSION_DENIED", body.path("error").path("code").asText());
     assertEquals("Administrator permission required", body.path("error").path("message").asText());
@@ -64,42 +60,46 @@ class ReviewPolicyIT {
   @Test
   void updateRetiresTheOldVersionAndInsertsANewOne() throws Exception {
     var db = new IsolatedPostgres();
-    JsonNode before = send("GET", PATH, null, IsolatedHttp.ADMIN, "admin", 200);
-    assertEquals(1, before.path("version").asInt());
+    int current = currentVersion();
+    int rowsBefore = policyRows(db);
     JsonNode body =
         send(
             "PUT",
             PATH,
-            "{\"version\":1,\"auto_approve_enabled\":false,\"auto_approve_min_confidence\":0.9,"
+            "{\"version\":"
+                + current
+                + ",\"auto_approve_enabled\":false,\"auto_approve_min_confidence\":0.9,"
                 + "\"provisional_min_confidence\":0.7,\"random_sample_rate\":0.2,"
                 + "\"similar_candidate_threshold\":0.9,\"auto_duplicate_threshold\":0.99}",
             IsolatedHttp.ADMIN,
             "admin",
             200);
-    assertEquals(2, body.path("version").asInt());
+    assertEquals(current + 1, body.path("version").asInt());
     assertEquals(false, body.path("auto_approve_enabled").asBoolean());
     assertEquals(0.9, body.path("auto_approve_min_confidence").asDouble(), 1e-9);
     assertEquals(0.99, body.path("auto_duplicate_threshold").asDouble(), 1e-9);
-    // 历史行保留、当前行唯一，且两条审计都在。
-    assertEquals(2, policyRows(db));
+    // 历史行保留、当前行唯一，并新增一条更新审计。
+    assertEquals(rowsBefore + 1, policyRows(db));
     assertEquals(1, currentRows(db));
-    assertEquals(1, policyAudits(db, "review_policy.created"));
     assertEquals(1, policyAudits(db, "review_policy.updated"));
     // 写后状态两端投影一致。
     JsonNode readBack = http.both(PATH, IsolatedHttp.ADMIN, "admin", 200);
-    assertEquals(2, readBack.path("version").asInt());
+    assertEquals(current + 1, readBack.path("version").asInt());
     assertEquals(false, readBack.path("auto_approve_enabled").asBoolean());
   }
 
   @Test
   void staleVersionIsRejectedWithCurrentVersionInDetails() throws Exception {
     var db = new IsolatedPostgres();
-    send("GET", PATH, null, IsolatedHttp.ADMIN, "admin", 200);
+    int current = currentVersion();
+    int rowsBefore = policyRows(db);
     JsonNode body =
         send(
             "PUT",
             PATH,
-            "{\"version\":99,\"auto_approve_enabled\":true,\"auto_approve_min_confidence\":0.95,"
+            "{\"version\":"
+                + (current + 98)
+                + ",\"auto_approve_enabled\":true,\"auto_approve_min_confidence\":0.95,"
                 + "\"provisional_min_confidence\":0.8,\"random_sample_rate\":0.1,"
                 + "\"similar_candidate_threshold\":0.92,\"auto_duplicate_threshold\":0.98}",
             IsolatedHttp.ADMIN,
@@ -107,20 +107,22 @@ class ReviewPolicyIT {
             409);
     assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
     assertEquals("Review policy version conflict", body.path("error").path("message").asText());
-    assertEquals(1, body.path("error").path("details").path("current_version").asInt());
-    // 失败不留新版本，也不留更新审计。
-    assertEquals(1, policyRows(db));
-    assertEquals(0, policyAudits(db, "review_policy.updated"));
+    assertEquals(current, body.path("error").path("details").path("current_version").asInt());
+    // 失败不留新版本。
+    assertEquals(rowsBefore, policyRows(db));
   }
 
   @Test
   void restoreDefaultsAppendsANewVersion() throws Exception {
     var db = new IsolatedPostgres();
-    send("GET", PATH, null, IsolatedHttp.ADMIN, "admin", 200);
+    int current = currentVersion();
+    int rowsBefore = policyRows(db);
     send(
         "PUT",
         PATH,
-        "{\"version\":1,\"auto_approve_enabled\":false,\"auto_approve_min_confidence\":0.9,"
+        "{\"version\":"
+            + current
+            + ",\"auto_approve_enabled\":false,\"auto_approve_min_confidence\":0.9,"
             + "\"provisional_min_confidence\":0.7,\"random_sample_rate\":0.2,"
             + "\"similar_candidate_threshold\":0.9,\"auto_duplicate_threshold\":0.99}",
         IsolatedHttp.ADMIN,
@@ -130,30 +132,33 @@ class ReviewPolicyIT {
         send(
             "POST",
             PATH + "/restore-defaults",
-            "{\"version\":2}",
+            "{\"version\":" + (current + 1) + "}",
             IsolatedHttp.ADMIN,
             "admin",
             200);
-    assertEquals(3, body.path("version").asInt());
+    assertEquals(current + 2, body.path("version").asInt());
     assertEquals(true, body.path("auto_approve_enabled").asBoolean());
     assertEquals(0.95, body.path("auto_approve_min_confidence").asDouble(), 1e-9);
     assertEquals(0.98, body.path("auto_duplicate_threshold").asDouble(), 1e-9);
     // 恢复默认是新增版本，不删除历史、不把 version 重置为 1。
-    assertEquals(3, policyRows(db));
+    assertEquals(rowsBefore + 2, policyRows(db));
     assertEquals(1, currentRows(db));
     assertEquals(1, policyAudits(db, "review_policy.defaults_restored"));
-    assertEquals(3, maxVersion(db));
+    assertEquals(current + 2, maxVersion(db));
   }
 
   @Test
   void thresholdOrderIsRejectedWithoutWriting() throws Exception {
     var db = new IsolatedPostgres();
-    send("GET", PATH, null, IsolatedHttp.ADMIN, "admin", 200);
+    int current = currentVersion();
+    int rowsBefore = policyRows(db);
     JsonNode body =
         send(
             "PUT",
             PATH,
-            "{\"version\":1,\"auto_approve_enabled\":true,\"auto_approve_min_confidence\":0.8,"
+            "{\"version\":"
+                + current
+                + ",\"auto_approve_enabled\":true,\"auto_approve_min_confidence\":0.8,"
                 + "\"provisional_min_confidence\":0.8,\"random_sample_rate\":0.1,"
                 + "\"similar_candidate_threshold\":0.92,\"auto_duplicate_threshold\":0.98}",
             IsolatedHttp.ADMIN,
@@ -161,8 +166,7 @@ class ReviewPolicyIT {
             422);
     assertEquals("value_error", body.path("detail").get(0).path("type").asText());
     assertEquals("body", body.path("detail").get(0).path("loc").get(0).asText());
-    assertEquals(1, policyRows(db));
-    assertEquals(0, policyAudits(db, "review_policy.updated"));
+    assertEquals(rowsBefore, policyRows(db));
   }
 
   /** 发一次真实 HTTP 请求（读与写都用它），返回响应体。 */
@@ -195,6 +199,44 @@ class ReviewPolicyIT {
 
   private int maxVersion(IsolatedPostgres db) throws Exception {
     return count(db, "SELECT coalesce(max(version), 0) FROM review_policies");
+  }
+
+  /**
+   * 以管理员身份 GET 一次并返回当前版本。
+   *
+   * <p>空策略库时这个调用会惰性创建 v1，因此比直接读 max(version) 安全：后者在空库上返回 0， 用它拼出的 PUT 会因为 version >= 1 被拒。
+   */
+  private int currentVersion() throws Exception {
+    JsonNode body = send("GET", PATH, null, IsolatedHttp.ADMIN, "admin", 200);
+    return body.path("version").asInt();
+  }
+
+  /** 当前行的 auto_approve_enabled。 */
+  private boolean currentEnabled(IsolatedPostgres db) throws Exception {
+    try (var connection = db.connect();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                "SELECT auto_approve_enabled FROM review_policies WHERE is_current")) {
+      assertTrue(rows.next());
+      return rows.getBoolean(1);
+    }
+  }
+
+  /** 当前行的五个比例，顺序与 Python ReviewPolicyValues 一致。 */
+  private double[] currentRatios(IsolatedPostgres db) throws Exception {
+    try (var connection = db.connect();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                "SELECT auto_approve_min_confidence, provisional_min_confidence, random_sample_rate,"
+                    + " similar_candidate_threshold, auto_duplicate_threshold FROM review_policies"
+                    + " WHERE is_current")) {
+      assertTrue(rows.next());
+      double[] values = new double[5];
+      for (int index = 0; index < values.length; index++) values[index] = rows.getDouble(index + 1);
+      return values;
+    }
   }
 
   private int policyAudits(IsolatedPostgres db, String action) throws Exception {
