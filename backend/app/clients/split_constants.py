@@ -19,5 +19,17 @@ REGION_PURPOSES = (LAYOUT_PURPOSE, VISION_PURPOSE, TEXT_PURPOSE)
 # 所有走对话补全的用途：参数快照、连接探测与启用路径都按这个集合分支。
 CHAT_PURPOSES = (QUESTION_SPLIT_PURPOSE, *REGION_PURPOSES)
 
+# 题库元数据分析的两个用途：首轮分析与定向复核，只走生产对话补全通道。
+METADATA_ANALYZE_PURPOSE = "metadata_analyze"
+METADATA_REVIEW_PURPOSE = "metadata_review"
+METADATA_PURPOSES = (METADATA_ANALYZE_PURPOSE, METADATA_REVIEW_PURPOSE)
+
+# 所有走对话补全通道的用途（切题/裁剪 + 元数据分析）：参数快照、连接探测、草稿与
+# 启用路径按这个集合分支；切题专用逻辑仍只看 CHAT_PURPOSES，避免被元数据用途误判。
+CHAT_CHANNEL_PURPOSES = (*CHAT_PURPOSES, *METADATA_PURPOSES)
+
+# 元数据提示词口径版本：更换提示词结构或目录注入方式时递增。
+METADATA_PROMPT_VERSION = "metadata-v1"
+
 # 切题提示词口径版本：更换提示词结构时递增，便于审计定位历史切题结果。
 SPLIT_PROMPT_VERSION = "split-v3"

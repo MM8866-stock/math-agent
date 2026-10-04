@@ -18,6 +18,8 @@ from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
     LAYOUT_PURPOSE,
+    METADATA_ANALYZE_PURPOSE,
+    METADATA_REVIEW_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
@@ -201,6 +203,8 @@ async def test_list_model_bindings_reports_region_purposes(http_client):
         LAYOUT_PURPOSE,
         VISION_PURPOSE,
         TEXT_PURPOSE,
+        METADATA_ANALYZE_PURPOSE,
+        METADATA_REVIEW_PURPOSE,
     ]
     assert all(item["versions"] == [] for item in response.json())
 

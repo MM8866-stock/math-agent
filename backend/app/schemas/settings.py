@@ -573,6 +573,15 @@ class QuestionSplitParameters(_StrictSettingsModel):
         return value.rstrip("/") or "/"
 
 
+class MetadataChatParameters(QuestionSplitParameters):
+    """元数据分析用途参数：输出格式固定为 json_object，提示词口径独立版本化。"""
+
+    response_format: Literal["json_object"] = "json_object"
+    prompt_version: Literal["metadata-v1"] = "metadata-v1"
+    # 首版完整高中目录约 3.2 万字符；上限不足时必须显式失败，所以默认留出余量。
+    max_input_chars: int = Field(default=64000, ge=1000, le=200000, strict=True)
+
+
 class QuestionSplitDraftCreate(_StrictSettingsModel):
     provider_id: uuid.UUID
     model_name: str = Field(max_length=256, strict=True)
@@ -586,6 +595,12 @@ class QuestionSplitDraftCreate(_StrictSettingsModel):
         return _strip_non_empty(value, field_name="model_name")
 
 
+class MetadataChatDraftCreate(QuestionSplitDraftCreate):
+    parameters: MetadataChatParameters = Field(
+        default_factory=MetadataChatParameters
+    )
+
+
 class ModelBindingTestRequest(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
 
@@ -595,7 +610,7 @@ class ModelBindingResponse(_StrictSettingsModel):
     purpose: str
     provider_id: uuid.UUID
     model_name: str
-    parameters: QuestionEmbeddingParameters | QuestionSplitParameters
+    parameters: QuestionEmbeddingParameters | QuestionSplitParameters | MetadataChatParameters
     config_version: int = Field(ge=1)
     status: str
     namespace_state: Literal["trusted", "quarantined"]
