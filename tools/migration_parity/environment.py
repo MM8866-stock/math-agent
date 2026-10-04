@@ -244,6 +244,23 @@ def _env_digest(path):
             os.close(fd)
 
 
+def _api_port() -> str:
+    """本 runtime 的宿主回环端口，默认 18000。
+
+    parity 工具只用回环地址，因此端口可配置只是让多套 runtime 能并存（阶段 2 的收口步骤彼此
+    独立却共用固定端口，串行等待会把整条路径拖成单线程）；隔离边界不变：仍然是 127.0.0.1。
+    """
+    value = os.environ.get("PARITY_API_PORT", "18000")
+    if re.fullmatch(r"[0-9]{4,5}", value) is None:
+        raise ToolError("INVALID_API_PORT")
+    return value
+
+
+def _origin(state) -> str:
+    """本 runtime 的 api origin，与创建时记录的端口一致。"""
+    return "http://127.0.0.1:" + state["api_port"]
+
+
 def _state(runtime):
     marker = read_control(runtime, ".parity-runtime.json")
     value = read_control(runtime, "state.json")
@@ -254,7 +271,7 @@ def _state(runtime):
         raise ToolError("INVALID_RUNTIME_MARKER")
     keys = {"schema_version", "project", "environment_id", "repo_root", "compose_file", "compose_sha256",
             "runtime_dir", "env_file", "env_sha256", "image", "image_id", "revision", "resource_ids",
-            "docker_host", "docker_context"}
+            "docker_host", "docker_context", "api_port"}
     if (type(value) is not dict or set(value) != keys or value["schema_version"] != 1
             or not re.fullmatch(r"[a-f0-9]{24}", value["environment_id"])
             or _project(value["project"]) is None
@@ -289,7 +306,7 @@ def _init(runtime):
         image = "mathagent-parity-api:" + env_id
         values = {"PARITY_PROJECT": project, "PARITY_ENV_ID": env_id, "PARITY_REPO_ROOT": str(ROOT),
                   "PARITY_IMAGE": image, "PARITY_JWT_SECRET": jwt, "PARITY_FERNET_KEY": fernet,
-                  "PARITY_DB_PASSWORD": password, "PARITY_API_PORT": "18000"}
+                  "PARITY_DB_PASSWORD": password, "PARITY_API_PORT": _api_port()}
         with open_directory(runtime) as parent:
             fd = os.open("runtime.env", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=parent)
@@ -315,7 +332,8 @@ def _init(runtime):
                  "image": image, "image_id": "", "revision": revision,
                  "resource_ids": {kind: [] for kind in KINDS},
                  "docker_host": host,
-                 "docker_context": ""}
+                 "docker_context": "",
+                 "api_port": _api_port()}
         write_control(runtime, ".parity-runtime.json", {"schema_version": 1, "environment_id": env_id}, exclusive=True)
         write_control(runtime, "state.json", state, exclusive=True)
     return {"project": project, "environment_id": env_id}
@@ -372,7 +390,7 @@ def _api_check(state, resources):
     if detail.get("Image") != state["image_id"]:
         raise ToolError("IMAGE_CHANGED")
     ports = (detail.get("NetworkSettings") or {}).get("Ports") or {}
-    if (ports.get("8000/tcp") != [{"HostIp": "127.0.0.1", "HostPort": "18000"}]
+    if (ports.get("8000/tcp") != [{"HostIp": "127.0.0.1", "HostPort": state["api_port"]}]
             or (detail.get("State") or {}).get("Health", {}).get("Status") != "healthy"):
         raise ToolError("API_NOT_READY")
     services = [item["labels"].get("com.docker.compose.service") for item in resources if item["kind"] == "container"]
@@ -417,7 +435,7 @@ def verify_claim(path, ticket):
         return java_claim(path, state, ticket)
     if (Path(path).name != ticket["prepare_id"] + "-environment.json"
             or ticket["environment_id"] != state["environment_id"]
-            or ticket["origin"] != "http://127.0.0.1:18000"
+            or ticket["origin"] != _origin(state)
             or ticket["target"] != "python"
             or ticket["build"] != {"kind": "python-api", "revision": state["revision"],
                                    "image_id": state["image_id"]}
@@ -472,7 +490,7 @@ def _prepare(runtime, state, target, cases, case_id):
         now = int(time.time())
         ticket = {"schema_version": 1, "environment_id": state["environment_id"],
                   "prepare_id": prepare_id, "case_id": case_id, "target": "python",
-                  "origin": "http://127.0.0.1:18000", "prepared_at": now, "expires_at": now + 300,
+                  "origin": _origin(state), "prepared_at": now, "expires_at": now + 300,
                   **expected, "evidence_sha256": hashlib.sha256(raw).hexdigest(),
                   "evidence_file": evidence_file,
                   "build": {"kind": "python-api", "revision": state["revision"], "image_id": state["image_id"]},
