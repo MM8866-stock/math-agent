@@ -14,6 +14,8 @@ from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
     CHAT_PURPOSES,
+    RECOGNITION_REVIEW_PURPOSES,
+    RECOGNITION_IMAGE_PURPOSES,
     LAYOUT_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
@@ -56,6 +58,7 @@ _CHAT_VERSION_LOCKS = {
     LAYOUT_PURPOSE: 6_210_024_003,
     VISION_PURPOSE: 6_210_024_004,
     TEXT_PURPOSE: 6_210_024_005,
+    **{purpose: 6_210_024_006 + index for index, purpose in enumerate(RECOGNITION_REVIEW_PURPOSES)},
 }
 # 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
 # 切题、题目定位与逐题识别都要求结构化输出，因此共用一个探测输入。
@@ -419,6 +422,8 @@ async def create_chat_binding_draft(
         model_name=body.model_name,
         capability="chat",
     )
+    if purpose in RECOGNITION_IMAGE_PURPOSES and model.supports_images is not True:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "独立识别和视觉复核必须使用支持图片的模型")
     parameters = {
         **body.parameters.model_dump(mode="json"),
         **_chat_model_parameters(model),
