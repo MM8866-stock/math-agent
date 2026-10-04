@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 from cryptography.fernet import Fernet
 import pytest
@@ -11,6 +12,9 @@ from app.api.dependencies import Identity, UserRole
 from app.config import settings
 from app.models import (
     ImportBatch,
+    ImportBatchItem,
+    ImportBatchExecutionStatus,
+    ImportBatchItemStatus,
     File,
     ImportJob,
     ImportJobStatus,
@@ -25,7 +29,6 @@ from app.services.imports.embedding_snapshot import freeze_embedding_binding_sna
 from app.services.imports.submission import (
     LocalPdfMetadata,
     _create_duplicate_submission,
-    _create_zjw_skip_job,
     _persist_zjw_paper,
     persist_local_pdf_submission,
 )
@@ -43,8 +46,10 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 @pytest.fixture(autouse=True)
-def model_secret_key(monkeypatch):
+def model_secret_key(monkeypatch, clean_business_tables):
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    from app.services.imports import submission
+    monkeypatch.setattr(submission, "require_active_split_model", AsyncMock())
 
 
 @pytest.mark.asyncio
@@ -98,7 +103,7 @@ async def test_freezing_rejects_quarantined_namespace_with_stable_error(db_sessi
 
 
 @pytest.mark.asyncio
-async def test_zjw_discovered_import_job_freezes_active_embedding_snapshot(db_session):
+async def test_zjw_job_freezes_embedding_only_at_execution(db_session):
     binding = await _seed_active_binding(db_session, version="embedding-v1")
     batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
     db_session.add(batch)
@@ -107,6 +112,7 @@ async def test_zjw_discovered_import_job_freezes_active_embedding_snapshot(db_se
     result = await _persist_zjw_paper(
         db_session,
         batch_id=batch.id,
+        source_order=1,
         paper=DiscoveredPaper(
             source_url="https://zujuan.xkw.com/gzsx/shijuan/950001p1.html",
             canonical_url="https://zujuan.xkw.com/gzsx/shijuan/950001p1.html",
@@ -117,12 +123,13 @@ async def test_zjw_discovered_import_job_freezes_active_embedding_snapshot(db_se
         subject="math",
         identity=Identity(user_id=USER_ID, role=UserRole.admin),
     )
-    job = await db_session.scalar(select(ImportJob).where(ImportJob.batch_id == batch.id))
-
+    assert await db_session.scalar(select(ImportJob).where(ImportJob.batch_id == batch.id)) is None
     assert result[0] == "created"
-    assert isinstance(result[1], uuid.UUID)
-    assert job is not None
-    assert result[1] == job.id
+    batch.execution_status = ImportBatchExecutionStatus.running
+    await db_session.flush()
+    from app.services.imports.batch_execution import advance_batch
+    job_id = await db_session.run_sync(lambda db: advance_batch(db, batch.id))
+    job = await db_session.get(ImportJob, job_id)
     assert job.stage_inputs["embedding_binding_snapshot"]["binding_id"] == str(binding.id)
 
 
@@ -472,7 +479,7 @@ async def test_local_duplicate_job_reuses_original_embedding_snapshot(db_session
 
 
 @pytest.mark.asyncio
-async def test_zjw_duplicate_job_reuses_original_embedding_snapshot(db_session):
+async def test_zjw_duplicate_manifest_has_no_job_or_embedding_snapshot(db_session):
     await _seed_active_binding(db_session, version="embedding-v1")
     batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
     db_session.add(batch)
@@ -487,28 +494,27 @@ async def test_zjw_duplicate_job_reuses_original_embedding_snapshot(db_session):
     first = await _persist_zjw_paper(
         db_session,
         batch_id=batch.id,
+        source_order=1,
         paper=paper,
         subject="math",
         identity=Identity(user_id=USER_ID, role=UserRole.admin),
     )
     assert first[0] == "created"
     assert isinstance(first[1], uuid.UUID)
-    original = await db_session.scalar(select(ImportJob).where(ImportJob.batch_id == batch.id))
-    existing = await db_session.get(Paper, original.paper_id)
+    original = await db_session.get(ImportBatchItem, first[1])
     duplicate_batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
     db_session.add(duplicate_batch)
     await db_session.flush()
-    duplicate = await _create_zjw_skip_job(
-        db_session,
-        batch_id=duplicate_batch.id,
-        paper=paper,
-        existing=existing,
-        identity=Identity(user_id=USER_ID, role=UserRole.admin),
+    result = await _persist_zjw_paper(
+        db_session, batch_id=duplicate_batch.id, source_order=1, paper=paper,
+        subject="math", identity=Identity(user_id=USER_ID, role=UserRole.admin),
     )
-
-    assert duplicate.stage_inputs["embedding_binding_snapshot"] == original.stage_inputs[
-        "embedding_binding_snapshot"
-    ]
+    duplicate = await db_session.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == duplicate_batch.id))
+    assert result == ("skipped", None)
+    assert duplicate.status == ImportBatchItemStatus.duplicate
+    assert duplicate.paper_id == original.paper_id
+    assert duplicate.job_id is None
+    assert await db_session.scalar(select(func.count(ImportJob.id))) == 0
 
 
 @pytest.mark.asyncio
@@ -578,6 +584,7 @@ async def _seed_active_binding(db_session, *, version: str, config_version: int 
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=await db_session.scalar(select(ModelProviderRevision.id).where(ModelProviderRevision.provider_id == provider.id)),
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={
             "dimension": 1024,

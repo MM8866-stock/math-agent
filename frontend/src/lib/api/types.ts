@@ -137,6 +137,48 @@ export interface ZjwBatchDto {
   cancel_requested: boolean
   polling_url: string
   dispatch_pending: boolean
+  execution_status?: 'idle' | 'running' | 'paused' | 'completed' | 'cancelled'
+  started_at?: ISODateTime | null
+  paused_at?: ISODateTime | null
+  completed_at?: ISODateTime | null
+  execution_error?: Record<string, unknown> | null
+  counts?: Record<string, number>
+  items?: ZjwBatchItemDto[]
+  items_truncated?: boolean
+  current_item?: ZjwBatchItemDto | null
+}
+
+export interface ZjwBatchItemDto {
+  id: UUID
+  source_order: number
+  source_url: string
+  paper_title?: string | null
+  paper_id?: UUID | null
+  job_id?: UUID | null
+  status: string
+  error_code?: string | null
+  error_detail?: Record<string, unknown> | null
+  updated_at?: ISODateTime
+}
+
+export interface ZjwBatchSummaryDto {
+  batch_id: UUID
+  status: string
+  execution_status?: ZjwBatchDto['execution_status']
+  created_at?: ISODateTime
+  discovered?: number
+  new?: number
+  skipped?: number
+  restricted?: number
+  counts?: Record<string, number>
+  reason?: string | null
+}
+
+export interface ZjwBatchListDto {
+  items?: ZjwBatchSummaryDto[]
+  total?: number
+  page?: number
+  page_size?: number
 }
 
 export interface DeletionSummaryDto {

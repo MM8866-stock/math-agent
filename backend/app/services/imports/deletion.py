@@ -11,6 +11,7 @@ from app.models import (
     AuditEvent,
     File,
     ImportBatch,
+    ImportBatchItem,
     ImportJob,
     ImportJobStatus,
     ImportSplitWindow,
@@ -704,7 +705,10 @@ async def _delete_empty_batch(db, batch_id):
     remaining = await db.scalar(
         select(ImportJob.id).where(ImportJob.batch_id == batch_id).limit(1)
     )
-    if remaining is None:
+    manifest = await db.scalar(
+        select(ImportBatchItem.id).where(ImportBatchItem.batch_id == batch_id).limit(1)
+    )
+    if remaining is None and manifest is None:
         await db.delete(batch)
 
 

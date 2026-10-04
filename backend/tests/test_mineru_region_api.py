@@ -89,6 +89,11 @@ async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
         captured["zjw_edition"] = kwargs["source_edition"]
         return type("Batch", (), {
             "id": uuid.uuid4(),
+            "execution_status": type("Execution", (), {"value": "idle"})(),
+            "started_at": None,
+            "paused_at": None,
+            "completed_at": None,
+            "execution_error": None,
             "discovery_status": type("Status", (), {"value": "pending"})(),
             "pages_scanned": 0,
             "discovered_count": 0,

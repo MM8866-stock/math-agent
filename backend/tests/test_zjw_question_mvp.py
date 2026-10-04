@@ -234,9 +234,16 @@ async def test_submission_freezes_new_version_and_dispatch_skips_pdf(clean_busin
     batch = await submission.create_zjw_batch(db_session, urls=[URL], raw_subject="math", normalized_subject="math",
                                               auto_paginate=False, identity=Identity(user_id=USER_ID, role=UserRole.user),
                                               pipeline_version=frozen["pipeline_version"], source_edition="student")
-    outcome, job_id = await submission._persist_zjw_paper(db_session, batch_id=batch.id,
+    outcome, item_id = await submission._persist_zjw_paper(db_session, batch_id=batch.id, source_order=1,
         paper=DiscoveredPaper(URL, URL, "123", "mock", URL), subject="math", identity=None)
     assert outcome == "created"
+    from app.models import ImportBatchExecutionStatus, ImportBatchItem
+    from app.services.imports import batch_execution
+    assert (await db_session.get(ImportBatchItem, item_id)).job_id is None
+    monkeypatch.setattr(batch_execution, "freeze_embedding_binding_snapshot_sync", lambda db: {"binding_id": "frozen-embedding"})
+    batch.execution_status = ImportBatchExecutionStatus.running
+    await db_session.flush()
+    job_id = await db_session.run_sync(lambda db: batch_execution.advance_batch(db, batch.id))
     job = await db_session.get(ImportJob, job_id)
     assert job.current_stage == ImportJobStage.extracting_questions
     assert job.stage_inputs["extract_binding"] == frozen["extract_binding"]

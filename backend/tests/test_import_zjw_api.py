@@ -19,6 +19,21 @@ ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000023")
 DETAIL_URL = "https://zujuan.xkw.com/gzsx/shijuan/950001p1.html"
 
 
+@pytest.fixture(autouse=True)
+def frozen_selection(monkeypatch):
+    # These endpoint tests isolate discovery from live model admission.
+    # The current default is region-v1, not the historical legacy default.
+    from app.services.imports import submission
+
+    async def freeze(db, mode, *, version=None, review_mode="manual", source_edition=None):
+        result = {"pipeline_version": "legacy_markdown"}
+        if source_edition:
+            result["source_edition"] = source_edition
+        return result
+
+    monkeypatch.setattr(submission, "freeze_region_selection", freeze)
+
+
 def _headers(user_id: uuid.UUID, role: UserRole = UserRole.user) -> dict[str, str]:
     token = create_jwt_token(str(user_id), role.value)
     return {"Authorization": f"Bearer {token}"}

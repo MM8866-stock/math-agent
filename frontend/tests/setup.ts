@@ -2,7 +2,26 @@
 
 import '@testing-library/jest-dom'
 import { server } from './msw/server'
-import { beforeAll, afterEach, afterAll } from 'vitest'
+import { beforeAll, afterEach, afterAll, vi } from 'vitest'
+
+vi.mock('next/navigation', async () => {
+  const { useSyncExternalStore } = await import('react')
+  const navigate = (url: string) => {
+    window.history.replaceState(null, '', url)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }
+  const router = { replace: vi.fn(navigate), push: vi.fn(navigate) }
+  return {
+    useRouter: () => router,
+    useSearchParams: () => {
+      const search = useSyncExternalStore(
+        (notify) => { window.addEventListener('popstate', notify); return () => window.removeEventListener('popstate', notify) },
+        () => window.location.search,
+      )
+      return new URLSearchParams(search)
+    },
+  }
+})
 
 // Node 24+ may expose a broken experimental global localStorage unless
 // --localstorage-file is set. Prefer a stable in-memory implementation.
@@ -45,5 +64,6 @@ beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   localStorage.clear()
+  window.history.replaceState(null, '', '/')
 })
 afterAll(() => server.close())

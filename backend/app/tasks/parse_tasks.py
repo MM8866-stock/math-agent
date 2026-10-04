@@ -22,7 +22,44 @@ IMPORT_DISPATCH_RECONCILE_LIMIT = 100
 @celery_app.task(name="app.tasks.dispatch_import_job")
 def dispatch_import_job(job_id: str):
     with SyncSessionLocal() as session:
-        queue_next = run_import_job(session, uuid.UUID(job_id))
+        from app.models import ImportBatchItem, ImportBatchItemStatus, ImportJobType
+
+        # Serialize admission with job deletion/state changes. Historical batches and
+        # explicit reprocessing retain their existing dispatcher behavior.
+        job = session.get(ImportJob, uuid.UUID(job_id), with_for_update=True)
+        manifest_job = (
+            job is not None
+            and job.job_type == ImportJobType.initial_import
+            and session.scalar(
+                select(ImportBatchItem.id)
+                .where(ImportBatchItem.batch_id == job.batch_id)
+                .limit(1)
+            )
+            is not None
+        )
+        admitted = not manifest_job or (
+            job.status in (ImportJobStatus.queued, ImportJobStatus.running)
+            and session.scalar(
+                select(ImportBatchItem.id).where(
+                    ImportBatchItem.batch_id == job.batch_id,
+                    ImportBatchItem.job_id == job.id,
+                    ImportBatchItem.status == ImportBatchItemStatus.running,
+                )
+            )
+            is not None
+        )
+        queue_next = run_import_job(session, uuid.UUID(job_id)) if admitted else False
+        from app.services.imports.batch_execution import sync_item_from_job
+
+        job = session.get(ImportJob, uuid.UUID(job_id), populate_existing=True)
+        batch_id, should_advance = (
+            sync_item_from_job(session, job) if job else (None, False)
+        )
+        session.commit()
+    if should_advance:
+        from app.tasks.batch_tasks import try_advance_batch
+
+        try_advance_batch(batch_id)
     if queue_next:
         try_dispatch_import_job(job_id)
 
@@ -59,9 +96,7 @@ def reconcile_import_jobs(
         db.scalars(
             select(ImportJob)
             .where(
-                ImportJob.status.in_(
-                    (ImportJobStatus.queued, ImportJobStatus.running)
-                ),
+                ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)),
                 ImportJob.updated_at <= cutoff,
             )
             .order_by(ImportJob.updated_at, ImportJob.id)

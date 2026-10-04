@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.models import (
     AuditEvent,
+    ImportBatchItem,
     ImportBatch,
     ImportJob,
     ImportJobStage,
@@ -57,6 +58,9 @@ async def retry_job(db, *, job_id, identity):
     if job.status is not ImportJobStatus.failed:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
+    # Also reject superseded attempts whose item now points to a newer job.
+    if job.job_type is ImportJobType.initial_import and await db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == job.batch_id).limit(1)):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Use the batch item retry endpoint for manifest jobs")
     # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
     # 实验任务创建时已冻结两路绑定：重试不刷新快照，也不改当前阶段。
     if not evaluation_enabled(job.stage_inputs) and (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":

@@ -16,6 +16,8 @@ from app.models import (
     File,
     ImportBatch,
     ImportBatchDiscoveryStatus,
+    ImportBatchItem,
+    ImportBatchItemStatus,
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
@@ -36,12 +38,10 @@ from app.services.imports.files import (
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
 from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.recognition import (
-    PIPELINE_LEGACY,
     PIPELINE_ZJW_QUESTION,
     REVIEW_MODE_MANUAL,
     REVIEW_MODES,
     freeze_region_selection,
-    pipeline_version,
     recognition_fields,
     uses_legacy_markdown,
 )
@@ -600,12 +600,12 @@ def restore_zjw_batch_policy(input_payload: Mapping[str, object]) -> ZjwBatchPol
 
 @dataclass(frozen=True)
 class ZjwPersistenceSummary:
-    """一次发现批次的持久化结果，携带提交后待派发的新 job id。"""
+    """一次发现批次的清单持久化结果，不创建或派发识别任务。"""
 
     created_count: int
     skipped_count: int
     already_recorded_count: int
-    created_job_ids: tuple[uuid.UUID, ...]
+    created_item_ids: tuple[uuid.UUID, ...]
 
 
 async def create_zjw_batch(
@@ -695,10 +695,12 @@ async def persist_zjw_discovered_papers(
     created = 0
     skipped = 0
     already_recorded = 0
-    created_job_ids: list[uuid.UUID] = []
+    created_item_ids: list[uuid.UUID] = []
+    base_order = await db.scalar(select(func.coalesce(func.max(ImportBatchItem.source_order), 0)).where(ImportBatchItem.batch_id == batch_id))
     for paper in papers:
+        base_order += 1
         allow_create = max_new_papers is None or created < max_new_papers
-        outcome, job_id = await _persist_zjw_paper(
+        outcome, item_id = await _persist_zjw_paper(
             db,
             batch_id=batch_id,
             paper=paper,
@@ -706,11 +708,12 @@ async def persist_zjw_discovered_papers(
             identity=identity,
             allow_create=allow_create,
             source_request_policy=source_request_policy,
+            source_order=base_order,
         )
         if outcome == "created":
             created += 1
-            if job_id is not None:
-                created_job_ids.append(job_id)
+            if item_id is not None:
+                created_item_ids.append(item_id)
         elif outcome == "skipped":
             skipped += 1
         elif outcome == "budget_exhausted":
@@ -722,7 +725,7 @@ async def persist_zjw_discovered_papers(
         created_count=created,
         skipped_count=skipped,
         already_recorded_count=already_recorded,
-        created_job_ids=tuple(created_job_ids),
+        created_item_ids=tuple(created_item_ids),
     )
 
 
@@ -731,6 +734,7 @@ async def _persist_zjw_paper(
     *,
     batch_id: uuid.UUID,
     paper: DiscoveredPaper,
+    source_order: int,
     subject: str,
     identity: Identity | None,
     allow_create: bool = True,
@@ -740,9 +744,9 @@ async def _persist_zjw_paper(
     uuid.UUID | None,
 ]:
     recorded = await db.scalar(
-        select(ImportJob.id).where(
-            ImportJob.batch_id == batch_id,
-            ImportJob.source_url == paper.source_url,
+        select(ImportBatchItem.id).where(
+            ImportBatchItem.batch_id == batch_id,
+            ImportBatchItem.source_url == paper.source_url,
         )
     )
     if recorded is not None:
@@ -750,28 +754,14 @@ async def _persist_zjw_paper(
 
     existing = await _find_existing_zjw_paper(db, paper)
     if existing is not None:
-        await _create_zjw_skip_job(
-            db,
-            batch_id=batch_id,
-            paper=paper,
-            existing=existing,
-            identity=identity,
-        )
+        await _create_zjw_item(db, batch_id=batch_id, paper=paper, existing=existing,
+                               source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity)
         return "skipped", None
 
     if not allow_create:
         # 新试卷预算已耗尽：不创建、不记录、不派发，交由调用方停止翻页。
         return "budget_exhausted", None
 
-    snapshot = await freeze_embedding_binding_snapshot(db)
-    batch = await db.get(ImportBatch, batch_id)
-    payload = batch.input_payload if batch is not None and isinstance(batch.input_payload, dict) else {}
-    resolved = pipeline_version(payload)
-    if resolved == PIPELINE_LEGACY:
-        selection = recognition_fields(payload)
-        await require_active_split_model(db)
-    else:
-        selection = recognition_fields(payload)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",
@@ -789,42 +779,31 @@ async def _persist_zjw_paper(
         existing = await _find_existing_zjw_paper(db, paper)
         if existing is None:
             raise
-        await _create_zjw_skip_job(
-            db,
-            batch_id=batch_id,
-            paper=paper,
-            existing=existing,
-            identity=identity,
-        )
+        await _create_zjw_item(db, batch_id=batch_id, paper=paper, existing=existing,
+                               source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity)
         return "skipped", None
 
+    item = await _create_zjw_item(db, batch_id=batch_id, paper=paper, existing=new_paper,
+                                  source_order=source_order, status=ImportBatchItemStatus.discovered)
+    return "created", item.id
+
+
+def build_zjw_stage_inputs(
+    payload: Mapping[str, object], *, paper: DiscoveredPaper | ImportBatchItem,
+    snapshot: dict, source_request_policy: Mapping[str, int] | None,
+) -> dict[str, object]:
     stage_inputs: dict[str, object] = {
         "source_url": paper.source_url,
         "canonical_url": paper.canonical_url,
         "embedding_binding_snapshot": snapshot,
-        **selection,
+        **recognition_fields(payload),
     }
     if source_request_policy is not None:
         stage_inputs["source_request_policy"] = {
             "min_seconds": int(source_request_policy["min_seconds"]),
             "max_seconds": int(source_request_policy["max_seconds"]),
         }
-    job = ImportJob(
-        batch_id=batch_id,
-        paper_id=new_paper.id,
-        job_type=ImportJobType.initial_import,
-        source_url=paper.source_url,
-        discovered_from_url=paper.discovered_from_url,
-        status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.extracting_questions if resolved == PIPELINE_ZJW_QUESTION else ImportJobStage.preparing_pdf,
-        stage_states={},
-        stage_inputs=stage_inputs,
-        stage_outputs={},
-    )
-    db.add(job)
-    await db.flush()
-    new_paper.created_by_job_id = job.id
-    return "created", job.id
+    return stage_inputs
 
 
 async def _find_existing_zjw_paper(
@@ -842,51 +821,27 @@ async def _find_existing_zjw_paper(
     )
 
 
-async def _create_zjw_skip_job(
-    db: AsyncSession,
-    *,
-    batch_id: uuid.UUID,
-    paper: DiscoveredPaper,
-    existing: Paper,
-    identity: Identity | None,
-) -> ImportJob:
-    existing = await _lock_existing_paper(db, existing.id)
-    existing_job = await _existing_job(db, existing.id)
-    batch = await db.get(ImportBatch, batch_id)
-    batch_selection = batch.input_payload if batch is not None and isinstance(batch.input_payload, Mapping) else None
-    job = ImportJob(
-        batch_id=batch_id,
-        paper_id=existing.id,
-        job_type=ImportJobType.initial_import,
-        source_url=paper.source_url,
-        discovered_from_url=paper.discovered_from_url,
-        status=ImportJobStatus.skipped_duplicate,
-        current_stage=None,
-        stage_states={},
-        stage_inputs=_duplicate_stage_inputs(existing_job, batch_selection),
-        stage_outputs={
-            "duplicate_of_paper_id": str(existing.id),
-            "duplicate_match": "source_external_id"
-            if paper.source_external_id == existing.source_external_id
-            else "canonical_url",
-        },
+async def _create_zjw_item(
+    db: AsyncSession, *, batch_id: uuid.UUID, paper: DiscoveredPaper,
+    existing: Paper, source_order: int, status: ImportBatchItemStatus,
+    identity: Identity | None = None,
+) -> ImportBatchItem:
+    item = ImportBatchItem(
+        batch_id=batch_id, source_order=source_order, source_url=paper.source_url,
+        canonical_url=paper.canonical_url, source_external_id=paper.source_external_id,
+        paper_title=paper.source_title or existing.paper_title, paper_id=existing.id,
+        status=status,
     )
-    db.add(job)
+    db.add(item)
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="import_batch",
-        entity_id=batch_id,
-        action="import.duplicate_skipped",
-        actor=identity,
-        evidence={
-            "source_external_id": paper.source_external_id,
-            "canonical_url": paper.canonical_url,
-            "existing_paper_id": str(existing.id),
-        },
-        context={"paper_id": existing.id, "import_job_id": job.id},
-    )
-    return job
+    if status == ImportBatchItemStatus.duplicate:
+        await append_audit_event(db, entity_type="import_batch", entity_id=batch_id,
+                                 action="import.duplicate_skipped", actor=identity,
+                                 evidence={"source_external_id": paper.source_external_id,
+                                           "canonical_url": paper.canonical_url,
+                                           "existing_paper_id": str(existing.id)},
+                                 context={"paper_id": existing.id})
+    return item
 
 
 async def _lock_existing_paper(db: AsyncSession, paper_id: uuid.UUID) -> Paper:

@@ -48,8 +48,12 @@ def replace_embedding_binding_snapshot(
 
 
 async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, object]:
+    return await db.run_sync(freeze_embedding_binding_snapshot_sync)
+
+
+def freeze_embedding_binding_snapshot_sync(db) -> dict[str, object]:
     """记录当前可用配置；这是准入/执行记录，不是后续重试的配置来源。"""
-    binding = await db.scalar(
+    binding = db.scalar(
         select(ModelBinding)
         .where(
             ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
@@ -64,7 +68,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
             ErrorCode.MODEL_NOT_CONFIGURED,
             "Active question embedding binding is required before creating an import job",
         )
-    provider = await db.scalar(
+    provider = db.scalar(
         select(ModelProvider)
         .where(ModelProvider.id == binding.provider_id)
         .with_for_update()
@@ -75,7 +79,7 @@ async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, objec
             ErrorCode.MODEL_NOT_CONFIGURED,
             "Active question embedding provider is unavailable",
         )
-    provider_revision = await db.scalar(
+    provider_revision = db.scalar(
         select(ModelProviderRevision)
         .where(
             ModelProviderRevision.provider_id == provider.id,

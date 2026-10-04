@@ -107,7 +107,7 @@ it('retries a failed task refresh before committing terminal discovery state', a
       batchPollRequests += 1
       return HttpResponse.json({
         batch_id: 'batch-1',
-        status: 'completed',
+        status: batchPollRequests === 1 ? 'pending' : 'completed',
         scanned_pages: 1,
         discovered: 1,
         new: 1,
@@ -135,7 +135,7 @@ it('retries a failed task refresh before committing terminal discovery state', a
   await waitFor(() => expect(listRequests).toBeGreaterThanOrEqual(3), {
     timeout: 8_000,
   })
-  expect(batchPollRequests).toBe(2)
+  expect(batchPollRequests).toBe(3)
   expect(screen.getByText('自动采集已完成')).toBeVisible()
   expect(screen.getByRole('button', { name: /退避后出现的试卷/ })).toBeVisible()
 }, 10_000)

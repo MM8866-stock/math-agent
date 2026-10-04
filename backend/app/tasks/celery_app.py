@@ -18,6 +18,7 @@ celery_app = Celery(
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
     include=[
+        "app.tasks.batch_tasks",
         "app.tasks.discovery_tasks",
         "app.tasks.storage_tasks",
         "app.tasks.parse_tasks",
@@ -41,6 +42,10 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
     beat_schedule={
+        "reconcile-import-batch-executions": {
+            "task": "app.tasks.reconcile_import_batch_executions",
+            "schedule": 30.0,
+        },
         "reconcile-zjw-discovery-batches": {
             "task": "app.tasks.reconcile_discovery_batches",
             "schedule": 60.0,
