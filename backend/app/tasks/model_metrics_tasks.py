@@ -13,6 +13,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.models import AuditEvent, ModelCallAttempt, ModelCallOutcome, ModelMetricDaily
+from app.services.settings.usage_accounting import PRODUCTION_CHAT_OPERATION
 from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,45 @@ def _aggregate(db, *, model, closed_before, now, limit):
     return len(rows)
 
 
+def retention_targets(*, raw_before, summary_before):
+    """保留期目标：诊断明细按保留天数清理，生产对话明细永久保留。
+
+    生产调用的逐次记录是「任务明细」的唯一来源，删掉就无法回答某次导入到底花了
+    多少 token；连接测试等诊断调用照旧过期清理。这里的条件同时用于选择待删记录
+    和判断是否还有待处理批次。
+    """
+
+    return (
+        (
+            "attempts",
+            ModelCallAttempt,
+            (
+                ModelCallAttempt.created_at < raw_before,
+                ModelCallAttempt.aggregated_at.is_not(None),
+                ModelCallAttempt.operation != PRODUCTION_CHAT_OPERATION,
+            ),
+        ),
+        (
+            "outcomes",
+            ModelCallOutcome,
+            (
+                ModelCallOutcome.created_at < raw_before,
+                ModelCallOutcome.aggregated_at.is_not(None),
+                ModelCallOutcome.operation != PRODUCTION_CHAT_OPERATION,
+            ),
+        ),
+        ("daily", ModelMetricDaily, (ModelMetricDaily.day < summary_before.date(),)),
+        (
+            "audit",
+            AuditEvent,
+            (
+                AuditEvent.created_at < summary_before,
+                AuditEvent.entity_type.in_(MODEL_AUDIT_ENTITIES),
+            ),
+        ),
+    )
+
+
 def _prune(db, *, model, predicates, limit):
     identifier = (
         model.attempt_id
@@ -195,33 +235,7 @@ def maintain_metrics_batch(
             limit=batch_size,
         ),
     }
-    predicates = (
-        (
-            "attempts",
-            ModelCallAttempt,
-            (
-                ModelCallAttempt.created_at < raw_before,
-                ModelCallAttempt.aggregated_at.is_not(None),
-            ),
-        ),
-        (
-            "outcomes",
-            ModelCallOutcome,
-            (
-                ModelCallOutcome.created_at < raw_before,
-                ModelCallOutcome.aggregated_at.is_not(None),
-            ),
-        ),
-        ("daily", ModelMetricDaily, (ModelMetricDaily.day < summary_before.date(),)),
-        (
-            "audit",
-            AuditEvent,
-            (
-                AuditEvent.created_at < summary_before,
-                AuditEvent.entity_type.in_(MODEL_AUDIT_ENTITIES),
-            ),
-        ),
-    )
+    predicates = retention_targets(raw_before=raw_before, summary_before=summary_before)
     for name, model, conditions in predicates:
         result[f"deleted_{name}"] = _prune(
             db, model=model, predicates=conditions, limit=batch_size
