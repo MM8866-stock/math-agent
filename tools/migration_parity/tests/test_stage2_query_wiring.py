@@ -303,5 +303,6 @@ class Stage2EditWiringTests(unittest.TestCase):
         self.assertIn('processing_artifacts', adapter.APPLICATION_LOCK_TABLES)
         # 内容变化删旧向量、配图替换删旧引用。
         self.assertEqual(set(adapter.APPLICATION_DELETE_TABLES),
-                         {'question_embeddings', 'question_figure_references'})
+                         {'question_embeddings', 'question_figure_references',
+                          'question_candidates'})
         self.assertIn('question_figure_references', adapter.APPLICATION_INSERT_TABLES)
