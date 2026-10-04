@@ -242,6 +242,56 @@ public class QuestionEditQueries {
     query.executeUpdate();
   }
 
+  /** 该题引用到的试卷 id，按 id 升序；用于删除前告知影响范围。 */
+  public List<UUID> detachedPaperIds(UUID questionId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT paper_id FROM paper_questions WHERE question_id = :id ORDER BY paper_id");
+    query.setParameter("id", questionId);
+    List<UUID> ids = new ArrayList<>();
+    for (Object row : query.getResultList()) ids.add((UUID) row);
+    return ids;
+  }
+
+  /** 解除指向该题的重复候选：把题目 id 记进证据后置空，保留候选本身。 */
+  public void clearDuplicateReferences(UUID questionId) {
+    Query query =
+        em.createNativeQuery(
+            "UPDATE question_candidates SET duplicate_of_question_id = NULL,"
+                + " duplicate_evidence = coalesce(duplicate_evidence, '{}'::jsonb)"
+                + " || jsonb_build_object('deleted_question_id', CAST(:questionId AS text))"
+                + " WHERE duplicate_of_question_id = :questionId");
+    query.setParameter("questionId", questionId);
+    query.executeUpdate();
+  }
+
+  /** 先解除试卷引用（question_id 外键是 RESTRICT），再删题目本体。 */
+  public void deleteQuestion(UUID questionId) {
+    Query unlink =
+        em.createNativeQuery("DELETE FROM paper_questions WHERE question_id = :questionId");
+    unlink.setParameter("questionId", questionId);
+    unlink.executeUpdate();
+    Query drop = em.createNativeQuery("DELETE FROM questions WHERE id = :questionId");
+    drop.setParameter("questionId", questionId);
+    drop.executeUpdate();
+  }
+
+  /** 追加一条题目删除审计，evidence 由调用方给出。 */
+  public void appendDeletionAudit(
+      UUID questionId, UUID actorUserId, String actorRole, String evidenceJson) {
+    Query query =
+        em.createNativeQuery(
+            "INSERT INTO audit_events (id, entity_type, entity_id, action, actor_user_id,"
+                + " actor_role, evidence, question_id) VALUES (gen_random_uuid(), 'question',"
+                + " :questionId, 'question.deleted', :actorUserId, :actorRole,"
+                + " CAST(:evidence AS jsonb), :questionId)");
+    query.setParameter("questionId", questionId);
+    query.setParameter("actorUserId", actorUserId);
+    query.setParameter("actorRole", actorRole);
+    query.setParameter("evidence", evidenceJson);
+    query.executeUpdate();
+  }
+
   /** 宽松解析 JSONB 文本；SQL NULL 与非法 JSON 都按 null 处理。 */
   private static JsonNode parse(String value) {
     if (value == null) return null;

@@ -220,7 +220,7 @@ APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'revi
                              'questions', 'paper_questions', 'question_embeddings')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references',
-                             'question_candidates')
+                             'question_candidates', 'paper_questions', 'questions')
 
 
 def _grant_application_lock(docker, state):

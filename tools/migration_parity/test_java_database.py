@@ -18,7 +18,8 @@ LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
-DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates')
+DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
+                'paper_questions', 'questions')
 
 
 def _connect(name, user, password):
@@ -124,10 +125,11 @@ def _application(manifest, credentials):
             " api_style, is_enabled, version, created_at, updated_at) VALUES"
             " (gen_random_uuid(),'x','openai','https://example.invalid','chat_completions',true,1,"
             "now(),now())",
-            "DELETE FROM public.questions WHERE id = '00000000-0000-0000-0000-000000000000'::uuid",
+            # questions 现在有正式题删除所需的 DELETE；仍必须拒绝未授权表的删除。
+            "DELETE FROM public.model_bindings WHERE false",
             # question_candidates 现在有批量删除所需的 DELETE；仍必须拒绝 TRUNCATE。
             "TRUNCATE public.question_candidates",
-            "DELETE FROM public.paper_questions WHERE false",
+            "DELETE FROM public.import_batches WHERE false",
             "TRUNCATE public.audit_events",
         )
         for statement in denials:

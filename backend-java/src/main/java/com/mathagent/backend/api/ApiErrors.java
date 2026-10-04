@@ -5,6 +5,7 @@ import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
+import com.mathagent.backend.application.QuestionDeletionService;
 import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
 import com.mathagent.backend.application.ReviewPolicyService;
@@ -98,6 +99,13 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> candidateVersionConflict() {
     return ResponseEntity.status(HttpStatus.CONFLICT)
         .body(ErrorResponses.body("VERSION_CONFLICT", "Question candidate version conflict", null));
+  }
+
+  /** 非管理员删除正式题：与 Python require_admin 同码同消息。 */
+  @ExceptionHandler(QuestionDeletionService.AdminRequired.class)
+  ResponseEntity<Map<String, Object>> questionDeleteAdminRequired() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
   }
 
   /** 非管理员执行批量删除：与 Python require_admin 同码同消息。 */

@@ -20,7 +20,7 @@ PYTHON_TESTS = frozenset({'tests/test_paper_api.py', 'tests/test_api_auth.py',
 PROFILES = ('backend-tests', 'rpc-tests')
 PAPER_IT = frozenset({'PaperMappingIT', 'RequestContractIT', 'PaperQueriesIT'})
 # S2-01 的题目/关联读组与 S1 读组共用 -Ppostgres-it，但各自要求不同的固定夹具。
-QUESTION_IT = frozenset({'QuestionQueriesIT', 'QuestionReadIT'})
+QUESTION_IT = frozenset({'QuestionQueriesIT', 'QuestionReadIT', 'QuestionDeletionIT'})
 # S2-02 审核读取与相似查询组：按绑定前态拆成三个夹具，因此三个 IT 类。
 REVIEW_IT = frozenset({'ReviewVisibilityIT', 'SimilarityQueriesIT'})
 REVIEW_QUARANTINE_IT = frozenset({'SimilarityQueriesQuarantinedIT'})

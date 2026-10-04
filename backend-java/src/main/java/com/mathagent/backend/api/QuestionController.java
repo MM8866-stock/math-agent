@@ -3,6 +3,7 @@
  */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.QuestionDeletionService;
 import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
 import com.mathagent.backend.persistence.QuestionQueries;
@@ -10,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -34,11 +36,26 @@ public class QuestionController {
 
   private final QuestionQueryService questions;
   private final QuestionEditService questionEdits;
+  private final QuestionDeletionService questionDeletions;
 
-  /** 注入题目查询服务与编辑服务。 */
-  public QuestionController(QuestionQueryService questions, QuestionEditService questionEdits) {
+  /** 注入题目查询、编辑与删除服务。 */
+  public QuestionController(
+      QuestionQueryService questions,
+      QuestionEditService questionEdits,
+      QuestionDeletionService questionDeletions) {
     this.questions = questions;
     this.questionEdits = questionEdits;
+    this.questionDeletions = questionDeletions;
+  }
+
+  /**
+   * 管理员删除正式题：解除全部试卷引用后删本体，返回被解除的试卷数量与 id 列表。
+   *
+   * <p>此操作不可撤销；共享题会被同时从引用它的每份试卷中移除。
+   */
+  @DeleteMapping("/questions/{question_id}")
+  public Map<String, Object> delete(@PathVariable("question_id") String questionId) {
+    return questionDeletions.delete(UuidParameter.parse(questionId, "question_id"));
   }
 
   /**

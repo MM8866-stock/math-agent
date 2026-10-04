@@ -78,6 +78,9 @@ public class SecurityConfig {
                     // 对象权限、可见性与乐观锁由服务层按 review.py 的 candidate_for_mutation 判定。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/question-candidates/*")
                     .authenticated()
+                    // S2-07 正式题删除：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(HttpMethod.DELETE, "/api/v1/questions/*")
+                    .authenticated()
                     .requestMatchers(HttpMethod.POST, "/api/v1/reviews/batch")
                     .authenticated()
                     .requestMatchers(

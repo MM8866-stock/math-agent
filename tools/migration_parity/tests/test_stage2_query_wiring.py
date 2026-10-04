@@ -27,9 +27,11 @@ class FixtureSelectionTests(unittest.TestCase):
     """S2-01.2 的 IT 到夹具映射、精确计数与按需加载回归。"""
     def test_question_classes_map_to_questions_v1_only(self):
         """题目相关 IT 只映射 questions-v1，且每类恰好一个夹具。"""
-        self.assertEqual(sorted(QUESTION_IT), ['QuestionQueriesIT', 'QuestionReadIT'])
+        self.assertEqual(sorted(QUESTION_IT),
+                         ['QuestionDeletionIT', 'QuestionQueriesIT', 'QuestionReadIT'])
         self.assertEqual({name: FIXTURES[name] for name in sorted(QUESTION_IT)},
-                         {'QuestionQueriesIT': 'questions-v1', 'QuestionReadIT': 'questions-v1'})
+                         {'QuestionQueriesIT': 'questions-v1', 'QuestionReadIT': 'questions-v1',
+                          'QuestionDeletionIT': 'questions-v1'})
         self.assertEqual({FIXTURES[name] for name in sorted(PAPER_IT)}, {'papers-read-v2'})
         self.assertEqual({FIXTURES[name] for name in sorted(RPC_IT)}, {'stage1-rpc-v1'})
         # 每个已登记 IT 类恰好一个夹具，且计数表与夹具表覆盖同一批类。
@@ -85,7 +87,7 @@ class FixtureSelectionTests(unittest.TestCase):
         self.assertEqual(CLASSES['QuestionEditIT'],
                          ('com.mathagent.backend.application.QuestionEditIT', 12))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 19 + 10)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):
@@ -304,5 +306,5 @@ class Stage2EditWiringTests(unittest.TestCase):
         # 内容变化删旧向量、配图替换删旧引用。
         self.assertEqual(set(adapter.APPLICATION_DELETE_TABLES),
                          {'question_embeddings', 'question_figure_references',
-                          'question_candidates'})
+                          'question_candidates', 'paper_questions', 'questions'})
         self.assertIn('question_figure_references', adapter.APPLICATION_INSERT_TABLES)
