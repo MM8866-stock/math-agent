@@ -114,7 +114,10 @@ function RecognitionAssets({ candidateId, assets }: { candidateId: string; asset
     return () => { controller.abort(); urls.forEach((url) => URL.revokeObjectURL(url)) }
   }, [candidateId, ids, key, open])
   const images = loaded?.key === key ? loaded.images : null
-  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+  return <details onToggle={(event) => {
+    setOpen(event.currentTarget.open)
+    if (!event.currentTarget.open) setLoaded(null)
+  }}>
     <summary className={summaryClass}>MinerU 证据配图（{assets.length}）</summary>
     {open && !images ? <p role="status">正在加载证据图…</p> : null}
     {images?.map((image, index) => <figure key={`${image.id}:${index}`} className="my-3 min-w-0">
