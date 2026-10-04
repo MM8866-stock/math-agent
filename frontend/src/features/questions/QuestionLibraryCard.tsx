@@ -2,7 +2,10 @@
 
 'use client'
 
+import { Check, Copy } from 'lucide-react'
 import Link from 'next/link'
+import { useState } from 'react'
+import { toast } from 'sonner'
 
 import { QuestionContent } from '@/components/QuestionContent'
 import type { QuestionDto } from '@/lib/api'
@@ -25,8 +28,22 @@ export function QuestionLibraryCard({
   onToggle,
   onDelete,
 }: QuestionLibraryCardProps) {
+  const [copied, setCopied] = useState(false)
   const view = toQuestionView(question)
   const isProvisional = question.quality_status === 'provisional'
+
+  const handleCopyStem = async (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    try {
+      await navigator.clipboard.writeText(question.stem_text || '')
+      setCopied(true)
+      toast.success('题干已复制到剪贴板')
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast.error('复制失败，请检查浏览器权限')
+    }
+  }
 
   const content = (
     <>
@@ -87,19 +104,30 @@ export function QuestionLibraryCard({
       >
         {content}
       </Link>
-      {onDelete ? (
-        <div className="flex justify-end border-t border-slate-100 px-4 py-2">
+      <div className="flex items-center justify-between border-t border-slate-100 px-3.5 py-1.5 text-xs">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={handleCopyStem}
+          aria-label={`复制题目 ${question.question_number} 题干`}
+          title="复制题干 Markdown/LaTeX"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+        >
+          {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+          <span>{copied ? '已复制' : '复制题干'}</span>
+        </button>
+        {onDelete ? (
           <button
             type="button"
             disabled={disabled}
             onClick={onDelete}
             aria-label={`删除题目 ${question.question_number}`}
-            className="rounded-lg px-2.5 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+            className="rounded-lg px-2.5 py-1 font-medium text-rose-600 transition-colors hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
           >
             删除题目
           </button>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </article>
   )
 }

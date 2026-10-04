@@ -42,6 +42,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
   const [deleting, setDeleting] = useState(false)
   const [deleted, setDeleted] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [stemCopied, setStemCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -88,6 +89,15 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
       await navigator.clipboard?.writeText(String(question.question_number))
     } finally {
       setCopied(true)
+    }
+  }
+
+  const copyStem = async () => {
+    if (!question) return
+    try {
+      await navigator.clipboard?.writeText(question.stem_text)
+    } finally {
+      setStemCopied(true)
     }
   }
 
@@ -170,7 +180,18 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
       {editing ? (
         <QuestionEditor question={question} saving={saving} onCancel={() => setEditing(false)} onSave={(payload) => void save(payload)} />
       ) : (
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">题干</span>
+            <button
+              type="button"
+              aria-label="复制题干内容"
+              onClick={() => void copyStem()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            >
+              <span>{stemCopied ? '已复制' : '复制题干 (Markdown/LaTeX)'}</span>
+            </button>
+          </div>
           <QuestionContent text={question.stem_text} className="leading-8 text-slate-950" />
           <QuestionOptions value={question.options_json} />
           <QuestionFigures
