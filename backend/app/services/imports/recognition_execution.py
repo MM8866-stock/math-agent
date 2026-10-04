@@ -285,6 +285,12 @@ def _cancelled(db, job_id, token):
         return True
 
 
+def comparison_binding(a: dict, b: dict) -> str:
+    """把已定稿的 A/B 证据摘要绑定到比较结果，任一路变化后旧比较都不得复用。"""
+    sides = [{key: (side or {}).get(key) for key in ('status', 'result', 'error')} for side in (a, b)]
+    return canonical_hash(sides)
+
+
 def recognize_one(db, job, token, material):
     from app.services.imports.recognition_eval import _question_pdf
     key = material['question_key']
@@ -306,10 +312,12 @@ def recognize_one(db, job, token, material):
     sides = independent_sides(a_call=network_a, a_input={'job_id': job.id, 'model': models[INDEPENDENT_PURPOSE], 'images': images, 'material': material, 'student': student},
         b_call=network_b, b_input={'job_id': job.id, 'model': models[TEXT_PURPOSE], 'pdf': _question_pdf(images), 'key': key, 'mineru': frozen['mineru_config'], 'student': student},
         saved={name: saved[name] for name in ('a','b') if name in saved})
+    reevaluated = False
     for name in ('a', 'b'):
         side = sides[name]
         if name in saved and saved[name].get('status') == 'succeeded':
             continue
+        reevaluated = True
         if side['status'] == 'succeeded':
             payload = side['result']
             refs = []
@@ -322,7 +330,12 @@ def recognize_one(db, job, token, material):
                 side.update(status='failed', error='invalid_or_incomplete_recognition')
         current_material(db, lock_job(db, job.id, token), key)
         save_evidence(db, identity, evidence={name: side})
-    comparison = saved.get('comparison')
+    binding = comparison_binding(sides['a'], sides['b'])
+    comparison = saved.get('comparison') if isinstance(saved.get('comparison'), dict) else None
+    stored = comparison.get('binding') if comparison is not None else None
+    if comparison is not None and stored != binding and (stored is not None or reevaluated):
+        # 旧比较出自另一组 A/B 产物（恢复时另一路才成功），不能再当成本题已比较的证据。
+        comparison = None
     if comparison is None:
         captured = []
         def compare(request):
@@ -336,6 +349,7 @@ def recognize_one(db, job, token, material):
         comparison['seconds'] = time.monotonic() - started
         if captured:
             comparison['evidence'] = persist(db, job, key, 'compare-raw', json.dumps(captured[0], ensure_ascii=False).encode(), '.json')
+        comparison['binding'] = binding
         save_evidence(db, identity, evidence={'comparison': comparison})
     if comparison['status'] == 'conflicted':
         request = {'comparison': comparison, 'a': sides['a'].get('result'), 'b': sides['b'].get('result')}
