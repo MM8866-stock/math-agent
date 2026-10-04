@@ -58,7 +58,7 @@ def is_mineru_region_job(stage_inputs: object) -> bool:
     # Compatibility name: both paths reuse the existing private content review,
     # but only mineru-region-v1 has the separate region-confirmation gate.
     """判断任务是否走 MinerU 区域或组卷网逐题流水线。"""
-    return isinstance(stage_inputs, dict) and stage_inputs.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
+    return isinstance(stage_inputs, dict) and ("recognition_review" in stage_inputs or stage_inputs.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION})
 
 
 def is_mineru_region_candidate(candidate: object) -> bool:
@@ -66,7 +66,7 @@ def is_mineru_region_candidate(candidate: object) -> bool:
     evidence = getattr(candidate, "split_evidence", None)
     if not isinstance(evidence, dict):
         return False
-    return evidence.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION} or evidence.get("review_policy") == REVIEW_POLICY
+    return "recognition_review" in evidence or evidence.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION} or evidence.get("review_policy") == REVIEW_POLICY
 
 
 def private_review_candidate(candidate: object, job: object) -> bool:
@@ -93,9 +93,10 @@ def assert_mineru_actor(db: Session, job, identity) -> None:
 def mineru_review_visibility(identity):
     """历史审核队列仍共享；新版未发布结果按任务所有者收窄。"""
 
-    legacy = or_(
-        ImportJob.stage_inputs["pipeline_version"].astext.is_(None),
-        ImportJob.stage_inputs["pipeline_version"].astext.notin_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION)),
+    legacy = and_(
+        ~ImportJob.stage_inputs.has_key("recognition_review"),
+        or_(ImportJob.stage_inputs["pipeline_version"].astext.is_(None),
+            ImportJob.stage_inputs["pipeline_version"].astext.notin_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION))),
     )
     role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
     if role == "admin":
@@ -262,6 +263,9 @@ def remember_human_decision(candidate, approval: dict, *, published_question_id:
         "content_hash": approval["content_hash"],
         "candidate_version": approval["candidate_version"],
     }
+    if "recognition_review" in evidence:
+        # SQLAlchemy version_id_col increments when this decision is flushed.
+        evidence["human_approval"]["result_version"] = int(candidate.version) + 1
     if published_question_id is not None:
         evidence["published_question_id"] = str(published_question_id)
     candidate.split_evidence = evidence
@@ -274,7 +278,7 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
         return False
     evidence = dict(candidate.split_evidence or {})
     evidence["content_hash"] = content_hash_of(candidate)
-    if evidence.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+    if evidence.get("pipeline_version") == PIPELINE_ZJW_QUESTION or "recognition_review" in evidence:
         evidence["human_content_edited"] = True
     evidence.pop("human_approval", None)
     evidence.pop("system_approval", None)
@@ -344,7 +348,7 @@ def reviewable_job_clause():
     """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
 
     pending = and_(
-        ImportJob.stage_inputs["pipeline_version"].astext.in_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION)),
+        or_(ImportJob.stage_inputs.has_key("recognition_review"), ImportJob.stage_inputs["pipeline_version"].astext.in_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION))),
         ImportJob.status.in_((ImportJobStatus.running, ImportJobStatus.succeeded)),
         or_(
             ImportJob.stage_states["routing"]["status"].astext.in_(("awaiting_human_review", "succeeded")),
@@ -384,6 +388,15 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
     """读取候选当前材料包并校验摘要，不一致时抛版本冲突。"""
     evidence = candidate.split_evidence or {}
     question_key = evidence.get("question_key")
+    if "recognition_review" in (job.stage_inputs or {}):
+        from app.services.imports.recognition_execution import current_material
+        try:
+            material = current_material(db, job, question_key)
+            if material['bundle_hash'] != expected_hash:
+                raise ValueError('source changed')
+            return material
+        except (KeyError, TypeError, ValueError):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Recognition source verification failed") from None
     if not isinstance(question_key, str) or not question_key:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
     if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
@@ -451,12 +464,14 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     for candidate in candidates:
         evidence = candidate.split_evidence or {}
         approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
-        if recognition_requires_human(job.stage_inputs) and candidate.status is not CandidateStatus.rejected:
+        if recognition_requires_human(job.stage_inputs):
             actor = str(approval.get("actor_user_id") or "")
             if (not actor or actor in {"system", "None"}
                     or actor != str(candidate.reviewed_by)
-                    or type(approval.get("candidate_version")) is not int
-                    or approval["candidate_version"] != candidate.version
+                    or approval.get('decision') != {CandidateStatus.approved: 'approve', CandidateStatus.duplicate: 'duplicate', CandidateStatus.rejected: 'reject'}.get(candidate.status)
+                    or approval.get('bundle_hash') != evidence.get('bundle_hash')
+                    or type(approval.get("result_version")) is not int
+                    or approval["result_version"] != candidate.version
                     or approval.get("content_hash") != content_hash_of(candidate)):
                 raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Current human recognition review is required")
             # 最终关系切换再次读取当前材料，不能只相信历史批准 JSON。
@@ -606,7 +621,7 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
         if not isinstance(figure, dict):
             continue
         path = figure.get("path") if _controlled_path(figure.get("path")) else None
-        if bundle.get("source_type") == "zjw_question":
+        if bundle.get("source_type") == "zjw_question" or bundle.get("origin"):
             path = f"/api/v1/question-candidates/{candidate.id}/source-materials/figures/{figure['figure_id']}"
         figures.append(
             {
@@ -642,6 +657,17 @@ def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, p
     """读取候选来源材料（片段图片或原 PDF），校验归属与摘要。"""
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    if "recognition_review" in (job.stage_inputs or {}):
+        from app.services.imports.recognition_execution import read_asset
+        from app.services.imports.recognition_eval import _question_pdf
+        if kind == "pdf":
+            return _question_pdf([read_asset(db, job, part['asset']) for part in bundle['parts']]), "application/pdf"
+        rows = bundle.get('figure_assets', []) if kind == 'figure' else bundle['parts']
+        for part in rows:
+            if part.get('figure_id' if kind == 'figure' else 'part_id') == part_id:
+                ref = {'artifact_id': part['artifact_id'], 'sha256': part['sha256']} if kind == 'figure' else part['asset']
+                return read_asset(db, job, ref), 'image/png'
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Recognition source part not found")
     if bundle.get("source_type") == "zjw_question":
         if kind not in {"part", "figure"}:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "This source has no PDF")
@@ -955,6 +981,11 @@ def _bundle_api():
 
 
 def _read_materials(db: Session, job: ImportJob, bundle: dict):
+    if "recognition_review" in (job.stage_inputs or {}):
+        from app.services.imports.recognition_execution import read_asset
+        from app.services.imports.recognition_eval import _question_pdf
+        images = [read_asset(db, job, part['asset']) for part in bundle['parts']]
+        return _question_pdf(images), images
     try:
         pdf, images = _bundle_api().read_bundle_materials(db, job, bundle)
     except BusinessError:

@@ -89,6 +89,13 @@ def _locked(db: Session, identity: ReviewIdentity):
     if entry is not None and (entry.get("revision") != identity.revision or entry.get("source_digest") != identity.source_digest):
         db.rollback()
         raise ReviewSuperseded("frozen question identity changed")
+    if entry and entry.get('material'):
+        from app.services.imports.recognition_execution import current_material
+        try:
+            current_material(db, job, identity.question_key)
+        except (KeyError, TypeError, ValueError):
+            db.rollback()
+            raise ReviewSuperseded('authoritative recognition source changed') from None
     return job, outputs, review, deepcopy(entry or {})
 
 
@@ -151,18 +158,25 @@ def finish_recheck(db: Session, identity: ReviewIdentity, token: str, result: di
     return deepcopy(entry["recheck"])
 
 
-def run_recheck_once(db: Session, identity: ReviewIdentity, *, invoke, request: dict, student: bool) -> dict | None:
+def run_recheck_once(db: Session, identity: ReviewIdentity, *, invoke, request: dict, student: bool, store_raw=None) -> dict | None:
     """invoke 必须是禁重试／禁 fallback 的单次网关；数据库提交失败不调用。"""
     token = claim_recheck(db, identity)
     if token is None:
         return None
+    raw_ref = None
+    started = time.monotonic()
     try:
         raw = invoke(deepcopy(request))
+        if store_raw is not None:
+            raw_ref = store_raw(raw)
         result = validate_recheck(raw, request["comparison"], student=student)
     except ComparisonInvalid:
         result = {"status": "failed", "error": "invalid_recheck_response"}
     except Exception:
         result = {"status": "outcome_unknown", "error": "recheck_outcome_unknown"}
+    result['seconds'] = time.monotonic() - started
+    if raw_ref is not None:
+        result['evidence'] = raw_ref
     return finish_recheck(db, identity, token, result)
 
 

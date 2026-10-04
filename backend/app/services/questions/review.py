@@ -682,6 +682,7 @@ async def _reject_mineru_candidate(db, *, candidate, reason, identity, bundle_ha
         "bundle_hash": bundle_hash,
         "content_hash": content_hash,
         "candidate_version": candidate.version,
+        **({"result_version": candidate.version + 1} if "recognition_review" in evidence else {}),
     }
     candidate.split_evidence = evidence
     candidate.status = CandidateStatus.rejected

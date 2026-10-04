@@ -29,6 +29,9 @@ PRODUCTION_PURPOSES = (
     "question_layout",
     "question_extract_vision",
     "question_extract_text",
+    "question_recognize_independent",
+    "question_recognition_compare",
+    "question_recognition_recheck",
 )
 _PRICE_PATTERN = re.compile(r"\d{1,4}(?:\.\d{1,6})?\Z")
 _SAFE_IDENTIFIER = re.compile(r"[a-z][a-z0-9_:-]{0,63}\Z")

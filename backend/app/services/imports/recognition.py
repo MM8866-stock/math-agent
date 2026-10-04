@@ -106,6 +106,34 @@ def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobSt
     return ImportJobStage.locating_questions if pipeline_version(stage_inputs) == PIPELINE_MINERU_REGION else ImportJobStage.splitting
 
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
+    fields = _recognition_fields(stage_inputs)
+    payload = stage_inputs or {}
+    if "recognition_review" in payload:
+        frozen = payload["recognition_review"]
+        if not isinstance(frozen, dict) or frozen.get("schema") != "recognition-review-v1" or not isinstance(frozen.get("bindings"), dict):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "双路识别冻结快照无效")
+        fields["recognition_review"] = deepcopy(frozen)
+        fields["review_mode"] = REVIEW_MODE_MANUAL
+    return fields
+
+
+async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None,
+                                  review_mode: str = REVIEW_MODE_MANUAL, source_edition: str | None = None) -> dict[str, object]:
+    # 新建入口只创建正式路线；旧实验快照复制仍由 recognition_fields 原样保留。
+    if version is None and not mode:
+        version, mode = PIPELINE_REGION, MODE_VISION
+    elif version == PIPELINE_REGION and not mode:
+        mode = MODE_VISION
+    fields = await _freeze_region_selection(db, mode, version=version, review_mode=review_mode, source_edition=source_edition)
+    if fields.get("pipeline_version") != PIPELINE_LEGACY:
+        if not settings.MINERU_TOKEN:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "双路识别需要配置 MinerU")
+        fields["recognition_review"] = await freeze_recognition_review(db)
+        fields["review_mode"] = REVIEW_MODE_MANUAL
+    return fields
+
+
+def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
     """复制到新任务的不可变选择。旧快照不带这些字段。"""
 
     payload = dict(stage_inputs or {})
@@ -172,7 +200,7 @@ def _evaluation_fields(payload: Mapping[str, object], fields: dict[str, object])
     }
 
 
-async def freeze_region_selection(
+async def _freeze_region_selection(
     db: AsyncSession,
     mode: str | None,
     *,
@@ -193,8 +221,6 @@ async def freeze_region_selection(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "审核方式不受支持")
     if review_mode == REVIEW_MODE_AUTOMATIC and version != PIPELINE_MINERU_REGION:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "自动审核只支持新版整卷 MinerU 流程")
-    if settings.RECOGNITION_EVAL_ENABLED:
-        return await _freeze_evaluation_selection(db, version=version, source_edition=source_edition)
     if version == PIPELINE_MINERU_REGION:
         if not settings.MINERU_REGION_ENABLED:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版整卷 MinerU 双审核入口尚未开放")
@@ -298,10 +324,10 @@ async def _freeze_evaluation_selection(db: AsyncSession, *, version: str | None,
 def _evaluation_option(vision: dict | None, text: dict | None, vision_reason: str | None, text_reason: str | None) -> dict[str, object]:
     """实验开关状态与两路模型是否就绪；关闭时明确说明未开启。"""
 
-    enabled = bool(settings.RECOGNITION_EVAL_ENABLED)
+    enabled = False  # 新任务只走正式双路；历史读取由任务快照决定。
     reason = None
     if not enabled:
-        reason = "识别对照实验未开启"
+        reason = "识别对照实验不再接受新任务；历史结果仍可读取"
     elif vision is None or vision.get("supports_images") is not True:
         reason = vision_reason or "识别对照需要支持图片的视觉模型"
     elif text is None:
