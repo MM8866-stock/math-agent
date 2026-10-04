@@ -291,9 +291,9 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
         problems = [item for item in problems if item != "missing_stem"]
     if _figures_cover_refs(candidate, evidence):
         problems = [item for item in problems if item != "figure_asset_missing"]
-    elif any(isinstance(item, dict) and not item.get("artifact_id") for item in evidence.get("figure_refs") or []):
-        if "figure_asset_missing" not in problems:
-            problems.append("figure_asset_missing")
+    elif "figure_asset_missing" not in problems:
+        # 有引用但当前 figures 未覆盖（被清空或替换）同样记为缺图，不能静默丢图。
+        problems.append("figure_asset_missing")
     evidence["problems"] = problems
     candidate.split_evidence = evidence
     candidate.hard_gate_failed = bool(approval_blockers(candidate))

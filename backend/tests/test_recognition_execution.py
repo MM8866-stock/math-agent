@@ -101,6 +101,28 @@ def install(monkeypatch, *, a='x²', b='x³', timeout=False):
     return db, calls
 
 
+def recovery_gateway(monkeypatch, calls, *, b='x³'):
+    """恢复场景的网关替身：B 路给出新结果，比较严格按当前请求重新定位冲突。"""
+    base = execution.get_model_http_gateway
+    class RecoveryGateway(base):
+        async def chat(self, **kwargs):
+            if kwargs['model'] == TEXT_PURPOSE:
+                calls.append((TEXT_PURPOSE, deepcopy(kwargs['messages'])))
+                raw = q(b)
+            elif kwargs['model'] == COMPARE_PURPOSE:
+                calls.append((COMPARE_PURPOSE, deepcopy(kwargs['messages'])))
+                request = json.loads(kwargs['messages'][0]['content'].split('输入：', 1)[1])
+                raw = {'conflicts': [{'field': field,
+                    'a': {'text': request['a'][field], 'start': 0, 'end': len(request['a'][field])},
+                    'b': {'text': request['b'][field], 'start': 0, 'end': len(request['b'][field])}}
+                    for field in ('stem_markdown', 'answer', 'solution') if request['a'][field] != request['b'][field]]}
+            else:
+                # 其余用途仍走安装时的真实替身，由它自己记账一次。
+                return await super().chat(**kwargs)
+            return {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(raw)}}]}
+    monkeypatch.setattr(execution, 'get_model_http_gateway', RecoveryGateway)
+
+
 def test_production_pdf_entry_parallel_adapters_and_candidate(monkeypatch):
     db, calls = install(monkeypatch)
     extract.run_extracting_questions(db, db.job.id)
@@ -164,6 +186,67 @@ def test_recheck_crash_after_remote_response_reuses_claim(monkeypatch):
     assert [p for p, _ in calls].count(RECHECK_PURPOSE) == 1
     assert db.candidates[0].stem_text == 'x²'
     assert db.job.stage_outputs['recognition_review']['questions']['q1']['recheck']['status'] == 'outcome_unknown'
+
+
+def test_recovery_rebinds_comparison_to_changed_side_results(monkeypatch):
+    """A 成功、B 失败留下的 incomplete 比较，不得复用到恢复后的另一组 A/B 产物。"""
+    db, calls = install(monkeypatch, a='x²', b=None)
+    original_write = execution.write_candidate
+    monkeypatch.setattr(execution, 'write_candidate', lambda *args: (_ for _ in ()).throw(RuntimeError('crash before candidate')))
+    extract.run_extracting_questions(db, db.job.id)
+    assert db.job.status == ImportJobStatus.failed and not db.candidates
+    first = db.job.stage_outputs['recognition_review']['questions']['q1']
+    assert first['a']['status'] == 'succeeded' and first['b']['status'] == 'failed'
+    assert first['comparison']['status'] == 'incomplete'
+    failed_evidence = first['b']['evidence']['artifact_id']
+    monkeypatch.setattr(execution, 'write_candidate', original_write)
+    monkeypatch.setattr(recognition_eval, '_mineru_markdown', lambda *_: ('B only OCR', []))
+    recovery_gateway(monkeypatch, calls)
+    extract.run_extracting_questions(db, db.job.id)
+    assert db.job.current_stage == ImportJobStage.embedding, db.job.error_detail
+    entry = db.job.stage_outputs['recognition_review']['questions']['q1']
+    assert entry['a']['status'] == entry['b']['status'] == 'succeeded'
+    assert entry['comparison']['status'] == 'conflicted'
+    assert entry['comparison']['binding'] != first['comparison']['binding']
+    assert entry['recheck']['status'] == 'succeeded' and entry['recheck']['call_count'] == 1
+    assert [p for p, _ in calls].count(INDEPENDENT_PURPOSE) == 1
+    assert [p for p, _ in calls].count(COMPARE_PURPOSE) == 1
+    assert [p for p, _ in calls].count(RECHECK_PURPOSE) == 1
+    assert db.candidates[0].stem_text == 'x⁴'
+    # 历史失败证据留在产物存储里，只追加恢复后的证据引用。
+    assert failed_evidence in db.assets and entry['b']['evidence']['artifact_id'] != failed_evidence
+
+
+def test_recovery_recomputes_comparison_lost_before_it_was_written(monkeypatch):
+    """两路都已成功但比较写入前崩溃：恢复必须按当前产物重算，不能复用上一轮 incomplete。"""
+    db, calls = install(monkeypatch, a='x²', b=None)
+    original_write = execution.write_candidate
+    monkeypatch.setattr(execution, 'write_candidate', lambda *args: (_ for _ in ()).throw(RuntimeError('crash before candidate')))
+    extract.run_extracting_questions(db, db.job.id)
+    assert db.job.status == ImportJobStatus.failed and not db.candidates
+    stale = db.job.stage_outputs['recognition_review']['questions']['q1']
+    assert stale['a']['status'] == 'succeeded' and stale['b']['status'] == 'failed'
+    assert stale['comparison']['status'] == 'incomplete'
+    monkeypatch.setattr(execution, 'write_candidate', original_write)
+    # 恢复时 B 路重跑成功，但在比较写回前崩溃：A/B 已定稿而比较仍停在上一轮。
+    monkeypatch.setattr(recognition_eval, '_mineru_markdown', lambda *_: ('B only OCR', []))
+    recovery_gateway(monkeypatch, calls)
+    monkeypatch.setattr(execution, 'comparison_result', lambda *args: (_ for _ in ()).throw(RuntimeError('crash before comparison')))
+    extract.run_extracting_questions(db, db.job.id)
+    assert db.job.status == ImportJobStatus.failed and not db.candidates
+    staged = db.job.stage_outputs['recognition_review']['questions']['q1']
+    assert staged['b']['status'] == 'succeeded'
+    assert staged['comparison']['status'] == 'incomplete'  # 旧比较仍在，且不属于当前 A/B
+    assert staged['comparison']['binding'] == stale['comparison']['binding']
+    monkeypatch.setattr(execution, 'comparison_result', review.comparison_result)
+    extract.run_extracting_questions(db, db.job.id)
+    assert db.job.current_stage == ImportJobStage.embedding, db.job.error_detail
+    entry = db.job.stage_outputs['recognition_review']['questions']['q1']
+    assert entry['comparison']['status'] == 'conflicted'
+    assert entry['recheck']['status'] == 'succeeded' and entry['recheck']['call_count'] == 1
+    assert [p for p, _ in calls].count(COMPARE_PURPOSE) == 1
+    assert [p for p, _ in calls].count(RECHECK_PURPOSE) == 1
+    assert db.candidates[0].stem_text == 'x⁴'
 
 
 def test_authoritative_revision_change_rejects_late_candidate(monkeypatch):

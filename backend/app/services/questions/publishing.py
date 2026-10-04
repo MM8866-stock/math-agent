@@ -282,6 +282,7 @@ def _require_mineru_source(db, job, candidate) -> None:
                 raise ValueError('source or content changed')
             for part in material['parts']:
                 read_asset(db, job, part['asset'])
+            _require_recognition_figures(db, job, candidate, evidence, material, read_asset)
             if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
                 raise ValueError('incomplete candidate')
         except Exception:
@@ -373,3 +374,42 @@ def _assert_source_asset(db, candidate, ref, bundle_hash) -> None:
     ):
         raise PublishingError("source figure asset is missing")
 
+
+def _required_recognition_figures(material: dict) -> dict[str, dict]:
+    """列出材料里必须随题携带的来源配图；筛选规则与候选写入保持一致。"""
+    part_ids = {part.get("part_id") for part in material.get("parts") or [] if isinstance(part, dict)}
+    required = {}
+    for asset in material.get("figure_assets") or []:
+        if not isinstance(asset, dict) or not asset.get("artifact_id"):
+            continue
+        # 公式正文已经转录为文本，原始公式图片保存在材料证据中，不重复附到正式题。
+        if asset.get("kind") in {"formula_asset", "question_render"} or asset.get("source_part_id") not in part_ids:
+            continue
+        required[str(asset["artifact_id"])] = asset
+    return required
+
+
+def _require_recognition_figures(db, job, candidate, evidence, material, read_asset) -> None:
+    """冻结的来源配图必须仍被当前 figures 覆盖，且归属与摘要仍与权威材料一致。
+
+    允许人工修改配图角色，但任何一张必需配图都不能被静默丢掉。
+    """
+    required = _required_recognition_figures(material)
+    refs = evidence.get("figure_refs") if isinstance(evidence.get("figure_refs"), list) else []
+    covered = {str(item.get("artifact_id")) for item in candidate.figures or []
+               if isinstance(item, dict) and item.get("artifact_id")}
+    linked = set()
+    for ref in refs:
+        if not isinstance(ref, dict) or not ref.get("artifact_id"):
+            raise ValueError("source figure reference is invalid")
+        artifact_id = str(ref["artifact_id"])
+        asset = required.get(artifact_id)
+        digest = str(ref.get("sha256") or "")
+        if asset is None or not digest or digest != str(asset.get("sha256") or ""):
+            raise ValueError("source figure reference changed")
+        if artifact_id not in covered:
+            raise ValueError("source figure is missing")
+        linked.add(artifact_id)
+        read_asset(db, job, {"artifact_id": artifact_id, "sha256": digest})
+    if required.keys() - linked:
+        raise ValueError("required source figure is not attached")
