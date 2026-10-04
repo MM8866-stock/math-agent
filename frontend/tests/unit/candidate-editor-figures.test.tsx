@@ -57,11 +57,11 @@ function context(figures: unknown, candidateId = 'candidate-1', problems: string
   }
 }
 
-function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}, problems: string[] = []) {
+function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}, problems: string[] = [], stem = draft.stem) {
   return (
     <CandidateEditor
       context={context(figures, candidateId, problems)}
-      draft={{ ...draft, figures: figures as CandidateDraft['figures'] }}
+      draft={{ ...draft, stem, figures: figures as CandidateDraft['figures'] }}
       repaired={false}
       busy={false}
       submissionDisabled={false}
@@ -224,5 +224,25 @@ describe('候选编辑区题图', () => {
     expect(screen.queryByLabelText('缺少可核对资产的题图')).not.toBeInTheDocument()
     expect(screen.queryByText('正在加载题图资产…')).not.toBeInTheDocument()
     expect(calls.length).toBe(0)
+  })
+
+  it.each(['3', '4', '17'])('第 %s 题 Markdown 图片使用受控资产而不是文字，正文配图不重复', async (number) => {
+    const stem = `第 ${number} 题 $x_1^2$\n![几何配图](${FIGURE_PATH})`
+    render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH, role: 'stem' }], 'candidate-1', () => {}, [], stem))
+    const image = await screen.findByRole('img', { name: '几何配图' })
+    expect(image).toHaveAttribute('src', expect.stringMatching(/^blob:/))
+    const preview = screen.getByLabelText('题干预览')
+    expect(preview.querySelectorAll('.katex')).toHaveLength(1)
+    expect(preview).not.toHaveTextContent('![几何配图]')
+    expect(screen.getAllByRole('img')).toHaveLength(1)
+    expect(calls.every((url) => url.includes('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
+  })
+
+  it('不根据模型图片地址猜测资产或把解析图放入题干', async () => {
+    render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH, role: 'solution' }], 'candidate-1', () => {}, [], `![答案图片](${FIGURE_PATH})\n![外部图](https://untrusted.example/image.png)`))
+    await screen.findByRole('region', { name: '解析配图' })
+    expect(screen.getAllByText(/图片引用尚未匹配题干资产/)).toHaveLength(2)
+    expect(screen.getByLabelText('题干预览').querySelector('img')).toBeNull()
+    expect(calls.some((url) => url.includes('untrusted.example'))).toBe(false)
   })
 })

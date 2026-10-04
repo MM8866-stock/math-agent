@@ -92,20 +92,7 @@ export function CandidateEditor({
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
 
       <div className="mt-4 space-y-4">
-        <div aria-label="题干预览" className="rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
-          <QuestionContent text={draft.stem || '暂无题干'} />
-          {draft.options.length ? (
-            <ol aria-label="选项预览" className="mt-3 space-y-2">
-              {draft.options.map((option, index) => (
-                <li key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr] gap-2">
-                  <span className="font-medium">{OPTION_LABELS[index] || index + 1}</span>
-                  <QuestionContent text={option || '空选项'} />
-                </li>
-              ))}
-            </ol>
-          ) : null}
-        </div>
-        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} />
+        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} />
         <details>
           <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
           <div className="mt-3 space-y-3 text-sm"><QuestionContent text={draft.answer || '暂无答案'} /><QuestionContent text={draft.solution || '暂无解析'} /></div>
@@ -235,7 +222,7 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidateId, value, disabled, editing, onRoleChange }: { candidateId: string; value: unknown; disabled: boolean; editing: boolean; onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void }) {
+function CandidateFigures({ candidateId, value, preview, disabled, editing, onRoleChange }: { candidateId: string; value: unknown; preview: { stem: string; options: string[] }; disabled: boolean; editing: boolean; onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void }) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
 
@@ -281,14 +268,17 @@ function CandidateFigures({ candidateId, value, disabled, editing, onRoleChange 
   }, [attempt, candidateId, value])
 
   const entries = candidateFigureEntries(value).map((entry, position) => ({ ...entry, caption: figureCaption(entry.path, position) }))
-  if (!entries.length) return null
   // 旧结果只在身份一致时使用：换候选题、换 figures、重试期间一律按加载中处理。
   const current = loaded?.key === candidateFiguresKey(candidateId, value, attempt) ? loaded : null
   const withArtifact = entries.filter((entry): entry is CandidateFigureEntry & { artifactId: string; caption: string } => entry.artifactId !== null)
   const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
+  // 只解析已登记、角色为题干的精确路径；不猜 MinerU 文件名，不请求模型给出的 URL。
+  const pieces = preview.stem.split(/(!\[[^\]]*\]\((?:<[^>]+>|[^)]+)\))/g)
+  const imageRefs = pieces.map((piece) => /^!\[([^\]]*)\]\((?:<([^>]+)>|([^)]+))\)$/.exec(piece))
+  const inlinePaths = new Set(imageRefs.flatMap((match) => match ? [match[2] || match[3]] : []))
   const ready = withArtifact.flatMap((entry) => {
     const url = current?.urls[entry.artifactId]
-    return url ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role }] : []
+    return url && !(entry.role === 'stem' && inlinePaths.has(entry.path)) ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role }] : []
   })
   const failed = withArtifact.flatMap((entry) => {
     const problem = current?.errors[entry.artifactId]
@@ -296,7 +286,28 @@ function CandidateFigures({ candidateId, value, disabled, editing, onRoleChange 
   })
 
   return (
-    <div className="mt-4 space-y-3">
+    <div className="space-y-3">
+      <div aria-label="题干预览" className="min-w-0 rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
+        {pieces.map((piece, index) => {
+          const match = imageRefs[index]
+          if (!match) return <QuestionContent key={index} text={piece || (pieces.length === 1 ? '暂无题干' : '')} />
+          const imagePath = match[2] || match[3]
+          const entry = withArtifact.find((item) => item.path === imagePath && item.role === 'stem')
+          if (!entry) return <p key={index} role="alert" className="my-2 rounded border border-amber-200 p-2 text-amber-900">原文图片引用尚未匹配题干资产，请对照原图核对；不会猜测配图归属。</p>
+          const url = current?.urls[entry.artifactId]
+          if (!url) return <p key={index} className="my-2 text-amber-900">{current ? '配图未加载成功，请查看下方错误并重试。' : '正在加载原文配图…'}</p>
+          return <figure key={index} className="my-3 min-w-0">
+            {/* eslint-disable-next-line @next/next/no-img-element -- authenticated, decoded blob only; never a model-provided URL. */}
+            <img src={url} alt={match[1] || entry.caption} className="max-h-96 w-full object-contain" />
+            <figcaption className="text-xs text-slate-500">{entry.caption}</figcaption>
+          </figure>
+        })}
+        {preview.options.length ? <ol aria-label="选项预览" className="mt-3 space-y-2">
+          {preview.options.map((option, index) => <li key={index} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2">
+            <span className="font-medium">{OPTION_LABELS[index] || index + 1}</span><QuestionContent text={option || '空选项'} />
+          </li>)}
+        </ol> : null}
+      </div>
       {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
       {ready.length ? <>
         <QuestionFigures value={ready} role="stem" label="题干配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
@@ -312,7 +323,7 @@ function CandidateFigures({ candidateId, value, disabled, editing, onRoleChange 
           <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
         </div>
       ) : null}
-      <fieldset hidden={!editing} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+      <fieldset hidden={!editing || !entries.length} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
         <legend className="font-medium">配图归属（答案图也归解析）</legend>
         {entries.map((entry) => <label key={entry.key} className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>

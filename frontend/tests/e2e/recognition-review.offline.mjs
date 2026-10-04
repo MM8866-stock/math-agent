@@ -22,7 +22,7 @@ const png = Buffer.from(await page.evaluate(() => {
 const hash = 'a'.repeat(64), content = 'b'.repeat(64)
 const review = { comparison_status: 'conflicted', recheck_status: 'uncertain', unresolved_count: 1, suggestion_source: 'recheck', evidence_path: '/question-candidates/c1/recognition-review' }
 const figure = { artifact_id: 'fig-1', path: '/api/v1/question-candidates/c1/figures/fig-1', role: 'stem' }
-const stem = '离线 demo 第 1/2 题 $x_1^2$\n\n| 项目 | 值 |\n| --- | --- |\n| 第 17 题 | 3 |'
+const stem = '离线 demo 第 1/2 题 $x_1^2$\n\n| 项目 | 值 |\n| --- | --- |\n| 第 17 题 | 3 |' + `\n![第17题配图](${figure.path})`
 const candidate = { id: 'c1', version: 1, status: 'review_required', question_type: 'subjective', stem_text: stem, options_json: null, answer_text: null, solution_text: null, formulas: ['$x_1^2$'], figures: [figure], content_fingerprint: hash, embedding_status: null, hard_gate_failed: true, duplicate_of_question_id: null, bundle_hash: hash, content_hash: content, split_evidence: { bundle_hash: hash, content_hash: content }, recognition_review: review }
 const source = { source_type: 'zjw_question', candidate_id: 'c1', version: 1, question_key: 'q1', bundle_hash: hash, content_hash: content, input_fingerprint: hash, region_revision: null, bound_region_revision: null, crop_pdf_path: null, crop_pdf_sha256: null, parts: [{ part_id: 'stem', role: 'question', page_no: null, rect: null, image_sha256: hash, image_path: '/api/v1/question-candidates/c1/source-materials/parts/stem' }], field_refs: { stem_markdown: ['stem'] }, figure_assets: [], answer_state: 'source_absent', solution_state: 'source_absent' }
 const detail = { candidate_version: 1, question_key: 'q1', source, a: { status: 'succeeded', seconds: 1, original: { raw: { stem_markdown: '$x_1$' } } }, b: { status: 'succeeded', seconds: 2, original: { raw: { stem_markdown: '$x_2$' }, markdown: 'MinerU 离线 demo 原文' } }, comparison: { status: 'conflicted', conflicts: [{ id: 'long'.repeat(32), field: 'stem_markdown', a: { text: '$x_1$', start: 0, end: 5 }, b: { text: '$x_2$', start: 0, end: 5 } }] }, recheck: { status: 'uncertain', seconds: 3, call_count: 1, explanations: { unresolved: '无法确认下标，请人工核对' }, unresolved: ['unresolved'] } }
@@ -66,6 +66,8 @@ try {
   const preview = page.getByLabel('题干预览')
   await expect(preview.locator('.katex')).toHaveCount(1)
   await expect(preview.getByRole('table')).toHaveCount(1)
+  await expect(preview.getByRole('img', { name: '第17题配图' })).toBeVisible()
+  await expect(preview).not.toContainText('![第17题配图]')
   await expect(page.getByRole('img', { name: '原题 · 题面' })).toBeVisible()
   expect(await page.locator('img').evaluateAll((images) => images.every((image) => image.complete && image.naturalWidth > 0))).toBe(true)
   expect(calls).toBe(0)
