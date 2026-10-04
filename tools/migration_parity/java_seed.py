@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from . import env_seed
+from . import review_seed
 from .model import ToolError
 from .test_build_identity import encoded, sha
 from .test_java_contract import artifact
@@ -18,7 +19,10 @@ LOCK_TABLE = 'questions'
 # 容器内夹具目录、各 profile 的固定文件名与唯一 storage 根；默认集仍是 papers.json。
 FIXTURE_ROOT = Path('/workspace/tools/migration_parity/fixtures')
 FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',
-            'stage1-rpc-v1': 'stage1-rpc-v1.json', 'questions-v1': 'questions.json'}
+            'stage1-rpc-v1': 'stage1-rpc-v1.json', 'questions-v1': 'questions.json',
+            'stage2-review-read-v1': 'stage2-review-read.json',
+            'stage2-review-quarantine-v1': 'stage2-review-quarantine.json',
+            'stage2-review-unbound-v1': 'stage2-review-unbound.json'}
 PROFILES = tuple(FIXTURES)
 STORAGE = Path('/workspace/backend/storage')
 
@@ -83,7 +87,7 @@ def physical():
 
 
 def readback(profile='papers-v1'):
-    """papers 集走原投影；stage1-rpc-v1 与 questions-v1 交各自独立的前态读回。"""
+    """papers 集走原投影；其余集交各自独立的前态读回。"""
     if profile == 'stage1-rpc-v1':
         from . import rpc_seed
         with connect() as connection:
@@ -95,6 +99,15 @@ def readback(profile='papers-v1'):
         from . import questions_seed
         with connect() as connection:
             document = questions_seed.readback(connection, STORAGE, questions_seed.fixture())
+        heads = document.pop('schema_heads')
+        require(type(heads) is list and len(heads) == 1)
+        document['schema_head'] = heads[0]
+        document.update(physical())
+        return document
+    if profile in review_seed.PROFILES:
+        # 与 runner 的 IT 路径同一份夹具、同一读回函数；库头按单数投影。
+        with connect() as connection:
+            document = review_seed.readback(connection, STORAGE, review_seed.fixture(profile))
         heads = document.pop('schema_heads')
         require(type(heads) is list and len(heads) == 1)
         document['schema_head'] = heads[0]
@@ -160,7 +173,9 @@ def main():
         command = sys.argv[1]
         require(sys.argv[1:] in (["seed"], ["seed", "papers-read-v2"], ["seed", "stage1-rpc-v1"],
                                  ["seed", "questions-v1"], ["artifact"], ["readback"],
-                                 ["readback", "stage1-rpc-v1"], ["readback", "questions-v1"]))
+                                 ["readback", "stage1-rpc-v1"], ["readback", "questions-v1"])
+                or (len(sys.argv) == 3 and sys.argv[1] in ("seed", "readback")
+                    and sys.argv[2] in review_seed.PROFILES))
         result = (provision(sys.argv[2] if len(sys.argv) == 3 else 'papers-v1') if command == 'seed'
                   else physical() if command == 'artifact'
                   else readback(sys.argv[2] if len(sys.argv) == 3 else 'papers-v1'))

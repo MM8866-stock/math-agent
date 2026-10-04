@@ -17,7 +17,13 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
            'RequestContractIT': ('com.mathagent.backend.api.RequestContractIT', 36),
            'PaperQueriesIT': ('com.mathagent.backend.persistence.PaperQueriesIT', 2),
            'QuestionQueriesIT': ('com.mathagent.backend.persistence.QuestionQueriesIT', 4),
-           'QuestionReadIT': ('com.mathagent.backend.api.QuestionReadIT', 9)}
+           'QuestionReadIT': ('com.mathagent.backend.api.QuestionReadIT', 9),
+           'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
+           'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
+           'SimilarityQueriesQuarantinedIT': (
+               'com.mathagent.backend.persistence.SimilarityQueriesQuarantinedIT', 1),
+           'SimilarityQueriesUnboundIT': (
+               'com.mathagent.backend.persistence.SimilarityQueriesUnboundIT', 1)}
 
 
 def artifact(path=JAR):

@@ -15,7 +15,13 @@ from tools.migration_parity.model import ToolError
 
 DATABASE = "questionbank_parity"
 # 版本化样本集合及其固定文件名；默认集仍是 papers.json。
-FIXTURE_FILES = {"questions-v1": "questions.json"}
+# S2-02 的三份审核读取夹具共用 review_seed，只在容器内按 profile 选择。
+REVIEW_PROFILES = ("stage2-review-read-v1", "stage2-review-quarantine-v1",
+                   "stage2-review-unbound-v1")
+FIXTURE_FILES = {"questions-v1": "questions.json",
+                 "stage2-review-read-v1": "stage2-review-read.json",
+                 "stage2-review-quarantine-v1": "stage2-review-quarantine.json",
+                 "stage2-review-unbound-v1": "stage2-review-unbound.json"}
 STORAGE_KEY = "parity/fixed.pdf"
 FILE_INSERT = """INSERT INTO files (id, storage_key, original_filename, mime_type,
                    size_bytes, sha256, file_type, created_at)
@@ -125,6 +131,9 @@ def seed(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') == 'questions-v1':
         from .questions_seed import seed as seed_questions
         return seed_questions(connection, storage, fixture)
+    if type(fixture) is dict and fixture.get('fixture_set') in REVIEW_PROFILES:
+        from .review_seed import seed as seed_review
+        return seed_review(connection, storage, fixture)
     file, papers, created = _fixture(fixture)
     created_file = None
     try:
@@ -201,6 +210,9 @@ def readback(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') == 'questions-v1':
         from .questions_seed import readback as readback_questions
         return readback_questions(connection, storage, fixture)
+    if type(fixture) is dict and fixture.get('fixture_set') in REVIEW_PROFILES:
+        from .review_seed import readback as readback_review
+        return readback_review(connection, storage, fixture)
     file_fixture, paper_fixtures, created = _fixture(fixture)
     pdf = build_pdf()
     expected_hash = hashlib.sha256(pdf).hexdigest()
@@ -377,7 +389,9 @@ def readback(connection, storage: Path, fixture: dict) -> dict:
 def main(argv: list[str] | None = None) -> int:
     """按 seed/readback 与 profile 参数载入夹具并执行，失败只输出固定错误码并返回 2。"""
     args = sys.argv[1:] if argv is None else argv
-    profiles = ("papers-read-v2", "stage1-rpc-v1", "questions-v1")
+    profiles = ("papers-read-v2", "stage1-rpc-v1", "questions-v1",
+                "stage2-review-read-v1", "stage2-review-quarantine-v1",
+                "stage2-review-unbound-v1")
     allowed = [["seed"], ["readback"]] + [[command, profile] for profile in profiles
                                           for command in ("seed", "readback")]
     if args not in allowed:

@@ -18,17 +18,26 @@ PROFILES = ('backend-tests', 'rpc-tests')
 PAPER_IT = frozenset({'PaperMappingIT', 'RequestContractIT', 'PaperQueriesIT'})
 # S2-01 的题目/关联读组与 S1 读组共用 -Ppostgres-it，但各自要求不同的固定夹具。
 QUESTION_IT = frozenset({'QuestionQueriesIT', 'QuestionReadIT'})
-POSTGRES_IT = PAPER_IT | QUESTION_IT
+# S2-02 审核读取与相似查询组：按绑定前态拆成三个夹具，因此三个 IT 类。
+REVIEW_IT = frozenset({'ReviewVisibilityIT', 'SimilarityQueriesIT'})
+REVIEW_QUARANTINE_IT = frozenset({'SimilarityQueriesQuarantinedIT'})
+REVIEW_UNBOUND_IT = frozenset({'SimilarityQueriesUnboundIT'})
+POSTGRES_IT = PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT | REVIEW_UNBOUND_IT
 # rpc-it 只随 postgres-it 同启，且只允许选择这两个真实 RPC 集成类。
 RPC_IT = frozenset({'PythonCapabilitiesIT', 'RpcAuthIT'})
 JAVA_TESTS = POSTGRES_IT | RPC_IT
 # 每个 IT 类只对应一个固定夹具；没有映射的类不会被接受，映射内也不接受混合选择。
 FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT},
             **{name: 'questions-v1' for name in QUESTION_IT},
+            **{name: 'stage2-review-read-v1' for name in REVIEW_IT},
+            **{name: 'stage2-review-quarantine-v1' for name in REVIEW_QUARANTINE_IT},
+            **{name: 'stage2-review-unbound-v1' for name in REVIEW_UNBOUND_IT},
             **{name: 'stage1-rpc-v1' for name in RPC_IT}}
 # 夹具属于哪个 profile：错 profile 的 IT 选择在改动任何前态之前就拒绝。
 PROFILE_OF_FIXTURE = {'papers-read-v2': 'backend-tests', 'questions-v1': 'backend-tests',
-                      'stage1-rpc-v1': 'rpc-tests'}
+                      'stage1-rpc-v1': 'rpc-tests', 'stage2-review-read-v1': 'backend-tests',
+                      'stage2-review-quarantine-v1': 'backend-tests',
+                      'stage2-review-unbound-v1': 'backend-tests'}
 
 
 def require(condition):

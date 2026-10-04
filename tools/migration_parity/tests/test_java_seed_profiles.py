@@ -204,7 +204,9 @@ class ProvisionProfileTests(unittest.TestCase):
         # papers.json 不在精选清单里，由 java_environment.context() 显式补入镜像。
         explicit = {'tools/migration_parity/fixtures/papers.json'}
         self.assertEqual(set(java_seed.PROFILES),
-                         {'papers-v1', 'papers-read-v2', 'stage1-rpc-v1', 'questions-v1'})
+                         {'papers-v1', 'papers-read-v2', 'stage1-rpc-v1', 'questions-v1',
+                          'stage2-review-read-v1', 'stage2-review-quarantine-v1',
+                          'stage2-review-unbound-v1'})
         for profile, name in sorted(java_seed.FIXTURES.items()):
             with self.subTest(profile=profile):
                 path = 'tools/migration_parity/fixtures/' + name
@@ -320,7 +322,13 @@ class CommandLineTests(unittest.TestCase):
                                            (['seed', 'stage1-rpc-v1'], 'provision', ('stage1-rpc-v1',)),
                                            (['seed', 'questions-v1'], 'provision', ('questions-v1',)),
                                            (['readback', 'stage1-rpc-v1'], 'readback', ('stage1-rpc-v1',)),
-                                           (['readback', 'questions-v1'], 'readback', ('questions-v1',))):
+                                           (['readback', 'questions-v1'], 'readback', ('questions-v1',)),
+                                           (['seed', 'stage2-review-read-v1'], 'provision', ('stage2-review-read-v1',)),
+                                           (['seed', 'stage2-review-quarantine-v1'], 'provision', ('stage2-review-quarantine-v1',)),
+                                           (['seed', 'stage2-review-unbound-v1'], 'provision', ('stage2-review-unbound-v1',)),
+                                           (['readback', 'stage2-review-read-v1'], 'readback', ('stage2-review-read-v1',)),
+                                           (['readback', 'stage2-review-quarantine-v1'], 'readback', ('stage2-review-quarantine-v1',)),
+                                           (['readback', 'stage2-review-unbound-v1'], 'readback', ('stage2-review-unbound-v1',))):
             with self.subTest(arguments=arguments):
                 result = {'ok': True}
                 with patch.object(java_seed, target, return_value=result) as called:
@@ -333,7 +341,8 @@ class CommandLineTests(unittest.TestCase):
         """未知 profile、多余参数以及未登记的默认集形式一律拒绝且不落任何调用。"""
         refused = (['seed', 'questions-v2'], ['readback', 'questions-v2'],
                    ['seed', 'questions-v1', 'extra'], ['readback', 'questions-v1', 'extra'],
-                   ['seed', 'papers-v1'], ['readback', 'papers-read-v2'], ['artifact', 'questions-v1'])
+                   ['seed', 'papers-v1'], ['readback', 'papers-read-v2'], ['artifact', 'questions-v1'],
+                   ['seed', 'stage2-review-v1'], ['readback', 'stage2-review-read-v1', 'extra'])
         for arguments in refused:
             with self.subTest(arguments=arguments):
                 handlers = {name: patch.object(java_seed, name, return_value={'ok': True})

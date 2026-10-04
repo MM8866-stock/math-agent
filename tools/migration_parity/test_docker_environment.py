@@ -281,12 +281,36 @@ def _seed_questions(docker, state, credentials):
                                   json.dumps({'password': credentials['java']['password']}).encode()))
 
 
+def _review_seeder(profile):
+    """按绑定前态选择夹具集；同一个 review_seed 实现，只换 profile。"""
+    def seed(docker, state, credentials):
+        code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
+                "import psycopg2;from tools.migration_parity import review_seed;"
+                "password=json.load(sys.stdin)['password'];"
+                "fixture=review_seed.fixture(%r);" % profile
+                + "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+                "review_seed.seed(c,Path('/test-storage'),fixture);c.close();"
+                "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+                "print(json.dumps(review_seed.readback(c,Path('/test-storage'),fixture)));"
+                "c.close()")
+        return json.loads(docker.call(
+            ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+            json.dumps({'password': credentials['java']['password']}).encode()))
+    return seed
+
+
 # 夹具集合到 owner 种子的精确映射；没有映射的集合不会被任何 IT 选择带到。
-SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _seed_questions, 'stage1-rpc-v1': _seed_rpc}
+SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _seed_questions, 'stage1-rpc-v1': _seed_rpc,
+         'stage2-review-read-v1': _review_seeder('stage2-review-read-v1'),
+         'stage2-review-quarantine-v1': _review_seeder('stage2-review-quarantine-v1'),
+         'stage2-review-unbound-v1': _review_seeder('stage2-review-unbound-v1')}
 
 
 FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_seed',
-                   'stage1-rpc-v1': 'rpc_seed'}
+                   'stage1-rpc-v1': 'rpc_seed',
+                   'stage2-review-read-v1': 'review_seed',
+                   'stage2-review-quarantine-v1': 'review_seed',
+                   'stage2-review-unbound-v1': 'review_seed'}
 # 只读探针：readback 通过就是该夹具已经就位；任何异常都按“未就位”处理，随后按 owner 重建。
 FIXTURE_PROBE = """
 import json, sys
@@ -306,20 +330,24 @@ finally:
 print(json.dumps({{'fixture_set': '{fixture}', 'match': match}}))
 """
 # 专属 java 库只能持有一个固定夹具；清库前先核身份，且只清两个夹具拥有的表。
+# S2-02 的 model_* 夹具会让 TRUNCATE CASCADE 连带清掉 model_purpose_controls，
+# 因此清库后按迁移基线补种用途控制行（幂等，未截断时也不改变结果）。
 FIXTURE_RESET = """
 import json, sys
 sys.path.insert(0, '/workspace')
 from pathlib import Path
 import psycopg2
-from tools.migration_parity.questions_seed import EMPTY_TABLES, SIDE_EFFECT_TABLES
+from tools.migration_parity import questions_seed, review_seed
 password = json.load(sys.stdin)['password']
 connection = psycopg2.connect(host='pg', dbname='questionbank_java_test', user='test_java', password=password)
 connection.autocommit = True
 with connection.cursor() as cursor:
     cursor.execute('SELECT current_database(), current_user')
     assert cursor.fetchone() == ('questionbank_java_test', 'test_java')
-    cursor.execute('TRUNCATE TABLE ' + ', '.join(EMPTY_TABLES + SIDE_EFFECT_TABLES)
-                   + ' RESTART IDENTITY CASCADE')
+    tables = list(dict.fromkeys(questions_seed.EMPTY_TABLES + questions_seed.SIDE_EFFECT_TABLES
+                                + review_seed.EMPTY_TABLES + review_seed.SIDE_EFFECT_TABLES))
+    cursor.execute('TRUNCATE TABLE ' + ', '.join(tables) + ' RESTART IDENTITY CASCADE')
+    cursor.execute(review_seed.RESET_CONTROLS_SQL)
 connection.close()
 root = Path('/test-storage')
 for path in sorted(root.rglob('*'), key=lambda item: len(item.parts), reverse=True):

@@ -72,7 +72,16 @@ class FixtureSelectionTests(unittest.TestCase):
                          ('com.mathagent.backend.persistence.QuestionQueriesIT', 4))
         self.assertEqual(CLASSES['QuestionReadIT'],
                          ('com.mathagent.backend.api.QuestionReadIT', 9))
-        self.assertEqual(sum(count for _, count in CLASSES.values()), 1 + 36 + 2 + 4 + 9 + 19 + 10)
+        self.assertEqual(CLASSES['ReviewVisibilityIT'],
+                         ('com.mathagent.backend.application.ReviewVisibilityIT', 14))
+        self.assertEqual(CLASSES['SimilarityQueriesIT'],
+                         ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4))
+        self.assertEqual(CLASSES['SimilarityQueriesQuarantinedIT'],
+                         ('com.mathagent.backend.persistence.SimilarityQueriesQuarantinedIT', 1))
+        self.assertEqual(CLASSES['SimilarityQueriesUnboundIT'],
+                         ('com.mathagent.backend.persistence.SimilarityQueriesUnboundIT', 1))
+        self.assertEqual(sum(count for _, count in CLASSES.values()),
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 19 + 10)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):

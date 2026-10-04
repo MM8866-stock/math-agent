@@ -24,8 +24,17 @@ READ_CASES = {'A-health-001', 'A-paper-list-001', 'A-paper-detail-001'}
 QUESTION_CASES = {'A-question-list-001', 'A-question-list-002', 'A-question-list-003', 'A-question-detail-001',
                   'A-question-papers-001', 'A-question-audit-001', 'A-paper-questions-001', 'A-paper-history-001',
                   'A-paper-audit-001'}
+REVIEW_CASES = {'A-review-list-001', 'A-review-list-002', 'A-review-list-003', 'A-review-list-004',
+                'A-review-context-001', 'A-review-context-002', 'A-review-context-003',
+                'A-review-context-004', 'A-review-context-005', 'A-review-context-006',
+                'A-review-context-007', 'A-question-duplicates-001', 'A-question-duplicates-002',
+                'A-question-similar-001', 'A-question-similar-002', 'A-question-similar-003',
+                'A-question-similar-004'}
+REVIEW_QUARANTINE_CASES = {'A-question-similar-quarantine-001'}
+REVIEW_UNBOUND_CASES = {'A-question-similar-unbound-001'}
 # java_seed readback 需要显式 profile 参数的集合；papers 集仍走默认投影。
-READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1')
+READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1', 'stage2-review-read-v1',
+                     'stage2-review-quarantine-v1', 'stage2-review-unbound-v1')
 ROLES = dict(api='java', worker=None, beat=None)
 RPC_SERVICE = 'python-rpc'
 RPC_TARGET = 'python-rpc:18002'
@@ -347,7 +356,10 @@ def prepare(runtime, state, cases, case_id):
     suite, case = env._prepared_case(cases, case_id)
     profile = suite['fixture_set']
     allowed = {'papers-v1': CASES, 'papers-read-v2': READ_CASES,
-               'stage1-rpc-v1': RPC_CASES, 'questions-v1': QUESTION_CASES}.get(profile)
+               'stage1-rpc-v1': RPC_CASES, 'questions-v1': QUESTION_CASES,
+               'stage2-review-read-v1': REVIEW_CASES,
+               'stage2-review-quarantine-v1': REVIEW_QUARANTINE_CASES,
+               'stage2-review-unbound-v1': REVIEW_UNBOUND_CASES}.get(profile)
     require(allowed is not None and case_id in allowed and suite['dependency_profile'] == 'none-v1',
             'PREPARATION_PROFILE_UNAVAILABLE')
     names = env.REGISTERED_SUITES.get(profile, ('python-smoke.json',))
