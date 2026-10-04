@@ -58,7 +58,7 @@
 | S2-01 | S1-06 | 共享实体/投影冻结 | 七A、seed/readback helper、共同Python基线选择 | V1/V2/V3 | 验收完成（2026-10-04） |
 | S2-02 | S2-01 | 可见性/active namespace样本 | 五A、私有材料拒绝/向量排序 | V1/V2/V3 | 验收完成（2026-10-05）：.1～.4、.6 完成（红灯转绿：IT 20/20、参考组 66/66）；.5 解除 parity 镜像阻塞后 19 个用例完成 record/selfcheck/人工批准/compare，Python 17+1+1 PASS、Java 逐 case 17+1+1 PASS（issue_count=0）；S2-03 落定后按当前字节复跑 Java 侧 17+1+1 仍全 PASS（`source_sha256=7f08193cc748…`） |
 | S2-03 | S2-02 | 三态patch/锁序确认 | 两B同步事务、旧向量失效、S3依赖卡 | V1/V2/V3 | 验收完成（2026-10-05）：试卷切片 `4216a0b` 与题目切片均取得隔离红/绿证据（QuestionEditIT 12/12，红 7/8 业务失败）；经独立评审修复 6 处契约差异；S2-03.5 的 `stage2-edit-v1` record/selfcheck/人工批准/compare 全 0 DIFF/ERROR 并发布基线 |
-| S2-04 | S2-03 | 单项批准/材料证据冻结 | 四B原子服务、权限/回滚、缺向量事实 | V1/V2/V3 | 待评审／未执行 |
+| S2-04 | S2-03 | 单项批准/材料证据冻结 | 四B原子服务、权限/回滚、缺向量事实 | V1/V2/V3 | 实施中（2026-10-05）：legacy 路径（编辑/批准/重复关联/驳回）实现并取得隔离红/绿证据（CandidateReviewIT 8/8）；MinerU 路径按 DRAFT_NOT_PUBLISHABLE 显式拒绝未实现；S2-04.5 parity 未运行 |
 | S2-05 | S2-04 | 单项服务不自行commit | 全批审核原子证据、成功待刷新ID | V1/V2/V3 | 待评审／未执行 |
 | S2-06 | S2-01、S2-03 | 默认值/共同advisory锁核实 | 三策略入口、单current/跨语言读回 | V1/V2/V3 | 实施中（2026-10-05）：Java 实现、夹具与 ReviewPolicyIT 已交付，隔离红/绿证据齐（6/6）；S2-06.5 parity 未运行 |
 | S2-07 | S2-03、S2-04 | 删除引用与逐项提交语义核实 | 三B删除、部分提交/保留文件读回 | V1/V2/V3 | 待评审／未执行 |

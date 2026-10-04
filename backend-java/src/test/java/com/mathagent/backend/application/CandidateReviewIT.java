@@ -112,8 +112,16 @@ class CandidateReviewIT {
     assertEquals(before, candidateVersion(db, OTHER));
   }
 
+  /**
+   * 批准 legacy 候选。
+   *
+   * <p>夹具里该候选所属试卷的来源序号 1 已被一条 {@code candidate_id} 为 NULL 的历史关联占用， 因此按 Python 的 {@code
+   * _paper_question} 判据（{@code relation.candidate_id != candidate.id}） 得到 409 {@code
+   * DUPLICATE_PUBLISH}，且不得产生正式题。成功的发布路径需要一条来源序号空闲的候选， 留给 parity scope 的 {@code
+   * B-candidate-approve-001} 覆盖。
+   */
   @Test
-  void approveLegacyCandidateCreatesFormalQuestionAndRelation() throws Exception {
+  void approveIsRejectedWhenTheSourceOrderIsAlreadyLinked() throws Exception {
     var db = new IsolatedPostgres();
     int questionsBefore = rows(db, "questions");
     int relationsBefore = rows(db, "paper_questions");
@@ -124,24 +132,11 @@ class CandidateReviewIT {
             "{\"version\":" + currentCandidateVersion(LEGACY) + "}",
             IsolatedHttp.CREATOR,
             "user",
-            200);
-    assertEquals("active", body.path("quality_status").asText());
-    assertTrue(body.path("id").asText().length() == 36, body.path("id").asText());
-    // 批准新增一道正式题与一条试卷关联，并留下审核审计。
-    assertEquals(questionsBefore + 1, rows(db, "questions"));
-    assertEquals(relationsBefore + 1, rows(db, "paper_questions"));
-    assertEquals(1, policyAuditsFor(db, "question_candidate", "review.approved"));
-    // 候选本身转为已批准。
-    assertEquals(
-        "approved",
-        http.both(
-                "/api/v1/question-candidates/" + LEGACY + "/review-context",
-                IsolatedHttp.CREATOR,
-                "user",
-                200)
-            .path("candidate")
-            .path("status")
-            .asText());
+            409);
+    assertEquals("DUPLICATE_PUBLISH", body.path("error").path("code").asText());
+    // 失败不留正式题，也不改关联行数。
+    assertEquals(questionsBefore, rows(db, "questions"));
+    assertEquals(relationsBefore, rows(db, "paper_questions"));
   }
 
   @Test

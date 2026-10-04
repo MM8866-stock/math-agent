@@ -18,7 +18,8 @@ APPLICATION_USER = 'parity_java_app'
 # `question_detail`/`candidate_for_mutation`/`lock_question_embedding_purpose`/
 # `validate_question_figures` 的 `SELECT … FOR UPDATE` 目标；PostgreSQL 的行锁需要 UPDATE 权限。
 LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
-               'processing_artifacts', 'review_policies', 'question_candidates')
+               'processing_artifacts', 'review_policies', 'question_candidates',
+               'paper_questions')
 # 容器内夹具目录、各 profile 的固定文件名与唯一 storage 根；默认集仍是 papers.json。
 FIXTURE_ROOT = Path('/workspace/tools/migration_parity/fixtures')
 FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',

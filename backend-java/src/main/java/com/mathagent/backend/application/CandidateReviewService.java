@@ -251,7 +251,8 @@ public class CandidateReviewService {
     } else {
       Object[] relation = existingRelations.get(0);
       UUID owner = (UUID) relation[1];
-      if (owner != null && !owner.equals(candidateId)) throw new DuplicatePublish();
+      // Python 的判据是 relation.candidate_id != candidate.id，因此 candidate_id 为 NULL 的历史行同样算占用。
+      if (!candidateId.equals(owner)) throw new DuplicatePublish();
       edits.updateRelation((UUID) relation[0], questionId, candidateId, "{\"route\": \"active\"}");
     }
     edits.appendAudit(

@@ -12,7 +12,8 @@ READ_ONLY = 'test_java_read'
 # 行锁表由 test_docker_environment.APPLICATION_LOCK_TABLES 定义；这里独立重复一次，
 # 使两侧不一致时读回检查失败，而不是静默放宽。
 LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
-               'processing_artifacts', 'review_policies', 'question_candidates')
+               'processing_artifacts', 'review_policies', 'question_candidates',
+               'paper_questions')
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings')
