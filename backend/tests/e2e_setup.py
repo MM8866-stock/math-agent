@@ -105,6 +105,21 @@ def _upgrade_e2e_database(database_url: URL) -> None:
     command.upgrade(config, "head")
 
 
+def _metadata_analysis_enabled() -> bool:
+    """元数据 E2E 链路的显式开关：只有 E2E_METADATA_ANALYSIS=1 时才追加种子。"""
+
+    return os.environ.get("E2E_METADATA_ANALYSIS", "").strip() == "1"
+
+
+def _seed_metadata_analysis(sync_url: URL) -> None:
+    """目录发布、假模型绑定与题目种子；只在开关开启且库为 questionbank_e2e 时执行。"""
+
+    from tests.metadata_e2e_seed import seed_metadata_e2e
+
+    seed = seed_metadata_e2e(sync_url)
+    print(f"Metadata analysis E2E seed ready for question {seed['question_id']}.")
+
+
 def main() -> None:
     """Recreate the dedicated browser E2E schema without touching app data."""
 
@@ -112,6 +127,8 @@ def main() -> None:
     _ensure_e2e_database_exists(sync_url.set(database="postgres"))
     _reset_e2e_schema(sync_url)
     _upgrade_e2e_database(sync_url)
+    if _metadata_analysis_enabled():
+        _seed_metadata_analysis(sync_url)
     # Never log connection strings: they may include a local test password.
     print("Isolated questionbank_e2e schema is ready.")
 
