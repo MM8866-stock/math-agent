@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.persistence.PaperFilters;
 import com.mathagent.backend.security.BearerFilter;
@@ -22,6 +23,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 /** 试卷 HTTP 切片契约：鉴权、分页校验、404 与内部错误兜底（standalone MockMvc，不连数据库）。 */
 class PaperHttpTest {
   private final PaperService service = mock(PaperService.class);
+  private final PaperEditService edits = mock(PaperEditService.class);
   private final JwtIdentity identity = mock(JwtIdentity.class);
   private MockMvc mvc;
   private static final UUID USER = UUID.randomUUID();
@@ -30,7 +32,7 @@ class PaperHttpTest {
   void setup() {
     var mapper = new ObjectMapper();
     mvc =
-        MockMvcBuilders.standaloneSetup(new PaperController(service))
+        MockMvcBuilders.standaloneSetup(new PaperController(service, edits))
             .setControllerAdvice(new ApiErrors())
             .addFilters(new BearerFilter(identity, mapper))
             .build();

@@ -12,6 +12,8 @@ READ_ONLY = 'test_java_read'
 # 行锁表由 test_docker_environment.APPLICATION_LOCK_TABLES 定义；这里独立重复一次，
 # 使两侧不一致时读回检查失败，而不是静默放宽。
 LOCK_TABLES = ('import_jobs', 'papers', 'questions')
+# 应用账号仅在这些表上持有 INSERT（追加审计）；其余写权限一律由服务器拒绝。
+INSERT_TABLES = ('audit_events',)
 
 
 def _connect(name, user, password):
@@ -79,22 +81,29 @@ def _application(manifest, credentials):
                            "AND c.relkind IN ('r','p','v','m','f') AND has_table_privilege(current_user,c.oid,'UPDATE') "
                            "ORDER BY c.relname")
             require(cursor.fetchall() == [(name,) for name in sorted(LOCK_TABLES)])
-            # 其余写权限与列级写权限在任何表上都不存在。
+            # 除允许的两类表外，其余写权限与列级写权限都不存在。
+            cursor.execute("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                           "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
+                           "AND c.relkind IN ('r','p','v','m','f') "
+                           "AND has_table_privilege(current_user,c.oid,'INSERT') ORDER BY c.relname")
+            require(cursor.fetchall() == [(name,) for name in sorted(INSERT_TABLES)])
             cursor.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                            "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
                            "AND c.relkind IN ('r','p','v','m','f') "
-                           "AND has_table_privilege(current_user,c.oid,'INSERT,DELETE,TRUNCATE,REFERENCES,TRIGGER')")
+                           "AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')")
             require(cursor.fetchone() == (0,))
             cursor.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                            "WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' "
                            "AND c.relkind IN ('r','p','v','m','f') AND c.relname <> ALL(%s) "
                            "AND has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES')",
-                           (list(LOCK_TABLES),))
+                           (list(LOCK_TABLES) + list(INSERT_TABLES),))
             require(cursor.fetchone() == (0,))
             # 行锁必须真实生效：与 Python 题目详情与审核候选变更的 SELECT ... FOR UPDATE 等价。
             for table in LOCK_TABLES:
                 cursor.execute(f'SELECT id FROM public.{table} ORDER BY id LIMIT 1 FOR UPDATE')
                 cursor.fetchall()
+            # audit_events.id 无服务器默认值（Python 由客户端生成 uuid4），因此不做插入探针；
+            # 上面的权限矩阵已逐表断言 INSERT 恰好只出现在 APPL INSERT 表上。
         # 被拒绝的写操作必须由服务器 ACL 以 42501 拒绝，而不是客户端 DSN 白名单。
         denials = (
             "INSERT INTO public.questions (question_type, stem_text, content_fingerprint, subject,"

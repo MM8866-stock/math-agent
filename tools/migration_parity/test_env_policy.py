@@ -25,13 +25,17 @@ QUESTION_IT = frozenset({'QuestionQueriesIT', 'QuestionReadIT'})
 REVIEW_IT = frozenset({'ReviewVisibilityIT', 'SimilarityQueriesIT'})
 REVIEW_QUARANTINE_IT = frozenset({'SimilarityQueriesQuarantinedIT'})
 REVIEW_UNBOUND_IT = frozenset({'SimilarityQueriesUnboundIT'})
-POSTGRES_IT = PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT | REVIEW_UNBOUND_IT
+# S2-03 编辑组复用 questions-v1 前态（试卷 version=1 与可编辑字段已具备）。
+EDIT_IT = frozenset({'PaperEditIT'})
+POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
+                | REVIEW_UNBOUND_IT | EDIT_IT)
 # rpc-it 只随 postgres-it 同启，且只允许选择这两个真实 RPC 集成类。
 RPC_IT = frozenset({'PythonCapabilitiesIT', 'RpcAuthIT'})
 JAVA_TESTS = POSTGRES_IT | RPC_IT
 # 每个 IT 类只对应一个固定夹具；没有映射的类不会被接受，映射内也不接受混合选择。
 FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT},
             **{name: 'questions-v1' for name in QUESTION_IT},
+            **{name: 'questions-v1' for name in EDIT_IT},
             **{name: 'stage2-review-read-v1' for name in REVIEW_IT},
             **{name: 'stage2-review-quarantine-v1' for name in REVIEW_QUARANTINE_IT},
             **{name: 'stage2-review-unbound-v1' for name in REVIEW_UNBOUND_IT},

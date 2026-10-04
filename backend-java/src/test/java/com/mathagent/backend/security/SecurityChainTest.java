@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.mathagent.backend.api.PaperController;
+import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class SecurityChainTest {
   @Autowired MockMvc mvc;
   @MockBean PaperService service;
+  @MockBean PaperEditService editService;
 
   /** 用测试密钥签发合法 HS256 令牌。 */
   private String token() {

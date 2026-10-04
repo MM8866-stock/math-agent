@@ -1,6 +1,7 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ApiErrors.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.application.QuestionQueryService;
 import com.mathagent.backend.application.ReviewQueryService;
@@ -20,6 +21,22 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> notFound() {
     return ResponseEntity.status(HttpStatus.NOT_FOUND)
         .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Paper not found", null));
+  }
+
+  /** 试卷版本冲突：与 Python assert_version 的码与消息一致。 */
+  @ExceptionHandler(PaperEditService.PaperVersionConflict.class)
+  ResponseEntity<Map<String, Object>> paperVersionConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "Paper version conflict", null));
+  }
+
+  /** 试卷编辑请求体校验失败：沿用 FastAPI/Pydantic 的 422 detail 形状。 */
+  @ExceptionHandler(PaperEditService.PaperValidation.class)
+  ResponseEntity<Map<String, Object>> paperValidation(PaperEditService.PaperValidation ex) {
+    var validation =
+        new RequestValidation(ex.type(), "body", ex.field(), ex.message(), ex.input(), null);
+    return ResponseEntity.unprocessableEntity()
+        .body(Map.<String, Object>of("detail", validation.detail()));
   }
 
   /** 题目读入口的 404：与 Python question_or_404 的消息逐字一致。 */

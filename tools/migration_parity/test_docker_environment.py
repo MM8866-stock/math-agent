@@ -211,12 +211,17 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 # `candidate_for_mutation` 锁 `import_jobs` 与 `papers`，`question_detail` 锁 `questions`；
 # 应用账号对这三张表持有 UPDATE 才与生产 owner 连接的实际加锁能力等价。
 APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions')
+# 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
+# S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行，因此只放开这一张表的 INSERT。
+APPLICATION_INSERT_TABLES = ('audit_events',)
 
 
 def _grant_application_lock(docker, state):
     """只给应用账号补行锁表 UPDATE；不授予 INSERT/DELETE/DDL。"""
     statements = ''.join(f'GRANT UPDATE ON TABLE public.{table} TO test_java_app;\n'
                          for table in APPLICATION_LOCK_TABLES)
+    statements += ''.join(f'GRANT INSERT ON TABLE public.{table} TO test_java_app;\n'
+                          for table in APPLICATION_INSERT_TABLES)
     _sql(docker, state, '\\connect questionbank_java_test\n' + statements)
 
 

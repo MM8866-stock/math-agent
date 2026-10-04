@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.integration.python.PythonCapabilitiesClient;
 import com.mathagent.backend.persistence.PaperFilters;
@@ -60,6 +61,7 @@ class RequestContractTest {
   @Autowired ObjectMapper mapper;
   @Autowired ApplicationContext context;
   @MockBean PaperService service;
+  @MockBean PaperEditService editService;
   @MockBean PythonCapabilitiesClient client;
 
   private JsonNode contract;

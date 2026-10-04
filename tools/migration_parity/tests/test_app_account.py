@@ -56,9 +56,13 @@ class ProvisionPolicyTests(unittest.TestCase):
         """行锁授权只针对审核与题目读路径真实加锁的那几张表。"""
         adapter._grant_application_lock(self.docker, self.state)
         sql = _sql_calls(self.docker)[0]
-        self.assertEqual(sql.count('GRANT'), len(adapter.APPLICATION_LOCK_TABLES))
+        self.assertEqual(
+            sql.count('GRANT'),
+            len(adapter.APPLICATION_LOCK_TABLES) + len(adapter.APPLICATION_INSERT_TABLES))
         for table in adapter.APPLICATION_LOCK_TABLES:
             self.assertIn(f'GRANT UPDATE ON TABLE public.{table} TO test_java_app;', sql)
+        for table in adapter.APPLICATION_INSERT_TABLES:
+            self.assertIn(f'GRANT INSERT ON TABLE public.{table} TO test_java_app;', sql)
         self.assertIn('\\connect questionbank_java_test', sql)
         self.assertEqual(adapter.APPLICATION_LOCK_TABLES, database.LOCK_TABLES)
 

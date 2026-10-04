@@ -54,6 +54,8 @@ public class SecurityConfig {
   SecurityFilterChain securityFilterChain(
       HttpSecurity http, JwtIdentity identity, ObjectMapper mapper) throws Exception {
     http.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        // 无状态 JWT API：浏览器表单场景的 CSRF 保护不适用，Python 侧同样没有 CSRF。
+        .csrf(c -> c.disable())
         .requestCache(c -> c.disable())
         .formLogin(f -> f.disable())
         .httpBasic(b -> b.disable())
@@ -68,6 +70,9 @@ public class SecurityConfig {
                     .requestMatchers(HttpMethod.GET, "/api/v1/questions", "/api/v1/questions/**")
                     .authenticated()
                     .requestMatchers(HttpMethod.GET, "/api/v1/imports", "/api/v1/imports/*")
+                    .authenticated()
+                    // S2-03 版本化编辑：登录用户可 PATCH 单条试卷/题目，对象权限与乐观锁由服务层判定。
+                    .requestMatchers(HttpMethod.PATCH, "/api/v1/papers/*", "/api/v1/questions/*")
                     .authenticated()
                     // 审核读取：可见性由查询层按身份收窄，入口只要求已认证。
                     .requestMatchers(HttpMethod.GET, "/api/v1/reviews")

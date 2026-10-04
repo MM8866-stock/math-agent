@@ -1,6 +1,7 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/PaperController.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.persistence.PaperFilters;
 import jakarta.servlet.http.HttpServletRequest;
@@ -8,7 +9,9 @@ import java.math.BigInteger;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -17,10 +20,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 public class PaperController {
   private final PaperService papers;
+  private final PaperEditService paperEdits;
 
-  /** 注入试卷读服务。 */
-  public PaperController(PaperService papers) {
+  /** 注入试卷读服务与编辑服务。 */
+  public PaperController(PaperService papers, PaperEditService paperEdits) {
     this.papers = papers;
+    this.paperEdits = paperEdits;
   }
 
   /** 健康检查：匿名可访问，固定返回 status=ok。 */
@@ -51,6 +56,13 @@ public class PaperController {
   }
 
   /** 试卷详情：不存在时抛 PaperNotFound，由 ApiErrors 映射为 404。 */
+  /** 按乐观锁更新试卷元数据：先锁行、再校验版本，最后差量更新并审计。 */
+  @PatchMapping("/papers/{paper_id}")
+  public PaperDto patch(
+      @PathVariable("paper_id") String paperId, @RequestBody Map<String, Object> body) {
+    return paperEdits.update(UuidParameter.parse(paperId, "paper_id"), body);
+  }
+
   @GetMapping("/papers/{paper_id}")
   public PaperDto detail(@PathVariable("paper_id") String paperId) {
     UUID id = UuidParameter.parse(paperId);

@@ -80,8 +80,10 @@ class FixtureSelectionTests(unittest.TestCase):
                          ('com.mathagent.backend.persistence.SimilarityQueriesQuarantinedIT', 1))
         self.assertEqual(CLASSES['SimilarityQueriesUnboundIT'],
                          ('com.mathagent.backend.persistence.SimilarityQueriesUnboundIT', 1))
+        self.assertEqual(CLASSES['PaperEditIT'],
+                         ('com.mathagent.backend.application.PaperEditIT', 5))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 19 + 10)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 19 + 10)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):
