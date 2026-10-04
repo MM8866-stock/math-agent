@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getModelUsageTask, type ModelUsageTaskDetailDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import {
+  formatCost,
   formatCostOrPlaceholder,
   formatFullTokens,
   formatTokens,
@@ -177,6 +178,13 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
                   <tbody>
                     {detail.calls.map((call) => {
                       const status = toUsageStatusView(call.status)
+                      // 只有「成功但未定价」才是未定价；失败或未返回用量的调用没有费用可言。
+                      const cost =
+                        call.cost_micros !== null
+                          ? formatCost(call.cost_micros)
+                          : call.status === 'succeeded' && call.input_tokens !== null
+                            ? '未定价'
+                            : '—'
                       return (
                         <tr key={call.attempt_id} className="border-t border-slate-100">
                           <td className="py-2 text-xs text-slate-600">
@@ -195,7 +203,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
                           <td className="py-2 text-right tabular-nums">{(call.duration_ms / 1000).toFixed(1)}s</td>
                           <td className="py-2 text-right tabular-nums">{formatFullTokens(call.input_tokens)}</td>
                           <td className="py-2 text-right tabular-nums">{formatFullTokens(call.output_tokens)}</td>
-                          <td className="py-2 text-right tabular-nums">{formatCostOrPlaceholder(call.cost_micros)}</td>
+                          <td className="py-2 text-right tabular-nums">{cost}</td>
                         </tr>
                       )
                     })}
