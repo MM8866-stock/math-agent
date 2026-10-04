@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
+import { TableSkeleton } from '@/components/Skeleton'
 import type { ImportJobDto, ImportListParams, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
@@ -562,7 +563,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       </header>
 
       {loading && jobs.length === 0 ? (
-        <div aria-label="正在加载导入任务" className="h-80 animate-pulse rounded-2xl bg-slate-200/70" />
+        <TableSkeleton aria-label="正在加载导入任务" rows={6} />
       ) : (
         <>
           <ImportSummary jobs={jobs} />

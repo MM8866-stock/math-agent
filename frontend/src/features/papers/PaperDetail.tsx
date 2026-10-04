@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
+import { DetailSkeleton } from '@/components/Skeleton'
 import type {
   AuditEventDto,
   PaperDto,
@@ -154,7 +155,7 @@ export function PaperDetail({ paperId, user }: { paperId: string; user?: Current
   }
 
   if (loading) {
-    return <main aria-label="正在加载试卷详情" className="mx-auto max-w-7xl p-8"><div className="h-96 animate-pulse rounded-xl bg-slate-200" /></main>
+    return <DetailSkeleton aria-label="正在加载试卷详情" />
   }
 
   if (!paper || !draft) {

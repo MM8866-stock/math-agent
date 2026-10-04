@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
+import { CardGridSkeleton } from '@/components/Skeleton'
 import type { QuestionDto, QuestionListParams } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -263,9 +264,7 @@ export function QuestionLibrary() {
       ) : null}
       {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 shadow-2xs">{error}</p> : null}
       {loading ? (
-        <div aria-label="正在加载题目" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2].map((item) => <div key={item} className="h-48 animate-pulse rounded-2xl bg-slate-200/70" />)}
-        </div>
+        <CardGridSkeleton aria-label="正在加载题目" count={6} />
       ) : questions.length === 0 ? (
         <section className="card-elevated rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">

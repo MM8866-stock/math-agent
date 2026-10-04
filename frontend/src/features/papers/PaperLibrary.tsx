@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
+import { CardGridSkeleton } from '@/components/Skeleton'
 import type { PaperDeletionResultDto, PaperDto } from '@/lib/api'
 import { deletePapers, listPapers } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
@@ -254,9 +255,7 @@ export function PaperLibrary() {
       ) : null}
 
       {loading ? (
-        <div aria-label="正在加载试卷" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2].map((item) => <div key={item} className="h-40 animate-pulse rounded-2xl bg-slate-200/70" />)}
-        </div>
+        <CardGridSkeleton aria-label="正在加载试卷" count={6} />
       ) : papers.length === 0 ? (
         <section className="card-elevated rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">

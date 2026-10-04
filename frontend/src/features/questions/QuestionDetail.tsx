@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
+import { DetailSkeleton } from '@/components/Skeleton'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
   API_BASE_URL,
@@ -115,7 +116,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
   )
 
   if (loading) {
-    return <main aria-label="正在加载题目详情" className="mx-auto max-w-6xl p-8"><div className="h-96 animate-pulse rounded-xl bg-slate-200" /></main>
+    return <DetailSkeleton aria-label="正在加载题目详情" />
   }
   if (deleted) {
     return (
