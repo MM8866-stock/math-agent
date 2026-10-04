@@ -47,6 +47,13 @@ export interface DecisionSummary {
   question_version: number
   created_at: string
 }
+export interface MetadataDifficultyView {
+  dimensions: MetadataDimensionScore[] | null
+  total_score: string | number | null
+  final_score: number | null
+  label: string | null
+  uncertain_dimensions: string[] | null
+}
 export interface MetadataDimensionView {
   review_status: string
   applicability: string
@@ -57,6 +64,10 @@ export interface MetadataDimensionView {
   stale: boolean
   latest_suggestion: AssessmentSummary | null
   latest_decision: DecisionSummary | null
+  /** 仅知识点维度返回当前条目的投影。 */
+  entries?: MetadataKnowledgeEntry[] | null
+  /** 仅难度维度返回当前八维明细；总分由后端计算，前端不可编辑。 */
+  difficulty?: MetadataDifficultyView | null
 }
 export interface MetadataRunSummary {
   id: string
@@ -123,4 +134,76 @@ export async function cancelQuestionMetadataRun(id: string, runId: string, signa
   return (await api.post<{ run_id: string; question_id: string; status: MetadataRunStatus; cancelled: boolean }>(
     `${questionPath(id)}/metadata-runs/${encodeURIComponent(runId)}/cancel`, {}, { signal },
   )).data
+}
+
+/** 目录版本摘要：人工修正知识点时用于确认可选标准 ID 的来源。 */
+export interface MetadataTaxonomyDto {
+  version_id: string
+  version_key: string
+  title: string
+  content_hash: string
+  course_scopes: string[]
+  entry_count: number
+  status: string
+  published_at: string | null
+}
+export interface MetadataTaxonomyEntryDto {
+  stable_id: string
+  name: string
+  category: string
+  parent_stable_id: string | null
+  course_scope: string | null
+  aliases: string[] | null
+  description: string | null
+}
+export interface MetadataTaxonomyEntriesDto {
+  version_id: string
+  version_key: string
+  page: number
+  page_size: number
+  total: number
+  items: MetadataTaxonomyEntryDto[]
+}
+/** 替换知识点时提交的条目；证据是 [{type, ref}]，不是 evidence_refs。 */
+export interface MetadataKnowledgeEntryInput {
+  stable_id: string
+  role: 'core' | 'tool' | 'auxiliary'
+  sub_question?: string | null
+  evidence: Array<{ type: string; ref: string }>
+}
+/** 难度替换按维度 key 提交等级或 uncertain；总分由后端规则重算，前端不可编辑。 */
+export type MetadataDifficultyLevelsInput = Record<string, {
+  level?: string
+  uncertain?: boolean
+  evidence_type?: string | null
+  evidence_ref?: string | null
+  note?: string | null
+}>
+export interface MetadataDecisionItemInput {
+  dimension: 'knowledge' | 'difficulty'
+  action: 'confirm' | 'replace' | 'skip'
+  assessment_id?: string | null
+  reason?: string | null
+  knowledge_entries?: MetadataKnowledgeEntryInput[] | null
+  difficulty_levels?: MetadataDifficultyLevelsInput | null
+}
+export interface MetadataDecisionPayload {
+  question_version: number
+  decisions: MetadataDecisionItemInput[]
+}
+export async function getCurrentMetadataTaxonomy(signal?: AbortSignal) {
+  return (await api.get<MetadataTaxonomyDto>('/metadata/taxonomies/current', { signal })).data
+}
+export async function listMetadataTaxonomyEntries(versionId: string, params: {
+  keyword?: string; parent?: string; category?: string; page?: number; page_size?: number
+}, signal?: AbortSignal) {
+  return (await api.get<MetadataTaxonomyEntriesDto>(
+    `/metadata/taxonomies/${encodeURIComponent(versionId)}/entries`,
+    { params, signal },
+  )).data
+}
+export async function postQuestionMetadataDecisions(
+  id: string, payload: MetadataDecisionPayload, signal?: AbortSignal,
+) {
+  return (await api.post<QuestionMetadataDto>(`${questionPath(id)}/metadata-decisions`, payload, { signal })).data
 }

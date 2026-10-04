@@ -14,6 +14,7 @@ import {
   metadataEvidenceSteps,
   metadataRoleLabel, metadataRunActive, metadataScopeLabels, metadataSourceLabel, metadataStatusLabel,
 } from '@/lib/view-models/question-metadata'
+import { MetadataReviewForm } from './MetadataReviewForm'
 
 interface Props { question: QuestionDto; onQuestionChanged: () => Promise<void> }
 const buttonClass = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50'
@@ -183,6 +184,13 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
         </> : null}
       </div> : !loading && view ? <p className="text-sm text-slate-500">尚未发起分析。</p> : null}
       {run?.assessment ? <AssessmentResult assessment={run.assessment} /> : null}
+      {view ? <MetadataReviewForm
+        questionId={question.id}
+        view={view}
+        assessment={run?.assessment ?? null}
+        runStatus={target?.status ?? view.latest_run?.status ?? null}
+        onApplied={reload}
+      /> : null}
       {view ? <section aria-label="元数据历史" className="space-y-2 border-t border-slate-200 pt-4">
         <h3 className="font-medium">历史记录摘要</h3>
         {view.assessment_history === undefined ? <p className="text-sm text-slate-500">服务端暂未提供完整评估历史。</p> : view.assessment_history.length === 0 ? <p className="text-sm text-slate-500">暂无评估历史。</p> : <ul className="space-y-2 text-sm">{view.assessment_history.map((item) => <li key={item.id} className="break-all">

@@ -35,6 +35,8 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
         return
       }
     }
+    // 只提交题目内容字段：knowledge_points／difficulty_* 旧字段一律不发送，
+    // 避免用旧值覆盖已经人工确认的元数据（后端会以 METADATA_LEGACY_WRITE_REJECTED 拒绝）。
     onSave({
       version: question.version,
       question_type: questionType,
@@ -47,7 +49,9 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
   }
 
   return (
+
     <section aria-label="编辑题目" className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+      <p className="text-sm text-amber-800">修改题干、答案、解析或配图后，已人工确认的知识点与难度会标记为过期并需要重新分析确认；本表单不会改写元数据字段。</p>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         题型
         <select value={questionType} disabled={saving} onChange={(event) => setQuestionType(event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 font-normal">
