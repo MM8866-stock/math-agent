@@ -23,6 +23,11 @@ _KNOWN_PURPOSES = {
     "llm_analyzer",
     "llm_auditor",
     "mineru_ocr",
+    # 生产导入的对话用途：用量记录器不经 CallTelemetryContext，但用途白名单保持一致。
+    "question_split",
+    "question_layout",
+    "question_extract_vision",
+    "question_extract_text",
 }
 _SAFE_IDENTIFIER = re.compile(r"[a-z][a-z0-9_:-]{0,63}\Z")
 _MAX_DURATION_MS = 86_400_000

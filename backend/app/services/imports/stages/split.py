@@ -142,7 +142,11 @@ def run_split(
             _renew_split_lease(db, attempt, seconds=int(model.timeout_seconds) + 60)
 
         chunks = split_markdown_with_model(
-            markdown, model, content_list=content_list, before_call=before_model_call
+            markdown,
+            model,
+            content_list=content_list,
+            before_call=before_model_call,
+            task_id=job_id,
         )
         # 切题只走 LLM：规则切题不作为兜底，非模型产出的题块一律拒绝发布。
         _assert_model_split_result(chunks)

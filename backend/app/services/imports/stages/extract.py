@@ -43,6 +43,7 @@ from app.services.questions.source_review import (
     plan_candidate_release,
 )
 from app.services.settings.model_providers import get_model_http_gateway
+from app.services.settings.usage_accounting import ChatUsageContext
 
 ATTEMPT_LEASE_SECONDS = 600
 _EXTRACT_ATTEMPTS = 3
@@ -172,6 +173,20 @@ def _vision_prompt() -> str:
     )
 
 
+def _usage_context(model, purpose: str, task_id) -> ChatUsageContext | None:
+    """按冻结模型与导入任务构造用量上下文；没有任务 id 时不记录。"""
+
+    if not isinstance(task_id, uuid.UUID):
+        return None
+    return ChatUsageContext(
+        purpose=purpose,
+        provider_id=getattr(model, "provider_id", None),
+        binding_id=getattr(model, "binding_id", None),
+        revision_id=getattr(model, "revision_id", None),
+        task_id=task_id,
+    )
+
+
 async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
     import base64
 
@@ -198,6 +213,7 @@ async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
         timeout_seconds=model.timeout_seconds,
         api_style=model.api_style,
         custom_headers=model.custom_headers,
+        usage=_usage_context(model, "question_extract_vision", getattr(job, "id", None)),
     )
     return _json_content(payload)
 
@@ -228,10 +244,11 @@ def _mineru_extract(db, job, question, pdf: bytes) -> dict:
             retryable=True,
         )
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=False)
-    return _run_async(_structure_text(model, markdown))
+    return _run_async(_structure_text(model, markdown, job_id=job.id))
 
 
-async def _structure_text(model, markdown: str) -> dict:
+async def _structure_text(model, markdown: str, *, job_id=None) -> dict:
+    """只根据该题的 MinerU 文本整理字段，缺失内容留空。"""
     """只根据该题的 MinerU 文本整理字段，缺失内容留空。"""
 
     instruction = (
@@ -255,6 +272,7 @@ async def _structure_text(model, markdown: str) -> dict:
         timeout_seconds=model.timeout_seconds,
         api_style=model.api_style,
         custom_headers=model.custom_headers,
+        usage=_usage_context(model, "question_extract_text", job_id),
     )
     return _json_content(payload)
 
@@ -1131,6 +1149,7 @@ async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
         timeout_seconds=model.timeout_seconds,
         api_style=model.api_style,
         custom_headers=model.custom_headers,
+        usage=_usage_context(model, "question_extract_vision", getattr(job, "id", None)),
     )
     return _json_content(payload)
 

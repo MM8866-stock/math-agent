@@ -1,14 +1,38 @@
-"""模型用量解析与费用换算（纯函数，不含正文、密钥或原始 usage JSON）。"""
+"""模型用量解析、费用换算与调用明细写入。
+
+只保存整数计数与金额，绝不保存提示词、模型回复、密钥或 usage 原始 JSON。
+"""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.database import SyncSessionLocal
+from app.models.model_call_attempt import ModelCallAttempt
+from app.models.model_provider_model import ModelProviderModel
+
+logger = logging.getLogger(__name__)
 
 MICROS_PER_YUAN = 1_000_000
 MAX_PRICE_MICROS = 1_000_000_000  # 1000 元 / 百万 token
+PRODUCTION_CHAT_OPERATION = "production_chat"
+PRODUCTION_PURPOSES = (
+    "question_split",
+    "question_layout",
+    "question_extract_vision",
+    "question_extract_text",
+)
 _PRICE_PATTERN = re.compile(r"\d{1,4}(?:\.\d{1,6})?\Z")
+_SAFE_IDENTIFIER = re.compile(r"[a-z][a-z0-9_:-]{0,63}\Z")
+_MAX_DURATION_MS = 86_400_000
 
 
 @dataclass(frozen=True)
@@ -18,6 +42,32 @@ class UsageCounts:
     input: int | None = None
     output: int | None = None
     total: int | None = None
+
+
+@dataclass(frozen=True)
+class ChatUsageContext:
+    """一次生产对话调用的用量上下文：只有标识，没有提示词、回复或密钥。
+
+    同一次逻辑调用的多次重试共享同一个 `logical_call_id`，尝试序号由查询时按
+    `created_at` 计算。
+    """
+
+    purpose: str
+    provider_id: uuid.UUID | None = None
+    binding_id: uuid.UUID | None = None
+    revision_id: uuid.UUID | None = None
+    task_id: uuid.UUID | None = None
+    logical_call_id: uuid.UUID = field(default_factory=uuid.uuid4)
+
+    def __post_init__(self) -> None:
+        if self.purpose not in PRODUCTION_PURPOSES:
+            raise ValueError("chat usage purpose is invalid")
+        if not isinstance(self.logical_call_id, uuid.UUID):
+            raise ValueError("chat usage logical_call_id must be a UUID")
+        for name in ("provider_id", "binding_id", "revision_id", "task_id"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, uuid.UUID):
+                raise ValueError(f"chat usage {name} must be a UUID")
 
 
 def _count(value: object) -> int | None:
@@ -99,3 +149,127 @@ def parse_price(text: str | None) -> int | None:
     if not 0 <= micros <= MAX_PRICE_MICROS:
         raise ValueError("price is out of range")
     return micros
+
+
+def _current_prices(
+    db: Session, provider_id: uuid.UUID | None, model: str
+) -> tuple[int | None, int | None]:
+    """读取该服务商与模型当前的输入/输出单价；没有条目或未定价时返回空。"""
+
+    if provider_id is None:
+        return (None, None)
+    row = db.execute(
+        select(
+            ModelProviderModel.input_price_per_mtok_micros,
+            ModelProviderModel.output_price_per_mtok_micros,
+        ).where(
+            ModelProviderModel.provider_id == provider_id,
+            ModelProviderModel.model_id == model,
+        )
+    ).first()
+    if row is None:
+        return (None, None)
+    return (row[0], row[1])
+
+
+def _write_chat_attempt(
+    context: ChatUsageContext,
+    *,
+    model: str,
+    status: str,
+    duration_ms: int,
+    counts: UsageCounts,
+) -> None:
+    """在独立短事务里写一行调用明细，不进入导入任务的事务。"""
+
+    if not isinstance(context, ChatUsageContext):
+        raise ValueError("chat usage context is invalid")
+    if not isinstance(counts, UsageCounts):
+        raise ValueError("chat usage counts are invalid")
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or len(model) > 256
+        or any(not character.isprintable() for character in model)
+    ):
+        raise ValueError("chat usage model is invalid")
+    if _SAFE_IDENTIFIER.fullmatch(status) is None:
+        raise ValueError("chat usage status is invalid")
+    if isinstance(duration_ms, bool) or not isinstance(duration_ms, int):
+        raise ValueError("chat usage duration is invalid")
+    duration = min(_MAX_DURATION_MS, max(0, duration_ms))
+    with SyncSessionLocal() as db:
+        input_price, output_price = _current_prices(db, context.provider_id, model)
+        db.add(
+            ModelCallAttempt(
+                attempt_id=uuid.uuid4(),
+                logical_call_id=context.logical_call_id,
+                purpose=context.purpose,
+                binding_id=context.binding_id,
+                revision_id=context.revision_id,
+                model=model,
+                operation=PRODUCTION_CHAT_OPERATION,
+                status=status,
+                duration_ms=duration,
+                input_tokens=counts.input,
+                output_tokens=counts.output,
+                token_usage=counts.total,
+                usage_estimated=counts.total is None,
+                cost_micros=compute_cost_micros(
+                    counts.input, counts.output, input_price, output_price
+                ),
+                provider_id=context.provider_id,
+                task_id=context.task_id,
+            )
+        )
+        db.commit()
+
+
+def record_chat_attempt(
+    context: ChatUsageContext,
+    *,
+    model: str,
+    status: str,
+    duration_ms: int,
+    counts: UsageCounts | None = None,
+) -> None:
+    """记录一次真实 HTTP 尝试；任何失败只记一条不含正文的 warning。
+
+    统计是辅助信息：这里绝不外抛，避免因为写指标失败而让导入任务失败。
+    """
+
+    try:
+        _write_chat_attempt(
+            context,
+            model=model,
+            status=status,
+            duration_ms=duration_ms,
+            counts=counts if counts is not None else UsageCounts(),
+        )
+    except Exception as exc:
+        logger.warning("model usage record failed: %s", type(exc).__name__)
+
+
+async def record_chat_attempt_async(
+    context: ChatUsageContext | None,
+    *,
+    model: str,
+    status: str,
+    duration_ms: int,
+    counts: UsageCounts | None = None,
+) -> None:
+    """在事件循环里把写入放到线程执行，避免阻塞；失败同样只记 warning。"""
+
+    if context is None:
+        return
+    try:
+        await asyncio.to_thread(
+            record_chat_attempt,
+            context,
+            model=model,
+            status=status,
+            duration_ms=duration_ms,
+            counts=counts,
+        )
+    except Exception as exc:
+        logger.warning("model usage record failed: %s", type(exc).__name__)
