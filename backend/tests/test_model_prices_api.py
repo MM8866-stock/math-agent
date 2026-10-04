@@ -258,3 +258,22 @@ async def test_unknown_model_row_returns_404(client, db_session):
             select(AuditEvent).execution_options(populate_existing=True)
         )
     ).all() == []
+
+
+async def test_provider_list_exposes_configured_prices(client, db_session):
+    """改价后服务商列表的模型条目带出单价与改价时间，变更记录页签据此展示。"""
+
+    provider, row = await _seed_model(db_session)
+    response = await client.put(
+        f"/api/v1/settings/model-prices/{row.id}",
+        json={"input_price": "1", "output_price": "4"},
+    )
+    assert response.status_code == 200
+
+    listing = await client.get("/api/v1/settings/model-providers")
+    assert listing.status_code == 200
+    target = next(item for item in listing.json() if item["id"] == str(provider.id))
+    entry = next(model for model in target["models"] if model["id"] == MODEL)
+    assert entry["input_price"] == "1.0000"
+    assert entry["output_price"] == "4.0000"
+    assert entry["price_updated_at"] is not None

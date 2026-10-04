@@ -60,6 +60,7 @@ from app.services.settings.usage_accounting import (
     ChatUsageContext,
     UsageCounts,
     parse_usage,
+    format_price,
     record_chat_attempt_async,
 )
 from app.utils.errors import BusinessError, ErrorCode
@@ -1549,6 +1550,9 @@ def _model_response(row: ModelProviderModel, *, source: str | None = None) -> Mo
         available_for_subagents=row.available_for_subagents,
         capabilities=dict(row.capabilities or {}),
         source=source or row.source,
+        input_price=format_price(row.input_price_per_mtok_micros),
+        output_price=format_price(row.output_price_per_mtok_micros),
+        price_updated_at=row.price_updated_at,
     )
 
 

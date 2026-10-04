@@ -333,7 +333,8 @@ async def test_unpriced_model_reports_no_prices(client, db_session):
     )
     body = await _summary(client, window="today")
     assert body["summary"]["unpriced_calls"] == 1
-    assert body["summary"]["cost_micros"] == 0
+    # 未定价时费用留空，界面才能显示「未定价」而不是 0 元。
+    assert body["summary"]["cost_micros"] is None
     assert body["by_model"][0]["input_price"] is None
     assert body["by_model"][0]["output_price"] is None
 
@@ -454,7 +455,11 @@ async def test_empty_database_returns_empty_structure(client, db_session):
     """空库返回零值与空列表，不报错。"""
 
     summary = await _summary(client, window="7d")
-    assert summary["summary"] == {**{key: 0 for key in SUMMARY_KEYS}, "task_count": 0}
+    assert summary["summary"] == {
+        **{key: 0 for key in SUMMARY_KEYS - {"cost_micros"}},
+        "cost_micros": None,
+        "task_count": 0,
+    }
     assert len(summary["series"]) == 7
     assert all(item["calls"] == 0 for item in summary["series"])
     assert summary["by_purpose"] == []
