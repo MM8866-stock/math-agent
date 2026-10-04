@@ -52,17 +52,11 @@ export function PdfUploadForm({
     const droppedFile = e.dataTransfer.files?.[0]
     if (droppedFile) {
       onFileChange(droppedFile)
-      if (!paperTitle) {
-        onPaperTitleChange(droppedFile.name.replace(/\.pdf$/i, ''))
-      }
     }
   }
 
   const handleFileInputChange = (nextFile: File | null) => {
     onFileChange(nextFile)
-    if (nextFile && !paperTitle) {
-      onPaperTitleChange(nextFile.name.replace(/\.pdf$/i, ''))
-    }
   }
 
   return (
