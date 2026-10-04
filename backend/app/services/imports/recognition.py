@@ -408,7 +408,9 @@ async def _resolve_binding(
             return {**inherited, "requested_purpose": purpose, "shared_from": VISION_PURPOSE}, None
         if not explicit.is_enabled:
             return None, "专用配置已停用；请恢复配置或恢复继承"
-    binding = await _active_binding(db, purpose)
+        binding = explicit
+    else:
+        binding = await _active_binding(db, purpose)
     shared = False
     if binding is None:
         binding = await _active_binding(db, QUESTION_SPLIT_PURPOSE)
