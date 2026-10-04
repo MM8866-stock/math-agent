@@ -20,6 +20,8 @@ from app.models import (
 )
 from app.clients.split_constants import (
     LAYOUT_PURPOSE,
+    RECOGNITION_REVIEW_PURPOSES,
+    RECOGNITION_IMAGE_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
@@ -393,6 +395,20 @@ async def _resolve_binding(
 ) -> tuple[dict[str, object] | None, str | None]:
     """解析某一用途的可用绑定；缺专用绑定时退回当前启用的切题模型。"""
 
+    # 新用途动态继承视觉用途的有效配置，而不是直接退回切题用途。
+    # 显式绑定存在但不可用时必须报错，不可静默换模型。
+    if purpose in RECOGNITION_REVIEW_PURPOSES:
+        explicit = await db.scalar(select(ModelBinding).where(
+            ModelBinding.purpose == purpose,
+            ModelBinding.status == ModelBindingStatus.active,
+        ))
+        if explicit is None:
+            inherited, reason = await _resolve_binding(db, VISION_PURPOSE, images=images)
+            if inherited is None:
+                return None, reason
+            return {**inherited, "requested_purpose": purpose, "shared_from": VISION_PURPOSE}, None
+        if not explicit.is_enabled:
+            return None, "专用配置已停用；请恢复配置或恢复继承"
     binding = await _active_binding(db, purpose)
     shared = False
     if binding is None:
@@ -423,6 +439,18 @@ async def _resolve_binding(
         },
         None,
     )
+
+
+async def freeze_recognition_review(db: AsyncSession) -> dict[str, object]:
+    """解析并冻结新路线的有效用途；不在旧任务读取时补写。"""
+    bindings = {}
+    for purpose in RECOGNITION_REVIEW_PURPOSES:
+        binding = await _freeze_binding(db, purpose, images=purpose in RECOGNITION_IMAGE_PURPOSES)
+        if purpose in RECOGNITION_IMAGE_PURPOSES and binding.get("supports_images") is not True:
+            raise _recognition_unavailable(purpose, "必须支持图片")
+        bindings[purpose] = binding
+    bindings[TEXT_PURPOSE] = await _freeze_binding(db, TEXT_PURPOSE, images=False)
+    return {"schema": "recognition-review-v1", "bindings": bindings, "mineru_config": mineru_config_snapshot()}
 
 
 async def binding_images_ok(db: AsyncSession, binding) -> bool:
