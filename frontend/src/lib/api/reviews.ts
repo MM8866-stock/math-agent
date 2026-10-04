@@ -16,6 +16,15 @@ export async function getRecognitionReview(candidateId: string, signal?: AbortSi
   return data
 }
 
+/** 仅按候选归属读取已列入识别证据的图片。 */
+export async function getRecognitionReviewAsset(candidateId: string, artifactId: string, signal?: AbortSignal) {
+  const { data } = await api.get<Blob>(
+    `/question-candidates/${encodeURIComponent(candidateId)}/recognition-review/assets/${encodeURIComponent(artifactId)}`,
+    { signal, responseType: 'blob' },
+  )
+  return data
+}
+
 /** 获取候选项的原文对照数据（分块、配图与校验信息）。 */
 export async function getSourceComparison(candidateId: string, signal?: AbortSignal) {
   const { data } = await api.get<SourceComparisonDto>(
