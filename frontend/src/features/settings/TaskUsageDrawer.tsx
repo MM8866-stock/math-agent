@@ -14,6 +14,7 @@ import {
   formatCostOrPlaceholder,
   formatFullTokens,
   formatTokens,
+  isMetadataUsage,
   toUsagePurposeLabel,
   toUsageStatusView,
 } from '@/lib/view-models/usage'
@@ -58,6 +59,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
   }, [onClose])
 
   const task = detail?.task ?? null
+  const metadataTask = detail ? isMetadataUsage(detail.by_purpose) : false
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30" role="presentation">
@@ -72,7 +74,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
             <h2 id="task-usage-title" className="text-lg font-semibold text-slate-950">
               {task ? task.title : '任务用量明细'}
             </h2>
-            <p className="mt-1 text-xs text-slate-500">{taskId}</p>
+            <p className="mt-1 break-all text-xs text-slate-500">{metadataTask ? '分析运行 ID：' : '任务 ID：'}{taskId}</p>
           </div>
           <button
             ref={closeRef}
@@ -115,7 +117,9 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
               </div>
             </dl>
 
-            {task.task_exists ? (
+            {task.task_exists && metadataTask ? (
+              <p className="mt-3 text-sm text-slate-600">题目元数据分析用量，按上方题号与分析运行 ID 追溯。</p>
+            ) : task.task_exists ? (
               <p className="mt-3">
                 <a
                   href={`/imports?job=${encodeURIComponent(task.task_id)}`}
@@ -125,7 +129,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
                 </a>
               </p>
             ) : (
-              <p className="mt-3 text-sm text-slate-500">该导入任务已被删除，用量记录仍然保留。</p>
+              <p className="mt-3 text-sm text-slate-500">该任务已被删除，用量记录仍然保留。</p>
             )}
 
             <section aria-label="按用途小计" className="mt-6 rounded-xl border border-slate-200 p-4">

@@ -252,7 +252,7 @@ export function UsageTab() {
               <p className="mt-1 text-xs text-red-700">失败 {formatFullTokens(totals.failed_calls)} 次</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <dt className="text-xs text-slate-500">导入任务</dt>
+              <dt className="text-xs text-slate-500">模型任务</dt>
               <dd className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{formatFullTokens(tasks?.total ?? 0)}</dd>
               <p className="mt-1 text-xs text-slate-500">有模型调用的任务</p>
             </div>
@@ -347,9 +347,9 @@ export function UsageTab() {
             </section>
           </div>
 
-          <section aria-label="导入任务" className="rounded-xl border border-slate-200 bg-white p-4">
+          <section aria-label="模型任务" className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-base font-semibold text-slate-950">导入任务</h3>
+              <h3 className="text-base font-semibold text-slate-950">模型任务（导入 / 元数据分析）</h3>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-500">排序</span>
                 <div className="inline-flex overflow-hidden rounded-lg border border-slate-200" role="group" aria-label="任务排序">

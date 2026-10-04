@@ -135,6 +135,28 @@ beforeEach(() => {
 })
 
 describe('UsageTab', () => {
+  it.each([true, false])('traces metadata runs without an import link (exists=%s)', async (exists) => {
+    const user = userEvent.setup()
+    const metadataTask = { ...task, task_id: 'metadata-run-1', title: exists ? '题目 12 的元数据分析' : '已删除的任务', task_exists: exists, cost_micros: null }
+    const purposes = ['metadata_analyze', 'metadata_review'].map((purpose) => ({ ...summary.by_purpose[0], purpose, cost_micros: null }))
+    server.use(
+      http.get(`${BASE}/settings/model-usage/tasks`, () => HttpResponse.json({ ...taskPage, items: [metadataTask] })),
+      http.get(`${BASE}/settings/model-usage/tasks/metadata-run-1`, () => HttpResponse.json({
+        task: metadataTask, by_purpose: purposes, calls: [], truncated: false,
+      })),
+    )
+    render(<UsageTab />)
+    await user.click(await screen.findByRole('button', { name: metadataTask.title }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText('分析运行 ID：metadata-run-1')).toBeVisible()
+    expect(within(dialog).getByText('元数据分析模型')).toBeVisible()
+    expect(within(dialog).getByText('元数据复核模型')).toBeVisible()
+    expect(within(dialog).getAllByText('未定价')).toHaveLength(3)
+    expect(within(dialog).queryByText('¥0.0000')).toBeNull()
+    expect(within(dialog).queryByRole('link', { name: /导入中心/ })).toBeNull()
+    if (!exists) expect(within(dialog).getByText('该任务已被删除，用量记录仍然保留。')).toBeVisible()
+  })
+
   it('shows totals, groups and tasks, then reloads with the chosen window and sort', async () => {
     const user = userEvent.setup()
     render(<UsageTab />)

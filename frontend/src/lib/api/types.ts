@@ -707,12 +707,18 @@ export interface QuestionSplitParametersDto {
   api_path: string
 }
 
+/** 元数据用途沿用 chat 参数，但固定结构化输出与独立提示词版本。 */
+export interface MetadataParametersDto extends Omit<QuestionSplitParametersDto, 'response_format' | 'prompt_version'> {
+  response_format: 'json_object'
+  prompt_version: 'metadata-v1'
+}
+
 export interface ModelBindingDto {
   id: UUID
   purpose: string
   provider_id: UUID
   model_name: string
-  parameters: EmbeddingParametersDto | QuestionSplitParametersDto
+  parameters: EmbeddingParametersDto | QuestionSplitParametersDto | MetadataParametersDto
   config_version: number
   status: string
   namespace_state: 'trusted' | 'quarantined'
@@ -727,8 +733,10 @@ export type RegionPurpose =
   | 'question_extract_vision'
   | 'question_extract_text'
 
-/** 所有走对话补全、共用同一套参数契约的用途：切题与裁剪三用途。 */
-export type ChatBindingPurpose = 'question_split' | RegionPurpose
+export type MetadataPurpose = 'metadata_analyze' | 'metadata_review'
+
+/** 生产对话补全用途；元数据用途不回退到切题绑定。 */
+export type ChatBindingPurpose = 'question_split' | RegionPurpose | MetadataPurpose
 
 export interface ModelBindingPurposeDto {
   purpose: string
@@ -826,7 +834,7 @@ export interface ModelUsageSummaryDto {
   by_model: ModelUsageModelDto[]
 }
 
-/** 导入任务维度的用量汇总；任务已删除时只保留用量，`task_exists` 为 false。 */
+/** 导入或元数据 run 的用量汇总；元数据标题含题号，task_id 为 run ID。 */
 export interface ModelUsageTaskDto {
   task_id: UUID
   title: string
