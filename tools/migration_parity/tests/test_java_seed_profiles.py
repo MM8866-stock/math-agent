@@ -156,7 +156,8 @@ class ProvisionProfileTests(unittest.TestCase):
                 'GRANT UPDATE ON TABLE public.papers TO parity_java_app',
                 'GRANT UPDATE ON TABLE public.questions TO parity_java_app',
                 'GRANT UPDATE ON TABLE public.model_purpose_controls TO parity_java_app',
-                'GRANT UPDATE ON TABLE public.processing_artifacts TO parity_java_app']
+                'GRANT UPDATE ON TABLE public.processing_artifacts TO parity_java_app',
+                'GRANT UPDATE ON TABLE public.review_policies TO parity_java_app']
 
     def test_read_only_role_stays_select_only_and_unchanged(self):
         """只读角色走与 papers 集逐字相同的加固，且只拿到 SELECT。"""

@@ -212,7 +212,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 # S2-03 编辑再锁 `model_purpose_controls`（用途控制）与 `processing_artifacts`（配图校验）。
 # PostgreSQL 的 `SELECT … FOR UPDATE` 需要目标表的 UPDATE 权限，因此这些表都必须有 UPDATE。
 APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
-                           'processing_artifacts')
+                           'processing_artifacts', 'review_policies')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies')
@@ -381,7 +381,7 @@ import json, sys
 sys.path.insert(0, '/workspace')
 from pathlib import Path
 import psycopg2
-from tools.migration_parity import questions_seed, review_seed
+from tools.migration_parity import policy_seed, questions_seed, review_seed
 password = json.load(sys.stdin)['password']
 connection = psycopg2.connect(host='pg', dbname='questionbank_java_test', user='test_java', password=password)
 connection.autocommit = True
@@ -389,7 +389,8 @@ with connection.cursor() as cursor:
     cursor.execute('SELECT current_database(), current_user')
     assert cursor.fetchone() == ('questionbank_java_test', 'test_java')
     tables = list(dict.fromkeys(questions_seed.EMPTY_TABLES + questions_seed.SIDE_EFFECT_TABLES
-                                + review_seed.EMPTY_TABLES + review_seed.SIDE_EFFECT_TABLES))
+                                + review_seed.EMPTY_TABLES + review_seed.SIDE_EFFECT_TABLES
+                                + policy_seed.EMPTY_TABLES))
     cursor.execute('TRUNCATE TABLE ' + ', '.join(tables) + ' RESTART IDENTITY CASCADE')
     cursor.execute(review_seed.RESET_CONTROLS_SQL)
 connection.close()
