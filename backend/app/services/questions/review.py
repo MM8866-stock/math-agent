@@ -250,6 +250,16 @@ async def approve_candidate(
             import_job_id=candidate.import_job_id,
         )
         _copy_candidate_content(candidate, existing, figures=figures)
+        if content_changed:
+            # 正式题内容被候选题内容覆盖：旧的分析结果与投影必须失效（局部导入避免模块环）。
+            from app.services.metadata.application import mark_metadata_stale
+
+            await mark_metadata_stale(
+                db,
+                question=existing,
+                reason="candidate_approved_content_changed",
+                actor=identity,
+            )
         await replace_question_figure_references(
             db,
             question_id=existing.id,

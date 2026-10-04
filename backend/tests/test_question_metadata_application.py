@@ -1,0 +1,509 @@
+"""B2 元数据应用层：快照语义、人工替换、legacy 兼容写入与读取视图。
+
+复用 test_question_metadata_concurrency 的测试数据构造函数，全部落在 questionbank_test。
+"""
+
+import uuid
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from app.models.question_metadata import (
+    QuestionMetadataAssessment,
+    QuestionMetadataDecision,
+)
+from app.services.metadata import budget, jobs, queries
+from app.services.metadata.application import apply_decision, save_model_assessment
+from app.services.metadata.snapshot import build_question_snapshot
+from app.services.questions.editing import update_question
+from app.utils.errors import BusinessError, ErrorCode
+from tests.test_question_metadata_concurrency import (
+    KNOWLEDGE_ENTRY,
+    OPERATOR,
+    OTHER_SCOPE,
+    SCOPE,
+    claimed_run,
+    dimension_levels,
+    enable_metadata,
+    make_question,
+    seed_rubric,
+    seed_taxonomy,
+    start_run,
+)
+
+SECOND_ENTRY = {
+    "stable_id": "hs.method.substitution",
+    "category": "method",
+    "role": "auxiliary",
+    "evidence": [{"type": "derived", "ref": "step-1"}],
+}
+
+
+async def test_snapshot_hash_ignores_version_and_metadata_pointers(
+    monkeypatch, db_session
+):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+
+    before = await build_question_snapshot(db_session, question, course_scope=SCOPE)
+    run, claim = await claimed_run(db_session, question)
+    saved = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+    )
+    await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="knowledge",
+        action="confirm",
+        question_version=question.version,
+        assessment_id=saved.assessment.id,
+    )
+    # 元数据确认递增了题目版本，但快照只取决于内容与课程范围。
+    assert question.version > run.question_version
+    after = await build_question_snapshot(db_session, question, course_scope=SCOPE)
+    assert after.input_hash == before.input_hash
+    assert after.payload["question_id"] == str(question.id)
+
+    await update_question(
+        db_session,
+        question=question,
+        values={"solution_text": "改过的解析"},
+        identity=OPERATOR,
+    )
+    changed = await build_question_snapshot(db_session, question, course_scope=SCOPE)
+    assert changed.input_hash != before.input_hash
+    other_scope = await build_question_snapshot(
+        db_session, question, course_scope=OTHER_SCOPE
+    )
+    assert other_scope.input_hash != changed.input_hash
+    assert other_scope.payload["course_scope"] == OTHER_SCOPE
+
+
+async def test_model_result_with_changed_input_is_not_adopted(monkeypatch, db_session):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+    run, claim = await claimed_run(db_session, question)
+
+    await update_question(
+        db_session,
+        question=question,
+        values={"stem_text": "分析之后题干被改过"},
+        identity=OPERATOR,
+    )
+    saved = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+    )
+    # 过期任务保存历史结果，但不得更新当前指针。
+    assert saved.stale is True and saved.adopted is False
+    assert question.current_knowledge_assessment_id is None
+    assert question.knowledge_applicability == "stale"
+    history = await queries.assessment_history(db_session, question.id)
+    assert len(history) == 1 and history[0]["id"] == saved.assessment.id
+
+
+async def test_replace_knowledge_writes_fixed_projection_and_validates_ids(
+    monkeypatch, db_session
+):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+    await start_run(db_session, question)
+
+    result = await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="knowledge",
+        action="replace",
+        question_version=question.version,
+        reason="按目录修正",
+        knowledge_entries=[KNOWLEDGE_ENTRY, SECOND_ENTRY],
+    )
+    assert result.review_status == "confirmed"
+    assert result.decision.action == "replace"
+    assert result.decision.reason == "按目录修正"
+    assessment = result.assessment
+    assert assessment.source == "manual" and assessment.run_id is None
+    assert assessment.input_hash is not None
+    assert assessment.taxonomy_version_id == taxonomy.id
+
+    projection = question.knowledge_points
+    assert projection["schema_version"] == 1
+    assert projection["taxonomy_version"] == taxonomy.version_key
+    assert projection["assessment_id"] == str(assessment.id)
+    assert projection["source"] == "manual"
+    assert [entry["stable_id"] for entry in projection["entries"]] == [
+        "hs.function.definition",
+        "hs.method.substitution",
+    ]
+    # 类别以已发布目录为准，而不是请求里的自由文本。
+    assert projection["entries"][1]["category"] == "method"
+    assert projection["entries"][0]["role"] == "core"
+
+    invalid_entries = (
+        [{"stable_id": "hs.does_not_exist", "role": "core"}],
+        [{"stable_id": "hs.function.definition", "category": "method", "role": "core"}],
+        [{"stable_id": "hs.function.definition", "role": "unknown_role"}],
+        [{"stable_id": "hs.method.substitution", "role": "auxiliary"}],
+    )
+    for entries in invalid_entries:
+        with pytest.raises(BusinessError) as caught:
+            await apply_decision(
+                db_session,
+                question=question,
+                identity=OPERATOR,
+                dimension="knowledge",
+                action="replace",
+                question_version=question.version,
+                reason="重试",
+                knowledge_entries=entries,
+            )
+        assert caught.value.code is ErrorCode.METADATA_CATALOG_INVALID
+
+    with pytest.raises(BusinessError) as caught:
+        await apply_decision(
+            db_session,
+            question=question,
+            identity=OPERATOR,
+            dimension="knowledge",
+            action="replace",
+            question_version=question.version,
+            knowledge_entries=[KNOWLEDGE_ENTRY],
+        )
+    assert caught.value.code is ErrorCode.VALIDATION_ERROR  # 替换必须给出理由
+
+
+async def test_replace_difficulty_recomputes_without_label_when_uncalibrated(
+    monkeypatch, db_session
+):
+    enable_metadata(monkeypatch)
+    rubric = await seed_rubric(db_session)
+    question = await make_question(db_session)
+    await start_run(db_session, question)
+
+    result = await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="difficulty",
+        action="replace",
+        question_version=question.version,
+        reason="按八维细则修正",
+        difficulty_levels=dimension_levels("L2"),
+    )
+    assessment = result.assessment
+    assert assessment.source == "manual"
+    assert assessment.calibration_status == "uncalibrated"
+    assert assessment.difficulty_total_score == Decimal(50)
+    assert assessment.difficulty_final_score == 50
+    assert assessment.difficulty_label is None
+    assert assessment.rubric_version_id == rubric.id
+    assert {
+        item["level"] for item in assessment.computed_result["difficulty"]["dimensions"]
+    } == {"L2"}
+    # 后端重算的分数写进兼容投影，未校准规则不产出正式标签。
+    assert question.difficulty_score == 50
+    assert question.difficulty_label is None
+    assert question.difficulty_rubric_id == rubric.id
+
+    # uncertain 维度不产生总分，也不写整数投影。
+    levels = dimension_levels("L2")
+    levels["reasoning_depth"] = {"uncertain": True, "evidence_ref": "step-2"}
+    second = await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="difficulty",
+        action="replace",
+        question_version=question.version,
+        reason="复核后仍有不确定项",
+        difficulty_levels=levels,
+    )
+    assert second.assessment.difficulty_total_score is None
+    assert second.assessment.difficulty_final_score is None
+    assert question.difficulty_score is None
+    assert question.difficulty_label is None
+
+
+async def test_legacy_patch_write_creates_record_and_is_rejected_after_confirm(
+    monkeypatch, db_session
+):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+
+    _, vector_changed = await update_question(
+        db_session,
+        question=question,
+        values={
+            "knowledge_points": [{"tag": "旧标签"}],
+            "difficulty_score": 5,
+            "difficulty_label": "易",
+        },
+        identity=OPERATOR,
+    )
+    assert vector_changed is False
+    # 旧字段仍可写入并保留请求值，但只落成 legacy 记录，不标 confirmed。
+    assert question.knowledge_points == [{"tag": "旧标签"}]
+    assert question.difficulty_score == 5
+    assert question.difficulty_label == "易"
+    assert question.knowledge_review_status == "needs_review"
+    assert question.difficulty_review_status == "needs_review"
+    assert question.difficulty_rubric_id is None
+    legacy = await db_session.scalar(
+        select(QuestionMetadataAssessment).where(
+            QuestionMetadataAssessment.question_id == question.id,
+            QuestionMetadataAssessment.source == "legacy",
+        )
+    )
+    assert legacy is not None
+    assert legacy.knowledge_result == [{"tag": "旧标签"}]
+    assert legacy.difficulty_final_score == 5
+    assert question.current_knowledge_assessment_id == legacy.id
+
+    # legacy 记录不能直接确认，必须按目录修正。
+    with pytest.raises(BusinessError) as caught:
+        await apply_decision(
+            db_session,
+            question=question,
+            identity=OPERATOR,
+            dimension="knowledge",
+            action="confirm",
+            question_version=question.version,
+            assessment_id=legacy.id,
+        )
+    assert caught.value.code is ErrorCode.METADATA_LEGACY_WRITE_REJECTED
+
+    # 该维度人工确认后，旧字段写入被整体拒绝，且不留下部分写入。
+    run = await start_run(db_session, question)
+    claim = await jobs.claim_run(db_session, worker_id="worker-1", run_id=run.id)
+    assert claim is not None
+    saved = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+    )
+    await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="knowledge",
+        action="confirm",
+        question_version=question.version,
+        assessment_id=saved.assessment.id,
+    )
+    original_stem = question.stem_text
+    with pytest.raises(BusinessError) as caught:
+        await update_question(
+            db_session,
+            question=question,
+            values={"knowledge_points": [{"tag": "再改"}], "stem_text": "不该被写入"},
+            identity=OPERATOR,
+        )
+    assert caught.value.code is ErrorCode.METADATA_LEGACY_WRITE_REJECTED
+    assert question.stem_text == original_stem
+    assert question.knowledge_points["entries"][0]["stable_id"] == "hs.function.definition"
+
+
+async def test_stale_legacy_projection_is_preserved_before_clear(
+    monkeypatch, db_session
+):
+    enable_metadata(monkeypatch)
+    question = await make_question(
+        db_session,
+        knowledge_points=[{"tag": "历史标签"}],
+        difficulty_score=7,
+        difficulty_label="中",
+    )
+    await start_run(db_session, question)
+
+    await update_question(
+        db_session,
+        question=question,
+        values={"stem_text": "内容变了"},
+        identity=OPERATOR,
+    )
+    assert question.knowledge_applicability == "stale"
+    assert question.difficulty_applicability == "stale"
+    assert question.knowledge_points is None
+    assert question.difficulty_score is None
+    assert question.difficulty_label is None
+    legacy = (
+        await db_session.scalars(
+            select(QuestionMetadataAssessment).where(
+                QuestionMetadataAssessment.question_id == question.id,
+                QuestionMetadataAssessment.source == "legacy",
+            )
+        )
+    ).all()
+    assert len(legacy) == 1
+    assert legacy[0].knowledge_result == [{"tag": "历史标签"}]
+    assert legacy[0].difficulty_final_score == 7
+    assert legacy[0].difficulty_label == "中"
+    assert question.current_knowledge_assessment_id == legacy[0].id
+    assert question.current_difficulty_assessment_id == legacy[0].id
+
+    # 再改一次不会重复生成 legacy 记录。
+    await update_question(
+        db_session,
+        question=question,
+        values={"stem_text": "又变了"},
+        identity=OPERATOR,
+    )
+    assert len(await queries.assessment_history(db_session, question.id)) == 1
+
+
+async def test_skip_keeps_projection_and_marks_skipped(monkeypatch, db_session):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+    run, claim = await claimed_run(db_session, question)
+    saved = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+    )
+
+    result = await apply_decision(
+        db_session,
+        question=question,
+        identity=OPERATOR,
+        dimension="knowledge",
+        action="skip",
+        question_version=question.version,
+        assessment_id=saved.assessment.id,
+        reason="本轮不采用",
+    )
+    assert result.review_status == "skipped"
+    assert question.knowledge_review_status == "skipped"
+    assert question.knowledge_points is None
+    assert question.current_knowledge_assessment_id == saved.assessment.id
+    assert (
+        await db_session.scalar(
+            select(QuestionMetadataDecision).where(
+                QuestionMetadataDecision.question_id == question.id
+            )
+        )
+    ).action == "skip"
+
+
+async def test_metadata_view_reports_applicability_and_run(monkeypatch, db_session):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session)
+
+    empty = await queries.question_metadata_view(db_session, question.id)
+    assert empty["has_metadata"] is False and empty["legacy"] is False
+    assert empty["latest_run"] is None
+    assert empty["dimensions"]["knowledge"]["applicability"] is None
+
+    run, claim = await claimed_run(db_session, question)
+    saved = await save_model_assessment(
+        db_session,
+        run=run,
+        knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        taxonomy_version_id=taxonomy.id,
+    )
+    view = await queries.question_metadata_view(db_session, question.id)
+    assert view["latest_run"]["status"] == "running"
+    assert view["latest_run"]["course_scope"] == SCOPE
+    assert view["dimensions"]["knowledge"]["review_status"] == "suggested"
+    assert view["dimensions"]["knowledge"]["applicability"] == "current"
+    assert view["dimensions"]["knowledge"]["legacy"] is False
+    assert (
+        view["dimensions"]["knowledge"]["current_assessment"]["id"]
+        == saved.assessment.id
+    )
+    assert (
+        view["dimensions"]["knowledge"]["entries"][0]["stable_id"]
+        == "hs.function.definition"
+    )
+    # 未确认前不写兼容投影，stale 后也不再返回旧投影。
+    assert view["projection"]["knowledge_points"] is None
+
+    await update_question(
+        db_session,
+        question=question,
+        values={"stem_text": "换成另一道题"},
+        identity=OPERATOR,
+    )
+    stale_view = await queries.question_metadata_view(db_session, question.id)
+    assert stale_view["dimensions"]["knowledge"]["stale"] is True
+    assert stale_view["dimensions"]["knowledge"]["applicability"] == "stale"
+    assert "knowledge_points" not in stale_view["projection"]
+    assert (
+        len(await queries.assessment_history(db_session, question.id)) == 1
+    )
+    assert await queries.question_metadata_view(db_session, uuid.uuid4()) is None
+
+
+async def test_run_creation_validates_scope_and_question(monkeypatch, db_session):
+    enable_metadata(monkeypatch)
+    physics = await make_question(db_session, subject="物理")
+    with pytest.raises(BusinessError) as caught:
+        await jobs.create_run(
+            db_session,
+            question=physics,
+            question_version=physics.version,
+            course_scope=SCOPE,
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert caught.value.code is ErrorCode.METADATA_SCOPE_UNSUPPORTED
+
+    junior = await make_question(db_session, stage="初中")
+    with pytest.raises(BusinessError) as caught:
+        await jobs.create_run(
+            db_session,
+            question=junior,
+            question_version=junior.version,
+            course_scope=SCOPE,
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert caught.value.code is ErrorCode.METADATA_SCOPE_UNSUPPORTED
+
+    question = await make_question(db_session)
+    with pytest.raises(BusinessError) as caught:
+        await jobs.create_run(
+            db_session,
+            question=question,
+            question_version=question.version,
+            course_scope="hs_unknown",
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert caught.value.code is ErrorCode.METADATA_SCOPE_UNSUPPORTED
+
+    with pytest.raises(BusinessError) as caught:
+        await jobs.create_run(
+            db_session,
+            question=question,
+            question_version=question.version + 5,
+            course_scope=SCOPE,
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert caught.value.code is ErrorCode.VERSION_CONFLICT
+
+
+async def test_feature_switch_blocks_new_runs(db_session):
+    question = await make_question(db_session)
+    with pytest.raises(BusinessError) as caught:
+        await jobs.create_run(
+            db_session,
+            question=question,
+            question_version=question.version,
+            course_scope=SCOPE,
+            idempotency_key=uuid.uuid4().hex,
+        )
+    assert caught.value.code is ErrorCode.METADATA_CONFIG_DISABLED
+    assert await budget.expire_stale_reservations(db_session) == 0

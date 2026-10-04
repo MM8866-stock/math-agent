@@ -21,6 +21,9 @@ class QuestionPatch(BaseModel):
     subject: str | None = Field(default=None, max_length=64)
     stage: str | None = Field(default=None, max_length=64)
     grade: str | None = Field(default=None, max_length=64)
+    # 兼容字段（已弃用）：knowledge_points／difficulty_score／difficulty_label 的写入统一
+    # 转成 legacy 记录并保留原请求值，不再直接覆盖兼容投影；该维度已有人工确认时会被
+    # 拒绝（METADATA_LEGACY_WRITE_REJECTED）。新代码请使用元数据决策接口。
     knowledge_points: Any | None = None
     difficulty_score: int | None = None
     difficulty_label: str | None = Field(default=None, max_length=64)

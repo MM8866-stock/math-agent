@@ -111,6 +111,14 @@ async def replace_question_figure_references(
         )
     )
     db.add_all(_reference_rows(question_id, figures))
+    # 附图属于分析输入：替换成功后旧评估必须失效（局部导入避免模块环）。
+    from app.services.metadata.application import mark_metadata_stale
+
+    question = await db.get(Question, question_id)
+    if question is not None:
+        await mark_metadata_stale(
+            db, question=question, reason="question_figures_replaced"
+        )
     await db.flush()
 
 
