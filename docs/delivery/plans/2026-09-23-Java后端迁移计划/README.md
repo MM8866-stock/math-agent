@@ -159,7 +159,53 @@ export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
 
 文档完成不等于42个任务完成：当前 S1-01～S1-06、S2-01、S2-02 已验收，S2-03 两个切片已取得隔离红/绿证据（S2-03.5 parity 受阻），其余 checkbox 保持未执行，只有取得对应证据后才能更新。
 
-### 6.1 S2-03.5 的受阻原因与恢复入口（2026-10-05）
+### 6.1 S2-04 的续跑入口（2026-10-05）
+
+S2-04.1 与 S2-04.2 已完成并提交，S2-04.3 的 Java 实现未开工。
+
+**已完成**
+- `fixtures/stage2-review-write.json`（由读取夹具派生，含 legacy 待审 / MinerU 初始 / 重解析 /
+  已取消任务 / 历史结果 / 已取代 / 他人创建 / 重复关联 / 已批准九类候选），profile
+  `stage2-review-write-v1` 已在全部 dispatch 表接线（提交 `dfd173e`、`4e50136`）。
+- `requests/stage2-review-write.json` 11 个 case + scope（`reviews-04/05/07/08`，
+  `targets=["python"]`，`claims_full_dual=false`）；工具测试 511 项全绿。
+- `CandidateReviewIT` 8 项；**红灯已取**：8/8 失败、全部 403 `ACCESS_DENIED`
+  （写方法未在 `SecurityConfig` 放行），原始报告在
+  `docs/delivery/reports/evidence/2026-10-05-S2-04-IT-red/`（提交 `2220a02`）。
+
+**夹具里的候选 ID（IT 与套件都用这些）**
+| 别名 | ID 尾号 | 前态 |
+|---|---|---|
+| LEGACY | `…0101` | legacy 待审，无 MinerU 证据（走普通批准路径） |
+| MINERU | `…0102` | MinerU 初始候选，创建者可见；`bundle_hash=1×64`、`content_hash=2×64`、`region_revision=bound=4` |
+| LINKED | `…0108`→ 实际为 `…0110` | 已关联暂定正式题（关系 `7c…102` → 题 `3c…106`，provisional v1） |
+| OTHER | `…0107` | 他人创建（`user` 得 403） |
+| CANCELLED | `…0104` | 所属任务已取消（422 `DRAFT_NOT_PUBLISHABLE`） |
+| 目标正式题 | `3c…101` | 重复关联目标 |
+
+**四个 B 入口与请求体**
+```
+PATCH  /api/v1/question-candidates/{id}                 CandidatePatch（version + question_type/stem_text/options_json/answer_text/solution_text/formulas/figures）
+POST   /api/v1/question-candidates/{id}/approve         ReviewAction（version, question_version?, bundle_hash?, content_hash?）
+POST   /api/v1/question-candidates/{id}/link-duplicate  DuplicateLink（+ question_id）
+POST   /api/v1/question-candidates/{id}/reject          RejectCandidate（+ reason，默认 "" 上限 4000）
+```
+
+**下一步**
+1. 读 `backend/app/services/questions/review.py`（700 行）的
+   `candidate_for_mutation`/`update_candidate`/`approve_candidate`/`link_duplicate`/`reject_candidate`/
+   `append_review_audit` 与 `_copy_candidate_content`/`_approve_mineru_candidate`/`_link_mineru_duplicate`/
+   `_reject_mineru_candidate`，以及 `publishing.py`(355) 与 `source_review.py`(1008) 的 hash/人工证据规则。
+   已核实 `candidate_for_mutation` 的顺序：取候选 → 锁 `import_jobs` → `authorize_review_candidate`
+   （未发布材料走 `assert_mineru_actor`，取消任务抛 422）→ 锁 `papers` → 历史结果抛 422 → 再取候选加锁。
+   `assert_version` 的消息是 `Question candidate version conflict`。
+2. 新建 `CandidateReviewService` / `domain/PublicationRules` / `persistence/PublicationRepository`，
+   扩展 `ReviewController`/DTO，复用 `ReviewVisibility`。
+3. `SecurityConfig` 放行 `PATCH`/`POST` 到 `/api/v1/question-candidates/**`（当前只放行 GET，
+   这是红灯 403 的直接原因）。
+4. 绿灯后按 §4 的清单提交，再补 S2-04.5 的 parity 对照。
+
+### 6.2 S2-03.5 的受阻原因与恢复入口（2026-10-05）
 
 - **受阻**：parity 工具把宿主端口 **18000** 写死在 `compose.parity.yml`，同一时刻只能有一套 parity runtime。
   当前另有一套 parity runtime（`mathagent-parity-817a688a7fc9`，非本会话创建）在运行并占用 18000，
