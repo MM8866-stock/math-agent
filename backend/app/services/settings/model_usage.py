@@ -37,7 +37,8 @@ MAX_PAGE_SIZE = 100
 DETAIL_ROW_LIMIT = 1000
 _MONTH_SERIES_THRESHOLD = timedelta(days=60)
 _TEST_OPERATIONS = ("provider_test", "binding_test")
-CONNECTION_TEST_PURPOSE = "connection_test"
+CONNECTION_TEST_PURPOSE = "tests"
+_DELETED_TASK_TITLE = "已删除的任务"
 _DELETED_PROVIDER_NAME = "已删除的服务商"
 _STATUS_LABELS = {
     "succeeded": "succeeded",
@@ -288,12 +289,20 @@ def _task_statement(conditions):
 
 
 def _task_item(row) -> dict:
-    """任务行：标题优先来源标题，其次导入文件名，最后组卷网来源地址。"""
+    """任务行：标题优先来源标题，其次导入文件名，最后组卷网来源地址。
 
+    任务已删除时不再有标题可用，直接给出界面文案，调用方不需要再判空。
+    """
+
+    exists = row.status is not None
     return {
         "task_id": row.task_id,
-        "title": row.source_title or row.paper_title or row.source_url,
-        "task_exists": row.status is not None,
+        "title": (
+            row.source_title or row.paper_title or row.source_url
+            if exists
+            else _DELETED_TASK_TITLE
+        ),
+        "task_exists": exists,
         "status": row.status.value if row.status is not None else None,
         "calls": row.calls,
         "failed_calls": row.failed_calls,
@@ -558,7 +567,7 @@ async def get_usage_task_detail(
                 partition_by=a.logical_call_id,
                 order_by=(a.created_at, a.attempt_id),
             )
-            .label("attempt_no")
+            .label("attempt")
         )
         call_rows = (
             await db.execute(
@@ -573,19 +582,35 @@ async def get_usage_task_detail(
             ErrorCode.CONFIG_UNAVAILABLE, "Model usage is temporarily unavailable"
         ) from None
     truncated = len(call_rows) > DETAIL_ROW_LIMIT
-    item = _task_item(summary_row) if summary_row is not None else None
+    task = (
+        _task_item(summary_row)
+        if summary_row is not None
+        else {
+            "task_id": task_id,
+            "title": _DELETED_TASK_TITLE,
+            "task_exists": False,
+            "status": None,
+            "calls": 0,
+            "failed_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cost_micros": 0,
+            "unknown_usage_calls": 0,
+            "first_call_at": None,
+            "last_call_at": None,
+        }
+    )
     return {
-        "task_id": task_id,
-        "title": item["title"] if item is not None else None,
-        "task_exists": bool(item and item["task_exists"]),
-        "status": item["status"] if item is not None else None,
+        "task": task,
         "truncated": truncated,
-        "summary": _summary_item(summary_row) if summary_row is not None else None,
         "by_purpose": [
             {"purpose": row.purpose, **_purpose_item(row)} for row in purpose_rows
         ],
         "calls": [
             {
+                "attempt_id": attempt.attempt_id,
+                "logical_call_id": attempt.logical_call_id,
                 "created_at": attempt.created_at,
                 "purpose": (
                     CONNECTION_TEST_PURPOSE
@@ -594,7 +619,7 @@ async def get_usage_task_detail(
                 ),
                 "model": attempt.model,
                 "status": _status_label(attempt.status),
-                "attempt_no": number,
+                "attempt": number,
                 "duration_ms": attempt.duration_ms,
                 "input_tokens": attempt.input_tokens,
                 "output_tokens": attempt.output_tokens,

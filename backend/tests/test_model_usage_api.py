@@ -73,7 +73,9 @@ CALL_KEYS = {
     "purpose",
     "model",
     "status",
-    "attempt_no",
+    "attempt_id",
+    "logical_call_id",
+    "attempt",
     "duration_ms",
     "input_tokens",
     "output_tokens",
@@ -438,14 +440,14 @@ async def test_all_window_sees_old_tasks_and_deleted_tasks_keep_usage(client, db
         item for item in everything["items"] if item["task_id"] == str(deleted_task_id)
     )
     assert deleted["task_exists"] is False
-    assert deleted["title"] is None
+    assert deleted["title"] == "已删除的任务"
     assert deleted["calls"] == 1
     assert deleted["total_tokens"] == 1500
 
     detail = await client.get(f"/api/v1/settings/model-usage/tasks/{deleted_task_id}")
     assert detail.status_code == 200
-    assert detail.json()["task_exists"] is False
-    assert detail.json()["summary"]["calls"] == 1
+    assert detail.json()["task"]["task_exists"] is False
+    assert detail.json()["task"]["calls"] == 1
 
 
 async def test_empty_database_returns_empty_structure(client, db_session):
@@ -470,7 +472,8 @@ async def test_empty_database_returns_empty_structure(client, db_session):
     detail = await client.get(f"/api/v1/settings/model-usage/tasks/{uuid.uuid4()}")
     assert detail.status_code == 200
     body = detail.json()
-    assert body["summary"] is None
+    assert body["task"]["task_exists"] is False
+    assert body["task"]["title"] == "已删除的任务"
     assert body["calls"] == []
     assert body["by_purpose"] == []
     assert body["truncated"] is False
@@ -499,7 +502,7 @@ async def test_include_tests_adds_a_connection_test_group(client, db_session):
     with_tests = await _summary(client, window="today", include_tests=True)
     assert with_tests["summary"]["calls"] == 2
     purposes = {item["purpose"] for item in with_tests["by_purpose"]}
-    assert purposes == {"question_split", "connection_test"}
+    assert purposes == {"question_split", "tests"}
 
 
 async def test_task_detail_orders_calls_and_numbers_retries(client, db_session):
@@ -544,13 +547,13 @@ async def test_task_detail_orders_calls_and_numbers_retries(client, db_session):
     body = (
         await client.get(f"/api/v1/settings/model-usage/tasks/{job_id}")
     ).json()
-    assert body["task_exists"] is True
-    assert body["title"] == "重试任务"
+    assert body["task"]["task_exists"] is True
+    assert body["task"]["title"] == "重试任务"
     assert body["truncated"] is False
-    assert body["summary"]["calls"] == 3
-    assert body["summary"]["failed_calls"] == 2
-    assert set(body["summary"]) == SUMMARY_KEYS
-    assert [call["attempt_no"] for call in body["calls"]] == [1, 2, 1]
+    assert body["task"]["calls"] == 3
+    assert body["task"]["failed_calls"] == 2
+    assert set(body["task"]) == TASK_KEYS
+    assert [call["attempt"] for call in body["calls"]] == [1, 2, 1]
     assert [call["status"] for call in body["calls"]] == [
         "upstream_error",
         "succeeded",
@@ -590,7 +593,7 @@ async def test_task_detail_truncates_beyond_the_row_limit(
     ).json()
     assert body["truncated"] is True
     assert len(body["calls"]) == 2
-    assert body["summary"]["calls"] == 3
+    assert body["task"]["calls"] == 3
 
 
 async def test_usage_endpoints_require_admin(client, db_session):
