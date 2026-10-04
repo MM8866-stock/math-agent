@@ -64,6 +64,15 @@ def _assessment_summary(assessment: QuestionMetadataAssessment | None) -> dict |
     }
 
 
+def _dict_field(result: object, key: str):
+    """legacy 结果可能是自由 JSON（数组或字符串），只在结构匹配时取字段。"""
+
+    if not isinstance(result, dict):
+        return None
+    value = result.get(key)
+    return value if isinstance(value, list) else None
+
+
 def _decision_summary(decision: QuestionMetadataDecision | None) -> dict | None:
     if decision is None:
         return None
@@ -152,23 +161,26 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
             "latest_decision": _decision_summary(decision),
         }
         if dimension == "knowledge":
+            # 存量 legacy 结果可能是自由 JSON 数组，只在新结构下读取 entries。
             entry["entries"] = (
-                (current.knowledge_result or {}).get("entries")
+                _dict_field(current.knowledge_result, "entries")
                 if current is not None
                 else None
             )
         else:
+            computed = current.computed_result if current is not None else None
+            computed_difficulty = (
+                computed.get("difficulty") if isinstance(computed, dict) else None
+            )
             entry["difficulty"] = (
                 {
-                    "dimensions": (current.difficulty_result or {}).get("dimensions"),
+                    "dimensions": _dict_field(current.difficulty_result, "dimensions"),
                     "total_score": current.difficulty_total_score,
                     "final_score": current.difficulty_final_score,
                     "label": current.difficulty_label,
                     "uncertain_dimensions": (
-                        (current.computed_result or {}).get("difficulty", {}).get(
-                            "uncertain_dimensions"
-                        )
-                        if current is not None
+                        computed_difficulty.get("uncertain_dimensions")
+                        if isinstance(computed_difficulty, dict)
                         else None
                     ),
                 }
