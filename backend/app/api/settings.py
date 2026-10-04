@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
@@ -59,7 +59,12 @@ from app.services.settings.model_providers import (
     test_model_provider,
     update_model_provider,
 )
-from app.services.settings.model_usage import update_model_price
+from app.services.settings.model_usage import (
+    get_usage_summary,
+    get_usage_task_detail,
+    list_usage_tasks,
+    update_model_price,
+)
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
     restore_default_review_policy,
@@ -644,4 +649,52 @@ async def put_model_price(
         provider_model_id=provider_model_id,
         body=body,
         actor=actor,
+    )
+
+
+@router.get("/model-usage/summary")
+async def get_model_usage_summary(
+    window: Literal["today", "7d", "30d", "all"] = Query("7d"),
+    include_tests: bool = Query(False),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """用量总览：汇总、趋势、按用途与按模型。"""
+
+    return await get_usage_summary(db, window=window, include_tests=include_tests)
+
+
+@router.get("/model-usage/tasks")
+async def get_model_usage_tasks(
+    window: Literal["today", "7d", "30d", "all"] = Query("7d"),
+    include_tests: bool = Query(False),
+    sort: Literal["recent", "tokens", "cost"] = Query("recent"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """时间窗内有生产调用的全部导入任务，可排序与分页。"""
+
+    return await list_usage_tasks(
+        db,
+        window=window,
+        include_tests=include_tests,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/model-usage/tasks/{task_id}")
+async def get_model_usage_task(
+    task_id: uuid.UUID,
+    include_tests: bool = Query(False),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """单个导入任务的用量汇总与逐次调用明细。"""
+
+    return await get_usage_task_detail(
+        db, task_id=task_id, include_tests=include_tests
     )
