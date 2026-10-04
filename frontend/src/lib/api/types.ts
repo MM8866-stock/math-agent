@@ -565,6 +565,10 @@ export interface ModelProviderModelDto {
   available_for_subagents: boolean
   capabilities: Record<string, unknown>
   source: 'remote' | 'cache' | 'custom' | 'legacy'
+  /** 每百万输入/输出 token 的人民币单价；为空表示未定价。 */
+  input_price?: string | null
+  output_price?: string | null
+  price_updated_at?: ISODateTime | null
 }
 
 export interface ModelProviderDto {
