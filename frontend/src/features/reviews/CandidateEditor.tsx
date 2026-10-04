@@ -11,6 +11,7 @@ import { figureCaption, QuestionContent, QuestionFigures } from '@/components/Qu
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
+import { RecognitionReview } from './RecognitionReview'
 import { QuestionSourceField } from './QuestionSourceField'
 
 export interface CandidateDraft {
@@ -80,6 +81,7 @@ export function CandidateEditor({
         <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{context.candidate.hard_gate_failed ? '必须审核' : '建议复核'}</span>
       </div>
 
+      {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
       {repaired ? <p className="mt-3 text-xs text-slate-500">已整理格式，保存后生效。</p> : null}
       {reasons.length ? (
         <div className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">

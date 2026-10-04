@@ -2,11 +2,21 @@
 
 import { api } from './client'
 import type {
+  RecognitionReviewDetailDto,
   FigureSupplementDto,
   FigureSupplementResultDto,
   SourceComparisonDto,
 } from './types'
 
+/** 只读原文证据，不触发识别或复核；不使用响应给出的任意 URL。 */
+export async function getRecognitionReview(candidateId: string, signal?: AbortSignal) {
+  const { data } = await api.get<RecognitionReviewDetailDto>(
+    `/question-candidates/${encodeURIComponent(candidateId)}/recognition-review`, { signal },
+  )
+  return data
+}
+
+/** 获取候选项的原文对照数据（分块、配图与校验信息）。 */
 export async function getSourceComparison(candidateId: string, signal?: AbortSignal) {
   const { data } = await api.get<SourceComparisonDto>(
     `/question-candidates/${candidateId}/source-comparison`,
