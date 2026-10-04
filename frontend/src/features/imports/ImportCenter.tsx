@@ -85,7 +85,8 @@ interface BatchResult {
 }
 
 /** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
-export function ImportCenter() {
+/** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
+export function ImportCenter({ initialJobId = null }: { initialJobId?: string | null }) {
   const user = useCurrentUser()
   const isAdmin = user.role === 'admin'
   const [filters, setFilters] = useState<ImportListParams>({})
@@ -96,6 +97,12 @@ export function ImportCenter() {
   const [detail, setDetail] = useState<ImportJobDto | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
+  // 从用量统计页带 ?job= 跳转进来时单独保存的详情：该任务可能不在当前列表页，
+  // 与列表内的展开状态分开保存，避免被列表刷新逻辑清掉。
+  const [standaloneDetail, setStandaloneDetail] = useState<ImportJobDto | null>(null)
+  // 带 ?job= 进入时详情立刻处于加载中，避免在 effect 里同步 setState。
+  const [standaloneLoading, setStandaloneLoading] = useState(Boolean(initialJobId))
+  const [standaloneError, setStandaloneError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -301,6 +308,27 @@ export function ImportCenter() {
     setError(null)
     await loadDetail(jobId)
   }
+
+  // 带 ?job= 进入时直接加载该任务详情；即使它不在当前页也单独展示一行。
+  useEffect(() => {
+    if (!initialJobId) return
+    let cancelled = false
+    void getImport(initialJobId)
+      .then((job) => {
+        if (cancelled) return
+        setStandaloneDetail(job)
+        setStandaloneError(null)
+      })
+      .catch((loadError) => {
+        if (cancelled) return
+        setStandaloneDetail(null)
+        setStandaloneError(toErrorView(loadError).message)
+      })
+      .finally(() => {
+        if (!cancelled) setStandaloneLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [initialJobId])
 
   const toggleSelected = useCallback((jobId: string) => {
     setBatchResult(null)
@@ -618,16 +646,25 @@ export function ImportCenter() {
                 </section>
               ) : null}
               <ImportList
-                jobs={jobs}
-                expandedId={selectedId}
+                jobs={standaloneDetail && !jobs.some((job) => job.id === standaloneDetail.id)
+                  ? [standaloneDetail, ...jobs]
+                  : jobs}
+                expandedId={standaloneDetail ? standaloneDetail.id : selectedId}
                 selectedIds={selectedIds}
-                detail={detail}
-                detailLoading={detailLoading}
-                detailError={detailError}
+                detail={standaloneDetail ?? detail}
+                detailLoading={standaloneDetail ? standaloneLoading : detailLoading}
+                detailError={standaloneDetail ? standaloneError : detailError}
                 admin={isAdmin}
                 busyAction={busyAction}
                 disabled={controlsDisabled}
-                onToggleExpanded={(jobId) => void toggleJob(jobId)}
+                onToggleExpanded={(jobId) => {
+                  // 展开列表内其他任务时先放下跳转进来的独立详情，避免两行同时展开。
+                  if (jobId !== standaloneDetail?.id) {
+                    setStandaloneDetail(null)
+                    setStandaloneError(null)
+                  }
+                  void toggleJob(jobId)
+                }}
                 onToggleSelected={toggleSelected}
                 onToggleAll={toggleAll}
                 onAction={(action, jobId) => setConfirmation(confirmAction(action, jobId))}

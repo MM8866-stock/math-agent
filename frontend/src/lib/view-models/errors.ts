@@ -38,6 +38,7 @@ const messages: Record<string, string> = {
   MIME_MISMATCH: '文件扩展名与实际内容不一致。',
   INVALID_FILE: '文件内容无效，请重新选择 PDF。',
   RATE_LIMITED: '请求过于频繁，请稍后重试。',
+  CONFIG_UNAVAILABLE: '模型配置暂时不可用，请稍后重试。',
   BINDING_FAILED: '模型连接测试失败，请检查服务地址和配置。',
   MODEL_NOT_CONFIGURED: '尚未配置题目向量模型，请先在模型设置中完成配置。',
   SPLIT_MODEL_UNAVAILABLE: '尚未启用可用的切题模型，请先在模型服务中启用后再导入。',
