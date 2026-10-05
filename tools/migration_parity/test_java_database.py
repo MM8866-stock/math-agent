@@ -19,7 +19,8 @@ INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies'
                 'questions', 'paper_questions', 'question_embeddings')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
-                'paper_questions', 'questions')
+                'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
+                'import_jobs', 'papers', 'files', 'import_batches')
 
 
 def _connect(name, user, password):

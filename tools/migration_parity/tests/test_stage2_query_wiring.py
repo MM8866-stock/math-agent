@@ -95,7 +95,7 @@ class FixtureSelectionTests(unittest.TestCase):
         self.assertEqual(CLASSES['AssetBundleIT'],
                          ('com.mathagent.backend.api.AssetBundleIT', 16))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):
@@ -311,8 +311,11 @@ class Stage2EditWiringTests(unittest.TestCase):
         # 行锁表：用途控制与配图产物校验；PostgreSQL 的 FOR UPDATE 需要 UPDATE 权限。
         self.assertIn('model_purpose_controls', adapter.APPLICATION_LOCK_TABLES)
         self.assertIn('processing_artifacts', adapter.APPLICATION_LOCK_TABLES)
-        # 内容变化删旧向量、配图替换删旧引用。
+        # 内容变化删旧向量、配图替换删旧引用；S2-07 的试卷删除还要清切题检查点、
+        # 产物、任务、试卷、文件与空批次。
         self.assertEqual(set(adapter.APPLICATION_DELETE_TABLES),
                          {'question_embeddings', 'question_figure_references',
-                          'question_candidates', 'paper_questions', 'questions'})
+                          'question_candidates', 'paper_questions', 'questions',
+                          'processing_artifacts', 'import_split_windows', 'import_jobs',
+                          'papers', 'files', 'import_batches'})
         self.assertIn('question_figure_references', adapter.APPLICATION_INSERT_TABLES)

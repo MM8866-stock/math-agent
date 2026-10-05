@@ -219,8 +219,9 @@ APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                              'questions', 'paper_questions', 'question_embeddings')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
-APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references',
-                             'question_candidates', 'paper_questions', 'questions')
+APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
+                'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
+                'import_jobs', 'papers', 'files', 'import_batches')
 
 
 def _grant_application_lock(docker, state):
@@ -352,10 +353,27 @@ def _assets_seeder(docker, state, credentials):
         json.dumps({'password': credentials['java']['password']}).encode()))
 
 
+def _deletion_seeder(docker, state, credentials):
+    """S2-07 删除前态：owner 写三张试卷与共享题引用后独立读回。"""
+    code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
+            "import psycopg2;from tools.migration_parity import deletion_seed;"
+            "password=json.load(sys.stdin)['password'];"
+            "fixture=deletion_seed.fixture();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "deletion_seed.seed(c,Path('/test-storage'),fixture);c.close();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "print(json.dumps(deletion_seed.readback(c,Path('/test-storage'),fixture)));"
+            "c.close()")
+    return json.loads(docker.call(
+        ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+        json.dumps({'password': credentials['java']['password']}).encode()))
+
+
 # 夹具集合到 owner 种子的精确映射；没有映射的集合不会被任何 IT 选择带到。
 SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questions-v1'),
          'stage2-edit-v1': _question_seeder('stage2-edit-v1'),
          'stage2-assets-v1': _assets_seeder,
+         'stage2-delete-v1': _deletion_seeder,
          'stage2-policy-v1': _policy_seeder,
          'stage1-rpc-v1': _seed_rpc,
          'stage2-review-read-v1': _review_seeder('stage2-review-read-v1'),
@@ -367,6 +385,7 @@ SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questio
 FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_seed',
                    'stage2-edit-v1': 'questions_seed',
                    'stage2-assets-v1': 'assets_seed',
+                   'stage2-delete-v1': 'deletion_seed',
                    'stage2-policy-v1': 'policy_seed',
                    'stage1-rpc-v1': 'rpc_seed',
                    'stage2-review-read-v1': 'review_seed',
@@ -377,7 +396,8 @@ FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_see
 REVIEW_FIXTURES = ('stage2-review-read-v1', 'stage2-review-quarantine-v1',
                    'stage2-review-unbound-v1')
 # questions_seed 默认是 questions-v1，编辑集必须显式指定，否则探针会拿只读前态比对。
-PROFILE_FIXTURES = ('stage2-edit-v1', 'stage2-review-write-v1', 'stage2-assets-v1') + REVIEW_FIXTURES
+PROFILE_FIXTURES = ('stage2-edit-v1', 'stage2-review-write-v1', 'stage2-assets-v1',
+                    'stage2-delete-v1') + REVIEW_FIXTURES
 # 只读探针：readback 通过就是该夹具已经就位；任何异常都按“未就位”处理，随后按 owner 重建。
 FIXTURE_PROBE = """
 import json, sys
