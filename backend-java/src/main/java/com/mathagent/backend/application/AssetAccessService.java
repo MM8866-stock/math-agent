@@ -235,33 +235,10 @@ public class AssetAccessService {
    */
   @Transactional(readOnly = true)
   public Served openBundlePdf(UUID jobId, String questionKey, String bundleHash, Integer revision) {
-    JwtIdentity.Identity actor = identity();
-    AssetQueries.JobRow job = assets.importJob(jobId);
-    if (job == null) throw new ImportJobNotFound();
-    if (!"admin".equals(actor.role())) {
-      if (!"initial_import".equals(job.jobType())
-          || job.batchCreatedBy() == null
-          || !job.batchCreatedBy().equals(String.valueOf(actor.userId()))) {
-        throw new ImportCropDenied();
-      }
-    }
+    AssetQueries.JobRow job = requireJob(jobId, identity());
     JsonNode regions = parse(job.regionsJson());
     if (regions == null || !regions.isObject()) throw new RegionsUnavailable();
-    JsonNode entry = confirmedEntry(regions, questionKey, bundleHash);
-    if (entry == null) {
-      JsonNode drafts = regions.get("draft_bundles");
-      JsonNode draft = drafts != null && drafts.isObject() ? drafts.get(questionKey) : null;
-      if (draft != null && draft.isObject() && bundleHash.equals(text(draft, "bundle_hash"))) {
-        entry = draft;
-      }
-    }
-    if (entry == null) throw new MaterialHashMismatch();
-    // questions[key] 只是条目：真正的 bundle JSON 存在它指向的 question_source_bundle 产物里。
-    JsonNode bundle = readBundleDocument(entry);
-    if (bundle == null) throw new MaterialHashMismatch();
-    int currentRevision = bundle.path("region_revision").asInt();
-    if (revision != null && revision != currentRevision) throw new MaterialRevisionStale();
-
+    JsonNode bundle = authorizedBundle(regions, questionKey, bundleHash, revision);
     AssetQueries.ArtifactRow artifact =
         assets.artifact(UUID.fromString(text(bundle, "crop_pdf_artifact_id")));
     if (artifact == null || !"question_crop_pdf".equals(artifact.artifactType())) {
@@ -281,7 +258,9 @@ public class AssetAccessService {
           metadata != null && metadata.hasNonNull("revision")
               ? metadata.get("revision").asInt()
               : -1;
-      if (revision != recorded && revision != currentRevision) throw new CropPreviewStale();
+      if (revision != recorded && revision != bundle.path("region_revision").asInt()) {
+        throw new CropPreviewStale();
+      }
     }
     AuthorizedAsset asset =
         new AuthorizedAsset(
@@ -291,6 +270,112 @@ public class AssetAccessService {
             expectedSha,
             file.originalFilename());
     return open(asset, null, MaterialArtifactMissing::new);
+  }
+
+  /**
+   * 逐题裁剪图片：与 PDF 共用授权链，再按片段 ID 定位该片段的预览产物。
+   *
+   * <p>对照 Python {@code bundle_image} → {@code bundle_part} + {@code preview_bytes}。片段 ID 含分隔符、
+   * 为空或命中数不为 1 都按片段不存在处理。
+   */
+  @Transactional(readOnly = true)
+  public Served openBundleImage(
+      UUID jobId, String questionKey, String partId, String bundleHash, Integer revision) {
+    JwtIdentity.Identity actor = identity();
+    AssetQueries.JobRow job = requireJob(jobId, actor);
+    JsonNode regions = parse(job.regionsJson());
+    if (regions == null || !regions.isObject()) throw new RegionsUnavailable();
+    JsonNode bundle = authorizedBundle(regions, questionKey, bundleHash, revision);
+    JsonNode part = bundlePart(bundle, partId);
+    AssetQueries.ArtifactRow artifact =
+        assets.artifact(UUID.fromString(text(part, "image_artifact_id")));
+    if (artifact == null || !"question_crop_preview".equals(artifact.artifactType())) {
+      throw new MaterialArtifactMissing();
+    }
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null
+        || !"image/png".equals(file.mimeType())
+        || file.sizeBytes() > MAX_ASSET_BYTES) {
+      throw new MaterialArtifactMissing();
+    }
+    if (revision != null) {
+      JsonNode metadata = parse(artifact.metadataJson());
+      int recorded =
+          metadata != null && metadata.hasNonNull("revision")
+              ? metadata.get("revision").asInt()
+              : -1;
+      if (revision != recorded && revision != bundle.path("region_revision").asInt()) {
+        throw new CropPreviewStale();
+      }
+    }
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(),
+            "image/png",
+            file.sizeBytes(),
+            text(part, "image_sha256"),
+            file.originalFilename());
+    return open(asset, null, MaterialArtifactMissing::new);
+  }
+
+  /** 片段 ID 的形状判定与唯一命中，对照 Python {@code bundle_part}。 */
+  private static JsonNode bundlePart(JsonNode bundle, String partId) {
+    if (partId == null
+        || partId.isEmpty()
+        || partId.contains("/")
+        || partId.contains("\\")
+        || ".".equals(partId)
+        || "..".equals(partId)) {
+      throw new PartNotFound();
+    }
+    JsonNode parts = bundle.get("parts");
+    JsonNode found = null;
+    int matches = 0;
+    if (parts != null && parts.isArray()) {
+      for (JsonNode part : parts) {
+        if (partId.equals(text(part, "part_id"))) {
+          found = part;
+          matches++;
+        }
+      }
+    }
+    if (matches != 1) throw new PartNotFound();
+    return found;
+  }
+
+  /** 任务存在性与审核者判定；两个材料入口共用。 */
+  private AssetQueries.JobRow requireJob(UUID jobId, JwtIdentity.Identity actor) {
+    AssetQueries.JobRow job = assets.importJob(jobId);
+    if (job == null) throw new ImportJobNotFound();
+    if (!"admin".equals(actor.role())) {
+      if (!"initial_import".equals(job.jobType())
+          || job.batchCreatedBy() == null
+          || !job.batchCreatedBy().equals(String.valueOf(actor.userId()))) {
+        throw new ImportCropDenied();
+      }
+    }
+    return job;
+  }
+
+  /** 按哈希与修订号解析出确认材料或草稿 bundle。 */
+  private JsonNode authorizedBundle(
+      JsonNode regions, String questionKey, String bundleHash, Integer revision) {
+    JsonNode entry = confirmedEntry(regions, questionKey, bundleHash);
+    if (entry == null) {
+      JsonNode drafts = regions.get("draft_bundles");
+      JsonNode draft = drafts != null && drafts.isObject() ? drafts.get(questionKey) : null;
+      if (draft != null && draft.isObject() && bundleHash.equals(text(draft, "bundle_hash"))) {
+        entry = draft;
+      }
+    }
+    if (entry == null) throw new MaterialHashMismatch();
+    // questions[key] 只是条目：真正的 bundle JSON 存在它指向的 question_source_bundle 产物里。
+    JsonNode bundle = readBundleDocument(entry);
+    if (bundle == null) throw new MaterialHashMismatch();
+    if (revision != null && revision != bundle.path("region_revision").asInt()) {
+      throw new MaterialRevisionStale();
+    }
+    return bundle;
   }
 
   /** 读取条目指向的 bundle 产物并解析 JSON；任何一步失败都返回 null，由调用方按哈希不一致处理。 */
@@ -373,6 +458,9 @@ public class AssetAccessService {
 
   /** 材料产物类型或摘要不符：与 Python 同码同消息。 */
   public static final class MaterialArtifactChanged extends RuntimeException {}
+
+  /** 题目片段不存在：与 Python 同码同消息。 */
+  public static final class PartNotFound extends RuntimeException {}
 
   /** 裁剪预览已过期：与 Python 同码同消息。 */
   public static final class CropPreviewStale extends RuntimeException {}

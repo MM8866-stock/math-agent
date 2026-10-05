@@ -62,6 +62,37 @@ class AssetBundleIT {
     assertEquals("材料修订已过期", body.path("error").path("message").asText());
   }
 
+  /** 夹具里唯一片段的 ID。 */
+  private static final String PART = "p0000000000000001";
+
+  @Test
+  void bundleImageMatchesPythonBytesAndHeaders() throws Exception {
+    String path = PATH.replace("/pdf", "/images/" + PART) + "?bundle_hash=" + HASH;
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    assertEquals("image/png", IsolatedHttp.header(candidate, "content-type"));
+    assertNull(IsolatedHttp.header(reference, "content-disposition"));
+    assertNull(IsolatedHttp.header(candidate, "content-disposition"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void bundleImageWithUnknownPartIs404() throws Exception {
+    var body =
+        http.both(
+            PATH.replace("/pdf", "/images/p00000000000000ff") + "?bundle_hash=" + HASH,
+            IsolatedHttp.ADMIN,
+            "admin",
+            404);
+    assertEquals("RESOURCE_NOT_FOUND", body.path("error").path("code").asText());
+    assertEquals("题目片段不存在", body.path("error").path("message").asText());
+  }
+
   @Test
   void bundlePdfWithoutHashIs422() throws Exception {
     var response = http.request(IsolatedHttp.JAVA, PATH, IsolatedHttp.ADMIN, "admin");

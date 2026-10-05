@@ -68,6 +68,22 @@ public class AssetController {
         assets.openBundlePdf(job, questionKey, requiredHash(bundleHash), revisionOf(revision)));
   }
 
+  /** 逐题裁剪图片：按片段 ID 取该片段的预览 PNG；响应不带 Content-Disposition。 */
+  @GetMapping("/imports/{job_id}/bundles/{question_key}/images/{part_id}")
+  public ResponseEntity<StreamingResponseBody> bundleImage(
+      HttpServletRequest request,
+      @PathVariable("job_id") String jobId,
+      @PathVariable("question_key") String questionKey,
+      @PathVariable("part_id") String partId,
+      @RequestParam(name = "bundle_hash", required = false) String bundleHash,
+      @RequestParam(name = "revision", required = false) String revision) {
+    UUID job = UuidParameter.parse(jobId, "job_id");
+    return file(
+        request,
+        assets.openBundleImage(
+            job, questionKey, partId, requiredHash(bundleHash), revisionOf(revision)));
+  }
+
   /** 与 Python {@code Query(min_length=64, max_length=64)} 一致的必填校验。 */
   private static String requiredHash(String value) {
     if (value == null) {
