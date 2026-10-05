@@ -45,6 +45,13 @@
               "bundle_hash": "3dc1fae83314d3b4ceaa71347455835c3c4b08f3961101514dafb09077246d7a"
             }
           }
+        },
+        "crops": {
+          "q-crop-1": {
+            "preview_artifact_ids": [
+              "70000000-0000-0000-0000-000000000301"
+            ]
+          }
         }
       }
     }

@@ -204,6 +204,41 @@ class AssetBundleIT {
   }
 
   @Test
+  void questionPreviewMatchesPython() throws Exception {
+    String path = "/api/v1/imports/" + JOB + "/regions/" + KEY + "/preview";
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    assertEquals("image/png", IsolatedHttp.header(candidate, "content-type"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void questionPreviewWithOutOfRangePartIs400() throws Exception {
+    var body =
+        http.both(
+            "/api/v1/imports/" + JOB + "/regions/" + KEY + "/preview?part=7",
+            IsolatedHttp.ADMIN,
+            "admin",
+            400);
+    assertEquals("VALIDATION_ERROR", body.path("error").path("code").asText());
+    assertEquals("裁剪片段不存在", body.path("error").path("message").asText());
+  }
+
+  @Test
+  void questionPreviewWithUnknownKeyIs404() throws Exception {
+    var body =
+        http.both(
+            "/api/v1/imports/" + JOB + "/regions/nope/preview", IsolatedHttp.ADMIN, "admin", 404);
+    assertEquals("RESOURCE_NOT_FOUND", body.path("error").path("code").asText());
+    assertEquals("题目裁剪不存在", body.path("error").path("message").asText());
+  }
+
+  @Test
   void bundlePdfWithoutHashIs422() throws Exception {
     var response = http.request(IsolatedHttp.JAVA, PATH, IsolatedHttp.ADMIN, "admin");
     assertEquals(422, response.statusCode());

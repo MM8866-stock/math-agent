@@ -523,6 +523,68 @@ public class AssetAccessService {
     return open(asset, null, CandidateEvidenceNotFound::new);
   }
 
+  /**
+   * 逐题裁剪预览图：按题号与片段序号返回预览 PNG。
+   *
+   * <p>对照 Python {@code question_preview}。给了 {@code bundle_hash} 时必须命中草稿或确认材料， 否则 409；片段序号越界是
+   * 400；题目没有裁剪清单是 404。
+   */
+  @Transactional(readOnly = true)
+  public Served openQuestionPreview(
+      UUID jobId, String questionKey, int part, Integer revision, String bundleHash) {
+    AssetQueries.JobRow job = requireJob(jobId, identity());
+    JsonNode regions = parse(job.regionsJson());
+    if (regions == null || !regions.isObject()) throw new RegionsUnavailable();
+    if (bundleHash != null) {
+      JsonNode drafts = regions.get("draft_bundles");
+      JsonNode draft = drafts != null && drafts.isObject() ? drafts.get(questionKey) : null;
+      boolean matchesDraft =
+          draft != null && draft.isObject() && bundleHash.equals(text(draft, "bundle_hash"));
+      if (!matchesDraft && confirmedEntry(regions, questionKey, bundleHash) == null) {
+        throw new PreviewHashMismatch();
+      }
+    }
+    JsonNode crops = regions.get("crops");
+    JsonNode crop = crops != null && crops.isObject() ? crops.get(questionKey) : null;
+    if (crop == null || !crop.isObject()) throw new CropNotFound();
+    JsonNode ids = crop.get("preview_artifact_ids");
+    if (part < 0 || ids == null || !ids.isArray() || part >= ids.size()) {
+      throw new CropPartMissing();
+    }
+    AssetQueries.ArtifactRow artifact = assets.artifact(UUID.fromString(ids.get(part).asText()));
+    if (artifact == null || !"question_crop_preview".equals(artifact.artifactType())) {
+      throw new MaterialArtifactMissing();
+    }
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null || !"image/png".equals(file.mimeType())) throw new MaterialArtifactMissing();
+    if (revision != null) {
+      JsonNode metadata = parse(artifact.metadataJson());
+      int recorded =
+          metadata != null && metadata.hasNonNull("revision")
+              ? metadata.get("revision").asInt()
+              : -1;
+      int current = regions.path("revision").asInt();
+      if (revision != recorded && revision != current) throw new CropPreviewStale();
+    }
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(),
+            "image/png",
+            file.sizeBytes(),
+            file.sha256(),
+            file.originalFilename());
+    return open(asset, null, MaterialArtifactMissing::new);
+  }
+
+  /** 裁剪预览与材料摘要不一致：与 Python 同码同消息。 */
+  public static final class PreviewHashMismatch extends RuntimeException {}
+
+  /** 题目裁剪不存在：与 Python 同码同消息。 */
+  public static final class CropNotFound extends RuntimeException {}
+
+  /** 裁剪片段不存在：与 Python 同码同消息。 */
+  public static final class CropPartMissing extends RuntimeException {}
+
   /** 候选来源材料包冲突：与 Python 同码同消息。 */
   public static final class CandidateBundleConflict extends RuntimeException {}
 

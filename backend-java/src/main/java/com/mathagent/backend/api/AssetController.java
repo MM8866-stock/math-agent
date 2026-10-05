@@ -143,6 +143,38 @@ public class AssetController {
             UuidParameter.parse(candidateId, "candidate_id"), partId));
   }
 
+  /** 逐题裁剪预览图：part 默认 0，bundle_hash 可选。 */
+  @GetMapping("/imports/{job_id}/regions/{question_key}/preview")
+  public ResponseEntity<StreamingResponseBody> questionPreview(
+      HttpServletRequest request,
+      @PathVariable("job_id") String jobId,
+      @PathVariable("question_key") String questionKey,
+      @RequestParam(name = "part", required = false) String part,
+      @RequestParam(name = "revision", required = false) String revision,
+      @RequestParam(name = "bundle_hash", required = false) String bundleHash) {
+    UUID job = UuidParameter.parse(jobId, "job_id");
+    return file(
+        request,
+        assets.openQuestionPreview(
+            job, questionKey, partOf(part), revisionOf(revision), optionalHash(bundleHash)));
+  }
+
+  /** 与 Python {@code Query(0, ge=0)} 一致：缺省为 0，非空时必须是 >=0 的整数。 */
+  private static int partOf(String value) {
+    if (value == null) return 0;
+    int parsed = QueryParameters.integer("part", value);
+    if (parsed < 0) {
+      throw new RequestValidation(
+          "greater_than_equal",
+          "query",
+          "part",
+          "Input should be greater than or equal to 0",
+          value,
+          Map.of("ge", 0));
+    }
+    return parsed;
+  }
+
   /** 与 Python {@code Query(min_length=64, max_length=64)} 一致的必填校验。 */
   private static String requiredHash(String value) {
     if (value == null) {

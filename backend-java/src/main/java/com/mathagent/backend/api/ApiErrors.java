@@ -112,6 +112,27 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", "裁剪预览已过期", null));
   }
 
+  /** 裁剪预览与材料摘要不一致：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.PreviewHashMismatch.class)
+  ResponseEntity<Map<String, Object>> previewHashMismatch() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "裁剪预览与材料摘要不一致", null));
+  }
+
+  /** 题目裁剪不存在：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.CropNotFound.class)
+  ResponseEntity<Map<String, Object>> cropNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "题目裁剪不存在", null));
+  }
+
+  /** 裁剪片段不存在：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.CropPartMissing.class)
+  ResponseEntity<Map<String, Object>> cropPartMissing() {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(ErrorResponses.body("VALIDATION_ERROR", "裁剪片段不存在", null));
+  }
+
   /** 候选来源材料包冲突：与 Python 同码同消息。 */
   @ExceptionHandler(AssetAccessService.CandidateBundleConflict.class)
   ResponseEntity<Map<String, Object>> candidateBundleConflict() {
