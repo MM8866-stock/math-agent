@@ -18,7 +18,8 @@ LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_con
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings',
-                'model_provider_revisions', 'model_providers', 'model_provider_models')
+                'model_provider_revisions', 'model_providers', 'model_provider_models',
+                'model_bindings')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
@@ -125,12 +126,10 @@ def _application(manifest, credentials):
         denials = (
             # model_providers/model_provider_models 现在有创建路径所需的 INSERT；
             # 仍必须拒绝未授权表的写入。
-            "INSERT INTO public.model_bindings (id, purpose, provider_id, provider_revision_id,"
-            " model_name, parameters, embedding_version, embedding_namespace_state, config_version,"
-            " is_enabled, status, vector_storage_state, created_by, updated_by, created_at,"
-            " updated_at) VALUES (gen_random_uuid(),'question_split',gen_random_uuid(),"
-            " gen_random_uuid(),'x','{}','v','trusted',1,true,'draft','available',gen_random_uuid(),"
-            " gen_random_uuid(),now(),now())",
+            "INSERT INTO public.embedding_rebuild_jobs (id, old_binding_id, new_binding_id,"
+            " status, total_count, processed_count, failed_count, progress, cancel_requested,"
+            " retry_count, created_by) VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),"
+            " 'queued',0,0,0,0,false,0,gen_random_uuid())",
             # questions 现在有正式题删除所需的 DELETE；仍必须拒绝未授权表的删除。
             "DELETE FROM public.model_bindings WHERE false",
             # question_candidates 现在有批量删除所需的 DELETE；仍必须拒绝 TRUNCATE。

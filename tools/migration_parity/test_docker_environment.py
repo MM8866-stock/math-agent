@@ -220,7 +220,8 @@ APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                              'questions', 'paper_questions', 'question_embeddings',
-                             'model_provider_revisions', 'model_providers', 'model_provider_models')
+                             'model_provider_revisions', 'model_providers', 'model_provider_models',
+                             'model_bindings')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',

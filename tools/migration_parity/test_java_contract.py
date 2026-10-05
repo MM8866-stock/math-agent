@@ -40,6 +40,8 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
                ('com.mathagent.backend.api.ModelProviderCreateIT', 4),
            'ModelBindingLifecycleIT':
                ('com.mathagent.backend.api.ModelBindingLifecycleIT', 3),
+           'ModelBindingDraftIT':
+               ('com.mathagent.backend.api.ModelBindingDraftIT', 3),
            'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
            'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
            'SimilarityQueriesQuarantinedIT': (

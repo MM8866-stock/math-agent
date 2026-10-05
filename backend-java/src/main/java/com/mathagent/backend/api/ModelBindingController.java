@@ -8,6 +8,8 @@ import com.mathagent.backend.application.ModelBindingService;
 import com.mathagent.backend.application.ModelBindingWriteService;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,6 +39,28 @@ public class ModelBindingController {
   @GetMapping("/settings/model-bindings")
   public List<ModelBindingPurposeDto> list() {
     return bindings.list();
+  }
+
+  /** 为切题用途创建对话补全草稿。 */
+  @PostMapping("/settings/model-bindings/question-split/drafts")
+  public ResponseEntity<ModelBindingPurposeDto.ModelBindingDto> createQuestionSplitDraft(
+      @RequestBody Map<String, Object> body) {
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(writes.createChatDraft("question_split", body));
+  }
+
+  /**
+   * 为三个裁剪用途创建对话补全草稿。
+   *
+   * <p>用途不在裁剪集合里时回 404 —— 与「路径不存在」同码，因为对调用方而言等价。
+   */
+  @PostMapping("/settings/model-bindings/{purpose}/drafts")
+  public ResponseEntity<ModelBindingPurposeDto.ModelBindingDto> createRegionDraft(
+      @PathVariable("purpose") String purpose, @RequestBody Map<String, Object> body) {
+    if (!ModelBindingWriteService.REGION_PURPOSES.contains(purpose)) {
+      throw new ModelBindingWriteService.PurposeNotSupported();
+    }
+    return ResponseEntity.status(HttpStatus.CREATED).body(writes.createChatDraft(purpose, body));
   }
 
   /** 停用当前生效的配置：只改启停开关，向量与历史全部保留，可随时恢复。 */

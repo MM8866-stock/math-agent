@@ -384,6 +384,53 @@ public class ApiErrors {
         .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
   }
 
+  /** 草稿请求体校验失败：沿用 FastAPI 的 422 detail 形状。 */
+  @ExceptionHandler(ModelBindingWriteService.DraftValidation.class)
+  ResponseEntity<Map<String, Object>> modelBindingDraftInvalid(
+      ModelBindingWriteService.DraftValidation ex) {
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .body(Map.of("detail", ex.detail()));
+  }
+
+  /** 该用途不支持对话补全草稿：与 Python 同码同消息。 */
+  @ExceptionHandler(ModelBindingWriteService.PurposeNotSupported.class)
+  ResponseEntity<Map<String, Object>> modelBindingPurposeUnsupported() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(
+            ErrorResponses.body(
+                "RESOURCE_NOT_FOUND", "Model binding purpose is not supported", null));
+  }
+
+  /** 提供方未启用。 */
+  @ExceptionHandler(ModelBindingWriteService.ProviderNotEnabled.class)
+  ResponseEntity<Map<String, Object>> modelBindingProviderDisabled() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Model provider must be enabled before creating a binding draft",
+                null));
+  }
+
+  /** 提供方当前版本没有 revision。 */
+  @ExceptionHandler(ModelBindingWriteService.ProviderRevisionMissing.class)
+  ResponseEntity<Map<String, Object>> modelBindingRevisionMissing() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Model provider has no revision for the current version",
+                null));
+  }
+
+  /** 模型未配置或能力不符：消息由异常带出，与 Python 同码。 */
+  @ExceptionHandler(ModelBindingWriteService.ModelNotConfigured.class)
+  ResponseEntity<Map<String, Object>> modelBindingModelNotConfigured(
+      ModelBindingWriteService.ModelNotConfigured ex) {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(ErrorResponses.body("VALIDATION_ERROR", ex.getMessage(), null));
+  }
+
   /** 绑定不存在。 */
   @ExceptionHandler(ModelBindingWriteService.BindingNotFound.class)
   ResponseEntity<Map<String, Object>> modelBindingNotFound() {

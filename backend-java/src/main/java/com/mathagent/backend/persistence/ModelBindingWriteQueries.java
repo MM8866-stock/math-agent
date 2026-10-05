@@ -50,6 +50,78 @@ public class ModelBindingWriteQueries {
         (Boolean) row[6]);
   }
 
+  /** 取该用途的咨询锁，序列化并发建草稿 —— 与 Python 的 pg_advisory_xact_lock 一致。 */
+  public void lockChatVersion(String purpose, long lockKey) {
+    Query query = em.createNativeQuery("SELECT pg_advisory_xact_lock(:key)");
+    query.setParameter("key", lockKey);
+    query.getSingleResult();
+  }
+
+  /** 该用途现有的最大 config_version；没有绑定时返回 0。 */
+  public int maxConfigVersion(String purpose) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT coalesce(max(config_version), 0) FROM model_bindings"
+                + " WHERE purpose = :purpose");
+    query.setParameter("purpose", purpose);
+    return ((Number) query.getSingleResult()).intValue();
+  }
+
+  /** 该提供方当前版本的 revision id；没有则返回 null（Python 会据此回 409）。 */
+  public UUID currentRevisionId(UUID providerId, int providerVersion) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT id FROM model_provider_revisions WHERE provider_id = :providerId"
+                + " AND provider_version = :version LIMIT 1");
+    query.setParameter("providerId", providerId);
+    query.setParameter("version", providerVersion);
+    List<?> rows = query.getResultList();
+    return rows.isEmpty() ? null : (UUID) rows.get(0);
+  }
+
+  /** 该提供方下已配置的模型；不存在返回 null。 */
+  public ModelProviderModelEntity configuredModel(UUID providerId, String modelId) {
+    List<ModelProviderModelEntity> rows =
+        em.createQuery(
+                "SELECT m FROM ModelProviderModelEntity m WHERE m.providerId = :providerId"
+                    + " AND m.modelId = :modelId",
+                ModelProviderModelEntity.class)
+            .setParameter("providerId", providerId)
+            .setParameter("modelId", modelId)
+            .getResultList();
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  /** 新建一条草稿绑定。 */
+  public void insertDraft(
+      UUID bindingId,
+      String purpose,
+      UUID providerId,
+      UUID providerRevisionId,
+      String modelName,
+      String parametersJson,
+      int configVersion,
+      UUID actorId) {
+    Query query =
+        em.createNativeQuery(
+            "INSERT INTO model_bindings (id, purpose, provider_id, provider_revision_id, model_name,"
+                + " parameters, embedding_version, embedding_namespace_state, config_version,"
+                + " is_enabled, status, vector_storage_state, created_by, updated_by, created_at,"
+                + " updated_at) VALUES (:id, :purpose, :providerId, :revisionId, :modelName,"
+                + " CAST(:parameters AS jsonb), :embeddingVersion, 'trusted', :configVersion, true,"
+                + " 'draft', 'available', :actorId, :actorId, now(), now())");
+    query.setParameter("id", bindingId);
+    query.setParameter("purpose", purpose);
+    query.setParameter("providerId", providerId);
+    query.setParameter("revisionId", providerRevisionId);
+    query.setParameter("modelName", modelName);
+    query.setParameter("parameters", parametersJson);
+    query.setParameter("embeddingVersion", "question-v1:binding:" + bindingId);
+    query.setParameter("configVersion", configVersion);
+    query.setParameter("actorId", actorId);
+    query.executeUpdate();
+  }
+
   /** 只改启停开关；**不动 status 也不递增版本** —— 与 Python 一致，配置仍是该用途的生效版本。 */
   public void setEnabled(UUID bindingId, boolean enabled, UUID updatedBy) {
     Query query =
