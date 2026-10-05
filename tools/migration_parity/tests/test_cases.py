@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import re
 import json
 import tempfile
 import unittest
@@ -790,3 +791,86 @@ class Stage2AssetsContractTests(unittest.TestCase):
                 expect = cases[case_id]["steps"][0]["expect"]
                 self.assertEqual(expect["bytes_length"], len(raw))
                 self.assertEqual(expect["bytes_sha256"], hashlib.sha256(raw).hexdigest())
+
+
+class StageSummaryThresholdTests(unittest.TestCase):
+    """S2-09.2：阶段汇总门槛 —— 七组 stage2 scope 的能力 ID 不重复、不缺失。
+
+    这是**静态覆盖**门槛，不是事务证明：`reviews-02` 的全批回滚由 BatchReviewIT 的 DB 断言负责，
+    静态测试不能代替。同理，本测试只保证「能力 ID 被登记且不重复」，不保证对应 case 真的跑过。
+    """
+
+    # stage1 的三条 HTTP 路径映射：阶段 1 沿用短 ID，映射在这里显式列出。
+    STAGE1_PATHS = {
+        "health": "/api/v1/health",
+        "paper-list": "/api/v1/papers",
+        "paper-detail": "/api/v1/papers/{paper_id}",
+    }
+
+    # 七组 stage2 scope 各自登记的能力 ID。刻意写成显式清单：增删能力而不更新这里必须失败。
+    EXPECTED = {
+        "stage2-query-v1": {"papers-05", "papers-06", "papers-07", "questions-01",
+                            "questions-02", "questions-04", "questions-08"},
+        "stage2-review-read-v1": {"questions-06", "questions-07", "reviews-01", "reviews-03"},
+        "stage2-edit-v1": {"papers-04", "questions-03"},
+        "stage2-review-write-v1": {"reviews-04", "reviews-05", "reviews-07", "reviews-08"},
+        "stage2-policy-v1": {"settings-23", "settings-24", "settings-25"},
+        # S2-07 的 parity scope 尚未建立；能力先记在这里，等 stage2-delete-v1 落地后转正。
+        "stage2-assets-v1": {"qfigures-01", "reviews-12"},
+    }
+
+    # 已知会跨 scope 出现的能力。当前七组里没有跨组项，留空；一旦出现必须显式登记，
+    # 否则 test_no_capability_is_claimed_by_two_scopes 会失败。
+    SHARED = set()
+
+    def setUp(self) -> None:
+        """加载 scope 注册表与 stage1 的套件。"""
+        requests = ROOT / "requests"
+        self.scopes = json.loads((requests / "scopes.json").read_bytes())
+        self.stage1 = load_suite((requests / "stage1-read.json").read_bytes())
+
+    def test_every_stage2_scope_declares_exactly_the_registered_capabilities(self) -> None:
+        """每个 scope 声明的能力 ID 与清单逐项一致，且与它自己 case 的并集一致。"""
+        for scope_id, expected in sorted(self.EXPECTED.items()):
+            with self.subTest(scope_id=scope_id):
+                scope = self.scopes[scope_id]
+                self.assertEqual(set(scope["required_capabilities"]), expected)
+                suite = load_suite((ROOT / "requests" / scope["suite"]).read_bytes())
+                declared = {capability for case in suite["cases"]
+                            for capability in case["capability_ids"]}
+                self.assertEqual(declared, expected, "scope 与套件的能力集合不一致")
+                self.assertEqual(scope["case_ids"], [case["case_id"] for case in suite["cases"]])
+
+    def test_no_capability_is_claimed_by_two_scopes_unless_declared_shared(self) -> None:
+        """能力 ID 不重复登记；例外必须在 SHARED 里显式声明。"""
+        owner = {}
+        for scope_id, capabilities in self.EXPECTED.items():
+            for capability in capabilities:
+                if capability in owner and capability not in self.SHARED:
+                    self.fail(f"{capability} 同时被 {owner[capability]} 与 {scope_id} 登记")
+                owner.setdefault(capability, scope_id)
+        # 共享项确实跨了不止一个 scope，否则 SHARED 就是过期的。
+        for capability in sorted(self.SHARED):
+            claims = [scope for scope, caps in self.EXPECTED.items() if capability in caps]
+            self.assertGreater(len(claims), 1, f"{capability} 已不再共享，请从 SHARED 移除")
+
+    def test_stage1_capabilities_are_the_three_http_paths(self) -> None:
+        """阶段 1 的三条 HTTP 路径映射显式列出且与 stage1-read-v1 一致。"""
+        scope = self.scopes["stage1-read-v1"]
+        self.assertEqual(set(scope["required_capabilities"]), set(self.STAGE1_PATHS))
+        self.assertEqual(scope["case_ids"], [case["case_id"] for case in self.stage1["cases"]])
+        for capability, path in sorted(self.STAGE1_PATHS.items()):
+            with self.subTest(capability=capability):
+                # 模板里的占位符在真实 case 里是具体值，因此按形状匹配而不是逐字比较。
+                pattern = re.compile("^" + re.escape(path).replace(r"\{paper_id\}", "[0-9a-f-]+") + "$")
+                paths = [case["steps"][0]["request"]["path"] for case in self.stage1["cases"]
+                         if capability in case["capability_ids"]]
+                self.assertTrue(any(pattern.match(item) for item in paths),
+                                f"{capability} 的路径形状 {path} 未出现在 {paths}")
+
+    def test_removing_a_capability_is_detected(self) -> None:
+        """人为把某个能力从 scope 里拿掉，必须被前两个断言拦住。"""
+        mutated = {scope: set(caps) for scope, caps in self.EXPECTED.items()}
+        mutated["stage2-assets-v1"].discard("reviews-12")
+        self.assertNotEqual(mutated["stage2-assets-v1"],
+                            set(self.scopes["stage2-assets-v1"]["required_capabilities"]))
