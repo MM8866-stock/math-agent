@@ -21,6 +21,7 @@ import com.mathagent.backend.domain.QuestionFigures;
 import com.mathagent.backend.integration.outbound.ProviderTargets;
 import com.mathagent.backend.integration.python.RpcFailure;
 import com.mathagent.backend.security.InvalidTokenException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -486,6 +487,39 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> providerInputInvalid(ProviderCreateInput.Invalid ex) {
     return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
         .body(Map.of("detail", ex.detail()));
+  }
+
+  /**
+   * 换钥探测失败：与 Python 的 BINDING_FAILED 同码，details 说明这次验了哪种能力。
+   *
+   * <p>消息明确写出「changes were not applied」—— 调用方必须知道配置**没有被改**。
+   */
+  @ExceptionHandler(ModelProviderWriteService.ConnectionTestFailed.class)
+  ResponseEntity<Map<String, Object>> providerConnectionTestFailed(
+      ModelProviderWriteService.ConnectionTestFailed ex) {
+    ModelProviderTestDto test = ex.test();
+    Map<String, Object> details = new LinkedHashMap<>();
+    details.put("status", test.status());
+    details.put("version", test.version());
+    details.put("tested_at", test.testedAt());
+    details.put("probe_kind", test.probeKind());
+    details.put("purpose", test.purpose());
+    details.put("model_name", test.modelName());
+    details.put("failure_reason", test.failureReason());
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .body(
+            ErrorResponses.body(
+                "BINDING_FAILED",
+                "Model provider connection test failed; changes were not applied",
+                details));
+  }
+
+  /** 更新请求语义不合法。 */
+  @ExceptionHandler(ModelProviderWriteService.UpdateRejected.class)
+  ResponseEntity<Map<String, Object>> providerUpdateRejected(
+      ModelProviderWriteService.UpdateRejected ex) {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(ErrorResponses.body("VALIDATION_ERROR", ex.getMessage(), null));
   }
 
   /** 出站地址被 SSRF 守卫拒绝：与 Python 的 VALIDATION_ERROR 同码同消息。 */

@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -105,6 +106,17 @@ public class ModelProviderController {
   public ModelProviderModelsDto.Response listModels(
       @PathVariable("provider_id") String providerId) {
     return models.listModels(UuidParameter.parse(providerId, "provider_id"));
+  }
+
+  /**
+   * 更新提供方配置，用 {@code version} 做乐观锁。
+   *
+   * <p>换钥时会先用新密钥探测；**探测失败不覆盖有效配置**，只记录失败事实并以 422 告知。
+   */
+  @PatchMapping("/settings/model-providers/{provider_id}")
+  public ModelProviderDto update(
+      @PathVariable("provider_id") String providerId, @RequestBody Map<String, Object> body) {
+    return writes.update(UuidParameter.parse(providerId, "provider_id"), body);
   }
 
   /**

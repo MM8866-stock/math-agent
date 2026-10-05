@@ -12,6 +12,7 @@ import com.mathagent.backend.domain.AuditChanges;
 import com.mathagent.backend.domain.BindingParameters;
 import com.mathagent.backend.domain.ModelProviderWriteSupport;
 import com.mathagent.backend.domain.ProviderCreateInput;
+import com.mathagent.backend.domain.ProviderUpdateInput;
 import com.mathagent.backend.integration.outbound.HttpResponseReader;
 import com.mathagent.backend.integration.outbound.PinnedHttpsClient;
 import com.mathagent.backend.integration.outbound.ProviderTarget;
@@ -180,6 +181,178 @@ public class ModelProviderWriteService {
     if (target.purpose() != null) evidence.put("purpose", target.purpose());
     if (target.modelName() != null) evidence.put("model_name", target.modelName());
     return evidence;
+  }
+
+  /**
+   * 更新提供方配置，对照 Python {@code update_model_provider}。
+   *
+   * <p>**探测失败不覆盖有效配置**：换钥时会先用新密钥探测，失败则只把连接状态写成失败值、 轮换密钥、写 revision 与审计，**不应用任何拟改字段**，并以 422
+   * 告知调用方。按常规 「先改再测」写会把无效配置静默写进库。
+   */
+  @Transactional
+  public ModelProviderDto update(UUID providerId, Map<String, Object> body) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ProviderUpdateInput.Valid input = ProviderUpdateInput.parse(body);
+    ModelProviderEntity snapshot = reads.provider(providerId);
+    if (snapshot == null) throw new ProviderNotFound();
+    ModelSecretCipher.DecryptedSecret decrypted =
+        secrets.decryptWithRotation(snapshot.getApiKeyCiphertext());
+    ProbeTarget target = resolveProbeTarget(providerId);
+
+    Probe probe = null;
+    if (input.replaceApiKey()) {
+      // 换钥按该 provider 实际关联的模型探测：用错模型会让新密钥被误判为无效，从而保留旧密钥。
+      probe =
+          runProbe(
+              target,
+              snapshot.getApiBaseUrl(),
+              snapshot.getApiStyle(),
+              secrets.decryptProviderHeaders(snapshot.getHeadersCiphertext()),
+              new ModelSecretCipher.DecryptedSecret(
+                  input.apiKey().getBytes(StandardCharsets.UTF_8), false));
+    } else if (input.apiUrl() != null) {
+      targets.resolvePublic(input.apiUrl());
+    }
+
+    ModelProviderWriteQueries.ProviderRow row = writes.lockProvider(providerId);
+    if (row == null) throw new ProviderNotFound();
+    if (row.version() != input.version()) throw new ProviderVersionConflict(row.version());
+    if (input.name() != null && !input.name().equals(row.displayName())) {
+      if (writes.nameExists(input.name(), providerId)) throw new ProviderNameConflict();
+    }
+    if (probe != null && "failed".equals(probe.status())) {
+      // 早返回：只记录失败事实，不应用任何拟改字段。
+      writes.recordConnectionTest(
+          providerId, probe.status(), OffsetDateTime.now(ZoneOffset.UTC), identity.userId());
+      writes.insertRevision(
+          providerId,
+          row.version() + 1,
+          row.providerType(),
+          row.apiBaseUrl(),
+          row.apiStyle(),
+          row.headersCiphertext(),
+          modelConfigsJson(providers.project(providerId)),
+          row.apiKeyCiphertext(),
+          row.apiKeyMask(),
+          identity.userId());
+      writes.appendAudit(
+          "model_provider.connection_tested",
+          providerId,
+          identity.userId(),
+          identity.role(),
+          AuditChanges.encode(Map.of("connection_status", Map.of("new", probe.status()))),
+          writeJson(connectionTestEvidence(target, probe, row.apiKeyMask())));
+      throw new ConnectionTestFailed(
+          new ModelProviderTestDto(
+              probe.status(),
+              probe.latencyMs(),
+              OffsetDateTime.now(ZoneOffset.UTC),
+              row.version() + 1,
+              target.kind(),
+              target.purpose(),
+              target.modelName(),
+              probe.failureReason()));
+    }
+
+    byte[] headers = null;
+    if (input.clearHeaders()) {
+      headers = secrets.encrypt("{}");
+    } else if (input.headers() != null) {
+      Map<String, String> previous = secrets.decryptProviderHeaders(row.headersCiphertext());
+      Map<String, String> merged = new LinkedHashMap<>();
+      for (Map.Entry<String, String> entry : input.headers().entrySet()) {
+        merged.put(
+            entry.getKey(),
+            "****".equals(entry.getValue())
+                ? previous.getOrDefault(entry.getKey(), entry.getValue())
+                : entry.getValue());
+      }
+      headers = secrets.encrypt(writeJson(new java.util.TreeMap<>(merged)));
+    }
+    byte[] apiKey = input.replaceApiKey() ? secrets.encrypt(input.apiKey()) : null;
+    if (input.models() != null) {
+      String effectiveStyle = input.apiStyle() != null ? input.apiStyle() : row.apiStyle();
+      if (("responses".equals(effectiveStyle) || "anthropic_messages".equals(effectiveStyle))
+          && anyEmbedding(input.models())) {
+        throw new UpdateRejected(effectiveStyle + " does not support embedding models");
+      }
+      writes.deleteModels(providerId);
+      for (ProviderCreateInput.Model model : ProviderCreateInput.parseModels(input.models())) {
+        insertModel(providerId, model);
+      }
+    }
+    if (!input.replaceApiKey() && decrypted.needsRotation()) {
+      apiKey = secrets.encrypt(new String(decrypted.bytes(), StandardCharsets.UTF_8));
+      rewrapRevisions(providerId);
+    }
+    writes.applyUpdate(
+        providerId,
+        input.name(),
+        input.apiUrl(),
+        input.apiStyle(),
+        headers,
+        apiKey,
+        apiKey == null ? null : ModelSecretCipher.maskSecret(input.apiKey()),
+        identity.userId());
+    // 原生 UPDATE 之后必须清一级缓存，否则下面读回的仍是改之前的实体（与 J2-2 的 freshCandidate 同类）。
+    reads.clear();
+    ModelProviderWriteQueries.ProviderRow updated = writes.lockProvider(providerId);
+    writes.insertRevision(
+        providerId,
+        updated.version(),
+        updated.providerType(),
+        updated.apiBaseUrl(),
+        updated.apiStyle(),
+        updated.headersCiphertext(),
+        modelConfigsJson(providers.project(providerId)),
+        updated.apiKeyCiphertext(),
+        updated.apiKeyMask(),
+        identity.userId());
+    Map<String, Object> changes = new LinkedHashMap<>();
+    if (input.replaceApiKey()) changes.put("key_replaced", true);
+    else if (decrypted.needsRotation()) changes.put("key_reencrypted", true);
+    if (!changes.isEmpty()) changes.put("key_mask", updated.apiKeyMask());
+    writes.appendAudit(
+        "model_provider.updated",
+        providerId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(changes),
+        null);
+    return providers.project(providerId);
+  }
+
+  /** 模型列表里是否含向量模型。 */
+  private static boolean anyEmbedding(JsonNode models) {
+    if (models == null || !models.isArray()) return false;
+    for (JsonNode model : models) {
+      if (model.path("supports_embeddings").asBoolean(false)) return true;
+    }
+    return false;
+  }
+
+  /** 更新请求语义不合法：与 Python 的 VALIDATION_ERROR 同码，消息由异常带出。 */
+  public static final class UpdateRejected extends RuntimeException {
+    /** 记录与 Python 一致的消息。 */
+    public UpdateRejected(String message) {
+      super(message);
+    }
+  }
+
+  /** 换钥探测失败：与 Python 的 422 BINDING_FAILED 同码，details 说明这次验了哪种能力。 */
+  public static final class ConnectionTestFailed extends RuntimeException {
+    private final transient ModelProviderTestDto test;
+
+    /** 记录本次测试结果，供 422 响应体使用。 */
+    public ConnectionTestFailed(ModelProviderTestDto test) {
+      this.test = test;
+    }
+
+    /** 本次连接测试结果。 */
+    public ModelProviderTestDto test() {
+      return test;
+    }
   }
 
   /** 探测结果。 */

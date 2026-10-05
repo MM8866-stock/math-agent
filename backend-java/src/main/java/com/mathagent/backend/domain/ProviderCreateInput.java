@@ -41,6 +41,9 @@ public final class ProviderCreateInput {
   private static final int MIN_API_KEY = 8;
   private static final int MAX_API_KEY = 4096;
 
+  private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
+
   private ProviderCreateInput() {}
 
   /** 字段级校验失败：与 Python 的 422 detail 同形。 */
@@ -90,6 +93,14 @@ public final class ProviderCreateInput {
       boolean availableForSubagents,
       JsonNode capabilities,
       String source) {}
+
+  /** 从已解析的 JSON 数组校验模型列表；供更新路径复用同一套字段规则。 */
+  public static List<Model> parseModels(JsonNode raw) {
+    List<Map<String, Object>> errors = new ArrayList<>();
+    List<Model> models = models(JSON.convertValue(raw, Object.class), errors);
+    if (!errors.isEmpty()) throw new Invalid(errors);
+    return models;
+  }
 
   /** 校验并规范化请求体；不合法时抛 {@link Invalid}。 */
   public static Valid parse(Map<String, Object> body) {
@@ -288,8 +299,8 @@ public final class ProviderCreateInput {
               temperature,
               subagents,
               model.get("capabilities") instanceof Map<?, ?> caps
-                  ? new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(caps)
-                  : new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode(),
+                  ? JSON.valueToTree(caps)
+                  : JSON.createObjectNode(),
               source == null ? "custom" : source));
     }
     return out;

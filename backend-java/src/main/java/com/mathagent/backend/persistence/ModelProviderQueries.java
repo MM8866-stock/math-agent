@@ -30,6 +30,16 @@ public class ModelProviderQueries {
         .getResultList();
   }
 
+  /**
+   * 清空持久化上下文。
+   *
+   * <p>写路径用原生 UPDATE 改行，之后再用 {@code em.find} 读回会命中**一级缓存里的旧实体** ——
+   * 表现是响应体里还是改之前的值（`ReviewQueries.freshCandidate` 修的是同一类问题）。
+   */
+  public void clear() {
+    em.clear();
+  }
+
   /** 单个提供方；不存在返回 null。 */
   public ModelProviderEntity provider(UUID providerId) {
     return em.find(ModelProviderEntity.class, providerId);

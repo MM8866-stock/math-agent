@@ -223,6 +223,49 @@ public class ModelProviderWriteQueries {
     query.executeUpdate();
   }
 
+  /** 应用更新字段；只写调用方明确给出的项。 */
+  public void applyUpdate(
+      UUID providerId,
+      String displayName,
+      String apiBaseUrl,
+      String apiStyle,
+      byte[] headersCiphertext,
+      byte[] apiKeyCiphertext,
+      String apiKeyMask,
+      UUID updatedBy) {
+    StringBuilder sql =
+        new StringBuilder(
+            "UPDATE model_providers SET updated_by = :updatedBy, version = version + 1,"
+                + " updated_at = now()");
+    if (displayName != null) sql.append(", display_name = :displayName");
+    if (apiBaseUrl != null) sql.append(", api_base_url = :apiBaseUrl");
+    if (apiStyle != null) sql.append(", api_style = :apiStyle");
+    if (headersCiphertext != null) sql.append(", headers_ciphertext = :headers");
+    if (apiKeyCiphertext != null) {
+      sql.append(", api_key_ciphertext = :apiKey, api_key_mask = :apiKeyMask");
+    }
+    sql.append(" WHERE id = :id");
+    Query query = em.createNativeQuery(sql.toString());
+    query.setParameter("id", providerId);
+    query.setParameter("updatedBy", updatedBy);
+    if (displayName != null) query.setParameter("displayName", displayName);
+    if (apiBaseUrl != null) query.setParameter("apiBaseUrl", apiBaseUrl);
+    if (apiStyle != null) query.setParameter("apiStyle", apiStyle);
+    if (headersCiphertext != null) query.setParameter("headers", headersCiphertext);
+    if (apiKeyCiphertext != null) {
+      query.setParameter("apiKey", apiKeyCiphertext);
+      query.setParameter("apiKeyMask", apiKeyMask);
+    }
+    query.executeUpdate();
+  }
+
+  /** 删除该提供方的全部模型配置行（整体替换前的清理）。 */
+  public void deleteModels(UUID providerId) {
+    Query query = em.createNativeQuery("DELETE FROM model_provider_models WHERE provider_id = :id");
+    query.setParameter("id", providerId);
+    query.executeUpdate();
+  }
+
   /** 停用：置 is_enabled=false 并递增版本（Python 的 version_id_col 会自动 +1）。 */
   public void disable(UUID providerId, UUID updatedBy) {
     Query query =
