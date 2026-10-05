@@ -68,6 +68,15 @@ public final class ProviderTargets {
           "2001:30::/28");
 
   /** 地址转换机制：解析阶段直接拒绝，避免用映射后的地址绕过准入。 */
+  /** 操作到固定 API 路径的映射，与 Python {@code OPERATION_PATHS} 逐值一致。 */
+  private static final java.util.Map<String, String> OPERATION_PATHS =
+      java.util.Map.of(
+          "models", "/models", "embedding", "/embeddings", "chat", "/chat/completions");
+
+  /** 部署目标 id 的形状：小写字母数字开头，后接 0–63 个小写字母数字、下划线或连字符。 */
+  private static final java.util.regex.Pattern TARGET_ID =
+      java.util.regex.Pattern.compile("[a-z0-9][a-z0-9_-]{0,63}");
+
   private static final List<Cidr> V6_TRANSITIONS =
       cidrs("2002::/16", "2001::/32", "64:ff9b::/96", "64:ff9b:1::/48");
 
@@ -176,6 +185,46 @@ public final class ProviderTargets {
     for (int index = 0; index < 10; index++) if (bytes[index] != 0) return bytes;
     if ((bytes[10] & 0xFF) != 0xFF || (bytes[11] & 0xFF) != 0xFF) return bytes;
     return new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]};
+  }
+
+  /**
+   * 按操作类型取固定的 API 路径；显式传入的 {@code apiPath} 与操作不符时拒绝。
+   *
+   * <p>路径不能由调用方自由指定：操作与路径一一对应，允许自由指定等于允许把请求打到任意端点。
+   */
+  public static String validateOperationPath(String operation, String apiPath) {
+    String expected = OPERATION_PATHS.get(operation);
+    if (expected == null || (apiPath != null && !apiPath.equals(expected))) throw new Rejected();
+    return expected;
+  }
+
+  /** 把部署目标 id 转成 {@code target://} 引用；id 形状不合法时拒绝。 */
+  public static String targetReference(String targetId) {
+    if (targetId == null || !TARGET_ID.matcher(targetId).matches()) throw new Rejected();
+    return "target://" + targetId;
+  }
+
+  /** 从 {@code target://} 引用解出目标 id；不是该形式返回 null。 */
+  public static String referenceTargetId(String reference) {
+    if (reference == null || !reference.startsWith("target://")) return null;
+    String targetId = reference.substring("target://".length());
+    if (!TARGET_ID.matcher(targetId).matches()) throw new Rejected();
+    return targetId;
+  }
+
+  /**
+   * 校验凭据与鉴权模式匹配，且不含控制字符。
+   *
+   * <p>只覆盖公开路径：非部署目标引用一律要求非空凭据。**部署目标（{@code target://}）未移植** —— 它不在模型提供方路由的可达面上（api_url 必须过 {@link
+   * #normalizePublicUrl}）， 因此这里对 {@code target://} 引用显式拒绝，而不是静默按公开路径放行。
+   */
+  public static void validateCredential(String reference, String credential) {
+    if (credential == null) throw new Rejected();
+    if (referenceTargetId(reference) != null) throw new Rejected();
+    if (credential.strip().isEmpty()) throw new Rejected();
+    for (char c : credential.toCharArray()) {
+      if (c < 32 || c == 127) throw new Rejected();
+    }
   }
 
   /** 解析 IP 字面量；不是字面量（含域名）返回 null，绝不触发 DNS。 */

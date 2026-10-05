@@ -1,0 +1,312 @@
+{
+  "operation_paths": [
+    {
+      "operation": "models",
+      "api_path": null,
+      "ok": "/models"
+    },
+    {
+      "operation": "models",
+      "api_path": "/models",
+      "ok": "/models"
+    },
+    {
+      "operation": "models",
+      "api_path": "/embeddings",
+      "error": true
+    },
+    {
+      "operation": "models",
+      "api_path": "/chat/completions",
+      "error": true
+    },
+    {
+      "operation": "models",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "models",
+      "api_path": "",
+      "error": true
+    },
+    {
+      "operation": "embedding",
+      "api_path": null,
+      "ok": "/embeddings"
+    },
+    {
+      "operation": "embedding",
+      "api_path": "/models",
+      "error": true
+    },
+    {
+      "operation": "embedding",
+      "api_path": "/embeddings",
+      "ok": "/embeddings"
+    },
+    {
+      "operation": "embedding",
+      "api_path": "/chat/completions",
+      "error": true
+    },
+    {
+      "operation": "embedding",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "embedding",
+      "api_path": "",
+      "error": true
+    },
+    {
+      "operation": "chat",
+      "api_path": null,
+      "ok": "/chat/completions"
+    },
+    {
+      "operation": "chat",
+      "api_path": "/models",
+      "error": true
+    },
+    {
+      "operation": "chat",
+      "api_path": "/embeddings",
+      "error": true
+    },
+    {
+      "operation": "chat",
+      "api_path": "/chat/completions",
+      "ok": "/chat/completions"
+    },
+    {
+      "operation": "chat",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "chat",
+      "api_path": "",
+      "error": true
+    },
+    {
+      "operation": "unknown",
+      "api_path": null,
+      "error": true
+    },
+    {
+      "operation": "unknown",
+      "api_path": "/models",
+      "error": true
+    },
+    {
+      "operation": "unknown",
+      "api_path": "/embeddings",
+      "error": true
+    },
+    {
+      "operation": "unknown",
+      "api_path": "/chat/completions",
+      "error": true
+    },
+    {
+      "operation": "unknown",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "unknown",
+      "api_path": "",
+      "error": true
+    },
+    {
+      "operation": "",
+      "api_path": null,
+      "error": true
+    },
+    {
+      "operation": "",
+      "api_path": "/models",
+      "error": true
+    },
+    {
+      "operation": "",
+      "api_path": "/embeddings",
+      "error": true
+    },
+    {
+      "operation": "",
+      "api_path": "/chat/completions",
+      "error": true
+    },
+    {
+      "operation": "",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "",
+      "api_path": "",
+      "error": true
+    },
+    {
+      "operation": "MODELS",
+      "api_path": null,
+      "error": true
+    },
+    {
+      "operation": "MODELS",
+      "api_path": "/models",
+      "error": true
+    },
+    {
+      "operation": "MODELS",
+      "api_path": "/embeddings",
+      "error": true
+    },
+    {
+      "operation": "MODELS",
+      "api_path": "/chat/completions",
+      "error": true
+    },
+    {
+      "operation": "MODELS",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "MODELS",
+      "api_path": "",
+      "error": true
+    },
+    {
+      "operation": "models ",
+      "api_path": null,
+      "error": true
+    },
+    {
+      "operation": "models ",
+      "api_path": "/models",
+      "error": true
+    },
+    {
+      "operation": "models ",
+      "api_path": "/embeddings",
+      "error": true
+    },
+    {
+      "operation": "models ",
+      "api_path": "/chat/completions",
+      "error": true
+    },
+    {
+      "operation": "models ",
+      "api_path": "/other",
+      "error": true
+    },
+    {
+      "operation": "models ",
+      "api_path": "",
+      "error": true
+    }
+  ],
+  "target_references": [
+    {
+      "target_id": "abc",
+      "ok": "target://abc"
+    },
+    {
+      "target_id": "a",
+      "ok": "target://a"
+    },
+    {
+      "target_id": "a-b_c",
+      "ok": "target://a-b_c"
+    },
+    {
+      "target_id": "A",
+      "error": true
+    },
+    {
+      "target_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ok": "target://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "target_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "error": true
+    },
+    {
+      "target_id": "-lead",
+      "error": true
+    },
+    {
+      "target_id": "trail-",
+      "ok": "target://trail-"
+    },
+    {
+      "target_id": "has space",
+      "error": true
+    },
+    {
+      "target_id": "dot.id",
+      "error": true
+    },
+    {
+      "target_id": "",
+      "error": true
+    },
+    {
+      "target_id": "target://abc",
+      "error": true
+    }
+  ],
+  "reference_ids": [
+    {
+      "reference": "https://api.example.com/v1",
+      "ok": null
+    },
+    {
+      "reference": "target://abc",
+      "ok": "abc"
+    },
+    {
+      "reference": "target://A",
+      "error": true
+    },
+    {
+      "reference": "target://",
+      "error": true
+    },
+    {
+      "reference": "target://a/b",
+      "error": true
+    }
+  ],
+  "credentials": [
+    {
+      "credential": "sk-abc",
+      "ok": null
+    },
+    {
+      "credential": "",
+      "error": true
+    },
+    {
+      "credential": "   ",
+      "error": true
+    },
+    {
+      "credential": "with\nnewline",
+      "error": true
+    },
+    {
+      "credential": "withdel",
+      "error": true
+    },
+    {
+      "credential": "normal-key-123",
+      "ok": null
+    }
+  ]
+}
