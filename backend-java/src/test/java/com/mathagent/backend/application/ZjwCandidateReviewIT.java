@@ -98,8 +98,10 @@ class ZjwCandidateReviewIT {
             IsolatedHttp.CREATOR,
             "user",
             200);
-    assertEquals(APPROVE, body.path("candidate").path("id").asText());
-    assertTrue(rows(db, "questions") >= before);
+    // approve 返回的是扁平的正式题 DTO，不是 {candidate: …} 包装。
+    assertTrue(body.path("id").asText().length() > 0, body.toString());
+    assertEquals("active", body.path("quality_status").asText());
+    assertEquals(before + 1, rows(db, "questions"));
   }
 
   /** 发一次真实 HTTP 请求，返回响应体。 */
