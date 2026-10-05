@@ -23,6 +23,7 @@ from app.services.zjw.url_rules import extract_source_external_id, normalize_url
 DETAIL_10001 = "https://zujuan.xkw.com/gzsx/shijuan/10001p1.html"
 DETAIL_10002 = "https://zujuan.xkw.com/gzsx/shijuan/10002p1.html"
 DETAIL_10003 = "https://zujuan.xkw.com/gzsx/shijuan/10003p1.html"
+REAL_DETAIL_URL = "https://zujuan.xkw.com/11p10001.html"
 LIST_1 = "https://zujuan.xkw.com/gzsx/shijuan/?page=1"
 LIST_2 = "https://zujuan.xkw.com/gzsx/shijuan/?page=2"
 LIST_3 = "https://zujuan.xkw.com/gzsx/shijuan/?page=3"
@@ -56,7 +57,7 @@ DETAIL_HTML = """
 <html lang="zh-CN">
   <head>
     <title>2026 年上海市高考数学模拟试卷 - 组卷网</title>
-    <link rel="canonical" href="/gzsx/shijuan/10001p1.html?utm_source=test#top">
+    <link rel="canonical" href="/11p10001.html?utm_source=test#top">
   </head>
   <body><h1>2026 年上海市高考数学模拟试卷</h1></body>
 </html>
@@ -205,7 +206,8 @@ def test_url_rules_require_https_exact_host_normalize_path_query_and_external_id
         "HTTPS://ZUJUAN.XKW.COM/gzsx//shijuan/../shijuan/10001p1.html"
         "?b=2&utm_campaign=x&a=1#fragment"
     ) == f"{DETAIL_10001}?a=1&b=2"
-    assert extract_source_external_id(DETAIL_10001) == "10001"
+    # 真实详情页 URL 形如 /11p<试卷id>.html，external_id 取最后一段数字。
+    assert extract_source_external_id(REAL_DETAIL_URL) == "10001"
 
     with pytest.raises(ValueError):
         normalize_url("http://zujuan.xkw.com/gzsx/shijuan/10001p1.html")
@@ -216,10 +218,10 @@ def test_url_rules_require_https_exact_host_normalize_path_query_and_external_id
 
 
 def test_detail_html_parses_title_and_canonical_url():
-    page = parse_detail_page(DETAIL_HTML, DETAIL_10001 + "?utm_source=input")
+    page = parse_detail_page(DETAIL_HTML, REAL_DETAIL_URL + "?utm_source=input")
 
     assert page.source_title == "2026 年上海市高考数学模拟试卷"
-    assert page.canonical_url == DETAIL_10001
+    assert page.canonical_url == REAL_DETAIL_URL
     assert page.source_external_id == "10001"
 
 
@@ -485,3 +487,111 @@ async def test_safe_fetcher_rejects_redirects_without_replaying_cookies():
         await client.aclose()
 
     assert second_request_headers is None
+
+
+REAL_LIST_1 = "https://zujuan.xkw.com/gzsx/shijuan/bk/t12a320000"
+REAL_LIST_2 = "https://zujuan.xkw.com/gzsx/shijuan/bk/t12a320000p2/"
+REAL_LIST_3 = "https://zujuan.xkw.com/gzsx/shijuan/bk/t12a320000p3/"
+# 组卷网真实分页控件：无文本锚点，语义在 title/data-type/class 上。
+REAL_NEXT_ANCHOR = (
+    '<a title="下一页" data-type="nextPage" href="{href}" class="pager-item next-page"></a>'
+)
+REAL_DISABLED_NEXT_ANCHOR = (
+    '<a data-type="nextPage" class="pager-item next-page disabled" title="下一页"></a>'
+)
+
+
+def _real_pager_html(
+    *links: tuple[str, str],
+    next_anchor: str = "",
+    page_numbers: tuple[str, ...] = (),
+) -> str:
+    anchors = "".join(
+        f'<a class="paper-title" href="{href}">{title}</a>' for href, title in links
+    )
+    numbers = "".join(
+        f'<a data-type="switchPage" class="pager-item page-num" href="{href}"> {index}</a>'
+        for index, href in enumerate(page_numbers, start=1)
+    )
+    return f"""
+    <!doctype html>
+    <html lang="zh-CN">
+      <head><title>高中数学试卷列表</title></head>
+      <body><main>{anchors}
+        <div class="tk-pager" data-sum="27" data-size="10">{numbers}{next_anchor}</div>
+      </main></body>
+    </html>
+    """
+
+
+def test_real_zjw_pager_next_anchor_is_parsed_as_next_page():
+    parsed = parse_list_page(
+        _real_pager_html(
+            (DETAIL_10001, "第一套试卷"),
+            next_anchor=REAL_NEXT_ANCHOR.format(href="/gzsx/shijuan/bk/t12a320000p2/"),
+            page_numbers=(REAL_LIST_1, REAL_LIST_2, REAL_LIST_3),
+        ),
+        REAL_LIST_1,
+    )
+
+    assert parsed.next_url == REAL_LIST_2
+
+
+@pytest.mark.parametrize(
+    "next_anchor",
+    [
+        pytest.param(REAL_DISABLED_NEXT_ANCHOR, id="last_page_without_href"),
+        pytest.param(
+            '<a data-type="nextPage" class="pager-item next-page" href="javascript:"></a>',
+            id="javascript_placeholder",
+        ),
+        pytest.param(
+            '<a data-type="nextPage" class="pager-item next-page" href="#"></a>',
+            id="fragment_placeholder",
+        ),
+    ],
+)
+def test_real_zjw_pager_placeholder_next_anchors_are_not_followed(next_anchor):
+    parsed = parse_list_page(
+        _real_pager_html((DETAIL_10001, "第一套试卷"), next_anchor=next_anchor),
+        REAL_LIST_1,
+    )
+
+    assert parsed.next_url is None
+
+
+def test_decorated_next_page_label_is_recognized():
+    parsed = parse_list_page(
+        _real_pager_html(
+            (DETAIL_10001, "第一套试卷"),
+            next_anchor=f'<a href="{REAL_LIST_2}">下一页 »</a>',
+        ),
+        REAL_LIST_1,
+    )
+
+    assert parsed.next_url == REAL_LIST_2
+
+
+@pytest.mark.asyncio
+async def test_discovery_follows_real_zjw_pager_until_last_page():
+    fetcher = FakeFetcher(
+        {
+            REAL_LIST_1: _real_pager_html(
+                (DETAIL_10001, "第一套试卷"),
+                next_anchor=REAL_NEXT_ANCHOR.format(href="/gzsx/shijuan/bk/t12a320000p2/"),
+            ),
+            REAL_LIST_2: _real_pager_html(
+                (DETAIL_10002, "第二套试卷"),
+                next_anchor=REAL_DISABLED_NEXT_ANCHOR,
+            ),
+        }
+    )
+
+    result = await discover_zjw_urls(
+        [REAL_LIST_1], fetch=fetcher, sleeper=lambda _: None, random_wait=lambda: 0
+    )
+
+    assert fetcher.calls == [REAL_LIST_1, REAL_LIST_2]
+    assert result.status is DiscoveryStatus.completed
+    assert result.pages_scanned == 2
+    assert [paper.canonical_url for paper in result.papers] == [DETAIL_10001, DETAIL_10002]

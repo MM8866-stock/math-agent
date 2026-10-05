@@ -336,18 +336,32 @@ def parse_detail_page(html: str, source_url: str) -> ParsedDetailPage:
     )
 
 
+NEXT_PAGE_LINK_LABELS = frozenset({"下一页", "下页", "下一頁"})
+# 组卷网列表页的分页控件是 JS 驱动的空文本锚点（title/data-type 承载语义），
+# 因此除标准 rel/class 外，还要认它自己的 next-page 标记。
+NEXT_PAGE_LINK_SELECTOR = (
+    'a[rel~="next"][href], a.next[href], a.page-next[href],'
+    ' a.next-page[href], a[data-type="nextPage"][href]'
+)
+NON_NAVIGATIONAL_HREF_PREFIXES = ("#", "javascript:")
+
+
 def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
-    candidates = list(soup.select('a[rel~="next"][href], a.next[href], a.page-next[href]'))
+    candidates = list(soup.select(NEXT_PAGE_LINK_SELECTOR))
     candidates.extend(
         anchor
         for anchor in soup.select("a[href]")
-        if anchor.get_text(" ", strip=True) in {"下一页", "下页", "下一頁"}
+        if _next_page_label(anchor) in NEXT_PAGE_LINK_LABELS
     )
     for anchor in candidates:
         classes = {str(value).lower() for value in anchor.get("class", [])}
         if "disabled" in classes or anchor.get("aria-disabled") == "true":
             continue
-        candidate = urljoin(page_url, str(anchor.get("href") or ""))
+        raw_href = str(anchor.get("href") or "").strip()
+        if not raw_href or raw_href.lower().startswith(NON_NAVIGATIONAL_HREF_PREFIXES):
+            # 末页/空结果的分页锚点保留 href 占位，不能当成真实下一页。
+            continue
+        candidate = urljoin(page_url, raw_href)
         try:
             normalized = normalize_url(candidate)
         except UnsupportedSourceUrl as exc:
@@ -356,6 +370,18 @@ def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
         if not classification.accepted or classification.page_type != "list":
             raise UnsafeRedirect("next_link_is_not_an_approved_list_page")
         return normalized
+    return None
+
+
+def _next_page_label(anchor: Tag) -> str | None:
+    """取锚点的可见文本或 title 作为分页标签，忽略箭头等装饰字符。"""
+
+    for raw in (anchor.get_text(" ", strip=True), anchor.get("title")):
+        if not isinstance(raw, str):
+            continue
+        label = re.sub(r"[\s»>›→]+", "", raw)
+        if label:
+            return label
     return None
 
 
