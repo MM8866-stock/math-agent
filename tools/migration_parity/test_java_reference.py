@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 import sys
 
+# 宿主注入的模型密钥加密键。main() 会清空环境，所以只能在导入时先取出；参考进程没有它就会把
+# 请求头一律解成空表，对照会变成「Java 有名字、Python 没名字」的假分歧。
+MODEL_SECRET_ENCRYPTION_KEY = os.environ.get('MODEL_SECRET_ENCRYPTION_KEY', '')
+
 
 def values(manifest, credentials):
     """按清单与凭证生成参考进程的环境变量字典，使用可锁的应用账号而非只读账号。"""
@@ -20,7 +24,8 @@ def values(manifest, credentials):
         POSTGRES_DB='questionbank_java_test', DATABASE_URL_ASYNC='postgresql+asyncpg://' + authority,
         DATABASE_URL_SYNC='postgresql+psycopg2://' + authority, REDIS_URL=redis_url,
         STORAGE_ROOT='/test-storage', JWT_SECRET=credentials['jwt_secret'], AUTH_BYPASS_FOR_TEST='0',
-        ENV='test', MODEL_HUB_SPLIT_REDIS_URL=redis_url, MODEL_HUB_SPLIT_REDIS_PREFIX=redis['prefix'])
+        ENV='test', MODEL_HUB_SPLIT_REDIS_URL=redis_url, MODEL_HUB_SPLIT_REDIS_PREFIX=redis['prefix'],
+        MODEL_SECRET_ENCRYPTION_KEY=MODEL_SECRET_ENCRYPTION_KEY)
 
 
 def main():
@@ -32,6 +37,8 @@ def main():
         request = json.loads(sys.stdin.buffer.read(65537))
         fields(request, 'manifest credentials')
         configured = values(request['manifest'], request['credentials'])
+        # 缺键就拒绝启动：宁可报错，也不产出「两侧都解不开」的假一致。
+        require(MODEL_SECRET_ENCRYPTION_KEY.strip())
         require(Path('/.dockerenv').is_file())
         from app._isolated_settings import arm
         arm(configured, reference=True)

@@ -37,8 +37,12 @@ class ModelProviderIT {
     }
     assertEquals("对齐样本-甲", body.get(0).path("name").asText());
     assertEquals(3, body.get(0).path("version").asInt());
+    // settings 走 Pydantic 的 response_model，UTC 一律输出 Z；与 papers 的 +00:00 不是同一个串。
+    assertEquals("2026-10-01T08:30:00Z", body.get(0).path("last_connection_tested_at").asText());
+    assertEquals("2026-09-01T00:00:00Z", body.get(0).path("created_at").asText());
     assertEquals(
-        "2026-10-01T08:30:00+00:00", body.get(0).path("last_connection_tested_at").asText());
+        "2026-10-02T00:00:00Z",
+        body.get(0).path("models").get(0).path("price_updated_at").asText());
     assertTrue(body.get(1).path("connection_status").isNull());
   }
 
@@ -59,6 +63,12 @@ class ModelProviderIT {
     // 丙：密文不是 Fernet，解不开时名字与掩码一起为空 —— 不给半个响应。
     assertEquals(0, body.get(2).path("header_names").size());
     assertEquals(0, body.get(2).path("header_masks").size());
+    // 响应层语义：不支持推理的模型，级别与默认级别一起被强制成 off（库里存的是 [] 与 null）。
+    JsonNode mini = first.path("models").get(1);
+    assertEquals(1, mini.path("thinking_levels").size());
+    assertEquals("off", mini.path("thinking_levels").get(0).asText());
+    assertEquals("off", mini.path("default_thinking_level").asText());
+    assertEquals("off", body.get(2).path("models").get(0).path("default_thinking_level").asText());
     // 密钥材料一个字都不能出现在响应里。
     String raw = body.toString();
     for (String secret :

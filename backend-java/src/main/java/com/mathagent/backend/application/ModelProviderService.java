@@ -96,8 +96,8 @@ public class ModelProviderService {
         model.getAlias(),
         model.getContextWindow(),
         model.getMaxOutputTokens(),
-        thinkingLevels(model),
-        model.getDefaultThinkingLevel(),
+        thinking(model).levels(),
+        thinking(model).defaultLevel(),
         model.isSupportsReasoning(),
         model.isSupportsChat(),
         model.isSupportsEmbeddings(),
@@ -114,13 +114,29 @@ public class ModelProviderService {
         model.getPriceUpdatedAt());
   }
 
-  /** 思考级别：空数组与 null 都回 {@code ["off"]}，与 Python 的 falsy 判定一致。 */
-  private static List<String> thinkingLevels(ModelProviderModelEntity model) {
-    JsonNode levels = model.getThinkingLevels();
-    if (levels == null || !levels.isArray() || levels.isEmpty()) return DEFAULT_THINKING_LEVELS;
-    List<String> values = new ArrayList<>();
-    for (JsonNode level : levels) values.add(level.asText());
-    return values.isEmpty() ? DEFAULT_THINKING_LEVELS : values;
+  /** 响应层的思考级别投影结果。 */
+  private record Thinking(List<String> levels, String defaultLevel) {}
+
+  /**
+   * 思考级别投影，对照 Python {@code ModelProviderModelInput.validate_model_capabilities}。
+   *
+   * <p>三件事都发生在**响应层**，不是库里的值：空数组与 null 回 {@code ["off"]}；重复项去重且保持 原顺序（Python 的 {@code
+   * dict.fromkeys}）；{@code supports_reasoning=false} 时级别与默认级别 一起强制成 {@code off}。
+   *
+   * <p>Python 还会在「默认级别不在级别列表里」时抛校验错（500）。那条分支只有绕过写入校验才可能 触达，这里不复制它 —— 一旦真出现，两侧都会失败，只是错误体形状不同。
+   */
+  private static Thinking thinking(ModelProviderModelEntity model) {
+    List<String> levels = new ArrayList<>();
+    JsonNode stored = model.getThinkingLevels();
+    if (stored != null && stored.isArray()) {
+      for (JsonNode level : stored) {
+        String text = level.asText();
+        if (!levels.contains(text)) levels.add(text);
+      }
+    }
+    if (levels.isEmpty()) levels = new ArrayList<>(DEFAULT_THINKING_LEVELS);
+    if (!model.isSupportsReasoning()) return new Thinking(DEFAULT_THINKING_LEVELS, "off");
+    return new Thinking(levels, model.getDefaultThinkingLevel());
   }
 
   /** JSONB 对象原样透传；null 或非对象回空对象，与 Python 的 {@code dict(x or {})} 同形。 */

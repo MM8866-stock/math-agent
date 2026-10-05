@@ -14,13 +14,16 @@ REQUIRED = frozenset({
     'AUTH_BYPASS_FOR_TEST', 'ENV', 'MODEL_HUB_SPLIT_REDIS_URL',
     'MODEL_HUB_SPLIT_REDIS_PREFIX',
 })
+# 唯一允许额外携带的引导项：只有需要解模型密钥的参考进程会带上它。其余键仍然闭合，
+# 宿主配置不得借「多给一项」混进来。
+OPTIONAL = frozenset({'MODEL_SECRET_ENCRYPTION_KEY'})
 
 
 def arm(values, *, reference=False):
     """在 app.config 尚未导入前校验并冻结完整引导配置，不满足任一约束即抛 RuntimeError。"""
     global _VALUES
     if (_VALUES is not None or 'app.config' in sys.modules or
-            type(values) is not dict or set(values) != REQUIRED or
+            type(values) is not dict or set(values) - OPTIONAL != REQUIRED or
             not all(type(value) is str and value for value in values.values()) or
             values['POSTGRES_DB'] != ('questionbank_java_test' if reference else 'questionbank') or
             values['AUTH_BYPASS_FOR_TEST'] != '0' or values['ENV'] != 'test'):
