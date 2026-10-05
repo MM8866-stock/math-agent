@@ -127,6 +127,9 @@ def readback(profile='papers-v1'):
         from . import assets_seed
         with connect() as connection:
             document = assets_seed.readback(connection, STORAGE, assets_seed.fixture())
+        heads = document.pop('schema_heads')
+        require(type(heads) is list and len(heads) == 1)
+        document['schema_head'] = heads[0]
         document.update(physical())
         return document
     if profile in review_seed.PROFILES:

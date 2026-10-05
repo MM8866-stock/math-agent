@@ -275,9 +275,14 @@ def seed(connection, storage: Path, value) -> dict:
 
 
 def readback(connection, storage: Path, value) -> dict:
-    """独立读回文件行、产物行与磁盘字节，证明前态真的就位。"""
+    """独立读回文件行、产物行、题图关联、候选与磁盘字节，并给出唯一 schema head。"""
     fixture_value = checked(value)
     with connection.cursor() as cursor:
+        cursor.execute("SELECT version_num FROM alembic_version ORDER BY version_num")
+        heads = [row[0] for row in cursor.fetchall()]
+        if (not heads or any(type(head) is not str or not head for head in heads)
+                or len(set(heads)) != len(heads)):
+            raise ToolError("INVALID_SCHEMA_HEADS")
         cursor.execute("SELECT id::text, storage_key, original_filename, mime_type, size_bytes, sha256,"
                        " file_type FROM files ORDER BY id::text")
         files = [list(row) for row in cursor.fetchall()]
@@ -311,5 +316,8 @@ def readback(connection, storage: Path, value) -> dict:
         raise ToolError("INVALID_DATABASE_ROW")
     if len(candidates) != len(fixture_value["candidates"]):
         raise ToolError("INVALID_DATABASE_ROW")
-    return {"files": files, "artifacts": artifacts, "figure_references": references,
-            "questions": questions, "candidates": candidates}
+    facts = {"files": files, "artifacts": artifacts, "figure_references": references,
+             "questions": questions, "candidates": candidates}
+    return {"schema_heads": heads,
+            "fixture_sha256": hashlib.sha256(canonical_bytes(facts)).hexdigest(),
+            "readback": facts}
