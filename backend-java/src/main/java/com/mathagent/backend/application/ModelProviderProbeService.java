@@ -90,8 +90,10 @@ public class ModelProviderProbeService {
               timeout);
       return interpret(response, request.modelName(), testedAt, startedAt);
     } catch (ProviderTargets.Rejected error) {
-      // 地址不合法是**请求**的问题，按 400 返回，与探测失败区分开。
-      throw error;
+      // 地址被守卫拒绝也算**探测失败**：Python 的 probe_provider_draft 把 BusinessError 一并
+      // 收敛成 status=failed，所以连内网地址也是 200 而不是 400。这条不能按"请求错误"处理，
+      // 否则前端在保存前探测里拿到的形状与保存时不一致。
+      return failed(testedAt, startedAt, "provider_validation_failed", null, null);
     } catch (Exception error) {
       // 连不上、握手失败、响应畸形或超限：都是探测失败，不泄露上游细节。
       return failed(testedAt, startedAt, "request_failed", null, null);
