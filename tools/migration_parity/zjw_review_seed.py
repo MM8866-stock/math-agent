@@ -44,7 +44,7 @@ QUESTION_INSERT = ("INSERT INTO questions(id,question_type,stem_text,content_fin
 CANDIDATE_INSERT = ("INSERT INTO question_candidates(id,import_job_id,source_order,question_no,"
                     "question_type,stem_text,answer_text,solution_text,content_fingerprint,"
                     "split_evidence,status,version,created_at,updated_at)"
-                    " VALUES (%s,%s,1,'1',%s,%s,%s,%s,%s,CAST(%s AS jsonb),%s,1,%s,%s)")
+                    " VALUES (%s,%s,%s,'1',%s,%s,%s,%s,%s,CAST(%s AS jsonb),%s,1,%s,%s)")
 
 
 def fixture(profile: str = PROFILE) -> dict:
@@ -137,7 +137,7 @@ def seed(connection, storage: Path, value) -> dict:
             # 四个候选各供一条写路径用例：共用会让先跑的用例改掉状态，后跑的就失败。
             for ordinal, candidate in enumerate(data["candidates"], 1):
                 cursor.execute(CANDIDATE_INSERT, (
-                    candidate["id"], job["id"], candidate["question_type"],
+                    candidate["id"], job["id"], ordinal, candidate["question_type"],
                     candidate["stem_text"], candidate["answer_text"], candidate["solution_text"],
                     "5a" * 32, json.dumps(evidence), candidate["status"], CREATED, CREATED))
             formal = data["formal_question"]
