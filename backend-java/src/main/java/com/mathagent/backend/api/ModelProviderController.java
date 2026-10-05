@@ -4,6 +4,7 @@
  */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.ModelProviderProbeService;
 import com.mathagent.backend.application.ModelProviderService;
 import com.mathagent.backend.application.ModelProviderWriteService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,17 +34,32 @@ import org.springframework.web.bind.annotation.RestController;
 public class ModelProviderController {
   private final ModelProviderService providers;
   private final ModelProviderWriteService writes;
+  private final ModelProviderProbeService probe;
 
-  /** 注入模型提供方读服务与写路径。 */
-  public ModelProviderController(ModelProviderService providers, ModelProviderWriteService writes) {
+  /** 注入模型提供方读服务、写路径与探测服务。 */
+  public ModelProviderController(
+      ModelProviderService providers,
+      ModelProviderWriteService writes,
+      ModelProviderProbeService probe) {
     this.providers = providers;
     this.writes = writes;
+    this.probe = probe;
   }
 
   /** 列出全部提供方；响应不含明文密钥。 */
   @GetMapping("/settings/model-providers")
   public List<ModelProviderDto> list() {
     return providers.list();
+  }
+
+  /**
+   * 保存前试探测：用表单里的地址、密钥与模型名发一次真实请求，**不落库**。
+   *
+   * <p>探测失败以 {@code status=failed} 返回 200；只有请求体不合法（422）与地址被 SSRF 守卫 拒绝（400）才是错误响应。
+   */
+  @PostMapping("/settings/model-providers/probe")
+  public ModelProviderProbeDto.Response probe(@RequestBody ModelProviderProbeDto.Request body) {
+    return probe.probe(body);
   }
 
   /**
