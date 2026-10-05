@@ -52,6 +52,17 @@ public class AssetController {
     return file(request, assets.openQuestionFigure(question, artifact));
   }
 
+  /** 候选配图：媒体类型由读取层给出，响应不带 Content-Disposition。 */
+  @GetMapping("/question-candidates/{candidate_id}/figures/{artifact_id}")
+  public ResponseEntity<StreamingResponseBody> candidateFigure(
+      HttpServletRequest request,
+      @PathVariable("candidate_id") String candidateId,
+      @PathVariable("artifact_id") String artifactId) {
+    UUID candidate = UuidParameter.parse(candidateId, "candidate_id");
+    UUID artifact = UuidParameter.parse(artifactId, "artifact_id");
+    return file(request, assets.openCandidateFigure(candidate, artifact));
+  }
+
   /** 组装文件响应：先算好全部响应头，再决定是否只发一个区间。 */
   private static ResponseEntity<StreamingResponseBody> file(
       HttpServletRequest request, AssetAccessService.Served served) {

@@ -95,4 +95,43 @@ public class AssetQueries {
     return new ArtifactRow(
         (UUID) row[0], (UUID) row[1], (String) row[2], (String) row[3], (String) row[4]);
   }
+
+  /**
+   * 候选配图：一次查询同时完成可审核任务判定、figures 包含判定与产物归属判定。
+   *
+   * <p>对照 Python {@code _current_candidate} + {@code read_candidate_figure} 的链条。可审核任务等于 {@code
+   * reviewable_job_clause()}：要么是试卷的当前正式结果，要么是该试卷最新一份「待审且尚未替换正式关联」的 MinerU/ZJW 结果（用窗口函数取每张试卷最新一条，对应
+   * SQLAlchemy 的 {@code distinct(paper_id)}）。
+   */
+  public ArtifactRow candidateFigureArtifact(UUID candidateId, UUID artifactId) {
+    String sql =
+        "WITH pending AS ("
+            + " SELECT i.id, row_number() OVER (PARTITION BY i.paper_id ORDER BY i.created_at DESC,"
+            + " i.id DESC) AS rank FROM import_jobs i"
+            + " WHERE i.stage_inputs->>'pipeline_version' IN ('mineru-region-v1','zjw-question-llm-v1')"
+            + " AND i.status::text IN ('running','succeeded')"
+            + " AND (i.stage_states->'routing'->>'status' IN ('awaiting_human_review','succeeded')"
+            + " OR i.stage_states->'extracting_questions'->>'status' = 'succeeded')"
+            + " AND (i.stage_inputs->>'pipeline_version' = 'zjw-question-llm-v1'"
+            + " OR i.stage_outputs->'question_review'->>'status' IS NULL"
+            + " OR i.stage_outputs->'question_review'->>'status' IN ('awaiting','pending','')))"
+            + " SELECT pa.id, pa.file_id, pa.artifact_type, pa.checksum, pa.metadata::text"
+            + " FROM question_candidates c"
+            + " JOIN import_jobs j ON j.id = c.import_job_id"
+            + " JOIN papers p ON p.id = j.paper_id"
+            + " JOIN processing_artifacts pa ON pa.import_job_id = c.import_job_id"
+            + " AND pa.id = :artifactId"
+            + " LEFT JOIN pending ON pending.id = j.id AND pending.rank = 1"
+            + " WHERE c.id = :candidateId AND c.figures @> CAST(:figure AS jsonb)"
+            + " AND (p.current_result_job_id = j.id OR pending.id IS NOT NULL)";
+    Query query = em.createNativeQuery(sql);
+    query.setParameter("candidateId", candidateId);
+    query.setParameter("artifactId", artifactId);
+    query.setParameter("figure", "[{\"artifact_id\":\"" + artifactId + "\"}]");
+    List<?> rows = query.getResultList();
+    if (rows.isEmpty()) return null;
+    Object[] row = (Object[]) rows.get(0);
+    return new ArtifactRow(
+        (UUID) row[0], (UUID) row[1], (String) row[2], (String) row[3], (String) row[4]);
+  }
 }

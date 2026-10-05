@@ -28,6 +28,13 @@ public class AssetAccessService {
   /** 与 Python {@code MAX_IMAGE_BYTES} 一致：题图与预览图的上限都是 8 MiB。 */
   private static final long MAX_IMAGE_BYTES = 8L * 1024 * 1024;
 
+  /** 候选来源证据里 mineru 原图的上限是 20 MiB。 */
+  private static final long MAX_EVIDENCE_BYTES = 20L * 1024 * 1024;
+
+  /** 候选配图允许的四种图片类型，与 Python 的集合逐项一致。 */
+  private static final java.util.Set<String> ALLOWED_IMAGE_TYPES =
+      java.util.Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+
   private static final ObjectMapper JSON = new ObjectMapper();
 
   private final AssetQueries assets;
@@ -170,6 +177,51 @@ public class AssetAccessService {
   private static boolean blank(String value) {
     return value == null || value.isEmpty();
   }
+
+  /**
+   * 候选配图：可审核任务判定、figures 包含判定与产物可见性判定都在一条查询与一次属性检查里完成。
+   *
+   * <p>对照 Python {@code read_candidate_figure}。MIME 只允许四种图片；{@code question_figure} 还要来源元数据
+   * 齐备才可见。上限按类型区分：{@code question_figure} 是 8 MiB，其余是 20 MiB。响应不带 Content-Disposition。
+   */
+  @Transactional(readOnly = true)
+  public Served openCandidateFigure(UUID candidateId, UUID artifactId) {
+    AssetQueries.ArtifactRow artifact = assets.candidateFigureArtifact(candidateId, artifactId);
+    if (artifact == null || !figureArtifactVisible(artifact)) throw new CandidateEvidenceNotFound();
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null || !ALLOWED_IMAGE_TYPES.contains(file.mimeType())) {
+      throw new CandidateEvidenceNotFound();
+    }
+    long maximum =
+        "question_figure".equals(artifact.artifactType()) ? MAX_IMAGE_BYTES : MAX_EVIDENCE_BYTES;
+    if (file.sizeBytes() > maximum) throw new CandidateEvidenceVerificationFailed();
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(),
+            file.mimeType(),
+            file.sizeBytes(),
+            artifact.checksum(),
+            file.originalFilename());
+    return open(asset, null, CandidateEvidenceNotFound::new);
+  }
+
+  /** 产物是否对候选可见：mineru 原图直接可见，question_figure 需来源元数据齐备。 */
+  private static boolean figureArtifactVisible(AssetQueries.ArtifactRow artifact) {
+    if ("mineru_image".equals(artifact.artifactType())) return true;
+    if (!"question_figure".equals(artifact.artifactType())) return false;
+    JsonNode metadata = parse(artifact.metadataJson());
+    String derivedFrom = text(metadata, "derived_from");
+    return !blank(text(metadata, "source_part_id"))
+        && !blank(text(metadata, "bundle_hash"))
+        && !blank(text(metadata, "question_key"))
+        && ("confirmed_part_png".equals(derivedFrom) || "zjw_content_asset".equals(derivedFrom));
+  }
+
+  /** 候选来源证据不可用：与 Python 同码同消息。 */
+  public static final class CandidateEvidenceNotFound extends RuntimeException {}
+
+  /** 候选来源证据的字节与记录不符：与 Python 同码同消息。 */
+  public static final class CandidateEvidenceVerificationFailed extends RuntimeException {}
 
   /** 题图不可用：与 Python 同码同消息。 */
   public static final class QuestionFigureNotFound extends RuntimeException {}

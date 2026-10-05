@@ -113,6 +113,20 @@
           7
         ]
       }
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000205",
+      "storage_key": "uploads/figure-e.png",
+      "filename": "candidate-figure.png",
+      "png": {
+        "width": 6,
+        "height": 3,
+        "rgb": [
+          40,
+          50,
+          60
+        ]
+      }
     }
   ],
   "artifacts": [
@@ -162,6 +176,14 @@
         "bundle_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
         "question_key": "q1"
       }
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000205",
+      "file": "10000000-0000-0000-0000-000000000205",
+      "artifact_type": "mineru_image",
+      "artifact_version": "4",
+      "stage": "cropping_questions",
+      "metadata": null
     }
   ],
   "figure_references": [
@@ -192,6 +214,25 @@
       "artifact_id": "70000000-0000-0000-0000-000000000204",
       "path": "assets/figure-d.png",
       "role": null
+    }
+  ],
+  "candidates": [
+    {
+      "id": "80000000-0000-0000-0000-000000000201",
+      "import_job_id": "50000000-0000-0000-0000-000000000201",
+      "source_order": 1,
+      "question_no": "1",
+      "question_type": "subjective",
+      "stem_text": "1. 如图，求阴影部分面积。",
+      "figures": [
+        {
+          "artifact_id": "70000000-0000-0000-0000-000000000205",
+          "path": "uploads/figure-e.png"
+        }
+      ],
+      "content_fingerprint": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+      "status": "review_required",
+      "version": 1
     }
   ]
 }

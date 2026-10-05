@@ -70,6 +70,21 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", "Question figure verification failed", null));
   }
 
+  /** 候选来源证据不可用（候选不可审、未关联或类型不符）：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.CandidateEvidenceNotFound.class)
+  ResponseEntity<Map<String, Object>> candidateEvidenceNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(
+            ErrorResponses.body("RESOURCE_NOT_FOUND", "Candidate source evidence not found", null));
+  }
+
+  /** 候选来源证据的字节与记录不符：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.CandidateEvidenceVerificationFailed.class)
+  ResponseEntity<Map<String, Object>> candidateEvidenceVerificationFailed() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "Source evidence verification failed", null));
+  }
+
   /** 试卷版本冲突：与 Python assert_version 的码与消息一致。 */
   @ExceptionHandler(PaperEditService.PaperVersionConflict.class)
   ResponseEntity<Map<String, Object>> paperVersionConflict() {

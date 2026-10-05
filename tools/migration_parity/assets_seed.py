@@ -46,6 +46,10 @@ ARTIFACT_INSERT = ("INSERT INTO processing_artifacts(id,import_job_id,file_id,st
                    "artifact_version,checksum,metadata,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)")
 REFERENCE_INSERT = ("INSERT INTO question_figure_references(question_id,position,artifact_id,path,role) "
                     "VALUES (%s,%s,%s,%s,%s)")
+# 候选只写本切片读得到的列：figures 里的 artifact_id 必须指向同一个 job 的产物。
+CANDIDATE_INSERT = ("INSERT INTO question_candidates(id,import_job_id,source_order,question_no,"
+                    "question_type,stem_text,figures,content_fingerprint,status,version,"
+                    "created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)")
 
 # 题目指纹只求稳定；本切片不涉及指纹语义。
 FINGERPRINTS = ("2a" * 32, "2b" * 32)
@@ -88,7 +92,7 @@ def _uuid(value) -> str:
 def _validate(value: dict) -> None:
     """结构、ID 前缀与引用一致性；任何不符都拒绝，不做部分修补。"""
     expected_keys = {"fixture_set", "created_at", "import_batch", "job", "papers", "questions",
-                     "image_files", "artifacts", "figure_references"}
+                     "image_files", "artifacts", "figure_references", "candidates"}
     if set(value) != expected_keys:
         raise ToolError("INVALID_FIXTURE")
     try:
@@ -129,8 +133,26 @@ def _validate(value: dict) -> None:
                                            or len(item["checksum"]) != 64):
                     raise ValueError
             artifacts[_uuid(item["id"])] = item
-        if len(artifacts) != 4:
+        if len(artifacts) != 5:
             raise ValueError
+        for candidate in value["candidates"]:
+            if set(candidate) != {"id", "import_job_id", "source_order", "question_no",
+                                  "question_type", "stem_text", "figures",
+                                  "content_fingerprint", "status", "version"}:
+                raise ValueError
+            if not candidate["id"].startswith("80000000-"):
+                raise ValueError
+            if _uuid(candidate["import_job_id"]) != _uuid(value["job"]["id"]):
+                raise ValueError
+            if type(candidate["figures"]) is not list or not candidate["figures"]:
+                raise ValueError
+            # 候选配图必须指向同一 job 的产物，否则可见性判定在 Python 侧直接 404。
+            for figure in candidate["figures"]:
+                if set(figure) != {"artifact_id", "path"}:
+                    raise ValueError
+                artifact = artifacts.get(_uuid(figure["artifact_id"]))
+                if artifact is None or _uuid(artifact["file"]) not in files:
+                    raise ValueError
         referenced = []
         for item in value["figure_references"]:
             if set(item) != {"question_id", "position", "artifact_id", "path", "role"}:
@@ -221,12 +243,10 @@ def seed(connection, storage: Path, value) -> dict:
                 cursor.execute(FILE_INSERT, (item["id"], item["storage_key"], item["filename"],
                                              len(raw), digest, CREATED))
             for artifact in fixture_value["artifacts"]:
-                if artifact["artifact_type"] == "question_figure":
-                    # 夹具显式给出 checksum 时照用（用于覆盖「与 files.sha256 不符」的拒绝路径），
-                    # 否则按实际字节算出，保证成功路径真的对得上。
-                    checksum = artifact.get("checksum", digests[artifact["file"]])
-                else:
-                    checksum = None
+                # 夹具显式给出 checksum 时照用（用于覆盖「与 files.sha256 不符」的拒绝路径），否则按实际字节
+                # 算出。两种产物类型都要算：题图入口不核 mineru 的 checksum，但候选配图入口（reviews-12）
+                # 会核，缺了就会在前置校验上直接 409。
+                checksum = artifact.get("checksum", digests[artifact["file"]])
                 metadata = artifact["metadata"]
                 cursor.execute(ARTIFACT_INSERT, (
                     artifact["id"], job["id"], artifact["file"], artifact["stage"],
@@ -236,6 +256,12 @@ def seed(connection, storage: Path, value) -> dict:
                 cursor.execute(REFERENCE_INSERT, (
                     reference["question_id"], reference["position"], reference["artifact_id"],
                     reference["path"], reference["role"]))
+            for candidate in fixture_value["candidates"]:
+                cursor.execute(CANDIDATE_INSERT, (
+                    candidate["id"], candidate["import_job_id"], candidate["source_order"],
+                    candidate["question_no"], candidate["question_type"], candidate["stem_text"],
+                    json.dumps(candidate["figures"]), candidate["content_fingerprint"],
+                    candidate["status"], candidate["version"], CREATED, CREATED))
         connection.commit()
         return {"status": "ok"}
     except Exception:
@@ -263,6 +289,9 @@ def readback(connection, storage: Path, value) -> dict:
         references = [list(row) for row in cursor.fetchall()]
         cursor.execute("SELECT id::text FROM questions ORDER BY id::text")
         questions = [row[0] for row in cursor.fetchall()]
+        cursor.execute("SELECT id::text, import_job_id::text, status, version, figures::text"
+                       " FROM question_candidates ORDER BY id::text")
+        candidates = [list(row) for row in cursor.fetchall()]
     for row in files:
         path = Path(storage) / row[1]
         info = os.lstat(path)
@@ -280,5 +309,7 @@ def readback(connection, storage: Path, value) -> dict:
         raise ToolError("INVALID_DATABASE_ROW")
     if len(questions) != 2:
         raise ToolError("INVALID_DATABASE_ROW")
+    if len(candidates) != len(fixture_value["candidates"]):
+        raise ToolError("INVALID_DATABASE_ROW")
     return {"files": files, "artifacts": artifacts, "figure_references": references,
-            "questions": questions}
+            "questions": questions, "candidates": candidates}

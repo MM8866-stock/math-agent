@@ -37,15 +37,17 @@ CANDIDATE_REVIEW_IT = frozenset({'CandidateReviewIT', 'BatchReviewIT'})
 ASSET_IT = frozenset({'AssetHttpIT'})
 # S2-08 题图读取需要 image/* 的文件行与产物行，走独立的 stage2-assets-v1。
 ASSET_FIGURE_IT = frozenset({'AssetFigureIT'})
+# reviews-12 的候选配图复用同一份前态：候选行与配图产物都在 stage2-assets-v1 里。
+CANDIDATE_FIGURE_IT = frozenset({'AssetCandidateFigureIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
-                | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT)
+                | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT)
 # rpc-it 只随 postgres-it 同启，且只允许选择这两个真实 RPC 集成类。
 RPC_IT = frozenset({'PythonCapabilitiesIT', 'RpcAuthIT'})
 JAVA_TESTS = POSTGRES_IT | RPC_IT
 # 每个 IT 类只对应一个固定夹具；没有映射的类不会被接受，映射内也不接受混合选择。
 FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT | ASSET_IT},
-            **{name: 'stage2-assets-v1' for name in ASSET_FIGURE_IT},
+            **{name: 'stage2-assets-v1' for name in ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT},
             **{name: 'questions-v1' for name in QUESTION_IT},
             **{name: 'questions-v1' for name in EDIT_IT},
             **{name: 'stage2-edit-v1' for name in QUESTION_EDIT_IT},
