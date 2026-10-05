@@ -25,13 +25,15 @@ FIXTURE = "stage2-models.json"
 
 # 本夹具独占的两张表；重建前必须是空的。
 EMPTY_TABLES = ("embedding_rebuild_jobs", "model_bindings", "model_provider_models",
-                "model_provider_revisions", "model_providers")
+                "model_provider_revisions", "model_providers", "model_call_attempts")
 
 KEYS = {"fixture_set", "created_at", "owner_id", "unreadable_headers_hex", "providers",
-        "bindings", "rebuild", "revisions"}
+        "bindings", "rebuild", "revisions", "call_attempts"}
 PROVIDER_KEYS = {"id", "display_name", "provider_type", "api_base_url", "api_style", "headers",
                  "api_key", "api_key_mask", "is_enabled", "connection_status",
                  "last_connection_tested_at", "version", "created_at", "updated_at", "models"}
+CALL_ATTEMPT_KEYS = {"id", "provider_id", "model", "input_tokens", "output_tokens",
+                    "cost_micros", "created_at"}
 BINDING_KEYS = {"id", "purpose", "provider_id", "provider_revision_id", "model_name",
                 "parameters", "config_version", "status", "model_name", "is_enabled",
                 "namespace_state", "created_at", "updated_at"}
@@ -67,6 +69,10 @@ REVISION_INSERT = (
     "INSERT INTO model_provider_revisions(id,provider_id,provider_version,provider_type,"
     "api_base_url,api_style,headers_ciphertext,model_configs,api_key_ciphertext,api_key_mask,"
     "created_by,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,CAST(%s AS jsonb),%s,%s,%s,%s)")
+CALL_ATTEMPT_INSERT = (
+    "INSERT INTO model_call_attempts(attempt_id,logical_call_id,purpose,model,operation,status,"
+    "duration_ms,input_tokens,output_tokens,cost_micros,usage_estimated,provider_id,created_at)"
+    " VALUES (%s,%s,'question_split',%s,'chat','succeeded',1,%s,%s,%s,true,%s,%s)")
 BINDING_INSERT = (
     "INSERT INTO model_bindings(id,purpose,provider_id,provider_revision_id,model_name,parameters,"
     "embedding_version,embedding_namespace_state,config_version,is_enabled,status,vector_storage_state,"
@@ -123,6 +129,9 @@ def checked(value) -> dict:
         raise ToolError("INVALID_FIXTURE")
     for binding in value["bindings"]:
         if type(binding) is not dict or set(binding) != BINDING_KEYS:
+            raise ToolError("INVALID_FIXTURE")
+    for attempt in value["call_attempts"]:
+        if type(attempt) is not dict or set(attempt) != CALL_ATTEMPT_KEYS:
             raise ToolError("INVALID_FIXTURE")
     if type(value["rebuild"]) is not dict or set(value["rebuild"]) != REBUILD_KEYS:
         raise ToolError("INVALID_FIXTURE")
@@ -221,6 +230,11 @@ def seed(connection, storage, value) -> dict:
                     json.dumps(revision["model_configs"]),
                     b"" if source["api_key"] is None else Fernet(key).encrypt(source["api_key"].encode()),
                     revision["api_key_mask"], owner, _stamp(revision["created_at"])))
+            for attempt in value["call_attempts"]:
+                cursor.execute(CALL_ATTEMPT_INSERT, (
+                    attempt["id"], attempt["id"], attempt["model"], attempt["input_tokens"],
+                    attempt["output_tokens"], attempt["cost_micros"], attempt["provider_id"],
+                    _stamp(attempt["created_at"])))
             for binding in value["bindings"]:
                 cursor.execute(BINDING_INSERT, (
                     binding["id"], binding["purpose"], binding["provider_id"],
@@ -264,6 +278,9 @@ def readback(connection, storage, value) -> dict:
                        " api_base_url, api_style, model_configs, api_key_mask, created_at"
                        " FROM model_provider_revisions ORDER BY id::text")
         revisions = cursor.fetchall()
+        cursor.execute("SELECT attempt_id::text, model, input_tokens, output_tokens,"
+                       " cost_micros FROM model_call_attempts ORDER BY attempt_id::text")
+        attempts = cursor.fetchall()
         cursor.execute(BINDING_SELECT)
         bindings = cursor.fetchall()
         cursor.execute(REBUILD_SELECT)
@@ -279,6 +296,12 @@ def readback(connection, storage, value) -> dict:
                 revision["provider_id"], revision["provider_version"],
                 revision["provider_type"], revision["api_base_url"], revision["api_style"],
                 revision["model_configs"], revision["api_key_mask"]):
+            raise ToolError("INVALID_DATABASE_ROW")
+    if len(attempts) != len(value["call_attempts"]):
+        raise ToolError("INVALID_DATABASE_ROW")
+    for row, attempt in zip(attempts, value["call_attempts"]):
+        if list(row) != [attempt["id"], attempt["model"], attempt["input_tokens"],
+                         attempt["output_tokens"], attempt["cost_micros"]]:
             raise ToolError("INVALID_DATABASE_ROW")
     if len(bindings) != len(value["bindings"]) or len(rebuilds) != 1:
         raise ToolError("INVALID_DATABASE_ROW")
@@ -333,6 +356,7 @@ def readback(connection, storage, value) -> dict:
                     row[16], row[17], row[18], row[19], row[20], row[21],
                     None if row[22] is None else row[22].isoformat(),
                     row[23].isoformat()] for row in models],
+        "call_attempts": [[row[0], row[1], row[2], row[3], row[4]] for row in attempts],
         "revisions": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
                        row[8].isoformat()] for row in revisions],
         "bindings": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8],

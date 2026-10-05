@@ -7,11 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mathagent.backend.support.IsolatedHttp;
+import com.mathagent.backend.support.IsolatedPostgres;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.UUID;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -79,7 +81,15 @@ class ModelPriceIT {
     assertEquals(MODEL, priced.path("provider_model_id").asText());
     assertEquals("1.5000", priced.path("input_price").asText());
     assertEquals("123.456789", priced.path("output_price").asText());
-    assertEquals(0, priced.path("backfilled").asInt());
+    // 夹具里有两条未定价、一条已定价的历史调用：只补前两条，已计价的那条不动。
+    assertEquals(2, priced.path("backfilled").asInt());
+    var db = new IsolatedPostgres();
+    // 费用向上取整到微元：(1000*1.5 + 500*123.456789) 元 → 63229 微元。
+    assertEquals(63229, attemptCost(db, "5f000000-0000-0000-0000-000000000001"));
+    // 输出为 0 的那条只按输入算：(2000*1.5) 元 → 3000 微元。
+    assertEquals(3000, attemptCost(db, "5f000000-0000-0000-0000-000000000002"));
+    // 已计价的行保持原值 —— 改价不改写已计价的历史。
+    assertEquals(999, attemptCost(db, "5f000000-0000-0000-0000-000000000003"));
     assertTrue(priced.path("price_updated_at").asText().length() > 0, priced.toString());
     // 读回与写响应同形 —— 两侧共读同一份库。
     JsonNode list = http.both("/api/v1/settings/model-providers", IsolatedHttp.ADMIN, "admin", 200);
@@ -102,6 +112,21 @@ class ModelPriceIT {
             200);
     assertNull(cleared.path("input_price").asText(null));
     assertNull(cleared.path("output_price").asText(null));
+  }
+
+  /** 该历史调用的费用（微元）；未定价返回 -1。 */
+  private int attemptCost(IsolatedPostgres db, String attemptId) throws Exception {
+    try (var connection = db.connect();
+        var statement =
+            connection.prepareStatement(
+                "SELECT cost_micros FROM model_call_attempts WHERE attempt_id = ?")) {
+      statement.setObject(1, UUID.fromString(attemptId));
+      try (var rows = statement.executeQuery()) {
+        assertTrue(rows.next());
+        int value = rows.getInt(1);
+        return rows.wasNull() ? -1 : value;
+      }
+    }
   }
 
   /** 发一次真实 PUT 到 Java 候选。 */
