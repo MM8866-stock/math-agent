@@ -21,7 +21,7 @@ class AssetBundleIT {
 
   /** 夹具里确认材料的哈希。 */
   private static final String HASH =
-      "a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad";
+      "3dc1fae83314d3b4ceaa71347455835c3c4b08f3961101514dafb09077246d7a";
 
   private static final String WRONG_HASH =
       "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";

@@ -349,7 +349,7 @@
       "file": "10000000-0000-0000-0000-000000000307",
       "artifact_type": "mineru_image",
       "file_type": "mineru_image",
-      "artifact_version": "1",
+      "artifact_version": "5",
       "stage": "cropping_questions",
       "metadata": null
     }
