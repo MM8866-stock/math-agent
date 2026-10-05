@@ -11,7 +11,7 @@ APPLICATION = 'test_java_app'
 READ_ONLY = 'test_java_read'
 # 行锁表由 test_docker_environment.APPLICATION_LOCK_TABLES 定义；这里独立重复一次，
 # 使两侧不一致时读回检查失败，而不是静默放宽。
-LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
+LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_controls',
                'processing_artifacts', 'review_policies', 'question_candidates',
                'paper_questions')
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
@@ -130,7 +130,8 @@ def _application(manifest, credentials):
             "DELETE FROM public.model_bindings WHERE false",
             # question_candidates 现在有批量删除所需的 DELETE；仍必须拒绝 TRUNCATE。
             "TRUNCATE public.question_candidates",
-            "DELETE FROM public.import_batches WHERE false",
+            # import_batches 现在有删除空批次所需的 DELETE；改用仍未授权的表做探针。
+            "DELETE FROM public.model_providers WHERE false",
             "TRUNCATE public.audit_events",
         )
         for statement in denials:

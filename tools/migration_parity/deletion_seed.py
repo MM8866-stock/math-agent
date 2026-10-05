@@ -119,10 +119,13 @@ def seed(connection, storage: Path, value) -> dict:
             cursor.execute(QUESTION_INSERT, (shared["id"], shared["stem_text"], "4e" * 32,
                                              CREATED, CREATED,
                                              data["papers"][1]["job"]["id"]))
+            by_paper = {paper["id"]: paper["job"]["id"] for paper in data["papers"]}
             for index, paper_id in enumerate(shared["paper_ids"]):
+                # 每条关联挂到**它自己那张试卷**的任务上：否则产物引用保护会把它误判为
+                # 「随本次删除一起消失」，而外键其实还挡着。
                 cursor.execute(RELATION_INSERT, (
                     f"40000000-0000-0000-0000-0000000004{10 + index:02d}", paper_id, shared["id"],
-                    index + 2, data["papers"][1]["job"]["id"], CREATED))
+                    index + 2, by_paper[paper_id], CREATED))
             reference = shared["reference"]
             cursor.execute(REFERENCE_INSERT, (shared["id"], reference["artifact_id"],
                                               "uploads/del-b.png"))

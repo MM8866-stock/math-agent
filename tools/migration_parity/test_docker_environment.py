@@ -211,7 +211,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 # `candidate_for_mutation` 锁 `import_jobs` 与 `papers`，`question_detail` 锁 `questions`；
 # S2-03 编辑再锁 `model_purpose_controls`（用途控制）与 `processing_artifacts`（配图校验）。
 # PostgreSQL 的 `SELECT … FOR UPDATE` 需要目标表的 UPDATE 权限，因此这些表都必须有 UPDATE。
-APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'model_purpose_controls',
+APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_controls',
                            'processing_artifacts', 'review_policies', 'question_candidates',
                            'paper_questions')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。

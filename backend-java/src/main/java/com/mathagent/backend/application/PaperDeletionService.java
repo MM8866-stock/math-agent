@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -101,7 +102,8 @@ public class PaperDeletionService {
       UUID paperId, JwtIdentity.Identity actor, String action) {
     List<UUID> jobs = deletions.lockJobs(paperId);
     PaperDeletionQueries.PaperRow paper = deletions.lockPaper(paperId);
-    if (paper == null) throw new PaperNotFound();
+    // 试卷不存在在批删里是**一条 failed**，不是整批 500 —— 与 Python 的 BusinessError 一致。
+    if (paper == null) throw new DeletionFailure("RESOURCE_NOT_FOUND", "Paper not found");
     jobs = deletions.lockJobs(paperId);
 
     List<PaperDeletionQueries.JobRow> rows = deletions.jobsOfPaper(paperId);
@@ -237,7 +239,18 @@ public class PaperDeletionService {
     Set<UUID> fileIds = new LinkedHashSet<>(deletions.artifactFileIds(jobIds));
     // 切题检查点先清：它的 result_artifact_id 外键会挡住产物删除。
     deletions.deleteSplitWindows(jobIds);
-    deletions.deleteArtifacts(jobIds);
+    try {
+      deletions.deleteArtifacts(jobIds);
+    } catch (DataIntegrityViolationException error) {
+      // 配图引用还挂着（引用保护在并发下可能漏判）：与 Python 同码同消息，
+      // 由调用方记成一条 failed 并回滚本张试卷的事务。
+      if (String.valueOf(error.getMostSpecificCause().getMessage())
+          .contains("fk_question_figure_references_artifact")) {
+        throw new DeletionFailure(
+            "RESOURCE_IN_USE", "Import artifacts are referenced by retained questions");
+      }
+      throw error;
+    }
     int files = 0;
     List<UUID> ordered = new ArrayList<>(fileIds);
     ordered.sort((left, right) -> left.toString().compareTo(right.toString()));
