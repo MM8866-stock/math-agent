@@ -155,6 +155,9 @@ public class SecurityConfig {
                     // 模型绑定：同样只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-bindings")
                     .authenticated()
+                    // 模型用量：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-usage/**")
+                    .authenticated()
                     .anyRequest()
                     .denyAll())
         .exceptionHandling(

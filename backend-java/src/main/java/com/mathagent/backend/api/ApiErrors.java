@@ -9,6 +9,7 @@ import com.mathagent.backend.application.ModelBindingWriteService;
 import com.mathagent.backend.application.ModelPriceService;
 import com.mathagent.backend.application.ModelProviderService;
 import com.mathagent.backend.application.ModelProviderWriteService;
+import com.mathagent.backend.application.ModelUsageService;
 import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
@@ -237,6 +238,20 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> paperValidation(PaperEditService.PaperValidation ex) {
     var validation =
         new RequestValidation(ex.type(), "body", ex.field(), ex.message(), ex.input(), null);
+    return ResponseEntity.unprocessableEntity()
+        .body(Map.<String, Object>of("detail", validation.detail()));
+  }
+
+  /**
+   * 用量查询参数校验失败：沿用 FastAPI/Pydantic 的 422 detail 形状。
+   *
+   * <p>这些参数在 Python 侧由 {@code Query(ge=...)} 与 {@code Literal[...]} 在进入业务函数前拦下，
+   * 前端拿到的就是这一条明细，因此不能降级成 400。
+   */
+  @ExceptionHandler(ModelUsageService.InvalidUsageQuery.class)
+  ResponseEntity<Map<String, Object>> usageQuery(ModelUsageService.InvalidUsageQuery ex) {
+    var validation =
+        new RequestValidation(ex.type(), "query", ex.field(), ex.message(), ex.input(), null);
     return ResponseEntity.unprocessableEntity()
         .body(Map.<String, Object>of("detail", validation.detail()));
   }

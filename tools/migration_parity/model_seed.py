@@ -23,12 +23,18 @@ from tools.migration_parity.model import ToolError
 PROFILE = "stage2-models-v1"
 FIXTURE = "stage2-models.json"
 
-# 本夹具独占的两张表；重建前必须是空的。
+# 本夹具独占的表；重建前必须是空的。
+# papers / import_jobs / import_batches 也在列：用量路由按任务聚合，必须确定地只看到本夹具的行。
 EMPTY_TABLES = ("embedding_rebuild_jobs", "model_bindings", "model_provider_models",
-                "model_provider_revisions", "model_providers", "model_call_attempts")
+                "model_provider_revisions", "model_providers", "model_call_attempts",
+                "import_jobs", "papers", "import_batches")
 
 KEYS = {"fixture_set", "created_at", "owner_id", "unreadable_headers_hex", "providers",
-        "bindings", "rebuild", "revisions", "call_attempts"}
+        "bindings", "rebuild", "revisions", "call_attempts", "usage"}
+USAGE_KEYS = {"batch", "papers", "attempts"}
+USAGE_PAPER_KEYS = {"id", "paper_title", "source_title", "job_id", "source_url"}
+USAGE_ATTEMPT_KEYS = {"id", "task_id", "provider_id", "model", "operation", "status",
+                      "input_tokens", "output_tokens", "token_usage", "cost_micros", "created_at"}
 PROVIDER_KEYS = {"id", "display_name", "provider_type", "api_base_url", "api_style", "headers",
                  "api_key", "api_key_mask", "is_enabled", "connection_status",
                  "last_connection_tested_at", "version", "created_at", "updated_at", "models"}
@@ -73,6 +79,22 @@ CALL_ATTEMPT_INSERT = (
     "INSERT INTO model_call_attempts(attempt_id,logical_call_id,purpose,model,operation,status,"
     "duration_ms,input_tokens,output_tokens,cost_micros,usage_estimated,provider_id,created_at)"
     " VALUES (%s,%s,'question_split',%s,'chat','succeeded',1,%s,%s,%s,true,%s,%s)")
+# 用量夹具：任务与来源标题的落点。source_title 与 source_url 故意一有一无，
+# 让「来源标题 → 试卷标题 → 来源链接」的三级回退在两种路径上都被走到。
+USAGE_BATCH_INSERT = (
+    "INSERT INTO import_batches(id,created_by,source,input_payload,created_at,updated_at)"
+    " VALUES (%s,%s,'local_upload','{}',%s,%s)")
+USAGE_PAPER_INSERT = (
+    "INSERT INTO papers(id,paper_title,source_title,source_provider,subject,version,"
+    "created_at,updated_at) VALUES (%s,%s,%s,'local_upload','math',7,%s,%s)")
+USAGE_JOB_INSERT = (
+    "INSERT INTO import_jobs(id,batch_id,paper_id,job_type,source_url,status,created_at,"
+    "updated_at) VALUES (%s,%s,%s,'initial_import',%s,'succeeded',%s,%s)")
+USAGE_ATTEMPT_INSERT = (
+    "INSERT INTO model_call_attempts(attempt_id,logical_call_id,purpose,model,operation,status,"
+    "duration_ms,input_tokens,output_tokens,token_usage,cost_micros,usage_estimated,provider_id,"
+    "task_id,created_at) VALUES (%s,%s,'question_split',%s,%s,%s,1,%s,%s,%s,%s,%s,%s,%s,%s)")
+
 BINDING_INSERT = (
     "INSERT INTO model_bindings(id,purpose,provider_id,provider_revision_id,model_name,parameters,"
     "embedding_version,embedding_namespace_state,config_version,is_enabled,status,vector_storage_state,"
@@ -132,6 +154,19 @@ def checked(value) -> dict:
             raise ToolError("INVALID_FIXTURE")
     for attempt in value["call_attempts"]:
         if type(attempt) is not dict or set(attempt) != CALL_ATTEMPT_KEYS:
+            raise ToolError("INVALID_FIXTURE")
+    usage = value["usage"]
+    if type(usage) is not dict or set(usage) != USAGE_KEYS:
+        raise ToolError("INVALID_FIXTURE")
+    if type(usage["papers"]) is not list or len(usage["papers"]) != 2:
+        raise ToolError("INVALID_FIXTURE")
+    for paper in usage["papers"]:
+        if type(paper) is not dict or set(paper) != USAGE_PAPER_KEYS:
+            raise ToolError("INVALID_FIXTURE")
+    if type(usage["attempts"]) is not list or not usage["attempts"]:
+        raise ToolError("INVALID_FIXTURE")
+    for attempt in usage["attempts"]:
+        if type(attempt) is not dict or set(attempt) != USAGE_ATTEMPT_KEYS:
             raise ToolError("INVALID_FIXTURE")
     if type(value["rebuild"]) is not dict or set(value["rebuild"]) != REBUILD_KEYS:
         raise ToolError("INVALID_FIXTURE")
@@ -235,6 +270,26 @@ def seed(connection, storage, value) -> dict:
                     attempt["id"], attempt["id"], attempt["model"], attempt["input_tokens"],
                     attempt["output_tokens"], attempt["cost_micros"], attempt["provider_id"],
                     _stamp(attempt["created_at"])))
+            usage = value["usage"]
+            usage_owner = value["owner_id"]
+            cursor.execute(USAGE_BATCH_INSERT, (usage["batch"], usage_owner, value["created_at"],
+                                                value["created_at"]))
+            for paper in usage["papers"]:
+                cursor.execute(USAGE_PAPER_INSERT, (
+                    paper["id"], paper["paper_title"], paper["source_title"],
+                    value["created_at"], value["created_at"]))
+                cursor.execute(USAGE_JOB_INSERT, (
+                    paper["job_id"], usage["batch"], paper["id"], paper["source_url"],
+                    value["created_at"], value["created_at"]))
+                cursor.execute("UPDATE papers SET current_result_job_id=%s,created_by_job_id=%s"
+                               " WHERE id=%s", (paper["job_id"], paper["job_id"], paper["id"]))
+            for attempt in usage["attempts"]:
+                cursor.execute(USAGE_ATTEMPT_INSERT, (
+                    attempt["id"], attempt["id"], attempt["model"],
+                    attempt["operation"], attempt["status"], attempt["input_tokens"],
+                    attempt["output_tokens"], attempt["token_usage"], attempt["cost_micros"],
+                    attempt["token_usage"] is None, attempt["provider_id"], attempt["task_id"],
+                    _stamp(attempt["created_at"])))
             for binding in value["bindings"]:
                 cursor.execute(BINDING_INSERT, (
                     binding["id"], binding["purpose"], binding["provider_id"],
@@ -279,8 +334,19 @@ def readback(connection, storage, value) -> dict:
                        " FROM model_provider_revisions ORDER BY id::text")
         revisions = cursor.fetchall()
         cursor.execute("SELECT attempt_id::text, model, input_tokens, output_tokens,"
-                       " cost_micros FROM model_call_attempts ORDER BY attempt_id::text")
+                       " cost_micros FROM model_call_attempts WHERE task_id IS NULL"
+                       " ORDER BY attempt_id::text")
         attempts = cursor.fetchall()
+        cursor.execute("SELECT attempt_id::text, task_id::text, operation, status, input_tokens,"
+                       " output_tokens, token_usage, cost_micros, created_at"
+                       " FROM model_call_attempts WHERE task_id IS NOT NULL"
+                       " ORDER BY attempt_id::text")
+        usage_attempts = cursor.fetchall()
+        cursor.execute("SELECT id::text, paper_title, source_title FROM papers ORDER BY id::text")
+        usage_papers = cursor.fetchall()
+        cursor.execute("SELECT id::text, paper_id::text, source_url FROM import_jobs"
+                       " ORDER BY id::text")
+        usage_jobs = cursor.fetchall()
         cursor.execute(BINDING_SELECT)
         bindings = cursor.fetchall()
         cursor.execute(REBUILD_SELECT)
@@ -302,6 +368,22 @@ def readback(connection, storage, value) -> dict:
     for row, attempt in zip(attempts, value["call_attempts"]):
         if list(row) != [attempt["id"], attempt["model"], attempt["input_tokens"],
                          attempt["output_tokens"], attempt["cost_micros"]]:
+            raise ToolError("INVALID_DATABASE_ROW")
+    usage = value["usage"]
+    if len(usage_attempts) != len(usage["attempts"]):
+        raise ToolError("INVALID_DATABASE_ROW")
+    for row, attempt in zip(usage_attempts, usage["attempts"]):
+        if list(row) != [attempt["id"], attempt["task_id"], attempt["operation"], attempt["status"],
+                         attempt["input_tokens"], attempt["output_tokens"], attempt["token_usage"],
+                         attempt["cost_micros"], _stamp(attempt["created_at"])]:
+            raise ToolError("INVALID_DATABASE_ROW")
+    if len(usage_papers) != len(usage["papers"]) or len(usage_jobs) != len(usage["papers"]):
+        raise ToolError("INVALID_DATABASE_ROW")
+    for row, paper in zip(usage_papers, usage["papers"]):
+        if list(row) != [paper["id"], paper["paper_title"], paper["source_title"]]:
+            raise ToolError("INVALID_DATABASE_ROW")
+    for row, paper in zip(usage_jobs, usage["papers"]):
+        if list(row) != [paper["job_id"], paper["id"], paper["source_url"]]:
             raise ToolError("INVALID_DATABASE_ROW")
     if len(bindings) != len(value["bindings"]) or len(rebuilds) != 1:
         raise ToolError("INVALID_DATABASE_ROW")
@@ -357,6 +439,10 @@ def readback(connection, storage, value) -> dict:
                     None if row[22] is None else row[22].isoformat(),
                     row[23].isoformat()] for row in models],
         "call_attempts": [[row[0], row[1], row[2], row[3], row[4]] for row in attempts],
+        "usage_attempts": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
+                            row[8].isoformat()] for row in usage_attempts],
+        "usage_papers": [[row[0], row[1], row[2]] for row in usage_papers],
+        "usage_jobs": [[row[0], row[1], row[2]] for row in usage_jobs],
         "revisions": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
                        row[8].isoformat()] for row in revisions],
         "bindings": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8],
