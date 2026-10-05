@@ -1,18 +1,18 @@
 {
-  "fixture_sha256": "1d2a709164429dd8df26a5b2f76e2c7f97c6e88aa8f6af35b0ee10a2c9d410ce",
+  "fixture_sha256": "f0ddb79845af25cf32b2edd4c2aca19fe6f638f7b1203514c7b1e6cd53bf11dd",
   "results": [
     {
       "artifact": {
-        "build_sha": "98f71f4e737dbabf56db8b44106f02abe2883dbe",
-        "jar_sha256": "62d3dc3db52ad0f1cf9cb9fb69c9b6d2e07171e073506e0c605f0f7d59733206"
+        "build_sha": "57ca279fd0652a4cc90ec827a65e17504c01308d",
+        "jar_sha256": "d00bdc5dafe264a4bcd45eddc840209ba9e4f2e2309a183786bff6fbc71cdb9e"
       },
       "build_readback": {
-        "build_context_sha256": "cddc52bd8988f4901378ae55c6098120b33b3d55d15277dcd5ff4f8dd0644e89",
+        "build_context_sha256": "58826e58f3b50ac17131a76d604229524afae9b5b27047b1d499cc277410c1c0",
         "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
         "dirty": true,
-        "dirty_sha256": "192e13ac18c6a40c3a9a519769d00dc89c9efb78eb1d9bb139bce3f8b6f2c230",
-        "head": "98f71f4e737dbabf56db8b44106f02abe2883dbe",
-        "source_sha256": "47bb31f16ab4c0b6af8977d300d5ec2938b4e2d1b96dc3ceb68e375f0ca41bca"
+        "dirty_sha256": "424799a35c4dc948421997112cadb5d8ec85ab0e81fdd5defed5b8278322680b",
+        "head": "57ca279fd0652a4cc90ec827a65e17504c01308d",
+        "source_sha256": "b72ba2ecee14210337d7a57f59782b89d4a58016d5b4a5e016a8090eb5f31bb8"
       },
       "database": {
         "application_lock": true,
@@ -27,8 +27,8 @@
       "failures": 0,
       "identity": {
         "auth_bypass": false,
-        "build_sha": "98f71f4e737dbabf56db8b44106f02abe2883dbe",
-        "jar_sha256": "62d3dc3db52ad0f1cf9cb9fb69c9b6d2e07171e073506e0c605f0f7d59733206",
+        "build_sha": "57ca279fd0652a4cc90ec827a65e17504c01308d",
+        "jar_sha256": "d00bdc5dafe264a4bcd45eddc840209ba9e4f2e2309a183786bff6fbc71cdb9e",
         "language": "java",
         "role": "candidate",
         "schema_head": "0037_model_usage_cost"
@@ -49,11 +49,11 @@
           "errors": 0,
           "failures": 0,
           "skipped": 0,
-          "tests": 7
+          "tests": 16
         }
       },
-      "tests": 7
+      "tests": 16
     }
   ],
-  "run_id": "mathagent-test-6d6a9d08b378"
+  "run_id": "mathagent-test-890346f1f7d8"
 }

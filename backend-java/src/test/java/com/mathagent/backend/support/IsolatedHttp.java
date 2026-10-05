@@ -53,6 +53,30 @@ public final class IsolatedHttp {
     return reference;
   }
 
+  /**
+   * 两侧都请求并比较，但比较前先按 {@code normalize} 归一化。
+   *
+   * <p>用于响应里带「当前时刻」的入口：Python 与 Java 各自取 now，微秒必然不同， 逐字节比较会假红。归一化必须只抹掉真正不确定的字段 —— 抹多了就等于放弃契约校验。
+   */
+  public JsonNode bothNormalized(
+      String path,
+      String userId,
+      String role,
+      int status,
+      java.util.function.UnaryOperator<JsonNode> normalize)
+      throws Exception {
+    JsonNode reference = null;
+    for (int port : new int[] {PYTHON, JAVA}) {
+      var response = request(port, path, userId, role);
+      assertEquals(status, response.statusCode(), "port=" + port + " path=" + path);
+      var body = normalize.apply(mapper.readTree(response.body()));
+      if (reference != null) assertEquals(reference, body, "Python/Java path=" + path);
+      reference = body;
+    }
+    assertNotNull(reference);
+    return reference;
+  }
+
   /** 发起一次真实 HTTP GET，可选附加 Bearer。 */
   public HttpResponse<String> request(int port, String path, String userId, String role)
       throws Exception {

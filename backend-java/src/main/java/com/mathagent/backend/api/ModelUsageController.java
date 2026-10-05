@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -62,6 +63,32 @@ public class ModelUsageController {
     body.put("page_size", result.pageSize());
     body.put("total", result.total());
     body.put("items", result.items());
+    return ResponseEntity.ok(body);
+  }
+
+  /** 用量总览：汇总、趋势、按用途与按模型。 */
+  @GetMapping("/summary")
+  public ResponseEntity<Map<String, Object>> summary(
+      @RequestParam(name = "window", defaultValue = "7d") String window,
+      @RequestParam(name = "include_tests", defaultValue = "false") String includeTests) {
+    return ResponseEntity.ok(usage.summary(window, bool(includeTests, "include_tests")));
+  }
+
+  /**
+   * 单个导入任务的用量明细。
+   *
+   * <p>{@code task_id} 按字符串接收再手工解析：Spring 对非法 UUID 会给 400， 而 Python 侧是 422 加一条 Pydantic 明细。
+   */
+  @GetMapping("/tasks/{task_id}")
+  public ResponseEntity<Map<String, Object>> task(
+      @PathVariable(name = "task_id") String taskId,
+      @RequestParam(name = "include_tests", defaultValue = "false") String includeTests) {
+    ModelUsageService.Detail detail = usage.taskDetail(taskId, bool(includeTests, "include_tests"));
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("task", detail.task());
+    body.put("truncated", detail.truncated());
+    body.put("by_purpose", detail.byPurpose());
+    body.put("calls", detail.calls());
     return ResponseEntity.ok(body);
   }
 

@@ -53,7 +53,7 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
            'ModelProviderUpdateIT':
                ('com.mathagent.backend.api.ModelProviderUpdateIT', 3),
            'ModelPriceIT': ('com.mathagent.backend.api.ModelPriceIT', 3),
-           'ModelUsageIT': ('com.mathagent.backend.api.ModelUsageIT', 7),
+           'ModelUsageIT': ('com.mathagent.backend.api.ModelUsageIT', 16),
            'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
            'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
            'SimilarityQueriesQuarantinedIT': (

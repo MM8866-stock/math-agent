@@ -33,8 +33,9 @@ KEYS = {"fixture_set", "created_at", "owner_id", "unreadable_headers_hex", "prov
         "bindings", "rebuild", "revisions", "call_attempts", "usage"}
 USAGE_KEYS = {"batch", "papers", "attempts"}
 USAGE_PAPER_KEYS = {"id", "paper_title", "source_title", "job_id", "source_url"}
-USAGE_ATTEMPT_KEYS = {"id", "task_id", "provider_id", "model", "operation", "status",
-                      "input_tokens", "output_tokens", "token_usage", "cost_micros", "created_at"}
+USAGE_ATTEMPT_KEYS = {"id", "logical_call_id", "task_id", "provider_id", "model", "operation",
+                      "status", "input_tokens", "output_tokens", "token_usage", "cost_micros",
+                      "created_at"}
 PROVIDER_KEYS = {"id", "display_name", "provider_type", "api_base_url", "api_style", "headers",
                  "api_key", "api_key_mask", "is_enabled", "connection_status",
                  "last_connection_tested_at", "version", "created_at", "updated_at", "models"}
@@ -285,7 +286,7 @@ def seed(connection, storage, value) -> dict:
                                " WHERE id=%s", (paper["job_id"], paper["job_id"], paper["id"]))
             for attempt in usage["attempts"]:
                 cursor.execute(USAGE_ATTEMPT_INSERT, (
-                    attempt["id"], attempt["id"], attempt["model"],
+                    attempt["id"], attempt["logical_call_id"], attempt["model"],
                     attempt["operation"], attempt["status"], attempt["input_tokens"],
                     attempt["output_tokens"], attempt["token_usage"], attempt["cost_micros"],
                     attempt["token_usage"] is None, attempt["provider_id"], attempt["task_id"],
@@ -337,8 +338,8 @@ def readback(connection, storage, value) -> dict:
                        " cost_micros FROM model_call_attempts WHERE task_id IS NULL"
                        " ORDER BY attempt_id::text")
         attempts = cursor.fetchall()
-        cursor.execute("SELECT attempt_id::text, task_id::text, operation, status, input_tokens,"
-                       " output_tokens, token_usage, cost_micros, created_at"
+        cursor.execute("SELECT attempt_id::text, logical_call_id::text, task_id::text, operation,"
+                       " status, input_tokens, output_tokens, token_usage, cost_micros, created_at"
                        " FROM model_call_attempts WHERE task_id IS NOT NULL"
                        " ORDER BY attempt_id::text")
         usage_attempts = cursor.fetchall()
@@ -373,9 +374,10 @@ def readback(connection, storage, value) -> dict:
     if len(usage_attempts) != len(usage["attempts"]):
         raise ToolError("INVALID_DATABASE_ROW")
     for row, attempt in zip(usage_attempts, usage["attempts"]):
-        if list(row) != [attempt["id"], attempt["task_id"], attempt["operation"], attempt["status"],
-                         attempt["input_tokens"], attempt["output_tokens"], attempt["token_usage"],
-                         attempt["cost_micros"], _stamp(attempt["created_at"])]:
+        if list(row) != [attempt["id"], attempt["logical_call_id"], attempt["task_id"],
+                         attempt["operation"], attempt["status"], attempt["input_tokens"],
+                         attempt["output_tokens"], attempt["token_usage"], attempt["cost_micros"],
+                         _stamp(attempt["created_at"])]:
             raise ToolError("INVALID_DATABASE_ROW")
     if len(usage_papers) != len(usage["papers"]) or len(usage_jobs) != len(usage["papers"]):
         raise ToolError("INVALID_DATABASE_ROW")
@@ -440,7 +442,7 @@ def readback(connection, storage, value) -> dict:
                     row[23].isoformat()] for row in models],
         "call_attempts": [[row[0], row[1], row[2], row[3], row[4]] for row in attempts],
         "usage_attempts": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
-                            row[8].isoformat()] for row in usage_attempts],
+                            row[8], row[9].isoformat()] for row in usage_attempts],
         "usage_papers": [[row[0], row[1], row[2]] for row in usage_papers],
         "usage_jobs": [[row[0], row[1], row[2]] for row in usage_jobs],
         "revisions": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],

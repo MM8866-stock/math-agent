@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Test;
 class ModelUsageIT {
   private static final String TASKS = "/api/v1/settings/model-usage/tasks";
 
+  private static final String SUMMARY = "/api/v1/settings/model-usage/summary";
+
   /** 甲名下第一份试卷对应的导入任务，标题走 {@code source_title}。 */
   private static final String TASK_A = "5e000000-0000-0000-0000-000000000201";
 
@@ -156,6 +158,229 @@ class ModelUsageIT {
         http.request(IsolatedHttp.JAVA, TASKS + "?window=all", IsolatedHttp.CREATOR, "user");
     assertEquals(403, response.statusCode(), response.body());
     assertTrue(response.body().contains("PERMISSION_DENIED"), response.body());
+  }
+
+  @Test
+  void summaryAggregatesEveryProductionCallInTheWindow() throws Exception {
+    JsonNode body = summaryBoth(SUMMARY + "?window=all");
+    assertEquals("all", body.path("window").asText());
+    assertFalse(body.path("include_tests").asBoolean());
+    // 起点是全部调用里最早一条所在北京自然日的 00:00 —— **不按 task_id 过滤**，
+    // 因此三条没有任务的历史调用把起点拉到 09-05，而不是用量行的 09-10。
+    assertEquals("2026-09-05T00:00:00+08:00", body.path("window_start").asText());
+    assertEquals("day", body.path("series_granularity").asText());
+
+    // 汇总不要求调用挂在任务上：三条无任务的调用同样计入。
+    JsonNode summary = body.path("summary");
+    assertEquals(7, summary.path("calls").asInt());
+    assertEquals(1, summary.path("failed_calls").asInt());
+    // 三条历史调用没有 token_usage，加上那次失败的重试，共 4 条。
+    assertEquals(4, summary.path("unknown_usage_calls").asInt());
+    // 未定价 = 费用为空且输入输出都已知：两条历史调用加一条用量调用。
+    assertEquals(3, summary.path("unpriced_calls").asInt());
+    assertEquals(3320, summary.path("input_tokens").asInt());
+    assertEquals(670, summary.path("output_tokens").asInt());
+    // total_tokens 走 token_usage 而不是输入加输出，两者不等正是这条断言的用处。
+    assertEquals(470, summary.path("total_tokens").asInt());
+    assertEquals(1704, summary.path("cost_micros").asInt());
+    // 无任务的调用不进任务计数。
+    assertEquals(3, summary.path("task_count").asInt());
+  }
+
+  @Test
+  void summaryGroupsByPurposeAndByModel() throws Exception {
+    JsonNode body = summaryBoth(SUMMARY + "?window=all");
+    JsonNode purposes = body.path("by_purpose");
+    assertEquals(1, purposes.size());
+    assertEquals("question_split", purposes.get(0).path("purpose").asText());
+    assertEquals(7, purposes.get(0).path("calls").asInt());
+    assertEquals(1704, purposes.get(0).path("cost_micros").asInt());
+
+    // 按 token 总量倒序：用量模型在前，历史模型在后。
+    JsonNode models = body.path("by_model");
+    assertEquals(2, models.size());
+    JsonNode usage = models.get(0);
+    assertEquals("gpt-fixture-usage", usage.path("model").asText());
+    // 这个模型名在夹具里没有对应的模型条目，因此没有行 id、也没有单价。
+    assertTrue(usage.path("provider_model_id").isNull(), usage.toString());
+    assertEquals("对齐样本-甲", usage.path("provider_name").asText());
+    assertEquals(4, usage.path("calls").asInt());
+    assertEquals(470, usage.path("total_tokens").asInt());
+    assertTrue(usage.path("input_price").isNull(), usage.toString());
+
+    JsonNode legacy = models.get(1);
+    assertEquals("gpt-fixture-4o", legacy.path("model").asText());
+    assertEquals("5b000000-0000-0000-0000-000000000001", legacy.path("provider_model_id").asText());
+    assertEquals(3, legacy.path("calls").asInt());
+    assertEquals(0, legacy.path("total_tokens").asInt());
+    assertEquals(999, legacy.path("cost_micros").asInt());
+    assertEquals(2, legacy.path("unpriced_calls").asInt());
+  }
+
+  @Test
+  void summaryFillsEmptyBucketsWithoutGaps() throws Exception {
+    JsonNode body = summaryBoth(SUMMARY + "?window=all");
+    JsonNode series = body.path("series");
+    // 起点那天就是第一个桶，中间没有调用的日子也要补 0，否则趋势图会断开。
+    assertEquals("2026-09-05", series.get(0).path("bucket").asText());
+    assertEquals(3, series.get(0).path("calls").asInt());
+    assertEquals(3010, series.get(0).path("input_tokens").asInt());
+    assertEquals(999, series.get(0).path("cost_micros").asInt());
+    JsonNode day10 = bucket(series, "2026-09-10");
+    assertEquals(2, day10.path("calls").asInt());
+    assertEquals(100, day10.path("input_tokens").asInt());
+    assertEquals(700, day10.path("cost_micros").asInt());
+    JsonNode day6 = bucket(series, "2026-09-06");
+    assertEquals(0, day6.path("calls").asInt());
+    assertEquals(0, day6.path("cost_micros").asInt());
+    // 09-11 只有一条未定价调用：那天确实有调用，但花了多少还不知道 —— 留空而不是 0。
+    JsonNode day11 = bucket(series, "2026-09-11");
+    assertEquals(1, day11.path("calls").asInt());
+    assertTrue(day11.path("cost_micros").isNull(), day11.toString());
+    // 最后一个桶是「今天」（北京时区），跨度随运行日期变化，所以只断言它在场且连续。
+    assertEquals(shanghaiToday(), series.get(series.size() - 1).path("bucket").asText());
+    assertTrue(series.size() > 20, "series=" + series.size());
+  }
+
+  @Test
+  void summaryWindowEndIsShanghaiOffsetAndNearNow() throws Exception {
+    // window_end 是「当前时刻」，两端必然差几微秒，因此上面用归一化比较；
+    // 这里单独把它的形状与时区钉死，免得归一化把真问题一起抹掉。
+    var response =
+        http.request(IsolatedHttp.JAVA, SUMMARY + "?window=all", IsolatedHttp.ADMIN, "admin");
+    assertEquals(200, response.statusCode(), response.body());
+    String end =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .readTree(response.body())
+            .path("window_end")
+            .asText();
+    assertTrue(end.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{6})?\\+08:00"), end);
+    var moment = java.time.OffsetDateTime.parse(end).toInstant();
+    assertTrue(
+        Math.abs(java.time.Duration.between(moment, java.time.Instant.now()).toSeconds()) < 120,
+        end);
+  }
+
+  @Test
+  void taskDetailListsPurposesAndCallsInOrder() throws Exception {
+    JsonNode body =
+        http.both(TASKS + "/" + TASK_A + "?include_tests=false", IsolatedHttp.ADMIN, "admin", 200);
+    JsonNode task = body.path("task");
+    assertEquals(TASK_A, task.path("task_id").asText());
+    assertEquals("组卷网·来源标题", task.path("title").asText());
+    assertTrue(task.path("task_exists").asBoolean());
+    assertEquals(2, task.path("calls").asInt());
+    assertEquals(1, task.path("failed_calls").asInt());
+    assertEquals(1, task.path("unknown_usage_calls").asInt());
+    assertEquals(150, task.path("total_tokens").asInt());
+    assertEquals(700, task.path("cost_micros").asInt());
+    assertFalse(body.path("truncated").asBoolean());
+
+    JsonNode purposes = body.path("by_purpose");
+    assertEquals(1, purposes.size());
+    assertEquals("question_split", purposes.get(0).path("purpose").asText());
+    assertEquals(2, purposes.get(0).path("calls").asInt());
+
+    JsonNode calls = body.path("calls");
+    assertEquals(2, calls.size());
+    JsonNode first = calls.get(0);
+    assertEquals("5e000000-0000-0000-0000-000000000401", first.path("attempt_id").asText());
+    assertEquals("2026-09-10T00:00:00+00:00", first.path("created_at").asText());
+    assertEquals("question_split", first.path("purpose").asText());
+    assertEquals("gpt-fixture-usage", first.path("model").asText());
+    assertEquals("succeeded", first.path("status").asText());
+    assertEquals(1, first.path("attempt").asInt());
+    assertEquals(1, first.path("duration_ms").asInt());
+    assertEquals(150, first.path("total_tokens").asInt());
+    assertEquals(700, first.path("cost_micros").asInt());
+    assertTrue(first.path("fallback_reason").isNull(), first.toString());
+
+    // 第二条与第一条共用逻辑调用，因此是同一逻辑调用的第 2 次尝试。
+    JsonNode retry = calls.get(1);
+    assertEquals("5e000000-0000-0000-0000-000000000401", retry.path("logical_call_id").asText());
+    assertEquals(2, retry.path("attempt").asInt());
+    assertEquals("other", retry.path("status").asText());
+    assertTrue(retry.path("input_tokens").isNull(), retry.toString());
+    assertTrue(retry.path("total_tokens").isNull(), retry.toString());
+    assertTrue(retry.path("cost_micros").isNull(), retry.toString());
+  }
+
+  @Test
+  void taskDetailMapsUnknownStatusToOther() throws Exception {
+    // 夹具里的失败调用状态是 failed —— 不在网关状态表里，必须收敛成 other 而不是原样透出。
+    JsonNode calls =
+        http.both(TASKS + "/" + TASK_A, IsolatedHttp.ADMIN, "admin", 200).path("calls");
+    assertEquals("other", calls.get(1).path("status").asText());
+  }
+
+  @Test
+  void taskDetailOfUnknownTaskIsZeroedNotNotFound() throws Exception {
+    // Python 不判任务存在性：查不到就给一份全零的汇总，任务删除后历史用量仍可查。
+    JsonNode body =
+        http.both(
+            TASKS + "/00000000-0000-0000-0000-0000000000ff", IsolatedHttp.ADMIN, "admin", 200);
+    JsonNode task = body.path("task");
+    assertEquals("00000000-0000-0000-0000-0000000000ff", task.path("task_id").asText());
+    assertFalse(task.path("task_exists").asBoolean());
+    assertTrue(task.path("status").isNull(), task.toString());
+    assertEquals(0, task.path("calls").asInt());
+    assertTrue(task.path("cost_micros").isNull(), task.toString());
+    assertTrue(task.path("first_call_at").isNull(), task.toString());
+    assertEquals(0, body.path("calls").size());
+    assertEquals(0, body.path("by_purpose").size());
+    assertFalse(body.path("truncated").asBoolean());
+  }
+
+  @Test
+  void taskDetailRejectsMalformedIdsAndWindows() throws Exception {
+    var badId = http.request(IsolatedHttp.JAVA, TASKS + "/not-a-uuid", IsolatedHttp.ADMIN, "admin");
+    assertEquals(422, badId.statusCode(), badId.body());
+    JsonNode detail =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .readTree(badId.body())
+            .path("detail")
+            .get(0);
+    assertEquals("uuid_parsing", detail.path("type").asText());
+    assertEquals("task_id", detail.path("loc").get(1).asText());
+
+    assertRejected(SUMMARY + "?window=year", "window", "literal_error");
+    assertRejected(SUMMARY + "?include_tests=maybe", "include_tests", "bool_parsing");
+  }
+
+  @Test
+  void summaryAndDetailDenyNonAdmins() throws Exception {
+    for (String path : new String[] {SUMMARY, TASKS + "/" + TASK_A}) {
+      var response = http.request(IsolatedHttp.JAVA, path, IsolatedHttp.CREATOR, "user");
+      assertEquals(403, response.statusCode(), path);
+      assertTrue(response.body().contains("PERMISSION_DENIED"), response.body());
+    }
+  }
+
+  /** 汇总响应里的 window_end 是「当前时刻」，比较前归一化掉。 */
+  private JsonNode summaryBoth(String path) throws Exception {
+    return http.bothNormalized(
+        path,
+        IsolatedHttp.ADMIN,
+        "admin",
+        200,
+        node -> {
+          ((com.fasterxml.jackson.databind.node.ObjectNode) node).put("window_end", "<now>");
+          return node;
+        });
+  }
+
+  /** 趋势里取某个日期的桶。 */
+  private static JsonNode bucket(JsonNode series, String label) {
+    for (JsonNode item : series) {
+      if (label.equals(item.path("bucket").asText())) return item;
+    }
+    throw new AssertionError("missing bucket " + label);
+  }
+
+  /** 北京时区的今天，格式与趋势标签一致。 */
+  private static String shanghaiToday() {
+    return java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+        .format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd"));
   }
 
   /** 断言一条查询参数被 Pydantic 风格地拒绝：422，且明细里的 type 与 loc 都对得上。 */
