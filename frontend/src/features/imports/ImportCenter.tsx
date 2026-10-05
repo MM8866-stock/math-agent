@@ -321,9 +321,14 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       try {
         const result = await getZjwBatch(discovery.batch_id)
         if (!request.isCurrent()) return true
-        // 只在批次状态真的变化（采集结束 / 执行开始、暂停、结束）时刷新任务列表，
-        // 否则执行期间每次轮询都会重拉列表，并把清单操作短暂置于禁用态。
-        const stateKey = `${result.status}:${result.execution_status ?? ''}`
+        // 指纹包含当前执行项与其 job：同批 running 期间换到下一份（或首份从无到有）时
+        // 指纹变化，刷新一次列表让新建的 job 出现；同一份处理期间指纹稳定，不会每秒重拉。
+        const stateKey = [
+          result.status,
+          result.execution_status ?? '',
+          result.current_item?.id ?? '',
+          result.current_item?.job_id ?? '',
+        ].join('|')
         if (batchStateKey.current !== stateKey) {
           if (!['pending', 'running'].includes(result.status)) {
             const loaded = await load(filtersRef.current, true, selectedIdRef.current)

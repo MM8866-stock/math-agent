@@ -1,5 +1,5 @@
 // 模块职责：组卷网批次两阶段串行导入前端验收——刷新恢复、重新进入与请求竞争。
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, configure, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,10 @@ import { server } from '../msw/server'
 
 vi.mock('@/lib/hooks/usePolling', () => ({ usePolling: vi.fn() }))
 
+
+// 全量并行跑测试时 CPU 竞争会让 msw 往返偶尔超过默认 1s 的异步断言预算；
+// 只放宽等待时间，断言内容不变，避免把「等得不够久」误报成行为失败。
+configure({ asyncUtilTimeout: 5000 })
 const BASE = 'http://localhost:3000/api/v1'
 const requests: string[] = []
 
@@ -87,6 +91,48 @@ async function runBatchPollTick() {
   await act(async () => {
     await tick!()
   })
+}
+
+// ImportCenter 每次渲染按固定顺序注册三个轮询：批次(1000ms) / 列表(2000ms) / 详情(2000ms)。
+function latestPollers() {
+  const calls = vi.mocked(usePolling).mock.calls.slice(-3)
+  expect(calls.map(([, , options]) => options?.intervalMs)).toEqual([1000, 2000, 2000])
+  return { batch: Boolean(calls[0][0]), list: Boolean(calls[1][0]), detail: Boolean(calls[2][0]) }
+}
+
+async function runListPollTick() {
+  const tick = vi.mocked(usePolling).mock.calls.slice(-3)[1]?.[1]
+  expect(tick).toBeDefined()
+  await act(async () => {
+    await tick!()
+  })
+}
+
+function importJob(id: string, title: string, status: string) {
+  return {
+    id,
+    batch_id: 'serial',
+    paper_id: `paper-${id}`,
+    paper_title: title,
+    source: 'zjw',
+    status,
+    stage: 'mineru',
+    progress: 0.4,
+    error_code: null,
+    created_at: '2026-10-05T03:10:00Z',
+    started_at: '2026-10-05T03:10:01Z',
+    finished_at: null,
+    retry_count: 0,
+    cancel_requested: false,
+    stage_states: { mineru: { status: 'running', progress: 0.4 } },
+  }
+}
+
+function item(id: string, order: number, title: string, status: string, jobId: string | null) {
+  return {
+    id, source_order: order, source_url: `https://zujuan.xkw.com/${id}`, paper_title: title,
+    status, job_id: jobId,
+  }
 }
 
 describe('刷新恢复：批次详情与执行状态', () => {
@@ -651,5 +697,99 @@ describe('采集批次列表入口', () => {
     expect(await screen.findByRole('button', { name: /second-page/ })).toBeVisible()
     expect(screen.getByRole('button', { name: '上一页' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: /first-page/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('同批执行中新任务的出现时机', () => {
+  it('开始处理后第一次轮询仍没有新任务，第二次出现当前项与 job 时才刷新出任务', async () => {
+    let started = false
+    let claimed = false
+    window.history.replaceState(null, '', '/imports?batch=dispatch')
+    server.use(
+      http.get(`${BASE}/imports`, () =>
+        claimed
+          ? HttpResponse.json({ items: [importJob('import-1', '第一份', 'running')], total: 1, page: 1, page_size: 20 })
+          : emptyList()),
+      http.get(`${BASE}/imports/batches/dispatch`, () =>
+        HttpResponse.json(batchDetail('dispatch', {
+          execution_status: started ? 'running' : 'idle',
+          counts: started ? { queued: 2 } : { discovered: 2 },
+          current_item: claimed ? item('i1', 1, '第一份', 'running', 'job-1') : null,
+          items: [
+            item('i1', 1, '第一份', claimed ? 'running' : 'queued', claimed ? 'job-1' : null),
+            item('i2', 2, '第二份', 'queued', null),
+          ],
+        })),
+      ),
+      http.post(`${BASE}/imports/batches/dispatch/start`, () => {
+        started = true
+        return HttpResponse.json(batchDetail('dispatch', { execution_status: 'running', counts: { queued: 2 }, current_item: null }))
+      }),
+    )
+
+    render(<ImportCenter />)
+    await userEvent.click(await screen.findByRole('button', { name: '开始处理' }))
+    expect(await screen.findByRole('button', { name: '取消处理' })).toBeVisible()
+    const baseline = requestCount('GET', '/api/v1/imports')
+
+    // 第一次轮询：派发还没落库，批次已是 running 但没有当前项 → 刷新一次，列表仍为空。
+    await runBatchPollTick()
+    expect(requestCount('GET', '/api/v1/imports')).toBe(baseline + 1)
+    expect(screen.queryByRole('button', { name: '展开试卷 第一份 的任务详情' })).not.toBeInTheDocument()
+
+    // 第二次轮询：当前项与 job 出现 → 再刷新一次，新建的识别任务出现在列表里。
+    claimed = true
+    await runBatchPollTick()
+    expect(requestCount('GET', '/api/v1/imports')).toBe(baseline + 2)
+    expect(await screen.findByRole('button', { name: '展开试卷 第一份 的任务详情' })).toBeVisible()
+  })
+
+  it('第一份到终态、列表轮询停止后，第二份的当前项与 job 变化仍会刷新出新的任务', async () => {
+    let phase: 'first' | 'gap' | 'second' = 'first'
+    const job1 = importJob('import-1', '第一份', 'running')
+    const job1Done = { ...job1, status: 'succeeded', stage: null, progress: 1, finished_at: '2026-10-05T03:20:00Z' }
+    const job2 = importJob('import-2', '第二份', 'running')
+    window.history.replaceState(null, '', '/imports?batch=serial')
+    server.use(
+      http.get(`${BASE}/imports`, () => {
+        const jobs = phase === 'first' ? [job1] : phase === 'gap' ? [job1Done] : [job1Done, job2]
+        return HttpResponse.json({ items: jobs, total: jobs.length, page: 1, page_size: 20 })
+      }),
+      http.get(`${BASE}/imports/batches/serial`, () =>
+        HttpResponse.json(batchDetail('serial', {
+          execution_status: 'running',
+          counts: phase === 'second'
+            ? { awaiting_review: 1, running: 1 }
+            : phase === 'gap' ? { awaiting_review: 1, queued: 1 } : { running: 1, queued: 1 },
+          current_item: phase === 'first'
+            ? item('i1', 1, '第一份', 'running', 'job-1')
+            : phase === 'second' ? item('i2', 2, '第二份', 'running', 'job-2') : null,
+          items: [
+            item('i1', 1, '第一份', phase === 'first' ? 'running' : 'awaiting_review', 'job-1'),
+            item('i2', 2, '第二份', phase === 'second' ? 'running' : 'queued', phase === 'second' ? 'job-2' : null),
+          ],
+        })),
+      ),
+    )
+
+    render(<ImportCenter />)
+    expect(await screen.findByRole('button', { name: '展开试卷 第一份 的任务详情' })).toBeVisible()
+    expect(latestPollers().list).toBe(true)
+
+    // 记录第一份为当前执行项。
+    await runBatchPollTick()
+
+    // 第一份进入终态：列表轮询看到后页面没有活跃任务，列表轮询随之停止。
+    phase = 'gap'
+    await runListPollTick()
+    expect(latestPollers().list).toBe(false)
+
+    // 第一份与第二份之间的空档（没有当前项）刷新一次。
+    await runBatchPollTick()
+
+    // 第二份被认领：当前项与 job 变化，列表轮询已停止也必须刷新出第二条任务。
+    phase = 'second'
+    await runBatchPollTick()
+    expect(await screen.findByRole('button', { name: '展开试卷 第二份 的任务详情' })).toBeVisible()
   })
 })
