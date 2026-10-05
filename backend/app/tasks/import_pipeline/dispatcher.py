@@ -136,10 +136,22 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
     except ImportStageSuperseded:
         # 本次派发读到的阶段已被另一个执行推进或定稿。放弃这次执行即可：
         # 阶段自身没有改动任务，重新排队只会再抢一次同样过期的阶段。
+        # 例外：取消请求也会让阶段以 superseded 退出（识别侧 _prepare_question /
+        # _publish_candidates 只探测 cancel_requested 就抛出）。此时必须按既有取消
+        # 语义收尾，否则 job/item 会一直停在 running，直到阶段租约（2 小时）过期。
         db.rollback()
+        job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+        if job is not None and _cancel_if_requested(db, job):
+            db.commit()
+        else:
+            db.rollback()
         return False
-    job = db.get(ImportJob, job_id, with_for_update=True)
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
+        db.commit()
+        return False
+    if _cancel_if_requested(db, job):
+        # 阶段执行期间收到的取消请求：不得继续定稿，也不得排下一段。
         db.commit()
         return False
     routing_status = ((job.stage_states or {}).get("routing") or {}).get("status")
@@ -323,6 +335,21 @@ def _cancel(db, job):
     job.status = ImportJobStatus.cancelled
     job.finished_at = datetime.now(timezone.utc)
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))
+
+
+def _cancel_if_requested(db, job) -> bool:
+    """确实收到取消请求且任务仍活动时，沿既有取消语义收尾。
+
+    普通 superseded（token 被替代）或已终态的任务不得被改写；返回 True 表示
+    调用方必须立即停止推进。
+    """
+    if not job.cancel_requested or job.status not in (
+        ImportJobStatus.queued,
+        ImportJobStatus.running,
+    ):
+        return False
+    _cancel(db, job)
+    return True
 
 
 def _run_stage(db, job_id: uuid.UUID, stage: str) -> None:
