@@ -62,6 +62,9 @@ class AssetBundleIT {
     assertEquals("材料修订已过期", body.path("error").path("message").asText());
   }
 
+  /** 夹具里唯一候选的 ID（带 split_evidence 指向同一份材料包）。 */
+  private static final String CANDIDATE = "80000000-0000-0000-0000-000000000201";
+
   /** 夹具里唯一片段的 ID。 */
   private static final String PART = "p0000000000000001";
 
@@ -155,6 +158,49 @@ class AssetBundleIT {
     var body = http.both(path, IsolatedHttp.ADMIN, "admin", 409);
     assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
     assertEquals("材料摘要与当前版本不一致", body.path("error").path("message").asText());
+  }
+
+  @Test
+  void candidateSourcePdfMatchesPython() throws Exception {
+    String path = "/api/v1/question-candidates/" + CANDIDATE + "/source-materials/pdf";
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    assertEquals("application/pdf", IsolatedHttp.header(candidate, "content-type"));
+    assertNull(IsolatedHttp.header(reference, "content-disposition"));
+    assertNull(IsolatedHttp.header(candidate, "content-disposition"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void candidateSourcePartMatchesPython() throws Exception {
+    String path = "/api/v1/question-candidates/" + CANDIDATE + "/source-materials/parts/" + PART;
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    assertEquals("image/png", IsolatedHttp.header(candidate, "content-type"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void candidateSourcePartWithBadIdIs400() throws Exception {
+    // part_id 不是 UUID，非法形状按 400 而不是 404 处理。
+    var body =
+        http.both(
+            "/api/v1/question-candidates/" + CANDIDATE + "/source-materials/parts/bad$id",
+            IsolatedHttp.ADMIN,
+            "admin",
+            400);
+    assertEquals("VALIDATION_ERROR", body.path("error").path("code").asText());
+    assertEquals("Source part is invalid", body.path("error").path("message").asText());
   }
 
   @Test

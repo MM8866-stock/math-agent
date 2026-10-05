@@ -122,6 +122,27 @@ public class AssetController {
     return requiredHash(value);
   }
 
+  /** 候选来源材料的逐题 PDF：走候选授权链后返回裁剪 PDF。 */
+  @GetMapping("/question-candidates/{candidate_id}/source-materials/pdf")
+  public ResponseEntity<StreamingResponseBody> candidateSourcePdf(
+      HttpServletRequest request, @PathVariable("candidate_id") String candidateId) {
+    return file(
+        request,
+        assets.openCandidateSourceMaterial(UuidParameter.parse(candidateId, "candidate_id"), null));
+  }
+
+  /** 候选来源材料的片段图片：part_id 是 str，不是 UUID。 */
+  @GetMapping("/question-candidates/{candidate_id}/source-materials/parts/{part_id}")
+  public ResponseEntity<StreamingResponseBody> candidateSourcePart(
+      HttpServletRequest request,
+      @PathVariable("candidate_id") String candidateId,
+      @PathVariable("part_id") String partId) {
+    return file(
+        request,
+        assets.openCandidateSourceMaterial(
+            UuidParameter.parse(candidateId, "candidate_id"), partId));
+  }
+
   /** 与 Python {@code Query(min_length=64, max_length=64)} 一致的必填校验。 */
   private static String requiredHash(String value) {
     if (value == null) {

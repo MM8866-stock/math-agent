@@ -90,6 +90,23 @@ public class AssetQueries {
         (UUID) row[0], (String) row[1], (UUID) row[2], (String) row[3], (String) row[4]);
   }
 
+  /** 候选的来源材料指针：读取材料前要先按 question_key + bundle_hash 定位材料包。 */
+  public record CandidateEvidence(UUID importJobId, String questionKey, String bundleHash) {}
+
+  /** 读候选的来源材料指针；候选不存在或证据缺字段都返回 null。 */
+  public CandidateEvidence candidateEvidence(UUID candidateId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT import_job_id, split_evidence->>'question_key',"
+                + " split_evidence->>'bundle_hash' FROM question_candidates WHERE id = :id");
+    query.setParameter("id", candidateId);
+    List<?> rows = query.getResultList();
+    if (rows.isEmpty()) return null;
+    Object[] row = (Object[]) rows.get(0);
+    if (row[1] == null || row[2] == null) return null;
+    return new CandidateEvidence((UUID) row[0], (String) row[1], (String) row[2]);
+  }
+
   /** 题目是否真的关联了该产物；未关联时 Python 直接按未找到处理。 */
   public boolean figureReference(UUID questionId, UUID artifactId) {
     Query query =

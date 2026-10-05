@@ -400,7 +400,11 @@
       ],
       "content_fingerprint": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
       "status": "review_required",
-      "version": 1
+      "version": 1,
+      "split_evidence": {
+        "question_key": "q-crop-1",
+        "bundle_hash": "3dc1fae83314d3b4ceaa71347455835c3c4b08f3961101514dafb09077246d7a"
+      }
     }
   ],
   "bundle": {

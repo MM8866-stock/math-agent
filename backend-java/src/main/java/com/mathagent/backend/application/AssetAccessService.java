@@ -46,13 +46,20 @@ public class AssetAccessService {
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
+  /** 片段 ID 的形状，与 Python {@code _PART_ID_RE} 一致。 */
+  private static final java.util.regex.Pattern PART_ID =
+      java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+
   private final AssetQueries assets;
   private final AuthorizedAssetReader reader;
+  private final ReviewQueryService reviews;
 
-  /** 注入只读取数与安全读取器。 */
-  public AssetAccessService(AssetQueries assets, AuthorizedAssetReader reader) {
+  /** 注入只读取数、安全读取器与候选授权链。 */
+  public AssetAccessService(
+      AssetQueries assets, AuthorizedAssetReader reader, ReviewQueryService reviews) {
     this.assets = assets;
     this.reader = reader;
+    this.reviews = reviews;
   }
 
   /** 已授权并核验完成的资产：控制器用它组装响应头，用完必须关闭。 */
@@ -443,6 +450,84 @@ public class AssetAccessService {
             served.asset().displayFilename()),
         null);
   }
+
+  /**
+   * 候选来源材料：先走候选授权链，再按候选记录的 question_key + bundle_hash 定位材料包。
+   *
+   * <p>对照 Python {@code read_source_material}。{@code partId} 为 null 时返回逐题 PDF（核 {@code
+   * crop_pdf_sha256}），否则返回该片段的 PNG（part_id 必须匹配 {@code ^[A-Za-z0-9_-]{1,64}$}，核 {@code
+   * image_sha256}）。响应不带 Content-Disposition。
+   */
+  @Transactional
+  public Served openCandidateSourceMaterial(UUID candidateId, String partId) {
+    JwtIdentity.Identity actor = identity();
+    reviews.authorizeCandidate(candidateId, actor);
+    AssetQueries.CandidateEvidence evidence = assets.candidateEvidence(candidateId);
+    if (evidence == null) throw new CandidateEvidenceNotFound();
+    AssetQueries.JobRow job = assets.importJob(evidence.importJobId());
+    JsonNode regions = job == null ? null : parse(job.regionsJson());
+    JsonNode bundle = currentConfirmed(regions, evidence.questionKey());
+    if (bundle == null) throw new CandidateBundleConflict();
+    if (partId == null) {
+      String expectedSha = text(bundle, "crop_pdf_sha256");
+      AssetQueries.ArtifactRow artifact =
+          assets.artifact(UUID.fromString(text(bundle, "crop_pdf_artifact_id")));
+      if (artifact == null || !"question_crop_pdf".equals(artifact.artifactType())) {
+        throw new CandidateEvidenceNotFound();
+      }
+      AssetQueries.FileRow file = assets.file(artifact.fileId());
+      if (file == null || !"application/pdf".equals(file.mimeType())) {
+        throw new CandidateEvidenceNotFound();
+      }
+      if (expectedSha == null || !expectedSha.equals(file.sha256())) {
+        throw new CandidateEvidenceVerificationFailed();
+      }
+      AuthorizedAsset asset =
+          new AuthorizedAsset(
+              file.storageKey(),
+              "application/pdf",
+              file.sizeBytes(),
+              expectedSha,
+              file.originalFilename());
+      return open(asset, null, CandidateEvidenceNotFound::new);
+    }
+    if (!PART_ID.matcher(partId).matches()) throw new SourcePartInvalid();
+    JsonNode parts = bundle.get("parts");
+    int index = -1;
+    JsonNode matched = null;
+    if (parts != null && parts.isArray()) {
+      for (int position = 0; position < parts.size(); position++) {
+        if (partId.equals(text(parts.get(position), "part_id"))) {
+          index = position;
+          matched = parts.get(position);
+        }
+      }
+    }
+    if (index < 0) throw new CandidateEvidenceNotFound();
+    String expectedSha = text(matched, "image_sha256");
+    AssetQueries.ArtifactRow artifact =
+        assets.artifact(UUID.fromString(text(matched, "image_artifact_id")));
+    if (artifact == null || !"question_crop_preview".equals(artifact.artifactType())) {
+      throw new CandidateEvidenceVerificationFailed();
+    }
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null || !"image/png".equals(file.mimeType())) {
+      throw new CandidateEvidenceVerificationFailed();
+    }
+    if (expectedSha == null || !expectedSha.equals(file.sha256())) {
+      throw new CandidateEvidenceVerificationFailed();
+    }
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(), "image/png", file.sizeBytes(), expectedSha, file.originalFilename());
+    return open(asset, null, CandidateEvidenceNotFound::new);
+  }
+
+  /** 候选来源材料包冲突：与 Python 同码同消息。 */
+  public static final class CandidateBundleConflict extends RuntimeException {}
+
+  /** 片段编号非法：与 Python 同码同消息。 */
+  public static final class SourcePartInvalid extends RuntimeException {}
 
   /** 当前确认版本；任何一步不成立都返回 null，由调用方折叠成同一条 409。 */
   private JsonNode currentConfirmed(JsonNode regions, String questionKey) {

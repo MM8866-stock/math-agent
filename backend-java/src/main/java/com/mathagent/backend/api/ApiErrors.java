@@ -112,6 +112,22 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", "裁剪预览已过期", null));
   }
 
+  /** 候选来源材料包冲突：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.CandidateBundleConflict.class)
+  ResponseEntity<Map<String, Object>> candidateBundleConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT", "Question candidate source bundle conflict", null));
+  }
+
+  /** 片段编号非法：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.SourcePartInvalid.class)
+  ResponseEntity<Map<String, Object>> sourcePartInvalid() {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(ErrorResponses.body("VALIDATION_ERROR", "Source part is invalid", null));
+  }
+
   /** 无哈希且取不到当前确认版本：与 Python 同码同消息。 */
   @ExceptionHandler(AssetAccessService.ConfirmedBundleUnavailable.class)
   ResponseEntity<Map<String, Object>> confirmedBundleUnavailable() {
