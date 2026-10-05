@@ -11,8 +11,11 @@ import com.mathagent.backend.integration.storage.AuthorizedAsset;
 import com.mathagent.backend.integration.storage.AuthorizedAssetReader;
 import com.mathagent.backend.integration.storage.OpenedAsset;
 import com.mathagent.backend.persistence.AssetQueries;
+import com.mathagent.backend.security.JwtIdentity;
 import java.io.IOException;
 import java.util.UUID;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +30,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class AssetAccessService {
   /** 与 Python {@code MAX_IMAGE_BYTES} 一致：题图与预览图的上限都是 8 MiB。 */
   private static final long MAX_IMAGE_BYTES = 8L * 1024 * 1024;
+
+  /** 与 Python {@code MAX_ASSET_BYTES} 一致：材料产物上限 8 MiB。 */
+  private static final long MAX_ASSET_BYTES = 8L * 1024 * 1024;
+
+  /** 逐题确认材料的 schema 版本。 */
+  private static final String SCHEMA_VERSION = "question-source-bundle-v1";
 
   /** 候选来源证据里 mineru 原图的上限是 20 MiB。 */
   private static final long MAX_EVIDENCE_BYTES = 20L * 1024 * 1024;
@@ -216,6 +225,125 @@ public class AssetAccessService {
         && !blank(text(metadata, "question_key"))
         && ("confirmed_part_png".equals(derivedFrom) || "zjw_content_asset".equals(derivedFrom));
   }
+
+  /**
+   * 逐题裁剪 PDF：先按哈希在确认材料或草稿里定位 bundle，再核修订号与产物摘要。
+   *
+   * <p>对照 Python {@code region_review.bundle_pdf} → {@code region_review_v2._authorized_bundle} →
+   * {@code crop_pdf_bytes}。确认材料的可用性判定（active、三个修订号一致、schema 版本）与 {@code load_confirmed_bundle}
+   * 一致；命中不了任何 bundle 一律按哈希不一致处理。
+   */
+  @Transactional(readOnly = true)
+  public Served openBundlePdf(UUID jobId, String questionKey, String bundleHash, Integer revision) {
+    JwtIdentity.Identity actor = identity();
+    AssetQueries.JobRow job = assets.importJob(jobId);
+    if (job == null) throw new ImportJobNotFound();
+    if (!"admin".equals(actor.role())) {
+      if (!"initial_import".equals(job.jobType())
+          || job.batchCreatedBy() == null
+          || !job.batchCreatedBy().equals(String.valueOf(actor.userId()))) {
+        throw new ImportCropDenied();
+      }
+    }
+    JsonNode regions = parse(job.regionsJson());
+    if (regions == null || !regions.isObject()) throw new RegionsUnavailable();
+    JsonNode bundle = confirmedBundle(regions, questionKey, bundleHash);
+    if (bundle == null) {
+      JsonNode drafts = regions.get("draft_bundles");
+      JsonNode draft = drafts != null && drafts.isObject() ? drafts.get(questionKey) : null;
+      if (draft != null && draft.isObject() && bundleHash.equals(text(draft, "bundle_hash"))) {
+        bundle = draft;
+      }
+    }
+    if (bundle == null) throw new MaterialHashMismatch();
+    int currentRevision = bundle.path("region_revision").asInt();
+    if (revision != null && revision != currentRevision) throw new MaterialRevisionStale();
+
+    AssetQueries.ArtifactRow artifact =
+        assets.artifact(UUID.fromString(text(bundle, "crop_pdf_artifact_id")));
+    if (artifact == null || !"question_crop_pdf".equals(artifact.artifactType())) {
+      throw new MaterialArtifactMissing();
+    }
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    String expectedSha = text(bundle, "crop_pdf_sha256");
+    if (file == null
+        || !"application/pdf".equals(file.mimeType())
+        || file.sizeBytes() > MAX_ASSET_BYTES
+        || !expectedSha.equals(file.sha256())) {
+      throw new MaterialArtifactChanged();
+    }
+    if (revision != null) {
+      JsonNode metadata = parse(artifact.metadataJson());
+      int recorded =
+          metadata != null && metadata.hasNonNull("revision")
+              ? metadata.get("revision").asInt()
+              : -1;
+      if (revision != recorded && revision != currentRevision) throw new CropPreviewStale();
+    }
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(),
+            "application/pdf",
+            file.sizeBytes(),
+            expectedSha,
+            file.originalFilename());
+    return open(asset, null, MaterialArtifactMissing::new);
+  }
+
+  /** 确认材料：active、schema 版本匹配、三个修订号一致，且题目条目的哈希命中请求值。 */
+  private static JsonNode confirmedBundle(JsonNode regions, String questionKey, String bundleHash) {
+    JsonNode bundles = regions.get("bundles");
+    JsonNode revision = regions.get("revision");
+    JsonNode confirmed = regions.get("confirmed_revision");
+    if (bundles == null
+        || !bundles.isObject()
+        || !bundles.path("active").asBoolean(false)
+        || !SCHEMA_VERSION.equals(text(bundles, "schema_version"))
+        || revision == null
+        || confirmed == null
+        || !confirmed.equals(revision)
+        || !confirmed.equals(bundles.get("confirmed_revision"))) {
+      return null;
+    }
+    JsonNode questions = bundles.get("questions");
+    JsonNode entry = questions != null && questions.isObject() ? questions.get(questionKey) : null;
+    if (entry == null || !entry.isObject() || !bundleHash.equals(text(entry, "bundle_hash"))) {
+      return null;
+    }
+    return entry;
+  }
+
+  /** 当前请求身份；SecurityConfig 已保证受保护入口必然存在身份。 */
+  private static JwtIdentity.Identity identity() {
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication != null && authentication.getPrincipal() instanceof JwtIdentity.Identity id)
+      return id;
+    return new JwtIdentity.Identity(null, "user");
+  }
+
+  /** 导入任务不存在：与 Python 同码同消息。 */
+  public static final class ImportJobNotFound extends RuntimeException {}
+
+  /** 非管理员且不是该批次的创建者：与 Python 同码同消息。 */
+  public static final class ImportCropDenied extends RuntimeException {}
+
+  /** 任务还没有裁剪清单：与 Python 同码同消息。 */
+  public static final class RegionsUnavailable extends RuntimeException {}
+
+  /** 材料摘要与当前版本不一致：与 Python 同码同消息。 */
+  public static final class MaterialHashMismatch extends RuntimeException {}
+
+  /** 材料修订已过期：与 Python 同码同消息。 */
+  public static final class MaterialRevisionStale extends RuntimeException {}
+
+  /** 材料产物不存在：与 Python 同码同消息。 */
+  public static final class MaterialArtifactMissing extends RuntimeException {}
+
+  /** 材料产物类型或摘要不符：与 Python 同码同消息。 */
+  public static final class MaterialArtifactChanged extends RuntimeException {}
+
+  /** 裁剪预览已过期：与 Python 同码同消息。 */
+  public static final class CropPreviewStale extends RuntimeException {}
 
   /** 候选来源证据不可用：与 Python 同码同消息。 */
   public static final class CandidateEvidenceNotFound extends RuntimeException {}

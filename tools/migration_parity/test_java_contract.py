@@ -27,6 +27,7 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
            'AssetHttpIT': ('com.mathagent.backend.api.AssetHttpIT', 6),
            'AssetFigureIT': ('com.mathagent.backend.api.AssetFigureIT', 6),
            'AssetCandidateFigureIT': ('com.mathagent.backend.api.AssetCandidateFigureIT', 3),
+           'AssetBundleIT': ('com.mathagent.backend.api.AssetBundleIT', 4),
            'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
            'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
            'SimilarityQueriesQuarantinedIT': (

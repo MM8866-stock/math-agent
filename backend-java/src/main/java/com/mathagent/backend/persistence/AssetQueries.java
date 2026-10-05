@@ -29,6 +29,10 @@ public class AssetQueries {
   /** 试卷的标准文件指针；试卷本身不存在时返回 null。 */
   public record PaperFile(UUID paperId, UUID standardFileId) {}
 
+  /** 导入任务的读取投影：审核者判定需要的批次创建者与裁剪清单都在这里。 */
+  public record JobRow(
+      UUID id, String jobType, UUID batchId, String batchCreatedBy, String regionsJson) {}
+
   /** 处理产物的读取投影；{@code metadataJson} 保留原始文本供调用方按需解析。 */
   public record ArtifactRow(
       UUID id, UUID fileId, String artifactType, String checksum, String metadataJson) {}
@@ -69,6 +73,21 @@ public class AssetQueries {
         ((Number) row[4]).longValue(),
         (String) row[5],
         (String) row[6]);
+  }
+
+  /** 按 id 读导入任务；不存在返回 null。裁剪清单是 {@code stage_outputs} 里的 JSON。 */
+  public JobRow importJob(UUID jobId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT j.id, j.job_type::text, j.batch_id, b.created_by::text,"
+                + " j.stage_outputs->'regions'::text FROM import_jobs j"
+                + " LEFT JOIN import_batches b ON b.id = j.batch_id WHERE j.id = :jobId");
+    query.setParameter("jobId", jobId);
+    List<?> rows = query.getResultList();
+    if (rows.isEmpty()) return null;
+    Object[] row = (Object[]) rows.get(0);
+    return new JobRow(
+        (UUID) row[0], (String) row[1], (UUID) row[2], (String) row[3], (String) row[4]);
   }
 
   /** 题目是否真的关联了该产物；未关联时 Python 直接按未找到处理。 */

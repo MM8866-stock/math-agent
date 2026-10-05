@@ -7,6 +7,7 @@ import com.mathagent.backend.integration.storage.OpenedAsset;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -14,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
@@ -50,6 +52,62 @@ public class AssetController {
     UUID question = UuidParameter.parse(questionId, "question_id");
     UUID artifact = UuidParameter.parse(artifactId, "artifact_id");
     return file(request, assets.openQuestionFigure(question, artifact));
+  }
+
+  /** 逐题裁剪 PDF：需带包哈希与可选修订号；响应不带 Content-Disposition。 */
+  @GetMapping("/imports/{job_id}/bundles/{question_key}/pdf")
+  public ResponseEntity<StreamingResponseBody> bundlePdf(
+      HttpServletRequest request,
+      @PathVariable("job_id") String jobId,
+      @PathVariable("question_key") String questionKey,
+      @RequestParam(name = "bundle_hash", required = false) String bundleHash,
+      @RequestParam(name = "revision", required = false) String revision) {
+    UUID job = UuidParameter.parse(jobId, "job_id");
+    return file(
+        request,
+        assets.openBundlePdf(job, questionKey, requiredHash(bundleHash), revisionOf(revision)));
+  }
+
+  /** 与 Python {@code Query(min_length=64, max_length=64)} 一致的必填校验。 */
+  private static String requiredHash(String value) {
+    if (value == null) {
+      throw new RequestValidation("missing", "query", "bundle_hash", "Field required", null, null);
+    }
+    if (value.length() < 64) {
+      throw new RequestValidation(
+          "string_too_short",
+          "query",
+          "bundle_hash",
+          "String should have at least 64 characters",
+          value,
+          Map.of("min_length", 64));
+    }
+    if (value.length() > 64) {
+      throw new RequestValidation(
+          "string_too_long",
+          "query",
+          "bundle_hash",
+          "String should have at most 64 characters",
+          value,
+          Map.of("max_length", 64));
+    }
+    return value;
+  }
+
+  /** 与 Python {@code Query(default=None, ge=1)} 一致：缺省为 null，非空时必须是 >=1 的整数。 */
+  private static Integer revisionOf(String value) {
+    if (value == null) return null;
+    int parsed = QueryParameters.integer("revision", value);
+    if (parsed < 1) {
+      throw new RequestValidation(
+          "greater_than_equal",
+          "query",
+          "revision",
+          "Input should be greater than or equal to 1",
+          value,
+          Map.of("ge", 1));
+    }
+    return parsed;
   }
 
   /** 候选配图：媒体类型由读取层给出，响应不带 Content-Disposition。 */

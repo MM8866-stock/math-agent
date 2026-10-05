@@ -1,0 +1,72 @@
+/** 模块职责：Java 后端自动化测试（backend-java/src/test/java/com/mathagent/backend/api/AssetBundleIT.java）。 */
+package com.mathagent.backend.api;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import com.mathagent.backend.support.IsolatedHttp;
+import java.net.http.HttpResponse;
+import org.junit.jupiter.api.Test;
+
+/**
+ * S2-08 逐题裁剪 PDF 入口的真实 HTTP 契约：imports-19。
+ *
+ * <p>夹具 {@code stage2-assets-v1} 的 job 带着一份确认材料，题目键 {@code q-crop-1}。这条入口的拒绝路径按 Python 分三档：哈希命中不了任何
+ * bundle 是「材料摘要与当前版本不一致」，修订号不符是「材料修订已过期」， 缺必填的 bundle_hash 是框架 422。
+ */
+class AssetBundleIT {
+  private static final String JOB = "50000000-0000-0000-0000-000000000201";
+
+  private static final String KEY = "q-crop-1";
+
+  /** 夹具里确认材料的哈希。 */
+  private static final String HASH =
+      "a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad";
+
+  private static final String WRONG_HASH =
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+  private static final String PATH = "/api/v1/imports/" + JOB + "/bundles/" + KEY + "/pdf";
+
+  private final IsolatedHttp http = new IsolatedHttp();
+
+  @Test
+  void bundlePdfMatchesPythonBytesAndHeaders() throws Exception {
+    String path = PATH + "?bundle_hash=" + HASH;
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    assertEquals("application/pdf", IsolatedHttp.header(candidate, "content-type"));
+    // Python 侧是内存 Response，没有 Content-Disposition；Java 不得擅自补上。
+    assertNull(IsolatedHttp.header(reference, "content-disposition"));
+    assertNull(IsolatedHttp.header(candidate, "content-disposition"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void bundlePdfWithUnknownHashIs409() throws Exception {
+    var body = http.both(PATH + "?bundle_hash=" + WRONG_HASH, IsolatedHttp.ADMIN, "admin", 409);
+    assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
+    assertEquals("材料摘要与当前版本不一致", body.path("error").path("message").asText());
+  }
+
+  @Test
+  void bundlePdfWithStaleRevisionIs409() throws Exception {
+    var body =
+        http.both(PATH + "?bundle_hash=" + HASH + "&revision=99", IsolatedHttp.ADMIN, "admin", 409);
+    assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
+    assertEquals("材料修订已过期", body.path("error").path("message").asText());
+  }
+
+  @Test
+  void bundlePdfWithoutHashIs422() throws Exception {
+    var response = http.request(IsolatedHttp.JAVA, PATH, IsolatedHttp.ADMIN, "admin");
+    assertEquals(422, response.statusCode());
+    assertEquals(
+        422, http.request(IsolatedHttp.PYTHON, PATH, IsolatedHttp.ADMIN, "admin").statusCode());
+  }
+}

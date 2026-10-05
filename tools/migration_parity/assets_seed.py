@@ -129,7 +129,7 @@ def _validate(value: dict) -> None:
             if item["artifact_type"] not in {
                     "mineru_image", "question_figure", "question_crop_preview",
                     "question_crop_pdf", "mineru_raw_json", "mineru_content_list",
-                    "standard_pdf"}:
+                    "standard_pdf", "question_source_bundle"}:
                 raise ValueError
             if item["artifact_type"] == "question_figure":
                 # 只要求来源类型合法；其余元数据与 checksum 正是要被拒绝路径覆盖的变量，
@@ -142,7 +142,7 @@ def _validate(value: dict) -> None:
                                            or len(item["checksum"]) != 64):
                     raise ValueError
             artifacts[_uuid(item["id"])] = item
-        if len(artifacts) != 10:
+        if len(artifacts) != 11:
             raise ValueError
         for candidate in value["candidates"]:
             if set(candidate) != {"id", "import_job_id", "source_order", "question_no",
@@ -187,7 +187,11 @@ def _validate(value: dict) -> None:
             raise ValueError
         regions = job["stage_outputs"]["regions"]
         # 冻结的 regions 必须真的装着这份 bundle，且三个修订号一致。
-        if (regions.get("bundles", {}).get("questions", {}).get("q-crop-1") != bundle
+        entry = regions.get("bundles", {}).get("questions", {}).get("q-crop-1")
+        # questions[key] 是指向存储 bundle 的产物的条目，不是 bundle 本身。
+        if (type(entry) is not dict
+                or entry.get("bundle_hash") != bundle.get("bundle_hash")
+                or _uuid(entry.get("artifact_id")) not in artifacts
                 or regions.get("confirmed_revision") != regions.get("revision")
                 or regions["bundles"].get("confirmed_revision") != regions.get("revision")):
             raise ValueError

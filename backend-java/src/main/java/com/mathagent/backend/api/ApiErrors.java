@@ -70,6 +70,62 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", "Question figure verification failed", null));
   }
 
+  /** 导入任务不存在：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.ImportJobNotFound.class)
+  ResponseEntity<Map<String, Object>> assetImportJobNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Import job not found", null));
+  }
+
+  /** 非管理员且不是该批次创建者：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.ImportCropDenied.class)
+  ResponseEntity<Map<String, Object>> importCropDenied() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "无权访问该导入任务的裁剪", null));
+  }
+
+  /** 任务还没有裁剪清单：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.RegionsUnavailable.class)
+  ResponseEntity<Map<String, Object>> regionsUnavailable() {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(ErrorResponses.body("VALIDATION_ERROR", "任务还没有裁剪清单", null));
+  }
+
+  /** 材料摘要与当前版本不一致：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.MaterialHashMismatch.class)
+  ResponseEntity<Map<String, Object>> materialHashMismatch() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "材料摘要与当前版本不一致", null));
+  }
+
+  /** 材料修订已过期：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.MaterialRevisionStale.class)
+  ResponseEntity<Map<String, Object>> materialRevisionStale() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "材料修订已过期", null));
+  }
+
+  /** 裁剪预览已过期：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.CropPreviewStale.class)
+  ResponseEntity<Map<String, Object>> cropPreviewStale() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "裁剪预览已过期", null));
+  }
+
+  /** 材料产物不存在（缺行、类型或 MIME 不符）：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.MaterialArtifactMissing.class)
+  ResponseEntity<Map<String, Object>> materialArtifactMissing() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "材料产物不存在", null));
+  }
+
+  /** 材料产物摘要或大小不符：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.MaterialArtifactChanged.class)
+  ResponseEntity<Map<String, Object>> materialArtifactChanged() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "材料产物校验失败", null));
+  }
+
   /** 候选来源证据不可用（候选不可审、未关联或类型不符）：与 Python 同码同消息。 */
   @ExceptionHandler(AssetAccessService.CandidateEvidenceNotFound.class)
   ResponseEntity<Map<String, Object>> candidateEvidenceNotFound() {
