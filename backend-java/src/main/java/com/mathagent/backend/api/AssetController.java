@@ -100,6 +100,28 @@ public class AssetController {
             job, questionKey, figureId, requiredHash(bundleHash), revisionOf(revision)));
   }
 
+  /** 已确认来源包的配图：bundle_hash 可省略，省略时取当前确认版本。 */
+  @GetMapping("/imports/{job_id}/question-source-bundles/{question_key}/figures/{figure_id}")
+  public ResponseEntity<StreamingResponseBody> confirmedBundleFigure(
+      HttpServletRequest request,
+      @PathVariable("job_id") String jobId,
+      @PathVariable("question_key") String questionKey,
+      @PathVariable("figure_id") String figureId,
+      @RequestParam(name = "bundle_hash", required = false) String bundleHash,
+      @RequestParam(name = "revision", required = false) String revision) {
+    UUID job = UuidParameter.parse(jobId, "job_id");
+    return file(
+        request,
+        assets.openConfirmedBundleFigure(
+            job, questionKey, figureId, optionalHash(bundleHash), revisionOf(revision)));
+  }
+
+  /** 可选哈希：缺省或空串都按未提供处理；提供时仍须是 64 字符。 */
+  private static String optionalHash(String value) {
+    if (value == null || value.isEmpty()) return null;
+    return requiredHash(value);
+  }
+
   /** 与 Python {@code Query(min_length=64, max_length=64)} 一致的必填校验。 */
   private static String requiredHash(String value) {
     if (value == null) {

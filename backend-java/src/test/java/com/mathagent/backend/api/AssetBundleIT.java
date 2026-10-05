@@ -126,6 +126,38 @@ class AssetBundleIT {
   }
 
   @Test
+  void confirmedBundleFigureWithoutHashMatchesPython() throws Exception {
+    // 省略 bundle_hash 时取当前确认版本，响应同样由字节魔数决定 MIME。
+    String path =
+        "/api/v1/imports/" + JOB + "/question-source-bundles/" + KEY + "/figures/" + FIGURE;
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    assertEquals("image/png", IsolatedHttp.header(candidate, "content-type"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void confirmedBundleFigureWithWrongHashIs409() throws Exception {
+    String path =
+        "/api/v1/imports/"
+            + JOB
+            + "/question-source-bundles/"
+            + KEY
+            + "/figures/"
+            + FIGURE
+            + "?bundle_hash="
+            + WRONG_HASH;
+    var body = http.both(path, IsolatedHttp.ADMIN, "admin", 409);
+    assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
+    assertEquals("材料摘要与当前版本不一致", body.path("error").path("message").asText());
+  }
+
+  @Test
   void bundlePdfWithoutHashIs422() throws Exception {
     var response = http.request(IsolatedHttp.JAVA, PATH, IsolatedHttp.ADMIN, "admin");
     assertEquals(422, response.statusCode());

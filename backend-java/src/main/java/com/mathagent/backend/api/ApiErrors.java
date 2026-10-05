@@ -112,6 +112,13 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", "裁剪预览已过期", null));
   }
 
+  /** 无哈希且取不到当前确认版本：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.ConfirmedBundleUnavailable.class)
+  ResponseEntity<Map<String, Object>> confirmedBundleUnavailable() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "材料不是当前确认版本", null));
+  }
+
   /** 配图不存在：与 Python 同码同消息。 */
   @ExceptionHandler(AssetAccessService.FigureNotFound.class)
   ResponseEntity<Map<String, Object>> figureNotFound() {

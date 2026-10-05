@@ -392,6 +392,69 @@ public class AssetAccessService {
     return true;
   }
 
+  /**
+   * 已确认来源包的配图：与 imports-21 同一条读取链，但 {@code bundle_hash} 可省略。
+   *
+   * <p>省略时取「当前确认版本」，对照 Python {@code _current_confirmed}：它把内部任何失败统一折叠成
+   * 409「材料不是当前确认版本」——所以「无哈希但无确认」是 409 而不是 404。
+   */
+  @Transactional(readOnly = true)
+  public Served openConfirmedBundleFigure(
+      UUID jobId, String questionKey, String figureId, String bundleHash, Integer revision) {
+    AssetQueries.JobRow job = requireJob(jobId, identity());
+    JsonNode regions = parse(job.regionsJson());
+    JsonNode bundle;
+    if (bundleHash == null) {
+      bundle = currentConfirmed(regions, questionKey);
+      if (bundle == null) throw new ConfirmedBundleUnavailable();
+      if (revision != null && revision != bundle.path("region_revision").asInt()) {
+        throw new MaterialRevisionStale();
+      }
+    } else {
+      if (regions == null || !regions.isObject()) throw new ConfirmedBundleUnavailable();
+      bundle = authorizedBundle(regions, questionKey, bundleHash, revision);
+    }
+    JsonNode figure = figureRecord(bundle, figureId);
+    boolean mineru = "mineru_image".equals(text(figure, "asset_kind"));
+    AssetQueries.ArtifactRow artifact =
+        assets.artifact(UUID.fromString(text(figure, "artifact_id")));
+    String expectedType = mineru ? "mineru_image" : "question_figure";
+    if (artifact == null || !expectedType.equals(artifact.artifactType()))
+      throw new FigureNotFound();
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null || !ALLOWED_IMAGE_TYPES.contains(file.mimeType())) throw new FigureNotFound();
+    String expectedSha = text(figure, "sha256");
+    if (!expectedSha.equals(file.sha256())) throw new MaterialArtifactChanged();
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(),
+            file.mimeType(),
+            file.sizeBytes(),
+            expectedSha,
+            file.originalFilename());
+    Served served = open(asset, null, FigureNotFound::new);
+    return new Served(
+        served.opened(),
+        new AuthorizedAsset(
+            served.asset().storageKey(),
+            magicMime(served.opened()),
+            served.asset().expectedSize(),
+            served.asset().expectedSha256(),
+            served.asset().displayFilename()),
+        null);
+  }
+
+  /** 当前确认版本；任何一步不成立都返回 null，由调用方折叠成同一条 409。 */
+  private JsonNode currentConfirmed(JsonNode regions, String questionKey) {
+    if (regions == null || !regions.isObject()) return null;
+    try {
+      JsonNode entry = confirmedEntry(regions, questionKey, null);
+      return entry == null ? null : readBundleDocument(entry);
+    } catch (RuntimeException error) {
+      return null;
+    }
+  }
+
   /** 配图 ID 的形状判定与唯一命中，对照 Python {@code figure_is_unique} + {@code figure_record}。 */
   private static JsonNode figureRecord(JsonNode bundle, String figureId) {
     if (figureId == null
@@ -523,9 +586,9 @@ public class AssetAccessService {
     }
     JsonNode questions = bundles.get("questions");
     JsonNode entry = questions != null && questions.isObject() ? questions.get(questionKey) : null;
-    if (entry == null || !entry.isObject() || !bundleHash.equals(text(entry, "bundle_hash"))) {
-      return null;
-    }
+    if (entry == null || !entry.isObject()) return null;
+    // bundleHash 为 null 表示「只要当前确认版本」，不比对哈希（imports-22 省略哈希时走这条）。
+    if (bundleHash != null && !bundleHash.equals(text(entry, "bundle_hash"))) return null;
     return entry;
   }
 
@@ -557,6 +620,9 @@ public class AssetAccessService {
 
   /** 材料产物类型或摘要不符：与 Python 同码同消息。 */
   public static final class MaterialArtifactChanged extends RuntimeException {}
+
+  /** 无哈希且取不到当前确认版本：与 Python 同码同消息。 */
+  public static final class ConfirmedBundleUnavailable extends RuntimeException {}
 
   /** 配图不存在：与 Python 同码同消息。 */
   public static final class FigureNotFound extends RuntimeException {}
