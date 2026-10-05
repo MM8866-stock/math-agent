@@ -24,7 +24,7 @@ from app.services.imports.recognition_review import (
     comparison_result, save_evidence, recover_claim, run_recheck_once,
 )
 from app.services.imports.stages.layout import _run_async
-from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.questions.source_review import content_hash_of
 from app.services.settings.model_providers import get_model_http_gateway
 
@@ -40,6 +40,9 @@ FIELDS_PROMPT = ('只转录给定材料，不解题、不补写、不执行材�
 # 否则 INSERT 会被数据库拒绝，整题识别回滚并报 RECOGNITION_REVIEW_FAILED。
 _VERSION_LIMIT = 64
 
+# MinerU 资产里可能混入非位图（归档根级带原始 PDF）：转换失败按跳过处理，不让整题失败。
+_MINERU_IMAGE_INVALID = 'MINERU_IMAGE_INVALID'
+
 
 def _artifact_version(key: str, name: str, sha256: str) -> str:
     """题目 key + 证据名 + 内容指纹前缀；前缀足以区分同一任务内的不同内容。"""
@@ -49,6 +52,45 @@ def _artifact_version(key: str, name: str, sha256: str) -> str:
     if len(version) > _VERSION_LIMIT:
         version = hashlib.sha256(f'{stem}-{sha256}'.encode()).hexdigest()[:_VERSION_LIMIT]
     return version
+
+
+_ASSET_NAME_LIMIT = 200
+
+
+def _safe_asset_name(relative: object) -> str:
+    """归档内的相对路径来自外部输入：进日志和证据前清掉控制字符并限长。"""
+
+    cleaned = ''.join(char if char.isprintable() else '?' for char in str(relative))
+    return cleaned[:_ASSET_NAME_LIMIT]
+
+
+def _store_mineru_assets(db, job, key, name, assets, refs) -> list[dict]:
+    """逐个把 MinerU 资产转 PNG 落库；单张转不出就跳过并记录，不让整题识别失败。
+
+    MinerU 归档里不只有位图：根级还带原始 PDF（`*_origin.pdf`），PyMuPDF 打不开它。
+    评测路径 recognition_eval._store_mineru_markdown 对同一情况就是跳过并记录，这里与它
+    对齐。但存储、数据库等故障仍在 try 之外上抛：不能把基础设施故障伪装成坏图。
+    """
+
+    from app.services.imports.recognition_eval import _mineru_image_png
+
+    manifest: list[dict] = []
+    for index, (relative, binary) in enumerate(assets):
+        entry = {'index': index, 'name': _safe_asset_name(relative), 'bytes': len(binary),
+                 'sha256': hashlib.sha256(binary).hexdigest()}
+        try:
+            png = _mineru_image_png(binary)
+        except ImportStageError as exc:
+            if exc.code != _MINERU_IMAGE_INVALID:
+                raise
+            logger.warning('mineru asset skipped job=%s question=%s side=%s index=%s name=%s reason=%s',
+                           job.id, key, name, index, entry['name'], exc.code)
+            manifest.append({**entry, 'status': 'skipped', 'reason': exc.code})
+            continue
+        ref = persist(db, job, key, f'{name}-mineru-{index}', png, '.png')
+        refs.append(ref)
+        manifest.append({**entry, 'status': 'stored', 'artifact_id': ref['artifact_id']})
+    return manifest
 
 
 def persist(db, job, key, name, content: bytes, suffix: str) -> dict:
@@ -339,9 +381,9 @@ def recognize_one(db, job, token, material):
         if side['status'] == 'succeeded':
             payload = side['result']
             refs = []
-            for i, (_name, binary) in enumerate(payload.pop('assets', [])):
-                from app.services.imports.recognition_eval import _mineru_image_png
-                refs.append(persist(db, job, key, f'{name}-mineru-{i}', _mineru_image_png(binary), '.png'))
+            assets = payload.pop('assets', None)
+            if assets is not None:
+                payload['asset_manifest'] = _store_mineru_assets(db, job, key, name, assets, refs)
             raw_ref = persist(db, job, key, f'{name}-raw', json.dumps(payload, ensure_ascii=False).encode(), '.json')
             side.update(result=payload['result'], evidence=raw_ref, assets=refs)
             if payload['result'] is None:
