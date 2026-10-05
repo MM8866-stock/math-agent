@@ -1,0 +1,301 @@
+{
+  "cases": [
+    {
+      "input": null,
+      "parsed": {
+        "ok": null
+      },
+      "formatted": {
+        "ok": null
+      }
+    },
+    {
+      "input": "",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "   ",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "0",
+      "parsed": {
+        "ok": 0
+      },
+      "formatted": {
+        "ok": "0.0000"
+      }
+    },
+    {
+      "input": "0.0",
+      "parsed": {
+        "ok": 0
+      },
+      "formatted": {
+        "ok": "0.0000"
+      }
+    },
+    {
+      "input": "0.000000",
+      "parsed": {
+        "ok": 0
+      },
+      "formatted": {
+        "ok": "0.0000"
+      }
+    },
+    {
+      "input": "1",
+      "parsed": {
+        "ok": 1000000
+      },
+      "formatted": {
+        "ok": "1.0000"
+      }
+    },
+    {
+      "input": "1.5",
+      "parsed": {
+        "ok": 1500000
+      },
+      "formatted": {
+        "ok": "1.5000"
+      }
+    },
+    {
+      "input": "0.000001",
+      "parsed": {
+        "ok": 1
+      },
+      "formatted": {
+        "ok": "0.000001"
+      }
+    },
+    {
+      "input": "0.0000001",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "1000",
+      "parsed": {
+        "ok": 1000000000
+      },
+      "formatted": {
+        "ok": "1000.0000"
+      }
+    },
+    {
+      "input": "1000.000000",
+      "parsed": {
+        "ok": 1000000000
+      },
+      "formatted": {
+        "ok": "1000.0000"
+      }
+    },
+    {
+      "input": "1000.000001",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "1000.1",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "9999",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "10000",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "01",
+      "parsed": {
+        "ok": 1000000
+      },
+      "formatted": {
+        "ok": "1.0000"
+      }
+    },
+    {
+      "input": "00.5",
+      "parsed": {
+        "ok": 500000
+      },
+      "formatted": {
+        "ok": "0.5000"
+      }
+    },
+    {
+      "input": "1.",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": ".5",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "-1",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "+1",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "1e3",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "1E3",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": " 1.5 ",
+      "parsed": {
+        "ok": 1500000
+      },
+      "formatted": {
+        "ok": "1.5000"
+      }
+    },
+    {
+      "input": "1.123456",
+      "parsed": {
+        "ok": 1123456
+      },
+      "formatted": {
+        "ok": "1.123456"
+      }
+    },
+    {
+      "input": "1.1234567",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "0.1",
+      "parsed": {
+        "ok": 100000
+      },
+      "formatted": {
+        "ok": "0.1000"
+      }
+    },
+    {
+      "input": "0.01",
+      "parsed": {
+        "ok": 10000
+      },
+      "formatted": {
+        "ok": "0.0100"
+      }
+    },
+    {
+      "input": "0.001",
+      "parsed": {
+        "ok": 1000
+      },
+      "formatted": {
+        "ok": "0.0010"
+      }
+    },
+    {
+      "input": "0.0001",
+      "parsed": {
+        "ok": 100
+      },
+      "formatted": {
+        "ok": "0.0001"
+      }
+    },
+    {
+      "input": "0.00001",
+      "parsed": {
+        "ok": 10
+      },
+      "formatted": {
+        "ok": "0.00001"
+      }
+    },
+    {
+      "input": "123.456789",
+      "parsed": {
+        "ok": 123456789
+      },
+      "formatted": {
+        "ok": "123.456789"
+      }
+    },
+    {
+      "input": "1000.0000000",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "abc",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "1,5",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "1.5.5",
+      "parsed": {
+        "error": true
+      }
+    },
+    {
+      "input": "１",
+      "parsed": {
+        "ok": 1000000
+      },
+      "formatted": {
+        "ok": "1.0000"
+      }
+    },
+    {
+      "input": "1.5\n",
+      "parsed": {
+        "ok": 1500000
+      },
+      "formatted": {
+        "ok": "1.5000"
+      }
+    }
+  ]
+}
