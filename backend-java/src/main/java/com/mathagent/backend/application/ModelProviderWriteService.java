@@ -4,9 +4,13 @@
  */
 package com.mathagent.backend.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mathagent.backend.api.ModelProviderDto;
 import com.mathagent.backend.domain.AuditChanges;
 import com.mathagent.backend.persistence.ModelProviderWriteQueries;
 import com.mathagent.backend.security.JwtIdentity;
+import com.mathagent.backend.security.ModelSecretCipher;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,24 +28,35 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class ModelProviderWriteService {
-  private final ModelProviderWriteQueries writes;
+  /** 受保护的绑定状态：这些状态在用该提供方时不允许停用。 */
+  private static final List<String> PROTECTED_STATUSES =
+      List.of("active", "ready", "testing", "rebuilding", "switching");
 
-  /** 注入写路径。 */
-  public ModelProviderWriteService(ModelProviderWriteQueries writes) {
+  private static final ObjectMapper JSON = new ObjectMapper();
+
+  private final ModelProviderWriteQueries writes;
+  private final ModelProviderService providers;
+  private final ModelSecretCipher secrets;
+
+  /** 注入写路径、读投影与密钥解密（后者用于停用时顺带轮换）。 */
+  public ModelProviderWriteService(
+      ModelProviderWriteQueries writes, ModelProviderService providers, ModelSecretCipher secrets) {
     this.writes = writes;
+    this.providers = providers;
+    this.secrets = secrets;
   }
 
   /** 删除提供方；启用中或仍被绑定引用时拒绝。 */
   @Transactional
   public void delete(UUID providerId, int expectedVersion) {
-    requireAdmin();
+    requireAdmin(actor());
     ModelProviderWriteQueries.ProviderRow row = writes.lockProvider(providerId);
     if (row == null) throw new ProviderNotFound();
     if (row.version() != expectedVersion) throw new ProviderVersionConflict(row.version());
     if (row.enabled()) {
       throw new ProviderDeleteBlocked("Model provider must be disabled before deletion", null);
     }
-    List<String> purposes = writes.bindingPurposes(providerId);
+    List<String> purposes = writes.bindingPurposes(providerId, null);
     if (!purposes.isEmpty()) {
       throw new ProviderDeleteBlocked(
           "Model provider still has model bindings", Map.of("affected_purposes", purposes));
@@ -59,6 +74,93 @@ public class ModelProviderWriteService {
         AuditChanges.encode(changes));
   }
 
+  /**
+   * 停用提供方：受保护绑定在用则拒绝；可用时顺便轮换密钥并写 revision 与审计。
+   *
+   * <p>停用**不要求能解密**：历史密钥可能已轮换或主密钥暂时不可用，此时仍应允许管理员停用， 原密文原样保留，等加密配置修复后再轮换。这与「解不开就拒绝」的读路径不同，是刻意的。
+   */
+  @Transactional
+  public ModelProviderDto disable(UUID providerId, int expectedVersion) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelProviderWriteQueries.ProviderRow row = writes.lockProvider(providerId);
+    if (row == null) throw new ProviderNotFound();
+    if (row.version() != expectedVersion) throw new ProviderVersionConflict(row.version());
+    List<String> affected = writes.bindingPurposes(providerId, PROTECTED_STATUSES);
+    if (!affected.isEmpty()) {
+      throw new ProviderDeleteBlocked(
+          "Model provider is used by protected bindings", Map.of("affected_purposes", affected));
+    }
+    ModelSecretCipher.DecryptedSecret decrypted = decryptOrNull(row.apiKeyCiphertext());
+    boolean needsRotation = decrypted != null && decrypted.needsRotation();
+    if (row.enabled() || needsRotation) {
+      Map<String, Object> oldValues = auditableValues(row);
+      writes.disable(providerId, identity.userId());
+      byte[] apiKeyCiphertext = row.apiKeyCiphertext();
+      if (needsRotation) {
+        // 能解开才轮换：用当前密钥重写本行与全部历史 revision 的密文。
+        apiKeyCiphertext = secrets.encrypt(new String(decrypted.bytes(), StandardCharsets.UTF_8));
+        writes.rewrapSecret(providerId, apiKeyCiphertext);
+        rewrapRevisions(providerId);
+      }
+      Map<String, Object> newValues = auditableValues(row);
+      newValues.put("enabled", false);
+      Map<String, Object> changes = new LinkedHashMap<>(AuditChanges.diff(oldValues, newValues));
+      if (needsRotation) {
+        changes.put("key_reencrypted", true);
+        changes.put("key_mask", row.apiKeyMask());
+      }
+      ModelProviderDto projected = providers.project(providerId);
+      writes.insertRevision(
+          providerId,
+          row.version() + 1,
+          row.providerType(),
+          row.apiBaseUrl(),
+          row.apiStyle(),
+          row.headersCiphertext(),
+          modelConfigsJson(projected),
+          apiKeyCiphertext,
+          row.apiKeyMask(),
+          identity.userId());
+      writes.appendAudit(
+          "model_provider.disabled",
+          providerId,
+          identity.userId(),
+          identity.role(),
+          AuditChanges.encode(changes));
+      return projected;
+    }
+    return providers.project(providerId);
+  }
+
+  /** 解密失败按「拿不到明文」处理，不阻断停用。 */
+  private ModelSecretCipher.DecryptedSecret decryptOrNull(byte[] ciphertext) {
+    try {
+      return secrets.decryptWithRotation(ciphertext);
+    } catch (ModelSecretCipher.ConfigurationError | ModelSecretCipher.DecryptionError error) {
+      return null;
+    }
+  }
+
+  /** 历史 revision 的轮换：任何一条失效都不能阻断停用，保留原密文待后续修复。 */
+  private void rewrapRevisions(UUID providerId) {
+    for (Object[] entry : writes.revisionSecrets(providerId)) {
+      ModelSecretCipher.DecryptedSecret secret = decryptOrNull((byte[]) entry[1]);
+      if (secret == null || !secret.needsRotation()) continue;
+      writes.rewrapRevisionSecret(
+          (UUID) entry[0], secrets.encrypt(new String(secret.bytes(), StandardCharsets.UTF_8)));
+    }
+  }
+
+  /** revision 快照里的模型配置：与 Python 一致，存的是**响应形态**的模型（含格式化后的价格）。 */
+  private static String modelConfigsJson(ModelProviderDto projected) {
+    try {
+      return JSON.writeValueAsString(projected.models());
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      throw new IllegalStateException("model configs are not serializable", error);
+    }
+  }
+
   /** 审计里记录的可读字段，对照 Python {@code _auditable_values}；密钥只记掩码。 */
   private static Map<String, Object> auditableValues(ModelProviderWriteQueries.ProviderRow row) {
     Map<String, Object> values = new LinkedHashMap<>();
@@ -72,8 +174,8 @@ public class ModelProviderWriteService {
   }
 
   /** 管理员限制：与 Python {@code require_admin} 同码同消息，由 {@code ApiErrors} 翻译成 403。 */
-  private static void requireAdmin() {
-    if (!"admin".equals(actor().role())) throw new AdminRequired();
+  private static void requireAdmin(JwtIdentity.Identity identity) {
+    if (!"admin".equals(identity.role())) throw new AdminRequired();
   }
 
   /** 非管理员访问管理员入口。 */

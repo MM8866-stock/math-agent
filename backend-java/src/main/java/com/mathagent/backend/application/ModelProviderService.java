@@ -62,6 +62,17 @@ public class ModelProviderService {
     return result;
   }
 
+  /**
+   * 单个提供方的响应投影；**不做管理员判定**，供写路径在同一事务内复用（入口已各自鉴权）。
+   *
+   * <p>不存在返回 null，由调用方决定是 404 还是忽略。
+   */
+  public ModelProviderDto project(UUID providerId) {
+    ModelProviderEntity row = providers.provider(providerId);
+    if (row == null) return null;
+    return toDto(row, providers.modelsOfProvider(providerId));
+  }
+
   /** 单个提供方的响应投影。 */
   private ModelProviderDto toDto(ModelProviderEntity row, List<ModelProviderModelEntity> models) {
     Map<String, String> headers = secrets.decryptProviderHeaders(row.getHeadersCiphertext());

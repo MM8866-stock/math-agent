@@ -31,7 +31,7 @@ class ModelProviderIT {
   @Test
   void adminListMatchesThePythonReference() throws Exception {
     JsonNode body = http.both(PATH, IsolatedHttp.ADMIN, "admin", 200);
-    assertEquals(3, body.size(), body.toString());
+    assertEquals(4, body.size(), body.toString());
     for (int index = 0; index < IDS.length; index++) {
       assertEquals(IDS[index], body.get(index).path("id").asText());
     }

@@ -94,6 +94,11 @@ public class ModelSecretCipher {
     throw new DecryptionError();
   }
 
+  /** 用当前密钥加密明文；未配置密钥时按配置错误抛出，与 Python 的 {@code encrypt_secret} 一致。 */
+  public byte[] encrypt(String plaintext) {
+    return FernetToken.encrypt(currentKey(), plaintext.getBytes(StandardCharsets.UTF_8));
+  }
+
   /** 解密为字符串；明文不是合法 UTF-8 时抛 {@link CharacterCodingException}，与 Python 的 decode 一致。 */
   public String decryptToString(byte[] ciphertext) throws CharacterCodingException {
     return strictUtf8(decryptWithRotation(ciphertext).bytes());

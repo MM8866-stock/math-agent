@@ -13,6 +13,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -41,6 +43,40 @@ public class ModelProviderController {
   @GetMapping("/settings/model-providers")
   public List<ModelProviderDto> list() {
     return providers.list();
+  }
+
+  /**
+   * 停用提供方；请求体只带 {@code version}。受保护绑定在用则 409。
+   *
+   * <p>停用不要求能解密密钥：历史密钥可能已轮换或主密钥暂时不可用，此时仍允许停用并保留原密文。
+   */
+  @PostMapping("/settings/model-providers/{provider_id}/disable")
+  public ModelProviderDto disable(
+      @PathVariable("provider_id") String providerId, @RequestBody Map<String, Object> body) {
+    return writes.disable(UuidParameter.parse(providerId, "provider_id"), requiredVersion(body));
+  }
+
+  /** 请求体里的 {@code version}：必填且 ≥1，与 Python 的 {@code ModelProviderVersionRequest} 一致。 */
+  private static int requiredVersion(Map<String, Object> body) {
+    Object raw = body.get("version");
+    if (raw == null) {
+      throw new RequestValidation("missing", "body", "version", "Field required", null, null);
+    }
+    if (!(raw instanceof Integer) && !(raw instanceof Long)) {
+      throw new RequestValidation(
+          "int_type", "body", "version", "Input should be a valid integer", raw, null);
+    }
+    int version = ((Number) raw).intValue();
+    if (version < 1) {
+      throw new RequestValidation(
+          "greater_than_equal",
+          "body",
+          "version",
+          "Input should be greater than or equal to 1",
+          raw,
+          Map.of("ge", 1));
+    }
+    return version;
   }
 
   /**

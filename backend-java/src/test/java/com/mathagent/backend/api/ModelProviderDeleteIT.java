@@ -86,7 +86,7 @@ class ModelProviderDeleteIT {
     delete(DELETABLE, 2, IsolatedHttp.ADMIN, "admin", 204);
     // 删除后两侧都必须看不到它 —— 读回走 both()，Python 与 Java 共读同一份库。
     JsonNode body = http.both(PATH, IsolatedHttp.ADMIN, "admin", 200);
-    assertEquals(2, body.size(), body.toString());
+    assertEquals(3, body.size(), body.toString());
     for (JsonNode provider : body) {
       assertTrue(!DELETABLE.equals(provider.path("id").asText()), "已删除的提供方仍在列表里");
     }

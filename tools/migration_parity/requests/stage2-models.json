@@ -29,7 +29,7 @@
           {
             "path": "$",
             "op": "length",
-            "value": 3
+            "value": 4
           }
         ],
         "json_paths": {
@@ -274,6 +274,205 @@
             "json_paths": {
               "$.error.code": "RESOURCE_NOT_FOUND",
               "$.error.message": "Model provider not found"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "C-model-providers-006",
+      "unit": "C",
+      "capability_ids": [
+        "settings-21"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-21: 被受保护状态绑定占用的提供方不可停用，草稿不算",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-000000000001/disable",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin",
+        "body": {
+          "json": {
+            "version": 3
+          }
+        }
+      },
+      "expect": {
+        "status": 409,
+        "json_paths": {
+          "$.error.code": "VERSION_CONFLICT",
+          "$.error.message": "Model provider is used by protected bindings",
+          "$.error.details.affected_purposes[0]": "question_embedding",
+          "$.error.details.affected_purposes[1]": "question_split"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "C-model-providers-007",
+      "unit": "C",
+      "capability_ids": [
+        "settings-21"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-21: 停用无绑定的启用提供方，版本递增且响应为完整提供方",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "steps": [
+        {
+          "step_id": "disable",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-000000000004/disable",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin",
+            "body": {
+              "json": {
+                "version": 1
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.id": "5a000000-0000-0000-0000-000000000004",
+              "$.enabled": false,
+              "$.version": 2,
+              "$.key_mask": "****0004"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "read",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/settings/model-providers",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "assertions": [
+              {
+                "path": "$",
+                "op": "length",
+                "value": 4
+              }
+            ],
+            "json_paths": {
+              "$[3].enabled": false,
+              "$[3].version": 2
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "C-model-providers-008",
+      "unit": "C",
+      "capability_ids": [
+        "settings-21"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-21: 未知提供方与陈旧版本分别返回 404 与带当前版本的 409",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "steps": [
+        {
+          "step_id": "stale",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-000000000004/disable",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin",
+            "body": {
+              "json": {
+                "version": 99
+              }
+            }
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT",
+              "$.error.details.current_version": 1
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "unknown",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-00000000dead/disable",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin",
+            "body": {
+              "json": {
+                "version": 1
+              }
+            }
+          },
+          "expect": {
+            "status": 404,
+            "json_paths": {
+              "$.error.code": "RESOURCE_NOT_FOUND"
             }
           },
           "compare": {

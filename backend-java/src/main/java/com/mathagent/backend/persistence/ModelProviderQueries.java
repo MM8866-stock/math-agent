@@ -30,6 +30,21 @@ public class ModelProviderQueries {
         .getResultList();
   }
 
+  /** 单个提供方；不存在返回 null。 */
+  public ModelProviderEntity provider(UUID providerId) {
+    return em.find(ModelProviderEntity.class, providerId);
+  }
+
+  /** 单个提供方的模型，按 {@code (created_at, id)} 升序 —— 与 Python 的排序键一致。 */
+  public List<ModelProviderModelEntity> modelsOfProvider(UUID providerId) {
+    return em.createQuery(
+            "SELECT m FROM ModelProviderModelEntity m WHERE m.providerId = :providerId"
+                + " ORDER BY m.createdAt, m.id",
+            ModelProviderModelEntity.class)
+        .setParameter("providerId", providerId)
+        .getResultList();
+  }
+
   /**
    * 全部提供方模型，按提供方分组。
    *

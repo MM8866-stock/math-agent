@@ -119,7 +119,7 @@ def checked(value) -> dict:
         parsed = datetime.fromisoformat(value["created_at"])
     except (TypeError, ValueError):
         raise ToolError("INVALID_FIXTURE") from None
-    if parsed.tzinfo is None or type(value["providers"]) is not list or len(value["providers"]) != 3:
+    if parsed.tzinfo is None or type(value["providers"]) is not list or len(value["providers"]) != 4:
         raise ToolError("INVALID_FIXTURE")
     for binding in value["bindings"]:
         if type(binding) is not dict or set(binding) != BINDING_KEYS:
