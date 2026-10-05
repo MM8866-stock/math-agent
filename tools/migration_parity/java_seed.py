@@ -26,6 +26,7 @@ FIXTURES = {'papers-v1': 'papers.json', 'papers-read-v2': 'papers-read-v2.json',
             'stage1-rpc-v1': 'stage1-rpc-v1.json', 'questions-v1': 'questions.json',
             'stage2-edit-v1': 'stage2-edit.json',
             'stage2-policy-v1': 'stage2-policy.json',
+            'stage2-assets-v1': 'stage2-assets.json',
             'stage2-review-read-v1': 'stage2-review-read.json',
             'stage2-review-quarantine-v1': 'stage2-review-quarantine.json',
             'stage2-review-unbound-v1': 'stage2-review-unbound.json',
@@ -120,6 +121,12 @@ def readback(profile='papers-v1'):
         heads = document.pop('schema_heads')
         require(type(heads) is list and len(heads) == 1)
         document['schema_head'] = heads[0]
+        document.update(physical())
+        return document
+    if profile == 'stage2-assets-v1':
+        from . import assets_seed
+        with connect() as connection:
+            document = assets_seed.readback(connection, STORAGE, assets_seed.fixture())
         document.update(physical())
         return document
     if profile in review_seed.PROFILES:

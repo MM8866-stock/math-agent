@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-assets-v1",
+  "fixture_set": "stage2-assets-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "A-question-figure-001",
+      "unit": "A",
+      "capability_ids": [
+        "qfigures-01"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "qfigures-01: mineru_image 分支直接回原图，带 inline 文件名（中文走 RFC 5987）",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000201/figures/70000000-0000-0000-0000-000000000201",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "aace44d02c2da68c864955f06eba7b7a90180725bc231841666c3a296e506e9d",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type",
+              "content-disposition"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-question-figure-002",
+      "unit": "A",
+      "capability_ids": [
+        "qfigures-01"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "qfigures-01: question_figure 分支核来源与摘要后回内存 Response，不带 Content-Disposition",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000201/figures/70000000-0000-0000-0000-000000000202",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "ae63614e1cec8994cd841d57f20f309a55e2e85bc1eb0d173454a440cfc0f145",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type",
+              "content-disposition"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-question-figure-003",
+      "unit": "A",
+      "capability_ids": [
+        "qfigures-01"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "qfigures-01: 题目没有关联该产物时按未找到处理",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/questions/30000000-0000-0000-0000-000000000202/figures/70000000-0000-0000-0000-000000000201",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 404,
+            "json_paths": {
+              "$.error.code": "RESOURCE_NOT_FOUND",
+              "$.error.message": "Question figure not found"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-candidate-figure-001",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-12"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-12: 候选已登记的配图按原 MIME 返回，不带 Content-Disposition",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/question-candidates/80000000-0000-0000-0000-000000000201/figures/70000000-0000-0000-0000-000000000205",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 74,
+            "bytes_sha256": "679a80b0910b059e18b5cf739e9ad239d081e538b50a91350982825f81327666",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type",
+              "content-disposition"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-candidate-figure-002",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-12"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-12: 产物存在但没有登记到该候选上时按未找到处理",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/question-candidates/80000000-0000-0000-0000-000000000201/figures/70000000-0000-0000-0000-000000000201",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 404,
+            "json_paths": {
+              "$.error.code": "RESOURCE_NOT_FOUND",
+              "$.error.message": "Candidate source evidence not found"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    }
+  ]
+}

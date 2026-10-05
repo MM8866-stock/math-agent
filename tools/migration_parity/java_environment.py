@@ -47,7 +47,7 @@ POLICY_CASES = {'A-policy-get-001', 'A-policy-get-002', 'B-policy-update-001',
                 'B-policy-stale-001', 'B-policy-restore-001'}
 # java_seed readback 需要显式 profile 参数的集合；papers 集仍走默认投影。
 READBACK_PROFILES = ('stage1-rpc-v1', 'questions-v1', 'stage2-edit-v1',
-                     'stage2-policy-v1',
+                     'stage2-policy-v1', 'stage2-assets-v1',
                      'stage2-review-read-v1',
                      'stage2-review-quarantine-v1', 'stage2-review-unbound-v1',
                      'stage2-review-write-v1')

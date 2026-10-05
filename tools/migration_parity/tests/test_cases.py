@@ -55,7 +55,7 @@ class CaseCatalogTests(unittest.TestCase):
                           "stage2-query-v1", "stage2-edit-v1", "stage2-policy-v1",
                           "stage2-review-read-v1",
                           "stage2-review-quarantine-v1", "stage2-review-unbound-v1",
-                          "stage2-review-write-v1"})
+                          "stage2-review-write-v1", "stage2-assets-v1"})
         scope = scopes["python-smoke-v1"]
         self.assertEqual(scope["scope_id"], "python-smoke-v1")
         self.assertEqual(scope["targets"], ["python"])
@@ -725,3 +725,68 @@ class Stage2PolicyContractTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), digest)
         self.assertEqual(expected_pairs(self.scope), {("python", case_id)
                                                       for case_id in self.scope["case_ids"]})
+
+
+class Stage2AssetsContractTests(unittest.TestCase):
+    """S2-08：stage2-assets-v1 前态、scope 注册与逐 case 同一前态。"""
+
+    PROFILE = "stage2-assets-v1"
+
+    def setUp(self) -> None:
+        """加载 stage2-assets 的 scope、套件与夹具。"""
+        requests = ROOT / "requests"
+        self.scopes = json.loads((requests / "scopes.json").read_bytes())
+        self.suite = load_suite((requests / "stage2-assets.json").read_bytes())
+        self.scope = self.scopes[self.PROFILE]
+        self.fixture = json.loads((ROOT / "fixtures" / "stage2-assets.json").read_bytes())
+
+    def test_scope_registers_the_two_full_capability_ids(self) -> None:
+        """stage2-assets scope 登记 qfigures-01 与 reviews-12 两个完整能力 id。"""
+        self.assertEqual(self.scope["scope_id"], self.PROFILE)
+        self.assertEqual(self.scope["suite"], "stage2-assets.json")
+        self.assertEqual(self.scope["targets"], ["python"])
+        self.assertIs(self.scope["claims_full_dual"], False)
+        self.assertEqual(self.scope["case_ids"], [case["case_id"] for case in self.suite["cases"]])
+        self.assertEqual(sorted(self.scope["required_capabilities"]), ["qfigures-01", "reviews-12"])
+        self.assertEqual(self.suite["contract_revision"], self.PROFILE)
+        self.assertEqual(self.suite["fixture_set"], self.PROFILE)
+        self.assertEqual(self.suite["dependency_profile"], "none-v1")
+        # 每个 case 的能力 id 必须落在 scope 声明的集合里，漏登记要在这里失败。
+        declared = set(self.scope["required_capabilities"])
+        self.assertEqual(
+            {capability for case in self.suite["cases"] for capability in case["capability_ids"]},
+            declared,
+        )
+
+    def test_every_case_restores_the_same_registered_fixture_state(self) -> None:
+        """一个 fixture_set 只对应一个登记 suite，且每 case 独立准备。"""
+        requests = ROOT / "requests"
+        declaring = [path.name for path in sorted(requests.glob("*.json"))
+                     if path.name != "scopes.json"
+                     and load_suite(path.read_bytes()).get("fixture_set") == self.PROFILE]
+        self.assertEqual(declaring, ["stage2-assets.json"])
+        self.assertIn(self.PROFILE, environment.SEED_PROFILES)
+        self.assertEqual(environment.REGISTERED_SUITES[self.PROFILE], ("stage2-assets.json",))
+        command = environment._seed_command(self.PROFILE)
+        self.assertEqual(command[-2:], ("seed", self.PROFILE))
+        for case in self.suite["cases"]:
+            with self.subTest(case_id=case["case_id"]):
+                self.assertEqual(case["isolation"], "fresh_fixture")
+
+    def test_suite_bytes_match_what_the_fixture_generator_produces(self) -> None:
+        """套件断言的字节摘要必须由夹具生成器算出，而不是手抄。"""
+        from tools.migration_parity.fixtures.build_png import build_png
+        by_key = {item["storage_key"]: item for item in self.fixture["image_files"]}
+        cases = {case["case_id"]: case for case in self.suite["cases"]}
+        expectations = {
+            "A-question-figure-001": "assets/figure-a.png",
+            "A-question-figure-002": "assets/figure-b.png",
+            "A-candidate-figure-001": "uploads/figure-e.png",
+        }
+        for case_id, key in expectations.items():
+            with self.subTest(case_id=case_id):
+                spec = by_key[key]["png"]
+                raw = build_png(spec["width"], spec["height"], tuple(spec["rgb"]))
+                expect = cases[case_id]["steps"][0]["expect"]
+                self.assertEqual(expect["bytes_length"], len(raw))
+                self.assertEqual(expect["bytes_sha256"], hashlib.sha256(raw).hexdigest())
