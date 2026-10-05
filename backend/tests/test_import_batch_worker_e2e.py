@@ -750,3 +750,58 @@ async def test_reconciler_rotates_beyond_fifty_active_batches(
             )
         )
         assert untouched == 0
+
+
+@pytest.mark.asyncio
+async def test_two_batches_run_concurrently_but_each_stays_serial(
+    active_embedding_binding, sync_factory, harness_state
+):
+    """No global slot: hold both first jobs live before letting either finish."""
+    from app.tasks.parse_tasks import dispatch_import_job
+    from tests.zjw_batch_worker_harness import KEY_HANG, live
+
+    batches = [await seed_manifest(items=2) for _ in range(2)]
+    first_jobs = []
+    for batch_id in batches:
+        await start_batch(batch_id)
+        with sync_factory() as db:
+            first_jobs.append(batch_execution.advance_batch(db, batch_id))
+    assert all(first_jobs)
+    harness_state.sadd(KEY_HANG, *(str(job_id) for job_id in first_jobs))
+    for job_id in first_jobs:
+        dispatch_import_job.delay(str(job_id))
+    try:
+        wait_for(
+            lambda: all(
+                live(harness_state).get(str(batch_id)) == 1 for batch_id in batches
+            ),
+            timeout=60,
+            message="both batches concurrently executing their first item",
+        )
+        for batch_id in batches:
+            batch, items, jobs = read_batch(sync_factory, batch_id)
+            assert batch.execution_status == Execution.running
+            assert [item.status for item in items] == [
+                ItemStatus.running,
+                ItemStatus.queued,
+            ]
+            assert len(jobs) == 1
+        starts = [event for event in events(harness_state) if event["event"] == "start"]
+        assert len({event["pid"] for event in starts}) == 2
+    finally:
+        unblock(harness_state, *first_jobs)
+    wait_for(
+        lambda: all(
+            read_batch(sync_factory, batch_id)[0].execution_status
+            == Execution.completed
+            for batch_id in batches
+        ),
+        timeout=120,
+        message="both batches complete independently",
+    )
+    for batch_id in batches:
+        _, items, jobs = read_batch(sync_factory, batch_id)
+        assert [item.status for item in items] == [ItemStatus.awaiting_review] * 2
+        assert len(jobs) == 2
+        assert max_live(harness_state)[str(batch_id)] == 1
+        assert overlaps(started_intervals(harness_state, batch_id)) == []
