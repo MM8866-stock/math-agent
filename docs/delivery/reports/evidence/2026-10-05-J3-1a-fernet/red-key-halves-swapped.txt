@@ -1,0 +1,30 @@
+# J3-1a Fernet 互通红灯：把签名/加密两半密钥对调
+# 命令：mvn -o test -Dtest='FernetTokenTest,ModelSecretCipherTest'
+
+[ERROR] Tests run: 7, Failures: 1, Errors: 1, Skipped: 0, Time elapsed: 0.173 s <<< FAILURE! -- in com.mathagent.backend.security.FernetTokenTest
+[ERROR] com.mathagent.backend.security.FernetTokenTest.deterministicEncryptionMatchesPythonByteForByte -- Time elapsed: 0.063 s <<< FAILURE!
+[ERROR] com.mathagent.backend.security.FernetTokenTest.decryptsTokensWrittenByPython -- Time elapsed: 0.001 s <<< ERROR!
+[ERROR] Tests run: 9, Failures: 1, Errors: 2, Skipped: 0, Time elapsed: 0.028 s <<< FAILURE! -- in com.mathagent.backend.security.ModelSecretCipherTest
+[ERROR] com.mathagent.backend.security.ModelSecretCipherTest.providerHeaderProjectionMatchesPython -- Time elapsed: 0.009 s <<< FAILURE!
+[ERROR] com.mathagent.backend.security.ModelSecretCipherTest.decryptsPreviousKeyTokensAndFlagsRotation -- Time elapsed: 0.003 s <<< ERROR!
+[ERROR] com.mathagent.backend.security.ModelSecretCipherTest.decryptsCurrentKeyTokensWithoutRotation -- Time elapsed: 0.002 s <<< ERROR!
+[ERROR] Failures: 
+[ERROR]   FernetTokenTest.deterministicEncryptionMatchesPythonByteForByte:53 empty ==> expected: <gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD7eteCFsVWnW2hqrh_bbxWG2kgARxHn5BD1_8db41B-9AjTeFsfNLWkqNE3aSOKVfQ==> but was: <gAAAAABlU_EAAAECAwQFBgcICQoLDA0ODwf-73Th1QNukA7uEY6UkpNZsQDu8rVrv2885xlHOv2gotShJ3V1Xyit253__aG38w==>
+[ERROR]   ModelSecretCipherTest.providerHeaderProjectionMatchesPython:148 sorted_pair ==> expected: <{Authorization=Bearer abc, X-Api-Version=2024-01-01}> but was: <{}>
+[ERROR] Errors: 
+[ERROR]   FernetTokenTest.decryptsTokensWrittenByPython:67 » InvalidToken Fernet token is invalid
+[ERROR]   ModelSecretCipherTest.decryptsCurrentKeyTokensWithoutRotation:60 » Decryption Stored model secret cannot be decrypted with the configured keys
+[ERROR]   ModelSecretCipherTest.decryptsPreviousKeyTokensAndFlagsRotation:77 » Decryption Stored model secret cannot be decrypted with the configured keys
+[ERROR] Tests run: 16, Failures: 2, Errors: 3, Skipped: 0
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.4:test (default-test) on project backend-java: There are test failures.
+[ERROR] 
+[ERROR] See /Users/mac/Documents/project/MathAgent/.worktrees/java-dual-backend/backend-java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
