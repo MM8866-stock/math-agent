@@ -38,13 +38,23 @@ public class AssetController {
   public ResponseEntity<StreamingResponseBody> paperStandardPdf(
       HttpServletRequest request, @PathVariable("paper_id") String paperId) {
     UUID id = UuidParameter.parse(paperId, "paper_id");
-    AssetAccessService.Served served = assets.openPaperStandardPdf(id);
-    return file(request, served, "inline");
+    return file(request, assets.openPaperStandardPdf(id));
+  }
+
+  /** 题图：mineru 原图带 inline 文件名，question_figure 分支不带 Content-Disposition。 */
+  @GetMapping("/questions/{question_id}/figures/{artifact_id}")
+  public ResponseEntity<StreamingResponseBody> questionFigure(
+      HttpServletRequest request,
+      @PathVariable("question_id") String questionId,
+      @PathVariable("artifact_id") String artifactId) {
+    UUID question = UuidParameter.parse(questionId, "question_id");
+    UUID artifact = UuidParameter.parse(artifactId, "artifact_id");
+    return file(request, assets.openQuestionFigure(question, artifact));
   }
 
   /** 组装文件响应：先算好全部响应头，再决定是否只发一个区间。 */
   private static ResponseEntity<StreamingResponseBody> file(
-      HttpServletRequest request, AssetAccessService.Served served, String dispositionType) {
+      HttpServletRequest request, AssetAccessService.Served served) {
     OpenedAsset opened = served.opened();
     AuthorizedAsset asset = served.asset();
     long size = opened.length();
@@ -70,13 +80,15 @@ public class AssetController {
     ResponseEntity.BodyBuilder builder =
         ResponseEntity.status(status)
             .header(HttpHeaders.CONTENT_TYPE, asset.mimeType())
-            .header(
-                HttpHeaders.CONTENT_DISPOSITION,
-                AssetHeaders.contentDisposition(asset.displayFilename(), dispositionType))
             .header(HttpHeaders.ACCEPT_RANGES, "bytes")
             .header(HttpHeaders.ETAG, AssetHeaders.etag(opened.lastModified(), size))
             .header(HttpHeaders.LAST_MODIFIED, AssetHeaders.lastModified(opened.lastModified()))
             .contentLength(length);
+    if (served.disposition() != null) {
+      builder.header(
+          HttpHeaders.CONTENT_DISPOSITION,
+          AssetHeaders.contentDisposition(asset.displayFilename(), served.disposition()));
+    }
     if (status == HttpStatus.PARTIAL_CONTENT) {
       builder.header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + size);
     }

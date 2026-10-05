@@ -56,6 +56,20 @@ public class ApiErrors {
             ErrorResponses.body("STORAGE_UNAVAILABLE", "Secure storage access unavailable", null));
   }
 
+  /** 题图不可用（未关联、类型不符或不是图片）：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.QuestionFigureNotFound.class)
+  ResponseEntity<Map<String, Object>> questionFigureNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Question figure not found", null));
+  }
+
+  /** 题图来源或字节与授权时记录不符：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.QuestionFigureVerificationFailed.class)
+  ResponseEntity<Map<String, Object>> questionFigureVerificationFailed() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", "Question figure verification failed", null));
+  }
+
   /** 试卷版本冲突：与 Python assert_version 的码与消息一致。 */
   @ExceptionHandler(PaperEditService.PaperVersionConflict.class)
   ResponseEntity<Map<String, Object>> paperVersionConflict() {

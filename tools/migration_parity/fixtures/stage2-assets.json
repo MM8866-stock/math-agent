@@ -1,0 +1,113 @@
+{
+  "fixture_set": "stage2-assets-v1",
+  "created_at": "2026-01-01T00:00:00+00:00",
+  "import_batch": {
+    "id": "60000000-0000-0000-0000-000000000201",
+    "created_by": "00000000-0000-0000-0000-000000000002",
+    "source": "local_upload"
+  },
+  "job": {
+    "id": "50000000-0000-0000-0000-000000000201",
+    "job_type": "initial_import",
+    "status": "succeeded",
+    "stage": "cropping_questions",
+    "started_at": "2026-01-01T00:01:00+00:00",
+    "finished_at": "2026-01-01T00:02:00+00:00"
+  },
+  "papers": {
+    "id": "20000000-0000-0000-0000-000000000201",
+    "paper_title": "S2-08 资产试卷",
+    "exam_year": 2025,
+    "region": "北京",
+    "exam_type": "高考",
+    "created_at": "2026-01-01T00:00:00+00:00",
+    "updated_at": "2026-01-01T00:00:00+00:00",
+    "job_id": "50000000-0000-0000-0000-000000000201",
+    "relation": {
+      "id": "40000000-0000-0000-0000-000000000201",
+      "question_id": "30000000-0000-0000-0000-000000000201",
+      "source_order": 1,
+      "question_no": "1",
+      "linked_by_job_id": "50000000-0000-0000-0000-000000000201"
+    }
+  },
+  "questions": [
+    {
+      "id": "30000000-0000-0000-0000-000000000201",
+      "question_type": "subjective",
+      "stem_text": "1. 如图，求阴影部分面积。",
+      "answer_text": "见解析。",
+      "solution_text": "按图作辅助线。",
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-01-01T00:00:00+00:00",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "created_by_job_id": "50000000-0000-0000-0000-000000000201"
+    },
+    {
+      "id": "30000000-0000-0000-0000-000000000202",
+      "question_type": "subjective",
+      "stem_text": "2. 未配图题目。",
+      "answer_text": "见解析。",
+      "solution_text": "无。",
+      "quality_status": "active",
+      "version": 1,
+      "created_at": "2026-01-01T00:00:00+00:00",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "created_by_job_id": "50000000-0000-0000-0000-000000000201"
+    }
+  ],
+  "image_files": [
+    {
+      "id": "10000000-0000-0000-0000-000000000201",
+      "storage_key": "assets/figure-a.png",
+      "filename": "原图甲.png",
+      "png": {"width": 3, "height": 2, "rgb": [10, 20, 30]}
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000202",
+      "storage_key": "assets/figure-b.png",
+      "filename": "figure-b.png",
+      "png": {"width": 2, "height": 4, "rgb": [200, 100, 50]}
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "70000000-0000-0000-0000-000000000201",
+      "file": "10000000-0000-0000-0000-000000000201",
+      "artifact_type": "mineru_image",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000202",
+      "file": "10000000-0000-0000-0000-000000000202",
+      "artifact_type": "question_figure",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": {
+        "derived_from": "confirmed_part_png",
+        "source_part_id": "part-1",
+        "bundle_hash": "abababababababababababababababababababababababababababababababab",
+        "question_key": "q1"
+      }
+    }
+  ],
+  "figure_references": [
+    {
+      "question_id": "30000000-0000-0000-0000-000000000201",
+      "position": 0,
+      "artifact_id": "70000000-0000-0000-0000-000000000201",
+      "path": "assets/figure-a.png",
+      "role": "stem"
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000201",
+      "position": 1,
+      "artifact_id": "70000000-0000-0000-0000-000000000202",
+      "path": "assets/figure-b.png",
+      "role": "solution"
+    }
+  ]
+}
