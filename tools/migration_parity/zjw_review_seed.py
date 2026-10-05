@@ -38,6 +38,9 @@ ARTIFACT_INSERT = ("INSERT INTO processing_artifacts(id,import_job_id,file_id,st
                    "artifact_version,checksum,metadata,created_at)"
                    " VALUES (%s,%s,%s,'extracting_questions','zjw_question_image',%s,%s,"
                    "CAST(%s AS jsonb),%s)")
+QUESTION_INSERT = ("INSERT INTO questions(id,question_type,stem_text,content_fingerprint,subject,"
+                   "quality_status,version,created_at,updated_at,created_by_job_id)"
+                   " VALUES (%s,'subjective',%s,%s,'math','active',1,%s,%s,%s)")
 CANDIDATE_INSERT = ("INSERT INTO question_candidates(id,import_job_id,source_order,question_no,"
                     "question_type,stem_text,answer_text,solution_text,content_fingerprint,"
                     "split_evidence,status,version,created_at,updated_at)"
@@ -60,7 +63,7 @@ def checked(value, profile: str = PROFILE) -> dict:
         raise ToolError("INVALID_FIXTURE")
     bundle = expected["bundle"]
     if (bundle.get("source_type") != "zjw_question" or len(bundle.get("parts", [])) != 2
-            or len(expected["parts"]) != 2):
+            or len(expected["parts"]) != 2 or len(expected.get("candidates", [])) != 4):
         raise ToolError("INVALID_FIXTURE")
     for item in expected["parts"]:
         part = next((p for p in bundle["parts"] if p["part_id"] == item["part_id"]), None)
@@ -127,15 +130,19 @@ def seed(connection, storage: Path, value) -> dict:
                 cursor.execute(ARTIFACT_INSERT, (item["artifact_id"], job["id"], item["file_id"],
                                                  str(ordinal), digest, json.dumps(metadata),
                                                  CREATED))
-            candidate = data["candidate"]
             evidence = {"pipeline_version": job["pipeline_version"],
                         "question_key": bundle["question_key"],
                         "bundle_hash": bundle["bundle_hash"],
                         "materials": {"image_sha256": [p["image_sha256"] for p in bundle["parts"]]}}
-            cursor.execute(CANDIDATE_INSERT, (
-                candidate["id"], job["id"], candidate["question_type"], candidate["stem_text"],
-                candidate["answer_text"], candidate["solution_text"], "5a" * 32,
-                json.dumps(evidence), candidate["status"], CREATED, CREATED))
+            # 四个候选各供一条写路径用例：共用会让先跑的用例改掉状态，后跑的就失败。
+            for ordinal, candidate in enumerate(data["candidates"], 1):
+                cursor.execute(CANDIDATE_INSERT, (
+                    candidate["id"], job["id"], candidate["question_type"],
+                    candidate["stem_text"], candidate["answer_text"], candidate["solution_text"],
+                    "5a" * 32, json.dumps(evidence), candidate["status"], CREATED, CREATED))
+            formal = data["formal_question"]
+            cursor.execute(QUESTION_INSERT, (formal["id"], formal["stem_text"], "5b" * 32,
+                                             CREATED, CREATED, job["id"]))
         connection.commit()
         return {"status": "ok"}
     except Exception:
@@ -161,14 +168,14 @@ def readback(connection, storage: Path, value) -> dict:
                        " FROM import_jobs", {"key": value["question_key"]})
         jobs = [list(row) for row in cursor.fetchall()]
         cursor.execute("SELECT id::text, status::text, split_evidence->>'bundle_hash'"
-                       " FROM question_candidates")
+                       " FROM question_candidates ORDER BY id::text")
         candidates = [list(row) for row in cursor.fetchall()]
         cursor.execute("SELECT id::text, artifact_type, checksum, metadata->>'part_id',"
                        " metadata->>'bundle_hash' FROM processing_artifacts ORDER BY id::text")
         artifacts = [list(row) for row in cursor.fetchall()]
         cursor.execute("SELECT id::text, storage_key, sha256 FROM files ORDER BY id::text")
         files = [list(row) for row in cursor.fetchall()]
-    if len(jobs) != 1 or len(candidates) != 1 or len(artifacts) != 2:
+    if len(jobs) != 1 or len(candidates) != 4 or len(artifacts) != 2:
         raise ToolError("INVALID_DATABASE_ROW")
     for row in files:
         raw = (Path(storage) / row[1]).read_bytes()

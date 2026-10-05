@@ -67,9 +67,9 @@ public class CandidateReviewService {
     }
     rejectUnknownFields(body);
     // MinerU 候选的编辑要按 source_review 的规则撤销内容批准，本切片未实现，按 Python 拒绝而不是降级。
-    if (ReviewVisibility.isMineruCandidate(candidate.getSplitEvidence())) {
+    if (ReviewVisibility.isMineruRegionCandidate(candidate.getSplitEvidence())) {
       throw new ReviewQueryService.DraftNotPublishable(
-          "MinerU candidate editing is not implemented in this slice");
+          "MinerU region candidate editing is not implemented in this slice");
     }
 
     Map<String, Object> values = new LinkedHashMap<>();
@@ -143,9 +143,9 @@ public class CandidateReviewService {
   public void rejectLocked(
       QuestionCandidateEntity candidate, JwtIdentity.Identity identity, String reason) {
     UUID candidateId = candidate.getId();
-    if (ReviewVisibility.isMineruCandidate(candidate.getSplitEvidence())) {
+    if (ReviewVisibility.isMineruRegionCandidate(candidate.getSplitEvidence())) {
       throw new ReviewQueryService.DraftNotPublishable(
-          "MinerU candidate rejection is not implemented in this slice");
+          "MinerU region candidate rejection is not implemented in this slice");
     }
     edits.markReviewed(candidateId, "rejected", identity.userId(), null);
     edits.appendAudit(
@@ -170,9 +170,9 @@ public class CandidateReviewService {
     if (candidate.getVersion() == null || candidate.getVersion() != version) {
       throw new CandidateVersionConflict();
     }
-    if (ReviewVisibility.isMineruCandidate(candidate.getSplitEvidence())) {
+    if (ReviewVisibility.isMineruRegionCandidate(candidate.getSplitEvidence())) {
       throw new ReviewQueryService.DraftNotPublishable(
-          "MinerU duplicate linking is not implemented in this slice");
+          "MinerU region duplicate linking is not implemented in this slice");
     }
     Object raw = body.get("question_id");
     if (!(raw instanceof String text)) {
@@ -225,9 +225,9 @@ public class CandidateReviewService {
   public ReviewDto.FormalQuestion publishLocked(
       QuestionCandidateEntity candidate, JwtIdentity.Identity identity) {
     UUID candidateId = candidate.getId();
-    if (ReviewVisibility.isMineruCandidate(candidate.getSplitEvidence())) {
+    if (ReviewVisibility.isMineruRegionCandidate(candidate.getSplitEvidence())) {
       throw new ReviewQueryService.DraftNotPublishable(
-          "MinerU candidate approval is not implemented in this slice");
+          "MinerU region candidate approval is not implemented in this slice");
     }
     if (!"review_required".equals(candidate.getStatus())) {
       throw new ReviewQueryService.DraftNotPublishable("Candidate is not awaiting review");

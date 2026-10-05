@@ -35,6 +35,19 @@ public final class ReviewVisibility {
     return MINERU_PIPELINE.equals(pipeline) || ZJW_PIPELINE.equals(pipeline);
   }
 
+  /**
+   * 候选是否来自 **MinerU 区域**流水线（不含组卷网逐题）。
+   *
+   * <p>写路径只有 MinerU 分支未实现；组卷网逐题的人工内容确认与人工重复关联属本期保留业务， 必须放行， 因此这里与 {@link #isMineruCandidate}
+   * 分开：后者仍用于读侧可见性判定。
+   */
+  public static boolean isMineruRegionCandidate(JsonNode splitEvidence) {
+    if (splitEvidence == null || !splitEvidence.isObject()) return false;
+    if (MINERU_PIPELINE.equals(pipelineVersion(splitEvidence))) return true;
+    JsonNode policy = splitEvidence.get("review_policy");
+    return policy != null && policy.isTextual() && REVIEW_POLICY.equals(policy.asText());
+  }
+
   /** 候选是否来自需授权查看的流水线（对照 {@code is_mineru_region_candidate}）。 */
   public static boolean isMineruCandidate(JsonNode splitEvidence) {
     if (splitEvidence == null || !splitEvidence.isObject()) return false;

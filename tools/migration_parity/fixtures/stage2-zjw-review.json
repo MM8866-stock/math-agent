@@ -1,38 +1,126 @@
 {
   "fixture_set": "stage2-zjw-review-v1",
   "created_at": "2026-01-01T00:00:00+00:00",
-  "import_batch": {"id": "60000000-0000-0000-0000-000000000501", "created_by": "00000000-0000-0000-0000-000000000002", "source": "zjw"},
-  "paper": {"id": "20000000-0000-0000-0000-000000000501", "paper_title": "S2-J2-3 组卷网试卷"},
-  "job": {"id": "50000000-0000-0000-0000-000000000501", "job_type": "initial_import",
-          "status": "succeeded", "stage": "extracting_questions",
-          "pipeline_version": "zjw-question-llm-v1"},
-  "candidate": {"id": "4c000000-0000-0000-0000-000000000501", "status": "review_required",
-                "question_type": "subjective", "stem_text": "组卷网题干原文",
-                "answer_text": "组卷网答案原文", "solution_text": null},
+  "import_batch": {
+    "id": "60000000-0000-0000-0000-000000000501",
+    "created_by": "00000000-0000-0000-0000-000000000002",
+    "source": "zjw"
+  },
+  "paper": {
+    "id": "20000000-0000-0000-0000-000000000501",
+    "paper_title": "S2-J2-3 组卷网试卷"
+  },
+  "job": {
+    "id": "50000000-0000-0000-0000-000000000501",
+    "job_type": "initial_import",
+    "status": "succeeded",
+    "stage": "extracting_questions",
+    "pipeline_version": "zjw-question-llm-v1"
+  },
   "question_key": "zjw-q-1",
   "parts": [
-    {"part_id": "zq-1", "role": "question", "kind": "question_render",
-     "file_id": "10000000-0000-0000-0000-000000000501",
-     "artifact_id": "70000000-0000-0000-0000-000000000501",
-     "storage_key": "uploads/zjw-q.png", "filename": "zjw-q.png",
-     "png": {"width": 4, "height": 3, "rgb": [9, 9, 9]}},
-    {"part_id": "za-1", "role": "answer", "kind": "answer_render",
-     "file_id": "10000000-0000-0000-0000-000000000502",
-     "artifact_id": "70000000-0000-0000-0000-000000000502",
-     "storage_key": "uploads/zjw-a.png", "filename": "zjw-a.png",
-     "png": {"width": 4, "height": 3, "rgb": [5, 5, 5]}}
+    {
+      "part_id": "zq-1",
+      "role": "question",
+      "kind": "question_render",
+      "file_id": "10000000-0000-0000-0000-000000000501",
+      "artifact_id": "70000000-0000-0000-0000-000000000501",
+      "storage_key": "uploads/zjw-q.png",
+      "filename": "zjw-q.png",
+      "png": {
+        "width": 4,
+        "height": 3,
+        "rgb": [
+          9,
+          9,
+          9
+        ]
+      }
+    },
+    {
+      "part_id": "za-1",
+      "role": "answer",
+      "kind": "answer_render",
+      "file_id": "10000000-0000-0000-0000-000000000502",
+      "artifact_id": "70000000-0000-0000-0000-000000000502",
+      "storage_key": "uploads/zjw-a.png",
+      "filename": "zjw-a.png",
+      "png": {
+        "width": 4,
+        "height": 3,
+        "rgb": [
+          5,
+          5,
+          5
+        ]
+      }
+    }
   ],
-  "bundle": {"source_type": "zjw_question", "question_key": "zjw-q-1", "question_no": "1",
-             "answer_state": "present", "solution_state": "missing", "figure_assets": [],
-             "parts": [
-               {"part_id": "zq-1", "role": "question", "page_no": null, "rect": null,
-                "image_sha256": "8cb624444ea330884ba8aa2778318d00c8e8f4ca1ed32ceac045436385381efc",
-                "kind": "question_render",
-                "image_artifact_id": "70000000-0000-0000-0000-000000000501"},
-               {"part_id": "za-1", "role": "answer", "page_no": null, "rect": null,
-                "image_sha256": "3d6dddff4478fcb728a15c6feb4a9e59152d9c5e5805897c3d144ac5b2049f59",
-                "kind": "answer_render",
-                "image_artifact_id": "70000000-0000-0000-0000-000000000502"}
-             ],
-             "bundle_hash": "a5c0d450705d2c4e4062e2cfdb462443c11965d8fcf3f76bb45678e3578da21a"}
+  "bundle": {
+    "source_type": "zjw_question",
+    "question_key": "zjw-q-1",
+    "question_no": "1",
+    "answer_state": "present",
+    "solution_state": "missing",
+    "figure_assets": [],
+    "parts": [
+      {
+        "part_id": "zq-1",
+        "role": "question",
+        "page_no": null,
+        "rect": null,
+        "image_sha256": "8cb624444ea330884ba8aa2778318d00c8e8f4ca1ed32ceac045436385381efc",
+        "kind": "question_render",
+        "image_artifact_id": "70000000-0000-0000-0000-000000000501"
+      },
+      {
+        "part_id": "za-1",
+        "role": "answer",
+        "page_no": null,
+        "rect": null,
+        "image_sha256": "3d6dddff4478fcb728a15c6feb4a9e59152d9c5e5805897c3d144ac5b2049f59",
+        "kind": "answer_render",
+        "image_artifact_id": "70000000-0000-0000-0000-000000000502"
+      }
+    ],
+    "bundle_hash": "a5c0d450705d2c4e4062e2cfdb462443c11965d8fcf3f76bb45678e3578da21a"
+  },
+  "candidates": [
+    {
+      "id": "4c000000-0000-0000-0000-000000000501",
+      "status": "review_required",
+      "question_type": "subjective",
+      "stem_text": "组卷网题干原文",
+      "answer_text": "组卷网答案原文",
+      "solution_text": null
+    },
+    {
+      "id": "4c000000-0000-0000-0000-000000000502",
+      "status": "review_required",
+      "question_type": "subjective",
+      "stem_text": "组卷网题干原文",
+      "answer_text": "组卷网答案原文",
+      "solution_text": null
+    },
+    {
+      "id": "4c000000-0000-0000-0000-000000000503",
+      "status": "review_required",
+      "question_type": "subjective",
+      "stem_text": "组卷网题干原文",
+      "answer_text": "组卷网答案原文",
+      "solution_text": null
+    },
+    {
+      "id": "4c000000-0000-0000-0000-000000000504",
+      "status": "review_required",
+      "question_type": "subjective",
+      "stem_text": "组卷网题干原文",
+      "answer_text": "组卷网答案原文",
+      "solution_text": null
+    }
+  ],
+  "formal_question": {
+    "id": "30000000-0000-0000-0000-000000000501",
+    "stem_text": "既有正式题"
+  }
 }

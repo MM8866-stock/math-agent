@@ -23,7 +23,15 @@ import org.junit.jupiter.api.Test;
  * 候选仍应维持拒绝（那部分确实未做，且不在本期范围）。
  */
 class ZjwCandidateReviewIT {
-  private static final String ZJW = "4c000000-0000-0000-0000-000000000501";
+  /** 四个候选各供一条写路径用例：共用会让先跑的用例改掉状态，后跑的就失败。 */
+  private static final String EDIT = "4c000000-0000-0000-0000-000000000501";
+
+  private static final String REJECT = "4c000000-0000-0000-0000-000000000502";
+  private static final String LINK = "4c000000-0000-0000-0000-000000000503";
+  private static final String APPROVE = "4c000000-0000-0000-0000-000000000504";
+
+  /** 夹具里的既有正式题，供人工重复关联指向。 */
+  private static final String FORMAL = "30000000-0000-0000-0000-000000000501";
 
   private final ObjectMapper mapper = new ObjectMapper();
   private final HttpClient client =
@@ -35,12 +43,14 @@ class ZjwCandidateReviewIT {
     JsonNode body =
         send(
             "PATCH",
-            "/api/v1/question-candidates/" + ZJW,
-            "{\"version\":" + version(new IsolatedPostgres()) + ",\"stem_text\":\"人工确认后的题干\"}",
+            "/api/v1/question-candidates/" + EDIT,
+            "{\"version\":"
+                + version(new IsolatedPostgres(), EDIT)
+                + ",\"stem_text\":\"人工确认后的题干\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
-    assertEquals(ZJW, body.path("id").asText());
+    assertEquals(EDIT, body.path("id").asText());
     assertEquals("人工确认后的题干", body.path("stem_text").asText());
   }
 
@@ -49,8 +59,10 @@ class ZjwCandidateReviewIT {
     JsonNode body =
         send(
             "POST",
-            "/api/v1/question-candidates/" + ZJW + "/reject",
-            "{\"version\":" + version(new IsolatedPostgres()) + ",\"reason\":\"J2-3 契约样本\"}",
+            "/api/v1/question-candidates/" + REJECT + "/reject",
+            "{\"version\":"
+                + version(new IsolatedPostgres(), REJECT)
+                + ",\"reason\":\"J2-3 契约样本\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
@@ -62,11 +74,12 @@ class ZjwCandidateReviewIT {
     JsonNode body =
         send(
             "POST",
-            "/api/v1/question-candidates/" + ZJW + "/link-duplicate",
+            "/api/v1/question-candidates/" + LINK + "/link-duplicate",
             "{\"version\":"
-                + version(new IsolatedPostgres())
+                + version(new IsolatedPostgres(), LINK)
                 + ",\"question_id\":\""
-                + "30000000-0000-0000-0000-000000000501\"}",
+                + FORMAL
+                + "\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
@@ -80,12 +93,12 @@ class ZjwCandidateReviewIT {
     JsonNode body =
         send(
             "POST",
-            "/api/v1/question-candidates/" + ZJW + "/approve",
-            "{\"version\":" + version(db) + "}",
+            "/api/v1/question-candidates/" + APPROVE + "/approve",
+            "{\"version\":" + version(db, APPROVE) + "}",
             IsolatedHttp.CREATOR,
             "user",
             200);
-    assertEquals(ZJW, body.path("candidate").path("id").asText());
+    assertEquals(APPROVE, body.path("candidate").path("id").asText());
     assertTrue(rows(db, "questions") >= before);
   }
 
@@ -105,11 +118,11 @@ class ZjwCandidateReviewIT {
     return mapper.readTree(response.body());
   }
 
-  private int version(IsolatedPostgres db) throws Exception {
+  private int version(IsolatedPostgres db, String candidateId) throws Exception {
     try (var connection = db.connect();
         var statement =
             connection.prepareStatement("SELECT version FROM question_candidates WHERE id = ?")) {
-      statement.setObject(1, UUID.fromString(ZJW));
+      statement.setObject(1, UUID.fromString(candidateId));
       try (var rows = statement.executeQuery()) {
         assertTrue(rows.next());
         return rows.getInt(1);
