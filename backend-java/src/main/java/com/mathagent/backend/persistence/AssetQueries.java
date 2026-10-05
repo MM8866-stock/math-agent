@@ -80,7 +80,7 @@ public class AssetQueries {
     Query query =
         em.createNativeQuery(
             "SELECT j.id, j.job_type::text, j.batch_id, b.created_by::text,"
-                + " j.stage_outputs->'regions'::text FROM import_jobs j"
+                + " CAST(j.stage_outputs->'regions' AS text) FROM import_jobs j"
                 + " LEFT JOIN import_batches b ON b.id = j.batch_id WHERE j.id = :jobId");
     query.setParameter("jobId", jobId);
     List<?> rows = query.getResultList();

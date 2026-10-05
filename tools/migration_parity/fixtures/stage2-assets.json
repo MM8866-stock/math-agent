@@ -41,7 +41,7 @@
           "questions": {
             "q-crop-1": {
               "artifact_id": "70000000-0000-0000-0000-000000000306",
-              "artifact_version": "c8ab3deff0b5a960311c268750715c2a8b9568d0a48b941ac11cd90d738494a7",
+              "artifact_version": "f1518dcdc8d31d7df443216d254a241a15257f8e75f3df2233f93e6853ce8638",
               "bundle_hash": "a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad"
             }
           }
@@ -214,7 +214,7 @@
       "id": "10000000-0000-0000-0000-000000000306",
       "storage_key": "uploads/bundle.json",
       "filename": "bundle.json",
-      "content": "{\"schema_version\":\"question-source-bundle-v1\",\"question_key\":\"q-crop-1\",\"question_no\":\"1\",\"region_revision\":1,\"source_sha256\":\"121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b\",\"mineru_artifact_hash\":\"71e08b0a4a16308b8edabb3dab09d87ae7648d6b9075a66f42c147a7dffc44d1\",\"parts\":[{\"part_id\":\"p0000000000000001\",\"page_no\":1,\"rect\":[0.0,0.0,100.0,50.0],\"role\":\"question\",\"block_ids\":[\"b1\"],\"source\":\"block\",\"image_artifact_id\":\"70000000-0000-0000-0000-000000000301\",\"image_sha256\":\"eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41\"}],\"shared_material_refs\":[],\"figure_assets\":[],\"problems\":[],\"crop_pdf_artifact_id\":\"70000000-0000-0000-0000-000000000302\",\"crop_pdf_sha256\":\"8e0755e01d82cd4d7937276ba8754b98e148314be252b2c14008ab6a92f38d4f\",\"image_artifact_ids\":[\"70000000-0000-0000-0000-000000000301\"],\"crop_profile\":\"default\",\"crop_dpi\":144,\"render_parameters\":{\"alpha\":false,\"clip\":\"display-floor-ceil-v1\",\"colorspace\":\"rgb\",\"figure_clip\":\"exact\"},\"source_order\":1,\"answer_state\":\"unknown\",\"solution_state\":\"unknown\",\"bundle_hash\":\"a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad\"}"
+      "content": "{\"schema_version\":\"question-source-bundle-v1\",\"question_key\":\"q-crop-1\",\"question_no\":\"1\",\"region_revision\":1,\"source_sha256\":\"121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b\",\"mineru_artifact_hash\":\"71e08b0a4a16308b8edabb3dab09d87ae7648d6b9075a66f42c147a7dffc44d1\",\"parts\":[{\"part_id\":\"p0000000000000001\",\"page_no\":1,\"rect\":[0.0,0.0,100.0,50.0],\"role\":\"question\",\"block_ids\":[\"b1\"],\"source\":\"block\",\"image_artifact_id\":\"70000000-0000-0000-0000-000000000301\",\"image_sha256\":\"eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41\"}],\"shared_material_refs\":[],\"figure_assets\":[],\"problems\":[],\"crop_pdf_artifact_id\":\"70000000-0000-0000-0000-000000000302\",\"crop_pdf_sha256\":\"0e19f722a6977bc8e30643fb88d45ddb85375a3327720c2210b3cafcc73ad9db\",\"image_artifact_ids\":[\"70000000-0000-0000-0000-000000000301\"],\"crop_profile\":\"default\",\"crop_dpi\":144,\"render_parameters\":{\"alpha\":false,\"clip\":\"display-floor-ceil-v1\",\"colorspace\":\"rgb\",\"figure_clip\":\"exact\"},\"source_order\":1,\"answer_state\":\"unknown\",\"solution_state\":\"unknown\",\"bundle_hash\":\"a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad\"}"
     }
   ],
   "artifacts": [
@@ -325,8 +325,8 @@
       "file": "10000000-0000-0000-0000-000000000306",
       "artifact_type": "question_source_bundle",
       "file_type": "question_source_bundle",
-      "artifact_version": "c8ab3deff0b5a960311c268750715c2a8b9568d0a48b941ac11cd90d738494a7",
-      "checksum": "c8ab3deff0b5a960311c268750715c2a8b9568d0a48b941ac11cd90d738494a7",
+      "artifact_version": "f1518dcdc8d31d7df443216d254a241a15257f8e75f3df2233f93e6853ce8638",
+      "checksum": "f1518dcdc8d31d7df443216d254a241a15257f8e75f3df2233f93e6853ce8638",
       "stage": "cropping_questions",
       "metadata": null
     }
@@ -410,7 +410,7 @@
     "figure_assets": [],
     "problems": [],
     "crop_pdf_artifact_id": "70000000-0000-0000-0000-000000000302",
-    "crop_pdf_sha256": "8e0755e01d82cd4d7937276ba8754b98e148314be252b2c14008ab6a92f38d4f",
+    "crop_pdf_sha256": "0e19f722a6977bc8e30643fb88d45ddb85375a3327720c2210b3cafcc73ad9db",
     "image_artifact_ids": [
       "70000000-0000-0000-0000-000000000301"
     ],

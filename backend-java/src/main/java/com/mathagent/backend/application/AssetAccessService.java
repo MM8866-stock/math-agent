@@ -247,14 +247,17 @@ public class AssetAccessService {
     }
     JsonNode regions = parse(job.regionsJson());
     if (regions == null || !regions.isObject()) throw new RegionsUnavailable();
-    JsonNode bundle = confirmedBundle(regions, questionKey, bundleHash);
-    if (bundle == null) {
+    JsonNode entry = confirmedEntry(regions, questionKey, bundleHash);
+    if (entry == null) {
       JsonNode drafts = regions.get("draft_bundles");
       JsonNode draft = drafts != null && drafts.isObject() ? drafts.get(questionKey) : null;
       if (draft != null && draft.isObject() && bundleHash.equals(text(draft, "bundle_hash"))) {
-        bundle = draft;
+        entry = draft;
       }
     }
+    if (entry == null) throw new MaterialHashMismatch();
+    // questions[key] 只是条目：真正的 bundle JSON 存在它指向的 question_source_bundle 产物里。
+    JsonNode bundle = readBundleDocument(entry);
     if (bundle == null) throw new MaterialHashMismatch();
     int currentRevision = bundle.path("region_revision").asInt();
     if (revision != null && revision != currentRevision) throw new MaterialRevisionStale();
@@ -290,8 +293,37 @@ public class AssetAccessService {
     return open(asset, null, MaterialArtifactMissing::new);
   }
 
+  /** 读取条目指向的 bundle 产物并解析 JSON；任何一步失败都返回 null，由调用方按哈希不一致处理。 */
+  private JsonNode readBundleDocument(JsonNode entry) {
+    String artifactId = text(entry, "artifact_id");
+    if (artifactId == null) return null;
+    AssetQueries.ArtifactRow artifact;
+    try {
+      artifact = assets.artifact(UUID.fromString(artifactId));
+    } catch (IllegalArgumentException error) {
+      return null;
+    }
+    if (artifact == null || !"question_source_bundle".equals(artifact.artifactType())) return null;
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null) return null;
+    try (OpenedAsset opened =
+        reader.open(
+            new AuthorizedAsset(
+                file.storageKey(),
+                file.mimeType(),
+                file.sizeBytes(),
+                artifact.checksum(),
+                file.originalFilename()))) {
+      try (java.io.InputStream stream = opened.stream()) {
+        return JSON.readTree(stream.readAllBytes());
+      }
+    } catch (AuthorizedAssetReader.StorageAccessException | IOException error) {
+      return null;
+    }
+  }
+
   /** 确认材料：active、schema 版本匹配、三个修订号一致，且题目条目的哈希命中请求值。 */
-  private static JsonNode confirmedBundle(JsonNode regions, String questionKey, String bundleHash) {
+  private static JsonNode confirmedEntry(JsonNode regions, String questionKey, String bundleHash) {
     JsonNode bundles = regions.get("bundles");
     JsonNode revision = regions.get("revision");
     JsonNode confirmed = regions.get("confirmed_revision");

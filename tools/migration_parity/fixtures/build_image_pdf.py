@@ -15,12 +15,14 @@ def build_image_pdf(width: int, height: int, rgb: tuple[int, int, int]) -> bytes
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        # Resources 必须是间接引用，且那个对象只能有 XObject 一个键。
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Rotate 0 "
-        b"/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>" % (width, height),
+        b"/Resources 6 0 R /Contents 5 0 R >>" % (width, height),
         b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB "
         b"/BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n"
         % (width, height, len(image)) + image + b"\nendstream",
         b"<< /Length " + str(len(content)).encode("ascii") + b" >>\nstream\n" + content + b"endstream",
+        b"<< /XObject << /Im0 4 0 R >> >>",
     ]
     output = bytearray(b"%PDF-1.4\n")
     offsets = [0]
