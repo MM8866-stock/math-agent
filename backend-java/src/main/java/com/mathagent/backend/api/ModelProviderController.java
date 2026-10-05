@@ -4,6 +4,7 @@
  */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.ModelProviderModelsService;
 import com.mathagent.backend.application.ModelProviderProbeService;
 import com.mathagent.backend.application.ModelProviderService;
 import com.mathagent.backend.application.ModelProviderWriteService;
@@ -34,16 +35,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class ModelProviderController {
   private final ModelProviderService providers;
   private final ModelProviderWriteService writes;
+  private final ModelProviderModelsService models;
   private final ModelProviderProbeService probe;
 
   /** 注入模型提供方读服务、写路径与探测服务。 */
   public ModelProviderController(
       ModelProviderService providers,
       ModelProviderWriteService writes,
-      ModelProviderProbeService probe) {
+      ModelProviderProbeService probe,
+      ModelProviderModelsService models) {
     this.providers = providers;
     this.writes = writes;
     this.probe = probe;
+    this.models = models;
   }
 
   /** 列出全部提供方；响应不含明文密钥。 */
@@ -60,6 +64,17 @@ public class ModelProviderController {
   @PostMapping("/settings/model-providers/probe")
   public ModelProviderProbeDto.Response probe(@RequestBody ModelProviderProbeDto.Request body) {
     return probe.probe(body);
+  }
+
+  /**
+   * 用已保存服务商的密钥拉取上游模型清单；**密钥不出后端**。
+   *
+   * <p>发现是尽力而为的辅助能力：失败只回报 {@code status=failed} 与原因，界面仍允许手工填写模型名。
+   */
+  @GetMapping("/settings/model-providers/{provider_id}/models")
+  public ModelProviderModelsDto.Response listModels(
+      @PathVariable("provider_id") String providerId) {
+    return models.listModels(UuidParameter.parse(providerId, "provider_id"));
   }
 
   /**

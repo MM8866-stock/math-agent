@@ -39,7 +39,8 @@ JAVA_RESOURCES = ('backend-java/src/main/resources/application.yml',
                   'backend-java/src/test/resources/binding-parameters.json',
                   'backend-java/src/test/resources/provider-targets.json',
                   'backend-java/src/test/resources/provider-operations.json',
-                  'backend-java/src/test/resources/price-parsing.json')
+                  'backend-java/src/test/resources/price-parsing.json',
+                  'backend-java/src/test/resources/model-list.json')
 
 MAX_FILE = 4 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
