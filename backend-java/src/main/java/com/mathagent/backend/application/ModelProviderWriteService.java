@@ -151,11 +151,7 @@ public class ModelProviderWriteService {
         identity.userId(),
         identity.role(),
         AuditChanges.encode(Map.of("connection_status", Map.of("new", probe.status()))),
-        writeJson(
-            Map.of(
-                "probe_kind", target.kind(),
-                "status", probe.status(),
-                "latency_ms", probe.latencyMs())));
+        writeJson(connectionTestEvidence(target, probe, row.apiKeyMask())));
     return new ModelProviderTestDto(
         probe.status(),
         probe.latencyMs(),
@@ -165,6 +161,25 @@ public class ModelProviderWriteService {
         target.purpose(),
         target.modelName(),
         probe.failureReason());
+  }
+
+  /**
+   * 连接测试的审计证据，对照 Python {@code _append_connection_test_audit}。
+   *
+   * <p>记录本次**实际验证**的能力与模型，便于排查「探测成功但导入失败」这类偏差； {@code purpose} 与 {@code model_name}
+   * 仅在确实选中时写入（通用发现两者都没有）。
+   */
+  private static Map<String, Object> connectionTestEvidence(
+      ProbeTarget target, Probe probe, String keyMask) {
+    Map<String, Object> evidence = new LinkedHashMap<>();
+    evidence.put("status", probe.status());
+    evidence.put("latency_ms", probe.latencyMs());
+    evidence.put("failure_reason", probe.failureReason());
+    evidence.put("key_mask", keyMask);
+    evidence.put("probe_kind", target.kind());
+    if (target.purpose() != null) evidence.put("purpose", target.purpose());
+    if (target.modelName() != null) evidence.put("model_name", target.modelName());
+    return evidence;
   }
 
   /** 探测结果。 */
@@ -204,7 +219,8 @@ public class ModelProviderWriteService {
     if (best == null) return new ProbeTarget("models", null, null, "/models", EXPECTED_DIMENSION);
     String purpose = (String) best[0];
     String modelName = best[2] == null ? "" : ((String) best[2]).strip();
-    JsonNode parameters = (JsonNode) best[3];
+    // 原生查询取回的 jsonb 是 PGobject，不能直接强转成 JsonNode —— 那会抛 ClassCastException。
+    JsonNode parameters = parseParameters(best[3]);
     if (modelName.isEmpty()) {
       return new ProbeTarget("models", null, null, "/models", EXPECTED_DIMENSION);
     }
@@ -219,6 +235,16 @@ public class ModelProviderWriteService {
     int dimension = intParameter(parameters, "dimension", EXPECTED_DIMENSION);
     return new ProbeTarget(
         "embedding", purpose, modelName, apiPath(parameters, "/embeddings"), dimension);
+  }
+
+  /** 把原生查询取回的 jsonb 值转成 JsonNode；解析不了按空对象处理。 */
+  private static JsonNode parseParameters(Object raw) {
+    if (raw == null) return JSON.createObjectNode();
+    try {
+      return JSON.readTree(String.valueOf(raw));
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      return JSON.createObjectNode();
+    }
   }
 
   /** 绑定参数里的 api_path；缺失或非法时取默认值。 */

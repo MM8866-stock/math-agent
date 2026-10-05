@@ -217,7 +217,8 @@ public class ModelProviderWriteQueries {
                 + " version = version + 1, updated_at = now() WHERE id = :id");
     query.setParameter("id", providerId);
     query.setParameter("status", status);
-    query.setParameter("testedAt", testedAt);
+    // 原生查询里用 Timestamp 而不是 OffsetDateTime：后者在 native query 上无法确定 JDBC 类型。
+    query.setParameter("testedAt", java.sql.Timestamp.from(testedAt.toInstant()));
     query.setParameter("updatedBy", updatedBy);
     query.executeUpdate();
   }
