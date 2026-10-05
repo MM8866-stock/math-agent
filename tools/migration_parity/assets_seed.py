@@ -147,7 +147,7 @@ def _validate(value: dict) -> None:
                                            or len(item["checksum"]) != 64):
                     raise ValueError
             artifacts[_uuid(item["id"])] = item
-        if len(artifacts) != 11:
+        if len(artifacts) != 12:
             raise ValueError
         for candidate in value["candidates"]:
             if set(candidate) != {"id", "import_job_id", "source_order", "question_no",

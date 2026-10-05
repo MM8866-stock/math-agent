@@ -84,6 +84,22 @@ public class AssetController {
             job, questionKey, partId, requiredHash(bundleHash), revisionOf(revision)));
   }
 
+  /** 逐题配图：MIME 由字节魔数决定；响应不带 Content-Disposition。 */
+  @GetMapping("/imports/{job_id}/bundles/{question_key}/figures/{figure_id}")
+  public ResponseEntity<StreamingResponseBody> bundleFigure(
+      HttpServletRequest request,
+      @PathVariable("job_id") String jobId,
+      @PathVariable("question_key") String questionKey,
+      @PathVariable("figure_id") String figureId,
+      @RequestParam(name = "bundle_hash", required = false) String bundleHash,
+      @RequestParam(name = "revision", required = false) String revision) {
+    UUID job = UuidParameter.parse(jobId, "job_id");
+    return file(
+        request,
+        assets.openBundleFigure(
+            job, questionKey, figureId, requiredHash(bundleHash), revisionOf(revision)));
+  }
+
   /** 与 Python {@code Query(min_length=64, max_length=64)} 一致的必填校验。 */
   private static String requiredHash(String value) {
     if (value == null) {

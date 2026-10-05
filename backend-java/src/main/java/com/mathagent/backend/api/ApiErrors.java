@@ -112,6 +112,13 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", "裁剪预览已过期", null));
   }
 
+  /** 配图不存在：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.FigureNotFound.class)
+  ResponseEntity<Map<String, Object>> figureNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "配图不存在", null));
+  }
+
   /** 题目片段不存在：与 Python 同码同消息。 */
   @ExceptionHandler(AssetAccessService.PartNotFound.class)
   ResponseEntity<Map<String, Object>> partNotFound() {

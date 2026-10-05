@@ -318,6 +318,104 @@ public class AssetAccessService {
     return open(asset, null, MaterialArtifactMissing::new);
   }
 
+  /**
+   * 逐题配图：授权链同 PDF，再核配图在当前材料包里唯一，并按条目的 {@code asset_kind} 决定产物类型。
+   *
+   * <p>响应的 MIME 由**字节魔数**决定而不是文件行的 MIME，对照 Python {@code _figure_response}。
+   * 唯一性判定目前只覆盖「授权到的那一份材料包」；Python 的 {@code _current_bundles} 还会并入草稿等 相关包，多包并存时需要补齐。
+   */
+  @Transactional(readOnly = true)
+  public Served openBundleFigure(
+      UUID jobId, String questionKey, String figureId, String bundleHash, Integer revision) {
+    AssetQueries.JobRow job = requireJob(jobId, identity());
+    JsonNode regions = parse(job.regionsJson());
+    if (regions == null || !regions.isObject()) throw new RegionsUnavailable();
+    JsonNode bundle = authorizedBundle(regions, questionKey, bundleHash, revision);
+    JsonNode figure = figureRecord(bundle, figureId);
+    boolean mineru = "mineru_image".equals(text(figure, "asset_kind"));
+    AssetQueries.ArtifactRow artifact =
+        assets.artifact(UUID.fromString(text(figure, "artifact_id")));
+    String expectedType = mineru ? "mineru_image" : "question_figure";
+    if (artifact == null || !expectedType.equals(artifact.artifactType())) {
+      throw new FigureNotFound();
+    }
+    AssetQueries.FileRow file = assets.file(artifact.fileId());
+    if (file == null || !ALLOWED_IMAGE_TYPES.contains(file.mimeType())) throw new FigureNotFound();
+    String expectedSha = text(figure, "sha256");
+    if (!expectedSha.equals(file.sha256())) throw new MaterialArtifactChanged();
+    AuthorizedAsset asset =
+        new AuthorizedAsset(
+            file.storageKey(),
+            file.mimeType(),
+            file.sizeBytes(),
+            expectedSha,
+            file.originalFilename());
+    Served served = open(asset, null, FigureNotFound::new);
+    // MIME 以实读字节的魔数为准，覆盖文件行里的声明值。
+    return new Served(
+        served.opened(),
+        new AuthorizedAsset(
+            served.asset().storageKey(),
+            magicMime(served.opened()),
+            served.asset().expectedSize(),
+            served.asset().expectedSha256(),
+            served.asset().displayFilename()),
+        null);
+  }
+
+  /** 按字节魔数判定图片 MIME，对照 Python {@code _figure_response}。 */
+  private static String magicMime(OpenedAsset opened) {
+    try (java.io.InputStream stream = opened.stream()) {
+      byte[] head = stream.readNBytes(12);
+      if (startsWith(head, new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})) {
+        return "image/png";
+      }
+      if (startsWith(head, new byte[] {(byte) 0xff, (byte) 0xd8, (byte) 0xff})) return "image/jpeg";
+      if (startsWith(head, new byte[] {'G', 'I', 'F', '8'})) return "image/gif";
+      if (startsWith(head, new byte[] {'R', 'I', 'F', 'F'})
+          && head.length >= 12
+          && new String(head, 8, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("WEBP")) {
+        return "image/webp";
+      }
+      return "application/octet-stream";
+    } catch (IOException error) {
+      return "application/octet-stream";
+    }
+  }
+
+  private static boolean startsWith(byte[] value, byte[] prefix) {
+    if (value.length < prefix.length) return false;
+    for (int index = 0; index < prefix.length; index++) {
+      if (value[index] != prefix[index]) return false;
+    }
+    return true;
+  }
+
+  /** 配图 ID 的形状判定与唯一命中，对照 Python {@code figure_is_unique} + {@code figure_record}。 */
+  private static JsonNode figureRecord(JsonNode bundle, String figureId) {
+    if (figureId == null
+        || figureId.isEmpty()
+        || figureId.contains("/")
+        || figureId.contains("\\")
+        || ".".equals(figureId)
+        || "..".equals(figureId)) {
+      throw new FigureNotFound();
+    }
+    JsonNode figures = bundle.get("figure_assets");
+    JsonNode found = null;
+    int matches = 0;
+    if (figures != null && figures.isArray()) {
+      for (JsonNode item : figures) {
+        if (figureId.equals(text(item, "figure_id"))) {
+          found = item;
+          matches++;
+        }
+      }
+    }
+    if (matches != 1) throw new FigureNotFound();
+    return found;
+  }
+
   /** 片段 ID 的形状判定与唯一命中，对照 Python {@code bundle_part}。 */
   private static JsonNode bundlePart(JsonNode bundle, String partId) {
     if (partId == null
@@ -458,6 +556,9 @@ public class AssetAccessService {
 
   /** 材料产物类型或摘要不符：与 Python 同码同消息。 */
   public static final class MaterialArtifactChanged extends RuntimeException {}
+
+  /** 配图不存在：与 Python 同码同消息。 */
+  public static final class FigureNotFound extends RuntimeException {}
 
   /** 题目片段不存在：与 Python 同码同消息。 */
   public static final class PartNotFound extends RuntimeException {}

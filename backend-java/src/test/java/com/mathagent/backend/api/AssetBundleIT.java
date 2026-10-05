@@ -93,6 +93,38 @@ class AssetBundleIT {
     assertEquals("题目片段不存在", body.path("error").path("message").asText());
   }
 
+  /** 夹具里唯一配图的 ID。 */
+  private static final String FIGURE = "f0000000000000001";
+
+  @Test
+  void bundleFigureMatchesPythonBytesAndMagicMime() throws Exception {
+    String path = PATH.replace("/pdf", "/figures/" + FIGURE) + "?bundle_hash=" + HASH;
+    HttpResponse<byte[]> reference =
+        http.binary(IsolatedHttp.PYTHON, path, IsolatedHttp.ADMIN, "admin");
+    HttpResponse<byte[]> candidate =
+        http.binary(IsolatedHttp.JAVA, path, IsolatedHttp.ADMIN, "admin");
+
+    assertEquals(200, reference.statusCode(), new String(reference.body()));
+    assertEquals(200, candidate.statusCode(), new String(candidate.body()));
+    // MIME 由字节魔数决定，不是文件行里的声明值。
+    assertEquals("image/png", IsolatedHttp.header(candidate, "content-type"));
+    assertNull(IsolatedHttp.header(reference, "content-disposition"));
+    assertNull(IsolatedHttp.header(candidate, "content-disposition"));
+    assertEquals(IsolatedHttp.sha256(reference.body()), IsolatedHttp.sha256(candidate.body()));
+  }
+
+  @Test
+  void bundleFigureWithUnknownIdIs404() throws Exception {
+    var body =
+        http.both(
+            PATH.replace("/pdf", "/figures/f00000000000000ff") + "?bundle_hash=" + HASH,
+            IsolatedHttp.ADMIN,
+            "admin",
+            404);
+    assertEquals("RESOURCE_NOT_FOUND", body.path("error").path("code").asText());
+    assertEquals("配图不存在", body.path("error").path("message").asText());
+  }
+
   @Test
   void bundlePdfWithoutHashIs422() throws Exception {
     var response = http.request(IsolatedHttp.JAVA, PATH, IsolatedHttp.ADMIN, "admin");
