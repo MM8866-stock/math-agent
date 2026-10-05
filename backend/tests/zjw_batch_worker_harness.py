@@ -43,6 +43,33 @@ return live
 """
 
 
+def require_isolated_resources() -> None:
+    """Require explicit opt-in and non-shared loopback endpoints before any I/O."""
+    from urllib.parse import urlsplit
+
+    if os.environ.get("ZJW_BATCH_WORKER_E2E") != "1":
+        raise RuntimeError("Real worker tests require ZJW_BATCH_WORKER_E2E=1")
+    endpoints = []
+    for name in ("DATABASE_URL_SYNC", "DATABASE_URL_ASYNC", "REDIS_URL"):
+        raw = os.environ.get(name)
+        if not raw:
+            raise RuntimeError(f"Real worker tests require explicit {name}")
+        endpoint = urlsplit(raw)
+        shared_ports = {6379} if name == "REDIS_URL" else {5432, 55433}
+        if (
+            endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or endpoint.port is None
+            or endpoint.port in shared_ports
+        ):
+            raise RuntimeError(f"{name} must use an exclusive non-shared loopback port")
+        if name != "REDIS_URL":
+            if endpoint.path not in {"/questionbank", "/questionbank_test"}:
+                raise RuntimeError("Worker tests require the dedicated test database")
+            endpoints.append((endpoint.hostname, endpoint.port, endpoint.path))
+    if endpoints[0] != endpoints[1]:
+        raise RuntimeError("Worker test database endpoints must match")
+
+
 def redis_client():
     import redis
 
@@ -198,6 +225,7 @@ def _install_double() -> None:
 
 
 def main() -> None:
+    require_isolated_resources()
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", default="zjw-harness-worker")
     parser.add_argument("--concurrency", type=int, default=2)

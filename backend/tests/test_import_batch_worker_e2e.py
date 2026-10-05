@@ -44,9 +44,18 @@ from tests.zjw_batch_worker_harness import (
     events,
     max_live,
     redis_client,
+    require_isolated_resources,
     reset as reset_harness,
     unblock,
 )
+
+# Skip before fixtures can rebuild a database or start real queue consumers.
+_ENABLED = os.environ.get("ZJW_BATCH_WORKER_E2E") == "1"
+pytestmark = pytest.mark.skipif(
+    not _ENABLED, reason="Requires exclusive worker E2E resources"
+)
+if _ENABLED:
+    require_isolated_resources()
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 identity = Identity(user_id=USER_ID, role=UserRole.admin)
