@@ -4,6 +4,7 @@ package com.mathagent.backend.api;
 import com.mathagent.backend.application.AssetAccessService;
 import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
+import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.application.QuestionDeletionService;
@@ -197,6 +198,23 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> candidateEvidenceVerificationFailed() {
     return ResponseEntity.status(HttpStatus.CONFLICT)
         .body(ErrorResponses.body("VERSION_CONFLICT", "Source evidence verification failed", null));
+  }
+
+  /** 试卷删除失败：与 Python 同码同消息（批删里被逐项捕获，历史结果删除会抛到这里）。 */
+  @ExceptionHandler(PaperDeletionService.DeletionFailure.class)
+  ResponseEntity<Map<String, Object>> paperDeletionFailure(
+      PaperDeletionService.DeletionFailure ex) {
+    HttpStatus status =
+        "RESOURCE_IN_USE".equals(ex.code()) ? HttpStatus.CONFLICT : HttpStatus.CONFLICT;
+    return ResponseEntity.status(status)
+        .body(ErrorResponses.body(ex.code(), ex.getMessage(), null));
+  }
+
+  /** 非管理员执行删除：与 Python {@code _require_admin} 同码同消息。 */
+  @ExceptionHandler(PaperDeletionService.AdminRequired.class)
+  ResponseEntity<Map<String, Object>> paperDeletionAdminRequired() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
   }
 
   /** 试卷版本冲突：与 Python assert_version 的码与消息一致。 */

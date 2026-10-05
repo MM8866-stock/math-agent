@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.persistence.PaperFilters;
@@ -24,6 +25,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class PaperHttpTest {
   private final PaperService service = mock(PaperService.class);
   private final PaperEditService edits = mock(PaperEditService.class);
+  private final PaperDeletionService deletions = mock(PaperDeletionService.class);
   private final JwtIdentity identity = mock(JwtIdentity.class);
   private MockMvc mvc;
   private static final UUID USER = UUID.randomUUID();
@@ -32,7 +34,7 @@ class PaperHttpTest {
   void setup() {
     var mapper = new ObjectMapper();
     mvc =
-        MockMvcBuilders.standaloneSetup(new PaperController(service, edits))
+        MockMvcBuilders.standaloneSetup(new PaperController(service, edits, deletions))
             .setControllerAdvice(new ApiErrors())
             .addFilters(new BearerFilter(identity, mapper))
             .build();

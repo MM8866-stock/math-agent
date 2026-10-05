@@ -1,16 +1,22 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/PaperController.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
 import com.mathagent.backend.persistence.PaperFilters;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -21,11 +27,44 @@ import org.springframework.web.bind.annotation.RestController;
 public class PaperController {
   private final PaperService papers;
   private final PaperEditService paperEdits;
+  private final PaperDeletionService paperDeletions;
 
-  /** 注入试卷读服务与编辑服务。 */
-  public PaperController(PaperService papers, PaperEditService paperEdits) {
+  /** 注入试卷读服务、编辑服务与删除服务。 */
+  public PaperController(
+      PaperService papers, PaperEditService paperEdits, PaperDeletionService paperDeletions) {
     this.papers = papers;
     this.paperEdits = paperEdits;
+    this.paperDeletions = paperDeletions;
+  }
+
+  /** 批量删除试卷：逐张独立提交，返回每张的结果；一张失败不影响其他。 */
+  @PostMapping("/papers/batch-delete")
+  public Map<String, Object> batchDelete(@RequestBody Map<String, Object> body) {
+    Object raw = body.get("paper_ids");
+    if (!(raw instanceof List<?> list)) {
+      throw new RequestValidation(
+          "list_type", "body", "paper_ids", "Input should be a valid list", raw, null);
+    }
+    List<UUID> ids = new ArrayList<>();
+    for (Object item : list) ids.add(UuidParameter.parse(String.valueOf(item), "paper_ids"));
+    List<Map<String, Object>> results = paperDeletions.deletePapers(ids);
+    int deleted = 0;
+    int failed = 0;
+    for (Map<String, Object> item : results) {
+      if ("deleted".equals(item.get("status"))) deleted++;
+      else failed++;
+    }
+    Map<String, Object> response = new LinkedHashMap<>();
+    response.put("deleted_count", deleted);
+    response.put("failed_count", failed);
+    response.put("results", results);
+    return response;
+  }
+
+  /** 清理历史导入结果：只删非当前结果，返回各项计数合计。 */
+  @DeleteMapping("/papers/{paper_id}/historical-results")
+  public Map<String, Object> deleteHistoricalResults(@PathVariable("paper_id") String paperId) {
+    return paperDeletions.deleteHistoricalResults(UuidParameter.parse(paperId, "paper_id"));
   }
 
   /** 健康检查：匿名可访问，固定返回 status=ok。 */

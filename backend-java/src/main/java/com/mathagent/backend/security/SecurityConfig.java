@@ -85,6 +85,11 @@ public class SecurityConfig {
                     .authenticated()
                     .requestMatchers(HttpMethod.POST, "/api/v1/reviews/batch")
                     .authenticated()
+                    // S2-07 试卷删除：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(HttpMethod.POST, "/api/v1/papers/batch-delete")
+                    .authenticated()
+                    .requestMatchers(HttpMethod.DELETE, "/api/v1/papers/*/historical-results")
+                    .authenticated()
                     .requestMatchers(
                         HttpMethod.POST,
                         "/api/v1/question-candidates/*/approve",
