@@ -606,3 +606,50 @@ describe('批次详情加载失败后的恢复入口', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
+
+describe('采集批次列表入口', () => {
+  it('列表加载失败显示错误与重试入口，重试成功后展示批次', async () => {
+    let failing = true
+    server.use(
+      http.get(`${BASE}/imports/batches`, () =>
+        failing
+          ? HttpResponse.json({ error: { code: 'RATE_LIMITED', message: '稍后重试' } }, { status: 503 })
+          : HttpResponse.json({ items: [batchSummary('listed')], total: 1, page: 1, page_size: 20 })),
+    )
+
+    render(<ImportCenter />)
+    await userEvent.click(screen.getByRole('button', { name: '采集批次' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('请求过于频繁，请稍后重试。')
+    expect(screen.queryByText('暂无采集批次')).not.toBeInTheDocument()
+
+    failing = false
+    await userEvent.click(screen.getByRole('button', { name: '重试加载' }))
+
+    expect(await screen.findByRole('button', { name: /listed/ })).toBeVisible()
+  })
+
+  it('列表按 total 控制翻页并在翻页后展示第二页批次', async () => {
+    server.use(
+      http.get(`${BASE}/imports/batches`, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? '1')
+        return HttpResponse.json({
+          items: [batchSummary(page === 1 ? 'first-page' : 'second-page')],
+          total: 21, page, page_size: 20,
+        })
+      }),
+    )
+
+    render(<ImportCenter />)
+    await userEvent.click(screen.getByRole('button', { name: '采集批次' }))
+
+    expect(await screen.findByRole('button', { name: /first-page/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }))
+
+    expect(await screen.findByRole('button', { name: /second-page/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: '上一页' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /first-page/ })).not.toBeInTheDocument()
+  })
+})
