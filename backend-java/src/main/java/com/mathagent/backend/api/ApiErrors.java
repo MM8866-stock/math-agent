@@ -6,6 +6,7 @@ import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.ModelBindingService;
 import com.mathagent.backend.application.ModelBindingWriteService;
+import com.mathagent.backend.application.ModelPriceService;
 import com.mathagent.backend.application.ModelProviderService;
 import com.mathagent.backend.application.ModelProviderWriteService;
 import com.mathagent.backend.application.PaperDeletionService;
@@ -512,6 +513,22 @@ public class ApiErrors {
                 "BINDING_FAILED",
                 "Model provider connection test failed; changes were not applied",
                 details));
+  }
+
+  /** 改价目标不存在：与 Python 同码同消息。 */
+  @ExceptionHandler(ModelPriceService.PriceTargetNotFound.class)
+  ResponseEntity<Map<String, Object>> modelPriceTargetNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Model price target not found", null));
+  }
+
+  /** 两个价格必须同空同非空：与 Python 的 VALIDATION_ERROR 同码同消息。 */
+  @ExceptionHandler(ModelPriceService.PricesMustBePaired.class)
+  ResponseEntity<Map<String, Object>> modelPricesMustBePaired() {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(
+            ErrorResponses.body(
+                "VALIDATION_ERROR", "Input and output prices must be set together", null));
   }
 
   /** 更新请求语义不合法。 */

@@ -4,6 +4,7 @@
  */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.ModelPriceService;
 import com.mathagent.backend.application.ModelProviderModelsService;
 import com.mathagent.backend.application.ModelProviderProbeService;
 import com.mathagent.backend.application.ModelProviderService;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -37,6 +39,7 @@ public class ModelProviderController {
   private final ModelProviderService providers;
   private final ModelProviderWriteService writes;
   private final ModelProviderModelsService models;
+  private final ModelPriceService prices;
   private final ModelProviderProbeService probe;
 
   /** 注入模型提供方读服务、写路径与探测服务。 */
@@ -44,11 +47,13 @@ public class ModelProviderController {
       ModelProviderService providers,
       ModelProviderWriteService writes,
       ModelProviderProbeService probe,
-      ModelProviderModelsService models) {
+      ModelProviderModelsService models,
+      ModelPriceService prices) {
     this.providers = providers;
     this.writes = writes;
     this.probe = probe;
     this.models = models;
+    this.prices = prices;
   }
 
   /** 列出全部提供方；响应不含明文密钥。 */
@@ -117,6 +122,27 @@ public class ModelProviderController {
   public ModelProviderDto update(
       @PathVariable("provider_id") String providerId, @RequestBody Map<String, Object> body) {
     return writes.update(UuidParameter.parse(providerId, "provider_id"), body);
+  }
+
+  /**
+   * 更新模型单价，并按需为未定价的历史调用补算费用。
+   *
+   * <p>两个价格必须同空同非空；改价**不改写已计价的历史**。
+   */
+  @PutMapping("/settings/model-prices/{provider_model_id}")
+  public ModelPriceDto updatePrice(
+      @PathVariable("provider_model_id") String providerModelId,
+      @RequestBody Map<String, Object> body) {
+    ModelPriceService.Result result =
+        prices.updatePrice(UuidParameter.parse(providerModelId, "provider_model_id"), body);
+    return new ModelPriceDto(
+        result.providerModelId(),
+        result.providerId(),
+        result.model(),
+        result.inputPrice(),
+        result.outputPrice(),
+        result.priceUpdatedAt(),
+        result.backfilled());
   }
 
   /**

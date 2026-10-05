@@ -119,6 +119,9 @@ public class SecurityConfig {
                     // 模型发现：入口只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-providers/*/models")
                     .authenticated()
+                    // 模型定价：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(HttpMethod.PUT, "/api/v1/settings/model-prices/*")
+                    .authenticated()
                     // 模型提供方更新：入口只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/settings/model-providers/*")
                     .authenticated()
