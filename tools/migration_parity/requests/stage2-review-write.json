@@ -504,6 +504,167 @@
           }
         }
       ]
+    },
+    {
+      "case_id": "B-review-batch-001",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-02"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-02: 批量驳回返回 action 与 processed，不给逐项成功列表",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/reviews/batch",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "action": "reject",
+                "items": [
+                  {
+                    "id": "4c000000-0000-0000-0000-000000000101",
+                    "version": 1
+                  }
+                ],
+                "reason": "契约样本"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "json_paths": {
+              "$.action": "reject",
+              "$.processed": 1
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-review-batch-002",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-02"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-02: 重复候选 ID 是请求错误，在任何加锁之前拒绝",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/reviews/batch",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "action": "reject",
+                "items": [
+                  {
+                    "id": "4c000000-0000-0000-0000-000000000101",
+                    "version": 1
+                  },
+                  {
+                    "id": "4c000000-0000-0000-0000-000000000101",
+                    "version": 1
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "status": 400,
+            "json_paths": {
+              "$.error.code": "VALIDATION_ERROR",
+              "$.error.message": "Duplicate candidate IDs"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "B-review-batch-003",
+      "unit": "B",
+      "capability_ids": [
+        "reviews-02"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-02: 批量删除需要管理员，普通用户被拒",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "POST",
+            "path": "/api/v1/reviews/batch",
+            "query": {},
+            "headers": {
+              "Accept": "application/json",
+              "Content-Type": "application/json"
+            },
+            "identity": "user",
+            "body": {
+              "json": {
+                "action": "delete",
+                "items": [
+                  {
+                    "id": "4c000000-0000-0000-0000-000000000102",
+                    "version": 1
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "json_paths": {
+              "$.error.code": "PERMISSION_DENIED",
+              "$.error.message": "Administrator permission required"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
     }
   ]
 }

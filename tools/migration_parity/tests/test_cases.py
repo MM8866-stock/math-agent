@@ -823,7 +823,8 @@ class StageSummaryThresholdTests(unittest.TestCase):
                             "questions-02", "questions-04", "questions-08"},
         "stage2-review-read-v1": {"questions-06", "questions-07", "reviews-01", "reviews-03"},
         "stage2-edit-v1": {"papers-04", "questions-03"},
-        "stage2-review-write-v1": {"reviews-04", "reviews-05", "reviews-07", "reviews-08"},
+        "stage2-review-write-v1": {"reviews-02", "reviews-04", "reviews-05", "reviews-07",
+                                   "reviews-08"},
         "stage2-policy-v1": {"settings-23", "settings-24", "settings-25"},
         # S2-07 的 parity scope 尚未建立；能力先记在这里，等 stage2-delete-v1 落地后转正。
         "stage2-assets-v1": {"qfigures-01", "reviews-10", "reviews-11", "reviews-12",
@@ -884,5 +885,8 @@ class StageSummaryThresholdTests(unittest.TestCase):
         """人为把某个能力从 scope 里拿掉，必须被前两个断言拦住。"""
         mutated = {scope: set(caps) for scope, caps in self.EXPECTED.items()}
         mutated["stage2-assets-v1"].discard("imports-22")
+        mutated["stage2-review-write-v1"].discard("reviews-02")
         self.assertNotEqual(mutated["stage2-assets-v1"],
                             set(self.scopes["stage2-assets-v1"]["required_capabilities"]))
+        self.assertNotEqual(mutated["stage2-review-write-v1"],
+                            set(self.scopes["stage2-review-write-v1"]["required_capabilities"]))
