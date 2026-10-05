@@ -12,6 +12,7 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from tools.migration_parity.fixtures.build_image_pdf import build_image_pdf
 from tools.migration_parity.fixtures.build_pdf import build_pdf
 from tools.migration_parity.fixtures.build_png import build_png
 from tools.migration_parity.format import canonical_bytes
@@ -111,7 +112,11 @@ def _validate(value: dict) -> None:
             # 字节来源三选一：生成 PNG、固定 PDF，或字面文本。
             if set(item) - {"png", "pdf", "content"} != {"id", "storage_key", "filename"}:
                 raise ValueError
-            if len({"png", "pdf", "content"} & set(item)) != 1:
+            # 逐题 PDF 需要 png 提供像素参数，因此允许 pdf 与 png 同时出现。
+            if item.get("pdf") == "image":
+                if set(item) != {"id", "storage_key", "filename", "pdf", "png"}:
+                    raise ValueError
+            elif len({"png", "pdf", "content"} & set(item)) != 1:
                 raise ValueError
             if not item["id"].startswith("10000000-") or item["storage_key"] in files:
                 raise ValueError
@@ -200,7 +205,11 @@ def _validate(value: dict) -> None:
 
 
 def _file_bytes(item: dict) -> bytes:
-    """按夹具声明的来源生成字节：PNG、固定 PDF 或字面文本。"""
+    """按夹具声明的来源生成字节：逐题 PDF、固定 PDF、PNG 或字面文本。"""
+    if item.get("pdf") == "image":
+        # 必须排在 png 之前：这一项同时带 png（像素参数）与 pdf（容器类型）。
+        spec = item["png"]
+        return build_image_pdf(spec["width"], spec["height"], tuple(spec["rgb"]))
     if "png" in item:
         spec = item["png"]
         if type(spec) is not dict or set(spec) != {"width", "height", "rgb"}:
@@ -221,6 +230,9 @@ def _file_bytes(item: dict) -> bytes:
 
 def _mime(item: dict) -> str:
     """按字节来源给出 MIME：读校验会核它，不能写死。"""
+    if item.get("pdf") == "image":
+        # 与 _file_bytes 同一顺序：这一项同时带 png 与 pdf，MIME 由 pdf 决定。
+        return "application/pdf"
     if "png" in item:
         return "image/png"
     if "pdf" in item:
