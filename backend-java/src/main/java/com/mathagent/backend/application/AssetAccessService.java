@@ -365,8 +365,9 @@ public class AssetAccessService {
 
   /** 按字节魔数判定图片 MIME，对照 Python {@code _figure_response}。 */
   private static String magicMime(OpenedAsset opened) {
-    try (java.io.InputStream stream = opened.stream()) {
-      byte[] head = stream.readNBytes(12);
+    try {
+      // 不能走 stream()：那个流关闭时会连带关掉底层句柄，后续发送就没得读了。
+      byte[] head = opened.head(12);
       if (startsWith(head, new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})) {
         return "image/png";
       }

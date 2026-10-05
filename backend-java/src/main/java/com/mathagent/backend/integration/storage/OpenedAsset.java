@@ -49,6 +49,20 @@ public final class OpenedAsset implements AutoCloseable {
     return lastModified;
   }
 
+  /** 读取开头的若干字节用于魔数判定；不关闭句柄，读完把位置复位。 */
+  public byte[] head(int count) throws IOException {
+    channel.position(0);
+    java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(count);
+    while (buffer.hasRemaining()) {
+      if (channel.read(buffer) < 0) break;
+    }
+    channel.position(0);
+    byte[] read = new byte[buffer.position()];
+    buffer.flip();
+    buffer.get(read);
+    return read;
+  }
+
   /** 从头开始读取已核验的字节；返回的流关闭时会一并关闭底层句柄。 */
   public InputStream stream() throws IOException {
     channel.position(0);
