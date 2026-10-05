@@ -55,6 +55,10 @@ def require_isolated_resources() -> None:
         if not raw:
             raise RuntimeError(f"Real worker tests require explicit {name}")
         endpoint = urlsplit(raw)
+        if endpoint.query or endpoint.fragment:
+            raise RuntimeError(
+                f"{name} exclusive endpoints must not include query or fragment"
+            )
         shared_ports = {6379} if name == "REDIS_URL" else {5432, 55433}
         if (
             endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}

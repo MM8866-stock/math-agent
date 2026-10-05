@@ -61,3 +61,21 @@ def test_worker_harness_requires_same_database(exclusive_environment, monkeypatc
 
 def test_worker_harness_accepts_exclusive_endpoints(exclusive_environment):
     require_isolated_resources()
+
+
+@pytest.mark.parametrize(
+    "name,suffix",
+    [
+        ("DATABASE_URL_SYNC", "?host=127.0.0.1&port=5432"),
+        ("DATABASE_URL_ASYNC", "?port=5432"),
+        ("REDIS_URL", "#shared-endpoint"),
+    ],
+)
+def test_worker_harness_rejects_url_overrides(
+    exclusive_environment, monkeypatch, name, suffix
+):
+    import os
+
+    monkeypatch.setenv(name, os.environ[name] + suffix)
+    with pytest.raises(RuntimeError, match="query or fragment"):
+        require_isolated_resources()
