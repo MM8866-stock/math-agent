@@ -163,6 +163,17 @@ public class ReviewQueries {
     return em.find(QuestionCandidateEntity.class, candidateId);
   }
 
+  /**
+   * 原生写之后读回候选：先清掉一级缓存再查。
+   *
+   * <p>{@code markReviewed} / {@code applyUpdate} 都是原生 UPDATE，绕过持久化上下文；如果之前已经 {@code em.find}
+   * 过同一行，一级缓存里仍是改前的实体，直接读回会把旧状态写进响应体。
+   */
+  public QuestionCandidateEntity freshCandidate(UUID candidateId) {
+    em.clear();
+    return em.find(QuestionCandidateEntity.class, candidateId);
+  }
+
   /** 批次创建者，用于未发布材料的授权判定。 */
   public ImportBatchEntity batch(UUID batchId) {
     return batchId == null ? null : em.find(ImportBatchEntity.class, batchId);

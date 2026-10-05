@@ -157,7 +157,8 @@ public class ReviewQueryService {
 
   /** 候选详情投影；写路径在提交前用它构造响应。 */
   public ReviewDto.Candidate candidateDetail(UUID candidateId) {
-    QuestionCandidateEntity row = reviews.candidate(candidateId);
+    // 写路径刚发过原生 UPDATE，这里必须绕开一级缓存读回，否则响应体是改前的状态。
+    QuestionCandidateEntity row = reviews.freshCandidate(candidateId);
     if (row == null) throw new CandidateNotFound();
     return candidate(row);
   }
