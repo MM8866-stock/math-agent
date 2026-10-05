@@ -94,6 +94,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const [executionBusy, setExecutionBusy] = useState(false)
   const [batchReload, setBatchReload] = useState(0)
   const batchScope = useRef(0)
+  const batchStateKey = useRef<string | null>(null)
   const user = useCurrentUser()
   const isAdmin = user.role === 'admin'
   const [filters, setFilters] = useState<ImportListParams>({})
@@ -113,6 +114,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [listFailed, setListFailed] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
@@ -187,6 +189,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     try {
       let result = await listImports(nextFilters)
       if (!request.isCurrent()) return true
+      setListFailed(false)
       // 删除当前页全部记录后回退一页重载一次，避免分页被空状态吞掉。
       if (result.page > 1 && result.items.length === 0 && result.total > 0) {
         const fallbackFilters = { ...nextFilters, page: result.page - 1 }
@@ -230,6 +233,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     } catch (loadError) {
       if (!request.isCurrent()) return true
       setError(toErrorView(loadError).message)
+      setListFailed(true)
       return false
     } finally {
       if (request.isCurrent()) {
@@ -256,6 +260,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setDiscovery(null)
       setExecutionBusy(false)
       setCancellingDiscovery(false)
+      batchStateKey.current = null
       if (!batchId) return
       void getZjwBatch(batchId).then((result) => {
         if (scope === batchScope.current) setDiscovery(result)
@@ -304,7 +309,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     }
   }
 
-  // discovery 活跃时轮询 batch；终态时顺带刷新任务列表，让派发的新任务出现。
+  // discovery 活跃时轮询 batch；批次状态变化时顺带刷新任务列表，让派发的新任务出现。
   const discoveryActive = Boolean(
     discovery && (['pending', 'running'].includes(discovery.status) || discovery.execution_status === 'running'),
   )
@@ -316,10 +321,16 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       try {
         const result = await getZjwBatch(discovery.batch_id)
         if (!request.isCurrent()) return true
-        if (!['pending', 'running'].includes(result.status)) {
-          const loaded = await load(filtersRef.current, true, selectedIdRef.current)
-          if (!request.isCurrent()) return true
-          if (!loaded) return false
+        // 只在批次状态真的变化（采集结束 / 执行开始、暂停、结束）时刷新任务列表，
+        // 否则执行期间每次轮询都会重拉列表，并把清单操作短暂置于禁用态。
+        const stateKey = `${result.status}:${result.execution_status ?? ''}`
+        if (batchStateKey.current !== stateKey) {
+          if (!['pending', 'running'].includes(result.status)) {
+            const loaded = await load(filtersRef.current, true, selectedIdRef.current)
+            if (!request.isCurrent()) return true
+            if (!loaded) return false
+          }
+          batchStateKey.current = stateKey
         }
         setDiscovery(result)
         return true
@@ -615,7 +626,12 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           <button
             type="button"
             disabled={controlsDisabled}
-            onClick={() => void load(filters, true, selectedIdRef.current)}
+            onClick={() => {
+              void load(filters, true, selectedIdRef.current)
+              // 批次详情没加载出来（例如上一次加载失败）时，刷新同时重试该批次，
+              // 否则列表刷新会清掉错误提示，页面也没有恢复入口。
+              if (batchId && !discovery) setBatchReload((current) => current + 1)
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-slate-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
           >
             <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
@@ -666,12 +682,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
 
-          {pagination.total === 0 ? (
+          {pagination.total === 0 && !listFailed ? (
             <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
               <h2 className="text-lg font-semibold text-slate-950">还没有导入任务</h2>
               <p className="mt-2 text-sm text-slate-500">新建导入后，处理进度会显示在这里。</p>
             </section>
-          ) : (
+          ) : null}
+          {pagination.total > 0 ? (
             <div className="space-y-3">
               {selectedCount > 0 ? (
                 <section aria-label="批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -748,7 +765,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 }}
               />
             </div>
-          )}
+          ) : null}
         </>
       )}
 
