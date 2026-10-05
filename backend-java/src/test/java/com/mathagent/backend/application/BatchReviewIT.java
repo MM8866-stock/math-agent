@@ -23,7 +23,15 @@ import org.junit.jupiter.api.Test;
  */
 class BatchReviewIT {
   private static final String BATCH = "/api/v1/reviews/batch";
-  private static final String LEGACY = "4c000000-0000-0000-0000-000000000101";
+
+  /**
+   * 批审核专用候选（论文 108 / job 108）。
+   *
+   * <p>它与 {@code CandidateReviewIT} 用的候选分属不同试卷 —— 两个类都会改状态，共用一行时谁先跑谁赢。 论文 108 上另有一条占住来源序号 1
+   * 的历史关联，批准时按 DUPLICATE_PUBLISH 失败，整批回滚。
+   */
+  private static final String LEGACY = "4c000000-0000-0000-0000-000000000111";
+
   private static final String MINERU = "4c000000-0000-0000-0000-000000000102";
 
   private final ObjectMapper mapper = new ObjectMapper();
@@ -119,7 +127,7 @@ class BatchReviewIT {
     assertEquals("reject", body.path("action").asText());
     assertEquals(1, body.path("processed").asInt());
     assertEquals("rejected", candidateStatus(db, LEGACY));
-    assertEquals(1, auditsFor(db, "review.rejected"));
+    assertEquals(1, auditsFor(db, "review.rejected", LEGACY));
   }
 
   @Test
@@ -198,11 +206,14 @@ class BatchReviewIT {
     }
   }
 
-  private int auditsFor(IsolatedPostgres db, String action) throws Exception {
+  /** 该候选上某动作的审计条数；按候选限定，避免与同库内其它审核用例互相踩。 */
+  private int auditsFor(IsolatedPostgres db, String action, String candidateId) throws Exception {
     try (var connection = db.connect();
         PreparedStatement statement =
-            connection.prepareStatement("SELECT count(*) FROM audit_events WHERE action = ?")) {
+            connection.prepareStatement(
+                "SELECT count(*) FROM audit_events WHERE action = ? AND candidate_id = ?")) {
       statement.setString(1, action);
+      statement.setObject(2, UUID.fromString(candidateId));
       try (var rows = statement.executeQuery()) {
         assertTrue(rows.next());
         return rows.getInt(1);

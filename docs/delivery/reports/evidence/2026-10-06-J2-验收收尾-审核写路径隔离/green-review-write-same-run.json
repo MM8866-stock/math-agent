@@ -1,0 +1,1199 @@
+{
+  "fixture": {
+    "fixture_set": "stage2-review-write-v1",
+    "readback": {
+      "fixture_sha256": "c0645e8d9a73b582fc06aa718650cdb2283829d930d9c92c7ea5e213c03a7478",
+      "readback": {
+        "binding": {
+          "active_count": 1,
+          "embedding_version": "question-v1:binding:stage2-review",
+          "state": "trusted"
+        },
+        "counts": {
+          "audit_events": 0,
+          "files": 0,
+          "import_batches": 8,
+          "import_jobs": 9,
+          "model_bindings": 1,
+          "model_provider_revisions": 1,
+          "model_providers": 1,
+          "paper_questions": 3,
+          "papers": 8,
+          "processing_artifacts": 0,
+          "question_candidates": 12,
+          "question_embeddings": 4,
+          "question_figure_references": 0,
+          "questions": 6
+        },
+        "generated_stem_tsv": 0,
+        "tables": {
+          "import_batches": [
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-0000000000a1",
+              "id": "6c000000-0000-0000-0000-000000000101",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "6c000000-0000-0000-0000-000000000102",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "6c000000-0000-0000-0000-000000000103",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "6c000000-0000-0000-0000-000000000104",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "6c000000-0000-0000-0000-000000000105",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-0000000000a1",
+              "id": "6c000000-0000-0000-0000-000000000106",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "6c000000-0000-0000-0000-000000000108",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "6c000000-0000-0000-0000-000000000109",
+              "input_payload": {},
+              "source": "local_upload",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            }
+          ],
+          "import_jobs": [
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000101",
+              "created_at": "2026-03-10T00:01:00+00:00",
+              "finished_at": "2026-03-10T00:01:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000101",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000101",
+              "stage": "routing",
+              "stage_inputs": {},
+              "stage_outputs": {},
+              "stage_states": {},
+              "started_at": "2026-03-10T00:01:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:01:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000102",
+              "created_at": "2026-03-10T00:02:00+00:00",
+              "finished_at": "2026-03-10T00:02:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000102",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000102",
+              "stage": "routing",
+              "stage_inputs": {
+                "pipeline_version": "mineru-region-v1"
+              },
+              "stage_outputs": {},
+              "stage_states": {
+                "routing": {
+                  "status": "succeeded"
+                }
+              },
+              "started_at": "2026-03-10T00:02:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:02:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000103",
+              "created_at": "2026-03-10T00:03:00+00:00",
+              "finished_at": "2026-03-10T00:03:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000103",
+              "job_type": "reparse",
+              "paper_id": "2c000000-0000-0000-0000-000000000103",
+              "stage": "routing",
+              "stage_inputs": {
+                "pipeline_version": "mineru-region-v1"
+              },
+              "stage_outputs": {},
+              "stage_states": {
+                "routing": {
+                  "status": "succeeded"
+                }
+              },
+              "started_at": "2026-03-10T00:03:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:03:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000104",
+              "created_at": "2026-03-10T00:04:00+00:00",
+              "finished_at": "2026-03-10T00:04:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000104",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000104",
+              "stage": "routing",
+              "stage_inputs": {
+                "pipeline_version": "mineru-region-v1"
+              },
+              "stage_outputs": {},
+              "stage_states": {
+                "routing": {
+                  "status": "succeeded"
+                }
+              },
+              "started_at": "2026-03-10T00:04:00+00:00",
+              "status": "cancelled",
+              "updated_at": "2026-03-10T00:04:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000105",
+              "created_at": "2026-03-10T00:05:00+00:00",
+              "finished_at": "2026-03-10T00:05:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000105",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000105",
+              "stage": "routing",
+              "stage_inputs": {
+                "pipeline_version": "mineru-region-v1"
+              },
+              "stage_outputs": {},
+              "stage_states": {
+                "routing": {
+                  "status": "succeeded"
+                }
+              },
+              "started_at": "2026-03-10T00:05:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:05:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000105",
+              "created_at": "2026-03-10T00:06:00+00:00",
+              "finished_at": "2026-03-10T00:06:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000106",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000105",
+              "stage": "routing",
+              "stage_inputs": {
+                "pipeline_version": "mineru-region-v1"
+              },
+              "stage_outputs": {},
+              "stage_states": {
+                "routing": {
+                  "status": "succeeded"
+                }
+              },
+              "started_at": "2026-03-10T00:06:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:06:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000106",
+              "created_at": "2026-03-10T00:07:00+00:00",
+              "finished_at": "2026-03-10T00:07:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000107",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000106",
+              "stage": "routing",
+              "stage_inputs": {
+                "pipeline_version": "mineru-region-v1"
+              },
+              "stage_outputs": {},
+              "stage_states": {
+                "routing": {
+                  "status": "succeeded"
+                }
+              },
+              "started_at": "2026-03-10T00:07:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:07:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000108",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "finished_at": "2026-03-10T00:00:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000108",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000108",
+              "stage": "routing",
+              "stage_inputs": {},
+              "stage_outputs": {},
+              "stage_states": {},
+              "started_at": "2026-03-10T00:00:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "batch_id": "6c000000-0000-0000-0000-000000000109",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "finished_at": "2026-03-10T00:00:00+00:00",
+              "id": "5c000000-0000-0000-0000-000000000109",
+              "job_type": "initial_import",
+              "paper_id": "2c000000-0000-0000-0000-000000000109",
+              "stage": "routing",
+              "stage_inputs": {},
+              "stage_outputs": {},
+              "stage_states": {},
+              "started_at": "2026-03-10T00:00:00+00:00",
+              "status": "succeeded",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            }
+          ],
+          "model_bindings": [
+            {
+              "config_version": 1,
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "embedding_namespace_state": "trusted",
+              "embedding_version": "question-v1:binding:stage2-review",
+              "id": "9c000000-0000-0000-0000-000000000103",
+              "is_enabled": true,
+              "model_name": "Qwen/Qwen3-Embedding-8B",
+              "parameters": {
+                "dimension": 1024,
+                "encoding_format": "float",
+                "vector_text_version": "question-v1"
+              },
+              "provider_id": "9c000000-0000-0000-0000-000000000101",
+              "provider_revision_id": "9c000000-0000-0000-0000-000000000102",
+              "purpose": "question_embedding",
+              "status": "active",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "updated_by": "00000000-0000-0000-0000-000000000002",
+              "vector_storage_state": "available"
+            }
+          ],
+          "model_provider_revisions": [
+            {
+              "api_base_url": "https://api.siliconflow.cn/v1",
+              "api_style": "chat_completions",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "id": "9c000000-0000-0000-0000-000000000102",
+              "key_mask": "***-review",
+              "model_configs": [],
+              "provider_id": "9c000000-0000-0000-0000-000000000101",
+              "provider_type": "siliconflow",
+              "provider_version": 1
+            }
+          ],
+          "model_providers": [
+            {
+              "api_base_url": "https://api.siliconflow.cn/v1",
+              "api_style": "chat_completions",
+              "ciphertext_hex": "7061726974792d7265766965772d63697068657274657874",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by": "00000000-0000-0000-0000-000000000002",
+              "display_name": "stage2-review-provider",
+              "id": "9c000000-0000-0000-0000-000000000101",
+              "is_enabled": true,
+              "key_mask": "***-review",
+              "provider_type": "siliconflow",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "updated_by": "00000000-0000-0000-0000-000000000002",
+              "version": 1
+            }
+          ],
+          "paper_questions": [
+            {
+              "candidate_id": null,
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "id": "7c000000-0000-0000-0000-000000000101",
+              "paper_id": "2c000000-0000-0000-0000-000000000101",
+              "question_id": "3c000000-0000-0000-0000-000000000101",
+              "question_no": "3",
+              "source_order": 1
+            },
+            {
+              "candidate_id": "4c000000-0000-0000-0000-000000000110",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "id": "7c000000-0000-0000-0000-000000000102",
+              "paper_id": "2c000000-0000-0000-0000-000000000102",
+              "question_id": "3c000000-0000-0000-0000-000000000106",
+              "question_no": "12",
+              "source_order": 1
+            },
+            {
+              "candidate_id": null,
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "id": "7c000000-0000-0000-0000-000000000103",
+              "paper_id": "2c000000-0000-0000-0000-000000000108",
+              "question_id": "3c000000-0000-0000-0000-000000000101",
+              "question_no": "3",
+              "source_order": 1
+            }
+          ],
+          "papers": [
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": "5c000000-0000-0000-0000-000000000101",
+              "exam_type": "高考",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000101",
+              "paper_title": "S2-02 契约试卷甲（legacy）",
+              "region": "北京",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": null,
+              "exam_type": "模拟",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000102",
+              "paper_title": "S2-02 契约试卷乙（MinerU 初始）",
+              "region": "上海",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": null,
+              "exam_type": "模拟",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000103",
+              "paper_title": "S2-02 契约试卷丙（重处理）",
+              "region": "浙江",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": null,
+              "exam_type": "模拟",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000104",
+              "paper_title": "S2-02 契约试卷丁（已取消）",
+              "region": "江苏",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": null,
+              "exam_type": "模拟",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000105",
+              "paper_title": "S2-02 契约试卷戊（历史+最新）",
+              "region": "湖北",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": null,
+              "exam_type": "模拟",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000106",
+              "paper_title": "S2-02 契约试卷己（他人创建）",
+              "region": "四川",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": "5c000000-0000-0000-0000-000000000108",
+              "exam_type": "高考",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000108",
+              "paper_title": "S2-05 契约试卷（批审核专用）",
+              "region": "北京",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            },
+            {
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "current_result_job_id": "5c000000-0000-0000-0000-000000000109",
+              "exam_type": "高考",
+              "exam_year": 2025,
+              "id": "2c000000-0000-0000-0000-000000000109",
+              "paper_title": "S2-04 契约试卷（驳回专用）",
+              "region": "北京",
+              "updated_at": "2026-03-10T00:00:00+00:00"
+            }
+          ],
+          "question_candidates": [
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+              "created_at": "2026-03-10T00:11:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000101",
+              "import_job_id": "5c000000-0000-0000-0000-000000000101",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "3",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {},
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+              "updated_at": "2026-03-10T00:11:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+              "created_at": "2026-03-10T00:12:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000102",
+              "import_job_id": "5c000000-0000-0000-0000-000000000102",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "5",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+                "content_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0001",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "5. MinerU 初始候选。",
+              "updated_at": "2026-03-10T00:12:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "3333333333333333333333333333333333333333333333333333333333333333",
+              "created_at": "2026-03-10T00:13:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000103",
+              "import_job_id": "5c000000-0000-0000-0000-000000000103",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "6",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+                "content_hash": "4444444444444444444444444444444444444444444444444444444444444444",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0002",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "6. 重处理候选。",
+              "updated_at": "2026-03-10T00:13:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+              "created_at": "2026-03-10T00:14:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000104",
+              "import_job_id": "5c000000-0000-0000-0000-000000000104",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "7",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "5555555555555555555555555555555555555555555555555555555555555555",
+                "content_hash": "6666666666666666666666666666666666666666666666666666666666666666",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0003",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "7. 已取消任务候选。",
+              "updated_at": "2026-03-10T00:14:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+              "created_at": "2026-03-10T00:15:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000105",
+              "import_job_id": "5c000000-0000-0000-0000-000000000105",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "8",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "7777777777777777777777777777777777777777777777777777777777777777",
+                "content_hash": "8888888888888888888888888888888888888888888888888888888888888888",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0004",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "8. 历史结果候选。",
+              "updated_at": "2026-03-10T00:15:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "6666666666666666666666666666666666666666666666666666666666666666",
+              "created_at": "2026-03-10T00:16:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000106",
+              "import_job_id": "5c000000-0000-0000-0000-000000000102",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "5",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 2,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "9999999999999999999999999999999999999999999999999999999999999999",
+                "content_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0005",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "superseded",
+              "stem_text": "5. 已被取代的候选。",
+              "updated_at": "2026-03-10T00:16:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "7777777777777777777777777777777777777777777777777777777777777777",
+              "created_at": "2026-03-10T00:17:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000107",
+              "import_job_id": "5c000000-0000-0000-0000-000000000107",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "9",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "content_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0006",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "9. 他人创建的初始候选。",
+              "updated_at": "2026-03-10T00:17:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "8888888888888888888888888888888888888888888888888888888888888888",
+              "created_at": "2026-03-10T00:18:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000108",
+              "import_job_id": "5c000000-0000-0000-0000-000000000106",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "10",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "content_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0007",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "10. 最新待审候选。",
+              "updated_at": "2026-03-10T00:18:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "9999999999999999999999999999999999999999999999999999999999999999",
+              "created_at": "2026-03-10T00:19:00+00:00",
+              "duplicate_evidence": {
+                "matched_question_id": "3c000000-0000-0000-0000-000000000101",
+                "similarity": 0.93
+              },
+              "duplicate_of_question_id": "3c000000-0000-0000-0000-000000000101",
+              "duplicate_similarity": "0.93000",
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000109",
+              "import_job_id": "5c000000-0000-0000-0000-000000000103",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "11",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 2,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "content_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0008",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "duplicate",
+              "stem_text": "11. 判为重复的候选。",
+              "updated_at": "2026-03-10T00:19:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+              "created_at": "2026-03-10T00:20:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000110",
+              "import_job_id": "5c000000-0000-0000-0000-000000000102",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "12",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 4,
+              "split_evidence": {
+                "bound_region_revision": 4,
+                "bundle_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+                "content_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+                "pipeline_version": "mineru-region-v1",
+                "question_key": "q0009",
+                "region_revision": 4,
+                "source_refs": {}
+              },
+              "splitting_metrics": null,
+              "status": "approved",
+              "stem_text": "12. 暂定正式题候选。",
+              "updated_at": "2026-03-10T00:20:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000111",
+              "import_job_id": "5c000000-0000-0000-0000-000000000108",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "3",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {},
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "block_ids": null,
+              "completeness_metrics": null,
+              "confidence": null,
+              "content_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "duplicate_evidence": null,
+              "duplicate_of_question_id": null,
+              "duplicate_similarity": null,
+              "embedding_status": null,
+              "figures": null,
+              "formulas": null,
+              "hard_gate_failed": false,
+              "id": "4c000000-0000-0000-0000-000000000112",
+              "import_job_id": "5c000000-0000-0000-0000-000000000109",
+              "markdown_span": null,
+              "mineru_metrics": null,
+              "options_json": null,
+              "page_range": null,
+              "question_no": "3",
+              "question_type": "subjective",
+              "solution_text": null,
+              "source_order": 1,
+              "split_evidence": {},
+              "splitting_metrics": null,
+              "status": "review_required",
+              "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            }
+          ],
+          "question_embeddings": [
+            {
+              "candidate_id": null,
+              "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "embedding_dimension": 1024,
+              "embedding_model": "Qwen/Qwen3-Embedding-8B",
+              "embedding_version": "question-v1:binding:stage2-review",
+              "id": "8c000000-0000-0000-0000-000000000101",
+              "output_dtype": "float",
+              "question_id": "3c000000-0000-0000-0000-000000000101"
+            },
+            {
+              "candidate_id": null,
+              "content_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "embedding_dimension": 1024,
+              "embedding_model": "Qwen/Qwen3-Embedding-8B",
+              "embedding_version": "question-v1:binding:stage2-review",
+              "id": "8c000000-0000-0000-0000-000000000102",
+              "output_dtype": "float",
+              "question_id": "3c000000-0000-0000-0000-000000000102"
+            },
+            {
+              "candidate_id": null,
+              "content_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "embedding_dimension": 1024,
+              "embedding_model": "Qwen/Qwen3-Embedding-8B",
+              "embedding_version": "question-v1:binding:stage2-review",
+              "id": "8c000000-0000-0000-0000-000000000103",
+              "output_dtype": "float",
+              "question_id": "3c000000-0000-0000-0000-000000000103"
+            },
+            {
+              "candidate_id": null,
+              "content_hash": "4444444444444444444444444444444444444444444444444444444444444444",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "embedding_dimension": 1024,
+              "embedding_model": "Qwen/Qwen3-Embedding-8B",
+              "embedding_version": "question-v1:binding:stage2-other",
+              "id": "8c000000-0000-0000-0000-000000000104",
+              "output_dtype": "float",
+              "question_id": "3c000000-0000-0000-0000-000000000104"
+            }
+          ],
+          "questions": [
+            {
+              "answer_text": null,
+              "content_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by_job_id": null,
+              "difficulty_label": null,
+              "difficulty_score": null,
+              "figures": null,
+              "formulas": null,
+              "grade": null,
+              "id": "3c000000-0000-0000-0000-000000000101",
+              "knowledge_points": null,
+              "options_json": null,
+              "quality_status": "active",
+              "question_number": 1,
+              "question_type": "subjective",
+              "solution_text": null,
+              "stage": null,
+              "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+              "subject": "math",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "content_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by_job_id": null,
+              "difficulty_label": null,
+              "difficulty_score": null,
+              "figures": null,
+              "formulas": null,
+              "grade": null,
+              "id": "3c000000-0000-0000-0000-000000000102",
+              "knowledge_points": null,
+              "options_json": null,
+              "quality_status": "active",
+              "question_number": 2,
+              "question_type": "proof",
+              "solution_text": null,
+              "stage": null,
+              "stem_text": "7、证明：任意正整数 n 与 n+2 中至少有一个能被 3 整除。",
+              "subject": "math",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by_job_id": null,
+              "difficulty_label": null,
+              "difficulty_score": null,
+              "figures": null,
+              "formulas": null,
+              "grade": null,
+              "id": "3c000000-0000-0000-0000-000000000103",
+              "knowledge_points": null,
+              "options_json": [
+                "A. 3",
+                "B. 6",
+                "C. 9",
+                "D. 12"
+              ],
+              "quality_status": "active",
+              "question_number": 3,
+              "question_type": "subjective",
+              "solution_text": null,
+              "stage": null,
+              "stem_text": "9. 计算 1+2+3 的值。",
+              "subject": "math",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "content_fingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by_job_id": null,
+              "difficulty_label": null,
+              "difficulty_score": null,
+              "figures": null,
+              "formulas": null,
+              "grade": null,
+              "id": "3c000000-0000-0000-0000-000000000104",
+              "knowledge_points": null,
+              "options_json": null,
+              "quality_status": "active",
+              "question_number": 4,
+              "question_type": "subjective",
+              "solution_text": null,
+              "stage": null,
+              "stem_text": "11. 求 2x+1=5 的解。",
+              "subject": "math",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "content_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by_job_id": null,
+              "difficulty_label": null,
+              "difficulty_score": null,
+              "figures": null,
+              "formulas": null,
+              "grade": null,
+              "id": "3c000000-0000-0000-0000-000000000105",
+              "knowledge_points": null,
+              "options_json": null,
+              "quality_status": "active",
+              "question_number": 5,
+              "question_type": "subjective",
+              "solution_text": null,
+              "stage": null,
+              "stem_text": "13. 无向量的题。",
+              "subject": "math",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            },
+            {
+              "answer_text": null,
+              "content_fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "created_at": "2026-03-10T00:00:00+00:00",
+              "created_by_job_id": null,
+              "difficulty_label": null,
+              "difficulty_score": null,
+              "figures": null,
+              "formulas": null,
+              "grade": null,
+              "id": "3c000000-0000-0000-0000-000000000106",
+              "knowledge_points": null,
+              "options_json": null,
+              "quality_status": "provisional",
+              "question_number": 6,
+              "question_type": "subjective",
+              "solution_text": null,
+              "stage": null,
+              "stem_text": "15. 暂定题。",
+              "subject": "math",
+              "updated_at": "2026-03-10T00:00:00+00:00",
+              "version": 1
+            }
+          ]
+        },
+        "vectors": [
+          {
+            "coordinates": [
+              [
+                0,
+                1.0
+              ]
+            ],
+            "dimension": 1024,
+            "embedding_version": "question-v1:binding:stage2-review",
+            "id": "8c000000-0000-0000-0000-000000000101",
+            "l2_distance": 0.0,
+            "question_id": "3c000000-0000-0000-0000-000000000101"
+          },
+          {
+            "coordinates": [
+              [
+                1,
+                1.0
+              ]
+            ],
+            "dimension": 1024,
+            "embedding_version": "question-v1:binding:stage2-review",
+            "id": "8c000000-0000-0000-0000-000000000102",
+            "l2_distance": 0.0,
+            "question_id": "3c000000-0000-0000-0000-000000000102"
+          },
+          {
+            "coordinates": [
+              [
+                2,
+                1.0
+              ]
+            ],
+            "dimension": 1024,
+            "embedding_version": "question-v1:binding:stage2-review",
+            "id": "8c000000-0000-0000-0000-000000000103",
+            "l2_distance": 0.0,
+            "question_id": "3c000000-0000-0000-0000-000000000103"
+          },
+          {
+            "coordinates": [
+              [
+                0,
+                1.0
+              ]
+            ],
+            "dimension": 1024,
+            "embedding_version": "question-v1:binding:stage2-other",
+            "id": "8c000000-0000-0000-0000-000000000104",
+            "l2_distance": 0.0,
+            "question_id": "3c000000-0000-0000-0000-000000000104"
+          }
+        ]
+      },
+      "schema_heads": [
+        "0037_model_usage_cost"
+      ]
+    },
+    "reloaded": true
+  },
+  "results": [
+    {
+      "artifact": {
+        "build_sha": "33d7a6087006f17d6870a13643a5ea18585b1867",
+        "jar_sha256": "947d939c7ef617f9fddaa7539f9d8068e97b18053b20a12d779a88ccd53e6c27"
+      },
+      "build_readback": {
+        "build_context_sha256": "1f0d4a98ff17333d3e5b328be30fc4f3117b6ebb62d0eb690d318849f64a60fc",
+        "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
+        "dirty": true,
+        "dirty_sha256": "6bdc00b0f7a68290e21f9a67f1635e47172b6df38f95b85b5d5e8c9a482c2d91",
+        "head": "33d7a6087006f17d6870a13643a5ea18585b1867",
+        "source_sha256": "6fa6c596e8c902aa16af0a20e8929835b5f9aba9da3dbda825e3e44b1bb5139f"
+      },
+      "database": {
+        "application_lock": true,
+        "application_user": "test_java_app",
+        "cross_slot_denied": true,
+        "database": "questionbank_java_test",
+        "read_only": true,
+        "schema_head": "0037_model_usage_cost",
+        "user": "test_java_read"
+      },
+      "errors": 0,
+      "failures": 0,
+      "identity": {
+        "auth_bypass": false,
+        "build_sha": "33d7a6087006f17d6870a13643a5ea18585b1867",
+        "jar_sha256": "947d939c7ef617f9fddaa7539f9d8068e97b18053b20a12d779a88ccd53e6c27",
+        "language": "java",
+        "role": "candidate",
+        "schema_head": "0037_model_usage_cost"
+      },
+      "log_scan": {
+        "clean": true,
+        "files": 2,
+        "hits": {
+          "bearer_header": 0,
+          "jwt_secret": 0,
+          "jwt_token": 0,
+          "password": 0
+        }
+      },
+      "skipped": 0,
+      "suites": {
+        "com.mathagent.backend.application.BatchReviewIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 5
+        },
+        "com.mathagent.backend.application.CandidateReviewIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 8
+        }
+      },
+      "tests": 13
+    }
+  ],
+  "run_id": "mathagent-test-b15b423b1292"
+}

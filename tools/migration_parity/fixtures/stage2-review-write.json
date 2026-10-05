@@ -254,6 +254,26 @@
       "created_at": "2026-03-10T00:00:00+00:00",
       "updated_at": "2026-03-10T00:00:00+00:00",
       "current_result_job_id": null
+    },
+    {
+      "id": "2c000000-0000-0000-0000-000000000108",
+      "paper_title": "S2-05 契约试卷（批审核专用）",
+      "exam_year": 2025,
+      "region": "北京",
+      "exam_type": "高考",
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00",
+      "current_result_job_id": "5c000000-0000-0000-0000-000000000108"
+    },
+    {
+      "id": "2c000000-0000-0000-0000-000000000109",
+      "paper_title": "S2-04 契约试卷（驳回专用）",
+      "exam_year": 2025,
+      "region": "北京",
+      "exam_type": "高考",
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00",
+      "current_result_job_id": "5c000000-0000-0000-0000-000000000109"
     }
   ],
   "batches": [
@@ -295,6 +315,20 @@
     {
       "id": "6c000000-0000-0000-0000-000000000106",
       "created_by": "00000000-0000-0000-0000-0000000000a1",
+      "source": "local_upload",
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00"
+    },
+    {
+      "id": "6c000000-0000-0000-0000-000000000108",
+      "created_by": "00000000-0000-0000-0000-000000000002",
+      "source": "local_upload",
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00"
+    },
+    {
+      "id": "6c000000-0000-0000-0000-000000000109",
+      "created_by": "00000000-0000-0000-0000-000000000002",
       "source": "local_upload",
       "created_at": "2026-03-10T00:00:00+00:00",
       "updated_at": "2026-03-10T00:00:00+00:00"
@@ -441,6 +475,36 @@
       "finished_at": "2026-03-10T00:07:00+00:00",
       "created_at": "2026-03-10T00:07:00+00:00",
       "updated_at": "2026-03-10T00:07:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000108",
+      "batch_id": "6c000000-0000-0000-0000-000000000108",
+      "paper_id": "2c000000-0000-0000-0000-000000000108",
+      "job_type": "initial_import",
+      "status": "succeeded",
+      "stage": "routing",
+      "stage_inputs": {},
+      "stage_states": {},
+      "stage_outputs": {},
+      "started_at": "2026-03-10T00:00:00+00:00",
+      "finished_at": "2026-03-10T00:00:00+00:00",
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000109",
+      "batch_id": "6c000000-0000-0000-0000-000000000109",
+      "paper_id": "2c000000-0000-0000-0000-000000000109",
+      "job_type": "initial_import",
+      "status": "succeeded",
+      "stage": "routing",
+      "stage_inputs": {},
+      "stage_states": {},
+      "stage_outputs": {},
+      "started_at": "2026-03-10T00:00:00+00:00",
+      "finished_at": "2026-03-10T00:00:00+00:00",
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00"
     }
   ],
   "candidates": [
@@ -828,6 +892,68 @@
       "version": 1,
       "created_at": "2026-03-10T00:20:00+00:00",
       "updated_at": "2026-03-10T00:20:00+00:00"
+    },
+    {
+      "id": "4c000000-0000-0000-0000-000000000111",
+      "import_job_id": "5c000000-0000-0000-0000-000000000108",
+      "source_order": 1,
+      "question_no": "3",
+      "page_range": null,
+      "markdown_span": null,
+      "block_ids": null,
+      "split_evidence": {},
+      "question_type": "subjective",
+      "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+      "options_json": null,
+      "answer_text": null,
+      "solution_text": null,
+      "formulas": null,
+      "figures": null,
+      "content_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+      "mineru_metrics": null,
+      "splitting_metrics": null,
+      "completeness_metrics": null,
+      "confidence": null,
+      "hard_gate_failed": false,
+      "embedding_status": null,
+      "status": "review_required",
+      "duplicate_of_question_id": null,
+      "duplicate_similarity": null,
+      "duplicate_evidence": null,
+      "version": 1,
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00"
+    },
+    {
+      "id": "4c000000-0000-0000-0000-000000000112",
+      "import_job_id": "5c000000-0000-0000-0000-000000000109",
+      "source_order": 1,
+      "question_no": "3",
+      "page_range": null,
+      "markdown_span": null,
+      "block_ids": null,
+      "split_evidence": {},
+      "question_type": "subjective",
+      "stem_text": "3. 已知 a、b 为实数，求 a+b 的值。",
+      "options_json": null,
+      "answer_text": null,
+      "solution_text": null,
+      "formulas": null,
+      "figures": null,
+      "content_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+      "mineru_metrics": null,
+      "splitting_metrics": null,
+      "completeness_metrics": null,
+      "confidence": null,
+      "hard_gate_failed": false,
+      "embedding_status": null,
+      "status": "review_required",
+      "duplicate_of_question_id": null,
+      "duplicate_similarity": null,
+      "duplicate_evidence": null,
+      "version": 1,
+      "created_at": "2026-03-10T00:00:00+00:00",
+      "updated_at": "2026-03-10T00:00:00+00:00"
     }
   ],
   "relations": [
@@ -847,6 +973,15 @@
       "candidate_id": "4c000000-0000-0000-0000-000000000110",
       "source_order": 1,
       "question_no": "12",
+      "created_at": "2026-03-10T00:00:00+00:00"
+    },
+    {
+      "id": "7c000000-0000-0000-0000-000000000103",
+      "paper_id": "2c000000-0000-0000-0000-000000000108",
+      "question_id": "3c000000-0000-0000-0000-000000000101",
+      "candidate_id": null,
+      "source_order": 1,
+      "question_no": "3",
       "created_at": "2026-03-10T00:00:00+00:00"
     }
   ],

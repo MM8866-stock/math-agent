@@ -29,6 +29,14 @@ class CandidateReviewIT {
   /** MinerU 初始候选，创建者可见。 */
   private static final String MINERU = "4c000000-0000-0000-0000-000000000102";
 
+  /**
+   * 驳回用例的专属候选。
+   *
+   * <p>它与 {@link #LEGACY} 分属不同试卷，避免两个会改状态的用例共用同一行 —— 共用时谁先跑谁赢， 断言就随执行顺序时红时绿（`QuestionDeletionIT` 与
+   * `ZjwCandidateReviewIT` 修过同一类缺陷）。 它能通过审核者判定，靠的是夹具里论文 105 的 `current_result_job_id` 指向 job 105。
+   */
+  private static final String REJECTABLE = "4c000000-0000-0000-0000-000000000112";
+
   /** 已关联暂定正式题的候选。 */
   private static final String LINKED = "4c000000-0000-0000-0000-000000000110";
 
@@ -194,17 +202,17 @@ class CandidateReviewIT {
     JsonNode body =
         send(
             "POST",
-            "/api/v1/question-candidates/" + LEGACY + "/reject",
+            "/api/v1/question-candidates/" + REJECTABLE + "/reject",
             "{\"version\":"
-                + currentCandidateVersion(LEGACY)
+                + currentCandidateVersion(REJECTABLE)
                 + ",\"reason\":\"S2-04 契约样本：题干与来源不符\"}",
             IsolatedHttp.CREATOR,
             "user",
             200);
-    assertEquals(LEGACY, body.path("id").asText());
+    assertEquals(REJECTABLE, body.path("id").asText());
     assertEquals("rejected", body.path("status").asText());
-    assertEquals("rejected", candidateStatus(db, LEGACY));
-    assertEquals(1, policyAuditsFor(db, "question_candidate", "review.rejected"));
+    assertEquals("rejected", candidateStatus(db, REJECTABLE));
+    assertEquals(1, policyAuditsFor(db, "question_candidate", "review.rejected", REJECTABLE));
   }
 
   /** 发一次真实 HTTP 请求（读与写都用它），返回响应体。 */
@@ -275,14 +283,21 @@ class CandidateReviewIT {
     }
   }
 
-  private int policyAuditsFor(IsolatedPostgres db, String entityType, String action)
-      throws Exception {
+  /**
+   * 该实体上某动作的审计条数。
+   *
+   * <p>必须按实体限定：审计表是全局的，而同一个隔离库里可能同时跑着别的审核用例； 只按 action 计数会让两个类互相踩（谁先驳回谁把对方的 1 变成 2）。
+   */
+  private int policyAuditsFor(
+      IsolatedPostgres db, String entityType, String action, String entityId) throws Exception {
     try (var connection = db.connect();
         PreparedStatement statement =
             connection.prepareStatement(
-                "SELECT count(*) FROM audit_events WHERE entity_type = ? AND action = ?")) {
+                "SELECT count(*) FROM audit_events WHERE entity_type = ? AND action = ?"
+                    + " AND entity_id = ?")) {
       statement.setString(1, entityType);
       statement.setString(2, action);
+      statement.setObject(3, UUID.fromString(entityId));
       try (var rows = statement.executeQuery()) {
         assertTrue(rows.next());
         return rows.getInt(1);
