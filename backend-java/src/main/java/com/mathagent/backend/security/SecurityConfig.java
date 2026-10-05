@@ -109,6 +109,9 @@ public class SecurityConfig {
                     // 路径带 settings 前缀 —— settings router 的 prefix 是 /settings，不是裸 /model-providers。
                     .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-providers")
                     .authenticated()
+                    // 模型绑定：同样只要求已认证，管理员判定在服务层。
+                    .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-bindings")
+                    .authenticated()
                     .anyRequest()
                     .denyAll())
         .exceptionHandling(

@@ -57,7 +57,7 @@ class CaseCatalogTests(unittest.TestCase):
                           "stage2-review-read-v1",
                           "stage2-review-quarantine-v1", "stage2-review-unbound-v1",
                           "stage2-review-write-v1", "stage2-assets-v1",
-                          "stage2-models-v1"})
+                          "stage2-models-v1", "stage2-models-bindings-v1"})
         scope = scopes["python-smoke-v1"]
         self.assertEqual(scope["scope_id"], "python-smoke-v1")
         self.assertEqual(scope["targets"], ["python"])
@@ -828,6 +828,7 @@ class StageSummaryThresholdTests(unittest.TestCase):
                                    "reviews-08"},
         "stage2-policy-v1": {"settings-23", "settings-24", "settings-25"},
         "stage2-models-v1": {"settings-14"},
+        "stage2-models-bindings-v1": {"settings-01"},
         # S2-07 的 parity scope 尚未建立；能力先记在这里，等 stage2-delete-v1 落地后转正。
         "stage2-assets-v1": {"qfigures-01", "reviews-10", "reviews-11", "reviews-12",
                              "imports-15", "imports-19", "imports-20", "imports-21",

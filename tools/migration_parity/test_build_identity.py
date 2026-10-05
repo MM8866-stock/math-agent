@@ -35,7 +35,8 @@ FIXED += ('contracts/python_capabilities/v1/python_capabilities.proto',
           'backend/tests/rpc_fixtures/stage1_presence.json')
 JAVA_RESOURCES = ('backend-java/src/main/resources/application.yml',
                   'backend-java/src/test/resources/contracts/stage1-http.json',
-                  'backend-java/src/test/resources/fernet-vectors.json')
+                  'backend-java/src/test/resources/fernet-vectors.json',
+                  'backend-java/src/test/resources/binding-parameters.json')
 
 MAX_FILE = 4 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024

@@ -144,5 +144,110 @@
       ],
       "api_key_mask": "****"
     }
-  ]
+  ],
+  "bindings": [
+    {
+      "id": "5c000000-0000-0000-0000-000000000601",
+      "purpose": "question_embedding",
+      "config_version": 3,
+      "status": "active",
+      "model_name": "embed-fixture-v3",
+      "parameters": {},
+      "is_enabled": true,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000602",
+      "purpose": "question_embedding",
+      "config_version": 4,
+      "status": "ready",
+      "model_name": "embed-fixture-v3",
+      "parameters": {
+        "batch_size": 32
+      },
+      "is_enabled": true,
+      "namespace_state": "quarantined",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000603",
+      "purpose": "question_embedding",
+      "config_version": 5,
+      "status": "draft",
+      "model_name": "embed-fixture-v4",
+      "parameters": {
+        "timeout_seconds": 301
+      },
+      "is_enabled": false,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000604",
+      "purpose": "question_split",
+      "config_version": 2,
+      "status": "active",
+      "model_name": "gpt-fixture-4o",
+      "parameters": {
+        "temperature": 0.3
+      },
+      "is_enabled": true,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000605",
+      "purpose": "question_layout",
+      "config_version": 1,
+      "status": "draft",
+      "model_name": "gpt-fixture-mini",
+      "parameters": {},
+      "is_enabled": true,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    }
+  ],
+  "rebuild": {
+    "id": "5e000000-0000-0000-0000-000000000701",
+    "old_binding_id": "5c000000-0000-0000-0000-000000000601",
+    "new_binding_id": "5c000000-0000-0000-0000-000000000602",
+    "status": "running",
+    "total_count": 10,
+    "processed_count": 4,
+    "failed_count": 1,
+    "progress": "0.4000",
+    "current_error": "夹具错误",
+    "cancel_requested": false,
+    "retry_count": 1,
+    "started_at": "2026-09-03T00:00:00+00:00",
+    "completed_at": null,
+    "created_at": "2026-09-03T00:00:00+00:00"
+  },
+  "revision": {
+    "id": "5d000000-0000-0000-0000-000000000001",
+    "provider_id": "5a000000-0000-0000-0000-000000000001",
+    "provider_version": 3,
+    "provider_type": "openai",
+    "api_base_url": "https://api-a.example.invalid/v1",
+    "api_style": "chat_completions",
+    "model_configs": [],
+    "api_key_mask": "****0001",
+    "created_at": "2026-09-01T00:00:00+00:00"
+  }
 }

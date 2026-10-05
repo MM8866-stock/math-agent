@@ -31,6 +31,7 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
            'PaperDeletionIT': ('com.mathagent.backend.application.PaperDeletionIT', 3),
            'ZjwCandidateReviewIT': ('com.mathagent.backend.application.ZjwCandidateReviewIT', 4),
            'ModelProviderIT': ('com.mathagent.backend.api.ModelProviderIT', 3),
+           'ModelBindingIT': ('com.mathagent.backend.api.ModelBindingIT', 3),
            'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
            'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
            'SimilarityQueriesQuarantinedIT': (

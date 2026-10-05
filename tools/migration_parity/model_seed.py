@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -23,12 +24,23 @@ PROFILE = "stage2-models-v1"
 FIXTURE = "stage2-models.json"
 
 # 本夹具独占的两张表；重建前必须是空的。
-EMPTY_TABLES = ("model_provider_models", "model_providers")
+EMPTY_TABLES = ("embedding_rebuild_jobs", "model_bindings", "model_provider_models",
+                "model_provider_revisions", "model_providers")
 
-KEYS = {"fixture_set", "created_at", "owner_id", "unreadable_headers_hex", "providers"}
+KEYS = {"fixture_set", "created_at", "owner_id", "unreadable_headers_hex", "providers",
+        "bindings", "rebuild", "revision"}
 PROVIDER_KEYS = {"id", "display_name", "provider_type", "api_base_url", "api_style", "headers",
                  "api_key", "api_key_mask", "is_enabled", "connection_status",
                  "last_connection_tested_at", "version", "created_at", "updated_at", "models"}
+BINDING_KEYS = {"id", "purpose", "provider_id", "provider_revision_id", "model_name",
+                "parameters", "config_version", "status", "model_name", "is_enabled",
+                "namespace_state", "created_at", "updated_at"}
+REVISION_KEYS = {"id", "provider_id", "provider_version", "provider_type",
+                 "api_base_url", "api_style", "model_configs", "api_key_mask", "created_at"}
+REBUILD_KEYS = {"id", "old_binding_id", "new_binding_id", "status", "total_count",
+                "processed_count", "failed_count", "progress", "current_error",
+                "cancel_requested", "retry_count", "started_at", "completed_at",
+                "created_at"}
 MODEL_KEYS = {"id", "model_id", "display_name", "alias", "context_window", "max_output_tokens",
               "thinking_levels", "default_thinking_level", "supports_reasoning", "supports_chat",
               "supports_embeddings", "supports_images", "supports_documents", "supports_tools",
@@ -51,12 +63,36 @@ MODEL_INSERT = (
     "VALUES (%s,%s,%s,%s,%s,%s,%s,CAST(%s AS jsonb),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
     "CAST(%s AS jsonb),%s,true,%s,%s,%s,%s,%s)")
 
+REVISION_INSERT = (
+    "INSERT INTO model_provider_revisions(id,provider_id,provider_version,provider_type,"
+    "api_base_url,api_style,headers_ciphertext,model_configs,api_key_ciphertext,api_key_mask,"
+    "created_by,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,CAST(%s AS jsonb),%s,%s,%s,%s)")
+BINDING_INSERT = (
+    "INSERT INTO model_bindings(id,purpose,provider_id,provider_revision_id,model_name,parameters,"
+    "embedding_version,embedding_namespace_state,config_version,is_enabled,status,vector_storage_state,"
+    "created_by,updated_by,created_at,updated_at) "
+    "VALUES (%s,%s,%s,%s,%s,CAST(%s AS jsonb),%s,%s,%s,%s,CAST(%s AS model_binding_status_enum),"
+    "'available',%s,%s,%s,%s)")
+REBUILD_INSERT = (
+    "INSERT INTO embedding_rebuild_jobs(id,old_binding_id,new_binding_id,status,total_count,"
+    "processed_count,failed_count,progress,current_error,cancel_requested,retry_count,created_by,"
+    "started_at,completed_at,created_at) "
+    "VALUES (%s,%s,%s,CAST(%s AS embedding_rebuild_status_enum),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)")
+
 # 读回投影：只取夹具声明过的列，外加密文本身（用于解密比对，不参与哈希）。
 PROVIDER_SELECT = (
     "SELECT id::text, display_name, provider_type, api_base_url, api_style, encode(headers_ciphertext,"
     "'hex'), encode(api_key_ciphertext,'hex'), api_key_mask, is_enabled, connection_status,"
     " last_connection_tested_at, version, created_at, updated_at FROM model_providers"
     " ORDER BY created_at, id")
+BINDING_SELECT = (
+    "SELECT id::text, purpose, provider_id::text, is_enabled, model_name, parameters,"
+    " config_version, status::text, embedding_namespace_state, created_at, updated_at"
+    " FROM model_bindings ORDER BY purpose, config_version DESC")
+REBUILD_SELECT = (
+    "SELECT id::text, old_binding_id::text, new_binding_id::text, status::text, total_count,"
+    " processed_count, failed_count, progress, current_error, cancel_requested, retry_count"
+    " FROM embedding_rebuild_jobs ORDER BY id::text")
 MODEL_SELECT = (
     "SELECT id::text, provider_id::text, model_id, display_name, alias, context_window,"
     " max_output_tokens, thinking_levels, default_thinking_level, supports_reasoning,"
@@ -84,6 +120,13 @@ def checked(value) -> dict:
     except (TypeError, ValueError):
         raise ToolError("INVALID_FIXTURE") from None
     if parsed.tzinfo is None or type(value["providers"]) is not list or len(value["providers"]) != 3:
+        raise ToolError("INVALID_FIXTURE")
+    for binding in value["bindings"]:
+        if type(binding) is not dict or set(binding) != BINDING_KEYS:
+            raise ToolError("INVALID_FIXTURE")
+    if type(value["rebuild"]) is not dict or set(value["rebuild"]) != REBUILD_KEYS:
+        raise ToolError("INVALID_FIXTURE")
+    if type(value["revision"]) is not dict or set(value["revision"]) != REVISION_KEYS:
         raise ToolError("INVALID_FIXTURE")
     for provider in value["providers"]:
         if type(provider) is not dict or set(provider) != PROVIDER_KEYS:
@@ -164,6 +207,31 @@ def seed(connection, storage, value) -> dict:
                         model["source"], model["input_price_micros"],
                         model["output_price_micros"], _stamp(model["price_updated_at"]),
                         _stamp(model["created_at"]), _stamp(model["created_at"])))
+            first = value["providers"][0]
+            revision = value["revision"]
+            cursor.execute(REVISION_INSERT, (
+                revision["id"], revision["provider_id"], revision["provider_version"],
+                revision["provider_type"], revision["api_base_url"], revision["api_style"],
+                encrypt_headers(first["headers"], key),
+                json.dumps(revision["model_configs"]),
+                b"" if first["api_key"] is None else Fernet(key).encrypt(first["api_key"].encode()),
+                revision["api_key_mask"], owner, _stamp(revision["created_at"])))
+            for binding in value["bindings"]:
+                cursor.execute(BINDING_INSERT, (
+                    binding["id"], binding["purpose"], binding["provider_id"],
+                    binding["provider_revision_id"], binding["model_name"],
+                    json.dumps(binding["parameters"]),
+                    "question-v1:binding:" + binding["id"], binding["namespace_state"],
+                    binding["config_version"], binding["is_enabled"], binding["status"],
+                    owner, owner, _stamp(binding["created_at"]), _stamp(binding["updated_at"])))
+            rebuild = value["rebuild"]
+            cursor.execute(REBUILD_INSERT, (
+                rebuild["id"], rebuild["old_binding_id"], rebuild["new_binding_id"],
+                rebuild["status"], rebuild["total_count"], rebuild["processed_count"],
+                rebuild["failed_count"], Decimal(rebuild["progress"]), rebuild["current_error"],
+                rebuild["cancel_requested"], rebuild["retry_count"], owner,
+                _stamp(rebuild["started_at"]), _stamp(rebuild["completed_at"]),
+                _stamp(rebuild["created_at"])))
         connection.commit()
     except Exception:
         connection.rollback()
@@ -187,8 +255,43 @@ def readback(connection, storage, value) -> dict:
         providers = cursor.fetchall()
         cursor.execute(MODEL_SELECT)
         models = cursor.fetchall()
+        cursor.execute("SELECT id::text, provider_id::text, provider_version, provider_type,"
+                       " api_base_url, api_style, model_configs, api_key_mask, created_at"
+                       " FROM model_provider_revisions ORDER BY id::text")
+        revisions = cursor.fetchall()
+        cursor.execute(BINDING_SELECT)
+        bindings = cursor.fetchall()
+        cursor.execute(REBUILD_SELECT)
+        rebuilds = cursor.fetchall()
 
     declared = value["providers"]
+    revision = value["revision"]
+    if len(revisions) != 1 or revisions[0][:8] != (
+            revision["id"], revision["provider_id"], revision["provider_version"],
+            revision["provider_type"], revision["api_base_url"], revision["api_style"],
+            revision["model_configs"], revision["api_key_mask"]):
+        raise ToolError("INVALID_DATABASE_ROW")
+    if len(bindings) != len(value["bindings"]) or len(rebuilds) != 1:
+        raise ToolError("INVALID_DATABASE_ROW")
+    by_id = {row[0]: row for row in bindings}
+    if set(by_id) != {binding["id"] for binding in value["bindings"]}:
+        raise ToolError("INVALID_DATABASE_ROW")
+    for binding in value["bindings"]:
+        row = by_id[binding["id"]]
+        if (row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]) != (
+                binding["purpose"], binding["provider_id"], binding["is_enabled"],
+                binding["model_name"], binding["parameters"], binding["config_version"],
+                binding["status"], binding["namespace_state"]):
+            raise ToolError("INVALID_DATABASE_ROW")
+    rebuild = value["rebuild"]
+    row = rebuilds[0]
+    if (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8],
+            row[9], row[10]) != (
+            rebuild["id"], rebuild["old_binding_id"], rebuild["new_binding_id"],
+            rebuild["status"], rebuild["total_count"], rebuild["processed_count"],
+            rebuild["failed_count"], Decimal(rebuild["progress"]),
+            rebuild["current_error"], rebuild["cancel_requested"], rebuild["retry_count"]):
+        raise ToolError("INVALID_DATABASE_ROW")
     if len(providers) != len(declared):
         raise ToolError("INVALID_DATABASE_ROW")
     if len(models) != sum(len(provider["models"]) for provider in declared):
@@ -221,6 +324,12 @@ def readback(connection, storage, value) -> dict:
                     row[16], row[17], row[18], row[19], row[20], row[21],
                     None if row[22] is None else row[22].isoformat(),
                     row[23].isoformat()] for row in models],
+        "revisions": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
+                       row[8].isoformat()] for row in revisions],
+        "bindings": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8],
+                      row[9].isoformat(), row[10].isoformat()] for row in bindings],
+        "rebuilds": [[row[0], row[1], row[2], row[3], row[4], row[5], row[6], str(row[7]),
+                      row[8], row[9], row[10]] for row in rebuilds],
     }
     return {"schema_heads": heads,
             "fixture_sha256": hashlib.sha256(canonical_bytes(facts)).hexdigest(),

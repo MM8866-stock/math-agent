@@ -1,0 +1,68 @@
+{
+  "fixture": {
+    "fixture_set": "stage2-models-v1",
+    "reloaded": false
+  },
+  "results": [
+    {
+      "artifact": {
+        "build_sha": "148e88f52ba9824f1d81dd6ccde60d0a1ce1c558",
+        "jar_sha256": "8555d7c96ca3f33d999b8796a55bb8ab4142c977ddfa4275d494b7717042666c"
+      },
+      "build_readback": {
+        "build_context_sha256": "26147f6c944598137a0f39e9eaf3f04deb3a3cea912d4f2f34aa7de9a177e054",
+        "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
+        "dirty": true,
+        "dirty_sha256": "47604f085b4083171a8618a84b8aba148bb1ee637ee1f2896c3bf81dd21e02aa",
+        "head": "148e88f52ba9824f1d81dd6ccde60d0a1ce1c558",
+        "source_sha256": "5f1afa1e54a47555dbc5a3e0afef2616d09361bcd6a72ba060b5e8db94c16bd4"
+      },
+      "database": {
+        "application_lock": true,
+        "application_user": "test_java_app",
+        "cross_slot_denied": true,
+        "database": "questionbank_java_test",
+        "read_only": true,
+        "schema_head": "0037_model_usage_cost",
+        "user": "test_java_read"
+      },
+      "errors": 0,
+      "failures": 0,
+      "identity": {
+        "auth_bypass": false,
+        "build_sha": "148e88f52ba9824f1d81dd6ccde60d0a1ce1c558",
+        "jar_sha256": "8555d7c96ca3f33d999b8796a55bb8ab4142c977ddfa4275d494b7717042666c",
+        "language": "java",
+        "role": "candidate",
+        "schema_head": "0037_model_usage_cost"
+      },
+      "log_scan": {
+        "clean": true,
+        "files": 2,
+        "hits": {
+          "bearer_header": 0,
+          "jwt_secret": 0,
+          "jwt_token": 0,
+          "password": 0
+        }
+      },
+      "skipped": 0,
+      "suites": {
+        "com.mathagent.backend.api.ModelBindingIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 3
+        },
+        "com.mathagent.backend.api.ModelProviderIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 3
+        }
+      },
+      "tests": 6
+    }
+  ],
+  "run_id": "mathagent-test-c61335d381dc"
+}

@@ -1,0 +1,311 @@
+{
+  "cases": [
+    {
+      "name": "embedding_empty",
+      "purpose": "question_embedding",
+      "stored": {},
+      "resolved": {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 30,
+        "max_attempts": 3,
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings"
+      },
+      "member": "embedding"
+    },
+    {
+      "name": "embedding_overrides",
+      "purpose": "question_embedding",
+      "stored": {
+        "batch_size": 32,
+        "max_concurrency": 8
+      },
+      "resolved": {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 32,
+        "max_concurrency": 8,
+        "timeout_seconds": 30,
+        "max_attempts": 3,
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings"
+      },
+      "member": "embedding"
+    },
+    {
+      "name": "embedding_extra_key",
+      "purpose": "question_embedding",
+      "stored": {
+        "temperature": 0.5
+      },
+      "resolved": {
+        "temperature": 0.5,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "embedding_budget_below_input",
+      "purpose": "question_embedding",
+      "stored": {
+        "batch_token_budget": 100,
+        "max_input_tokens": 8192
+      },
+      "error": "validation"
+    },
+    {
+      "name": "embedding_unknown_key",
+      "purpose": "question_embedding",
+      "stored": {
+        "nope": 1
+      },
+      "error": "validation"
+    },
+    {
+      "name": "split_empty_picks_embedding",
+      "purpose": "question_split",
+      "stored": {},
+      "resolved": {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 30,
+        "max_attempts": 3,
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings"
+      },
+      "member": "embedding"
+    },
+    {
+      "name": "split_only_key_picks_split",
+      "purpose": "question_split",
+      "stored": {
+        "temperature": 0.5
+      },
+      "resolved": {
+        "temperature": 0.5,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_mixed_filtered_to_split",
+      "purpose": "question_split",
+      "stored": {
+        "temperature": 0.5,
+        "batch_size": 8
+      },
+      "resolved": {
+        "temperature": 0.5,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_shared_key_picks_embedding",
+      "purpose": "question_split",
+      "stored": {
+        "timeout_seconds": 300
+      },
+      "resolved": {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 300,
+        "max_attempts": 3,
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings"
+      },
+      "member": "embedding"
+    },
+    {
+      "name": "split_shared_key_over_embedding_limit",
+      "purpose": "question_split",
+      "stored": {
+        "timeout_seconds": 301
+      },
+      "resolved": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 301,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_shared_key_over_embedding_max",
+      "purpose": "question_split",
+      "stored": {
+        "timeout_seconds": 600
+      },
+      "resolved": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 600,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_max_attempts_five",
+      "purpose": "question_split",
+      "stored": {
+        "max_attempts": 5
+      },
+      "resolved": {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 30,
+        "max_attempts": 5,
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "vector_text_version": "question-v1",
+        "api_path": "/embeddings"
+      },
+      "member": "embedding"
+    },
+    {
+      "name": "split_api_path_shared",
+      "purpose": "question_split",
+      "stored": {
+        "api_path": "/chat/completions"
+      },
+      "resolved": {
+        "dimension": 1024,
+        "encoding_format": "float",
+        "batch_size": 16,
+        "max_concurrency": 4,
+        "timeout_seconds": 30,
+        "max_attempts": 3,
+        "max_input_tokens": 8192,
+        "batch_token_budget": 16384,
+        "vector_text_version": "question-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "embedding"
+    },
+    {
+      "name": "split_int_temperature_coerced",
+      "purpose": "question_split",
+      "stored": {
+        "temperature": 1
+      },
+      "resolved": {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_top_p_only",
+      "purpose": "question_extract_text",
+      "stored": {
+        "top_p": 0.9
+      },
+      "resolved": {
+        "temperature": 0.0,
+        "top_p": 0.9,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_max_output_tokens_only",
+      "purpose": "question_split",
+      "stored": {
+        "max_output_tokens": 1000
+      },
+      "resolved": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "max_output_tokens": 1000,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "json_object",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    },
+    {
+      "name": "split_response_format_text",
+      "purpose": "question_layout",
+      "stored": {
+        "response_format": "text",
+        "prompt_version": "split-v1"
+      },
+      "resolved": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "max_output_tokens": 4096,
+        "timeout_seconds": 120,
+        "max_attempts": 2,
+        "max_input_chars": 24000,
+        "response_format": "text",
+        "prompt_version": "split-v1",
+        "api_path": "/chat/completions"
+      },
+      "member": "split"
+    }
+  ]
+}
