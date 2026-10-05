@@ -68,17 +68,19 @@ class PaperDeletionIT {
   @Test
   void batchDeleteRequiresAdmin() throws Exception {
     var db = new IsolatedPostgres();
+    // 用乙而不是甲：批删用例会真的删掉甲与丙，乙则因产物被保留题引用而留下，
+    // 因此只有它能在这两个用例任意顺序下都稳定存在。
     JsonNode body =
         send(
             "POST",
             "/api/v1/papers/batch-delete",
-            "{\"paper_ids\":[\"" + A + "\"]}",
+            "{\"paper_ids\":[\"" + B + "\"]}",
             IsolatedHttp.CREATOR,
             "user",
             403);
     assertEquals("PERMISSION_DENIED", body.path("error").path("code").asText());
     assertEquals("Administrator permission required", body.path("error").path("message").asText());
-    assertEquals(1, rows(db, "papers", A));
+    assertEquals(1, rows(db, "papers", B));
   }
 
   @Test
@@ -98,7 +100,7 @@ class PaperDeletionIT {
             .build();
     var response = client.send(request, HttpResponse.BodyHandlers.ofString());
     assertEquals(403, response.statusCode(), response.body());
-    assertEquals(1, rows(db, "papers", A));
+    assertEquals(1, rows(db, "papers", B));
   }
 
   /** 发一次真实 HTTP 请求，返回响应体。 */

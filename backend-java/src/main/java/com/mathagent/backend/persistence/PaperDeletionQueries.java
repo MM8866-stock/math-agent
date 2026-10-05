@@ -96,8 +96,9 @@ public class PaperDeletionQueries {
   public Set<UUID> questionIdsCreatedByJobs(List<UUID> jobIds) {
     if (jobIds.isEmpty()) return Set.of();
     Query query =
-        em.createNativeQuery("SELECT id FROM questions WHERE created_by_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+        em.createNativeQuery(
+            "SELECT id FROM questions WHERE created_by_job_id IN (" + markers(jobIds) + ")");
+    bindMarkers(query, jobIds);
     return collect(query);
   }
 
@@ -120,8 +121,10 @@ public class PaperDeletionQueries {
         em.createNativeQuery(
             "SELECT DISTINCT qfr.question_id FROM question_figure_references qfr"
                 + " JOIN processing_artifacts pa ON pa.id = qfr.artifact_id"
-                + " WHERE pa.import_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+                + " WHERE pa.import_job_id IN ("
+                + markers(jobIds)
+                + ")");
+    bindMarkers(query, jobIds);
     return collect(query);
   }
 
@@ -131,13 +134,16 @@ public class PaperDeletionQueries {
     StringBuilder sql =
         new StringBuilder("SELECT id FROM paper_questions WHERE question_id = :questionId");
     if (!deletedLinkJobIds.isEmpty()) {
-      sql.append(" AND (linked_by_job_id IS NULL OR linked_by_job_id NOT IN (:jobIds))");
+      sql.append(
+          " AND (linked_by_job_id IS NULL OR linked_by_job_id NOT IN ("
+              + markers(deletedLinkJobIds)
+              + "))");
     }
     if (deletedPaperId != null) sql.append(" AND paper_id <> :paperId");
     sql.append(" LIMIT 1");
     Query query = em.createNativeQuery(sql.toString());
     query.setParameter("questionId", questionId);
-    if (!deletedLinkJobIds.isEmpty()) query.setParameter("jobIds", deletedLinkJobIds);
+    if (!deletedLinkJobIds.isEmpty()) bindMarkers(query, deletedLinkJobIds);
     if (deletedPaperId != null) query.setParameter("paperId", deletedPaperId);
     return !query.getResultList().isEmpty();
   }
@@ -162,8 +168,9 @@ public class PaperDeletionQueries {
   public void unlinkQuestionsLinkedByJobs(List<UUID> jobIds) {
     if (jobIds.isEmpty()) return;
     Query query =
-        em.createNativeQuery("DELETE FROM paper_questions WHERE linked_by_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+        em.createNativeQuery(
+            "DELETE FROM paper_questions WHERE linked_by_job_id IN (" + markers(jobIds) + ")");
+    bindMarkers(query, jobIds);
     query.executeUpdate();
   }
 
@@ -171,8 +178,9 @@ public class PaperDeletionQueries {
   public int deleteCandidates(List<UUID> jobIds) {
     if (jobIds.isEmpty()) return 0;
     Query query =
-        em.createNativeQuery("DELETE FROM question_candidates WHERE import_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+        em.createNativeQuery(
+            "DELETE FROM question_candidates WHERE import_job_id IN (" + markers(jobIds) + ")");
+    bindMarkers(query, jobIds);
     return query.executeUpdate();
   }
 
@@ -183,8 +191,10 @@ public class PaperDeletionQueries {
     Query query =
         em.createNativeQuery(
             "SELECT import_job_id, count(id) FROM question_candidates"
-                + " WHERE import_job_id IN (:jobIds) GROUP BY import_job_id");
-    query.setParameter("jobIds", jobIds);
+                + " WHERE import_job_id IN ("
+                + markers(jobIds)
+                + ") GROUP BY import_job_id");
+    bindMarkers(query, jobIds);
     for (Object raw : query.getResultList()) {
       Object[] row = (Object[]) raw;
       counts.put((UUID) row[0], ((Number) row[1]).intValue());
@@ -226,8 +236,10 @@ public class PaperDeletionQueries {
     if (jobIds.isEmpty()) return List.of();
     Query query =
         em.createNativeQuery(
-            "SELECT file_id FROM processing_artifacts WHERE import_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+            "SELECT file_id FROM processing_artifacts WHERE import_job_id IN ("
+                + markers(jobIds)
+                + ")");
+    bindMarkers(query, jobIds);
     List<UUID> ids = new ArrayList<>();
     for (Object row : query.getResultList()) ids.add((UUID) row);
     return ids;
@@ -238,8 +250,10 @@ public class PaperDeletionQueries {
     if (jobIds.isEmpty()) return 0;
     Query query =
         em.createNativeQuery(
-            "SELECT count(id) FROM processing_artifacts WHERE import_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+            "SELECT count(id) FROM processing_artifacts WHERE import_job_id IN ("
+                + markers(jobIds)
+                + ")");
+    bindMarkers(query, jobIds);
     return ((Number) query.getSingleResult()).intValue();
   }
 
@@ -247,8 +261,9 @@ public class PaperDeletionQueries {
   public void deleteSplitWindows(List<UUID> jobIds) {
     if (jobIds.isEmpty()) return;
     Query query =
-        em.createNativeQuery("DELETE FROM import_split_windows WHERE job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+        em.createNativeQuery(
+            "DELETE FROM import_split_windows WHERE job_id IN (" + markers(jobIds) + ")");
+    bindMarkers(query, jobIds);
     query.executeUpdate();
   }
 
@@ -256,8 +271,9 @@ public class PaperDeletionQueries {
   public void deleteArtifacts(List<UUID> jobIds) {
     if (jobIds.isEmpty()) return;
     Query query =
-        em.createNativeQuery("DELETE FROM processing_artifacts WHERE import_job_id IN (:jobIds)");
-    query.setParameter("jobIds", jobIds);
+        em.createNativeQuery(
+            "DELETE FROM processing_artifacts WHERE import_job_id IN (" + markers(jobIds) + ")");
+    bindMarkers(query, jobIds);
     query.executeUpdate();
   }
 
@@ -351,6 +367,22 @@ public class PaperDeletionQueries {
     query.setParameter("importJobId", importJobId);
     query.setParameter("evidence", evidenceJson);
     query.executeUpdate();
+  }
+
+  /** 逐项参数标记：与仓库其它原生查询一致，不用 {@code IN (:collection)}。 */
+  private static String markers(List<UUID> ids) {
+    StringBuilder output = new StringBuilder();
+    for (int index = 0; index < ids.size(); index++) {
+      if (index > 0) output.append(',');
+      output.append(":job").append(index);
+    }
+    return output.toString();
+  }
+
+  /** 按标记顺序绑定 id 列表。 */
+  private static void bindMarkers(Query query, List<UUID> ids) {
+    for (int index = 0; index < ids.size(); index++)
+      query.setParameter("job" + index, ids.get(index));
   }
 
   private static Set<UUID> collect(Query query) {
