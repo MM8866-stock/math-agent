@@ -384,6 +384,25 @@ public class ApiErrors {
         .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
   }
 
+  /** 绑定状态不允许删除：details 带当前状态。 */
+  @ExceptionHandler(ModelBindingWriteService.BindingNotDeletable.class)
+  ResponseEntity<Map<String, Object>> modelBindingNotDeletable(
+      ModelBindingWriteService.BindingNotDeletable ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Only unused, active or retired model bindings can be deleted",
+                Map.of("current_status", ex.currentStatus())));
+  }
+
+  /** 绑定仍被其它数据引用：与 Python 的 RESOURCE_IN_USE 同码。 */
+  @ExceptionHandler(ModelBindingWriteService.ResourceInUse.class)
+  ResponseEntity<Map<String, Object>> modelBindingInUse(ModelBindingWriteService.ResourceInUse ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("RESOURCE_IN_USE", ex.getMessage(), ex.details()));
+  }
+
   /** 草稿请求体校验失败：沿用 FastAPI 的 422 detail 形状。 */
   @ExceptionHandler(ModelBindingWriteService.DraftValidation.class)
   ResponseEntity<Map<String, Object>> modelBindingDraftInvalid(

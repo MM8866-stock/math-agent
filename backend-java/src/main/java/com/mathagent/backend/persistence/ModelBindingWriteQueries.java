@@ -6,6 +6,7 @@ package com.mathagent.backend.persistence;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
@@ -28,14 +29,15 @@ public class ModelBindingWriteQueries {
       String modelName,
       int configVersion,
       String status,
-      boolean enabled) {}
+      boolean enabled,
+      String embeddingVersion) {}
 
   /** 锁住绑定行；不存在返回 null。 */
   public BindingRow lockBinding(UUID bindingId) {
     Query query =
         em.createNativeQuery(
-            "SELECT id, purpose, provider_id, model_name, config_version, status::text, is_enabled"
-                + " FROM model_bindings WHERE id = :id FOR UPDATE");
+            "SELECT id, purpose, provider_id, model_name, config_version, status::text, is_enabled,"
+                + " embedding_version FROM model_bindings WHERE id = :id FOR UPDATE");
     query.setParameter("id", bindingId);
     List<?> rows = query.getResultList();
     if (rows.isEmpty()) return null;
@@ -47,7 +49,8 @@ public class ModelBindingWriteQueries {
         (String) row[3],
         ((Number) row[4]).intValue(),
         (String) row[5],
-        (Boolean) row[6]);
+        (Boolean) row[6],
+        (String) row[7]);
   }
 
   /** 取该用途的咨询锁，序列化并发建草稿 —— 与 Python 的 pg_advisory_xact_lock 一致。 */
@@ -119,6 +122,89 @@ public class ModelBindingWriteQueries {
     query.setParameter("embeddingVersion", "question-v1:binding:" + bindingId);
     query.setParameter("configVersion", configVersion);
     query.setParameter("actorId", actorId);
+    query.executeUpdate();
+  }
+
+  /** 题库题目总数；删生效向量配置前要据此拒绝。 */
+  public int questionCount() {
+    Query query = em.createNativeQuery("SELECT count(*) FROM questions");
+    return ((Number) query.getSingleResult()).intValue();
+  }
+
+  /** 以该绑定为旧版或新版的全部重建任务 id 与状态。 */
+  public List<Object[]> rebuilds(UUID bindingId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT id, status::text FROM embedding_rebuild_jobs WHERE old_binding_id = :id"
+                + " OR new_binding_id = :id ORDER BY id");
+    query.setParameter("id", bindingId);
+    List<Object[]> rows = new ArrayList<>();
+    for (Object raw : query.getResultList()) {
+      Object[] row = (Object[]) raw;
+      rows.add(new Object[] {(UUID) row[0], (String) row[1]});
+    }
+    return rows;
+  }
+
+  /** 仍在排队或运行、且向量快照指向该绑定的导入任务 id；没有则返回 null。 */
+  public UUID referencingImportJob(UUID bindingId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT id FROM import_jobs WHERE status::text IN ('queued','running')"
+                + " AND stage_inputs->'embedding_binding_snapshot'->>'binding_id' = :bindingId"
+                + " LIMIT 1");
+    query.setParameter("bindingId", bindingId.toString());
+    List<?> rows = query.getResultList();
+    return rows.isEmpty() ? null : (UUID) rows.get(0);
+  }
+
+  /** 该绑定未解决的向量刷新失败 id；没有则返回 null。 */
+  public UUID unresolvedFailure(UUID bindingId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT id FROM embedding_refresh_failures WHERE binding_id = :id"
+                + " AND resolved_at IS NULL LIMIT 1 FOR UPDATE");
+    query.setParameter("id", bindingId);
+    List<?> rows = query.getResultList();
+    return rows.isEmpty() ? null : (UUID) rows.get(0);
+  }
+
+  /** 按向量版本删除题目向量行，返回删除条数。 */
+  public int deleteVectors(String embeddingVersion) {
+    Query query =
+        em.createNativeQuery("DELETE FROM question_embeddings WHERE embedding_version = :version");
+    query.setParameter("version", embeddingVersion);
+    return query.executeUpdate();
+  }
+
+  /** 删除该绑定的全部刷新失败记录，返回删除条数。 */
+  public int deleteFailures(UUID bindingId) {
+    Query query =
+        em.createNativeQuery("DELETE FROM embedding_refresh_failures WHERE binding_id = :id");
+    query.setParameter("id", bindingId);
+    return query.executeUpdate();
+  }
+
+  /** 删除这批重建任务。 */
+  public void deleteRebuilds(List<UUID> rebuildIds) {
+    if (rebuildIds.isEmpty()) return;
+    StringBuilder markers = new StringBuilder();
+    for (int index = 0; index < rebuildIds.size(); index++) {
+      if (index > 0) markers.append(',');
+      markers.append(":rebuild").append(index);
+    }
+    Query query =
+        em.createNativeQuery("DELETE FROM embedding_rebuild_jobs WHERE id IN (" + markers + ")");
+    for (int index = 0; index < rebuildIds.size(); index++) {
+      query.setParameter("rebuild" + index, rebuildIds.get(index));
+    }
+    query.executeUpdate();
+  }
+
+  /** 删除绑定行。 */
+  public void deleteBinding(UUID bindingId) {
+    Query query = em.createNativeQuery("DELETE FROM model_bindings WHERE id = :id");
+    query.setParameter("id", bindingId);
     query.executeUpdate();
   }
 

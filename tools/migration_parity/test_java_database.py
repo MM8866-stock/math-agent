@@ -23,7 +23,8 @@ INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies'
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
-                'import_jobs', 'papers', 'files', 'import_batches', 'model_providers')
+                'import_jobs', 'papers', 'files', 'import_batches', 'model_providers',
+                'model_bindings', 'embedding_rebuild_jobs', 'embedding_refresh_failures')
 
 
 def _connect(name, user, password):
@@ -130,8 +131,8 @@ def _application(manifest, credentials):
             " status, total_count, processed_count, failed_count, progress, cancel_requested,"
             " retry_count, created_by) VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),"
             " 'queued',0,0,0,0,false,0,gen_random_uuid())",
-            # questions 现在有正式题删除所需的 DELETE；仍必须拒绝未授权表的删除。
-            "DELETE FROM public.model_bindings WHERE false",
+            # model_bindings 现在有绑定删除所需的 DELETE；仍必须拒绝未授权表的删除。
+            "DELETE FROM public.model_provider_revisions WHERE false",
             # question_candidates 现在有批量删除所需的 DELETE；仍必须拒绝 TRUNCATE。
             "TRUNCATE public.question_candidates",
             # import_batches 现在有删除空批次所需的 DELETE；改用仍未授权的表做探针。

@@ -108,8 +108,10 @@ class FixtureSelectionTests(unittest.TestCase):
                          ('com.mathagent.backend.api.ModelBindingLifecycleIT', 3))
         self.assertEqual(CLASSES['ModelBindingDraftIT'],
                          ('com.mathagent.backend.api.ModelBindingDraftIT', 3))
+        self.assertEqual(CLASSES['ModelBindingDeleteIT'],
+                         ('com.mathagent.backend.api.ModelBindingDeleteIT', 3))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3 + 4 + 3 + 3 + 4 + 4 + 4 + 3 + 3)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3 + 4 + 3 + 3 + 4 + 4 + 4 + 3 + 3 + 3)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):
@@ -331,5 +333,7 @@ class Stage2EditWiringTests(unittest.TestCase):
                          {'question_embeddings', 'question_figure_references',
                           'question_candidates', 'paper_questions', 'questions',
                           'processing_artifacts', 'import_split_windows', 'import_jobs',
-                          'papers', 'files', 'import_batches', 'model_providers'})
+                          'papers', 'files', 'import_batches', 'model_providers',
+                          'model_bindings', 'embedding_rebuild_jobs',
+                          'embedding_refresh_failures'})
         self.assertIn('question_figure_references', adapter.APPLICATION_INSERT_TABLES)

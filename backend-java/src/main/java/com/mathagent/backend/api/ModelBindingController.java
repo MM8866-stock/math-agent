@@ -6,10 +6,12 @@ package com.mathagent.backend.api;
 
 import com.mathagent.backend.application.ModelBindingService;
 import com.mathagent.backend.application.ModelBindingWriteService;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -39,6 +41,28 @@ public class ModelBindingController {
   @GetMapping("/settings/model-bindings")
   public List<ModelBindingPurposeDto> list() {
     return bindings.list();
+  }
+
+  /** 删除绑定及其存储数据，需带 {@code version} 做并发校验。 */
+  @DeleteMapping("/settings/model-bindings/{binding_id}")
+  public ResponseEntity<Void> delete(
+      @PathVariable("binding_id") String bindingId, HttpServletRequest request) {
+    String raw = QueryParameters.last(request, "version");
+    if (raw == null) {
+      throw new RequestValidation("missing", "query", "version", "Field required", null, null);
+    }
+    int version = QueryParameters.integer("version", raw);
+    if (version < 1) {
+      throw new RequestValidation(
+          "greater_than_equal",
+          "query",
+          "version",
+          "Input should be greater than or equal to 1",
+          raw,
+          Map.of("ge", 1));
+    }
+    writes.deleteBinding(UuidParameter.parse(bindingId, "binding_id"), version);
+    return ResponseEntity.noContent().build();
   }
 
   /** 为切题用途创建对话补全草稿。 */

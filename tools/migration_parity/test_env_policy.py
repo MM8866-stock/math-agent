@@ -51,7 +51,8 @@ MODEL_PROVIDER_IT = frozenset(
      'ModelProviderDisableIT',
      'ModelProviderCreateIT',
      'ModelBindingLifecycleIT',
-     'ModelBindingDraftIT'})
+     'ModelBindingDraftIT',
+     'ModelBindingDeleteIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
                 | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT | PAPER_DELETION_IT | ZJW_REVIEW_IT | MODEL_PROVIDER_IT)

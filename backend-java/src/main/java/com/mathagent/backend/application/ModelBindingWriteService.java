@@ -245,6 +245,94 @@ public class ModelBindingWriteService {
     return item;
   }
 
+  /** 允许删除的绑定状态，对照 Python 的判据。 */
+  private static final List<String> DELETABLE_STATUSES =
+      List.of("draft", "ready", "failed", "retired", "active");
+
+  /** 视为「切换未完成」的重建状态。 */
+  private static final List<String> ACTIVE_REBUILD_STATUSES =
+      List.of("queued", "running", "ready_to_switch");
+
+  /**
+   * 删除绑定及其存储数据，对照 Python {@code delete_unactivated_model_binding}。
+   *
+   * <p>生效中与已停用的版本都允许连同历史一起删除；**未生效版本若已有重建记录**，说明它属于某次 未完成的切换，必须先清理，不能直接删。
+   */
+  @Transactional
+  public void deleteBinding(UUID bindingId, int expectedVersion) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelBindingWriteQueries.BindingRow row = writes.lockBinding(bindingId);
+    if (row == null) throw new BindingNotFound();
+    if (row.configVersion() != expectedVersion)
+      throw new BindingVersionConflict(row.configVersion());
+    if (!DELETABLE_STATUSES.contains(row.status())) throw new BindingNotDeletable(row.status());
+
+    if ("active".equals(row.status()) && "question_embedding".equals(row.purpose())) {
+      // 题库已有题目时删掉唯一的生效向量配置，重建流程会失去可切换的旧版本，
+      // 之后任何新配置都无法激活，题库会永久停在无向量状态。
+      int questions = writes.questionCount();
+      if (questions > 0) {
+        throw new ResourceInUse(
+            "Active embedding binding with existing questions cannot be deleted",
+            Map.of("question_count", questions));
+      }
+    }
+    List<Object[]> rebuilds = writes.rebuilds(bindingId);
+    for (Object[] rebuild : rebuilds) {
+      if (ACTIVE_REBUILD_STATUSES.contains((String) rebuild[1])) {
+        throw new ResourceInUse(
+            "Model binding is referenced by an active embedding rebuild",
+            Map.of("rebuild_id", rebuild[0].toString()));
+      }
+    }
+    boolean cleanupHistory = row.status().equals("retired") || row.status().equals("active");
+    if (!cleanupHistory && !rebuilds.isEmpty()) {
+      throw new ResourceInUse("Model binding has an embedding rebuild history", null);
+    }
+    if (cleanupHistory) {
+      UUID jobId = writes.referencingImportJob(bindingId);
+      if (jobId != null) {
+        throw new ResourceInUse(
+            "Model binding is still referenced by an import job",
+            Map.of("import_job_id", jobId.toString()));
+      }
+      UUID failureId = writes.unresolvedFailure(bindingId);
+      if (failureId != null) {
+        throw new ResourceInUse(
+            "Model binding has unresolved embedding refresh failures",
+            Map.of("failure_id", failureId.toString()));
+      }
+    }
+    int deletedVectors = writes.deleteVectors(row.embeddingVersion());
+    int deletedFailures = 0;
+    int deletedRebuilds = 0;
+    if (cleanupHistory) {
+      deletedFailures = writes.deleteFailures(bindingId);
+      List<UUID> rebuildIds = new java.util.ArrayList<>();
+      for (Object[] rebuild : rebuilds) rebuildIds.add((UUID) rebuild[0]);
+      writes.deleteRebuilds(rebuildIds);
+      deletedRebuilds = rebuildIds.size();
+    }
+    writes.deleteBinding(bindingId);
+
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("config_version", Map.of("old", row.configVersion()));
+    changes.put("status", Map.of("old", row.status()));
+    Map<String, Object> evidence = new LinkedHashMap<>();
+    evidence.put("model_name", row.modelName());
+    evidence.put("deleted_vectors", deletedVectors);
+    evidence.put("deleted_refresh_failures", deletedFailures);
+    evidence.put("deleted_rebuilds", deletedRebuilds);
+    writes.appendAudit(
+        "model_binding.deleted",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(changes),
+        writeJson(evidence));
+  }
+
   /** 审计证据，对照 Python {@code _audit_evidence}：切题参数不含向量维度等字段。 */
   private static String evidenceFor(
       String purpose, UUID providerId, String modelName, String status) {
@@ -277,6 +365,37 @@ public class ModelBindingWriteService {
 
   /** 非管理员访问管理员入口。 */
   public static final class AdminRequired extends RuntimeException {}
+
+  /** 该状态不允许删除；带出当前状态。 */
+  public static final class BindingNotDeletable extends RuntimeException {
+    private final String currentStatus;
+
+    /** 记录加锁读到的当前状态。 */
+    public BindingNotDeletable(String currentStatus) {
+      this.currentStatus = currentStatus;
+    }
+
+    /** 当前状态，用于 details.current_status。 */
+    public String currentStatus() {
+      return currentStatus;
+    }
+  }
+
+  /** 仍被其它数据引用或状态不允许：消息与 details 由异常带出。 */
+  public static final class ResourceInUse extends RuntimeException {
+    private final Map<String, Object> details;
+
+    /** 记录与 Python 一致的消息与可选 details。 */
+    public ResourceInUse(String message, Map<String, Object> details) {
+      super(message);
+      this.details = details;
+    }
+
+    /** 可空；没有附加信息时为 null。 */
+    public Map<String, Object> details() {
+      return details;
+    }
+  }
 
   /** 该用途不支持对话补全草稿。 */
   public static final class PurposeNotSupported extends RuntimeException {}
