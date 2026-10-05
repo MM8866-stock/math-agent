@@ -111,6 +111,101 @@ public class ModelProviderModelsService {
   /** 解析结果：模型列表与「是否因为超出上限而被截断」。 */
   public record Parsed(List<ModelProviderModelsDto.Item> models, boolean truncated) {}
 
+  /** 保存前发现请求：地址、可选密钥与请求头，可复用已保存的提供方配置。 */
+  public record DiscoverRequest(
+      String apiUrl,
+      String apiKey,
+      String apiStyle,
+      Map<String, String> headers,
+      UUID providerId) {}
+
+  /**
+   * 保存前探测可用模型列表，对照 Python {@code discover_provider_models}。
+   *
+   * <p>可复用已保存的提供方配置，但**换了地址就不复用密钥** —— 密钥只发往它原本绑定的地址； 地址变了又没给新密钥时回 {@code
+   * api_key_required_for_changed_endpoint}，而不是把旧密钥发到新地址。
+   *
+   * <p>请求头里的 {@code ****} 表示「沿用已保存的值」，让界面在不回传明文的前提下保留自定义头。
+   */
+  @Transactional(readOnly = true)
+  public ModelProviderModelsDto.Response discover(DiscoverRequest request) {
+    requireAdmin();
+    String apiKey = request.apiKey() == null ? "" : request.apiKey();
+    Map<String, String> headers = new java.util.LinkedHashMap<>(request.headers());
+    if (request.providerId() != null) {
+      ModelProviderEntity provider = providers.provider(request.providerId());
+      if (provider == null) throw new ModelProviderWriteService.ProviderNotFound();
+      boolean sameEndpoint = provider.getApiBaseUrl().equals(request.apiUrl());
+      if (!sameEndpoint) {
+        if (apiKey.isEmpty()) return failure("api_key_required_for_changed_endpoint");
+      } else if (apiKey.isEmpty()) {
+        try {
+          apiKey = secrets.decryptToString(provider.getApiKeyCiphertext());
+        } catch (Exception error) {
+          return failure("provider_validation_failed");
+        }
+      }
+      Map<String, String> stored = secrets.decryptProviderHeaders(provider.getHeadersCiphertext());
+      Map<String, String> merged = new java.util.LinkedHashMap<>();
+      for (Map.Entry<String, String> entry : headers.entrySet()) {
+        merged.put(
+            entry.getKey(),
+            "****".equals(entry.getValue())
+                ? stored.getOrDefault(entry.getKey(), entry.getValue())
+                : entry.getValue());
+      }
+      headers = merged;
+    }
+    return listModels(
+        request.apiUrl(),
+        apiKey,
+        request.apiStyle() == null ? "chat_completions" : request.apiStyle(),
+        headers);
+  }
+
+  /**
+   * 用给定地址、密钥与请求头拉取上游模型清单。
+   *
+   * <p>发现是**尽力而为**：失败只回报原因，不抛给调用方 —— 界面仍允许手工填写模型名。
+   */
+  public ModelProviderModelsDto.Response listModels(
+      String apiUrl, String apiKey, String apiStyle, Map<String, String> headers) {
+    OffsetDateTime fetchedAt = OffsetDateTime.now(ZoneOffset.UTC);
+    long startedAt = System.nanoTime();
+    try {
+      ProviderTarget target = targets.resolvePublic(apiUrl);
+      Map<String, String> requestHeaders = new java.util.LinkedHashMap<>(headers);
+      requestHeaders.put("Authorization", "Bearer " + apiKey);
+      HttpResponseReader.Response response =
+          client.send(
+              target,
+              PinnedHttpsClient.Request.get(modelsPath(apiStyle, apiKey), requestHeaders),
+              timeout);
+      if (response.status() == 401 || response.status() == 403) {
+        return failed(fetchedAt, startedAt, "unauthorized");
+      }
+      if (response.status() == 404) {
+        return failed(fetchedAt, startedAt, "models_endpoint_not_found");
+      }
+      if (response.status() != 200) return failed(fetchedAt, startedAt, "request_failed");
+      Parsed parsed = parse(JSON.readTree(response.body()));
+      return new ModelProviderModelsDto.Response(
+          "success", elapsedMs(startedAt), fetchedAt, parsed.models(), parsed.truncated(), null);
+    } catch (ProviderTargets.Rejected error) {
+      return failed(fetchedAt, startedAt, "provider_validation_failed");
+    } catch (HttpResponseReader.ResponseTooLarge error) {
+      return failed(fetchedAt, startedAt, "response_too_large");
+    } catch (Exception error) {
+      return failed(fetchedAt, startedAt, "request_failed");
+    }
+  }
+
+  /** 失败响应：状态固定为 failed，模型列表为空。 */
+  public static ModelProviderModelsDto.Response failure(String reason) {
+    return new ModelProviderModelsDto.Response(
+        "failed", 0, OffsetDateTime.now(ZoneOffset.UTC), List.of(), false, reason);
+  }
+
   /**
    * 解析模型清单：接受 {@code {data: [...]}}、{@code {models: [...]}} 或裸数组， 按上游顺序去重后截断 —— 部分网关按推荐度排序，顺序不能丢。
    */

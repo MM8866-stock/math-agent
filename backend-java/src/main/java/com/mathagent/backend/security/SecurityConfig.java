@@ -112,6 +112,10 @@ public class SecurityConfig {
                     // 模型提供方删除：入口只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.DELETE, "/api/v1/settings/model-providers/*")
                     .authenticated()
+                    // 保存前模型发现：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(
+                        HttpMethod.POST, "/api/v1/settings/model-providers/discover-models")
+                    .authenticated()
                     // 模型发现：入口只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-providers/*/models")
                     .authenticated()

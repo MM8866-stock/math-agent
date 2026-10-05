@@ -67,6 +67,36 @@ public class ModelProviderController {
   }
 
   /**
+   * 保存前探测可用模型列表；可复用已保存的提供方配置，**不落库**。
+   *
+   * <p>换了地址就不复用密钥 —— 密钥只发往它原本绑定的地址。
+   */
+  @PostMapping("/settings/model-providers/discover-models")
+  public ModelProviderModelsDto.Response discoverModels(@RequestBody Map<String, Object> body) {
+    Object apiUrl = body.get("api_url");
+    if (!(apiUrl instanceof String text) || text.isBlank()) {
+      throw new RequestValidation("missing", "body", "api_url", "Field required", null, null);
+    }
+    Map<String, String> headers = new java.util.LinkedHashMap<>();
+    if (body.get("headers") instanceof Map<?, ?> raw) {
+      for (Map.Entry<?, ?> entry : raw.entrySet()) {
+        headers.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+      }
+    }
+    java.util.UUID providerId = null;
+    if (body.get("provider_id") instanceof String id && !id.isBlank()) {
+      providerId = UuidParameter.parse(id, "provider_id");
+    }
+    return models.discover(
+        new ModelProviderModelsService.DiscoverRequest(
+            text,
+            body.get("api_key") instanceof String key ? key : null,
+            body.get("api_style") instanceof String style ? style : null,
+            headers,
+            providerId));
+  }
+
+  /**
    * 用已保存服务商的密钥拉取上游模型清单；**密钥不出后端**。
    *
    * <p>发现是尽力而为的辅助能力：失败只回报 {@code status=failed} 与原因，界面仍允许手工填写模型名。
