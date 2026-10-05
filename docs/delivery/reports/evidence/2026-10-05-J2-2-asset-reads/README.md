@@ -1,0 +1,23 @@
+# J2-2 保留读取入口复测证据
+
+**隔离 runtime**：`mathagent-test-632aac547715`（已 `destroy`，零残留）
+
+J2-2 第 3 项要求「文件路径/对象授权、损坏摘要、MIME 及既有响应头在本期保留入口验证」。
+
+命令：`test_environment run -- java-test -Ppostgres-it -Dit.test=AssetFigureIT,AssetCandidateFigureIT,AssetBundleIT verify`
+
+```
+tests 25  failures 0  errors 0  skipped 0
+  AssetBundleIT           16/16
+  AssetFigureIT            6/6
+  AssetCandidateFigureIT   3/3
+```
+
+覆盖的保留入口：题图（mineru 与 question_figure 两分支、未关联 404、来源不齐备与 checksum 不符两条 409）、
+候选配图、试卷标准 PDF（含单区间 Range 206 与未匹配路由 404）、逐题裁剪 PDF/图片/配图、
+已确认来源包配图（省略哈希走当前确认版本）、候选来源材料的 PDF 与片段、逐题裁剪预览。
+每个用例都与 Python 参考逐项比较状态、选定响应头与 body 摘要。
+
+**未在本次覆盖**：宿主安全打开能力本身（`SecureDirectoryStream` 在 macOS + OpenJDK 21 上不可用，
+当前退路是逐段 NOFOLLOW 校验 + 同句柄核验摘要，由 `AuthorizedAssetReader.mode()` 如实暴露）——
+这一条仍需用户裁决，见 J2-1 核查记录。
