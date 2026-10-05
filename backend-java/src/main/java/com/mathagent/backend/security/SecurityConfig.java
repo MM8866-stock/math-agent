@@ -69,7 +69,9 @@ public class SecurityConfig {
                     // 共享题库只读入口：普通 user 与 admin 都放行，可见性由查询层统一决定。
                     .requestMatchers(HttpMethod.GET, "/api/v1/questions", "/api/v1/questions/**")
                     .authenticated()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/imports", "/api/v1/imports/*")
+                    // 导入读取：单段与多段都要放行 —— S2-08 的逐题材料入口是
+                    // /imports/{id}/bundles/{key}/pdf，只写 "/imports/*" 会落到 denyAll。
+                    .requestMatchers(HttpMethod.GET, "/api/v1/imports", "/api/v1/imports/**")
                     .authenticated()
                     // S2-03 版本化编辑：登录用户可 PATCH 单条试卷/题目，对象权限与乐观锁由服务层判定。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/papers/*", "/api/v1/questions/*")
