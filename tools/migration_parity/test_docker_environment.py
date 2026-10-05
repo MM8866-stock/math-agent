@@ -215,7 +215,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_controls',
                            'processing_artifacts', 'review_policies', 'question_candidates',
                            'paper_questions', 'model_providers',
-                           'model_provider_revisions')
+                           'model_provider_revisions', 'model_bindings')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',

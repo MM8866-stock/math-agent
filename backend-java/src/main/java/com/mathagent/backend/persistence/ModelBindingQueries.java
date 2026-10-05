@@ -23,6 +23,11 @@ public class ModelBindingQueries {
     this.em = em;
   }
 
+  /** 单条绑定；不存在返回 null。 */
+  public ModelBindingEntity binding(UUID bindingId) {
+    return em.find(ModelBindingEntity.class, bindingId);
+  }
+
   /** 指定用途的全部绑定，按 {@code config_version} 降序 —— 与 Python 的排序键一致。 */
   public List<ModelBindingEntity> bindings(List<String> purposes) {
     if (purposes.isEmpty()) return List.of();

@@ -104,8 +104,10 @@ class FixtureSelectionTests(unittest.TestCase):
                          ('com.mathagent.backend.api.ModelProviderDisableIT', 4))
         self.assertEqual(CLASSES['ModelProviderCreateIT'],
                          ('com.mathagent.backend.api.ModelProviderCreateIT', 4))
+        self.assertEqual(CLASSES['ModelBindingLifecycleIT'],
+                         ('com.mathagent.backend.api.ModelBindingLifecycleIT', 3))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3 + 4 + 3 + 3 + 4 + 4 + 4)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3 + 4 + 3 + 3 + 4 + 4 + 4 + 3)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):

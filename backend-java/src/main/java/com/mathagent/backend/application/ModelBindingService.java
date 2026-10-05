@@ -65,6 +65,16 @@ public class ModelBindingService {
     return result;
   }
 
+  /**
+   * 单条绑定的响应投影；**不做管理员判定**，供写路径在同一事务内复用（入口已各自鉴权）。
+   *
+   * <p>参数经响应层校验并补默认值，与列表读回完全同形 —— 否则写响应与随后的读回会对不上。
+   */
+  public ModelBindingPurposeDto.ModelBindingDto project(java.util.UUID bindingId) {
+    ModelBindingEntity row = bindings.binding(bindingId);
+    return row == null ? null : toDto(row);
+  }
+
   /** 版本已按 config_version 降序，因此第一条同状态的行就是「最新的那个」。 */
   private static ModelBindingPurposeDto.ModelBindingDto latestWithStatus(
       List<ModelBindingEntity> versions, String status) {

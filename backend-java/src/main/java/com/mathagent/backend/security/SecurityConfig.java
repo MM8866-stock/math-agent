@@ -118,6 +118,12 @@ public class SecurityConfig {
                     // 模型提供方停用：入口只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.POST, "/api/v1/settings/model-providers/*/disable")
                     .authenticated()
+                    // 模型绑定启停：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/settings/model-bindings/*/deactivate",
+                        "/api/v1/settings/model-bindings/*/reactivate")
+                    .authenticated()
                     // 模型绑定：同样只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-bindings")
                     .authenticated()

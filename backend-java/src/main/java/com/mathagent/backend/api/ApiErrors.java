@@ -5,6 +5,7 @@ import com.mathagent.backend.application.AssetAccessService;
 import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.ModelBindingService;
+import com.mathagent.backend.application.ModelBindingWriteService;
 import com.mathagent.backend.application.ModelProviderService;
 import com.mathagent.backend.application.ModelProviderWriteService;
 import com.mathagent.backend.application.PaperDeletionService;
@@ -374,6 +375,44 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> modelProviderWriteAdminRequired() {
     return ResponseEntity.status(HttpStatus.FORBIDDEN)
         .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
+  }
+
+  /** 非管理员访问绑定启停入口。 */
+  @ExceptionHandler(ModelBindingWriteService.AdminRequired.class)
+  ResponseEntity<Map<String, Object>> modelBindingWriteAdminRequired() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
+  }
+
+  /** 绑定不存在。 */
+  @ExceptionHandler(ModelBindingWriteService.BindingNotFound.class)
+  ResponseEntity<Map<String, Object>> modelBindingNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Model binding not found", null));
+  }
+
+  /** 绑定版本不符：details 带当前版本。 */
+  @ExceptionHandler(ModelBindingWriteService.BindingVersionConflict.class)
+  ResponseEntity<Map<String, Object>> modelBindingVersionConflict(
+      ModelBindingWriteService.BindingVersionConflict ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Model binding version conflict",
+                Map.of("current_version", ex.currentVersion())));
+  }
+
+  /** 只有生效中的配置能停用或恢复：details 带当前状态。 */
+  @ExceptionHandler(ModelBindingWriteService.BindingNotActive.class)
+  ResponseEntity<Map<String, Object>> modelBindingNotActive(
+      ModelBindingWriteService.BindingNotActive ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Only the active model binding can be paused or resumed",
+                Map.of("current_status", ex.currentStatus())));
   }
 
   /** 新建/更新请求体校验失败：沿用 FastAPI 的 422 detail 形状。 */

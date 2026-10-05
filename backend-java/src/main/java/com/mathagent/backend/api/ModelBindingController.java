@@ -5,8 +5,13 @@
 package com.mathagent.backend.api;
 
 import com.mathagent.backend.application.ModelBindingService;
+import com.mathagent.backend.application.ModelBindingWriteService;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -20,15 +25,56 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 public class ModelBindingController {
   private final ModelBindingService bindings;
+  private final ModelBindingWriteService writes;
 
-  /** 注入绑定服务。 */
-  public ModelBindingController(ModelBindingService bindings) {
+  /** 注入绑定读服务与写路径。 */
+  public ModelBindingController(ModelBindingService bindings, ModelBindingWriteService writes) {
     this.bindings = bindings;
+    this.writes = writes;
   }
 
   /** 按固定用途顺序返回绑定概览。 */
   @GetMapping("/settings/model-bindings")
   public List<ModelBindingPurposeDto> list() {
     return bindings.list();
+  }
+
+  /** 停用当前生效的配置：只改启停开关，向量与历史全部保留，可随时恢复。 */
+  @PostMapping("/settings/model-bindings/{binding_id}/deactivate")
+  public ModelBindingPurposeDto.ModelBindingDto deactivate(
+      @PathVariable("binding_id") String bindingId, @RequestBody Map<String, Object> body) {
+    return writes.setEnabled(
+        UuidParameter.parse(bindingId, "binding_id"), requiredVersion(body), false);
+  }
+
+  /** 恢复被停用的生效配置。 */
+  @PostMapping("/settings/model-bindings/{binding_id}/reactivate")
+  public ModelBindingPurposeDto.ModelBindingDto reactivate(
+      @PathVariable("binding_id") String bindingId, @RequestBody Map<String, Object> body) {
+    return writes.setEnabled(
+        UuidParameter.parse(bindingId, "binding_id"), requiredVersion(body), true);
+  }
+
+  /** 请求体里的 {@code version}：必填且 ≥1，与 Python 的 {@code ModelProviderVersionRequest} 一致。 */
+  private static int requiredVersion(Map<String, Object> body) {
+    Object raw = body.get("version");
+    if (raw == null) {
+      throw new RequestValidation("missing", "body", "version", "Field required", null, null);
+    }
+    if (!(raw instanceof Integer) && !(raw instanceof Long)) {
+      throw new RequestValidation(
+          "int_type", "body", "version", "Input should be a valid integer", raw, null);
+    }
+    int version = ((Number) raw).intValue();
+    if (version < 1) {
+      throw new RequestValidation(
+          "greater_than_equal",
+          "body",
+          "version",
+          "Input should be greater than or equal to 1",
+          raw,
+          Map.of("ge", 1));
+    }
+    return version;
   }
 }
