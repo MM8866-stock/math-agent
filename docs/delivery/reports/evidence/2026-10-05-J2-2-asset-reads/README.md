@@ -21,3 +21,17 @@ tests 25  failures 0  errors 0  skipped 0
 **未在本次覆盖**：宿主安全打开能力本身（`SecureDirectoryStream` 在 macOS + OpenJDK 21 上不可用，
 当前退路是逐段 NOFOLLOW 校验 + 同句柄核验摘要，由 `AuthorizedAssetReader.mode()` 如实暴露）——
 这一条仍需用户裁决，见 J2-1 核查记录。
+
+## 追加：题目/试卷读取回归
+
+J2-2 第 1 项要求「回归题目/试卷列表、详情、来源、审计、编辑及标准 PDF/已有题图」。
+
+命令：`-Dit.test=QuestionQueriesIT,QuestionReadIT verify`（隔离 runtime `mathagent-test-8e652a3181e3`，已 `destroy`）
+
+```
+tests 13  failures 0  errors 0  skipped 0
+```
+
+两个类都是只读，可同夹具合跑。**必须单独跑的组**（会改共享状态，合跑会互相干扰）：
+`PaperEditIT`（改试卷）、`QuestionEditIT`（改题目）、`QuestionDeletionIT`（删题目）、
+`CandidateReviewIT` 与 `BatchReviewIT`（共用同一候选）。这是测试选择约束，不是缺陷。
