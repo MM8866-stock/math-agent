@@ -1,0 +1,35 @@
+{
+  "fixture_set": "stage2-delete-v1",
+  "created_at": "2026-01-01T00:00:00+00:00",
+  "import_batch": {"id": "60000000-0000-0000-0000-000000000401", "created_by": "00000000-0000-0000-0000-000000000002", "source": "local_upload"},
+  "papers": [
+    {"id": "20000000-0000-0000-0000-000000000401", "paper_title": "S2-07 可删试卷甲",
+     "job": {"id": "50000000-0000-0000-0000-000000000401", "status": "succeeded", "stage": "embedding"},
+     "question": {"id": "30000000-0000-0000-0000-000000000401", "stem_text": "甲题"},
+     "relation": {"id": "40000000-0000-0000-0000-000000000401", "source_order": 1, "linked_by_job": true},
+     "artifact": {"id": "70000000-0000-0000-0000-000000000401", "artifact_type": "mineru_image",
+                  "file_id": "10000000-0000-0000-0000-000000000401"}},
+    {"id": "20000000-0000-0000-0000-000000000402", "paper_title": "S2-07 被保留题引用试卷乙",
+     "job": {"id": "50000000-0000-0000-0000-000000000402", "status": "succeeded", "stage": "embedding"},
+     "question": {"id": "30000000-0000-0000-0000-000000000402", "stem_text": "乙题"},
+     "relation": {"id": "40000000-0000-0000-0000-000000000402", "source_order": 1, "linked_by_job": true},
+     "artifact": {"id": "70000000-0000-0000-0000-000000000402", "artifact_type": "mineru_image",
+                  "file_id": "10000000-0000-0000-0000-000000000402"}},
+    {"id": "20000000-0000-0000-0000-000000000403", "paper_title": "S2-07 可删试卷丙",
+     "job": {"id": "50000000-0000-0000-0000-000000000403", "status": "succeeded", "stage": "embedding"},
+     "question": {"id": "30000000-0000-0000-0000-000000000403", "stem_text": "丙题"},
+     "relation": {"id": "40000000-0000-0000-0000-000000000403", "source_order": 1, "linked_by_job": true},
+     "artifact": {"id": "70000000-0000-0000-0000-000000000403", "artifact_type": "mineru_image",
+                  "file_id": "10000000-0000-0000-0000-000000000403"}}
+  ],
+  "shared_question": {"id": "30000000-0000-0000-0000-000000000404", "stem_text": "共享题",
+                      "paper_ids": ["20000000-0000-0000-0000-000000000402",
+                                    "20000000-0000-0000-0000-000000000403"],
+                      "reference": {"id": "40000000-0000-0000-0000-000000000404",
+                                    "artifact_id": "70000000-0000-0000-0000-000000000402"}},
+  "image_files": [
+    {"id": "10000000-0000-0000-0000-000000000401", "storage_key": "uploads/del-a.png", "filename": "del-a.png", "png": {"width": 3, "height": 3, "rgb": [1, 1, 1]}},
+    {"id": "10000000-0000-0000-0000-000000000402", "storage_key": "uploads/del-b.png", "filename": "del-b.png", "png": {"width": 3, "height": 3, "rgb": [2, 2, 2]}},
+    {"id": "10000000-0000-0000-0000-000000000403", "storage_key": "uploads/del-c.png", "filename": "del-c.png", "png": {"width": 3, "height": 3, "rgb": [3, 3, 3]}}
+  ]
+}

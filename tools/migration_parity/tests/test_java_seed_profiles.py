@@ -214,6 +214,7 @@ class ProvisionProfileTests(unittest.TestCase):
         self.assertEqual(set(java_seed.PROFILES),
                          {'papers-v1', 'papers-read-v2', 'stage1-rpc-v1', 'questions-v1',
                           'stage2-edit-v1', 'stage2-policy-v1', 'stage2-assets-v1',
+                          'stage2-delete-v1',
                           'stage2-review-read-v1', 'stage2-review-quarantine-v1',
                           'stage2-review-unbound-v1',
                           'stage2-review-write-v1'})

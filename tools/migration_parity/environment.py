@@ -31,7 +31,7 @@ RESET_COMMANDS = (("down", "--volumes"), ("up", "-d", "--wait", "db", "redis"),
 _MAX_OUTPUT = 1024 * 1024
 # 非默认 fixture 集必须显式在容器内选择；默认集仍是 papers.json。
 SEED_PROFILES = ("papers-read-v2", "stage1-rpc-v1", "questions-v1", "stage2-edit-v1",
-                "stage2-policy-v1", "stage2-assets-v1",
+                "stage2-policy-v1", "stage2-assets-v1", "stage2-delete-v1",
                 "stage2-review-read-v1", "stage2-review-quarantine-v1",
                 "stage2-review-unbound-v1", "stage2-review-write-v1")
 # 每个已登记 fixture 集只接受这里逐字节等价的 suite 文件；同一前态的新契约版本并列登记，
@@ -42,6 +42,7 @@ REGISTERED_SUITES = {"papers-read-v2": ("stage1-read.json",),
                      "stage2-edit-v1": ("stage2-edit.json",),
                      "stage2-policy-v1": ("stage2-policy.json",),
                      "stage2-assets-v1": ("stage2-assets.json",),
+                     "stage2-delete-v1": (),
                      "stage2-review-read-v1": ("stage2-review-read.json",),
                      "stage2-review-quarantine-v1": ("stage2-review-quarantine.json",),
                      "stage2-review-unbound-v1": ("stage2-review-unbound.json",),

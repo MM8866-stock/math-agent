@@ -147,6 +147,9 @@ def seed(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') == 'stage2-assets-v1':
         from .assets_seed import seed as seed_assets
         return seed_assets(connection, storage, fixture)
+    if type(fixture) is dict and fixture.get('fixture_set') == 'stage2-delete-v1':
+        from .deletion_seed import seed as seed_deletion
+        return seed_deletion(connection, storage, fixture)
     file, papers, created = _fixture(fixture)
     created_file = None
     try:
@@ -232,6 +235,9 @@ def readback(connection, storage: Path, fixture: dict) -> dict:
     if type(fixture) is dict and fixture.get('fixture_set') == 'stage2-assets-v1':
         from .assets_seed import readback as readback_assets
         return readback_assets(connection, storage, fixture)
+    if type(fixture) is dict and fixture.get('fixture_set') == 'stage2-delete-v1':
+        from .deletion_seed import readback as readback_deletion
+        return readback_deletion(connection, storage, fixture)
     file_fixture, paper_fixtures, created = _fixture(fixture)
     pdf = build_pdf()
     expected_hash = hashlib.sha256(pdf).hexdigest()
