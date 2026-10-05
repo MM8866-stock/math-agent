@@ -741,14 +741,21 @@ class Stage2AssetsContractTests(unittest.TestCase):
         self.scope = self.scopes[self.PROFILE]
         self.fixture = json.loads((ROOT / "fixtures" / "stage2-assets.json").read_bytes())
 
-    def test_scope_registers_the_two_full_capability_ids(self) -> None:
-        """stage2-assets scope 登记 qfigures-01 与 reviews-12 两个完整能力 id。"""
+    def test_scope_registers_the_nine_full_capability_ids(self) -> None:
+        """stage2-assets scope 登记 S2-08 除 papers-03 外的九个完整能力 id。
+
+        papers-03 不在其中：它由阶段 1 的 `A-paper-pdf-001` 覆盖，按 S2-09「阶段 1 三 A 只计一次」
+        不重复登记；而本 suite 绑的是 `stage2-assets-v1`，那份夹具没有标准 PDF。
+        """
         self.assertEqual(self.scope["scope_id"], self.PROFILE)
         self.assertEqual(self.scope["suite"], "stage2-assets.json")
         self.assertEqual(self.scope["targets"], ["python"])
         self.assertIs(self.scope["claims_full_dual"], False)
         self.assertEqual(self.scope["case_ids"], [case["case_id"] for case in self.suite["cases"]])
-        self.assertEqual(sorted(self.scope["required_capabilities"]), ["qfigures-01", "reviews-12"])
+        self.assertEqual(
+            sorted(self.scope["required_capabilities"]),
+            ["imports-15", "imports-19", "imports-20", "imports-21", "imports-22",
+             "qfigures-01", "reviews-10", "reviews-11", "reviews-12"])
         self.assertEqual(self.suite["contract_revision"], self.PROFILE)
         self.assertEqual(self.suite["fixture_set"], self.PROFILE)
         self.assertEqual(self.suite["dependency_profile"], "none-v1")
@@ -783,6 +790,9 @@ class Stage2AssetsContractTests(unittest.TestCase):
             "A-question-figure-001": "assets/figure-a.png",
             "A-question-figure-002": "assets/figure-b.png",
             "A-candidate-figure-001": "uploads/figure-e.png",
+            "A-import-bundle-image-001": "uploads/asset-part.png",
+            "A-import-bundle-figure-001": "uploads/figure-bundle.png",
+            "A-candidate-source-part-001": "uploads/asset-part.png",
         }
         for case_id, key in expectations.items():
             with self.subTest(case_id=case_id):
@@ -816,7 +826,9 @@ class StageSummaryThresholdTests(unittest.TestCase):
         "stage2-review-write-v1": {"reviews-04", "reviews-05", "reviews-07", "reviews-08"},
         "stage2-policy-v1": {"settings-23", "settings-24", "settings-25"},
         # S2-07 的 parity scope 尚未建立；能力先记在这里，等 stage2-delete-v1 落地后转正。
-        "stage2-assets-v1": {"qfigures-01", "reviews-12"},
+        "stage2-assets-v1": {"qfigures-01", "reviews-10", "reviews-11", "reviews-12",
+                             "imports-15", "imports-19", "imports-20", "imports-21",
+                             "imports-22"},
     }
 
     # 已知会跨 scope 出现的能力。当前七组里没有跨组项，留空；一旦出现必须显式登记，
@@ -871,6 +883,6 @@ class StageSummaryThresholdTests(unittest.TestCase):
     def test_removing_a_capability_is_detected(self) -> None:
         """人为把某个能力从 scope 里拿掉，必须被前两个断言拦住。"""
         mutated = {scope: set(caps) for scope, caps in self.EXPECTED.items()}
-        mutated["stage2-assets-v1"].discard("reviews-12")
+        mutated["stage2-assets-v1"].discard("imports-22")
         self.assertNotEqual(mutated["stage2-assets-v1"],
                             set(self.scopes["stage2-assets-v1"]["required_capabilities"]))

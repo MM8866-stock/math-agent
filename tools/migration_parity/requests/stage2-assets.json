@@ -209,6 +209,383 @@
           }
         }
       ]
+    },
+    {
+      "case_id": "A-import-preview-001",
+      "unit": "A",
+      "capability_ids": [
+        "imports-15"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "imports-15: 逐题裁剪预览 PNG",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/imports/50000000-0000-0000-0000-000000000201/regions/q-crop-1/preview",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-import-bundle-pdf-001",
+      "unit": "A",
+      "capability_ids": [
+        "imports-19"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "imports-19: 逐题裁剪 PDF",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/imports/50000000-0000-0000-0000-000000000201/bundles/q-crop-1/pdf",
+            "query": {
+              "bundle_hash": "3dc1fae83314d3b4ceaa71347455835c3c4b08f3961101514dafb09077246d7a"
+            },
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 728,
+            "bytes_sha256": "0e19f722a6977bc8e30643fb88d45ddb85375a3327720c2210b3cafcc73ad9db",
+            "headers": {
+              "content-type": "application/pdf"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type",
+              "content-disposition"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-import-bundle-pdf-002",
+      "unit": "A",
+      "capability_ids": [
+        "imports-19"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "imports-19: 哈希命中不了任何材料包",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/imports/50000000-0000-0000-0000-000000000201/bundles/q-crop-1/pdf",
+            "query": {
+              "bundle_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            },
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT",
+              "$.error.message": "材料摘要与当前版本不一致"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-import-bundle-image-001",
+      "unit": "A",
+      "capability_ids": [
+        "imports-20"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "imports-20: 逐题裁剪图片 PNG",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/imports/50000000-0000-0000-0000-000000000201/bundles/q-crop-1/images/p0000000000000001",
+            "query": {
+              "bundle_hash": "3dc1fae83314d3b4ceaa71347455835c3c4b08f3961101514dafb09077246d7a"
+            },
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-import-bundle-figure-001",
+      "unit": "A",
+      "capability_ids": [
+        "imports-21"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "imports-21: 逐题配图（MIME 由字节魔数决定）",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/imports/50000000-0000-0000-0000-000000000201/bundles/q-crop-1/figures/f0000000000000001",
+            "query": {
+              "bundle_hash": "3dc1fae83314d3b4ceaa71347455835c3c4b08f3961101514dafb09077246d7a"
+            },
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "f7dc4ae46430f3309db2ee78c5f4ed10d1286eafe866ed945f13be022d4452bc",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-import-confirmed-figure-001",
+      "unit": "A",
+      "capability_ids": [
+        "imports-22"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "imports-22: 省略 bundle_hash 取当前确认版本",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/imports/50000000-0000-0000-0000-000000000201/question-source-bundles/q-crop-1/figures/f0000000000000001",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "f7dc4ae46430f3309db2ee78c5f4ed10d1286eafe866ed945f13be022d4452bc",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-candidate-source-pdf-001",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-10"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-10: 候选来源材料逐题 PDF",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/question-candidates/80000000-0000-0000-0000-000000000201/source-materials/pdf",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 728,
+            "bytes_sha256": "0e19f722a6977bc8e30643fb88d45ddb85375a3327720c2210b3cafcc73ad9db",
+            "headers": {
+              "content-type": "application/pdf"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type",
+              "content-disposition"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-candidate-source-part-001",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-11"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-11: 候选来源材料片段 PNG",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/question-candidates/80000000-0000-0000-0000-000000000201/source-materials/parts/p0000000000000001",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 200,
+            "bytes_length": 73,
+            "bytes_sha256": "eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41",
+            "headers": {
+              "content-type": "image/png"
+            }
+          },
+          "compare": {
+            "mode": "bytes",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "A-candidate-source-part-002",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-11"
+      ],
+      "coverage_class": "dual",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "description": "reviews-11: part_id 非法形状按 400",
+      "steps": [
+        {
+          "step_id": "request",
+          "request": {
+            "method": "GET",
+            "path": "/api/v1/question-candidates/80000000-0000-0000-0000-000000000201/source-materials/parts/bad$id",
+            "query": {},
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 400,
+            "json_paths": {
+              "$.error.code": "VALIDATION_ERROR",
+              "$.error.message": "Source part is invalid"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
     }
   ]
 }
