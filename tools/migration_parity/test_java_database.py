@@ -13,14 +13,14 @@ READ_ONLY = 'test_java_read'
 # 使两侧不一致时读回检查失败，而不是静默放宽。
 LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_controls',
                'processing_artifacts', 'review_policies', 'question_candidates',
-               'paper_questions')
+               'paper_questions', 'model_providers')
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
-                'import_jobs', 'papers', 'files', 'import_batches')
+                'import_jobs', 'papers', 'files', 'import_batches', 'model_providers')
 
 
 def _connect(name, user, password):
@@ -131,7 +131,7 @@ def _application(manifest, credentials):
             # question_candidates 现在有批量删除所需的 DELETE；仍必须拒绝 TRUNCATE。
             "TRUNCATE public.question_candidates",
             # import_batches 现在有删除空批次所需的 DELETE；改用仍未授权的表做探针。
-            "DELETE FROM public.model_providers WHERE false",
+            "DELETE FROM public.model_provider_models WHERE false",
             "TRUNCATE public.audit_events",
         )
         for statement in denials:

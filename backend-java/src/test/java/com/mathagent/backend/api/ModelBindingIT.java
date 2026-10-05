@@ -51,8 +51,8 @@ class ModelBindingIT {
     assertEquals("running", embedding.path("latest_rebuild").path("status").asText());
     assertEquals(0.4, embedding.path("latest_rebuild").path("progress").asDouble(), 1e-9);
     assertTrue(embedding.path("latest_rebuild").path("completed_at").isNull());
-    // 没有绑定的用途也要出现，且四个可空字段都是 null。
-    for (int index : new int[] {3, 4}) {
+    // 没有绑定的用途也要出现，且四个可空字段都是 null（逐题文本识别有一条草稿，见夹具）。
+    for (int index : new int[] {3}) {
       JsonNode empty = body.get(index);
       assertTrue(empty.path("active").isNull());
       assertTrue(empty.path("ready").isNull());

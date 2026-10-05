@@ -28,7 +28,7 @@ EMPTY_TABLES = ("embedding_rebuild_jobs", "model_bindings", "model_provider_mode
                 "model_provider_revisions", "model_providers")
 
 KEYS = {"fixture_set", "created_at", "owner_id", "unreadable_headers_hex", "providers",
-        "bindings", "rebuild", "revision"}
+        "bindings", "rebuild", "revisions"}
 PROVIDER_KEYS = {"id", "display_name", "provider_type", "api_base_url", "api_style", "headers",
                  "api_key", "api_key_mask", "is_enabled", "connection_status",
                  "last_connection_tested_at", "version", "created_at", "updated_at", "models"}
@@ -126,8 +126,11 @@ def checked(value) -> dict:
             raise ToolError("INVALID_FIXTURE")
     if type(value["rebuild"]) is not dict or set(value["rebuild"]) != REBUILD_KEYS:
         raise ToolError("INVALID_FIXTURE")
-    if type(value["revision"]) is not dict or set(value["revision"]) != REVISION_KEYS:
+    if type(value["revisions"]) is not list or len(value["revisions"]) != 2:
         raise ToolError("INVALID_FIXTURE")
+    for revision in value["revisions"]:
+        if type(revision) is not dict or set(revision) != REVISION_KEYS:
+            raise ToolError("INVALID_FIXTURE")
     for provider in value["providers"]:
         if type(provider) is not dict or set(provider) != PROVIDER_KEYS:
             raise ToolError("INVALID_FIXTURE")
@@ -207,15 +210,17 @@ def seed(connection, storage, value) -> dict:
                         model["source"], model["input_price_micros"],
                         model["output_price_micros"], _stamp(model["price_updated_at"]),
                         _stamp(model["created_at"]), _stamp(model["created_at"])))
-            first = value["providers"][0]
-            revision = value["revision"]
-            cursor.execute(REVISION_INSERT, (
-                revision["id"], revision["provider_id"], revision["provider_version"],
-                revision["provider_type"], revision["api_base_url"], revision["api_style"],
-                encrypt_headers(first["headers"], key),
-                json.dumps(revision["model_configs"]),
-                b"" if first["api_key"] is None else Fernet(key).encrypt(first["api_key"].encode()),
-                revision["api_key_mask"], owner, _stamp(revision["created_at"])))
+            # 每条 revision 复用它所挂提供方的密文：复合外键要求 (id, provider_id) 一致。
+            by_provider = {p["id"]: p for p in value["providers"]}
+            for revision in value["revisions"]:
+                source = by_provider[revision["provider_id"]]
+                cursor.execute(REVISION_INSERT, (
+                    revision["id"], revision["provider_id"], revision["provider_version"],
+                    revision["provider_type"], revision["api_base_url"], revision["api_style"],
+                    encrypt_headers(source["headers"] or {}, key),
+                    json.dumps(revision["model_configs"]),
+                    b"" if source["api_key"] is None else Fernet(key).encrypt(source["api_key"].encode()),
+                    revision["api_key_mask"], owner, _stamp(revision["created_at"])))
             for binding in value["bindings"]:
                 cursor.execute(BINDING_INSERT, (
                     binding["id"], binding["purpose"], binding["provider_id"],
@@ -265,12 +270,16 @@ def readback(connection, storage, value) -> dict:
         rebuilds = cursor.fetchall()
 
     declared = value["providers"]
-    revision = value["revision"]
-    if len(revisions) != 1 or revisions[0][:8] != (
-            revision["id"], revision["provider_id"], revision["provider_version"],
-            revision["provider_type"], revision["api_base_url"], revision["api_style"],
-            revision["model_configs"], revision["api_key_mask"]):
+    if len(revisions) != len(value["revisions"]):
         raise ToolError("INVALID_DATABASE_ROW")
+    revision_by_id = {row[0]: row for row in revisions}
+    for revision in value["revisions"]:
+        row = revision_by_id.get(revision["id"])
+        if row is None or row[1:8] != (
+                revision["provider_id"], revision["provider_version"],
+                revision["provider_type"], revision["api_base_url"], revision["api_style"],
+                revision["model_configs"], revision["api_key_mask"]):
+            raise ToolError("INVALID_DATABASE_ROW")
     if len(bindings) != len(value["bindings"]) or len(rebuilds) != 1:
         raise ToolError("INVALID_DATABASE_ROW")
     by_id = {row[0]: row for row in bindings}

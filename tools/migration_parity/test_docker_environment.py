@@ -214,7 +214,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE test_java IN SCHEMA public GRANT SELECT ON TAB
 # PostgreSQL 的 `SELECT … FOR UPDATE` 需要目标表的 UPDATE 权限，因此这些表都必须有 UPDATE。
 APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_controls',
                            'processing_artifacts', 'review_policies', 'question_candidates',
-                           'paper_questions')
+                           'paper_questions', 'model_providers')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
@@ -222,7 +222,7 @@ APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'revi
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
-                'import_jobs', 'papers', 'files', 'import_batches')
+                'import_jobs', 'papers', 'files', 'import_batches', 'model_providers')
 
 
 def _grant_application_lock(docker, state):

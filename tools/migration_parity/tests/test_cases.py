@@ -827,7 +827,7 @@ class StageSummaryThresholdTests(unittest.TestCase):
         "stage2-review-write-v1": {"reviews-02", "reviews-04", "reviews-05", "reviews-07",
                                    "reviews-08"},
         "stage2-policy-v1": {"settings-23", "settings-24", "settings-25"},
-        "stage2-models-v1": {"settings-14"},
+        "stage2-models-v1": {"settings-14", "settings-22"},
         "stage2-models-bindings-v1": {"settings-01"},
         # S2-07 的 parity scope 尚未建立；能力先记在这里，等 stage2-delete-v1 落地后转正。
         "stage2-assets-v1": {"qfigures-01", "reviews-10", "reviews-11", "reviews-12",

@@ -6,6 +6,7 @@ import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.ModelBindingService;
 import com.mathagent.backend.application.ModelProviderService;
+import com.mathagent.backend.application.ModelProviderWriteService;
 import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
@@ -364,6 +365,40 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> modelProviderAdminRequired() {
     return ResponseEntity.status(HttpStatus.FORBIDDEN)
         .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
+  }
+
+  /** 非管理员访问模型提供方写入口：与 Python require_admin 同码同消息。 */
+  @ExceptionHandler(ModelProviderWriteService.AdminRequired.class)
+  ResponseEntity<Map<String, Object>> modelProviderWriteAdminRequired() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
+  }
+
+  /** 模型提供方不存在：与 Python 的 RESOURCE_NOT_FOUND 同码同消息。 */
+  @ExceptionHandler(ModelProviderWriteService.ProviderNotFound.class)
+  ResponseEntity<Map<String, Object>> modelProviderNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Model provider not found", null));
+  }
+
+  /** 模型提供方版本不符：details 带当前版本，与 Python 同形。 */
+  @ExceptionHandler(ModelProviderWriteService.ProviderVersionConflict.class)
+  ResponseEntity<Map<String, Object>> modelProviderVersionConflict(
+      ModelProviderWriteService.ProviderVersionConflict ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Model provider version conflict",
+                Map.of("current_version", ex.currentVersion())));
+  }
+
+  /** 删除被业务状态挡住：消息由异常带出，只有「仍被绑定引用」才带 details。 */
+  @ExceptionHandler(ModelProviderWriteService.ProviderDeleteBlocked.class)
+  ResponseEntity<Map<String, Object>> modelProviderDeleteBlocked(
+      ModelProviderWriteService.ProviderDeleteBlocked ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ErrorResponses.body("VERSION_CONFLICT", ex.getMessage(), ex.details()));
   }
 
   /** 非管理员访问模型绑定入口：与 Python require_admin 同码同消息。 */

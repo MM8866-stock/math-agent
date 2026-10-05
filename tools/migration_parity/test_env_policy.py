@@ -46,7 +46,8 @@ PAPER_DELETION_IT = frozenset({'PaperDeletionIT'})
 # J2-3 组卷网候选写路径用独立前态：zjw_questions 材料包与 zjw_question_image 片段产物。
 ZJW_REVIEW_IT = frozenset({'ZjwCandidateReviewIT'})
 # J3-1 模型提供方列表：请求头密文用运行时 Fernet 密钥现算，含一个解不开的兜底样本。
-MODEL_PROVIDER_IT = frozenset({'ModelProviderIT', 'ModelBindingIT'})
+MODEL_PROVIDER_IT = frozenset(
+    {'ModelProviderIT', 'ModelBindingIT', 'ModelProviderDeleteIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
                 | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT | PAPER_DELETION_IT | ZJW_REVIEW_IT | MODEL_PROVIDER_IT)

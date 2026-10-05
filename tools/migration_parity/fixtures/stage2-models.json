@@ -109,7 +109,7 @@
       "api_style": "chat_completions",
       "headers": null,
       "api_key": null,
-      "is_enabled": true,
+      "is_enabled": false,
       "connection_status": "failed",
       "last_connection_tested_at": "2026-10-03T12:00:00+00:00",
       "version": 2,
@@ -221,6 +221,20 @@
       "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
       "created_at": "2026-09-03T00:00:00+00:00",
       "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000606",
+      "purpose": "question_extract_text",
+      "config_version": 1,
+      "status": "draft",
+      "model_name": "fixture-legacy",
+      "parameters": {},
+      "is_enabled": false,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000002",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000002",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
     }
   ],
   "rebuild": {
@@ -239,15 +253,28 @@
     "completed_at": null,
     "created_at": "2026-09-03T00:00:00+00:00"
   },
-  "revision": {
-    "id": "5d000000-0000-0000-0000-000000000001",
-    "provider_id": "5a000000-0000-0000-0000-000000000001",
-    "provider_version": 3,
-    "provider_type": "openai",
-    "api_base_url": "https://api-a.example.invalid/v1",
-    "api_style": "chat_completions",
-    "model_configs": [],
-    "api_key_mask": "****0001",
-    "created_at": "2026-09-01T00:00:00+00:00"
-  }
+  "revisions": [
+    {
+      "id": "5d000000-0000-0000-0000-000000000001",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_version": 3,
+      "provider_type": "openai",
+      "api_base_url": "https://api-a.example.invalid/v1",
+      "api_style": "chat_completions",
+      "model_configs": [],
+      "api_key_mask": "****0001",
+      "created_at": "2026-09-01T00:00:00+00:00"
+    },
+    {
+      "id": "5d000000-0000-0000-0000-000000000002",
+      "provider_id": "5a000000-0000-0000-0000-000000000002",
+      "provider_version": 1,
+      "provider_type": "anthropic",
+      "api_base_url": "https://api-b.example.invalid",
+      "api_style": "messages",
+      "model_configs": [],
+      "api_key_mask": "****",
+      "created_at": "2026-09-01T00:00:00+00:00"
+    }
+  ]
 }

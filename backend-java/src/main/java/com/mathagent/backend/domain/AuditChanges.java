@@ -11,9 +11,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * 审计 changes 负载的规范化，对照 Python {@code app/services/audit.py} 的 {@code _sanitize_mapping}。
@@ -37,6 +41,29 @@ public final class AuditChanges {
    *
    * <p>键按字典序输出、超长字符串摘要化；对象键的最终顺序由 PostgreSQL jsonb 规范化，因此这里只需保证内容一致。
    */
+  /**
+   * 对照 Python {@code build_changes}：逐字段比较，只保留变化的项，每项是 {@code {old, new}}。
+   *
+   * <p>字段按字典序排列，缺失的一侧记 null —— Python 用 {@code _MISSING} 哨兵区分「缺失」与「显式 null」， 但落到输出上两者都是
+   * null，因此这里不区分。
+   */
+  public static Map<String, Object> diff(Map<String, Object> old, Map<String, Object> updated) {
+    Set<String> fields = new TreeSet<>();
+    if (old != null) fields.addAll(old.keySet());
+    if (updated != null) fields.addAll(updated.keySet());
+    Map<String, Object> changes = new LinkedHashMap<>();
+    for (String field : fields) {
+      Object oldValue = old == null ? null : old.get(field);
+      Object newValue = updated == null ? null : updated.get(field);
+      if (Objects.equals(oldValue, newValue)) continue;
+      Map<String, Object> change = new LinkedHashMap<>();
+      change.put("old", oldValue);
+      change.put("new", newValue);
+      changes.put(field, change);
+    }
+    return changes;
+  }
+
   public static String encode(Map<String, Object> changes) {
     try {
       return JSON.writeValueAsString(sanitize(JSON.valueToTree(changes), 0));

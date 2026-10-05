@@ -15,7 +15,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -137,26 +136,10 @@ public class ReviewPolicyService {
   }
 
   /** 对照 Python {@code build_changes}：逐字段给出 old/new，未变化的不出现，缺失一侧为 null。 */
+  /** 审计变更集：与其它 settings 入口共用 {@link AuditChanges#diff}，不留第二份实现。 */
   private static Map<String, Object> buildChanges(
       Map<String, Object> old, Map<String, Object> updated) {
-    Map<String, Object> changes = new LinkedHashMap<>();
-    for (String field : new java.util.TreeSet<>(union(old, updated))) {
-      Object oldValue = old == null ? null : old.get(field);
-      Object newValue = updated == null ? null : updated.get(field);
-      if (java.util.Objects.equals(oldValue, newValue)) continue;
-      Map<String, Object> change = new LinkedHashMap<>();
-      change.put("old", oldValue);
-      change.put("new", newValue);
-      changes.put(field, change);
-    }
-    return changes;
-  }
-
-  private static Set<String> union(Map<String, Object> old, Map<String, Object> updated) {
-    Set<String> fields = new java.util.LinkedHashSet<>();
-    if (old != null) fields.addAll(old.keySet());
-    if (updated != null) fields.addAll(updated.keySet());
-    return fields;
+    return AuditChanges.diff(old, updated);
   }
 
   /** 把策略值转成 Python {@code _policy_values} 的形状：布尔原样、比例取 float。 */

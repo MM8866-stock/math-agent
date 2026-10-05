@@ -5,67 +5,287 @@
   "dependency_profile": "none-v1",
   "cases": [
     {
-      "case_id": "C-model-providers-001", "unit": "C", "capability_ids": ["settings-14"], "coverage_class": "dual", "description": "settings-14: 管理员列出提供方，含请求头名称/掩码、模型价格与排序", "isolation": "fresh_fixture", "limitations": [],
-      "request": {"method": "GET", "path": "/api/v1/settings/model-providers", "query": {}, "headers": {"Accept": "application/json"}, "identity": "admin"},
-      "expect": {"status": 200, "assertions": [{"path": "$", "op": "length", "value": 3}], "json_paths": {
-        "$[0].id": "5a000000-0000-0000-0000-000000000001",
-        "$[0].name": "对齐样本-甲",
-        "$[0].api_style": "chat_completions",
-        "$[0].enabled": true,
-        "$[0].has_api_key": true,
-        "$[0].key_mask": "****0001",
-        "$[0].connection_status": "ok",
-        "$[0].last_connection_tested_at": "2026-10-01T08:30:00Z",
-        "$[0].version": 3,
-        "$[0].header_names": ["Authorization", "X-Api-Version"],
-        "$[0].header_masks.Authorization": "****",
-        "$[0].header_masks.X-Api-Version": "****",
-        "$[0].models[0].id": "gpt-fixture-4o",
-        "$[0].models[0].alias": "fixture-chat",
-        "$[0].models[0].thinking_levels": ["off", "low", "high"],
-        "$[0].models[0].supports_images": true,
-        "$[0].models[0].supports_documents": null,
-        "$[0].models[0].source": "remote",
-        "$[0].models[0].input_price": "1.5000",
-        "$[0].models[0].output_price": "123.456789",
-        "$[0].models[0].price_updated_at": "2026-10-02T00:00:00Z",
-        "$[0].models[1].id": "gpt-fixture-mini",
-        "$[0].models[1].alias": null,
-        "$[0].models[1].thinking_levels": ["off"],
-        "$[0].models[1].default_thinking_level": "off",
-        "$[0].models[1].supports_images": null,
-        "$[0].models[1].input_price": null,
-        "$[0].models[1].price_updated_at": null,
-        "$[1].id": "5a000000-0000-0000-0000-000000000002",
-        "$[1].name": "对齐样本-乙",
-        "$[1].enabled": false,
-        "$[1].has_api_key": false,
-        "$[1].key_mask": "****",
-        "$[1].connection_status": null,
-        "$[1].last_connection_tested_at": null,
-        "$[1].header_names": ["X-备注"],
-        "$[1].models": [],
-        "$[2].id": "5a000000-0000-0000-0000-000000000003",
-        "$[2].name": "对齐样本-丙",
-        "$[2].has_api_key": false,
-        "$[2].header_names": [],
-        "$[2].header_masks": {},
-        "$[2].models[0].id": "embed-fixture-v3",
-        "$[2].models[0].supports_chat": false,
-        "$[2].models[0].supports_embeddings": true,
-        "$[2].models[0].source": "legacy",
-        "$[2].models[0].input_price": "0.000001",
-        "$[2].models[0].output_price": "1000.0000",
-        "$[2].models[0].default_thinking_level": "off",
-        "$[2].created_at": "2026-09-02T00:00:00Z"
-      }},
-      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+      "case_id": "C-model-providers-001",
+      "unit": "C",
+      "capability_ids": [
+        "settings-14"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-14: 管理员列出提供方，含请求头名称/掩码、模型价格与排序",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/settings/model-providers",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin"
+      },
+      "expect": {
+        "status": 200,
+        "assertions": [
+          {
+            "path": "$",
+            "op": "length",
+            "value": 3
+          }
+        ],
+        "json_paths": {
+          "$[0].id": "5a000000-0000-0000-0000-000000000001",
+          "$[0].name": "对齐样本-甲",
+          "$[0].api_style": "chat_completions",
+          "$[0].enabled": true,
+          "$[0].has_api_key": true,
+          "$[0].key_mask": "****0001",
+          "$[0].connection_status": "ok",
+          "$[0].last_connection_tested_at": "2026-10-01T08:30:00Z",
+          "$[0].version": 3,
+          "$[0].header_names": [
+            "Authorization",
+            "X-Api-Version"
+          ],
+          "$[0].header_masks.Authorization": "****",
+          "$[0].header_masks.X-Api-Version": "****",
+          "$[0].models[0].id": "gpt-fixture-4o",
+          "$[0].models[0].alias": "fixture-chat",
+          "$[0].models[0].thinking_levels": [
+            "off",
+            "low",
+            "high"
+          ],
+          "$[0].models[0].supports_images": true,
+          "$[0].models[0].supports_documents": null,
+          "$[0].models[0].source": "remote",
+          "$[0].models[0].input_price": "1.5000",
+          "$[0].models[0].output_price": "123.456789",
+          "$[0].models[0].price_updated_at": "2026-10-02T00:00:00Z",
+          "$[0].models[1].id": "gpt-fixture-mini",
+          "$[0].models[1].alias": null,
+          "$[0].models[1].thinking_levels": [
+            "off"
+          ],
+          "$[0].models[1].default_thinking_level": "off",
+          "$[0].models[1].supports_images": null,
+          "$[0].models[1].input_price": null,
+          "$[0].models[1].price_updated_at": null,
+          "$[1].id": "5a000000-0000-0000-0000-000000000002",
+          "$[1].name": "对齐样本-乙",
+          "$[1].enabled": false,
+          "$[1].has_api_key": false,
+          "$[1].key_mask": "****",
+          "$[1].connection_status": null,
+          "$[1].last_connection_tested_at": null,
+          "$[1].header_names": [
+            "X-备注"
+          ],
+          "$[1].models": [],
+          "$[2].id": "5a000000-0000-0000-0000-000000000003",
+          "$[2].name": "对齐样本-丙",
+          "$[2].has_api_key": false,
+          "$[2].header_names": [],
+          "$[2].header_masks": {},
+          "$[2].models[0].id": "embed-fixture-v3",
+          "$[2].models[0].supports_chat": false,
+          "$[2].models[0].supports_embeddings": true,
+          "$[2].models[0].source": "legacy",
+          "$[2].models[0].input_price": "0.000001",
+          "$[2].models[0].output_price": "1000.0000",
+          "$[2].models[0].default_thinking_level": "off",
+          "$[2].created_at": "2026-09-02T00:00:00Z"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
     },
     {
-      "case_id": "C-model-providers-002", "unit": "C", "capability_ids": ["settings-14"], "coverage_class": "dual", "description": "settings-14: 普通用户列出提供方被拒绝，且响应不含任何密钥材料", "isolation": "fresh_fixture", "limitations": [],
-      "request": {"method": "GET", "path": "/api/v1/settings/model-providers", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
-      "expect": {"status": 403, "json_paths": {"$.error.code": "PERMISSION_DENIED", "$.error.message": "Administrator permission required"}},
-      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+      "case_id": "C-model-providers-002",
+      "unit": "C",
+      "capability_ids": [
+        "settings-14"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-14: 普通用户列出提供方被拒绝，且响应不含任何密钥材料",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/settings/model-providers",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 403,
+        "json_paths": {
+          "$.error.code": "PERMISSION_DENIED",
+          "$.error.message": "Administrator permission required"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "C-model-providers-003",
+      "unit": "C",
+      "capability_ids": [
+        "settings-22"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-22: 启用中的提供方不可删除，必须先停用",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-000000000001",
+        "query": {
+          "version": 3
+        },
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin"
+      },
+      "expect": {
+        "status": 409,
+        "json_paths": {
+          "$.error.code": "VERSION_CONFLICT",
+          "$.error.message": "Model provider must be disabled before deletion"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "C-model-providers-004",
+      "unit": "C",
+      "capability_ids": [
+        "settings-22"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-22: 停用但仍有绑定引用的提供方不可删除，details 带用途",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-000000000002",
+        "query": {
+          "version": 1
+        },
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin"
+      },
+      "expect": {
+        "status": 409,
+        "json_paths": {
+          "$.error.code": "VERSION_CONFLICT",
+          "$.error.message": "Model provider still has model bindings",
+          "$.error.details.affected_purposes[0]": "question_extract_text"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "C-model-providers-005",
+      "unit": "C",
+      "capability_ids": [
+        "settings-22"
+      ],
+      "coverage_class": "dual",
+      "description": "settings-22: 陈旧 version 带出当前版本，未知 id 为 404",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "steps": [
+        {
+          "step_id": "stale",
+          "request": {
+            "method": "DELETE",
+            "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-000000000001",
+            "query": {
+              "version": 99
+            },
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 409,
+            "json_paths": {
+              "$.error.code": "VERSION_CONFLICT",
+              "$.error.message": "Model provider version conflict",
+              "$.error.details.current_version": 3
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        },
+        {
+          "step_id": "unknown",
+          "request": {
+            "method": "DELETE",
+            "path": "/api/v1/settings/model-providers/5a000000-0000-0000-0000-00000000dead",
+            "query": {
+              "version": 1
+            },
+            "headers": {
+              "Accept": "application/json"
+            },
+            "identity": "admin"
+          },
+          "expect": {
+            "status": 404,
+            "json_paths": {
+              "$.error.code": "RESOURCE_NOT_FOUND",
+              "$.error.message": "Model provider not found"
+            }
+          },
+          "compare": {
+            "mode": "json",
+            "header_names": [
+              "content-type"
+            ],
+            "ignore_paths": [],
+            "allow_extra_paths": []
+          }
+        }
+      ]
     }
   ]
 }
