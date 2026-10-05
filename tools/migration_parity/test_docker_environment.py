@@ -5,6 +5,7 @@ compose down. The v3 envelope journals exact physical objects and build identity
 operations remain fail-closed for inspected recovery, never auto-expire a lease.
 """
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -385,8 +386,23 @@ def _zjw_review_seeder(docker, state, credentials):
         json.dumps({'password': credentials['java']['password']}).encode()))
 
 
+def _model_seeder(docker, state, credentials):
+    """J3-1 模型提供方样本：请求头密文按容器里注入的 Fernet 密钥现算。"""
+    code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
+            "import psycopg2;from tools.migration_parity import model_seed;"
+            "password=json.load(sys.stdin)['password'];"
+            "fixture=model_seed.fixture();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "model_seed.seed(c,Path('/test-storage'),fixture);c.close();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "print(json.dumps(model_seed.readback(c,Path('/test-storage'),fixture)));c.close()")
+    return json.loads(docker.call(
+        ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+        json.dumps({'password': credentials['java']['password']}).encode()))
+
+
 # 夹具集合到 owner 种子的精确映射；没有映射的集合不会被任何 IT 选择带到。
-SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questions-v1'),
+SEEDS = {'papers-read-v2': _seed_java, 'stage2-models-v1': _model_seeder, 'questions-v1': _question_seeder('questions-v1'),
          'stage2-edit-v1': _question_seeder('stage2-edit-v1'),
          'stage2-assets-v1': _assets_seeder,
          'stage2-delete-v1': _deletion_seeder,
@@ -399,7 +415,7 @@ SEEDS = {'papers-read-v2': _seed_java, 'questions-v1': _question_seeder('questio
          'stage2-review-write-v1': _review_seeder('stage2-review-write-v1')}
 
 
-FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'questions-v1': 'questions_seed',
+FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'stage2-models-v1': 'model_seed', 'questions-v1': 'questions_seed',
                    'stage2-edit-v1': 'questions_seed',
                    'stage2-assets-v1': 'assets_seed',
                    'stage2-delete-v1': 'deletion_seed',
@@ -442,7 +458,7 @@ import json, sys
 sys.path.insert(0, '/workspace')
 from pathlib import Path
 import psycopg2
-from tools.migration_parity import policy_seed, questions_seed, review_seed
+from tools.migration_parity import model_seed, policy_seed, questions_seed, review_seed
 password = json.load(sys.stdin)['password']
 connection = psycopg2.connect(host='pg', dbname='questionbank_java_test', user='test_java', password=password)
 connection.autocommit = True
@@ -451,7 +467,7 @@ with connection.cursor() as cursor:
     assert cursor.fetchone() == ('questionbank_java_test', 'test_java')
     tables = list(dict.fromkeys(questions_seed.EMPTY_TABLES + questions_seed.SIDE_EFFECT_TABLES
                                 + review_seed.EMPTY_TABLES + review_seed.SIDE_EFFECT_TABLES
-                                + policy_seed.EMPTY_TABLES))
+                                + policy_seed.EMPTY_TABLES + model_seed.EMPTY_TABLES))
     cursor.execute('TRUNCATE TABLE ' + ', '.join(tables) + ' RESTART IDENTITY CASCADE')
     cursor.execute(review_seed.RESET_CONTROLS_SQL)
 connection.close()
@@ -519,6 +535,9 @@ def create(runtime, profile):
         # JWT 密钥是本次运行的应用签名密钥（Java 应用、IT 与两个参考进程必须互认），
         # 因此四个账号共享同一个值；只有数据库口令按账号区分。
         jwt = secrets.token_hex(32)
+        # 模型密钥加密键：Python 与 Java 必须同值。不同值不会报错，只会让请求头
+        # 一侧解得开、另一侧解不开，把真实分歧伪装成「夹具没数据」。
+        model_secret_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('ascii')
         credentials = {slot: dict(run_id=run_id, username='test_' + slot,
                                  password=secrets.token_hex(24), jwt_secret=jwt)
                        for slot in ('python', 'java')}
@@ -555,6 +574,7 @@ def create(runtime, profile):
                 # 而 Docker 的 --tmpfs 默认带 noexec，会让 protoc 无法执行。仅本容器内放开 exec。
                 options += ['--user', '10001:10001', '--read-only', '--cap-drop', 'ALL',
                             '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=512m']
+                options += ['-e', 'MODEL_SECRET_ENCRYPTION_KEY=' + model_secret_key]
             _create_object(docker, state, fd, slot, [*options, images[slot]], image=images[slot],
                 secret_env={'POSTGRES_PASSWORD': secrets.token_hex(32)} if slot == 'pg' else None)
             docker.call(['start', state['bindings'][slot]['id']])

@@ -4,6 +4,7 @@ package com.mathagent.backend.api;
 import com.mathagent.backend.application.AssetAccessService;
 import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
+import com.mathagent.backend.application.ModelProviderService;
 import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
@@ -353,6 +354,13 @@ public class ApiErrors {
   /** 非管理员访问管理员入口：与 Python require_admin 同码同消息。 */
   @ExceptionHandler(ReviewPolicyService.AdminRequired.class)
   ResponseEntity<Map<String, Object>> adminRequired() {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
+  }
+
+  /** 非管理员访问模型提供方入口：与 Python require_admin 同码同消息。 */
+  @ExceptionHandler(ModelProviderService.AdminRequired.class)
+  ResponseEntity<Map<String, Object>> modelProviderAdminRequired() {
     return ResponseEntity.status(HttpStatus.FORBIDDEN)
         .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
   }

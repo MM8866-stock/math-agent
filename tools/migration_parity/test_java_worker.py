@@ -14,6 +14,10 @@ ROOT = Path('/workspace')
 # 报告副本落在 java 容器自己的 tmpfs 上：不导出到宿主、不含日志或凭据。
 REPORT_COPY = Path('/tmp/java-it-reports')
 
+# 宿主注入的模型密钥加密键。main() 会清空环境以防宿主配置泄漏，所以只能在导入时先取出。
+# Python 参考进程与应用必须用同一把：不同值不会报错，只会让请求头一侧解得开、另一侧解不开。
+MODEL_SECRET_ENCRYPTION_KEY = os.environ.get('MODEL_SECRET_ENCRYPTION_KEY', '')
+
 
 def fetch(url):
     # No host proxy, redirects or unbounded response bodies.
@@ -125,8 +129,11 @@ def execute(request):
     result = dict(build_readback=build, artifact=actual, database=database)
     if runner == 'cleanup-preflight':
         return result  # Read-only cleanup never starts application/reference/IT.
+    # 缺键就拒绝启动：宁可报错，也不产出「两边都解不开」的假绿灯。
+    require(MODEL_SECRET_ENCRYPTION_KEY.strip())
     env = dict(PATH='/opt/java/openjdk/bin:/usr/share/maven/bin:/usr/local/bin:/usr/bin:/bin',
-               JAVA_HOME='/opt/java/openjdk', HOME='/tmp', TMPDIR='/tmp')
+               JAVA_HOME='/opt/java/openjdk', HOME='/tmp', TMPDIR='/tmp',
+               MODEL_SECRET_ENCRYPTION_KEY=MODEL_SECRET_ENCRYPTION_KEY)
     expected = dict(language='java', build_sha=actual['build_sha'], jar_sha256=actual['jar_sha256'],
                     schema_head=database['schema_head'], role='candidate', auth_bypass=False)
     processes = []

@@ -150,6 +150,7 @@ class JavaRpcServiceFenceTests(unittest.TestCase):
     APP_PASSWORD = 'c' * 64
     DB_PASSWORD = 'f' * 64
     SECRET = 'b' * 64
+    FERNET_KEY = 'g' * 43 + '='
     CMD = ['java', '-jar', '/workspace/backend-java/target/backend-java-0.1.0-SNAPSHOT.jar',
            '--server.address=0.0.0.0', '--server.port=18001', '--isolated.identity.enabled=true']
 
@@ -161,7 +162,7 @@ class JavaRpcServiceFenceTests(unittest.TestCase):
         self.credentials = {'PARITY_PROJECT': 'mathagent-parity-' + '0' * 12, 'PARITY_ENV_ID': '1' * 24,
                             'PARITY_IMAGE': 'mathagent-parity-java:' + '1' * 24, 'PARITY_DB_PASSWORD': self.DB_PASSWORD,
                             'PARITY_READ_PASSWORD': self.READ_PASSWORD, 'PARITY_APP_PASSWORD': self.APP_PASSWORD,
-                            'PARITY_JWT_SECRET': self.SECRET, 'PARITY_FERNET_KEY': 'g' * 43 + '='}
+                            'PARITY_JWT_SECRET': self.SECRET, 'PARITY_FERNET_KEY': self.FERNET_KEY}
         self.write_env(self.credentials)
         self.state = {'image_id': self.IMAGE, 'env_file': str(self.env_file)}
         self.resources = self._resources()
@@ -193,7 +194,8 @@ class JavaRpcServiceFenceTests(unittest.TestCase):
                              'PARITY_READ_PASSWORD=' + self.READ_PASSWORD,
                              'JWT_SECRET=' + self.SECRET,
                              'PYTHONPATH=/workspace:/workspace/backend',
-                             'PYTHON_RPC_TARGET=python-rpc:18002']),
+                             'PYTHON_RPC_TARGET=python-rpc:18002',
+                             'MODEL_SECRET_ENCRYPTION_KEY=' + self.FERNET_KEY]),
             'db': dict(image=self.PINNED, networks=('default',), ports={}, cmd=[], env=[],
                        mounts=[_mount('db_data', '/var/lib/postgresql/data', True)]),
             'redis': dict(image=self.PINNED, networks=('default',), ports={}, cmd=[], env=[],

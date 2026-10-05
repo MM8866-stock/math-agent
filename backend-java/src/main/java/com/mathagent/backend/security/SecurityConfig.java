@@ -105,6 +105,10 @@ public class SecurityConfig {
                     .requestMatchers(
                         "/api/v1/settings/review-policy", "/api/v1/settings/review-policy/**")
                     .authenticated()
+                    // 模型提供方：入口只要求已认证，管理员判定在服务层，理由同上。
+                    // 路径带 settings 前缀 —— settings router 的 prefix 是 /settings，不是裸 /model-providers。
+                    .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-providers")
+                    .authenticated()
                     .anyRequest()
                     .denyAll())
         .exceptionHandling(

@@ -56,7 +56,8 @@ class CaseCatalogTests(unittest.TestCase):
                           "stage2-query-v1", "stage2-edit-v1", "stage2-policy-v1",
                           "stage2-review-read-v1",
                           "stage2-review-quarantine-v1", "stage2-review-unbound-v1",
-                          "stage2-review-write-v1", "stage2-assets-v1"})
+                          "stage2-review-write-v1", "stage2-assets-v1",
+                          "stage2-models-v1"})
         scope = scopes["python-smoke-v1"]
         self.assertEqual(scope["scope_id"], "python-smoke-v1")
         self.assertEqual(scope["targets"], ["python"])
@@ -804,7 +805,7 @@ class Stage2AssetsContractTests(unittest.TestCase):
 
 
 class StageSummaryThresholdTests(unittest.TestCase):
-    """S2-09.2：阶段汇总门槛 —— 七组 stage2 scope 的能力 ID 不重复、不缺失。
+    """S2-09.2：阶段汇总门槛 —— 各组 stage2 scope 的能力 ID 不重复、不缺失。
 
     这是**静态覆盖**门槛，不是事务证明：`reviews-02` 的全批回滚由 BatchReviewIT 的 DB 断言负责，
     静态测试不能代替。同理，本测试只保证「能力 ID 被登记且不重复」，不保证对应 case 真的跑过。
@@ -817,7 +818,7 @@ class StageSummaryThresholdTests(unittest.TestCase):
         "paper-detail": "/api/v1/papers/{paper_id}",
     }
 
-    # 七组 stage2 scope 各自登记的能力 ID。刻意写成显式清单：增删能力而不更新这里必须失败。
+    # 各组 stage2 scope 各自登记的能力 ID。刻意写成显式清单：增删能力而不更新这里必须失败。
     EXPECTED = {
         "stage2-query-v1": {"papers-05", "papers-06", "papers-07", "questions-01",
                             "questions-02", "questions-04", "questions-08"},
@@ -826,13 +827,14 @@ class StageSummaryThresholdTests(unittest.TestCase):
         "stage2-review-write-v1": {"reviews-02", "reviews-04", "reviews-05", "reviews-07",
                                    "reviews-08"},
         "stage2-policy-v1": {"settings-23", "settings-24", "settings-25"},
+        "stage2-models-v1": {"settings-14"},
         # S2-07 的 parity scope 尚未建立；能力先记在这里，等 stage2-delete-v1 落地后转正。
         "stage2-assets-v1": {"qfigures-01", "reviews-10", "reviews-11", "reviews-12",
                              "imports-15", "imports-19", "imports-20", "imports-21",
                              "imports-22"},
     }
 
-    # 已知会跨 scope 出现的能力。当前七组里没有跨组项，留空；一旦出现必须显式登记，
+    # 已知会跨 scope 出现的能力。当前各组里没有跨组项，留空；一旦出现必须显式登记，
     # 否则 test_no_capability_is_claimed_by_two_scopes 会失败。
     SHARED = set()
 

@@ -59,7 +59,8 @@ RPC_CMD = ['python', '-m', 'tools.migration_parity.rpc_service']
 APP_USER = 'parity_java_app'
 READ_USER = 'parity_java_read'
 API_ENV_KEYS = {'JAVA_DATABASE_URL', 'JAVA_DATABASE_USER', 'JAVA_DATABASE_PASSWORD', 'PARITY_READ_PASSWORD',
-                'JWT_SECRET', 'PYTHONPATH', 'PYTHON_RPC_TARGET'}
+                'JWT_SECRET', 'PYTHONPATH', 'PYTHON_RPC_TARGET',
+                'MODEL_SECRET_ENCRYPTION_KEY'}
 RPC_ENV_KEYS = {'ENV', 'AUTH_BYPASS_FOR_TEST', 'JWT_ALGORITHM', 'JWT_SECRET',
                 'DATABASE_URL_ASYNC', 'DATABASE_URL_SYNC', 'PYTHONPATH'}
 # 镜像自身 ENV 会出现在 Config.Env 中，不属于 compose 注入面。

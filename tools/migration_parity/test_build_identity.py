@@ -29,11 +29,13 @@ FIXED = ('backend/requirements-dev.txt', 'backend/alembic.ini', 'backend/pytest.
          'tools/migration_parity/fixtures/stage2-review-write.json',
          'tools/migration_parity/fixtures/stage2-review-read.json',
          'tools/migration_parity/fixtures/stage2-review-quarantine.json',
-         'tools/migration_parity/fixtures/stage2-review-unbound.json')
+         'tools/migration_parity/fixtures/stage2-review-unbound.json',
+         'tools/migration_parity/fixtures/stage2-models.json')
 FIXED += ('contracts/python_capabilities/v1/python_capabilities.proto',
           'backend/tests/rpc_fixtures/stage1_presence.json')
 JAVA_RESOURCES = ('backend-java/src/main/resources/application.yml',
-                  'backend-java/src/test/resources/contracts/stage1-http.json')
+                  'backend-java/src/test/resources/contracts/stage1-http.json',
+                  'backend-java/src/test/resources/fernet-vectors.json')
 
 MAX_FILE = 4 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
