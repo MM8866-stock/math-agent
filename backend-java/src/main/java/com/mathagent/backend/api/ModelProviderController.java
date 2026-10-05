@@ -9,6 +9,7 @@ import com.mathagent.backend.application.ModelProviderWriteService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,6 +44,16 @@ public class ModelProviderController {
   @GetMapping("/settings/model-providers")
   public List<ModelProviderDto> list() {
     return providers.list();
+  }
+
+  /**
+   * 新建提供方。
+   *
+   * <p>校验失败按 FastAPI 的 422 字段级形状返回；出站地址被 SSRF 守卫拒绝则是 400 {@code VALIDATION_ERROR} —— 两条路径的码不同，不能合并。
+   */
+  @PostMapping("/settings/model-providers")
+  public ResponseEntity<ModelProviderDto> create(@RequestBody Map<String, Object> body) {
+    return ResponseEntity.status(HttpStatus.CREATED).body(writes.create(body));
   }
 
   /**

@@ -18,7 +18,7 @@ LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_con
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings',
-                'model_provider_revisions')
+                'model_provider_revisions', 'model_providers', 'model_provider_models')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',
@@ -123,11 +123,14 @@ def _application(manifest, credentials):
             # 上面的权限矩阵已逐表断言 INSERT 恰好只出现在 APPL INSERT 表上。
         # 被拒绝的写操作必须由服务器 ACL 以 42501 拒绝，而不是客户端 DSN 白名单。
         denials = (
-            # questions 现在有批准路径所需的 INSERT；仍必须拒绝未授权表的写入。
-            "INSERT INTO public.model_providers (id, display_name, provider_type, api_base_url,"
-            " api_style, is_enabled, version, created_at, updated_at) VALUES"
-            " (gen_random_uuid(),'x','openai','https://example.invalid','chat_completions',true,1,"
-            "now(),now())",
+            # model_providers/model_provider_models 现在有创建路径所需的 INSERT；
+            # 仍必须拒绝未授权表的写入。
+            "INSERT INTO public.model_bindings (id, purpose, provider_id, provider_revision_id,"
+            " model_name, parameters, embedding_version, embedding_namespace_state, config_version,"
+            " is_enabled, status, vector_storage_state, created_by, updated_by, created_at,"
+            " updated_at) VALUES (gen_random_uuid(),'question_split',gen_random_uuid(),"
+            " gen_random_uuid(),'x','{}','v','trusted',1,true,'draft','available',gen_random_uuid(),"
+            " gen_random_uuid(),now(),now())",
             # questions 现在有正式题删除所需的 DELETE；仍必须拒绝未授权表的删除。
             "DELETE FROM public.model_bindings WHERE false",
             # question_candidates 现在有批量删除所需的 DELETE；仍必须拒绝 TRUNCATE。

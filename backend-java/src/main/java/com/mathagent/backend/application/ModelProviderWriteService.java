@@ -7,6 +7,9 @@ package com.mathagent.backend.application;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mathagent.backend.api.ModelProviderDto;
 import com.mathagent.backend.domain.AuditChanges;
+import com.mathagent.backend.domain.ModelProviderWriteSupport;
+import com.mathagent.backend.domain.ProviderCreateInput;
+import com.mathagent.backend.integration.outbound.ProviderTargetResolver;
 import com.mathagent.backend.persistence.ModelProviderWriteQueries;
 import com.mathagent.backend.security.JwtIdentity;
 import com.mathagent.backend.security.ModelSecretCipher;
@@ -37,13 +40,153 @@ public class ModelProviderWriteService {
   private final ModelProviderWriteQueries writes;
   private final ModelProviderService providers;
   private final ModelSecretCipher secrets;
+  private final ProviderTargetResolver targets;
 
-  /** 注入写路径、读投影与密钥解密（后者用于停用时顺带轮换）。 */
+  /** 注入写路径、读投影、密钥加解密与出站地址准入。 */
   public ModelProviderWriteService(
-      ModelProviderWriteQueries writes, ModelProviderService providers, ModelSecretCipher secrets) {
+      ModelProviderWriteQueries writes,
+      ModelProviderService providers,
+      ModelSecretCipher secrets,
+      ProviderTargetResolver targets) {
     this.writes = writes;
     this.providers = providers;
     this.secrets = secrets;
+    this.targets = targets;
+  }
+
+  /**
+   * 新建提供方：地址准入 → 名称唯一 → 落库 → revision 快照 → 审计。
+   *
+   * <p>顺序不能换：**出站地址准入在写库之前**。地址不合法就一行都不落，不能先写后校验。
+   */
+  @Transactional
+  public ModelProviderDto create(Map<String, Object> body) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ProviderCreateInput.Valid input = ProviderCreateInput.parse(body);
+    targets.resolvePublic(input.apiUrl());
+    if (writes.nameExists(input.name(), null)) throw new ProviderNameConflict();
+
+    // 请求头与密钥一律用当前密钥加密；请求头按 key 排序后再序列化，与 Python 的 _encrypt_headers 同形。
+    byte[] headers = secrets.encrypt(serializeHeaders(input.headers()));
+    byte[] apiKey = secrets.encrypt(input.apiKey());
+    String keyMask = ModelSecretCipher.maskSecret(input.apiKey());
+    UUID providerId =
+        writes.insertProvider(
+            input.name(),
+            input.providerType(),
+            input.apiUrl(),
+            input.apiStyle(),
+            headers,
+            apiKey,
+            keyMask,
+            input.enabled(),
+            identity.userId());
+    List<ProviderCreateInput.Model> models = input.models();
+    // 旧版便捷入口：只给 model_name 时落成一条 legacy 向量模型（服务商本身不存模型）。
+    if (models.isEmpty() && input.modelName() != null) {
+      models =
+          List.of(
+              new ProviderCreateInput.Model(
+                  input.modelName(),
+                  input.modelName(),
+                  null,
+                  8192,
+                  4096,
+                  List.of("off"),
+                  "off",
+                  false,
+                  false,
+                  true,
+                  null,
+                  null,
+                  false,
+                  false,
+                  true,
+                  false,
+                  null,
+                  ModelProviderWriteSupport.LEGACY_SOURCE));
+    }
+    for (ProviderCreateInput.Model model : models) insertModel(providerId, model);
+
+    ModelProviderDto projected = providers.project(providerId);
+    writes.insertRevision(
+        providerId,
+        projected.version(),
+        input.providerType(),
+        input.apiUrl(),
+        input.apiStyle(),
+        headers,
+        modelConfigsJson(projected),
+        apiKey,
+        keyMask,
+        identity.userId());
+    Map<String, Object> changes =
+        new LinkedHashMap<>(AuditChanges.diff(Map.of(), auditableValues(projected)));
+    changes.put("key_replaced", true);
+    changes.put("key_mask", keyMask);
+    changes.put("model_count", models.size());
+    writes.appendAudit(
+        "model_provider.created",
+        providerId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(changes));
+    return projected;
+  }
+
+  /** 单个模型配置落库；thinking_levels 与 capabilities 以 JSON 文本写进 jsonb 列。 */
+  private void insertModel(UUID providerId, ProviderCreateInput.Model model) {
+    writes.insertModel(
+        providerId,
+        model.id(),
+        model.displayName(),
+        model.alias(),
+        model.contextWindow(),
+        model.maxOutputTokens(),
+        writeJson(model.thinkingLevels()),
+        model.defaultThinkingLevel(),
+        model.supportsReasoning(),
+        model.supportsChat(),
+        model.supportsEmbeddings(),
+        model.supportsImages(),
+        model.supportsDocuments(),
+        model.supportsTools(),
+        model.supportsStructuredOutput(),
+        model.supportsTemperature(),
+        model.availableForSubagents(),
+        model.capabilities() == null ? "{}" : model.capabilities().toString(),
+        model.source());
+  }
+
+  /** 审计用的可读字段，取自投影后的响应（版本、开关与状态都在里面）。 */
+  private static Map<String, Object> auditableValues(ModelProviderDto projected) {
+    Map<String, Object> values = new LinkedHashMap<>();
+    values.put("name", projected.name());
+    values.put("provider_type", projected.providerType());
+    values.put("api_url", projected.apiUrl());
+    values.put("api_style", projected.apiStyle());
+    values.put("enabled", projected.enabled());
+    values.put("connection_status", projected.connectionStatus());
+    return values;
+  }
+
+  /** 请求头按 key 排序后序列化；空表也要写成 {@code {}}，不能留空密文。 */
+  private static String serializeHeaders(Map<String, String> headers) {
+    try {
+      return JSON.writeValueAsString(new java.util.TreeMap<>(headers));
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      throw new IllegalStateException("provider headers are not serializable", error);
+    }
+  }
+
+  /** 任意可序列化值转 JSON 文本；用于 jsonb 列。 */
+  private static String writeJson(Object value) {
+    try {
+      return JSON.writeValueAsString(value);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      throw new IllegalStateException("value is not serializable", error);
+    }
   }
 
   /** 删除提供方；启用中或仍被绑定引用时拒绝。 */
@@ -180,6 +323,9 @@ public class ModelProviderWriteService {
 
   /** 非管理员访问管理员入口。 */
   public static final class AdminRequired extends RuntimeException {}
+
+  /** 显示名或模型 id 已被占用：与 Python 的 {@code VERSION_CONFLICT} 同码同消息。 */
+  public static final class ProviderNameConflict extends RuntimeException {}
 
   /** 提供方不存在：与 Python 的 {@code RESOURCE_NOT_FOUND} 同码同消息。 */
   public static final class ProviderNotFound extends RuntimeException {}

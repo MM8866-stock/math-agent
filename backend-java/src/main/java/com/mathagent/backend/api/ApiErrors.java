@@ -15,7 +15,9 @@ import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
 import com.mathagent.backend.application.ReviewPolicyService;
 import com.mathagent.backend.application.ReviewQueryService;
+import com.mathagent.backend.domain.ProviderCreateInput;
 import com.mathagent.backend.domain.QuestionFigures;
+import com.mathagent.backend.integration.outbound.ProviderTargets;
 import com.mathagent.backend.integration.python.RpcFailure;
 import com.mathagent.backend.security.InvalidTokenException;
 import java.util.List;
@@ -372,6 +374,30 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> modelProviderWriteAdminRequired() {
     return ResponseEntity.status(HttpStatus.FORBIDDEN)
         .body(ErrorResponses.body("PERMISSION_DENIED", "Administrator permission required", null));
+  }
+
+  /** 新建/更新请求体校验失败：沿用 FastAPI 的 422 detail 形状。 */
+  @ExceptionHandler(ProviderCreateInput.Invalid.class)
+  ResponseEntity<Map<String, Object>> providerInputInvalid(ProviderCreateInput.Invalid ex) {
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .body(Map.of("detail", ex.detail()));
+  }
+
+  /** 出站地址被 SSRF 守卫拒绝：与 Python 的 VALIDATION_ERROR 同码同消息。 */
+  @ExceptionHandler(ProviderTargets.Rejected.class)
+  ResponseEntity<Map<String, Object>> providerTargetRejected() {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(
+            ErrorResponses.body("VALIDATION_ERROR", "Model provider target is not allowed", null));
+  }
+
+  /** 提供方名称或模型 id 已被占用。 */
+  @ExceptionHandler(ModelProviderWriteService.ProviderNameConflict.class)
+  ResponseEntity<Map<String, Object>> providerNameConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT", "Model provider name or model id already exists", null));
   }
 
   /** 模型提供方不存在：与 Python 的 RESOURCE_NOT_FOUND 同码同消息。 */

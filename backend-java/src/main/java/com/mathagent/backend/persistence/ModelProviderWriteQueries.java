@@ -93,6 +93,104 @@ public class ModelProviderWriteQueries {
     return purposes;
   }
 
+  /** 该显示名是否已被占用；{@code excluding} 非空时排除自己（更新路径用）。 */
+  public boolean nameExists(String displayName, UUID excluding) {
+    Query query =
+        em.createNativeQuery(
+            excluding == null
+                ? "SELECT id FROM model_providers WHERE display_name = :name LIMIT 1"
+                : "SELECT id FROM model_providers WHERE display_name = :name AND id <> :excluding"
+                    + " LIMIT 1");
+    query.setParameter("name", displayName);
+    if (excluding != null) query.setParameter("excluding", excluding);
+    return !query.getResultList().isEmpty();
+  }
+
+  /** 新建提供方，返回生成的 id；唯一约束冲突由数据库兜底。 */
+  public UUID insertProvider(
+      String displayName,
+      String providerType,
+      String apiBaseUrl,
+      String apiStyle,
+      byte[] headersCiphertext,
+      byte[] apiKeyCiphertext,
+      String apiKeyMask,
+      boolean enabled,
+      UUID actorId) {
+    Query query =
+        em.createNativeQuery(
+            "INSERT INTO model_providers (id, display_name, provider_type, api_base_url, api_style,"
+                + " headers_ciphertext, api_key_ciphertext, api_key_mask, is_enabled, version,"
+                + " created_by, updated_by, created_at, updated_at)"
+                + " VALUES (gen_random_uuid(), :name, :providerType, :apiBaseUrl, :apiStyle, :headers,"
+                + " :apiKey, :apiKeyMask, :enabled, 1, :actorId, :actorId, now(), now())"
+                + " RETURNING id");
+    query.setParameter("name", displayName);
+    query.setParameter("providerType", providerType);
+    query.setParameter("apiBaseUrl", apiBaseUrl);
+    query.setParameter("apiStyle", apiStyle);
+    query.setParameter("headers", headersCiphertext);
+    query.setParameter("apiKey", apiKeyCiphertext);
+    query.setParameter("apiKeyMask", apiKeyMask);
+    query.setParameter("enabled", enabled);
+    query.setParameter("actorId", actorId);
+    return (UUID) query.getSingleResult();
+  }
+
+  /** 追加一条提供方模型配置，对照 Python {@code _model_from_input}。 */
+  public void insertModel(
+      UUID providerId,
+      String modelId,
+      String displayName,
+      String alias,
+      int contextWindow,
+      int maxOutputTokens,
+      String thinkingLevelsJson,
+      String defaultThinkingLevel,
+      boolean supportsReasoning,
+      boolean supportsChat,
+      boolean supportsEmbeddings,
+      Boolean supportsImages,
+      Boolean supportsDocuments,
+      boolean supportsTools,
+      boolean supportsStructuredOutput,
+      boolean supportsTemperature,
+      boolean availableForSubagents,
+      String capabilitiesJson,
+      String source) {
+    Query query =
+        em.createNativeQuery(
+            "INSERT INTO model_provider_models (id, provider_id, model_id, display_name, alias,"
+                + " context_window, max_output_tokens, thinking_levels, default_thinking_level,"
+                + " supports_reasoning, supports_chat, supports_embeddings, supports_images,"
+                + " supports_documents, supports_tools, supports_structured_output,"
+                + " supports_temperature, available_for_subagents, capabilities, source, is_configured)"
+                + " VALUES (gen_random_uuid(), :providerId, :modelId, :displayName, :alias,"
+                + " :contextWindow, :maxOutputTokens, CAST(:levels AS jsonb), :defaultLevel,"
+                + " :reasoning, :chat, :embeddings, :images, :documents, :tools, :structured,"
+                + " :temperature, :subagents, CAST(:capabilities AS jsonb), :source, true)");
+    query.setParameter("providerId", providerId);
+    query.setParameter("modelId", modelId);
+    query.setParameter("displayName", displayName);
+    query.setParameter("alias", alias);
+    query.setParameter("contextWindow", contextWindow);
+    query.setParameter("maxOutputTokens", maxOutputTokens);
+    query.setParameter("levels", thinkingLevelsJson);
+    query.setParameter("defaultLevel", defaultThinkingLevel);
+    query.setParameter("reasoning", supportsReasoning);
+    query.setParameter("chat", supportsChat);
+    query.setParameter("embeddings", supportsEmbeddings);
+    query.setParameter("images", supportsImages);
+    query.setParameter("documents", supportsDocuments);
+    query.setParameter("tools", supportsTools);
+    query.setParameter("structured", supportsStructuredOutput);
+    query.setParameter("temperature", supportsTemperature);
+    query.setParameter("subagents", availableForSubagents);
+    query.setParameter("capabilities", capabilitiesJson);
+    query.setParameter("source", source);
+    query.executeUpdate();
+  }
+
   /** 停用：置 is_enabled=false 并递增版本（Python 的 version_id_col 会自动 +1）。 */
   public void disable(UUID providerId, UUID updatedBy) {
     Query query =
