@@ -43,9 +43,11 @@ CANDIDATE_FIGURE_IT = frozenset({'AssetCandidateFigureIT'})
 ASSET_BUNDLE_IT = frozenset({'AssetBundleIT'})
 # S2-07 试卷删除用独立前态：三张试卷，乙的产物被共享题引用。
 PAPER_DELETION_IT = frozenset({'PaperDeletionIT'})
+# J2-3 组卷网候选写路径用独立前态：zjw_questions 材料包与 zjw_question_image 片段产物。
+ZJW_REVIEW_IT = frozenset({'ZjwCandidateReviewIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
-                | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT | PAPER_DELETION_IT)
+                | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT | PAPER_DELETION_IT | ZJW_REVIEW_IT)
 # rpc-it 只随 postgres-it 同启，且只允许选择这两个真实 RPC 集成类。
 RPC_IT = frozenset({'PythonCapabilitiesIT', 'RpcAuthIT'})
 JAVA_TESTS = POSTGRES_IT | RPC_IT
@@ -53,6 +55,7 @@ JAVA_TESTS = POSTGRES_IT | RPC_IT
 FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT | ASSET_IT},
             **{name: 'stage2-assets-v1' for name in ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT},
             **{name: 'stage2-delete-v1' for name in PAPER_DELETION_IT},
+            **{name: 'stage2-zjw-review-v1' for name in ZJW_REVIEW_IT},
             **{name: 'questions-v1' for name in QUESTION_IT},
             **{name: 'questions-v1' for name in EDIT_IT},
             **{name: 'stage2-edit-v1' for name in QUESTION_EDIT_IT},
@@ -67,6 +70,7 @@ PROFILE_OF_FIXTURE = {'papers-read-v2': 'backend-tests', 'questions-v1': 'backen
                       'stage2-edit-v1': 'backend-tests',
                       'stage2-assets-v1': 'backend-tests',
                       'stage2-delete-v1': 'backend-tests',
+                      'stage2-zjw-review-v1': 'backend-tests',
                       'stage2-policy-v1': 'backend-tests',
                       'stage2-review-write-v1': 'backend-tests',
                       'stage1-rpc-v1': 'rpc-tests', 'stage2-review-read-v1': 'backend-tests',

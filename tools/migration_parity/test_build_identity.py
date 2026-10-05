@@ -24,6 +24,7 @@ FIXED = ('backend/requirements-dev.txt', 'backend/alembic.ini', 'backend/pytest.
          'tools/migration_parity/fixtures/stage2-edit.json',
          'tools/migration_parity/fixtures/stage2-assets.json',
          'tools/migration_parity/fixtures/stage2-delete.json',
+         'tools/migration_parity/fixtures/stage2-zjw-review.json',
          'tools/migration_parity/fixtures/stage2-policy.json',
          'tools/migration_parity/fixtures/stage2-review-write.json',
          'tools/migration_parity/fixtures/stage2-review-read.json',
