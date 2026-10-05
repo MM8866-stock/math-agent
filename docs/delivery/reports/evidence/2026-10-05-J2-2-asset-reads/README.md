@@ -35,3 +35,15 @@ tests 13  failures 0  errors 0  skipped 0
 两个类都是只读，可同夹具合跑。**必须单独跑的组**（会改共享状态，合跑会互相干扰）：
 `PaperEditIT`（改试卷）、`QuestionEditIT`（改题目）、`QuestionDeletionIT`（删题目）、
 `CandidateReviewIT` 与 `BatchReviewIT`（共用同一候选）。这是测试选择约束，不是缺陷。
+
+## 追加：知识点/难度字段不丢失（J2-2 第 1 项）
+
+静态核对（无需运行时）：
+
+- `QuestionEntity` 映射了 `knowledge_points`、`difficulty_score`、`difficulty_label`
+  （`QuestionEntity.java:76/80/83`）；
+- `QuestionDto.Item` 与 `QuestionDto.Detail` 都带 `difficultyScore`/`difficultyLabel`
+  （`QuestionDto.java:71-72`、`89-90`），`Detail` 另带 `knowledgePoints`（`:101`）。
+
+因此这两个既有字段在 Java 读投影里没有丢失。**运行时的字段值一致性**由
+`QuestionReadIT`（9 项，本次 13/13 的一部分）覆盖。
