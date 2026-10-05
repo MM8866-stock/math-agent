@@ -111,22 +111,25 @@ def _validate(value: dict) -> None:
             files[_uuid(item["id"])] = item
         artifacts = {}
         for item in value["artifacts"]:
-            if set(item) != {"id", "file", "artifact_type", "artifact_version", "stage", "metadata"}:
+            if set(item) - {"checksum"} != {"id", "file", "artifact_type", "artifact_version",
+                                            "stage", "metadata"}:
                 raise ValueError
             if not item["id"].startswith("70000000-") or _uuid(item["file"]) not in files:
                 raise ValueError
             if item["artifact_type"] not in {"mineru_image", "question_figure"}:
                 raise ValueError
             if item["artifact_type"] == "question_figure":
+                # 只要求来源类型合法；其余元数据与 checksum 正是要被拒绝路径覆盖的变量，
+                # 校验器不能把它们当成必填而把反例夹具挡在门外。
                 metadata = item["metadata"]
                 if (type(metadata) is not dict
-                        or metadata.get("derived_from") not in {"confirmed_part_png", "zjw_content_asset"}
-                        or not metadata.get("source_part_id")
-                        or not metadata.get("bundle_hash")
-                        or not metadata.get("question_key")):
+                        or metadata.get("derived_from") not in {"confirmed_part_png", "zjw_content_asset"}):
+                    raise ValueError
+                if "checksum" in item and (type(item["checksum"]) is not str
+                                           or len(item["checksum"]) != 64):
                     raise ValueError
             artifacts[_uuid(item["id"])] = item
-        if len(artifacts) != 2:
+        if len(artifacts) != 4:
             raise ValueError
         referenced = []
         for item in value["figure_references"]:
@@ -218,7 +221,12 @@ def seed(connection, storage: Path, value) -> dict:
                 cursor.execute(FILE_INSERT, (item["id"], item["storage_key"], item["filename"],
                                              len(raw), digest, CREATED))
             for artifact in fixture_value["artifacts"]:
-                checksum = digests[artifact["file"]] if artifact["artifact_type"] == "question_figure" else None
+                if artifact["artifact_type"] == "question_figure":
+                    # 夹具显式给出 checksum 时照用（用于覆盖「与 files.sha256 不符」的拒绝路径），
+                    # 否则按实际字节算出，保证成功路径真的对得上。
+                    checksum = artifact.get("checksum", digests[artifact["file"]])
+                else:
+                    checksum = None
                 metadata = artifact["metadata"]
                 cursor.execute(ARTIFACT_INSERT, (
                     artifact["id"], job["id"], artifact["file"], artifact["stage"],

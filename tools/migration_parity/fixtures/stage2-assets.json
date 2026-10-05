@@ -62,13 +62,57 @@
       "id": "10000000-0000-0000-0000-000000000201",
       "storage_key": "assets/figure-a.png",
       "filename": "原图甲.png",
-      "png": {"width": 3, "height": 2, "rgb": [10, 20, 30]}
+      "png": {
+        "width": 3,
+        "height": 2,
+        "rgb": [
+          10,
+          20,
+          30
+        ]
+      }
     },
     {
       "id": "10000000-0000-0000-0000-000000000202",
       "storage_key": "assets/figure-b.png",
       "filename": "figure-b.png",
-      "png": {"width": 2, "height": 4, "rgb": [200, 100, 50]}
+      "png": {
+        "width": 2,
+        "height": 4,
+        "rgb": [
+          200,
+          100,
+          50
+        ]
+      }
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000203",
+      "storage_key": "assets/figure-c.png",
+      "filename": "figure-c.png",
+      "png": {
+        "width": 5,
+        "height": 5,
+        "rgb": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000204",
+      "storage_key": "assets/figure-d.png",
+      "filename": "figure-d.png",
+      "png": {
+        "width": 4,
+        "height": 1,
+        "rgb": [
+          9,
+          8,
+          7
+        ]
+      }
     }
   ],
   "artifacts": [
@@ -92,6 +136,32 @@
         "bundle_hash": "abababababababababababababababababababababababababababababababab",
         "question_key": "q1"
       }
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000203",
+      "file": "10000000-0000-0000-0000-000000000203",
+      "artifact_type": "question_figure",
+      "artifact_version": "2",
+      "stage": "cropping_questions",
+      "metadata": {
+        "derived_from": "confirmed_part_png",
+        "source_part_id": "part-2",
+        "question_key": "q1"
+      }
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000204",
+      "file": "10000000-0000-0000-0000-000000000204",
+      "artifact_type": "question_figure",
+      "artifact_version": "3",
+      "stage": "cropping_questions",
+      "checksum": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "metadata": {
+        "derived_from": "zjw_content_asset",
+        "source_part_id": "part-3",
+        "bundle_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "question_key": "q1"
+      }
     }
   ],
   "figure_references": [
@@ -108,6 +178,20 @@
       "artifact_id": "70000000-0000-0000-0000-000000000202",
       "path": "assets/figure-b.png",
       "role": "solution"
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000201",
+      "position": 2,
+      "artifact_id": "70000000-0000-0000-0000-000000000203",
+      "path": "assets/figure-c.png",
+      "role": null
+    },
+    {
+      "question_id": "30000000-0000-0000-0000-000000000201",
+      "position": 3,
+      "artifact_id": "70000000-0000-0000-0000-000000000204",
+      "path": "assets/figure-d.png",
+      "role": null
     }
   ]
 }

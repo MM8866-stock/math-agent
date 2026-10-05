@@ -57,8 +57,23 @@ accept-ranges 与 body sha256 与 Python 逐项相同（文件名是中文，走
 | 夹具 | `stage2-assets-v1` |
 | 读取模式 | `NOFOLLOW_WALK`（宿主 macOS 不提供 `SecureDirectoryStream`） |
 
-## 未覆盖
+## 覆盖补充（同日第二轮）
 
-`question_figure` 分支只覆盖了「来源元数据齐备且摘要一致」的成功路径。**来源不齐备、`checksum` 与
-`files.sha256` 不符、实读字节被篡改、超过 8 MiB** 这四条 409 路径还没有夹具覆盖，属于本切片的已知缺口，
-需在后续扩展 `stage2-assets-v1` 时补上。
+第一轮只覆盖了成功路径，随后扩展 `stage2-assets-v1` 补上两条 409 拒绝路径：
+
+- `70000000-…-0203`：`question_figure` 的来源元数据缺 `bundle_hash`；
+- `70000000-…-0204`：`checksum` 与 `files.sha256` 不符（夹具显式给出错误的 64 位十六进制）。
+
+命令同上，退出码 0，**6/6 绿灯**（`s208c-green-run.json`、`s208c-green-failsafe.xml`）。
+
+**这两条没有红灯**：被覆盖的行为在上一轮提交里已经实现，只是当时没有夹具能触达。因此本轮是覆盖补齐而不是
+新实现，没有可取的业务红灯 —— 如实记录，不把「实现早已存在」包装成「先红后绿」。
+
+扩展夹具时又修掉一个夹具缺陷：`processing_artifacts` 对 `(import_job_id, artifact_type,
+artifact_version)` 有唯一约束，新产物必须分配不同版本号。同样识别为夹具错误、未计入红灯。
+
+## 仍未覆盖
+
+**实读字节被篡改**与**超过 8 MiB** 两条 409 路径还没有夹具：前者要求 `files.sha256` 与磁盘字节不一致，
+而 `assets_seed.readback` 目前强制两者相等；后者需要一份真正超过 8 MiB 的图片字节。两条都留给后续扩展
+`stage2-assets-v1` 时处理。

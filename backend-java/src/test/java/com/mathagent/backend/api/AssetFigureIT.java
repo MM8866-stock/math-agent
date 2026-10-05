@@ -31,6 +31,12 @@ class AssetFigureIT {
 
   private static final String ABSENT = "70000000-0000-0000-0000-0000000002ff";
 
+  /** 来源元数据缺 bundle_hash 的 question_figure 产物。 */
+  private static final String FIGURE_MISSING_SOURCE = "70000000-0000-0000-0000-000000000203";
+
+  /** checksum 与 files.sha256 不符的 question_figure 产物。 */
+  private static final String FIGURE_BAD_CHECKSUM = "70000000-0000-0000-0000-000000000204";
+
   private final IsolatedHttp http = new IsolatedHttp();
 
   @Test
@@ -78,6 +84,25 @@ class AssetFigureIT {
     var body = http.both(path(WITH_FIGURES, ABSENT), IsolatedHttp.CREATOR, "user", 404);
     assertEquals("RESOURCE_NOT_FOUND", body.path("error").path("code").asText());
     assertEquals("Question figure not found", body.path("error").path("message").asText());
+  }
+
+  @Test
+  void figureWithIncompleteSourceMetadataIs409() throws Exception {
+    // 来源元数据缺 bundle_hash：连字节都不该读，直接按校验失败拒绝。
+    var body =
+        http.both(path(WITH_FIGURES, FIGURE_MISSING_SOURCE), IsolatedHttp.CREATOR, "user", 409);
+    assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
+    assertEquals(
+        "Question figure verification failed", body.path("error").path("message").asText());
+  }
+
+  @Test
+  void figureWhoseChecksumDiffersFromTheFileIs409() throws Exception {
+    var body =
+        http.both(path(WITH_FIGURES, FIGURE_BAD_CHECKSUM), IsolatedHttp.CREATOR, "user", 409);
+    assertEquals("VERSION_CONFLICT", body.path("error").path("code").asText());
+    assertEquals(
+        "Question figure verification failed", body.path("error").path("message").asText());
   }
 
   private HttpResponse<byte[]> get(int port, String questionId, String artifactId)
