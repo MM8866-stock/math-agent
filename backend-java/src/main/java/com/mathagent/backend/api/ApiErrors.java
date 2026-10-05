@@ -1,6 +1,7 @@
 /** 模块职责：Java 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ApiErrors.java）。 */
 package com.mathagent.backend.api;
 
+import com.mathagent.backend.application.AssetAccessService;
 import com.mathagent.backend.application.BatchReviewService;
 import com.mathagent.backend.application.CandidateReviewService;
 import com.mathagent.backend.application.PaperEditService;
@@ -19,6 +20,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /** 全局异常映射：把应用异常统一翻译为与 Python 入口一致的错误响应。 */
 @RestControllerAdvice
@@ -28,6 +30,30 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> notFound() {
     return ResponseEntity.status(HttpStatus.NOT_FOUND)
         .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Paper not found", null));
+  }
+
+  /** 标准 PDF 不可用（未关联、文件行缺失或路径越界）：与 Python 同码同消息。 */
+  @ExceptionHandler(AssetAccessService.StandardPdfNotFound.class)
+  ResponseEntity<Map<String, Object>> standardPdfNotFound() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Paper standard PDF not found", null));
+  }
+
+  /** 资产字节与授权时记录的不一致：与 Python 的版本冲突同码。 */
+  @ExceptionHandler(AssetAccessService.VersionConflict.class)
+  ResponseEntity<Map<String, Object>> assetVersionConflict() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT", "Asset content does not match the expected version", null));
+  }
+
+  /** 平台不具备安全打开能力：失败关闭，返回 503 而不是用普通读取顶上。 */
+  @ExceptionHandler(AssetAccessService.StorageUnavailable.class)
+  ResponseEntity<Map<String, Object>> storageUnavailable() {
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .body(
+            ErrorResponses.body("STORAGE_UNAVAILABLE", "Secure storage access unavailable", null));
   }
 
   /** 试卷版本冲突：与 Python assert_version 的码与消息一致。 */
@@ -244,6 +270,16 @@ public class ApiErrors {
   @ExceptionHandler(RequestValidation.class)
   ResponseEntity<Map<String, Object>> validation(RequestValidation ex) {
     return ResponseEntity.unprocessableEntity().body(Map.of("detail", ex.detail()));
+  }
+
+  /**
+   * 未匹配任何路由：FastAPI 对未知路径回 404 与 {@code {"detail": "Not Found"}}。
+   *
+   * <p>不映射的话会落到下面的兜底处理器变成 500 —— 未知路径在 Python 侧是 404，不是服务器错误。
+   */
+  @ExceptionHandler(NoResourceFoundException.class)
+  ResponseEntity<Map<String, Object>> unmatchedRoute() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("detail", "Not Found"));
   }
 
   /** 兜底处理：任何未单独映射的异常都返回不泄露内部细节的 500。 */

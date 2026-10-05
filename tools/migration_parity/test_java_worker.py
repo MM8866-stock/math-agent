@@ -140,7 +140,7 @@ def execute(request):
                 application_env = dict(env, JAVA_DATABASE_URL='jdbc:postgresql://pg:5432/questionbank_java_test',
                     JAVA_DATABASE_USER='test_java_app', JAVA_DATABASE_PASSWORD=application['password'],
                     JWT_SECRET=credentials['jwt_secret'], ISOLATED_IDENTITY_ENABLED='true', SERVER_ADDRESS='0.0.0.0',
-                    PYTHON_RPC_TARGET='127.0.0.1:18004')
+                    PYTHON_RPC_TARGET='127.0.0.1:18004', JAVA_STORAGE_ROOT='/test-storage')
                 processes.append(subprocess.Popen(['/opt/java/openjdk/bin/java', '-Xmx384m', '-jar', JAR],
                     env=application_env, stdout=output, stderr=output, start_new_session=True))
                 identity = wait('http://127.0.0.1:18002/runtime-identity', processes)

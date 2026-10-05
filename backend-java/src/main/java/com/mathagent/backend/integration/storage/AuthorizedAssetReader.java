@@ -13,7 +13,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -120,13 +122,15 @@ public class AuthorizedAssetReader {
                 .newDirectoryStream(Path.of(segments.get(index)), LinkOption.NOFOLLOW_LINKS);
         chain.add(child);
       }
+      Path name = Path.of(segments.get(segments.size() - 1));
+      SecureDirectoryStream<Path> parent = chain.get(chain.size() - 1);
+      BasicFileAttributes attributes =
+          parent
+              .getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+              .readAttributes();
       SeekableByteChannel channel =
-          chain
-              .get(chain.size() - 1)
-              .newByteChannel(
-                  Path.of(segments.get(segments.size() - 1)),
-                  Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
-      return verify(channel, asset);
+          parent.newByteChannel(name, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
+      return verify(channel, asset, attributes.lastModifiedTime());
     } finally {
       // 句柄链从内到外释放；最终文件句柄已交给 OpenedAsset，这里只关目录。
       for (int index = chain.size() - 1; index >= 0; index--) {
@@ -146,13 +150,16 @@ public class AuthorizedAssetReader {
       if (!attributes.isDirectory()) throw new NotFound();
     }
     Path target = current.resolve(segments.get(segments.size() - 1));
+    BasicFileAttributes attributes =
+        Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     SeekableByteChannel channel =
         Files.newByteChannel(target, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
-    return verify(channel, asset);
+    return verify(channel, asset, attributes.lastModifiedTime());
   }
 
   /** 从已打开的同一句柄核验大小与摘要；任何不符都先关句柄再拒绝。 */
-  private static OpenedAsset verify(SeekableByteChannel channel, AuthorizedAsset asset)
+  private static OpenedAsset verify(
+      SeekableByteChannel channel, AuthorizedAsset asset, FileTime lastModified)
       throws StorageAccessException, IOException {
     long length = channel.size();
     String digest = digest(channel);
@@ -163,7 +170,7 @@ public class AuthorizedAssetReader {
       channel.close();
       throw new Mismatch();
     }
-    return new OpenedAsset(channel, length, digest);
+    return new OpenedAsset(channel, length, digest, lastModified);
   }
 
   /** 双遍同句柄：有界缓冲读完整文件算摘要，读完把位置复位到 0。 */

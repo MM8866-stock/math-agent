@@ -23,3 +23,6 @@ spring:
 mathagent:
   rpc:
     python-target: ${PYTHON_RPC_TARGET:127.0.0.1:18002}
+  # 资产读取的存储根：与 Python 的 STORAGE_ROOT 指向同一卷；隔离运行时由 JAVA_STORAGE_ROOT 覆盖。
+  storage:
+    root: ${JAVA_STORAGE_ROOT:storage}

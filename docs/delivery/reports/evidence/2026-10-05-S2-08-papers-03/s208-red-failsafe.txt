@@ -1,0 +1,54 @@
+-------------------------------------------------------------------------------
+Test set: com.mathagent.backend.api.AssetHttpIT
+-------------------------------------------------------------------------------
+Tests run: 5, Failures: 4, Errors: 0, Skipped: 0, Time elapsed: 2.104 s <<< FAILURE! -- in com.mathagent.backend.api.AssetHttpIT
+com.mathagent.backend.api.AssetHttpIT.standardPdfMatchesPythonHeadersAndBytes -- Time elapsed: 1.784 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"INTERNAL_ERROR","message":"Internal server error","request_id":null}} ==> expected: <200> but was: <500>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.api.AssetHttpIT.standardPdfMatchesPythonHeadersAndBytes(AssetHttpIT.java:49)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.api.AssetHttpIT.standardPdfUnknownPaperIs404 -- Time elapsed: 0.041 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: port=18001 path=/api/v1/papers/20000000-0000-0000-0000-0000000000ff/standard-pdf ==> expected: <404> but was: <500>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.support.IsolatedHttp.both(IsolatedHttp.java:47)
+	at com.mathagent.backend.api.AssetHttpIT.standardPdfUnknownPaperIs404(AssetHttpIT.java:92)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.api.AssetHttpIT.standardPdfRangeMatchesPython -- Time elapsed: 0.019 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"INTERNAL_ERROR","message":"Internal server error","request_id":null}} ==> expected: <206> but was: <500>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.api.AssetHttpIT.standardPdfRangeMatchesPython(AssetHttpIT.java:70)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.api.AssetHttpIT.standardPdfWithoutFileIs404 -- Time elapsed: 0.016 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: port=18001 path=/api/v1/papers/20000000-0000-0000-0000-000000000002/standard-pdf ==> expected: <404> but was: <500>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.support.IsolatedHttp.both(IsolatedHttp.java:47)
+	at com.mathagent.backend.api.AssetHttpIT.standardPdfWithoutFileIs404(AssetHttpIT.java:83)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+

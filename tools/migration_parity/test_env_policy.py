@@ -33,14 +33,16 @@ QUESTION_EDIT_IT = frozenset({'QuestionEditIT'})
 POLICY_IT = frozenset({'ReviewPolicyIT'})
 # S2-04 候选写路径：编辑、批准、重复关联与驳回。
 CANDIDATE_REVIEW_IT = frozenset({'CandidateReviewIT', 'BatchReviewIT'})
+# S2-08 资产读取：试卷标准 PDF 复用 papers-read-v2 前态（固定 PDF 与关联/未关联两张卷）。
+ASSET_IT = frozenset({'AssetHttpIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
-                | CANDIDATE_REVIEW_IT)
+                | CANDIDATE_REVIEW_IT | ASSET_IT)
 # rpc-it 只随 postgres-it 同启，且只允许选择这两个真实 RPC 集成类。
 RPC_IT = frozenset({'PythonCapabilitiesIT', 'RpcAuthIT'})
 JAVA_TESTS = POSTGRES_IT | RPC_IT
 # 每个 IT 类只对应一个固定夹具；没有映射的类不会被接受，映射内也不接受混合选择。
-FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT},
+FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT | ASSET_IT},
             **{name: 'questions-v1' for name in QUESTION_IT},
             **{name: 'questions-v1' for name in EDIT_IT},
             **{name: 'stage2-edit-v1' for name in QUESTION_EDIT_IT},

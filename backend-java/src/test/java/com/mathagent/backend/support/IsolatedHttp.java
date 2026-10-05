@@ -63,6 +63,34 @@ public final class IsolatedHttp {
     return client.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
   }
 
+  /**
+   * 发起一次真实 HTTP GET 并取原始字节，用于文件响应。
+   *
+   * <p>不能复用返回 String 的重载：文件字节按字符串解码会破坏长度与摘要比较。
+   */
+  public HttpResponse<byte[]> binary(
+      int port, String path, String userId, String role, String... headers) throws Exception {
+    var builder =
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .timeout(Duration.ofSeconds(20));
+    if (userId != null) builder.header("Authorization", "Bearer " + token(userId, role));
+    for (int index = 0; index + 1 < headers.length; index += 2) {
+      builder.header(headers[index], headers[index + 1]);
+    }
+    return client.send(builder.GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+  }
+
+  /** 响应头的值，名字按小写匹配；缺失时返回 null。 */
+  public static String header(HttpResponse<?> response, String name) {
+    return response.headers().firstValue(name).orElse(null);
+  }
+
+  /** 字节的 sha256 十六进制摘要。 */
+  public static String sha256(byte[] content) throws Exception {
+    var digest = java.security.MessageDigest.getInstance("SHA-256");
+    return java.util.HexFormat.of().formatHex(digest.digest(content));
+  }
+
   /** 用 JWT_SECRET 手工签发 HS256 令牌。 */
   public String token(String userId, String role) throws Exception {
     String secret = System.getenv("JWT_SECRET");
