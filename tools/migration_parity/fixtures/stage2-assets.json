@@ -12,7 +12,84 @@
     "status": "succeeded",
     "stage": "cropping_questions",
     "started_at": "2026-01-01T00:01:00+00:00",
-    "finished_at": "2026-01-01T00:02:00+00:00"
+    "finished_at": "2026-01-01T00:02:00+00:00",
+    "stage_inputs": {
+      "pipeline_version": "mineru-region-v1"
+    },
+    "stage_outputs": {
+      "preparing_pdf": {
+        "artifact_id": "70000000-0000-0000-0000-000000000305",
+        "checksum": "121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b"
+      },
+      "mineru": {
+        "content_list": "70000000-0000-0000-0000-000000000304",
+        "raw_json": [
+          "70000000-0000-0000-0000-000000000303"
+        ]
+      },
+      "regions": {
+        "revision": 1,
+        "confirmed_revision": 1,
+        "source_artifact_id": "70000000-0000-0000-0000-000000000303",
+        "coordinate_space": "mineru-page-points-3.4.4",
+        "artifact_hash": "002f8fee6fa6a761cc9e1739ac9901c4f120fbf504debd1c0cc539e9033cd457",
+        "artifact_sha256": "3e500573194a80cfaccca5b4a9fdd5a4abcf599e643bb4510a0449130252c596",
+        "bundles": {
+          "active": true,
+          "schema_version": "question-source-bundle-v1",
+          "confirmed_revision": 1,
+          "questions": {
+            "q-crop-1": {
+              "schema_version": "question-source-bundle-v1",
+              "question_key": "q-crop-1",
+              "question_no": "1",
+              "region_revision": 1,
+              "source_sha256": "121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b",
+              "mineru_artifact_hash": "71e08b0a4a16308b8edabb3dab09d87ae7648d6b9075a66f42c147a7dffc44d1",
+              "parts": [
+                {
+                  "part_id": "p0000000000000001",
+                  "page_no": 1,
+                  "rect": [
+                    0.0,
+                    0.0,
+                    100.0,
+                    50.0
+                  ],
+                  "role": "question",
+                  "block_ids": [
+                    "b1"
+                  ],
+                  "source": "block",
+                  "image_artifact_id": "70000000-0000-0000-0000-000000000301",
+                  "image_sha256": "eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41"
+                }
+              ],
+              "shared_material_refs": [],
+              "figure_assets": [],
+              "problems": [],
+              "crop_pdf_artifact_id": "70000000-0000-0000-0000-000000000302",
+              "crop_pdf_sha256": "121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b",
+              "image_artifact_ids": [
+                "70000000-0000-0000-0000-000000000301"
+              ],
+              "crop_profile": "default",
+              "crop_dpi": 144,
+              "render_parameters": {
+                "alpha": false,
+                "clip": "display-floor-ceil-v1",
+                "colorspace": "rgb",
+                "figure_clip": "exact"
+              },
+              "source_order": 1,
+              "answer_state": "unknown",
+              "solution_state": "unknown",
+              "bundle_hash": "a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad"
+            }
+          }
+        }
+      }
+    }
   },
   "papers": {
     "id": "20000000-0000-0000-0000-000000000201",
@@ -127,6 +204,44 @@
           60
         ]
       }
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000301",
+      "storage_key": "uploads/asset-part.png",
+      "filename": "part.png",
+      "png": {
+        "width": 4,
+        "height": 2,
+        "rgb": [
+          11,
+          22,
+          33
+        ]
+      }
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000302",
+      "storage_key": "uploads/asset-crop.pdf",
+      "filename": "crop.pdf",
+      "pdf": "sample"
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000303",
+      "storage_key": "uploads/layout.json",
+      "filename": "layout.json",
+      "content": "{\"_version_name\":\"3.4.4\",\"_backend\":\"hybrid\"}"
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000304",
+      "storage_key": "uploads/content-list.json",
+      "filename": "content-list.json",
+      "content": "[]"
+    },
+    {
+      "id": "10000000-0000-0000-0000-000000000305",
+      "storage_key": "uploads/asset-source.pdf",
+      "filename": "source.pdf",
+      "pdf": "sample"
     }
   ],
   "artifacts": [
@@ -184,6 +299,48 @@
       "artifact_version": "4",
       "stage": "cropping_questions",
       "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000301",
+      "file": "10000000-0000-0000-0000-000000000301",
+      "artifact_type": "question_crop_preview",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000302",
+      "file": "10000000-0000-0000-0000-000000000302",
+      "artifact_type": "question_crop_pdf",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000303",
+      "file": "10000000-0000-0000-0000-000000000303",
+      "artifact_type": "mineru_raw_json",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": {
+        "relative_path": "layout.json"
+      }
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000304",
+      "file": "10000000-0000-0000-0000-000000000304",
+      "artifact_type": "mineru_content_list",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": null
+    },
+    {
+      "id": "70000000-0000-0000-0000-000000000305",
+      "file": "10000000-0000-0000-0000-000000000305",
+      "artifact_type": "standard_pdf",
+      "artifact_version": "1",
+      "stage": "cropping_questions",
+      "metadata": null
     }
   ],
   "figure_references": [
@@ -234,5 +391,52 @@
       "status": "review_required",
       "version": 1
     }
-  ]
+  ],
+  "bundle": {
+    "schema_version": "question-source-bundle-v1",
+    "question_key": "q-crop-1",
+    "question_no": "1",
+    "region_revision": 1,
+    "source_sha256": "121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b",
+    "mineru_artifact_hash": "71e08b0a4a16308b8edabb3dab09d87ae7648d6b9075a66f42c147a7dffc44d1",
+    "parts": [
+      {
+        "part_id": "p0000000000000001",
+        "page_no": 1,
+        "rect": [
+          0.0,
+          0.0,
+          100.0,
+          50.0
+        ],
+        "role": "question",
+        "block_ids": [
+          "b1"
+        ],
+        "source": "block",
+        "image_artifact_id": "70000000-0000-0000-0000-000000000301",
+        "image_sha256": "eaf19378b1147ef1e1868311c193a788ce405fa0bce8d602127073f6c21e8c41"
+      }
+    ],
+    "shared_material_refs": [],
+    "figure_assets": [],
+    "problems": [],
+    "crop_pdf_artifact_id": "70000000-0000-0000-0000-000000000302",
+    "crop_pdf_sha256": "121ecdc06387668ce3bfdbbabefffda9f586824a3ffccb501356b1eb37a0e05b",
+    "image_artifact_ids": [
+      "70000000-0000-0000-0000-000000000301"
+    ],
+    "crop_profile": "default",
+    "crop_dpi": 144,
+    "render_parameters": {
+      "alpha": false,
+      "clip": "display-floor-ceil-v1",
+      "colorspace": "rgb",
+      "figure_clip": "exact"
+    },
+    "source_order": 1,
+    "answer_state": "unknown",
+    "solution_state": "unknown",
+    "bundle_hash": "a00ddc527c2b4224fe8568db1f660e55d78a40139fa504c6b5d5a6dfe52f6dad"
+  }
 }

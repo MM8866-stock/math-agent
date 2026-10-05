@@ -12,6 +12,7 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from tools.migration_parity.fixtures.build_pdf import build_pdf
 from tools.migration_parity.fixtures.build_png import build_png
 from tools.migration_parity.format import canonical_bytes
 from tools.migration_parity.model import ToolError
@@ -32,6 +33,8 @@ PAPER_INSERT = ("INSERT INTO papers(id,paper_title,source_provider,subject,stand
 JOB_INSERT = ("INSERT INTO import_jobs(id,batch_id,paper_id,job_type,status,current_stage,progress,"
               "created_at,updated_at,started_at,finished_at) VALUES (%s,%s,%s,%s,%s,%s,1.0,%s,%s,%s,%s)")
 POINTER_UPDATE = "UPDATE papers SET current_result_job_id=%s, created_by_job_id=%s WHERE id=%s"
+STAGE_STATE_UPDATE = ("UPDATE import_jobs SET stage_inputs=CAST(%s AS jsonb),"
+                      " stage_outputs=CAST(%s AS jsonb) WHERE id=%s")
 QUESTION_INSERT = ("INSERT INTO questions(id,question_type,stem_text,options_json,answer_text,"
                    "solution_text,formulas,figures,content_fingerprint,subject,stage,grade,"
                    "knowledge_points,difficulty_score,difficulty_label,quality_status,version,"
@@ -41,7 +44,7 @@ QUESTION_INSERT = ("INSERT INTO questions(id,question_type,stem_text,options_jso
 RELATION_INSERT = ("INSERT INTO paper_questions(id,paper_id,question_id,source_order,question_no,"
                    "linked_by_job_id,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s)")
 FILE_INSERT = ("INSERT INTO files (id, storage_key, original_filename, mime_type, size_bytes, sha256,"
-               " file_type, created_at) VALUES (%s,%s,%s,'image/png',%s,%s,'question_figure',%s)")
+               " file_type, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)")
 ARTIFACT_INSERT = ("INSERT INTO processing_artifacts(id,import_job_id,file_id,stage,artifact_type,"
                    "artifact_version,checksum,metadata,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)")
 REFERENCE_INSERT = ("INSERT INTO question_figure_references(question_id,position,artifact_id,path,role) "
@@ -92,7 +95,7 @@ def _uuid(value) -> str:
 def _validate(value: dict) -> None:
     """结构、ID 前缀与引用一致性；任何不符都拒绝，不做部分修补。"""
     expected_keys = {"fixture_set", "created_at", "import_batch", "job", "papers", "questions",
-                     "image_files", "artifacts", "figure_references", "candidates"}
+                     "image_files", "artifacts", "figure_references", "candidates", "bundle"}
     if set(value) != expected_keys:
         raise ToolError("INVALID_FIXTURE")
     try:
@@ -105,7 +108,10 @@ def _validate(value: dict) -> None:
             raise ValueError
         files = {}
         for item in value["image_files"]:
-            if set(item) != {"id", "storage_key", "filename", "png"}:
+            # 字节来源三选一：生成 PNG、固定 PDF，或字面文本。
+            if set(item) - {"png", "pdf", "content"} != {"id", "storage_key", "filename"}:
+                raise ValueError
+            if len({"png", "pdf", "content"} & set(item)) != 1:
                 raise ValueError
             if not item["id"].startswith("10000000-") or item["storage_key"] in files:
                 raise ValueError
@@ -115,12 +121,15 @@ def _validate(value: dict) -> None:
             files[_uuid(item["id"])] = item
         artifacts = {}
         for item in value["artifacts"]:
-            if set(item) - {"checksum"} != {"id", "file", "artifact_type", "artifact_version",
-                                            "stage", "metadata"}:
+            if set(item) - {"checksum", "file_type"} != {"id", "file", "artifact_type",
+                                                         "artifact_version", "stage", "metadata"}:
                 raise ValueError
             if not item["id"].startswith("70000000-") or _uuid(item["file"]) not in files:
                 raise ValueError
-            if item["artifact_type"] not in {"mineru_image", "question_figure"}:
+            if item["artifact_type"] not in {
+                    "mineru_image", "question_figure", "question_crop_preview",
+                    "question_crop_pdf", "mineru_raw_json", "mineru_content_list",
+                    "standard_pdf"}:
                 raise ValueError
             if item["artifact_type"] == "question_figure":
                 # 只要求来源类型合法；其余元数据与 checksum 正是要被拒绝路径覆盖的变量，
@@ -133,7 +142,7 @@ def _validate(value: dict) -> None:
                                            or len(item["checksum"]) != 64):
                     raise ValueError
             artifacts[_uuid(item["id"])] = item
-        if len(artifacts) != 5:
+        if len(artifacts) != 10:
             raise ValueError
         for candidate in value["candidates"]:
             if set(candidate) != {"id", "import_job_id", "source_order", "question_no",
@@ -166,18 +175,53 @@ def _validate(value: dict) -> None:
         paper = value["papers"]
         if _uuid(paper["relation"]["question_id"]) != questions[0]:
             raise ValueError
+        job = value["job"]
+        if (type(job.get("stage_inputs")) is not dict or type(job.get("stage_outputs")) is not dict
+                or type(job["stage_outputs"].get("regions")) is not dict):
+            raise ValueError
+        bundle = value["bundle"]
+        if (type(bundle) is not dict or bundle.get("question_key") != "q-crop-1"
+                or bundle.get("schema_version") != "question-source-bundle-v1"
+                or not isinstance(bundle.get("bundle_hash"), str)
+                or len(bundle["bundle_hash"]) != 64):
+            raise ValueError
+        regions = job["stage_outputs"]["regions"]
+        # 冻结的 regions 必须真的装着这份 bundle，且三个修订号一致。
+        if (regions.get("bundles", {}).get("questions", {}).get("q-crop-1") != bundle
+                or regions.get("confirmed_revision") != regions.get("revision")
+                or regions["bundles"].get("confirmed_revision") != regions.get("revision")):
+            raise ValueError
     except (KeyError, TypeError, ValueError):
         raise ToolError("INVALID_FIXTURE") from None
 
 
-def _png_bytes(item: dict) -> bytes:
-    spec = item["png"]
-    if type(spec) is not dict or set(spec) != {"width", "height", "rgb"}:
+def _file_bytes(item: dict) -> bytes:
+    """按夹具声明的来源生成字节：PNG、固定 PDF 或字面文本。"""
+    if "png" in item:
+        spec = item["png"]
+        if type(spec) is not dict or set(spec) != {"width", "height", "rgb"}:
+            raise ToolError("INVALID_FIXTURE")
+        try:
+            return build_png(spec["width"], spec["height"], tuple(spec["rgb"]))
+        except (TypeError, ValueError):
+            raise ToolError("INVALID_FIXTURE") from None
+    if "pdf" in item:
+        if item["pdf"] != "sample":
+            raise ToolError("INVALID_FIXTURE")
+        return build_pdf()
+    content = item["content"]
+    if type(content) is not str:
         raise ToolError("INVALID_FIXTURE")
-    try:
-        return build_png(spec["width"], spec["height"], tuple(spec["rgb"]))
-    except (TypeError, ValueError):
-        raise ToolError("INVALID_FIXTURE") from None
+    return content.encode("utf-8")
+
+
+def _mime(item: dict) -> str:
+    """按字节来源给出 MIME：读校验会核它，不能写死。"""
+    if "png" in item:
+        return "image/png"
+    if "pdf" in item:
+        return "application/pdf"
+    return "application/json"
 
 
 def _location(storage: Path, key: str) -> Path:
@@ -218,6 +262,9 @@ def seed(connection, storage: Path, value) -> dict:
                                         job["status"], job["stage"], CREATED, CREATED,
                                         datetime.fromisoformat(job["started_at"]),
                                         datetime.fromisoformat(job["finished_at"])))
+            # 逐题确认材料与 MinerU 解析状态都在 stage_outputs 里；bundle 由本地生成器冻结后原样写入。
+            cursor.execute(STAGE_STATE_UPDATE, (
+                json.dumps(job["stage_inputs"]), json.dumps(job["stage_outputs"]), job["id"]))
             cursor.execute(POINTER_UPDATE, (job["id"], job["id"], paper["id"]))
             for index, question in enumerate(fixture_value["questions"]):
                 cursor.execute(QUESTION_INSERT, (
@@ -229,9 +276,13 @@ def seed(connection, storage: Path, value) -> dict:
             cursor.execute(RELATION_INSERT, (relation["id"], paper["id"], relation["question_id"],
                                              relation["source_order"], relation["question_no"],
                                              relation["linked_by_job_id"], CREATED))
+            # 文件类型由引用它的产物决定；读校验会同时核 artifact_type 与 files.file_type。
+            file_types = {}
+            for artifact in fixture_value["artifacts"]:
+                file_types[artifact["file"]] = artifact.get("file_type", "question_figure")
             digests = {}
             for item in fixture_value["image_files"]:
-                raw = _png_bytes(item)
+                raw = _file_bytes(item)
                 digest = hashlib.sha256(raw).hexdigest()
                 digests[item["id"]] = digest
                 path = _location(Path(storage), item["storage_key"])
@@ -241,7 +292,8 @@ def seed(connection, storage: Path, value) -> dict:
                 with os.fdopen(descriptor, "wb") as output:
                     output.write(raw)
                 cursor.execute(FILE_INSERT, (item["id"], item["storage_key"], item["filename"],
-                                             len(raw), digest, CREATED))
+                                             _mime(item), len(raw), digest, file_types[item["id"]],
+                                             CREATED))
             for artifact in fixture_value["artifacts"]:
                 # 夹具显式给出 checksum 时照用（用于覆盖「与 files.sha256 不符」的拒绝路径），否则按实际字节
                 # 算出。两种产物类型都要算：题图入口不核 mineru 的 checksum，但候选配图入口（reviews-12）
@@ -303,8 +355,8 @@ def readback(connection, storage: Path, value) -> dict:
         if not stat.S_ISREG(info.st_mode):
             raise ToolError("INVALID_DATABASE_ROW")
         raw = path.read_bytes()
-        if (hashlib.sha256(raw).hexdigest() != row[5] or len(raw) != row[4]
-                or not raw.startswith(b"\x89PNG\r\n\x1a\n")):
+        # 摘要与长度相等是真正的保证；魔数按文件类型各异（PNG/PDF/JSON），不在这里写死。
+        if hashlib.sha256(raw).hexdigest() != row[5] or len(raw) != row[4]:
             raise ToolError("INVALID_DATABASE_ROW")
     if len(files) != len(fixture_value["image_files"]):
         raise ToolError("INVALID_DATABASE_ROW")
