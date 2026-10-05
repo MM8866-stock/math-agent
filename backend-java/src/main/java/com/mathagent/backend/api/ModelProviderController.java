@@ -88,6 +88,19 @@ public class ModelProviderController {
   }
 
   /**
+   * 测试提供方连通性并记录结果；请求体只带 {@code version}。
+   *
+   * <p>provider 级测试没有固定口径：按该提供方真实关联的绑定选择探测方式（有向量绑定测 {@code /embeddings}，只有切题绑定测 {@code
+   * /chat/completions}，完全没有绑定时退到 {@code /models}），响应的 {@code probe_kind} 说明这次到底测了什么。
+   */
+  @PostMapping("/settings/model-providers/{provider_id}/test")
+  public ModelProviderTestDto test(
+      @PathVariable("provider_id") String providerId, @RequestBody Map<String, Object> body) {
+    return writes.testProvider(
+        UuidParameter.parse(providerId, "provider_id"), requiredVersion(body));
+  }
+
+  /**
    * 停用提供方；请求体只带 {@code version}。受保护绑定在用则 409。
    *
    * <p>停用不要求能解密密钥：历史密钥可能已轮换或主密钥暂时不可用，此时仍允许停用并保留原密文。

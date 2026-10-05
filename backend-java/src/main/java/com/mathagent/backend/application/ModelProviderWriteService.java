@@ -4,16 +4,27 @@
  */
 package com.mathagent.backend.application;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mathagent.backend.api.ModelProviderDto;
+import com.mathagent.backend.api.ModelProviderTestDto;
 import com.mathagent.backend.domain.AuditChanges;
+import com.mathagent.backend.domain.BindingParameters;
 import com.mathagent.backend.domain.ModelProviderWriteSupport;
 import com.mathagent.backend.domain.ProviderCreateInput;
+import com.mathagent.backend.integration.outbound.HttpResponseReader;
+import com.mathagent.backend.integration.outbound.PinnedHttpsClient;
+import com.mathagent.backend.integration.outbound.ProviderTarget;
 import com.mathagent.backend.integration.outbound.ProviderTargetResolver;
+import com.mathagent.backend.persistence.ModelProviderEntity;
+import com.mathagent.backend.persistence.ModelProviderQueries;
 import com.mathagent.backend.persistence.ModelProviderWriteQueries;
 import com.mathagent.backend.security.JwtIdentity;
 import com.mathagent.backend.security.ModelSecretCipher;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,21 +48,295 @@ public class ModelProviderWriteService {
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
+  /** 连接测试的探测预算：前端等不到响应就会断开，因此比业务超时短得多。 */
+  private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(25);
+
+  /** 对话探测的输入与输出上限，与 Python 一致。 */
+  private static final String CHAT_PROBE_INPUT = "请只返回 JSON，不要解释。格式：{\"ok\":true}。";
+
+  private static final int CHAT_PROBE_MAX_OUTPUT_TOKENS = 512;
+
+  /** 向量探测的输入与期望维度。 */
+  private static final String EMBEDDING_PROBE_INPUT = "1 + 1 = ?";
+
+  private static final int EXPECTED_DIMENSION = 1024;
+
+  /** 绑定状态优先级：active 最优先；failed 必须参与（换钥恢复正是靠它）。 */
+  private static final List<String> STATUS_PRIORITY =
+      List.of(
+          "active", "ready", "switching", "rebuilding", "testing", "draft", "failed", "retired");
+
+  /** 同状态下的用途优先级：题目向量对结构与维度要求更严，先验它更有信息量。 */
+  private static final List<String> PURPOSE_PRIORITY =
+      List.of(
+          "question_embedding",
+          "question_split",
+          "question_layout",
+          "question_extract_vision",
+          "question_extract_text");
+
   private final ModelProviderWriteQueries writes;
+  private final ModelProviderQueries reads;
   private final ModelProviderService providers;
   private final ModelSecretCipher secrets;
   private final ProviderTargetResolver targets;
+  private final PinnedHttpsClient client;
 
-  /** 注入写路径、读投影、密钥加解密与出站地址准入。 */
+  /** 注入写路径、读投影、密钥加解密、出站准入与传输。 */
   public ModelProviderWriteService(
       ModelProviderWriteQueries writes,
+      ModelProviderQueries reads,
       ModelProviderService providers,
       ModelSecretCipher secrets,
-      ProviderTargetResolver targets) {
+      ProviderTargetResolver targets,
+      PinnedHttpsClient client) {
     this.writes = writes;
+    this.reads = reads;
     this.providers = providers;
     this.secrets = secrets;
     this.targets = targets;
+    this.client = client;
+  }
+
+  /** 探测目标：这次到底测哪种能力、用哪个模型与参数。 */
+  public record ProbeTarget(
+      String kind, String purpose, String modelName, String apiPath, int dimension) {}
+
+  /**
+   * 测试提供方连通性并记录结果，对照 Python {@code test_model_provider}。
+   *
+   * <p>顺序照搬 Python：先读快照（不加锁）→ 出站探测 → 再锁行校验版本 → 回写。 版本冲突因此是在探测**之后**才发现的，与 Python 一致。
+   */
+  @Transactional
+  public ModelProviderTestDto testProvider(UUID providerId, int expectedVersion) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelProviderEntity snapshot = reads.provider(providerId);
+    if (snapshot == null) throw new ProviderNotFound();
+    String apiUrl = snapshot.getApiBaseUrl();
+    String apiStyle = snapshot.getApiStyle();
+    Map<String, String> headers = secrets.decryptProviderHeaders(snapshot.getHeadersCiphertext());
+    ModelSecretCipher.DecryptedSecret decrypted =
+        secrets.decryptWithRotation(snapshot.getApiKeyCiphertext());
+    ProbeTarget target = resolveProbeTarget(providerId);
+
+    OffsetDateTime testedAt = OffsetDateTime.now(ZoneOffset.UTC);
+    long startedAt = System.nanoTime();
+    Probe probe = runProbe(target, apiUrl, apiStyle, headers, decrypted);
+
+    // 探测之后才锁行校验版本：与 Python 的 _get_provider_for_update 位置一致。
+    ModelProviderWriteQueries.ProviderRow row = writes.lockProvider(providerId);
+    if (row == null) throw new ProviderNotFound();
+    if (row.version() != expectedVersion) throw new ProviderVersionConflict(row.version());
+    writes.recordConnectionTest(providerId, probe.status(), testedAt, identity.userId());
+    if (decrypted.needsRotation()) {
+      writes.rewrapSecret(
+          providerId, secrets.encrypt(new String(decrypted.bytes(), StandardCharsets.UTF_8)));
+      rewrapRevisions(providerId);
+    }
+    writes.insertRevision(
+        providerId,
+        row.version() + 1,
+        row.providerType(),
+        row.apiBaseUrl(),
+        row.apiStyle(),
+        row.headersCiphertext(),
+        modelConfigsJson(providers.project(providerId)),
+        row.apiKeyCiphertext(),
+        row.apiKeyMask(),
+        identity.userId());
+    writes.appendAudit(
+        "model_provider.connection_tested",
+        providerId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(Map.of("connection_status", Map.of("new", probe.status()))),
+        writeJson(
+            Map.of(
+                "probe_kind", target.kind(),
+                "status", probe.status(),
+                "latency_ms", probe.latencyMs())));
+    return new ModelProviderTestDto(
+        probe.status(),
+        probe.latencyMs(),
+        testedAt,
+        row.version() + 1,
+        target.kind(),
+        target.purpose(),
+        target.modelName(),
+        probe.failureReason());
+  }
+
+  /** 探测结果。 */
+  private record Probe(String status, long latencyMs, String failureReason) {}
+
+  /**
+   * 按两级优先级选出探测目标。
+   *
+   * <p>**failed 必须参与**：草稿测试因旧密钥失效而失败后，管理员正是靠换钥恢复；忽略它会退回 无关的常量模型，让只支持自定义模型的服务商永远换不上正确密钥。
+   *
+   * <p>完全没有绑定时**不假定向量模型**，退到 {@code /models} 只验地址与密钥 —— 纯切题服务商没有 embedding 能力，硬套向量口径会永远失败。
+   */
+  ProbeTarget resolveProbeTarget(UUID providerId) {
+    List<Object[]> bindings = writes.bindingsOfProvider(providerId);
+    Object[] best = null;
+    int bestStatus = Integer.MAX_VALUE;
+    int bestPurpose = Integer.MAX_VALUE;
+    int bestVersion = Integer.MIN_VALUE;
+    for (Object[] binding : bindings) {
+      String status = (String) binding[1];
+      String purpose = (String) binding[0];
+      int statusRank = STATUS_PRIORITY.indexOf(status);
+      int purposeRank = PURPOSE_PRIORITY.indexOf(purpose);
+      if (statusRank < 0 || purposeRank < 0) continue;
+      int version = (Integer) binding[4];
+      boolean better =
+          statusRank < bestStatus
+              || (statusRank == bestStatus && purposeRank < bestPurpose)
+              || (statusRank == bestStatus && purposeRank == bestPurpose && version > bestVersion);
+      if (best == null || better) {
+        best = binding;
+        bestStatus = statusRank;
+        bestPurpose = purposeRank;
+        bestVersion = version;
+      }
+    }
+    if (best == null) return new ProbeTarget("models", null, null, "/models", EXPECTED_DIMENSION);
+    String purpose = (String) best[0];
+    String modelName = best[2] == null ? "" : ((String) best[2]).strip();
+    JsonNode parameters = (JsonNode) best[3];
+    if (modelName.isEmpty()) {
+      return new ProbeTarget("models", null, null, "/models", EXPECTED_DIMENSION);
+    }
+    if (BindingParameters.CHAT_PURPOSES.contains(purpose)) {
+      return new ProbeTarget(
+          "chat", purpose, modelName, apiPath(parameters, "/chat/completions"), EXPECTED_DIMENSION);
+    }
+    if (!"question_embedding".equals(purpose)) {
+      // 未知用途没有确定的探测口径，退到通用发现而不是猜一种协议。
+      return new ProbeTarget("models", null, null, "/models", EXPECTED_DIMENSION);
+    }
+    int dimension = intParameter(parameters, "dimension", EXPECTED_DIMENSION);
+    return new ProbeTarget(
+        "embedding", purpose, modelName, apiPath(parameters, "/embeddings"), dimension);
+  }
+
+  /** 绑定参数里的 api_path；缺失或非法时取默认值。 */
+  private static String apiPath(JsonNode parameters, String fallback) {
+    JsonNode value = parameters == null ? null : parameters.path("api_path");
+    return value != null && value.isTextual() && !value.asText().isBlank()
+        ? value.asText()
+        : fallback;
+  }
+
+  /** 绑定参数里的正整数；缺失或非法时取默认值。 */
+  private static int intParameter(JsonNode parameters, String field, int fallback) {
+    JsonNode value = parameters == null ? null : parameters.path(field);
+    return value != null && value.isInt() && value.asInt() > 0 ? value.asInt() : fallback;
+  }
+
+  /** 按探测目标发起一次出站请求；任何失败都收敛成 failed，不抛给调用方。 */
+  private Probe runProbe(
+      ProbeTarget target,
+      String apiUrl,
+      String apiStyle,
+      Map<String, String> headers,
+      ModelSecretCipher.DecryptedSecret decrypted) {
+    long startedAt = System.nanoTime();
+    try {
+      ProviderTarget resolved = targets.resolvePublic(apiUrl);
+      String apiKey = new String(decrypted.bytes(), StandardCharsets.UTF_8);
+      Map<String, String> requestHeaders = new LinkedHashMap<>(headers);
+      requestHeaders.put("Authorization", "Bearer " + apiKey);
+      PinnedHttpsClient.Request request;
+      if ("models".equals(target.kind())) {
+        request = PinnedHttpsClient.Request.get("/models", requestHeaders);
+      } else if ("embedding".equals(target.kind())) {
+        requestHeaders.put("Content-Type", "application/json");
+        request =
+            new PinnedHttpsClient.Request(
+                "POST",
+                target.apiPath(),
+                requestHeaders,
+                JSON.writeValueAsBytes(
+                    Map.of(
+                        "model",
+                        target.modelName(),
+                        "input",
+                        EMBEDDING_PROBE_INPUT,
+                        "dimensions",
+                        target.dimension(),
+                        "encoding_format",
+                        "float")));
+      } else {
+        requestHeaders.put("Content-Type", "application/json");
+        request =
+            new PinnedHttpsClient.Request(
+                "POST",
+                target.apiPath(),
+                requestHeaders,
+                JSON.writeValueAsBytes(
+                    Map.of(
+                        "model",
+                        target.modelName(),
+                        "messages",
+                        List.of(Map.of("role", "user", "content", CHAT_PROBE_INPUT)),
+                        "temperature",
+                        0.0,
+                        "top_p",
+                        1.0,
+                        "max_tokens",
+                        CHAT_PROBE_MAX_OUTPUT_TOKENS,
+                        "response_format",
+                        Map.of("type", "json_object"))));
+      }
+      HttpResponseReader.Response response = client.send(resolved, request, PROBE_TIMEOUT);
+      return judge(target, response, startedAt);
+    } catch (Exception error) {
+      return new Probe("failed", elapsedMs(startedAt), "request_failed");
+    }
+  }
+
+  /** 按探测类型判定响应是否算成功。 */
+  private static Probe judge(
+      ProbeTarget target, HttpResponseReader.Response response, long startedAt) {
+    if (response.status() != 200) {
+      return new Probe("failed", elapsedMs(startedAt), "request_failed");
+    }
+    try {
+      if ("models".equals(target.kind())) {
+        // 通用发现只验证地址与密钥可达。
+        return new Probe("success", elapsedMs(startedAt), null);
+      }
+      JsonNode payload = JSON.readTree(response.body());
+      if ("embedding".equals(target.kind())) {
+        JsonNode data = payload.path("data");
+        JsonNode embedding =
+            data.isArray() && data.size() == 1 ? data.get(0).path("embedding") : null;
+        boolean valid =
+            embedding != null && embedding.isArray() && embedding.size() == target.dimension();
+        return valid
+            ? new Probe("success", elapsedMs(startedAt), null)
+            : new Probe("failed", elapsedMs(startedAt), "invalid_embedding_response");
+      }
+      // 对话探测只判断是否返回了非空文本内容。
+      JsonNode choices = payload.path("choices");
+      JsonNode content =
+          choices.isArray() && choices.size() > 0
+              ? choices.get(0).path("message").path("content")
+              : null;
+      boolean valid = content != null && content.isTextual() && !content.asText().isBlank();
+      return valid
+          ? new Probe("success", elapsedMs(startedAt), null)
+          : new Probe("failed", elapsedMs(startedAt), "invalid_chat_response");
+    } catch (Exception error) {
+      return new Probe("failed", elapsedMs(startedAt), "request_failed");
+    }
+  }
+
+  /** 已耗时毫秒；与 Python 一样向下取整且不为负。 */
+  private static long elapsedMs(long startedAt) {
+    return Math.max(0, (System.nanoTime() - startedAt) / 1_000_000L);
   }
 
   /**

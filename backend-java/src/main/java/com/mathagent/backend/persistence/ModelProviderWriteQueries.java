@@ -6,6 +6,7 @@ package com.mathagent.backend.persistence;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -191,6 +192,36 @@ public class ModelProviderWriteQueries {
     query.executeUpdate();
   }
 
+  /** 该提供方的全部绑定，供连接测试按两级优先级挑选探测目标。 */
+  public List<Object[]> bindingsOfProvider(UUID providerId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT purpose, status::text, model_name, parameters, config_version"
+                + " FROM model_bindings WHERE provider_id = :id");
+    query.setParameter("id", providerId);
+    List<Object[]> rows = new ArrayList<>();
+    for (Object raw : query.getResultList()) {
+      Object[] row = (Object[]) raw;
+      rows.add(new Object[] {row[0], row[1], row[2], row[3], ((Number) row[4]).intValue()});
+    }
+    return rows;
+  }
+
+  /** 回写连接测试结果：状态与测试时间，并按需重写密钥密文。 */
+  public void recordConnectionTest(
+      UUID providerId, String status, OffsetDateTime testedAt, UUID updatedBy) {
+    Query query =
+        em.createNativeQuery(
+            "UPDATE model_providers SET connection_status = :status,"
+                + " last_connection_tested_at = :testedAt, updated_by = :updatedBy,"
+                + " version = version + 1, updated_at = now() WHERE id = :id");
+    query.setParameter("id", providerId);
+    query.setParameter("status", status);
+    query.setParameter("testedAt", testedAt);
+    query.setParameter("updatedBy", updatedBy);
+    query.executeUpdate();
+  }
+
   /** 停用：置 is_enabled=false 并递增版本（Python 的 version_id_col 会自动 +1）。 */
   public void disable(UUID providerId, UUID updatedBy) {
     Query query =
@@ -274,6 +305,29 @@ public class ModelProviderWriteQueries {
   public void deleteProvider(UUID providerId) {
     Query query = em.createNativeQuery("DELETE FROM model_providers WHERE id = :id");
     query.setParameter("id", providerId);
+    query.executeUpdate();
+  }
+
+  /** 追加一条带 evidence 的模型提供方审计（连接测试用）。 */
+  public void appendAudit(
+      String action,
+      UUID providerId,
+      UUID actorId,
+      String actorRole,
+      String changesJson,
+      String evidenceJson) {
+    Query query =
+        em.createNativeQuery(
+            "INSERT INTO audit_events (id, entity_type, entity_id, action, actor_user_id,"
+                + " actor_role, changes, evidence) VALUES (gen_random_uuid(), 'model_provider',"
+                + " :entityId, :action, :actorId, :actorRole, CAST(:changes AS jsonb),"
+                + " CAST(:evidence AS jsonb))");
+    query.setParameter("entityId", providerId);
+    query.setParameter("action", action);
+    query.setParameter("actorId", actorId);
+    query.setParameter("actorRole", actorRole);
+    query.setParameter("changes", changesJson);
+    query.setParameter("evidence", evidenceJson);
     query.executeUpdate();
   }
 
