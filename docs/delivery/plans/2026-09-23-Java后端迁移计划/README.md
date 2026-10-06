@@ -129,6 +129,14 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：来源地址的两条硬约束（2026-10-06，读 `url_rules.py` 得出）**：
+`require_detail_url` 要求 **主机名恰好是 `zujuan.xkw.com`**（`SOURCE_PAGE_HOST_RE`），
+且路径匹配 **`/\d+p\d+\.html`**（`DETAIL_URL_RE`）。我先后用过
+`https://www.zujuan.com/papers/1`（主机与路径都不对）与
+`https://www.zujuan.com/1234p5678.html`（主机不对），所以一直报
+`逐题重新识别来源地址无效`。**正确形式**：`https://zujuan.xkw.com/1234p5678.html`。
+本轮已改到该形式但未及复测。**不要再猜 URL 形式** —— 直接读 `url_rules.py`。
+
 **成功重处理夹具：最新状态（2026-10-06，改动已回退）**：模型绑定三行
 （逐字抄 `model_seed` 的 INSERT）、`zjw_source`（URL 用合规的
 `https://www.zujuan.com/1234p5678.html`，`require_detail_url` 的正则是
