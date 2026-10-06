@@ -14,7 +14,8 @@ from app.models.embedding_rebuild_job import (
 )
 from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.file import File
-from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus
+from app.models.import_batch import ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus
+from app.models.import_batch_item import ImportBatchItem, ImportBatchItemStatus
 from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, ImportJobType
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
@@ -56,6 +57,9 @@ __all__ = [
     "File",
     "ImportBatch",
     "ImportBatchDiscoveryStatus",
+    "ImportBatchExecutionStatus",
+    "ImportBatchItem",
+    "ImportBatchItemStatus",
     "ImportJob",
     "ImportJobStage",
     "ImportJobStatus",

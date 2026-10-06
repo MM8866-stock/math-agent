@@ -801,10 +801,20 @@ def _normalize_chat_payload(payload: object, api_style: str, model: str) -> obje
                     for part in candidate_content["parts"]
                     if isinstance(part, dict)
                 )
+    # 不丢弃供应商的截断/失败标志：严格识别调用方不能将截断 JSON 当作成功。
+    if api_style == "responses":
+        finish_reason = "stop" if payload.get("status") in (None, "completed") else str(payload["status"])
+    elif api_style == "anthropic_messages":
+        reason = payload.get("stop_reason")
+        finish_reason = "stop" if reason in (None, "end_turn", "stop_sequence") else str(reason)
+    else:
+        candidates = payload.get("candidates") or []
+        reason = candidates[0].get("finishReason") if candidates and isinstance(candidates[0], dict) else None
+        finish_reason = "stop" if reason in (None, "STOP") else str(reason)
     return {
         "id": payload.get("id"),
         "model": payload.get("model") or payload.get("modelVersion") or model,
-        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "choices": [{"finish_reason": finish_reason, "message": {"role": "assistant", "content": content}}],
         "usage": payload.get("usage") or payload.get("usageMetadata"),
     }
 

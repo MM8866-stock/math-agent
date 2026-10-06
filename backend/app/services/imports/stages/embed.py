@@ -185,6 +185,11 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.rollback()
         raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
     if not candidates:
+        if "recognition_review" in (job.stage_inputs or {}):
+            job.stage_states = {**(job.stage_states or {}), 'embedding': {'status': 'succeeded', 'candidate_count': 0, 'reason': 'awaiting_manual_content'}}
+            job.current_stage = ImportJobStage.deduplicating
+            db.commit()
+            return []
         db.rollback()
         raise _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
     try:
@@ -303,7 +308,9 @@ def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
             .where(QuestionCandidate.import_job_id == job_id)
             .order_by(QuestionCandidate.source_order)
         )
-        if is_active_candidate(candidate)
+        if is_active_candidate(candidate) and not (
+            "recognition_review" in (candidate.split_evidence or {}) and not (candidate.stem_text or '').strip()
+        )
     ]
 
 

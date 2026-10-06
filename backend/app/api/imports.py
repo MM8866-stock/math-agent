@@ -1,17 +1,19 @@
 """共享题库导入提交接口。"""
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, UserRole, get_current_identity, require_admin
 from app.database import get_async_session
-from app.models import ImportBatch, ImportBatchDiscoveryStatus
+from app.models import ImportBatch, ImportBatchItem, ImportBatchItemStatus, ImportJob
+from app.services.imports.batch_execution import start_batch_execution, resume_batch_execution, cancel_batch_execution, retry_batch_item
+from app.tasks.batch_tasks import try_advance_batch
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
 from app.services.imports.batches import (
@@ -93,6 +95,20 @@ class ZjwBatchRequest(BaseModel):
         return self
 
 
+class ZjwBatchItemDto(BaseModel):
+    model_config = {"from_attributes": True}
+    id: uuid.UUID
+    source_order: int
+    source_url: str
+    paper_title: str | None
+    paper_id: uuid.UUID | None
+    job_id: uuid.UUID | None
+    status: str
+    error_code: str | None
+    error_detail: dict | None
+    updated_at: datetime
+
+
 class ZjwBatchResponse(BaseModel):
     """Current ZJW discovery state and counters."""
 
@@ -107,6 +123,15 @@ class ZjwBatchResponse(BaseModel):
     cancel_requested: bool
     polling_url: str
     dispatch_pending: bool = False
+    execution_status: str = "idle"
+    started_at: datetime | None = None
+    paused_at: datetime | None = None
+    completed_at: datetime | None = None
+    execution_error: dict | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
+    items: list[ZjwBatchItemDto] = Field(default_factory=list)
+    items_truncated: bool = False
+    current_item: ZjwBatchItemDto | None = None
 
 
 class ReprocessRequest(BaseModel):
@@ -141,6 +166,20 @@ async def get_recognition_options(
     from app.services.imports.recognition import describe_recognition_options
 
     return await describe_recognition_options(db, user_id=identity.user_id)
+
+
+@router.get("/batches")
+async def list_batches(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    filters = [ImportBatch.source == "zjw"]
+    if identity.role is not UserRole.admin:
+        filters.append(ImportBatch.created_by == identity.user_id)
+    total = await db.scalar(select(func.count()).select_from(ImportBatch).where(*filters))
+    batches = await db.scalars(select(ImportBatch).where(*filters).order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc()).offset((page - 1) * page_size).limit(page_size))
+    items = []
+    for batch in batches:
+        response = await _batch_manifest(db, batch)
+        items.append({**response.model_dump(include={"batch_id", "status", "execution_status", "discovered", "new", "skipped", "restricted", "counts", "reason"}), "created_at": batch.created_at})
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.get("/{job_id}")
@@ -316,7 +355,7 @@ async def get_import_batch(
 ) -> ZjwBatchResponse:
     """Return one batch visible to its creator or an administrator."""
 
-    return _zjw_batch_response(await visible_batch(db, batch_id, identity=identity))
+    return await _batch_manifest(db, await visible_batch(db, batch_id, identity=identity))
 
 
 @router.post("/batches/{batch_id}/cancel-discovery", response_model=ZjwBatchResponse)
@@ -327,7 +366,7 @@ async def cancel_import_discovery(
 ) -> ZjwBatchResponse:
     """Request cancellation as the batch creator or an administrator."""
 
-    return _zjw_batch_response(await request_discovery_cancel(db, batch_id, identity=identity))
+    return await _batch_manifest(db, await request_discovery_cancel(db, batch_id, identity=identity))
 
 
 def _zjw_batch_response(
@@ -338,6 +377,61 @@ def _zjw_batch_response(
     """投影唯一实现放在 services，HTTP 与 RPC 共用，避免两端状态字段分叉。"""
 
     return ZjwBatchResponse(**batch_view(batch, dispatch_pending=dispatch_pending))
+
+
+async def _batch_manifest(db, batch):
+    response = _zjw_batch_response(batch)
+    counts = await db.execute(select(ImportBatchItem.status, func.count()).where(ImportBatchItem.batch_id == batch.id).group_by(ImportBatchItem.status))
+    response.counts = {status.value: count for status, count in counts}
+    if not response.counts:
+        mapping = {"succeeded": "awaiting_review", "skipped_duplicate": "skipped", "awaiting_region_review": "running"}
+        jobs = await db.execute(select(ImportJob.status, func.count()).where(ImportJob.batch_id == batch.id).group_by(ImportJob.status))
+        for status, count in jobs:
+            key = mapping.get(status.value, status.value)
+            response.counts[key] = response.counts.get(key, 0) + count
+    items = list(await db.scalars(select(ImportBatchItem).where(ImportBatchItem.batch_id == batch.id).order_by(ImportBatchItem.source_order).limit(201)))
+    response.items = [ZjwBatchItemDto.model_validate(item) for item in items[:200]]
+    response.items_truncated = len(items) > 200
+    current = await db.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == batch.id, ImportBatchItem.status == ImportBatchItemStatus.running))
+    if current is None and (batch.execution_error or {}).get("item_id"):
+        try:
+            failed_id = uuid.UUID(str(batch.execution_error["item_id"]))
+        except (ValueError, TypeError):
+            failed_id = None
+        if failed_id is not None:
+            current = await db.scalar(select(ImportBatchItem).where(
+                ImportBatchItem.id == failed_id, ImportBatchItem.batch_id == batch.id,
+                ImportBatchItem.status == ImportBatchItemStatus.failed,
+            ))
+    response.current_item = ZjwBatchItemDto.model_validate(current) if current else None
+    return response
+
+
+@router.post("/batches/{batch_id}/start", response_model=ZjwBatchResponse, status_code=202)
+async def start_import_batch(batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    batch = await start_batch_execution(db, batch_id=batch_id, identity=identity)
+    try_advance_batch(batch.id)
+    return await _batch_manifest(db, batch)
+
+
+@router.post("/batches/{batch_id}/resume", response_model=ZjwBatchResponse, status_code=202)
+async def resume_import_batch(batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    batch = await resume_batch_execution(db, batch_id=batch_id, identity=identity)
+    try_advance_batch(batch.id)
+    return await _batch_manifest(db, batch)
+
+
+@router.post("/batches/{batch_id}/cancel-execution", response_model=ZjwBatchResponse)
+async def cancel_import_batch_execution(batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    batch = await cancel_batch_execution(db, batch_id=batch_id, identity=identity)
+    return await _batch_manifest(db, batch)
+
+
+@router.post("/batch-items/{item_id}/retry", response_model=ZjwBatchResponse, status_code=202)
+async def retry_import_batch_item(item_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    item = await retry_batch_item(db, item_id=item_id, identity=identity)
+    try_advance_batch(item.batch_id)
+    return await _batch_manifest(db, await db.get(ImportBatch, item.batch_id))
 
 
 class RegionManifestUpdate(BaseModel):

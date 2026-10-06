@@ -60,6 +60,12 @@ _PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 def run_zjw_question_extract(db: Session, job_id: uuid.UUID, *, extractor=None, fetcher=None, renderer=None, sleeper=None) -> None:
     """按题取材并识别。成功题写入阶段缓存，失败不发布半份候选。"""
 
+    from app.services.imports.recognition_review import review_required
+    current = db.get(ImportJob, job_id, populate_existing=True)
+    if current is not None and review_required(current.stage_inputs):
+        from app.services.imports.recognition_execution import run_recognition_review
+        run_recognition_review(db, job_id)
+        return
     claimed = _claim(db, job_id)
     if claimed is None:
         return

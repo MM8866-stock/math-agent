@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
-from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
+from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled, recognition_requires_human
 from app.services.questions.quality_router import route_quality
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
@@ -79,6 +79,13 @@ def publish_candidate(
 ) -> Publication:
     """把候选题发布为正式题：按路由校验批准方式、处理重复并写审计。"""
     job = _publish_job(db, job_id)
+    if recognition_requires_human(getattr(job, "stage_inputs", None)) and kind != "review_required":
+        if system_approval is not None or kind == "provisional":
+            raise PublishingError("recognition review always requires human approval")
+        _require_mineru_approval(candidate, kind, human_approval)
+        # 未完成来源适配的新格式不得跌入旧发布分支。
+        if not is_mineru_region_job(getattr(job, "stage_inputs", None)):
+            raise PublishingError("recognition source adapter is unavailable")
     # 新版不能用 provisional 绕过批准，题目终审前也不挂试卷关联。
     if job is not None and is_mineru_region_job(getattr(job, "stage_inputs", None)):
         if kind != "review_required":
@@ -267,6 +274,20 @@ def _mineru_evidence_present(candidate) -> bool:
 
 def _require_mineru_source(db, job, candidate) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if recognition_requires_human(job.stage_inputs):
+        from app.services.imports.recognition_execution import current_material, read_asset
+        try:
+            material = current_material(db, job, evidence.get('question_key'))
+            if material['bundle_hash'] != evidence.get('bundle_hash') or evidence.get('content_hash') != content_hash_of(candidate):
+                raise ValueError('source or content changed')
+            for part in material['parts']:
+                read_asset(db, job, part['asset'])
+            _require_recognition_figures(db, job, candidate, evidence, material, read_asset)
+            if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
+                raise ValueError('incomplete candidate')
+        except Exception:
+            raise PublishingError('human approval does not match recognition source') from None
+        return
     if (job.stage_inputs or {}).get("pipeline_version") == "zjw-question-llm-v1":
         from app.services.questions.source_review import load_current_bundle
         from app.services.zjw.question_llm import read_zjw_part_bytes
@@ -353,3 +374,42 @@ def _assert_source_asset(db, candidate, ref, bundle_hash) -> None:
     ):
         raise PublishingError("source figure asset is missing")
 
+
+def _required_recognition_figures(material: dict) -> dict[str, dict]:
+    """列出材料里必须随题携带的来源配图；筛选规则与候选写入保持一致。"""
+    part_ids = {part.get("part_id") for part in material.get("parts") or [] if isinstance(part, dict)}
+    required = {}
+    for asset in material.get("figure_assets") or []:
+        if not isinstance(asset, dict) or not asset.get("artifact_id"):
+            continue
+        # 公式正文已经转录为文本，原始公式图片保存在材料证据中，不重复附到正式题。
+        if asset.get("kind") in {"formula_asset", "question_render"} or asset.get("source_part_id") not in part_ids:
+            continue
+        required[str(asset["artifact_id"])] = asset
+    return required
+
+
+def _require_recognition_figures(db, job, candidate, evidence, material, read_asset) -> None:
+    """冻结的来源配图必须仍被当前 figures 覆盖，且归属与摘要仍与权威材料一致。
+
+    允许人工修改配图角色，但任何一张必需配图都不能被静默丢掉。
+    """
+    required = _required_recognition_figures(material)
+    refs = evidence.get("figure_refs") if isinstance(evidence.get("figure_refs"), list) else []
+    covered = {str(item.get("artifact_id")) for item in candidate.figures or []
+               if isinstance(item, dict) and item.get("artifact_id")}
+    linked = set()
+    for ref in refs:
+        if not isinstance(ref, dict) or not ref.get("artifact_id"):
+            raise ValueError("source figure reference is invalid")
+        artifact_id = str(ref["artifact_id"])
+        asset = required.get(artifact_id)
+        digest = str(ref.get("sha256") or "")
+        if asset is None or not digest or digest != str(asset.get("sha256") or ""):
+            raise ValueError("source figure reference changed")
+        if artifact_id not in covered:
+            raise ValueError("source figure is missing")
+        linked.add(artifact_id)
+        read_asset(db, job, {"artifact_id": artifact_id, "sha256": digest})
+    if required.keys() - linked:
+        raise ValueError("required source figure is not attached")

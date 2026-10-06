@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
-from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportJob
+from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus, ImportBatchItem, ImportBatchItemStatus
 from app.services.audit import append_audit_event
 from app.services.settings.binding_references import lock_owner_configuration, release_owner_reference
 from app.services.imports.submission import (
@@ -45,7 +45,6 @@ from app.services.zjw.collector import (
 from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from app.services.zjw.url_rules import extract_source_external_id
 from app.tasks.celery_app import celery_app
-from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 
 
 logger = logging.getLogger(__name__)
@@ -206,7 +205,7 @@ async def run_zjw_discovery_worker(
 ) -> None:
     """Discover one batch with a fresh transaction for every control/page update."""
 
-    dispatch_created = dispatch or _dispatch_created_jobs
+    del dispatch  # Legacy test/caller hook retained; discovery never dispatches recognition.
 
     try:
         claimed = await claim_discovery_batch(batch_id, session_factory)
@@ -241,7 +240,7 @@ async def run_zjw_discovery_worker(
             return
 
         if direct_papers:
-            continued, created_job_ids = await _persist_detail_batch(
+            continued, _created_item_ids = await _persist_detail_batch(
                 batch_id,
                 direct_papers,
                 normalized_subject,
@@ -250,8 +249,6 @@ async def run_zjw_discovery_worker(
                 claimed.run_token,
                 policy,
             )
-            # 事务成功提交后才派发新 job；暂停/取消/失败路径零派发。
-            dispatch_created(created_job_ids)
             if not continued:
                 return
 
@@ -357,7 +354,7 @@ async def run_zjw_discovery_worker(
                 )
                 return
 
-            outcome, next_checkpoint, page_job_ids = await _persist_page(
+            outcome, next_checkpoint, _page_item_ids = await _persist_page(
                 batch_id,
                 current_url=current_url,
                 parsed=parsed,
@@ -370,8 +367,6 @@ async def run_zjw_discovery_worker(
                 policy=policy,
             )
             checkpoint = next_checkpoint
-            # 事务成功提交后才派发；paused/stop 也派发本页已提交的新 job。
-            dispatch_created(page_job_ids)
             if outcome != "continue":
                 return
 
@@ -537,8 +532,8 @@ async def _persist_detail_batch(
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.error_summary = {"reason": "new_paper_limit_reached", "checkpoint": checkpoint}
             await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
-            return False, summary.created_job_ids
-        return True, summary.created_job_ids
+            return False, summary.created_item_ids
+        return True, summary.created_item_ids
 
 
 async def _persist_page(
@@ -636,7 +631,7 @@ async def _persist_page(
         batch.discovered_count += summary.created_count + summary.skipped_count
         batch.created_count += summary.created_count
         batch.duplicate_skipped_count += summary.skipped_count
-        page_job_ids = summary.created_job_ids
+        page_item_ids = summary.created_item_ids
         if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.discovery_run_token = None
@@ -646,7 +641,7 @@ async def _persist_page(
                 "checkpoint": next_checkpoint,
             }
             await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
-            return "paused", next_checkpoint, page_job_ids
+            return "paused", next_checkpoint, page_item_ids
         if next_checkpoint["consecutive_empty_pages"] >= 3:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.discovery_run_token = None
@@ -656,19 +651,12 @@ async def _persist_page(
                 "checkpoint": next_checkpoint,
             }
             await _audit_pause(session, batch_id, "consecutive_empty_pages", batch)
-            return "paused", next_checkpoint, page_job_ids
+            return "paused", next_checkpoint, page_item_ids
 
         _advance_checkpoint(next_checkpoint, list_urls, parsed.next_url, auto_paginate)
         batch.error_summary = {"checkpoint": next_checkpoint}
         batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
-        return "continue", next_checkpoint, page_job_ids
-
-
-def _dispatch_created_jobs(created_job_ids: tuple[uuid.UUID, ...]) -> None:
-    """事务成功提交后派发新建 job；派发失败由既有 reconcile / 重试机制兜底。"""
-
-    for job_id in created_job_ids:
-        try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
+        return "continue", next_checkpoint, page_item_ids
 
 
 async def _pause_restricted(
@@ -740,6 +728,12 @@ async def _mark_terminal(
             )
             .values(**values)
         )
+        if result.rowcount and status == ImportBatchDiscoveryStatus.completed:
+            await session.execute(update(ImportBatch).where(
+                ImportBatch.id == batch_id,
+                ImportBatch.execution_status == ImportBatchExecutionStatus.idle,
+                ~select(ImportBatchItem.id).where(ImportBatchItem.batch_id == batch_id, ImportBatchItem.status == ImportBatchItemStatus.discovered).exists(),
+            ).values(execution_status=ImportBatchExecutionStatus.completed, completed_at=datetime.now(timezone.utc), version=ImportBatch.version + 1))
         if result.rowcount and audit_action:
             await append_audit_event(
                 session,
@@ -783,9 +777,9 @@ async def _unrecorded_papers(
     source_urls = [paper.source_url for paper in papers]
     recorded = set(
         await session.scalars(
-            select(ImportJob.source_url).where(
-                ImportJob.batch_id == batch_id,
-                ImportJob.source_url.in_(source_urls),
+            select(ImportBatchItem.source_url).where(
+                ImportBatchItem.batch_id == batch_id,
+                ImportBatchItem.source_url.in_(source_urls),
             )
         )
     )

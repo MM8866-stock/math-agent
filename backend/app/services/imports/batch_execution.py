@@ -1,0 +1,351 @@
+"""Database-serialized execution of ZJW manifests (never controls discovery)."""
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import select, update
+
+from app.models import (
+    ImportBatch,
+    ImportBatchDiscoveryStatus,
+    ImportBatchExecutionStatus as Execution,
+    ImportBatchItem,
+    ImportBatchItemStatus as ItemStatus,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    Paper,
+)
+from app.services.audit import append_audit_event
+from app.services.imports.embedding_snapshot import (
+    freeze_embedding_binding_snapshot_sync,
+)
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, pipeline_version
+from app.services.imports.submission import build_zjw_stage_inputs
+from app.utils.errors import BusinessError, ErrorCode
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _pause(batch, item):
+    if batch.execution_status == Execution.running:
+        batch.execution_status = Execution.paused
+        batch.paused_at = _now()
+        batch.execution_error = {
+            "item_id": str(item.id),
+            "job_id": str(item.job_id) if item.job_id else None,
+            "error_code": item.error_code,
+            "message": (item.error_detail or {}).get("message", item.error_code),
+        }
+
+
+def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
+    batch = session.get(
+        ImportBatch, batch_id, with_for_update=True, populate_existing=True
+    )
+    if (
+        batch is None
+        or batch.source != "zjw"
+        or batch.execution_status != Execution.running
+    ):
+        session.commit()
+        return None
+    base = select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id)
+    if session.scalar(base.where(ImportBatchItem.status == ItemStatus.running)):
+        session.commit()
+        return None
+    queued = (
+        base.where(ImportBatchItem.status == ItemStatus.queued)
+        .order_by(ImportBatchItem.source_order)
+        .limit(1)
+    )
+    item = session.scalar(queued)
+    if item is None:
+        session.execute(
+            update(ImportBatchItem)
+            .where(
+                ImportBatchItem.batch_id == batch_id,
+                ImportBatchItem.status == ItemStatus.discovered,
+            )
+            .values(status=ItemStatus.queued, version=ImportBatchItem.version + 1)
+        )
+        item = session.scalar(queued)
+    if item is None:
+        batch.execution_status = Execution.completed
+        batch.completed_at = _now()
+        session.commit()
+        return None
+    paper = session.get(Paper, item.paper_id) if item.paper_id else None
+    if paper is None:
+        item.status = ItemStatus.failed
+        item.error_code = "BATCH_ITEM_ORPHANED"
+        _pause(batch, item)
+        session.commit()
+        return None
+    payload = batch.input_payload or {}
+    try:
+        snapshot = freeze_embedding_binding_snapshot_sync(session)
+        stage_inputs = build_zjw_stage_inputs(
+            payload,
+            paper=item,
+            snapshot=snapshot,
+            source_request_policy=payload.get("source_request_policy"),
+        )
+        resolved = pipeline_version(payload)
+    except BusinessError as exc:
+        item.status = ItemStatus.failed
+        item.error_code = (
+            exc.code.value if hasattr(exc.code, "value") else str(exc.code)
+        )
+        item.error_detail = {"message": exc.message}
+        _pause(batch, item)
+        session.commit()
+        return None
+    job = ImportJob(
+        batch_id=batch_id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        source_url=item.source_url,
+        status=ImportJobStatus.queued,
+        current_stage=ImportJobStage.extracting_questions
+        if resolved == PIPELINE_ZJW_QUESTION
+        else ImportJobStage.preparing_pdf,
+        stage_inputs=stage_inputs,
+        stage_states={},
+        stage_outputs={},
+    )
+    session.add(job)
+    session.flush()
+    paper.created_by_job_id = job.id
+    result = session.execute(
+        update(ImportBatchItem)
+        .where(
+            ImportBatchItem.id == item.id, ImportBatchItem.status == ItemStatus.queued
+        )
+        .values(
+            status=ItemStatus.running,
+            job_id=job.id,
+            updated_at=_now(),
+            version=ImportBatchItem.version + 1,
+        )
+    )
+    if result.rowcount != 1:
+        session.rollback()
+        return None
+    job_id = job.id
+    session.commit()
+    return job_id
+
+
+def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]:
+    states = {
+        ImportJobStatus.succeeded: ItemStatus.awaiting_review,
+        ImportJobStatus.failed: ItemStatus.failed,
+        ImportJobStatus.cancelled: ItemStatus.cancelled,
+        ImportJobStatus.skipped_duplicate: ItemStatus.skipped,
+    }
+    if job.status not in states or job.batch_id is None:
+        return None, False
+    # Same lock order as controls and reconciliation: batch, then item.
+    batch = session.get(
+        ImportBatch, job.batch_id, with_for_update=True, populate_existing=True
+    )
+    if batch is None:
+        return None, False
+    item = session.scalar(
+        select(ImportBatchItem)
+        .where(
+            ImportBatchItem.job_id == job.id,
+            ImportBatchItem.status == ItemStatus.running,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        return None, False
+    item.status = states[job.status]
+    if job.status == ImportJobStatus.failed:
+        item.error_code, item.error_detail = job.error_code, job.error_detail
+        _pause(batch, item)
+        return batch.id, False
+    return batch.id, batch.execution_status == Execution.running
+
+
+async def _batch(db, batch_id, identity):
+    batch = await db.scalar(
+        select(ImportBatch)
+        .where(ImportBatch.id == batch_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if batch is None or batch.source != "zjw":
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "ZJW batch not found")
+    if identity.role.value != "admin" and batch.created_by != identity.user_id:
+        raise BusinessError(
+            ErrorCode.PERMISSION_DENIED,
+            "Only the owner or administrator may control this batch",
+        )
+    return batch
+
+
+def _conflict(message):
+    raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, message)
+
+
+async def _audit(db, batch, identity, action, item=None):
+    await append_audit_event(
+        db,
+        entity_type="import_batch_item" if item else "import_batch",
+        entity_id=item.id if item else batch.id,
+        actor=identity,
+        action=action,
+    )
+    await db.commit()
+    await db.refresh(item if item else batch)
+
+
+async def start_batch_execution(db, *, batch_id, identity) -> ImportBatch:
+    batch = await _batch(db, batch_id, identity)
+    if batch.discovery_status != ImportBatchDiscoveryStatus.completed:
+        _conflict("Manifest is not ready; discovery must complete first")
+    if batch.execution_status not in (Execution.idle, Execution.running):
+        _conflict(
+            "Use resume for paused batches; completed/cancelled batches cannot start"
+        )
+    await db.execute(
+        update(ImportBatch)
+        .where(
+            ImportBatch.id == batch_id, ImportBatch.execution_status == Execution.idle
+        )
+        .values(
+            execution_status=Execution.running,
+            started_at=_now(),
+            version=ImportBatch.version + 1,
+        )
+    )
+    await db.execute(
+        update(ImportBatchItem)
+        .where(
+            ImportBatchItem.batch_id == batch_id,
+            ImportBatchItem.status == ItemStatus.discovered,
+        )
+        .values(status=ItemStatus.queued, version=ImportBatchItem.version + 1)
+    )
+    await _audit(db, batch, identity, "import.batch_execution_started")
+    return batch
+
+
+async def resume_batch_execution(db, *, batch_id, identity) -> ImportBatch:
+    batch = await _batch(db, batch_id, identity)
+    if batch.execution_status not in (Execution.paused, Execution.running):
+        _conflict("Only paused batches can resume")
+    await db.execute(
+        update(ImportBatch)
+        .where(
+            ImportBatch.id == batch_id, ImportBatch.execution_status == Execution.paused
+        )
+        .values(
+            execution_status=Execution.running,
+            paused_at=None,
+            execution_error=None,
+            version=ImportBatch.version + 1,
+        )
+    )
+    await _audit(db, batch, identity, "import.batch_execution_resumed")
+    return batch
+
+
+async def cancel_batch_execution(db, *, batch_id, identity) -> ImportBatch:
+    batch = await _batch(db, batch_id, identity)
+    if batch.execution_status == Execution.completed:
+        _conflict("Completed batches cannot be cancelled")
+    await db.execute(
+        update(ImportBatch)
+        .where(
+            ImportBatch.id == batch_id,
+            ImportBatch.execution_status.in_(
+                (Execution.idle, Execution.running, Execution.paused)
+            ),
+        )
+        .values(execution_status=Execution.cancelled, version=ImportBatch.version + 1)
+    )
+    await db.execute(
+        update(ImportBatchItem)
+        .where(
+            ImportBatchItem.batch_id == batch_id,
+            ImportBatchItem.status.in_((ItemStatus.discovered, ItemStatus.queued)),
+        )
+        .values(status=ItemStatus.cancelled, version=ImportBatchItem.version + 1)
+    )
+    # Release the batch lock before acquiring job locks (deletion locks job first).
+    await _audit(db, batch, identity, "import.batch_execution_cancelled")
+    await finish_batch_cancellation(db, batch_id)
+    await db.refresh(batch)
+    return batch
+
+
+async def finish_batch_cancellation(db, batch_id):
+    """Idempotent second phase; safe to replay after a process/broker failure."""
+    jobs = list(
+        await db.scalars(
+            select(ImportJob)
+            .where(
+                ImportJob.id.in_(
+                    select(ImportBatchItem.job_id).where(
+                        ImportBatchItem.batch_id == batch_id,
+                        ImportBatchItem.status == ItemStatus.running,
+                    )
+                ),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+    ended = []
+    for job in jobs:
+        job.cancel_requested = True
+        if job.status == ImportJobStatus.awaiting_region_review:
+            job.status = ImportJobStatus.cancelled
+            job.finished_at = _now()
+        if job.status not in (ImportJobStatus.queued, ImportJobStatus.running):
+            ended.append(job.id)
+    await db.commit()  # no job lock is held while syncing the batch/item
+    for job_id in ended:
+        job = await db.get(ImportJob, job_id)
+        if job is not None:
+            await db.run_sync(lambda session: sync_item_from_job(session, job))
+    await db.commit()
+
+
+async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
+    batch_id = await db.scalar(
+        select(ImportBatchItem.batch_id).where(ImportBatchItem.id == item_id)
+    )
+    if batch_id is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Batch item not found")
+    batch = await _batch(db, batch_id, identity)
+    item = await db.scalar(
+        select(ImportBatchItem)
+        .where(ImportBatchItem.id == item_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if batch.execution_status == Execution.cancelled:
+        _conflict("Cancelled batches cannot retry")
+    if item.status != ItemStatus.failed:
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
+        )
+    item.status, item.error_code, item.error_detail, item.job_id = (
+        ItemStatus.queued,
+        None,
+        None,
+        None,
+    )
+    if batch.execution_status in (Execution.paused, Execution.completed):
+        batch.execution_status = Execution.running
+        batch.paused_at = batch.completed_at = batch.execution_error = None
+    await _audit(db, batch, identity, "import.batch_item_retried", item)
+    return item

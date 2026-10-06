@@ -15,7 +15,8 @@ from app.models import (
     ImportBatch,
     ImportBatchDiscoveryStatus,
     ImportJob,
-    ImportJobStatus,
+    ImportBatchItem,
+    ImportBatchItemStatus,
     Paper,
 )
 from app.models.model_purpose_control import ModelPurposeControl
@@ -39,10 +40,10 @@ DETAIL_2 = "https://zujuan.xkw.com/gzsx/shijuan/960002p1.html"
 
 @pytest.fixture(autouse=True)
 def _capture_dispatch(monkeypatch):
-    """拦截 Celery 派发，避免测试连真实 broker，同时记录派发的新 job id。"""
+    """Intercept the recognition task and prove discovery never dispatches it."""
 
     dispatched: list[str] = []
-    from app.tasks import discovery_tasks as task_module
+    from app.tasks import parse_tasks as task_module
 
     monkeypatch.setattr(
         task_module.dispatch_import_job,
@@ -229,7 +230,7 @@ async def test_worker_persists_page_progress_then_observes_cancel_before_next_fe
     assert final.discovery_status is ImportBatchDiscoveryStatus.cancelled
     assert final.pages_scanned == 1
     assert fetcher.calls == [LIST_1]
-    assert len(jobs) == 1
+    assert jobs == []
 
 
 @pytest.mark.asyncio
@@ -349,7 +350,7 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
         batch = await session.get(ImportBatch, batch_id)
         jobs = (
             await session.scalars(
-                select(ImportJob).where(ImportJob.batch_id == batch_id).order_by(ImportJob.source_url)
+                select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id).order_by(ImportBatchItem.source_order)
             )
         ).all()
         papers = (
@@ -357,11 +358,12 @@ async def test_paused_worker_resume_is_idempotent_and_uses_normalized_subject(se
                 select(Paper).where(Paper.id.in_([job.paper_id for job in jobs]))
             )
         ).all()
+        assert await session.scalar(select(func.count(ImportJob.id))) == 0
     assert batch is not None
     assert batch.discovery_status is ImportBatchDiscoveryStatus.completed
     assert batch.discovered_count == 2
     assert len(jobs) == 2
-    assert {job.status for job in jobs} == {ImportJobStatus.queued}
+    assert {job.status for job in jobs} == {ImportBatchItemStatus.discovered}
     assert {paper.subject for paper in papers} == {"math"}
 
 
@@ -385,13 +387,14 @@ async def test_unlimited_batch_follows_third_page_and_creates_fourth_paper(
 
     async with TestSessionLocal() as session:
         batch = await session.get(ImportBatch, batch_id)
-        jobs = (await session.scalars(select(ImportJob).where(ImportJob.batch_id == batch_id))).all()
+        jobs = (await session.scalars(select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id))).all()
+        assert await session.scalar(select(func.count(ImportJob.id))) == 0
     assert batch.discovery_status is ImportBatchDiscoveryStatus.completed
     assert batch.pages_scanned == 4
     assert batch.created_count == 4
     assert fetcher.calls == urls
     assert len(jobs) == 4
-    assert sorted(_capture_dispatch) == sorted(str(job.id) for job in jobs)
+    assert _capture_dispatch == []
 
 @pytest.mark.asyncio
 async def test_historical_page_budget_stops_before_third_list_page(setup_database):
@@ -418,12 +421,11 @@ async def test_historical_page_budget_stops_before_third_list_page(setup_databas
 
 
 @pytest.mark.asyncio
-async def test_worker_caps_new_papers_and_dispatches_after_commit(
+async def test_worker_caps_new_papers_without_creating_or_dispatching_jobs(
     setup_database,
     _capture_dispatch,
 ):
-    # 历史快照一页三张、上限两张：第二页不再抓取，只派发已提交的两个新 job。
-    """校验新论文数量达到上限后停止，并在提交后再派发任务。"""
+    # Historical budget still limits papers, but never starts recognition.
     detail_a = "https://zujuan.xkw.com/gzsx/shijuan/98000p1.html"
     detail_b = "https://zujuan.xkw.com/gzsx/shijuan/98000p2.html"
     detail_c = "https://zujuan.xkw.com/gzsx/shijuan/98000p3.html"
@@ -450,12 +452,13 @@ async def test_worker_caps_new_papers_and_dispatches_after_commit(
         batch = await session.get(ImportBatch, batch_id)
         created_jobs = (
             await session.scalars(
-                select(ImportJob).where(
-                    ImportJob.batch_id == batch_id,
-                    ImportJob.status == ImportJobStatus.queued,
+                select(ImportBatchItem).where(
+                    ImportBatchItem.batch_id == batch_id,
+                    ImportBatchItem.status == ImportBatchItemStatus.discovered,
                 )
             )
         ).all()
+        assert await session.scalar(select(func.count(ImportJob.id))) == 0
     assert batch is not None
     assert batch.discovery_status is ImportBatchDiscoveryStatus.paused
     assert batch.error_summary["reason"] == "new_paper_limit_reached"
@@ -463,14 +466,7 @@ async def test_worker_caps_new_papers_and_dispatches_after_commit(
     # 达到上限即停止，不抓取第二页。
     assert fetcher.calls == [LIST_1]
     assert len(created_jobs) == 2
-    # 提交后派发的 job id 与已创建 job 精确一致。
-    assert sorted(_capture_dispatch) == sorted(str(job.id) for job in created_jobs)
-    # 每个新 job 冻结了本 batch 的访问等待策略。
-    for job in created_jobs:
-        assert job.stage_inputs["source_request_policy"] == {
-            "min_seconds": 10,
-            "max_seconds": 20,
-        }
+    assert _capture_dispatch == []
 
 
 @pytest.mark.asyncio
@@ -517,3 +513,21 @@ async def test_unexpected_worker_exception_marks_failed_and_audits(setup_databas
     assert batch.discovery_status is ImportBatchDiscoveryStatus.failed
     assert batch.error_summary["reason"] == "worker_exception"
     assert audit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_completed_manifest_waits_for_start_or_finishes_if_all_duplicates(_capture_dispatch):
+    from app.models import ImportBatchExecutionStatus
+    first = await _create_batch([DETAIL_1])
+    second = await _create_batch([DETAIL_1])
+    for batch_id in (first, second):
+        await run_zjw_discovery_worker(batch_id, fetch=FakeFetcher({}), session_factory=TestSessionLocal)
+    async with TestSessionLocal() as db:
+        first_batch = await db.get(ImportBatch, first)
+        second_batch = await db.get(ImportBatch, second)
+        assert first_batch.discovery_status == ImportBatchDiscoveryStatus.completed
+        assert first_batch.execution_status == ImportBatchExecutionStatus.idle
+        assert second_batch.execution_status == ImportBatchExecutionStatus.completed
+        assert second_batch.completed_at is not None
+        assert await db.scalar(select(func.count(ImportJob.id))) == 0
+    assert _capture_dispatch == []

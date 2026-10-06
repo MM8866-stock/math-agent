@@ -2,7 +2,6 @@
 
 from uuid import UUID
 
-from python_capabilities.v1 import python_capabilities_pb2 as pb
 
 from app.rpc.codec import batch_to_wire
 from app.services.audit import append_audit_event

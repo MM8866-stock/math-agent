@@ -7,7 +7,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, RecognitionOptionsDto, ReviewMode, SourceEdition, ZjwBatchDto } from '@/lib/api'
+import type { FileImportDto, RecognitionOptionsDto, SourceEdition, ZjwBatchDto } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions, uploadPdf } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
@@ -51,7 +51,6 @@ function NewImportDialogContent({
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
-  const [reviewMode, setReviewMode] = useState<ReviewMode>('manual')
   const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
   const [useMineruRegion, setUseMineruRegion] = useState(false)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
@@ -68,7 +67,6 @@ function NewImportDialogContent({
         setRecognitionOptions(result)
         setRecognitionOptionsFailed(false)
         setUseMineruRegion(false)
-        setReviewMode('manual')
         setRecognitionMode((current) => {
           if (current && result.modes.some((item) => item.value === current && item.available)) return current
           return result.default_mode ?? ''
@@ -79,7 +77,6 @@ function NewImportDialogContent({
         setRecognitionOptions(null)
         setRecognitionOptionsFailed(true)
         setUseMineruRegion(false)
-        setReviewMode('manual')
         setRecognitionMode((current) => current || 'mineru_llm')
       })
     return () => {
@@ -115,19 +112,12 @@ function NewImportDialogContent({
   const modesToRender = recognitionOptions?.modes ?? []
   const zjwOption = recognitionOptions?.zjw_question
   const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
-  // 识别对照实验开关：开启后新建任务只做两路识别评估，不进入题库。
-  const evaluation = recognitionOptions?.recognition_evaluation
-  const evaluationEnabled = evaluation?.enabled === true
-  const modeReady = evaluationEnabled
-    ? evaluation?.available === true && (!useZjwQuestion || sourceEdition === 'student' || zjwOption?.cookie_available === true)
-    : useZjwQuestion
-      ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
-      : useMineruRegion
-        ? mineruRegionAvailable(recognitionOptions?.mineru_region)
-        : selectedOption?.available === true
-  const recognitionSelection = evaluationEnabled
-    ? { recognition_mode: 'vision_llm' as const }
-    : useMineruRegion ? MINERU_REGION_SELECTION : { recognition_mode: recognitionMode || undefined }
+  const modeReady = useZjwQuestion
+    ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
+    : useMineruRegion
+      ? mineruRegionAvailable(recognitionOptions?.mineru_region)
+      : selectedOption?.available === true
+  const recognitionSelection = useMineruRegion ? MINERU_REGION_SELECTION : { recognition_mode: recognitionMode || undefined }
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : uploadLimits !== null && file !== null && fileError === null)
@@ -142,7 +132,6 @@ function NewImportDialogContent({
     setUploadProgress(null)
     setRecognitionMode('')
     setUseMineruRegion(false)
-    setReviewMode('manual')
     setSourceEdition('annotated')
     setRecognitionOptions(null)
     setRecognitionOptionsFailed(false)
@@ -150,7 +139,6 @@ function NewImportDialogContent({
 
   const closeDialog = () => {
     setUseMineruRegion(false)
-    setReviewMode('manual')
     setRecognitionOptions(null)
     setSourceEdition('annotated')
     setRecognitionOptionsFailed(false)
@@ -174,7 +162,7 @@ function NewImportDialogContent({
             pipeline_version: 'zjw-question-llm-v1' as const,
             recognition_mode: 'vision_llm' as const,
             review_mode: 'manual' as const,
-          } : { ...recognitionSelection, ...(useMineruRegion ? { review_mode: reviewMode } : {}) }),
+          } : { ...recognitionSelection, ...(useMineruRegion ? { review_mode: 'manual' as const } : {}) }),
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -188,7 +176,7 @@ function NewImportDialogContent({
             subject,
             source_edition: sourceEdition,
             ...recognitionSelection,
-            ...(useMineruRegion ? { review_mode: reviewMode } : {}),
+            ...(useMineruRegion ? { review_mode: 'manual' as const } : {}),
           },
           {
             signal: uploadController.signal,
@@ -257,7 +245,7 @@ function NewImportDialogContent({
             <button
               type="button"
               disabled={submitting}
-              onClick={() => { setMode('zjw'); setReviewMode('manual') }}
+              onClick={() => { setMode('zjw') }}
               className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'zjw' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
             >
               组卷网链接
@@ -265,7 +253,7 @@ function NewImportDialogContent({
             <button
               type="button"
               disabled={submitting}
-              onClick={() => { setMode('pdf'); setReviewMode('manual') }}
+              onClick={() => { setMode('pdf') }}
               className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'pdf' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
             >
               PDF 文件
@@ -296,36 +284,16 @@ function NewImportDialogContent({
                   : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>
             </section>
           ) : null}
-          {evaluationEnabled ? (
-            <section aria-label="识别对照评估模式" className="mb-5 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-900">识别对照评估模式（仅评估，不进入题库）</h3>
-              <p className="text-xs leading-5 text-slate-600">新建任务按题执行两路识别：A 原图 → 视觉 LLM；B 逐题 PDF → MinerU → 文本 LLM。结果只做人工对比，不生成候选题、不写向量、不替换试卷正式结果。</p>
-              {evaluation?.available ? (
-                <p className="text-xs text-slate-600">A 模型：{evaluation.a_model_name ?? '已冻结'} · B 模型：{evaluation.b_model_name ?? '已冻结'}</p>
-              ) : (
-                <p role="alert" className="text-xs text-amber-800">实验入口暂不可用：{evaluation?.reason ?? '模型或 MinerU 服务未就绪'}</p>
-              )}
+          {!useZjwQuestion ? <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
+            setUseMineruRegion(selected)
+          }} disabled={submitting} /> : null}
+          {!useZjwQuestion && useMineruRegion ? (
+            <section aria-label="审核方式" className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+              <h3 className="text-sm font-semibold text-slate-900">必须人工审核</h3>
+              <p className="text-xs leading-5 text-slate-600">保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。</p>
             </section>
           ) : null}
-          {!evaluationEnabled && !useZjwQuestion ? <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
-            setUseMineruRegion(selected)
-            setReviewMode('manual')
-          }} disabled={submitting} /> : null}
-          {!evaluationEnabled && !useZjwQuestion && useMineruRegion ? (
-            <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
-              <legend className="px-1 text-sm font-semibold text-slate-900">审核方式</legend>
-              <p className="text-xs leading-5 text-slate-600">仅新版整卷 MinerU 支持规则自动审核；默认由人工审核。自动模式按规则处理，异常转人工。</p>
-              <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
-                <input type="radio" name="review-mode" value="manual" checked={reviewMode === 'manual'} disabled={submitting} onChange={() => setReviewMode('manual')} className="mt-0.5" />
-                <span><strong className="block text-slate-800">人工审核（默认）</strong><span className="text-xs text-slate-500">保留第一次裁剪审核和第二次题目审核。</span></span>
-              </label>
-              <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
-                <input type="radio" name="review-mode" value="automatic" checked={reviewMode === 'automatic'} disabled={submitting} onChange={() => setReviewMode('automatic')} className="mt-0.5" />
-                <span><strong className="block text-slate-800">规则自动审核</strong><span className="text-xs text-slate-500">按后端规则处理可自动放行项，异常仍会转人工。</span></span>
-              </label>
-            </fieldset>
-          ) : null}
-          {!evaluationEnabled && !useZjwQuestion && !useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
+          {!useZjwQuestion && !useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
             <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。不可用的路径不能选择。</p>
             {modesToRender.map((option) => (

@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.rpc import faults
 from app.rpc.auth import identity_from_metadata
-from app.rpc.codec import MAX_BINARY_BYTES, MAX_RESPONSE_BYTES
+from app.rpc.codec import MAX_BINARY_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
 from app.rpc.batches import cancel_discovery, get_batch, submit_batch
 from app.rpc.recognition import get_recognition_options

@@ -7,6 +7,7 @@ import { api, definedParams } from './client'
 import type {
   ActivateBindingDto,
   ChatBindingPurpose,
+  RecognitionPurpose,
   EmbeddingRebuildDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
@@ -180,6 +181,14 @@ export async function createChatBindingDraft(
     ? '/settings/model-bindings/question-split/drafts'
     : `/settings/model-bindings/${purpose}/drafts`
   const { data } = await api.post<ModelBindingDto>(path, payload)
+  return data
+}
+
+/** 退休独立覆盖并恢复动态继承；保留历史版本，冲突由调用方展示。 */
+export async function restoreRecognitionInheritance(purpose: RecognitionPurpose, version: number) {
+  const { data } = await api.post<{ purpose: RecognitionPurpose; inherited_from: 'question_extract_vision' }>(
+    `/settings/model-bindings/${purpose}/inherit`, { version },
+  )
   return data
 }
 

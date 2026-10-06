@@ -22,10 +22,19 @@ class ImportBatchDiscoveryStatus(str, enum.Enum):
     cancelled = "cancelled"
 
 
+class ImportBatchExecutionStatus(str, enum.Enum):
+    idle = "idle"
+    running = "running"
+    paused = "paused"
+    completed = "completed"
+    cancelled = "cancelled"
+
+
 class ImportBatch(Base):
     """一次来源发现批次的统计与租约：记录扫描页数、发现/新建/跳过重复数，用 version 做乐观锁。"""
     __tablename__ = "import_batches"
     __table_args__ = (
+        Index("idx_import_batches_execution_status", "execution_status", "updated_at"),
         CheckConstraint(
             "pages_scanned >= 0 AND discovered_count >= 0 AND created_count >= 0 "
             "AND duplicate_skipped_count >= 0 AND restricted_count >= 0",
@@ -59,6 +68,14 @@ class ImportBatch(Base):
         nullable=False,
         server_default="pending",
     )
+    execution_status: Mapped[ImportBatchExecutionStatus] = mapped_column(
+        PGEnum(ImportBatchExecutionStatus, name="import_batch_execution_status_enum", create_type=False),
+        nullable=False, server_default="idle",
+    )
+    execution_error: Mapped[dict | None] = mapped_column(JSONB)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pages_scanned: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )

@@ -97,7 +97,7 @@ describe('新版整卷 MinerU 入口', () => {
     }]))
   })
 
-  it('新版组卷网可显式选择规则自动审核，关闭、切换非 MinerU 后恢复人工默认', async () => {
+  it('新版组卷网固定人工审核，重开和切换入口不会出现自动审核', async () => {
     serveOptions()
     const payloads: unknown[] = []
     server.use(http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
@@ -107,25 +107,25 @@ describe('新版整卷 MinerU 入口', () => {
     const user = userEvent.setup()
     const view = render(<NewImportDialog open onClose={vi.fn()} />)
     await user.click(await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
-    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
-    await user.click(screen.getByRole('radio', { name: /规则自动审核/ }))
+    expect(screen.getByText('必须人工审核')).toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: /规则自动审核/ })).not.toBeInTheDocument()
     await user.type(screen.getByLabelText('组卷网链接'), 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html')
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toHaveLength(1))
-    expect(payloads[0]).toMatchObject({ pipeline_version: 'mineru-region-v1', review_mode: 'automatic' })
+    expect(payloads[0]).toMatchObject({ pipeline_version: 'mineru-region-v1', review_mode: 'manual' })
     expect(localStorage.getItem('review_mode')).toBeNull()
     view.rerender(<NewImportDialog open={false} onClose={vi.fn()} />)
     view.rerender(<NewImportDialog open onClose={vi.fn()} />)
     await user.click(await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
-    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
-    await user.click(screen.getByRole('radio', { name: /规则自动审核/ }))
+    expect(screen.getByText('必须人工审核')).toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: /规则自动审核/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: /旧流程（默认）/ }))
     expect(screen.queryByRole('radio', { name: /规则自动审核/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
-    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
+    expect(screen.getByText('必须人工审核')).toBeInTheDocument()
   })
 
-  it('新版 PDF 的规则自动审核通过 multipart 传递', async () => {
+  it('新版 PDF 固定人工审核通过 multipart 传递', async () => {
     serveOptions()
     const payloads: string[] = []
     server.use(http.post(`${BASE}/imports/file`, async ({ request }) => {
@@ -136,13 +136,13 @@ describe('新版整卷 MinerU 入口', () => {
     render(<NewImportDialog open />)
     await user.click(await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
     await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
-    expect(screen.getByRole('radio', { name: /人工审核（默认）/ })).toBeChecked()
-    await user.click(screen.getByRole('radio', { name: /规则自动审核/ }))
+    expect(screen.getByText('必须人工审核')).toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: /规则自动审核/ })).not.toBeInTheDocument()
     await user.upload(screen.getByLabelText('选择 PDF 文件'), new File(['%PDF-test'], 'paper.pdf', { type: 'application/pdf' }))
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toHaveLength(1))
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
-    expect(payloads[0]).toContain('name="review_mode"\r\n\r\nautomatic')
+    expect(payloads[0]).toContain('name="review_mode"\r\n\r\nmanual')
     expect(payloads[0]).toContain('name="source_edition"\r\n\r\nannotated')
   })
 

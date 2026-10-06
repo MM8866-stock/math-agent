@@ -7,6 +7,7 @@
 
 import { Crop, Plus, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -14,6 +15,10 @@ import { Pagination } from '@/components/Pagination'
 import type { ImportJobDto, ImportListParams, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
+  startZjwBatch,
+  resumeZjwBatch,
+  cancelZjwBatchExecution,
+  retryZjwBatchItem,
   cancelImport,
   deleteImport,
   deleteImportResult,
@@ -27,7 +32,8 @@ import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { type ImportAction } from './ImportActions'
-import { DiscoveryProgress } from './DiscoveryProgress'
+import { BatchManifest } from './BatchManifest'
+import { BatchList } from './BatchList'
 import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
 import { ImportSummary } from './ImportSummary'
@@ -85,8 +91,13 @@ interface BatchResult {
 }
 
 /** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
-/** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
 export function ImportCenter({ initialJobId = null }: { initialJobId?: string | null }) {
+  const router = useRouter()
+  const batchId = useSearchParams().get('batch')
+  const [executionBusy, setExecutionBusy] = useState(false)
+  const [batchReload, setBatchReload] = useState(0)
+  const batchScope = useRef(0)
+  const batchStateKey = useRef<string | null>(null)
   const user = useCurrentUser()
   const isAdmin = user.role === 'admin'
   const [filters, setFilters] = useState<ImportListParams>({})
@@ -106,6 +117,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [listFailed, setListFailed] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
@@ -180,6 +192,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     try {
       let result = await listImports(nextFilters)
       if (!request.isCurrent()) return true
+      setListFailed(false)
       // 删除当前页全部记录后回退一页重载一次，避免分页被空状态吞掉。
       if (result.page > 1 && result.items.length === 0 && result.total > 0) {
         const fallbackFilters = { ...nextFilters, page: result.page - 1 }
@@ -223,6 +236,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     } catch (loadError) {
       if (!request.isCurrent()) return true
       setError(toErrorView(loadError).message)
+      setListFailed(true)
       return false
     } finally {
       if (request.isCurrent()) {
@@ -242,22 +256,89 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     }
   }, [detailRequests, discoveryRequests, listRequests, load])
 
-  // discovery 活跃时轮询 batch；终态时顺带刷新任务列表，让派发的新任务出现。
+  useEffect(() => {
+    const scope = ++batchScope.current
+    discoveryRequests.invalidate()
+    const timer = window.setTimeout(() => {
+      setDiscovery(null)
+      setExecutionBusy(false)
+      setCancellingDiscovery(false)
+      batchStateKey.current = null
+      if (!batchId) return
+      void getZjwBatch(batchId).then((result) => {
+        if (scope === batchScope.current) setDiscovery(result)
+      }).catch((cause) => {
+        if (scope === batchScope.current) setError(toErrorView(cause).message)
+      })
+    }, 0)
+    return () => { window.clearTimeout(timer); batchScope.current = scope + 1; discoveryRequests.invalidate() }
+  }, [batchId, batchReload, discoveryRequests])
+
+  const openBatch = (id: string) => {
+    if (id === batchId && discovery) return
+    if (id === batchId) {
+      setBatchReload((current) => current + 1)
+      return
+    }
+    ++batchScope.current
+    discoveryRequests.invalidate()
+    setDiscovery(null)
+    router.replace(`/imports?batch=${encodeURIComponent(id)}`)
+  }
+
+  const closeBatch = () => {
+    ++batchScope.current
+    discoveryRequests.invalidate()
+    setDiscovery(null)
+    router.replace('/imports')
+  }
+
+  const executeBatch = async (action: 'start' | 'resume' | 'cancel' | 'retry', itemId?: string) => {
+    if (!discovery || executionBusy) return
+    const scope = batchScope.current
+    discoveryRequests.invalidate()
+    setExecutionBusy(true)
+    setError(null)
+    try {
+      const result = action === 'start' ? await startZjwBatch(discovery.batch_id)
+        : action === 'resume' ? await resumeZjwBatch(discovery.batch_id)
+        : action === 'retry' && itemId ? await retryZjwBatchItem(itemId)
+        : await cancelZjwBatchExecution(discovery.batch_id)
+      if (scope === batchScope.current) setDiscovery(result)
+    } catch (cause) {
+      if (scope === batchScope.current) setError(toErrorView(cause).message)
+    } finally {
+      if (scope === batchScope.current) setExecutionBusy(false)
+    }
+  }
+
+  // discovery 活跃时轮询 batch；批次状态变化时顺带刷新任务列表，让派发的新任务出现。
   const discoveryActive = Boolean(
-    discovery && ['pending', 'running'].includes(discovery.status),
+    discovery && (['pending', 'running'].includes(discovery.status) || discovery.execution_status === 'running'),
   )
   usePolling(
-    discoveryActive,
+    discoveryActive && !executionBusy && !cancellingDiscovery,
     useCallback(async () => {
       if (!discovery) return false
       const request = discoveryRequests.next()
       try {
         const result = await getZjwBatch(discovery.batch_id)
         if (!request.isCurrent()) return true
-        if (!['pending', 'running'].includes(result.status)) {
-          const loaded = await load(filtersRef.current, true, selectedIdRef.current)
-          if (!request.isCurrent()) return true
-          if (!loaded) return false
+        // 指纹包含当前执行项与其 job：同批 running 期间换到下一份（或首份从无到有）时
+        // 指纹变化，刷新一次列表让新建的 job 出现；同一份处理期间指纹稳定，不会每秒重拉。
+        const stateKey = [
+          result.status,
+          result.execution_status ?? '',
+          result.current_item?.id ?? '',
+          result.current_item?.job_id ?? '',
+        ].join('|')
+        if (batchStateKey.current !== stateKey) {
+          if (!['pending', 'running'].includes(result.status)) {
+            const loaded = await load(filtersRef.current, true, selectedIdRef.current)
+            if (!request.isCurrent()) return true
+            if (!loaded) return false
+          }
+          batchStateKey.current = stateKey
         }
         setDiscovery(result)
         return true
@@ -481,6 +562,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setSuccess('已提交组卷网采集任务。')
       discoveryRequests.invalidate()
       setDiscovery(submission.result)
+      router.replace(`/imports?batch=${encodeURIComponent(submission.result.batch_id)}`)
       return
     }
     if (submission.result.duplicate) {
@@ -498,16 +580,17 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const cancelDiscovery = async () => {
     if (!discovery) return
     const batchId = discovery.batch_id
+    const scope = batchScope.current
     discoveryRequests.invalidate()
     setCancellingDiscovery(true)
     setError(null)
     try {
       const result = await cancelZjwDiscovery(batchId)
-      if (result.batch_id === batchId) setDiscovery(result)
+      if (scope === batchScope.current && result.batch_id === batchId) setDiscovery(result)
     } catch (cancelError) {
-      setError(toErrorView(cancelError).message)
+      if (scope === batchScope.current) setError(toErrorView(cancelError).message)
     } finally {
-      setCancellingDiscovery(false)
+      if (scope === batchScope.current) setCancellingDiscovery(false)
     }
   }
 
@@ -531,6 +614,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           <p className="mt-2 text-sm text-slate-600">任务在后台持续执行，可随时查看阶段、取消或重试。</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <BatchList onSelect={openBatch} />
           <Link
             href="/imports/crop-review"
             className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100"
@@ -550,7 +634,12 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           <button
             type="button"
             disabled={controlsDisabled}
-            onClick={() => void load(filters, true, selectedIdRef.current)}
+            onClick={() => {
+              void load(filters, true, selectedIdRef.current)
+              // 批次详情没加载出来（例如上一次加载失败）时，刷新同时重试该批次，
+              // 否则列表刷新会清掉错误提示，页面也没有恢复入口。
+              if (batchId && !discovery) setBatchReload((current) => current + 1)
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-slate-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
           >
             <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
@@ -591,7 +680,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
-          {discovery ? <DiscoveryProgress batch={discovery} cancelling={cancellingDiscovery} disabled={controlsDisabled} onCancel={() => void cancelDiscovery()} /> : null}
+          {discovery ? <BatchManifest batch={discovery} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
           {duplicatePaper ? (
             <p className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
               已有试卷：
@@ -601,12 +690,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
 
-          {pagination.total === 0 ? (
+          {pagination.total === 0 && !listFailed ? (
             <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
               <h2 className="text-lg font-semibold text-slate-950">还没有导入任务</h2>
               <p className="mt-2 text-sm text-slate-500">新建导入后，处理进度会显示在这里。</p>
             </section>
-          ) : (
+          ) : null}
+          {pagination.total > 0 ? (
             <div className="space-y-3">
               {selectedCount > 0 ? (
                 <section aria-label="批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -683,7 +773,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 }}
               />
             </div>
-          )}
+          ) : null}
         </>
       )}
 

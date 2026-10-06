@@ -20,6 +20,8 @@ from app.models import (
 )
 from app.clients.split_constants import (
     LAYOUT_PURPOSE,
+    RECOGNITION_REVIEW_PURPOSES,
+    RECOGNITION_IMAGE_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
@@ -104,6 +106,34 @@ def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobSt
     return ImportJobStage.locating_questions if pipeline_version(stage_inputs) == PIPELINE_MINERU_REGION else ImportJobStage.splitting
 
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
+    fields = _recognition_fields(stage_inputs)
+    payload = stage_inputs or {}
+    if "recognition_review" in payload:
+        frozen = payload["recognition_review"]
+        if not isinstance(frozen, dict) or frozen.get("schema") != "recognition-review-v1" or not isinstance(frozen.get("bindings"), dict):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "双路识别冻结快照无效")
+        fields["recognition_review"] = deepcopy(frozen)
+        fields["review_mode"] = REVIEW_MODE_MANUAL
+    return fields
+
+
+async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None,
+                                  review_mode: str = REVIEW_MODE_MANUAL, source_edition: str | None = None) -> dict[str, object]:
+    # 新建入口只创建正式路线；旧实验快照复制仍由 recognition_fields 原样保留。
+    if version is None and not mode:
+        version, mode = PIPELINE_REGION, MODE_VISION
+    elif version == PIPELINE_REGION and not mode:
+        mode = MODE_VISION
+    fields = await _freeze_region_selection(db, mode, version=version, review_mode=review_mode, source_edition=source_edition)
+    if fields.get("pipeline_version") != PIPELINE_LEGACY:
+        if not settings.MINERU_TOKEN:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "双路识别需要配置 MinerU")
+        fields["recognition_review"] = await freeze_recognition_review(db)
+        fields["review_mode"] = REVIEW_MODE_MANUAL
+    return fields
+
+
+def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
     """复制到新任务的不可变选择。旧快照不带这些字段。"""
 
     payload = dict(stage_inputs or {})
@@ -170,7 +200,7 @@ def _evaluation_fields(payload: Mapping[str, object], fields: dict[str, object])
     }
 
 
-async def freeze_region_selection(
+async def _freeze_region_selection(
     db: AsyncSession,
     mode: str | None,
     *,
@@ -191,8 +221,6 @@ async def freeze_region_selection(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "审核方式不受支持")
     if review_mode == REVIEW_MODE_AUTOMATIC and version != PIPELINE_MINERU_REGION:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "自动审核只支持新版整卷 MinerU 流程")
-    if settings.RECOGNITION_EVAL_ENABLED:
-        return await _freeze_evaluation_selection(db, version=version, source_edition=source_edition)
     if version == PIPELINE_MINERU_REGION:
         if not settings.MINERU_REGION_ENABLED:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版整卷 MinerU 双审核入口尚未开放")
@@ -296,10 +324,10 @@ async def _freeze_evaluation_selection(db: AsyncSession, *, version: str | None,
 def _evaluation_option(vision: dict | None, text: dict | None, vision_reason: str | None, text_reason: str | None) -> dict[str, object]:
     """实验开关状态与两路模型是否就绪；关闭时明确说明未开启。"""
 
-    enabled = bool(settings.RECOGNITION_EVAL_ENABLED)
+    enabled = False  # 新任务只走正式双路；历史读取由任务快照决定。
     reason = None
     if not enabled:
-        reason = "识别对照实验未开启"
+        reason = "识别对照实验不再接受新任务；历史结果仍可读取"
     elif vision is None or vision.get("supports_images") is not True:
         reason = vision_reason or "识别对照需要支持图片的视觉模型"
     elif text is None:
@@ -393,7 +421,23 @@ async def _resolve_binding(
 ) -> tuple[dict[str, object] | None, str | None]:
     """解析某一用途的可用绑定；缺专用绑定时退回当前启用的切题模型。"""
 
-    binding = await _active_binding(db, purpose)
+    # 新用途动态继承视觉用途的有效配置，而不是直接退回切题用途。
+    # 显式绑定存在但不可用时必须报错，不可静默换模型。
+    if purpose in RECOGNITION_REVIEW_PURPOSES:
+        explicit = await db.scalar(select(ModelBinding).where(
+            ModelBinding.purpose == purpose,
+            ModelBinding.status == ModelBindingStatus.active,
+        ))
+        if explicit is None:
+            inherited, reason = await _resolve_binding(db, VISION_PURPOSE, images=images)
+            if inherited is None:
+                return None, reason
+            return {**inherited, "requested_purpose": purpose, "shared_from": VISION_PURPOSE}, None
+        if not explicit.is_enabled:
+            return None, "专用配置已停用；请恢复配置或恢复继承"
+        binding = explicit
+    else:
+        binding = await _active_binding(db, purpose)
     shared = False
     if binding is None:
         binding = await _active_binding(db, QUESTION_SPLIT_PURPOSE)
@@ -423,6 +467,18 @@ async def _resolve_binding(
         },
         None,
     )
+
+
+async def freeze_recognition_review(db: AsyncSession) -> dict[str, object]:
+    """解析并冻结新路线的有效用途；不在旧任务读取时补写。"""
+    bindings = {}
+    for purpose in RECOGNITION_REVIEW_PURPOSES:
+        binding = await _freeze_binding(db, purpose, images=purpose in RECOGNITION_IMAGE_PURPOSES)
+        if purpose in RECOGNITION_IMAGE_PURPOSES and binding.get("supports_images") is not True:
+            raise _recognition_unavailable(purpose, "必须支持图片")
+        bindings[purpose] = binding
+    bindings[TEXT_PURPOSE] = await _freeze_binding(db, TEXT_PURPOSE, images=False)
+    return {"schema": "recognition-review-v1", "bindings": bindings, "mineru_config": mineru_config_snapshot()}
 
 
 async def binding_images_ok(db: AsyncSession, binding) -> bool:

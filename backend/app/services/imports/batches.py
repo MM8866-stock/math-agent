@@ -25,6 +25,12 @@ def batch_view(batch: ImportBatch, *, dispatch_pending: bool = False) -> dict[st
     reason = batch.error_summary.get("reason") if batch.error_summary else None
     return {
         "batch_id": batch.id,
+        # 两阶段串行导入新增的执行态字段：HTTP 与 RPC 都要投影，否则切换后前端拿不到。
+        "execution_status": batch.execution_status.value,
+        "started_at": batch.started_at,
+        "paused_at": batch.paused_at,
+        "completed_at": batch.completed_at,
+        "execution_error": batch.execution_error,
         "status": batch.discovery_status.value,
         "scanned_pages": batch.pages_scanned,
         "discovered": batch.discovered_count,

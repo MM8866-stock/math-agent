@@ -7,6 +7,7 @@
 
 import type { ReviewItemDto, ReviewListParams } from '@/lib/api'
 import { QuestionContent } from '@/components/QuestionContent'
+import { RecognitionStatus } from './RecognitionReview'
 import { Pagination } from '@/components/Pagination'
 import { toCandidateView } from '@/lib/view-models/candidates'
 
@@ -154,6 +155,7 @@ export function ReviewQueue({
                       />
                       <button type="button" disabled={loading || busy} onClick={() => onSelect(item.id)} className="min-w-0 flex-1 text-left disabled:opacity-60">
                         <span className="text-xs text-slate-500">{view.paperTitle}{view.questionNumberText ? ` · ${view.questionNumberText}` : ''}</span>
+                        <span className="mt-1 block"><RecognitionStatus review={item.recognition_review} /></span>
                         <QuestionContent text={view.stem || '暂无题干'} className="mt-1 line-clamp-3 text-sm font-medium leading-6 text-slate-900" />
                       </button>
                     </div>

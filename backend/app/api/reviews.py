@@ -366,6 +366,83 @@ async def source_comparison(
     return await db.run_sync(_compare)
 
 
+@router.get("/question-candidates/{candidate_id}/recognition-review")
+async def recognition_review_detail(
+    candidate_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """受候选所有者及当前结果权限控制的双路原文证据，不返回存储路径或模型凭证。"""
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    def read(sync):
+        from copy import deepcopy
+        from app.services.imports.recognition_execution import current_material, read_asset
+        import json
+        job = sync.get(ImportJob, candidate.import_job_id)
+        key = (candidate.split_evidence or {}).get('question_key')
+        if not job or 'recognition_review' not in (job.stage_inputs or {}):
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Recognition evidence not found")
+        try:
+            material = current_material(sync, job, key)
+            if material['bundle_hash'] != (candidate.split_evidence or {}).get('bundle_hash'):
+                raise ValueError('source mismatch')
+            entry = job.stage_outputs['recognition_review']['questions'][key]
+            result = {'question_key': key, 'candidate_version': candidate.version,
+                      'comparison': deepcopy(entry.get('comparison')), 'recheck': deepcopy(entry.get('recheck')),
+                      'source': build_source_comparison(candidate, job.id, material)}
+            for name in ('a','b'):
+                side = entry.get(name) or {}
+                result[name] = {k: deepcopy(side.get(k)) for k in ('status','seconds','error','result')}
+                result[name]['assets'] = [
+                    {'artifact_id': ref['artifact_id'], 'sha256': ref['sha256'],
+                     'path': f"/api/v1/question-candidates/{candidate.id}/recognition-review/assets/{ref['artifact_id']}"}
+                    for ref in side.get('assets') or []
+                ]
+                if side.get('evidence'):
+                    result[name]['original'] = json.loads(read_asset(sync, job, side['evidence']))
+            for name in ('comparison', 'recheck'):
+                if isinstance(result[name], dict) and result[name].get('evidence'):
+                    result[name]['original'] = json.loads(read_asset(sync, job, result[name]['evidence']))
+            if isinstance(result['recheck'], dict):
+                result['recheck'].pop('claim_token', None)
+                result['recheck'].pop('attempt_token', None)
+            return result
+        except (KeyError, TypeError, ValueError):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Recognition evidence verification failed") from None
+    return await db.run_sync(read)
+
+
+@router.get("/question-candidates/{candidate_id}/recognition-review/assets/{artifact_id}")
+async def recognition_review_asset(
+    candidate_id: uuid.UUID,
+    artifact_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """只读取这道候选证据清单内的产物，不能凭同 job 的任意 artifact id 越权。"""
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    def read(sync):
+        from app.services.imports.recognition_execution import current_material, read_asset
+        job = sync.get(ImportJob, candidate.import_job_id)
+        key = (candidate.split_evidence or {}).get('question_key')
+        if not job or 'recognition_review' not in (job.stage_inputs or {}):
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, 'Recognition asset not found')
+        try:
+            material = current_material(sync, job, key)
+            if material['bundle_hash'] != (candidate.split_evidence or {}).get('bundle_hash'):
+                raise ValueError('source changed')
+            entry = job.stage_outputs['recognition_review']['questions'][key]
+            refs = [ref for name in ('a', 'b') for ref in (entry.get(name) or {}).get('assets', [])]
+            ref = next((ref for ref in refs if ref.get('artifact_id') == str(artifact_id)), None)
+            if ref is None:
+                raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, 'Recognition asset not found')
+            return read_asset(sync, job, ref)
+        except (KeyError, TypeError, ValueError):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, 'Recognition evidence verification failed') from None
+    content = await db.run_sync(read)
+    return Response(content=content, media_type='image/png', headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
 @router.get("/question-candidates/{candidate_id}/source-materials/pdf")
 async def source_pdf(
     candidate_id: uuid.UUID,
@@ -519,6 +596,7 @@ def _review_item(candidate, paper, relation, question):
         "quality_status": question.quality_status.value if question is not None else None,
         "question_version": question.version if question is not None else None,
         "version": candidate.version,
+        "recognition_review": (candidate.split_evidence or {}).get("recognition_review"),
     }
 
 
@@ -550,6 +628,7 @@ def _candidate(candidate, *, detail=False):
         "version": candidate.version,
         "hard_gate_failed": candidate.hard_gate_failed,
         "duplicate_of_question_id": candidate.duplicate_of_question_id,
+        "recognition_review": (candidate.split_evidence or {}).get("recognition_review"),
     }
     if detail:
         evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}

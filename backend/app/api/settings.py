@@ -159,6 +159,20 @@ def parse_model_price_update(payload: Any = Body(...)) -> ModelPriceUpdate:
     return _validate_sensitive_body(ModelPriceUpdate, payload)
 
 
+@router.post("/model-bindings/{purpose}/inherit")
+async def restore_model_binding_inheritance(
+    purpose: str,
+    body: ModelProviderVersionRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """仅三个正式识别用途可恢复继承；保留退休配置供旧任务读取。"""
+    from app.services.settings.model_bindings import restore_recognition_inheritance
+
+    await restore_recognition_inheritance(db, purpose=purpose, expected_version=body.version, actor=actor)
+    return {"purpose": purpose, "inherited_from": "question_extract_vision"}
+
+
 @router.get(
     "/model-bindings",
     response_model=list[ModelBindingPurposeResponse],

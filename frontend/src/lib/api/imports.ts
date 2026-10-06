@@ -13,6 +13,7 @@ import type {
   PaginatedResponse,
   ReprocessImportRequest,
   ZjwBatchDto,
+  ZjwBatchListDto,
   ZjwBatchRequest,
 } from './types'
 
@@ -114,6 +115,33 @@ export async function cancelZjwDiscovery(batchId: string) {
   const { data } = await api.post<ZjwBatchDto>(
     `/imports/batches/${batchId}/cancel-discovery`,
   )
+  return data
+}
+
+export async function listZjwBatches(params: { page?: number; page_size?: number } = {}) {
+  const { data } = await api.get<ZjwBatchListDto>('/imports/batches', {
+    params: definedParams({ page: 1, page_size: 20, ...params }),
+  })
+  return data
+}
+
+export async function startZjwBatch(id: string) {
+  const { data } = await api.post<ZjwBatchDto>(`/imports/batches/${id}/start`)
+  return data
+}
+
+export async function resumeZjwBatch(id: string) {
+  const { data } = await api.post<ZjwBatchDto>(`/imports/batches/${id}/resume`)
+  return data
+}
+
+export async function cancelZjwBatchExecution(id: string) {
+  const { data } = await api.post<ZjwBatchDto>(`/imports/batches/${id}/cancel-execution`)
+  return data
+}
+
+export async function retryZjwBatchItem(itemId: string) {
+  const { data } = await api.post<ZjwBatchDto>(`/imports/batch-items/${itemId}/retry`)
   return data
 }
 
