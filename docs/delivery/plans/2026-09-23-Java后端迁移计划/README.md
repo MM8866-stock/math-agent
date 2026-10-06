@@ -124,6 +124,21 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理夹具：本轮推进到的位置（2026-10-06，改动已回退）**：
+模型绑定三行（**逐字抄 `model_seed` 的 INSERT**，这是上一轮语法错的解法）、
+`zjw_source`、`readback` 放宽 source_provider 都已就位，**`create` 通过**；
+IT 里 `bySource` 3→2、legacy 重试的期望改为 400 VALIDATION_ERROR 也已改对，
+**只剩重处理本身仍 400**。被拒文案依次是：
+
+1. `逐题重新识别来源地址无效` —— `require_detail_url` 的详情页正则要求
+   **`/\d+p\d+\.html`**（`url_rules.py:42`），夹具原来用的 `/papers/1` 不匹配；
+   已改成 `https://www.zujuan.com/1234p5678.html`；
+2. 改完后仍 400，**未再取到新的被拒文案**（下一轮先看
+   `rpc-faults/rpc-true-.log` 里的 `RPC_MESSAGE_REJECTED`）。
+
+另注：夹具加了向量绑定后，legacy 重试的失败点从 `MODEL_NOT_CONFIGURED`
+前移到切题模型（`question_split` 绑定仍缺），所以那条用例的期望值要一并更新。
+
 **成功重处理夹具：最后一次尝试的进度（2026-10-06，改动已回退）**：
 模型绑定三行 + `zjw_source`（改 `papers.source_provider='zjw'` 与两处 `source_url`）
 + `readback` 放宽 source_provider 断言都已写好，`fixture()` 校验通过；
