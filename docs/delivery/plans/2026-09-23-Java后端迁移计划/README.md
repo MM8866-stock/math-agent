@@ -50,9 +50,14 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
    打印语句在 `json.loads` **之前**，所以「打印了 4095 却 REFUSED」只说明
    **失败发生在 `json.loads` 之后的 `execute(request)` 里**，不是解析失败 ——
    先前看到的 `JSONDecodeError` 来自另一次调用（夹具探针那一路）。
-   **下一步（一条命令即可定论）**：给 worker 的兜底 `except` 加 `traceback.print_exc()`
-   并跑一次，直接看 `execute` 里哪一步抛 —— 最可能是 `verify_build` 的源码指纹校验
-   （夹具文件变了，而 `create` 与 `run` 记录的 identity 若不取自同一时刻就会不一致）。
+   **已定位到具体一步**：给 worker 兜底 `except` 加 traceback 后，栈是
+   `execute` → **`test_java_worker.py:197  result['suites'] = reports(...)`** → `json.loads` 读到空文件。
+   也就是说 **maven 的 IT 阶段跑完后，worker 校验 failsafe 报告那一步炸了**，
+   与 stdin、源码指纹都无关（先前两个猜想再次被排除）。
+   栈里 `reports()` 自身的帧被截断，且 `reports()` 只解析 XML、不解析 JSON ——
+   说明真正读 JSON 的是它**调用链下游**的某个校验（`checked_args` 一路）。
+   **下一步（一条命令）**：把 traceback 完整打出来（不要截断）并 `ls failsafe-reports/`，
+   看是不是报告目录为空或含空文件 —— 那意味着 IT 根本没跑起来。
    本轮余量耗尽，夹具改动已**整体回退**，未留在树里。 组卷网批次三元组与任务取消/重试已交付并有隔离证据
 （[J3-3a](../../reports/2026-10-06-J3-3a-组卷网批次状态RPC实施记录.md)、
 [J3-3b](../../reports/2026-10-06-J3-3b-组卷网提交与取消发现RPC实施记录.md)、
