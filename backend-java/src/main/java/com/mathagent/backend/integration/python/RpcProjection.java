@@ -164,6 +164,12 @@ public final class RpcProjection {
     if (!view.hasReason()) throw new IllegalArgumentException("RPC_BATCH_FIELDS");
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("batch_id", view.getBatchId());
+    // 两阶段串行导入的执行态：与 Python batch_view 同序同键，缺一个前端轮询就少字段。
+    out.put("execution_status", view.getExecutionStatus());
+    out.put("started_at", timestamp(view.getStartedAt()));
+    out.put("paused_at", timestamp(view.getPausedAt()));
+    out.put("completed_at", timestamp(view.getCompletedAt()));
+    out.put("execution_error", view.hasExecutionError() ? json(view.getExecutionError()) : null);
     out.put("status", view.getStatus());
     out.put("scanned_pages", view.getScannedPages());
     out.put("discovered", view.getDiscovered());

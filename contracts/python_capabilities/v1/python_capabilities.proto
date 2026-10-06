@@ -152,6 +152,12 @@ message ZjwBatchView {
   bool cancel_requested = 9;
   string polling_url = 10;
   bool dispatch_pending = 11;
+  // 两阶段串行导入的执行态：HTTP 与 RPC 共用同一份投影，缺了前端轮询就会少字段。
+  string execution_status = 12;
+  NullableTimestamp started_at = 13;
+  NullableTimestamp paused_at = 14;
+  NullableTimestamp completed_at = 15;
+  JsonValue execution_error = 16;
 }
 message ListImportJobsRequest {
   optional string status = 1;

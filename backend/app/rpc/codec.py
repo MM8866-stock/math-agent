@@ -155,7 +155,9 @@ def job_to_wire(projection):
 # 组卷网批次投影里唯一可空的字段；其余计数为 0 就是 0，不借 presence 表达「未知」。
 BATCH_NULLABLE = frozenset({"reason"})
 BATCH_INTEGERS = frozenset({"scanned_pages", "discovered", "new", "skipped", "restricted"})
-BATCH_STRINGS = frozenset({"status", "polling_url"})
+BATCH_STRINGS = frozenset({"status", "polling_url", "execution_status"})
+# 两阶段串行导入的执行时刻；None 借 presence 表达「尚未发生」，不能用零值冒充。
+BATCH_TIMES = frozenset({"started_at", "paused_at", "completed_at"})
 # UUID 必须先规范成字符串，与 job_to_wire 同一处理，避免把 UUID 对象当字符串校验。
 BATCH_UUIDS = frozenset({"batch_id"})
 
@@ -176,6 +178,14 @@ def batch_to_wire(projection):
                 getattr(message, name).value = value
             else:
                 raise ValueError("RPC_STRING_TYPE")
+        elif name in BATCH_TIMES:
+            if value is None:
+                getattr(message, name).null_value = 0
+            else:
+                getattr(message, name).value.FromDatetime(_timestamp(value))
+        elif name == "execution_error":
+            if value is not None:
+                message.execution_error.CopyFrom(json_to_wire(value))
         else:
             if name in BATCH_STRINGS and not isinstance(value, str):
                 raise ValueError("RPC_STRING_TYPE")
