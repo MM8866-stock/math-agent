@@ -56,6 +56,11 @@ J3-2 的 `today`/`7d`/`30d` 相对窗口与按月分桶仍未验（夹具时间�
   被拒文案的 `RPC_MESSAGE_REJECTED` 打印已常驻 `errors.py`，`Docker.call` 的失败诊断也已常驻。
 - **只读/写入会话的分类看实现是否取锁**，不是有没有改数据：`SELECT ... FOR UPDATE`
   在只读事务里会被 PostgreSQL 直接拒绝（`GetRecognitionOptions` 就因此移入写入会话）。
+- **IT 类不能按「同一夹具」随意合并成一次 run**：一次 run 只装一次夹具，
+  而 `QuestionDeletionIT` 会删掉 Q1、`PaperEditIT` 会改试卷标题，
+  同一次 run 里后跑的 `QuestionReadIT`/`QuestionQueriesIT` 仍按原夹具断言 → 红。
+  实测读类 7/9 与 3/4 红、写类全绿，逐类单跑全绿。**按实际可共存的 IT 集分组**，
+  会破坏夹具的类单独跑；这是测试分组约束，不是产品缺陷。
 - **隔离 runtime 运维陷阱**：每次 `create` 按源码内容构建新镜像（约 1.7 GB/个），攒满会写满
   Docker 磁盘，表现为 `pg` 容器 `initdb: No space left on device`，而 runner 只报
   `TEST_DOCKER_PG_NOT_READY`。处置：删除**未被任何容器占用**的 `mathagent-s1-test:*` 镜像，
