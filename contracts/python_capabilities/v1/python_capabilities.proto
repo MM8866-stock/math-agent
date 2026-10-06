@@ -23,6 +23,15 @@ service PythonCapabilitiesV1 {
   rpc CancelImportJob(JobKey) returns (ImportJobView);
   rpc RetryImportJob(JobKey) returns (ImportJobView);
   rpc GetRecognitionOptions(GetRecognitionOptionsRequest) returns (RecognitionOptions);
+  rpc ReprocessImportJob(ReprocessImportJobRequest) returns (ImportJobView);
+}
+// 重处理：管理员按指定模式新建一个子任务并派发。**非幂等**，响应丢失不得自动重放。
+message ReprocessImportJobRequest {
+  string job_id = 1;
+  string mode = 2;
+  optional string source_job_id = 3;
+  optional string markdown_artifact_id = 4;
+  optional string pipeline_version = 5;
 }
 message GetRecognitionOptionsRequest {}
 // 导入界面用：每条逐题识别路径是否可用、会用哪个模型、缺什么。

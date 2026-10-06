@@ -226,7 +226,9 @@ APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'revi
                              'model_provider_revisions', 'model_providers', 'model_provider_models',
                              'model_bindings',
                              # J3-3 组卷网批次提交新建批次行（非幂等入口）。
-                             'import_batches')
+                             'import_batches',
+                             # J3-3 重处理按指定模式新建子任务行。
+                             'import_jobs')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',

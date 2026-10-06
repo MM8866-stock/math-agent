@@ -6,6 +6,7 @@ from python_capabilities.v1 import python_capabilities_pb2 as pb
 from app.rpc.codec import MAX_RESPONSE_BYTES, job_to_wire
 from app.services.imports import queries
 from app.services.imports.control import cancel_job, retry_job
+from app.services.imports.reprocessing import create_reprocess_job
 from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -72,5 +73,37 @@ async def retry_import_job(db, *, identity, request):
     """
 
     job = await retry_job(db, job_id=await _job_id(request), identity=identity)
+    try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    return job_to_wire(await queries.get_import_job(db, job.id, identity=identity))
+
+
+def _optional_uuid(request, name):
+    """解析可选的 UUID 字段；给了但不是合法 UUID 即按校验错误拒绝。"""
+
+    if not request.HasField(name):
+        return None
+    raw = getattr(request, name)
+    try:
+        return UUID(raw)
+    except ValueError as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid reprocess request") from exc
+
+
+async def reprocess_import_job(db, *, identity, request):
+    """按指定模式新建重处理子任务并派发；**非幂等**，响应丢失不得自动重放。
+
+    管理员限制、父任务状态与来源产物校验都在 `services.imports.reprocessing`，
+    RPC 只负责解析与投影。派发失败不回滚：子任务已经落库，由对账恢复。
+    """
+
+    job = await create_reprocess_job(
+        db,
+        job_id=await _job_id(request),
+        mode=request.mode,
+        identity=identity,
+        source_job_id=_optional_uuid(request, "source_job_id"),
+        markdown_artifact_id=_optional_uuid(request, "markdown_artifact_id"),
+        pipeline_version=request.pipeline_version if request.HasField("pipeline_version") else None,
+    )
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return job_to_wire(await queries.get_import_job(db, job.id, identity=identity))

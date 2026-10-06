@@ -78,7 +78,10 @@ public class SecurityConfig {
                     .authenticated()
                     // 导入任务取消/重试：写入口，入口只要求已认证，权限与状态判定在 Python 侧。
                     .requestMatchers(
-                        HttpMethod.POST, "/api/v1/imports/*/cancel", "/api/v1/imports/*/retry")
+                        HttpMethod.POST,
+                        "/api/v1/imports/*/cancel",
+                        "/api/v1/imports/*/retry",
+                        "/api/v1/imports/*/reprocess")
                     .authenticated()
                     // 组卷网取消发现：同上，创建者/管理员判定在 Python 侧。
                     .requestMatchers(HttpMethod.POST, "/api/v1/imports/batches/*/cancel-discovery")

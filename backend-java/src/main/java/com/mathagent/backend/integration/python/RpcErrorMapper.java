@@ -169,6 +169,14 @@ public final class RpcErrorMapper {
           "Only failed import jobs may be retried",
           "Only administrators may control reprocessing jobs",
           "Only the creator may control this import",
+          "Import job is not terminal",
+          "Only administrators may reprocess imports",
+          "Paper not found",
+          "Selected artifacts must belong to this paper",
+          "Unsupported reprocess mode",
+          "Validated MinerU artifacts are required",
+          "Validated standard PDF is required",
+          "Invalid reprocess request",
           "Invalid job_id",
           "Request could not be completed");
 

@@ -82,6 +82,11 @@ class PythonCapabilitiesV1Stub(object):
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.GetRecognitionOptionsRequest.SerializeToString,
                 response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.RecognitionOptions.FromString,
                 _registered_method=True)
+        self.ReprocessImportJob = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/ReprocessImportJob',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ReprocessImportJobRequest.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
+                _registered_method=True)
 
 
 class PythonCapabilitiesV1Servicer(object):
@@ -143,6 +148,12 @@ class PythonCapabilitiesV1Servicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ReprocessImportJob(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -185,6 +196,11 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
                     servicer.GetRecognitionOptions,
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.GetRecognitionOptionsRequest.FromString,
                     response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.RecognitionOptions.SerializeToString,
+            ),
+            'ReprocessImportJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReprocessImportJob,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ReprocessImportJobRequest.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -411,6 +427,33 @@ class PythonCapabilitiesV1(object):
             '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/GetRecognitionOptions',
             python__capabilities_dot_v1_dot_python__capabilities__pb2.GetRecognitionOptionsRequest.SerializeToString,
             python__capabilities_dot_v1_dot_python__capabilities__pb2.RecognitionOptions.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReprocessImportJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/ReprocessImportJob',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ReprocessImportJobRequest.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
             options,
             channel_credentials,
             insecure,

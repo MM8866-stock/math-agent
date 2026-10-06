@@ -19,6 +19,7 @@ from app.rpc.imports import (
     cancel_import_job,
     get_job,
     list_jobs,
+    reprocess_import_job,
     retry_import_job,
 )
 from app.utils.errors import BusinessError, ErrorCode
@@ -144,6 +145,13 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         faults.note("method:GetRecognitionOptions")
         return await self._call(
             get_recognition_options, request, context, session_factory=self.write_factory
+        )
+
+    async def ReprocessImportJob(self, request, context):
+        """按指定模式新建重处理子任务并派发；走写会话，非幂等。"""
+        faults.note("method:ReprocessImportJob")
+        return await self._call(
+            reprocess_import_job, request, context, session_factory=self.write_factory
         )
 
     async def CancelImportJob(self, request, context):

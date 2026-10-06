@@ -54,6 +54,14 @@ SAFE_READ_MESSAGES = frozenset({
     "Only failed import jobs may be retried",
     "Only administrators may control reprocessing jobs",
     "Only the creator may control this import",
+    "Import job is not terminal",
+    "Only administrators may reprocess imports",
+    "Paper not found",
+    "Selected artifacts must belong to this paper",
+    "Unsupported reprocess mode",
+    "Validated MinerU artifacts are required",
+    "Validated standard PDF is required",
+    "Invalid reprocess request",
 })
 # 终态判定把当前状态拼进文案（`Discovery is already terminal: <status>`），无法整串白名单。
 # 只放行这一个前缀且后缀必须是已知状态值，其余仍 fail closed。

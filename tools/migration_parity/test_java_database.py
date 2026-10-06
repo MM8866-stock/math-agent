@@ -20,7 +20,7 @@ LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_con
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings',
                 'model_provider_revisions', 'model_providers', 'model_provider_models',
-                'model_bindings', 'import_batches')
+                'model_bindings', 'import_batches', 'import_jobs')
 # 应用账号仅在这些表上持有 DELETE（删除旧向量行、替换前的旧引用行）。
 DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',

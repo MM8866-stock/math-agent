@@ -10,6 +10,7 @@ import com.mathagent.backend.integration.python.RpcErrorMapper;
 import com.mathagent.backend.integration.python.RpcProjection;
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
+import com.mathagent.contracts.pythoncapabilities.v1.ReprocessImportJobRequest;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.UUID;
@@ -87,6 +88,67 @@ public class ImportWriteController {
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }
+  }
+
+  /**
+   * 按指定模式新建重处理子任务；管理员入口，返回新任务的详情（202）。
+   *
+   * <p>请求体只接受 `mode` 与三个可选引用；缺 `mode` 或类型不对按 422 拒绝，不落到 RPC。
+   */
+  @PostMapping("/imports/{job_id}/reprocess")
+  public ResponseEntity<Map<String, Object>> reprocessImportJob(
+      @PathVariable("job_id") String jobId,
+      @RequestBody Map<String, Object> body,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(jobId, "job_id");
+    ReprocessImportJobRequest.Builder builder =
+        ReprocessImportJobRequest.newBuilder().setJobId(id.toString());
+    Object mode = body.get("mode");
+    if (!(mode instanceof String text) || text.isBlank()) {
+      throw new RequestValidation(
+          mode == null ? "missing" : "string_type",
+          "body",
+          "mode",
+          mode == null ? "Field required" : "Input should be a valid string",
+          mode,
+          null);
+    }
+    builder.setMode(text);
+    optionalUuid(body, "source_job_id", builder::setSourceJobId);
+    optionalUuid(body, "markdown_artifact_id", builder::setMarkdownArtifactId);
+    Object pipeline = body.get("pipeline_version");
+    if (pipeline != null) {
+      if (!(pipeline instanceof String value)) {
+        throw new RequestValidation(
+            "string_type",
+            "body",
+            "pipeline_version",
+            "Input should be a valid string",
+            pipeline,
+            null);
+      }
+      builder.setPipelineVersion(value);
+    }
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      return ResponseEntity.status(HttpStatus.ACCEPTED)
+          .body(RpcProjection.job(client.reprocessImportJob(context, builder.build())));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 可选 UUID 字段：给了就按 UUID 解析，非法即 422。 */
+  private static void optionalUuid(
+      Map<String, Object> body, String name, java.util.function.Consumer<String> setter) {
+    Object raw = body.get(name);
+    if (raw == null) return;
+    if (!(raw instanceof String text)) {
+      throw new RequestValidation(
+          "string_type", "body", name, "Input should be a valid string", raw, null);
+    }
+    setter.accept(UuidParameter.parse(text, name).toString());
   }
 
   /** 请求取消批次发现；创建者或管理员可调用，已终态给 409。 */

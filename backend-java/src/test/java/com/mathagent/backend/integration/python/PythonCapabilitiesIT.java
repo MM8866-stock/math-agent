@@ -650,6 +650,33 @@ class PythonCapabilitiesIT {
     assertEquals("MODEL_NOT_CONFIGURED", retried.json().path("error").path("code").asText());
   }
 
+  /** 重处理：管理员入口；缺 mode 在 Java 侧就 422，非管理员 403。 */
+  @Test
+  @Order(24)
+  void reprocessImportJobIsAdminOnly() throws Exception {
+    // 缺 mode 的请求不落到 RPC —— 入口先按 FastAPI 形状拒绝。
+    assertEquals(
+        422,
+        RpcTestSupport.post(
+                "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/reprocess",
+                RpcTestSupport.bearer(RpcTestSupport.userToken()),
+                "req-reprocess-nomode",
+                "{}")
+            .status());
+
+    RpcTestSupport.Response denied =
+        RpcTestSupport.post(
+            "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/reprocess",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-reprocess-user",
+            "{\"mode\":\"reparse\"}");
+    assertEquals(403, denied.status(), denied.body());
+    assertEquals(
+        "Only administrators may reprocess imports",
+        denied.json().path("error").path("message").asText());
+    record(denied, "PERMISSION_DENIED");
+  }
+
   // --- 逐题识别选项 ------------------------------------------------------------------------
 
   /**
@@ -658,7 +685,7 @@ class PythonCapabilitiesIT {
    * <p>夹具没有配置任何模型绑定，因此每条路径都必须报不可用并给出原因 —— 这里断言的是**结构完整且没有假装可用**，不是具体文案。
    */
   @Test
-  @Order(24)
+  @Order(25)
   void recognitionOptionsReportStructureAndUnavailablePaths() throws Exception {
     RpcTestSupport.Response optionsResponse =
         request("/api/v1/imports/recognition-options", RpcTestSupport.userToken(), "req-options");
@@ -705,7 +732,7 @@ class PythonCapabilitiesIT {
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(25)
+  @Order(26)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -727,7 +754,8 @@ class PythonCapabilitiesIT {
             "CancelImportDiscovery",
             "CancelImportJob",
             "RetryImportJob",
-            "GetRecognitionOptions"),
+            "GetRecognitionOptions",
+            "ReprocessImportJob"),
         METHODS);
   }
 
@@ -889,7 +917,8 @@ class PythonCapabilitiesIT {
               "CancelImportDiscovery",
               "CancelImportJob",
               "RetryImportJob",
-              "GetRecognitionOptions")) {
+              "GetRecognitionOptions",
+              "ReprocessImportJob")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

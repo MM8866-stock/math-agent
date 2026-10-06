@@ -262,6 +262,7 @@ async def test_registration_and_graceful_shutdown_without_socket(monkeypatch):
                 "CancelImportJob",
                 "RetryImportJob",
                 "GetRecognitionOptions",
+                "ReprocessImportJob",
             }
             events.append("registered")
 
